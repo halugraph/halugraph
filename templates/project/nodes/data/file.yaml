@@ -1,0 +1,43 @@
+description: Lets the user pick or drop a file; outputs its content
+category: Data
+color: "#26a69a"
+icon: upload_file
+function: |
+  Brings the user's own files into the app — a photo to filter, a song to visualise, a CSV to chart,
+  a JSON config — or loads a file from a URL.
+approach: |
+  Element: a drop zone `<label class="vg-dropzone">` containing a visually hidden
+  `<input type="file">` and a prompt from the action ("Drop an image or click to choose"). Support
+  drag & drop (`dragover`/`drop`, set `data-over="true"` while hovering) and keyboard (the label is
+  focusable). After a pick, show the file name in the zone.
+  - `accept`: the input's accept filter (".csv,.txt", "image/*", "audio/*"); default from the action.
+  - `url`: fetch that URL (relative URLs resolve against the app) and treat the result like a picked
+    file (name = last path segment, type = response Content-Type).
+  On every new file emit, in this order: `name`, `type`, then `content`:
+  - text-like files (text/*, application/json, .csv, .tsv, .txt, .md, .json, .xml, .yaml) →
+    the text (`await file.text()`);
+  - everything else (images, audio, video, binary) → the File/Blob itself (media nodes accept Blobs).
+deliverables: |
+  - `element`: the drop zone, emitted once at creation.
+  - `name` (string), `type` (MIME string, possibly ""), `content` (string or File/Blob) for every
+    chosen/dropped/loaded file.
+  - Friendly feedback for rejected types and read errors (inline text + `ctx.error`).
+preconditions: |
+  - `element` must reach the page unless `url` is wired (the user needs something to click).
+  - `content` should go to a node that understands it: media/image|audio|video `source` for media,
+    data/csv `text` / data/json `input` for text. Wiring a File into a text consumer is a mismatch.
+  - Files over ~100 MB: warn in the page before reading them as text.
+inputs:
+  - name: accept
+    description: File type filter, e.g. "image/*" or ".csv,.txt"
+  - name: url
+    description: Load this URL instead of waiting for the user
+outputs:
+  - name: element
+    description: The file drop zone DOM element
+  - name: content
+    description: Text for text files, otherwise the File/Blob
+  - name: name
+    description: File name
+  - name: type
+    description: MIME type

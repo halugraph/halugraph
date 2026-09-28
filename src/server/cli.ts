@@ -1,0 +1,388 @@
+/**
+ * The `vibegraph` command line (spec §5.1).
+ *
+ *   vibegraph [path] [options]              init (if needed) + start the server for the project at path
+ *   vibegraph init [path] [--name N] [--description D]
+ *   vibegraph list [--json]
+ *   vibegraph stop [path]
+ *   vibegraph --version | --help        (also bare `help` / `version`; a folder of that name: ./help)
+ *
+ * Exit codes: 0 normal shutdown · 1 usage / startup error · 3 already running for this project.
+ * The start command prints four lines (the e2e tests parse "listening on <url>"), then runs until
+ * SIGINT / SIGTERM / SIGHUP (Windows: SIGBREAK instead of SIGHUP) or `POST /api/shutdown`. A signal
+ * more than 1 s after the first forces exit 1; closer ones are the same Ctrl+C delivered twice
+ * (process group + a forwarding parent) and are ignored — see createSignalHandler.
+ *
+ * `main(argv, io)` returns the exit code (in-process tests); `run()` is the process entry used by
+ * bin/vibegraph.js and when this file is executed directly (tsx or the bundled dist/server/cli.mjs).
+ */
+import fs from 'node:fs';
+import { parseArgs } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { VIBEGRAPH_VERSION } from '../shared/version';
+import { initProject, isProject } from './init';
+import { detectRunningInstance, instanceFile, listInstances } from './instance';
+import { shellQuote } from './instructions';
+import { openBrowser } from './open';
+import { canonicalRoot, isStoreError } from './paths';
+import { AlreadyRunningError, DEFAULT_HOST, DEFAULT_PORT, StartupError, startServer } from './server';
+
+export const EXIT_OK = 0;
+export const EXIT_ERROR = 1;
+export const EXIT_ALREADY_RUNNING = 3;
+/** `vibegraph stop` waits this long for the server process to go away. */
+const STOP_TIMEOUT_MS = 5000;
+/** Repeated stop signals within this window count as one (see createSignalHandler). */
+export const DUPLICATE_SIGNAL_MS = 1000;
+
+export type Command = 'start' | 'init' | 'list' | 'stop' | 'help' | 'version';
+
+export interface CliOptions {
+  command: Command;
+  /** Project folder (start / init / stop). */
+  path: string;
+  port: number;
+  /** --port or VIBEGRAPH_PORT given → no auto-increment. */
+  explicitPort: boolean;
+  host: string;
+  open: boolean;
+  uiDir?: string;
+  name?: string;
+  description?: string;
+  allowOrigins: string[];
+  json: boolean;
+}
+
+/** Output sinks (tests capture them). */
+export interface CliIO {
+  out: (line: string) => void;
+  err: (line: string) => void;
+  /** Whether stdout is a terminal (default for --open). */
+  isTTY: boolean;
+}
+
+export class UsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UsageError';
+  }
+}
+
+export const HELP = `vibegraph ${VIBEGRAPH_VERSION} — patch nodes into graphs; an AI agent compiles them into a web app.
+
+Usage:
+  vibegraph [path] [options]        initialize (if needed) and start the server for the project at path
+                                    (default: the current folder)
+  vibegraph init [path] [--name N] [--description D]
+                                    initialize a project only (no server)
+  vibegraph list [--json]           list running vibegraph servers
+  vibegraph stop [path]             stop the server of the project at path
+  vibegraph --version | --help      (also: vibegraph help / vibegraph version)
+
+Options:
+  --port <n>            port (default ${DEFAULT_PORT}; tries up to +20 when busy unless given explicitly; 0 = any free port)
+  --host <h>            host to listen on (default ${DEFAULT_HOST})
+  --open / --no-open    open the browser (default: only when stdout is a terminal)
+  --name <n>            project name (used when initializing; default: the folder name)
+  --description <d>     what you are building (used when initializing)
+  --ui-dir <dir>        serve a different UI build (tests)
+  --allow-origin <o>    also accept requests from this origin (e.g. http://localhost:5173 for the dev server)
+
+Environment:
+  VIBEGRAPH_HOME        registry of running servers (default ~/.vibegraph)
+  VIBEGRAPH_PORT        default port (counts as explicit)
+  VIBEGRAPH_UI_DIR      UI build folder (like --ui-dir)
+
+Exit codes: 0 stopped normally · 1 usage or startup error · 3 already running for this project.`;
+
+function parsePort(value: string, source: string): number {
+  if (!/^\d+$/.test(value.trim())) throw new UsageError(`${source} must be a port number between 0 and 65535 (got ${JSON.stringify(value)})`);
+  const port = Number(value);
+  if (port > 65535) throw new UsageError(`${source} must be a port number between 0 and 65535 (got ${JSON.stringify(value)})`);
+  return port;
+}
+
+/** node:util parseArgs with the vibegraph options; parse failures become UsageErrors. */
+function parseRaw(argv: string[]) {
+  try {
+    return parseArgs({
+      args: argv,
+      options: {
+        port: { type: 'string' },
+        host: { type: 'string' },
+        open: { type: 'boolean' },
+        'no-open': { type: 'boolean' },
+        name: { type: 'string' },
+        description: { type: 'string' },
+        'ui-dir': { type: 'string' },
+        'allow-origin': { type: 'string', multiple: true },
+        json: { type: 'boolean' },
+        version: { type: 'boolean', short: 'v' },
+        help: { type: 'boolean', short: 'h' },
+      },
+      allowPositionals: true,
+      strict: true,
+    });
+  } catch (err) {
+    throw new UsageError((err as Error).message);
+  }
+}
+
+/** Parse the command line (throws UsageError). `isTTY` decides the --open default. */
+export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env, isTTY = false): CliOptions {
+  const { values, positionals } = parseRaw(argv);
+  let command: Command = 'start';
+  let rest = positionals;
+  if (positionals[0] === 'init' || positionals[0] === 'list' || positionals[0] === 'stop') {
+    command = positionals[0];
+    rest = positionals.slice(1);
+  } else if (positionals.length === 1 && (positionals[0] === 'help' || positionals[0] === 'version')) {
+    // `vibegraph help` would otherwise create and start a project folder named "help" (use ./help for that)
+    command = positionals[0];
+    rest = [];
+  }
+  if (command === 'list' && rest.length) throw new UsageError('list takes no path');
+  if (rest.length > 1) throw new UsageError(`too many arguments: ${rest.map((a) => JSON.stringify(a)).join(' ')} (quote paths that contain spaces)`);
+  if (values.help) command = 'help';
+  else if (values.version) command = 'version';
+
+  let port = DEFAULT_PORT;
+  let explicitPort = false;
+  if (values.port !== undefined) {
+    port = parsePort(values.port, '--port');
+    explicitPort = true;
+  } else if (env.VIBEGRAPH_PORT) {
+    port = parsePort(env.VIBEGRAPH_PORT, 'VIBEGRAPH_PORT');
+    explicitPort = true;
+  }
+  const options: CliOptions = {
+    command,
+    path: rest[0] ?? '.',
+    port,
+    explicitPort,
+    host: values.host?.trim() || DEFAULT_HOST,
+    open: values['no-open'] ? false : values.open ? true : isTTY,
+    allowOrigins: values['allow-origin'] ?? [],
+    json: values.json ?? false,
+  };
+  if (values['ui-dir'] !== undefined) options.uiDir = values['ui-dir'];
+  if (values.name !== undefined) options.name = values.name;
+  if (values.description !== undefined) options.description = values.description;
+  return options;
+}
+
+function reportError(err: unknown, io: CliIO): number {
+  if (err instanceof StartupError || isStoreError(err)) {
+    io.err(`vibegraph: error: ${err.message}`);
+    if (err.hint) io.err(`vibegraph: hint: ${err.hint}`);
+  } else {
+    io.err(`vibegraph: error: ${(err as Error)?.stack ?? String(err)}`);
+  }
+  return EXIT_ERROR;
+}
+
+async function runInit(opts: CliOptions, io: CliIO): Promise<number> {
+  const root = canonicalRoot(opts.path);
+  try {
+    const wasProject = await isProject(root);
+    const res = await initProject(root, { name: opts.name, description: opts.description });
+    if (wasProject) {
+      io.out(`vibegraph: ${root} is already a vibegraph project${res.created.length ? ` (restored ${res.created.length} missing template files)` : ''}`);
+    } else {
+      io.out(`vibegraph: initialized a new project at ${root} (${res.created.length} files${res.skipped.length ? `, ${res.skipped.length} existing files kept` : ''})`);
+    }
+    if (res.gitInitialized) io.out('vibegraph: created a git repository for it');
+    if (res.commit) io.out(`vibegraph: committed ${res.commit.slice(0, 7)} "vibegraph: initialize project"`);
+    io.out(`Start it with:  vibegraph ${shellQuote(root)}`);
+    return EXIT_OK;
+  } catch (err) {
+    return reportError(err, io);
+  }
+}
+
+async function runList(opts: CliOptions, io: CliIO): Promise<number> {
+  const instances = await listInstances();
+  if (opts.json) {
+    io.out(JSON.stringify(instances, null, 2));
+    return EXIT_OK;
+  }
+  if (!instances.length) {
+    io.out('vibegraph: no running instances');
+    return EXIT_OK;
+  }
+  for (const i of instances) io.out(`${i.url}  pid ${i.pid}  ${i.root}`);
+  return EXIT_OK;
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+async function runStop(opts: CliOptions, io: CliIO): Promise<number> {
+  const root = canonicalRoot(opts.path);
+  const { running } = await detectRunningInstance(root);
+  if (!running) {
+    io.err(`vibegraph: not running for ${root}`);
+    return EXIT_ERROR;
+  }
+  try {
+    const res = await fetch(new URL('api/shutdown', running.url), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+      signal: AbortSignal.timeout(STOP_TIMEOUT_MS),
+    });
+    await res.body?.cancel();
+  } catch (err) {
+    io.err(`vibegraph: could not reach the server at ${running.url}: ${(err as Error).message}`);
+    return EXIT_ERROR;
+  }
+  const until = Date.now() + STOP_TIMEOUT_MS;
+  while (pidAlive(running.pid) && fs.existsSync(instanceFile(root))) {
+    if (Date.now() > until) {
+      io.err(`vibegraph: ${root} did not stop within ${STOP_TIMEOUT_MS / 1000} s (pid ${running.pid})`);
+      return EXIT_ERROR;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  io.out(`vibegraph: stopped ${root} (pid ${running.pid})`);
+  return EXIT_OK;
+}
+
+export interface SignalHandlerOptions {
+  /** First signal: stop gracefully. */
+  stop: (signal: NodeJS.Signals) => void;
+  /** A signal after the duplicate window: the user insists — exit now. */
+  force: (signal: NodeJS.Signals) => void;
+  /** Clock (tests). */
+  now?: () => number;
+  /** Signals this soon after the first are the same stop request (default DUPLICATE_SIGNAL_MS). */
+  duplicateWindowMs?: number;
+}
+
+/**
+ * The start command's SIGINT / SIGTERM / SIGHUP policy: the first signal stops gracefully; a signal within
+ * `duplicateWindowMs` of it is ignored (one Ctrl+C often arrives twice — the terminal signals the whole
+ * process group while a parent such as npm or scripts/dev.mjs forwards it); a later one forces exit 1.
+ */
+export function createSignalHandler(opts: SignalHandlerOptions): (signal: NodeJS.Signals) => void {
+  const now = opts.now ?? Date.now;
+  const windowMs = opts.duplicateWindowMs ?? DUPLICATE_SIGNAL_MS;
+  let firstAt: number | null = null;
+  return (signal) => {
+    if (firstAt === null) {
+      firstAt = now();
+      opts.stop(signal);
+    } else if (now() - firstAt > windowMs) {
+      opts.force(signal);
+    }
+  };
+}
+
+async function runStart(opts: CliOptions, io: CliIO): Promise<number> {
+  let server;
+  try {
+    server = await startServer({
+      root: opts.path,
+      port: opts.port,
+      host: opts.host,
+      explicitPort: opts.explicitPort,
+      uiDir: opts.uiDir,
+      name: opts.name,
+      description: opts.description,
+      allowOrigins: opts.allowOrigins,
+      log: io.err,
+    });
+  } catch (err) {
+    if (err instanceof AlreadyRunningError) {
+      io.err(err.message);
+      if (opts.open) openBrowser(err.url);
+      return EXIT_ALREADY_RUNNING;
+    }
+    return reportError(err, io);
+  }
+  const info = server.info();
+  io.out(`vibegraph ${VIBEGRAPH_VERSION} — project "${info.vg.name}" at ${server.root}`);
+  io.out(`vibegraph: listening on ${server.url}`);
+  io.out(server.socket ? `vibegraph: agent socket ${server.socket}` : 'vibegraph: agent socket unavailable — the agent client connects over TCP');
+  io.out(`Start your agent:  cd ${shellQuote(server.root)} && claude   then say: "Read AGENTS.md and strictly follow it."`);
+  if (server.initialized) io.out(`vibegraph: initialized a new project (${server.initialized.created.length} files${server.initialized.commit ? `, committed ${server.initialized.commit.slice(0, 7)}` : ''})`);
+  if (!server.uiDir) io.out('vibegraph: UI not built — run "npm run build" in the vibegraph checkout (the browser shows a placeholder page)');
+  if (opts.open) openBrowser(server.url);
+
+  const onSignal = createSignalHandler({
+    stop: (signal) => {
+      io.out(`vibegraph: stopping (${signal})…`);
+      void server.close();
+    },
+    force: (signal) => {
+      io.err(`vibegraph: ${signal} again — exiting immediately`);
+      process.exit(EXIT_ERROR);
+    },
+  });
+  const signals: NodeJS.Signals[] = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  for (const s of signals) process.on(s, onSignal);
+  await server.closed;
+  for (const s of signals) process.off(s, onSignal);
+  io.out('vibegraph: stopped');
+  return EXIT_OK;
+}
+
+const defaultIO: CliIO = {
+  out: (line) => process.stdout.write(`${line}\n`),
+  err: (line) => process.stderr.write(`${line}\n`),
+  isTTY: Boolean(process.stdout.isTTY),
+};
+
+/** Run one command; resolves with the exit code (for `start`: once the server stopped). */
+export async function main(argv: string[], io: CliIO = defaultIO): Promise<number> {
+  let opts: CliOptions;
+  try {
+    opts = parseCli(argv, process.env, io.isTTY);
+  } catch (err) {
+    if (!(err instanceof UsageError)) throw err;
+    io.err(`vibegraph: ${err.message}`);
+    io.err('Run "vibegraph --help" for usage.');
+    return EXIT_ERROR;
+  }
+  switch (opts.command) {
+    case 'version':
+      io.out(`vibegraph ${VIBEGRAPH_VERSION}`);
+      return EXIT_OK;
+    case 'help':
+      io.out(HELP);
+      return EXIT_OK;
+    case 'init':
+      return runInit(opts, io);
+    case 'list':
+      return runList(opts, io);
+    case 'stop':
+      return runStop(opts, io);
+    case 'start':
+      return runStart(opts, io);
+  }
+}
+
+/** Process entry: run main() and exit with its code (after stdout drained; forced after 2 s). */
+export async function run(argv: string[] = process.argv.slice(2)): Promise<void> {
+  const code = await main(argv).catch((err: unknown) => reportError(err, defaultIO));
+  process.exitCode = code;
+  setTimeout(() => process.exit(code), 2000).unref();
+}
+
+function isEntryPoint(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return fs.realpathSync(entry) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) void run();

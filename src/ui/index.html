@@ -3,7 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
     <title>vibegraph</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 7C12 7 10 17 18 17' fill='none' stroke='%238a7cf0' stroke-width='2' stroke-linecap='round'/%3E%3Crect x='2' y='4' width='7' height='6' rx='2' fill='%233794ff'/%3E%3Crect x='15' y='3' width='7' height='6' rx='2' fill='%238a7cf0'/%3E%3Crect x='15' y='14' width='7' height='6' rx='2' fill='%23c586c0'/%3E%3C/svg%3E"
+    />
+    <script>
+      // Paint the right background before React mounts (no white flash in dark mode).
+      try {
+        document.documentElement.style.background = localStorage.getItem('vibegraph.theme') === 'light' ? '#ffffff' : '#1f1f1f';
+      } catch (e) {
+        document.documentElement.style.background = '#1f1f1f';
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

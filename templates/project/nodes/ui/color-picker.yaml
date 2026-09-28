@@ -1,0 +1,28 @@
+description: Pick a colour; outputs a CSS colour string
+category: UI
+color: "#42a5f5"
+icon: palette
+function: |
+  Lets the user choose a colour for backgrounds, shapes, particles or shader tints, and shows the
+  chosen colour as a swatch with its hex code.
+approach: |
+  `<input type="color" class="vg-color">` in a `vg-field` with a caption and a hex readout. Emit
+  `color` on `input` (live while dragging in the picker). Incoming `value` accepts any CSS colour
+  (`#rgb`, `#rrggbb`, `rgb()`, named colours) or `{r,g,b}` with 0..1 channels; convert to `#rrggbb` for
+  the input (draw it to a 1×1 canvas or parse `rgb()` from `getComputedStyle` to normalise names).
+  Default: the colour named in the action, else the theme accent `#7c9cff`.
+deliverables: |
+  - `element`: the labelled colour input, emitted once at creation.
+  - `color`: a `#rrggbb` string, emitted at creation and on every change.
+preconditions: |
+  - `element` must be wired into the page (warning when unwired).
+  - Consumers expecting numbers (e.g. a shader uniform) must convert — graphics/shader accepts CSS
+    colour strings for vec3/vec4 uniforms.
+inputs:
+  - name: value
+    description: Sets the colour (CSS colour string or {r,g,b} with 0..1 channels)
+outputs:
+  - name: element
+    description: The labelled colour picker DOM element
+  - name: color
+    description: The chosen colour as "#rrggbb"

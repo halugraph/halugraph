@@ -1,0 +1,214 @@
+/**
+ * Local UI state that is not part of the project model: toasts + notification history, local dialogs
+ * (`showDialog`), dialogs hidden with "Later", the theme mode and which overlay (palette, quick open,
+ * shortcuts) is open. Framework-free entry points `notify()` and `showDialog()` can be called from
+ * anywhere (store actions, commands, components).
+ */
+import { create } from 'zustand';
+import type { DialogInputSpec, NotificationLevel } from '../../shared/types';
+
+export type ThemeMode = 'dark' | 'light';
+export const THEME_STORAGE_KEY = 'vibegraph.theme';
+export const MAX_VISIBLE_TOASTS = 5;
+export const MAX_NOTIFICATION_HISTORY = 200;
+/** `action` of a local dialog that was closed without choosing an action (Esc / backdrop). */
+export const DIALOG_DISMISSED = '';
+
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
+export interface ToastEntry {
+  id: string;
+  message: string;
+  level: NotificationLevel;
+  title?: string;
+  actions?: ToastAction[];
+  source: 'local' | 'agent' | 'server';
+  createdAt: string;
+}
+
+export interface DialogOptions {
+  title: string;
+  /** Markdown body. */
+  markdown: string;
+  /** Button labels; the last one is the primary action. Default ["OK"]. */
+  actions?: string[];
+  input?: DialogInputSpec | null;
+}
+
+export interface DialogResult {
+  action: string;
+  text?: string;
+}
+
+export interface LocalDialog {
+  id: string;
+  title: string;
+  markdown: string;
+  actions: string[];
+  input: DialogInputSpec | null;
+}
+
+export type Overlay = 'palette' | 'quickOpen' | 'shortcuts';
+
+export interface UiState {
+  themeMode: ThemeMode;
+  /** Visible toasts, oldest first (max MAX_VISIBLE_TOASTS). */
+  toasts: ToastEntry[];
+  /** Notification history, newest first. */
+  notifications: ToastEntry[];
+  unread: number;
+  /** ISO time of the last "Clear all" (older server notifications stay hidden). */
+  notificationsClearedAt: string | null;
+  /** Queue of local dialogs; the first one is shown. */
+  localDialogs: LocalDialog[];
+  /** Server dialog ids the user postponed with "Later". */
+  hiddenDialogs: string[];
+  overlay: Overlay | null;
+  /** Initial query for the overlay (e.g. ">" to open quick open in command mode). */
+  overlayQuery: string;
+
+  setThemeMode(mode: ThemeMode): void;
+  toggleTheme(): void;
+  dismissToast(id: string): void;
+  markNotificationsRead(): void;
+  clearNotifications(): void;
+  resolveLocalDialog(id: string, result: DialogResult): void;
+  hideDialog(id: string): void;
+  unhideDialogs(): void;
+  openOverlay(overlay: Overlay, query?: string): void;
+  closeOverlay(): void;
+}
+
+/** Read the persisted theme (dark when unset/invalid/unavailable). */
+export function readStoredTheme(): ThemeMode {
+  try {
+    const v = localStorage.getItem(THEME_STORAGE_KEY);
+    return v === 'light' ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+function storeTheme(mode: ThemeMode) {
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, mode);
+  } catch {
+    // storage unavailable (private mode, quota): the choice just isn't remembered
+  }
+}
+
+let counter = 0;
+const nextId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(++counter).toString(36)}`;
+
+/** Resolvers of pending showDialog promises (kept outside the store: functions aren't state). */
+const resolvers = new Map<string, (r: DialogResult) => void>();
+
+const initialState = () => ({
+  themeMode: readStoredTheme(),
+  toasts: [] as ToastEntry[],
+  notifications: [] as ToastEntry[],
+  unread: 0,
+  notificationsClearedAt: null as string | null,
+  localDialogs: [] as LocalDialog[],
+  hiddenDialogs: [] as string[],
+  overlay: null as Overlay | null,
+  overlayQuery: '',
+});
+
+export const useUi = create<UiState>()((set, get) => ({
+  ...initialState(),
+  setThemeMode(mode) {
+    storeTheme(mode);
+    set({ themeMode: mode });
+  },
+  toggleTheme() {
+    get().setThemeMode(get().themeMode === 'dark' ? 'light' : 'dark');
+  },
+  dismissToast(id) {
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+  },
+  markNotificationsRead() {
+    set({ unread: 0 });
+  },
+  clearNotifications() {
+    set({ notifications: [], unread: 0, notificationsClearedAt: new Date().toISOString() });
+  },
+  resolveLocalDialog(id, result) {
+    const resolve = resolvers.get(id);
+    if (!resolve) return;
+    resolvers.delete(id);
+    set((s) => ({ localDialogs: s.localDialogs.filter((d) => d.id !== id) }));
+    resolve(result);
+  },
+  hideDialog(id) {
+    set((s) => (s.hiddenDialogs.includes(id) ? s : { hiddenDialogs: [...s.hiddenDialogs, id] }));
+  },
+  unhideDialogs() {
+    set({ hiddenDialogs: [] });
+  },
+  openOverlay(overlay, query = '') {
+    set({ overlay, overlayQuery: query });
+  },
+  closeOverlay() {
+    set({ overlay: null, overlayQuery: '' });
+  },
+}));
+
+export interface NotifyOptions {
+  title?: string;
+  actions?: ToastAction[];
+  source?: ToastEntry['source'];
+  /** Stable id (e.g. a server notification id) — a second notify with the same id is ignored. */
+  id?: string;
+}
+
+/** Show a toast (auto-hides after 6 s unless it is an error) and add it to the bell history. Returns its id. */
+export function notify(message: string, level: NotificationLevel = 'info', opts: NotifyOptions = {}): string {
+  const id = opts.id ?? nextId('toast');
+  const s = useUi.getState();
+  if (opts.id && s.notifications.some((n) => n.id === opts.id)) return id;
+  const entry: ToastEntry = {
+    id,
+    message,
+    level,
+    source: opts.source ?? 'local',
+    createdAt: new Date().toISOString(),
+    ...(opts.title !== undefined ? { title: opts.title } : {}),
+    ...(opts.actions?.length ? { actions: opts.actions } : {}),
+  };
+  useUi.setState((st) => ({
+    toasts: [...st.toasts, entry].slice(-MAX_VISIBLE_TOASTS),
+    notifications: [entry, ...st.notifications].slice(0, MAX_NOTIFICATION_HISTORY),
+    unread: st.unread + 1,
+  }));
+  return id;
+}
+
+/**
+ * Show a local markdown dialog (same look as agent dialogs). Resolves with the chosen action and the
+ * text input (when the dialog has one). Closing without choosing resolves `{ action: DIALOG_DISMISSED }`.
+ */
+export function showDialog(opts: DialogOptions): Promise<DialogResult> {
+  const id = nextId('dialog');
+  const dialog: LocalDialog = {
+    id,
+    title: opts.title,
+    markdown: opts.markdown,
+    actions: opts.actions && opts.actions.length > 0 ? opts.actions : ['OK'],
+    input: opts.input ?? null,
+  };
+  return new Promise<DialogResult>((resolve) => {
+    resolvers.set(id, resolve);
+    useUi.setState((s) => ({ localDialogs: [...s.localDialogs, dialog] }));
+  });
+}
+
+/** Test helper: reset to the initial state (pending local dialogs are resolved as dismissed). */
+export function resetUiForTests(): void {
+  for (const r of resolvers.values()) r({ action: DIALOG_DISMISSED });
+  resolvers.clear();
+  useUi.setState(initialState());
+}

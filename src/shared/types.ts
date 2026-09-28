@@ -38,6 +38,8 @@ export interface Port {
   connection: string[];
   /** Optional free-form note about the port (kept on round-trip). */
   description?: string;
+  /** Unknown port keys (e.g. an agent's `type:` hint), preserved on round-trip. */
+  extra?: Record<string, unknown>;
 }
 
 export interface Position {
@@ -84,6 +86,8 @@ export interface GraphDoc {
 export interface PortSpec {
   name: string;
   description?: string;
+  /** Unknown port keys (e.g. `default: 440`), preserved on round-trip. */
+  extra?: Record<string, unknown>;
 }
 
 /**

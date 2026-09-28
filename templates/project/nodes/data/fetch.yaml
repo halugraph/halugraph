@@ -1,0 +1,32 @@
+description: Loads data from a URL (HTTP GET)
+category: Data
+color: "#26a69a"
+icon: cloud_download
+function: |
+  Fetches data from the web or from files bundled with the app — a JSON API, a text file, an image.
+approach: |
+  `fetch(url, { signal })` with an `AbortController` (abort the previous request when a new one
+  starts). Fetch when `url` arrives/changes and again on every `trigger` value (refresh).
+  Parse by Content-Type: JSON → object, `text/*` → string, anything else → Blob. Relative URLs
+  resolve against the app (bundled files). HTTP errors (status ≥ 400) and network/CORS failures emit
+  a readable message on `error` (as an event: `ctx.emit('error', msg, { replay: false })`) and
+  report via `ctx.error` once. Periodic refresh only when the action says so ("every 10 s").
+deliverables: |
+  - `response`: the parsed body, emitted per successful request.
+  - `error`: a human-readable error string per failure (event).
+  - No overlapping requests racing each other (last request wins).
+preconditions: |
+  - `url` must be wired or given in the action (error otherwise).
+  - Browsers enforce CORS: only APIs that send `Access-Control-Allow-Origin` work from the preview.
+    Never embed secrets/API keys in the app unless the user explicitly provides them for this purpose.
+  - `response` should be consumed (data/json, ui/label, ui/list…).
+inputs:
+  - name: url
+    description: URL to fetch (absolute or relative to the app)
+  - name: trigger
+    description: Any value re-fetches (refresh)
+outputs:
+  - name: response
+    description: Parsed body — object for JSON, string for text, Blob otherwise
+  - name: error
+    description: Error message when the request fails (event)

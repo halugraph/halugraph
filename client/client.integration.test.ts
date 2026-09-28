@@ -1,0 +1,375 @@
+/**
+ * python agent client ↔ REAL vibegraph server (spec §6, §9): a server started in-process on a fresh temp
+ * project, driven by the project's own `tools/cmd/vibegraph-client` (python3, over the unix socket) for
+ * EVERY client command, asserting the printed JSON and the server-side effects. UI actions go over TCP.
+ *
+ * Includes a scripted fake agent: the UI requests a compile → `wait` returns the compile event →
+ * `compile start` / `progress` → the test writes the build → `compile done` → /preview/latest/ serves it.
+ * Parallel-safe: temp project, temp VIBEGRAPH_HOME, ephemeral port, deterministic git environment.
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { startServer, type RunningServer } from '../src/server/server';
+
+const hasPython = spawnSync('python3', ['--version']).status === 0;
+
+interface ClientResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  /** Parsed stdout on success, parsed stderr on failure (null when not JSON). */
+  json: any;
+}
+
+const tmpDirs: string[] = [];
+const savedHome = process.env.VIBEGRAPH_HOME;
+let base: string;
+let root: string;
+let server: RunningServer;
+let gitEnv: NodeJS.ProcessEnv;
+
+function parse(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** Run the project's client (cwd = project root, like the agent). */
+function client(args: string[], opts: { cwd?: string; stdin?: string; timeoutMs?: number; clientRoot?: string } = {}): Promise<ClientResult> {
+  const r = opts.clientRoot ?? root;
+  return new Promise((resolve, reject) => {
+    const env: NodeJS.ProcessEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
+    delete env.VIBEGRAPH_ROOT;
+    const proc = spawn('python3', [path.join(r, 'tools', 'cmd', 'vibegraph-client'), ...args], { cwd: opts.cwd ?? r, env });
+    let stdout = '';
+    let stderr = '';
+    proc.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));
+    proc.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
+    if (opts.stdin !== undefined) proc.stdin.end(opts.stdin);
+    else proc.stdin.end();
+    const timer = setTimeout(() => {
+      proc.kill('SIGKILL');
+      reject(new Error(`client ${args.join(' ')} timed out; stderr: ${stderr}`));
+    }, opts.timeoutMs ?? 25_000);
+    proc.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr, json: parse(code === 0 ? stdout : stderr) });
+    });
+  });
+}
+
+async function ok(args: string[], opts: Parameters<typeof client>[1] = {}): Promise<any> {
+  const res = await client(args, opts);
+  expect(res.code, `${args.join(' ')} → ${res.stderr}`).toBe(0);
+  return res.json;
+}
+
+/** UI-side request over TCP. */
+async function ui(method: string, urlPath: string, body?: unknown): Promise<any> {
+  const res = await fetch(server.url + urlPath.replace(/^\//, ''), {
+    method,
+    headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  expect(res.status, `${method} ${urlPath} → ${text}`).toBeLessThan(300);
+  return parse(text) ?? text;
+}
+
+async function waitFor<T>(fn: () => T | undefined | Promise<T | undefined>, ms = 10_000): Promise<T> {
+  const until = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v !== undefined && v !== null && (v as unknown) !== false) return v;
+    if (Date.now() > until) throw new Error('waitFor timed out');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+describe.skipIf(!hasPython)('vibegraph-client ↔ real server (every command)', () => {
+  beforeAll(async () => {
+    base = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'vg-client-int-')));
+    tmpDirs.push(base);
+    process.env.VIBEGRAPH_HOME = path.join(base, 'home');
+    const cfg = path.join(base, 'gitconfig');
+    await fsp.writeFile(cfg, '');
+    gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: base, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
+    root = path.join(base, 'my synth ✨');
+    server = await startServer({ root, port: 0, uiDir: null, git: { env: gitEnv }, name: 'Client Test ✨' });
+  }, 30_000);
+
+  afterAll(async () => {
+    await server?.close();
+    if (savedHome === undefined) delete process.env.VIBEGRAPH_HOME;
+    else process.env.VIBEGRAPH_HOME = savedHome;
+    await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
+  });
+
+  // ---- connection & project ---------------------------------------------------
+
+  it('ping over the unix socket, info / project', async () => {
+    const ping = await ok(['ping']);
+    expect(ping).toMatchObject({ ok: true, url: server.url, root, via: 'unix' });
+    const info = await ok(['info']);
+    expect(info).toMatchObject({ root, url: server.url, socket: server.socket });
+    expect(info.vg.name).toBe('Client Test ✨');
+    expect((await ok(['project'])).root).toBe(root);
+  });
+
+  it('works from a subfolder of the project too', async () => {
+    const sub = path.join(root, 'agents', 'notes');
+    expect((await ok(['ping'], { cwd: sub })).root).toBe(root);
+  });
+
+  it('hello → project + instructions; the UI sees the agent connected with its name', async () => {
+    const out = await ok(['hello', '--name', 'Claude ✨']);
+    expect(out.project.root).toBe(root);
+    expect(out.instructions).toContain('tools/cmd/vibegraph-client wait');
+    expect(typeof out.pendingEvents).toBe('number');
+    const state = await ui('GET', '/api/state');
+    expect(state.agent).toMatchObject({ connected: true, name: 'Claude ✨' });
+  });
+
+  // ---- reading --------------------------------------------------------------------
+
+  it('graphs, nodes, graph, graph --resolved, node, validate, events', async () => {
+    expect((await ok(['graphs'])).graphs.map((g: any) => g.name)).toEqual(expect.arrayContaining(['main', 'examples/synth', 'examples/lib/voice']));
+    expect((await ok(['nodes'])).nodes.map((n: any) => n.name)).toEqual(expect.arrayContaining(['output', 'audio/dac', 'ui/slider']));
+    const graph = await ok(['graph', 'examples/synth']);
+    expect(graph).toMatchObject({ name: 'examples/synth', file: 'graphs/examples/synth.yml' });
+    expect(graph.text).toContain('nodes:');
+    const resolved = await ok(['graph', 'examples/poly-synth', '--resolved']);
+    expect(resolved.name).toBe('examples/poly-synth');
+    expect(resolved.dependencies).toContain('examples/lib/voice');
+    expect(resolved.subgraphs['examples/lib/voice']).toBeTruthy();
+    expect(resolved.nodes.every((n: any) => 'definition' in n)).toBe(true);
+    const node = await ok(['node', 'audio/dac']);
+    expect(node.nodeType.function).toBeTruthy();
+    const validate = await ok(['validate', '--graph', 'main']);
+    expect(validate.diagnostics.filter((d: any) => d.severity === 'error')).toEqual([]);
+    expect(Array.isArray((await ok(['validate'])).diagnostics)).toBe(true);
+    expect(Array.isArray((await ok(['events'])).events)).toBe(true);
+  });
+
+  it('request errors exit 2 with the server error and hint', async () => {
+    const missing = await client(['graph', 'does/not/exist']);
+    expect(missing.code).toBe(2);
+    expect(missing.json).toMatchObject({ status: 404 });
+    expect(missing.json.hint).toContain('main');
+    const invalid = await client(['node', '../escape']);
+    expect(invalid.code).toBe(2);
+    expect(invalid.json.status).toBe(400);
+  });
+
+  // ---- talking to the user -------------------------------------------------------
+
+  it('notify → toast in the UI state', async () => {
+    const out = await ok(['notify', 'Build', 'ready', '🎉', '--level', 'success', '--title', 'Compile']);
+    expect(out.notification).toMatchObject({ message: 'Build ready 🎉', level: 'success', title: 'Compile', source: 'agent' });
+    const state = await ui('GET', '/api/state');
+    expect(state.notifications.at(-1)).toMatchObject({ message: 'Build ready 🎉' });
+  });
+
+  it('status set / update / --clear', async () => {
+    expect((await ok(['status', 'build', 'Bundling…', '--progress', '0.5'])).status).toMatchObject({ key: 'build', text: 'Bundling…', state: 'busy', progress: 0.5 });
+    expect((await ok(['status', 'build', 'Done', '--state', 'done'])).status).toMatchObject({ state: 'done' });
+    let state = await ui('GET', '/api/state');
+    expect(state.statuses.filter((s: any) => s.key === 'build')).toHaveLength(1);
+    expect((await ok(['status', 'build', '--clear'])).removed).toBe(true);
+    state = await ui('GET', '/api/state');
+    expect(state.statuses.some((s: any) => s.key === 'build')).toBe(false);
+    expect((await ok(['status', 'never-set', '--clear'])).removed).toBe(false);
+  });
+
+  it('log → agent log', async () => {
+    const out = await ok(['log', 'reading', 'the graph', '--level', 'debug']);
+    expect(out.entry).toMatchObject({ text: 'reading the graph', level: 'debug', source: 'agent' });
+    expect((await ui('GET', '/api/state')).log.some((l: any) => l.text === 'reading the graph')).toBe(true);
+  });
+
+  it('error / errors list / errors clear [--compile]; port names resolve to indexes', async () => {
+    const out = await ok(['error', 'Title is empty', '--severity', 'warning', '--graph', 'main', '--node', 'app', '--port', 'title', '--code', 'empty-title', '--compile', 'c-one']);
+    expect(out.diagnostics[0]).toMatchObject({ message: 'Title is empty', severity: 'warning', code: 'empty-title', graph: 'main', node: 'app', port: { side: 'input', index: 1, name: 'title' }, source: 'agent', compileId: 'c-one' });
+    await ok(['error', 'Bad type file', '--node-type', 'audio/dac', '--file', 'nodes/audio/dac.yaml', '--line', '3', '--compile', 'c-two']);
+    await ok(['error', 'Third port', '--graph', 'main', '--node', 'app', '--port', '#2', '--side', 'input']);
+    let list = await ok(['errors', 'list']);
+    expect(list.diagnostics).toHaveLength(3);
+    expect(list.diagnostics[1]).toMatchObject({ nodeType: 'audio/dac', file: 'nodes/audio/dac.yaml', line: 3 });
+    expect(list.diagnostics[2].port).toEqual({ side: 'input', index: 2 });
+    expect((await ui('GET', '/api/state')).diagnostics).toHaveLength(3);
+    await ok(['errors', 'clear', '--compile', 'c-one']);
+    list = await ok(['errors', 'list']);
+    expect(list.diagnostics.map((d: any) => d.message)).toEqual(['Bad type file', 'Third port']);
+    await ok(['errors', 'clear']);
+    expect((await ok(['errors', 'list'])).diagnostics).toEqual([]);
+  });
+
+  // ---- dialogs ----------------------------------------------------------------------
+
+  it('ask blocks until the user answers in the UI (text input by default)', async () => {
+    const pending = client(['ask', 'Name', 'your synth', '--title', 'Naming', '--timeout', '20']);
+    const dialog = await waitFor(async () => (await ui('GET', '/api/state')).dialogs.find((d: any) => d.markdown === 'Name your synth'));
+    expect(dialog).toMatchObject({ title: 'Naming', actions: ['Submit'], input: {} });
+    await ui('POST', `/api/dialogs/${encodeURIComponent(dialog.id)}/answer`, { action: 'Submit', text: 'Wobble ✨' });
+    const res = await pending;
+    expect(res.code, res.stderr).toBe(0);
+    expect(res.json).toMatchObject({ status: 'answered', action: 'Submit', text: 'Wobble ✨', dialogId: dialog.id });
+  });
+
+  it('ask with choices; when it times out the answer later arrives via wait as an answer event', async () => {
+    const asked = await ok(['ask', 'Pick a colour', '--choice', 'Red', '--choice', 'Blue', '--timeout', '1']);
+    expect(asked.status).toBe('pending');
+    const dialog = (await ui('GET', '/api/state')).dialogs.find((d: any) => d.id === asked.dialogId);
+    expect(dialog.actions).toEqual(['Red', 'Blue']);
+    expect(dialog.input).toBeNull();
+    await ui('POST', `/api/dialogs/${encodeURIComponent(asked.dialogId)}/answer`, { action: 'Blue' });
+    const event = await ok(['wait', '--timeout', '5']);
+    expect(event).toMatchObject({ type: 'answer', dialogId: asked.dialogId, action: 'Blue', title: 'Question from the agent' });
+    expect(event.instructions).toContain('Blue');
+  });
+
+  it('dialog (--markdown, --file, --file -, --no-wait, --action, --input), dialog-wait, dialog-cancel', async () => {
+    const noWait = await ok(['dialog', '--title', 'Plan', '--markdown', '# Plan\n- one', '--no-wait']);
+    expect(noWait.dialog).toMatchObject({ title: 'Plan', markdown: '# Plan\n- one', actions: ['OK'], state: 'open' });
+    expect((await ok(['dialog-wait', noWait.dialog.id, '--timeout', '0'])).dialog.state).toBe('open');
+    expect((await ok(['dialog-cancel', noWait.dialog.id])).dialog.state).toBe('cancelled');
+    expect((await ok(['dialog-wait', noWait.dialog.id, '--timeout', '0'])).dialog.state).toBe('cancelled');
+
+    const file = path.join(base, 'details ✨.md');
+    await fsp.writeFile(file, '**from a file** ✨');
+    const fromFile = await ok(['dialog', '--title', 'File', '--file', file, '--action', 'Yes', '--action', 'No', '--input', '--no-wait']);
+    expect(fromFile.dialog).toMatchObject({ markdown: '**from a file** ✨', actions: ['Yes', 'No'], input: {} });
+    const fromStdin = await ok(['dialog', '--title', 'Stdin', '--file', '-', '--no-wait'], { stdin: 'piped markdown' });
+    expect(fromStdin.dialog.markdown).toBe('piped markdown');
+
+    // blocking dialog + blocking dialog-wait, both released by the answer
+    const blocking = client(['dialog', '--title', 'Confirm', '--markdown', 'Go?', '--action', 'Go', '--timeout', '20']);
+    const confirm = await waitFor(async () => (await ui('GET', '/api/state')).dialogs.find((d: any) => d.title === 'Confirm'));
+    const waiting = client(['dialog-wait', confirm.id, '--timeout', '20']);
+    await new Promise((r) => setTimeout(r, 300));
+    await ui('POST', `/api/dialogs/${encodeURIComponent(confirm.id)}/answer`, { action: 'Go' });
+    const [a, b] = await Promise.all([blocking, waiting]);
+    expect(a.json.dialog).toMatchObject({ state: 'answered', answer: { action: 'Go' } });
+    expect(b.json.dialog.state).toBe('answered');
+    // nothing was queued: both blocked calls received the answer
+    expect((await ok(['events'])).events.filter((e: any) => e.type === 'answer' && e.dialogId === confirm.id)).toEqual([]);
+    for (const d of [fromFile, fromStdin]) await ok(['dialog-cancel', d.dialog.id]);
+  });
+
+  it('dialog errors: unknown id → exit 2 (404)', async () => {
+    const res = await client(['dialog-wait', 'no-such-dialog', '--timeout', '0']);
+    expect(res.code).toBe(2);
+    expect(res.json.status).toBe(404);
+  });
+
+  // ---- events -------------------------------------------------------------------------
+
+  it('wait returns a timeout event when nothing happens', async () => {
+    const event = await ok(['wait', '--timeout', '1']);
+    expect(event.type).toBe('timeout');
+    expect(event.instructions).toContain('wait');
+  });
+
+  it('a UI message arrives at a blocked wait', async () => {
+    const pending = client(['wait', '--timeout', '20']);
+    await waitFor(async () => (await ui('GET', '/api/state')).agent.waiting || undefined);
+    await ui('POST', '/api/agent/message', { text: 'make it pink ✨', context: { graph: 'main', nodes: ['app'] } });
+    const res = await pending;
+    expect(res.code, res.stderr).toBe(0);
+    expect(res.json).toMatchObject({ type: 'message', text: 'make it pink ✨', context: { graph: 'main', nodes: ['app'] } });
+    expect(res.json.instructions).toContain('graphs/main.yml');
+  });
+
+  it('a wait killed mid-flight does not lose the event', async () => {
+    const env: NodeJS.ProcessEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
+    const proc = spawn('python3', [path.join(root, 'tools', 'cmd', 'vibegraph-client'), 'wait', '--timeout', '30'], { cwd: root, env });
+    await waitFor(async () => (await ui('GET', '/api/state')).agent.waiting || undefined);
+    proc.kill('SIGKILL');
+    await waitFor(async () => !(await ui('GET', '/api/state')).agent.waiting || undefined);
+    await ui('POST', '/api/agent/message', { text: 'still here?' });
+    expect((await ok(['events'])).events.map((e: any) => e.text)).toContain('still here?');
+    expect(await ok(['wait', '--timeout', '5'])).toMatchObject({ type: 'message', text: 'still here?' });
+  });
+
+  // ---- the scripted fake agent ---------------------------------------------------------
+
+  it('compile loop: UI compile → wait → start → progress → build → done → preview', async () => {
+    const requested = await ui('POST', '/api/compile', { graph: 'examples/hello-button' });
+    const id = requested.compile.id as string;
+    const event = await ok(['wait', '--timeout', '5']);
+    expect(event).toMatchObject({ type: 'compile', compileId: id, graph: 'examples/hello-button', previewUrl: `/preview/${id}/` });
+    expect(event.paths.build).toBe(`agents/compiles/build/${id}`);
+    expect(event.instructions).toContain(`compile start ${id}`);
+    expect(fs.existsSync(path.join(root, event.paths.input, 'graphs', 'examples', 'hello-button.yml'))).toBe(true);
+
+    const snapshot = await ok(['graph', event.graph, '--compile', id]);
+    expect(snapshot.name).toBe('examples/hello-button');
+    expect((await ok(['compile', 'start', id])).compile.state).toBe('running');
+    expect((await ui('GET', '/api/state')).statuses.find((s: any) => s.key === 'compile')).toMatchObject({ text: 'Compiling examples/hello-button…' });
+    const progress = await ok(['compile', 'progress', id, 'Generating', 'modules', '--progress', '0.5']);
+    expect(progress.compile.progress).toEqual({ text: 'Generating modules', value: 0.5 });
+
+    const early = await client(['compile', 'done', id]);
+    expect(early.code).toBe(2);
+    expect(early.json.status).toBe(400);
+    expect(early.json.hint).toContain(event.paths.build);
+
+    const build = path.join(root, event.paths.build);
+    await fsp.mkdir(path.join(build, 'assets'), { recursive: true });
+    await fsp.writeFile(path.join(build, 'index.html'), '<!doctype html><title>hello button ✨</title><script src="./assets/app.js"></script>');
+    await fsp.writeFile(path.join(build, 'assets', 'app.js'), 'document.title += "!"');
+    const done = await ok(['compile', 'done', id, '--summary', 'Built hello-button: 3 nodes']);
+    expect(done.compile).toMatchObject({ id, state: 'succeeded', previewUrl: `/preview/${id}/`, summary: 'Built hello-button: 3 nodes' });
+
+    const latest = await fetch(`${server.url}preview/latest/`);
+    expect(latest.status).toBe(200);
+    expect(await latest.text()).toContain('hello button ✨');
+    expect(await (await fetch(`${server.url}preview/latest/assets/app.js`)).text()).toContain('document.title');
+    const list = await ok(['compile', 'list']);
+    expect(list.compiles[0]).toMatchObject({ id, state: 'succeeded' });
+    const state = await ui('GET', '/api/state');
+    expect(state.statuses.some((s: any) => s.key === 'compile')).toBe(false);
+    expect(state.notifications.some((n: any) => n.level === 'success' && n.message.includes(`Build ${id} ready`))).toBe(true);
+  });
+
+  it('compile loop: failure and cancellation', async () => {
+    const failing = (await ui('POST', '/api/compile', {})).compile.id as string;
+    expect((await ok(['wait', '--timeout', '5'])).compileId).toBe(failing);
+    await ok(['compile', 'start', failing]);
+    expect((await ok(['compile', 'done', failing, '--failed', '--summary', 'no network'])).compile.state).toBe('failed');
+    expect((await ui('GET', '/api/state')).notifications.some((n: any) => n.level === 'error' && n.message.includes('no network'))).toBe(true);
+
+    const cancelled = (await ui('POST', '/api/compile', {})).compile.id as string;
+    expect((await ok(['wait', '--timeout', '5'])).compileId).toBe(cancelled);
+    await ok(['compile', 'start', cancelled]);
+    await ui('POST', '/api/compile/cancel', { id: cancelled });
+    expect((await ok(['events'])).events.map((e: any) => e.type)).toEqual(['cancel']);
+    const cancel = await ok(['wait', '--timeout', '5']);
+    expect(cancel).toMatchObject({ type: 'cancel', compileId: cancelled });
+    const refused = await client(['compile', 'progress', cancelled, 'still going']);
+    expect(refused.code).toBe(2);
+    expect(refused.json.status).toBe(409);
+  });
+
+  // ---- shutdown ------------------------------------------------------------------------
+
+  it('a blocked wait receives shutdown; afterwards the client reports "not running" (exit 3)', async () => {
+    const pending = client(['wait', '--timeout', '30']);
+    await waitFor(async () => (await ui('GET', '/api/state')).agent.waiting || undefined);
+    await server.close();
+    const res = await pending;
+    expect(res.code, res.stderr).toBe(0);
+    expect(res.json.type).toBe('shutdown');
+    expect(res.json.instructions).toMatch(/do not call wait/i);
+    const after = await client(['ping']);
+    expect(after.code).toBe(3);
+    expect(after.json.hint).toContain('vibegraph');
+    const hello = await client(['hello']);
+    expect(hello.code).toBe(3);
+  });
+});

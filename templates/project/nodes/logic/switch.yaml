@@ -1,0 +1,33 @@
+description: Chooses one of three inputs to pass on
+category: Logic
+color: "#c0ca33"
+icon: alt_route
+function: |
+  A selector: routes `a`, `b` or `c` to the output depending on `index` — switch between scenes,
+  sound sources, colour palettes.
+approach: |
+  `index`: 0/1/2, "a"/"b"/"c", or a boolean (false → a, true → b); default 0. Remember the latest
+  value of every input. Emit when the SELECTED input receives a value, and when `index` changes (emit
+  the newly selected input's latest value if it has one).
+  If the inputs carry AudioNodes, build an audio crossfader instead: one GainNode per input into a
+  summing GainNode (emitted once), switching with 20 ms ramps.
+  If they carry DOM elements, emit the selected element (consumers re-render).
+deliverables: |
+  - `value`: the selected input's value, emitted on selection changes and on new values of the
+    selected input.
+preconditions: |
+  - `index` must be wired (otherwise it always passes `a` — info), and at least two of a/b/c should be
+    wired (warning otherwise).
+  - The inputs should carry the same kind of data (mixing audio with numbers is a mismatch).
+inputs:
+  - name: index
+    description: Which input to pass — 0/1/2, a/b/c, or false/true
+  - name: a
+    description: Passed on when index is 0 or "a"
+  - name: b
+    description: Passed on when index is 1 or "b"
+  - name: c
+    description: Passed on when index is 2 or "c"
+outputs:
+  - name: value
+    description: The selected input's value

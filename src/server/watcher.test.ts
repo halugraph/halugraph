@@ -1,0 +1,284 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { FileChange } from '../shared/types';
+import { ProjectStore } from './store';
+import { classifyProjectPath, mergeChange, pollingFilesystem, watchProject, type ProjectWatcher } from './watcher';
+
+const tmpDirs: string[] = [];
+const watchers: ProjectWatcher[] = [];
+async function tmp(prefix = 'vg-watch-'): Promise<string> {
+  const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
+  tmpDirs.push(dir);
+  return dir;
+}
+afterAll(async () => {
+  await Promise.all(watchers.map((w) => w.close()));
+  await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
+});
+
+async function put(root: string, rel: string, content: string): Promise<void> {
+  await fsp.mkdir(path.dirname(path.join(root, rel)), { recursive: true });
+  await fsp.writeFile(path.join(root, rel), content);
+}
+
+/** Poll until `predicate` holds (generous timeout; no fixed sleeps). */
+async function waitFor(predicate: () => boolean, what: string, timeoutMs = 8000): Promise<void> {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+interface Harness {
+  root: string;
+  store: ProjectStore;
+  batches: FileChange[][];
+  all: () => FileChange[];
+  has: (c: FileChange) => boolean;
+  /** Write a sentinel graph externally and wait for its event: everything before it has been delivered. */
+  barrier: () => Promise<void>;
+  watcher: ProjectWatcher;
+}
+
+let sentinelCounter = 0;
+
+async function harness(debounceMs = 60): Promise<Harness> {
+  const root = await tmp('vg watch proj ü-');
+  await put(root, '.vg', 'name: x\nmain: main\n');
+  await put(root, 'graphs/main.yml', 'description: main\nnodes: []\n');
+  await put(root, 'nodes/a/b.yaml', 'function: f\n');
+  await put(root, 'agents/notes/x.md', 'x');
+  const store = new ProjectStore(root);
+  const batches: FileChange[][] = [];
+  const watcher = watchProject(root, store, (changes) => batches.push(changes), { debounceMs });
+  watchers.push(watcher);
+  await watcher.ready;
+  const all = () => batches.flat();
+  const has = (c: FileChange) => all().some((x) => x.kind === c.kind && x.name === c.name && x.event === c.event);
+  const barrier = async () => {
+    const name = `zz-sentinel-${++sentinelCounter}`;
+    await put(root, `graphs/${name}.yml`, `description: ${name}\n`);
+    await waitFor(() => has({ kind: 'graph', name, event: 'add' }), `sentinel ${name}`);
+  };
+  return { root, store, batches, all, has, barrier, watcher };
+}
+
+describe('classifyProjectPath', () => {
+  const root = path.join(os.tmpdir(), 'r o');
+  it.each([
+    ['.vg', { kind: 'project', name: '' }],
+    ['graphs/main.yml', { kind: 'graph', name: 'main' }],
+    ['graphs/a/b/c.yaml', { kind: 'graph', name: 'a/b/c' }],
+    ['nodes/audio/dac.yaml', { kind: 'node', name: 'audio/dac' }],
+    ['nodes/x.yml', { kind: 'node', name: 'x' }],
+    ['graphs/README.md', null],
+    ['graphs/.hidden.yml', null],
+    ['graphs/.dir/x.yml', null],
+    ['graphs/.main.yml.1.a.tmp', null],
+    ['graphs/main.yml~', null],
+    ['graphs/bad name.yml', null],
+    ['graphs', null],
+    ['agents/x.yml', null],
+    ['main.yml', null],
+    ['.vg.tmp', null],
+    ['../graphs/x.yml', null],
+  ])('%j → %j', (rel, expected) => {
+    expect(classifyProjectPath(root, path.join(root, rel))).toEqual(expected);
+  });
+});
+
+describe('mergeChange', () => {
+  const c = (event: FileChange['event']): FileChange => ({ kind: 'graph', name: 'g', event });
+  it.each([
+    ['add', 'change', 'add'],
+    ['add', 'unlink', null],
+    ['unlink', 'add', 'change'],
+    ['unlink', 'change', 'change'],
+    ['change', 'unlink', 'unlink'],
+    ['change', 'change', 'change'],
+    ['change', 'add', 'change'],
+    ['add', 'add', 'add'],
+    ['unlink', 'unlink', 'unlink'],
+  ] as const)('%s then %s → %s', (a, b, out) => {
+    expect(mergeChange(c(a), c(b))).toEqual(out === null ? null : c(out));
+  });
+});
+
+describe('pollingFilesystem', () => {
+  const MOUNTS = [
+    '/dev/sdd / ext4 rw,relatime 0 0',
+    'C:\\134 /mnt/c 9p rw,noatime,aname=drvfs;path=C:\\ 0 0',
+    '/dev/sde /mnt/c/inner ext4 rw 0 0',
+    '//nas/share /mnt/my\\040share cifs rw 0 0',
+    'server:/export /srv/nfs nfs4 rw 0 0',
+    'none /mnt/wsl tmpfs rw 0 0',
+  ].join('\n');
+
+  it.each([
+    ['/mnt/c/Users/artist/my synth', '9p'],
+    ['/mnt/c', '9p'],
+    ['/mnt/c/inner/proj', null], // the longest mount point wins
+    ['/mnt/cc/proj', null], // prefix must end at a path boundary
+    ['/mnt/my share/proj', 'cifs'], // octal escapes in /proc/mounts
+    ['/srv/nfs/p', 'nfs4'],
+    ['/home/artist/proj', null],
+    ['/mnt/wsl/x', null],
+  ])('%j → %j', (root, fsType) => {
+    expect(pollingFilesystem(root, MOUNTS)).toBe(fsType);
+  });
+
+  it('is null without a mount table (other platforms, unreadable /proc)', () => {
+    expect(pollingFilesystem('/mnt/c/x', '')).toBeNull();
+    expect(pollingFilesystem('/mnt/c/x', 'garbage\n\n  \n')).toBeNull();
+  });
+});
+
+describe('watchProject', () => {
+  it('reports external adds, changes and deletes of graphs, node types and .vg', async () => {
+    const h = await harness();
+    await put(h.root, 'graphs/new/deep.yml', 'description: d\n');
+    await waitFor(() => h.has({ kind: 'graph', name: 'new/deep', event: 'add' }), 'add');
+    await put(h.root, 'graphs/main.yml', 'description: changed\nnodes: []\n');
+    await waitFor(() => h.has({ kind: 'graph', name: 'main', event: 'change' }), 'change');
+    await fsp.rm(path.join(h.root, 'graphs', 'new', 'deep.yml'));
+    await waitFor(() => h.has({ kind: 'graph', name: 'new/deep', event: 'unlink' }), 'unlink');
+    await put(h.root, 'nodes/a/b.yaml', 'function: g\n');
+    await waitFor(() => h.has({ kind: 'node', name: 'a/b', event: 'change' }), 'node change');
+    await put(h.root, '.vg', 'name: y\nmain: main\n');
+    await waitFor(() => h.has({ kind: 'project', name: '', event: 'change' }), '.vg change');
+  });
+
+  it('suppresses the echo of the store’s own writes and deletes', async () => {
+    const h = await harness();
+    await h.store.writeGraph('own', { description: 'mine', nodes: [] });
+    await h.store.writeGraph('main', { description: 'mine too', nodes: [] });
+    await h.store.writeNode('own/type', { function: 'f', approach: '', deliverables: '', preconditions: '' });
+    await h.store.writeVg({ vibegraph: '0.1.0', name: 'n', description: '', main: 'main' });
+    await h.store.deleteNode('a/b');
+    await h.barrier();
+    expect(h.all().filter((c) => !c.name.startsWith('zz-sentinel'))).toEqual([]);
+  });
+
+  it('still reports an external edit right after an own write', async () => {
+    const h = await harness();
+    await h.store.writeGraph('main', { description: 'server', nodes: [] });
+    await put(h.root, 'graphs/main.yml', 'description: external\nnodes: []\n');
+    await waitFor(() => h.has({ kind: 'graph', name: 'main', event: 'change' }), 'external change');
+  });
+
+  it("reports an external edit that lands inside chokidar's 50 ms change throttle after an own write", async () => {
+    // chokidar drops further 'change' events of a path for 50 ms after one; when that one was our own
+    // (suppressed) write, the external edit right after it must still be reported
+    for (const delay of [15, 30]) {
+      const h = await harness();
+      await h.store.writeGraph('main', { description: `server ${delay}`, nodes: [] });
+      await new Promise((r) => setTimeout(r, delay));
+      await put(h.root, 'graphs/main.yml', `description: external ${delay}\nnodes: []\n`);
+      await waitFor(() => h.has({ kind: 'graph', name: 'main', event: 'change' }), `external change after ${delay} ms`);
+    }
+  });
+
+  it('a suppressed own write is not reported later by the re-check', async () => {
+    const h = await harness();
+    await h.store.writeGraph('main', { description: 'only the server', nodes: [] });
+    await new Promise((r) => setTimeout(r, 150));
+    await h.barrier();
+    expect(h.all().filter((c) => c.name === 'main')).toEqual([]);
+  });
+
+  it('ignores dotfiles, temp files, other extensions, invalid names and other folders', async () => {
+    const h = await harness();
+    await put(h.root, 'graphs/.hidden.yml', 'x');
+    await put(h.root, 'graphs/.main.yml.123.abc.tmp', 'x');
+    await put(h.root, 'graphs/main.yml~', 'x');
+    await put(h.root, 'graphs/notes.md', 'x');
+    await put(h.root, 'graphs/bad name.yml', 'x');
+    await put(h.root, 'agents/notes/x.md', 'changed');
+    await put(h.root, 'agents/some.yml', 'x');
+    await put(h.root, 'README.md', 'x');
+    await h.barrier();
+    expect(h.all().filter((c) => !c.name.startsWith('zz-sentinel'))).toEqual([]);
+  });
+
+  it('coalesces a burst of writes to one file into one change', async () => {
+    const h = await harness(150);
+    for (let i = 0; i < 6; i++) await fsp.writeFile(path.join(h.root, 'graphs', 'main.yml'), `description: v${i}\n`);
+    await waitFor(() => h.has({ kind: 'graph', name: 'main', event: 'change' }), 'burst');
+    await h.barrier();
+    expect(h.all().filter((c) => c.name === 'main')).toEqual([{ kind: 'graph', name: 'main', event: 'change' }]);
+  });
+
+  it('reports create-then-modify within the window as a single add', async () => {
+    const h = await harness(150);
+    await put(h.root, 'graphs/fresh.yml', 'description: 1\n');
+    await fsp.writeFile(path.join(h.root, 'graphs', 'fresh.yml'), 'description: 2\n');
+    await waitFor(() => h.has({ kind: 'graph', name: 'fresh', event: 'add' }), 'fresh add');
+    await h.barrier();
+    expect(h.all().filter((c) => c.name === 'fresh')).toEqual([{ kind: 'graph', name: 'fresh', event: 'add' }]);
+  });
+
+  it('reports deleting one of two duplicate files as a change, not an unlink', async () => {
+    const h = await harness();
+    await put(h.root, 'graphs/main.yaml', 'description: dup\n');
+    await waitFor(() => h.has({ kind: 'graph', name: 'main', event: 'add' }) || h.has({ kind: 'graph', name: 'main', event: 'change' }), 'dup add');
+    h.batches.length = 0;
+    await fsp.rm(path.join(h.root, 'graphs', 'main.yaml'));
+    await waitFor(() => h.has({ kind: 'graph', name: 'main', event: 'change' }), 'dup removal');
+    expect(h.has({ kind: 'graph', name: 'main', event: 'unlink' })).toBe(false);
+  });
+
+  it('keeps working when graphs/ is removed and re-created', async () => {
+    const h = await harness();
+    await fsp.rm(path.join(h.root, 'graphs'), { recursive: true, force: true });
+    await waitFor(() => h.has({ kind: 'graph', name: 'main', event: 'unlink' }), 'unlink on folder removal');
+    await put(h.root, 'graphs/reborn.yml', 'description: r\n');
+    await waitFor(() => h.has({ kind: 'graph', name: 'reborn', event: 'add' }), 'add after re-create');
+  });
+
+  it('watches a project whose folders do not exist yet', async () => {
+    const root = await tmp();
+    const store = new ProjectStore(root);
+    const batches: FileChange[][] = [];
+    const w = watchProject(root, store, (c) => batches.push(c), { debounceMs: 30 });
+    watchers.push(w);
+    await w.ready;
+    await put(root, 'nodes/late.yaml', 'function: f\n');
+    await waitFor(() => batches.flat().some((c) => c.kind === 'node' && c.name === 'late'), 'late add');
+  });
+
+  it('stops delivering after close (idempotent)', async () => {
+    const h = await harness(30);
+    await h.watcher.close();
+    await h.watcher.close();
+    await put(h.root, 'graphs/after.yml', 'description: a\n');
+    // give a (closed) watcher ample opportunity to misbehave
+    await new Promise((r) => setTimeout(r, 400));
+    expect(h.all()).toEqual([]);
+  });
+
+  it('polling mode: reports external edits and still suppresses own writes', async () => {
+    const root = await tmp('vg watch poll ü-');
+    await put(root, 'graphs/main.yml', 'description: m\nnodes: []\n');
+    const store = new ProjectStore(root);
+    const batches: FileChange[][] = [];
+    const w = watchProject(root, store, (c) => batches.push(c), { debounceMs: 30, usePolling: true });
+    watchers.push(w);
+    await w.ready;
+    await store.writeGraph('own', { description: 'mine', nodes: [] });
+    await put(root, 'graphs/main.yml', 'description: external\nnodes: []\n');
+    await waitFor(() => batches.flat().some((c) => c.name === 'main' && c.event === 'change'), 'polled change');
+    await put(root, 'graphs/zz-poll-sentinel.yml', 'description: s\n');
+    await waitFor(() => batches.flat().some((c) => c.name === 'zz-poll-sentinel'), 'polled sentinel');
+    expect(batches.flat().some((c) => c.name === 'own')).toBe(false);
+  });
+
+  it('close before ready resolves ready', async () => {
+    const root = await tmp();
+    const w = watchProject(root, new ProjectStore(root), () => undefined);
+    await w.close();
+    await w.ready;
+  });
+});

@@ -1,0 +1,118 @@
+# AGENTS.md — working on src/server
+
+Read [`README.md`](README.md) in this folder first (what each module does), then the repo-level
+[`AGENTS.md`](../../AGENTS.md), [`docs/spec.md`](../../docs/spec.md) (§2, §5, §6, §8) and
+[`PROCESS.md`](PROCESS.md) here (working loop, test techniques, review checklist).
+
+## Hard rules
+
+1. **User input never becomes a path directly.** Graph / node type names go through
+   `assertEntityName` / `entityFile`; any other relative path through `safeJoin`; compile ids through
+   `isCompileId`. Never `path.join(root, req.query.name)`.
+2. **The store owns `graphs/`, `nodes/`, `.vg`.** Other modules read and write them through
+   `ProjectStore` (snapshots copy them read-only). Writes use `atomicWrite` and call
+   `recordOwnWrite(abs, content)` **before** writing (or `null` before deleting) so the watcher can
+   suppress the echo.
+3. **Git only through `Git`.** `execFile`, never a shell; commits only through `commitAll` (pathspec `.`
+   for `add`, and for `commit` / `log` only when the project is nested in a larger repository — a
+   pathspec commit fails during a merge; identity fallback; lock retry; per-root mutex). Don't add
+   `--no-verify` or signing overrides — the user's repository configuration wins. Test repository
+   *states* too (merge in progress, folder ignored by a parent repository, hooks), not just contents.
+4. **Errors that reach users are `StoreError(status, message, hint)`.** 400 bad input, 404 missing,
+   409 wrong state, 500 environment. The hint is an instruction a human or the agent can act on (name
+   the file, command or next step). Unexpected bugs may throw plain errors (→ 500).
+5. **Paths in API data are project-relative posix** (`graphs/synth/voice.yml`,
+   `agents/compiles/<id>/input`). Absolute paths only in `ProjectInfo.root`, `InstanceInfo`.
+6. **Contracts are shared.** Response shapes come from `src/shared/api.ts` / `types.ts`. Additive changes
+   only, and update `docs/spec.md` in the same change (ask the spec owner if you don't own it).
+7. **Returned state is a copy.** `CompileManager` never hands out its internal records; keep it that way
+   for anything that holds state.
+8. **Everything is parallel-safe.** No fixed global paths: temp dirs under `os.tmpdir()`,
+   `VIBEGRAPH_HOME` pointed at a temp dir, ports `0`, `GIT_CONFIG_GLOBAL` at a temp file. Library code
+   reads `process.env` at call time (never at import time).
+9. **No new dependencies** without a reason in the commit message. Available: express, ws, chokidar,
+   yaml (via src/shared), node built-ins.
+10. **Imports** are relative without extensions (`import { Git } from './git'`); src/shared stays pure —
+    never import server code from it.
+11. **Security is global.** Every request passes `securityGuard` (Host / Origin / JSON content type) and
+    the 10 MB JSON parser before any route. Never add CORS headers, never exempt a route, never accept
+    form posts. WebSocket upgrades go through `checkUpgrade`.
+12. **Validation lives in the core.** Routes in `http.ts` stay thin: parse the request with the helpers
+    (`bodyOf`, `queryParam`, `requiredQuery`, `requiredString`, `waitMs`) and let the store /
+    CompileManager / AgentBridge validate and throw StoreErrors with hints.
+13. **Long polls are cancellable.** Every blocking handler registers its waiter with `{ alive }`,
+    withdraws it on `res` `'close'` (`cancelOnClose`) and never writes to a dead response; an agent event
+    resolved into a dead connection is `requeue`d. An event must never be lost because a client died.
+14. **Agent-facing prose lives in `instructions.ts`.** Every event's `instructions` names the exact
+    `tools/cmd/vibegraph-client …` commands with concrete ids / paths and ends with the next step. Keep it
+    consistent with `templates/project/AGENTS.md` and `process/compile.md` (ask their owner).
+15. **Broadcasts are wired in one place.** Modules emit events (`'change'`, `'notification'`, `'files'`,
+    `'saved'`); only `server.ts` turns them into WebSocket messages. New ServerState fields go into
+    `bridge.getState()` / `buildServerState()` and must emit `'change'` when they change.
+16. **Listen first, then advertise.** instance.json and the registry are written only after both
+    listeners and the watcher are up (a second start probes the URL); `close()` removes them only when
+    they are still ours (pid **and** url).
+17. **A closed server leaves nothing running.** Every timer is cleared on close or `unref()`'d. Never
+    bound a wait with `Promise.race([p, sleep(ms)])` — the losing sleep keeps the process alive for `ms`
+    (it did: 10 s after every Ctrl+C, hidden by the CLI's 2 s force-exit); use `withTimeout` in
+    server.ts. `server.test.ts` checks that a child process exits on its own right after `close()`.
+18. **Security checks fail closed.** Decide "trusted" by positive evidence, never by something being
+    absent: `isUnixSocketRequest` looks at the listening server's address (a path), because a destroyed
+    TCP socket also has no `localPort`.
+19. **Signals come in bursts.** One Ctrl+C reaches the process group *and* is forwarded by parents (npm,
+    tsx, `scripts/dev.mjs`); only a signal more than `DUPLICATE_SIGNAL_MS` after the first may force an
+    exit (`createSignalHandler`). Test signal handling by signalling a whole process group.
+20. **Command lines for Windows are quoted by hand.** cmd.exe does not understand the `\"` escaping that
+    Node (win32) and WSL interop produce: spawn `cmd` with `windowsVerbatimArguments`, never pass `""`
+    through WSL interop, escape `& | < > ^` with `^` (`open.ts`).
+
+## How to…
+
+**…add a store operation.** Test first in `store.test.ts` (happy path, invalid names incl. traversal,
+missing entity, both extensions, events, echo bookkeeping). Validate everything before touching the
+disk; use `entityFile` / `existingEntityFiles`; emit `'files'` for direct operations (not inside
+`save`). Document it in the README table.
+
+**…add a compile state transition.** Extend the state table in the header of `compiles.ts` and the
+README, test every source state (including cancelled, finished, interrupted and *finishing* — a
+`done(succeeded)` still copying the build), persist via `commitChange` (never write `compile.json`
+yourself). Anything that awaits between checking and changing a record must be guarded against
+concurrent `cancel` / `done` calls (see `finishing`).
+
+**…add a server diagnostic.** Use `serverDiagnostic(code, severity, file, message)` in `store.ts`
+(id `server:<code>:<file>`), document it in the store header + README table, and ask for a spec line.
+
+**…touch git behaviour.** Add a test with a real repository in `git.test.ts` using the deterministic
+`gitEnv()` helper — both with an identity in the temp global config and without one — and include the
+nested-repository case when pathspecs are involved.
+
+**…add an HTTP route.** Add the row to the spec §5.4 table (ask the spec owner) and the type to
+`src/shared/api.ts` when the UI or client uses it. Test first in `http.test.ts` against the real temp
+project: happy path, every 400 (missing / repeated / invalid parameters, non-object body), 404 / 409, the
+side effects (files, git, bridge state) — then implement in `apiRouter`. Document additive response
+shapes in the README table.
+
+**…add an agent event type.** Extend `AgentEventType` in `src/shared/types.ts` (spec owner), write its
+instruction builder + tests in `instructions.ts`, queue it with `bridge.enqueue(...)` from the route that
+produces it, add a row to spec §6.2 and the `templates/project/AGENTS.md` event table (their owners), and
+cover it in `client/client.integration.test.ts` (the agent receives it through `wait`).
+
+**…change the compile pipeline.** State transitions belong in `compiles.ts` (see above); what the user
+sees (`compile` status, notifications, events) belongs in the compile routes of `http.ts` — keep
+`syncCompileStatus()` the single place that decides the `compile` status.
+
+**…add a CLI option or command.** `parseCli` (tests in `cli.test.ts` › parseCli), the `HELP` text, the
+README table and spec §5.1. Anything that starts a server needs a spawned-process test (exit codes and
+printed lines are part of the contract — the e2e fixture parses `listening on <url>`).
+
+**…touch startup or shutdown.** Test with real processes / servers in `server.test.ts` or `cli.test.ts`:
+instance files created and removed, the socket reachable via `http.request({ socketPath })`, a second
+start → AlreadyRunningError / exit 3, stale takeover, shutdown under 3 s with a blocked wait, the
+process exiting on its own after `close()` (no leaked handle), and a doubled signal (SIGINT + SIGTERM at
+once) still cleaning up.
+
+## Process (TDD)
+
+See [`PROCESS.md`](PROCESS.md). In short: red → green → mutation check → refactor; run only this area
+(`npx vitest run src/server client`, ≈ 30 s) and the typecheck grep; done means tests green, typecheck clean,
+README / AGENTS updated, spec / CHANGELOG lines handed to the coordinator.

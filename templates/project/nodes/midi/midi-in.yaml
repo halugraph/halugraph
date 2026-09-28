@@ -1,0 +1,35 @@
+description: Receives notes and controllers from MIDI devices
+category: MIDI
+color: "#ef5350"
+icon: input
+function: |
+  Plays the app from a hardware MIDI keyboard or controller: notes, velocities and knob/fader moves.
+approach: |
+  Web MIDI: `navigator.requestMIDIAccess()`; listen on all inputs, or only those whose name contains
+  `device` (case-insensitive) when given. Re-bind on `statechange` (hot-plug). Channel filter from the
+  action (default all channels).
+  - Note on (0x9n, velocity > 0): emit `note` (0–127), `velocity` (0..1 = v / 127), then `gate` true.
+  - Note off (0x8n, or 0x9n with velocity 0): emit `gate` false when no other note is held (monophonic
+    gate, last-note priority: re-emit `note` of a still-held key).
+  - Control change (0xBn): emit `cc` as `{ controller, value, channel }` with value 0..1. When the
+    action names one controller ("mod wheel", "CC 74"), emit only its value as a plain number.
+  Unsupported (e.g. Safari) or permission denied: a `vg-message` in the page and `ctx.error`.
+deliverables: |
+  - `note`, `velocity`, `gate` as with ui/keyboard (so they are interchangeable).
+  - `cc`: controller changes as described.
+preconditions: |
+  - Web MIDI requires permission (the preview iframe allows `midi`) and a Chromium-based browser or
+    Firefox with the permission granted.
+  - At least one output should be wired (warning otherwise). Oscillators need `mtof(note)`.
+inputs:
+  - name: device
+    description: Part of the MIDI input name to listen to (default all)
+outputs:
+  - name: note
+    description: MIDI note number
+  - name: velocity
+    description: Note velocity 0..1
+  - name: cc
+    description: Controller change { controller, value 0..1, channel }
+  - name: gate
+    description: Boolean, true while a note is held

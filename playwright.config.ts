@@ -5,6 +5,8 @@ import { defineConfig, devices } from '@playwright/test';
 // so files run fully in parallel.
 export default defineConfig({
   testDir: 'e2e',
+  // builds the UI once per run into a temp dir (see e2e/global-setup.ts)
+  globalSetup: './e2e/global-setup.ts',
   fullyParallel: true,
   workers: process.env.CI ? 2 : 6,
   timeout: 60_000,

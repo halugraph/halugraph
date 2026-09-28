@@ -1,0 +1,30 @@
+description: Remembers a value across page reloads
+category: Data
+color: "#26a69a"
+icon: save
+function: |
+  Persists a value in the browser (high score, last settings, a drawing) so it survives reloads, and
+  sends the stored value on start.
+approach: |
+  Use `ctx.app.storage` (namespaced localStorage with an in-memory fallback — never raw localStorage:
+  the preview shares its origin with the vibegraph UI).
+  - Key: the `key` input, else from the action, else the node id.
+  - At creation: emit the stored value (or the default from the action when nothing is stored yet).
+  - `value`: store it (JSON-serialisable values only; debounce ~250 ms for fast streams such as
+    slider drags) and emit it.
+  - `key` changes: load and emit the value stored under the new key.
+deliverables: |
+  - `value`: the current value, emitted at creation and after every change.
+  - Values restored after a reload of the preview.
+preconditions: |
+  - `value` input should be wired (otherwise it is a read-only constant).
+  - Non-serialisable values (DOM elements, AudioNodes, Blobs) cannot be stored — report a type
+    mismatch.
+inputs:
+  - name: value
+    description: Value to store (JSON-serialisable)
+  - name: key
+    description: Storage key (default the node id)
+outputs:
+  - name: value
+    description: The stored value (on start and after each change)

@@ -1,0 +1,96 @@
+description: Open a photo, give it a duotone look and compare before and after
+nodes:
+  - id: about
+    type: comment
+    action: |
+      Image filter — file → image → image-filter → image. The slider sets the effect strength. Both pictures are wired into the App so you see before and after.
+    position: { x: 40, y: 40 }
+    size: { width: 500, height: 140 }
+    inputs: []
+    outputs: []
+  - id: file
+    type: data/file
+    action: Drop zone “Drop a photo here or click to choose”; images only
+    position: { x: 40, y: 220 }
+    inputs:
+      - name: accept
+        connection: ""
+      - name: url
+        connection: ""
+    outputs:
+      - name: element
+        connection: app.content
+      - name: content
+        connection: original.source
+      - name: name
+        connection: ""
+      - name: type
+        connection: ""
+  - id: amount
+    type: ui/slider
+    action: "Effect strength: shows 0–100 %, outputs 0..1, starts at 0.6"
+    position: { x: 40, y: 460 }
+    inputs:
+      - name: min
+        connection: ""
+      - name: max
+        connection: ""
+      - name: value
+        connection: ""
+    outputs:
+      - name: element
+        connection: app.content
+      - name: value
+        connection: fx.amount
+  - id: original
+    type: media/image
+    action: Show the original photo, captioned “Before”
+    position: { x: 300, y: 220 }
+    inputs:
+      - name: source
+        connection: file.content
+    outputs:
+      - name: image
+        connection: fx.image
+      - name: element
+        connection: app.content
+  - id: fx
+    type: graphics/image-filter
+    action: "Dreamy duotone: shadows become deep blue, highlights warm pink; amount blends from the original to the full effect"
+    position: { x: 560, y: 300 }
+    inputs:
+      - name: image
+        connection: original.image
+      - name: amount
+        connection: amount.value
+    outputs:
+      - name: image
+        connection: result.source
+  - id: result
+    type: media/image
+    action: Show the filtered photo, captioned “After”
+    position: { x: 820, y: 300 }
+    inputs:
+      - name: source
+        connection: fx.image
+    outputs:
+      - name: image
+        connection: ""
+      - name: element
+        connection: app.content
+  - id: app
+    type: output
+    action: "Photo filter page titled “Duotone”: the drop zone and the slider on top, then Before and After side by side (stacked on phones)"
+    position: { x: 1080, y: 300 }
+    inputs:
+      - name: content
+        connection:
+          - file.element
+          - amount.element
+          - original.element
+          - result.element
+      - name: title
+        connection: ""
+      - name: style
+        connection: ""
+    outputs: []

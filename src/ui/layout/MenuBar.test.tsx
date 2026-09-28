@@ -1,0 +1,175 @@
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { ThemeProvider } from '@mui/material/styles';
+import { registerBuiltinCommands } from '../commands/builtin';
+import { __resetCommandsForTests } from '../commands/registry';
+import { useStore } from '../state/store';
+import { notify, resetUiForTests, useUi } from '../state/ui';
+import { workbench } from '../state/workbench';
+import { makeCompile, makeGraph, makeServerState, makeVg } from '../test/fixtures';
+import { createAppTheme } from '../theme';
+import { MenuBar } from './MenuBar';
+
+const initial = useStore.getState();
+let unregister: () => void;
+
+const renderBar = () =>
+  render(
+    <ThemeProvider theme={createAppTheme('dark')}>
+      <MenuBar />
+    </ThemeProvider>,
+  );
+
+beforeEach(() => {
+  __resetCommandsForTests();
+  resetUiForTests();
+  useStore.setState(initial, true);
+  useStore.setState({ vg: makeVg({ name: 'Space Synth' }), server: makeServerState(), ready: true });
+  unregister = registerBuiltinCommands();
+});
+afterEach(() => {
+  unregister();
+  vi.restoreAllMocks();
+});
+
+describe('MenuBar', () => {
+  it('shows the logo, project name and the five menus', () => {
+    renderBar();
+    const bar = document.querySelector('[data-tour="menubar"]') as HTMLElement;
+    expect(bar).not.toBeNull();
+    expect(within(bar).getByText('vibegraph')).toBeInTheDocument();
+    expect(within(bar).getByText('Space Synth')).toBeInTheDocument();
+    for (const m of ['File', 'Edit', 'View', 'Run', 'Help']) expect(screen.getByRole('button', { name: m })).toBeInTheDocument();
+  });
+
+  it('opens a menu with command titles and shortcuts, and runs the clicked item', async () => {
+    const user = userEvent.setup();
+    const save = vi.fn(async () => ({ commit: null, message: '', written: [], deleted: [] }));
+    useStore.setState({ save });
+    renderBar();
+    await user.click(screen.getByRole('button', { name: 'File' }));
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).getByText('New graph…')).toBeInTheDocument();
+    expect(within(menu).getByText('Save with message…')).toBeInTheDocument();
+    const saveItem = within(menu).getByRole('menuitem', { name: /^Save\s*Ctrl\+S$/ });
+    expect(saveItem).toHaveTextContent('Ctrl+S');
+    await user.click(saveItem);
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('disabled commands are disabled menu items', async () => {
+    const user = userEvent.setup();
+    renderBar();
+    await user.click(screen.getByRole('button', { name: 'Run' }));
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).getByRole('menuitem', { name: /Cancel compile/ })).toHaveAttribute('aria-disabled', 'true');
+    expect(within(menu).getByRole('menuitem', { name: /^Compile\s*F5$/ })).not.toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('View menu lists every panel plus reset layout and theme toggle', async () => {
+    const user = userEvent.setup();
+    const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+    renderBar();
+    await user.click(screen.getByRole('button', { name: 'View' }));
+    const menu = await screen.findByRole('menu');
+    for (const t of ['Explorer', 'Library', 'Inspector', 'Preview', 'Problems', 'Agent', 'Compiles', 'History', 'Welcome', 'Reset layout']) {
+      expect(within(menu).getByRole('menuitem', { name: new RegExp(`^${t}`) })).toBeInTheDocument();
+    }
+    await user.click(within(menu).getByRole('menuitem', { name: /^Problems/ }));
+    await waitFor(() => expect(showPanel).toHaveBeenCalledWith('problems'));
+  });
+
+  it('Escape closes the menu; hovering another menu button switches menus', async () => {
+    const user = userEvent.setup();
+    renderBar();
+    await user.click(screen.getByRole('button', { name: 'File' }));
+    expect(await screen.findByRole('menu')).toBeInTheDocument();
+    await user.hover(screen.getByRole('button', { name: 'Help' }));
+    await waitFor(() => expect(within(screen.getByRole('menu')).getByText('About vibegraph')).toBeInTheDocument());
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  });
+
+  it('ArrowDown on a focused menu button opens its menu (keyboard users)', async () => {
+    const user = userEvent.setup();
+    renderBar();
+    screen.getByRole('button', { name: 'Edit' }).focus();
+    await user.keyboard('{ArrowDown}');
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).getByText('Command palette…')).toBeInTheDocument();
+    await waitFor(() => expect(menu.contains(document.activeElement)).toBe(true));
+  });
+
+  it('closing a menu with Escape returns focus to its button', async () => {
+    const user = userEvent.setup();
+    renderBar();
+    await user.click(screen.getByRole('button', { name: 'Run' }));
+    await screen.findByRole('menu');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Run' }));
+  });
+
+  it('save button shows a dirty indicator when there are unsaved changes', () => {
+    renderBar();
+    const btn = document.querySelector('[data-tour="save-button"]') as HTMLElement;
+    expect(within(btn).queryByLabelText('unsaved changes')).toBeNull();
+    act(() => {
+      useStore.getState().createGraph('fresh', makeGraph());
+    });
+    expect(within(btn).getByLabelText('unsaved changes')).toBeInTheDocument();
+  });
+
+  it('compile button shows a spinner while a compile is queued or running', () => {
+    renderBar();
+    const btn = document.querySelector('[data-tour="compile-button"]') as HTMLElement;
+    expect(btn).toHaveTextContent('Compile');
+    expect(within(btn).queryByRole('progressbar')).toBeNull();
+    act(() => useStore.setState({ server: makeServerState({ compiles: [makeCompile('c1', { state: 'queued' })] }) }));
+    expect(within(btn).getByRole('progressbar')).toBeInTheDocument();
+    expect(btn).toHaveTextContent(/Queued/);
+    act(() => useStore.setState({ server: makeServerState({ compiles: [makeCompile('c1', { state: 'running' })] }) }));
+    expect(btn).toHaveTextContent(/Compiling/);
+    act(() => useStore.setState({ server: makeServerState({ compiles: [makeCompile('c1', { state: 'succeeded' })] }) }));
+    expect(within(btn).queryByRole('progressbar')).toBeNull();
+  });
+
+  it('compile button reports the running compile even when newer ones are queued', () => {
+    useStore.setState({ server: makeServerState({ compiles: [makeCompile('c2', { state: 'queued' }), makeCompile('c1', { state: 'running' })] }) });
+    renderBar();
+    expect(document.querySelector('[data-tour="compile-button"]')).toHaveTextContent(/Compiling/);
+  });
+
+  it('compile button runs the compile command', async () => {
+    const user = userEvent.setup();
+    const compile = vi.fn(async () => makeCompile('c1'));
+    useStore.setState({ compile, server: makeServerState({ agent: { connected: true, waiting: true } }) });
+    renderBar();
+    await user.click(document.querySelector('[data-tour="compile-button"]') as HTMLElement);
+    await waitFor(() => expect(compile).toHaveBeenCalled());
+  });
+
+  it('agent chip reflects presence and opens the Agent panel', async () => {
+    const user = userEvent.setup();
+    const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+    renderBar();
+    expect(screen.getByTestId('agent-chip')).toHaveTextContent('No agent');
+    act(() => useStore.setState({ server: makeServerState({ agent: { connected: true, waiting: true } }) }));
+    expect(screen.getByTestId('agent-chip')).toHaveTextContent('Agent waiting');
+    act(() => useStore.setState({ server: makeServerState({ agent: { connected: true, waiting: false, name: 'claude' } }) }));
+    expect(screen.getByTestId('agent-chip')).toHaveTextContent('claude connected');
+    await user.click(screen.getByTestId('agent-chip'));
+    expect(showPanel).toHaveBeenCalledWith('agent');
+  });
+
+  it('has a notification bell with the unread count and a theme toggle', async () => {
+    const user = userEvent.setup();
+    renderBar();
+    act(() => void notify('hi'));
+    expect(screen.getByLabelText(/notifications/i)).toHaveTextContent('1');
+    const before = useUi.getState().themeMode;
+    await user.click(screen.getByLabelText(/theme/i));
+    expect(useUi.getState().themeMode).not.toBe(before);
+  });
+});

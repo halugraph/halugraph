@@ -1,0 +1,146 @@
+description: "Monophonic synth: play the on-screen keyboard, sweep the filter with a slider"
+nodes:
+  - id: about
+    type: comment
+    action: |
+      Tiny synth — keyboard → mtof → oscillator → filter → VCA → speakers.
+
+      The keyboard's gate drives the envelope, which opens the VCA (audio/gain). The slider sweeps the filter cutoff. Sound starts after the first click: browsers require a user gesture.
+    position: { x: 40, y: 40 }
+    size: { width: 500, height: 150 }
+    inputs: []
+    outputs: []
+  - id: kb
+    type: ui/keyboard
+    action: Two octaves starting at C3, playable with the mouse, touch or the computer keyboard (A W S E D …)
+    position: { x: 40, y: 240 }
+    inputs:
+      - name: octave
+        connection: ""
+    outputs:
+      - name: element
+        connection: app.content
+      - name: note
+        connection: mtof.a
+      - name: velocity
+        connection: ""
+      - name: gate
+        connection: env.gate
+  - id: cutoff
+    type: ui/slider
+    action: Filter cutoff, 100–8000 Hz, logarithmic, starts at 1200 Hz
+    position: { x: 40, y: 480 }
+    inputs:
+      - name: min
+        connection: ""
+      - name: max
+        connection: ""
+      - name: value
+        connection: ""
+    outputs:
+      - name: element
+        connection: app.content
+      - name: value
+        connection: filter.cutoff
+  - id: mtof
+    type: math/math
+    action: Convert the MIDI note number a into a frequency in Hz (mtof)
+    position: { x: 300, y: 240 }
+    inputs:
+      - name: a
+        connection: kb.note
+      - name: b
+        connection: ""
+      - name: c
+        connection: ""
+    outputs:
+      - name: result
+        connection: osc.frequency
+  - id: env
+    type: audio/envelope
+    action: "Plucky envelope: fast attack, 0.3 s decay, sustain 0.4, 0.5 s release"
+    position: { x: 300, y: 460 }
+    inputs:
+      - name: gate
+        connection: kb.gate
+      - name: attack
+        connection: ""
+      - name: decay
+        connection: ""
+      - name: sustain
+        connection: ""
+      - name: release
+        connection: ""
+    outputs:
+      - name: envelope
+        connection: vca.gain
+  - id: osc
+    type: audio/oscillator
+    action: Sawtooth oscillator, slightly detuned (+5 cents) for a fat analog feel
+    position: { x: 560, y: 240 }
+    inputs:
+      - name: frequency
+        connection: mtof.result
+      - name: type
+        connection: ""
+      - name: detune
+        connection: ""
+    outputs:
+      - name: signal
+        connection: filter.signal
+  - id: filter
+    type: audio/filter
+    action: Low-pass filter with some resonance (Q 6); the cutoff comes from the slider
+    position: { x: 820, y: 240 }
+    inputs:
+      - name: signal
+        connection: osc.signal
+      - name: cutoff
+        connection: cutoff.value
+      - name: resonance
+        connection: ""
+      - name: type
+        connection: ""
+    outputs:
+      - name: signal
+        connection: vca.signal
+  - id: vca
+    type: audio/gain
+    action: "VCA: the envelope opens and closes the sound"
+    position: { x: 1080, y: 300 }
+    inputs:
+      - name: signal
+        connection: filter.signal
+      - name: gain
+        connection: env.envelope
+    outputs:
+      - name: signal
+        connection:
+          - dac.left
+          - dac.right
+  - id: dac
+    type: audio/dac
+    action: Play the synth on both speakers at a comfortable volume (0.6)
+    position: { x: 1340, y: 240 }
+    inputs:
+      - name: left
+        connection: vca.signal
+      - name: right
+        connection: vca.signal
+      - name: volume
+        connection: ""
+    outputs: []
+  - id: app
+    type: output
+    action: "Page “Tiny Synth”: a dark, softly glowing synth panel with the cutoff slider on top and the keyboard below it; responsive, works on phones"
+    position: { x: 1340, y: 480 }
+    inputs:
+      - name: content
+        connection:
+          - cutoff.element
+          - kb.element
+      - name: title
+        connection: ""
+      - name: style
+        connection: ""
+    outputs: []

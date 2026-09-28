@@ -1,0 +1,29 @@
+description: Builds a colour from red, green, blue and alpha
+category: Graphics
+color: "#ff7043"
+icon: palette
+function: |
+  Combines channel numbers into a CSS colour — e.g. map audio level to brightness, a slider to hue.
+approach: |
+  Keep the latest r, g, b, a (defaults 1, 1, 1, 1) and emit a CSS colour string on every change:
+  `#rrggbb` when a = 1, otherwise `rgba(R, G, B, a)`. Channels are 0..1; if a value > 1 arrives on
+  r/g/b, treat that channel as 0..255. Clamp everything. When the action asks for another model
+  ("r = hue, g = saturation, b = lightness", "HSV"), interpret the channels that way and convert.
+deliverables: |
+  - `color`: a CSS colour string, emitted at creation (from defaults/action) and on every change.
+  - Usable directly by CSS (`style.background = color`), canvases (`fillStyle`) and shader params.
+preconditions: |
+  - At least one channel should be wired or the action should fix a colour (info otherwise).
+  - Channel values must be numbers (strings are coerced with `toNumber`; others ignored).
+inputs:
+  - name: r
+    description: Red 0..1 (or 0..255)
+  - name: g
+    description: Green 0..1 (or 0..255)
+  - name: b
+    description: Blue 0..1 (or 0..255)
+  - name: a
+    description: Alpha (opacity) 0..1, default 1
+outputs:
+  - name: color
+    description: CSS colour string ("#rrggbb" or "rgba(…)")

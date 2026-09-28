@@ -1,0 +1,34 @@
+description: Microphone / line input as an audio signal
+category: Audio
+color: "#7e57c2"
+icon: mic
+function: |
+  The audio input (analog-to-digital converter, like `adc~` in Pd): the microphone or line-in as a
+  live signal for effects, analysis and visualisation.
+approach: |
+  `navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false,
+  autoGainControl: false } })` (the action may re-enable them for speech), then
+  `audioContext.createMediaStreamSource(stream)` → `ChannelSplitterNode(2)` → one `GainNode` per
+  channel. Emit the gain nodes on `left` and `right` immediately at creation (they are silent until
+  the stream arrives), so downstream wiring works before permission is granted. Mono microphones: feed
+  the single channel to both outputs.
+  Request the microphone after a user gesture (`ctx.app.requireUserGesture({ text: 'Click to enable
+  the microphone' })` in `start()`), then resume the AudioContext.
+  Do NOT connect the input to the speakers yourself (feedback howl); only an explicit wire to
+  audio/dac does that — and then warn about headphones in the page.
+  On denial or no device: show a `vg-message` in the page via `ctx.app.container('messages')`
+  explaining how to allow the microphone, and report the error.
+  Stop the stream tracks in `dispose()`.
+deliverables: |
+  - `left` / `right`: AudioNodes carrying the live input (same AudioContext as everything else).
+  - A clear permission flow: overlay → browser prompt → sound, or a friendly message when denied.
+preconditions: |
+  - Needs a secure context (localhost is fine) and microphone permission; the preview iframe allows
+    `microphone`.
+  - Something should consume `left`/`right` (analyser, effects, dac) — warn otherwise.
+inputs: []
+outputs:
+  - name: left
+    description: Left (or mono) input channel as an AudioNode
+  - name: right
+    description: Right input channel as an AudioNode (copy of left for mono mics)

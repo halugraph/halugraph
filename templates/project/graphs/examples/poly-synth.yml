@@ -1,0 +1,126 @@
+description: Two-voice power-chord synth built from the examples/lib/voice subgraph
+nodes:
+  - id: about
+    type: comment
+    action: |
+      Power chords — each subgraph node is an independent instance of graphs/examples/lib/voice.yml (double-click to open it). voice1 plays the note, voice2 a perfect fifth above; the mixer sums them.
+    position: { x: 40, y: 40 }
+    size: { width: 500, height: 150 }
+    inputs: []
+    outputs: []
+  - id: kb
+    type: ui/keyboard
+    action: Two octaves from C2 (octave 2) for a low, heavy sound
+    position: { x: 40, y: 240 }
+    inputs:
+      - name: octave
+        connection: ""
+    outputs:
+      - name: element
+        connection: app.content
+      - name: note
+        connection: mtof.a
+      - name: velocity
+        connection: ""
+      - name: gate
+        connection:
+          - voice1.gate
+          - voice2.gate
+  - id: mtof
+    type: math/math
+    action: Convert the MIDI note a to Hz (mtof)
+    position: { x: 300, y: 240 }
+    inputs:
+      - name: a
+        connection: kb.note
+      - name: b
+        connection: ""
+      - name: c
+        connection: ""
+    outputs:
+      - name: result
+        connection:
+          - voice1.frequency
+          - fifth.a
+  - id: fifth
+    type: math/math
+    action: "A perfect fifth above: a * 1.5"
+    position: { x: 560, y: 440 }
+    inputs:
+      - name: a
+        connection: mtof.result
+      - name: b
+        connection: ""
+      - name: c
+        connection: ""
+    outputs:
+      - name: result
+        connection: voice2.frequency
+  - id: voice1
+    type: subgraph
+    graph: examples/lib/voice
+    action: Root note voice
+    position: { x: 820, y: 240 }
+    inputs:
+      - name: frequency
+        connection: mtof.result
+      - name: gate
+        connection: kb.gate
+    outputs:
+      - name: signal
+        connection: mix.a
+  - id: voice2
+    type: subgraph
+    graph: examples/lib/voice
+    action: Fifth voice
+    position: { x: 820, y: 440 }
+    inputs:
+      - name: frequency
+        connection: fifth.result
+      - name: gate
+        connection: kb.gate
+    outputs:
+      - name: signal
+        connection: mix.b
+  - id: mix
+    type: audio/mixer
+    action: Mix both voices equally at 0.5 each
+    position: { x: 1080, y: 300 }
+    inputs:
+      - name: a
+        connection: voice1.signal
+      - name: b
+        connection: voice2.signal
+      - name: c
+        connection: ""
+      - name: d
+        connection: ""
+    outputs:
+      - name: signal
+        connection:
+          - dac.left
+          - dac.right
+  - id: dac
+    type: audio/dac
+    action: Both speakers, volume 0.7
+    position: { x: 1340, y: 240 }
+    inputs:
+      - name: left
+        connection: mix.signal
+      - name: right
+        connection: mix.signal
+      - name: volume
+        connection: ""
+    outputs: []
+  - id: app
+    type: output
+    action: "Page “Power chords”: a heading, one line of help (“play with the mouse or the A–K keys”) and the keyboard, big and centred; dark, stage-like look"
+    position: { x: 1340, y: 480 }
+    inputs:
+      - name: content
+        connection: kb.element
+      - name: title
+        connection: ""
+      - name: style
+        connection: ""
+    outputs: []

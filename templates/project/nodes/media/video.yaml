@@ -1,0 +1,32 @@
+description: Plays a video file or stream
+category: Media
+color: "#ec407a"
+icon: movie
+function: |
+  Plays a video (file, URL or MediaStream) for display, or as a moving texture for shaders, canvases
+  and filters.
+approach: |
+  A `<video class="vg-media" playsinline>` element. `source`: URL string, File/Blob (object URL,
+  revoke the previous) or a MediaStream (`srcObject`). `play`: true plays, false pauses, a bang
+  restarts. Default: muted autoplay + loop for visual loops (browsers allow muted autoplay); with
+  sound (the action wants audio), start muted=false only after `ctx.app.requireUserGesture()`.
+  Show native controls only when the action asks for a "player". Set `crossOrigin = 'anonymous'`
+  for remote URLs so the frames can be used as textures.
+deliverables: |
+  - `video`: the HTMLVideoElement (a CanvasImageSource; consumers read its current frame every
+    animation frame), emitted once at creation.
+  - `element`: the same video element for display, emitted once at creation. When only `video` is
+    wired (texture use), keep the element out of the page — it still plays.
+preconditions: |
+  - `source` must be wired or the action must name a bundled video (error otherwise).
+  - Remote videos need CORS headers to be usable as textures.
+inputs:
+  - name: source
+    description: URL string, File/Blob or MediaStream to play
+  - name: play
+    description: true plays, false pauses, a bang restarts
+outputs:
+  - name: video
+    description: The HTMLVideoElement (drawable every frame)
+  - name: element
+    description: The video DOM element for display

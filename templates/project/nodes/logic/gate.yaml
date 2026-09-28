@@ -1,0 +1,29 @@
+description: Lets values through only while open
+category: Logic
+color: "#c0ca33"
+icon: lock_open
+function: |
+  A valve for data: values pass from `value` to the output only while `open` is true — mute a
+  stream, enable a feature, only react while a key is held.
+approach: |
+  Keep `open` (default true unless the action says the gate starts closed). On `value`: emit it if
+  open (events stay events: use `{ replay: !info.event }`), otherwise drop it (remember the last one).
+  When the gate opens, re-send the last blocked value only if the action says so ("on open, send the
+  latest value").
+  AudioNodes on `value`: implement as an audio gate instead — a GainNode (0/1 with a 10 ms ramp)
+  whose output is emitted once.
+deliverables: |
+  - `value`: incoming values while open, unchanged (same object, same event-ness), in arrival order.
+  - Nothing leaks through while closed; opening/closing never emits by itself (unless the action says
+    "send the latest value on open").
+preconditions: |
+  - `value` must be wired (error otherwise); `open` should be wired (otherwise it is a pass-through —
+    info).
+inputs:
+  - name: value
+    description: Values to pass (any type)
+  - name: open
+    description: Boolean — true lets values through (default true)
+outputs:
+  - name: value
+    description: The values that passed

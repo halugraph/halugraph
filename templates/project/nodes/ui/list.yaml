@@ -1,0 +1,28 @@
+description: Shows a list of items; emits the selected one
+category: UI
+color: "#42a5f5"
+icon: list
+function: |
+  Displays a list (files, presets, search results, rows of a CSV) and lets the user select an item.
+approach: |
+  `<ul class="vg-list" role="listbox" tabindex="0">` with one `<li role="option">` per item.
+  `items` accepts an array (strings, numbers, or objects — show `label`/`name`/`title` or the first
+  string field; the action can say which), a single value (one item) or text (split by lines).
+  Click or Enter selects: set `aria-selected="true"` and emit `selected` with the ORIGINAL item.
+  Arrow keys move the selection. Keep the selection when a new array still contains an equal item.
+  Long lists scroll inside the element (max-height in style.css); render at most ~1000 rows and add a
+  "… N more" row beyond that.
+deliverables: |
+  - `element`: the list, emitted once at creation (with an empty-state text from the action).
+  - `selected`: the selected item (original value), emitted on selection.
+preconditions: |
+  - `element` must be wired into the page (warning when unwired).
+  - `items` should be a list-like value (data/list, data/csv rows, data/json arrays).
+inputs:
+  - name: items
+    description: Array of items to show (or newline-separated text)
+outputs:
+  - name: element
+    description: The list DOM element
+  - name: selected
+    description: The item the user selected

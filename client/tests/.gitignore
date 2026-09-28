@@ -1,0 +1,2 @@
+# python bytecode written by `python3 -m unittest discover -s client/tests`
+__pycache__/

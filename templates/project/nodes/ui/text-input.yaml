@@ -1,0 +1,34 @@
+description: A text field; sends its text as you type and on Enter
+category: UI
+color: "#42a5f5"
+icon: text_fields
+function: |
+  Lets the user type text: a name, a prompt, a search term, a message to speak — sent live while
+  typing and as a separate event when submitted.
+approach: |
+  `<input type="text" class="vg-input">` (or `<textarea>` when the action asks for multi-line text) in
+  a `vg-field` with a caption from the action. Emit `text` on `input` (debounced ~150 ms when it drives
+  something expensive such as fetches or speech). On Enter (Ctrl/Cmd+Enter for a textarea) emit
+  `submitted` with the current text. `placeholder` sets the placeholder; incoming `value` replaces the
+  text (without emitting `submitted`).
+deliverables: |
+  - `element`: the labelled text field, emitted once at creation.
+  - `text`: the current string (possibly ""), emitted at creation and on every edit.
+  - `submitted`: the submitted string on Enter — an event, emitted with `ctx.emit('submitted', text,
+    { replay: false })` so late wires do not receive old submissions.
+preconditions: |
+  - `element` must be wired into the page (warning when unwired).
+  - Prefer `submitted` for actions with side effects (fetch, speak, add to list) and `text` for live
+    previews; if the graph wires `text` into something expensive, debounce and note it in plan.md.
+inputs:
+  - name: placeholder
+    description: Placeholder text shown when empty
+  - name: value
+    description: Replaces the current text
+outputs:
+  - name: element
+    description: The labelled text field DOM element
+  - name: text
+    description: Current text, emitted as the user types
+  - name: submitted
+    description: The text when the user presses Enter (event)

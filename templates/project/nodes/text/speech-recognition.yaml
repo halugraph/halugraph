@@ -1,0 +1,27 @@
+description: Listens to the microphone and outputs recognised words
+category: Text
+color: "#26c6da"
+icon: hearing
+function: |
+  Speech to text: voice commands, live captions, talking to an installation — recognised phrases
+  flow out as strings for labels, lists, conditions or text-to-speech.
+approach: |
+  Web Speech API: `new (window.SpeechRecognition || window.webkitSpeechRecognition)()`, `continuous =
+  true`, `interimResults` only when the action wants live/partial text, `lang` from the action (else
+  `navigator.language`). `listen`: true starts, false stops, a bang toggles; default off unless the
+  action says "always listening". Recognition stops by itself after silence — restart in `onend`
+  while listen is true. On `result` emit the final transcript (trimmed) on `text`.
+  Start only after a user gesture (`ctx.app.requireUserGesture({ text: 'Click to start listening' })`).
+  Unsupported (Firefox) or denied microphone → a `vg-message` in the page and `ctx.error`.
+deliverables: |
+  - `text`: each recognised phrase (string), emitted as it is finalised.
+  - Clear feedback when speech recognition is unavailable.
+preconditions: |
+  - Chromium-based browsers or Safari; needs microphone permission (allowed in the preview iframe).
+  - `text` should be wired (warning otherwise); `listen` wired or "always listening" in the action.
+inputs:
+  - name: listen
+    description: true starts listening, false stops, a bang toggles
+outputs:
+  - name: text
+    description: Recognised phrase (final transcript)

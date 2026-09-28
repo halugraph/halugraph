@@ -1,0 +1,30 @@
+description: A select box to pick one of several options
+category: UI
+color: "#42a5f5"
+icon: arrow_drop_down_circle
+function: |
+  Lets the user choose one option from a list: waveform type, filter type, preset, colour scheme.
+approach: |
+  `<select class="vg-select">` in a `vg-field` with a caption. Options come from the `options` input
+  (array of strings, or array of `{label, value}`; a comma-separated string is split) or, when unwired,
+  from the action ("sine, square, saw, triangle"). `change` → emit `value` (the option's value; the
+  label when there is none). Incoming `value` selects the matching option and emits only on change.
+  Rebuilding the options keeps the current selection when it still exists, otherwise selects the first.
+deliverables: |
+  - `element`: the labelled select, emitted once at creation.
+  - `value`: the selected option value (string, or the original non-string value), emitted at creation
+    (first option or the action's default) and on every change.
+preconditions: |
+  - Needs at least one option from `options` or from the action — report an error when there are
+    none at all.
+  - `element` must be wired into the page (warning when unwired).
+inputs:
+  - name: options
+    description: Array of strings or {label, value} objects (or comma-separated text)
+  - name: value
+    description: Selects an option by value
+outputs:
+  - name: element
+    description: The labelled select DOM element
+  - name: value
+    description: The selected option's value, emitted on change

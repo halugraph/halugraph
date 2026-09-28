@@ -1,0 +1,849 @@
+/**
+ * The UI store (zustand) — contract in docs/spec.md §7.2.
+ *
+ * Holds the in-memory project (graphs, node types, .vg) with per-doc dirty tracking against the
+ * last known disk version (`base`), per-graph undo/redo with coalescing, pending deletes, the live
+ * ServerState pushed over the WebSocket, validation of the in-memory docs and git history.
+ *
+ * `createAppStore(deps)` builds an isolated store (tests); `useStore` is the app's instance.
+ */
+import { create, type StoreApi, type UseBoundStore } from 'zustand';
+import type { AgentMessageRequest, AllResponse, SaveRequest, SaveResponse, WsMessage } from '../../shared/api';
+import {
+  emptyGraph,
+  emptyNodeType,
+  isValidEntityName,
+  renameGraphReferences,
+  renameTypeReferences,
+  validateProject,
+} from '../../shared';
+import type {
+  CommitInfo,
+  CompileRecord,
+  Diagnostic,
+  FileChange,
+  GraphDoc,
+  NodeTypeDef,
+  ProjectContext,
+  ServerState,
+  VgFile,
+} from '../../shared/types';
+import { api as defaultApi, ApiRequestError, type ApiClient } from '../api/client';
+import { connectWs as defaultConnectWs, type WsConnection } from '../api/ws';
+import { deepEqual } from './equal';
+import { emitUiEvent } from './events';
+import { isAllResponse } from './guards';
+import { recordEdit, redoStep, undoStep, type EditOptions } from './history';
+import { notify as defaultNotify, type NotifyOptions } from './ui';
+
+// ---------------------------------------------------------------------------
+// Types (spec §7.2)
+// ---------------------------------------------------------------------------
+
+export interface DocState<T> {
+  name: string;
+  doc: T;
+  /** Last known disk version (what `dirty` compares against). */
+  base: T;
+  dirty: boolean;
+  /** YAML parse diagnostics of the disk version (cleared once the doc is saved by the UI). */
+  diagnostics: Diagnostic[];
+  /** The file changed on disk while this doc had unsaved edits. */
+  conflict: boolean;
+  /** A file for this name exists on disk (false for docs created/renamed in the UI and not saved yet). */
+  onDisk: boolean;
+  /** Project-relative file path, when known. */
+  file?: string;
+}
+
+export interface GraphState extends DocState<GraphDoc> {
+  past: GraphDoc[];
+  future: GraphDoc[];
+  /** Coalescing bookkeeping for undo (see state/history.ts). */
+  lastEdit: { key: string; at: number } | null;
+}
+
+export interface Selection {
+  graph: string | null;
+  nodes: string[];
+  edges: string[];
+}
+
+export type DocKind = 'graph' | 'node';
+
+/** A document as read from disk, discriminated by kind. */
+type DiskDoc =
+  | { kind: 'graph'; doc: GraphDoc; diagnostics: Diagnostic[]; file?: string }
+  | { kind: 'node'; doc: NodeTypeDef; diagnostics: Diagnostic[]; file?: string };
+
+export interface Store {
+  ready: boolean;
+  loadError: string | null;
+  wsConnected: boolean;
+  server: ServerState | null;
+  vg: VgFile | null;
+  vgDirty: boolean;
+  /** .vg as last loaded/saved (what vgDirty compares against). */
+  vgBase: VgFile | null;
+  graphs: Record<string, GraphState>;
+  nodeTypes: Record<string, DocState<NodeTypeDef>>;
+  pendingDeletes: { graphs: string[]; nodes: string[] };
+  selection: Selection;
+  /** Graph of the focused graph editor. */
+  activeGraph: string | null;
+  /** validateProject(in-memory docs) + YAML diagnostics of loaded docs; debounced (≤150 ms). */
+  validation: Diagnostic[];
+  history: CommitInfo[];
+  /** A save request is in flight. */
+  saving: boolean;
+
+  // lifecycle
+  init(): Promise<void>;
+  /** Close the WebSocket and cancel timers (tests / hot reload). */
+  dispose(): void;
+  // graphs
+  updateGraph(name: string, fn: (g: GraphDoc) => GraphDoc, opts?: EditOptions): void;
+  undo(name: string): void;
+  redo(name: string): void;
+  createGraph(name: string, doc?: GraphDoc): boolean;
+  deleteGraph(name: string): void;
+  renameGraph(from: string, to: string): boolean;
+  // node types
+  updateNodeType(name: string, fn: (d: NodeTypeDef) => NodeTypeDef): void;
+  createNodeType(name: string, def?: NodeTypeDef): boolean;
+  deleteNodeType(name: string): void;
+  renameNodeType(from: string, to: string): boolean;
+  setVg(patch: Partial<VgFile>): void;
+  // persistence & agent
+  isDirty(): boolean;
+  save(message?: string): Promise<SaveResponse>;
+  compile(graph?: string): Promise<CompileRecord>;
+  cancelCompile(id: string): Promise<void>;
+  sendAgentMessage(text: string, context?: AgentMessageRequest['context']): Promise<void>;
+  answerDialog(id: string, action: string, text?: string): Promise<void>;
+  dismissDiagnostic(id: string): Promise<void>;
+  clearAgentDiagnostics(): Promise<void>;
+  reloadFromDisk(kind: DocKind, name: string): Promise<void>;
+  /** Resolve a disk conflict: 'reload' takes the disk version, 'keep' keeps the local edits. */
+  resolveConflict(kind: DocKind, name: string, choice: 'reload' | 'keep'): Promise<void>;
+  refreshHistory(): Promise<void>;
+  // selection / navigation
+  setSelection(sel: Partial<Selection>): void;
+  setActiveGraph(name: string | null): void;
+}
+
+export interface StoreDeps {
+  api: ApiClient;
+  connectWs: (opts: { onReconnect?: () => void }) => WsConnection | null;
+  notify: (message: string, level?: 'info' | 'success' | 'warning' | 'error', opts?: NotifyOptions) => string;
+  validate: (ctx: ProjectContext) => Diagnostic[];
+  now: () => number;
+  /** Validation debounce in ms (≤150). */
+  validationDelay: number;
+}
+
+export type AppStore = UseBoundStore<StoreApi<Store>>;
+
+const HISTORY_LIMIT = 50;
+const EMPTY_SELECTION: Selection = { graph: null, nodes: [], edges: [] };
+
+// ---------------------------------------------------------------------------
+// Pure helpers
+// ---------------------------------------------------------------------------
+
+function isDocDirty<T>(doc: T, base: T, onDisk: boolean): boolean {
+  return !onDisk || !deepEqual(doc, base);
+}
+
+function newGraphState(name: string, doc: GraphDoc, onDisk: boolean, extra: Partial<GraphState> = {}): GraphState {
+  return {
+    name,
+    doc,
+    base: doc,
+    dirty: !onDisk,
+    diagnostics: [],
+    conflict: false,
+    onDisk,
+    past: [],
+    future: [],
+    lastEdit: null,
+    ...extra,
+  };
+}
+
+function newDocState<T>(name: string, doc: T, onDisk: boolean, extra: Partial<DocState<T>> = {}): DocState<T> {
+  return { name, doc, base: doc, dirty: !onDisk, diagnostics: [], conflict: false, onDisk, ...extra };
+}
+
+function safeValidName(name: string): boolean {
+  try {
+    return isValidEntityName(name);
+  } catch {
+    return false;
+  }
+}
+
+function withoutKey<T>(rec: Record<string, T>, key: string): Record<string, T> {
+  const { [key]: _removed, ...rest } = rec;
+  return rest;
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function kindLabel(kind: DocKind): string {
+  return kind === 'graph' ? 'Graph' : 'Node type';
+}
+
+function docsFromAll(all: AllResponse) {
+  const graphs: Record<string, GraphState> = {};
+  for (const [name, g] of Object.entries(all.graphs)) {
+    graphs[name] = newGraphState(name, g.graph, true, { diagnostics: g.diagnostics ?? [], file: g.file });
+  }
+  const nodeTypes: Record<string, DocState<NodeTypeDef>> = {};
+  for (const [name, n] of Object.entries(all.nodes)) {
+    nodeTypes[name] = newDocState(name, n.nodeType, true, { diagnostics: n.diagnostics ?? [], file: n.file });
+  }
+  return { graphs, nodeTypes };
+}
+
+// ---------------------------------------------------------------------------
+// Store factory
+// ---------------------------------------------------------------------------
+
+export function defaultStoreDeps(): StoreDeps {
+  return {
+    api: defaultApi,
+    connectWs: (opts) => defaultConnectWs(opts),
+    notify: defaultNotify,
+    validate: validateProject,
+    now: () => Date.now(),
+    validationDelay: 100,
+  };
+}
+
+/** Create an isolated store instance. */
+export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
+  const deps: StoreDeps = { ...defaultStoreDeps(), ...partial };
+  const { api } = deps;
+
+  let ws: WsConnection | null = null;
+  let wsUnsubs: Array<() => void> = [];
+  let initPromise: Promise<void> | null = null;
+  let validationTimer: ReturnType<typeof setTimeout> | null = null;
+  let saveChain: Promise<unknown> = Promise.resolve();
+  let fileQueue: Promise<void> = Promise.resolve();
+  let validatorWarned = false;
+  let historySeq = 0;
+
+  const store = create<Store>()((set, get) => {
+    // ---- internal helpers (closures over set/get) --------------------------
+
+    const collection = (kind: DocKind) => (kind === 'graph' ? get().graphs : get().nodeTypes);
+    const pendingList = (kind: DocKind) => (kind === 'graph' ? get().pendingDeletes.graphs : get().pendingDeletes.nodes);
+
+    const setPending = (kind: DocKind, names: string[]) =>
+      set((s) => ({ pendingDeletes: kind === 'graph' ? { ...s.pendingDeletes, graphs: names } : { ...s.pendingDeletes, nodes: names } }));
+
+    const patchGraph = (name: string, patch: Partial<GraphState>) =>
+      set((s) => (s.graphs[name] ? { graphs: { ...s.graphs, [name]: { ...s.graphs[name], ...patch } } } : s));
+
+    const patchNodeType = (name: string, patch: Partial<DocState<NodeTypeDef>>) =>
+      set((s) => (s.nodeTypes[name] ? { nodeTypes: { ...s.nodeTypes, [name]: { ...s.nodeTypes[name], ...patch } } } : s));
+
+    /**
+     * Patch a doc of either kind. The casts are sound because callers only pass `doc`/`base` values
+     * of the same kind (they come from that doc or from a DiskDoc of that kind).
+     */
+    const patchDoc = (kind: DocKind, name: string, patch: Partial<DocState<GraphDoc | NodeTypeDef>>) => {
+      if (kind === 'graph') patchGraph(name, patch as Partial<GraphState>);
+      else patchNodeType(name, patch as Partial<DocState<NodeTypeDef>>);
+    };
+
+    /** Remove a doc from the store (optionally recording a pending delete). */
+    const removeDoc = (kind: DocKind, name: string, recordDelete: boolean) => {
+      const entry = collection(kind)[name];
+      if (!entry) return;
+      set((s) => {
+        const next: Partial<Store> =
+          kind === 'graph' ? { graphs: withoutKey(s.graphs, name) } : { nodeTypes: withoutKey(s.nodeTypes, name) };
+        if (recordDelete && entry.onDisk) {
+          const list = kind === 'graph' ? s.pendingDeletes.graphs : s.pendingDeletes.nodes;
+          if (!list.includes(name)) {
+            next.pendingDeletes =
+              kind === 'graph' ? { ...s.pendingDeletes, graphs: [...list, name] } : { ...s.pendingDeletes, nodes: [...list, name] };
+          }
+        }
+        if (kind === 'graph') {
+          if (s.activeGraph === name) next.activeGraph = null;
+          if (s.selection.graph === name) next.selection = EMPTY_SELECTION;
+        }
+        return next;
+      });
+      emitUiEvent('docRemoved', { kind, name });
+    };
+
+    /**
+     * Apply a graph edit with undo bookkeeping. Edits that do not change the content (same or
+     * structurally equal doc, e.g. a click that "moves" a node by 0 px) are ignored: no undo step,
+     * no state change, no re-render.
+     */
+    const applyGraphEdit = (name: string, next: GraphDoc, opts: EditOptions = {}) => {
+      const g = get().graphs[name];
+      if (!g || next === g.doc || deepEqual(next, g.doc)) return;
+      const undo = recordEdit({ past: g.past, future: g.future, lastEdit: g.lastEdit }, g.doc, opts, deps.now());
+      patchGraph(name, { ...undo, doc: next, dirty: isDocDirty(next, g.base, g.onDisk) });
+    };
+
+    const conflictToast = (kind: DocKind, name: string, deleted: boolean) => {
+      // Toast buttons are fire-and-forget: report failures (e.g. server unreachable) as a toast.
+      const resolve = (choice: 'reload' | 'keep') => () => {
+        get()
+          .resolveConflict(kind, name, choice)
+          .catch((e: unknown) => deps.notify(`Could not reload ${kindLabel(kind).toLowerCase()} "${name}": ${errorMessage(e)}`, 'error', { title: 'Reload failed' }));
+      };
+      deps.notify(
+        `${kindLabel(kind)} "${name}" ${deleted ? 'was deleted' : 'changed'} on disk while you have unsaved edits.`,
+        'warning',
+        {
+          title: 'External change',
+          actions: [
+            { label: deleted ? 'Discard mine' : 'Reload', run: resolve('reload') },
+            { label: 'Keep mine', run: resolve('keep') },
+          ],
+        },
+      );
+    };
+
+    /** Replace doc + base with the disk version (graphs keep an undo step back to the old doc). */
+    const takeDiskVersion = (name: string, disk: DiskDoc) => {
+      const meta = { dirty: false, conflict: false, onDisk: true, diagnostics: disk.diagnostics, ...(disk.file !== undefined ? { file: disk.file } : {}) };
+      if (disk.kind === 'graph') {
+        applyGraphEdit(name, disk.doc);
+        patchGraph(name, { base: disk.doc, ...meta });
+      } else {
+        patchNodeType(name, { doc: disk.doc, base: disk.doc, ...meta });
+      }
+    };
+
+    /**
+     * Reconcile one doc with its disk version (null = gone on disk). Clean docs follow the disk,
+     * dirty docs get `conflict` (unless the disk already equals the local version).
+     */
+    const applyDiskVersion = (kind: DocKind, name: string, disk: DiskDoc | null) => {
+      const pending = pendingList(kind);
+      if (pending.includes(name)) {
+        // The user deleted it locally; the save will delete it on disk. Forget it once it is gone.
+        if (!disk) setPending(kind, pending.filter((n) => n !== name));
+        return;
+      }
+      const cur = collection(kind)[name];
+      if (!cur) {
+        if (!disk) return;
+        const extra = { diagnostics: disk.diagnostics, file: disk.file };
+        if (disk.kind === 'graph') set((s) => ({ graphs: { ...s.graphs, [name]: newGraphState(name, disk.doc, true, extra) } }));
+        else set((s) => ({ nodeTypes: { ...s.nodeTypes, [name]: newDocState(name, disk.doc, true, extra) } }));
+        return;
+      }
+      if (!disk) {
+        if (!cur.dirty) removeDoc(kind, name, false);
+        else if (cur.onDisk) {
+          patchDoc(kind, name, { onDisk: false, conflict: true, dirty: true });
+          conflictToast(kind, name, true);
+        }
+        return;
+      }
+      const fileInfo = disk.file !== undefined ? { file: disk.file } : {};
+      if (!cur.dirty) {
+        if (deepEqual(cur.doc, disk.doc)) patchDoc(kind, name, { base: cur.doc, diagnostics: disk.diagnostics, onDisk: true, ...fileInfo });
+        else takeDiskVersion(name, disk);
+        return;
+      }
+      if (deepEqual(cur.doc, disk.doc)) {
+        patchDoc(kind, name, { base: cur.doc, dirty: false, conflict: false, onDisk: true, diagnostics: disk.diagnostics, ...fileInfo });
+        return;
+      }
+      if (cur.onDisk && deepEqual(cur.base, disk.doc)) return; // disk unchanged relative to what we know
+      patchDoc(kind, name, { base: disk.doc, onDisk: true, dirty: true, conflict: true, diagnostics: disk.diagnostics, ...fileInfo });
+      conflictToast(kind, name, false);
+    };
+
+    const fetchDisk = async (kind: DocKind, name: string): Promise<DiskDoc | null> => {
+      try {
+        if (kind === 'graph') {
+          const r = await api.getGraph(name);
+          return { kind, doc: r.graph, diagnostics: r.diagnostics ?? [], file: r.file };
+        }
+        const r = await api.getNode(name);
+        return { kind, doc: r.nodeType, diagnostics: r.diagnostics ?? [], file: r.file };
+      } catch (e) {
+        if (e instanceof ApiRequestError && e.status === 404) return null;
+        throw e;
+      }
+    };
+
+    const reloadVg = async () => {
+      const project = await api.getProject();
+      if (get().vgDirty) {
+        if (!deepEqual(project.vg, get().vgBase)) {
+          set({ vgBase: project.vg, vgDirty: !deepEqual(get().vg, project.vg) });
+          deps.notify('The project file (.vg) changed on disk while you have unsaved project settings. Saving will overwrite it.', 'warning', {
+            title: 'External change',
+          });
+        }
+        return;
+      }
+      set({ vg: project.vg, vgBase: project.vg, vgDirty: false });
+    };
+
+    const handleFileChanges = async (changes: FileChange[]) => {
+      // Last event per doc wins.
+      const latest = new Map<string, FileChange>();
+      for (const c of changes) latest.set(`${c.kind}\u0000${c.name}`, c);
+      for (const c of latest.values()) {
+        try {
+          if (c.kind === 'project') {
+            await reloadVg();
+            continue;
+          }
+          if (c.kind !== 'graph' && c.kind !== 'node') continue; // unknown kind from a newer server
+          const kind: DocKind = c.kind;
+          if (pendingList(kind).includes(c.name) && c.event !== 'unlink') continue;
+          const disk = c.event === 'unlink' ? null : await fetchDisk(kind, c.name);
+          applyDiskVersion(kind, c.name, disk);
+        } catch (e) {
+          console.warn(`vibegraph: could not reload ${c.kind} "${c.name}"`, e);
+        }
+      }
+    };
+
+    /** After a WebSocket reconnect: reconcile everything with /api/all (we may have missed file events). */
+    const resync = async () => {
+      let all: AllResponse;
+      try {
+        const res: unknown = await api.getAll();
+        if (!isAllResponse(res)) throw new Error('unexpected /api/all response');
+        all = res;
+      } catch (e) {
+        console.warn('vibegraph: resync failed', e);
+        return;
+      }
+      for (const [name, g] of Object.entries(all.graphs)) {
+        applyDiskVersion('graph', name, { kind: 'graph', doc: g.graph, diagnostics: g.diagnostics ?? [], file: g.file });
+      }
+      for (const [name, n] of Object.entries(all.nodes)) {
+        applyDiskVersion('node', name, { kind: 'node', doc: n.nodeType, diagnostics: n.diagnostics ?? [], file: n.file });
+      }
+      for (const [name, g] of Object.entries(get().graphs)) if (g.onDisk && !all.graphs[name]) applyDiskVersion('graph', name, null);
+      for (const [name, n] of Object.entries(get().nodeTypes)) if (n.onDisk && !all.nodes[name]) applyDiskVersion('node', name, null);
+      if (!get().vgDirty) set({ vg: all.vg, vgBase: all.vg });
+      void get().refreshHistory();
+    };
+
+    const onWsMessage = (msg: WsMessage) => {
+      switch (msg.type) {
+        case 'state':
+          set({ server: msg.state });
+          break;
+        case 'files':
+          fileQueue = fileQueue.then(() => handleFileChanges(msg.changes));
+          break;
+        case 'saved':
+          void get().refreshHistory();
+          break;
+        case 'notification': {
+          const n = msg.notification;
+          deps.notify(n.message, n.level, { id: n.id, source: n.source, ...(n.title ? { title: n.title } : {}) });
+          break;
+        }
+        case 'compile':
+          mergeCompile(msg.compile);
+          break;
+      }
+    };
+
+    const mergeCompile = (rec: CompileRecord) =>
+      set((s) => {
+        if (!s.server) return s;
+        const idx = s.server.compiles.findIndex((c) => c.id === rec.id);
+        const compiles = idx === -1 ? [rec, ...s.server.compiles] : s.server.compiles.map((c, i) => (i === idx ? rec : c));
+        return { server: { ...s.server, compiles } };
+      });
+
+    const connect = () => {
+      if (ws) return;
+      try {
+        ws = deps.connectWs({ onReconnect: () => void resync() });
+      } catch (e) {
+        // No WebSocket (very old browser / blocked): the UI works, just without live updates.
+        console.warn('vibegraph: live updates unavailable', e);
+        ws = null;
+      }
+      if (!ws) return;
+      wsUnsubs = [ws.onMessage(onWsMessage), ws.onStatus((connected) => set({ wsConnected: connected }))];
+      set({ wsConnected: ws.connected });
+    };
+
+    const load = async () => {
+      set({ loadError: null });
+      let all: AllResponse;
+      try {
+        const res: unknown = await api.getAll();
+        if (!isAllResponse(res)) throw new Error('unexpected response from /api/all (is this a vibegraph server of the same version?)');
+        all = res;
+      } catch (e) {
+        set({ ready: false, loadError: errorMessage(e) });
+        initPromise = null;
+        return;
+      }
+      const { graphs, nodeTypes } = docsFromAll(all);
+      set({ graphs, nodeTypes, vg: all.vg, vgBase: all.vg, vgDirty: false, pendingDeletes: { graphs: [], nodes: [] }, ready: true });
+      // Connect before the slower extras so file changes right after loading are not missed.
+      connect();
+      const [, state] = await Promise.allSettled([get().refreshHistory(), api.getState()]);
+      // The WebSocket sends a fresher `state` on connect; only fill in when it has not arrived yet.
+      if (state.status === 'fulfilled' && state.value && !get().server) set({ server: state.value });
+    };
+
+    // ---- the store ---------------------------------------------------------
+
+    return {
+      ready: false,
+      loadError: null,
+      wsConnected: false,
+      server: null,
+      vg: null,
+      vgDirty: false,
+      vgBase: null,
+      graphs: {},
+      nodeTypes: {},
+      pendingDeletes: { graphs: [], nodes: [] },
+      selection: EMPTY_SELECTION,
+      activeGraph: null,
+      validation: [],
+      history: [],
+      saving: false,
+
+      init() {
+        if (!initPromise) {
+          initPromise = load().catch((e: unknown) => {
+            // Unexpected failure while applying the response: report it and allow a retry.
+            set({ ready: false, loadError: errorMessage(e) });
+            initPromise = null;
+          });
+        }
+        return initPromise;
+      },
+
+      dispose() {
+        for (const u of wsUnsubs) u();
+        wsUnsubs = [];
+        ws?.close();
+        ws = null;
+        if (validationTimer) clearTimeout(validationTimer);
+        validationTimer = null;
+      },
+
+      updateGraph(name, fn, opts) {
+        const g = get().graphs[name];
+        if (!g) return;
+        applyGraphEdit(name, fn(g.doc), opts);
+      },
+
+      undo(name) {
+        const g = get().graphs[name];
+        if (!g) return;
+        const step = undoStep(g, g.doc);
+        if (!step) return;
+        patchGraph(name, { ...step.state, doc: step.doc, dirty: isDocDirty(step.doc, g.base, g.onDisk) });
+      },
+
+      redo(name) {
+        const g = get().graphs[name];
+        if (!g) return;
+        const step = redoStep(g, g.doc);
+        if (!step) return;
+        patchGraph(name, { ...step.state, doc: step.doc, dirty: isDocDirty(step.doc, g.base, g.onDisk) });
+      },
+
+      createGraph(name, doc) {
+        if (!safeValidName(name) || get().graphs[name]) return false;
+        const wasPending = get().pendingDeletes.graphs.includes(name);
+        set((s) => ({ graphs: { ...s.graphs, [name]: newGraphState(name, doc ?? emptyGraph(), false) } }));
+        if (wasPending) setPending('graph', get().pendingDeletes.graphs.filter((n) => n !== name));
+        return true;
+      },
+
+      deleteGraph(name) {
+        removeDoc('graph', name, true);
+      },
+
+      renameGraph(from, to) {
+        const s = get();
+        const g = s.graphs[from];
+        if (!g || from === to || !safeValidName(to) || s.graphs[to]) return false;
+        // Compute every reference rewrite before touching state so a failure leaves the store unchanged.
+        const rewrites = Object.entries(s.graphs).map(([name, cur]) => [name === from ? to : name, renameGraphReferences(cur.doc, from, to)] as const);
+        // YAML diagnostics describe the old file (deleted on save), so they go with it.
+        const moved: GraphState = { ...g, name: to, onDisk: false, dirty: true, conflict: false, file: undefined, diagnostics: [] };
+        set((st) => {
+          const graphs = { ...withoutKey(st.graphs, from), [to]: moved };
+          const pendingGraphs = st.pendingDeletes.graphs.filter((n) => n !== to);
+          if (g.onDisk && !pendingGraphs.includes(from)) pendingGraphs.push(from);
+          return {
+            graphs,
+            pendingDeletes: { ...st.pendingDeletes, graphs: pendingGraphs },
+            activeGraph: st.activeGraph === from ? to : st.activeGraph,
+            selection: st.selection.graph === from ? { ...st.selection, graph: to } : st.selection,
+          };
+        });
+        for (const [name, next] of rewrites) applyGraphEdit(name, next);
+        if (get().vg?.main === from) get().setVg({ main: to });
+        emitUiEvent('docRenamed', { kind: 'graph', from, to });
+        return true;
+      },
+
+      updateNodeType(name, fn) {
+        const d = get().nodeTypes[name];
+        if (!d) return;
+        const next = fn(d.doc);
+        if (next === d.doc) return;
+        patchNodeType(name, { doc: next, dirty: isDocDirty(next, d.base, d.onDisk) });
+      },
+
+      createNodeType(name, def) {
+        if (!safeValidName(name) || get().nodeTypes[name]) return false;
+        const wasPending = get().pendingDeletes.nodes.includes(name);
+        set((s) => ({ nodeTypes: { ...s.nodeTypes, [name]: newDocState(name, def ?? emptyNodeType(), false) } }));
+        if (wasPending) setPending('node', get().pendingDeletes.nodes.filter((n) => n !== name));
+        return true;
+      },
+
+      deleteNodeType(name) {
+        removeDoc('node', name, true);
+      },
+
+      renameNodeType(from, to) {
+        const s = get();
+        const d = s.nodeTypes[from];
+        if (!d || from === to || !safeValidName(to) || s.nodeTypes[to]) return false;
+        const rewrites = Object.entries(s.graphs).map(([name, g]) => [name, renameTypeReferences(g.doc, from, to)] as const);
+        set((st) => {
+          const pendingNodes = st.pendingDeletes.nodes.filter((n) => n !== to);
+          if (d.onDisk && !pendingNodes.includes(from)) pendingNodes.push(from);
+          return {
+            nodeTypes: {
+              ...withoutKey(st.nodeTypes, from),
+              [to]: { ...d, name: to, onDisk: false, dirty: true, conflict: false, file: undefined, diagnostics: [] },
+            },
+            pendingDeletes: { ...st.pendingDeletes, nodes: pendingNodes },
+          };
+        });
+        for (const [name, next] of rewrites) applyGraphEdit(name, next);
+        emitUiEvent('docRenamed', { kind: 'node', from, to });
+        return true;
+      },
+
+      setVg(patch) {
+        const cur = get().vg;
+        if (!cur) return;
+        const vg = { ...cur, ...patch };
+        set({ vg, vgDirty: !deepEqual(vg, get().vgBase) });
+      },
+
+      isDirty() {
+        const s = get();
+        return (
+          s.vgDirty ||
+          s.pendingDeletes.graphs.length > 0 ||
+          s.pendingDeletes.nodes.length > 0 ||
+          Object.values(s.graphs).some((g) => g.dirty) ||
+          Object.values(s.nodeTypes).some((n) => n.dirty)
+        );
+      },
+
+      save(message) {
+        const run = async (): Promise<SaveResponse> => {
+          const s = get();
+          const graphs: Record<string, GraphDoc> = {};
+          const nodes: Record<string, NodeTypeDef> = {};
+          for (const [name, g] of Object.entries(s.graphs)) if (g.dirty) graphs[name] = g.doc;
+          for (const [name, n] of Object.entries(s.nodeTypes)) if (n.dirty) nodes[name] = n.doc;
+          const deletedGraphs = [...s.pendingDeletes.graphs];
+          const deletedNodes = [...s.pendingDeletes.nodes];
+          const vg = s.vgDirty && s.vg ? s.vg : null;
+          const req: SaveRequest = {};
+          if (message && message.trim()) req.message = message.trim();
+          if (Object.keys(graphs).length) req.graphs = graphs;
+          if (Object.keys(nodes).length) req.nodes = nodes;
+          if (deletedGraphs.length || deletedNodes.length) {
+            req.deleted = {};
+            if (deletedGraphs.length) req.deleted.graphs = deletedGraphs;
+            if (deletedNodes.length) req.deleted.nodes = deletedNodes;
+          }
+          if (vg) req.vg = vg;
+
+          set({ saving: true });
+          let res: SaveResponse;
+          try {
+            res = await api.save(req);
+          } finally {
+            set({ saving: false });
+          }
+
+          set((st) => {
+            const nextGraphs = { ...st.graphs };
+            for (const [name, sent] of Object.entries(graphs)) {
+              const g = nextGraphs[name];
+              if (!g) continue;
+              nextGraphs[name] = { ...g, base: sent, onDisk: true, conflict: false, diagnostics: [], dirty: isDocDirty(g.doc, sent, true) };
+            }
+            const nextNodes = { ...st.nodeTypes };
+            for (const [name, sent] of Object.entries(nodes)) {
+              const n = nextNodes[name];
+              if (!n) continue;
+              nextNodes[name] = { ...n, base: sent, onDisk: true, conflict: false, diagnostics: [], dirty: isDocDirty(n.doc, sent, true) };
+            }
+            const patch: Partial<Store> = {
+              graphs: nextGraphs,
+              nodeTypes: nextNodes,
+              pendingDeletes: {
+                graphs: st.pendingDeletes.graphs.filter((n) => !deletedGraphs.includes(n)),
+                nodes: st.pendingDeletes.nodes.filter((n) => !deletedNodes.includes(n)),
+              },
+            };
+            if (vg) {
+              patch.vgBase = vg;
+              patch.vgDirty = !deepEqual(st.vg, vg);
+            }
+            return patch;
+          });
+          emitUiEvent('saved', { commit: res.commit, message: res.message });
+          await get().refreshHistory();
+          return res;
+        };
+        const p = saveChain.then(run, run);
+        saveChain = p.catch(() => undefined);
+        return p;
+      },
+
+      async compile(graph) {
+        if (get().isDirty()) await get().save();
+        const res = await api.compile(graph ? { graph } : {});
+        mergeCompile(res.compile);
+        emitUiEvent('compileRequested', { id: res.compile.id, graph: res.compile.graph });
+        return res.compile;
+      },
+
+      async cancelCompile(id) {
+        await api.cancelCompile(id);
+      },
+
+      async sendAgentMessage(text, context) {
+        await api.agentMessage(context ? { text, context } : { text });
+      },
+
+      async answerDialog(id, action, text) {
+        await api.answerDialog(id, text === undefined ? { action } : { action, text });
+        set((s) => (s.server ? { server: { ...s.server, dialogs: s.server.dialogs.filter((d) => d.id !== id) } } : s));
+      },
+
+      async dismissDiagnostic(id) {
+        await api.dismissDiagnostic(id);
+        set((s) => (s.server ? { server: { ...s.server, diagnostics: s.server.diagnostics.filter((d) => d.id !== id) } } : s));
+      },
+
+      async clearAgentDiagnostics() {
+        await api.clearDiagnostics();
+        set((s) => (s.server ? { server: { ...s.server, diagnostics: s.server.diagnostics.filter((d) => d.source !== 'agent') } } : s));
+      },
+
+      async reloadFromDisk(kind, name) {
+        const disk = await fetchDisk(kind, name);
+        if (!disk) {
+          removeDoc(kind, name, false);
+          return;
+        }
+        const cur = collection(kind)[name];
+        if (!cur) {
+          applyDiskVersion(kind, name, disk);
+          return;
+        }
+        takeDiskVersion(name, disk);
+      },
+
+      async resolveConflict(kind, name, choice) {
+        const cur = collection(kind)[name];
+        if (!cur) return;
+        if (choice === 'keep') {
+          patchDoc(kind, name, { conflict: false });
+          return;
+        }
+        if (!cur.onDisk) {
+          removeDoc(kind, name, false);
+          return;
+        }
+        await get().reloadFromDisk(kind, name);
+      },
+
+      async refreshHistory() {
+        const seq = ++historySeq;
+        try {
+          const res = await api.history(HISTORY_LIMIT);
+          // Overlapping refreshes (save + WS `saved`): only the newest request may write.
+          if (seq === historySeq) set({ history: res?.commits ?? [] });
+        } catch {
+          // history is best-effort (e.g. git hiccup); keep the previous list
+        }
+      },
+
+      setSelection(sel) {
+        set((s) => ({ selection: { ...s.selection, ...sel } }));
+      },
+
+      setActiveGraph(name) {
+        set({ activeGraph: name });
+      },
+    };
+  });
+
+  // ---- validation (debounced) -----------------------------------------------
+  const runValidation = () => {
+    validationTimer = null;
+    const s = store.getState();
+    const ctx: ProjectContext = {
+      graphs: Object.fromEntries(Object.entries(s.graphs).map(([n, g]) => [n, g.doc])),
+      nodeTypes: Object.fromEntries(Object.entries(s.nodeTypes).map(([n, d]) => [n, d.doc])),
+      ...(s.vg ? { main: s.vg.main } : {}),
+    };
+    let computed: Diagnostic[];
+    try {
+      computed = deps.validate(ctx);
+    } catch (e) {
+      if (!validatorWarned) console.warn('vibegraph: validation failed', e);
+      validatorWarned = true;
+      return;
+    }
+    const seen = new Set<string>();
+    const out: Diagnostic[] = [];
+    const docDiagnostics = [...Object.values(s.graphs), ...Object.values(s.nodeTypes)].flatMap((d) => d.diagnostics);
+    for (const d of [...docDiagnostics, ...computed]) {
+      if (seen.has(d.id)) continue;
+      seen.add(d.id);
+      out.push(d);
+    }
+    store.setState({ validation: out });
+  };
+
+  store.subscribe((s, prev) => {
+    if (s.graphs === prev.graphs && s.nodeTypes === prev.nodeTypes && s.vg?.main === prev.vg?.main) return;
+    if (validationTimer) clearTimeout(validationTimer);
+    validationTimer = setTimeout(runValidation, deps.validationDelay);
+  });
+
+  return store;
+}
+
+/** The application store. */
+export const useStore: AppStore = createAppStore();

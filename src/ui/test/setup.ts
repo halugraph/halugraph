@@ -1,26 +1,41 @@
 import '@testing-library/jest-dom/vitest';
 
 // jsdom lacks a few browser APIs that MUI / xyflow / dockview touch.
-class RO {
+// Widened view of globalThis to install polyfills that TypeScript's DOM lib already declares.
+const g = globalThis as unknown as Record<string, unknown>;
+
+class ResizeObserverStub {
   observe() {}
   unobserve() {}
   disconnect() {}
 }
-(globalThis as any).ResizeObserver ??= RO;
-(globalThis as any).DOMMatrixReadOnly ??= class {
+g.ResizeObserver ??= ResizeObserverStub;
+
+g.DOMMatrixReadOnly ??= class DOMMatrixReadOnlyStub {
   m22 = 1;
-  constructor() {}
 };
+
 if (!window.matchMedia) {
-  window.matchMedia = ((q: string) => ({
-    matches: false,
-    media: q,
-    onchange: null,
-    addListener() {},
-    removeListener() {},
-    addEventListener() {},
-    removeEventListener() {},
-    dispatchEvent: () => false,
-  })) as any;
+  window.matchMedia = (query: string): MediaQueryList =>
+    ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener() {},
+      removeListener() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent: () => false,
+    }) as MediaQueryList; // minimal stub: MUI only reads `matches` and (un)subscribes
 }
-if (!(Element.prototype as any).scrollIntoView) (Element.prototype as any).scrollIntoView = () => {};
+
+if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {};
+
+// Keep tests independent: layout / theme / tutorial state live in localStorage.
+afterEach(() => {
+  try {
+    localStorage.clear();
+  } catch {
+    // storage unavailable
+  }
+});

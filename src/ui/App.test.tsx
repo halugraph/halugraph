@@ -1,0 +1,95 @@
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { App, documentTitle } from './App';
+import { bootstrap } from './bootstrap';
+import { __resetCommandsForTests } from './commands/registry';
+import { useStore } from './state/store';
+import { resetUiForTests, useUi } from './state/ui';
+import { getDockApi, resetWorkbenchForTests } from './state/workbench';
+import { makeGraph, makeServerState, makeVg } from './test/fixtures';
+
+const initial = useStore.getState();
+
+beforeEach(() => {
+  localStorage.clear();
+  __resetCommandsForTests();
+  resetUiForTests();
+  resetWorkbenchForTests();
+  useStore.setState(initial, true);
+});
+
+describe('App shell', () => {
+  it('renders menu bar, workbench and status bar with their tour targets', async () => {
+    useStore.setState({ ready: true, wsConnected: true, vg: makeVg({ name: 'Space Synth' }), server: makeServerState() });
+    render(<App />);
+    for (const t of ['menubar', 'statusbar', 'save-button', 'compile-button']) {
+      expect(document.querySelector(`[data-tour="${t}"]`), t).not.toBeNull();
+    }
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('[data-tour="welcome"]')).not.toBeNull());
+    expect(document.title).toBe('Space Synth — vibegraph');
+  });
+
+  it('shows a loading bar, then an error banner with Retry when the project cannot load', async () => {
+    const user = userEvent.setup();
+    const init = vi.fn(async () => {});
+    useStore.setState({ ready: false, loadError: null, init });
+    render(<App />);
+    expect(screen.getByLabelText('Loading project')).toBeInTheDocument();
+    act(() => useStore.setState({ loadError: 'cannot reach the vibegraph server' }));
+    expect(screen.getByText(/Cannot load the project/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(init).toHaveBeenCalled();
+  });
+
+  it('switches theme mode', () => {
+    useStore.setState({ ready: true });
+    const { container } = render(<App />);
+    expect(container.querySelector('[data-theme="dark"]')).not.toBeNull();
+    expect(document.documentElement.style.background).toMatch(/31, 31, 31|#1f1f1f/);
+    act(() => useUi.getState().toggleTheme());
+    expect(container.querySelector('[data-theme="light"]')).not.toBeNull();
+    expect(document.documentElement.style.background).toMatch(/255, 255, 255|#ffffff/);
+  });
+
+  it('marks the title when there are unsaved changes', () => {
+    useStore.setState({ ready: true, vg: makeVg({ name: 'P' }) });
+    render(<App />);
+    act(() => void useStore.getState().createGraph('x', makeGraph()));
+    expect(document.title).toBe('● P — vibegraph');
+  });
+
+  it('documentTitle', () => {
+    expect(documentTitle('', false)).toBe('vibegraph');
+    expect(documentTitle('  ', true)).toBe('● vibegraph');
+    expect(documentTitle('Grüße', false)).toBe('Grüße — vibegraph');
+  });
+});
+
+describe('bootstrap', () => {
+  it('registers commands, installs keybindings, exposes the debug handle and cleans up', async () => {
+    const save = vi.fn(async () => ({ commit: null, message: '', written: [], deleted: [] }));
+    useStore.setState({ save });
+    const dispose = bootstrap({ init: false });
+    expect(window.__vibegraph?.store).toBe(useStore);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    dispose();
+    expect(window.__vibegraph).toBeUndefined();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns before unload only with unsaved changes', () => {
+    const dispose = bootstrap({ init: false });
+    const clean = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(clean);
+    expect(clean.defaultPrevented).toBe(false);
+    useStore.getState().createGraph('dirty', makeGraph());
+    const dirty = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirty);
+    expect(dirty.defaultPrevented).toBe(true);
+    dispose();
+  });
+});

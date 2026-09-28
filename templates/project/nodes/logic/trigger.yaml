@@ -1,0 +1,26 @@
+description: Turns values into bangs (events)
+category: Logic
+color: "#c0ca33"
+icon: bolt
+function: |
+  Converts values into triggers: "when the toggle turns on", "whenever a new file arrives", "when the
+  level crosses 0.8 (with compare)".
+approach: |
+  On every `value`: booleans → bang only on a false→true transition (rising edge; the first `true`
+  counts); everything else → bang on every arrival. The action may add a condition ("only when the
+  text is 'go'", "on falling edge", "at most once per second") — implement it in the handler.
+  Emit with `ctx.bang('bang')` (never replayed).
+deliverables: |
+  - `bang`: an event per qualifying input, emitted synchronously when the value arrives.
+  - Never replayed to late wires and never fired for values the rule filters out (e.g. `false`, or
+    repeated `true` without a `false` in between).
+preconditions: |
+  - `value` must be wired (error otherwise) and `bang` should drive something (warning otherwise).
+  - Per-frame sources (clock, analyser, lfo) would fire every frame — pair them with math/compare or a
+    condition in the action, and warn when there is none.
+inputs:
+  - name: value
+    description: Any value; booleans trigger on the rising edge
+outputs:
+  - name: bang
+    description: A bang per trigger

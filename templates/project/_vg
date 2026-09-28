@@ -1,0 +1,8 @@
+# vibegraph project marker — do not delete (vibegraph uses it to recognise this folder)
+vibegraph: {{VIBEGRAPH_VERSION}}
+name: >-
+  {{PROJECT_NAME}}
+description: >-
+  {{PROJECT_DESCRIPTION}}
+main: main
+created: {{CREATED}}

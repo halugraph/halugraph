@@ -1,0 +1,45 @@
+description: 2D drawing surface — draws shapes, images and data
+category: Graphics
+color: "#ff7043"
+icon: brush
+function: |
+  A 2D canvas that draws whatever is wired into `draw` — shapes, images, data visualisations
+  (spectrum bars, waveforms) — as the action describes, and reports the pointer over it.
+approach: |
+  `<canvas class="vg-canvas">` with a 2D context. Size: `width`/`height` in CSS pixels when wired,
+  else responsive (container width, 16:9) or full screen when the action says so; backing store ×
+  `min(devicePixelRatio, 2)`, ResizeObserver for resizing.
+  Every animation frame (`ctx.onFrame`), when anything changed or the action animates:
+  1. Clear with `background` (CSS colour; default the theme background `--vg-bg`; "transparent" or a
+     translucent colour when the action wants trails).
+  2. Draw each `draw` input in wire order (`info.slot` = layer order):
+     - graphics/shape objects → call `shape.draw(g2d, width, height)`;
+     - drawing functions `(g2d, width, height, time) => void` → call them;
+     - CanvasImageSource (images, videos, other canvases) → draw fitted (contain) or as the action says;
+     - numeric arrays / typed arrays (analyser spectrum/waveform, lists) → visualise exactly as the
+       action says (bars, line, radial…), mapping 0..1 or -1..1 values to the canvas.
+  `pointer`: pointer events on the canvas → `{ x, y, down }` with x, y normalised 0..1 (top-left
+  origin) plus `px`, `py` in CSS pixels.
+deliverables: |
+  - `element`: the canvas, emitted once at creation, crisp on HiDPI and responsive.
+  - `pointer`: emitted on pointer move/down/up over the canvas.
+  - Visuals matching the action at 60 fps, with no work done when nothing changes.
+preconditions: |
+  - `draw` should be wired, or the action must describe self-contained drawing (warning when neither).
+  - `draw` values must be drawable (shapes, functions, images, numeric arrays); elements or AudioNodes
+    are a type mismatch (error) — wire audio through audio/analyser first.
+  - `element` must reach the page (warning when unwired).
+inputs:
+  - name: draw
+    description: Shapes, images, drawing functions or numeric arrays (fan-in = layers in wire order)
+  - name: background
+    description: CSS colour used to clear each frame ("transparent" allowed)
+  - name: width
+    description: Width in CSS pixels (default responsive)
+  - name: height
+    description: Height in CSS pixels (default 16:9 of the width)
+outputs:
+  - name: element
+    description: The canvas DOM element
+  - name: pointer
+    description: "{ x, y, down } pointer position over the canvas (0..1)"

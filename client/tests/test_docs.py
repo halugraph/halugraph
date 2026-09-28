@@ -1,0 +1,143 @@
+"""The agent reads tools/doc/vibegraph-client.md instead of the source: keep it complete and in sync."""
+import io
+import os
+import re
+import shlex
+import unittest
+
+from vgclient_support import DOC, TOOLS_DIR, TOOLS_README, load_client
+
+vg = load_client()
+
+with open(DOC, encoding='utf-8') as _f:
+    DOC_TEXT = _f.read()
+
+
+def command_names():
+    """All (sub)command names the parser accepts, e.g. 'wait', 'errors list', 'info'/'project'."""
+    import argparse
+    parser = vg.build_parser()
+    names = []
+
+    def walk(p, prefix):
+        for action in p._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for name, sub in action.choices.items():
+                    full = (prefix + ' ' + name).strip()
+                    names.append(full)
+                    walk(sub, full)
+
+    walk(parser, '')
+    return names
+
+
+def all_parsers():
+    """The top-level parser and every (nested) subparser."""
+    import argparse
+    found = []
+
+    def walk(p):
+        found.append(p)
+        for action in p._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for sub in set(action.choices.values()):
+                    walk(sub)
+
+    walk(vg.build_parser(out=io.StringIO()))
+    return found
+
+
+def doc_examples():
+    """Every `tools/cmd/vibegraph-client …` invocation in the doc's ```bash blocks (continuations joined)."""
+    lines = []
+    for block in re.findall(r'```bash\n(.*?)```', DOC_TEXT, re.S):
+        block = block.replace('\\\n', ' ')
+        for line in block.splitlines():
+            line = line.strip()
+            if line.startswith('tools/cmd/vibegraph-client '):
+                lines.append(line[len('tools/cmd/vibegraph-client '):])
+    return lines
+
+
+class DocTest(unittest.TestCase):
+    def test_every_command_is_documented_with_a_heading(self):
+        headings = re.findall(r'^#{2,4} .*$', DOC_TEXT, re.M)
+        joined = '\n'.join(headings)
+        for name in command_names():
+            self.assertIn('`%s' % name, joined, 'no heading documents `%s`' % name)
+
+    def test_every_flag_is_documented(self):
+        import argparse
+        parser = vg.build_parser()
+
+        def walk(p):
+            for action in p._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    for sub in action.choices.values():
+                        walk(sub)
+                for opt in action.option_strings:
+                    if opt.startswith('--') and opt not in ('--help', '--version'):
+                        self.assertIn(opt, DOC_TEXT, 'flag %s is not documented' % opt)
+
+        walk(parser)
+
+    def test_exit_codes_documented(self):
+        for code in ('0', '1', '2', '3', '130'):
+            self.assertRegex(DOC_TEXT, r'\|\s*`?%s`?\s*\|' % code)
+
+    def test_event_types_documented(self):
+        for event in ('compile', 'message', 'answer', 'cancel', 'timeout', 'shutdown'):
+            self.assertRegex(DOC_TEXT, r'#{2,4} `%s`' % event)
+
+    def test_mentions_discovery_and_transport(self):
+        for needle in ('VIBEGRAPH_ROOT', '--root', 'util/instance.json', 'util/vibegraph.sock',
+                       'x-vibegraph-client', 'Ask the user to start it'):
+            self.assertIn(needle, DOC_TEXT)
+
+    def test_json_examples_parse(self):
+        import json
+        blocks = re.findall(r'```json\n(.*?)```', DOC_TEXT, re.S)
+        self.assertGreater(len(blocks), 10)
+        for block in blocks:
+            json.loads(block)
+
+    def test_every_doc_example_is_a_valid_command_line(self):
+        # the reverse direction of the checks above: a documented invocation must parse with the real parser
+        examples = doc_examples()
+        self.assertGreater(len(examples), 15)
+        for line in examples:
+            argv = shlex.split(line, comments=True)
+            try:
+                vg.build_parser(out=io.StringIO()).parse_args(argv)
+            except vg.ClientError as exc:
+                self.fail('doc example does not parse: %s\n  %s' % (line, exc.error))
+
+    def test_every_help_example_is_a_valid_command_line(self):
+        count = 0
+        for parser in all_parsers():
+            for line in (parser.epilog or '').splitlines():
+                line = line.strip()
+                if not line.startswith(vg.PROG + ' ') or '<command>' in line:
+                    continue
+                count += 1
+                argv = shlex.split(line[len(vg.PROG):], comments=True)
+                try:
+                    vg.build_parser(out=io.StringIO()).parse_args(argv)
+                except vg.ClientError as exc:
+                    self.fail('--help example does not parse: %s\n  %s' % (line, exc.error))
+        self.assertGreater(count, 30)
+
+    def test_tools_readme_explains_convention(self):
+        with open(TOOLS_README, encoding='utf-8') as f:
+            text = f.read()
+        self.assertIn('tools/doc/<name>.md', text)
+        self.assertIn('tools/cmd/<name>', text)
+        self.assertIn('vibegraph-client', text)
+
+    def test_every_tool_has_a_doc(self):
+        for name in os.listdir(os.path.join(TOOLS_DIR, 'cmd')):
+            self.assertTrue(os.path.isfile(os.path.join(TOOLS_DIR, 'doc', name + '.md')), name)
+
+
+if __name__ == '__main__':
+    unittest.main()

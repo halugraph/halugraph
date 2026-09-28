@@ -1,0 +1,282 @@
+/**
+ * Top menu bar (spec §7.1): logo · project name · File Edit View Run Help menus (from the command
+ * registry) · Save / Compile buttons · agent chip · theme toggle · notification bell.
+ *
+ * Menus are non-modal poppers so hovering another menu button switches menus (native menubar feel);
+ * ←/→ move between menus, Esc closes.
+ */
+import { useRef, useState, type KeyboardEvent } from 'react';
+import {
+  Box,
+  Button,
+  Chip,
+  CircularProgress,
+  ClickAwayListener,
+  Divider,
+  IconButton,
+  ListItemIcon,
+  ListItemText,
+  MenuItem,
+  MenuList,
+  Paper,
+  Popper,
+  Tooltip,
+  Typography,
+} from '@mui/material';
+import Circle from '@mui/icons-material/Circle';
+import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
+import DarkModeOutlined from '@mui/icons-material/DarkModeOutlined';
+import LightModeOutlined from '@mui/icons-material/LightModeOutlined';
+import PlayArrow from '@mui/icons-material/PlayArrow';
+import SaveOutlined from '@mui/icons-material/SaveOutlined';
+import { DIVIDER, MENUS } from '../commands/menus';
+import { commandKeys, formatKeybinding, isCommandEnabled, runCommand, useCommands, type Command } from '../commands/registry';
+import { Logo } from '../components/Logo';
+import { NotificationBell } from '../notifications/NotificationBell';
+import { currentCompile, presenceLabel, presenceOf } from '../state/selectors';
+import { useStore } from '../state/store';
+import { useUi } from '../state/ui';
+import { workbench } from '../state/workbench';
+import { PANEL_ICONS } from './panelIcons';
+import { isPanelId } from './panelIds';
+
+function MenuEntry({ cmd, onRun }: { cmd: Command; onRun: (id: string) => void }) {
+  const enabled = isCommandEnabled(cmd);
+  const keys = commandKeys(cmd);
+  const panel = cmd.id.startsWith('view.') ? cmd.id.slice(5) : '';
+  const Icon = isPanelId(panel) ? PANEL_ICONS[panel] : null;
+  return (
+    <MenuItem disabled={!enabled} onClick={() => onRun(cmd.id)} sx={{ minWidth: 260 }}>
+      <ListItemIcon sx={{ minWidth: 24 }}>{Icon && <Icon sx={{ fontSize: 16 }} />}</ListItemIcon>
+      <ListItemText primary={cmd.title} slotProps={{ primary: { sx: { fontSize: 13 } } }} />
+      {keys[0] && (
+        <Typography variant="body2" sx={{ ml: 3, color: 'text.secondary', fontSize: 12 }}>
+          {formatKeybinding(keys[0])}
+        </Typography>
+      )}
+    </MenuItem>
+  );
+}
+
+function Menus() {
+  const [open, setOpen] = useState<string | null>(null);
+  const anchors = useRef<Record<string, HTMLButtonElement | null>>({});
+  const commands = useCommands();
+  const byId = new Map(commands.map((c) => [c.id, c]));
+
+  const run = (id: string) => {
+    setOpen(null);
+    void runCommand(id);
+  };
+
+  const onListKey = (e: KeyboardEvent, idx: number) => {
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      e.preventDefault();
+      setOpen(null);
+      anchors.current[MENUS[idx].id]?.focus();
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const next = (idx + (e.key === 'ArrowRight' ? 1 : -1) + MENUS.length) % MENUS.length;
+      setOpen(MENUS[next].id);
+    }
+  };
+
+  /** Keyboard on a closed menu button: ArrowDown opens it, ←/→ move between the menu buttons. */
+  const onButtonKey = (e: KeyboardEvent, idx: number) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setOpen(MENUS[idx].id);
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const next = (idx + (e.key === 'ArrowRight' ? 1 : -1) + MENUS.length) % MENUS.length;
+      anchors.current[MENUS[next].id]?.focus();
+    }
+  };
+
+  return (
+    <Box component="nav" aria-label="Main menu" sx={{ display: 'flex', alignItems: 'center' }}>
+      {MENUS.map((m, idx) => (
+        <Box key={m.id}>
+          <Button
+            ref={(el: HTMLButtonElement | null) => {
+              anchors.current[m.id] = el;
+            }}
+            color="inherit"
+            aria-haspopup="menu"
+            aria-expanded={open === m.id}
+            onKeyDown={(e) => onButtonKey(e, idx)}
+            onClick={() => setOpen((o) => (o === m.id ? null : m.id))}
+            onMouseEnter={() => open && open !== m.id && setOpen(m.id)}
+            sx={{
+              minWidth: 0,
+              px: 1,
+              minHeight: 24,
+              fontWeight: 400,
+              fontSize: 13,
+              color: 'text.primary',
+              bgcolor: open === m.id ? 'action.hover' : 'transparent',
+            }}
+          >
+            {m.label}
+          </Button>
+          <Popper open={open === m.id} anchorEl={anchors.current[m.id]} placement="bottom-start" sx={{ zIndex: (t) => t.zIndex.modal }}>
+            <ClickAwayListener
+              onClickAway={(e) => {
+                const target = e.target as Node; // click-away events always target DOM nodes
+                if (Object.values(anchors.current).some((a) => a?.contains(target))) return;
+                setOpen(null);
+              }}
+            >
+              <Paper
+                sx={(t) => ({
+                  mt: 0.25,
+                  border: `1px solid ${t.palette.vg.widgetBorder}`,
+                  boxShadow: t.palette.mode === 'dark' ? '0 6px 20px rgba(0,0,0,0.5)' : '0 6px 20px rgba(0,0,0,0.15)',
+                })}
+              >
+                <MenuList autoFocusItem dense onKeyDown={(e) => onListKey(e, idx)} sx={{ py: 0.5 }}>
+                  {m.items.map((id, i) => {
+                    if (id === DIVIDER) return <Divider key={`d${i}`} sx={{ my: 0.5 }} />;
+                    const cmd = byId.get(id);
+                    return cmd ? <MenuEntry key={id} cmd={cmd} onRun={run} /> : null;
+                  })}
+                </MenuList>
+              </Paper>
+            </ClickAwayListener>
+          </Popper>
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
+function SaveButton() {
+  const dirty = useStore((s) => s.isDirty());
+  const saving = useStore((s) => s.saving);
+  return (
+    <Tooltip title={`Save — commits to git (${formatKeybinding('Ctrl+S')})${dirty ? ' · unsaved changes' : ''}`}>
+      <Button
+        data-tour="save-button"
+        color="inherit"
+        onClick={() => void runCommand('file.save')}
+        startIcon={saving ? <CircularProgress size={12} color="inherit" /> : <SaveOutlined sx={{ fontSize: '16px !important' }} />}
+        sx={{ color: 'text.primary', position: 'relative', pr: dirty ? 2.25 : 1.25 }}
+      >
+        Save
+        {dirty && (
+          <Box
+            component="span"
+            aria-label="unsaved changes"
+            sx={{ position: 'absolute', right: 7, top: '50%', mt: '-3.5px', width: 7, height: 7, borderRadius: '50%', bgcolor: 'warning.main' }}
+          />
+        )}
+      </Button>
+    </Tooltip>
+  );
+}
+
+function CompileButton() {
+  const state = useStore((s) => currentCompile(s.server)?.state ?? null);
+  const label = state === 'queued' ? 'Queued…' : state === 'running' ? 'Compiling…' : 'Compile';
+  return (
+    <Tooltip title={`Save and compile the main graph (${formatKeybinding('F5')})`}>
+      <Button
+        data-tour="compile-button"
+        variant="contained"
+        onClick={() => void runCommand('run.compile')}
+        startIcon={state ? <CircularProgress size={12} color="inherit" aria-label="Compile in progress" /> : <PlayArrow sx={{ fontSize: '17px !important' }} />}
+        sx={{ minWidth: 104 }}
+      >
+        {label}
+      </Button>
+    </Tooltip>
+  );
+}
+
+function AgentChip() {
+  const agent = useStore((s) => s.server?.agent);
+  const kind = presenceOf(agent);
+  const color = kind === 'waiting' ? 'success.main' : kind === 'connected' ? 'info.main' : 'text.disabled';
+  const tip =
+    kind === 'waiting'
+      ? 'The agent is connected and waiting for work'
+      : kind === 'connected'
+        ? 'The agent is connected (working)'
+        : 'No agent connected — open the Agent panel to see how to start one';
+  return (
+    <Tooltip title={tip}>
+      <Chip
+        data-testid="agent-chip"
+        variant="outlined"
+        onClick={() => workbench.showPanel('agent')}
+        icon={kind === 'none' ? <RadioButtonUnchecked sx={{ fontSize: '10px !important' }} /> : <Circle sx={{ fontSize: '10px !important' }} />}
+        label={presenceLabel(agent)}
+        sx={{ '& .MuiChip-icon': { color, ml: '7px' }, borderColor: 'divider', height: 24, cursor: 'pointer' }}
+      />
+    </Tooltip>
+  );
+}
+
+function ThemeToggle() {
+  const mode = useUi((s) => s.themeMode);
+  const toggle = useUi((s) => s.toggleTheme);
+  return (
+    <Tooltip title={mode === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}>
+      <IconButton aria-label="Toggle theme" onClick={toggle}>
+        {mode === 'dark' ? <LightModeOutlined sx={{ fontSize: 18 }} /> : <DarkModeOutlined sx={{ fontSize: 18 }} />}
+      </IconButton>
+    </Tooltip>
+  );
+}
+
+export function MenuBar() {
+  const projectName = useStore((s) => s.vg?.name || s.server?.project.vg.name || '');
+  const description = useStore((s) => s.vg?.description || '');
+  return (
+    <Box
+      component="header"
+      data-tour="menubar"
+      sx={(t) => ({
+        height: 36,
+        flexShrink: 0,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 0.75,
+        px: 1,
+        bgcolor: t.palette.vg.sidebar,
+        borderBottom: `1px solid ${t.palette.vg.border}`,
+        userSelect: 'none',
+      })}
+    >
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, pl: 0.5, pr: 0.5 }}>
+        <Logo size={18} />
+        <Typography sx={{ fontWeight: 700, fontSize: 13.5, letterSpacing: '-0.01em' }}>vibegraph</Typography>
+      </Box>
+      {projectName && (
+        <Tooltip title={description || projectName}>
+          <Typography
+            sx={(t) => ({
+              fontSize: 12.5,
+              color: 'text.secondary',
+              maxWidth: 220,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              pl: 1,
+              borderLeft: `1px solid ${t.palette.vg.border}`,
+            })}
+          >
+            {projectName}
+          </Typography>
+        </Tooltip>
+      )}
+      <Menus />
+      <Box sx={{ flex: 1 }} />
+      <SaveButton />
+      <CompileButton />
+      <AgentChip />
+      <ThemeToggle />
+      <NotificationBell />
+    </Box>
+  );
+}

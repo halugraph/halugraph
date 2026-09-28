@@ -1,0 +1,313 @@
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  SOCKET_PATH_LIMIT,
+  chooseSocketPath,
+  detectRunningInstance,
+  instanceFile,
+  isAlive,
+  listInstances,
+  readInstance,
+  register,
+  registryDir,
+  registryFile,
+  removeInstance,
+  unregister,
+  writeInstance,
+  type InstanceInfo,
+} from './instance';
+
+const tmpDirs: string[] = [];
+const servers: http.Server[] = [];
+async function tmp(prefix = 'vg-inst-'): Promise<string> {
+  const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+const savedHome = process.env.VIBEGRAPH_HOME;
+beforeEach(async () => {
+  process.env.VIBEGRAPH_HOME = await tmp('vg-inst-home-');
+});
+afterAll(async () => {
+  if (savedHome === undefined) delete process.env.VIBEGRAPH_HOME;
+  else process.env.VIBEGRAPH_HOME = savedHome;
+  for (const s of servers) {
+    s.closeAllConnections();
+    s.close();
+  }
+  await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
+});
+
+const sha = (s: string) => createHash('sha1').update(s).digest('hex');
+
+/** A fake vibegraph server answering GET /api/project. */
+async function fakeServer(handler: (req: http.IncomingMessage, res: http.ServerResponse) => void): Promise<string> {
+  const server = http.createServer(handler);
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+}
+
+function projectServer(root: string): Promise<string> {
+  return fakeServer((req, res) => {
+    if (req.url === '/api/project') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ root, pid: process.pid }));
+    } else {
+      res.statusCode = 404;
+      res.end('{}');
+    }
+  });
+}
+
+/** Port that nothing listens on (bound once, then released). */
+async function closedPortUrl(): Promise<string> {
+  const server = http.createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return `http://127.0.0.1:${port}/`;
+}
+
+/** Pid of a process that has exited. */
+async function deadPid(): Promise<number> {
+  const child = spawn(process.execPath, ['-e', '']);
+  const pid = child.pid!;
+  await new Promise((resolve) => child.on('exit', resolve));
+  return pid;
+}
+
+function info(root: string, url: string, pid = process.pid): InstanceInfo {
+  const u = new URL(url);
+  return { pid, root, url, host: u.hostname, port: Number(u.port), socket: chooseSocketPath(root), version: '0.1.0', startedAt: '2026-09-28T18:00:00.000Z' };
+}
+
+describe('chooseSocketPath', () => {
+  it('uses util/vibegraph.sock for short roots', () => {
+    const root = '/home/artist/projects/synth';
+    expect(chooseSocketPath(root)).toBe(path.join(root, 'util', 'vibegraph.sock'));
+  });
+
+  it('falls back to a hashed tmp path when the socket path is longer than 100 bytes', () => {
+    expect(SOCKET_PATH_LIMIT).toBe(100);
+    const suffix = path.join('util', 'vibegraph.sock');
+    const exact = '/' + 'a'.repeat(100 - suffix.length - 2); // "/aaa…" + "/" + suffix = 100 bytes
+    expect(Buffer.byteLength(path.join(exact, suffix))).toBe(100);
+    expect(chooseSocketPath(exact)).toBe(path.join(exact, suffix));
+    const longer = exact + 'b';
+    expect(chooseSocketPath(longer)).toBe(path.join(os.tmpdir(), `vibegraph-${sha(longer).slice(0, 12)}.sock`));
+  });
+
+  it('counts bytes, not characters (unicode roots)', () => {
+    const root = '/' + 'ü'.repeat(45); // 45 chars, 90 bytes
+    expect(root.length + 20).toBeLessThan(100);
+    expect(chooseSocketPath(root)).toBe(path.join(os.tmpdir(), `vibegraph-${sha(root).slice(0, 12)}.sock`));
+  });
+
+  it('is stable for equivalent spellings of the root', () => {
+    const long = '/x'.repeat(60);
+    expect(chooseSocketPath(long + '/')).toBe(chooseSocketPath(long));
+  });
+});
+
+describe('instance.json', () => {
+  it('writes and reads util/instance.json', async () => {
+    const root = await tmp('vg inst ü-');
+    const i = info(root, 'http://127.0.0.1:4747/');
+    expect(instanceFile(root)).toBe(path.join(root, 'util', 'instance.json'));
+    expect(await readInstance(root)).toBeNull();
+    await writeInstance(i);
+    expect(await readInstance(root)).toEqual(i);
+    expect(JSON.parse(await fsp.readFile(instanceFile(root), 'utf8'))).toEqual(i);
+  });
+
+  it.each(['', 'not json', '[]', '42', '{"pid":"1","root":"/x","url":"http://x/"}', '{"pid":1,"url":"http://x/"}', '{"pid":1,"root":"/x"}'])('ignores malformed content %j', async (content) => {
+    const root = await tmp();
+    await fsp.mkdir(path.join(root, 'util'));
+    await fsp.writeFile(instanceFile(root), content);
+    expect(await readInstance(root)).toBeNull();
+  });
+
+  it('removeInstance deletes instance.json and the project socket, and tolerates missing files', async () => {
+    const root = await tmp();
+    await writeInstance(info(root, 'http://127.0.0.1:1/'));
+    const sock = chooseSocketPath(root);
+    await fsp.writeFile(sock, '');
+    await removeInstance(root);
+    expect(fs.existsSync(instanceFile(root))).toBe(false);
+    expect(fs.existsSync(sock)).toBe(false);
+    await removeInstance(root);
+  });
+
+  it('removeInstance never deletes a foreign path named in instance.json', async () => {
+    const root = await tmp();
+    const victim = path.join(await tmp(), 'precious.txt');
+    await fsp.writeFile(victim, 'keep me');
+    await writeInstance({ ...info(root, 'http://127.0.0.1:1/'), socket: victim });
+    await removeInstance(root);
+    expect(fs.existsSync(victim)).toBe(true);
+  });
+
+  it('removeInstance also removes the long-path tmp socket', async () => {
+    const base = await tmp();
+    const root = path.join(base, 'x'.repeat(110));
+    await fsp.mkdir(root);
+    const sock = chooseSocketPath(root);
+    expect(path.dirname(sock)).toBe(os.tmpdir());
+    await fsp.writeFile(sock, '');
+    await removeInstance(root);
+    expect(fs.existsSync(sock)).toBe(false);
+  });
+});
+
+describe('isAlive', () => {
+  it('true when the pid lives and the url answers with the same root', async () => {
+    const root = await tmp();
+    const url = await projectServer(root);
+    expect(await isAlive(info(root, url))).toBe(true);
+    expect(await isAlive(info(root, url.replace(/\/$/, '')))).toBe(true);
+  });
+
+  it('false for a dead pid even when something answers', async () => {
+    const root = await tmp();
+    const url = await projectServer(root);
+    expect(await isAlive(info(root, url, await deadPid()))).toBe(false);
+  });
+
+  it('false when the url does not answer', async () => {
+    const root = await tmp();
+    expect(await isAlive(info(root, await closedPortUrl()))).toBe(false);
+  });
+
+  it('false when the server belongs to another project', async () => {
+    const root = await tmp();
+    const url = await projectServer(await tmp());
+    expect(await isAlive(info(root, url))).toBe(false);
+  });
+
+  it.each([
+    ['500', (_: http.IncomingMessage, res: http.ServerResponse) => ((res.statusCode = 500), res.end('{}'))],
+    ['not json', (_: http.IncomingMessage, res: http.ServerResponse) => res.end('<html>')],
+    ['json without root', (_: http.IncomingMessage, res: http.ServerResponse) => res.end('{"x":1}')],
+  ])('false when the answer is %s', async (_label, handler) => {
+    const root = await tmp();
+    expect(await isAlive(info(root, await fakeServer(handler)))).toBe(false);
+  });
+
+  it('gives up after the timeout when the server hangs', async () => {
+    const root = await tmp();
+    const url = await fakeServer(() => undefined); // never answers
+    const started = Date.now();
+    expect(await isAlive(info(root, url), { timeoutMs: 200 })).toBe(false);
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it('accepts an equivalent root spelling (symlink)', async () => {
+    const real = await tmp();
+    const link = path.join(await tmp(), 'link');
+    await fsp.symlink(real, link);
+    const url = await projectServer(real);
+    expect(await isAlive(info(link, url))).toBe(true);
+  });
+
+  it.each([
+    { pid: 0 },
+    { pid: -1 },
+    { pid: 1.5 },
+    { pid: Number.NaN },
+    { url: 'not a url' },
+    { url: 'ftp://127.0.0.1/' },
+  ])('false for invalid info %j', async (patch) => {
+    const root = await tmp();
+    const url = await projectServer(root);
+    expect(await isAlive({ ...info(root, url), ...patch } as InstanceInfo)).toBe(false);
+  });
+});
+
+describe('detectRunningInstance', () => {
+  it('none → nothing to do', async () => {
+    const root = await tmp();
+    expect(await detectRunningInstance(root)).toEqual({ running: null, stale: false });
+  });
+
+  it('stale → removes instance.json and socket', async () => {
+    const root = await tmp();
+    await writeInstance(info(root, await closedPortUrl(), await deadPid()));
+    await fsp.writeFile(chooseSocketPath(root), '');
+    expect(await detectRunningInstance(root)).toEqual({ running: null, stale: true });
+    expect(fs.existsSync(instanceFile(root))).toBe(false);
+    expect(fs.existsSync(chooseSocketPath(root))).toBe(false);
+  });
+
+  it('malformed instance.json counts as stale', async () => {
+    const root = await tmp();
+    await fsp.mkdir(path.join(root, 'util'));
+    await fsp.writeFile(instanceFile(root), '{broken');
+    expect(await detectRunningInstance(root)).toEqual({ running: null, stale: true });
+    expect(fs.existsSync(instanceFile(root))).toBe(false);
+  });
+
+  it('running → returns the info and touches nothing', async () => {
+    const root = await tmp();
+    const i = info(root, await projectServer(root));
+    await writeInstance(i);
+    expect(await detectRunningInstance(root)).toEqual({ running: i, stale: false });
+    expect(fs.existsSync(instanceFile(root))).toBe(true);
+  });
+});
+
+describe('registry', () => {
+  it('lives in $VIBEGRAPH_HOME/instances (default ~/.vibegraph)', () => {
+    expect(registryDir()).toBe(path.join(process.env.VIBEGRAPH_HOME!, 'instances'));
+    const saved = process.env.VIBEGRAPH_HOME;
+    delete process.env.VIBEGRAPH_HOME;
+    try {
+      expect(registryDir()).toBe(path.join(os.homedir(), '.vibegraph', 'instances'));
+    } finally {
+      process.env.VIBEGRAPH_HOME = saved;
+    }
+    expect(registryFile('/some/root')).toBe(path.join(registryDir(), `${sha('/some/root').slice(0, 16)}.json`));
+  });
+
+  it('register / unregister', async () => {
+    const root = await tmp();
+    const i = info(root, 'http://127.0.0.1:1/');
+    await register(i);
+    expect(JSON.parse(await fsp.readFile(registryFile(root), 'utf8'))).toEqual(i);
+    await unregister(root, i.pid + 1); // someone else's registration → kept
+    expect(fs.existsSync(registryFile(root))).toBe(true);
+    await unregister(root, i.pid);
+    expect(fs.existsSync(registryFile(root))).toBe(false);
+    await unregister(root); // idempotent
+    await register(i);
+    await unregister(root);
+    expect(fs.existsSync(registryFile(root))).toBe(false);
+  });
+
+  it('listInstances returns live instances sorted by root and prunes dead / malformed entries', async () => {
+    const [a, b, dead] = await Promise.all([tmp('vg-reg-b-'), tmp('vg-reg-a-'), tmp('vg-reg-dead-')]);
+    const ia = info(a, await projectServer(a));
+    const ib = info(b, await projectServer(b));
+    const idead = info(dead, await closedPortUrl(), await deadPid());
+    await Promise.all([register(ia), register(ib), register(idead)]);
+    const junk = path.join(registryDir(), 'junk.json');
+    await fsp.writeFile(junk, 'not json');
+    await fsp.writeFile(path.join(registryDir(), 'README.txt'), 'not an entry');
+    const live = await listInstances();
+    expect(live).toEqual([ia, ib].sort((x, y) => (x.root < y.root ? -1 : 1)));
+    expect(fs.existsSync(registryFile(dead))).toBe(false);
+    expect(fs.existsSync(junk)).toBe(false);
+    expect(fs.existsSync(path.join(registryDir(), 'README.txt'))).toBe(true);
+  });
+
+  it('listInstances with no registry folder → []', async () => {
+    expect(await listInstances()).toEqual([]);
+  });
+});

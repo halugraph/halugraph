@@ -1,0 +1,595 @@
+/**
+ * ProjectStore — the server's owner of `graphs/`, `nodes/` and `.vg` (spec §5.5).
+ *
+ *  - Reads never throw on malformed YAML: they return the best-effort document plus `yaml` diagnostics.
+ *  - Writes are atomic (temp file + rename), validate names (StoreError 400) and never escape the root.
+ *  - Every write / delete is recorded for echo suppression (`isOwnWrite`), so the file watcher can
+ *    ignore changes the server made itself.
+ *
+ * Events:
+ *  - `'files'` (changes: FileChange[]) — after a direct write / delete (writeGraph, writeNode, writeVg,
+ *    deleteGraph, deleteNode). The server broadcasts these (e.g. for agent PUTs); the watcher does not,
+ *    because it suppresses the server's own writes.
+ *  - `'saved'` (response: SaveResponse, changes: FileChange[]) — after save(); save emits no `'files'`.
+ *
+ * Server diagnostics produced here (source "server", id `server:<code>:<file>`):
+ *  - `invalid-file-name` (warning): a .yml/.yaml file whose path is not a valid name; it is ignored.
+ *  - `duplicate-file` (warning): both `x.yml` and `x.yaml` exist; the non-preferred one is ignored.
+ *  - `missing-vg` (error): the project has no `.vg`.
+ *  - `read-error` (error): a file could not be read.
+ * `duplicate-file` and `read-error` also carry `graph` / `nodeType`, so they narrow like validator ones.
+ */
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import type { AllResponse, EntryInfo, GraphResponse, NodeResponse, SaveRequest, SaveResponse } from '../shared/api';
+import { defaultCategory, entityNameFromRelPath, isValidEntityName } from '../shared/names';
+import { SUBGRAPH_TYPE, type Diagnostic, type FileChange, type GraphDoc, type NodeTypeDef, type ProjectContext, type VgFile } from '../shared/types';
+import { compareStrings, getOwn } from '../shared/util';
+import { validateProject } from '../shared/validate';
+import { VIBEGRAPH_VERSION } from '../shared/version';
+import { parseGraphYaml, parseNodeTypeYaml, parseVgYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeVgYaml, type ParseResult } from '../shared/yaml';
+import { Mutex, atomicWrite, readTextIfExists, sha1, walkFiles } from './fsutil';
+import type { Git } from './git';
+import {
+  StoreError,
+  VG_FILE,
+  assertEntityName,
+  entityDir,
+  entityExtensions,
+  entityFile,
+  existingEntityFiles,
+  relPath,
+  safeJoin,
+  type EntityFile,
+  type EntityKind,
+} from './paths';
+
+export { StoreError, isStoreError } from './paths';
+
+/** Default echo-suppression window (spec §5.5: same content hash within 2 s). */
+export const ECHO_WINDOW_MS = 2000;
+/** Names listed per kind in a default save message before "(+N more)". */
+const MESSAGE_LIST_LIMIT = 8;
+
+export interface StoreOptions {
+  /** Millisecond clock used for echo suppression (default Date.now). */
+  clock?: () => number;
+  /** Echo-suppression window in ms (default 2000). */
+  echoWindowMs?: number;
+}
+
+/** Result of writing one graph / node type. */
+export interface WriteResult {
+  name: string;
+  /** Project-relative file. */
+  file: string;
+  /** Text now on disk. */
+  text: string;
+  /** The file did not exist before. */
+  created: boolean;
+  /** The content on disk changed (false when identical content was already there). */
+  changed: boolean;
+}
+
+export interface VgFileResult {
+  vg: VgFile;
+  text: string;
+  diagnostics: Diagnostic[];
+}
+
+interface ScanResult {
+  /** name → project-relative file, sorted by name. */
+  entries: EntryInfo[];
+  diagnostics: Diagnostic[];
+}
+
+interface LoadedEntity<T> {
+  name: string;
+  file: string;
+  text: string;
+  value: T;
+  diagnostics: Diagnostic[];
+}
+
+function serverDiagnostic(code: string, severity: Diagnostic['severity'], file: string, message: string, entity?: { kind: EntityKind; name: string }): Diagnostic {
+  const d: Diagnostic = { id: `server:${code}:${file}`, severity, code, message, source: 'server', file };
+  if (entity?.kind === 'graph') d.graph = entity.name;
+  if (entity?.kind === 'node') d.nodeType = entity.name;
+  return d;
+}
+
+function entityLabel(kind: EntityKind): string {
+  return kind === 'graph' ? 'graph' : 'node type';
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function listNames(names: string[]): string {
+  const sorted = [...new Set(names)].sort(compareStrings);
+  if (sorted.length <= MESSAGE_LIST_LIMIT) return sorted.join(', ');
+  return `${sorted.slice(0, MESSAGE_LIST_LIMIT).join(', ')} (+${sorted.length - MESSAGE_LIST_LIMIT} more)`;
+}
+
+/**
+ * Commit message for a save: the trimmed `message`, else `Save: <summary>` listing the graphs, node
+ * types, deletions and project settings in the request (spec §5.4), or just `Save` for an empty request.
+ * A name that is both written and deleted is only listed as written (that is what save does).
+ */
+export function saveMessage(req: SaveRequest): string {
+  if (typeof req.message === 'string' && req.message.trim()) return req.message.trim();
+  const parts: string[] = [];
+  const graphs = isPlainObject(req.graphs) ? Object.keys(req.graphs) : [];
+  const nodes = isPlainObject(req.nodes) ? Object.keys(req.nodes) : [];
+  const delGraphs = (Array.isArray(req.deleted?.graphs) ? req.deleted.graphs : []).filter((n) => !graphs.includes(n));
+  const delNodes = (Array.isArray(req.deleted?.nodes) ? req.deleted.nodes : []).filter((n) => !nodes.includes(n));
+  if (graphs.length) parts.push(`graphs ${listNames(graphs)}`);
+  if (nodes.length) parts.push(`nodes ${listNames(nodes)}`);
+  if (delGraphs.length) parts.push(`deleted graphs ${listNames(delGraphs)}`);
+  if (delNodes.length) parts.push(`deleted nodes ${listNames(delNodes)}`);
+  if (req.vg) parts.push('project settings');
+  return parts.length ? `Save: ${parts.join('; ')}` : 'Save';
+}
+
+/** Graph `name` plus every graph it (transitively) calls through subgraph nodes. Cycles are cut. */
+export function graphClosure(ctx: ProjectContext, name: string): Set<string> {
+  const seen = new Set<string>();
+  const stack = [name];
+  while (stack.length) {
+    const g = stack.pop()!;
+    if (seen.has(g)) continue;
+    seen.add(g);
+    for (const node of getOwn(ctx.graphs, g)?.nodes ?? []) {
+      if (node.type === SUBGRAPH_TYPE && typeof node.graph === 'string' && node.graph) stack.push(node.graph);
+    }
+  }
+  return seen;
+}
+
+/**
+ * Diagnostics relevant to compiling `graph`: those of the graph and its subgraph dependencies, of the
+ * node types they use, and project-level ones (no graph / node type).
+ */
+export function diagnosticsForGraph(diagnostics: Diagnostic[], ctx: ProjectContext, graph: string): Diagnostic[] {
+  const graphs = graphClosure(ctx, graph);
+  const types = new Set<string>();
+  for (const g of graphs) for (const node of getOwn(ctx.graphs, g)?.nodes ?? []) types.add(node.type);
+  return diagnostics.filter((d) => {
+    if (d.graph !== undefined) return graphs.has(d.graph);
+    if (d.nodeType !== undefined) return types.has(d.nodeType);
+    return true;
+  });
+}
+
+export class ProjectStore extends EventEmitter {
+  readonly root: string;
+  private readonly clock: () => number;
+  private readonly echoWindowMs: number;
+  private readonly ownWrites = new Map<string, { hash: string; at: number }>();
+  private readonly saveLock = new Mutex();
+
+  constructor(root: string, opts: StoreOptions = {}) {
+    super();
+    this.root = path.resolve(root);
+    this.clock = opts.clock ?? Date.now;
+    this.echoWindowMs = opts.echoWindowMs ?? ECHO_WINDOW_MS;
+  }
+
+  // -------------------------------------------------------------------------
+  // echo suppression
+  // -------------------------------------------------------------------------
+
+  /** Remember that the server is about to write `content` to `absPath` (null = delete it). */
+  recordOwnWrite(absPath: string, content: string | Uint8Array | null): void {
+    const now = this.clock();
+    for (const [key, entry] of this.ownWrites) if (now - entry.at > this.echoWindowMs) this.ownWrites.delete(key);
+    this.ownWrites.set(path.resolve(absPath), { hash: content === null ? 'deleted' : sha1(content), at: now });
+  }
+
+  /** True when `content` (null = file gone) at `absPath` is what the server itself wrote within the window. */
+  isOwnWrite(absPath: string, content: string | Uint8Array | null): boolean {
+    const entry = this.ownWrites.get(path.resolve(absPath));
+    if (!entry || this.clock() - entry.at > this.echoWindowMs) return false;
+    return entry.hash === (content === null ? 'deleted' : sha1(content));
+  }
+
+  // -------------------------------------------------------------------------
+  // .vg
+  // -------------------------------------------------------------------------
+
+  /** `.vg` with its text and yaml diagnostics. Missing → StoreError 404. */
+  async readVgFile(): Promise<VgFileResult> {
+    const text = await readTextIfExists(path.join(this.root, VG_FILE));
+    if (text === null) throw new StoreError(404, `${this.root} has no .vg file`, 'Run "vibegraph init" in the project folder.');
+    const parsed = parseVgYaml(text);
+    return { vg: parsed.value, text, diagnostics: parsed.diagnostics };
+  }
+
+  /** The parsed `.vg` (missing fields defaulted). Missing file → StoreError 404. */
+  async readVg(): Promise<VgFile> {
+    return (await this.readVgFile()).vg;
+  }
+
+  /** Write `.vg` (coerced + serialized). Emits `'files'` when the content changed. */
+  async writeVg(vg: VgFile): Promise<{ file: string; text: string; changed: boolean }> {
+    const res = await this.writeVgQuiet(vg);
+    if (res.changed) this.emit('files', [{ kind: 'project', name: '', event: 'change' }] satisfies FileChange[]);
+    return res;
+  }
+
+  // -------------------------------------------------------------------------
+  // listing
+  // -------------------------------------------------------------------------
+
+  /** Graphs as sorted `{ name, file }` (recursive; .yml preferred over .yaml; dotfiles / temp files / invalid names ignored). */
+  async listGraphs(): Promise<EntryInfo[]> {
+    return (await this.scan('graph')).entries;
+  }
+
+  /** Node types as sorted `{ name, file }`; with `category: true` also the palette category (reads each file). */
+  async listNodes(opts: { category?: boolean } = {}): Promise<(EntryInfo & { category?: string })[]> {
+    const { entries } = await this.scan('node');
+    if (!opts.category) return entries;
+    return Promise.all(
+      entries.map(async (e) => {
+        const text = (await readTextIfExists(path.join(this.root, e.file))) ?? '';
+        const def = parseNodeTypeYaml(text, e.name, e.file).value;
+        return { ...e, category: def.category?.trim() || defaultCategory(e.name) };
+      }),
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // single entities
+  // -------------------------------------------------------------------------
+
+  /** One graph (text + parsed + yaml diagnostics), or null when missing. Invalid name → 400. */
+  async readGraph(name: string): Promise<GraphResponse | null> {
+    const e = await this.readEntity('graph', name);
+    return e && { name: e.name, file: e.file, text: e.text, graph: e.value as GraphDoc, diagnostics: e.diagnostics };
+  }
+
+  /** One node type, or null when missing. Invalid name → 400. */
+  async readNode(name: string): Promise<NodeResponse | null> {
+    const e = await this.readEntity('node', name);
+    return e && { name: e.name, file: e.file, text: e.text, nodeType: e.value as NodeTypeDef, diagnostics: e.diagnostics };
+  }
+
+  /**
+   * Write a graph from a GraphDoc (canonical YAML) or raw YAML text (verbatim; must parse without
+   * errors, else StoreError 400). Keeps an existing file's extension; new files get `.yml`.
+   */
+  async writeGraph(name: string, input: GraphDoc | string): Promise<WriteResult> {
+    const res = await this.writeEntity('graph', name, this.prepare('graph', name, input));
+    this.emitWrite('graph', res);
+    return res;
+  }
+
+  /** Write a node type (NodeTypeDef or YAML text; new files get `.yaml`). */
+  async writeNode(name: string, input: NodeTypeDef | string): Promise<WriteResult> {
+    const res = await this.writeEntity('node', name, this.prepare('node', name, input));
+    this.emitWrite('node', res);
+    return res;
+  }
+
+  /** Delete a graph (both extensions) and the folders it leaves empty below graphs/. Returns deleted files ([] = none). */
+  async deleteGraph(name: string): Promise<string[]> {
+    const files = await this.deleteEntity('graph', name);
+    if (files.length) this.emit('files', [{ kind: 'graph', name, event: 'unlink' }] satisfies FileChange[]);
+    return files;
+  }
+
+  /** Delete a node type (see deleteGraph). */
+  async deleteNode(name: string): Promise<string[]> {
+    const files = await this.deleteEntity('node', name);
+    if (files.length) this.emit('files', [{ kind: 'node', name, event: 'unlink' }] satisfies FileChange[]);
+    return files;
+  }
+
+  // -------------------------------------------------------------------------
+  // bulk
+  // -------------------------------------------------------------------------
+
+  /**
+   * Everything the validator / resolver needs, read from disk, plus yaml diagnostics of every file and
+   * server diagnostics (ignored files, missing .vg). Never throws on content problems.
+   */
+  async loadContext(): Promise<{ ctx: ProjectContext; diagnostics: Diagnostic[] }> {
+    const [vg, graphs, nodes] = await Promise.all([this.loadVgTolerant(), this.loadKind('graph'), this.loadKind('node')]);
+    const ctx: ProjectContext = { graphs: {}, nodeTypes: {} };
+    for (const g of graphs.loaded) ctx.graphs[g.name] = g.value as GraphDoc;
+    for (const n of nodes.loaded) ctx.nodeTypes[n.name] = n.value as NodeTypeDef;
+    if (vg.exists) ctx.main = vg.vg.main;
+    const diagnostics = [
+      ...vg.diagnostics,
+      ...graphs.diagnostics,
+      ...nodes.diagnostics,
+      ...graphs.loaded.flatMap((g) => g.diagnostics),
+      ...nodes.loaded.flatMap((n) => n.diagnostics),
+    ];
+    return { ctx, diagnostics };
+  }
+
+  /** GET /api/all: `.vg` (defaults when missing) + every graph and node type with text and yaml diagnostics. */
+  async loadAll(): Promise<AllResponse> {
+    const [vg, graphs, nodes] = await Promise.all([this.loadVgTolerant(), this.loadKind('graph'), this.loadKind('node')]);
+    const all: AllResponse = { vg: vg.vg, graphs: {}, nodes: {} };
+    for (const g of graphs.loaded) all.graphs[g.name] = { file: g.file, text: g.text, graph: g.value as GraphDoc, diagnostics: g.diagnostics };
+    for (const n of nodes.loaded) all.nodes[n.name] = { file: n.file, text: n.text, nodeType: n.value as NodeTypeDef, diagnostics: n.diagnostics };
+    return all;
+  }
+
+  /**
+   * yaml + server + validator diagnostics from disk (GET /api/validate). With `graph`, only those
+   * relevant to compiling it (see diagnosticsForGraph); an invalid graph name → 400, an unknown one → 404.
+   */
+  async validate(graph?: string): Promise<Diagnostic[]> {
+    if (graph !== undefined) {
+      assertEntityName('graph', graph);
+      if (!entityFile(this.root, 'graph', graph).exists) throw await this.unknownGraph(graph, 404);
+    }
+    const { ctx, diagnostics } = await this.loadContext();
+    const all = [...diagnostics, ...validateProject(ctx)];
+    return graph === undefined ? all : diagnosticsForGraph(all, ctx, graph);
+  }
+
+  /**
+   * POST /api/save: validate the whole request (StoreError 400 before anything is written), delete the
+   * listed entities (a name that is also written is kept), write graphs / node types / `.vg` whose
+   * content changed, then `git add -A` + commit (message: see saveMessage). Saves are serialized.
+   * A git failure → StoreError 500 (the files stay written). Emits `'saved'`.
+   */
+  save(req: SaveRequest, git: Git): Promise<SaveResponse> {
+    return this.saveLock.run(async () => {
+      const plan = this.planSave(req);
+      const changes: FileChange[] = [];
+      const deleted: string[] = [];
+      for (const [kind, names] of [['graph', plan.deleteGraphs], ['node', plan.deleteNodes]] as const) {
+        for (const name of names) {
+          const files = await this.deleteEntity(kind, name);
+          if (files.length) changes.push({ kind, name, event: 'unlink' });
+          deleted.push(...files);
+        }
+      }
+      const written: string[] = [];
+      for (const [kind, docs] of [['graph', plan.graphs], ['node', plan.nodes]] as const) {
+        for (const [name, text] of docs) {
+          const res = await this.writeEntity(kind, name, text);
+          if (res.changed) {
+            written.push(res.file);
+            changes.push({ kind, name, event: res.created ? 'add' : 'change' });
+          }
+        }
+      }
+      if (plan.vg) {
+        const res = await this.writeVgQuiet(plan.vg);
+        if (res.changed) {
+          written.push(res.file);
+          changes.push({ kind: 'project', name: '', event: 'change' });
+        }
+      }
+      const message = saveMessage(req);
+      let commit: string | null;
+      try {
+        commit = await git.commitAll(message);
+      } catch (err) {
+        const hint = (await git.isIgnored())
+          ? `The project folder is ignored by the enclosing git repository (${(await git.toplevel()) ?? 'its .gitignore'}), so nothing can be committed. Run "git init" in the project folder to give it its own history, or stop ignoring the folder.`
+          : 'Check the project with "git status" in a terminal (is it a git repository? is git configured?).';
+        throw new StoreError(500, `files were saved, but the git commit failed: ${(err as Error).message}`, hint);
+      }
+      const response: SaveResponse = { commit, message, written, deleted };
+      this.emit('saved', response, changes);
+      return response;
+    });
+  }
+
+  /** The StoreError for a graph that does not exist, with the existing graphs as hint. */
+  async unknownGraph(name: string, status: 400 | 404): Promise<StoreError> {
+    const known = (await this.listGraphs()).map((g) => g.name);
+    const hint = known.length ? `Existing graphs: ${known.slice(0, 20).join(', ')}${known.length > 20 ? ', …' : ''}` : 'The project has no graphs yet.';
+    return new StoreError(status, `unknown graph "${name}"`, hint);
+  }
+
+  // -------------------------------------------------------------------------
+  // internals
+  // -------------------------------------------------------------------------
+
+  private planSave(req: SaveRequest): { graphs: [string, string][]; nodes: [string, string][]; deleteGraphs: string[]; deleteNodes: string[]; vg: VgFile | null } {
+    if (!isPlainObject(req)) throw new StoreError(400, 'save request must be a JSON object');
+    const docs = (kind: EntityKind, value: unknown): [string, string][] => {
+      if (value === undefined) return [];
+      const field = kind === 'graph' ? 'graphs' : 'nodes';
+      if (!isPlainObject(value)) throw new StoreError(400, `"${field}" must be an object keyed by name`);
+      return Object.entries(value).map(([name, doc]) => {
+        assertEntityName(kind, name);
+        if (!isPlainObject(doc)) throw new StoreError(400, `${field}["${name}"] must be an object`);
+        return [name, kind === 'graph' ? serializeGraphYaml(doc as unknown as GraphDoc) : serializeNodeTypeYaml(doc as unknown as NodeTypeDef)];
+      });
+    };
+    const graphs = docs('graph', req.graphs);
+    const nodes = docs('node', req.nodes);
+    for (const [name] of graphs) this.writableFile('graph', name);
+    for (const [name] of nodes) this.writableFile('node', name);
+    if (req.deleted !== undefined && !isPlainObject(req.deleted)) throw new StoreError(400, '"deleted" must be an object { graphs?, nodes? }');
+    const deletions = (kind: EntityKind, value: unknown, keep: [string, string][]): string[] => {
+      if (value === undefined) return [];
+      if (!Array.isArray(value)) throw new StoreError(400, `"deleted.${kind === 'graph' ? 'graphs' : 'nodes'}" must be a list of names`);
+      const written = new Set(keep.map(([n]) => n));
+      for (const name of value) {
+        if (typeof name !== 'string') throw new StoreError(400, 'deleted names must be strings');
+        assertEntityName(kind, name);
+      }
+      return [...new Set(value as string[])].filter((n) => !written.has(n));
+    };
+    const deleteGraphs = deletions('graph', req.deleted?.graphs, graphs);
+    const deleteNodes = deletions('node', req.deleted?.nodes, nodes);
+    if (req.vg !== undefined && req.vg !== null && !isPlainObject(req.vg)) throw new StoreError(400, '"vg" must be an object');
+    return { graphs, nodes, deleteGraphs, deleteNodes, vg: (req.vg ?? null) as VgFile | null };
+  }
+
+  /** Validate input for writeGraph / writeNode and turn it into the text to write. */
+  private prepare(kind: EntityKind, name: string, input: unknown): string {
+    assertEntityName(kind, name);
+    if (typeof input === 'string') {
+      const parsed: ParseResult<unknown> = kind === 'graph' ? parseGraphYaml(input, name) : parseNodeTypeYaml(input, name);
+      const error = parsed.diagnostics.find((d) => d.severity === 'error');
+      if (error) {
+        const where = error.line !== undefined ? ` (line ${error.line}${error.column !== undefined ? `, column ${error.column}` : ''})` : '';
+        throw new StoreError(
+          400,
+          `${entityLabel(kind)} "${name}" YAML has errors: ${error.code}: ${error.message}${where}`,
+          kind === 'graph' ? 'Fix the YAML — the format is in docs/spec.md §3.2 — or send a parsed "graph" object instead.' : 'Fix the YAML — the format is in docs/spec.md §3.3 — or send a parsed "nodeType" object instead.',
+        );
+      }
+      return input;
+    }
+    if (!isPlainObject(input)) {
+      throw new StoreError(400, `expected a ${entityLabel(kind)} object or YAML text`, 'Send {"graph": {...}} / {"nodeType": {...}} or {"text": "<yaml>"}.');
+    }
+    return kind === 'graph' ? serializeGraphYaml(input as unknown as GraphDoc) : serializeNodeTypeYaml(input as unknown as NodeTypeDef);
+  }
+
+  /** The file an entity is written to; StoreError 409 when a folder occupies that path. */
+  private writableFile(kind: EntityKind, name: string): EntityFile {
+    const target = entityFile(this.root, kind, name);
+    if (!target.exists && fs.statSync(target.abs, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new StoreError(409, `cannot write ${entityLabel(kind)} "${name}": ${target.rel} is a folder`, `Rename or remove the folder ${target.rel}/ — the ${entityLabel(kind)} "${name}" is stored in a file with that path.`);
+    }
+    return target;
+  }
+
+  private async writeEntity(kind: EntityKind, name: string, text: string): Promise<WriteResult> {
+    const target = this.writableFile(kind, name);
+    const before = target.exists ? await readTextIfExists(target.abs) : null;
+    if (before === text) return { name, file: target.rel, text, created: false, changed: false };
+    this.recordOwnWrite(target.abs, text);
+    await atomicWrite(target.abs, text);
+    return { name, file: target.rel, text, created: before === null, changed: true };
+  }
+
+  private async writeVgQuiet(vg: VgFile): Promise<{ file: string; text: string; changed: boolean }> {
+    if (!isPlainObject(vg)) throw new StoreError(400, '"vg" must be an object');
+    const file = path.join(this.root, VG_FILE);
+    const text = serializeVgYaml(vg);
+    if ((await readTextIfExists(file)) === text) return { file: VG_FILE, text, changed: false };
+    this.recordOwnWrite(file, text);
+    await atomicWrite(file, text);
+    return { file: VG_FILE, text, changed: true };
+  }
+
+  private emitWrite(kind: EntityKind, res: WriteResult): void {
+    if (res.changed) this.emit('files', [{ kind, name: res.name, event: res.created ? 'add' : 'change' }] satisfies FileChange[]);
+  }
+
+  private async deleteEntity(kind: EntityKind, name: string): Promise<string[]> {
+    const files = existingEntityFiles(this.root, kind, name);
+    const deleted: string[] = [];
+    for (const abs of files) {
+      this.recordOwnWrite(abs, null);
+      try {
+        await fsp.rm(abs);
+        deleted.push(relPath(this.root, abs));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+    }
+    if (files.length) await this.pruneEmptyDirs(path.dirname(files[0]), safeJoin(this.root, entityDir(kind)));
+    return deleted;
+  }
+
+  /** rmdir `dir` and its parents while they are empty, stopping at (and keeping) `stop`. */
+  private async pruneEmptyDirs(dir: string, stop: string): Promise<void> {
+    let current = dir;
+    while (current !== stop && current.startsWith(stop + path.sep)) {
+      try {
+        await fsp.rmdir(current);
+      } catch {
+        return; // not empty (or already gone)
+      }
+      current = path.dirname(current);
+    }
+  }
+
+  private async readEntity(kind: EntityKind, name: string): Promise<LoadedEntity<GraphDoc | NodeTypeDef> | null> {
+    const target = entityFile(this.root, kind, name);
+    if (!target.exists) return null;
+    const text = await readTextIfExists(target.abs);
+    if (text === null) return null;
+    return this.parseEntity(kind, name, target.rel, text);
+  }
+
+  private parseEntity(kind: EntityKind, name: string, file: string, text: string): LoadedEntity<GraphDoc | NodeTypeDef> {
+    const parsed: ParseResult<GraphDoc | NodeTypeDef> = kind === 'graph' ? parseGraphYaml(text, name, file) : parseNodeTypeYaml(text, name, file);
+    return { name, file, text, value: parsed.value, diagnostics: parsed.diagnostics };
+  }
+
+  /** Scan graphs/ or nodes/: valid names → preferred file; problems → server diagnostics. */
+  private async scan(kind: EntityKind): Promise<ScanResult> {
+    const dir = entityDir(kind);
+    const exts = entityExtensions(kind);
+    const files = await walkFiles(path.join(this.root, dir));
+    const byName = new Map<string, string[]>();
+    const diagnostics: Diagnostic[] = [];
+    for (const rel of files) {
+      const name = entityNameFromRelPath(rel);
+      if (name === null) continue; // not a .yml / .yaml file
+      const file = `${dir}/${rel}`;
+      if (!isValidEntityName(name)) {
+        diagnostics.push(
+          serverDiagnostic('invalid-file-name', 'warning', file, `${file} is ignored: ${entityLabel(kind)} names may only use letters, digits, "_", "." and "-" in each folder / file name — rename the file`),
+        );
+        continue;
+      }
+      const list = byName.get(name) ?? [];
+      list.push(file);
+      byName.set(name, list);
+    }
+    const entries: EntryInfo[] = [];
+    for (const [name, list] of byName) {
+      list.sort((a, b) => exts.findIndex((e) => a.endsWith(e)) - exts.findIndex((e) => b.endsWith(e)));
+      entries.push({ name, file: list[0] });
+      for (const other of list.slice(1)) {
+        diagnostics.push(
+          serverDiagnostic('duplicate-file', 'warning', other, `${other} is ignored because ${list[0]} defines the same ${entityLabel(kind)} "${name}" — delete or rename one of them`, { kind, name }),
+        );
+      }
+    }
+    entries.sort((a, b) => compareStrings(a.name, b.name));
+    return { entries, diagnostics };
+  }
+
+  private async loadKind(kind: EntityKind): Promise<{ loaded: LoadedEntity<GraphDoc | NodeTypeDef>[]; diagnostics: Diagnostic[] }> {
+    const { entries, diagnostics } = await this.scan(kind);
+    const loaded: LoadedEntity<GraphDoc | NodeTypeDef>[] = [];
+    await Promise.all(
+      entries.map(async (e) => {
+        try {
+          const text = await fsp.readFile(path.join(this.root, e.file), 'utf8');
+          loaded.push(this.parseEntity(kind, e.name, e.file, text));
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') return; // deleted while loading
+          diagnostics.push(serverDiagnostic('read-error', 'error', e.file, `${e.file} could not be read: ${(err as Error).message}`, { kind, name: e.name }));
+        }
+      }),
+    );
+    loaded.sort((a, b) => compareStrings(a.name, b.name));
+    return { loaded, diagnostics };
+  }
+
+  private async loadVgTolerant(): Promise<{ vg: VgFile; exists: boolean; diagnostics: Diagnostic[] }> {
+    try {
+      const res = await this.readVgFile();
+      return { vg: res.vg, exists: true, diagnostics: res.diagnostics };
+    } catch {
+      return {
+        vg: { vibegraph: VIBEGRAPH_VERSION, name: path.basename(this.root), description: '', main: 'main' },
+        exists: false,
+        diagnostics: [serverDiagnostic('missing-vg', 'error', VG_FILE, 'The project has no .vg file — run "vibegraph init" in the project folder')],
+      };
+    }
+  }
+}

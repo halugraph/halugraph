@@ -1,0 +1,28 @@
+description: Holds a value (memory / latch)
+category: Logic
+color: "#c0ca33"
+icon: memory
+function: |
+  Remembers a value until changed: the current mode, the selected colour, a score, an on/off latch
+  driven by a button.
+approach: |
+  Keep one value (initial: from the action, else null — or false for latches). `set`: store the
+  incoming value and emit it — except a bang on `set`, which toggles a boolean state (so a button
+  wired to `set` gives an on/off latch). `reset`: any value restores the initial value and emits it.
+  Emit the initial value at creation. The action may describe richer state logic ("cycles through
+  red, green, blue on each bang") — implement it here.
+deliverables: |
+  - `value`: the held value, emitted at creation and on every change (set, toggle or reset).
+  - Late wires receive the current value (replay), so a UI that appears later shows the right state.
+preconditions: |
+  - `set` must be wired (error otherwise — the state never changes).
+  - `value` should be consumed (warning otherwise). Values are held by reference: an array/object
+    that the sender later mutates changes the held state too — copy when the action implies history.
+inputs:
+  - name: set
+    description: Stores the incoming value (a bang toggles true/false)
+  - name: reset
+    description: Any value restores the initial value
+outputs:
+  - name: value
+    description: The current value

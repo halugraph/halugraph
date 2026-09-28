@@ -1,0 +1,267 @@
+/**
+ * Built-in global commands (spec §7.7) — everything reachable from the menu bar, the command
+ * palette and the global keyboard shortcuts. `registerBuiltinCommands()` is called once at startup.
+ */
+import { VIBEGRAPH_VERSION } from '../../shared/version';
+import { openShortcuts } from '../help/ShortcutsDialog';
+import { PANEL_IDS, PANEL_META, type PanelId } from '../layout/panelIds';
+import { activeCompiles, currentCompile, latestPreviewUrl } from '../state/selectors';
+import { useStore } from '../state/store';
+import { notify, showDialog, useUi } from '../state/ui';
+import { workbench } from '../state/workbench';
+import { startTutorial } from '../tutorial';
+import { registerCommand, type Command } from './registry';
+
+const NAME_HELP = 'Letters, digits, `_`, `-` and `.`; use `/` for folders (e.g. `synth/voice`).';
+
+/** "untitled", "untitled2", … — the first name not in `taken`. */
+export function suggestName(base: string, taken: Iterable<string>): string {
+  const set = new Set(taken);
+  if (!set.has(base)) return base;
+  for (let i = 2; ; i++) if (!set.has(`${base}${i}`)) return `${base}${i}`;
+}
+
+/** Normalize user input for a graph / node type name: trim, drop a YAML extension and leading/trailing slashes. */
+export function normalizeEntityInput(text: string): string {
+  return text
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\.(ya?ml)$/i, '')
+    .replace(/^\/+|\/+$/g, '');
+}
+
+async function promptName(opts: { title: string; what: string; suggestion: string }): Promise<string | null> {
+  const res = await showDialog({
+    title: opts.title,
+    markdown: `Name of the new ${opts.what}. ${NAME_HELP}`,
+    actions: ['Cancel', 'Create'],
+    input: { placeholder: opts.suggestion, default: opts.suggestion },
+  });
+  if (res.action !== 'Create') return null;
+  const name = normalizeEntityInput(res.text ?? '');
+  return name === '' ? null : name;
+}
+
+async function newGraph() {
+  const s = useStore.getState();
+  const name = await promptName({ title: 'New graph', what: 'graph', suggestion: suggestName('untitled', Object.keys(s.graphs)) });
+  if (!name) return;
+  if (useStore.getState().graphs[name]) throw new Error(`A graph named "${name}" already exists.`);
+  if (!useStore.getState().createGraph(name)) throw new Error(`"${name}" is not a valid graph name. ${NAME_HELP.replace(/`/g, '')}`);
+  workbench.openGraph(name);
+}
+
+async function newNodeType() {
+  const s = useStore.getState();
+  const name = await promptName({ title: 'New node type', what: 'node type', suggestion: suggestName('custom/node', Object.keys(s.nodeTypes)) });
+  if (!name) return;
+  if (useStore.getState().nodeTypes[name]) throw new Error(`A node type named "${name}" already exists.`);
+  if (!useStore.getState().createNodeType(name)) throw new Error(`"${name}" is not a valid node type name. ${NAME_HELP.replace(/`/g, '')}`);
+  workbench.openNodeType(name);
+}
+
+/** Names of docs whose file changed on disk while they had unsaved edits ("graph main", …). */
+export function conflictedDocs(): string[] {
+  const s = useStore.getState();
+  return [
+    ...Object.values(s.graphs).filter((g) => g.conflict).map((g) => `graph \`${g.name}\``),
+    ...Object.values(s.nodeTypes).filter((n) => n.conflict).map((n) => `node type \`${n.name}\``),
+  ];
+}
+
+/**
+ * Saving writes every dirty doc, so a doc in conflict would silently replace what the agent (or
+ * another editor) wrote. Ask first; true = go ahead.
+ */
+async function confirmOverwrite(): Promise<boolean> {
+  const docs = conflictedDocs();
+  if (docs.length === 0) return true;
+  const res = await showDialog({
+    title: 'Overwrite changes on disk?',
+    markdown:
+      `These changed on disk while you had unsaved edits:\n\n${docs.map((d) => `- ${d}`).join('\n')}\n\n` +
+      'Saving replaces the version on disk with yours. To keep theirs instead, cancel and use **Reload** on the notification.',
+    actions: ['Cancel', 'Overwrite'],
+  });
+  return res.action === 'Overwrite';
+}
+
+async function save(message?: string) {
+  if (!(await confirmOverwrite())) return;
+  const res = await useStore.getState().save(message);
+  notify(res.commit ? `Saved — commit ${res.commit.slice(0, 7)}` : 'Saved — nothing new to commit', 'success');
+}
+
+async function saveWithMessage() {
+  const res = await showDialog({
+    title: 'Save with message',
+    markdown: 'Describe what you changed. Every save is a git commit.',
+    actions: ['Cancel', 'Save'],
+    input: { placeholder: 'e.g. Add a reverb to the synth' },
+  });
+  if (res.action !== 'Save') return;
+  await save(res.text?.trim() || undefined);
+}
+
+async function compile(graph?: string) {
+  const s = useStore.getState();
+  if (s.isDirty() && !(await confirmOverwrite())) return;
+  const rec = await useStore.getState().compile(graph);
+  const agent = useStore.getState().server?.agent;
+  if (!agent?.connected) {
+    notify(`Compile ${rec.id} is queued, but no agent is connected. Start Claude Code in the project folder to run it.`, 'warning', {
+      title: 'Waiting for an agent',
+      actions: [{ label: 'How to connect', run: () => workbench.showPanel('agent') }],
+    });
+  }
+}
+
+async function cancelCompile() {
+  const target = currentCompile(useStore.getState().server);
+  if (!target) return;
+  await useStore.getState().cancelCompile(target.id);
+  notify(`Compile ${target.id} cancelled`, 'info');
+}
+
+function openPreview() {
+  const url = latestPreviewUrl(useStore.getState().server) ?? '/preview/latest/';
+  window.open(url, '_blank', 'noopener');
+}
+
+/** A value for a markdown table cell: one line, pipes escaped. */
+export function mdCell(value: string): string {
+  return value.replace(/\s*[\r\n]+\s*/g, ' ').replace(/\|/g, '\\|');
+}
+
+/** Inline code for a table cell, with a fence longer than any backtick run inside the value. */
+export function mdCodeCell(value: string): string {
+  const cell = mdCell(value);
+  const longest = Math.max(0, ...(cell.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = '`'.repeat(longest + 1);
+  return longest > 0 ? `${fence} ${cell} ${fence}` : `${fence}${cell}${fence}`;
+}
+
+async function about() {
+  const s = useStore.getState();
+  const project = s.server?.project;
+  const lines = [
+    `**vibegraph** ${project?.version ?? VIBEGRAPH_VERSION} — patch your app as a graph; an AI agent is the compiler.`,
+    '',
+    `| | |`,
+    `|---|---|`,
+    `| Project | ${mdCell(s.vg?.name || '—')} |`,
+    `| Folder | ${project?.root ? mdCodeCell(project.root) : '—'} |`,
+    `| Server | ${mdCell(project?.url ?? '—')} |`,
+    `| Main graph | ${s.vg?.main ? mdCodeCell(s.vg.main) : '—'} |`,
+  ];
+  await showDialog({ title: 'About vibegraph', markdown: lines.join('\n'), actions: ['OK'] });
+}
+
+async function messageAgent() {
+  const s = useStore.getState();
+  const res = await showDialog({
+    title: 'Message the agent',
+    markdown: s.activeGraph ? `Context: graph \`${s.activeGraph}\`${s.selection.nodes.length ? `, nodes ${s.selection.nodes.map((n) => `\`${n}\``).join(', ')}` : ''}.` : '',
+    actions: ['Cancel', 'Send'],
+    input: { multiline: true, placeholder: 'What should the agent do?' },
+  });
+  const text = res.text?.trim();
+  if (res.action !== 'Send' || !text) return;
+  const cur = useStore.getState();
+  const context = cur.activeGraph ? { graph: cur.activeGraph, ...(cur.selection.nodes.length ? { nodes: cur.selection.nodes } : {}) } : undefined;
+  await cur.sendAgentMessage(text, context);
+  notify('Message sent to the agent', 'info');
+}
+
+const hasActiveGraph = () => useStore.getState().activeGraph !== null;
+const canUndo = () => {
+  const s = useStore.getState();
+  return s.activeGraph !== null && (s.graphs[s.activeGraph]?.past.length ?? 0) > 0;
+};
+const canRedo = () => {
+  const s = useStore.getState();
+  return s.activeGraph !== null && (s.graphs[s.activeGraph]?.future.length ?? 0) > 0;
+};
+
+/** All built-in commands. */
+export function builtinCommands(): Command[] {
+  const viewCommands: Command[] = PANEL_IDS.map((id: PanelId) => ({
+    id: `view.${id}`,
+    title: PANEL_META[id].title,
+    category: 'View',
+    ...(PANEL_META[id].keys ? { keys: PANEL_META[id].keys } : {}),
+    run: () => workbench.showPanel(id),
+  }));
+  return [
+    // File
+    { id: 'file.newGraph', title: 'New graph…', category: 'File', keys: 'Ctrl+N', run: newGraph },
+    { id: 'file.newNodeType', title: 'New node type…', category: 'File', run: newNodeType },
+    { id: 'file.quickOpen', title: 'Go to graph or node type…', category: 'File', keys: 'Ctrl+P', run: () => useUi.getState().openOverlay('quickOpen') },
+    {
+      id: 'file.openMain',
+      title: 'Open main graph',
+      category: 'File',
+      when: () => !!useStore.getState().vg?.main,
+      run: () => workbench.openGraph(useStore.getState().vg!.main),
+    },
+    { id: 'file.save', title: 'Save', category: 'File', keys: 'Ctrl+S', run: () => save() },
+    { id: 'file.saveWithMessage', title: 'Save with message…', category: 'File', keys: 'Ctrl+Shift+S', run: saveWithMessage },
+    // Edit
+    {
+      id: 'edit.undo',
+      title: 'Undo',
+      category: 'Edit',
+      keys: 'Ctrl+Z',
+      keyScope: 'canvas',
+      when: canUndo,
+      run: () => useStore.getState().undo(useStore.getState().activeGraph!),
+    },
+    {
+      id: 'edit.redo',
+      title: 'Redo',
+      category: 'Edit',
+      keys: ['Ctrl+Shift+Z', 'Ctrl+Y'],
+      keyScope: 'canvas',
+      when: canRedo,
+      run: () => useStore.getState().redo(useStore.getState().activeGraph!),
+    },
+    { id: 'edit.commandPalette', title: 'Command palette…', category: 'Edit', keys: ['Ctrl+Shift+P', 'F1'], run: () => useUi.getState().openOverlay('palette') },
+    // View
+    ...viewCommands,
+    { id: 'view.resetLayout', title: 'Reset layout', category: 'View', run: () => workbench.resetLayout() },
+    { id: 'view.toggleTheme', title: 'Toggle light / dark theme', category: 'View', run: () => useUi.getState().toggleTheme() },
+    // Run
+    { id: 'run.compile', title: 'Compile', category: 'Run', keys: ['F5', 'Ctrl+Enter'], description: 'Save and compile the main graph', run: () => compile() },
+    {
+      id: 'run.compileActive',
+      title: 'Compile active graph',
+      category: 'Run',
+      when: hasActiveGraph,
+      run: () => compile(useStore.getState().activeGraph ?? undefined),
+    },
+    { id: 'run.cancelCompile', title: 'Cancel compile', category: 'Run', when: () => activeCompiles(useStore.getState().server).length > 0, run: cancelCompile },
+    { id: 'run.openPreview', title: 'Open preview in new tab', category: 'Run', run: openPreview },
+    // Agent
+    { id: 'agent.message', title: 'Message the agent…', category: 'Agent', run: messageAgent },
+    {
+      id: 'agent.clearProblems',
+      title: 'Clear agent problems',
+      category: 'Agent',
+      when: () => (useStore.getState().server?.diagnostics ?? []).some((d) => d.source === 'agent'),
+      run: () => useStore.getState().clearAgentDiagnostics(),
+    },
+    // Help
+    { id: 'help.tutorial', title: 'Tutorial', category: 'Help', run: () => startTutorial() },
+    { id: 'help.docs', title: 'Documentation', category: 'Help', run: () => workbench.openDocs() },
+    { id: 'help.shortcuts', title: 'Keyboard shortcuts', category: 'Help', keys: 'Ctrl+/', run: openShortcuts },
+    { id: 'help.about', title: 'About vibegraph', category: 'Help', run: about },
+  ];
+}
+
+/** Register every built-in command; returns a function that unregisters them. */
+export function registerBuiltinCommands(): () => void {
+  const offs = builtinCommands().map(registerCommand);
+  return () => {
+    for (const off of offs) off();
+  };
+}

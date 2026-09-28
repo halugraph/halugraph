@@ -1,0 +1,249 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import request from 'supertest';
+import { BODY_LIMIT_BYTES, checkUpgrade, isAllowedHost, isAllowedOrigin, isUnixSocketRequest, jsonBody, securityGuard, type SecurityOptions } from './security';
+
+function opts(extra: Partial<SecurityOptions> = {}): SecurityOptions {
+  return { host: '127.0.0.1', port: () => 4747, ...extra };
+}
+
+function makeApp(o: SecurityOptions) {
+  const app = express();
+  app.use(securityGuard(o));
+  app.use(jsonBody());
+  app.all('/echo', (req, res) => {
+    res.json({ body: req.body ?? null });
+  });
+  app.use((err: { status?: number; type?: string; message: string }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    res.status(err.status ?? 500).json({ error: err.message, type: err.type });
+  });
+  return app;
+}
+
+describe('isAllowedHost', () => {
+  const o = opts();
+  it.each([
+    ['localhost', true],
+    ['localhost:4747', true],
+    ['LOCALHOST:4747', true],
+    ['127.0.0.1:4747', true],
+    ['127.0.0.1:9999', true], // hostname decides (DNS rebinding uses names); proxies may change the port
+    ['[::1]:4747', true],
+    ['[::1]', true],
+    ['evil.example:4747', false],
+    ['127.0.0.1.evil.example', false],
+    ['localhost.evil.example:4747', false],
+    ['', false],
+    [undefined, false],
+    ['192.168.1.20:4747', false],
+  ])('%s → %s', (host, expected) => {
+    expect(isAllowedHost(host as string | undefined, o)).toBe(expected);
+  });
+
+  it('accepts the configured host', () => {
+    expect(isAllowedHost('my-box.local:4747', opts({ host: 'my-box.local' }))).toBe(true);
+    expect(isAllowedHost('MY-BOX.local', opts({ host: 'my-box.local' }))).toBe(true);
+    expect(isAllowedHost('[fe80::1]:4747', opts({ host: 'fe80::1' }))).toBe(true);
+  });
+
+  it('accepts IP literals (never names) when bound to all interfaces', () => {
+    const wildcard = opts({ host: '0.0.0.0' });
+    expect(isAllowedHost('192.168.1.20:4747', wildcard)).toBe(true);
+    expect(isAllowedHost('[fe80::1]:4747', wildcard)).toBe(true);
+    expect(isAllowedHost('evil.example:4747', wildcard)).toBe(false);
+  });
+});
+
+describe('isAllowedOrigin', () => {
+  it('accepts the server origins on the server port', () => {
+    const o = opts();
+    for (const origin of ['http://127.0.0.1:4747', 'http://localhost:4747', 'http://[::1]:4747', 'http://LOCALHOST:4747']) {
+      expect(isAllowedOrigin(origin, 'irrelevant', o), origin).toBe(true);
+    }
+  });
+
+  it('rejects other ports, schemes, hosts and opaque origins', () => {
+    const o = opts();
+    for (const origin of ['http://127.0.0.1:3000', 'http://localhost', 'https://evil.example', 'http://evil.example:4747', 'null', 'file://', 'garbage', '']) {
+      expect(isAllowedOrigin(origin, '127.0.0.1:4747', o), origin).toBe(false);
+    }
+  });
+
+  it('accepts a same-origin request through a proxy (Origin matches the Host header)', () => {
+    expect(isAllowedOrigin('http://localhost:5173', 'localhost:5173', opts())).toBe(true);
+    expect(isAllowedOrigin('http://localhost:5173', 'localhost:4747', opts())).toBe(false);
+    expect(isAllowedOrigin('http://evil.example:5173', 'evil.example:5173', opts())).toBe(false); // host not allowed
+  });
+
+  it('accepts explicitly allowed origins', () => {
+    expect(isAllowedOrigin('http://localhost:5173', '127.0.0.1:4747', opts({ allowOrigins: ['http://localhost:5173/'] }))).toBe(true);
+  });
+
+  it('accepts the configured host and any port before the port is known', () => {
+    expect(isAllowedOrigin('http://my-box.local:4747', 'x', opts({ host: 'my-box.local' }))).toBe(true);
+    expect(isAllowedOrigin('http://localhost:1234', 'x', opts({ port: () => null }))).toBe(true);
+    expect(isAllowedOrigin('http://evil.example:1234', 'x', opts({ port: () => null }))).toBe(false);
+  });
+});
+
+describe('securityGuard + jsonBody over TCP', () => {
+  let server: http.Server;
+  let port = 0;
+  beforeAll(async () => {
+    const o: SecurityOptions = { host: '127.0.0.1', port: () => port };
+    server = http.createServer(makeApp(o));
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    port = (server.address() as { port: number }).port;
+  });
+  afterAll(() => new Promise<void>((r) => server.close(() => r())));
+
+  it('accepts plain GETs', async () => {
+    const res = await request(server).get('/echo');
+    expect(res.status).toBe(200);
+  });
+
+  it('accepts JSON mutations, including DELETE with an empty body', async () => {
+    const res = await request(server).post('/echo').set('content-type', 'application/json').send({ a: 'ü ✨' });
+    expect(res.status).toBe(200);
+    expect(res.body.body).toEqual({ a: 'ü ✨' });
+    const del = await request(server).delete('/echo').set('content-type', 'application/json');
+    expect(del.status).toBe(200);
+    const charset = await request(server).put('/echo').set('content-type', 'Application/JSON; charset=utf-8').send('{"x":1}');
+    expect(charset.status).toBe(200);
+  });
+
+  it.each(['post', 'put', 'delete', 'patch'] as const)('%s without a JSON content type → 415 with a hint', async (method) => {
+    const res = await request(server)[method]('/echo').set('content-type', 'text/plain').send('{}');
+    expect(res.status).toBe(415);
+    expect(res.body.error).toMatch(/application\/json/);
+    expect(res.body.hint).toBeTruthy();
+    const none = await request(server)[method]('/echo');
+    expect(none.status).toBe(415);
+  });
+
+  it('form posts (the classic CSRF vector) are refused', async () => {
+    const res = await request(server).post('/echo').type('form').send({ a: 1 });
+    expect(res.status).toBe(415);
+  });
+
+  it('foreign Origin → 403, no CORS headers ever', async () => {
+    const res = await request(server).post('/echo').set('origin', 'https://evil.example').set('content-type', 'application/json').send({});
+    expect(res.status).toBe(403);
+    expect(res.body.error).toMatch(/origin/i);
+    expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    const get = await request(server).get('/echo').set('origin', 'http://127.0.0.1:1');
+    expect(get.status).toBe(403);
+  });
+
+  it('own Origin → ok', async () => {
+    const res = await request(server).post('/echo').set('origin', `http://127.0.0.1:${port}`).set('content-type', 'application/json').send({});
+    expect(res.status).toBe(200);
+    expect(res.headers['access-control-allow-origin']).toBeUndefined();
+  });
+
+  it('foreign Host (DNS rebinding) → 403', async () => {
+    const res = await request(server).get('/echo').set('host', `evil.example:${port}`);
+    expect(res.status).toBe(403);
+    expect(res.body.error).toMatch(/host/i);
+  });
+
+  it('bodies over 10 MB → 413', async () => {
+    const big = JSON.stringify({ text: 'x'.repeat(BODY_LIMIT_BYTES + 10) });
+    const res = await request(server).post('/echo').set('content-type', 'application/json').send(big);
+    expect(res.status).toBe(413);
+  });
+
+  it('a body just under the limit is accepted', async () => {
+    const text = 'x'.repeat(BODY_LIMIT_BYTES - 100);
+    const res = await request(server).post('/echo').set('content-type', 'application/json').send(JSON.stringify({ text }));
+    expect(res.status).toBe(200);
+    expect(res.body.body.text.length).toBe(text.length);
+  });
+
+  it('malformed JSON → 400 (entity.parse.failed)', async () => {
+    const res = await request(server).post('/echo').set('content-type', 'application/json').send('{bad');
+    expect(res.status).toBe(400);
+    expect(res.body.type).toBe('entity.parse.failed');
+  });
+});
+
+describe('over a unix socket', () => {
+  it('skips the Host check but still enforces content type and Origin', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-sec-'));
+    const sock = path.join(dir, 's.sock');
+    const server = http.createServer(makeApp(opts()));
+    await new Promise<void>((r) => server.listen(sock, r));
+    const call = (method: string, headers: Record<string, string>) =>
+      new Promise<number>((resolve, reject) => {
+        const req = http.request({ socketPath: sock, path: '/echo', method, headers }, (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode!));
+        });
+        req.on('error', reject);
+        req.end();
+      });
+    try {
+      expect(await call('GET', { host: 'evil.example' })).toBe(200);
+      expect(await call('POST', { host: 'localhost', 'content-type': 'application/json', 'content-length': '0' })).toBe(200);
+      expect(await call('POST', { host: 'localhost', 'content-type': 'text/plain', 'content-length': '0' })).toBe(415);
+      expect(await call('GET', { host: 'localhost', origin: 'https://evil.example' })).toBe(403);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('isUnixSocketRequest tells the transports apart — also once the connection is gone (fail closed)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-sec-'));
+    const sock = path.join(dir, 's.sock');
+    const seen: { live: boolean; destroyed: boolean }[] = [];
+    const handler = (req: http.IncomingMessage, res: http.ServerResponse) => {
+      const live = isUnixSocketRequest(req);
+      req.socket.destroy(); // e.g. the client aborted: localPort / remoteAddress are gone now
+      setImmediate(() => seen.push({ live, destroyed: isUnixSocketRequest(req) }));
+      res.end();
+    };
+    const tcp = http.createServer(handler);
+    const unix = http.createServer(handler);
+    await new Promise<void>((r) => tcp.listen(0, '127.0.0.1', r));
+    await new Promise<void>((r) => unix.listen(sock, r));
+    const hit = (o: http.RequestOptions) =>
+      new Promise<void>((resolve) => {
+        const req = http.request(o, () => resolve());
+        req.on('error', () => resolve());
+        req.end();
+      });
+    try {
+      await hit({ host: '127.0.0.1', port: (tcp.address() as { port: number }).port, path: '/' });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(seen.shift()).toEqual({ live: false, destroyed: false });
+      await hit({ socketPath: sock, path: '/' });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(seen.shift()).toEqual({ live: true, destroyed: true });
+    } finally {
+      await Promise.all([tcp, unix].map((s) => new Promise<void>((r) => s.close(() => r()))));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    // anything that is not provably a unix socket gets the Host check
+    expect(isUnixSocketRequest({ socket: {} } as never)).toBe(false);
+    expect(isUnixSocketRequest({ socket: { localPort: 4747 } } as never)).toBe(false);
+  });
+});
+
+describe('checkUpgrade (WebSocket)', () => {
+  const o = opts();
+  const req = (headers: Record<string, string>) => ({ headers, socket: { localPort: 4747 } }) as never;
+
+  it('allows same-origin browsers and origin-less clients', () => {
+    expect(checkUpgrade(req({ host: '127.0.0.1:4747', origin: 'http://127.0.0.1:4747' }), o)).toBeNull();
+    expect(checkUpgrade(req({ host: 'localhost:4747' }), o)).toBeNull();
+  });
+
+  it('refuses foreign origins and hosts', () => {
+    expect(checkUpgrade(req({ host: '127.0.0.1:4747', origin: 'https://evil.example' }), o)?.status).toBe(403);
+    expect(checkUpgrade(req({ host: 'evil.example:4747' }), o)?.status).toBe(403);
+  });
+});

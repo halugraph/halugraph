@@ -1,0 +1,294 @@
+import { act, render, screen, waitFor } from '@testing-library/react';
+import { ThemeProvider } from '@mui/material/styles';
+import type { DockviewApi } from 'dockview-react';
+import { createAppTheme } from '../theme';
+import { emitUiEvent, onUiEvent } from '../state/events';
+import { useStore } from '../state/store';
+import { REVEAL_TTL_MS, attachDockApi, getDockApi, resetWorkbenchForTests, takePendingReveal, workbench } from '../state/workbench';
+import { LAYOUT_STORAGE_KEY, isValidLayout, readLayout } from './persistence';
+import { LAYOUT_SAVE_DELAY_MS, Workbench } from './Workbench';
+
+function renderWorkbench() {
+  return render(
+    <ThemeProvider theme={createAppTheme('dark')}>
+      <Workbench />
+    </ThemeProvider>,
+  );
+}
+
+function dock(): DockviewApi {
+  const api = getDockApi();
+  if (!api) throw new Error('workbench not ready');
+  return api;
+}
+
+const groupOf = (id: string) => dock().getPanel(id)?.group.id;
+const idsInGroupOf = (id: string) => dock().getPanel(id)!.group.panels.map((p) => p.id);
+
+beforeEach(() => {
+  localStorage.clear();
+  resetWorkbenchForTests();
+  useStore.setState({ activeGraph: null, selection: { graph: null, nodes: [], edges: [] } });
+});
+
+describe('Workbench default layout', () => {
+  it('creates the spec §7.1 layout', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    expect(dock().panels.map((p) => p.id).sort()).toEqual(
+      ['agent', 'compiles', 'explorer', 'history', 'inspector', 'library', 'preview', 'problems', 'welcome'].sort(),
+    );
+    expect(idsInGroupOf('explorer')).toEqual(['explorer', 'library']);
+    expect(idsInGroupOf('problems')).toEqual(['problems', 'agent', 'compiles', 'history']);
+    expect(idsInGroupOf('welcome')).toEqual(['welcome']);
+    expect(groupOf('inspector')).not.toBe(groupOf('preview'));
+    expect(dock().groups).toHaveLength(5);
+    expect(dock().activePanel?.id).toBe('welcome');
+  });
+
+  it('renders the active panels with their data-tour roots', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(document.querySelector('[data-tour="welcome"]')).not.toBeNull());
+    expect(document.querySelector('[data-tour="explorer"]')).not.toBeNull();
+    expect(document.querySelector('[data-tour="inspector"]')).not.toBeNull();
+    expect(document.querySelector('[data-tour="problems"]')).not.toBeNull();
+    expect(screen.getAllByText('Explorer').length).toBeGreaterThan(0);
+  });
+});
+
+describe('Workbench layout persistence', () => {
+  it('saves the layout (debounced) and restores it on the next mount', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const r = renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => dock().getPanel('history')!.api.close());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LAYOUT_SAVE_DELAY_MS + 50);
+    });
+    const saved = readLayout();
+    expect(saved).not.toBeNull();
+    expect(Object.keys(saved!.panels)).not.toContain('history');
+    r.unmount();
+    expect(getDockApi()).toBeNull();
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    expect(dock().getPanel('history')).toBeUndefined();
+    expect(dock().getPanel('problems')).toBeDefined();
+    vi.useRealTimers();
+  });
+
+  it('flushes a pending layout save on pagehide and on unmount (a quick reload keeps the change)', async () => {
+    const r = renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    // dockview reports layout changes in a microtask: the async act lets it arrive (no timers advance)
+    await act(async () => dock().getPanel('history')!.api.close());
+    window.dispatchEvent(new Event('pagehide'));
+    expect(Object.keys(readLayout()!.panels)).not.toContain('history');
+    await act(async () => dock().getPanel('compiles')!.api.close());
+    r.unmount();
+    expect(Object.keys(readLayout()!.panels)).not.toContain('compiles');
+    // after unmount the listener is gone: nothing is written any more
+    localStorage.clear();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(readLayout()).toBeNull();
+  });
+
+  it.each([
+    ['garbage', 'not json {'],
+    ['wrong shape', JSON.stringify({ hello: 1 })],
+    ['empty panels', JSON.stringify({ grid: { root: { type: 'leaf', data: { views: [], id: '1' } }, height: 1, width: 1, orientation: 'HORIZONTAL' }, panels: {} })],
+    [
+      'unknown component',
+      JSON.stringify({
+        grid: { root: { type: 'leaf', data: { views: ['x'], id: '1' } }, height: 1, width: 1, orientation: 'HORIZONTAL' },
+        panels: { x: { id: 'x', contentComponent: 'mystery' } },
+      }),
+    ],
+  ])('falls back to the default layout for an invalid saved layout (%s)', async (_label, raw) => {
+    localStorage.setItem(LAYOUT_STORAGE_KEY, raw);
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    expect(dock().panels).toHaveLength(9);
+  });
+
+  it('falls back when fromJSON throws on a structurally valid but broken layout', async () => {
+    localStorage.setItem(
+      LAYOUT_STORAGE_KEY,
+      JSON.stringify({
+        grid: { root: { type: 'leaf', data: { views: ['explorer'], id: 'g1' } }, height: 100, width: 100, orientation: 'SIDEWAYS' },
+        panels: { explorer: { id: 'explorer', contentComponent: 'explorer' } },
+      }),
+    );
+    const spy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    spy.mockRestore();
+    expect(dock().panels.length).toBeGreaterThan(0);
+  });
+
+  it('isValidLayout rejects mismatched ids / components', () => {
+    const base = { grid: { root: { type: 'leaf', data: { views: [], id: '1' } }, height: 1, width: 1, orientation: 'HORIZONTAL' } };
+    expect(isValidLayout({ ...base, panels: { 'graph:main': { id: 'graph:main', contentComponent: 'graph' } } })).toBe(true);
+    expect(isValidLayout({ ...base, panels: { 'graph:main': { id: 'graph:main', contentComponent: 'node' } } })).toBe(false);
+    expect(isValidLayout({ ...base, panels: { explorer: { id: 'explorer', contentComponent: 'library' } } })).toBe(false);
+    expect(isValidLayout({ ...base, panels: { explorer: { id: 'other', contentComponent: 'explorer' } } })).toBe(false);
+    expect(isValidLayout(null)).toBe(false);
+    expect(isValidLayout([])).toBe(false);
+  });
+
+  it('resetLayout rebuilds the default layout and keeps open editors', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => {
+      workbench.openGraph('main');
+      dock().getPanel('explorer')!.api.close();
+      dock().getPanel('inspector')!.api.close();
+    });
+    act(() => workbench.resetLayout());
+    expect(dock().getPanel('explorer')).toBeDefined();
+    expect(dock().getPanel('inspector')).toBeDefined();
+    expect(dock().getPanel('graph:main')).toBeDefined();
+    expect(groupOf('graph:main')).toBe(groupOf('welcome'));
+    expect(dock().activePanel?.id).toBe('graph:main');
+  });
+});
+
+describe('workbench API', () => {
+  it('queues calls made before the workbench is ready', async () => {
+    workbench.openGraph('synth/voice');
+    workbench.showPanel('agent');
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    expect(dock().getPanel('graph:synth/voice')).toBeDefined();
+    expect(dock().getPanel('agent')!.api.isActive).toBe(true);
+  });
+
+  it('opens editors in the editor group with titles; opening again focuses instead of duplicating', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => workbench.openGraph('synth/voice'));
+    act(() => workbench.openNodeType('audio/dac'));
+    act(() => workbench.openDocs());
+    act(() => workbench.openDocs('getting-started'));
+    expect(groupOf('graph:synth/voice')).toBe(groupOf('welcome'));
+    expect(groupOf('node:audio/dac')).toBe(groupOf('welcome'));
+    expect(dock().getPanel('graph:synth/voice')!.title).toBe('voice');
+    expect(dock().getPanel('node:audio/dac')!.title).toBe('dac');
+    expect(dock().getPanel('docs:index')!.title).toBe('Documentation');
+    expect(dock().getPanel('docs:getting-started')).toBeDefined();
+    const count = dock().panels.length;
+    act(() => workbench.openGraph('synth/voice'));
+    expect(dock().panels.length).toBe(count);
+    expect(dock().activePanel?.id).toBe('graph:synth/voice');
+    expect(useStore.getState().activeGraph).toBe('synth/voice');
+  });
+
+  it('opens editors next to the side panels when the editor area was closed', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => dock().getPanel('welcome')!.api.close());
+    act(() => workbench.openGraph('main'));
+    const g = groupOf('graph:main');
+    expect(g).toBeDefined();
+    expect(g).not.toBe(groupOf('explorer'));
+    expect(g).not.toBe(groupOf('inspector'));
+    expect(g).not.toBe(groupOf('problems'));
+  });
+
+  it('showPanel re-adds a closed panel in its zone and focuses an open one', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => dock().getPanel('compiles')!.api.close());
+    act(() => workbench.showPanel('compiles'));
+    expect(groupOf('compiles')).toBe(groupOf('problems'));
+    act(() => dock().getPanel('library')!.api.close());
+    act(() => dock().getPanel('explorer')!.api.close());
+    act(() => workbench.showPanel('library'));
+    expect(dock().getPanel('library')).toBeDefined();
+    expect(groupOf('library')).not.toBe(groupOf('welcome'));
+    act(() => dock().getPanel('preview')!.api.close());
+    act(() => workbench.showPanel('preview'));
+    expect(groupOf('preview')).not.toBe(groupOf('inspector'));
+    act(() => workbench.showPanel('problems'));
+    expect(dock().getPanel('problems')!.api.isActive).toBe(true);
+  });
+
+  it('revealNode opens the graph, selects the node and emits revealNode', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    const h = vi.fn();
+    const off = onUiEvent('revealNode', h);
+    act(() => workbench.revealNode('main', 'osc1'));
+    expect(dock().getPanel('graph:main')).toBeDefined();
+    expect(useStore.getState().selection).toEqual({ graph: 'main', nodes: ['osc1'], edges: [] });
+    expect(h).toHaveBeenCalledWith({ graph: 'main', nodeId: 'osc1' });
+    expect(takePendingReveal('other')).toBeNull();
+    expect(takePendingReveal('main')).toBe('osc1');
+    expect(takePendingReveal('main')).toBeNull();
+    off();
+  });
+
+  it('an unconsumed reveal request expires, so a later mount of that graph does not jump to a stale node', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    workbench.revealNode('main', 'osc1');
+    now.mockReturnValue(1_000_000 + REVEAL_TTL_MS + 1);
+    expect(takePendingReveal('main')).toBeNull();
+    now.mockReturnValue(2_000_000);
+    workbench.revealNode('main', 'osc2');
+    now.mockReturnValue(2_000_000 + REVEAL_TTL_MS - 1);
+    expect(takePendingReveal('main')).toBe('osc2');
+    now.mockRestore();
+  });
+
+  it('a newer reveal replaces an older one', () => {
+    workbench.revealNode('a', 'n1');
+    workbench.revealNode('b', 'n2');
+    expect(takePendingReveal('a')).toBeNull();
+    expect(takePendingReveal('b')).toBe('n2');
+  });
+
+  it('closeEditor closes an open editor; removed / renamed docs update their tabs', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => {
+      workbench.openGraph('a');
+      workbench.openGraph('b');
+      workbench.openNodeType('t');
+    });
+    act(() => workbench.closeEditor('graph', 'a'));
+    expect(dock().getPanel('graph:a')).toBeUndefined();
+    act(() => emitUiEvent('docRemoved', { kind: 'node', name: 't' }));
+    expect(dock().getPanel('node:t')).toBeUndefined();
+    act(() => emitUiEvent('docRenamed', { kind: 'graph', from: 'b', to: 'lib/b2' }));
+    expect(dock().getPanel('graph:b')).toBeUndefined();
+    expect(dock().getPanel('graph:lib/b2')).toBeDefined();
+    expect(dock().getPanel('graph:lib/b2')!.title).toBe('b2');
+  });
+
+  it('closing the active graph editor moves activeGraph to another open graph or null', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => {
+      workbench.openGraph('a');
+      workbench.openGraph('b');
+    });
+    expect(useStore.getState().activeGraph).toBe('b');
+    act(() => dock().getPanel('graph:b')!.api.close());
+    expect(useStore.getState().activeGraph).toBe('a');
+    act(() => dock().getPanel('graph:a')!.api.close());
+    expect(useStore.getState().activeGraph).toBeNull();
+  });
+
+  it('a failing queued call does not block the others', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fake = {
+      getPanel: () => {
+        throw new Error('broken');
+      },
+    } as unknown as DockviewApi;
+    workbench.openGraph('x');
+    attachDockApi(fake);
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+  });
+});

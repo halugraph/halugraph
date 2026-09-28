@@ -1,0 +1,999 @@
+import type { Diagnostic, GraphDoc, ProjectContext } from '../../shared/types';
+import { ApiRequestError } from '../api/client';
+import {
+  T0,
+  flushPromises,
+  makeAll,
+  makeCompile,
+  makeDialog,
+  makeFakeApi,
+  makeFakeWs,
+  makeGraph,
+  makeNode,
+  makeNodeType,
+  makeServerState,
+  makeVg,
+} from '../test/fixtures';
+import { onUiEvent } from './events';
+import { createAppStore, type StoreDeps } from './store';
+
+const setDesc = (d: string) => (g: GraphDoc): GraphDoc => ({ ...g, description: d });
+
+function setup(opts: { api?: Parameters<typeof makeFakeApi>[0]; validate?: StoreDeps['validate'] } = {}) {
+  const api = makeFakeApi(opts.api);
+  const ws = makeFakeWs();
+  const notify = vi.fn(() => 'toast-id');
+  const validate = vi.fn(opts.validate ?? ((): Diagnostic[] => []));
+  let now = 10_000;
+  let onReconnect: (() => void) | undefined;
+  const connectWs = vi.fn((o: { onReconnect?: () => void }) => {
+    onReconnect = o.onReconnect;
+    return ws.conn;
+  });
+  const store = createAppStore({ api, connectWs, notify, validate, now: () => now, validationDelay: 100 });
+  return {
+    store,
+    api,
+    ws,
+    notify,
+    validate,
+    connectWs,
+    advance: (ms: number) => {
+      now += ms;
+    },
+    reconnect: () => onReconnect?.(),
+  };
+}
+
+async function ready(opts: Parameters<typeof setup>[0] = {}) {
+  const t = setup(opts);
+  await t.store.getState().init();
+  return t;
+}
+
+const all2 = () =>
+  makeAll(
+    {
+      main: makeGraph([makeNode('app', 'output'), makeNode('sub1', 'subgraph', { graph: 'lib/voice' })]),
+      'lib/voice': makeGraph([makeNode('btn', 'ui/button')]),
+    },
+    { 'ui/button': makeNodeType(), 'ui/label': makeNodeType() },
+  );
+
+describe('init', () => {
+  it('loads docs, history and state, then connects the websocket', async () => {
+    const { store, api, connectWs } = setup({
+      api: {
+        getAll: async () => all2(),
+        history: async () => ({ commits: [{ sha: 's', short: 's', message: 'm', author: 'a', date: T0 }] }),
+        getState: async () => makeServerState({ head: 'fff' }),
+      },
+    });
+    expect(store.getState().ready).toBe(false);
+    await store.getState().init();
+    const s = store.getState();
+    expect(s.ready).toBe(true);
+    expect(s.loadError).toBeNull();
+    expect(Object.keys(s.graphs).sort()).toEqual(['lib/voice', 'main']);
+    expect(s.graphs.main).toMatchObject({ name: 'main', dirty: false, conflict: false, past: [], future: [] });
+    expect(s.graphs.main.doc).toBe(s.graphs.main.base);
+    expect(Object.keys(s.nodeTypes).sort()).toEqual(['ui/button', 'ui/label']);
+    expect(s.vg).toEqual(makeVg());
+    expect(s.vgDirty).toBe(false);
+    expect(s.history).toHaveLength(1);
+    expect(s.server?.head).toBe('fff');
+    expect(api.getAll).toHaveBeenCalledTimes(1);
+    expect(connectWs).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps yaml diagnostics and file paths of loaded docs', async () => {
+    const all = makeAll();
+    const diag: Diagnostic = { id: 'yaml:x', severity: 'error', code: 'yaml-syntax', message: 'bad', source: 'yaml', graph: 'main' };
+    all.graphs.main.diagnostics = [diag];
+    const { store } = await ready({ api: { getAll: async () => all } });
+    expect(store.getState().graphs.main.diagnostics).toEqual([diag]);
+    expect(store.getState().graphs.main.file).toBe('graphs/main.yml');
+  });
+
+  it('records loadError when /api/all fails and can retry', async () => {
+    let fail = true;
+    const { store, api } = setup({
+      api: {
+        getAll: async () => {
+          if (fail) throw new ApiRequestError(0, { error: 'cannot reach the vibegraph server' });
+          return makeAll();
+        },
+      },
+    });
+    await store.getState().init();
+    expect(store.getState().ready).toBe(false);
+    expect(store.getState().loadError).toMatch(/cannot reach/);
+    fail = false;
+    await store.getState().init();
+    expect(store.getState().ready).toBe(true);
+    expect(store.getState().loadError).toBeNull();
+    expect(api.getAll).toHaveBeenCalledTimes(2);
+  });
+
+  it('is idempotent: concurrent and repeated calls load once and connect once', async () => {
+    const { store, api, connectWs } = setup();
+    await Promise.all([store.getState().init(), store.getState().init()]);
+    await store.getState().init();
+    expect(api.getAll).toHaveBeenCalledTimes(1);
+    expect(connectWs).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['an empty object', {}],
+    ['null', null],
+    ['graphs not an object', { vg: makeVg(), graphs: [], nodes: {} }],
+    ['a graph entry without a graph', { vg: makeVg(), graphs: { main: { file: 'graphs/main.yml', text: '' } }, nodes: {} }],
+    ['no vg', { graphs: {}, nodes: {} }],
+  ])('a malformed /api/all (%s) sets loadError instead of hanging, and can be retried', async (_label, body) => {
+    let bad = true;
+    const { store, connectWs } = setup({ api: { getAll: async () => (bad ? body : makeAll()) } });
+    await expect(store.getState().init()).resolves.toBeUndefined();
+    expect(store.getState().ready).toBe(false);
+    expect(store.getState().loadError).toMatch(/unexpected|malformed/i);
+    expect(connectWs).not.toHaveBeenCalled();
+    bad = false;
+    await store.getState().init();
+    expect(store.getState().ready).toBe(true);
+    expect(store.getState().loadError).toBeNull();
+  });
+
+  it('connects the websocket right after the docs are loaded (before history / state arrive)', async () => {
+    let releaseHistory!: () => void;
+    const { store, connectWs } = setup({
+      api: { history: () => new Promise((r) => (releaseHistory = () => r({ commits: [] }))) },
+    });
+    const p = store.getState().init();
+    await flushPromises(20);
+    expect(store.getState().ready).toBe(true);
+    expect(connectWs).toHaveBeenCalledTimes(1);
+    releaseHistory();
+    await p;
+  });
+
+  it('a websocket that cannot be created does not break loading', async () => {
+    const api = makeFakeApi();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const store = createAppStore({
+      api,
+      connectWs: () => {
+        throw new Error('WebSocket is not supported');
+      },
+      notify: vi.fn(() => 'id'),
+      validate: () => [],
+      now: () => 0,
+      validationDelay: 100,
+    });
+    await store.getState().init();
+    warn.mockRestore();
+    expect(store.getState().ready).toBe(true);
+    expect(store.getState().wsConnected).toBe(false);
+  });
+
+  it('non-fatal: history / state failures do not break loading', async () => {
+    const { store } = await ready({
+      api: {
+        history: async () => {
+          throw new Error('no git');
+        },
+        getState: async () => {
+          throw new Error('nope');
+        },
+      },
+    });
+    expect(store.getState().ready).toBe(true);
+    expect(store.getState().history).toEqual([]);
+  });
+});
+
+describe('updateGraph / undo / redo', () => {
+  it('applies the change, marks dirty and records an undo step', async () => {
+    const { store } = await ready();
+    const before = store.getState().graphs.main.doc;
+    store.getState().updateGraph('main', setDesc('hello'));
+    const g = store.getState().graphs.main;
+    expect(g.doc.description).toBe('hello');
+    expect(g.dirty).toBe(true);
+    expect(g.past).toEqual([before]);
+    expect(store.getState().isDirty()).toBe(true);
+  });
+
+  it('is a no-op when fn returns the same reference or the graph is unknown', async () => {
+    const { store } = await ready();
+    const s0 = store.getState().graphs;
+    store.getState().updateGraph('main', (g) => g);
+    store.getState().updateGraph('nope', setDesc('x'));
+    expect(store.getState().graphs).toBe(s0);
+  });
+
+  it('an edit that returns equal content (new object) records no undo step and keeps state identity', async () => {
+    const { store } = await ready();
+    store.getState().updateGraph('main', setDesc('a'));
+    const graphs = store.getState().graphs;
+    store.getState().updateGraph('main', (g) => ({ ...g, nodes: g.nodes.map((n) => ({ ...n })) }));
+    expect(store.getState().graphs).toBe(graphs);
+    expect(store.getState().graphs.main.past).toHaveLength(1);
+    // the redo stack survives a no-op edit too
+    store.getState().undo('main');
+    store.getState().updateGraph('main', (g) => ({ ...g }));
+    expect(store.getState().graphs.main.future).toHaveLength(1);
+  });
+
+  it('dirty goes back to false when content equals the saved base again', async () => {
+    const { store } = await ready();
+    store.getState().updateGraph('main', setDesc('x'));
+    store.getState().updateGraph('main', setDesc(''));
+    expect(store.getState().graphs.main.dirty).toBe(false);
+  });
+
+  it('undo / redo move between versions and recompute dirty', async () => {
+    const { store, advance } = await ready();
+    store.getState().updateGraph('main', setDesc('a'));
+    advance(1000);
+    store.getState().updateGraph('main', setDesc('b'));
+    store.getState().undo('main');
+    expect(store.getState().graphs.main.doc.description).toBe('a');
+    store.getState().undo('main');
+    expect(store.getState().graphs.main.doc.description).toBe('');
+    expect(store.getState().graphs.main.dirty).toBe(false);
+    store.getState().undo('main'); // nothing left
+    expect(store.getState().graphs.main.doc.description).toBe('');
+    store.getState().redo('main');
+    store.getState().redo('main');
+    expect(store.getState().graphs.main.doc.description).toBe('b');
+    expect(store.getState().graphs.main.dirty).toBe(true);
+    store.getState().redo('main'); // nothing left
+    expect(store.getState().graphs.main.doc.description).toBe('b');
+  });
+
+  it('a new edit after undo clears the redo stack', async () => {
+    const { store } = await ready();
+    store.getState().updateGraph('main', setDesc('a'));
+    store.getState().undo('main');
+    store.getState().updateGraph('main', setDesc('c'));
+    expect(store.getState().graphs.main.future).toEqual([]);
+    store.getState().redo('main');
+    expect(store.getState().graphs.main.doc.description).toBe('c');
+  });
+
+  it('coalesces edits with the same key within 500 ms into one undo step', async () => {
+    const { store, advance } = await ready();
+    store.getState().updateGraph('main', setDesc('h'), { coalesce: 'desc' });
+    advance(200);
+    store.getState().updateGraph('main', setDesc('he'), { coalesce: 'desc' });
+    advance(200);
+    store.getState().updateGraph('main', setDesc('hey'), { coalesce: 'desc' });
+    expect(store.getState().graphs.main.past).toHaveLength(1);
+    store.getState().undo('main');
+    expect(store.getState().graphs.main.doc.description).toBe('');
+  });
+
+  it('does not coalesce across the 500 ms window or different keys', async () => {
+    const { store, advance } = await ready();
+    store.getState().updateGraph('main', setDesc('a'), { coalesce: 'k' });
+    advance(501);
+    store.getState().updateGraph('main', setDesc('b'), { coalesce: 'k' });
+    store.getState().updateGraph('main', setDesc('c'), { coalesce: 'other' });
+    expect(store.getState().graphs.main.past).toHaveLength(3);
+  });
+
+  it('history:false changes the doc without an undo step', async () => {
+    const { store } = await ready();
+    store.getState().updateGraph('main', setDesc('dragging'), { history: false });
+    expect(store.getState().graphs.main.past).toHaveLength(0);
+    expect(store.getState().graphs.main.dirty).toBe(true);
+  });
+
+  it('undo history is per graph', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    store.getState().updateGraph('main', setDesc('m'));
+    store.getState().updateGraph('lib/voice', setDesc('v'));
+    store.getState().undo('main');
+    expect(store.getState().graphs.main.doc.description).toBe('');
+    expect(store.getState().graphs['lib/voice'].doc.description).toBe('v');
+  });
+});
+
+describe('graph create / delete / rename', () => {
+  it('createGraph adds a new dirty graph (default empty) and rejects duplicates / invalid names', async () => {
+    const { store } = await ready();
+    expect(store.getState().createGraph('synth/voice')).toBe(true);
+    const g = store.getState().graphs['synth/voice'];
+    expect(g.doc).toEqual({ description: '', nodes: [] });
+    expect(g.dirty).toBe(true);
+    expect(store.getState().createGraph('synth/voice')).toBe(false);
+    for (const bad of ['', '../x', 'a//b', '/abs', 'a/', 'has space', 'ümlaut', 'a/../b']) {
+      expect(store.getState().createGraph(bad), bad).toBe(false);
+    }
+  });
+
+  it('createGraph accepts a given doc', async () => {
+    const { store } = await ready();
+    const doc = makeGraph([makeNode('x', 'ui/label')], 'd');
+    store.getState().createGraph('other', doc);
+    expect(store.getState().graphs.other.doc).toEqual(doc);
+  });
+
+  it('deleteGraph removes it; on-disk graphs become pending deletes, unsaved ones do not', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    const removed = vi.fn();
+    const off = onUiEvent('docRemoved', removed);
+    store.getState().setActiveGraph('lib/voice');
+    store.getState().setSelection({ graph: 'lib/voice', nodes: ['btn'] });
+    store.getState().deleteGraph('lib/voice');
+    expect(store.getState().graphs['lib/voice']).toBeUndefined();
+    expect(store.getState().pendingDeletes.graphs).toEqual(['lib/voice']);
+    expect(store.getState().activeGraph).toBeNull();
+    expect(store.getState().selection).toEqual({ graph: null, nodes: [], edges: [] });
+    expect(removed).toHaveBeenCalledWith({ kind: 'graph', name: 'lib/voice' });
+    store.getState().createGraph('tmp');
+    store.getState().deleteGraph('tmp');
+    expect(store.getState().pendingDeletes.graphs).toEqual(['lib/voice']);
+    store.getState().deleteGraph('never-existed');
+    expect(store.getState().isDirty()).toBe(true);
+    off();
+  });
+
+  it('re-creating a pending-deleted graph cancels the delete', async () => {
+    const { store } = await ready();
+    store.getState().deleteGraph('main');
+    expect(store.getState().pendingDeletes.graphs).toEqual(['main']);
+    store.getState().createGraph('main');
+    expect(store.getState().pendingDeletes.graphs).toEqual([]);
+    expect(store.getState().graphs.main.dirty).toBe(true);
+  });
+
+  it('renameGraph moves the doc + history, rewrites subgraph references and updates main', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    const renamed = vi.fn();
+    const off = onUiEvent('docRenamed', renamed);
+    store.getState().updateGraph('lib/voice', setDesc('edited'));
+    store.getState().setActiveGraph('lib/voice');
+    expect(store.getState().renameGraph('lib/voice', 'lib/voice2')).toBe(true);
+    const s = store.getState();
+    expect(s.graphs['lib/voice']).toBeUndefined();
+    expect(s.graphs['lib/voice2'].doc.description).toBe('edited');
+    expect(s.graphs['lib/voice2'].past).toHaveLength(1);
+    expect(s.graphs['lib/voice2'].dirty).toBe(true);
+    expect(s.pendingDeletes.graphs).toEqual(['lib/voice']);
+    expect(s.graphs.main.doc.nodes.find((n) => n.id === 'sub1')!.graph).toBe('lib/voice2');
+    expect(s.graphs.main.dirty).toBe(true);
+    expect(s.activeGraph).toBe('lib/voice2');
+    expect(renamed).toHaveBeenCalledWith({ kind: 'graph', from: 'lib/voice', to: 'lib/voice2' });
+    // the reference rewrite is undoable in the referencing graph
+    store.getState().undo('main');
+    expect(store.getState().graphs.main.doc.nodes.find((n) => n.id === 'sub1')!.graph).toBe('lib/voice');
+    off();
+  });
+
+  it('renaming the main graph updates .vg main', async () => {
+    const { store } = await ready();
+    expect(store.getState().renameGraph('main', 'start')).toBe(true);
+    expect(store.getState().vg!.main).toBe('start');
+    expect(store.getState().vgDirty).toBe(true);
+  });
+
+  it('renameGraph rejects unknown source, invalid / existing / identical target', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    expect(store.getState().renameGraph('nope', 'x')).toBe(false);
+    expect(store.getState().renameGraph('main', 'lib/voice')).toBe(false);
+    expect(store.getState().renameGraph('main', 'main')).toBe(false);
+    expect(store.getState().renameGraph('main', 'bad name')).toBe(false);
+    expect(store.getState().isDirty()).toBe(false);
+  });
+
+  it('renaming drops the YAML diagnostics of the old file (they point at the old name)', async () => {
+    const all = all2();
+    all.graphs['lib/voice'].diagnostics = [{ id: 'y1', severity: 'warning', code: 'yaml-dup', message: 'dup', source: 'yaml', graph: 'lib/voice', file: 'graphs/lib/voice.yml' }];
+    all.nodes['ui/label'].diagnostics = [{ id: 'y2', severity: 'warning', code: 'yaml-dup', message: 'dup', source: 'yaml', nodeType: 'ui/label', file: 'nodes/ui/label.yaml' }];
+    const { store } = await ready({ api: { getAll: async () => all } });
+    store.getState().renameGraph('lib/voice', 'lib/voice2');
+    store.getState().renameNodeType('ui/label', 'ui/text');
+    expect(store.getState().graphs['lib/voice2'].diagnostics).toEqual([]);
+    expect(store.getState().nodeTypes['ui/text'].diagnostics).toEqual([]);
+  });
+
+  it('renaming an unsaved graph does not create a pending delete', async () => {
+    const { store } = await ready();
+    store.getState().createGraph('draft');
+    store.getState().renameGraph('draft', 'final');
+    expect(store.getState().pendingDeletes.graphs).toEqual([]);
+  });
+});
+
+describe('node types', () => {
+  it('updateNodeType marks dirty; returning to base is clean', async () => {
+    const { store } = await ready();
+    store.getState().updateNodeType('ui/button', (d) => ({ ...d, description: 'Click me' }));
+    expect(store.getState().nodeTypes['ui/button'].dirty).toBe(true);
+    store.getState().updateNodeType('ui/button', (d) => {
+      const { description: _omit, ...rest } = d;
+      return rest;
+    });
+    expect(store.getState().nodeTypes['ui/button'].dirty).toBe(false);
+    store.getState().updateNodeType('nope', (d) => d);
+  });
+
+  it('createNodeType / deleteNodeType', async () => {
+    const { store } = await ready();
+    expect(store.getState().createNodeType('fx/glitch')).toBe(true);
+    expect(store.getState().nodeTypes['fx/glitch'].doc).toEqual({ function: '', approach: '', deliverables: '', preconditions: '' });
+    expect(store.getState().createNodeType('fx/glitch')).toBe(false);
+    expect(store.getState().createNodeType('bad name')).toBe(false);
+    store.getState().deleteNodeType('ui/button');
+    expect(store.getState().pendingDeletes.nodes).toEqual(['ui/button']);
+    store.getState().deleteNodeType('fx/glitch');
+    expect(store.getState().pendingDeletes.nodes).toEqual(['ui/button']);
+  });
+
+  it('renameNodeType rewrites type references in every graph', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    expect(store.getState().renameNodeType('ui/button', 'ui/big-button')).toBe(true);
+    const s = store.getState();
+    expect(s.nodeTypes['ui/big-button']).toBeDefined();
+    expect(s.nodeTypes['ui/button']).toBeUndefined();
+    expect(s.pendingDeletes.nodes).toEqual(['ui/button']);
+    expect(s.graphs['lib/voice'].doc.nodes[0].type).toBe('ui/big-button');
+    expect(s.graphs['lib/voice'].dirty).toBe(true);
+    expect(s.graphs.main.dirty).toBe(false);
+    expect(store.getState().renameNodeType('ui/big-button', 'ui/label')).toBe(false);
+  });
+});
+
+describe('vg', () => {
+  it('setVg patches and tracks dirty against the loaded version', async () => {
+    const { store } = await ready();
+    store.getState().setVg({ description: 'new' });
+    expect(store.getState().vg!.description).toBe('new');
+    expect(store.getState().vgDirty).toBe(true);
+    store.getState().setVg({ description: 'A demo project' });
+    expect(store.getState().vgDirty).toBe(false);
+  });
+});
+
+describe('save', () => {
+  it('sends dirty docs, pending deletes, vg and the message; marks everything clean', async () => {
+    const { store, api } = await ready({ api: { getAll: async () => all2() } });
+    store.getState().updateGraph('main', setDesc('m'));
+    store.getState().updateNodeType('ui/label', (d) => ({ ...d, color: '#fff' }));
+    store.getState().deleteNodeType('ui/button');
+    store.getState().setVg({ description: 'v' });
+    const res = await store.getState().save('my message');
+    expect(res.commit).toBe('c0ffee');
+    expect(api.save).toHaveBeenCalledTimes(1);
+    const body = api.save.mock.calls[0][0];
+    expect(body).toEqual({
+      message: 'my message',
+      graphs: { main: store.getState().graphs.main.doc },
+      nodes: { 'ui/label': store.getState().nodeTypes['ui/label'].doc },
+      deleted: { nodes: ['ui/button'] },
+      vg: store.getState().vg,
+    });
+    const s = store.getState();
+    expect(s.graphs.main.dirty).toBe(false);
+    expect(s.graphs.main.base).toBe(s.graphs.main.doc);
+    expect(s.nodeTypes['ui/label'].dirty).toBe(false);
+    expect(s.pendingDeletes).toEqual({ graphs: [], nodes: [] });
+    expect(s.vgDirty).toBe(false);
+    expect(s.isDirty()).toBe(false);
+    expect(api.history).toHaveBeenCalledTimes(2); // init + after save
+  });
+
+  it('keeps the undo history after saving', async () => {
+    const { store } = await ready();
+    store.getState().updateGraph('main', setDesc('m'));
+    await store.getState().save();
+    expect(store.getState().graphs.main.past).toHaveLength(1);
+    store.getState().undo('main');
+    expect(store.getState().graphs.main.dirty).toBe(true);
+  });
+
+  it('with nothing dirty it still posts (commits external changes) without doc payload', async () => {
+    const { store, api } = await ready();
+    await store.getState().save();
+    expect(api.save.mock.calls[0][0]).toEqual({});
+  });
+
+  it('edits made while the save is in flight stay dirty', async () => {
+    let resolveSave!: (v: unknown) => void;
+    const { store } = await ready({
+      api: { save: () => new Promise((r) => (resolveSave = r)) },
+    });
+    store.getState().updateGraph('main', setDesc('one'));
+    const p = store.getState().save();
+    await flushPromises();
+    expect(store.getState().saving).toBe(true);
+    store.getState().updateGraph('main', setDesc('two'));
+    resolveSave({ commit: 'x', message: 'Save', written: [], deleted: [] });
+    await p;
+    expect(store.getState().saving).toBe(false);
+    expect(store.getState().graphs.main.doc.description).toBe('two');
+    expect(store.getState().graphs.main.dirty).toBe(true);
+    expect(store.getState().graphs.main.base.description).toBe('one');
+  });
+
+  it('a failed save keeps everything dirty and rejects', async () => {
+    const { store } = await ready({
+      api: {
+        save: async () => {
+          throw new ApiRequestError(500, { error: 'git failed' });
+        },
+      },
+    });
+    store.getState().updateGraph('main', setDesc('x'));
+    store.getState().deleteGraph('main');
+    await expect(store.getState().save()).rejects.toThrow('git failed');
+    expect(store.getState().pendingDeletes.graphs).toEqual(['main']);
+    expect(store.getState().saving).toBe(false);
+  });
+
+  it('concurrent saves are serialized', async () => {
+    const order: string[] = [];
+    let n = 0;
+    const { store } = await ready({
+      api: {
+        save: async () => {
+          const i = ++n;
+          order.push(`start${i}`);
+          await flushPromises();
+          order.push(`end${i}`);
+          return { commit: null, message: '', written: [], deleted: [] };
+        },
+      },
+    });
+    await Promise.all([store.getState().save(), store.getState().save()]);
+    expect(order).toEqual(['start1', 'end1', 'start2', 'end2']);
+  });
+
+  it('a new doc becomes a regular on-disk doc after save (delete then creates a pending delete)', async () => {
+    const { store } = await ready();
+    store.getState().createGraph('fresh');
+    await store.getState().save();
+    expect(store.getState().graphs.fresh.dirty).toBe(false);
+    store.getState().deleteGraph('fresh');
+    expect(store.getState().pendingDeletes.graphs).toEqual(['fresh']);
+  });
+
+  it('clears yaml diagnostics of saved docs and emits saved', async () => {
+    const all = makeAll();
+    all.graphs.main.diagnostics = [{ id: 'y', severity: 'error', code: 'yaml', message: 'm', source: 'yaml' }];
+    const { store } = await ready({ api: { getAll: async () => all } });
+    const saved = vi.fn();
+    const off = onUiEvent('saved', saved);
+    store.getState().updateGraph('main', setDesc('x'));
+    await store.getState().save();
+    expect(store.getState().graphs.main.diagnostics).toEqual([]);
+    expect(saved).toHaveBeenCalledWith({ commit: 'c0ffee', message: 'Save' });
+    off();
+  });
+});
+
+describe('compile', () => {
+  it('saves first when dirty, then requests the compile', async () => {
+    const calls: string[] = [];
+    const { store, api } = await ready({
+      api: {
+        save: async () => {
+          calls.push('save');
+          return { commit: 'c', message: 'Save', written: [], deleted: [] };
+        },
+        compile: async () => {
+          calls.push('compile');
+          return { compile: makeCompile('c1', { graph: 'main' }) };
+        },
+      },
+    });
+    store.getState().updateGraph('main', setDesc('x'));
+    const rec = await store.getState().compile('main');
+    expect(calls).toEqual(['save', 'compile']);
+    expect(api.compile).toHaveBeenCalledWith({ graph: 'main' });
+    expect(rec.id).toBe('c1');
+  });
+
+  it('does not save when clean; omits the graph when not given', async () => {
+    const { store, api } = await ready();
+    await store.getState().compile();
+    expect(api.save).not.toHaveBeenCalled();
+    expect(api.compile).toHaveBeenCalledWith({});
+  });
+
+  it('does not compile when the save fails', async () => {
+    const { store, api } = await ready({
+      api: {
+        save: async () => {
+          throw new Error('disk full');
+        },
+      },
+    });
+    store.getState().updateGraph('main', setDesc('x'));
+    await expect(store.getState().compile()).rejects.toThrow('disk full');
+    expect(api.compile).not.toHaveBeenCalled();
+  });
+
+  it('merges the new record into server.compiles and emits compileRequested', async () => {
+    const { store, ws } = await ready();
+    ws.emit({ type: 'state', state: makeServerState({ compiles: [makeCompile('old', { state: 'succeeded' })] }) });
+    const ev = vi.fn();
+    const off = onUiEvent('compileRequested', ev);
+    await store.getState().compile();
+    expect(store.getState().server!.compiles.map((c) => c.id)).toEqual(['20260928-120000', 'old']);
+    expect(ev).toHaveBeenCalledWith({ id: '20260928-120000', graph: 'main' });
+    off();
+  });
+});
+
+describe('agent & dialogs', () => {
+  it('cancelCompile / sendAgentMessage / dismissDiagnostic / clearAgentDiagnostics call the API', async () => {
+    const { store, api, ws } = await ready();
+    ws.emit({
+      type: 'state',
+      state: makeServerState({
+        diagnostics: [
+          { id: 'a1', severity: 'error', code: 'x', message: 'm', source: 'agent' },
+          { id: 's1', severity: 'error', code: 'x', message: 'm', source: 'server' },
+        ],
+      }),
+    });
+    await store.getState().cancelCompile('c1');
+    expect(api.cancelCompile).toHaveBeenCalledWith('c1');
+    await store.getState().sendAgentMessage('make it pink', { graph: 'main', nodes: ['app'] });
+    expect(api.agentMessage).toHaveBeenCalledWith({ text: 'make it pink', context: { graph: 'main', nodes: ['app'] } });
+    await store.getState().sendAgentMessage('plain');
+    expect(api.agentMessage).toHaveBeenLastCalledWith({ text: 'plain' });
+    await store.getState().dismissDiagnostic('a1');
+    expect(api.dismissDiagnostic).toHaveBeenCalledWith('a1');
+    expect(store.getState().server!.diagnostics.map((d) => d.id)).toEqual(['s1']);
+    await store.getState().clearAgentDiagnostics();
+    expect(api.clearDiagnostics).toHaveBeenCalled();
+  });
+
+  it('answerDialog posts the answer and removes the dialog locally', async () => {
+    const { store, api, ws } = await ready();
+    ws.emit({ type: 'state', state: makeServerState({ dialogs: [makeDialog('d1'), makeDialog('d2')] }) });
+    await store.getState().answerDialog('d1', 'Yes', 'because');
+    expect(api.answerDialog).toHaveBeenCalledWith('d1', { action: 'Yes', text: 'because' });
+    expect(store.getState().server!.dialogs.map((d) => d.id)).toEqual(['d2']);
+    await store.getState().answerDialog('d2', 'No');
+    expect(api.answerDialog).toHaveBeenLastCalledWith('d2', { action: 'No' });
+  });
+
+  it('answerDialog failure keeps the dialog and rejects', async () => {
+    const { store, ws } = await ready({
+      api: {
+        answerDialog: async () => {
+          throw new ApiRequestError(409, { error: 'dialog is not open' });
+        },
+      },
+    });
+    ws.emit({ type: 'state', state: makeServerState({ dialogs: [makeDialog('d1')] }) });
+    await expect(store.getState().answerDialog('d1', 'Yes')).rejects.toThrow('not open');
+    expect(store.getState().server!.dialogs).toHaveLength(1);
+  });
+});
+
+describe('reloadFromDisk', () => {
+  it('replaces doc and base, clears dirty/conflict, keeps an undo step', async () => {
+    const disk = makeGraph([makeNode('new1')], 'from disk');
+    const { store } = await ready({
+      api: { getGraph: async () => ({ name: 'main', file: 'graphs/main.yml', text: '', graph: disk, diagnostics: [] }) },
+    });
+    store.getState().updateGraph('main', setDesc('mine'));
+    await store.getState().reloadFromDisk('graph', 'main');
+    const g = store.getState().graphs.main;
+    expect(g.doc).toEqual(disk);
+    expect(g.dirty).toBe(false);
+    expect(g.conflict).toBe(false);
+    store.getState().undo('main');
+    expect(store.getState().graphs.main.doc.description).toBe('mine');
+  });
+
+  it('removes the doc when it is gone on disk (404)', async () => {
+    const { store } = await ready({
+      api: {
+        getNode: async () => {
+          throw new ApiRequestError(404, { error: 'not found' });
+        },
+      },
+    });
+    await store.getState().reloadFromDisk('node', 'ui/button');
+    expect(store.getState().nodeTypes['ui/button']).toBeUndefined();
+    expect(store.getState().pendingDeletes.nodes).toEqual([]);
+  });
+
+  it('rethrows other errors', async () => {
+    const { store } = await ready({
+      api: {
+        getGraph: async () => {
+          throw new ApiRequestError(500, { error: 'boom' });
+        },
+      },
+    });
+    await expect(store.getState().reloadFromDisk('graph', 'main')).rejects.toThrow('boom');
+    expect(store.getState().graphs.main).toBeDefined();
+  });
+});
+
+describe('websocket messages', () => {
+  it('state → server; status → wsConnected', async () => {
+    const { store, ws } = await ready();
+    ws.setConnected(true);
+    expect(store.getState().wsConnected).toBe(true);
+    const st = makeServerState({ head: '1234567' });
+    ws.emit({ type: 'state', state: st });
+    expect(store.getState().server).toEqual(st);
+    ws.setConnected(false);
+    expect(store.getState().wsConnected).toBe(false);
+  });
+
+  it('files: clean docs are reloaded silently', async () => {
+    const disk = makeGraph([makeNode('agentNode')], 'agent edit');
+    const { store, api, ws, notify } = await ready({
+      api: { getGraph: async () => ({ name: 'main', file: 'graphs/main.yml', text: '', graph: disk, diagnostics: [] }) },
+    });
+    ws.emit({ type: 'files', changes: [{ kind: 'graph', name: 'main', event: 'change' }] });
+    await flushPromises(20);
+    expect(api.getGraph).toHaveBeenCalledWith('main');
+    expect(store.getState().graphs.main.doc).toEqual(disk);
+    expect(store.getState().graphs.main.dirty).toBe(false);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('files: dirty docs get conflict + a warning toast with Reload / Keep mine', async () => {
+    const disk = makeGraph([], 'agent edit');
+    const { store, ws, notify } = await ready({
+      api: { getGraph: async () => ({ name: 'main', file: 'graphs/main.yml', text: '', graph: disk, diagnostics: [] }) },
+    });
+    store.getState().updateGraph('main', setDesc('mine'));
+    ws.emit({ type: 'files', changes: [{ kind: 'graph', name: 'main', event: 'change' }] });
+    await flushPromises(20);
+    const g = store.getState().graphs.main;
+    expect(g.conflict).toBe(true);
+    expect(g.doc.description).toBe('mine');
+    expect(g.dirty).toBe(true);
+    expect(notify).toHaveBeenCalledTimes(1);
+    const [message, level, opts] = notify.mock.calls[0] as unknown as [string, string, { actions: { label: string; run: () => void }[] }];
+    expect(message).toMatch(/main/);
+    expect(level).toBe('warning');
+    expect(opts.actions.map((a) => a.label)).toEqual(['Reload', 'Keep mine']);
+    // Keep mine
+    opts.actions[1].run();
+    expect(store.getState().graphs.main.conflict).toBe(false);
+    expect(store.getState().graphs.main.dirty).toBe(true);
+    // Reload
+    store.getState().resolveConflict('graph', 'main', 'reload');
+    await flushPromises(20);
+    expect(store.getState().graphs.main.doc).toEqual(disk);
+    expect(store.getState().graphs.main.dirty).toBe(false);
+  });
+
+  it('files: a dirty doc whose disk version equals mine becomes clean without conflict', async () => {
+    const { store, ws, notify, api } = await ready();
+    store.getState().updateGraph('main', setDesc('same'));
+    const same = store.getState().graphs.main.doc;
+    api.getGraph.mockImplementation(async () => ({ name: 'main', file: '', text: '', graph: same, diagnostics: [] }));
+    ws.emit({ type: 'files', changes: [{ kind: 'graph', name: 'main', event: 'change' }] });
+    await flushPromises(20);
+    expect(store.getState().graphs.main.dirty).toBe(false);
+    expect(store.getState().graphs.main.conflict).toBe(false);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('files: unlink removes clean docs, flags dirty ones', async () => {
+    const { store, ws, notify } = await ready({ api: { getAll: async () => all2() } });
+    store.getState().updateGraph('lib/voice', setDesc('mine'));
+    ws.emit({
+      type: 'files',
+      changes: [
+        { kind: 'graph', name: 'main', event: 'unlink' },
+        { kind: 'graph', name: 'lib/voice', event: 'unlink' },
+        { kind: 'node', name: 'ui/label', event: 'unlink' },
+      ],
+    });
+    await flushPromises(20);
+    expect(store.getState().graphs.main).toBeUndefined();
+    expect(store.getState().nodeTypes['ui/label']).toBeUndefined();
+    expect(store.getState().graphs['lib/voice'].conflict).toBe(true);
+    expect(store.getState().pendingDeletes).toEqual({ graphs: [], nodes: [] });
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('files: new docs on disk are loaded; pending deletes are left alone', async () => {
+    const { store, ws, api } = await ready({
+      api: {
+        getNode: async () => ({ name: 'fx/new', file: 'nodes/fx/new.yaml', text: '', nodeType: makeNodeType({ description: 'new' }), diagnostics: [] }),
+      },
+    });
+    store.getState().deleteGraph('main');
+    ws.emit({
+      type: 'files',
+      changes: [
+        { kind: 'node', name: 'fx/new', event: 'add' },
+        { kind: 'graph', name: 'main', event: 'change' },
+      ],
+    });
+    await flushPromises(20);
+    expect(store.getState().nodeTypes['fx/new'].doc.description).toBe('new');
+    expect(store.getState().nodeTypes['fx/new'].dirty).toBe(false);
+    expect(store.getState().graphs.main).toBeUndefined();
+    expect(api.getGraph).not.toHaveBeenCalled();
+    ws.emit({ type: 'files', changes: [{ kind: 'graph', name: 'main', event: 'unlink' }] });
+    await flushPromises(20);
+    expect(store.getState().pendingDeletes.graphs).toEqual([]);
+  });
+
+  it('files: project (.vg) reloads when clean', async () => {
+    const { store, ws, api } = await ready();
+    api.getProject.mockImplementation(async () => ({ ...(await makeFakeApi().getProject()), vg: makeVg({ name: 'renamed' }) }));
+    ws.emit({ type: 'files', changes: [{ kind: 'project', name: '', event: 'change' }] });
+    await flushPromises(20);
+    expect(store.getState().vg!.name).toBe('renamed');
+    expect(store.getState().vgDirty).toBe(false);
+  });
+
+  it('conflict toast actions report failures as an error toast (no unhandled rejection)', async () => {
+    let failReload = false;
+    const disk = makeGraph([], 'agent edit');
+    const { store, ws, notify, api } = await ready({
+      api: { getGraph: async () => ({ name: 'main', file: 'graphs/main.yml', text: '', graph: disk, diagnostics: [] }) },
+    });
+    store.getState().updateGraph('main', setDesc('mine'));
+    ws.emit({ type: 'files', changes: [{ kind: 'graph', name: 'main', event: 'change' }] });
+    await flushPromises(20);
+    // the notify mock is typed without parameters; the store calls it as (message, level, opts)
+    const [, , opts] = notify.mock.calls[0] as unknown as [string, string, { actions: { label: string; run: () => void }[] }];
+    failReload = true;
+    api.getGraph.mockImplementation(async () => {
+      if (failReload) throw new ApiRequestError(0, { error: 'cannot reach the vibegraph server' });
+      return { name: 'main', file: '', text: '', graph: disk, diagnostics: [] };
+    });
+    opts.actions[0].run(); // Reload
+    await flushPromises(20);
+    expect(notify).toHaveBeenLastCalledWith(expect.stringMatching(/cannot reach/), 'error', expect.anything());
+    expect(store.getState().graphs.main.doc.description).toBe('mine');
+    expect(store.getState().graphs.main.conflict).toBe(true);
+  });
+
+  it('files: unknown change kinds are ignored', async () => {
+    const { store, ws, api } = await ready();
+    const before = store.getState().graphs;
+    ws.emit({ type: 'files', changes: [{ kind: 'mystery' as 'graph', name: 'main', event: 'change' }] });
+    await flushPromises(20);
+    expect(api.getGraph).not.toHaveBeenCalled();
+    expect(api.getNode).not.toHaveBeenCalled();
+    expect(store.getState().graphs).toBe(before);
+  });
+
+  it('files: fetch errors are tolerated', async () => {
+    const { store, ws } = await ready({
+      api: {
+        getGraph: async () => {
+          throw new ApiRequestError(500, { error: 'x' });
+        },
+      },
+    });
+    const spy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    ws.emit({ type: 'files', changes: [{ kind: 'graph', name: 'main', event: 'change' }] });
+    await flushPromises(20);
+    spy.mockRestore();
+    expect(store.getState().graphs.main).toBeDefined();
+  });
+
+  it('saved → history refresh; notification → toast; compile → merged record', async () => {
+    const { store, ws, api, notify } = await ready();
+    ws.emit({ type: 'state', state: makeServerState({ compiles: [makeCompile('c1')] }) });
+    ws.emit({ type: 'saved', commit: 'abc', message: 'Save' });
+    await flushPromises();
+    expect(api.history).toHaveBeenCalledTimes(2);
+    ws.emit({
+      type: 'notification',
+      notification: { id: 'n1', level: 'success', title: 'Build', message: 'Build c1 ready', source: 'server', createdAt: T0 },
+    });
+    expect(notify).toHaveBeenCalledWith('Build c1 ready', 'success', expect.objectContaining({ id: 'n1', title: 'Build', source: 'server' }));
+    ws.emit({ type: 'compile', compile: makeCompile('c1', { state: 'running' }) });
+    expect(store.getState().server!.compiles[0].state).toBe('running');
+    ws.emit({ type: 'compile', compile: makeCompile('c2') });
+    expect(store.getState().server!.compiles.map((c) => c.id)).toEqual(['c2', 'c1']);
+  });
+
+  it('reconnect resyncs docs from /api/all', async () => {
+    const { store, api, reconnect } = await ready();
+    api.getAll.mockImplementation(async () =>
+      makeAll({ main: makeGraph([], 'changed while offline'), extra: makeGraph() }, { 'ui/button': makeNodeType() }),
+    );
+    reconnect();
+    await flushPromises(20);
+    expect(api.getAll).toHaveBeenCalledTimes(2);
+    expect(store.getState().graphs.main.doc.description).toBe('changed while offline');
+    expect(store.getState().graphs.extra).toBeDefined();
+  });
+
+  it('overlapping history refreshes keep the newest answer (no stale overwrite)', async () => {
+    const pending: Array<(v: unknown) => void> = [];
+    const commit = (sha: string) => ({ sha, short: sha, message: sha, author: 'a', date: T0 });
+    const { store, api } = await ready();
+    api.history.mockImplementation(() => new Promise((r) => pending.push(r)));
+    const first = store.getState().refreshHistory();
+    const second = store.getState().refreshHistory();
+    pending[1]({ commits: [commit('new')] });
+    await second;
+    pending[0]({ commits: [commit('old')] });
+    await first;
+    expect(store.getState().history.map((c) => c.sha)).toEqual(['new']);
+  });
+
+  it('dispose closes the websocket', async () => {
+    const { store, ws } = await ready();
+    store.getState().dispose();
+    expect(ws.closed).toBe(true);
+  });
+});
+
+describe('validation', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const diag = (id: string): Diagnostic => ({ id, severity: 'warning', code: 'c', message: id, source: 'validator' });
+
+  it('is debounced and computed from in-memory docs', async () => {
+    const { store, validate } = setup({ api: { getAll: async () => all2() }, validate: () => [diag('v1')] });
+    await store.getState().init();
+    await vi.advanceTimersByTimeAsync(150);
+    validate.mockClear();
+    store.getState().updateGraph('main', setDesc('a'));
+    store.getState().updateGraph('main', setDesc('b'));
+    store.getState().updateGraph('main', setDesc('c'));
+    expect(validate).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(validate).toHaveBeenCalledTimes(1);
+    const ctx = validate.mock.calls[0][0] as ProjectContext;
+    expect(ctx.graphs.main.description).toBe('c');
+    expect(Object.keys(ctx.nodeTypes).sort()).toEqual(['ui/button', 'ui/label']);
+    expect(ctx.main).toBe('main');
+    expect(store.getState().validation.map((d) => d.id)).toEqual(['v1']);
+  });
+
+  it('includes yaml diagnostics of loaded docs (deduplicated by id)', async () => {
+    const all = makeAll();
+    all.graphs.main.diagnostics = [{ ...diag('y1'), source: 'yaml' }];
+    const { store } = setup({ api: { getAll: async () => all }, validate: () => [diag('v1'), diag('v1')] });
+    await store.getState().init();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(store.getState().validation.map((d) => d.id).sort()).toEqual(['v1', 'y1']);
+  });
+
+  it('a throwing validator keeps the previous result', async () => {
+    let fail = false;
+    const { store } = setup({
+      validate: () => {
+        if (fail) throw new Error('not implemented: validateProject');
+        return [diag('ok')];
+      },
+    });
+    await store.getState().init();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(store.getState().validation.map((d) => d.id)).toEqual(['ok']);
+    fail = true;
+    const spy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    store.getState().updateGraph('main', setDesc('x'));
+    await vi.advanceTimersByTimeAsync(150);
+    spy.mockRestore();
+    expect(store.getState().validation.map((d) => d.id)).toEqual(['ok']);
+  });
+});
+
+describe('selection', () => {
+  it('setSelection merges; setActiveGraph sets', async () => {
+    const { store } = await ready();
+    store.getState().setSelection({ graph: 'main', nodes: ['app'] });
+    store.getState().setSelection({ edges: ['e1'] });
+    expect(store.getState().selection).toEqual({ graph: 'main', nodes: ['app'], edges: ['e1'] });
+    store.getState().setActiveGraph('main');
+    expect(store.getState().activeGraph).toBe('main');
+    store.getState().setActiveGraph(null);
+    expect(store.getState().activeGraph).toBeNull();
+  });
+});

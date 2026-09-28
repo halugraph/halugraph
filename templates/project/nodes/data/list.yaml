@@ -1,0 +1,26 @@
+description: Collects items into a list (append, replace, transform)
+category: Data
+color: "#26a69a"
+icon: format_list_numbered
+function: |
+  Builds and maintains a list: collects incoming items (history of values, notes played, messages),
+  or transforms a list (sort, shuffle, unique, last N) as the action says.
+approach: |
+  Keep an array. `item` → append (default max length 100 or from the action; drop the oldest).
+  `list` → replace the whole array (accepts arrays, typed arrays, or a single value → [value]).
+  Apply the action's transformation after each change ("sorted", "unique", "newest first", "only
+  numbers above 0.5"). Emit a NEW array each time (never mutate an array you already emitted).
+deliverables: |
+  - `list`: the current array, emitted at creation ([] or the action's initial items) and after every
+    change.
+preconditions: |
+  - At least one of `item`/`list` must be wired (warning otherwise).
+  - Lists fed from per-frame sources (analyser, clock) grow fast — the max length keeps memory bounded.
+inputs:
+  - name: list
+    description: Replaces the whole list
+  - name: item
+    description: Appends one item
+outputs:
+  - name: list
+    description: The current list (a new array each change)

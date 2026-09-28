@@ -1,0 +1,26 @@
+description: Delays events or values by a time
+category: Time
+color: "#8d6e63"
+icon: hourglass_empty
+function: |
+  Postpones things: "show the answer 2 seconds after the click", "echo the note half a second later",
+  debounce ("only after typing stops").
+approach: |
+  Every value on `event` is re-emitted after `time` milliseconds (default 500) with a `setTimeout`
+  per value — several can be in flight. Events stay events (`{ replay: !info.event }`).
+  Mode from the action: "restart"/"debounce" → cancel the pending one on each new value (only the last
+  survives); "throttle" → at most one per interval. Clear all timers in `dispose()`.
+deliverables: |
+  - `event`: each incoming value, unchanged, emitted `time` ms later (or per the debounce/throttle
+    mode).
+preconditions: |
+  - `event` input must be wired (error otherwise); `time` must be ≥ 0 (negative values are treated as 0).
+  - `event` output should drive something (warning otherwise).
+inputs:
+  - name: event
+    description: The event or value to delay
+  - name: time
+    description: Delay in milliseconds (default 500)
+outputs:
+  - name: event
+    description: The same event/value, later

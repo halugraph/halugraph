@@ -1,0 +1,24 @@
+description: Parses CSV text into rows
+category: Data
+color: "#26a69a"
+icon: table_chart
+function: |
+  Turns spreadsheet-style text (CSV/TSV) into data rows for charts, lists and visualisations.
+approach: |
+  A small RFC 4180 parser written in the module (no library needed): quoted fields, escaped quotes
+  (""), newlines inside quotes, CRLF/LF, trailing newline, BOM removal. Detect the delimiter from the
+  first line (comma, semicolon, tab). With a header row (default, unless the action says there is
+  none) emit an array of objects keyed by header; otherwise arrays of strings. Convert a column to
+  numbers when every non-empty value in it is numeric. Trim whitespace around unquoted values.
+deliverables: |
+  - `rows`: an array of row objects (or arrays), emitted on every new `text`; `[]` for empty text.
+  - Malformed input never throws: best-effort rows plus one `ctx.error` note.
+preconditions: |
+  - `text` must receive a string (data/file `content` for .csv files, data/fetch `response`,
+    text-input `text`); a File/Blob is a mismatch (read it as text first — data/file does that).
+inputs:
+  - name: text
+    description: CSV/TSV text
+outputs:
+  - name: rows
+    description: Array of rows (objects keyed by header, or arrays)

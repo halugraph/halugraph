@@ -1,0 +1,47 @@
+description: Plays an audio file or URL as a signal
+category: Media
+color: "#ec407a"
+icon: audio_file
+function: |
+  Plays recorded sound — a music file, a sample, a loop — as an audio signal that can be analysed,
+  processed and sent to the speakers.
+approach: |
+  An `HTMLAudioElement` (`new Audio()`, `crossOrigin = 'anonymous'`, `preload = 'auto'`) routed into
+  Web Audio with `audioContext.createMediaElementSource(el)` (only once per element) → output
+  `GainNode`, emitted on `signal`. Short one-shot samples that must retrigger rapidly ("drum hit")
+  are better decoded into an `AudioBuffer` (`decodeAudioData`) and played with a new
+  `AudioBufferSourceNode` per trigger — choose by the action and note it in plan.md.
+  - `source`: a URL string (relative to the app, bundled asset URL, `blob:` or `data:` URL) or a
+    File/Blob from data/file (use `URL.createObjectURL`, revoke the previous one). Changing the
+    source stops playback unless `play` is true.
+  - `play`: true → play, false → pause; a bang → restart from the beginning. Call
+    `ctx.app.requireUserGesture({ text: 'Click to start the sound' })` before the first `play()`
+    and resume the AudioContext; catch the play() promise rejection.
+  - `loop`: boolean (default false, or from the action). `rate`: playback rate 0.25..4 (default 1);
+    set `preservesPitch = false` when the action wants tape-style pitch changes.
+  - Emit `playing` true/false from the `play`, `pause` and `ended` events.
+deliverables: |
+  - `signal`: an AudioNode emitted once at creation (silent until something plays).
+  - `playing`: boolean, emitted at creation (false) and on every state change.
+  - Reliable play/pause/restart, no errors for rejected autoplay, object URLs revoked in `dispose()`.
+preconditions: |
+  - `source` must be wired or the action must name a file bundled with the app; otherwise there is
+    nothing to play (error).
+  - Audio routed through `createMediaElementSource` is ONLY audible via an audio/dac — `signal` must
+    reach one (directly or via effects) or the user hears nothing (error when no dac is reachable).
+  - Remote URLs need CORS headers, otherwise Web Audio outputs silence — prefer bundled files or
+    user-chosen files.
+inputs:
+  - name: source
+    description: URL string or File/Blob to play
+  - name: play
+    description: true plays, false pauses, a bang restarts from the beginning
+  - name: loop
+    description: Boolean, loop playback (default false)
+  - name: rate
+    description: Playback rate 0.25..4 (default 1)
+outputs:
+  - name: signal
+    description: The playing sound as an AudioNode
+  - name: playing
+    description: Boolean, true while playing

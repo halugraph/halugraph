@@ -1,0 +1,1238 @@
+/**
+ * Content tests for the project template seeded by `vibegraph init` (templates/project/**).
+ *
+ * These files are read by the AI compiler agent and by artists, so the tests check both
+ * structure (formats from docs/spec.md §2–§4, §8) and content quality (non-empty definitions,
+ * exact default ports, symmetric links, valid client commands in the docs, no stray placeholders).
+ * The checks against the real shared model (validator, resolver, canonical serializer format) and
+ * against the tables parsed from docs/spec.md live in seed.test.ts.
+ *
+ * tools/** is owned by the client engineer and is deliberately not checked here.
+ */
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse as parseYaml, parseDocument } from 'yaml';
+import { parseVgYaml } from '../src/shared/index';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(HERE, 'project');
+
+// ---------------------------------------------------------------------------
+// Spec data (docs/spec.md §3.4 + §4)
+// ---------------------------------------------------------------------------
+
+type Ports = [inputs: string[], outputs: string[]];
+
+/** Standard node library, exactly as in the spec §4 table. */
+const SPEC_TYPES: Record<string, Ports> = {
+  'ui/button': [['label', 'enabled'], ['element', 'clicked', 'pressed']],
+  'ui/slider': [['min', 'max', 'value'], ['element', 'value']],
+  'ui/knob': [['min', 'max', 'value'], ['element', 'value']],
+  'ui/toggle': [['value'], ['element', 'value']],
+  'ui/number-box': [['value'], ['element', 'value']],
+  'ui/text-input': [['placeholder', 'value'], ['element', 'text', 'submitted']],
+  'ui/label': [['text'], ['element']],
+  'ui/dropdown': [['options', 'value'], ['element', 'value']],
+  'ui/color-picker': [['value'], ['element', 'color']],
+  'ui/xy-pad': [['x', 'y'], ['element', 'x', 'y']],
+  'ui/keyboard': [['octave'], ['element', 'note', 'velocity', 'gate']],
+  'ui/layout': [['children', 'direction'], ['element']],
+  'ui/panel': [['children', 'title'], ['element']],
+  'ui/list': [['items'], ['element', 'selected']],
+  'ui/chart': [['data'], ['element']],
+  'audio/dac': [['left', 'right', 'volume'], []],
+  'audio/adc': [[], ['left', 'right']],
+  'audio/oscillator': [['frequency', 'type', 'detune'], ['signal']],
+  'audio/noise': [['color'], ['signal']],
+  'audio/gain': [['signal', 'gain'], ['signal']],
+  'audio/filter': [['signal', 'cutoff', 'resonance', 'type'], ['signal']],
+  'audio/envelope': [['gate', 'attack', 'decay', 'sustain', 'release'], ['envelope']],
+  'audio/delay': [['signal', 'time', 'feedback', 'mix'], ['signal']],
+  'audio/reverb': [['signal', 'size', 'mix'], ['signal']],
+  'audio/mixer': [['a', 'b', 'c', 'd'], ['signal']],
+  'audio/analyser': [['signal'], ['spectrum', 'waveform', 'level']],
+  'audio/sequencer': [['clock', 'steps'], ['note', 'gate']],
+  'media/audio': [['source', 'play', 'loop', 'rate'], ['signal', 'playing']],
+  'media/image': [['source'], ['image', 'element']],
+  'media/video': [['source', 'play'], ['video', 'element']],
+  'media/webcam': [['enabled'], ['video', 'element']],
+  'graphics/shader': [['time', 'resolution', 'texture', 'params'], ['texture', 'element']],
+  'graphics/canvas': [['draw', 'background', 'width', 'height'], ['element', 'pointer']],
+  'graphics/shape': [['x', 'y', 'size', 'color'], ['shape']],
+  'graphics/color': [['r', 'g', 'b', 'a'], ['color']],
+  'graphics/image-filter': [['image', 'amount'], ['image']],
+  'graphics/scene-3d': [['objects', 'camera'], ['element']],
+  'graphics/mesh': [['geometry', 'material', 'position', 'rotation'], ['object']],
+  'graphics/particles': [['emit', 'rate', 'color'], ['element']],
+  'data/file': [['accept', 'url'], ['element', 'content', 'name', 'type']],
+  'data/value': [[], ['value']],
+  'data/json': [['input', 'path'], ['value']],
+  'data/fetch': [['url', 'trigger'], ['response', 'error']],
+  'data/store': [['value', 'key'], ['value']],
+  'data/list': [['list', 'item'], ['list']],
+  'data/csv': [['text'], ['rows']],
+  'math/math': [['a', 'b', 'c'], ['result']],
+  'math/map-range': [['value', 'in-min', 'in-max', 'out-min', 'out-max'], ['value']],
+  'math/random': [['trigger', 'min', 'max'], ['value']],
+  'math/counter': [['increment', 'reset'], ['count']],
+  'math/lfo': [['frequency', 'shape'], ['value']],
+  'math/smooth': [['value', 'amount'], ['value']],
+  'math/compare': [['a', 'b'], ['result']],
+  'logic/gate': [['value', 'open'], ['value']],
+  'logic/switch': [['index', 'a', 'b', 'c'], ['value']],
+  'logic/trigger': [['value'], ['bang']],
+  'logic/if': [['condition', 'value'], ['then', 'else']],
+  'logic/state': [['set', 'reset'], ['value']],
+  'time/metro': [['interval', 'on'], ['tick']],
+  'time/clock': [['running'], ['time', 'delta', 'frame']],
+  'time/delay': [['event', 'time'], ['event']],
+  'time/tween': [['target', 'duration', 'easing'], ['value']],
+  'text/text': [['a', 'b'], ['text']],
+  'text/speech': [['text', 'speak'], ['speaking']],
+  'text/speech-recognition': [['listen'], ['text']],
+  'midi/midi-in': [['device'], ['note', 'velocity', 'cc', 'gate']],
+  'midi/midi-out': [['note', 'velocity', 'cc'], []],
+  'input/mouse': [[], ['x', 'y', 'down']],
+  'input/keyboard': [[], ['key', 'down']],
+};
+
+/** The six special types (§3.4) and their default ports. */
+const SPECIAL_TYPES: Record<string, Ports> = {
+  output: [['content', 'title', 'style'], []],
+  freeform: [[], []],
+  'graph-input': [[], ['in']],
+  'graph-output': [['out'], []],
+  subgraph: [[], []],
+  comment: [[], []],
+};
+
+const ALL_TYPES: Record<string, Ports> = { ...SPEC_TYPES, ...SPECIAL_TYPES };
+
+/** Palette category per top-level folder (matches `defaultCategory` in src/shared/names.ts). */
+const FOLDER_CATEGORY: Record<string, string> = {
+  ui: 'UI',
+  audio: 'Audio',
+  media: 'Media',
+  graphics: 'Graphics',
+  data: 'Data',
+  math: 'Math',
+  logic: 'Logic',
+  time: 'Time',
+  text: 'Text',
+  midi: 'MIDI',
+  input: 'Input',
+};
+
+const CORE_FIELDS = ['function', 'approach', 'deliverables', 'preconditions'] as const;
+const NODE_TYPE_KEYS = new Set([
+  'description',
+  'category',
+  'color',
+  'icon',
+  ...CORE_FIELDS,
+  'inputs',
+  'outputs',
+]);
+
+const ALLOWED_PLACEHOLDERS = ['PROJECT_NAME', 'PROJECT_DESCRIPTION', 'VIBEGRAPH_VERSION', 'CREATED'];
+
+/** Client commands and their flags (spec §6.1). `--root`/`--help` are accepted everywhere. */
+const CLIENT_COMMANDS: Record<string, string[]> = {
+  hello: ['--name'],
+  wait: ['--timeout'],
+  ask: ['--title', '--choice', '--input', '--no-input', '--timeout'],
+  dialog: ['--title', '--markdown', '--file', '--action', '--input', '--no-wait', '--timeout'],
+  'dialog-wait': ['--timeout'],
+  'dialog-cancel': [],
+  notify: ['--level', '--title'],
+  status: ['--state', '--progress', '--clear'],
+  error: ['--severity', '--code', '--graph', '--node', '--port', '--side', '--node-type', '--file', '--line', '--compile'],
+  errors: ['--compile'],
+  log: ['--level'],
+  compile: ['--progress', '--failed', '--summary'],
+  info: [],
+  project: [],
+  graphs: [],
+  nodes: [],
+  graph: ['--resolved', '--compile'],
+  node: [],
+  validate: ['--graph'],
+  events: [],
+  ping: [],
+};
+const GLOBAL_FLAGS = ['--root', '--help'];
+
+// ---------------------------------------------------------------------------
+// File helpers
+// ---------------------------------------------------------------------------
+
+/** All files under templates/project (project-relative, forward slashes), excluding tools/**. */
+function listTemplateFiles(): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, entry.name);
+      const rel = path.relative(ROOT, abs).split(path.sep).join('/');
+      if (rel === 'tools' || rel.startsWith('tools/')) continue;
+      if (entry.isDirectory()) walk(abs);
+      else out.push(rel);
+    }
+  };
+  if (fs.existsSync(ROOT)) walk(ROOT);
+  return out.sort();
+}
+
+function read(rel: string): string {
+  return fs.readFileSync(path.join(ROOT, rel), 'utf8');
+}
+
+function exists(rel: string): boolean {
+  return fs.existsSync(path.join(ROOT, rel));
+}
+
+/** Files that receive placeholder substitution at init (spec §2). */
+function isTextTemplate(rel: string): boolean {
+  const base = rel.split('/').pop() ?? '';
+  return /\.(md|yml|yaml|json)$/.test(base) || base === '_vg' || base === '_gitignore';
+}
+
+function substitute(text: string, values: Record<string, string>): string {
+  return text.replace(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|VIBEGRAPH_VERSION|CREATED)\}\}/g, (_m, k: string) => values[k] ?? '');
+}
+
+const SAMPLE_VALUES = {
+  PROJECT_NAME: 'my-project',
+  PROJECT_DESCRIPTION: 'A reactive synth with a psychedelic visualizer',
+  VIBEGRAPH_VERSION: '0.1.0',
+  CREATED: '2026-09-28T18:00:00.000Z',
+};
+
+function yamlFiles(prefix: string, exts: string[]): string[] {
+  return listTemplateFiles().filter((f) => f.startsWith(prefix) && exts.some((e) => f.endsWith(e)));
+}
+
+function entityName(rel: string, prefix: string): string {
+  return rel.slice(prefix.length).replace(/\.(ya?ml)$/, '');
+}
+
+// ---------------------------------------------------------------------------
+// Graph helpers (a small, independent link checker)
+// ---------------------------------------------------------------------------
+
+interface RawPort {
+  name?: unknown;
+  connection?: unknown;
+  description?: unknown;
+}
+interface RawNode {
+  id?: unknown;
+  type?: unknown;
+  action?: unknown;
+  label?: unknown;
+  graph?: unknown;
+  position?: { x?: unknown; y?: unknown };
+  size?: { width?: unknown; height?: unknown };
+  inputs?: RawPort[];
+  outputs?: RawPort[];
+  [key: string]: unknown;
+}
+interface RawGraph {
+  description?: unknown;
+  nodes?: RawNode[];
+}
+
+function connections(port: RawPort): string[] {
+  const c = port.connection;
+  if (c === '' || c === null || c === undefined) return [];
+  if (typeof c === 'string') return [c];
+  if (Array.isArray(c)) return c.map(String);
+  return [String(c)];
+}
+
+/** Parse `<nodeId>.<port>` / `<nodeId>.#<index>`; splits at the first dot. */
+function parseLink(link: string): { node: string; port: string | number } | null {
+  const trimmed = link.trim();
+  const dot = trimmed.indexOf('.');
+  if (dot <= 0 || dot === trimmed.length - 1) return null;
+  const node = trimmed.slice(0, dot);
+  const rest = trimmed.slice(dot + 1);
+  if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(node)) return null;
+  const idx = /^#(\d+)$/.exec(rest);
+  return { node, port: idx ? Number(idx[1]) : rest };
+}
+
+function findPortIndex(ports: RawPort[], sel: string | number): number {
+  if (typeof sel === 'number') return sel < ports.length ? sel : -1;
+  return ports.findIndex((p) => p.name === sel);
+}
+
+/** Returns human-readable link problems of one graph (empty = well-formed, resolvable, symmetric). */
+function checkLinks(graph: RawGraph): string[] {
+  const problems: string[] = [];
+  const nodes = new Map<string, RawNode>();
+  for (const n of graph.nodes ?? []) nodes.set(String(n.id), n);
+  for (const node of graph.nodes ?? []) {
+    for (const side of ['inputs', 'outputs'] as const) {
+      const peerSide = side === 'inputs' ? 'outputs' : 'inputs';
+      (node[side] ?? []).forEach((port, index) => {
+        const links = connections(port);
+        if (new Set(links).size !== links.length) problems.push(`${node.id}.${port.name}: duplicate links`);
+        for (const link of links) {
+          const parsed = parseLink(link);
+          const where = `${node.id} ${side}[${index}] "${link}"`;
+          if (!parsed) {
+            problems.push(`${where}: malformed`);
+            continue;
+          }
+          const peer = nodes.get(parsed.node);
+          if (!peer) {
+            problems.push(`${where}: unknown node`);
+            continue;
+          }
+          const peerPorts = peer[peerSide] ?? [];
+          const peerIndex = findPortIndex(peerPorts, parsed.port);
+          if (peerIndex < 0) {
+            problems.push(`${where}: no ${peerSide} port "${parsed.port}" on ${parsed.node}`);
+            continue;
+          }
+          const back = connections(peerPorts[peerIndex]);
+          const backOk = back.some((b) => {
+            const p = parseLink(b);
+            return !!p && p.node === node.id && findPortIndex(node[side] ?? [], p.port) === index;
+          });
+          if (!backOk) problems.push(`${where}: not symmetric (peer does not link back)`);
+        }
+      });
+    }
+  }
+  return problems;
+}
+
+function loadGraphs(): Record<string, RawGraph> {
+  const out: Record<string, RawGraph> = {};
+  for (const f of yamlFiles('graphs/', ['.yml', '.yaml'])) out[entityName(f, 'graphs/')] = parseYaml(read(f)) as RawGraph;
+  return out;
+}
+
+function loadNodeTypes(): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const f of yamlFiles('nodes/', ['.yaml', '.yml'])) out[entityName(f, 'nodes/')] = parseYaml(read(f)) as Record<string, unknown>;
+  return out;
+}
+
+function portNames(list: unknown): string[] {
+  return Array.isArray(list) ? list.map((p) => String((p as RawPort).name)) : [];
+}
+
+/** Interface of a graph: graph-input output names / graph-output input names, in node order. */
+function graphInterface(graph: RawGraph): Ports {
+  const inputs: string[] = [];
+  const outputs: string[] = [];
+  for (const n of graph.nodes ?? []) {
+    if (n.type === 'graph-input') inputs.push(...portNames(n.outputs));
+    if (n.type === 'graph-output') outputs.push(...portNames(n.inputs));
+  }
+  return [inputs, outputs];
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('template file tree (spec §2)', () => {
+  const required = [
+    '_vg',
+    '_gitignore',
+    'AGENTS.md',
+    'CLAUDE.md',
+    'README.md',
+    '_claude/settings.json',
+    'graphs/main.yml',
+    'graphs/examples/hello-button.yml',
+    'graphs/examples/synth.yml',
+    'graphs/examples/shader-art.yml',
+    'graphs/examples/image-filter.yml',
+    'graphs/examples/audio-visualizer.yml',
+    'graphs/examples/lib/voice.yml',
+    'graphs/examples/poly-synth.yml',
+    'agents/README.md',
+    'agents/memory.md',
+    'agents/notes/README.md',
+    'agents/tmp/README.md',
+    'agents/compiles/README.md',
+    'agents/compiles/package.json',
+    'process/compile.md',
+    'process/review.md',
+    'process/node-authoring.md',
+    'process/templates/vite-app/package.json',
+    'process/templates/vite-app/index.html',
+    'process/templates/vite-app/vite.config.js',
+    'process/templates/vite-app/src/main.js',
+    'process/templates/vite-app/src/style.css',
+    'process/templates/vite-app/src/vg-runtime.js',
+    'process/templates/vite-app/README.md',
+    'util/README.md',
+  ];
+
+  it.each(required)('has %s', (rel) => {
+    expect(exists(rel)).toBe(true);
+  });
+
+  it('ships every node type as nodes/<type>.yaml', () => {
+    for (const type of Object.keys(ALL_TYPES)) expect(exists(`nodes/${type}.yaml`), type).toBe(true);
+  });
+
+  it('contains no test files, dotfiles or node_modules (the folder is copied into user projects)', () => {
+    for (const f of listTemplateFiles()) {
+      expect(f, f).not.toMatch(/\.test\.|\.spec\./);
+      expect(f.split('/').some((seg) => seg.startsWith('.')), f).toBe(false);
+      expect(f, f).not.toMatch(/node_modules/);
+    }
+  });
+
+  it('text files are UTF-8 without tabs in YAML, end with a newline and have no CRLF', () => {
+    for (const f of listTemplateFiles()) {
+      if (!/\.(md|ya?ml|json|js|css|html)$/.test(f) && !['_vg', '_gitignore'].includes(f)) continue;
+      const text = read(f);
+      expect(text.endsWith('\n'), `${f} ends with newline`).toBe(true);
+      expect(text.includes('\r'), `${f} has CR`).toBe(false);
+      if (/\.ya?ml$|^_vg$/.test(f)) expect(text.includes('\t'), `${f} has a tab`).toBe(false);
+    }
+  });
+});
+
+describe('placeholders', () => {
+  it('only the four allowed placeholders appear anywhere', () => {
+    for (const f of listTemplateFiles()) {
+      const text = read(f);
+      for (const m of text.matchAll(/\{\{\s*([^}]*?)\s*\}\}/g)) {
+        expect(ALLOWED_PLACEHOLDERS, `${f}: {{${m[1]}}}`).toContain(m[1]);
+      }
+      // A stray "{{" without a closing pair is also suspicious in a template.
+      const opens = (text.match(/\{\{/g) ?? []).length;
+      const allowed = (text.match(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|VIBEGRAPH_VERSION|CREATED)\}\}/g) ?? []).length;
+      expect(opens, `${f}: unmatched {{`).toBe(allowed);
+    }
+  });
+
+  it('placeholders only appear in files that get substituted', () => {
+    for (const f of listTemplateFiles()) {
+      if (isTextTemplate(f)) continue;
+      expect(read(f), f).not.toMatch(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|VIBEGRAPH_VERSION|CREATED)\}\}/);
+    }
+  });
+
+  it('no JSON file uses placeholders (names with spaces/quotes would break JSON)', () => {
+    for (const f of listTemplateFiles().filter((x) => x.endsWith('.json'))) expect(read(f), f).not.toMatch(/\{\{/);
+  });
+});
+
+describe('.vg (spec §3.1)', () => {
+  it('uses all four placeholders and starts with the marker comment', () => {
+    const text = read('_vg');
+    expect(text.split('\n')[0]).toMatch(/^# vibegraph project marker/);
+    for (const p of ALLOWED_PLACEHOLDERS) expect(text).toContain(`{{${p}}}`);
+  });
+
+  it('parses to the expected VgFile after substitution', () => {
+    const vg = parseYaml(substitute(read('_vg'), SAMPLE_VALUES));
+    expect(vg).toEqual({
+      vibegraph: '0.1.0',
+      name: 'my-project',
+      description: 'A reactive synth with a psychedelic visualizer',
+      main: 'main',
+      created: '2026-09-28T18:00:00.000Z',
+    });
+  });
+
+  it.each([
+    ['colons and quotes', 'Synth: "wobbly" pads', 'A: b # not a comment'],
+    ['yaml keywords/numbers', 'yes', '123'],
+    ['unicode', 'Kλang — 音', 'Ψυχεδελικό visualizer ✨'],
+    ['leading specials', '- dash', '[bracket] {brace} & *star'],
+    ['empty description', 'x', ''],
+    ['spaces', 'my project with spaces', 'two  spaces and a tab\there'],
+    ['YAML indicator characters first', '@home', '`tick` %YAML !tag |pipe >fold ?q'],
+    ['long text', 'n'.repeat(300), 'word '.repeat(200).trim()],
+  ])('round-trips awkward name/description values (%s)', (_label, name, description) => {
+    const text = substitute(read('_vg'), { ...SAMPLE_VALUES, PROJECT_NAME: name, PROJECT_DESCRIPTION: description });
+    const vg = parseYaml(text);
+    expect(vg.name).toBe(name);
+    expect(vg.description).toBe(description);
+    expect(vg.main).toBe('main');
+    // …and vibegraph's own reader agrees, without diagnostics.
+    const parsed = parseVgYaml(text);
+    expect(parsed.diagnostics).toEqual([]);
+    expect(parsed.value).toMatchObject({ name, description, main: 'main', vibegraph: '0.1.0', created: SAMPLE_VALUES.CREATED });
+  });
+});
+
+describe('.gitignore (spec §2)', () => {
+  it('ignores runtime, build and scratch files but keeps the READMEs and compile sources (real git)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg gitignore ✨ '));
+    try {
+      fs.writeFileSync(path.join(dir, '.gitignore'), read('_gitignore'));
+      execFileSync('git', ['init', '-q'], { cwd: dir });
+      const ignored = (rel: string) => {
+        try {
+          execFileSync('git', ['check-ignore', '-q', '--no-index', rel], { cwd: dir });
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      for (const rel of [
+        'node_modules/x/index.js',
+        'util/vibegraph.sock',
+        'util/instance.json',
+        'agents/tmp/draft.md',
+        'agents/tmp/sub dir/file.txt',
+        'agents/compiles/build/20260928-180000/index.html',
+        'agents/compiles/build/latest/index.html',
+        'agents/compiles/node_modules/vite/package.json',
+        'agents/compiles/20260928-180000/app/node_modules/x.js',
+      ]) {
+        expect(ignored(rel), `${rel} should be ignored`).toBe(true);
+      }
+      for (const rel of [
+        'agents/tmp/README.md',
+        'util/README.md',
+        'agents/memory.md',
+        'agents/compiles/package.json',
+        'agents/compiles/20260928-180000/plan.md',
+        'agents/compiles/20260928-180000/app/src/nodes/main/app.js',
+        'agents/compiles/20260928-180000/input/graphs/main.yml',
+        'graphs/main.yml',
+        '.vg',
+      ]) {
+        expect(ignored(rel), `${rel} should be tracked`).toBe(false);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('contains every required entry', () => {
+    const lines = read('_gitignore').split('\n').map((l) => l.trim());
+    for (const entry of [
+      'node_modules/',
+      'util/*.sock',
+      'util/instance.json',
+      'agents/tmp/*',
+      '!agents/tmp/README.md',
+      'agents/compiles/build/',
+      'agents/compiles/node_modules/',
+    ]) {
+      expect(lines, entry).toContain(entry);
+    }
+  });
+});
+
+describe('CLAUDE.md', () => {
+  it('is "@AGENTS.md" plus exactly one explanatory line', () => {
+    const lines = read('CLAUDE.md').split('\n').filter((l) => l.trim() !== '');
+    expect(lines[0]).toBe('@AGENTS.md');
+    expect(lines).toHaveLength(2);
+    expect(lines[1].length).toBeGreaterThan(20);
+  });
+});
+
+describe('.claude/settings.json', () => {
+  type Settings = { permissions: { allow: string[]; deny?: string[] } };
+  const loadSettings = () => JSON.parse(read('_claude/settings.json')) as Settings;
+
+  it('is valid JSON with a permissions.allow list of well-formed rules', () => {
+    const settings = loadSettings();
+    expect(Array.isArray(settings.permissions.allow)).toBe(true);
+    for (const rule of [...settings.permissions.allow, ...(settings.permissions.deny ?? [])]) {
+      expect(rule, rule).toMatch(/^(Bash|Read|Edit|Write|Glob|Grep)(\([^()]+\))?$/);
+      expect(rule, `${rule} uses the deprecated ":*" syntax`).not.toMatch(/:\*\)$/);
+    }
+    expect(new Set(settings.permissions.allow).size).toBe(settings.permissions.allow.length);
+  });
+
+  it.each([
+    'Bash(tools/cmd/vibegraph-client *)',
+    'Bash(./tools/cmd/vibegraph-client *)',
+    'Bash(python3 tools/cmd/vibegraph-client *)',
+    'Bash(npm install *)',
+    'Bash(npm ci *)',
+    'Bash(npm run *)',
+    'Bash(npm exec *)',
+    'Bash(npx vite *)',
+    'Bash(node *)',
+    'Bash(mkdir *)',
+    'Bash(cp *)',
+    'Bash(rsync *)',
+    'Bash(diff *)',
+    'Bash(ls *)',
+    'Bash(cat *)',
+    'Bash(find *)',
+    'Bash(grep *)',
+    'Read(agents/**)',
+    'Edit(agents/**)',
+    'Write(agents/**)',
+    'Read(process/**)',
+    'Edit(graphs/**)',
+    'Write(graphs/**)',
+    'Edit(nodes/**)',
+    'Write(nodes/**)',
+  ])('allows %s', (rule) => {
+    expect(loadSettings().permissions.allow).toContain(rule);
+  });
+
+  it('keeps process/ read-only (no pre-approved edits) and protects compile snapshots', () => {
+    const settings = loadSettings();
+    expect(settings.permissions.allow.some((r) => /^(Edit|Write)\(process/.test(r))).toBe(false);
+    expect(settings.permissions.deny).toEqual(
+      expect.arrayContaining(['Edit(agents/compiles/*/input/**)', 'Write(agents/compiles/*/input/**)']),
+    );
+  });
+
+  it('never pre-approves destructive or history-rewriting commands', () => {
+    for (const rule of loadSettings().permissions.allow) {
+      expect(rule, rule).not.toMatch(/Bash\((rm|sudo|git (push|reset|commit|checkout|clean)|curl|wget)\b/);
+    }
+  });
+});
+
+describe('agents/ and util/', () => {
+  it('agents/compiles/package.json is the shared toolchain', () => {
+    const pkg = JSON.parse(read('agents/compiles/package.json'));
+    expect(pkg.private).toBe(true);
+    expect(pkg.type).toBe('module');
+    expect(pkg.devDependencies?.vite).toBe('^8.3.1');
+  });
+
+  it('memory.md is a structured template seeded with the project description', () => {
+    const text = read('agents/memory.md');
+    for (const heading of ['Project understanding', 'User preferences', 'Decisions', 'Lessons']) {
+      expect(text).toMatch(new RegExp(`^## .*${heading}`, 'mi'));
+    }
+    expect(text).toContain('{{PROJECT_DESCRIPTION}}');
+  });
+
+  it.each(['agents/README.md', 'agents/notes/README.md', 'agents/tmp/README.md', 'agents/compiles/README.md', 'util/README.md'])(
+    '%s is a real explanation',
+    (rel) => {
+      expect(read(rel).trim().length).toBeGreaterThan(200);
+    },
+  );
+
+  it('util/README.md explains the runtime files', () => {
+    const text = read('util/README.md');
+    expect(text).toContain('vibegraph.sock');
+    expect(text).toContain('instance.json');
+  });
+});
+
+describe('node types (spec §3.3, §3.4, §4)', () => {
+  const types = loadNodeTypes();
+
+  it('every node type file parses without YAML errors or warnings', () => {
+    for (const f of yamlFiles('nodes/', ['.yaml', '.yml'])) {
+      const doc = parseDocument(read(f));
+      expect(doc.errors, f).toEqual([]);
+      expect(doc.warnings, f).toEqual([]);
+      expect(typeof doc.toJS(), f).toBe('object');
+    }
+  });
+
+  it('the node set equals the spec §4 table plus the six special types', () => {
+    expect(Object.keys(types).sort()).toEqual(Object.keys(ALL_TYPES).sort());
+  });
+
+  it('node type files use the .yaml extension', () => {
+    for (const f of yamlFiles('nodes/', ['.yml'])) expect(f).toMatch(/\.yaml$/);
+  });
+
+  describe.each(Object.keys(ALL_TYPES).sort())('%s', (type) => {
+    const def = types[type] ?? {};
+
+    it('has only known, lowercase keys', () => {
+      for (const key of Object.keys(def)) {
+        expect(key).toBe(key.toLowerCase());
+        expect(NODE_TYPE_KEYS.has(key), `unknown key ${key}`).toBe(true);
+      }
+    });
+
+    it('has the four substantive core fields', () => {
+      // Substantive = written for an AI compiler, not a stub. `function` is a role statement,
+      // `approach` carries the implementation guidance and is the richest.
+      const minLength: Record<(typeof CORE_FIELDS)[number], number> = {
+        function: 80,
+        approach: type === 'comment' ? 100 : 250,
+        deliverables: 100,
+        preconditions: 100,
+      };
+      for (const field of CORE_FIELDS) {
+        const value = def[field];
+        expect(typeof value, `${type}.${field}`).toBe('string');
+        expect((value as string).trim().length, `${type}.${field} too short`).toBeGreaterThan(minLength[field]);
+      }
+    });
+
+    it('has a one-line description, a category and a hex color', () => {
+      expect(typeof def.description).toBe('string');
+      expect((def.description as string).trim().length).toBeGreaterThan(10);
+      expect(def.description as string).not.toMatch(/\n/);
+      expect(typeof def.category).toBe('string');
+      expect(def.color as string).toMatch(/^#[0-9a-f]{6}$/i);
+      const folder = type.includes('/') ? type.split('/')[0] : '';
+      expect(def.category).toBe(folder ? FOLDER_CATEGORY[folder] : 'Core');
+      if (def.icon !== undefined) expect(def.icon as string).toMatch(/^[a-z0-9]+(_[a-z0-9]+)*$/);
+    });
+
+    it('declares exactly the default ports from the spec, each with a description', () => {
+      const [inputs, outputs] = ALL_TYPES[type];
+      expect(portNames(def.inputs ?? [])).toEqual(inputs);
+      expect(portNames(def.outputs ?? [])).toEqual(outputs);
+      for (const p of [...((def.inputs as RawPort[]) ?? []), ...((def.outputs as RawPort[]) ?? [])]) {
+        expect(Object.keys(p).sort()).toEqual(['description', 'name']);
+        expect(typeof p.description).toBe('string');
+        expect((p.description as string).trim().length, `${type}.${p.name}`).toBeGreaterThan(8);
+      }
+    });
+
+    it('mentions every default port by name in its definition', () => {
+      const [inputs, outputs] = ALL_TYPES[type];
+      const body = CORE_FIELDS.map((f) => String(def[f] ?? '')).join('\n');
+      for (const name of [...inputs, ...outputs]) expect(body, `${type} never explains port "${name}"`).toContain(name);
+    });
+  });
+
+  it('uses one consistent color per category (special types may differ)', () => {
+    const byCategory = new Map<string, Set<string>>();
+    for (const [name, def] of Object.entries(types)) {
+      if (name in SPECIAL_TYPES) continue;
+      const set = byCategory.get(String(def.category)) ?? new Set();
+      set.add(String(def.color).toLowerCase());
+      byCategory.set(String(def.category), set);
+    }
+    for (const [cat, colors] of byCategory) expect([...colors], cat).toHaveLength(1);
+    const distinct = new Set([...byCategory.values()].map((s) => [...s][0]));
+    expect(distinct.size).toBe(byCategory.size);
+  });
+
+  it('UI node types expose an element output documented as a DOM element', () => {
+    for (const [name, [, outputs]] of Object.entries(SPEC_TYPES)) {
+      if (!outputs.includes('element')) continue;
+      const def = types[name];
+      const port = (def.outputs as RawPort[]).find((p) => p.name === 'element');
+      expect(String(port?.description), name).toMatch(/element/i);
+    }
+  });
+
+  it('audio node types talk about Web Audio', () => {
+    for (const name of Object.keys(SPEC_TYPES).filter((n) => n.startsWith('audio/'))) {
+      const def = types[name];
+      expect(`${def.approach}\n${def.deliverables}`, name).toMatch(/AudioNode|AudioContext|Web Audio|AudioParam/);
+    }
+  });
+});
+
+describe('graphs (spec §3.2, §4.3)', () => {
+  const graphs = loadGraphs();
+  const types = loadNodeTypes();
+  const exampleNames = Object.keys(graphs).filter((g) => g.startsWith('examples/') && !g.startsWith('examples/lib/'));
+
+  it('has exactly the seeded graphs', () => {
+    expect(Object.keys(graphs).sort()).toEqual(
+      [
+        'main',
+        'examples/hello-button',
+        'examples/synth',
+        'examples/shader-art',
+        'examples/image-filter',
+        'examples/audio-visualizer',
+        'examples/lib/voice',
+        'examples/poly-synth',
+      ].sort(),
+    );
+  });
+
+  it('every graph file parses without YAML errors or warnings', () => {
+    for (const f of yamlFiles('graphs/', ['.yml', '.yaml'])) {
+      const doc = parseDocument(read(f));
+      expect(doc.errors, f).toEqual([]);
+      expect(doc.warnings, f).toEqual([]);
+    }
+  });
+
+  describe.each(Object.keys(graphs).sort())('%s', (name) => {
+    const graph = graphs[name];
+    const nodes = graph.nodes ?? [];
+
+    it('has a description and nodes', () => {
+      expect(typeof graph.description).toBe('string');
+      expect(String(graph.description).trim().length).toBeGreaterThan(10);
+      expect(nodes.length).toBeGreaterThan(0);
+    });
+
+    it('node ids are valid and unique', () => {
+      const ids = nodes.map((n) => n.id);
+      for (const id of ids) expect(String(id)).toMatch(/^[A-Za-z_][A-Za-z0-9_-]*$/);
+      expect(new Set(ids).size).toBe(ids.length);
+    });
+
+    it('every node has id, type, action, integer position, inputs and outputs', () => {
+      for (const n of nodes) {
+        expect(typeof n.id).toBe('string');
+        expect(typeof n.type, String(n.id)).toBe('string');
+        expect(typeof n.action, String(n.id)).toBe('string');
+        expect(String(n.action).trim().length, `${n.id} has an empty action`).toBeGreaterThan(3);
+        expect(Number.isInteger(n.position?.x), `${n.id}.position.x`).toBe(true);
+        expect(Number.isInteger(n.position?.y), `${n.id}.position.y`).toBe(true);
+        expect(n.position!.x as number).toBeGreaterThanOrEqual(0);
+        expect(n.position!.y as number).toBeGreaterThanOrEqual(0);
+        expect(Array.isArray(n.inputs), `${n.id}.inputs`).toBe(true);
+        expect(Array.isArray(n.outputs), `${n.id}.outputs`).toBe(true);
+      }
+    });
+
+    it('every port has a name and a connection key', () => {
+      for (const n of nodes) {
+        for (const p of [...(n.inputs ?? []), ...(n.outputs ?? [])]) {
+          expect(typeof p.name, `${n.id}`).toBe('string');
+          expect(String(p.name).length, `${n.id} has an unnamed port`).toBeGreaterThan(0);
+          expect('connection' in p, `${n.id}.${p.name} lacks connection`).toBe(true);
+        }
+        for (const side of ['inputs', 'outputs'] as const) {
+          const names = portNames(n[side]);
+          expect(new Set(names).size, `${n.id} duplicate ${side}`).toBe(names.length);
+        }
+      }
+    });
+
+    it('every node type exists and ports match the type (or the subgraph interface)', () => {
+      for (const n of nodes) {
+        const type = String(n.type);
+        expect(types[type], `${n.id}: unknown type ${type}`).toBeDefined();
+        const ins = portNames(n.inputs);
+        const outs = portNames(n.outputs);
+        if (type === 'subgraph') {
+          expect(typeof n.graph, `${n.id}.graph`).toBe('string');
+          const target = graphs[String(n.graph)];
+          expect(target, `${n.id}: unknown subgraph ${n.graph}`).toBeDefined();
+          expect(String(n.graph)).not.toBe(name);
+          expect([ins, outs]).toEqual(graphInterface(target));
+        } else if (type === 'graph-input') {
+          expect(ins).toEqual([]);
+          expect(outs).toHaveLength(1);
+        } else if (type === 'graph-output') {
+          expect(ins).toHaveLength(1);
+          expect(outs).toEqual([]);
+        } else if (type !== 'freeform') {
+          expect([ins, outs], `${n.id} (${type}) ports`).toEqual(ALL_TYPES[type]);
+        }
+      }
+    });
+
+    it('links are well-formed, resolvable and symmetric', () => {
+      expect(checkLinks(graph)).toEqual([]);
+    });
+
+    it('nodes are laid out without overlaps', () => {
+      const boxes = nodes.map((n) => {
+        const ports = Math.max(n.inputs?.length ?? 0, n.outputs?.length ?? 0);
+        const w = typeof n.size?.width === 'number' ? n.size.width : 220;
+        const h = typeof n.size?.height === 'number' ? n.size.height : 90 + 24 * ports;
+        return { id: n.id, x: n.position!.x as number, y: n.position!.y as number, w, h };
+      });
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i];
+          const b = boxes[j];
+          const overlap = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+          expect(overlap, `${a.id} overlaps ${b.id}`).toBe(false);
+        }
+      }
+    });
+
+    it('comment nodes have no ports (and are the only nodes that may be unwired)', () => {
+      for (const n of nodes.filter((x) => x.type === 'comment')) {
+        expect(n.inputs).toEqual([]);
+        expect(n.outputs).toEqual([]);
+      }
+    });
+
+    it('graph-input / graph-output port names are unique', () => {
+      const [ins, outs] = graphInterface(graph);
+      expect(new Set(ins).size).toBe(ins.length);
+      expect(new Set(outs).size).toBe(outs.length);
+    });
+  });
+
+  it('main.yml: output node "app" plus a "Start here" comment', () => {
+    const main = graphs.main;
+    const app = main.nodes!.find((n) => n.id === 'app');
+    expect(app?.type).toBe('output');
+    expect(portNames(app!.inputs)).toEqual(['content', 'title', 'style']);
+    const comment = main.nodes!.find((n) => n.type === 'comment');
+    expect(String(comment?.action)).toMatch(/Start here/);
+    expect(main.nodes!.filter((n) => n.type === 'output')).toHaveLength(1);
+  });
+
+  it.each(exampleNames)('%s has exactly one output node, wired', (name) => {
+    const outs = graphs[name].nodes!.filter((n) => n.type === 'output');
+    expect(outs).toHaveLength(1);
+    const content = outs[0].inputs!.find((p) => p.name === 'content');
+    expect(connections(content!).length).toBeGreaterThan(0);
+  });
+
+  it.each(exampleNames)('%s wires every UI element into the page and leaves no orphan nodes', (name) => {
+    for (const n of graphs[name].nodes!) {
+      if (n.type === 'comment') continue;
+      const wired = [...(n.inputs ?? []), ...(n.outputs ?? [])].some((p) => connections(p).length > 0);
+      expect(wired, `${n.id} is not connected`).toBe(true);
+      const element = (n.outputs ?? []).find((p) => p.name === 'element');
+      if (String(n.type).startsWith('ui/') && element) {
+        expect(connections(element).length, `${n.id}.element not shown`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it.each(exampleNames)('%s has an explanatory comment', (name) => {
+    expect(graphs[name].nodes!.some((n) => n.type === 'comment')).toBe(true);
+  });
+
+  it('examples using audio nodes reach an audio/dac', () => {
+    for (const name of exampleNames) {
+      const nodes = graphs[name].nodes!;
+      const usesAudio = nodes.some((n) => /^(audio\/(oscillator|noise)|media\/audio)$/.test(String(n.type)) || n.type === 'subgraph');
+      if (usesAudio) expect(nodes.some((n) => n.type === 'audio/dac'), name).toBe(true);
+    }
+  });
+
+  it('examples/lib/voice exposes frequency, gate → signal and contains no output node', () => {
+    const voice = graphs['examples/lib/voice'];
+    expect(graphInterface(voice)).toEqual([['frequency', 'gate'], ['signal']]);
+    expect(voice.nodes!.some((n) => n.type === 'output')).toBe(false);
+  });
+
+  it('examples/poly-synth calls examples/lib/voice through two subgraph nodes', () => {
+    const subs = graphs['examples/poly-synth'].nodes!.filter((n) => n.type === 'subgraph');
+    expect(subs).toHaveLength(2);
+    for (const s of subs) expect(s.graph).toBe('examples/lib/voice');
+  });
+
+  it('matches the example wiring described in the spec', () => {
+    const typesIn = (g: string) => new Set(graphs[g].nodes!.map((n) => String(n.type)));
+    expect([...typesIn('examples/hello-button')]).toEqual(expect.arrayContaining(['ui/button', 'ui/label', 'output']));
+    expect([...typesIn('examples/synth')]).toEqual(
+      expect.arrayContaining(['ui/keyboard', 'audio/oscillator', 'audio/envelope', 'audio/filter', 'audio/gain', 'audio/dac', 'ui/slider', 'output']),
+    );
+    expect([...typesIn('examples/shader-art')]).toEqual(expect.arrayContaining(['time/clock', 'input/mouse', 'graphics/shader', 'output']));
+    expect([...typesIn('examples/image-filter')]).toEqual(
+      expect.arrayContaining(['data/file', 'media/image', 'graphics/image-filter', 'ui/slider', 'output']),
+    );
+    expect([...typesIn('examples/audio-visualizer')]).toEqual(
+      expect.arrayContaining(['media/audio', 'audio/analyser', 'graphics/canvas', 'audio/dac', 'output']),
+    );
+  });
+
+  it('the hello-button example is the tutorial end state (button.clicked → label.text)', () => {
+    const g = graphs['examples/hello-button'];
+    const button = g.nodes!.find((n) => n.type === 'ui/button')!;
+    const label = g.nodes!.find((n) => n.type === 'ui/label')!;
+    const clicked = button.outputs!.find((p) => p.name === 'clicked')!;
+    expect(connections(clicked)).toContain(`${label.id}.text`);
+    expect(String(label.action)).toMatch(/how many times the button was clicked/i);
+  });
+});
+
+describe('agent documentation', () => {
+  const readOrEmpty = (rel: string) => (exists(rel) ? read(rel) : '');
+  const agents = readOrEmpty('AGENTS.md');
+  const docs = listTemplateFiles().filter((f) => f.endsWith('.md'));
+
+  it('AGENTS.md mentions every client command', () => {
+    for (const cmd of Object.keys(CLIENT_COMMANDS)) {
+      expect(agents, cmd).toMatch(new RegExp(`vibegraph-client ${cmd}(\\s|\`|$)`, 'm'));
+    }
+    for (const sub of ['compile start', 'compile progress', 'compile done', 'errors list', 'errors clear', 'dialog-wait', 'dialog-cancel']) {
+      expect(agents, sub).toContain(`vibegraph-client ${sub}`);
+    }
+  });
+
+  it('AGENTS.md covers the operating essentials', () => {
+    for (const needle of [
+      'tools/doc/vibegraph-client.md',
+      'tools/doc/<name>.md',
+      '600000',
+      '--timeout 100',
+      'agents/memory.md',
+      'agents/notes/',
+      'agents/tmp/',
+      'process/compile.md',
+      'process/review.md',
+      'process/node-authoring.md',
+      'plan.md',
+      'exit code 3',
+      '--state idle',
+      '--state busy',
+      '"Agent ready"',
+      '--level success',
+    ]) {
+      expect(agents, needle).toContain(needle);
+    }
+    for (const event of ['compile', 'message', 'answer', 'cancel', 'timeout', 'shutdown']) {
+      expect(agents, event).toMatch(new RegExp(`\\|\\s*\`${event}\``));
+    }
+    expect(agents).toMatch(/never end the loop/i);
+    expect(agents).toMatch(/instructions/);
+  });
+
+  it('process/compile.md contains the exact build command and the key conventions', () => {
+    const compile = read('process/compile.md');
+    expect(compile).toContain(
+      'node ../../node_modules/vite/bin/vite.js build --outDir ../../build/<id> --emptyOutDir --base ./ 2>&1 | tee ../build.log',
+    );
+    for (const needle of [
+      'diff -r',
+      'app/src/nodes/<graph>/<nodeId>.js',
+      'app/src/graphs/<graph>.js',
+      'vg-runtime.js',
+      'agents/compiles/build/<id>/index.html',
+      'npm install',
+      'plan.md',
+      'agents/memory.md',
+      '/preview/<id>/',
+      'user gesture',
+      'CDN',
+    ]) {
+      expect(compile, needle).toContain(needle);
+    }
+  });
+
+  it('process/compile.md gives safe identifier rules and a build command that runs from the project root', () => {
+    const compile = read('process/compile.md');
+    for (const needle of ['node_<id>', 'graph_<name>', 'reserved words', 'node agents/compiles/node_modules/vite/bin/vite.js build agents/compiles/<id>/app', 'error during build', '✓ built in']) {
+      expect(compile, needle).toContain(needle);
+    }
+  });
+
+  it('no procedure changes the working directory (the shell keeps it; every command is root-relative)', () => {
+    for (const f of ['AGENTS.md', 'process/compile.md', 'process/review.md', 'process/node-authoring.md']) {
+      for (const block of read(f).matchAll(/```bash\n([\s\S]*?)```/g)) {
+        for (const line of block[1].split('\n')) expect(line, `${f}: ${line}`).not.toMatch(/(^|[;&(|]\s*)cd\s/);
+      }
+    }
+  });
+
+  it('AGENTS.md keeps the loop alive through wait failures and agrees with tools/README.md about tools/', () => {
+    expect(agents).toMatch(/killed it/);
+    expect(agents).toMatch(/exits with code `2`/);
+    expect(agents).toContain('tools/README.md');
+    expect(agents).not.toMatch(/`tools\/`\s*\|\s*vibegraph\s*\|\s*use; do not modify/);
+  });
+
+  it('output.yaml maps style objects onto the theme variables of style.css', () => {
+    const output = parseYaml(read('nodes/output.yaml')) as Record<string, string>;
+    expect(output.approach).toContain('--vg-accent');
+    const css = read('process/templates/vite-app/src/style.css');
+    expect(css).toContain('--vg-accent:');
+    expect(css).toContain('--vg-bg:');
+  });
+
+  it('process/review.md explains severities with exact error commands', () => {
+    const review = read('process/review.md');
+    for (const sev of ['error', 'warning', 'info']) expect(review).toContain(`--severity ${sev}`);
+    expect(review).toContain('--compile');
+    expect(review).toContain('--node');
+  });
+
+  it('process/node-authoring.md explains the node type format', () => {
+    const text = read('process/node-authoring.md');
+    for (const needle of ['function', 'approach', 'deliverables', 'preconditions', 'inputs', 'outputs', 'category', 'color', 'notify']) {
+      expect(text, needle).toContain(needle);
+    }
+  });
+
+  /** The text of a markdown section from `start` up to (not including) `end` (or the end of the file). */
+  const between = (text: string, start: string, end?: string) => {
+    const from = text.indexOf(start);
+    expect(from, `missing section ${start}`).toBeGreaterThanOrEqual(0);
+    const to = end ? text.indexOf(end, from + start.length) : -1;
+    return to < 0 ? text.slice(from) : text.slice(from, to);
+  };
+
+  it('process/compile.md Step 1 catches a compile that was cancelled while it was queued', () => {
+    const step1 = between(read('process/compile.md'), '### Step 1', '### Step 2');
+    expect(step1).toContain('tools/cmd/vibegraph-client events');
+    expect(step1).toMatch(/`cancel`[\s\S]{0,80}`<id>`/);
+    expect(step1).toContain('§5');
+  });
+
+  it('process/compile.md takes fan-in order from the resolved graph and knows unresolved nodes', () => {
+    const step2 = between(read('process/compile.md'), '### Step 2', '### Step 3');
+    expect(step2).toMatch(/order of that input port's `connection` list/);
+    expect(step2).toContain('definition: null');
+  });
+
+  it('process/compile.md skips reuse when the previous compile folder was deleted', () => {
+    const step6 = between(read('process/compile.md'), '### Step 6', '### Step 7');
+    expect(step6).toMatch(/agents\/compiles\/<prev>\/[^\n]*(no longer exists|was deleted)/);
+  });
+
+  it('process/compile.md Step 11 relies on the notifications vibegraph sends for compile done (no duplicate toasts)', () => {
+    const step11 = between(read('process/compile.md'), '### Step 11', '### Step 12');
+    expect(step11).not.toMatch(/vibegraph-client notify [^\n]*--level error/);
+    expect(step11).toMatch(/error\s+notification/);
+    expect(step11).toMatch(/"Build <id> ready"/);
+  });
+
+  it('process/review.md says what to do with the validator findings already in the compile event', () => {
+    const review = read('process/review.md');
+    for (const needle of ['definition: null', 'unknown-type', 'dangling-link', 'no-output', 'subgraph-port-mismatch']) {
+      expect(review, needle).toContain(needle);
+    }
+  });
+
+  it('AGENTS.md: every ask outcome is handled and failures leave no stale error status', () => {
+    expect(agents).toContain('"cancelled"');
+    expect(agents).not.toMatch(/--state error`?,? tell the user[^\n]*\n?[^\n]*then go idle/);
+    expect(between(agents, '**Status discipline**', '**Questions')).toMatch(/error\s+notification/);
+  });
+
+  it('process/node-authoring.md tells the agent to write graphs in the canonical format (no reformat on save)', () => {
+    const text = read('process/node-authoring.md');
+    expect(text).toContain('`id`, `type`, `label`, `graph`, `action`');
+    expect(text).toContain('connection: ""');
+    expect(text).toMatch(/freeform/);
+  });
+
+  it('every documented client invocation uses a real command with valid flags', () => {
+    const problems: string[] = [];
+    for (const f of docs) {
+      const text = read(f);
+      for (const m of text.matchAll(/tools\/cmd\/vibegraph-client\s+([a-z][a-z-]*)([^\n`]*)/g)) {
+        const cmd = m[1];
+        if (!(cmd in CLIENT_COMMANDS)) {
+          problems.push(`${f}: unknown command "${cmd}"`);
+          continue;
+        }
+        const rest = m[2].split(/\s+\|\s+|\s+&&\s+|\s{2,}#/)[0];
+        const unquoted = rest.replace(/"[^"]*"|'[^']*'/g, '""');
+        for (const flag of unquoted.match(/(?<=\s|^)--[a-z][a-z-]*/g) ?? []) {
+          if (![...CLIENT_COMMANDS[cmd], ...GLOBAL_FLAGS].includes(flag)) problems.push(`${f}: "${cmd}" has no flag ${flag}`);
+        }
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it('relative markdown links point at files that exist in the project', () => {
+    const problems: string[] = [];
+    for (const f of docs) {
+      for (const m of read(f).matchAll(/\]\(([^)\s]+)\)/g)) {
+        const target = m[1].split('#')[0];
+        if (!target || /^[a-z]+:/i.test(target)) continue;
+        const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(f), target));
+        // tools/ belongs to another engineer; only its documented paths are allowed.
+        if (resolved.startsWith('tools/')) {
+          expect(['tools/README.md', 'tools/doc/vibegraph-client.md', 'tools/cmd/vibegraph-client']).toContain(resolved);
+          continue;
+        }
+        const mapped = resolved.replace(/(^|\/)\.(?=[a-z])/g, '$1_');
+        if (!exists(mapped) && !exists(resolved)) problems.push(`${f}: broken link ${m[1]}`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it('README.md (for the artist) names the project and explains how to start vibegraph and the agent', () => {
+    const text = read('README.md');
+    expect(text).toContain('{{PROJECT_NAME}}');
+    expect(text).toContain('Read AGENTS.md and strictly follow it');
+    expect(text).toMatch(/vibegraph /);
+    for (const dir of ['graphs/', 'nodes/', 'agents/', 'process/', 'tools/']) expect(text).toContain(dir);
+  });
+});
+
+describe('vite app template', () => {
+  it('package.json is private ESM with vite dev/build scripts', () => {
+    const pkg = JSON.parse(read('process/templates/vite-app/package.json'));
+    expect(pkg.private).toBe(true);
+    expect(pkg.type).toBe('module');
+    expect(pkg.scripts.dev).toMatch(/^vite\b/);
+    expect(pkg.scripts.build).toMatch(/^vite build\b/);
+  });
+
+  it('vite.config.js uses a relative base and needs no dependencies', () => {
+    const text = read('process/templates/vite-app/vite.config.js');
+    expect(text).toMatch(/base:\s*['"]\.\/['"]/);
+    expect(text).not.toMatch(/\bimport\b/);
+  });
+
+  it('index.html mounts #app and loads src/main.js as a module without external URLs', () => {
+    const text = read('process/templates/vite-app/index.html');
+    expect(text).toContain('id="app"');
+    expect(text).toMatch(/<script type="module" src="\.?\/src\/main\.js"><\/script>/);
+    expect(text).not.toMatch(/https?:\/\//);
+  });
+
+  it('the reference compile mirrors graphs/examples/hello-button.yml (one module per node, header, every wire)', () => {
+    const base = 'process/templates/vite-app/src';
+    const graph = loadGraphs()['examples/hello-button'];
+    const wiring = read(`${base}/graphs/examples/hello-button.js`);
+    const main = read(`${base}/main.js`);
+    expect(main).toContain("from './graphs/examples/hello-button.js'");
+    for (const n of graph.nodes!) {
+      const rel = `${base}/nodes/examples/hello-button/${n.id}.js`;
+      if (n.type === 'comment') {
+        expect(exists(rel), `${n.id} is a comment and must not get a module`).toBe(false);
+        continue;
+      }
+      const source = read(rel);
+      expect(source).toMatch(new RegExp(`vibegraph node\\s+${n.id}\\n`));
+      expect(source).toMatch(new RegExp(`type\\s+${String(n.type).replace('/', '\\/')}\\n`));
+      expect(source).toContain(`action          ${n.action}`);
+      const ident = `node_${String(n.id).replace(/[^A-Za-z0-9_]/g, '_')}`;
+      expect(source, 'compile.md §4.3: node factories are node_<id>').toContain(`export default function ${ident}(ctx)`);
+      expect(wiring).toContain(`g.add('${n.id}', ${ident}`);
+    }
+    const edges: string[] = [];
+    for (const n of graph.nodes!) {
+      for (const p of n.outputs ?? []) for (const link of connections(p)) {
+        const target = parseLink(link)!;
+        edges.push(`${n.id}.${p.name}->${target.node}.${target.port}`);
+      }
+    }
+    expect(wiring, 'compile.md §4.3: graph factories are graph_<name>').toContain('export default function graph_examples_hello_button({ app })');
+    const wired = [...wiring.matchAll(/g\.connect\('([^']+)', '([^']+)', '([^']+)', '([^']+)'\)/g)].map((m) => `${m[1]}.${m[2]}->${m[3]}.${m[4]}`);
+    expect(wired.sort()).toEqual(edges.sort());
+  });
+
+  it('the source files never reference a CDN', () => {
+    for (const f of listTemplateFiles().filter((x) => x.startsWith('process/templates/vite-app/') && /\.(js|css|html)$/.test(x))) {
+      expect(read(f), f).not.toMatch(/https?:\/\/(?!www\.w3\.org)/);
+    }
+  });
+});
+
+describe('developer docs of templates/ (not copied into projects)', () => {
+  const devDoc = (name: string) => fs.readFileSync(path.join(HERE, name), 'utf8');
+
+  it('README.md, AGENTS.md and PROCESS.md exist next to project/, not inside it', () => {
+    for (const name of ['README.md', 'AGENTS.md', 'PROCESS.md']) expect(devDoc(name).length, name).toBeGreaterThan(500);
+  });
+
+  it('README.md lists every test file of this folder', () => {
+    const readme = devDoc('README.md');
+    for (const f of fs.readdirSync(HERE).filter((x) => x.endsWith('.test.ts'))) expect(readme, f).toContain(`\`${f}\``);
+  });
+
+  it('the palette in README.md and process/node-authoring.md matches the node files', () => {
+    const readme = devDoc('README.md');
+    const authoring = read('process/node-authoring.md');
+    for (const [name, def] of Object.entries(loadNodeTypes())) {
+      const color = String(def.color);
+      expect(readme, `${name} ${color}`).toContain(color);
+      expect(authoring, `${name} ${color}`).toContain(color);
+    }
+  });
+});

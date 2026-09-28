@@ -1,0 +1,120 @@
+description: Play a song and watch its spectrum as glowing bars
+nodes:
+  - id: about
+    type: comment
+    action: |
+      Audio visualizer — the song goes both to the analyser (for the picture) and to the dac (to hear it). The analyser's spectrum is drawn by the canvas as its action describes.
+    position: { x: 40, y: 40 }
+    size: { width: 500, height: 140 }
+    inputs: []
+    outputs: []
+  - id: file
+    type: data/file
+    action: Drop zone “Choose a song”; audio files only
+    position: { x: 40, y: 220 }
+    inputs:
+      - name: accept
+        connection: ""
+      - name: url
+        connection: ""
+    outputs:
+      - name: element
+        connection: app.content
+      - name: content
+        connection: player.source
+      - name: name
+        connection: ""
+      - name: type
+        connection: ""
+  - id: play
+    type: ui/toggle
+    action: Play / pause switch labelled “Play”
+    position: { x: 40, y: 460 }
+    inputs:
+      - name: value
+        connection: ""
+    outputs:
+      - name: element
+        connection: app.content
+      - name: value
+        connection: player.play
+  - id: player
+    type: media/audio
+    action: Plays the chosen song, looping
+    position: { x: 300, y: 260 }
+    inputs:
+      - name: source
+        connection: file.content
+      - name: play
+        connection: play.value
+      - name: loop
+        connection: ""
+      - name: rate
+        connection: ""
+    outputs:
+      - name: signal
+        connection:
+          - analyser.signal
+          - dac.left
+          - dac.right
+      - name: playing
+        connection: ""
+  - id: analyser
+    type: audio/analyser
+    action: Spectrum analysis, 1024 bins, smoothing 0.85
+    position: { x: 560, y: 220 }
+    inputs:
+      - name: signal
+        connection: player.signal
+    outputs:
+      - name: spectrum
+        connection: viz.draw
+      - name: waveform
+        connection: ""
+      - name: level
+        connection: ""
+  - id: dac
+    type: audio/dac
+    action: Play the song on both speakers
+    position: { x: 560, y: 460 }
+    inputs:
+      - name: left
+        connection: player.signal
+      - name: right
+        connection: player.signal
+      - name: volume
+        connection: ""
+    outputs: []
+  - id: viz
+    type: graphics/canvas
+    action: 64 log-spaced bars, bass on the left; each bar glows with a hue from violet (bass) to orange (treble); bar height follows the spectrum; soft reflection below; dark background
+    position: { x: 820, y: 220 }
+    inputs:
+      - name: draw
+        connection: analyser.spectrum
+      - name: background
+        connection: ""
+      - name: width
+        connection: ""
+      - name: height
+        connection: ""
+    outputs:
+      - name: element
+        connection: app.content
+      - name: pointer
+        connection: ""
+  - id: app
+    type: output
+    action: "Music visualizer titled “Spectrum”: the big visualizer canvas on top (16:9, full width), the file chooser and the play switch in a row below it"
+    position: { x: 1080, y: 300 }
+    inputs:
+      - name: content
+        connection:
+          - viz.element
+          - file.element
+          - play.element
+      - name: title
+        connection: ""
+      - name: style
+        connection: ""
+    outputs: []

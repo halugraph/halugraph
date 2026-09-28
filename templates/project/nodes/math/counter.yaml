@@ -1,0 +1,28 @@
+description: Counts events; resettable
+category: Math
+color: "#66bb6a"
+icon: exposure_plus_1
+function: |
+  Counts things: clicks, beats, steps in a pattern, seconds. With a range from the action it wraps
+  around ("counts 0–7 then starts again") — the classic step counter.
+approach: |
+  Keep an integer (start 0, or the action's start). Every value on `increment` adds the step (1 by
+  default; −1 when the action says "count down"; the incoming number itself only when the action
+  says "add the incoming amount"). Every value on `reset` returns to the start. Wrap or clamp to the
+  range in the action. Emit after each change and once at creation.
+deliverables: |
+  - `count`: the current count (number), emitted at creation and after every increment/reset.
+  - Wrapping/clamping exactly as the action says (e.g. 0–7 wraps to 0 after 7); no floating-point
+    drift (integers stay integers).
+preconditions: |
+  - `increment` must be wired (error otherwise — the counter never changes).
+  - `count` should be consumed (a label, a sequencer, a switch index) — warning otherwise.
+  - Per-frame sources on `increment` count frames; that is valid but mention it (info).
+inputs:
+  - name: increment
+    description: Each value (bang) advances the count by the step
+  - name: reset
+    description: Each value (bang) resets to the start
+outputs:
+  - name: count
+    description: The current count

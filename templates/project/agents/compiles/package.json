@@ -1,0 +1,10 @@
+{
+  "name": "vibegraph-compiles",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Shared toolchain of the vibegraph compiler agent: Vite plus the libraries generated apps import. Install once with `npm install` in this folder; add libraries with `npm install <lib>` here.",
+  "devDependencies": {
+    "vite": "^8.3.1"
+  }
+}

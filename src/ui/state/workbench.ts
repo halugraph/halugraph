@@ -1,0 +1,170 @@
+/**
+ * Workbench API (spec §7.2): open editors, show panels, reveal nodes, reset the layout.
+ * Backed by the dockview api that layout/Workbench.tsx registers; calls made before the workbench
+ * is ready are queued and replayed in order.
+ */
+import type { DockviewApi, IDockviewPanel } from 'dockview-react';
+import { editorId, isEditorAreaId, parseEditorId, type EditorKind, type PanelId } from '../layout/panelIds';
+import { clearLayout } from '../layout/persistence';
+import { buildDefaultLayout, openEditorIn, showPanelIn } from '../layout/placement';
+import { emitUiEvent, onUiEvent } from './events';
+import { useStore } from './store';
+
+export interface Workbench {
+  openGraph(name: string): void;
+  openNodeType(name: string): void;
+  /** Open a documentation page (default: the index page). */
+  openDocs(page?: string): void;
+  showPanel(id: PanelId): void;
+  /** Open the graph, select the node and ask the editor to center it. */
+  revealNode(graph: string, nodeId: string): void;
+  resetLayout(): void;
+  closeEditor(kind: EditorKind, name: string): void;
+}
+
+/**
+ * How long a reveal request waits for the graph editor to mount and take it. After that it is
+ * dropped, so reopening that graph later does not jump to a node revealed long ago.
+ */
+export const REVEAL_TTL_MS = 10_000;
+
+let dock: DockviewApi | null = null;
+let queue: Array<(api: DockviewApi) => void> = [];
+let lastEditorGroupId: string | null = null;
+let pendingReveal: { graph: string; nodeId: string; at: number } | null = null;
+
+function run(fn: (api: DockviewApi) => void) {
+  if (dock) fn(dock);
+  else queue.push(fn);
+}
+
+/** Called by the Workbench component when dockview is ready (api) and on unmount (null). */
+export function attachDockApi(api: DockviewApi | null): void {
+  dock = api;
+  if (!api) return;
+  const pending = queue;
+  queue = [];
+  for (const fn of pending) {
+    try {
+      fn(api);
+    } catch (e) {
+      console.error('vibegraph: queued workbench call failed', e);
+    }
+  }
+}
+
+/** The registered dockview api (null before the workbench is ready). For tests / debugging. */
+export function getDockApi(): DockviewApi | null {
+  return dock;
+}
+
+/** True once the workbench is ready. */
+export function isWorkbenchReady(): boolean {
+  return dock !== null;
+}
+
+/** Track focus: remembers the editor group and keeps `activeGraph` in sync with the focused tab. */
+export function noteActivePanel(panel: IDockviewPanel | undefined): void {
+  if (!panel) return;
+  if (isEditorAreaId(panel.id)) lastEditorGroupId = panel.group.id;
+  const ed = parseEditorId(panel.id);
+  if (ed?.kind === 'graph' && useStore.getState().activeGraph !== ed.name) useStore.getState().setActiveGraph(ed.name);
+}
+
+/** A graph editor tab closed: clear activeGraph if it pointed at a graph that no longer has a tab. */
+export function noteRemovedPanel(panel: IDockviewPanel): void {
+  const ed = parseEditorId(panel.id);
+  if (ed?.kind !== 'graph') return;
+  if (useStore.getState().activeGraph !== ed.name) return;
+  const other = dock?.panels.find((p) => parseEditorId(p.id)?.kind === 'graph');
+  useStore.getState().setActiveGraph(other ? (parseEditorId(other.id)?.name ?? null) : null);
+}
+
+/**
+ * The graph editor consumes a reveal request made before it was mounted (call on mount, and from
+ * the `revealNode` event handler so a handled request is not replayed later). Requests older than
+ * REVEAL_TTL_MS are dropped.
+ */
+export function takePendingReveal(graph: string): string | null {
+  if (!pendingReveal || pendingReveal.graph !== graph) return null;
+  const { nodeId, at } = pendingReveal;
+  pendingReveal = null;
+  return Date.now() - at <= REVEAL_TTL_MS ? nodeId : null;
+}
+
+function reopenEditors(api: DockviewApi, editors: Array<{ kind: EditorKind; name: string }>, activeId: string | null) {
+  for (const e of editors) openEditorIn(api, e.kind, e.name, lastEditorGroupId);
+  if (activeId) api.getPanel(activeId)?.api.setActive();
+}
+
+export const workbench: Workbench = {
+  openGraph(name) {
+    run((api) => {
+      openEditorIn(api, 'graph', name, lastEditorGroupId);
+      noteActivePanel(api.getPanel(editorId('graph', name)));
+    });
+  },
+  openNodeType(name) {
+    run((api) => openEditorIn(api, 'node', name, lastEditorGroupId));
+  },
+  openDocs(page = 'index') {
+    run((api) => openEditorIn(api, 'docs', page, lastEditorGroupId));
+  },
+  showPanel(id) {
+    run((api) => showPanelIn(api, id, lastEditorGroupId));
+  },
+  revealNode(graph, nodeId) {
+    pendingReveal = { graph, nodeId, at: Date.now() };
+    useStore.getState().setSelection({ graph, nodes: [nodeId], edges: [] });
+    workbench.openGraph(graph);
+    emitUiEvent('revealNode', { graph, nodeId });
+  },
+  resetLayout() {
+    run((api) => {
+      const editors = api.panels.map((p) => parseEditorId(p.id)).filter((e): e is { kind: EditorKind; name: string } => e !== null);
+      const activeId = api.activePanel && parseEditorId(api.activePanel.id) ? api.activePanel.id : null;
+      clearLayout();
+      api.clear();
+      lastEditorGroupId = null;
+      buildDefaultLayout(api);
+      reopenEditors(api, editors, activeId);
+    });
+  },
+  closeEditor(kind, name) {
+    run((api) => api.getPanel(editorId(kind, name))?.api.close());
+  },
+};
+
+/**
+ * Keep editor tabs in sync with the store: renamed docs keep their tab (re-opened under the new
+ * name in the same place), removed docs close their tab. Returns an uninstall function.
+ */
+export function installDocSync(): () => void {
+  const offRename = onUiEvent('docRenamed', ({ kind, from, to }) => {
+    run((api) => {
+      const old = api.getPanel(editorId(kind, from));
+      if (!old) return;
+      const prevActive = api.activePanel;
+      const wasActive = prevActive?.id === old.id;
+      const groupId = old.group.id;
+      old.api.close();
+      openEditorIn(api, kind, to, groupId);
+      if (!wasActive && prevActive) prevActive.api.setActive();
+    });
+  });
+  const offRemove = onUiEvent('docRemoved', ({ kind, name }) => {
+    run((api) => api.getPanel(editorId(kind, name))?.api.close());
+  });
+  return () => {
+    offRename();
+    offRemove();
+  };
+}
+
+/** Test helper: forget the dockview api and any queued calls. */
+export function resetWorkbenchForTests(): void {
+  dock = null;
+  queue = [];
+  lastEditorGroupId = null;
+  pendingReveal = null;
+}

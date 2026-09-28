@@ -1,0 +1,32 @@
+description: Live camera image
+category: Media
+color: "#ec407a"
+icon: videocam
+function: |
+  The user's camera as a live video — for mirrors, video effects, shaders, motion detection.
+approach: |
+  `navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 },
+  height: { ideal: 720 } }, audio: false })` into a `<video class="vg-media" autoplay playsinline
+  muted>` (`srcObject = stream`). Mirror the DISPLAY (`transform: scaleX(-1)`) for a selfie feel unless
+  the action says otherwise; the `video` output keeps unmirrored pixels.
+  - `enabled` (default true): true starts the camera, false stops all tracks (camera light off).
+  - Start from `start()`; if the browser needs a gesture or the permission prompt is dismissed, show
+    `ctx.app.requireUserGesture({ text: 'Click to enable the camera' })` and retry.
+  - Denied / no camera / insecure context: show a `vg-message` in the element explaining what to do
+    ("Allow camera access in the address bar") and report the error with `ctx.error`.
+  Stop the tracks in `dispose()`.
+deliverables: |
+  - `video`: the HTMLVideoElement with the live stream (drawable every frame), emitted once at creation.
+  - `element`: a container with the (mirrored) live preview or the friendly error message.
+preconditions: |
+  - Needs camera permission and a secure context (localhost is fine); the preview iframe allows
+    `camera`.
+  - `video` or `element` must be used (warning when neither is wired).
+inputs:
+  - name: enabled
+    description: Boolean, camera on/off (default true)
+outputs:
+  - name: video
+    description: The live HTMLVideoElement (unmirrored), drawable every frame
+  - name: element
+    description: The preview DOM element (mirrored) or a permission message

@@ -1,0 +1,35 @@
+description: Loads and shows an image
+category: Media
+color: "#ec407a"
+icon: image
+function: |
+  Loads a picture (URL, user-chosen file, or a processed image from another node) and shows it; also
+  passes it on as drawable pixels for filters, canvases and shaders.
+approach: |
+  - `source` as a URL string or File/Blob: load with `new Image()` (`decoding = 'async'`,
+    `crossOrigin = 'anonymous'` for remote URLs; object URLs for Blobs, revoking the previous), await
+    `img.decode()`, then emit it on `image` and show it in the element.
+  - `source` as a CanvasImageSource (HTMLCanvasElement from graphics/image-filter or a shader,
+    ImageBitmap, video): draw it into the node's own display canvas each time it arrives (and each
+    frame for videos) and emit that source unchanged on `image`.
+  The display `element` is a `<figure>` with an `<img class="vg-media">` (or a `<canvas
+  class="vg-media">` for drawable sources), `object-fit: contain`, max-width 100 %, with a subtle
+  empty state ("No image yet") until something loads and a readable message when loading fails.
+deliverables: |
+  - `image`: a CanvasImageSource (HTMLImageElement once decoded, or the incoming drawable), emitted on
+    every new picture. The emitted HTMLImageElement is NOT the one inside `element` (consumers may
+    append or draw it freely).
+  - `element`: the display figure, emitted once at creation.
+preconditions: |
+  - `source` must be wired (data/file `content`, a URL from data/value, an image from another node) or
+    the action must name a bundled image (error otherwise).
+  - Remote images without CORS headers display fine but taint canvases (filters/shaders then fail) —
+    warn and prefer user-chosen files.
+inputs:
+  - name: source
+    description: URL string, File/Blob, or a drawable (canvas, ImageBitmap, video)
+outputs:
+  - name: image
+    description: The loaded picture as a CanvasImageSource (for filters, canvas, shader)
+  - name: element
+    description: The display DOM element showing the image

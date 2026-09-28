@@ -1,0 +1,389 @@
+"""Shared helpers for the vibegraph-client test-suite.
+
+* ``load_client()``   — imports ``templates/project/tools/cmd/vibegraph-client`` as a module
+                         (it has no ``.py`` extension, so it goes through SourceFileLoader).
+* ``FakeServer``      — a scripted HTTP server on 127.0.0.1:0 (``kind='tcp'``) or on a unix socket
+                         (``kind='unix'``) that records every request.
+* ``TempProject``     — a throw-away project folder (``.vg`` + ``util/``) with optional fake servers and
+                         ``util/instance.json``.
+* ``run_inproc`` / ``run_script`` — run the client in-process (fast, patchable) or as a subprocess
+                         (true end-to-end CLI behaviour).
+
+Everything is parallel-safe: temp dirs from ``tempfile.mkdtemp``, ephemeral ports, no global paths, and
+``VIBEGRAPH_ROOT`` is always removed from the environment unless a test sets it on purpose.
+"""
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import shutil
+import socket
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+# Loading the client must never drop a __pycache__ folder into templates/project/tools/cmd
+# (the whole template folder is copied into every new project).
+sys.dont_write_bytecode = True
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+TOOLS_DIR = os.path.join(REPO, 'templates', 'project', 'tools')
+SCRIPT = os.path.join(TOOLS_DIR, 'cmd', 'vibegraph-client')
+DOC = os.path.join(TOOLS_DIR, 'doc', 'vibegraph-client.md')
+TOOLS_README = os.path.join(TOOLS_DIR, 'README.md')
+
+_client_module = None
+
+
+def load_client():
+    """Import the client script once and return the module object."""
+    global _client_module
+    if _client_module is None:
+        loader = importlib.machinery.SourceFileLoader('vibegraph_client', SCRIPT)
+        spec = importlib.util.spec_from_loader('vibegraph_client', loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        _client_module = module
+    return _client_module
+
+
+# ---------------------------------------------------------------------------
+# Fake server
+# ---------------------------------------------------------------------------
+
+
+class Reply(object):
+    """A scripted response. ``body`` is JSON-encoded unless ``raw`` bytes are given.
+
+    ``delay`` sleeps before answering (aborted when the server stops); ``close`` drops the
+    connection without sending anything.
+    """
+
+    def __init__(self, status=200, body=None, raw=None, delay=0.0, close=False,
+                 content_type='application/json'):
+        self.status = status
+        self.body = body
+        self.raw = raw
+        self.delay = delay
+        self.close = close
+        self.content_type = content_type
+
+    def payload(self):
+        if self.raw is not None:
+            return self.raw
+        body = {'ok': True} if self.body is None else self.body
+        return json.dumps(body).encode('utf-8')
+
+
+class Recorded(object):
+    """One request as seen by the fake server."""
+
+    def __init__(self, method, raw_path, headers, body):
+        self.method = method
+        self.raw_path = raw_path
+        parts = urlsplit(raw_path)
+        self.path = parts.path
+        self.query_string = parts.query
+        self.query = dict((k, v[-1]) for k, v in parse_qs(parts.query, keep_blank_values=True).items())
+        self.headers = dict((k.lower(), v) for k, v in headers.items())
+        self.body = body
+        try:
+            self.json = json.loads(body.decode('utf-8')) if body else None
+        except ValueError:
+            self.json = None
+
+    def __repr__(self):
+        return '<%s %s %r>' % (self.method, self.raw_path, self.json)
+
+
+class _Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.0'
+
+    def log_message(self, *args):  # keep test output clean (and unix sockets have no address)
+        pass
+
+    def _handle(self):
+        fake = self.server.fake
+        length = int(self.headers.get('Content-Length') or 0)
+        body = self.rfile.read(length) if length else b''
+        rec = Recorded(self.command, self.path, self.headers, body)
+        fake._record(rec)
+        reply = fake._reply_for(rec)
+        if reply.delay:
+            fake.stopping.wait(reply.delay)
+        if reply.close:
+            self.close_connection = True
+            return
+        data = reply.payload()
+        try:
+            self.send_response(reply.status)
+            self.send_header('Content-Type', reply.content_type)
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except OSError:
+            pass  # client went away (e.g. interrupted) — irrelevant for the tests
+
+    do_GET = _handle
+    do_POST = _handle
+    do_PUT = _handle
+    do_DELETE = _handle
+
+
+class _TCPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        pass
+
+
+class _UnixServer(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        pass
+
+
+DEFAULT_PROJECT = {
+    'root': '/fake/root',
+    'vg': {'vibegraph': '0.1.0', 'name': 'fake', 'description': '', 'main': 'main'},
+    'version': '0.1.0',
+    'url': 'http://127.0.0.1:4747/',
+    'previewBaseUrl': 'http://127.0.0.1:4747/preview/',
+    'socket': None,
+    'pid': 1,
+}
+
+
+OPEN_DIALOG = {
+    'id': 'd-default', 'title': 'Question', 'markdown': '?', 'actions': ['Submit'], 'input': {},
+    'source': 'agent', 'createdAt': '2026-09-28T18:00:00.000Z', 'state': 'open',
+}
+
+
+class FakeServer(object):
+    """Scripted, recording HTTP server. Use as a context manager or call start()/stop()."""
+
+    def __init__(self, kind='tcp', socket_path=None, name=None):
+        self.kind = kind
+        self.socket_path = socket_path
+        self.name = name or kind
+        self.requests = []
+        self.stopping = threading.Event()
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._scripts = {}
+        self._server = None
+        self._thread = None
+        self.project = dict(DEFAULT_PROJECT)
+
+    # -- lifecycle --
+    def start(self):
+        if self.kind == 'tcp':
+            self._server = _TCPServer(('127.0.0.1', 0), _Handler)
+        else:
+            self._server = _UnixServer(self.socket_path, _Handler)
+        self._server.fake = self
+        self._thread = threading.Thread(target=self._server.serve_forever, kwargs={'poll_interval': 0.02})
+        self._thread.daemon = True
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self.stopping.set()
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+        if self.kind == 'unix' and self.socket_path and os.path.exists(self.socket_path):
+            os.unlink(self.socket_path)
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, *exc):
+        self.stop()
+
+    @property
+    def port(self):
+        return self._server.server_address[1]
+
+    @property
+    def url(self):
+        return 'http://127.0.0.1:%d/' % self.port
+
+    # -- scripting --
+    def script(self, method, path, *replies):
+        """Queue replies for METHOD PATH (path without query). The last reply is sticky."""
+        with self._lock:
+            self._scripts[(method.upper(), path)] = list(replies)
+
+    def _reply_for(self, rec):
+        with self._lock:
+            queue = self._scripts.get((rec.method, rec.path))
+            if queue:
+                return queue.pop(0) if len(queue) > 1 else queue[0]
+        if rec.method == 'GET' and rec.path == '/api/project':
+            return Reply(body=self.project)
+        if (rec.method == 'POST' and rec.path == '/api/dialogs') or \
+                (rec.method == 'GET' and rec.path.startswith('/api/dialogs/')):
+            return Reply(body={'dialog': dict(OPEN_DIALOG)})
+        return Reply(body={'ok': True, 'server': self.name, 'method': rec.method, 'path': rec.path})
+
+    def _record(self, rec):
+        with self._cond:
+            self.requests.append(rec)
+            self._cond.notify_all()
+
+    def wait_for_requests(self, n=1, timeout=5.0):
+        """Block until at least n requests arrived; returns the list."""
+        deadline = time.time() + timeout
+        with self._cond:
+            while len(self.requests) < n:
+                left = deadline - time.time()
+                if left <= 0:
+                    raise AssertionError('fake server %s saw %d requests, expected %d'
+                                         % (self.name, len(self.requests), n))
+                self._cond.wait(left)
+            return list(self.requests)
+
+    @property
+    def last(self):
+        with self._lock:
+            return self.requests[-1] if self.requests else None
+
+
+# ---------------------------------------------------------------------------
+# Temp projects
+# ---------------------------------------------------------------------------
+
+
+def dead_pid():
+    """Return the pid of a process that has already exited."""
+    proc = subprocess.Popen([sys.executable, '-c', 'pass'])
+    proc.wait()
+    return proc.pid
+
+
+def closed_port():
+    """Return a TCP port on 127.0.0.1 that nothing listens on (best effort)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(('127.0.0.1', 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def make_stale_socket(path):
+    """Leave a unix socket file behind that nobody listens on (connect → ECONNREFUSED)."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(path)
+    s.close()
+    return path
+
+
+class TempProject(object):
+    """A temporary vibegraph project. ``name`` may contain spaces / unicode.
+
+    Pass ``tcp=True`` and/or ``unix=True`` to start fake servers; ``instance.json`` is written to point
+    at them (unless ``write_instance=False``).
+    """
+
+    def __init__(self, name='proj', tcp=False, unix=False, write_instance=True, vg=True):
+        self.base = tempfile.mkdtemp(prefix='vgc-')
+        self.root = os.path.join(self.base, name)
+        os.makedirs(os.path.join(self.root, 'util'))
+        if vg:
+            with open(os.path.join(self.root, '.vg'), 'w') as f:
+                f.write('vibegraph: 0.1.0\nname: test\ndescription: ""\nmain: main\n')
+        self.tcp = FakeServer('tcp', name='tcp').start() if tcp else None
+        self.unix = FakeServer('unix', socket_path=self.default_socket, name='unix').start() if unix else None
+        for server in (self.tcp, self.unix):
+            if server is not None:
+                server.project = dict(DEFAULT_PROJECT, root=self.root,
+                                      url=self.tcp.url if self.tcp else DEFAULT_PROJECT['url'])
+        if write_instance and (tcp or unix):
+            self.write_instance()
+
+    @property
+    def default_socket(self):
+        return os.path.join(self.root, 'util', 'vibegraph.sock')
+
+    @property
+    def instance_path(self):
+        return os.path.join(self.root, 'util', 'instance.json')
+
+    def write_instance(self, **overrides):
+        port = self.tcp.port if self.tcp else closed_port()
+        data = {
+            'pid': os.getpid(),
+            'root': self.root,
+            'url': 'http://127.0.0.1:%d/' % port,
+            'host': '127.0.0.1',
+            'port': port,
+            'socket': self.default_socket if self.unix else None,
+            'version': '0.1.0',
+            'startedAt': '2026-09-28T18:00:00.000Z',
+        }
+        data.update(overrides)
+        with open(self.instance_path, 'w') as f:
+            json.dump(data, f)
+        return data
+
+    def cleanup(self):
+        for server in (self.tcp, self.unix):
+            if server is not None:
+                server.stop()
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.cleanup()
+
+
+# ---------------------------------------------------------------------------
+# Running the client
+# ---------------------------------------------------------------------------
+
+
+def run_inproc(argv, env=None, cwd=None, script_path=None):
+    """Run the client in-process. Returns (exit_code, stdout_text, stderr_text)."""
+    mod = load_client()
+    out, err = io.StringIO(), io.StringIO()
+    code = mod.run(list(argv), env={} if env is None else env, cwd=cwd or tempfile.gettempdir(),
+                   stdout=out, stderr=err, script_path=script_path or SCRIPT)
+    return code, out.getvalue(), err.getvalue()
+
+
+def clean_env(extra=None):
+    env = dict(os.environ)
+    env.pop('VIBEGRAPH_ROOT', None)
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    if extra:
+        env.update(extra)
+    return env
+
+
+def run_script(argv, cwd=None, env_extra=None, script=SCRIPT, timeout=20, stdin=None, direct=False):
+    """Run the client as a subprocess. Returns CompletedProcess with text stdout/stderr (utf-8)."""
+    cmd = ([script] if direct else [sys.executable, script]) + list(argv)
+    return subprocess.run(cmd, cwd=cwd or tempfile.gettempdir(), env=clean_env(env_extra),
+                          input=(stdin.encode('utf-8') if isinstance(stdin, str) else stdin),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+
+
+def decode(data):
+    return data.decode('utf-8') if isinstance(data, bytes) else data
+
+
+def parse_json(text):
+    """Parse the client's pretty JSON output."""
+    return json.loads(decode(text))

@@ -1,0 +1,30 @@
+description: Speaks text aloud (text-to-speech)
+category: Text
+color: "#26c6da"
+icon: record_voice_over
+function: |
+  Reads text out loud with the browser's voices — talking installations, accessibility, poetry
+  machines.
+approach: |
+  Web Speech API: `speechSynthesis` + `SpeechSynthesisUtterance`. Store the latest `text`; on every
+  `speak` value (bang) cancel what is being said and speak the current text. Without `speak` wired,
+  speak whenever `text` changes (debounced 300 ms). Voice, language, rate and pitch from the action
+  ("a slow, deep British voice" → `lang: 'en-GB'`, rate 0.8, pitch 0.7); voices load asynchronously
+  (`voiceschanged`) — pick the best match once available, fall back to the default voice.
+  Speech needs a user gesture in most browsers: gate the first `speak()` behind
+  `ctx.app.requireUserGesture({ text: 'Click to enable speech' })`. Emit `speaking` from the utterance
+  `start`/`end`/`error` events. Unsupported browser → a `vg-message` explaining it.
+deliverables: |
+  - Audible speech of the text on each trigger.
+  - `speaking`: boolean, true while speaking (emitted at creation as false).
+preconditions: |
+  - `text` must be wired or the action must contain the words to say (error otherwise).
+  - Speech goes straight to the speakers (not through Web Audio): it cannot be filtered or analysed.
+inputs:
+  - name: text
+    description: The text to speak
+  - name: speak
+    description: Each value (bang) speaks the current text
+outputs:
+  - name: speaking
+    description: Boolean, true while speaking

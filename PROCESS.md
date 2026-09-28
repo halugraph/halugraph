@@ -17,8 +17,10 @@
 | M0 | Scaffold & contracts | toolchain, configs, spec, shared types/api, repo docs |
 | M1 | Headless core | shared model library, server (CLI/init/API/agent bridge/compiles/previews), python client, project templates & standard node library |
 | M2 | Web UI | workbench shell, graph editor, inspector, panels, dialogs, notifications, node type editor, tutorial, docs |
-| M3 | Integration | e2e suite incl. scripted fake agent loop, real-agent smoke test, polish |
-| M4 | Review & hardening | multi-lens review (correctness, UX, security, docs), fixes, final docs, final wip |
+| M3 | MCP transport | MCP server over the same agent bridge: stdio shim `tools/cmd/vibegraph-mcp` → unix socket, `.mcp.json` in the project template, tools/resources/prompts mirroring the CLI client (CLI stays) |
+| M4 | Windows support | named-pipe/TCP transport, `.cmd` launchers, path/line-ending/atomic-write hardening, docs; verified on real Windows via WSL interop (Windows Node + Git + Python) |
+| M5 | Integration | e2e suite incl. scripted fake agent loop (CLI and MCP), real-agent smoke test, polish |
+| M6 | Review & hardening | multi-lens review (correctness, UX, security, docs), fixes, final docs, final wip |
 
 ## WIP builds
 

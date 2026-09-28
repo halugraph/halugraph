@@ -1,0 +1,32 @@
+description: Sends notes and controllers to a MIDI device
+category: MIDI
+color: "#ef5350"
+icon: output
+function: |
+  Plays external synths, drum machines or DAWs from the graph — notes and controller changes.
+approach: |
+  Web MIDI: `navigator.requestMIDIAccess()`, send to the first output (or the one named in the
+  action), channel from the action (default 1).
+  - `note`: a number sends note-on (0x90) with the latest velocity; the note-off (0x80) follows after
+    the duration in the action (default 250 ms) or when the next note arrives (legato, when the action
+    says so). null/negative → all notes off (CC 123).
+  - `velocity`: 0..1 (or 0..127 when > 1); default 0.8.
+  - `cc`: `{ controller, value }` (value 0..1 or 0..127) or a plain number sent on the controller named
+    in the action (default CC 1).
+  Send all-notes-off in `dispose()` so nothing hangs.
+deliverables: |
+  - Correct MIDI messages (note on/off, control change) on the chosen output and channel, sent
+    immediately when values arrive.
+  - No stuck notes: every note-on gets a note-off, and all notes are released on dispose.
+  - A visible message in the page when no MIDI output is available.
+preconditions: |
+  - Needs a MIDI output device and permission (warning in the page when none is found).
+  - `note` or `cc` must be wired (error otherwise).
+inputs:
+  - name: note
+    description: MIDI note number to play
+  - name: velocity
+    description: Velocity 0..1 for the next notes (default 0.8)
+  - name: cc
+    description: "Controller change: { controller, value } or a number"
+outputs: []

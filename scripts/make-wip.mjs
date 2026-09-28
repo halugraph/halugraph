@@ -1,0 +1,112 @@
+#!/usr/bin/env node
+// Produce a self-contained work-in-progress build for manual testing:
+//
+//   wip/<YYYYMMDD-HHMMSS>/README.md    what this build contains + how to try it (from --notes)
+//   wip/<YYYYMMDD-HHMMSS>/vibegraph/   bin/, dist/ (bundled server + UI), templates/, docs/
+//
+// Usage: npm run wip -- --notes path/to/notes.md [--skip-build] [--title "M1 headless core"]
+// The bundled server needs no node_modules: `node wip/<ts>/vibegraph/bin/vibegraph.js <project>`.
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const { values } = parseArgs({
+  options: {
+    notes: { type: 'string' },
+    title: { type: 'string', default: 'work in progress' },
+    'skip-build': { type: 'boolean', default: false },
+  },
+});
+
+function stamp(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+function git(...args) {
+  try {
+    return execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  } catch {
+    return '';
+  }
+}
+
+if (!values['skip-build']) {
+  execFileSync(process.execPath, [join(repo, 'scripts/build.mjs')], { cwd: repo, stdio: 'inherit' });
+}
+for (const required of ['dist/server/cli.mjs', 'dist/ui/index.html']) {
+  if (!existsSync(join(repo, required))) {
+    console.error(`make-wip: missing ${required} — run npm run build first`);
+    process.exit(1);
+  }
+}
+
+const ts = stamp();
+const out = join(repo, 'wip', ts);
+const app = join(out, 'vibegraph');
+mkdirSync(app, { recursive: true });
+
+for (const dir of ['bin', 'dist', 'templates', 'docs']) {
+  cpSync(join(repo, dir), join(app, dir), {
+    recursive: true,
+    // test files never ship; the project template must stay exactly as seeded
+    filter: (src) => !/\.test\.(ts|tsx|mjs|js)$/.test(src),
+  });
+}
+const pkg = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
+writeFileSync(
+  join(app, 'package.json'),
+  JSON.stringify(
+    { name: pkg.name, version: pkg.version, description: pkg.description, type: 'module', bin: pkg.bin, engines: pkg.engines, license: pkg.license },
+    null,
+    2,
+  ) + '\n',
+);
+cpSync(join(repo, 'README.md'), join(app, 'README.md'));
+
+const notes = values.notes ? readFileSync(resolve(values.notes), 'utf8').trim() : '_No notes given._';
+const sha = git('rev-parse', '--short', 'HEAD');
+const dirty = git('status', '--porcelain') ? ' (+ uncommitted changes)' : '';
+const readme = `# vibegraph wip build ${ts} — ${values.title}
+
+Built from commit \`${sha || 'unknown'}\`${dirty} on ${new Date().toISOString()}.
+
+## Run it
+
+Requirements: Node ≥ 22, git, python3 ≥ 3.8. No \`npm install\` needed — the server is a single bundled file.
+
+\`\`\`bash
+node ${join('wip', ts, 'vibegraph', 'bin', 'vibegraph.js')} ~/vibegraph-test/my-project
+# optional flags: --port 4747 --host 127.0.0.1 --no-open
+\`\`\`
+
+Then open the printed URL. To attach the AI compiler, in another terminal:
+
+\`\`\`bash
+cd ~/vibegraph-test/my-project && claude
+> Read AGENTS.md and strictly follow it.
+\`\`\`
+
+## What's in this build
+
+${notes}
+`;
+writeFileSync(join(out, 'README.md'), readme);
+
+// wip/README.md: index of all builds, newest first
+const builds = readdirSync(join(repo, 'wip'), { withFileTypes: true })
+  .filter((e) => e.isDirectory() && /^\d{8}-\d{6}$/.test(e.name))
+  .map((e) => e.name)
+  .sort()
+  .reverse();
+const index = ['# wip builds', '', 'Newest first. Each folder has a README with what it contains and how to run it.', ''];
+for (const b of builds) {
+  const first = readFileSync(join(repo, 'wip', b, 'README.md'), 'utf8').split('\n')[0].replace(/^#\s*/, '');
+  index.push(`- [${b}](${b}/README.md) — ${first}`);
+}
+writeFileSync(join(repo, 'wip', 'README.md'), index.join('\n') + '\n');
+
+console.log(`wip build ready: ${out}`);

@@ -5,56 +5,395 @@
  * Normalization rules (graphs):
  *  - `connection` may be missing, "" , a string, or a list of strings → always string[] (trimmed, empties dropped, de-duplicated, order kept).
  *  - `inputs` / `outputs` may be missing → []. A port given as a bare string "freq" means {name:"freq", connection:[]}.
- *  - `name` may be missing/null → "". Non-string scalars are stringified.
+ *  - `name` may be missing/null → "". Non-string scalars are stringified (using their exact source text, so `0x10` stays "0x10").
  *  - `action` missing/null → "". Multi-line strings preserved exactly.
- *  - Unknown keys are preserved in `extra` (node / graph level) and re-emitted after the known keys.
- *  - Node keys are matched case-insensitively for the known fields (e.g. "Action", "Inputs").
+ *  - Unknown keys are preserved in `extra` (graph / node / port level) and re-emitted after the known keys.
+ *  - Node keys are matched case-insensitively for the known fields (e.g. "Action", "Inputs"); when two spellings
+ *    exist the exact lower-case one wins and the other is kept in `extra` (warning "yaml-duplicate-key").
+ *  - `position` / `size` given as null / ~ / empty / "" are simply absent (no diagnostic).
  * Node type files: `function|approach|deliverables|preconditions` matched case-insensitively
- *  (e.g. "Function:"), missing → "".
+ *  (e.g. "Function:"), missing → "". `inputs` / `outputs` given as null / ~ / empty are omitted
+ *  (no default ports); "" means an empty list.
+ *
+ * Diagnostic codes (source "yaml"): yaml-syntax (error, from the YAML parser), yaml-warning, yaml-not-a-mapping,
+ * yaml-invalid-nodes, yaml-invalid-node, yaml-invalid-ports, yaml-invalid-port, yaml-invalid-connection,
+ * yaml-invalid-field (errors; the offending value is dropped), yaml-invalid-position (warning),
+ * yaml-duplicate-key (warning), yaml-merge-key (warning: `<<: *anchor` is a plain key in YAML 1.2, kept in extra),
+ * yaml-unresolved-alias, yaml-cyclic-alias, yaml-too-complex (errors).
+ * Ids: `yaml:<code>:<graph|nodeType|file>:<line>:<column>` (+ `:<n>` on collision).
  *
  * Serialization is deterministic (stable key order) and round-trips: parse(serialize(x)) deep-equals x.
+ * Serializers first coerce their argument (coerce.ts), so mistyped JSON (a request body, a clipboard payload)
+ * is written the way the reader would normalize it, and they never throw.
+ * An omitted optional field whose case-variant is kept in `extra` (e.g. `Label` next to a removed `label`)
+ * is written as an explicit `label: null`, so the variant is not promoted to the field on the next read.
  * Graph key order: description, nodes; node key order: id, type, label, graph, action, function, approach,
- * deliverables, preconditions, position, size, inputs, outputs, ...extra. Ports: name, connection, description.
+ * deliverables, preconditions, position, size, inputs, outputs, ...extra. Ports: name, connection, description, ...extra.
  * `name` and `connection` are ALWAYS written for every port (connection: "" when empty, a plain string
  * when exactly one link, a list when several). Optional node fields are omitted when undefined.
- * Multi-line strings are written as block scalars (|). Positions are rounded to integers.
+ * Multi-line strings are written as block scalars (|). Positions and sizes are rounded to integers.
+ * Strings a YAML 1.1 reader could misread ("yes", "on", "0x10", timestamps …) are double-quoted.
  * Node type key order: description, category, color, icon, function, approach, deliverables, preconditions, inputs, outputs, ...extra
  * (the four core fields are always written, even when empty).
  */
-import type { Diagnostic, GraphDoc, NodeTypeDef, VgFile } from './types';
-import { notImplemented } from './notImplemented';
+import { Scalar, type Node as YNode, type YAMLMap } from 'yaml';
+import { coerceGraphDoc, coerceNodeTypeDef, coerceVgFile } from './coerce';
+import {
+  CORE_FIELDS,
+  GRAPH_KEYS,
+  NODE_KEYS,
+  NODE_TYPE_HINTS,
+  NODE_TYPE_KEYS,
+  OPTIONAL_NODE_TEXT,
+  PORT_KEYS,
+  PORT_SPEC_KEYS,
+  VG_KEYS,
+} from './fields';
+import type { Diagnostic, GraphDoc, GraphNode, NodeTypeDef, Port, PortSpec, VgFile } from './types';
+import { defineKey } from './util';
+import { YamlReader, isEmptyScalar, isMap, isNullScalar, isScalar, isSeq, type Fields, type ReadTarget } from './yamlRead';
+import { extraEntries, int, map, render, seq, str } from './yamlWrite';
 
 export interface ParseResult<T> {
   value: T;
   diagnostics: Diagnostic[];
 }
 
-/** Parse a graph file. `name` (graph name) and `file` (project-relative path) are used for diagnostics. */
-export function parseGraphYaml(text: string, name?: string, file?: string): ParseResult<GraphDoc> {
-  return notImplemented('parseGraphYaml', text, name, file);
+/** Marker comment written at the top of `.vg`. */
+export const VG_COMMENT = 'vibegraph project marker';
+
+function asText(text: unknown): string {
+  return typeof text === 'string' ? text : '';
 }
 
-export function serializeGraphYaml(graph: GraphDoc): string {
-  return notImplemented('serializeGraphYaml', graph);
+/** A plain (unquoted) `<<` key: a YAML 1.1 merge key, which YAML 1.2 (and this reader) treat as an ordinary key. */
+function isMergeKey(key: YNode | null): boolean {
+  return key !== null && isScalar(key) && key.value === '<<' && key.type === Scalar.PLAIN;
+}
+
+/** Unknown entries → `extra` (undefined when none). Also reports shadowed duplicate keys and merge keys. */
+function collectExtra(r: YamlReader, fields: Fields, nodeId?: string): Record<string, unknown> | undefined {
+  r.reportShadowed(fields, nodeId);
+  if (fields.rest.length === 0) return undefined;
+  const extra: Record<string, unknown> = {};
+  for (const e of fields.rest) {
+    if (isMergeKey(e.keyNode)) {
+      r.report('yaml-merge-key', 'warning', 'Merge keys ("<<: *anchor") are not supported; write the fields out. The entry is kept as an unknown key "<<"', e.keyNode, nodeId);
+    }
+    defineKey(extra, e.key, r.plain(e.value, nodeId));
+  }
+  return extra;
+}
+
+// ---------------------------------------------------------------------------
+// reading
+// ---------------------------------------------------------------------------
+
+function readConnection(r: YamlReader, node: YNode | null, nodeId: string): string[] {
+  const raw: string[] = [];
+  if (node === null) return raw;
+  if (isScalar(node)) {
+    const t = r.text(node, 'connection', nodeId);
+    if (t !== undefined) raw.push(t);
+  } else if (isSeq(node)) {
+    for (const item of node.items) {
+      const v = r.deref(item as YNode | null);
+      if (v === null) continue;
+      if (isScalar(v)) {
+        const t = r.text(v, 'connection', nodeId);
+        if (t !== undefined) raw.push(t);
+      } else {
+        r.report('yaml-invalid-connection', 'error', 'A connection list item must be a link string like "node.port"', v, nodeId);
+      }
+    }
+  } else {
+    r.report('yaml-invalid-connection', 'error', '"connection" must be a link string or a list of link strings', node, nodeId);
+  }
+  const out: string[] = [];
+  for (const link of raw) {
+    const t = link.trim();
+    if (t !== '' && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
+/** Read a list of ports (graph ports when `withConnection`, node type PortSpecs otherwise). */
+function readPortList<T extends PortSpec>(
+  r: YamlReader,
+  node: YNode | null,
+  field: string,
+  nodeId: string | undefined,
+  readMap: (m: YAMLMap) => T,
+  fromName: (name: string) => T,
+): T[] {
+  if (node === null || isEmptyScalar(node)) return [];
+  if (!isSeq(node)) {
+    r.report('yaml-invalid-ports', 'error', `"${field}" must be a list of ports`, node, nodeId);
+    return [];
+  }
+  const ports: T[] = [];
+  for (const item of node.items) {
+    const v = r.deref(item as YNode | null);
+    if (v === null) ports.push(fromName(''));
+    else if (isScalar(v)) ports.push(fromName(r.text(v, 'name', nodeId) ?? ''));
+    else if (isMap(v)) ports.push(readMap(v));
+    else r.report('yaml-invalid-port', 'error', `A port in "${field}" must be a name or a mapping with "name"`, v, nodeId);
+  }
+  return ports;
+}
+
+function readPorts(r: YamlReader, node: YNode | null, field: string, nodeId: string): Port[] {
+  return readPortList<Port>(
+    r,
+    node,
+    field,
+    nodeId,
+    (m) => {
+      const f = r.fields(m, PORT_KEYS);
+      const port: Port = {
+        name: r.text(f.get('name'), 'name', nodeId) ?? '',
+        connection: readConnection(r, f.get('connection'), nodeId),
+      };
+      const description = r.text(f.get('description'), 'description', nodeId);
+      if (description !== undefined) port.description = description;
+      const extra = collectExtra(r, f, nodeId);
+      if (extra) port.extra = extra;
+      return port;
+    },
+    (name) => ({ name, connection: [] }),
+  );
+}
+
+function readPortSpecs(r: YamlReader, node: YNode | null, field: string): PortSpec[] {
+  return readPortList<PortSpec>(
+    r,
+    node,
+    field,
+    undefined,
+    (m) => {
+      const f = r.fields(m, PORT_SPEC_KEYS);
+      const spec: PortSpec = { name: r.text(f.get('name'), 'name') ?? '' };
+      const description = r.text(f.get('description'), 'description');
+      if (description !== undefined) spec.description = description;
+      const extra = collectExtra(r, f);
+      if (extra) spec.extra = extra;
+      return spec;
+    },
+    (name) => ({ name }),
+  );
+}
+
+/** Read `{a, b}` numeric pair (keys case-insensitive); null / "" mean absent; reports and returns undefined when invalid. */
+function readPair(r: YamlReader, node: YNode | null, keys: [string, string], field: string, nodeId: string): number[] | undefined {
+  if (node === null || isEmptyScalar(node)) return undefined;
+  if (isMap(node)) {
+    const f = r.fields(node, keys);
+    const a = r.number(f.get(keys[0]));
+    const b = r.number(f.get(keys[1]));
+    if (a !== undefined && b !== undefined) return [a, b];
+  }
+  r.report('yaml-invalid-position', 'warning', `"${field}" must look like { ${keys[0]}: <number>, ${keys[1]}: <number> }; ignored`, node, nodeId);
+  return undefined;
+}
+
+function readNode(r: YamlReader, m: YAMLMap): GraphNode {
+  const f = r.fields(m, NODE_KEYS);
+  const id = r.text(f.get('id'), 'id') ?? '';
+  const node: GraphNode = {
+    id,
+    type: r.text(f.get('type'), 'type', id) ?? '',
+    action: r.text(f.get('action'), 'action', id) ?? '',
+    inputs: readPorts(r, f.get('inputs'), 'inputs', id),
+    outputs: readPorts(r, f.get('outputs'), 'outputs', id),
+  };
+  for (const key of OPTIONAL_NODE_TEXT) {
+    const v = r.text(f.get(key), key, id);
+    if (v !== undefined) node[key] = v;
+  }
+  const pos = readPair(r, f.get('position'), ['x', 'y'], 'position', id);
+  if (pos) node.position = { x: pos[0], y: pos[1] };
+  const size = readPair(r, f.get('size'), ['width', 'height'], 'size', id);
+  if (size) node.size = { width: size[0], height: size[1] };
+  const extra = collectExtra(r, f, id);
+  if (extra) node.extra = extra;
+  return node;
+}
+
+/** Parse a graph file. `name` (graph name) and `file` (project-relative path) are used for diagnostics. */
+export function parseGraphYaml(text: string, name?: string, file?: string): ParseResult<GraphDoc> {
+  const r = new YamlReader(asText(text), { graph: name, file });
+  const graph = emptyGraph();
+  const root = r.rootMap();
+  if (root) {
+    const f = r.fields(root, GRAPH_KEYS);
+    graph.description = r.text(f.get('description'), 'description') ?? '';
+    const nodes = f.get('nodes');
+    if (nodes !== null && !isEmptyScalar(nodes)) {
+      if (!isSeq(nodes)) {
+        r.report('yaml-invalid-nodes', 'error', '"nodes" must be a list of nodes', f.node('nodes'));
+      } else {
+        for (const item of nodes.items) {
+          const v = r.deref(item as YNode | null);
+          if (v !== null && isMap(v)) graph.nodes.push(readNode(r, v));
+          else r.report('yaml-invalid-node', 'error', 'Each entry of "nodes" must be a mapping with id, type, action …', v ?? (item as YNode | null) ?? nodes);
+        }
+      }
+    }
+    const extra = collectExtra(r, f);
+    if (extra) graph.extra = extra;
+  }
+  return { value: graph, diagnostics: r.diagnostics };
 }
 
 /** Parse a node type file; `name` is the type name (e.g. "audio/dac"). */
 export function parseNodeTypeYaml(text: string, name?: string, file?: string): ParseResult<NodeTypeDef> {
-  return notImplemented('parseNodeTypeYaml', text, name, file);
-}
-
-export function serializeNodeTypeYaml(def: NodeTypeDef): string {
-  return notImplemented('serializeNodeTypeYaml', def);
+  const r = new YamlReader(asText(text), { nodeType: name, file });
+  const def = emptyNodeType();
+  const root = r.rootMap();
+  if (root) {
+    const f = r.fields(root, NODE_TYPE_KEYS);
+    for (const key of NODE_TYPE_HINTS) {
+      const v = r.text(f.get(key), key);
+      if (v !== undefined) def[key] = v;
+    }
+    for (const key of CORE_FIELDS) def[key] = r.text(f.get(key), key) ?? '';
+    for (const key of ['inputs', 'outputs'] as const) {
+      const node = f.get(key); // null / ~ / empty → no default ports (omitted); "" → []
+      if (node !== null && !isNullScalar(node)) def[key] = readPortSpecs(r, node, key);
+    }
+    const extra = collectExtra(r, f);
+    if (extra) def.extra = extra;
+  }
+  return { value: def, diagnostics: r.diagnostics };
 }
 
 /** Parse `.vg`. Missing fields get defaults (vibegraph: "0.0.0", name: "", description: "", main: "main"). */
 export function parseVgYaml(text: string): ParseResult<VgFile> {
-  return notImplemented('parseVgYaml', text);
+  const target: ReadTarget = { file: '.vg' };
+  const r = new YamlReader(asText(text), target);
+  const vg: VgFile = { vibegraph: '0.0.0', name: '', description: '', main: 'main' };
+  const root = r.rootMap();
+  if (root) {
+    const f = r.fields(root, VG_KEYS);
+    vg.vibegraph = r.text(f.get('vibegraph'), 'vibegraph') ?? vg.vibegraph;
+    vg.name = r.text(f.get('name'), 'name') ?? '';
+    vg.description = r.text(f.get('description'), 'description') ?? '';
+    vg.main = r.text(f.get('main'), 'main') ?? 'main';
+    const created = r.text(f.get('created'), 'created');
+    if (created !== undefined) vg.created = created;
+    const extra = collectExtra(r, f);
+    if (extra) vg.extra = extra;
+  }
+  return { value: vg, diagnostics: r.diagnostics };
 }
 
-/** Serialize `.vg` with a leading comment line "# vibegraph project marker — https://github.com/…/vibegraph". */
+// ---------------------------------------------------------------------------
+// writing
+// ---------------------------------------------------------------------------
+
+function optionalText(value: string | undefined): YNode | undefined {
+  return typeof value === 'string' ? str(value) : undefined;
+}
+
+/**
+ * Entries of a mapping to write. An omitted optional field whose case-variant is kept in `extra`
+ * (e.g. `Label` after `label` was removed) is written as an explicit `null`, so the reader does not
+ * promote the variant to the field on the next load.
+ */
+function entries(known: [string, YNode | undefined][], extra: Record<string, unknown> | undefined, knownKeys: readonly string[]): [string | Scalar, YNode | undefined][] {
+  const variants = new Set(Object.keys(extra ?? {}).map((k) => k.toLowerCase()));
+  return [...known.map(([k, v]): [string, YNode | undefined] => [k, v === undefined && variants.has(k) ? new Scalar(null) : v]), ...extraEntries(extra, knownKeys)];
+}
+
+function connectionNode(links: string[]): YNode {
+  if (links.length === 0) return str('');
+  if (links.length === 1) return str(links[0]);
+  return seq(links.map(str));
+}
+
+function pairNode(a: number, b: number, keys: [string, string]): YNode {
+  return map(
+    [
+      [keys[0], int(a)],
+      [keys[1], int(b)],
+    ],
+    true,
+  );
+}
+
+function portNode(p: Port): YNode {
+  return map(entries([['name', str(p.name)], ['connection', connectionNode(p.connection)], ['description', optionalText(p.description)]], p.extra, PORT_KEYS));
+}
+
+function portSpecNode(p: PortSpec): YNode {
+  return map(entries([['name', str(p.name)], ['description', optionalText(p.description)]], p.extra, PORT_SPEC_KEYS));
+}
+
+function graphNodeNode(n: GraphNode): YNode {
+  return map(
+    entries(
+      [
+        ['id', str(n.id)],
+        ['type', str(n.type)],
+        ['label', optionalText(n.label)],
+        ['graph', optionalText(n.graph)],
+        ['action', str(n.action)],
+        ...CORE_FIELDS.map((k): [string, YNode | undefined] => [k, optionalText(n[k])]),
+        ['position', n.position && pairNode(n.position.x, n.position.y, ['x', 'y'])],
+        ['size', n.size && pairNode(n.size.width, n.size.height, ['width', 'height'])],
+        ['inputs', seq(n.inputs.map(portNode))],
+        ['outputs', seq(n.outputs.map(portNode))],
+      ],
+      n.extra,
+      NODE_KEYS,
+    ),
+  );
+}
+
+/** Serialize a graph (untrusted / mistyped input is coerced first, see coerce.ts; never throws). */
+export function serializeGraphYaml(graph: GraphDoc): string {
+  const g = coerceGraphDoc(graph);
+  return render(map(entries([['description', str(g.description)], ['nodes', seq(g.nodes.map(graphNodeNode))]], g.extra, GRAPH_KEYS)));
+}
+
+/** Serialize a node type (coerced first like serializeGraphYaml; the four core fields are always written). */
+export function serializeNodeTypeYaml(def: NodeTypeDef): string {
+  const d = coerceNodeTypeDef(def);
+  return render(
+    map(
+      entries(
+        [
+          ...NODE_TYPE_HINTS.map((k): [string, YNode | undefined] => [k, optionalText(d[k])]),
+          ...CORE_FIELDS.map((k): [string, YNode] => [k, str(d[k])]),
+          ['inputs', d.inputs && seq(d.inputs.map(portSpecNode))],
+          ['outputs', d.outputs && seq(d.outputs.map(portSpecNode))],
+        ],
+        d.extra,
+        NODE_TYPE_KEYS,
+      ),
+    ),
+  );
+}
+
+/** Serialize `.vg` with a leading comment line "# vibegraph project marker" (coerced first; never throws). */
 export function serializeVgYaml(vg: VgFile): string {
-  return notImplemented('serializeVgYaml', vg);
+  const v = coerceVgFile(vg);
+  return render(
+    map(
+      entries(
+        [
+          ['vibegraph', str(v.vibegraph)],
+          ['name', str(v.name)],
+          ['description', str(v.description)],
+          ['main', str(v.main)],
+          ['created', optionalText(v.created)],
+        ],
+        v.extra,
+        VG_KEYS,
+      ),
+    ),
+    VG_COMMENT,
+  );
 }
 
 /** Convenience: an empty graph. */

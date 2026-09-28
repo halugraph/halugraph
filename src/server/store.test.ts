@@ -1,0 +1,647 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { FileChange, GraphDoc, NodeTypeDef, SaveResponse, VgFile } from '../shared';
+import { parseGraphYaml, parseNodeTypeYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeVgYaml } from '../shared/yaml';
+import { Git } from './git';
+import { initProject } from './init';
+import { ProjectStore, StoreError, diagnosticsForGraph, isStoreError, saveMessage } from './store';
+
+const tmpDirs: string[] = [];
+async function tmp(prefix = 'vg-store-'): Promise<string> {
+  const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
+  tmpDirs.push(dir);
+  return dir;
+}
+afterAll(async () => {
+  await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
+});
+
+let env: NodeJS.ProcessEnv;
+beforeAll(async () => {
+  const home = await tmp('vg-store-home-');
+  const cfg = path.join(home, 'gitconfig');
+  await fsp.writeFile(cfg, '');
+  env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: home, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
+  for (const k of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_DIR', 'GIT_WORK_TREE']) delete env[k];
+});
+
+function rawGit(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, env, encoding: 'utf8' });
+}
+
+async function put(root: string, rel: string, content: string): Promise<void> {
+  await fsp.mkdir(path.dirname(path.join(root, rel)), { recursive: true });
+  await fsp.writeFile(path.join(root, rel), content);
+}
+
+const VG: VgFile = { vibegraph: '0.1.0', name: 'test ü', description: 'd', main: 'main', created: '2026-09-28T18:00:00.000Z' };
+
+function graph(description: string, extra: Partial<GraphDoc> = {}): GraphDoc {
+  return { description, nodes: [], ...extra };
+}
+
+const OUTPUT_GRAPH: GraphDoc = {
+  description: 'app',
+  nodes: [{ id: 'app', type: 'output', action: 'An app', inputs: [{ name: 'content', connection: [] }], outputs: [] }],
+};
+
+const NODE_TYPE: NodeTypeDef = { function: 'Makes noise', approach: 'WebAudio', deliverables: 'signal', preconditions: '', category: 'Sound' };
+
+/** A small project on disk (not a git repo). */
+async function project(): Promise<{ root: string; store: ProjectStore }> {
+  // nested in a private temp folder, so tests can check that nothing escapes the project
+  const root = path.join(await tmp('vg-store-parent-'), 'store proj ü');
+  await put(root, '.vg', serializeVgYaml(VG));
+  await put(root, 'graphs/main.yml', serializeGraphYaml(OUTPUT_GRAPH));
+  await put(root, 'graphs/synth/voice.yml', serializeGraphYaml(graph('voice')));
+  await put(root, 'graphs/legacy.yaml', serializeGraphYaml(graph('legacy')));
+  await put(root, 'nodes/output.yaml', serializeNodeTypeYaml({ function: 'The app', approach: '', deliverables: '', preconditions: '' }));
+  await put(root, 'nodes/audio/osc.yaml', serializeNodeTypeYaml(NODE_TYPE));
+  await put(root, 'nodes/audio/dac.yml', serializeNodeTypeYaml({ function: 'out', approach: '', deliverables: '', preconditions: '' }));
+  return { root, store: new ProjectStore(root) };
+}
+
+async function repoProject(): Promise<{ root: string; store: ProjectStore; git: Git }> {
+  const { root, store } = await project();
+  const git = new Git(root, { env });
+  await git.init();
+  await git.commitAll('initial');
+  return { root, store, git };
+}
+
+function collect(store: ProjectStore): FileChange[][] {
+  const events: FileChange[][] = [];
+  store.on('files', (changes: FileChange[]) => events.push(changes));
+  return events;
+}
+
+async function expectStoreError(p: Promise<unknown> | (() => unknown), status: number): Promise<StoreError> {
+  let err: unknown;
+  try {
+    await (typeof p === 'function' ? p() : p);
+  } catch (e) {
+    err = e;
+  }
+  expect(isStoreError(err), `expected StoreError ${status}, got ${String(err)}`).toBe(true);
+  expect((err as StoreError).status).toBe(status);
+  return err as StoreError;
+}
+
+const BAD_NAMES = ['', '../x', '/abs', 'a/../../b', 'a//b', 'with space', 'ünicode', '__proto__', 'a/', '.hidden'];
+
+describe('.vg', () => {
+  it('reads and writes the project marker', async () => {
+    const { store, root } = await project();
+    expect(await store.readVg()).toEqual(VG);
+    const events = collect(store);
+    const next = { ...VG, name: 'renamed: "x" ü', main: 'synth/voice' };
+    const res = await store.writeVg(next);
+    expect(res.changed).toBe(true);
+    expect(await store.readVg()).toEqual(next);
+    expect((await store.readVgFile()).text).toBe(await fsp.readFile(path.join(root, '.vg'), 'utf8'));
+    expect(events).toEqual([[{ kind: 'project', name: '', event: 'change' }]]);
+    expect((await store.writeVg(next)).changed).toBe(false);
+    expect(events).toHaveLength(1);
+  });
+
+  it('readVg → 404 when the project has no .vg', async () => {
+    const store = new ProjectStore(await tmp());
+    await expectStoreError(store.readVg(), 404);
+  });
+
+  it('reports yaml diagnostics of a broken .vg', async () => {
+    const { store, root } = await project();
+    await fsp.writeFile(path.join(root, '.vg'), 'name: [broken');
+    const res = await store.readVgFile();
+    expect(res.diagnostics.some((d) => d.code === 'yaml-syntax' && d.file === '.vg')).toBe(true);
+  });
+});
+
+describe('listing', () => {
+  it('lists graphs recursively with both extensions, sorted, ignoring noise', async () => {
+    const { store, root } = await project();
+    await put(root, 'graphs/.hidden.yml', 'x');
+    await put(root, 'graphs/.git/config.yml', 'x');
+    await put(root, 'graphs/.main.yml.123.abc.tmp', 'x');
+    await put(root, 'graphs/main.yml~', 'x');
+    await put(root, 'graphs/README.md', 'x');
+    await put(root, 'graphs/bad name.yml', 'x');
+    await put(root, 'graphs/ü.yml', 'x');
+    await put(root, 'graphs/A.yml', serializeGraphYaml(graph('upper')));
+    expect(await store.listGraphs()).toEqual([
+      { name: 'A', file: 'graphs/A.yml' },
+      { name: 'legacy', file: 'graphs/legacy.yaml' },
+      { name: 'main', file: 'graphs/main.yml' },
+      { name: 'synth/voice', file: 'graphs/synth/voice.yml' },
+    ]);
+  });
+
+  it('prefers .yml for graphs and .yaml for node types when both exist', async () => {
+    const { store, root } = await project();
+    await put(root, 'graphs/main.yaml', serializeGraphYaml(graph('shadow')));
+    await put(root, 'nodes/audio/osc.yml', serializeNodeTypeYaml({ ...NODE_TYPE, function: 'shadow' }));
+    expect((await store.listGraphs()).filter((e) => e.name === 'main')).toEqual([{ name: 'main', file: 'graphs/main.yml' }]);
+    expect((await store.listNodes()).filter((e) => e.name === 'audio/osc')).toEqual([{ name: 'audio/osc', file: 'nodes/audio/osc.yaml' }]);
+    expect((await store.readGraph('main'))?.graph.description).toBe('app');
+    expect((await store.readNode('audio/osc'))?.nodeType.function).toBe('Makes noise');
+  });
+
+  it('lists node types with categories on request', async () => {
+    const { store } = await project();
+    expect(await store.listNodes()).toEqual([
+      { name: 'audio/dac', file: 'nodes/audio/dac.yml' },
+      { name: 'audio/osc', file: 'nodes/audio/osc.yaml' },
+      { name: 'output', file: 'nodes/output.yaml' },
+    ]);
+    expect(await store.listNodes({ category: true })).toEqual([
+      { name: 'audio/dac', file: 'nodes/audio/dac.yml', category: 'Audio' },
+      { name: 'audio/osc', file: 'nodes/audio/osc.yaml', category: 'Sound' },
+      { name: 'output', file: 'nodes/output.yaml', category: 'Core' },
+    ]);
+  });
+
+  it('returns [] when the folders are missing', async () => {
+    const store = new ProjectStore(await tmp());
+    expect(await store.listGraphs()).toEqual([]);
+    expect(await store.listNodes()).toEqual([]);
+  });
+});
+
+describe('reading', () => {
+  it('reads a graph with text, parsed doc and yaml diagnostics', async () => {
+    const { store, root } = await project();
+    const res = await store.readGraph('main');
+    expect(res).toEqual({
+      name: 'main',
+      file: 'graphs/main.yml',
+      text: await fsp.readFile(path.join(root, 'graphs', 'main.yml'), 'utf8'),
+      graph: OUTPUT_GRAPH,
+      diagnostics: [],
+    });
+    expect((await store.readGraph('legacy'))?.file).toBe('graphs/legacy.yaml');
+  });
+
+  it('reads a node type', async () => {
+    const { store } = await project();
+    const res = await store.readNode('audio/osc');
+    expect(res?.nodeType).toEqual(NODE_TYPE);
+    expect(res?.file).toBe('nodes/audio/osc.yaml');
+    expect(res?.name).toBe('audio/osc');
+  });
+
+  it('returns best-effort data plus diagnostics for malformed YAML', async () => {
+    const { store, root } = await project();
+    await put(root, 'graphs/broken.yml', 'nodes: [');
+    const res = await store.readGraph('broken');
+    expect(res?.graph).toEqual({ description: '', nodes: [] });
+    expect(res?.diagnostics[0]).toMatchObject({ code: 'yaml-syntax', graph: 'broken', file: 'graphs/broken.yml', source: 'yaml' });
+  });
+
+  it('returns null for missing entities', async () => {
+    const { store } = await project();
+    expect(await store.readGraph('nope')).toBeNull();
+    expect(await store.readNode('nope/deeper')).toBeNull();
+  });
+
+  it.each(BAD_NAMES)('rejects invalid name %j with 400', async (name) => {
+    const { store } = await project();
+    await expectStoreError(store.readGraph(name), 400);
+    await expectStoreError(store.readNode(name), 400);
+  });
+});
+
+describe('writing', () => {
+  it('writes a graph object as canonical YAML to a new .yml (nested folders created)', async () => {
+    const { store, root } = await project();
+    const events = collect(store);
+    const res = await store.writeGraph('new/deep/g', OUTPUT_GRAPH);
+    expect(res).toMatchObject({ name: 'new/deep/g', file: 'graphs/new/deep/g.yml', created: true, changed: true });
+    const text = await fsp.readFile(path.join(root, 'graphs', 'new', 'deep', 'g.yml'), 'utf8');
+    expect(text).toBe(serializeGraphYaml(OUTPUT_GRAPH));
+    expect(res.text).toBe(text);
+    expect(parseGraphYaml(text).value).toEqual(OUTPUT_GRAPH);
+    expect(events).toEqual([[{ kind: 'graph', name: 'new/deep/g', event: 'add' }]]);
+    const again = await store.writeGraph('new/deep/g', OUTPUT_GRAPH);
+    expect(again).toMatchObject({ created: false, changed: false });
+    expect(events).toHaveLength(1);
+    await store.writeGraph('new/deep/g', graph('changed'));
+    expect(events[1]).toEqual([{ kind: 'graph', name: 'new/deep/g', event: 'change' }]);
+  });
+
+  it('keeps the existing extension', async () => {
+    const { store, root } = await project();
+    await store.writeGraph('legacy', graph('updated'));
+    expect(fs.existsSync(path.join(root, 'graphs', 'legacy.yml'))).toBe(false);
+    expect(parseGraphYaml(await fsp.readFile(path.join(root, 'graphs', 'legacy.yaml'), 'utf8')).value.description).toBe('updated');
+    await store.writeNode('audio/dac', NODE_TYPE);
+    expect(fs.existsSync(path.join(root, 'nodes', 'audio', 'dac.yaml'))).toBe(false);
+  });
+
+  it('writes node types as .yaml', async () => {
+    const { store, root } = await project();
+    const res = await store.writeNode('fx/delay', NODE_TYPE);
+    expect(res.file).toBe('nodes/fx/delay.yaml');
+    expect(parseNodeTypeYaml(await fsp.readFile(path.join(root, 'nodes', 'fx', 'delay.yaml'), 'utf8')).value).toEqual(NODE_TYPE);
+  });
+
+  it('writes valid YAML text verbatim (comments kept)', async () => {
+    const { store, root } = await project();
+    const text = '# my comment ü\ndescription: hand written\nnodes: []\n';
+    await store.writeGraph('hand', text);
+    expect(await fsp.readFile(path.join(root, 'graphs', 'hand.yml'), 'utf8')).toBe(text);
+    const nodeText = 'Function: capitalised key works\n';
+    await store.writeNode('hand', nodeText);
+    expect(await fsp.readFile(path.join(root, 'nodes', 'hand.yaml'), 'utf8')).toBe(nodeText);
+  });
+
+  it.each([
+    ['nodes: [', 'yaml-syntax'],
+    ['- a\n- b\n', 'yaml-not-a-mapping'],
+    ['description: x\nnodes: 5\n', 'yaml-invalid-nodes'],
+  ])('rejects graph text %j with 400 and leaves the file alone', async (text, code) => {
+    const { store, root } = await project();
+    const before = await fsp.readFile(path.join(root, 'graphs', 'main.yml'), 'utf8');
+    const err = await expectStoreError(store.writeGraph('main', text), 400);
+    expect(err.message).toContain(code);
+    expect(err.hint).toBeTruthy();
+    expect(await fsp.readFile(path.join(root, 'graphs', 'main.yml'), 'utf8')).toBe(before);
+  });
+
+  it('rejects broken node type text', async () => {
+    const { store } = await project();
+    await expectStoreError(store.writeNode('x', 'function: ['), 400);
+  });
+
+  it.each([null, 42, [], true])('rejects non-document input %j', async (input) => {
+    const { store } = await project();
+    await expectStoreError(store.writeGraph('x', input as unknown as GraphDoc), 400);
+    await expectStoreError(store.writeNode('x', input as unknown as NodeTypeDef), 400);
+  });
+
+  it.each(BAD_NAMES)('rejects invalid name %j without writing anything', async (name) => {
+    const { store, root } = await project();
+    const parent = path.dirname(root);
+    await expectStoreError(store.writeGraph(name, graph('x')), 400);
+    await expectStoreError(store.writeNode(name, NODE_TYPE), 400);
+    expect(await fsp.readdir(parent)).toEqual([path.basename(root)]);
+    expect(fs.existsSync(path.join(root, 'x.yml'))).toBe(false);
+  });
+
+  it('coerces sloppy JSON graphs instead of crashing', async () => {
+    const { store } = await project();
+    await store.writeGraph('sloppy', { description: 5, nodes: [{ id: 'a', type: 'x', action: 1, inputs: [{ name: 'i', connection: 'b.o' }] }] } as unknown as GraphDoc);
+    const res = await store.readGraph('sloppy');
+    expect(res?.graph.description).toBe('5');
+    expect(res?.graph.nodes[0].inputs[0].connection).toEqual(['b.o']);
+  });
+
+  it('a folder occupying the file path → 409 with a hint (not a raw EISDIR)', async () => {
+    const { store, root } = await project();
+    await fsp.mkdir(path.join(root, 'graphs', 'odd.yml', 'inner'), { recursive: true });
+    const err = await expectStoreError(store.writeGraph('odd', graph('x')), 409);
+    expect(err.message).toContain('graphs/odd.yml');
+    expect(err.hint).toBeTruthy();
+    await fsp.mkdir(path.join(root, 'nodes', 'odd.yaml'));
+    await expectStoreError(store.writeNode('odd', NODE_TYPE), 409);
+  });
+
+  it('handles concurrent writes of different graphs into the same new folder', async () => {
+    const { store } = await project();
+    await Promise.all(Array.from({ length: 20 }, (_, i) => store.writeGraph(`batch/g${i}`, graph(`g${i}`))));
+    const names = (await store.listGraphs()).map((e) => e.name).filter((n) => n.startsWith('batch/'));
+    expect(names).toHaveLength(20);
+  });
+
+  it('records its own writes for echo suppression', async () => {
+    const { store, root } = await project();
+    const res = await store.writeGraph('echo', graph('e'));
+    expect(store.isOwnWrite(path.join(root, 'graphs', 'echo.yml'), res.text)).toBe(true);
+    expect(store.isOwnWrite(path.join(root, 'graphs', 'echo.yml'), 'other content')).toBe(false);
+  });
+});
+
+describe('deleting', () => {
+  it('deletes both extensions, prunes empty folders up to graphs/, emits unlink', async () => {
+    const { store, root } = await project();
+    await put(root, 'graphs/a/b/c.yml', 'description: x\n');
+    await put(root, 'graphs/a/b/c.yaml', 'description: y\n');
+    await put(root, 'graphs/a/keep.yml', 'description: k\n');
+    const events = collect(store);
+    expect(await store.deleteGraph('a/b/c')).toEqual(['graphs/a/b/c.yml', 'graphs/a/b/c.yaml']);
+    expect(fs.existsSync(path.join(root, 'graphs', 'a', 'b'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'graphs', 'a', 'keep.yml'))).toBe(true);
+    expect(events).toEqual([[{ kind: 'graph', name: 'a/b/c', event: 'unlink' }]]);
+    expect(store.isOwnWrite(path.join(root, 'graphs', 'a', 'b', 'c.yml'), null)).toBe(true);
+  });
+
+  it('never removes graphs/ or nodes/ themselves', async () => {
+    const { store, root } = await project();
+    for (const g of await store.listGraphs()) await store.deleteGraph(g.name);
+    for (const n of await store.listNodes()) await store.deleteNode(n.name);
+    expect(fs.existsSync(path.join(root, 'graphs'))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'nodes'))).toBe(true);
+    expect(await store.listGraphs()).toEqual([]);
+  });
+
+  it('returns [] for missing entities and 400 for invalid names', async () => {
+    const { store } = await project();
+    const events = collect(store);
+    expect(await store.deleteGraph('nope')).toEqual([]);
+    expect(await store.deleteNode('nope')).toEqual([]);
+    expect(events).toEqual([]);
+    for (const name of BAD_NAMES) await expectStoreError(store.deleteGraph(name), 400);
+  });
+});
+
+describe('echo suppression bookkeeping', () => {
+  it('matches the same content within the window only', () => {
+    let now = 1000;
+    const store = new ProjectStore('/tmp/x', { clock: () => now, echoWindowMs: 2000 });
+    store.recordOwnWrite('/tmp/x/graphs/a.yml', 'abc');
+    expect(store.isOwnWrite('/tmp/x/graphs/a.yml', 'abc')).toBe(true);
+    expect(store.isOwnWrite('/tmp/x/graphs/../graphs/a.yml', Buffer.from('abc'))).toBe(true);
+    expect(store.isOwnWrite('/tmp/x/graphs/a.yml', 'abcd')).toBe(false);
+    expect(store.isOwnWrite('/tmp/x/graphs/a.yml', null)).toBe(false);
+    expect(store.isOwnWrite('/tmp/x/graphs/b.yml', 'abc')).toBe(false);
+    now += 2000;
+    expect(store.isOwnWrite('/tmp/x/graphs/a.yml', 'abc')).toBe(true);
+    now += 1;
+    expect(store.isOwnWrite('/tmp/x/graphs/a.yml', 'abc')).toBe(false);
+  });
+
+  it('tracks deletions and the latest write per path', () => {
+    const now = 0;
+    const store = new ProjectStore('/tmp/x', { clock: () => now });
+    store.recordOwnWrite('/tmp/x/a', 'one');
+    store.recordOwnWrite('/tmp/x/a', 'two');
+    expect(store.isOwnWrite('/tmp/x/a', 'two')).toBe(true);
+    expect(store.isOwnWrite('/tmp/x/a', 'one')).toBe(false);
+    store.recordOwnWrite('/tmp/x/a', null);
+    expect(store.isOwnWrite('/tmp/x/a', null)).toBe(true);
+  });
+});
+
+describe('loadContext / loadAll / validate', () => {
+  it('loads every graph and node type plus the main graph name', async () => {
+    const { store } = await project();
+    const { ctx, diagnostics } = await store.loadContext();
+    expect(Object.keys(ctx.graphs).sort()).toEqual(['legacy', 'main', 'synth/voice']);
+    expect(Object.keys(ctx.nodeTypes).sort()).toEqual(['audio/dac', 'audio/osc', 'output']);
+    expect(ctx.main).toBe('main');
+    expect(ctx.graphs.main).toEqual(OUTPUT_GRAPH);
+    expect(diagnostics).toEqual([]);
+  });
+
+  it('reports yaml problems and ignored files as diagnostics', async () => {
+    const { store, root } = await project();
+    await put(root, 'graphs/broken.yml', 'nodes: [');
+    await put(root, 'graphs/bad name.yml', 'description: x\n');
+    await put(root, 'graphs/main.yaml', 'description: shadow\n');
+    await put(root, 'nodes/broken.yaml', 'function: [');
+    const { ctx, diagnostics } = await store.loadContext();
+    expect(ctx.graphs.broken).toEqual({ description: '', nodes: [] });
+    const codes = diagnostics.map((d) => `${d.source}:${d.code}:${d.file}`);
+    expect(codes).toContain('yaml:yaml-syntax:graphs/broken.yml');
+    expect(codes).toContain('yaml:yaml-syntax:nodes/broken.yaml');
+    expect(codes).toContain('server:invalid-file-name:graphs/bad name.yml');
+    expect(codes).toContain('server:duplicate-file:graphs/main.yaml');
+    for (const d of diagnostics.filter((x) => x.source === 'server')) {
+      expect(d.id).toBe(`server:${d.code}:${d.file}`);
+      expect(d.severity).toBe('warning');
+      expect(d.message.length).toBeGreaterThan(10);
+    }
+  });
+
+  it('works without .vg (error diagnostic, no main)', async () => {
+    const { store, root } = await project();
+    await fsp.rm(path.join(root, '.vg'));
+    const { ctx, diagnostics } = await store.loadContext();
+    expect(ctx.main).toBeUndefined();
+    expect(diagnostics.map((d) => d.code)).toContain('missing-vg');
+    const all = await store.loadAll();
+    expect(all.vg.main).toBe('main');
+    expect(all.vg.name).toBe(path.basename(root));
+  });
+
+  it('loadAll returns vg + text/parsed/diagnostics for every file', async () => {
+    const { store, root } = await project();
+    const all = await store.loadAll();
+    expect(all.vg).toEqual(VG);
+    expect(Object.keys(all.graphs).sort()).toEqual(['legacy', 'main', 'synth/voice']);
+    expect(all.graphs.main).toEqual({ file: 'graphs/main.yml', text: await fsp.readFile(path.join(root, 'graphs', 'main.yml'), 'utf8'), graph: OUTPUT_GRAPH, diagnostics: [] });
+    expect(all.nodes['audio/osc'].nodeType).toEqual(NODE_TYPE);
+    expect(all.nodes['audio/dac'].file).toBe('nodes/audio/dac.yml');
+  });
+
+  it('validate() combines yaml, server and validator diagnostics; validate(graph) narrows them', async () => {
+    const { store, root } = await project();
+    await store.writeGraph('main', {
+      description: 'uses voice',
+      nodes: [
+        ...OUTPUT_GRAPH.nodes,
+        { id: 'v', type: 'subgraph', graph: 'synth/voice', action: 'x', inputs: [], outputs: [] },
+        { id: 'o', type: 'audio/osc', action: '', inputs: [], outputs: [] },
+      ],
+    });
+    await store.writeGraph('synth/voice', { description: 'v', nodes: [{ id: 'u', type: 'unknown/type', action: 'x', inputs: [], outputs: [] }] });
+    await store.writeGraph('legacy', { description: 'l', nodes: [{ id: 'z', type: 'also/unknown', action: 'x', inputs: [], outputs: [] }] });
+    await put(root, 'nodes/audio/osc.yaml', 'function: [');
+    const all = await store.validate();
+    expect(all.some((d) => d.code === 'unknown-type' && d.graph === 'legacy')).toBe(true);
+    const main = await store.validate('main');
+    expect(main.some((d) => d.code === 'unknown-type' && d.graph === 'synth/voice')).toBe(true); // dependency
+    expect(main.some((d) => d.code === 'yaml-syntax' && d.nodeType === 'audio/osc')).toBe(true); // used type
+    expect(main.some((d) => d.graph === 'legacy')).toBe(false);
+  });
+
+  it('validate(graph): invalid name → 400, unknown graph → 404 (with the existing graphs as hint)', async () => {
+    const { store } = await project();
+    for (const name of BAD_NAMES) await expectStoreError(store.validate(name), 400);
+    const err = await expectStoreError(store.validate('nope'), 404);
+    expect(err.hint).toContain('main');
+  });
+
+  it('server diagnostics name their graph / node type, so validate(graph) drops unrelated ones', async () => {
+    const { store, root } = await project();
+    await put(root, 'graphs/legacy.yml', serializeGraphYaml(graph('legacy twin'))); // legacy.yaml is now the duplicate
+    await put(root, 'nodes/output.yml', 'function: twin\n');
+    const { diagnostics } = await store.loadContext();
+    expect(diagnostics.find((d) => d.code === 'duplicate-file' && d.file === 'graphs/legacy.yaml')).toMatchObject({ graph: 'legacy' });
+    expect(diagnostics.find((d) => d.code === 'duplicate-file' && d.file === 'nodes/output.yml')).toMatchObject({ nodeType: 'output' });
+    const main = await store.validate('main');
+    expect(main.some((d) => d.code === 'duplicate-file' && d.graph === 'legacy')).toBe(false); // unrelated graph
+    expect(main.some((d) => d.code === 'duplicate-file' && d.nodeType === 'output')).toBe(true); // used by main
+  });
+
+  it('diagnosticsForGraph keeps project-level diagnostics and survives subgraph cycles', () => {
+    const ctx = {
+      graphs: {
+        a: { description: '', nodes: [{ id: 's', type: 'subgraph', graph: 'b', action: '', inputs: [], outputs: [] }] },
+        b: { description: '', nodes: [{ id: 's', type: 'subgraph', graph: 'a', action: '', inputs: [], outputs: [] }] },
+        c: { description: '', nodes: [] },
+      },
+      nodeTypes: {},
+    };
+    const diags = [
+      { id: '1', severity: 'error' as const, code: 'x', message: 'm', source: 'validator' as const, graph: 'b' },
+      { id: '2', severity: 'error' as const, code: 'x', message: 'm', source: 'validator' as const, graph: 'c' },
+      { id: '3', severity: 'error' as const, code: 'x', message: 'm', source: 'server' as const, file: '.vg' },
+    ];
+    expect(diagnosticsForGraph(diags, ctx, 'a').map((d) => d.id)).toEqual(['1', '3']);
+  });
+
+  it('reads the seeded real template without yaml problems', async () => {
+    const root = path.join(await tmp(), 'seeded');
+    await initProject(root, { git: { env } });
+    const store = new ProjectStore(root);
+    const { ctx, diagnostics } = await store.loadContext();
+    expect(diagnostics).toEqual([]);
+    expect(ctx.main).toBe('main');
+    expect(ctx.graphs.main).toBeDefined();
+    expect(Object.keys(ctx.nodeTypes)).toContain('output');
+    const errors = (await store.validate()).filter((d) => d.severity === 'error');
+    expect(errors).toEqual([]);
+  });
+});
+
+describe('saveMessage', () => {
+  it('summarizes the request per spec §5.4', () => {
+    expect(saveMessage({ graphs: { 'synth/voice': graph(''), main: graph('') }, nodes: { 'ui/slider': NODE_TYPE } })).toBe('Save: graphs main, synth/voice; nodes ui/slider');
+    expect(saveMessage({ deleted: { graphs: ['old'], nodes: ['x/y'] }, vg: VG })).toBe('Save: deleted graphs old; deleted nodes x/y; project settings');
+    expect(saveMessage({})).toBe('Save');
+    expect(saveMessage({ message: '  custom ü  ' })).toBe('custom ü');
+    expect(saveMessage({ message: '   ', graphs: { a: graph('') } })).toBe('Save: graphs a');
+  });
+
+  it('does not claim deletions that save skips (a name that is also written)', () => {
+    expect(saveMessage({ graphs: { a: graph('') }, deleted: { graphs: ['a', 'b'] } })).toBe('Save: graphs a; deleted graphs b');
+    expect(saveMessage({ nodes: { x: NODE_TYPE }, deleted: { nodes: ['x'] } })).toBe('Save: nodes x');
+  });
+
+  it('truncates long lists', () => {
+    const graphs = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`g${String(i).padStart(2, '0')}`, graph('')]));
+    expect(saveMessage({ graphs })).toBe('Save: graphs g00, g01, g02, g03, g04, g05, g06, g07 (+4 more)');
+  });
+});
+
+describe('save', () => {
+  it('writes, deletes, commits with the default message and reports files', async () => {
+    const { store, root, git } = await repoProject();
+    const saved: SaveResponse[] = [];
+    store.on('saved', (res: SaveResponse) => saved.push(res));
+    const filesEvents = collect(store);
+    const res = await store.save(
+      {
+        graphs: { main: graph('new main'), 'fresh/one': graph('fresh') },
+        nodes: { 'audio/osc': { ...NODE_TYPE, function: 'changed' } },
+        deleted: { graphs: ['legacy'], nodes: ['audio/dac'] },
+        vg: { ...VG, description: 'changed' },
+      },
+      git,
+    );
+    expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(res.message).toBe('Save: graphs fresh/one, main; nodes audio/osc; deleted graphs legacy; deleted nodes audio/dac; project settings');
+    expect(res.written.sort()).toEqual(['.vg', 'graphs/fresh/one.yml', 'graphs/main.yml', 'nodes/audio/osc.yaml']);
+    expect(res.deleted.sort()).toEqual(['graphs/legacy.yaml', 'nodes/audio/dac.yml']);
+    expect(rawGit(root, 'log', '-1', '--format=%s').trim()).toBe(res.message);
+    expect(rawGit(root, 'status', '--porcelain')).toBe('');
+    expect((await store.readGraph('main'))?.graph.description).toBe('new main');
+    expect(await store.readGraph('legacy')).toBeNull();
+    expect((await store.readVg()).description).toBe('changed');
+    expect(saved).toEqual([res]);
+    expect(filesEvents).toEqual([]); // saves are announced via 'saved', not 'files'
+  });
+
+  it('returns commit null and writes nothing when nothing changed', async () => {
+    const { store, git, root } = await repoProject();
+    const before = fs.statSync(path.join(root, 'graphs', 'main.yml')).mtimeMs;
+    const res = await store.save({ graphs: { main: OUTPUT_GRAPH } }, git);
+    expect(res).toEqual({ commit: null, message: 'Save: graphs main', written: [], deleted: [] });
+    expect(fs.statSync(path.join(root, 'graphs', 'main.yml')).mtimeMs).toBe(before);
+  });
+
+  it('commits external changes too (git add -A) and uses a custom message', async () => {
+    const { store, git, root } = await repoProject();
+    await put(root, 'agents/notes/idea.md', 'agent wrote this');
+    const res = await store.save({ message: 'my message ü\n\nbody' }, git);
+    expect(res.commit).not.toBeNull();
+    expect((await git.log(1))[0].message).toBe('my message ü\n\nbody');
+    expect(rawGit(root, 'show', '--name-only', '--format=', 'HEAD').trim()).toBe('agents/notes/idea.md');
+  });
+
+  it('validates everything before writing anything', async () => {
+    const { store, git, root } = await repoProject();
+    const before = await fsp.readFile(path.join(root, 'graphs', 'main.yml'), 'utf8');
+    for (const req of [
+      { graphs: { main: graph('x'), '../evil': graph('y') } },
+      { graphs: { main: graph('x') }, nodes: { 'bad name': NODE_TYPE } },
+      { graphs: { main: graph('x') }, deleted: { graphs: ['/abs'] } },
+      { graphs: { main: graph('x') }, deleted: { nodes: [42 as unknown as string] } },
+      { graphs: [] as unknown as Record<string, GraphDoc> },
+      { graphs: { main: null as unknown as GraphDoc } },
+      { deleted: { graphs: 'main' as unknown as string[] } },
+      { vg: 'x' as unknown as VgFile },
+    ]) {
+      await expectStoreError(store.save(req, git), 400);
+    }
+    expect(await fsp.readFile(path.join(root, 'graphs', 'main.yml'), 'utf8')).toBe(before);
+    expect(fs.existsSync(path.join(path.dirname(root), 'evil.yml')) || fs.existsSync(path.join(root, 'evil.yml'))).toBe(false);
+    expect(rawGit(root, 'rev-list', '--count', 'HEAD').trim()).toBe('1');
+  });
+
+  it('a folder in the way of a written file → 409 before anything is written or deleted', async () => {
+    const { store, git, root } = await repoProject();
+    await fsp.mkdir(path.join(root, 'graphs', 'blocked.yml', 'x'), { recursive: true });
+    const before = await fsp.readFile(path.join(root, 'graphs', 'main.yml'), 'utf8');
+    await expectStoreError(store.save({ graphs: { main: graph('changed'), blocked: graph('b') }, deleted: { graphs: ['legacy'] } }, git), 409);
+    expect(await fsp.readFile(path.join(root, 'graphs', 'main.yml'), 'utf8')).toBe(before);
+    expect(fs.existsSync(path.join(root, 'graphs', 'legacy.yaml'))).toBe(true);
+  });
+
+  it('a name both written and deleted is written (keeps its extension)', async () => {
+    const { store, git, root } = await repoProject();
+    const res = await store.save({ graphs: { legacy: graph('recreated') }, deleted: { graphs: ['legacy'] } }, git);
+    expect(res.deleted).toEqual([]);
+    expect(res.written).toEqual(['graphs/legacy.yaml']);
+    expect(parseGraphYaml(await fsp.readFile(path.join(root, 'graphs', 'legacy.yaml'), 'utf8')).value.description).toBe('recreated');
+  });
+
+  it('deleting a missing entity is not an error', async () => {
+    const { store, git } = await repoProject();
+    const res = await store.save({ deleted: { graphs: ['never-existed'] } }, git);
+    expect(res).toMatchObject({ commit: null, deleted: [] });
+  });
+
+  it('serializes concurrent saves so each commit holds exactly its own files', async () => {
+    const { store, git, root } = await repoProject();
+    const results = await Promise.all(Array.from({ length: 8 }, (_, i) => store.save({ graphs: { [`c/g${i}`]: graph(`g${i}`) } }, git)));
+    for (const [i, res] of results.entries()) {
+      expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
+      expect(res.message).toBe(`Save: graphs c/g${i}`);
+      expect(rawGit(root, 'show', '--name-only', '--format=', res.commit!).trim()).toBe(`graphs/c/g${i}.yml`);
+    }
+    expect(new Set(results.map((r) => r.commit)).size).toBe(8);
+  });
+
+  it('explains a project folder that the enclosing repository ignores', async () => {
+    const parent = await tmp('vg-store-ign-');
+    rawGit(parent, 'init', '-q');
+    await put(parent, '.gitignore', '*\n!.gitignore\n');
+    const root = path.join(parent, 'proj');
+    await put(root, 'graphs/main.yml', serializeGraphYaml(graph('m')));
+    const store = new ProjectStore(root);
+    const err = await expectStoreError(store.save({ graphs: { main: graph('x') } }, new Git(root, { env })), 500);
+    expect(err.hint).toMatch(/ignored/);
+    expect(err.hint).toMatch(/git init/);
+  });
+
+  it('surfaces git failures as StoreError 500 after writing the files', async () => {
+    const { store, root } = await project(); // not a repository
+    const err = await expectStoreError(store.save({ graphs: { main: graph('x') } }, new Git(root, { env })), 500);
+    expect(err.hint).toBeTruthy();
+    expect((await store.readGraph('main'))?.graph.description).toBe('x');
+  });
+});

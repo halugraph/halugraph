@@ -1,0 +1,31 @@
+description: Parses JSON and extracts a value by path
+category: Data
+color: "#26a69a"
+icon: code
+function: |
+  Reads structured data: parses JSON text (or takes an object) and picks out the part you need —
+  `items[0].name`, `weather.temperature`.
+approach: |
+  - `input`: a JSON string (parsed with `JSON.parse`) or an already parsed object/array.
+  - `path`: dot/bracket path (`a.b[2].c`, `items.0.name`) or a JSON pointer (`/a/b/2`); empty = the
+    whole value. Default path from the action ("the list of track titles" → map over items).
+  The action may ask for a transformation (map, filter, sort, pick fields) — implement it in plain JS.
+  Re-evaluate on every `input` or `path` change. Parse errors or missing paths: keep the last good
+  output, report once with `ctx.error` (not on every keystroke from a text input).
+deliverables: |
+  - `value`: the extracted/transformed value, emitted on every successful evaluation (and not at all
+    while the input is invalid).
+  - Done when the value matches the path/transformation for valid input and bad input never crashes
+    the app.
+preconditions: |
+  - `input` must be wired (data/fetch `response`, data/file `content`, text-input `text`) — error
+    otherwise.
+  - `path` must be a string when wired.
+inputs:
+  - name: input
+    description: JSON text or a parsed object/array
+  - name: path
+    description: Path like "items[0].name" or "/items/0/name" (empty = whole value)
+outputs:
+  - name: value
+    description: The value found at the path

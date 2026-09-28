@@ -1,0 +1,43 @@
+description: An on-screen piano keyboard (also playable with the computer keyboard)
+category: UI
+color: "#42a5f5"
+icon: piano
+function: |
+  A playable piano keyboard for synths: clicking/tapping keys or pressing computer keys produces MIDI
+  note numbers with velocity and a gate (key held).
+approach: |
+  A `<div class="vg-keyboard">` with white keys (`vg-keyboard__key`) and absolutely positioned black
+  keys (`vg-keyboard__key--black`), two octaves by default (C3–B4, notes 48–71; `octave` shifts the
+  range: note = 12 * (octave + 1) + semitone, default octave 3).
+  - Pointer events with capture; sliding across keys glides from note to note. Mark the active key
+    with `data-active="true"`.
+  - Computer keyboard: the common tracker layout `a w s e d f t g y h u j k` = C…C (next octave),
+    `z`/`x` = octave down/up. Ignore key repeats and keys typed into text fields.
+  - On note on: emit `note` (MIDI number) and `velocity` (0..1; 0.8 default, or from pointer pressure /
+    vertical position on the key), then `gate` true. On note off: `gate` false. Monophonic by default
+    (last-note priority: releasing a key returns to a still-held one); polyphony only when the action
+    asks for it.
+deliverables: |
+  - `element`: the keyboard, emitted once at creation, responsive (fits 360 px wide by showing fewer
+    keys).
+  - `note`: integer MIDI note (0–127), emitted before the matching `gate` true.
+  - `velocity`: number 0..1 per note on.
+  - `gate`: boolean, true while a key is held, false on release (emit false once at creation).
+preconditions: |
+  - `element` must be wired into the page for mouse/touch play (warning when unwired; the computer
+    keyboard still works).
+  - Oscillators need Hz, not note numbers: convert with `mtof` (vg-runtime.js) in the receiving node
+    or through a math/math node — note the choice in plan.md.
+  - `gate` is what envelopes need; `note` alone never stops a sound.
+inputs:
+  - name: octave
+    description: Lowest octave shown (number, default 3 → C3 = MIDI 48)
+outputs:
+  - name: element
+    description: The keyboard DOM element
+  - name: note
+    description: MIDI note number of the key pressed
+  - name: velocity
+    description: Strike velocity 0..1
+  - name: gate
+    description: Boolean, true while a key is held

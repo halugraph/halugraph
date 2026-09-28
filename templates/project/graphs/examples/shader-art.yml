@@ -1,0 +1,68 @@
+description: Generative shader art that swirls around the mouse
+nodes:
+  - id: about
+    type: comment
+    action: |
+      Shader art — clock → shader.time animates it; mouse x and y arrive on shader.params as u_param0 and u_param1 (in wire order). The App's action makes the canvas full-screen.
+    position: { x: 40, y: 40 }
+    size: { width: 480, height: 140 }
+    inputs: []
+    outputs: []
+  - id: clock
+    type: time/clock
+    action: Seconds since start; drives the animation
+    position: { x: 40, y: 220 }
+    inputs:
+      - name: running
+        connection: ""
+    outputs:
+      - name: time
+        connection: shader.time
+      - name: delta
+        connection: ""
+      - name: frame
+        connection: ""
+  - id: mouse
+    type: input/mouse
+    action: Mouse or finger position over the whole page (0..1)
+    position: { x: 40, y: 440 }
+    inputs: []
+    outputs:
+      - name: x
+        connection: shader.params
+      - name: "y"
+        connection: shader.params
+      - name: down
+        connection: ""
+  - id: shader
+    type: graphics/shader
+    action: Psychedelic liquid plasma in deep purples and electric cyan that slowly swirls; the swirl centre follows the mouse (u_param0 = mouse x, u_param1 = mouse y, flip y for GLSL); subtle film grain
+    position: { x: 300, y: 300 }
+    inputs:
+      - name: time
+        connection: clock.time
+      - name: resolution
+        connection: ""
+      - name: texture
+        connection: ""
+      - name: params
+        connection:
+          - mouse.x
+          - mouse.y
+    outputs:
+      - name: texture
+        connection: ""
+      - name: element
+        connection: app.content
+  - id: app
+    type: output
+    action: "Full-screen generative artwork titled “Shader art”: the shader fills the whole window, no margins, no scrollbars"
+    position: { x: 560, y: 300 }
+    inputs:
+      - name: content
+        connection: shader.element
+      - name: title
+        connection: ""
+      - name: style
+        connection: ""
+    outputs: []

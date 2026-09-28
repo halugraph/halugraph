@@ -1,0 +1,78 @@
+/**
+ * Workbench layout persistence in localStorage (`vibegraph.layout.v1`). Anything unreadable,
+ * structurally invalid or referencing unknown components falls back to the default layout.
+ */
+import type { DockviewApi, SerializedDockview } from 'dockview-react';
+import { KNOWN_COMPONENTS, isPanelId, parseEditorId } from './panelIds';
+import { buildDefaultLayout } from './placement';
+
+export const LAYOUT_STORAGE_KEY = 'vibegraph.layout.v1';
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Structural check of a serialized layout + every panel maps to a known component matching its id. */
+export function isValidLayout(value: unknown): value is SerializedDockview {
+  if (!isObject(value) || !isObject(value.grid) || !isObject(value.panels)) return false;
+  const grid = value.grid;
+  if (!isObject(grid.root) || typeof grid.orientation !== 'string') return false;
+  const panels = Object.entries(value.panels);
+  if (panels.length === 0) return false;
+  for (const [id, state] of panels) {
+    if (!isObject(state) || state.id !== id) return false;
+    const component = state.contentComponent;
+    if (typeof component !== 'string' || !KNOWN_COMPONENTS.has(component)) return false;
+    const editor = parseEditorId(id);
+    if (editor ? editor.kind !== component : !(isPanelId(id) && component === id)) return false;
+  }
+  return true;
+}
+
+/** Read the saved layout (null when missing, unreadable or invalid). */
+export function readLayout(): SerializedDockview | null {
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isValidLayout(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLayout(layout: SerializedDockview): void {
+  try {
+    localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(layout));
+  } catch {
+    // storage full / unavailable: the layout just isn't remembered
+  }
+}
+
+export function clearLayout(): void {
+  try {
+    localStorage.removeItem(LAYOUT_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/** Restore the saved layout into `api`, or build the default one. */
+export function restoreLayout(api: DockviewApi): 'restored' | 'default' {
+  const saved = readLayout();
+  if (saved) {
+    try {
+      api.fromJSON(saved);
+      if (api.panels.length > 0) return 'restored';
+    } catch (e) {
+      console.warn('vibegraph: saved layout could not be restored; using the default layout', e);
+    }
+    clearLayout();
+  }
+  api.clear();
+  buildDefaultLayout(api);
+  return 'default';
+}

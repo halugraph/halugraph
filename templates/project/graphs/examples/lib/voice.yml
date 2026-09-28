@@ -1,0 +1,78 @@
+description: One synth voice (oscillator + envelope + VCA) — inputs frequency and gate, output signal
+nodes:
+  - id: about
+    type: comment
+    action: |
+      A reusable voice. graph-input nodes define this graph's inputs (frequency, gate); the graph-output defines its output (signal). Used twice by examples/poly-synth. No App node here: a subgraph is a part, not an app.
+    position: { x: 40, y: 40 }
+    size: { width: 480, height: 150 }
+    inputs: []
+    outputs: []
+  - id: frequency_in
+    type: graph-input
+    action: Pitch of the voice in Hz
+    position: { x: 40, y: 240 }
+    inputs: []
+    outputs:
+      - name: frequency
+        connection: osc.frequency
+  - id: gate_in
+    type: graph-input
+    action: Note on/off (true while a key is held)
+    position: { x: 40, y: 440 }
+    inputs: []
+    outputs:
+      - name: gate
+        connection: env.gate
+  - id: osc
+    type: audio/oscillator
+    action: Triangle wave, soft and round
+    position: { x: 300, y: 220 }
+    inputs:
+      - name: frequency
+        connection: frequency_in.frequency
+      - name: type
+        connection: ""
+      - name: detune
+        connection: ""
+    outputs:
+      - name: signal
+        connection: vca.signal
+  - id: env
+    type: audio/envelope
+    action: "Soft envelope: 0.05 s attack, 0.3 s decay, sustain 0.6, 0.8 s release"
+    position: { x: 300, y: 420 }
+    inputs:
+      - name: gate
+        connection: gate_in.gate
+      - name: attack
+        connection: ""
+      - name: decay
+        connection: ""
+      - name: sustain
+        connection: ""
+      - name: release
+        connection: ""
+    outputs:
+      - name: envelope
+        connection: vca.gain
+  - id: vca
+    type: audio/gain
+    action: VCA controlled by the envelope
+    position: { x: 560, y: 300 }
+    inputs:
+      - name: signal
+        connection: osc.signal
+      - name: gain
+        connection: env.envelope
+    outputs:
+      - name: signal
+        connection: signal_out.signal
+  - id: signal_out
+    type: graph-output
+    action: The voice's audio output
+    position: { x: 820, y: 300 }
+    inputs:
+      - name: signal
+        connection: vca.signal
+    outputs: []

@@ -1,0 +1,707 @@
+/**
+ * The vibegraph HTTP API (spec §5.4), previews and the UI, as one Express app. The same app is served over
+ * TCP (browser, tests) and the unix socket (python agent client); see server.ts.
+ *
+ * Layers, in order: security guard (§5.3: Host / Origin / JSON content type) → JSON body parser (10 MB)
+ * → agent presence (`x-vibegraph-client: agent` → bridge.touch()) → `/api/*` routes → `/preview/<id>/`
+ * static builds → the UI build (SPA fallback) or a "UI not built" page → JSON 404 → error handler.
+ *
+ * Errors: StoreError → its status with `{ error, hint }`; body-parser errors → 400 / 413 / 415; anything
+ * else → 500 `{ error, hint }` (and logged). Validation lives in the core modules (store, compiles,
+ * bridge) wherever possible; this file maps requests onto them and adds the cross-module behaviour:
+ * compile events + the `compile` status + compile notifications (§5.6), long-poll plumbing (§6.2, §6.3).
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import express, { type ErrorRequestHandler, type Express, type Request, type RequestHandler, type Response } from 'express';
+import { AGENT_CLIENT_HEADER, AGENT_CLIENT_VALUE, type DialogRequest, type SaveRequest, type StatusRequest } from '../shared/api';
+import { isValidEntityName } from '../shared/names';
+import { resolveProjectGraph } from '../shared/resolve';
+import type { CompileRecord, DiagnosticInput, GraphDoc, MessageEvent, ProjectContext, ProjectInfo } from '../shared/types';
+import { getOwn } from '../shared/util';
+import type { AgentBridge } from './bridge';
+import { type CompileManager, previewPath } from './compiles';
+import type { Git } from './git';
+import { cancelInstructions, compileInstructions, helloInstructions, messageInstructions, shellQuote } from './instructions';
+import { BUILDS_DIR, LATEST_BUILD, StoreError, assertEntityName, entityFile, isStoreError } from './paths';
+import { BODY_LIMIT_BYTES, jsonBody, securityGuard, type SecurityOptions } from './security';
+import { HeadTracker, buildServerState } from './state';
+import type { ProjectStore } from './store';
+import { isCompileId } from './timestamp';
+
+/** Default long-poll of `wait` in seconds (spec §6.1). */
+export const DEFAULT_WAIT_SECONDS = 540;
+/** Upper clamp of every long-poll in seconds (api.ts WaitRequest / DialogRequest). */
+export const MAX_WAIT_SECONDS = 3600;
+export const DEFAULT_HISTORY_LIMIT = 50;
+export const MAX_HISTORY_LIMIT = 1000;
+/** Key of the status that mirrors the compile pipeline. */
+export const COMPILE_STATUS_KEY = 'compile';
+export const WAITING_FOR_AGENT = 'Waiting for agent…';
+
+export interface AppContext {
+  /** Absolute project root. */
+  root: string;
+  store: ProjectStore;
+  git: Git;
+  compiles: CompileManager;
+  bridge: AgentBridge;
+  /** Current ProjectInfo (called per request: `.vg` and the URL may change). */
+  info: () => ProjectInfo;
+  /** Built UI (`dist/ui`), or null → "UI not built" page. */
+  uiDir: string | null;
+  /** Called after `POST /api/shutdown` has been answered. */
+  onShutdown: () => void;
+  /** Short HEAD cache (created from `git` when omitted). */
+  head?: HeadTracker;
+  /** Host / Origin rules; defaults: host 127.0.0.1, port unknown (any port of an allowed host). */
+  security?: Partial<SecurityOptions>;
+}
+
+// ---------------------------------------------------------------------------
+// request helpers
+// ---------------------------------------------------------------------------
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The JSON body as an object ({} when empty); a list / plain value → 400. */
+function bodyOf(req: Request): Record<string, unknown> {
+  const body: unknown = req.body;
+  if (body === undefined || body === null) return {};
+  if (!isPlainObject(body)) throw new StoreError(400, 'the request body must be a JSON object', 'Send a JSON object ({…}), not a list or a plain value.');
+  return body;
+}
+
+/** A query parameter given at most once. */
+function queryParam(req: Request, name: string): string | undefined {
+  const value = req.query[name];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') throw new StoreError(400, `query parameter "${name}" must be given once`, `Pass ?${name}=<value> a single time.`);
+  return value;
+}
+
+function requiredQuery(req: Request, name: string, hint: string): string {
+  const value = queryParam(req, name);
+  if (value === undefined || value === '') throw new StoreError(400, `missing query parameter "${name}"`, hint);
+  return value;
+}
+
+function requiredString(body: Record<string, unknown>, field: string, hint: string): string {
+  const value = body[field];
+  if (typeof value !== 'string' || !value.trim()) throw new StoreError(400, `"${field}" must be a non-empty string`, hint);
+  return value;
+}
+
+function optionalString(body: Record<string, unknown>, field: string): string | undefined {
+  const value = body[field];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw new StoreError(400, `"${field}" must be a string`, `Send ${field} as text.`);
+  return value;
+}
+
+/** Seconds from a body field / query value → milliseconds, clamped to [0, 3600] s. */
+function waitMs(value: unknown, fallbackSeconds: number, field: string): number {
+  if (value === undefined || value === null || value === '') return fallbackSeconds * 1000;
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN;
+  if (!Number.isFinite(n)) throw new StoreError(400, `"${field}" must be a number of seconds`, `Pass ${field} as seconds between 0 and ${MAX_WAIT_SECONDS}.`);
+  return Math.min(MAX_WAIT_SECONDS, Math.max(0, n)) * 1000;
+}
+
+/** Is the long-poll's connection still there? */
+function connectionAlive(res: Response): () => boolean {
+  return () => !res.destroyed && !res.writableEnded && res.socket != null && !res.socket.destroyed;
+}
+
+/** Withdraw a long-poll when its connection closes before the answer was written. */
+function cancelOnClose(res: Response, cancel: () => void): void {
+  res.on('close', () => {
+    if (!res.writableFinished) cancel();
+  });
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+}
+
+function htmlPage(title: string, body: string): string {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<style>
+  :root { color-scheme: dark light; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 15px/1.5 system-ui, sans-serif; background: #1e1e1e; color: #ddd; }
+  main { max-width: 34rem; padding: 2rem; }
+  h1 { font-size: 1.3rem; margin: 0 0 .5rem; color: #fff; }
+  code { background: #333; padding: .1rem .35rem; border-radius: 4px; }
+  @media (prefers-color-scheme: light) { body { background: #fafafa; color: #333; } h1 { color: #111; } code { background: #eee; } }
+</style></head>
+<body><main><h1>${escapeHtml(title)}</h1>${body}</main></body></html>
+`;
+}
+
+const UI_NOT_BUILT_PAGE = htmlPage(
+  'UI not built — run npm run build',
+  `<p>The vibegraph server is running, but it found no built web UI (<code>dist/ui/index.html</code>).</p>
+<p>In the vibegraph checkout run <code>npm run build</code> and reload this page — or start the server with <code>--ui-dir &lt;folder&gt;</code>. The API is available under <code>/api/</code>.</p>`,
+);
+
+// ---------------------------------------------------------------------------
+// the app
+// ---------------------------------------------------------------------------
+
+/** Build the Express app for one project. */
+export function createApp(ctx: AppContext): Express {
+  const head = ctx.head ?? new HeadTracker(ctx.git);
+  const security: SecurityOptions = {
+    host: ctx.security?.host ?? '127.0.0.1',
+    port: ctx.security?.port ?? (() => null),
+    allowOrigins: ctx.security?.allowOrigins ?? [],
+  };
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(securityGuard(security));
+  app.use(jsonBody());
+  app.use((req, _res, next) => {
+    if (req.get(AGENT_CLIENT_HEADER) === AGENT_CLIENT_VALUE) ctx.bridge.touch();
+    next();
+  });
+  app.use('/api', apiRouter(ctx, head));
+  app.use('/preview/:id', previewHandler(ctx.root));
+  app.use('/preview', (_req, res) => {
+    res.status(404).type('html').send(htmlPage('No such preview', '<p>Previews live at <code>/preview/latest/</code> or <code>/preview/&lt;compile id&gt;/</code>.</p>'));
+  });
+  for (const handler of uiHandlers(ctx.uiDir)) app.use(handler);
+  app.use((req, res) => {
+    res.status(404).json({ error: `not found: ${req.method} ${req.path}`, hint: 'The UI is at /, the API under /api/, previews under /preview/<id>/.' });
+  });
+  app.use(errorHandler);
+  return app;
+}
+
+// ---------------------------------------------------------------------------
+// /api
+// ---------------------------------------------------------------------------
+
+function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
+  const { store, git, compiles, bridge } = ctx;
+  const api = express.Router();
+
+  // ---- project & files ------------------------------------------------------
+
+  api.get('/project', (_req, res) => {
+    res.json(ctx.info());
+  });
+
+  api.get('/state', async (_req, res) => {
+    await head.refresh();
+    res.json(buildServerState({ info: ctx.info(), bridge, compiles, head: head.get() }));
+  });
+
+  api.get('/all', async (_req, res) => {
+    res.json(await store.loadAll());
+  });
+
+  api.get('/graphs', async (_req, res) => {
+    res.json({ graphs: await store.listGraphs() });
+  });
+
+  api.get('/nodes', async (_req, res) => {
+    res.json({ nodes: await store.listNodes({ category: true }) });
+  });
+
+  const NAME_HINT = {
+    graph: 'Pass the graph name as ?name=<name>, e.g. ?name=main or ?name=synth/voice (list them with GET /api/graphs).',
+    node: 'Pass the node type name as ?name=<name>, e.g. ?name=audio/dac (list them with GET /api/nodes).',
+  };
+
+  api.get('/graph', async (req, res) => {
+    const name = requiredQuery(req, 'name', NAME_HINT.graph);
+    const graph = await store.readGraph(name);
+    if (!graph) throw await store.unknownGraph(name, 404);
+    res.json(graph);
+  });
+
+  api.put('/graph', async (req, res) => {
+    const name = requiredQuery(req, 'name', NAME_HINT.graph);
+    const body = bodyOf(req);
+    const input = typeof body.text === 'string' ? body.text : body.graph;
+    if (typeof input !== 'string' && !isPlainObject(input)) {
+      throw new StoreError(400, 'expected "graph" (an object) or "text" (YAML)', 'Send {"graph": {"description": "…", "nodes": [...]}} or {"text": "<yaml>"}.');
+    }
+    const written = await store.writeGraph(name, input as GraphDoc | string);
+    res.json({ ...(await store.readGraph(name)), created: written.created, changed: written.changed });
+  });
+
+  api.delete('/graph', async (req, res) => {
+    const name = requiredQuery(req, 'name', NAME_HINT.graph);
+    const deleted = await store.deleteGraph(name);
+    if (!deleted.length) throw await store.unknownGraph(name, 404);
+    res.json({ deleted });
+  });
+
+  api.get('/node', async (req, res) => {
+    const name = requiredQuery(req, 'name', NAME_HINT.node);
+    const node = await store.readNode(name);
+    if (!node) throw new StoreError(404, `unknown node type "${name}"`, 'List the node types with GET /api/nodes (client: nodes).');
+    res.json(node);
+  });
+
+  api.put('/node', async (req, res) => {
+    const name = requiredQuery(req, 'name', NAME_HINT.node);
+    const body = bodyOf(req);
+    const input = typeof body.text === 'string' ? body.text : body.nodeType;
+    if (typeof input !== 'string' && !isPlainObject(input)) {
+      throw new StoreError(400, 'expected "nodeType" (an object) or "text" (YAML)', 'Send {"nodeType": {"function": "…", …}} or {"text": "<yaml>"}.');
+    }
+    const written = await store.writeNode(name, input as string);
+    res.json({ ...(await store.readNode(name)), created: written.created, changed: written.changed });
+  });
+
+  api.delete('/node', async (req, res) => {
+    const name = requiredQuery(req, 'name', NAME_HINT.node);
+    const deleted = await store.deleteNode(name);
+    if (!deleted.length) throw new StoreError(404, `unknown node type "${name}"`, 'List the node types with GET /api/nodes (client: nodes).');
+    res.json({ deleted });
+  });
+
+  api.post('/save', async (req, res) => {
+    const body: unknown = req.body ?? {};
+    if (!isPlainObject(body)) throw new StoreError(400, 'save request must be a JSON object', 'Send {"graphs": {…}, "nodes": {…}, "deleted": {…}, "message": "…"}.');
+    const result = await store.save(body as SaveRequest, git);
+    await head.refresh();
+    res.json(result);
+  });
+
+  api.get('/history', async (req, res) => {
+    const raw = queryParam(req, 'limit');
+    let limit = DEFAULT_HISTORY_LIMIT;
+    if (raw !== undefined) {
+      limit = Number(raw);
+      if (!/^\d+$/.test(raw) || !Number.isInteger(limit) || limit < 1) {
+        throw new StoreError(400, `"limit" must be a whole number >= 1 (got ${JSON.stringify(raw)})`, `Pass ?limit=50 (at most ${MAX_HISTORY_LIMIT}).`);
+      }
+      limit = Math.min(limit, MAX_HISTORY_LIMIT);
+    }
+    res.json({ commits: await git.log(limit) });
+  });
+
+  api.get('/validate', async (req, res) => {
+    res.json({ diagnostics: await store.validate(queryParam(req, 'graph')) });
+  });
+
+  api.get('/resolved', async (req, res) => {
+    const name = requiredQuery(req, 'name', NAME_HINT.graph);
+    const compile = queryParam(req, 'compile');
+    assertEntityName('graph', name);
+    let pctx: ProjectContext;
+    if (compile !== undefined) {
+      pctx = await compiles.snapshotContext(compile);
+      if (!getOwn(pctx.graphs, name)) {
+        const known = Object.keys(pctx.graphs).sort();
+        throw new StoreError(404, `graph "${name}" is not in the snapshot of compile ${compile}`, known.length ? `Graphs in that snapshot: ${known.slice(0, 20).join(', ')}` : 'That snapshot has no graphs.');
+      }
+    } else {
+      pctx = (await store.loadContext()).ctx;
+      if (!getOwn(pctx.graphs, name)) throw await store.unknownGraph(name, 404);
+    }
+    res.json(resolveProjectGraph(name, pctx));
+  });
+
+  // ---- compile (§5.6) ---------------------------------------------------------
+
+  /** Mirror the oldest active compile in the `compile` status (or remove it). */
+  const syncCompileStatus = (): void => {
+    const active = compiles
+      .list()
+      .filter((r) => r.state === 'queued' || r.state === 'running')
+      .reverse();
+    const running = active.find((r) => r.state === 'running');
+    if (running) {
+      bridge.setStatus({ key: COMPILE_STATUS_KEY, text: running.progress?.text || `Compiling ${running.graph}…`, state: 'busy', progress: running.progress?.value });
+    } else if (active.length) {
+      bridge.setStatus({ key: COMPILE_STATUS_KEY, text: WAITING_FOR_AGENT, state: 'busy' });
+    } else {
+      bridge.removeStatus(COMPILE_STATUS_KEY);
+    }
+  };
+
+  api.post('/compile', async (req, res) => {
+    const body = bodyOf(req);
+    const graph = optionalString(body, 'graph');
+    const result = await compiles.request(graph);
+    const { record } = result;
+    const previewUrl = previewPath(record.id);
+    const info = ctx.info();
+    const event = {
+      type: 'compile' as const,
+      compileId: record.id,
+      graph: record.graph,
+      paths: result.paths,
+      diagnostics: result.diagnostics,
+      previewUrl,
+      instructions: compileInstructions({ compileId: record.id, graph: record.graph, paths: result.paths, diagnostics: result.diagnostics, previous: result.previous, previewUrl }, { url: info.url, root: ctx.root }),
+      ...(result.previous !== undefined ? { previous: result.previous } : {}),
+    };
+    bridge.enqueue(event);
+    bridge.log({ source: 'server', text: `Compile ${record.id} of ${record.graph} requested` });
+    syncCompileStatus();
+    if (!bridge.presence().connected) {
+      bridge.notify({
+        source: 'server',
+        level: 'warning',
+        title: 'No agent connected',
+        message: `Compile ${record.id} is waiting for an agent. Start one in a terminal: cd ${shellQuote(ctx.root)} && claude — then say "Read AGENTS.md and strictly follow it."`,
+      });
+    }
+    res.json({ compile: record });
+  });
+
+  api.get('/compiles', (_req, res) => {
+    res.json({ compiles: compiles.list() });
+  });
+
+  const ID_HINT = 'Pass the compile id, e.g. {"id": "20260928-181500"} (list them with GET /api/compiles).';
+
+  api.post('/compile/cancel', async (req, res) => {
+    const id = requiredString(bodyOf(req), 'id', ID_HINT);
+    const cancelled = await compiles.cancel(id);
+    if (cancelled) {
+      // the agent never saw this compile if its event is still queued: withdraw it
+      bridge.removeEvents((e) => e.type === 'compile' && e.compileId === id);
+      bridge.enqueue({ type: 'cancel', compileId: id, instructions: cancelInstructions(id) });
+      bridge.log({ source: 'server', text: `Compile ${id} cancelled by the user` });
+      syncCompileStatus();
+    }
+    res.json({ compile: compiles.get(id), cancelled });
+  });
+
+  api.post('/compile/start', async (req, res) => {
+    const id = requiredString(bodyOf(req), 'id', ID_HINT);
+    const record = await compiles.start(id);
+    syncCompileStatus();
+    res.json({ compile: record });
+  });
+
+  api.post('/compile/progress', async (req, res) => {
+    const body = bodyOf(req);
+    const id = requiredString(body, 'id', ID_HINT);
+    if (typeof body.text !== 'string') throw new StoreError(400, '"text" must be a string', 'Send {"id": "<id>", "text": "Generating modules", "progress": 0.5}.');
+    const progress = body.progress === null ? undefined : (body.progress as number | undefined);
+    const record = await compiles.progress(id, body.text, progress);
+    syncCompileStatus();
+    res.json({ compile: record });
+  });
+
+  api.post('/compile/done', async (req, res) => {
+    const body = bodyOf(req);
+    const id = requiredString(body, 'id', ID_HINT);
+    const status = requiredString(body, 'status', 'Send "status": "succeeded" or "failed".');
+    const summary = optionalString(body, 'summary');
+    const before = compiles.get(id);
+    const record = await compiles.done(id, status as 'succeeded' | 'failed', summary);
+    if (before && (before.state !== record.state || before.finishedAt !== record.finishedAt)) announceDone(bridge, record);
+    syncCompileStatus();
+    res.json({ compile: record });
+  });
+
+  // ---- agent bridge (§6) ------------------------------------------------------
+
+  api.post('/agent/hello', (req, res) => {
+    const body = bodyOf(req);
+    const name = optionalString(body, 'name');
+    bridge.hello(name);
+    bridge.log({ source: 'server', text: `Agent connected${name?.trim() ? `: ${name.trim()}` : ''}` });
+    const project = ctx.info();
+    res.json({
+      project,
+      instructions: helloInstructions({ project, pendingEvents: bridge.pendingEvents, openDialogs: bridge.openDialogs().length }),
+      pendingEvents: bridge.pendingEvents,
+    });
+  });
+
+  api.post('/agent/wait', async (req, res) => {
+    const ms = waitMs(bodyOf(req).timeout, DEFAULT_WAIT_SECONDS, 'timeout');
+    const alive = connectionAlive(res);
+    const waiter = bridge.wait(ms, { alive });
+    cancelOnClose(res, waiter.cancel);
+    const event = await waiter.promise;
+    if (!alive()) {
+      if (event.type !== 'timeout' && event.type !== 'shutdown') bridge.requeue(event);
+      return;
+    }
+    res.json(event);
+  });
+
+  api.get('/agent/events', (_req, res) => {
+    res.json({ events: bridge.peek() });
+  });
+
+  api.post('/agent/message', (req, res) => {
+    const body = bodyOf(req);
+    const text = requiredString(body, 'text', 'Send {"text": "what the agent should do"}.');
+    const context = messageContext(body.context);
+    const files: { graph?: string; nodeType?: string } = {};
+    if (context?.graph && isValidEntityName(context.graph)) files.graph = entityFile(ctx.root, 'graph', context.graph).rel;
+    if (context?.nodeType && isValidEntityName(context.nodeType)) files.nodeType = entityFile(ctx.root, 'node', context.nodeType).rel;
+    const event = bridge.enqueue({
+      type: 'message',
+      text,
+      ...(context ? { context } : {}),
+      instructions: messageInstructions({ text, context }, { files, root: ctx.root, url: ctx.info().url }),
+    });
+    bridge.log({ source: 'user', text });
+    res.json({ event });
+  });
+
+  api.post('/agent/notify', (req, res) => {
+    const body = bodyOf(req);
+    const notification = bridge.notify({ message: body.message as string, level: body.level as never, title: body.title as string | undefined, source: 'agent' });
+    res.json({ notification });
+  });
+
+  api.post('/agent/status', (req, res) => {
+    res.json({ status: bridge.setStatus(bodyOf(req) as unknown as StatusRequest) });
+  });
+
+  api.delete('/agent/status/:key', (req, res) => {
+    res.json({ removed: bridge.removeStatus(String(req.params.key)) });
+  });
+
+  api.post('/agent/log', (req, res) => {
+    const body = bodyOf(req);
+    res.json({ entry: bridge.log({ text: body.text as string, level: body.level as never, source: 'agent' }) });
+  });
+
+  // ---- diagnostics ------------------------------------------------------------
+
+  api.get('/diagnostics', (_req, res) => {
+    res.json({ diagnostics: bridge.diagnostics() });
+  });
+
+  api.post('/diagnostics', async (req, res) => {
+    const inputs = bodyOf(req).diagnostics;
+    await resolvePortIndexes(store, inputs);
+    res.json({ diagnostics: bridge.addDiagnostics(inputs as DiagnosticInput[], 'agent') });
+  });
+
+  api.delete('/diagnostics', (req, res) => {
+    const compileId = queryParam(req, 'compileId');
+    const removed = bridge.clearDiagnostics(compileId === '' ? undefined : compileId);
+    res.json({ removed: removed.length, diagnostics: bridge.diagnostics() });
+  });
+
+  api.delete('/diagnostics/:id', (req, res) => {
+    res.json({ removed: bridge.dismissDiagnostic(String(req.params.id)) });
+  });
+
+  // ---- dialogs (§6.3) ---------------------------------------------------------
+
+  api.get('/dialogs', (_req, res) => {
+    res.json({ dialogs: bridge.openDialogs() });
+  });
+
+  api.post('/dialogs', async (req, res) => {
+    const body = bodyOf(req);
+    const ms = waitMs(body.wait, 0, 'wait');
+    const dialog = bridge.createDialog(body as unknown as DialogRequest);
+    if (ms === 0) {
+      res.json({ dialog });
+      return;
+    }
+    const alive = connectionAlive(res);
+    const waiter = bridge.waitDialog(dialog.id, ms, { alive });
+    cancelOnClose(res, waiter.cancel);
+    const result = await waiter.promise;
+    if (alive()) res.json({ dialog: result });
+  });
+
+  api.get('/dialogs/:id', async (req, res) => {
+    const ms = waitMs(queryParam(req, 'wait'), 0, 'wait');
+    const alive = connectionAlive(res);
+    const waiter = bridge.waitDialog(String(req.params.id), ms, { alive });
+    cancelOnClose(res, waiter.cancel);
+    const dialog = await waiter.promise;
+    if (alive()) res.json({ dialog });
+  });
+
+  api.delete('/dialogs/:id', (req, res) => {
+    res.json({ dialog: bridge.cancelDialog(String(req.params.id)) });
+  });
+
+  api.post('/dialogs/:id/answer', (req, res) => {
+    const body = bodyOf(req);
+    const action = requiredString(body, 'action', 'Send {"action": "<one of the dialog\'s actions>", "text": "…"}.');
+    res.json({ dialog: bridge.answerDialog(String(req.params.id), action, optionalString(body, 'text')) });
+  });
+
+  // ---- lifecycle ----------------------------------------------------------------
+
+  api.post('/shutdown', (_req, res) => {
+    res.on('close', () => setImmediate(ctx.onShutdown));
+    res.json({ ok: true });
+  });
+
+  api.use((req, res) => {
+    res.status(404).json({ error: `unknown API route: ${req.method} ${req.originalUrl.split('?')[0]}`, hint: 'The routes are listed in docs/spec.md §5.4.' });
+  });
+  return api;
+}
+
+/** Success / failure notification + log line for a compile that just finished. */
+function announceDone(bridge: AgentBridge, record: CompileRecord): void {
+  if (record.state === 'succeeded') {
+    const message = `Build ${record.id} ready${record.summary ? ` — ${record.summary}` : ''}`;
+    bridge.notify({ source: 'server', level: 'success', title: `Compiled ${record.graph}`, message });
+    bridge.log({ source: 'server', text: message });
+  } else if (record.state === 'failed') {
+    const message = `Build ${record.id} failed${record.summary ? `: ${record.summary}` : ''}`;
+    bridge.notify({ source: 'server', level: 'error', title: `Compile of ${record.graph} failed`, message });
+    bridge.log({ source: 'server', level: 'error', text: message });
+  }
+}
+
+function messageContext(value: unknown): MessageEvent['context'] | undefined {
+  if (value === undefined || value === null) return undefined;
+  const hint = 'Send "context": {"graph": "main", "nodes": ["osc1"], "nodeType": "audio/dac"} (all optional).';
+  if (!isPlainObject(value)) throw new StoreError(400, '"context" must be an object', hint);
+  const context: NonNullable<MessageEvent['context']> = {};
+  if (value.graph !== undefined) {
+    if (typeof value.graph !== 'string') throw new StoreError(400, '"context.graph" must be a string', hint);
+    context.graph = value.graph;
+  }
+  if (value.nodes !== undefined) {
+    if (!Array.isArray(value.nodes) || value.nodes.some((n) => typeof n !== 'string')) throw new StoreError(400, '"context.nodes" must be a list of node ids', hint);
+    context.nodes = [...(value.nodes as string[])];
+  }
+  if (value.nodeType !== undefined) {
+    if (typeof value.nodeType !== 'string') throw new StoreError(400, '"context.nodeType" must be a string', hint);
+    context.nodeType = value.nodeType;
+  }
+  return context;
+}
+
+/**
+ * Agents usually name ports (`--port content`); diagnostics carry the port index the UI highlights.
+ * Look it up in the graph on disk (index stays unset → -1 when the graph / node / port is unknown).
+ */
+async function resolvePortIndexes(store: ProjectStore, inputs: unknown): Promise<void> {
+  if (!Array.isArray(inputs)) return;
+  const graphs = new Map<string, GraphDoc | null>();
+  for (const d of inputs) {
+    if (!isPlainObject(d) || !isPlainObject(d.port) || typeof d.graph !== 'string' || typeof d.node !== 'string') continue;
+    const port = d.port;
+    if ((port.index !== undefined && port.index !== null) || typeof port.name !== 'string' || !port.name) continue;
+    if (!graphs.has(d.graph)) {
+      graphs.set(d.graph, await store.readGraph(d.graph).then((g) => g?.graph ?? null, () => null));
+    }
+    const node = graphs.get(d.graph)?.nodes.find((n) => n.id === d.node);
+    const ports = port.side === 'output' ? node?.outputs : node?.inputs;
+    const index = ports?.findIndex((p) => p.name === port.name) ?? -1;
+    if (index >= 0) port.index = index;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// /preview/<id>/
+// ---------------------------------------------------------------------------
+
+function previewNotFound(res: Response, id: string, what: string): void {
+  const body =
+    id === LATEST_BUILD && what === 'build'
+      ? `<p>Nothing has been built yet. Press <b>Compile</b> (F5) in vibegraph; once your agent finishes the build it appears here.</p>`
+      : what === 'build'
+        ? `<p>There is no build <code>${escapeHtml(id)}</code>. Compile again, or open <a href="/preview/latest/">the latest build</a>.</p>`
+        : `<p><code>${escapeHtml(what)}</code> is not part of build <code>${escapeHtml(id)}</code>.</p>`;
+  res.status(404).setHeader('Cache-Control', 'no-cache');
+  res.type('html').send(htmlPage('Preview not found', body));
+}
+
+/**
+ * Static files of `agents/compiles/build/<id>/` (and `latest`), no-cache, traversal-safe (serve-static).
+ * serve-static also redirects `/preview/<id>` to `/preview/<id>/` (builds use relative asset URLs).
+ */
+function previewHandler(root: string): RequestHandler {
+  return (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const id = String(req.params.id);
+    if (id !== LATEST_BUILD && !isCompileId(id)) return previewNotFound(res, id, 'build');
+    const dir = path.join(root, ...BUILDS_DIR.split('/'), id);
+    if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return previewNotFound(res, id, 'build');
+    const serve = express.static(dir, {
+      index: ['index.html'],
+      dotfiles: 'ignore',
+      redirect: true,
+      fallthrough: true,
+      setHeaders: (r) => r.setHeader('Cache-Control', 'no-cache'),
+    });
+    serve(req, res, () => previewNotFound(res, id, req.path));
+  };
+}
+
+// ---------------------------------------------------------------------------
+// UI
+// ---------------------------------------------------------------------------
+
+/** GET / HEAD of a path that belongs to the UI (not the API, previews or the WebSocket). */
+function isUiPath(req: Request): boolean {
+  return (req.method === 'GET' || req.method === 'HEAD') && !/^\/(api|preview|ws)(\/|$)/.test(req.path);
+}
+
+function uiHandlers(uiDir: string | null): RequestHandler[] {
+  if (!uiDir) {
+    return [
+      (req, res, next) => {
+        if (!isUiPath(req)) return next();
+        res.setHeader('Cache-Control', 'no-cache');
+        res.type('html').send(UI_NOT_BUILT_PAGE);
+      },
+    ];
+  }
+  const statics = express.static(uiDir, {
+    index: ['index.html'],
+    setHeaders: (res, file) => {
+      if (file.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache');
+    },
+  });
+  const spaFallback: RequestHandler = (req, res, next) => {
+    // app routes (no file extension) get index.html; a missing asset stays a 404
+    if (!isUiPath(req) || path.posix.extname(req.path)) return next();
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile('index.html', { root: uiDir });
+  };
+  return [statics, spaFallback];
+}
+
+// ---------------------------------------------------------------------------
+// errors
+// ---------------------------------------------------------------------------
+
+const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (isStoreError(err)) {
+    res.status(err.status).json(err.hint ? { error: err.message, hint: err.hint } : { error: err.message });
+    return;
+  }
+  const e = err as { type?: string; status?: number; statusCode?: number; message?: string };
+  if (e.type === 'entity.too.large') {
+    res.status(413).json({ error: `request body too large (the limit is ${BODY_LIMIT_BYTES / 1024 / 1024} MB)`, hint: 'Send less data — e.g. keep long texts in a file and send a summary.' });
+    return;
+  }
+  if (e.type === 'entity.parse.failed') {
+    res.status(400).json({ error: `invalid JSON body: ${e.message}`, hint: 'Send a valid JSON object with "Content-Type: application/json".' });
+    return;
+  }
+  if (e.type === 'encoding.unsupported' || e.type === 'charset.unsupported') {
+    res.status(415).json({ error: e.message ?? 'unsupported encoding', hint: 'Send UTF-8 JSON.' });
+    return;
+  }
+  const status = e.status ?? e.statusCode;
+  if (typeof status === 'number' && status >= 400 && status < 500) {
+    res.status(status).json({ error: e.message ?? 'bad request' });
+    return;
+  }
+  console.error(`vibegraph: internal error on ${req.method} ${req.originalUrl}:`, err);
+  res.status(500).json({ error: `internal error: ${e.message ?? String(err)}`, hint: 'This is a vibegraph bug — the server log has details.' });
+};

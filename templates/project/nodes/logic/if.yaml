@@ -1,0 +1,29 @@
+description: Routes a value to then or else depending on a condition
+category: Logic
+color: "#c0ca33"
+icon: call_split
+function: |
+  Branching: if the condition holds, the value goes out of `then`, otherwise out of `else` — "if the
+  answer is correct, celebrate; else, shake".
+approach: |
+  Keep the latest `condition` (truthy test; default false). On every `value`: emit it on `then` when
+  the condition is truthy, else on `else` (events stay events). When `condition` is unwired, the
+  action may define the condition in terms of the value ("if value > 100") — implement that test.
+  A change of `condition` alone emits nothing unless the action says to re-evaluate the last value.
+deliverables: |
+  - `then` / `else`: the incoming value, routed per the condition — exactly one of the two outputs
+    fires per incoming value.
+  - Values are passed unchanged; bangs stay bangs (`{ replay: !info.event }`).
+preconditions: |
+  - `value` must be wired (error otherwise); `condition` wired or defined in the action (warning
+    otherwise); at least one of `then`/`else` should be wired.
+inputs:
+  - name: condition
+    description: Truthy → route to then, falsy → route to else
+  - name: value
+    description: The value to route
+outputs:
+  - name: then
+    description: The value when the condition is true
+  - name: else
+    description: The value when the condition is false

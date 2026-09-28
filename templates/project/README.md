@@ -1,0 +1,62 @@
+# {{PROJECT_NAME}}
+
+{{PROJECT_DESCRIPTION}}
+
+This folder is a **vibegraph project**: you build a web app by patching nodes into graphs — like VVVV or
+plugdata — and describing in plain words what each node should do. An AI agent (Claude Code) is the
+compiler: it reads your graph and writes a real single-page web app, which you try right away in the
+Preview.
+
+## Start working
+
+1. **Start vibegraph** for this folder (it opens the editor in your browser, http://127.0.0.1:4747/ by
+   default):
+
+   ```bash
+   vibegraph .            # run inside this folder — or: vibegraph /path/to/this/folder
+   ```
+
+2. **Start the agent** in a second terminal, in this folder:
+
+   ```bash
+   claude
+   ```
+
+   and tell it: **Read AGENTS.md and strictly follow it.**
+   The agent then waits for work; its status shows in the editor (bottom bar and Agent panel). You
+   don't need to watch its terminal.
+
+3. **Patch → save → compile.** Edit a graph, press **Ctrl+S** to save (every save is a git commit you
+   can go back to), press **F5** to compile. The result appears in the **Preview** panel and at
+   `http://127.0.0.1:4747/preview/latest/`.
+
+New to vibegraph? Help → Tutorial in the editor walks you through your first patch, and the graphs in
+`graphs/examples/` show finished patches (a synth, shader art, an image filter, a music visualizer, a
+two-voice synth built from a reusable subgraph).
+
+## Where things are
+
+| path | what it is | who edits it |
+|---|---|---|
+| `graphs/` | your graphs (YAML) — `main.yml` is the one compiled by default | you (in the editor) |
+| `nodes/` | node types: the Library. Each file describes what a node does, for the compiler | you — or the agent when you ask it |
+| `agents/` | the agent's workspace: memory, notes, every compile and its build | the agent |
+| `agents/compiles/build/` | built apps, one folder per compile, `latest/` = the newest | the agent + vibegraph |
+| `process/` | the procedures the agent follows (how to compile, review, write node types) | read it; change it to change how the agent works |
+| `tools/` | the agent's command-line client (`tools/cmd/`) and its docs (`tools/doc/`) | vibegraph |
+| `util/` | files of the running vibegraph server | vibegraph |
+| `AGENTS.md` | the agent's operating manual | you, if you want different agent behaviour |
+| `.vg` | marks this folder as a vibegraph project (name, description, main graph) | vibegraph (e.g. “Set as main graph” in the editor) |
+
+## Good to know
+
+- **Talk to the agent** from the Agent panel: ask questions ("why is my synth silent?"), ask for
+  changes ("add a reverb after the filter"), or ask for new node types. It answers in the editor.
+- **Problems** found while compiling (contradictions, missing wires, guesses the agent had to make)
+  appear in the Problems panel — click one to jump to the node.
+- **Every compile is kept**: `agents/compiles/<timestamp>/` holds the exact graph that was compiled
+  (`input/`), the agent's plan (`plan.md`) and the generated source code (`app/`, one file per node).
+- Sound, microphone, camera and MIDI need a click and/or permission in the browser — the apps ask for
+  them when needed.
+
+Created with vibegraph {{VIBEGRAPH_VERSION}} on {{CREATED}}.

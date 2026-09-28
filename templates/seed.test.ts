@@ -1,0 +1,590 @@
+/**
+ * Final integration check of what `vibegraph init` seeds, against the REAL shared model library
+ * (src/shared) and against docs/spec.md itself.
+ *
+ * The template is first seeded into a temp project exactly as spec §2 describes (`_` segments become
+ * dots, placeholders substituted in text files), into a path with spaces and unicode. Then the files
+ * are loaded the way the server does (names from paths, `.yml`/`.yaml`, dotfiles ignored) and checked:
+ *
+ *  - zero YAML diagnostics for every graph, node type and `.vg`;
+ *  - `validateProject` → zero errors, and warnings/infos exactly the ALLOWED list below (each with a reason);
+ *  - canonical form: `serialize(parse(x)) === x` (the first save produces no noisy diff), links normalized;
+ *  - `resolveProjectGraph` works for every graph (what `graph NAME --resolved` hands the compiler agent);
+ *  - poly-synth's subgraph nodes carry exactly `graphInterface(examples/lib/voice)`;
+ *  - instances carry the ports the editor would give a fresh node of that type;
+ *  - the node library and the documented client commands match the tables in docs/spec.md (§3.4, §4,
+ *    §4.3, §6.1) — parsed from the spec, not from a hand-written mirror.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  createNode,
+  entityNameFromRelPath,
+  findSubgraphCycles,
+  getEdges,
+  graphInterface,
+  graphUsers,
+  isValidEntityName,
+  normalizeGraph,
+  parseGraphYaml,
+  parseNodeTypeYaml,
+  parseVgYaml,
+  resolveGraph,
+  resolveProjectGraph,
+  serializeGraphYaml,
+  serializeNodeTypeYaml,
+  serializeVgYaml,
+  syncSubgraphPorts,
+  typesUsedBy,
+  validateGraph,
+  validateNodeType,
+  validateProject,
+} from '../src/shared/index';
+import { SPECIAL_TYPES, type Diagnostic, type GraphDoc, type NodeTypeDef, type ProjectContext, type VgFile } from '../src/shared/types';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const TEMPLATE = path.join(HERE, 'project');
+const SPEC = fs.readFileSync(path.join(HERE, '..', 'docs', 'spec.md'), 'utf8');
+
+// ---------------------------------------------------------------------------
+// Allowed validator findings on the seeded project. Everything else (any error, any other warning or
+// info) fails the test. Prefer fixing content over growing this list; every entry needs a reason.
+// ---------------------------------------------------------------------------
+
+interface AllowedFinding {
+  severity: Diagnostic['severity'];
+  code: string;
+  graph: string;
+  node: string;
+  reason: string;
+}
+
+const ALLOWED: AllowedFinding[] = [
+  {
+    severity: 'warning',
+    code: 'unconnected-output-node',
+    graph: 'main',
+    node: 'app',
+    reason:
+      'spec §4.3 seeds main as an App (output) node plus a "Start here" comment and nothing else; wiring the ' +
+      'first element into its content is the artist\'s first step (tutorial, spec §7.8 step 7). The App\'s ' +
+      'action describes a placeholder page, so main still compiles.',
+  },
+];
+
+// ---------------------------------------------------------------------------
+// Seeding (spec §2), simulated
+// ---------------------------------------------------------------------------
+
+type Placeholders = Record<'PROJECT_NAME' | 'PROJECT_DESCRIPTION' | 'VIBEGRAPH_VERSION' | 'CREATED', string>;
+
+const SAMPLE: Placeholders = {
+  PROJECT_NAME: 'Kλang — "wobbly" synth: #1',
+  PROJECT_DESCRIPTION: 'A reactive synth with a psychedelic visualizer ✨ (yes: really)',
+  VIBEGRAPH_VERSION: '0.1.0',
+  CREATED: '2026-09-28T18:00:00.000Z',
+};
+
+/** Awkward values that must not change graph or node files (they get substitution too: .yml/.yaml). */
+const AWKWARD: Placeholders[] = [
+  SAMPLE,
+  { PROJECT_NAME: '{{CREATED}}', PROJECT_DESCRIPTION: '$& $1 $$', VIBEGRAPH_VERSION: '9.9.9-beta', CREATED: '' },
+  { PROJECT_NAME: '', PROJECT_DESCRIPTION: 'x'.repeat(2000), VIBEGRAPH_VERSION: '0.1.0', CREATED: 'yes' },
+];
+
+/** Relative template paths (forward slashes), tools/** included — init copies everything. */
+function templateFiles(): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(abs);
+      else out.push(path.relative(TEMPLATE, abs).split(path.sep).join('/'));
+    }
+  };
+  walk(TEMPLATE);
+  return out.sort();
+}
+
+/** spec §2: path segments starting with `_` map to a leading dot. */
+function seededPath(rel: string): string {
+  return rel
+    .split('/')
+    .map((seg) => (seg.startsWith('_') ? `.${seg.slice(1)}` : seg))
+    .join('/');
+}
+
+/** spec §2: `.md .yml .yaml .json _vg _gitignore` get placeholder substitution. */
+function isTextTemplate(rel: string): boolean {
+  const base = rel.split('/').pop() ?? '';
+  return /\.(md|ya?ml|json)$/.test(base) || base === '_vg' || base === '_gitignore';
+}
+
+/** Single-pass substitution (a value containing `{{…}}` or `$&` is inserted literally). */
+function substitute(text: string, values: Placeholders): string {
+  return text.replace(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|VIBEGRAPH_VERSION|CREATED)\}\}/g, (_m, key: keyof Placeholders) => values[key]);
+}
+
+/** Seeds the template into `dest` like `vibegraph init` does (spec §2). */
+function seedProject(dest: string, values: Placeholders): void {
+  for (const rel of templateFiles()) {
+    const target = path.join(dest, ...seededPath(rel).split('/'));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const source = path.join(TEMPLATE, ...rel.split('/'));
+    if (rel.startsWith('tools/cmd/')) {
+      fs.copyFileSync(source, target);
+      fs.chmodSync(target, 0o755);
+    } else if (isTextTemplate(rel)) {
+      fs.writeFileSync(target, substitute(fs.readFileSync(source, 'utf8'), values));
+    } else {
+      fs.copyFileSync(source, target);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Loading, the way the server does (spec §3.2, §3.3, §5.5)
+// ---------------------------------------------------------------------------
+
+interface Loaded<T> {
+  file: string;
+  text: string;
+  value: T;
+  diagnostics: Diagnostic[];
+}
+
+interface SeededProject {
+  root: string;
+  vg: Loaded<VgFile>;
+  graphs: Record<string, Loaded<GraphDoc>>;
+  nodes: Record<string, Loaded<NodeTypeDef>>;
+  /** Every file under graphs/ and nodes/ (project-relative), including ones the loader skipped. */
+  allFiles: string[];
+  ctx: ProjectContext;
+}
+
+/** Files below `dir` (project-relative, forward slashes). */
+function filesBelow(root: string, dir: string): string[] {
+  const out: string[] = [];
+  const walk = (abs: string) => {
+    for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
+      const child = path.join(abs, entry.name);
+      if (entry.isDirectory()) walk(child);
+      else out.push(path.relative(root, child).split(path.sep).join('/'));
+    }
+  };
+  if (fs.existsSync(path.join(root, dir))) walk(path.join(root, dir));
+  return out.sort();
+}
+
+function loadEntities<T>(root: string, dir: 'graphs' | 'nodes', parse: (text: string, name: string, file: string) => { value: T; diagnostics: Diagnostic[] }) {
+  const out: Record<string, Loaded<T>> = {};
+  for (const file of filesBelow(root, dir)) {
+    const rel = file.slice(dir.length + 1);
+    if (rel.split('/').some((seg) => seg.startsWith('.'))) continue; // the watcher ignores dotfiles
+    const name = entityNameFromRelPath(rel);
+    if (name === null) continue;
+    const text = fs.readFileSync(path.join(root, file), 'utf8');
+    const { value, diagnostics } = parse(text, name, file);
+    out[name] = { file, text, value, diagnostics };
+  }
+  return out;
+}
+
+function loadProject(root: string): SeededProject {
+  const vgText = fs.readFileSync(path.join(root, '.vg'), 'utf8');
+  const vgParsed = parseVgYaml(vgText);
+  const graphs = loadEntities(root, 'graphs', parseGraphYaml);
+  const nodes = loadEntities(root, 'nodes', parseNodeTypeYaml);
+  const ctx: ProjectContext = {
+    graphs: Object.fromEntries(Object.entries(graphs).map(([k, v]) => [k, v.value])),
+    nodeTypes: Object.fromEntries(Object.entries(nodes).map(([k, v]) => [k, v.value])),
+    main: vgParsed.value.main,
+  };
+  return {
+    root,
+    vg: { file: '.vg', text: vgText, ...vgParsed },
+    graphs,
+    nodes,
+    allFiles: [...filesBelow(root, 'graphs'), ...filesBelow(root, 'nodes')],
+    ctx,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Spec tables (docs/spec.md), parsed
+// ---------------------------------------------------------------------------
+
+/** The markdown section starting at `heading` up to the next heading of the same or higher level. */
+function specSection(heading: string): string {
+  const start = SPEC.indexOf(heading);
+  if (start < 0) throw new Error(`docs/spec.md has no heading "${heading}"`);
+  const level = /^#+/.exec(heading)![0].length;
+  const rest = SPEC.slice(start + heading.length);
+  const next = rest.search(new RegExp(`\\n#{1,${level}} `));
+  return next < 0 ? rest : rest.slice(0, next);
+}
+
+/** Table rows (cells trimmed) of a markdown section, header and separator rows removed. */
+function tableRows(section: string): string[][] {
+  return section
+    .split('\n')
+    .filter((l) => l.startsWith('|'))
+    .map((l) =>
+      l
+        .replace(/\\\|/g, '\u0000')
+        .split('|')
+        .slice(1, -1)
+        .map((c) => c.replace(/\u0000/g, '|').trim()),
+    )
+    .filter((cells) => !cells.every((c) => /^-*$/.test(c)))
+    .slice(1);
+}
+
+/** "element, clicked (bang), pressed (bool)" → ["element", "clicked", "pressed"]; "—" → []. */
+function specPortList(cell: string): string[] {
+  if (cell === '—' || cell === '') return [];
+  return cell.split(',').map((p) => p.replace(/\(.*?\)/g, '').trim());
+}
+
+/** spec §4 table: type → [inputs, outputs]. */
+function specLibrary(): Record<string, [string[], string[]]> {
+  const out: Record<string, [string[], string[]]> = {};
+  for (const [type, inputs, outputs] of tableRows(specSection('## 4. Standard node library'))) {
+    out[type.replace(/`/g, '')] = [specPortList(inputs), specPortList(outputs)];
+  }
+  return out;
+}
+
+/** spec §6.1 table: command → flags (from the synopsis cells, `--root`/`--help` are global). */
+function specClientCommands(): Record<string, Set<string>> {
+  const out: Record<string, Set<string>> = {};
+  for (const [synopsis] of tableRows(specSection('### 6.1 Client'))) {
+    for (const m of synopsis.matchAll(/`([^`]+)`/g)) {
+      const form = m[1];
+      const command = form.split(/\s+/)[0];
+      const flags = out[command] ?? new Set<string>();
+      for (const f of form.match(/--[a-z][a-z-]*/g) ?? []) flags.add(f);
+      out[command] = flags;
+    }
+  }
+  return out;
+}
+
+const GLOBAL_FLAGS = ['--root', '--help'];
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+let tmp: string;
+let project: SeededProject;
+
+beforeAll(() => {
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vg seed ✨ '));
+  const root = path.join(tmp, 'my project — Kλang');
+  seedProject(root, SAMPLE);
+  project = loadProject(root);
+});
+
+afterAll(() => {
+  if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+const graphNames = () => Object.keys(project.graphs).sort();
+const nodeNames = () => Object.keys(project.nodes).sort();
+
+/** Seeded graph and node files, listed from the template (usable in it.each before beforeAll runs). */
+const TEMPLATE_GRAPHS = templateFiles().filter((f) => f.startsWith('graphs/'));
+const TEMPLATE_NODES = templateFiles().filter((f) => f.startsWith('nodes/'));
+const GRAPH_NAMES = TEMPLATE_GRAPHS.map((f) => entityNameFromRelPath(f.slice('graphs/'.length))!).sort();
+const NODE_NAMES = TEMPLATE_NODES.map((f) => entityNameFromRelPath(f.slice('nodes/'.length))!).sort();
+
+describe('seeding like vibegraph init (spec §2)', () => {
+  it('only _vg, _gitignore and _claude/ become dotfiles — no graph or node path starts with "_"', () => {
+    const underscored = templateFiles().filter((f) => f.split('/').some((seg) => seg.startsWith('_')));
+    const roots = new Set(underscored.map((f) => f.split('/')[0]));
+    expect([...roots].sort()).toEqual(['_claude', '_gitignore', '_vg']);
+    for (const f of underscored) expect(f.split('/').slice(1).some((seg) => seg.startsWith('_')), f).toBe(false);
+  });
+
+  it('seeds .vg, graphs/ and nodes/ into a project path with spaces and unicode', () => {
+    expect(fs.existsSync(path.join(project.root, '.vg'))).toBe(true);
+    expect(graphNames()).toEqual(GRAPH_NAMES);
+    expect(nodeNames()).toEqual(NODE_NAMES);
+  });
+
+  it('every file under graphs/ and nodes/ is YAML the server loads (nothing is silently ignored)', () => {
+    const loaded = new Set([...Object.values(project.graphs), ...Object.values(project.nodes)].map((e) => e.file));
+    expect(project.allFiles.filter((f) => !loaded.has(f))).toEqual([]);
+  });
+
+  it('names from paths are valid entity names, unique, and distinct ignoring case (macOS/Windows)', () => {
+    for (const names of [GRAPH_NAMES, NODE_NAMES]) {
+      for (const n of names) expect(isValidEntityName(n), n).toBe(true);
+      expect(new Set(names.map((n) => n.toLowerCase())).size).toBe(names.length);
+    }
+    // a.yml next to a.yaml would be two files for one name
+    expect(new Set(GRAPH_NAMES).size).toBe(TEMPLATE_GRAPHS.length);
+    expect(new Set(NODE_NAMES).size).toBe(TEMPLATE_NODES.length);
+  });
+
+  it.each(AWKWARD.map((v, i) => [i, v] as const))(
+    'placeholder substitution leaves every graph and node type file unchanged (value set %i)',
+    (_i, values) => {
+      for (const f of [...TEMPLATE_GRAPHS, ...TEMPLATE_NODES]) {
+        const text = fs.readFileSync(path.join(TEMPLATE, f), 'utf8');
+        expect(substitute(text, values) === text, f).toBe(true);
+      }
+    },
+  );
+});
+
+describe('.vg after substitution', () => {
+  it('parses without diagnostics to the substituted values; main names a seeded graph', () => {
+    expect(project.vg.diagnostics).toEqual([]);
+    expect(project.vg.value).toEqual({
+      vibegraph: SAMPLE.VIBEGRAPH_VERSION,
+      name: SAMPLE.PROJECT_NAME,
+      description: SAMPLE.PROJECT_DESCRIPTION,
+      main: 'main',
+      created: SAMPLE.CREATED,
+    });
+    expect(project.graphs[project.vg.value.main]).toBeDefined();
+  });
+
+  it('round-trips through serializeVgYaml (the seeded file is folded-scalar, not byte-canonical, by design)', () => {
+    // `_vg` writes name/description as `>-` blocks so raw substitution stays valid YAML for any
+    // single-line value; the server's first `.vg` write (e.g. "Set as main graph") reformats it.
+    const again = parseVgYaml(serializeVgYaml(project.vg.value));
+    expect(again.diagnostics).toEqual([]);
+    expect(again.value).toEqual(project.vg.value);
+  });
+});
+
+describe('YAML diagnostics (spec §4.3)', () => {
+  it.each(GRAPH_NAMES)('graph %s parses with zero diagnostics', (name) => {
+    expect(project.graphs[name].diagnostics).toEqual([]);
+  });
+
+  it.each(NODE_NAMES)('node type %s parses with zero diagnostics', (name) => {
+    expect(project.nodes[name].diagnostics).toEqual([]);
+  });
+});
+
+describe('validation (spec §4.3: all seeded graphs validate with zero errors)', () => {
+  const summary = (d: Diagnostic) => ({ severity: d.severity, code: d.code, graph: d.graph ?? d.nodeType ?? '', node: d.node ?? '' });
+
+  it('validateProject: zero errors; warnings and infos exactly the documented ALLOWED list', () => {
+    const diagnostics = validateProject(project.ctx);
+    expect(diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    expect(diagnostics.map(summary)).toEqual(ALLOWED.map(({ reason: _reason, ...rest }) => rest));
+    for (const a of ALLOWED) expect(a.reason.length, `${a.code}: say why it is allowed`).toBeGreaterThan(40);
+  });
+
+  it.each(GRAPH_NAMES)('validateGraph(%s) — what the editor tab shows — agrees with validateProject', (name) => {
+    const own = validateGraph(project.ctx.graphs[name], name, project.ctx).map(summary);
+    expect(own).toEqual(ALLOWED.filter((a) => a.graph === name).map(({ reason: _reason, ...rest }) => rest));
+  });
+
+  it.each(NODE_NAMES)('validateNodeType(%s) is clean', (name) => {
+    expect(validateNodeType(project.ctx.nodeTypes[name], name)).toEqual([]);
+  });
+
+  it('every type used by a graph is seeded; no subgraph cycles', () => {
+    for (const name of GRAPH_NAMES) {
+      for (const type of typesUsedBy(project.ctx.graphs[name])) expect(project.ctx.nodeTypes[type], `${name}: ${type}`).toBeDefined();
+    }
+    expect(findSubgraphCycles(project.ctx)).toEqual([]);
+  });
+});
+
+describe('canonical form (the first save produces no noisy diff)', () => {
+  it.each(GRAPH_NAMES)('graph %s: serializeGraphYaml(parseGraphYaml(x)) === x', (name) => {
+    const { text, value } = project.graphs[name];
+    expect(serializeGraphYaml(value)).toBe(text);
+  });
+
+  it.each(NODE_NAMES)('node type %s: serializeNodeTypeYaml(parseNodeTypeYaml(x)) === x', (name) => {
+    const { text, value } = project.nodes[name];
+    expect(serializeNodeTypeYaml(value)).toBe(text);
+  });
+
+  it.each(GRAPH_NAMES)('graph %s: links are already normalized (normalizeGraph is a no-op)', (name) => {
+    const g = project.ctx.graphs[name];
+    expect(normalizeGraph(g)).toEqual(g);
+  });
+
+  it.each(GRAPH_NAMES)('graph %s: every wire is stored on both ends, exactly once each', (name) => {
+    const g = project.ctx.graphs[name];
+    const outputSide = g.nodes.reduce((n, node) => n + node.outputs.reduce((m, p) => m + p.connection.length, 0), 0);
+    const inputSide = g.nodes.reduce((n, node) => n + node.inputs.reduce((m, p) => m + p.connection.length, 0), 0);
+    const edges = getEdges(g);
+    expect(outputSide).toBe(edges.length);
+    expect(inputSide).toBe(edges.length);
+  });
+});
+
+describe('resolution (what `vibegraph-client graph NAME --resolved` hands the compiler agent)', () => {
+  it.each(GRAPH_NAMES)('%s resolves to plain data with every node definition inlined', (name) => {
+    const ctx = project.ctx;
+    const resolved = resolveProjectGraph(name, ctx);
+    expect(JSON.parse(JSON.stringify(resolved))).toEqual(resolved);
+    expect(resolved.name).toBe(name);
+    expect(resolved.description).toBe(ctx.graphs[name].description);
+    expect(resolved.nodes.map((n) => n.id)).toEqual(ctx.graphs[name].nodes.map((n) => n.id));
+    for (const n of resolved.nodes) {
+      expect(n.definition, `${name}/${n.id}`).toEqual(ctx.nodeTypes[n.type]);
+    }
+    expect(resolved.edges).toEqual(getEdges(ctx.graphs[name]));
+    expect(resolved.interface).toEqual(graphInterface(ctx.graphs[name]));
+    expect(resolved.diagnostics).toEqual(validateGraph(ctx.graphs[name], name, ctx));
+    expect(Object.keys(resolved.subgraphs ?? {})).toEqual(resolved.dependencies);
+    for (const dep of resolved.dependencies) expect(resolved.subgraphs![dep]).toEqual(resolveGraph(dep, ctx));
+  });
+
+  it('only examples/poly-synth has dependencies (examples/lib/voice); only it uses the voice', () => {
+    for (const name of GRAPH_NAMES) {
+      const deps = resolveProjectGraph(name, project.ctx).dependencies;
+      expect(deps, name).toEqual(name === 'examples/poly-synth' ? ['examples/lib/voice'] : []);
+    }
+    expect(graphUsers(project.ctx, 'examples/lib/voice')).toEqual(['examples/poly-synth']);
+  });
+
+  it('the resolved voice exposes frequency, gate → signal, described by its graph-input/-output actions', () => {
+    const voice = resolveProjectGraph('examples/poly-synth', project.ctx).subgraphs!['examples/lib/voice'];
+    expect(voice.interface.inputs.map((p) => p.name)).toEqual(['frequency', 'gate']);
+    expect(voice.interface.outputs.map((p) => p.name)).toEqual(['signal']);
+    for (const p of [...voice.interface.inputs, ...voice.interface.outputs]) expect(p.description?.trim(), p.name).toBeTruthy();
+  });
+});
+
+describe('examples/poly-synth subgraph nodes (spec §3.4: ports mirror graphInterface)', () => {
+  const subgraphNodes = () => project.ctx.graphs['examples/poly-synth'].nodes.filter((n) => n.type === 'subgraph');
+
+  it('has two subgraph nodes calling examples/lib/voice', () => {
+    expect(subgraphNodes().map((n) => [n.id, n.graph])).toEqual([
+      ['voice1', 'examples/lib/voice'],
+      ['voice2', 'examples/lib/voice'],
+    ]);
+  });
+
+  it('their ports equal graphInterface(examples/lib/voice), in order', () => {
+    const iface = graphInterface(project.ctx.graphs['examples/lib/voice']);
+    for (const n of subgraphNodes()) {
+      expect(n.inputs.map((p) => p.name), n.id).toEqual(iface.inputs.map((p) => p.name));
+      expect(n.outputs.map((p) => p.name), n.id).toEqual(iface.outputs.map((p) => p.name));
+    }
+  });
+
+  it('syncSubgraphPorts (what the editor runs when the target changes) is a no-op', () => {
+    const poly = project.ctx.graphs['examples/poly-synth'];
+    const iface = graphInterface(project.ctx.graphs['examples/lib/voice']);
+    for (const n of subgraphNodes()) expect(syncSubgraphPorts(poly, n.id, iface), n.id).toEqual(poly);
+  });
+
+  it('a fresh subgraph node from the editor would get the same ports', () => {
+    const iface = graphInterface(project.ctx.graphs['examples/lib/voice']);
+    const fresh = createNode('subgraph', project.ctx.nodeTypes.subgraph, { graph: 'examples/lib/voice', graphInterface: iface });
+    for (const n of subgraphNodes()) {
+      expect(n.inputs.map((p) => p.name)).toEqual(fresh.inputs.map((p) => p.name));
+      expect(n.outputs.map((p) => p.name)).toEqual(fresh.outputs.map((p) => p.name));
+    }
+  });
+});
+
+describe('instances carry the ports a fresh node of their type gets in the editor', () => {
+  it.each(GRAPH_NAMES)('%s', (name) => {
+    for (const node of project.ctx.graphs[name].nodes) {
+      const where = `${name}/${node.id} (${node.type})`;
+      if (node.type === 'subgraph') continue; // checked against the target's interface above
+      if (node.type === 'graph-input' || node.type === 'graph-output') {
+        // renamed from the default "in"/"out" to the interface name — exactly one port on the right side
+        const [own, other] = node.type === 'graph-input' ? [node.outputs, node.inputs] : [node.inputs, node.outputs];
+        expect([own.length, other.length], where).toEqual([1, 0]);
+        continue;
+      }
+      const fresh = createNode(node.type, project.ctx.nodeTypes[node.type]);
+      expect(node.inputs.map((p) => p.name), where).toEqual(fresh.inputs.map((p) => p.name));
+      expect(node.outputs.map((p) => p.name), where).toEqual(fresh.outputs.map((p) => p.name));
+    }
+  });
+});
+
+describe('docs/spec.md tables (parsed from the spec itself)', () => {
+  it('§4: the library node types and their default ports equal the spec table', () => {
+    const spec = specLibrary();
+    expect(Object.keys(spec).length).toBeGreaterThan(60);
+    const library = NODE_NAMES.filter((n) => !(SPECIAL_TYPES as readonly string[]).includes(n));
+    expect(library).toEqual(Object.keys(spec).sort());
+    for (const [type, [inputs, outputs]] of Object.entries(spec)) {
+      const def = project.ctx.nodeTypes[type];
+      expect((def.inputs ?? []).map((p) => p.name), `${type} inputs`).toEqual(inputs);
+      expect((def.outputs ?? []).map((p) => p.name), `${type} outputs`).toEqual(outputs);
+    }
+  });
+
+  it('§3.4: the six special types are seeded under their exact names', () => {
+    const special = tableRows(specSection('### 3.4 Special node types')).map(([type]) => type.replace(/`/g, ''));
+    expect(special.sort()).toEqual([...SPECIAL_TYPES].sort());
+    for (const type of special) expect(project.ctx.nodeTypes[type], type).toBeDefined();
+  });
+
+  it('§4.3: exactly the graphs the spec lists are seeded', () => {
+    const listed = [...specSection('### 4.3 Seeded graphs').matchAll(/`graphs\/([^`]+)\.yml`/g)].map((m) => m[1]);
+    expect([...new Set(listed)].sort()).toEqual(GRAPH_NAMES);
+  });
+
+  it('§6.1: every client command and flag used in the project docs exists in the spec table', () => {
+    const commands = specClientCommands();
+    expect(Object.keys(commands).length).toBeGreaterThan(20);
+    const problems: string[] = [];
+    const docs = templateFiles().filter((f) => f.endsWith('.md'));
+    for (const f of docs) {
+      const text = fs.readFileSync(path.join(TEMPLATE, f), 'utf8');
+      for (const m of text.matchAll(/tools\/cmd\/vibegraph-client\s+([a-z][a-z-]*)([^\n`]*)/g)) {
+        const flags = commands[m[1]];
+        if (!flags) {
+          problems.push(`${f}: "${m[1]}" is not a spec §6.1 command`);
+          continue;
+        }
+        const rest = m[2].split(/\s+\|\s+|\s+&&\s+|\s{2,}#/)[0].replace(/"[^"]*"|'[^']*'/g, '""');
+        for (const flag of rest.match(/(?<=\s|^)--[a-z][a-z-]*/g) ?? []) {
+          if (!flags.has(flag) && !GLOBAL_FLAGS.includes(flag)) problems.push(`${f}: "${m[1]}" has no flag ${flag} in spec §6.1`);
+        }
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it('§6.1: AGENTS.md names every spec command', () => {
+    const agents = fs.readFileSync(path.join(TEMPLATE, 'AGENTS.md'), 'utf8');
+    for (const command of Object.keys(specClientCommands())) {
+      expect(agents, command).toMatch(new RegExp(`vibegraph-client ${command}(\\s|\`|$)`, 'm'));
+    }
+  });
+
+  it('process/review.md §2 tells the agent what every validator code of src/shared/validate.ts means for a compile', () => {
+    const source = fs.readFileSync(path.join(HERE, '..', 'src', 'shared', 'validate.ts'), 'utf8');
+    const codes = new Set([
+      ...[...source.matchAll(/\bc\.add\(\s*'([a-z]+(?:-[a-z]+)+)'/g)].map((m) => m[1]),
+      ...[...source.matchAll(/checkDuplicatePorts\([^;]*?'([a-z]+(?:-[a-z]+)+)'/g)].map((m) => m[1]),
+    ]);
+    expect(codes.size).toBeGreaterThan(20);
+    const review = fs.readFileSync(path.join(TEMPLATE, 'process', 'review.md'), 'utf8');
+    const start = review.indexOf('## 2. Findings the validator already reported');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const table = review.slice(start, review.indexOf('\n## ', start + 1));
+    expect([...codes].filter((code) => !table.includes(`\`${code}\``)).sort()).toEqual([]);
+  });
+
+  it('§6.2: AGENTS.md has a row for every event type of the spec, and nothing for "save"', () => {
+    const events = tableRows(specSection('### 6.2 Events')).map(([type]) => type.replace(/`/g, ''));
+    expect(events.sort()).toEqual(['answer', 'cancel', 'compile', 'message', 'shutdown', 'timeout']);
+    const agents = fs.readFileSync(path.join(TEMPLATE, 'AGENTS.md'), 'utf8');
+    for (const e of events) expect(agents, e).toMatch(new RegExp(`^\\|\\s*\`${e}\`\\s*\\|`, 'm'));
+    expect(agents).not.toMatch(/^\|\s*`save`/m);
+  });
+});

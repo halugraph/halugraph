@@ -1,0 +1,162 @@
+# Authoring node types (and editing graphs) on request
+
+`nodes/` and `graphs/` belong to the user. Edit them **only when a `message` event asks you to**
+("make me a node that…", "add a delay after the filter", "fix the problems in synth"). vibegraph
+watches both folders: the UI reloads changed files by itself, and the user's next save (Ctrl+S)
+commits them to git. Never commit yourself.
+
+---
+
+## 1. Node type files — `nodes/<name>.yaml`
+
+The type name is the path relative to `nodes/` without extension (`nodes/fx/wobble.yaml` → type
+`fx/wobble`). Folders group types in the Library; lowercase kebab-case names (`fx/tape-echo`).
+New files use the `.yaml` extension. Keys are lowercase, in this order:
+
+```yaml
+description: Tape-style echo with wow and flutter        # one line for the Library palette
+category: Audio                                          # palette group (default: folder name)
+color: "#7e57c2"                                         # header colour — quoted, "#rrggbb"
+icon: repeat                                             # optional Material icon name
+function: |
+  What role the node plays in an app, in one or two sentences.
+approach: |
+  How to implement it in a browser SPA: which Web APIs, the DOM structure / audio graph, how each
+  input is applied, what each output emits and when, defaults, performance notes.
+deliverables: |
+  What the finished module provides — each output with its data type and emission timing — and
+  what "done" looks like (responsive, click-free, accessible…).
+preconditions: |
+  What must be true for the node to work: required wiring, valid value ranges, browser features and
+  permissions, and which problems to report (with severity).
+inputs:                                                  # default ports for new instances
+  - name: signal
+    description: Audio signal in (AudioNode)
+  - name: wobble
+    description: Wow/flutter depth 0..1 (default 0.3)
+outputs:
+  - name: signal
+    description: The echoed signal (AudioNode)
+```
+
+The four core fields (`function`, `approach`, `deliverables`, `preconditions`) are what the compiler
+— you, in a later compile — reads. Write them **for an AI compiler targeting a browser SPA**:
+
+- **Concrete APIs and data types.** "Web Audio `DelayNode` + feedback `GainNode`", not "delays the
+  sound". State what flows through every port using the conventions in `process/compile.md` §6 (audio
+  ports carry AudioNodes, element ports carry DOM elements, bang ports carry events…).
+- **Defaults and ranges** for every input ("time in seconds, default 0.3, clamp 0..5").
+- **Edge cases**: unwired inputs, wrong types, NaN, empty data, permissions denied, unsupported browser.
+- **Definition of done**: what the user sees/hears/gets when it works.
+- **Mention every port by name** somewhere in the four fields.
+- Do not describe one particular use — that is what each instance's `action` is for. The type says
+  what kind of node it is; the action says what this instance does.
+
+**Default ports.** Give the ports most instances need, with short `description`s (range, default,
+type). UI-ish nodes expose an `element` output (the DOM element) to be wired into `output.content` or a
+`ui/layout`/`ui/panel` `children`. Port names are lowercase kebab-case and unique per side.
+
+**Category and colour.** Reuse the existing palette so the canvas stays readable:
+
+| category | colour |
+|---|---|
+| UI | `#42a5f5` |
+| Audio | `#7e57c2` |
+| Media | `#ec407a` |
+| Graphics | `#ff7043` |
+| Data | `#26a69a` |
+| Math | `#66bb6a` |
+| Logic | `#c0ca33` |
+| Time | `#8d6e63` |
+| Text | `#26c6da` |
+| MIDI | `#ef5350` |
+| Input | `#ab47bc` |
+| Core (special types) | `output` `#f9a825`, `subgraph` `#5c6bc0`, `comment` `#fff176`, `freeform` `#90a4ae`, `graph-input`/`graph-output` `#78909c` |
+
+A new category gets a new colour that is clearly distinct from these.
+
+**Special types** (`output`, `freeform`, `graph-input`, `graph-output`, `subgraph`, `comment`) keep
+their exact names and roles; change their text only when the user asks.
+
+### Steps
+
+1. `tools/cmd/vibegraph-client status agent "Creating node type fx/tape-echo" --state busy`
+2. Look at similar types first (`tools/cmd/vibegraph-client nodes`, then read a few `nodes/…yaml`) and
+   match their depth and style.
+3. Write the file. Changing an existing type? Keep existing port names unless asked — graphs use them;
+   if you must rename a port, update every graph that uses the type (keep links symmetric, §2).
+4. Check it: `tools/cmd/vibegraph-client node fx/tape-echo` (parses, shows diagnostics) and
+   `tools/cmd/vibegraph-client validate`.
+5. Tell the user what you made and how to use it:
+   `tools/cmd/vibegraph-client notify "New node type fx/tape-echo is in the Library (Audio). Save with Ctrl+S to keep it." --level success`
+   — use a `dialog` for a longer explanation (ports, typical wiring).
+6. Note the decision in `agents/memory.md`, then `status agent "Ready" --state idle` and `wait`.
+
+---
+
+## 2. Editing graphs — `graphs/<name>.yml`
+
+Graph name = path relative to `graphs/` without extension. Format (every port lists its wires; this
+excerpt leaves out the `app` output node and `dac1` that the links point at):
+
+```yaml
+description: Tiny synth with a frequency slider
+nodes:
+  - id: slider1                     # unique, letters/digits/_/-, no dots
+    type: ui/slider                 # a node type name
+    action: Frequency slider, 50–2000 Hz, logarithmic feel
+    position: { x: 80, y: 120 }
+    inputs:
+      - name: min
+        connection: ""              # no wire
+      - name: max
+        connection: ""
+      - name: value
+        connection: ""
+    outputs:
+      - name: value
+        connection: osc1.frequency  # one wire: "<nodeId>.<portName>"
+      - name: element
+        connection: app.content
+  - id: osc1
+    type: audio/oscillator
+    action: ""
+    position: { x: 340, y: 120 }
+    inputs:
+      - name: frequency
+        connection: slider1.value   # the SAME wire, stored on the other end too
+      - name: type
+        connection: ""
+      - name: detune
+        connection: ""
+    outputs:
+      - name: signal
+        connection:                 # several wires → a list
+          - dac1.left
+          - dac1.right
+```
+
+Rules:
+- **Links are symmetric**: every wire appears on the output port (pointing at `<node>.<input>`) *and*
+  on the input port (pointing back at `<node>.<output>`). Adding, removing or renaming anything means
+  updating both ends.
+- **Write vibegraph's own format**, so the user's next save does not reformat the file: node keys in
+  the order `id`, `type`, `label`, `graph`, `action`, `function`, `approach`, `deliverables`,
+  `preconditions`, `position`, `size`, `inputs`, `outputs` (leave out optional keys you do not need);
+  every port has `name` and `connection` — `connection: ""` for no wire, a plain string for one wire,
+  a list for several; `position: { x: 80, y: 120 }` with whole numbers; multi-line text as a `|` block;
+  double-quote text that YAML could misread (`"y"`, `"on"`, `"yes"`, anything containing `: `).
+  Comments are not kept (the example's `#` notes are for you only).
+- Unnamed ports are addressed as `<nodeId>.#<index>` (0-based). Prefer named ports.
+- `freeform` nodes carry their own definition: `function`, `approach`, `deliverables` and
+  `preconditions` on the node itself (same meaning as in a node type), plus whatever ports the user
+  asked for.
+- Fan-in order matters: the order of an input's connection list is the order in the page for
+  `output.content` and layout `children`.
+- New nodes get the type's default ports (from `nodes/<type>.yaml`) and a meaningful `action`.
+  `subgraph` nodes also need `graph: <name>` and ports matching that graph's graph-input/graph-output
+  nodes. `comment` nodes have `inputs: []` and `outputs: []`; their text is the `action`.
+- Layout: roughly left → right in signal-flow order, ~260 px between columns, no overlapping nodes.
+- Keep the user's ids, actions and layout unless the request is about them.
+- After editing: `tools/cmd/vibegraph-client validate --graph <name>` — fix everything it reports
+  about your change. Then tell the user what changed (and that Ctrl+S saves it).

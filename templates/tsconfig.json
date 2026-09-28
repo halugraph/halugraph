@@ -1,0 +1,9 @@
+{
+  "//": "Typechecks the template test files (templates/*.test.ts). The root tsconfig does not include templates/; run: npx tsc --noEmit -p templates/tsconfig.json. templates/project/** is copied into user projects and is plain JavaScript (allowJs, not type-checked).",
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false
+  },
+  "include": ["*.test.ts"]
+}

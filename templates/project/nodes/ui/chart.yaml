@@ -1,0 +1,28 @@
+description: Plots numbers as a line or bar chart
+category: UI
+color: "#42a5f5"
+icon: show_chart
+function: |
+  Visualises data: a stream of numbers over time, an array (spectrum, CSV column), or labelled values.
+approach: |
+  A `<canvas class="vg-canvas">` drawn with the 2D context (no chart library needed; use Chart.js only
+  if the action asks for rich interactive charts — install it in agents/compiles, never from a CDN).
+  - `data` as a number → append to a rolling history (last 200 values) → line chart over time.
+  - `data` as an array of numbers / typed array → plot the whole array (line; bars when the action says).
+  - `data` as an array of objects or `{label: value}` → bar chart with labels.
+  Auto-scale the y axis to the data (or the range in the action), draw light grid lines and axis
+  labels in `--vg-text-muted`, the series in `--vg-accent`. Handle devicePixelRatio and resize with a
+  ResizeObserver; redraw via `ctx.onFrame` only when data changed.
+deliverables: |
+  - `element`: the chart canvas, emitted once at creation, responsive and crisp on HiDPI screens.
+  - A chart that updates within one frame of new data, with a readable empty state.
+preconditions: |
+  - `data` must be numeric (number, number array, typed array or labelled numbers); other values are
+    reported as a type mismatch.
+  - `element` must be wired into the page (warning when unwired).
+inputs:
+  - name: data
+    description: A number (streamed), an array of numbers, or labelled values
+outputs:
+  - name: element
+    description: The chart canvas DOM element

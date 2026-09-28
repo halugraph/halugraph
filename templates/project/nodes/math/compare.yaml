@@ -1,0 +1,29 @@
+description: Compares a and b; outputs true/false
+category: Math
+color: "#66bb6a"
+icon: compare_arrows
+function: |
+  Asks a question about numbers: is the level above the threshold? Are two values equal? Is x inside
+  a range? Used for triggers ("when it gets loud, flash").
+approach: |
+  The comparison comes from the action (">", ">=", "<", "==", "!=", "between b and c", "within 5 of
+  b"); default `a > b`. `b` defaults to 0.5 when unwired (or the threshold in the action). Recompute on
+  every input but emit only when the result CHANGES (plus once at creation), so crossing a threshold
+  produces one event instead of a stream — unless the action asks for continuous output.
+  Equality on floats uses a small epsilon.
+deliverables: |
+  - `result`: boolean, emitted at creation and whenever it changes (or on every input when the action
+    asks for continuous output).
+  - A threshold crossing produces exactly one emission, even when `a` updates every frame.
+preconditions: |
+  - `a` must be wired (error otherwise); `b` wired or defined in the action (default 0.5, info).
+  - Both inputs must be numbers (strings are coerced with `toNumber`); comparing texts only when the
+    action says so ("equals the word 'go'").
+inputs:
+  - name: a
+    description: Value to test (number)
+  - name: b
+    description: Value/threshold to compare with (default 0.5)
+outputs:
+  - name: result
+    description: Boolean result (emitted on change)

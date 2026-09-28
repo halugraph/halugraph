@@ -1,0 +1,33 @@
+description: A 2D touch/drag pad producing x and y
+category: UI
+color: "#42a5f5"
+icon: control_camera
+function: |
+  A square pad the user drags a point across — two parameters controlled at once (filter cutoff ×
+  resonance, position of a light, hue × brightness).
+approach: |
+  `<div class="vg-xy-pad" tabindex="0" role="application">` containing a dot/crosshair element.
+  Pointer events with `setPointerCapture`: on down/move compute x, y ∈ [0, 1] from the pad's
+  `getBoundingClientRect()` (x left→right, y bottom→top, like a graph — unless the action says
+  screen-style top→bottom), clamp, move the dot, emit `x` and `y`. Arrow keys nudge by 0.01.
+  `touch-action: none` so it works on phones. Incoming `x`/`y` move the dot and emit on change.
+  Scale to another range only if the action asks (e.g. "x = 50–5000 Hz").
+deliverables: |
+  - `element`: the pad, emitted once at creation.
+  - `x`, `y`: numbers in [0, 1] (or the action's ranges), emitted at creation (centre 0.5, 0.5) and
+    while dragging.
+preconditions: |
+  - `element` must be wired into the page (warning when unwired).
+  - At least one of `x`/`y` should be wired to something.
+inputs:
+  - name: x
+    description: Sets the horizontal position (0..1)
+  - name: "y"
+    description: Sets the vertical position (0..1)
+outputs:
+  - name: element
+    description: The pad DOM element
+  - name: x
+    description: Horizontal position, 0 (left) to 1 (right)
+  - name: "y"
+    description: Vertical position, 0 (bottom) to 1 (top)

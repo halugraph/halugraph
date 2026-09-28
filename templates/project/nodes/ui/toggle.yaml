@@ -1,0 +1,27 @@
+description: An on/off switch producing a boolean
+category: UI
+color: "#42a5f5"
+icon: toggle_on
+function: |
+  A switch for a boolean state: play/stop, enable an effect, show/hide something — the visual
+  equivalent of a latch, keeping its state until clicked again.
+approach: |
+  `<input type="checkbox" role="switch" class="vg-toggle">` inside a `<label class="vg-field">` with a
+  caption from the action ("Play", "Freeze"). `change` → emit `value` (true/false). Incoming `value`
+  (truthy/falsy; the strings "false", "0" and "off" count as false) sets the switch and emits only on
+  change. Default off unless the action says it starts on.
+deliverables: |
+  - `element`: the labelled switch, emitted once at creation.
+  - `value`: boolean, emitted at creation (initial state) and on every change.
+preconditions: |
+  - `element` must be wired into the page (warning when unwired).
+  - Downstream nodes receive a boolean; nodes expecting a bang (e.g. `trigger`) should be fed through
+    logic/trigger or read the change — note the assumption in plan.md.
+inputs:
+  - name: value
+    description: Sets the state (boolean; "false"/"0"/"off" are false)
+outputs:
+  - name: element
+    description: The labelled switch DOM element
+  - name: value
+    description: Boolean state, emitted on every change

@@ -1,0 +1,203 @@
+/**
+ * WebSocket client for `/ws` (server → UI messages, see WsMessage in src/shared/api.ts).
+ * Reconnects forever with exponential backoff; malformed or unknown messages are ignored.
+ */
+import type { WsMessage } from '../../shared/api';
+
+/** The subset of the browser WebSocket we use (lets tests inject a fake). */
+export interface WebSocketLike {
+  onopen: ((ev: never) => void) | null;
+  onclose: ((ev: never) => void) | null;
+  onerror: ((ev: never) => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  close(): void;
+}
+
+export type WebSocketCtor = new (url: string) => WebSocketLike;
+
+export interface BackoffOptions {
+  /** First retry delay in ms. */
+  initial: number;
+  /** Upper bound in ms. */
+  max: number;
+  factor: number;
+}
+
+export const DEFAULT_BACKOFF: BackoffOptions = { initial: 500, max: 10_000, factor: 2 };
+
+export type WsType = WsMessage['type'];
+export type WsMessageOf<T extends WsType> = Extract<WsMessage, { type: T }>;
+
+const KNOWN_TYPES: ReadonlySet<string> = new Set<WsType>(['state', 'files', 'notification', 'saved', 'compile']);
+
+export interface WsOptions {
+  /** Default: derived from window.location (`ws(s)://<host>/ws`). */
+  url?: string;
+  WebSocketImpl?: WebSocketCtor;
+  backoff?: BackoffOptions;
+  /**
+   * Called after every successful open that follows a gap — a reconnect, or a first open that only
+   * succeeded after failed attempts — so the caller can resync what it may have missed. Not called
+   * when the very first attempt connects.
+   */
+  onReconnect?: () => void;
+}
+
+export interface WsConnection {
+  readonly connected: boolean;
+  /** Subscribe to one message type. Returns an unsubscribe function. */
+  on<T extends WsType>(type: T, handler: (msg: WsMessageOf<T>) => void): () => void;
+  /** Subscribe to every (valid) message. */
+  onMessage(handler: (msg: WsMessage) => void): () => void;
+  /** Connection status changes (true = open). */
+  onStatus(handler: (connected: boolean) => void): () => void;
+  /** Stop for good (no more reconnects). Idempotent. */
+  close(): void;
+}
+
+/** Delay before reconnect attempt number `attempt` (0-based). */
+export function backoffDelay(attempt: number, o: BackoffOptions): number {
+  const a = Math.max(0, Math.floor(attempt) || 0);
+  return Math.min(o.max, o.initial * Math.pow(o.factor, a));
+}
+
+/** `ws://host/ws` for http pages, `wss://host/ws` for https pages. */
+export function defaultWsUrl(loc: { protocol: string; host: string } = window.location): string {
+  return `${loc.protocol === 'https:' ? 'wss' : 'ws'}://${loc.host}/ws`;
+}
+
+function parseMessage(data: unknown): WsMessage | null {
+  if (typeof data !== 'string') return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== 'object') return null;
+  const type = (v as { type?: unknown }).type;
+  if (typeof type !== 'string' || !KNOWN_TYPES.has(type)) return null;
+  return v as WsMessage; // `type` was checked above; the payload shape is the server's contract
+}
+
+/** Open a reconnecting WebSocket connection. */
+export function connectWs(options: WsOptions = {}): WsConnection {
+  const url = options.url ?? defaultWsUrl();
+  // The DOM WebSocket's handler types (Event, CloseEvent, …) are narrower than WebSocketLike's.
+  const Impl: WebSocketCtor = options.WebSocketImpl ?? (WebSocket as unknown as WebSocketCtor);
+  const backoff = options.backoff ?? DEFAULT_BACKOFF;
+
+  const typed = new Map<string, Set<(msg: WsMessage) => void>>();
+  const all = new Set<(msg: WsMessage) => void>();
+  const statusHandlers = new Set<(connected: boolean) => void>();
+
+  let socket: WebSocketLike | null = null;
+  let connected = false;
+  let stopped = false;
+  let attempt = 0;
+  /** True once the connection has been down (a failed attempt or a drop) — the next open resyncs. */
+  let hadGap = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const safeCall = <A>(fn: (a: A) => void, arg: A) => {
+    try {
+      fn(arg);
+    } catch (e) {
+      console.error('vibegraph ws handler failed', e);
+    }
+  };
+
+  const setConnected = (value: boolean) => {
+    if (connected === value) return;
+    connected = value;
+    for (const h of [...statusHandlers]) safeCall(h, value);
+  };
+
+  const scheduleReconnect = () => {
+    hadGap = true;
+    if (stopped || timer !== null) return;
+    const delay = backoffDelay(attempt, backoff);
+    attempt += 1;
+    timer = setTimeout(() => {
+      timer = null;
+      open();
+    }, delay);
+  };
+
+  const dispatch = (msg: WsMessage) => {
+    for (const h of [...(typed.get(msg.type) ?? [])]) safeCall(h, msg);
+    for (const h of [...all]) safeCall(h, msg);
+  };
+
+  function open() {
+    if (stopped) return;
+    let s: WebSocketLike;
+    try {
+      s = new Impl(url);
+    } catch {
+      scheduleReconnect();
+      return;
+    }
+    socket = s;
+    s.onopen = () => {
+      if (socket !== s) return;
+      attempt = 0;
+      setConnected(true);
+      if (hadGap && options.onReconnect) safeCall(options.onReconnect, undefined);
+      hadGap = false;
+    };
+    s.onmessage = (ev) => {
+      if (socket !== s) return;
+      const msg = parseMessage(ev.data);
+      if (msg) dispatch(msg);
+    };
+    s.onerror = () => {
+      // A close event always follows an error; reconnect is handled there.
+    };
+    s.onclose = () => {
+      if (socket !== s) return;
+      socket = null;
+      setConnected(false);
+      scheduleReconnect();
+    };
+  }
+
+  open();
+
+  return {
+    get connected() {
+      return connected;
+    },
+    on(type, handler) {
+      let set = typed.get(type);
+      if (!set) typed.set(type, (set = new Set()));
+      const h = handler as (msg: WsMessage) => void;
+      set.add(h);
+      return () => {
+        set.delete(h);
+      };
+    },
+    onMessage(handler) {
+      all.add(handler);
+      return () => {
+        all.delete(handler);
+      };
+    },
+    onStatus(handler) {
+      statusHandlers.add(handler);
+      return () => {
+        statusHandlers.delete(handler);
+      };
+    },
+    close() {
+      if (stopped) return;
+      stopped = true;
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      const s = socket;
+      socket = null;
+      s?.close();
+      setConnected(false);
+    },
+  };
+}

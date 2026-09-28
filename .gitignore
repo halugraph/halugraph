@@ -8,3 +8,7 @@ playwright-report/
 # wip builds are for the user to try; keep their READMEs but not the heavy payloads
 wip/*/vibegraph/
 wip/*/*.tgz
+__pycache__/
+*.pyc
+# default project of `npm run dev`
+.dev-project/

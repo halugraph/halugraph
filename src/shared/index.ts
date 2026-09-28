@@ -3,6 +3,7 @@ export * from './api';
 export * from './version';
 export * from './names';
 export * from './links';
+export * from './coerce';
 export * from './yaml';
 export * from './graph';
 export * from './validate';

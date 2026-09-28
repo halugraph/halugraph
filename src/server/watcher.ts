@@ -1,0 +1,240 @@
+/**
+ * File watcher for a project (spec §5.5): chokidar on `graphs/`, `nodes/` and `.vg`, mapped to
+ * FileChange records, with echo suppression (changes whose content matches what the ProjectStore wrote
+ * within the last 2 s are dropped) and coalescing within a debounce window.
+ *
+ * The project root itself is watched with a filter (instead of the three paths), so folders that are
+ * deleted and re-created, or do not exist yet, keep being watched.
+ *
+ * Native events do not arrive for changes made on the other side of a network / VM file system (e.g. a
+ * Windows editor saving into a WSL2 `/mnt/c/…` project, NFS, SMB), so on Linux the watcher polls by
+ * default when the project lives on such a mount (see pollingFilesystem).
+ *
+ * chokidar drops every further `change` of a path for 50 ms after it emitted one (no trailing event).
+ * When that one event was the server's own write (suppressed as an echo), an external edit landing in
+ * the window would be lost — so a suppressed echo is re-read once after ECHO_RECHECK_MS and reported
+ * as a `change` if the content is no longer the server's.
+ */
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { watch } from 'chokidar';
+import { entityNameFromRelPath, isValidEntityName } from '../shared/names';
+import type { FileChange, FileKind } from '../shared/types';
+import { isTempFile } from './fsutil';
+import { GRAPHS_DIR, NODES_DIR, VG_FILE, canonicalRoot, existingEntityFiles, relPath } from './paths';
+import type { ProjectStore } from './store';
+
+export interface WatchOptions {
+  /** Coalescing window in ms, measured from the first change of a batch (default 100). */
+  debounceMs?: number;
+  /**
+   * Poll instead of using native events. Default: true when the project is on a network / VM file
+   * system (pollingFilesystem), else false.
+   */
+  usePolling?: boolean;
+  /** Called with watcher errors (default: ignored). */
+  onError?: (err: Error) => void;
+}
+
+export interface ProjectWatcher {
+  /** Stop watching; no callback is made afterwards. Idempotent. */
+  close(): Promise<void>;
+  /** Resolves once the initial scan is done (or the watcher was closed). */
+  ready: Promise<void>;
+}
+
+/** Re-read a suppressed own write after chokidar's 50 ms per-path change throttle has passed. */
+export const ECHO_RECHECK_MS = 80;
+
+/** File system types whose remote-side changes never reach inotify. */
+const POLLED_FILESYSTEMS = new Set(['9p', 'drvfs', 'nfs', 'nfs4', 'cifs', 'smb3', 'smbfs', 'fuse.sshfs', 'vboxsf', 'prl_fs']);
+
+function readProcMounts(): string {
+  try {
+    return fs.readFileSync('/proc/mounts', 'utf8');
+  } catch {
+    return ''; // not Linux
+  }
+}
+
+/** Undo the octal escapes of /proc/mounts (`\040` = space). */
+function unescapeMountPath(p: string): string {
+  return p.replace(/\\([0-7]{3})/g, (_, oct: string) => String.fromCharCode(parseInt(oct, 8)));
+}
+
+/**
+ * The type of the network / VM file system `root` lives on (9p, drvfs, nfs, cifs, …), or null when
+ * native file events work there. `mounts` is the text of /proc/mounts (read when omitted; empty on
+ * other platforms). The longest mount point containing `root` decides.
+ */
+export function pollingFilesystem(root: string, mounts: string = readProcMounts()): string | null {
+  const resolved = canonicalRoot(root);
+  let best: { mount: string; type: string } | null = null;
+  for (const line of mounts.split('\n')) {
+    const fields = line.trim().split(/\s+/);
+    if (fields.length < 3) continue;
+    const mount = unescapeMountPath(fields[1]);
+    const inside = resolved === mount || resolved.startsWith(mount.endsWith('/') ? mount : `${mount}/`);
+    if (inside && (!best || mount.length > best.mount.length)) best = { mount, type: fields[2] };
+  }
+  return best && POLLED_FILESYSTEMS.has(best.type) ? best.type : null;
+}
+
+/** What a path inside the project is, or null when the watcher does not care about it. */
+export function classifyProjectPath(root: string, abs: string): { kind: FileKind; name: string } | null {
+  const rel = relPath(root, abs);
+  if (rel === VG_FILE) return { kind: 'project', name: '' };
+  const segments = rel.split('/');
+  const top = segments[0];
+  if ((top !== GRAPHS_DIR && top !== NODES_DIR) || segments.length < 2) return null;
+  const rest = segments.slice(1);
+  if (rest.some((s) => s.startsWith('.')) || isTempFile(rest[rest.length - 1])) return null;
+  const name = entityNameFromRelPath(rest.join('/'));
+  if (name === null || !isValidEntityName(name)) return null;
+  return { kind: top === GRAPHS_DIR ? 'graph' : 'node', name };
+}
+
+/**
+ * Merge two changes of the same entity within one window: add+change → add, add+unlink → nothing (null),
+ * unlink+add / unlink+change / change+add → change, otherwise the later one.
+ */
+export function mergeChange(prev: FileChange, next: FileChange): FileChange | null {
+  const [a, b] = [prev.event, next.event];
+  if (a === 'add' && b === 'unlink') return null;
+  if (a === 'add' && b !== 'unlink') return { ...next, event: 'add' };
+  if (a === 'unlink' && b !== 'unlink') return { ...next, event: 'change' };
+  if (a === 'change' && b === 'add') return { ...next, event: 'change' };
+  return next;
+}
+
+/** Should chokidar skip this path? Only `.vg`, `graphs/**` and `nodes/**` are of interest. */
+function ignoredPath(root: string, p: string, stats?: { isFile(): boolean }): boolean {
+  const rel = relPath(root, p);
+  if (rel === '') return false;
+  if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return true;
+  const segments = rel.split('/');
+  const top = segments[0];
+  if (segments.length === 1) return !(top === VG_FILE || top === GRAPHS_DIR || top === NODES_DIR);
+  if (top !== GRAPHS_DIR && top !== NODES_DIR) return true;
+  const last = segments[segments.length - 1];
+  if (segments.slice(1).some((s) => s.startsWith('.')) || isTempFile(last)) return true;
+  if (stats?.isFile() && !/\.ya?ml$/.test(last)) return true;
+  return false;
+}
+
+/**
+ * Watch `root` and call `onChanges` with coalesced external changes (never with an empty list).
+ * Changes the store made itself (see ProjectStore.isOwnWrite) are not reported.
+ */
+export function watchProject(root: string, store: ProjectStore, onChanges: (changes: FileChange[]) => void, opts: WatchOptions = {}): ProjectWatcher {
+  const abs = path.resolve(root);
+  const debounceMs = opts.debounceMs ?? 100;
+  const pending = new Map<string, FileChange>();
+  const rechecks = new Map<string, NodeJS.Timeout>();
+  let timer: NodeJS.Timeout | null = null;
+  let closed = false;
+
+  const watcher = watch(abs, {
+    ignoreInitial: true,
+    persistent: true,
+    usePolling: opts.usePolling ?? pollingFilesystem(abs) !== null,
+    interval: 100,
+    ignored: (p: string, stats?: { isFile(): boolean }) => ignoredPath(abs, p, stats),
+  });
+
+  function flush(): void {
+    timer = null;
+    if (closed || pending.size === 0) return;
+    const changes = [...pending.values()];
+    pending.clear();
+    onChanges(changes);
+  }
+
+  function push(change: FileChange): void {
+    if (closed) return;
+    const key = `${change.kind}:${change.name}`;
+    const prev = pending.get(key);
+    const merged = prev ? mergeChange(prev, change) : change;
+    if (merged) pending.set(key, merged);
+    else pending.delete(key);
+    if (!timer && pending.size > 0) timer = setTimeout(flush, debounceMs);
+  }
+
+  async function onUpsert(file: string, event: 'add' | 'change'): Promise<void> {
+    const target = classifyProjectPath(abs, file);
+    if (!target || closed) return;
+    let content: Buffer | null;
+    try {
+      content = await fsp.readFile(file);
+    } catch {
+      content = null; // already gone again
+    }
+    if (content === null) return onUnlink(file);
+    if (store.isOwnWrite(file, content)) {
+      recheckEcho(file);
+      return;
+    }
+    push({ ...target, event });
+  }
+
+  /** See the module header: report an external edit that chokidar's change throttle swallowed. */
+  function recheckEcho(file: string): void {
+    if (closed || rechecks.has(file)) return;
+    const t = setTimeout(async () => {
+      rechecks.delete(file);
+      const target = classifyProjectPath(abs, file);
+      if (closed || !target) return;
+      const content = await fsp.readFile(file).catch(() => null);
+      // gone → chokidar reports the unlink itself; still ours → nothing happened
+      if (closed || content === null || store.isOwnWrite(file, content)) return;
+      push({ ...target, event: 'change' });
+    }, ECHO_RECHECK_MS);
+    rechecks.set(file, t);
+  }
+
+  function onUnlink(file: string): void {
+    const target = classifyProjectPath(abs, file);
+    if (!target || closed || store.isOwnWrite(file, null)) return;
+    if (target.kind !== 'project') {
+      // the other extension of the same name may still exist (x.yml + x.yaml) → the entity changed
+      let remaining: string[] = [];
+      try {
+        remaining = existingEntityFiles(abs, target.kind, target.name);
+      } catch {
+        remaining = [];
+      }
+      if (remaining.length) {
+        push({ ...target, event: 'change' });
+        return;
+      }
+    }
+    push({ ...target, event: 'unlink' });
+  }
+
+  watcher.on('add', (file: string) => void onUpsert(file, 'add'));
+  watcher.on('change', (file: string) => void onUpsert(file, 'change'));
+  watcher.on('unlink', (file: string) => onUnlink(file));
+  watcher.on('error', (err: unknown) => opts.onError?.(err instanceof Error ? err : new Error(String(err))));
+
+  let resolveReady!: () => void;
+  const ready = new Promise<void>((resolve) => (resolveReady = resolve));
+  watcher.once('ready', () => resolveReady());
+
+  let closing: Promise<void> | null = null;
+  return {
+    ready,
+    close(): Promise<void> {
+      if (!closing) {
+        closed = true;
+        if (timer) clearTimeout(timer);
+        timer = null;
+        for (const t of rechecks.values()) clearTimeout(t);
+        rechecks.clear();
+        pending.clear();
+        closing = watcher.close().finally(() => resolveReady());
+      }
+      return closing;
+    },
+  };
+}

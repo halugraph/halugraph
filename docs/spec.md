@@ -53,7 +53,7 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
     compile.md                # THE compile procedure the agent follows
     review.md                 # how to sanity-check a graph (contradictions, nonsense)
     node-authoring.md         # how to create/modify node types when the user asks
-    templates/vite-app/…      # starting point for generated apps (incl. vg-runtime.js)
+    templates/vite-app/…      # TypeScript starting point for generated apps (incl. vg-runtime.ts)
   tools/
     README.md                 # convention: tools/doc/<name>.md documents tools/cmd/<name>
     cmd/vibegraph-client      # python3, stdlib only, executable
@@ -456,6 +456,25 @@ otherwise an `answer` event is queued. Dialogs stay open until answered or cance
 `connected` = an agent request within the last 90 s **or** a wait in progress. `waiting` = at least one
 wait in progress. Presence is re-evaluated every 10 s and on every agent request; changes broadcast.
 
+### 6.5 MCP transport (planned — milestone M3, after the web UI)
+
+The agent protocol will also be exposed over the Model Context Protocol, as a second adapter over the same
+AgentBridge (the HTTP API and the python CLI client remain and stay the reference):
+
+* **Transport**: a stdio MCP server shim `tools/cmd/vibegraph-mcp` (seeded into projects) that forwards to the
+  running instance over `util/vibegraph.sock` (TCP fallback via `util/instance.json`), registered through a
+  project-level `.mcp.json` so Claude Code discovers it automatically in the project folder.
+* **Tools** (typed schemas, 1:1 with §6.1): `wait_for_event`, `hello`, `ask_user`, `show_dialog`, `notify`,
+  `set_status`, `clear_status`, `report_error`, `clear_errors`, `log`, `compile_start`, `compile_progress`,
+  `compile_done`, `list_graphs`, `list_nodes`, `get_graph` (optionally resolved / from a compile snapshot),
+  `get_node`, `validate`, `list_events`.
+* **Resources**: `vibegraph://project`, `vibegraph://graph/<name>`, `vibegraph://node/<name>`,
+  `vibegraph://compile/<id>` with subscriptions (updates on file changes / compile record changes).
+* **Prompts**: `compile` and `review` (thin wrappers pointing at process/compile.md and process/review.md).
+* The agent still loops on the blocking `wait_for_event` tool (MCP servers cannot start agent turns);
+  it returns a `timeout` event before typical client tool timeouts and sends progress notifications while blocked.
+  Dialogs stay in the vibegraph UI (not MCP elicitation) because the artist watches the UI, not the terminal.
+
 ## 7. Web UI
 
 React 19 + MUI 9 + dockview-react + @xyflow/react + zustand, dark VS-Code-like theme (light theme toggle).
@@ -649,22 +668,23 @@ Folder conventions per compile `<id>`:
 agents/compiles/<id>/input/        snapshot (server) — READ ONLY
 agents/compiles/<id>/compile.json  record (server) — do not edit
 agents/compiles/<id>/plan.md       agent: interpretation, node→module mapping, assumptions, questions
-agents/compiles/<id>/app/          agent: the Vite project (from process/templates/vite-app)
-    index.html  vite.config.js  package.json
-    src/main.js                    bootstraps the entry graph, mounts the Output node
-    src/vg-runtime.js              tiny dataflow runtime (copied from the template)
-    src/graphs/<graph>.js          wiring for each graph (subgraphs are factories)
-    src/nodes/<graph>/<nodeId>.js  ONE MODULE PER GRAPH NODE — the "node source code"
+agents/compiles/<id>/app/          agent: the Vite + TypeScript project (from process/templates/vite-app)
+    index.html  vite.config.ts  tsconfig.json  package.json
+    src/main.ts                    bootstraps the entry graph, mounts the Output node
+    src/vg-runtime.ts              tiny typed dataflow runtime (copied from the template)
+    src/graphs/<graph>.ts          wiring for each graph (subgraphs are factories)
+    src/nodes/<graph>/<nodeId>.ts  ONE MODULE PER GRAPH NODE — the "node source code"
 agents/compiles/<id>/build.log     build output
 agents/compiles/build/<id>/        vite build output (index.html + assets) — `--base ./`
 agents/compiles/build/latest/      copied by the server on `compile done`
-agents/compiles/node_modules/      shared toolchain (npm install once in agents/compiles/)
+agents/compiles/node_modules/      shared toolchain: vite + typescript (npm install once in agents/compiles/)
 ```
 
 Steps: start → read snapshot (`graph NAME --resolved --compile ID`) → sanity review per
 `process/review.md`, reporting contradictions/nonsense with `error --compile` (fatal ones: ask the user
 or fail) → plan.md → incremental reuse (diff against `previous` input, copy unchanged node modules) →
-generate app (one module per node) → build with the shared toolchain → fix build errors → verify
+generate app (one TypeScript module per node, strict mode) → type-check (`tsc --noEmit` from the shared
+toolchain) → build with the shared toolchain → fix type/build errors → verify
 `build/<id>/index.html` → `compile done` → update `agents/memory.md` → status idle → wait.
 
 ## 9. Testing
@@ -676,3 +696,31 @@ generate app (one module per node) → build with the shared toolchain → fix b
 * Required integration coverage: CLI init → server start → UI loads → edit → save creates a git commit →
   compile queues an event → a scripted fake agent (python client) handles it and writes a build →
   preview serves it → UI shows success. Plus python client ↔ real server tests.
+
+## 10. Platform support
+
+Linux and macOS are first-class from M1. **Windows is planned for milestone M4 (after MCP).** Until then,
+write code that does not *preclude* Windows. Specifically:
+
+* always use `path.join` / `path.relative` and never hand-concatenate paths with `/`;
+* keep entity names `/`-separated and normalize `\` when converting from file paths;
+* parsers accept CRLF;
+* don't rely on shebangs, chmod, or POSIX signals for correctness.
+
+M4 design:
+
+* **Transport**: the TCP listener is always on. Instead of the unix socket, the server listens on a named pipe
+  `\\.\pipe\vibegraph-<sha1(root)[0:12]>` (recorded as `socket` in instance.json) for Node-based consumers.
+  The python client uses TCP on Windows, because CPython's AF_UNIX support there is unreliable.
+* **Launchers**: `tools/cmd/vibegraph-client.cmd` / `vibegraph-mcp.cmd` wrappers (`py -3`, falling back to
+  `python`), plus `bin/vibegraph.cmd`. AGENTS.md documents invocation for both Git Bash (what Claude Code uses on
+  Windows) and cmd/PowerShell.
+* **Filesystem**: retry atomic renames on EPERM/EBUSY/EACCES (antivirus/indexers); chmod is a no-op; path
+  traversal checks are case-insensitive on win32; the project template adds `.gitattributes`
+  (`* text=auto eol=lf`).
+* **Process**: handle Ctrl+C (SIGINT/SIGBREAK); `vibegraph stop` uses `POST /api/shutdown`; liveness via
+  `process.kill(pid, 0)` plus an HTTP ping; the browser is opened with `cmd /c start "" <url>`.
+* **Compile process**: commands in process/compile.md must work in Git Bash and must not need `tee`/`diff`
+  (provide node one-liners or client helpers where needed).
+* **Verification**: the vitest node suite, the python tests and a Playwright smoke test are run on real Windows
+  through WSL interop (Windows Node/Git/Python), in a Windows-side checkout with its own `npm install`.

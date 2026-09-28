@@ -1,0 +1,35 @@
+description: A drawable 2D shape (circle, rectangle, star…)
+category: Graphics
+color: "#ff7043"
+icon: category
+function: |
+  Describes one shape to draw on a graphics/canvas — its kind comes from the action ("a glowing
+  circle", "rotating triangle"), its position, size and colour from the inputs.
+approach: |
+  Pure data, no DOM: build an immutable object and emit it whenever an input changes:
+  `{ kind, x, y, size, color, draw(g2d, width, height) }`.
+  - `x`, `y`: normalised 0..1 canvas coordinates (0,0 = top-left; default 0.5, 0.5).
+  - `size`: fraction of `min(width, height)` (default 0.1).
+  - `color`: CSS colour (default the theme accent `#7c9cff`).
+  - `kind`: circle (default), rect, square, triangle, star, ring, line, text… from the action.
+  `draw()` renders the shape centred on (x, y) using the given 2D context; include styling from the
+  action (glow via shadowBlur, stroke vs fill, rotation over time via `performance.now()`).
+deliverables: |
+  - `shape`: the shape object, emitted at creation (defaults) and on every input change.
+  - A `draw(g2d, width, height)` method that any canvas can call without knowing the kind.
+preconditions: |
+  - `shape` must be wired into a graphics/canvas `draw` input (warning otherwise — shapes are not
+    DOM elements and cannot go into output.content).
+  - Numeric inputs outside 0..1 are allowed (off-canvas) but NaN is ignored.
+inputs:
+  - name: x
+    description: Horizontal position 0..1 (default 0.5)
+  - name: "y"
+    description: Vertical position 0..1, top to bottom (default 0.5)
+  - name: size
+    description: Size as a fraction of the canvas (default 0.1)
+  - name: color
+    description: CSS colour
+outputs:
+  - name: shape
+    description: Shape object { kind, x, y, size, color, draw(g2d, w, h) }
