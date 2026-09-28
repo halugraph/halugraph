@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+test-results/
+playwright-report/
+*.log
+.DS_Store
+# wip builds are for the user to try; keep their READMEs but not the heavy payloads
+wip/*/vibegraph/
+wip/*/*.tgz
