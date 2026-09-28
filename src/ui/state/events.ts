@@ -3,13 +3,22 @@
  * - `revealNode`: the graph editor should center + highlight a node (workbench.revealNode).
  * - `docRenamed` / `docRemoved`: open editor tabs follow renames / close for removed docs.
  * - `saved` / `compileRequested`: hooks for the tutorial and other observers.
+ * - `addNode`: ask the graph editor of `graph` to create a node of `type` (Library double-click / Enter,
+ *   Inspector, tutorial). `position` is in flow coordinates; omitted = center of the visible viewport.
+ *   The editor selects the new node. If the graph has no open editor, it is opened first by the emitter
+ *   (workbench.openGraph) and the editor consumes the request on mount via `takePendingAddNode(graph)`.
+ * - `focusInspector`: move keyboard focus to a field of the Inspector (canvas Enter → action, F2 → id).
  */
+import type { Position } from '../../shared';
+
 export interface UiEvents {
   revealNode: { graph: string; nodeId: string };
   docRenamed: { kind: 'graph' | 'node'; from: string; to: string };
   docRemoved: { kind: 'graph' | 'node'; name: string };
   saved: { commit: string | null; message: string };
   compileRequested: { id: string; graph: string };
+  addNode: { graph: string; type: string; position?: Position };
+  focusInspector: { field: 'action' | 'id' | 'label' };
 }
 
 type Handler<K extends keyof UiEvents> = (payload: UiEvents[K]) => void;
@@ -41,4 +50,30 @@ export function emitUiEvent<K extends keyof UiEvents>(type: K, payload: UiEvents
       console.error(`vibegraph: ${type} handler failed`, e);
     }
   }
+}
+
+const pendingAddNodes = new Map<string, UiEvents['addNode'][]>();
+
+/**
+ * Request a new node in `graph`: emitted immediately for a mounted editor, and also remembered so an
+ * editor that mounts later (e.g. just opened by the emitter) can pick it up with takePendingAddNode.
+ * Editors that handle the live event must call takePendingAddNode(graph) to consume it.
+ */
+export function requestAddNode(req: UiEvents['addNode']): void {
+  const list = pendingAddNodes.get(req.graph) ?? [];
+  list.push(req);
+  pendingAddNodes.set(req.graph, list);
+  emitUiEvent('addNode', req);
+}
+
+/** Consume (and return) pending add-node requests for `graph`, oldest first. */
+export function takePendingAddNode(graph: string): UiEvents['addNode'][] {
+  const list = pendingAddNodes.get(graph) ?? [];
+  pendingAddNodes.delete(graph);
+  return list;
+}
+
+/** Test helper: forget pending requests. */
+export function __resetPendingAddNodesForTests(): void {
+  pendingAddNodes.clear();
 }
