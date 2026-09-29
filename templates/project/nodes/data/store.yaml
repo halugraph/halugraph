@@ -7,7 +7,7 @@ function: |
   sends the stored value on start.
 approach: |
   Use `ctx.app.storage` (namespaced localStorage with an in-memory fallback — never raw localStorage:
-  the preview shares its origin with the vibegraph UI).
+  every build of the project shares the preview origin and its storage).
   - Key: the `key` input, else from the action, else the node id.
   - At creation: emit the stored value (or the default from the action when nothing is stored yet).
   - `value`: store it (JSON-serialisable values only; debounce ~250 ms for fast streams such as

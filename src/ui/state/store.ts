@@ -32,6 +32,7 @@ import { api as defaultApi, ApiRequestError, type ApiClient } from '../api/clien
 import { connectWs as defaultConnectWs, type WsConnection } from '../api/ws';
 import { deepEqual } from './equal';
 import { emitUiEvent } from './events';
+import { caseCollision } from './names';
 import { isAllResponse } from './guards';
 import { recordEdit, redoStep, undoStep, type EditOptions } from './history';
 import { notify as defaultNotify, type NotifyOptions } from './ui';
@@ -54,6 +55,11 @@ export interface DocState<T> {
   onDisk: boolean;
   /** Project-relative file path, when known. */
   file?: string;
+  /**
+   * Write the file on the next Save even when `doc` equals `base` (markForRewrite — e.g. the node type
+   * editor repaired a file that was not valid YAML but whose readable part was complete).
+   */
+  rewrite?: boolean;
 }
 
 export interface GraphState extends DocState<GraphDoc> {
@@ -114,6 +120,32 @@ export interface Store {
   deleteNodeType(name: string): void;
   renameNodeType(from: string, to: string): boolean;
   setVg(patch: Partial<VgFile>): void;
+  /**
+   * Ctrl+G: create graph `child` (content `childDoc`) and replace `parent`'s doc with `next` as ONE
+   * undo step of `parent` — undoing it also removes the child (stashed with its edits and history),
+   * redoing brings it back. False (nothing changed) for an unknown parent or an invalid / taken name.
+   */
+  extractGraph(parent: string, next: GraphDoc, child: string, childDoc: GraphDoc): boolean;
+  /**
+   * Edit several graphs as ONE undo step (spec §7.3: a subgraph node's `+` also adds a graph-input /
+   * graph-output to its target graph). Each graph records its own step; undo / redo in ANY of them undoes /
+   * redoes all of them, as long as none of them was edited since. `amend: true` folds the edits into the
+   * linked step that produced the current doc of the first graph (a gesture that goes on, e.g. naming the
+   * port just added); without such a step it records a new one. Unknown graphs are ignored. True when
+   * anything changed.
+   */
+  updateGraphs(edits: Record<string, (g: GraphDoc) => GraphDoc>, opts?: { amend?: boolean }): boolean;
+  /** Write this doc on the next Save even if its content equals the disk version (see DocState.rewrite). */
+  markForRewrite(kind: DocKind, name: string): void;
+  /**
+   * Register a flusher run synchronously before every save / compile (and by the Save / Compile
+   * commands before they look at dirty state): editors that buffer text until blur / apply (graph
+   * Source view, Inspector fields …) apply it there, so Ctrl+S saves what is on screen. Returns an
+   * unregister function.
+   */
+  onBeforeSave(flush: () => void): () => void;
+  /** Run every beforeSave flusher now (a throwing one is logged and does not stop the others). */
+  flushPendingEdits(): void;
   // persistence & agent
   isDirty(): boolean;
   save(message?: string): Promise<SaveResponse>;
@@ -151,8 +183,8 @@ const EMPTY_SELECTION: Selection = { graph: null, nodes: [], edges: [] };
 // Pure helpers
 // ---------------------------------------------------------------------------
 
-function isDocDirty<T>(doc: T, base: T, onDisk: boolean): boolean {
-  return !onDisk || !deepEqual(doc, base);
+function isDocDirty<T>(doc: T, base: T, onDisk: boolean, rewrite = false): boolean {
+  return rewrite || !onDisk || !deepEqual(doc, base);
 }
 
 function newGraphState(name: string, doc: GraphDoc, onDisk: boolean, extra: Partial<GraphState> = {}): GraphState {
@@ -181,6 +213,14 @@ function safeValidName(name: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * True when `name` clashes (only in letter case, or in a folder's letter case) with a doc of that kind
+ * or a pending delete — one file on macOS / Windows, and the server refuses it (state/names.ts).
+ */
+function caseClash(name: string, docs: Record<string, unknown>, pending: readonly string[], ignore?: string): boolean {
+  return caseCollision(name, [...Object.keys(docs), ...pending], ignore !== undefined ? { ignore: [ignore] } : {}) !== null;
 }
 
 function withoutKey<T>(rec: Record<string, T>, key: string): Record<string, T> {
@@ -236,6 +276,21 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
   let fileQueue: Promise<void> = Promise.resolve();
   let validatorWarned = false;
   let historySeq = 0;
+  /** beforeSave flushers (functions are not state). */
+  const flushers = new Set<() => void>();
+  /**
+   * Extract links: the parent doc right after an extract (object identity) → the child graph it
+   * created, plus the child's state stashed while the extract is undone.
+   */
+  const extractLinks = new Map<GraphDoc, { child: string; stash: GraphState | null }>();
+  /**
+   * Linked steps of `updateGraphs`: each member's doc right after the step (object identity) → the step.
+   * Undo / redo of one member applies to all while every member is still exactly at that step.
+   */
+  interface LinkedStep {
+    members: { name: string; before: GraphDoc; after: GraphDoc }[];
+  }
+  const linkedSteps = new Map<GraphDoc, LinkedStep>();
 
   const store = create<Store>()((set, get) => {
     // ---- internal helpers (closures over set/get) --------------------------
@@ -293,7 +348,41 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       const g = get().graphs[name];
       if (!g || next === g.doc || deepEqual(next, g.doc)) return;
       const undo = recordEdit({ past: g.past, future: g.future, lastEdit: g.lastEdit }, g.doc, opts, deps.now());
-      patchGraph(name, { ...undo, doc: next, dirty: isDocDirty(next, g.base, g.onDisk) });
+      patchGraph(name, { ...undo, doc: next, dirty: isDocDirty(next, g.base, g.onDisk, g.rewrite) });
+    };
+
+    /** Undo one graph's last step (an extract's undo also removes the graph it created). */
+    const undoOne = (name: string) => {
+      const g = get().graphs[name];
+      if (!g) return;
+      const step = undoStep(g, g.doc);
+      if (!step) return;
+      patchGraph(name, { ...step.state, doc: step.doc, dirty: isDocDirty(step.doc, g.base, g.onDisk, g.rewrite) });
+      // Undoing an extract also removes the graph it created (kept aside for redo).
+      const link = extractLinks.get(g.doc);
+      const created = link ? get().graphs[link.child] : undefined;
+      if (link && created) {
+        link.stash = created;
+        removeDoc('graph', link.child, true);
+      }
+    };
+
+    /** Redo one graph's next step (an extract's redo restores the graph it created). */
+    const redoOne = (name: string) => {
+      const g = get().graphs[name];
+      if (!g) return;
+      const step = redoStep(g, g.doc);
+      if (!step) return;
+      const link = extractLinks.get(step.doc);
+      if (link?.stash && !get().graphs[link.child]) {
+        const restored = link.stash;
+        set((s) => ({
+          graphs: { ...s.graphs, [restored.name]: restored },
+          pendingDeletes: { ...s.pendingDeletes, graphs: s.pendingDeletes.graphs.filter((n) => n !== restored.name) },
+        }));
+      }
+      if (link) link.stash = null;
+      patchGraph(name, { ...step.state, doc: step.doc, dirty: isDocDirty(step.doc, g.base, g.onDisk, g.rewrite) });
     };
 
     const conflictToast = (kind: DocKind, name: string, deleted: boolean) => {
@@ -318,7 +407,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
 
     /** Replace doc + base with the disk version (graphs keep an undo step back to the old doc). */
     const takeDiskVersion = (name: string, disk: DiskDoc) => {
-      const meta = { dirty: false, conflict: false, onDisk: true, diagnostics: disk.diagnostics, ...(disk.file !== undefined ? { file: disk.file } : {}) };
+      const meta = { dirty: false, rewrite: false, conflict: false, onDisk: true, diagnostics: disk.diagnostics, ...(disk.file !== undefined ? { file: disk.file } : {}) };
       if (disk.kind === 'graph') {
         applyGraphEdit(name, disk.doc);
         patchGraph(name, { base: disk.doc, ...meta });
@@ -361,7 +450,9 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         return;
       }
       if (deepEqual(cur.doc, disk.doc)) {
-        patchDoc(kind, name, { base: cur.doc, dirty: false, conflict: false, onDisk: true, diagnostics: disk.diagnostics, ...fileInfo });
+        // A pending rewrite stays while the file on disk still has YAML errors.
+        const rewrite = !!cur.rewrite && disk.diagnostics.some((d) => d.severity === 'error');
+        patchDoc(kind, name, { base: cur.doc, dirty: rewrite, rewrite, conflict: false, onDisk: true, diagnostics: disk.diagnostics, ...fileInfo });
         return;
       }
       if (cur.onDisk && deepEqual(cur.base, disk.doc)) return; // disk unchanged relative to what we know
@@ -554,21 +645,71 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       undo(name) {
         const g = get().graphs[name];
         if (!g) return;
-        const step = undoStep(g, g.doc);
-        if (!step) return;
-        patchGraph(name, { ...step.state, doc: step.doc, dirty: isDocDirty(step.doc, g.base, g.onDisk) });
+        // A linked multi-graph step (updateGraphs) is undone in every graph it touched.
+        const linked = linkedSteps.get(g.doc);
+        if (linked && linked.members.some((m) => m.name === name)) {
+          const all = linked.members.every((m) => {
+            const mg = get().graphs[m.name];
+            return mg !== undefined && mg.doc === m.after && mg.past[mg.past.length - 1] === m.before;
+          });
+          if (all) {
+            for (const m of linked.members) undoOne(m.name);
+            return;
+          }
+        }
+        undoOne(name);
       },
 
       redo(name) {
         const g = get().graphs[name];
         if (!g) return;
-        const step = redoStep(g, g.doc);
-        if (!step) return;
-        patchGraph(name, { ...step.state, doc: step.doc, dirty: isDocDirty(step.doc, g.base, g.onDisk) });
+        const linked = g.future.length ? linkedSteps.get(g.future[0]) : undefined;
+        if (linked && linked.members.some((m) => m.name === name)) {
+          const all = linked.members.every((m) => {
+            const mg = get().graphs[m.name];
+            return mg !== undefined && mg.doc === m.before && mg.future[0] === m.after;
+          });
+          if (all) {
+            for (const m of linked.members) redoOne(m.name);
+            return;
+          }
+        }
+        redoOne(name);
       },
 
+      updateGraphs(edits, opts = {}) {
+        const names = Object.keys(edits).filter((n) => Object.hasOwn(edits, n) && get().graphs[n] !== undefined);
+        if (names.length === 0) return false;
+        let group: LinkedStep | undefined;
+        if (opts.amend) {
+          const found = linkedSteps.get(get().graphs[names[0]].doc);
+          if (found && found.members.every((m) => get().graphs[m.name]?.doc === m.after)) group = found;
+        }
+        const changed: { name: string; before: GraphDoc; after: GraphDoc }[] = [];
+        for (const name of names) {
+          const before = get().graphs[name].doc;
+          const member = group?.members.find((m) => m.name === name);
+          applyGraphEdit(name, edits[name](before), member ? { history: false } : {});
+          const after = get().graphs[name].doc;
+          if (after !== before) changed.push({ name, before, after });
+        }
+        if (changed.length === 0) return false;
+        if (group) {
+          for (const c of changed) {
+            const member = group.members.find((m) => m.name === c.name);
+            if (member) {
+              linkedSteps.delete(member.after);
+              member.after = c.after;
+            } else group.members.push(c);
+          }
+        } else group = { members: changed };
+        for (const m of group.members) linkedSteps.set(m.after, group);
+        return true;
+      },
+
+
       createGraph(name, doc) {
-        if (!safeValidName(name) || get().graphs[name]) return false;
+        if (!safeValidName(name) || get().graphs[name] || caseClash(name, get().graphs, get().pendingDeletes.graphs)) return false;
         const wasPending = get().pendingDeletes.graphs.includes(name);
         set((s) => ({ graphs: { ...s.graphs, [name]: newGraphState(name, doc ?? emptyGraph(), false) } }));
         if (wasPending) setPending('graph', get().pendingDeletes.graphs.filter((n) => n !== name));
@@ -583,6 +724,8 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         const s = get();
         const g = s.graphs[from];
         if (!g || from === to || !safeValidName(to) || s.graphs[to]) return false;
+        // case-only renames too: the save writes `to`, then deletes `from` — the same file there
+        if (from.toLowerCase() === to.toLowerCase() || caseClash(to, s.graphs, s.pendingDeletes.graphs, from)) return false;
         // Compute every reference rewrite before touching state so a failure leaves the store unchanged.
         const rewrites = Object.entries(s.graphs).map(([name, cur]) => [name === from ? to : name, renameGraphReferences(cur.doc, from, to)] as const);
         // YAML diagnostics describe the old file (deleted on save), so they go with it.
@@ -599,6 +742,8 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
           };
         });
         for (const [name, next] of rewrites) applyGraphEdit(name, next);
+        for (const link of extractLinks.values()) if (link.child === from) link.child = to;
+        for (const step of new Set(linkedSteps.values())) for (const m of step.members) if (m.name === from) m.name = to;
         if (get().vg?.main === from) get().setVg({ main: to });
         emitUiEvent('docRenamed', { kind: 'graph', from, to });
         return true;
@@ -609,11 +754,11 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         if (!d) return;
         const next = fn(d.doc);
         if (next === d.doc) return;
-        patchNodeType(name, { doc: next, dirty: isDocDirty(next, d.base, d.onDisk) });
+        patchNodeType(name, { doc: next, dirty: isDocDirty(next, d.base, d.onDisk, d.rewrite) });
       },
 
       createNodeType(name, def) {
-        if (!safeValidName(name) || get().nodeTypes[name]) return false;
+        if (!safeValidName(name) || get().nodeTypes[name] || caseClash(name, get().nodeTypes, get().pendingDeletes.nodes)) return false;
         const wasPending = get().pendingDeletes.nodes.includes(name);
         set((s) => ({ nodeTypes: { ...s.nodeTypes, [name]: newDocState(name, def ?? emptyNodeType(), false) } }));
         if (wasPending) setPending('node', get().pendingDeletes.nodes.filter((n) => n !== name));
@@ -628,6 +773,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         const s = get();
         const d = s.nodeTypes[from];
         if (!d || from === to || !safeValidName(to) || s.nodeTypes[to]) return false;
+        if (from.toLowerCase() === to.toLowerCase() || caseClash(to, s.nodeTypes, s.pendingDeletes.nodes, from)) return false;
         const rewrites = Object.entries(s.graphs).map(([name, g]) => [name, renameTypeReferences(g.doc, from, to)] as const);
         set((st) => {
           const pendingNodes = st.pendingDeletes.nodes.filter((n) => n !== to);
@@ -652,6 +798,39 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         set({ vg, vgDirty: !deepEqual(vg, get().vgBase) });
       },
 
+      extractGraph(parent, next, child, childDoc) {
+        const p = get().graphs[parent];
+        if (!p || parent === child || get().graphs[child] || !safeValidName(child)) return false;
+        if (!get().createGraph(child, childDoc)) return false;
+        const before = get().graphs[parent].doc;
+        applyGraphEdit(parent, next);
+        const after = get().graphs[parent].doc;
+        if (after !== before) extractLinks.set(after, { child, stash: null });
+        return true;
+      },
+
+      markForRewrite(kind, name) {
+        if (!collection(kind)[name]) return;
+        patchDoc(kind, name, { rewrite: true, dirty: true });
+      },
+
+      onBeforeSave(flush) {
+        flushers.add(flush);
+        return () => {
+          flushers.delete(flush);
+        };
+      },
+
+      flushPendingEdits() {
+        for (const f of [...flushers]) {
+          try {
+            f();
+          } catch (e) {
+            console.error('vibegraph: a beforeSave flusher failed', e);
+          }
+        }
+      },
+
       isDirty() {
         const s = get();
         return (
@@ -664,6 +843,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       },
 
       save(message) {
+        get().flushPendingEdits();
         const run = async (): Promise<SaveResponse> => {
           const s = get();
           const graphs: Record<string, GraphDoc> = {};
@@ -697,13 +877,13 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
             for (const [name, sent] of Object.entries(graphs)) {
               const g = nextGraphs[name];
               if (!g) continue;
-              nextGraphs[name] = { ...g, base: sent, onDisk: true, conflict: false, diagnostics: [], dirty: isDocDirty(g.doc, sent, true) };
+              nextGraphs[name] = { ...g, base: sent, onDisk: true, conflict: false, diagnostics: [], rewrite: false, dirty: isDocDirty(g.doc, sent, true) };
             }
             const nextNodes = { ...st.nodeTypes };
             for (const [name, sent] of Object.entries(nodes)) {
               const n = nextNodes[name];
               if (!n) continue;
-              nextNodes[name] = { ...n, base: sent, onDisk: true, conflict: false, diagnostics: [], dirty: isDocDirty(n.doc, sent, true) };
+              nextNodes[name] = { ...n, base: sent, onDisk: true, conflict: false, diagnostics: [], rewrite: false, dirty: isDocDirty(n.doc, sent, true) };
             }
             const patch: Partial<Store> = {
               graphs: nextGraphs,
@@ -729,6 +909,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       },
 
       async compile(graph) {
+        get().flushPendingEdits();
         if (get().isDirty()) await get().save();
         const res = await api.compile(graph ? { graph } : {});
         mergeCompile(res.compile);

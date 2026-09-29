@@ -1,0 +1,304 @@
+/**
+ * The Agent panel conversation: user messages (right), agent log lines and notifications (left),
+ * server events (centered system lines) and answered questions. Newest at the bottom; follows new
+ * entries unless the user scrolled up (then a "N new" button jumps down).
+ */
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Box, Button, Typography } from '@mui/material';
+import { alpha, type Theme } from '@mui/material/styles';
+import ArrowDownward from '@mui/icons-material/ArrowDownward';
+import DnsOutlined from '@mui/icons-material/DnsOutlined';
+import HelpOutlined from '@mui/icons-material/HelpOutlined';
+import type { DialogEntry, LogEntry, NotificationEntry } from '../../../shared/types';
+import { LevelIcon } from '../../notifications/LevelIcon';
+import { countNewEntries, type TimelineItem } from './timeline';
+
+export interface PendingMessage {
+  id: string;
+  text: string;
+  startedAt: number;
+}
+
+/** Scrolled closer than this to the bottom counts as "at the bottom". */
+const STICK_PX = 24;
+
+function clock(at: number): string {
+  if (!Number.isFinite(at)) return '';
+  return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function Time({ at }: { at: number }) {
+  const text = clock(at);
+  if (!text) return null;
+  return (
+    <Box component="time" dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()} sx={{ fontSize: 10.5, color: 'text.disabled', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+      {text}
+    </Box>
+  );
+}
+
+function AgentAvatar() {
+  return (
+    <Box
+      aria-hidden="true"
+      sx={(t) => ({
+        width: 20,
+        height: 20,
+        mb: 0.25,
+        borderRadius: '50%',
+        flexShrink: 0,
+        display: 'grid',
+        placeItems: 'center',
+        fontSize: 9,
+        fontWeight: 800,
+        letterSpacing: '0.02em',
+        color: '#fff',
+        background: `linear-gradient(135deg, ${t.palette.info.main}, ${t.palette.secondary.main})`,
+      })}
+    >
+      AI
+    </Box>
+  );
+}
+
+function levelColor(level: LogEntry['level']): string | undefined {
+  if (level === 'error') return 'error.main';
+  if (level === 'warning') return 'warning.main';
+  if (level === 'debug') return 'text.secondary';
+  return undefined;
+}
+
+function bubbleSx(t: Theme, mine: boolean) {
+  return {
+    px: 1.25,
+    py: 0.75,
+    borderRadius: 1.5,
+    fontSize: 12.5,
+    lineHeight: 1.5,
+    whiteSpace: 'pre-wrap' as const,
+    overflowWrap: 'anywhere' as const,
+    maxWidth: '100%',
+    ...(mine
+      ? { bgcolor: alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.28 : 0.1), borderBottomRightRadius: 4 }
+      : { bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.05) : alpha(t.palette.common.black, 0.04), borderBottomLeftRadius: 4 }),
+  };
+}
+
+function Row({ side, testId, level, children, at }: { side: 'left' | 'right'; testId: string; level?: string; children: ReactNode; at: number }) {
+  return (
+    <Box
+      data-testid={testId}
+      data-level={level}
+      sx={{
+        display: 'flex',
+        gap: 0.75,
+        alignItems: 'flex-end',
+        justifyContent: side === 'right' ? 'flex-end' : 'flex-start',
+        flexDirection: side === 'right' ? 'row-reverse' : 'row',
+        pl: side === 'right' ? 4 : 0,
+        pr: side === 'left' ? 4 : 0,
+        '& > time': { mb: 0.25, opacity: 0.8 },
+      }}
+    >
+      {side === 'left' && <AgentAvatar />}
+      <Box sx={{ minWidth: 0, display: 'flex' }}>{children}</Box>
+      <Time at={at} />
+    </Box>
+  );
+}
+
+function LogItem({ entry, at }: { entry: LogEntry; at: number }) {
+  if (entry.source === 'server') {
+    return (
+      <Box data-testid="timeline-server" data-level={entry.level} sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.75, px: 2, color: entry.level === 'error' ? 'error.main' : 'text.secondary' }}>
+        <DnsOutlined sx={{ fontSize: 12, opacity: 0.7 }} />
+        <Typography variant="caption" sx={{ textAlign: 'center', overflowWrap: 'anywhere' }}>
+          {entry.text}
+        </Typography>
+        <Time at={at} />
+      </Box>
+    );
+  }
+  const mine = entry.source === 'user';
+  return (
+    <Row side={mine ? 'right' : 'left'} testId={mine ? 'timeline-user' : 'timeline-agent'} level={entry.level} at={at}>
+      <Box
+        sx={(t) => ({
+          ...bubbleSx(t, mine),
+          color: levelColor(entry.level) ?? 'text.primary',
+          fontSize: entry.level === 'debug' ? 11.5 : 12.5,
+          ...(entry.level === 'error' || entry.level === 'warning' ? { boxShadow: `inset 2px 0 0 ${entry.level === 'error' ? t.palette.error.main : t.palette.warning.main}` } : {}),
+        })}
+      >
+        {entry.text}
+      </Box>
+    </Row>
+  );
+}
+
+function NotificationItem({ entry, at }: { entry: NotificationEntry; at: number }) {
+  return (
+    <Row side="left" testId="timeline-notification" level={entry.level} at={at}>
+      <Box
+        sx={(t) => ({
+          ...bubbleSx(t, false),
+          display: 'flex',
+          gap: 1,
+          alignItems: 'flex-start',
+          border: `1px solid ${alpha(t.palette[entry.level].main, 0.35)}`,
+          bgcolor: alpha(t.palette[entry.level].main, t.palette.mode === 'dark' ? 0.08 : 0.05),
+        })}
+      >
+        <LevelIcon level={entry.level} sx={{ fontSize: 16, mt: '1px' }} />
+        <Box sx={{ minWidth: 0 }}>
+          {entry.title && <Box sx={{ fontWeight: 600 }}>{entry.title}</Box>}
+          <Box>{entry.message}</Box>
+        </Box>
+      </Box>
+    </Row>
+  );
+}
+
+function DialogItem({ dialog, at }: { dialog: DialogEntry; at: number }) {
+  const answered = dialog.state === 'answered' && dialog.answer;
+  return (
+    <Row side="left" testId="timeline-dialog" at={at}>
+      <Box sx={(t) => ({ ...bubbleSx(t, false), border: `1px solid ${t.palette.vg.border}`, bgcolor: 'transparent' })}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, fontWeight: 600 }}>
+          <HelpOutlined sx={{ fontSize: 14, color: 'secondary.main' }} />
+          {dialog.title}
+        </Box>
+        {answered ? (
+          <Box sx={{ mt: 0.5, color: 'text.secondary' }}>
+            You answered{' '}
+            <Box component="b" sx={{ color: 'text.primary' }}>
+              {dialog.answer!.action}
+            </Box>
+            {dialog.answer!.text ? (
+              <>
+                {' — '}
+                <Box component="span" sx={{ color: 'text.primary', fontStyle: 'italic' }}>
+                  “{dialog.answer!.text}”
+                </Box>
+              </>
+            ) : null}
+          </Box>
+        ) : (
+          <Box sx={{ mt: 0.5, color: 'text.secondary', fontStyle: 'italic' }}>Withdrawn by the agent (cancelled)</Box>
+        )}
+      </Box>
+    </Row>
+  );
+}
+
+function PendingItem({ msg }: { msg: PendingMessage }) {
+  return (
+    <Box data-testid="timeline-pending" sx={{ display: 'flex', justifyContent: 'flex-end', pl: 4 }}>
+      <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.25, opacity: 0.65 }}>
+        <Box sx={(t) => bubbleSx(t, true)}>{msg.text}</Box>
+        <Typography variant="caption" sx={{ color: 'text.disabled', fontSize: 10.5 }}>
+          sending…
+        </Typography>
+      </Box>
+    </Box>
+  );
+}
+
+export function AgentTimeline({ items, pending }: { items: TimelineItem[]; pending: PendingMessage[] }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const stick = useRef(true);
+  const [unseen, setUnseen] = useState(0);
+  const count = items.length + pending.length;
+  // identity of the list's content: changes whenever an entry arrives, even when the length stays the same
+  const ids = useMemo(() => [...items.map((i) => i.id), ...pending.map((p) => p.id)], [items, pending]);
+  const lastIds = useRef<string[]>(ids);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const added = countNewEntries(lastIds.current, ids);
+    lastIds.current = ids;
+    if (!el || added === 0) return;
+    if (stick.current) el.scrollTop = el.scrollHeight;
+    else setUnseen((n) => n + added);
+  }, [ids]);
+
+  // re-stick after size changes (panel shown again after being hidden, resized, composer grew)
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const onScroll = () => {
+    const el = ref.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_PX;
+    stick.current = atBottom;
+    if (atBottom) setUnseen(0);
+  };
+
+  const jump = () => {
+    const el = ref.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    stick.current = true;
+    setUnseen(0);
+  };
+
+  return (
+    <Box sx={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex' }}>
+      <Box
+        ref={ref}
+        role="log"
+        aria-label="Agent timeline"
+        aria-live="polite"
+        tabIndex={0}
+        onScroll={onScroll}
+        sx={(t) => ({
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto',
+          px: 1.25,
+          py: 1,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 1,
+          outline: 'none',
+          '&:focus-visible': { boxShadow: `inset 0 0 0 1px ${t.palette.primary.main}` },
+        })}
+      >
+        {count === 0 && (
+          <Box sx={{ m: 'auto', textAlign: 'center', color: 'text.secondary', maxWidth: 320, py: 2 }}>
+            <Typography variant="body2">Messages, progress and questions between you and the agent appear here.</Typography>
+          </Box>
+        )}
+        {items.map((item) =>
+          item.kind === 'log' ? (
+            <LogItem key={item.id} entry={item.entry} at={item.at} />
+          ) : item.kind === 'notification' ? (
+            <NotificationItem key={item.id} entry={item.entry} at={item.at} />
+          ) : (
+            <DialogItem key={item.id} dialog={item.dialog} at={item.at} />
+          ),
+        )}
+        {pending.map((p) => (
+          <PendingItem key={p.id} msg={p} />
+        ))}
+      </Box>
+      {unseen > 0 && (
+        <Button
+          variant="contained"
+          size="small"
+          onClick={jump}
+          startIcon={<ArrowDownward sx={{ fontSize: '14px !important' }} />}
+          sx={{ position: 'absolute', bottom: 8, left: '50%', transform: 'translateX(-50%)', borderRadius: 3, minHeight: 22, py: 0, fontSize: 12, boxShadow: '0 4px 14px rgba(0,0,0,0.35)' }}
+        >
+          {unseen} new
+        </Button>
+      )}
+    </Box>
+  );
+}

@@ -997,3 +997,286 @@ describe('selection', () => {
     expect(store.getState().activeGraph).toBeNull();
   });
 });
+
+describe('beforeSave flushers (editors with pending text, e.g. the graph Source view)', () => {
+  it('save() runs them first, so their edit is part of this save', async () => {
+    const { store, api } = await ready();
+    const off = store.getState().onBeforeSave(() => store.getState().updateGraph('main', setDesc('from the source view')));
+    await store.getState().save();
+    expect(api.save.mock.calls[0][0].graphs?.main.description).toBe('from the source view');
+    expect(store.getState().graphs.main.dirty).toBe(false);
+    off();
+  });
+
+  it('compile() runs them before deciding whether to save', async () => {
+    const { store, api } = await ready();
+    const off = store.getState().onBeforeSave(() => store.getState().updateGraph('main', setDesc('pending')));
+    await store.getState().compile();
+    expect(api.save).toHaveBeenCalledTimes(1);
+    expect(api.save.mock.calls[0][0].graphs?.main.description).toBe('pending');
+    expect(api.compile).toHaveBeenCalledTimes(1);
+    off();
+  });
+
+  it('flushPendingEdits runs every flusher once; unsubscribed ones are gone; a throwing one does not stop the others', async () => {
+    const { store } = await ready();
+    const a = vi.fn();
+    const b = vi.fn(() => {
+      throw new Error('boom');
+    });
+    const c = vi.fn();
+    const offA = store.getState().onBeforeSave(a);
+    store.getState().onBeforeSave(b);
+    store.getState().onBeforeSave(c);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    store.getState().flushPendingEdits();
+    expect([a, b, c].map((f) => f.mock.calls.length)).toEqual([1, 1, 1]);
+    offA();
+    store.getState().flushPendingEdits();
+    expect([a, b, c].map((f) => f.mock.calls.length)).toEqual([1, 2, 2]);
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+  });
+
+  it('flushers are per store (an isolated test store does not see the app store’s)', async () => {
+    const one = await ready();
+    const two = await ready();
+    const f = vi.fn();
+    one.store.getState().onBeforeSave(f);
+    two.store.getState().flushPendingEdits();
+    expect(f).not.toHaveBeenCalled();
+  });
+});
+
+describe('markForRewrite (write a doc on Save even though its content equals the disk version)', () => {
+  it('marks a clean node type dirty; Save sends it and it is clean afterwards', async () => {
+    const { store, api } = await ready({ api: { getAll: async () => all2() } });
+    expect(store.getState().isDirty()).toBe(false);
+    store.getState().markForRewrite('node', 'ui/button');
+    expect(store.getState().nodeTypes['ui/button'].dirty).toBe(true);
+    expect(store.getState().isDirty()).toBe(true);
+    await store.getState().save();
+    expect(api.save.mock.calls[0][0].nodes).toEqual({ 'ui/button': store.getState().nodeTypes['ui/button'].doc });
+    expect(store.getState().nodeTypes['ui/button'].dirty).toBe(false);
+    expect(store.getState().isDirty()).toBe(false);
+  });
+
+  it('stays dirty through edits that return to the disk content (the file still needs rewriting)', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    store.getState().markForRewrite('node', 'ui/label');
+    store.getState().updateNodeType('ui/label', (d) => ({ ...d, color: '#123456' }));
+    store.getState().updateNodeType('ui/label', (d) => {
+      const { color: _c, ...rest } = d;
+      return rest;
+    });
+    expect(store.getState().nodeTypes['ui/label'].dirty).toBe(true);
+    store.getState().markForRewrite('graph', 'main');
+    store.getState().updateGraph('main', setDesc('x'));
+    store.getState().undo('main');
+    expect(store.getState().graphs.main.dirty).toBe(true);
+  });
+
+  it('a reload from disk clears it; unknown names are ignored', async () => {
+    const { store, api } = await ready({ api: { getAll: async () => all2() } });
+    store.getState().markForRewrite('node', 'nope/nope');
+    expect(store.getState().isDirty()).toBe(false);
+    store.getState().markForRewrite('node', 'ui/button');
+    api.getNode.mockResolvedValueOnce({ name: 'ui/button', nodeType: store.getState().nodeTypes['ui/button'].doc, diagnostics: [], file: 'nodes/ui/button.yaml', text: '' });
+    await store.getState().reloadFromDisk('node', 'ui/button');
+    expect(store.getState().nodeTypes['ui/button'].dirty).toBe(false);
+    expect(store.getState().isDirty()).toBe(false);
+  });
+});
+
+describe('extractGraph (Ctrl+G): one undo step across the parent and the new child graph', () => {
+  const parentAfter = (g: GraphDoc): GraphDoc => ({ ...g, description: 'extracted', nodes: g.nodes.filter((n) => n.id !== 'btn') });
+  const child = makeGraph([makeNode('btn', 'ui/button')]);
+
+  it('creates the child and edits the parent as one step; undo removes the child, redo brings it back', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    const before = store.getState().graphs['lib/voice'].doc;
+    expect(store.getState().extractGraph('lib/voice', parentAfter(before), 'lib/voice-part', child)).toBe(true);
+    expect(store.getState().graphs['lib/voice-part'].doc).toEqual(child);
+    expect(store.getState().graphs['lib/voice'].doc.description).toBe('extracted');
+    expect(store.getState().graphs['lib/voice'].past).toHaveLength(1);
+    const removed = vi.fn();
+    const off = onUiEvent('docRemoved', removed);
+    store.getState().undo('lib/voice');
+    expect(store.getState().graphs['lib/voice'].doc).toBe(before);
+    expect(store.getState().graphs['lib/voice-part']).toBeUndefined();
+    expect(store.getState().pendingDeletes.graphs).toEqual([]); // it never reached the disk
+    expect(removed).toHaveBeenCalledWith({ kind: 'graph', name: 'lib/voice-part' });
+    store.getState().redo('lib/voice');
+    expect(store.getState().graphs['lib/voice'].doc.description).toBe('extracted');
+    expect(store.getState().graphs['lib/voice-part'].doc).toEqual(child);
+    off();
+  });
+
+  it('redo restores the child as the user left it (edits and its own undo history)', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    store.getState().extractGraph('main', parentAfter(store.getState().graphs.main.doc), 'part', child);
+    store.getState().updateGraph('part', setDesc('edited child'));
+    store.getState().undo('main');
+    expect(store.getState().graphs.part).toBeUndefined();
+    store.getState().redo('main');
+    expect(store.getState().graphs.part.doc.description).toBe('edited child');
+    expect(store.getState().graphs.part.past).toHaveLength(1);
+  });
+
+  it('a child saved in the meantime becomes a pending delete on undo (and redo cancels it)', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    store.getState().extractGraph('main', parentAfter(store.getState().graphs.main.doc), 'part', child);
+    await store.getState().save();
+    store.getState().undo('main');
+    expect(store.getState().pendingDeletes.graphs).toEqual(['part']);
+    store.getState().redo('main');
+    expect(store.getState().graphs.part).toBeDefined();
+    expect(store.getState().pendingDeletes.graphs).toEqual([]);
+  });
+
+  it('follows a rename of the child; skips the restore when the name was taken meanwhile', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    store.getState().extractGraph('main', parentAfter(store.getState().graphs.main.doc), 'part', child);
+    expect(store.getState().renameGraph('part', 'renamed')).toBe(true);
+    // the rename rewrote references in main (its own undo step): undo it first, then the extract
+    store.getState().undo('main');
+    store.getState().undo('main');
+    expect(store.getState().graphs.renamed).toBeUndefined();
+    expect(store.getState().graphs.part).toBeUndefined();
+    store.getState().createGraph('renamed', makeGraph());
+    store.getState().redo('main');
+    expect(store.getState().graphs.renamed.doc).toEqual(makeGraph()); // the user's new graph is not replaced
+  });
+
+  it('rejects an invalid / taken child name or an unknown parent without changing anything', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    const s0 = store.getState();
+    expect(store.getState().extractGraph('main', parentAfter(s0.graphs.main.doc), 'lib/voice', child)).toBe(false);
+    expect(store.getState().extractGraph('main', parentAfter(s0.graphs.main.doc), 'bad name', child)).toBe(false);
+    expect(store.getState().extractGraph('nope', parentAfter(s0.graphs.main.doc), 'part', child)).toBe(false);
+    expect(store.getState().graphs).toBe(s0.graphs);
+  });
+});
+
+describe('markForRewrite and file events', () => {
+  it('a file event with the same content keeps the rewrite while the file still has YAML errors, and drops it once it is valid', async () => {
+    const { store, api, ws } = await ready({ api: { getAll: async () => all2() } });
+    store.getState().markForRewrite('node', 'ui/button');
+    const doc = store.getState().nodeTypes['ui/button'].doc;
+    const broken: Diagnostic = { id: 'y1', severity: 'error', source: 'yaml', message: 'bad indentation' } as Diagnostic;
+    api.getNode.mockResolvedValueOnce({ name: 'ui/button', nodeType: doc, diagnostics: [broken], file: 'nodes/ui/button.yaml', text: '' });
+    ws.emit({ type: 'files', changes: [{ kind: 'node', name: 'ui/button', event: 'change' }] });
+    await flushPromises();
+    await flushPromises();
+    expect(store.getState().nodeTypes['ui/button'].dirty).toBe(true);
+    api.getNode.mockResolvedValueOnce({ name: 'ui/button', nodeType: doc, diagnostics: [], file: 'nodes/ui/button.yaml', text: '' });
+    ws.emit({ type: 'files', changes: [{ kind: 'node', name: 'ui/button', event: 'change' }] });
+    await flushPromises();
+    await flushPromises();
+    expect(store.getState().nodeTypes['ui/button'].dirty).toBe(false);
+    expect(store.getState().isDirty()).toBe(false);
+  });
+});
+
+describe('names that differ only in letter case (one file on macOS / Windows)', () => {
+  it('create / rename / extract refuse case-only and folder-case clashes', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    const s = () => store.getState();
+    expect(s().createGraph('Main')).toBe(false);
+    expect(s().createGraph('Lib/drums')).toBe(false); // folder “Lib” vs “lib”
+    expect(s().createGraph('lib/drums')).toBe(true);
+    expect(s().createNodeType('UI/knob')).toBe(false);
+    expect(s().createNodeType('ui/Button')).toBe(false);
+    expect(s().createNodeType('ui/knob')).toBe(true);
+    expect(s().renameGraph('lib/drums', 'MAIN')).toBe(false);
+    expect(s().renameGraph('main', 'Main')).toBe(false); // case-only rename
+    expect(s().renameNodeType('ui/knob', 'UI/knob2')).toBe(false);
+    expect(s().renameNodeType('ui/knob', 'ui/Label')).toBe(false);
+    expect(s().extractGraph('main', s().graphs.main.doc, 'LIB/part', makeGraph())).toBe(false);
+    expect(Object.keys(s().graphs).sort()).toEqual(['lib/drums', 'lib/voice', 'main']);
+  });
+
+  it('a pending delete frees only its exact name (a case variant would be deleted by the same save)', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    store.getState().deleteGraph('lib/voice');
+    expect(store.getState().createGraph('Lib/Voice')).toBe(false);
+    expect(store.getState().createGraph('lib/voice')).toBe(true);
+    expect(store.getState().pendingDeletes.graphs).toEqual([]);
+  });
+});
+
+describe('updateGraphs: one undo step across several graphs (custom ports on subgraph nodes, spec §7.3)', () => {
+  it('edits both graphs; undo / redo in EITHER graph undoes / redoes both', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    const m0 = store.getState().graphs.main.doc;
+    const v0 = store.getState().graphs['lib/voice'].doc;
+    expect(store.getState().updateGraphs({ main: setDesc('m1'), 'lib/voice': setDesc('v1') })).toBe(true);
+    expect(store.getState().graphs.main.doc.description).toBe('m1');
+    expect(store.getState().graphs['lib/voice'].doc.description).toBe('v1');
+    store.getState().undo('main');
+    expect(store.getState().graphs.main.doc).toBe(m0);
+    expect(store.getState().graphs['lib/voice'].doc).toBe(v0);
+    store.getState().redo('lib/voice');
+    expect(store.getState().graphs.main.doc.description).toBe('m1');
+    expect(store.getState().graphs['lib/voice'].doc.description).toBe('v1');
+    store.getState().undo('lib/voice');
+    expect(store.getState().graphs.main.doc).toBe(m0);
+    expect(store.getState().graphs['lib/voice'].doc).toBe(v0);
+    expect(store.getState().graphs.main.dirty).toBe(false);
+  });
+
+  it('amend folds a follow-up edit into the same step (still one undo step in each graph)', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    const m0 = store.getState().graphs.main.doc;
+    const v0 = store.getState().graphs['lib/voice'].doc;
+    store.getState().updateGraphs({ main: setDesc('m1'), 'lib/voice': setDesc('v1') });
+    expect(store.getState().updateGraphs({ main: setDesc('m2'), 'lib/voice': setDesc('v2') }, { amend: true })).toBe(true);
+    expect(store.getState().graphs.main.past).toHaveLength(1);
+    expect(store.getState().graphs['lib/voice'].past).toHaveLength(1);
+    store.getState().undo('lib/voice');
+    expect(store.getState().graphs.main.doc).toBe(m0);
+    expect(store.getState().graphs['lib/voice'].doc).toBe(v0);
+    store.getState().redo('main');
+    expect(store.getState().graphs.main.doc.description).toBe('m2');
+    expect(store.getState().graphs['lib/voice'].doc.description).toBe('v2');
+  });
+
+  it('amend without a matching step records a new one; a graph missing from the step joins it', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    store.getState().updateGraphs({ main: setDesc('m1') }, { amend: true });
+    expect(store.getState().graphs.main.past).toHaveLength(1);
+    store.getState().updateGraphs({ main: setDesc('m2'), 'lib/voice': setDesc('v2') }, { amend: true });
+    expect(store.getState().graphs.main.past).toHaveLength(1);
+    expect(store.getState().graphs['lib/voice'].past).toHaveLength(1);
+    store.getState().undo('main');
+    expect(store.getState().graphs.main.doc.description).not.toBe('m2');
+    expect(store.getState().graphs['lib/voice'].doc.description).not.toBe('v2');
+  });
+
+  it('an edit in one graph afterwards unlinks: undo then only affects that graph', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    store.getState().updateGraphs({ main: setDesc('m1'), 'lib/voice': setDesc('v1') });
+    store.getState().updateGraph('lib/voice', setDesc('v-later'));
+    store.getState().undo('main');
+    expect(store.getState().graphs.main.doc.description).not.toBe('m1');
+    expect(store.getState().graphs['lib/voice'].doc.description).toBe('v-later');
+  });
+
+  it('no change → false and no undo step; unknown graphs are ignored', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    const s0 = store.getState().graphs;
+    expect(store.getState().updateGraphs({ main: (g) => g, nope: setDesc('x') })).toBe(false);
+    expect(store.getState().graphs).toBe(s0);
+  });
+
+  it('follows a rename of a member graph', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    const v0 = store.getState().graphs['lib/voice'].doc;
+    store.getState().updateGraphs({ main: setDesc('m1'), 'lib/voice': setDesc('v1') });
+    // a rename rewrites references in main (its own step): undo that first
+    expect(store.getState().renameGraph('lib/voice', 'lib/voice2')).toBe(true);
+    store.getState().undo('main');
+    store.getState().undo('main');
+    expect(store.getState().graphs['lib/voice2'].doc.description).toBe(v0.description);
+  });
+});

@@ -43,7 +43,7 @@ export function NotificationBell() {
             markRead();
           }}
         >
-          <Badge badgeContent={unread} color="primary" max={99}>
+          <Badge badgeContent={unread} color="primary" max={99} sx={{ '& .MuiBadge-badge': { top: 4, right: 2 } }}>
             <NotificationsNoneOutlined sx={{ fontSize: 19 }} />
           </Badge>
         </IconButton>

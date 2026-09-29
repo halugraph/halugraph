@@ -275,6 +275,13 @@ function specClientCommands(): Record<string, Set<string>> {
 
 const GLOBAL_FLAGS = ['--root', '--help'];
 
+/**
+ * Client flags the template documents before spec §6.1 lists them (the spec change was requested from
+ * its owner in M2). The real client implements them (docs-client.test.ts runs every documented line
+ * through it). Delete an entry once the spec table lists the flag.
+ */
+const PENDING_SPEC_FLAGS: Record<string, readonly string[]> = {};
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -552,11 +559,21 @@ describe('docs/spec.md tables (parsed from the spec itself)', () => {
         }
         const rest = m[2].split(/\s+\|\s+|\s+&&\s+|\s{2,}#/)[0].replace(/"[^"]*"|'[^']*'/g, '""');
         for (const flag of rest.match(/(?<=\s|^)--[a-z][a-z-]*/g) ?? []) {
-          if (!flags.has(flag) && !GLOBAL_FLAGS.includes(flag)) problems.push(`${f}: "${m[1]}" has no flag ${flag} in spec §6.1`);
+          if (!flags.has(flag) && !GLOBAL_FLAGS.includes(flag) && !(PENDING_SPEC_FLAGS[m[1]] ?? []).includes(flag)) {
+            problems.push(`${f}: "${m[1]}" has no flag ${flag} in spec §6.1`);
+          }
         }
       }
     }
     expect(problems).toEqual([]);
+  });
+
+  it('§6.1: PENDING_SPEC_FLAGS only lists flags the spec does not have yet (delete an entry once it does)', () => {
+    const commands = specClientCommands();
+    for (const [command, flags] of Object.entries(PENDING_SPEC_FLAGS)) {
+      expect(commands[command], `${command} is not a spec §6.1 command`).toBeDefined();
+      for (const flag of flags) expect(commands[command].has(flag), `spec §6.1 now lists ${command} ${flag}: remove it from PENDING_SPEC_FLAGS`).toBe(false);
+    }
   });
 
   it('§6.1: AGENTS.md names every spec command', () => {

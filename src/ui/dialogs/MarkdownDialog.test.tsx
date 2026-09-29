@@ -36,4 +36,23 @@ describe('MarkdownDialog', () => {
     );
     expect(screen.getByRole('dialog', { name: 'Sure?' })).not.toHaveAttribute('aria-describedby');
   });
+
+  it('an answer field without a placeholder still says what to type and has an accessible name', () => {
+    render(
+      <ThemeProvider theme={createAppTheme('dark')}>
+        <MarkdownDialog title="Which slider?" markdown="What should it control?" actions={['Cutoff']} input={{}} onAnswer={noop} />
+      </ThemeProvider>,
+    );
+    const field = screen.getByRole('textbox', { name: 'Your answer' });
+    expect(field).toHaveAttribute('placeholder', 'Type your answer…');
+  });
+
+  it('keeps the placeholder the agent gave', () => {
+    render(
+      <ThemeProvider theme={createAppTheme('dark')}>
+        <MarkdownDialog title="Name?" markdown="" actions={['OK']} input={{ placeholder: 'e.g. Neon synth' }} onAnswer={noop} />
+      </ThemeProvider>,
+    );
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveAttribute('placeholder', 'e.g. Neon synth');
+  });
 });

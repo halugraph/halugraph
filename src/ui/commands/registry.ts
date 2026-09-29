@@ -240,11 +240,19 @@ export interface RunOptions {
   onError?: (error: Error, cmd: Command) => void;
 }
 
-/** Error toast; an ApiRequestError's `hint` (how to fix it) goes on a second line. */
+/**
+ * Error toast titled `title`; an ApiRequestError's `hint` (how to fix it) goes on a second line.
+ * The same report `runCommand` gives a failing command — for UI actions that run outside it.
+ */
+export function reportError(error: unknown, title: string): void {
+  const err = error instanceof Error ? error : new Error(String(error));
+  const hint: unknown = (err as Error & { hint?: unknown }).hint;
+  const message = err.message || `${title} failed`;
+  notify(typeof hint === 'string' && hint ? `${message}\n${hint}` : message, 'error', { title });
+}
+
 function defaultOnError(error: Error, cmd: Command) {
-  const hint: unknown = (error as Error & { hint?: unknown }).hint;
-  const message = error.message || `${cmd.title} failed`;
-  notify(typeof hint === 'string' && hint ? `${message}\n${hint}` : message, 'error', { title: cmd.title });
+  reportError(error, cmd.title);
 }
 
 /**

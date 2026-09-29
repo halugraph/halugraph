@@ -8,7 +8,7 @@ function: |
   order. Every subgraph node is an independent instance with its own state (two voices = two synths).
 approach: |
   Do not generate a node module. Generate the target graph's wiring file
-  `src/graphs/<target>.js` once (a graph factory `({ app }) => graph`) and add each instance in the
+  `src/graphs/<target>.ts` once (a graph factory `({ app }) => graph`) and add each instance in the
   caller's wiring file with `g.add('<id>', subgraph(target), { type: 'subgraph', graph: '<target>' })`.
   Wire it with the interface port names. The resolved graph (`graph NAME --resolved --compile ID`)
   includes every transitive subgraph under `subgraphs`.

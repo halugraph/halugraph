@@ -168,10 +168,15 @@ OPEN_DIALOG = {
 
 
 class FakeServer(object):
-    """Scripted, recording HTTP server. Use as a context manager or call start()/stop()."""
+    """Scripted, recording HTTP server. Use as a context manager or call start()/stop().
 
-    def __init__(self, kind='tcp', socket_path=None, name=None):
+    ``port`` (TCP only) binds a fixed port instead of an ephemeral one — for a server that "starts late"
+    on a port already written into ``util/instance.json`` (pick one with ``closed_port()``).
+    """
+
+    def __init__(self, kind='tcp', socket_path=None, name=None, port=0):
         self.kind = kind
+        self.bind_port = port
         self.socket_path = socket_path
         self.name = name or kind
         self.requests = []
@@ -186,7 +191,7 @@ class FakeServer(object):
     # -- lifecycle --
     def start(self):
         if self.kind == 'tcp':
-            self._server = _TCPServer(('127.0.0.1', 0), _Handler)
+            self._server = _TCPServer(('127.0.0.1', self.bind_port), _Handler)
         else:
             self._server = _UnixServer(self.socket_path, _Handler)
         self._server.fake = self

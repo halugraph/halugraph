@@ -11,12 +11,16 @@ import request from 'supertest';
 import type { AgentEvent, CompileEvent, MessageEvent, ProjectInfo } from '../shared/types';
 import { VIBEGRAPH_VERSION } from '../shared/version';
 import { AgentBridge } from './bridge';
-import { CompileManager, compilePaths } from './compiles';
+import { CompileManager, SEED_COPY_FAILED, compilePaths } from './compiles';
 import { Git } from './git';
 import { createApp, type AppContext } from './http';
 import { initProject } from './init';
+import { createPreviewApp } from './preview';
 import { ProjectStore } from './store';
+import type { SeedCopyOptions } from './seedCopy';
 import { HeadTracker } from './state';
+
+type SeedCopyHooks = Omit<SeedCopyOptions, 'signal'>;
 
 const tmpDirs: string[] = [];
 async function tmp(prefix: string): Promise<string> {
@@ -43,6 +47,12 @@ interface Harness {
   server: http.Server;
   port: number;
   url: string;
+  /** The preview listener (its own origin), as server.ts runs it. */
+  previewServer: http.Server;
+  previewPort: number;
+  /** ProjectInfo.previewBaseUrl, e.g. http://127.0.0.1:<previewPort>/preview/ */
+  previewBaseUrl: string;
+  preview: ReturnType<typeof request>;
   onShutdown: ReturnType<typeof vi.fn>;
   api: ReturnType<typeof request>;
   close(): Promise<void>;
@@ -54,32 +64,36 @@ afterAll(async () => {
   await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
 });
 
-async function setup(opts: { uiDir?: string | null } = {}): Promise<Harness> {
+async function setup(opts: { uiDir?: string | null; samePreviewOrigin?: boolean; host?: string; seedCopy?: SeedCopyHooks } = {}): Promise<Harness> {
   const base = await tmp('vg http ü-');
   const root = path.join(base, 'my project ✨');
   await initProject(root, { name: 'Test Project ✨', git: { env } });
   const git = new Git(root, { env });
   const store = new ProjectStore(root);
-  const compiles = new CompileManager(root, store, git);
+  const compiles = new CompileManager(root, store, git, { seedCopy: opts.seedCopy });
   await compiles.load();
   const bridge = new AgentBridge({ root });
   const head = new HeadTracker(git);
   await head.refresh();
   let port = 0;
+  let previewPort = 0;
   const info = (): ProjectInfo => ({
     root,
     vg: { vibegraph: VIBEGRAPH_VERSION, name: 'Test Project ✨', description: '', main: 'main' },
     version: VIBEGRAPH_VERSION,
     url: `http://127.0.0.1:${port}/`,
-    previewBaseUrl: `http://127.0.0.1:${port}/preview/`,
+    previewBaseUrl: `http://127.0.0.1:${opts.samePreviewOrigin ? port : previewPort}/preview/`,
     socket: null,
     pid: process.pid,
   });
   const onShutdown = vi.fn();
-  const ctx: AppContext = { root, store, git, compiles, bridge, info, uiDir: opts.uiDir ?? null, onShutdown, head, security: { host: '127.0.0.1', port: () => port } };
+  const ctx: AppContext = { root, store, git, compiles, bridge, info, uiDir: opts.uiDir ?? null, onShutdown, head, security: { host: opts.host ?? '127.0.0.1', port: () => port } };
   const server = http.createServer(createApp(ctx));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   port = (server.address() as { port: number }).port;
+  const previewServer = http.createServer(createPreviewApp({ root, compiles, security: { host: opts.host ?? '127.0.0.1', port: () => previewPort } }));
+  await new Promise<void>((r) => previewServer.listen(0, '127.0.0.1', r));
+  previewPort = (previewServer.address() as { port: number }).port;
   const h: Harness = {
     root,
     store,
@@ -89,12 +103,17 @@ async function setup(opts: { uiDir?: string | null } = {}): Promise<Harness> {
     server,
     port,
     url: `http://127.0.0.1:${port}/`,
+    previewServer,
+    previewPort,
+    previewBaseUrl: info().previewBaseUrl,
+    preview: request(previewServer),
     onShutdown,
     api: request(server),
     async close() {
+      await compiles.close();
       bridge.dispose();
-      server.closeAllConnections();
-      await new Promise<void>((r) => server.close(() => r()));
+      for (const s of [server, previewServer]) s.closeAllConnections();
+      await Promise.all([server, previewServer].map((s) => new Promise<void>((r) => s.close(() => r()))));
     },
   };
   harnesses.push(h);
@@ -279,6 +298,52 @@ describe('graph and node type CRUD', () => {
   });
 });
 
+describe('names differing only in case (409, portable to macOS / Windows)', () => {
+  let h: Harness;
+  beforeAll(async () => {
+    h = await setup();
+  });
+
+  it('PUT /api/graph and /api/node with a case variant of an existing name → 409 with a hint; nothing written', async () => {
+    for (const [url, body] of [
+      ['/api/graph?name=Main', { graph: { description: '', nodes: [] } }],
+      ['/api/graph?name=Examples/new-thing', { graph: { description: '', nodes: [] } }],
+      ['/api/node?name=Audio/dac', { nodeType: { function: 'x' } }],
+    ] as const) {
+      const res = await put(h, url, body);
+      expect(res.status, url).toBe(409);
+      expect(res.body.error, url).toMatch(/only in upper\/lower case/);
+      expect(res.body.hint, url).toMatch(/macOS and Windows/);
+    }
+    expect(fs.existsSync(path.join(h.root, 'graphs', 'Main.yml'))).toBe(false);
+    expect(fs.existsSync(path.join(h.root, 'graphs', 'Examples'))).toBe(false);
+    expect(fs.existsSync(path.join(h.root, 'nodes', 'Audio'))).toBe(false);
+  });
+
+  it('POST /api/save with a case variant → 409, nothing committed; a rename by case in one save works', async () => {
+    const head = await h.git.head();
+    const clash = await post(h, '/api/save', { graphs: { MAIN: { description: '', nodes: [] } } });
+    expect(clash.status).toBe(409);
+    expect(clash.body.hint).toBeTruthy();
+    expect(await h.git.head()).toBe(head);
+    await post(h, '/api/save', { graphs: { 'case/demo': { description: 'lower', nodes: [] } } });
+    const rename = await post(h, '/api/save', { graphs: { 'case/Demo': { description: 'upper', nodes: [] } }, deleted: { graphs: ['case/demo'] } });
+    expect(rename.status, JSON.stringify(rename.body)).toBe(200);
+    expect((await h.api.get('/api/graphs')).body.graphs.map((g: { name: string }) => g.name)).toContain('case/Demo');
+  });
+});
+
+describe('save merges a partial .vg', () => {
+  it('only the given fields change', async () => {
+    const h = await setup();
+    const before = (await h.store.readVgFile()).vg;
+    const res = await post(h, '/api/save', { vg: { main: 'examples/synth' } });
+    expect(res.status).toBe(200);
+    expect(res.body.written).toEqual(['.vg']);
+    expect(await h.store.readVg()).toEqual({ ...before, main: 'examples/synth' });
+  });
+});
+
 describe('save, history, validate, resolved', () => {
   let h: Harness;
   beforeAll(async () => {
@@ -370,7 +435,8 @@ describe('compile pipeline', () => {
     expect(event.paths).toEqual(compilePaths(record.id));
     expect(event.previous).toBeUndefined();
     expect(event.instructions).toContain(`compile start ${record.id}`);
-    expect(event.instructions).toContain(`${h.url}preview/${record.id}/`);
+    expect(event.instructions).toContain(`${h.previewBaseUrl}${record.id}/`); // the preview origin
+    expect(event.instructions).not.toContain(`${h.url}preview/`);
     expect(fs.existsSync(path.join(h.root, compilePaths(record.id).input, 'graphs', 'main.yml'))).toBe(true);
     const state = (await h.api.get('/api/state')).body;
     expect(state.statuses.find((s: { key: string }) => s.key === 'compile')).toMatchObject({ state: 'busy', text: 'Waiting for agent…' });
@@ -389,6 +455,29 @@ describe('compile pipeline', () => {
     expect(unknown.body.hint).toContain('main');
     expect((await post(h, '/api/compile', { graph: 5 })).status).toBe(400);
     expect((await post(h, '/api/compile', { graph: '../x' })).status).toBe(400);
+  });
+
+  it.each([{ graph: '' }, { graph: null }, { graph: '   ' }, {}])('POST /api/compile %j compiles the main graph', async (body) => {
+    const res = await post(h, '/api/compile', body);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.compile.graph).toBe('main');
+    expect((h.bridge.peek()[0] as CompileEvent).graph).toBe('main');
+  });
+
+  it('cancelled before the agent saw it: the agent gets only the cancel event; start / progress → 409 "was cancelled"', async () => {
+    const id = (await post(h, '/api/compile', {})).body.compile.id as string;
+    expect((await post(h, '/api/compile/cancel', { id })).body.cancelled).toBe(true);
+    const agent = (url: string, body: unknown) => h.api.post(url).set('content-type', 'application/json').set('x-vibegraph-client', 'agent').send(JSON.stringify(body));
+    const first = await agent('/api/agent/wait', { timeout: 1 });
+    expect(first.body).toMatchObject({ type: 'cancel', compileId: id });
+    expect((await agent('/api/agent/wait', { timeout: 0 })).body.type).toBe('timeout');
+    for (const route of ['/api/compile/start', '/api/compile/progress']) {
+      const res = await agent(route, { id, text: 'working' });
+      expect(res.status, route).toBe(409);
+      expect(res.body.error, route).toBe(`compile ${id} was cancelled`);
+      expect(res.body.hint, route).toContain('tools/cmd/vibegraph-client wait'); // the exact next command
+    }
+    expect(h.compiles.get(id)?.state).toBe('cancelled');
   });
 
   it('full lifecycle: start → progress → done without build (400) → done → latest + preview + notification', async () => {
@@ -416,15 +505,21 @@ describe('compile pipeline', () => {
     expect(notes[0].message).toContain(`Build ${id} ready`);
     expect(fs.readFileSync(path.join(h.root, 'agents/compiles/build/latest/index.html'), 'utf8')).toContain('ok ✨');
 
-    const latest = await h.api.get('/preview/latest/');
+    // served by the preview origin (resolve the record's path against previewBaseUrl)
+    expect(new URL(done.body.compile.previewUrl, h.previewBaseUrl).href).toBe(`${h.previewBaseUrl}${id}/`);
+    const latest = await h.preview.get('/preview/latest/');
     expect(latest.status).toBe(200);
     expect(latest.text).toContain('ok ✨');
     expect(latest.headers['cache-control']).toMatch(/no-cache/);
-    expect((await h.api.get(`/preview/${id}/`)).text).toContain('ok ✨');
-    const js = await h.api.get(`/preview/${id}/assets/app.js`);
+    expect((await h.preview.get(`/preview/${id}/`)).text).toContain('ok ✨');
+    const js = await h.preview.get(`/preview/${id}/assets/app.js`);
     expect(js.status).toBe(200);
     expect(js.headers['content-type']).toMatch(/javascript/);
-    expect((await h.api.get(`/preview/${id}/sub/`)).text).toBe('sub page');
+    expect((await h.preview.get(`/preview/${id}/sub/`)).text).toBe('sub page');
+    // the API origin only redirects there
+    const redirect = await h.api.get('/preview/latest/').redirects(0);
+    expect(redirect.status).toBe(302);
+    expect(redirect.headers.location).toBe(`${h.previewBaseUrl}latest/`);
 
     // idempotent retry: no second notification
     expect((await post(h, '/api/compile/done', { id, status: 'succeeded' })).status).toBe(200);
@@ -520,74 +615,283 @@ describe('compile pipeline', () => {
   });
 });
 
-describe('previews', () => {
+describe('seeded compile folders (§5.6)', () => {
+  /** Hold the seed copy at its first entry until released. */
+  function gate() {
+    let release!: () => void;
+    const opened = new Promise<void>((r) => (release = r));
+    const state = { entered: 0, armed: false, open: false };
+    return {
+      state,
+      hook: async () => {
+        if (!state.armed || state.open) return;
+        state.entered++;
+        await opened;
+      },
+      release: () => {
+        state.open = true;
+        release();
+      },
+    };
+  }
+  async function until(cond: () => boolean, what: string, ms = 5000): Promise<void> {
+    const end = Date.now() + ms;
+    while (!cond()) {
+      if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  }
+  /** A succeeded compile whose app/ holds `files`. */
+  async function succeeded(h: Harness, files: Record<string, string>): Promise<string> {
+    const id = (await post(h, '/api/compile', {})).body.compile.id as string;
+    await until(() => !h.compiles.isPreparing(id), 'the compile to be prepared');
+    for (const [rel, content] of Object.entries(files)) {
+      const abs = path.join(h.root, compilePaths(id).app, rel);
+      await fsp.mkdir(path.dirname(abs), { recursive: true });
+      await fsp.writeFile(abs, content);
+    }
+    await writeBuild(h, id);
+    expect((await post(h, '/api/compile/done', { id, status: 'succeeded' })).status).toBe(200);
+    h.bridge.removeEvents(() => true);
+    return id;
+  }
+  const compileEvents = (h: Harness) => h.bridge.peek().filter((e): e is CompileEvent => e.type === 'compile');
+
+  it('answers at once with a preparing record; the event is queued only after the copy, with seededFrom; other requests are served meanwhile', async () => {
+    const g = gate();
+    const h = await setup({ seedCopy: { beforeEntry: g.hook } });
+    const prev = await succeeded(h, { 'src/main.ts': 'x', 'node_modules/x/index.js': 'module.exports = 1;', 'dist/index.html': 'old' });
+    g.state.armed = true;
+    const res = await post(h, '/api/compile', {});
+    expect(res.status).toBe(200);
+    const id = res.body.compile.id as string;
+    expect(res.body.compile).toMatchObject({ state: 'queued', preparingFrom: prev });
+    await until(() => g.state.entered > 0, 'the copy to hold');
+    expect(compileEvents(h)).toEqual([]);
+    expect(h.bridge.status('compile')).toMatchObject({ state: 'busy', text: `Preparing ${id} from ${prev}…` });
+    // the server stays responsive while the copy runs
+    expect((await h.api.get('/api/project')).status).toBe(200);
+    expect((await h.api.get('/api/graph?name=main')).status).toBe(200);
+    expect((await h.api.get('/api/compiles')).body.compiles[0]).toMatchObject({ id, preparingFrom: prev });
+    // the agent may not start it yet
+    const early = await post(h, '/api/compile/start', { id });
+    expect(early.status).toBe(409);
+    expect(early.body.hint).toContain('wait');
+    g.release();
+    await until(() => compileEvents(h).length === 1, 'the compile event');
+    const [event] = compileEvents(h);
+    expect(event).toMatchObject({ compileId: id, previous: prev, seededFrom: prev });
+    expect(event.instructions).toMatch(/pre-seeded/);
+    expect(event.instructions).toContain(`copied the app of compile ${prev}`);
+    // the app was complete before the event existed
+    expect(fs.readFileSync(path.join(h.root, compilePaths(id).app, 'node_modules/x/index.js'), 'utf8')).toBe('module.exports = 1;');
+    expect(fs.existsSync(path.join(h.root, compilePaths(id).app, 'dist'))).toBe(false);
+    expect(h.compiles.get(id)).toMatchObject({ seededFrom: prev });
+    expect(h.compiles.get(id)?.preparingFrom).toBeUndefined();
+    expect(h.bridge.status('compile')).toMatchObject({ text: 'Waiting for agent…' });
+  });
+
+  it('a large app is copied in the background while API calls keep being answered', async () => {
+    const h = await setup();
+    const files: Record<string, string> = { 'src/main.ts': 'x' };
+    for (let d = 0; d < 30; d++) for (let f = 0; f < 50; f++) files[`node_modules/pkg-${d}/f${f}.js`] = `// ${d}/${f}`.padEnd(1024, ' ');
+    const prev = await succeeded(h, files);
+    const id = (await post(h, '/api/compile', {})).body.compile.id as string;
+    let servedWhilePreparing = 0;
+    let slowest = 0;
+    while (h.compiles.isPreparing(id)) {
+      const t = performance.now();
+      const r = await h.api.get('/api/compiles');
+      slowest = Math.max(slowest, performance.now() - t);
+      expect(r.status).toBe(200);
+      if (h.compiles.isPreparing(id)) servedWhilePreparing++;
+    }
+    expect(servedWhilePreparing).toBeGreaterThan(0);
+    expect(slowest).toBeLessThan(1000);
+    await until(() => compileEvents(h).length === 1, 'the compile event');
+    expect(compileEvents(h)[0].seededFrom).toBe(prev);
+    expect(fs.readdirSync(path.join(h.root, compilePaths(id).app, 'node_modules'))).toHaveLength(30);
+  });
+
+  it('cancel while preparing: the copy stops, the partial app/ is removed, no compile event is ever queued', async () => {
+    const g = gate();
+    const h = await setup({ seedCopy: { beforeEntry: g.hook } });
+    await succeeded(h, { 'src/main.ts': 'x', 'src/b.ts': 'y' });
+    g.state.armed = true;
+    const id = (await post(h, '/api/compile', {})).body.compile.id as string;
+    await until(() => g.state.entered > 0, 'the copy to hold');
+    const cancelling = post(h, '/api/compile/cancel', { id });
+    setTimeout(() => g.release(), 20);
+    const res = await cancelling;
+    expect(res.body).toMatchObject({ cancelled: true, compile: { id, state: 'cancelled' } });
+    expect(fs.existsSync(path.join(h.root, compilePaths(id).app))).toBe(false);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(compileEvents(h)).toEqual([]);
+    expect(h.bridge.peek().map((e) => e.type)).toEqual(['cancel']);
+    expect(h.bridge.status('compile')).toBeUndefined();
+  });
+
+  it('a failed copy: partial app/ removed, a seed-copy-failed warning (Problems + event), the event is queued unseeded', async () => {
+    let fail = false;
+    const h = await setup({
+      seedCopy: {
+        beforeEntry: (rel) => {
+          if (fail && rel === 'src/b.ts') throw new Error('ENOSPC: no space left on device, copyfile');
+        },
+      },
+    });
+    const prev = await succeeded(h, { 'src/a.ts': 'x', 'src/b.ts': 'y' });
+    fail = true;
+    const id = (await post(h, '/api/compile', {})).body.compile.id as string;
+    await until(() => compileEvents(h).length === 1, 'the compile event');
+    const [event] = compileEvents(h);
+    expect(event.previous).toBe(prev);
+    expect(event.seededFrom).toBeUndefined();
+    expect(event.instructions).not.toMatch(/pre-seeded/);
+    expect(event.instructions).toMatch(/Generate the Vite app/);
+    expect(fs.existsSync(path.join(h.root, compilePaths(id).app))).toBe(false);
+    const warning = event.diagnostics.find((d) => d.code === SEED_COPY_FAILED);
+    expect(warning).toMatchObject({ severity: 'warning', source: 'server', compileId: id, file: compilePaths(id).app });
+    expect(warning?.message).toContain('ENOSPC');
+    expect(event.instructions).toContain(`[${SEED_COPY_FAILED}]`);
+    const listed = (await h.api.get('/api/diagnostics')).body.diagnostics;
+    expect(listed.some((d: { code: string; compileId?: string }) => d.code === SEED_COPY_FAILED && d.compileId === id)).toBe(true);
+    expect(h.compiles.get(id)?.seededFrom).toBeUndefined();
+  });
+
+  it('DELETE /api/compiles/<id>: removes a finished compile (folders, record, its problems); 404 / 409 / 415 otherwise', async () => {
+    const h = await setup();
+    const old = await succeeded(h, { 'src/main.ts': 'x' });
+    const latest = await succeeded(h, { 'src/main.ts': 'y' });
+    h.bridge.addDiagnostics([{ message: 'from the old compile', compileId: old }, { message: 'from the latest', compileId: latest }]);
+    const res = await del(h, `/api/compiles/${old}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ deleted: old, removed: [compilePaths(old).root, compilePaths(old).build] });
+    expect(fs.existsSync(path.join(h.root, compilePaths(old).root))).toBe(false);
+    expect(fs.existsSync(path.join(h.root, compilePaths(old).build))).toBe(false);
+    expect((await h.api.get('/api/compiles')).body.compiles.map((c: { id: string }) => c.id)).toEqual([latest]);
+    expect(h.bridge.diagnostics().map((d) => d.compileId)).toEqual([latest]);
+    expect((await h.preview.get(`/preview/${old}/`)).status).toBe(404);
+
+    const again = await del(h, `/api/compiles/${old}`);
+    expect(again.status).toBe(404);
+    expect((await del(h, '/api/compiles/..%2Fx')).status).toBe(404);
+    // path traversal in every spelling never reaches the file system (and never deletes the latest build)
+    for (const bad of ['%2e%2e', '..%2F..%2Fgraphs', `${latest}%2F..%2F..%2F..%2Fgraphs`, `${latest}%00`, `${latest}%2F`, `%2F${latest}`, 'latest', 'build', `${latest}%20`, '.deleted-x']) {
+      const r = await del(h, `/api/compiles/${bad}`);
+      expect([404, 400], bad).toContain(r.status);
+    }
+    expect(fs.existsSync(path.join(h.root, 'graphs/main.yml'))).toBe(true);
+    expect(fs.existsSync(path.join(h.root, compilePaths(latest).root))).toBe(true);
+    expect(fs.existsSync(path.join(h.root, compilePaths(latest).build))).toBe(true);
+    const isLatest = await del(h, `/api/compiles/${latest}`);
+    expect(isLatest.status).toBe(409);
+    expect(isLatest.body.error).toMatch(/latest build/);
+    expect(isLatest.body.hint).toMatch(/Compile again/);
+    const queued = (await post(h, '/api/compile', {})).body.compile.id as string;
+    await until(() => !h.compiles.isPreparing(queued), 'prepared');
+    const refused = await del(h, `/api/compiles/${queued}`);
+    expect(refused.status).toBe(409);
+    expect(refused.body.hint).toMatch(/Cancel it first/);
+    // JSON mutation rules apply to DELETE too
+    const noJson = await h.api.delete(`/api/compiles/${queued}`);
+    expect(noJson.status).toBe(415);
+  });
+});
+
+describe('previews live on their own origin (the API origin only redirects)', () => {
   let h: Harness;
   let id: string;
   beforeAll(async () => {
     h = await setup();
+    id = (await post(h, '/api/compile', {})).body.compile.id;
+    await writeBuild(h, id, { 'index.html': 'root page ✨', 'assets/app.js': 'console.log(1)' });
+    await post(h, '/api/compile/done', { id, status: 'succeeded' });
   });
 
-  it('nothing built yet → 404 page that says how to compile', async () => {
-    const res = await h.api.get('/preview/latest/');
+  it('ProjectInfo.previewBaseUrl is another origin than the UI / API', async () => {
+    const info = (await h.api.get('/api/project')).body as ProjectInfo;
+    expect(new URL(info.previewBaseUrl).origin).not.toBe(new URL(info.url).origin);
+    expect(info.previewBaseUrl).toBe(`http://127.0.0.1:${h.previewPort}/preview/`);
+  });
+
+  it.each([
+    ['/preview/latest/', 'latest/'],
+    ['/preview/latest', 'latest'],
+    ['/preview/', ''],
+    ['/preview', ''],
+  ])('GET %s → 302 to the same path on the preview origin', async (from, rest) => {
+    const res = await h.api.get(from).redirects(0);
+    expect(res.status).toBe(302);
+    const expected = from === '/preview' ? `http://127.0.0.1:${h.previewPort}/preview` : `${h.previewBaseUrl}${rest}`;
+    expect(res.headers.location).toBe(expected);
+    expect(res.headers['cache-control']).toMatch(/no-cache/);
+  });
+
+  it('keeps nested paths, encoded characters and the query string; HEAD redirects too', async () => {
+    const res = await h.api.get(`/preview/${id}/assets/app.js?v=1&x=%20y`).redirects(0);
+    expect(res.headers.location).toBe(`${h.previewBaseUrl}${id}/assets/app.js?v=1&x=%20y`);
+    const head = await h.api.head(`/preview/${id}/`).redirects(0);
+    expect(head.status).toBe(302);
+    expect(head.headers.location).toBe(`${h.previewBaseUrl}${id}/`);
+  });
+
+  it.each([
+    ['localhost', 'localhost'],
+    ['LOCALHOST', 'localhost'],
+    ['[::1]', '[::1]'],
+    ['127.0.0.1', '127.0.0.1'],
+  ])('the redirect keeps the host name the browser used (Host %s → preview on %s)', async (host, expected) => {
+    // e.g. the UI opened as http://localhost:4747/ (or a LAN address with --host 0.0.0.0) must not be sent
+    // to 127.0.0.1, where that browser may not reach the server; the preview listener accepts the same names
+    for (const withPort of [true, false]) {
+      const res = await h.api.get('/preview/latest/?x=1').set('host', withPort ? `${host}:${h.port}` : host).redirects(0);
+      expect(res.status, `${host} ${withPort}`).toBe(302);
+      expect(res.headers.location).toBe(`http://${expected}:${h.previewPort}/preview/latest/?x=1`);
+    }
+  });
+
+  it('with --host 0.0.0.0 a LAN address in the Host header is kept', async () => {
+    const lan = await setup({ host: '0.0.0.0' });
+    const res = await lan.api.get('/preview/latest/').set('host', `192.168.1.23:${lan.port}`).redirects(0);
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe(`http://192.168.1.23:${lan.previewPort}/preview/latest/`);
+    // a DNS name never passes the Host check, so it can never be reflected
+    expect((await lan.api.get('/preview/latest/').set('host', `evil.example:${lan.port}`).redirects(0)).status).toBe(403);
+  });
+
+  it('following the redirect serves the build from the preview origin', async () => {
+    const res = await fetch(`${h.url}preview/latest/`);
+    expect(res.status).toBe(200);
+    expect(res.url).toBe(`${h.previewBaseUrl}latest/`);
+    expect(await res.text()).toBe('root page ✨');
+  });
+
+  it('mutations under /preview are not redirected (404 JSON)', async () => {
+    const res = await post(h, '/preview/latest/', {});
+    expect(res.status).toBe(404);
+    expect(res.headers.location).toBeUndefined();
+  });
+
+  it('a misconfigured preview origin equal to the API origin → 404 page instead of a redirect loop', async () => {
+    const same = await setup({ samePreviewOrigin: true });
+    const res = await same.api.get('/preview/latest/').redirects(0);
     expect(res.status).toBe(404);
     expect(res.headers['content-type']).toMatch(/html/);
-    expect(res.text).toMatch(/Compile/);
   });
 
-  it('serves a build; directory → index.html; missing file → 404; dotfiles hidden', async () => {
-    id = (await post(h, '/api/compile', {})).body.compile.id;
-    await writeBuild(h, id, { 'index.html': 'root page', 'nested/deep/index.html': 'deep page', '.secret': 'hidden', 'data.json': '{"a":1}' });
-    expect((await h.api.get(`/preview/${id}/`)).text).toBe('root page');
-    expect((await h.api.get(`/preview/${id}/nested/deep/`)).text).toBe('deep page');
-    expect((await h.api.get(`/preview/${id}/missing.js`)).status).toBe(404);
-    expect((await h.api.get(`/preview/${id}/.secret`)).status).toBe(404);
-    expect((await h.api.get(`/preview/${id}/data.json`)).body).toEqual({ a: 1 });
-  });
-
-  it('redirects /preview/<id> to /preview/<id>/ (relative asset URLs need the slash)', async () => {
-    const res = await h.api.get(`/preview/${id}`).redirects(0);
-    expect([301, 302, 307, 308]).toContain(res.status);
-    expect(res.headers.location).toBe(`/preview/${id}/`);
-    const q = await h.api.get(`/preview/${id}?x=1`).redirects(0);
-    expect(q.headers.location).toBe(`/preview/${id}/?x=1`);
-  });
-
-  it('invalid ids → 404 page', async () => {
-    for (const bad of ['foo', '2026', '20260101-000000-1', 'LATEST']) {
-      expect((await h.api.get(`/preview/${bad}/`)).status, bad).toBe(404);
+  it('the API refuses requests coming from the preview origin (403), reads and writes alike', async () => {
+    const previewOrigin = new URL(h.previewBaseUrl).origin;
+    for (const origin of [previewOrigin, previewOrigin.replace('127.0.0.1', 'localhost')]) {
+      const read = await h.api.get('/api/project').set('origin', origin);
+      expect(read.status, origin).toBe(403);
+      expect(read.headers['access-control-allow-origin']).toBeUndefined();
+      const write = await h.api.post('/api/agent/notify').set('content-type', 'application/json').set('origin', origin).send(JSON.stringify({ message: 'pwned' }));
+      expect(write.status, origin).toBe(403);
+      const preflight = await h.api.options('/api/agent/notify').set('origin', origin).set('access-control-request-method', 'POST');
+      expect(preflight.status, origin).toBe(403);
     }
-  });
-
-  it('path traversal attempts never leave the build folder', async () => {
-    const marker = 'TOP-SECRET-7f3a9c';
-    await fsp.writeFile(path.join(h.root, 'secret.txt'), marker);
-    await fsp.writeFile(path.join(h.root, 'agents', 'compiles', 'secret.txt'), marker);
-    const attempts = [
-      `/preview/${id}/../../../../secret.txt`,
-      `/preview/${id}/..%2f..%2f..%2f..%2fsecret.txt`,
-      `/preview/${id}/%2e%2e/%2e%2e/%2e%2e/%2e%2e/secret.txt`,
-      `/preview/latest/..%5c..%5c..%5c..%5csecret.txt`,
-      `/preview/..%2f..%2f..%2fsecret.txt/`,
-      `/preview/%2e%2e/%2e%2e/secret.txt`,
-      `/preview/../secret.txt`,
-      `/preview/${id}/%00`,
-      `/preview/${id}/....//....//secret.txt`,
-      `/preview/${id}/%252e%252e/%252e%252e/secret.txt`,
-    ];
-    for (const attempt of attempts) {
-      const raw = await new Promise<{ status: number; text: string }>((resolve) => {
-        http
-          .get({ host: '127.0.0.1', port: h.port, path: attempt }, (res) => {
-            let text = '';
-            res.setEncoding('utf8');
-            res.on('data', (c: string) => (text += c));
-            res.on('end', () => resolve({ status: res.statusCode!, text }));
-          })
-          .on('error', () => resolve({ status: 0, text: '' }));
-      });
-      expect(raw.status, attempt).not.toBe(200);
-      expect(raw.text, attempt).not.toContain(marker);
-    }
+    expect(h.bridge.getState().notifications.some((n) => n.message === 'pwned')).toBe(false);
   });
 });
 
@@ -611,12 +915,26 @@ describe('agent bridge routes', () => {
     expect((await agent(h, '/api/agent/hello', { name: 5 })).status).toBe(400);
   });
 
-  it('any request with the agent header marks presence', async () => {
+  it('requests with the agent header mark presence only after a hello or a wait (§6.4)', async () => {
     expect(h.bridge.presence().connected).toBe(false);
     await h.api.get('/api/project');
     expect(h.bridge.presence().connected).toBe(false);
+    // a stray `ping` / `list` from a terminal is not an agent
     await h.api.get('/api/project').set('x-vibegraph-client', 'agent');
+    await h.api.get('/api/graphs').set('x-vibegraph-client', 'agent');
+    expect(h.bridge.presence()).toEqual({ connected: false, waiting: false });
+    await agent(h, '/api/agent/wait', { timeout: 0 });
     expect(h.bridge.presence().connected).toBe(true);
+  });
+
+  it('a stray agent-header request before hello broadcasts nothing; hello does', async () => {
+    const onChange = vi.fn();
+    h.bridge.on('change', onChange);
+    await h.api.get('/api/project').set('x-vibegraph-client', 'agent');
+    expect(onChange).not.toHaveBeenCalled();
+    await agent(h, '/api/agent/hello', { name: 'n' });
+    expect(onChange).toHaveBeenCalled();
+    expect(h.bridge.presence()).toMatchObject({ connected: true, name: 'n' });
   });
 
   it('wait with timeout 0 → timeout event; bad timeouts → 400; huge ones are clamped to 3600 s', async () => {
@@ -883,12 +1201,63 @@ describe('UI static serving', () => {
     expect(index.status).toBe(200);
     expect(index.text).toContain('vibegraph ui');
     expect(index.headers['cache-control']).toMatch(/no-cache/);
-    expect((await h.api.get('/some/app/route')).text).toContain('vibegraph ui');
+    expect((await h.api.get('/route')).text).toContain('vibegraph ui'); // one segment: index.html (relative assets resolve)
     const js = await h.api.get('/assets/app.js');
     expect(js.status).toBe(200);
     expect(js.headers['content-type']).toMatch(/javascript/);
     expect((await h.api.get('/assets/missing.js')).status).toBe(404);
     expect((await h.api.get('/api/nope')).status).toBe(404);
     expect((await h.api.get('/ws')).status).toBe(404);
+  });
+
+  it('the UI cannot be framed by other origins (clickjacking by a generated app or any web page)', async () => {
+    const ui = await tmp('vg-ui-frame-');
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><div id="root">vibegraph ui</div>');
+    const built = await setup({ uiDir: ui });
+    const notBuilt = await setup();
+    for (const [h, p] of [
+      [built, '/'],
+      [built, '/index.html'],
+      [built, '/route'],
+      [notBuilt, '/'],
+    ] as const) {
+      const res = await h.api.get(p);
+      expect(res.status, p).toBe(200);
+      expect(res.headers['content-security-policy'], p).toBe("frame-ancestors 'self'");
+      expect(res.headers['x-frame-options'], p).toBe('SAMEORIGIN');
+    }
+    // the redirect to the preview origin must stay frameable (the Preview panel may use old links)
+    expect((await built.api.get('/preview/latest/').redirects(0)).headers['x-frame-options']).toBeUndefined();
+  });
+
+  it('deep paths that are not files → 302 to "/" (the UI has no routes and uses relative asset URLs)', async () => {
+    const ui = await tmp('vg-ui-deep-');
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><script src="./assets/app.js"></script>');
+    await fsp.mkdir(path.join(ui, 'assets'));
+    await fsp.writeFile(path.join(ui, 'assets', 'app.js'), 'console.log("ui")');
+    const h = await setup({ uiDir: ui });
+    for (const [from, to] of [
+      ['/a/b', '/'],
+      ['/some/app/route', '/'],
+      ['/a/', '/'],
+      ['/graph/main?x=1&y=%20', '/?x=1&y=%20'],
+      ['/assets/', '/'],
+      ['/%C3%BC/x', '/'],
+    ]) {
+      const res = await h.api.get(from).redirects(0);
+      expect(res.status, from).toBe(302);
+      expect(res.headers.location, from).toBe(to);
+    }
+    const head = await h.api.head('/a/b').redirects(0);
+    expect(head.status).toBe(302);
+    // files and API / preview paths are never redirected to the UI
+    expect((await h.api.get('/assets/app.js')).status).toBe(200);
+    expect((await h.api.get('/assets/missing.js')).status).toBe(404);
+    expect((await h.api.get('/a/b.js')).status).toBe(404);
+    expect((await h.api.get('/api/a/b')).status).toBe(404);
+    expect((await h.api.get('/api/a/b')).headers['content-type']).toMatch(/json/);
+    expect((await h.api.get('/ws/x')).status).toBe(404);
+    expect((await h.api.get('/preview/a/b').redirects(0)).headers.location).toBe(`${h.previewBaseUrl}a/b`);
+    expect((await post(h, '/a/b', {})).status).toBe(404);
   });
 });

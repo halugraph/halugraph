@@ -1,58 +1,72 @@
 # AGENTS.md — working on the web UI (`src/ui`)
 
-Read the repo-level [`../../AGENTS.md`](../../AGENTS.md) and `docs/spec.md` §7 first. This file is the
-contract for everyone building on the UI foundation (graph editor, panels, tutorial, docs, …).
+Read the repo-level [`../../AGENTS.md`](../../AGENTS.md) and `docs/spec.md` §7 first, then
+[`README.md`](README.md) (module map, store, data flow). This file is the contract for everyone
+changing the UI: what to build on, the hooks others rely on, and the rules learned in M2.
 
 ## Contracts you build on (don't re-invent them)
 
 | need | use |
 |---|---|
-| project data, edits, save, compile, dialogs answers | `useStore` from `state/store.ts` (spec §7.2) |
+| project data, edits, save, compile, dialog answers | `useStore` from `state/store.ts` (spec §7.2; extra actions in README › The store) |
 | graph edits | `useStore.getState().updateGraph(name, fn, { coalesce?, history? })` with the pure ops from `src/shared` (`import { connect, moveNodes, … } from '../../shared'`) |
-| drag / typing | pass a `coalesce` key (e.g. `move:<ids>`, `action:<nodeId>`) so a gesture is ONE undo step; never mutate docs |
+| typing | pass a `coalesce` key (`action:<nodeId>`, `label:<nodeId>`, `freeform:<field>:<nodeId>`, `graph:description`) so one typing burst is ONE undo step; never mutate docs |
+| drag-like gestures | one undo step per **gesture**, never per time window: the first frame that changes the doc records, later frames amend with `history: false` (`editors/graph/actions.ts` `newGesture` / `EditGesture`) |
+| several graphs in ONE undo step | `store.updateGraphs(edits, { amend? })` — undo / redo in any of them applies to all |
+| Ctrl+G (extract) | `store.extractGraph(parent, next, child, childDoc)` — one step of the parent that also removes / restores the child |
+| custom ports (add, edit, cancel, promote, subgraph mirror) | `state/customPorts.ts` (`addCustomPort`, `editCustomPort`, `cancelNewPort`, `portNameProblem`, `promotePortToType`, `promoteProblem`, `customFlagsKey`) — shared by canvas and Inspector; the pure ops live in `src/shared/customPorts.ts` |
+| an editor that buffers text until blur / apply | `useBeforeSave(flush, active)` from `state/useBeforeSave.ts` (store `onBeforeSave` / `flushPendingEdits`), so Ctrl+S / F5 while typing saves what is on screen. Used by the graph Source view, Inspector `CommitField`, Welcome `InlineEdit`, node type colour field and the canvas port editor. Name fields that create / rename things (Explorer inline input) are deliberately not flushed |
+| write a doc on Save although it equals disk | `store.markForRewrite(kind, name)` (a repaired broken file) |
+| a name for a new graph / node type | `newNameProblem(kind, name)` from `state/newName.ts` — case-insensitive, incl. folder prefixes and pending deletes; low level in `state/names.ts`. The server answers 409 for the same collisions (macOS / Windows); check client-side in every create / rename |
 | open editors / panels | `workbench` from `state/workbench.ts` (`openGraph`, `openNodeType`, `openDocs`, `showPanel`, `revealNode`, `resetLayout`, `closeEditor`) — calls are queued until the workbench is ready |
-| center a node on reveal | `takePendingReveal(graph)` on mount **and** inside your `onUiEvent('revealNode', …)` handler (consumes it, so it is not replayed on a later mount; requests expire after `REVEAL_TTL_MS`) |
-| keyboard focus | when your editor tab opens or becomes active, focus your canvas root (`tabIndex={0}`) — quick open / palette / reveal leave focus to you |
+| center a node on reveal | `takePendingReveal(graph)` on mount **and** inside your `onUiEvent('revealNode', …)` handler (consumes it; requests expire after `REVEAL_TTL_MS`) |
+| add a node of type T from anywhere | `addNodeToGraph(type, { graph?, position? })` from `panels/library/addNode.ts`: picks the active graph, else main, else the first; opens it; emits `requestAddNode`; applies the request itself if no editor takes it within 1.5 s (`takePendingAddNode` is atomic — never twice) |
+| the canvas takes add requests | `takePendingAddNode(name)` on mount and in the `addNode` handler; no position = the free spot nearest the view centre that is fully in view |
+| move focus into the Inspector | `workbench.showPanel('inspector')`, then `emitUiEvent('focusInspector', { field })`. `'action'` puts the caret at the END (switching Preview → Write); `'id'` / `'label'` select all. Requests are held `FOCUS_REQUEST_TTL_MS` (1.5 s), so the event may arrive before the node view mounts |
+| a docs tab should show a page again | `workbench.openDocs(page)` — an open docs tab gets the `openDocs { panelId, page }` event |
+| keyboard focus of an editor tab | `useFocusOnActivate(panelId, rootRef[, withinRef])` from `editors/nodetype/useFocusOnActivate.ts` — focuses on open and every activation, never from inside the editor or from dialogs / menus. Quick open / palette / reveal leave focus to you |
+| drag and drop types | `NODE_TYPE_MIME` (`application/x-vibegraph-node-type`, a type name), `GRAPH_MIME` (`application/x-vibegraph-graph`, a graph name → subgraph node), `explorerMime(kind)` (moves inside the Explorer) from `state/dnd.ts` — never redefine them |
+| compile a specific graph from a button | `compileGraph(graph)` from `commands/builtin.ts` — the same conflict prompt and no-agent warning as F5, errors become toasts, never throws. F5 / `run.compile` stays the MAIN graph |
+| a new graph with an App node | `newAppGraph()` from `commands/builtin.ts` (File menu, Welcome) |
+| preview URLs | `previewBaseOf(server)` / `latestPreviewUrl(server)` from `state/selectors.ts` + `compilePreviewUrl(record, base)` from `panels/compiles/model.ts` — never build `/preview/...` by hand. Previews are another origin: the frame is cross-origin (no DOM access; postMessage if ever needed); requests from it to `/api` or `/ws` get 403 |
+| show a build in the Preview panel | `showBuildInPreview(buildOrLatest)` from `panels/preview/previewState.ts` (`usePreviewUi`: build, device, reload) |
+| bring a compile into view | `panels/compiles/focus.ts` (used by the Problems compile chip and the Welcome page) |
+| node type icons and colours | `<NodeTypeIcon type def/>`, `nodeTypeIcon`, `nodeTypeColor`, `categoryColor` (palette colour, else a stable hashed hue), `readableTint` from `components/NodeTypeIcon.tsx`; `editors/graph/colors.ts` only adds special / unknown-type fallbacks and `withAlpha` (color-mix). A type looks the same on the canvas, Library, Explorer, Inspector and node type editor |
+| colour maths on user / agent colours | `resolveCssColor` / `CSS_NAMED_COLORS` (`components/cssColor.ts`) first. Never pass a node type's `color:` to MUI `alpha` / `darken` / `lighten` / `getContrastRatio` directly — they throw on keywords like `tomato` |
+| copy to the clipboard | `CopyButton` / `copyText` / `shellQuote` from `components/CopyButton.tsx` |
+| how to start the agent | `<AgentConnectCard root variant/>` from `components/AgentConnectCard.tsx` |
 | toasts / prompts | `notify(message, level, { title, actions })` and `await showDialog({ title, markdown, actions, input })` from `state/ui.ts` |
-| derived data | `state/selectors.ts` (`allProblems`, `problemCounts`, `isBusy`, `activeCompiles`, `currentCompile`, `presenceOf`, `latestPreviewUrl`, `splitDialogs`) |
+| buttons a toast must not cover | spread `toastAvoidProps` from `notifications/toastAvoidDom.ts` on their container (the Compiles row actions do); hard obstacles (the tutorial) go through `useUi.setToastAvoid(rects)` |
+| show a postponed dialog again | `useUi.getState().unhideDialog(id)` |
+| answered dialogs for the Agent timeline | `ensureDialogTracking()` (`panels/agent/dialogHistory.ts`, started by `bootstrap`); tests call `resetDialogHistoryForTests()` |
+| derived data | `state/selectors.ts` (`allProblems`, `problemCounts`, `isBusy`, `visibleStatuses`, `activeCompiles`, `currentCompile`, `presenceOf`, `presenceLabel`, `splitDialogs`, preview URLs) |
 | user actions with shortcuts | `registerCommand({ id, title, category, keys, run, when })` — never add your own global `keydown` listener |
-| canvas-only keys (Delete, Ctrl+Z, Ctrl+C…) | handle them in the focused canvas element with `parseKeybinding` + `matchKeybinding(b, e, IS_MAC)` from `commands/registry.ts` (Cmd/Ctrl and keyboard-layout safe); the global listener ignores commands with `keyScope: 'canvas'` |
-| fuzzy search (library, quick-add) | `fuzzyFilter(items, query, getText)` from `commands/fuzzy.ts` (+ `HighlightedText` from `components/Picker.tsx`); a `Picker` runs `onPick` after it closed (focus is back), so don't close it yourself |
-| markdown | `<Markdown>{text}</Markdown>` from `components/Markdown.tsx` (GFM, safe links, no raw HTML) |
+| canvas-only keys | handle them in the focused canvas element with `parseKeybinding` + `matchKeybinding(b, e, IS_MAC)` from `commands/registry.ts` (Cmd/Ctrl and layout safe); the global listener ignores commands with `keyScope: 'canvas'` |
+| fuzzy search | `fuzzyFilter(items, query, getText)` / `fuzzyMatch` from `commands/fuzzy.ts` (+ `HighlightedText` from `components/Picker.tsx`); a `Picker` runs `onPick` after it closed, so don't close it yourself |
+| markdown | `<Markdown>{text}</Markdown>` from `components/Markdown.tsx` (GFM, safe links, no raw HTML); docs pages use `panels/docs/DocMarkdown.tsx` (anchors, keycaps, copyable code) |
+| CodeMirror editors | `cmTheme(theme, { variant: 'prose' \| 'code' })` + `highlightStyle(dark)` from `editors/nodetype/codemirror.ts` (cached: every `EditorView.theme()` mounts new CSS). Keep the `onChange` passed to `@uiw/react-codemirror` stable (a ref wrapper) — a new identity reconfigures the whole editor |
 | REST not covered by the store | `api` from `api/client.ts` (typed, throws `ApiRequestError`) — prefer store actions |
-| tutorial hooks | `onUiEvent('saved' | 'compileRequested', …)`, `data-tour` targets (below) |
 
-Store facts worth knowing: `DocState` has `doc`, `base`, `dirty`, `conflict`, `onDisk`, `diagnostics`,
-`file?`; graphs also `past/future/lastEdit`. Extra actions beyond the spec: `resolveConflict(kind,
-name, 'reload'|'keep')`, `refreshHistory()`, `dispose()`; extra fields: `saving`, `vgBase`.
-`createAppStore(deps)` builds an isolated store for tests.
+## Hooks others rely on (keep them)
 
-Store behaviour you can rely on:
-
-* `updateGraph` ignores edits whose result deep-equals the current doc (no undo step, same state
-  object) — calling it on every pointer move is fine.
-* Renames move the doc (with its undo history) to the new name, drop its YAML diagnostics (they
-  describe the old file), rewrite references everywhere and emit `docRenamed` (tabs follow).
-* `save()` / `compile()` never prompt. The **commands** (`file.save`, `file.saveWithMessage`,
-  `run.compile`) ask before overwriting docs in `conflict` (`conflictedDocs()` in
-  `commands/builtin.ts`) — call the commands (`runCommand`) from UI buttons, not the store directly.
-* Actions that talk to the server reject with `ApiRequestError` (`status`, `body.error`, `hint`);
-  `runCommand` turns a rejection into an error toast that includes the hint.
-
-## Placeholders to replace (keep the export names + `data-tour` roots)
-
-| file | export | root `data-tour` |
-|---|---|---|
-| `editors/graph/GraphEditor.tsx` | `GraphEditor({ name })` | `graph:<name>` |
-| `editors/nodetype/NodeTypeEditor.tsx` | `NodeTypeEditor({ name })` | `node:<name>` |
-| `panels/Explorer.tsx` … `panels/WelcomePanel.tsx` | `Explorer`, `Library`, `Inspector`, `Problems`, `AgentPanel`, `PreviewPanel`, `CompilesPanel`, `HistoryPanel`, `WelcomePanel` | the panel id (`explorer`, `library`, `inspector`, `problems`, `agent`, `preview`, `compiles`, `history`, `welcome`) |
-| `panels/DocsPanel.tsx` | `DocsPanel({ page? })` | `docs:<page or index>` |
-| `tutorial/index.tsx` | `startTutorial()`, `stopTutorial()`, `TutorialOverlay` | — (App mounts `TutorialOverlay` once) |
-| `help/ShortcutsDialog.tsx` | `ShortcutsDialog`, `openShortcuts()` | — (working implementation; extend freely) |
-
-They are already wired into the panel registry (`layout/panels.tsx`), the menus and commands — only
-replace the file contents. `layout/panels.test.tsx` fails if a panel loses its `data-tour` root.
-Other tour targets: `menubar`, `save-button`, `compile-button`, `statusbar`.
+* **`data-tour` roots**: every panel root carries its panel id (`explorer`, `library`, `inspector`,
+  `problems`, `agent`, `preview`, `compiles`, `history`, `welcome`); editors carry `graph:<name>`,
+  `node:<name>`, `docs:<first page>`; plus `menubar`, `save-button`, `compile-button`, `statusbar`
+  and `inspector-action` (the Inspector's action editor). `layout/panels.test.tsx` fails if a panel
+  loses its root.
+* **Graph canvas**: the canvas root inside `[data-tour="graph:<name>"]` is `role="application"` +
+  `tabIndex=0` (focus target for Esc from the Inspector); nodes keep xyflow's
+  `.react-flow__node[data-id]` (tutorial spotlight); the xyflow pane `.react-flow`; while a drag with
+  a node type or graph is over it, `data-drop-target="true"` and a *Drop to add it here* frame.
+* **Library rows** carry `data-item="e:<section>:<type>"` (tutorial).
+* **Commands** the tutorial runs: `run.compileActive`, `graph.fitView`, `help.tutorial`; the canvas
+  extract command is `graph.extract` (the Inspector runs it). The tutorial registers the hidden
+  `help.stopTutorial` (Escape) — components that need Esc themselves are safe while focus is in a text
+  field, a `[role=dialog|menu|listbox]` or an editor root.
+* **Selection follows renames**: while a graph editor is mounted, `store.selection` follows node
+  renames of that graph across undo / redo (`editors/graph/selectionRemap.ts`) and drops vanished ids.
+* `window.__vibegraph = { store, ui, workbench, runCommand, notify }` (set by `bootstrap()`) — e2e
+  tests and humans drive the UI from it; not a public API for projects.
 
 Panels render inside a frame that fills the dock area (flex column, `overflow: hidden`, sidebar or
 editor background) and an error boundary — make your root `height: 100%` and scroll inside.
@@ -63,22 +77,65 @@ editor background) and an error boundary — make your root `height: 100%` and s
   (`makeServerState`, `makeGraph`, `makeNode`, `makeAll`, `makeFakeApi`, `makeFakeWs`, …).
 * Reset global state in `beforeEach`: `useStore.setState(initialState, true)` (capture
   `useStore.getState()` at module load), `resetUiForTests()`, `resetWorkbenchForTests()`,
-  `__resetCommandsForTests()`. localStorage is cleared after each test by `test/setup.ts`.
+  `__resetCommandsForTests()`, `__resetPendingAddNodesForTests()` when you request nodes. localStorage
+  is cleared after each test by `test/setup.ts`.
 * dockview renders fine in jsdom — render `<Workbench />` inside a `ThemeProvider` and use
   `getDockApi()` to inspect panels/groups (see `layout/Workbench.test.tsx`).
 * No `any`; no `as` casts without a reason in a comment. JSDoc on exported functions.
 * UI code must not import `node:*`. Relative imports, no extensions. `src/shared` is imported via
   `'../../shared'` (or deeper relative paths).
-* Styling: use theme tokens (`bgcolor: 'vg.sidebar'`, `theme.palette.vg.border`, `monoFont`), compact
-  sizes (12–13 px text, 22–30 px rows), `sx` only. Both themes must look right — check light mode.
-* Never block the UI: long work shows progress (status bar / inline spinners), dialogs can be postponed.
-* Zustand selectors must return stable values: select primitives or existing objects; wrap derived
-  arrays in `useMemo` or `useShallow` (from `zustand/react/shallow`) to avoid render loops.
-* Accessibility: every interactive element is reachable by keyboard and has a name; ids inside
-  reusable components come from `useId()` (two dialogs / pickers can be open at once); lists with a
-  moving selection use `aria-activedescendant` (see `Picker`); toasts use `role="alert"` for errors only.
+* **Styling**: theme tokens (`bgcolor: 'vg.sidebar'`, `theme.palette.vg.border`, `monoFont`), compact
+  sizes (12–13 px text, 22–30 px rows), `sx` only. Both themes must look right — check light mode
+  (`node scripts/screenshots.mjs`). Status colours (`error/warning/info/success.main`) are text-grade
+  in both themes (≥ 4.5:1 on editor, sidebar and widget backgrounds; `theme.test.ts`); single-line
+  inputs end overflowing text with an ellipsis (theme override).
 * Colors that sit on the status bar / accent surfaces must work on *three* backgrounds: dark, light
   and busy (accent). Prefer theme tokens; see `statusHoverColor()` for the pattern.
+* **Never block the UI**: long work shows progress (status bar / inline spinners), dialogs can be
+  postponed.
+* **Performance**:
+  * Zustand selectors must return stable values: select primitives or existing objects; wrap derived
+    arrays in `useMemo` or `useShallow` (`zustand/react/shallow`) to avoid render loops.
+  * Node components must not re-render on a move: `convert.ts` keeps each node's `data` object and
+    `nodes/hooks.ts` `useGraphNode` ignores position-only changes. The Inspector subscribes with
+    positions ignored plus a structure key, so canvas drags don't re-render it.
+  * A closed popup must not subscribe to docs (see QuickAdd `graphKey`, ContextMenu open-only selectors).
+  * Elements that exist once per node or port (handles, `+`) must not use `opacity` — dim them through
+    colours (`editors/graph/graphStyles.test.ts`); 400 composited layers made wire drags ~40 % slower.
+* **Accessibility**: every interactive element is reachable by keyboard and has a name; ids inside
+  reusable components come from `useId()`; lists with a moving selection use
+  `aria-activedescendant` (see `Picker`); toasts use `role="alert"` for errors only. Context menus
+  open from the keyboard with `Menu` / `Shift+F10` too (canvas, Explorer, Library).
+* **Sticky headers inside a scroller**: set `scrollPaddingTop` on the scroller to the header height,
+  or `scrollIntoView({ block: 'nearest' })` puts the active row under the header (Explorer
+  `SECTION_HEADER_HEIGHT`, Library `HEADER_HEIGHT`, History `DAY_HEADING_HEIGHT`).
+* **Undo inside fields**: live fields bound to the store (action, label, descriptions, freeform
+  fields) route Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y to the graph's undo; draft fields and free text boxes
+  keep the browser's undo — mark them `data-native-undo`. Esc in an Inspector text field returns to
+  the canvas (a draft reverts first); after Delete in the Inspector focus goes to the canvas.
+* A collapsible `Section` opens itself when one of its header actions is used
+  (`panels/inspector/Section.tsx`, `openForAction`).
+* **Docs links** in `docs/user/*.md`: pages as `page.md#anchor` (GitHub-compatible anchors); the Docs
+  panel also routes `docs:<page>`, `node:<type>`, `graph:<name>`. `panels/docs/content.test.ts` checks
+  every link and anchor, diagram width / alignment, and that `keyboard-and-mouse.md` lists every
+  keybinding of `builtinCommands()` and `editors/graph/keymap.ts`. Keep the static gesture lists in
+  `help/shortcuts.ts` in step with that page.
+* **Names**: built-in node types (`output`, `freeform`, `graph-input`, `graph-output`, `subgraph`,
+  `comment`) are never renamed, moved or deleted from the UI (`panels/explorer/actions.ts`
+  `lockedReason`); duplicating is fine.
+
+## Testing gotchas
+
+* The store's debounced validation (100 ms) overwrites a hand-set `validation` after tests seed
+  `graphs`. Seed docs under `vi.useFakeTimers()` + `vi.runOnlyPendingTimers()` first (see
+  `panels/problems/Problems.test.tsx` `seedDocs`). With fake timers and async effects,
+  `await act(async () => {})` flushes effects before advancing time.
+* Undo-merge tests: freeze the clock — typing under load can be slower than the 500 ms window.
+* CodeMirror in jsdom needs `Range.getClientRects` / `getBoundingClientRect` stubs
+  (`installRangePolyfill` in `editors/nodetype/testUtils.tsx`).
+* jsdom has no `DragEvent`: build a `MouseEvent` with a fake `dataTransfer` (see
+  `editors/graph/GraphEditor.test.tsx`); real drags are covered by e2e (`locator.dragTo` does native
+  HTML5 drag and drop in headless Chromium).
 
 ## MUI 9 / library gotchas
 
@@ -86,17 +143,20 @@ editor background) and an error boundary — make your root `height: 100%` and s
   `InputProps/inputProps` (→ `slotProps.input / htmlInput`), `PaperProps`/`TransitionProps` on
   Dialog/Menu/Popover (→ `slotProps.paper / transition`), `Typography paragraph`, legacy `*Outline`
   icons (use `*Outlined`, e.g. `ErrorOutlined`, `CheckCircleOutlined`, `HelpOutlined`).
+* MUI `Select` clones EVERY child with `role="option"` and click / key handlers, so a
+  `ListSubheader` becomes an announced option. Wrap it in a component that ignores the injected props
+  (`FolderHeader` in `panels/inspector/SubgraphFields.tsx`); give short options an `aria-label` with
+  the full name.
+* A MUI `Tooltip` with a string title sets the child's `aria-label` when the child has none (e.g. a
+  clickable Chip). Give the child an explicit `aria-label` or use `describeChild`.
+* MUI `FocusTrap` (Dialog, Menu) reads `disableRestoreFocus` only when it opens; to move focus after a
+  dialog closes, do it on the next tick (as `Picker` does). A Menu restores focus after it closed —
+  an inline editor opened from a menu item must take focus after that (see the canvas port editor).
 * dockview: import from `dockview-react` only (the CSS is imported once in `main.tsx`). The theme is
   `dockviewTheme(mode)`; colors come from CSS variables set in `theme.ts → dockviewGlobalStyles`.
   `onDidLayoutChange` fires in a **microtask** — in tests use `await act(async () => …)` before
-  asserting on saved layouts.
-* MUI `FocusTrap` (Dialog, Menu) reads `disableRestoreFocus` only when it opens; to move focus after a
-  dialog closes, do it on the next tick (as `Picker` does) instead of toggling that prop.
-* `@xyflow/react` CSS is imported once in `main.tsx` — don't import it again.
+  asserting on saved layouts. A panel whose content must survive being hidden in a group needs
+  `renderer: 'always'` (the Preview).
+* `@xyflow/react` CSS is imported once in `main.tsx` — don't import it again. xyflow needs `measured`
+  sizes on node objects we rebuild (see `editors/graph/README.md` › Gotchas).
 * react-markdown 10 has no `className` prop — wrap it (see `components/Markdown.tsx`).
-
-## Debug / e2e handle
-
-`window.__vibegraph = { store, ui, workbench, runCommand, notify }` is set by `bootstrap()` — e2e
-tests and humans can drive the UI from the console (e.g. `__vibegraph.workbench.openGraph('main')`).
-It is not a public API for projects.

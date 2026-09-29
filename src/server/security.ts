@@ -12,6 +12,13 @@
  *    127.0.0.1, [::1] or the configured host — the port is not compared, DNS rebinding changes the
  *    name — else 403. When bound to all interfaces (0.0.0.0 / ::) any IP literal is accepted, never a
  *    DNS name.
+ *  - A browser request made by a page of ANOTHER origin without CORS — `<img>`, `<script>`,
+ *    `fetch(…, {mode: 'no-cors'})`: no `Origin` header, Fetch Metadata `Sec-Fetch-Site: same-site |
+ *    cross-site` and a mode other than navigation — → 403. The preview origin (same host, another port)
+ *    is "same-site", so a generated app cannot even fire GETs at the API; links and frames (navigations)
+ *    still open the UI. Clients without Fetch Metadata (curl, the python client) are unaffected.
+ *  - Every response carries `Cross-Origin-Resource-Policy: same-origin` (no cross-origin no-cors reads,
+ *    also in browsers without Fetch Metadata).
  *  - JSON bodies are limited to 10 MB (→ 413 from the parser).
  *  - No CORS headers are ever sent.
  */
@@ -61,8 +68,8 @@ function unbracket(hostname: string): string {
   return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
 }
 
-/** Split a Host header into hostname (IPv6 bracketed) and port; null when malformed. */
-function parseHostHeader(value: string | undefined): { hostname: string; port: string } | null {
+/** Split a Host header into hostname (lowercase, IPv6 bracketed) and port ('' when none); null when malformed. */
+export function parseHostHeader(value: string | undefined): { hostname: string; port: string } | null {
   if (!value) return null;
   const v = value.trim().toLowerCase();
   if (!v) return null;
@@ -143,15 +150,41 @@ export function checkUpgrade(req: Pick<IncomingMessage, 'headers' | 'socket'>, o
   return checkHostAndOrigin(req, opts);
 }
 
+/** Host + Origin checks for any request (e.g. the preview listener, which has no JSON API); null when allowed. */
+export function checkRequest(req: Pick<IncomingMessage, 'headers' | 'socket'>, opts: SecurityOptions): SecurityRejection | null {
+  return checkHostAndOrigin(req, opts);
+}
+
 function isJson(contentType: string | undefined): boolean {
   return (contentType ?? '').split(';')[0].trim().toLowerCase() === 'application/json';
 }
 
-/** Express middleware: Host / Origin / content-type rules. Place it before any route or body parser. */
+const NAVIGATION_MODES = new Set(['navigate', 'nested-navigate']);
+
+/**
+ * Fetch Metadata check (see the module header): a request a page of another origin made without CORS
+ * (no Origin header, `Sec-Fetch-Site` same-site / cross-site, not a navigation) → rejection; null when
+ * allowed. Requests without Fetch Metadata (non-browser clients, old browsers) pass.
+ */
+export function checkFetchMetadata(req: Pick<IncomingMessage, 'headers'>): SecurityRejection | null {
+  const site = req.headers['sec-fetch-site'];
+  if (site !== 'same-site' && site !== 'cross-site') return null;
+  if (req.headers.origin !== undefined) return null; // CORS-mode request: the Origin check decides
+  if (NAVIGATION_MODES.has(String(req.headers['sec-fetch-mode'] ?? ''))) return null;
+  return {
+    status: 403,
+    error: 'forbidden: request from another origin (a cross-origin subresource request)',
+    hint: 'Only the vibegraph UI itself may call this server. Pages of other origins — including generated apps on the preview origin — cannot use it.',
+  };
+}
+
+/** Express middleware: Host / Origin / Fetch Metadata / content-type rules. Place it before any route or body parser. */
 export function securityGuard(opts: SecurityOptions): RequestHandler {
   return (req, res, next) => {
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     const rejection =
       checkHostAndOrigin(req, opts) ??
+      checkFetchMetadata(req) ??
       (MUTATING.has(req.method) && !isJson(req.headers['content-type'])
         ? ({ status: 415, error: 'Content-Type must be application/json', hint: 'Send the request body as JSON with the header "Content-Type: application/json" (even when it is empty).' } as const)
         : null);

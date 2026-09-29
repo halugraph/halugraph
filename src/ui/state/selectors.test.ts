@@ -7,6 +7,8 @@ import {
   busyStatuses,
   isBusy,
   latestPreviewUrl,
+  previewBaseOf,
+  resolvePreviewBase,
   presenceLabel,
   presenceOf,
   problemCounts,
@@ -79,6 +81,30 @@ describe('dialogs', () => {
     expect(r.visible.map((x) => x.id)).toEqual(['a']);
     expect(r.hidden.map((x) => x.id)).toEqual(['b']);
     expect(splitDialogs(null, [])).toEqual({ visible: [], hidden: [] });
+  });
+});
+
+describe('resolvePreviewBase (UI opened from another machine, server on --host 0.0.0.0)', () => {
+  it.each([
+    ['http://127.0.0.1:4748/preview/', '127.0.0.1', 'http://127.0.0.1:4748/preview/'],
+    ['http://127.0.0.1:4748/preview/', 'localhost', 'http://127.0.0.1:4748/preview/'], // both loopback: keep
+    ['http://127.0.0.1:4748/preview/', '192.168.1.5', 'http://192.168.1.5:4748/preview/'],
+    ['http://localhost:4748/preview/', 'box.lan', 'http://box.lan:4748/preview/'],
+    ['http://[::1]:4748/preview/', '10.0.0.7', 'http://10.0.0.7:4748/preview/'],
+    ['http://127.0.0.1:4748/preview/', '[fe80::1]', 'http://[fe80::1]:4748/preview/'],
+    ['http://10.0.0.2:4748/preview/', 'other.lan', 'http://10.0.0.2:4748/preview/'], // not loopback: the server knows best
+    ['/preview/', '192.168.1.5', '/preview/'],
+    ['not a url', '192.168.1.5', 'not a url'],
+    ['http://127.0.0.1:4748/preview/', '', 'http://127.0.0.1:4748/preview/'],
+  ])('%s seen from %j → %s', (base, host, out) => {
+    expect(resolvePreviewBase(base, host)).toBe(out);
+  });
+
+  it('latestPreviewUrl / previewBaseOf use it', () => {
+    const server = makeServerState({ project: makeProject({ previewBaseUrl: 'http://127.0.0.1:4748/preview/' }) });
+    expect(latestPreviewUrl(server, '192.168.1.5')).toBe('http://192.168.1.5:4748/preview/latest/');
+    expect(previewBaseOf(server, '192.168.1.5')).toBe('http://192.168.1.5:4748/preview/');
+    expect(previewBaseOf(null)).toBeNull();
   });
 });
 

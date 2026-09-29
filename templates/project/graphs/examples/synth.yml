@@ -29,7 +29,7 @@ nodes:
   - id: cutoff
     type: ui/slider
     action: Filter cutoff, 100–8000 Hz, logarithmic, starts at 1200 Hz
-    position: { x: 40, y: 480 }
+    position: { x: 40, y: 500 }
     inputs:
       - name: min
         connection: ""
@@ -45,7 +45,7 @@ nodes:
   - id: mtof
     type: math/math
     action: Convert the MIDI note number a into a frequency in Hz (mtof)
-    position: { x: 300, y: 240 }
+    position: { x: 420, y: 240 }
     inputs:
       - name: a
         connection: kb.note
@@ -59,7 +59,7 @@ nodes:
   - id: env
     type: audio/envelope
     action: "Plucky envelope: fast attack, 0.3 s decay, sustain 0.4, 0.5 s release"
-    position: { x: 300, y: 460 }
+    position: { x: 420, y: 480 }
     inputs:
       - name: gate
         connection: kb.gate
@@ -77,7 +77,7 @@ nodes:
   - id: osc
     type: audio/oscillator
     action: Sawtooth oscillator, slightly detuned (+5 cents) for a fat analog feel
-    position: { x: 560, y: 240 }
+    position: { x: 800, y: 240 }
     inputs:
       - name: frequency
         connection: mtof.result
@@ -91,7 +91,7 @@ nodes:
   - id: filter
     type: audio/filter
     action: Low-pass filter with some resonance (Q 6); the cutoff comes from the slider
-    position: { x: 820, y: 240 }
+    position: { x: 1180, y: 240 }
     inputs:
       - name: signal
         connection: osc.signal
@@ -107,7 +107,7 @@ nodes:
   - id: vca
     type: audio/gain
     action: "VCA: the envelope opens and closes the sound"
-    position: { x: 1080, y: 300 }
+    position: { x: 1560, y: 240 }
     inputs:
       - name: signal
         connection: filter.signal
@@ -121,7 +121,7 @@ nodes:
   - id: dac
     type: audio/dac
     action: Play the synth on both speakers at a comfortable volume (0.6)
-    position: { x: 1340, y: 240 }
+    position: { x: 1940, y: 240 }
     inputs:
       - name: left
         connection: vca.signal
@@ -133,7 +133,7 @@ nodes:
   - id: app
     type: output
     action: "Page “Tiny Synth”: a dark, softly glowing synth panel with the cutoff slider on top and the keyboard below it; responsive, works on phones"
-    position: { x: 1340, y: 480 }
+    position: { x: 1940, y: 480 }
     inputs:
       - name: content
         connection:

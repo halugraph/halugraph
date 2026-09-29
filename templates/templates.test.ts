@@ -161,7 +161,7 @@ const CLIENT_COMMANDS: Record<string, string[]> = {
   node: [],
   validate: ['--graph'],
   events: [],
-  ping: [],
+  ping: ['--wait'],
 };
 const GLOBAL_FLAGS = ['--root', '--help'];
 
@@ -369,10 +369,12 @@ describe('template file tree (spec §2)', () => {
     'process/node-authoring.md',
     'process/templates/vite-app/package.json',
     'process/templates/vite-app/index.html',
-    'process/templates/vite-app/vite.config.js',
-    'process/templates/vite-app/src/main.js',
+    'process/templates/vite-app/tsconfig.json',
+    'process/templates/vite-app/vite.config.ts',
+    'process/templates/vite-app/src/main.ts',
     'process/templates/vite-app/src/style.css',
-    'process/templates/vite-app/src/vg-runtime.js',
+    'process/templates/vite-app/src/vg-runtime.ts',
+    'process/templates/vite-app/src/vite-env.d.ts',
     'process/templates/vite-app/README.md',
     'util/README.md',
   ];
@@ -385,6 +387,20 @@ describe('template file tree (spec §2)', () => {
     for (const type of Object.keys(ALL_TYPES)) expect(exists(`nodes/${type}.yaml`), type).toBe(true);
   });
 
+  it('contains no JavaScript sources: generated apps and the template are TypeScript', () => {
+    expect(listTemplateFiles().filter((f) => /\.(m?js|cjs|jsx)$/.test(f))).toEqual([]);
+  });
+
+  it('never points the agent at a JavaScript source of a generated app (docs, node types, the client and its help)', () => {
+    const stale: string[] = [];
+    // listTemplateFiles() leaves tools/ out: add the client, its reference and the tools README
+    for (const f of [...listTemplateFiles(), 'tools/cmd/vibegraph-client', 'tools/doc/vibegraph-client.md', 'tools/README.md']) {
+      if (!/\.(md|ya?ml|json|ts)$/.test(f) && f !== 'tools/cmd/vibegraph-client') continue;
+      for (const m of read(f).matchAll(/\b(?:src|app)\/[^\s`'"|)\]]*\.js\b/g)) stale.push(`${f}: ${m[0]}`);
+    }
+    expect(stale).toEqual([]);
+  });
+
   it('contains no test files, dotfiles or node_modules (the folder is copied into user projects)', () => {
     for (const f of listTemplateFiles()) {
       expect(f, f).not.toMatch(/\.test\.|\.spec\./);
@@ -395,7 +411,7 @@ describe('template file tree (spec §2)', () => {
 
   it('text files are UTF-8 without tabs in YAML, end with a newline and have no CRLF', () => {
     for (const f of listTemplateFiles()) {
-      if (!/\.(md|ya?ml|json|js|css|html)$/.test(f) && !['_vg', '_gitignore'].includes(f)) continue;
+      if (!/\.(md|ya?ml|json|ts|css|html)$/.test(f) && !['_vg', '_gitignore'].includes(f)) continue;
       const text = read(f);
       expect(text.endsWith('\n'), `${f} ends with newline`).toBe(true);
       expect(text.includes('\r'), `${f} has CR`).toBe(false);
@@ -494,6 +510,9 @@ describe('.gitignore (spec §2)', () => {
         'agents/compiles/build/latest/index.html',
         'agents/compiles/node_modules/vite/package.json',
         'agents/compiles/20260928-180000/app/node_modules/x.js',
+        // `npm run build` inside an app folder (agents/compiles/README.md) writes app/dist/
+        'agents/compiles/20260928-180000/app/dist/index.html',
+        'agents/compiles/20260928-180000/app/dist/assets/index-abc123.js',
       ]) {
         expect(ignored(rel), `${rel} should be ignored`).toBe(true);
       }
@@ -503,7 +522,9 @@ describe('.gitignore (spec §2)', () => {
         'agents/memory.md',
         'agents/compiles/package.json',
         'agents/compiles/20260928-180000/plan.md',
-        'agents/compiles/20260928-180000/app/src/nodes/main/app.js',
+        'agents/compiles/20260928-180000/app/src/nodes/main/app.ts',
+        'agents/compiles/20260928-180000/app/src/nodes/main/dist.ts',
+        'agents/compiles/20260928-180000/app/tsconfig.json',
         'agents/compiles/20260928-180000/input/graphs/main.yml',
         'graphs/main.yml',
         '.vg',
@@ -605,6 +626,9 @@ describe('agents/ and util/', () => {
     expect(pkg.private).toBe(true);
     expect(pkg.type).toBe('module');
     expect(pkg.devDependencies?.vite).toBe('^8.3.1');
+    // TypeScript for the type check (compile.md Step 8): node node_modules/typescript/bin/tsc
+    expect(pkg.devDependencies?.typescript).toMatch(/^\^(5\.9|[6-9])\./);
+    expect(pkg.description).toContain('typescript/bin/tsc');
   });
 
   it('memory.md is a structured template seeded with the project description', () => {
@@ -835,12 +859,17 @@ describe('graphs (spec §3.2, §4.3)', () => {
       expect(checkLinks(graph)).toEqual([]);
     });
 
-    it('nodes are laid out without overlaps', () => {
+    // The canvas renders nodes 190–320 px wide (src/ui/editors/graph/graphStyles.ts .vg-node) and, with a
+    // wrapped action text, up to ~210 px tall for 5 port rows (measured in Chromium). The boxes here are
+    // a little larger than that, and neighbours keep a gap for the wires, so an example opens clean.
+    it('nodes are laid out without overlaps at their rendered size (with room for wires)', () => {
+      const NODE_W = 320;
+      const GAP = 24;
       const boxes = nodes.map((n) => {
         const ports = Math.max(n.inputs?.length ?? 0, n.outputs?.length ?? 0);
-        const w = typeof n.size?.width === 'number' ? n.size.width : 220;
-        const h = typeof n.size?.height === 'number' ? n.size.height : 90 + 24 * ports;
-        return { id: n.id, x: n.position!.x as number, y: n.position!.y as number, w, h };
+        const w = typeof n.size?.width === 'number' ? n.size.width : NODE_W;
+        const h = typeof n.size?.height === 'number' ? n.size.height : 120 + 24 * ports;
+        return { id: n.id, x: n.position!.x as number, y: n.position!.y as number, w: w + GAP, h: h + GAP };
       });
       for (let i = 0; i < boxes.length; i++) {
         for (let j = i + 1; j < boxes.length; j++) {
@@ -991,11 +1020,14 @@ describe('agent documentation', () => {
     expect(compile).toContain(
       'node ../../node_modules/vite/bin/vite.js build --outDir ../../build/<id> --emptyOutDir --base ./ 2>&1 | tee ../build.log',
     );
+    expect(compile).toContain('node ../../node_modules/typescript/bin/tsc --noEmit -p .');
     for (const needle of [
       'diff -r',
-      'app/src/nodes/<graph>/<nodeId>.js',
-      'app/src/graphs/<graph>.js',
-      'vg-runtime.js',
+      'app/src/nodes/<graph>/<nodeId>.ts',
+      'app/src/graphs/<graph>.ts',
+      'vg-runtime.ts',
+      'tsc --noEmit',
+      'Never write `any`',
       'agents/compiles/build/<id>/index.html',
       'npm install',
       'plan.md',
@@ -1021,6 +1053,33 @@ describe('agent documentation', () => {
         for (const line of block[1].split('\n')) expect(line, `${f}: ${line}`).not.toMatch(/(^|[;&(|]\s*)cd\s/);
       }
     }
+  });
+
+  it('AGENTS.md is cheap to load: startup does not read the long client reference, §8 has every command', () => {
+    const startup = between(agents, '## 1. Startup', '## 2.');
+    // The long reference is opened on demand only (it costs ~35 KB of context per read).
+    for (const line of startup.split('\n').filter((l) => l.startsWith('- ['))) expect(line).not.toContain('tools/doc/vibegraph-client.md');
+    expect(startup).toMatch(/tools\/doc\/vibegraph-client\.md[^\n]*\n?[^\n]*(only|details)/);
+    const tools = between(agents, '## 8. Tools', '## 9.');
+    for (const [cmd, flags] of Object.entries(CLIENT_COMMANDS)) {
+      expect(tools, cmd).toMatch(new RegExp(`vibegraph-client ${cmd}(\\s|\`|$)`, 'm'));
+      for (const flag of flags) {
+        if (['--no-input', '--timeout'].includes(flag) && cmd !== 'wait') continue; // rarely needed: in the reference
+        expect(tools, `${cmd} ${flag}`).toContain(flag);
+      }
+    }
+    expect(tools).toMatch(/Exit codes/);
+    // Keep the manual itself compact: it is loaded into every session through CLAUDE.md.
+    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(17000);
+  });
+
+  it('AGENTS.md waits for a stopped vibegraph with ping --wait, never with sleep', () => {
+    const section9 = between(agents, '## 9.', '## 10.');
+    expect(section9).toContain('tools/cmd/vibegraph-client ping --wait 540');
+    expect(section9).toContain('600000');
+    expect(agents).not.toMatch(/\bsleep\b \d|`sleep \d/);
+    const settings = JSON.parse(read('_claude/settings.json')) as { permissions: { allow: string[] } };
+    expect(settings.permissions.allow).not.toContain('Bash(sleep *)');
   });
 
   it('AGENTS.md keeps the loop alive through wait failures and agrees with tools/README.md about tools/', () => {
@@ -1078,11 +1137,30 @@ describe('agent documentation', () => {
     expect(step6).toMatch(/agents\/compiles\/<prev>\/[^\n]*(no longer exists|was deleted)/);
   });
 
-  it('process/compile.md Step 11 relies on the notifications vibegraph sends for compile done (no duplicate toasts)', () => {
-    const step11 = between(read('process/compile.md'), '### Step 11', '### Step 12');
-    expect(step11).not.toMatch(/vibegraph-client notify [^\n]*--level error/);
-    expect(step11).toMatch(/error\s+notification/);
-    expect(step11).toMatch(/"Build <id> ready"/);
+  it('process/compile.md Step 12 relies on the notifications vibegraph sends for compile done (no duplicate toasts)', () => {
+    const done = between(read('process/compile.md'), '### Step 12', '### Step 13');
+    expect(done).toMatch(/— Done/);
+    expect(done).not.toMatch(/vibegraph-client notify [^\n]*--level error/);
+    expect(done).toMatch(/error\s+notification/);
+    expect(done).toMatch(/"Build <id> ready"/);
+  });
+
+  it('process/compile.md type-checks before it builds and fixes type errors before building (spec §8)', () => {
+    const compile = read('process/compile.md');
+    const steps = [...compile.matchAll(/^### Step (\d+) — (.+)$/gm)].map((m) => [Number(m[1]), m[2]] as const);
+    expect(steps.map(([n]) => n)).toEqual(steps.map((_, i) => i + 1)); // numbered 1..n without gaps
+    const titled = (word: string) => steps.find(([, title]) => title.toLowerCase().includes(word))?.[0] ?? -1;
+    expect(titled('type-check')).toBeGreaterThan(titled('generate'));
+    expect(titled('build')).toBeGreaterThan(titled('type-check'));
+    expect(titled('fix')).toBeGreaterThan(titled('build'));
+    const step8 = between(compile, '### Step 8', '### Step 9');
+    expect(step8).toContain('node agents/compiles/node_modules/typescript/bin/tsc --noEmit -p agents/compiles/<id>/app');
+    expect(step8).toMatch(/fix all of them before building/i);
+    // Every "Step N" cross-reference points at a step with a matching purpose.
+    for (const m of compile.matchAll(/\(Step (\d+)\)|go back to Step (\d+)/g)) {
+      const n = Number(m[1] ?? m[2]);
+      expect(steps.some(([k]) => k === n), m[0]).toBe(true);
+    }
   });
 
   it('process/review.md says what to do with the validator findings already in the compile event', () => {
@@ -1154,35 +1232,61 @@ describe('agent documentation', () => {
 });
 
 describe('vite app template', () => {
-  it('package.json is private ESM with vite dev/build scripts', () => {
+  it('package.json is private ESM with dev/typecheck/build scripts and the TypeScript toolchain', () => {
     const pkg = JSON.parse(read('process/templates/vite-app/package.json'));
     expect(pkg.private).toBe(true);
     expect(pkg.type).toBe('module');
     expect(pkg.scripts.dev).toMatch(/^vite\b/);
-    expect(pkg.scripts.build).toMatch(/^vite build\b/);
+    expect(pkg.scripts.typecheck).toBe('tsc --noEmit -p .');
+    expect(pkg.scripts.build).toMatch(/^tsc --noEmit -p \. && vite build\b/);
+    expect(Object.keys(pkg.devDependencies).sort()).toEqual(['typescript', 'vite']);
   });
 
-  it('vite.config.js uses a relative base and needs no dependencies', () => {
-    const text = read('process/templates/vite-app/vite.config.js');
+  it('tsconfig.json: strict, noEmit, Bundler resolution, ES2022 + DOM, isolated modules, only src/', () => {
+    const tsconfig = JSON.parse(read('process/templates/vite-app/tsconfig.json')) as { compilerOptions: Record<string, unknown>; include: string[] };
+    expect(tsconfig.include).toEqual(['src']);
+    expect(tsconfig.compilerOptions).toMatchObject({
+      strict: true,
+      noEmit: true,
+      target: 'ES2022',
+      module: 'ESNext',
+      moduleResolution: 'Bundler',
+      isolatedModules: true,
+      verbatimModuleSyntax: true,
+      allowImportingTsExtensions: true,
+      skipLibCheck: true,
+      types: [],
+    });
+    expect(tsconfig.compilerOptions.lib).toEqual(expect.arrayContaining(['ES2022', 'DOM', 'DOM.Iterable']));
+    // Nothing that would let generated code slip past the checker.
+    for (const loose of ['noImplicitAny', 'strictNullChecks', 'allowJs', 'checkJs']) expect(tsconfig.compilerOptions[loose], loose).toBeUndefined();
+  });
+
+  it('vite.config.ts uses a relative base and needs no dependencies', () => {
+    const text = read('process/templates/vite-app/vite.config.ts');
     expect(text).toMatch(/base:\s*['"]\.\/['"]/);
     expect(text).not.toMatch(/\bimport\b/);
   });
 
-  it('index.html mounts #app and loads src/main.js as a module without external URLs', () => {
+  it('vite-env.d.ts references the Vite client types', () => {
+    expect(read('process/templates/vite-app/src/vite-env.d.ts')).toMatch(/^\/\/\/ <reference types="vite\/client" \/>$/m);
+  });
+
+  it('index.html mounts #app and loads src/main.ts as a module without external URLs', () => {
     const text = read('process/templates/vite-app/index.html');
     expect(text).toContain('id="app"');
-    expect(text).toMatch(/<script type="module" src="\.?\/src\/main\.js"><\/script>/);
+    expect(text).toMatch(/<script type="module" src="\.?\/src\/main\.ts"><\/script>/);
     expect(text).not.toMatch(/https?:\/\//);
   });
 
   it('the reference compile mirrors graphs/examples/hello-button.yml (one module per node, header, every wire)', () => {
     const base = 'process/templates/vite-app/src';
     const graph = loadGraphs()['examples/hello-button'];
-    const wiring = read(`${base}/graphs/examples/hello-button.js`);
-    const main = read(`${base}/main.js`);
-    expect(main).toContain("from './graphs/examples/hello-button.js'");
+    const wiring = read(`${base}/graphs/examples/hello-button.ts`);
+    const main = read(`${base}/main.ts`);
+    expect(main).toContain("from './graphs/examples/hello-button.ts'");
     for (const n of graph.nodes!) {
-      const rel = `${base}/nodes/examples/hello-button/${n.id}.js`;
+      const rel = `${base}/nodes/examples/hello-button/${n.id}.ts`;
       if (n.type === 'comment') {
         expect(exists(rel), `${n.id} is a comment and must not get a module`).toBe(false);
         continue;
@@ -1192,8 +1296,12 @@ describe('vite app template', () => {
       expect(source).toMatch(new RegExp(`type\\s+${String(n.type).replace('/', '\\/')}\\n`));
       expect(source).toContain(`action          ${n.action}`);
       const ident = `node_${String(n.id).replace(/[^A-Za-z0-9_]/g, '_')}`;
-      expect(source, 'compile.md §4.3: node factories are node_<id>').toContain(`export default function ${ident}(ctx)`);
+      expect(source, 'compile.md §4.3: node factories are node_<id>').toMatch(new RegExp(`export default function ${ident}\\(ctx: NodeContext(<Outputs>)?\\): NodeInstance(<Inputs>)? \\{`));
+      expect(source, 'compile.md §4.4: runtime imports keep the .ts extension, types use `type`').toMatch(/from '(\.\.\/)+vg-runtime\.ts';/);
+      expect(source).toMatch(/type NodeContext/);
+      expect(source).not.toMatch(/\bany\b/);
       expect(wiring).toContain(`g.add('${n.id}', ${ident}`);
+      expect(wiring).toContain(`import ${ident} from '../../nodes/examples/hello-button/${n.id}.ts';`);
     }
     const edges: string[] = [];
     for (const n of graph.nodes!) {
@@ -1202,13 +1310,13 @@ describe('vite app template', () => {
         edges.push(`${n.id}.${p.name}->${target.node}.${target.port}`);
       }
     }
-    expect(wiring, 'compile.md §4.3: graph factories are graph_<name>').toContain('export default function graph_examples_hello_button({ app })');
+    expect(wiring, 'compile.md §4.3: graph factories are graph_<name>').toContain('export default function graph_examples_hello_button({ app }: GraphDeps): Graph');
     const wired = [...wiring.matchAll(/g\.connect\('([^']+)', '([^']+)', '([^']+)', '([^']+)'\)/g)].map((m) => `${m[1]}.${m[2]}->${m[3]}.${m[4]}`);
     expect(wired.sort()).toEqual(edges.sort());
   });
 
   it('the source files never reference a CDN', () => {
-    for (const f of listTemplateFiles().filter((x) => x.startsWith('process/templates/vite-app/') && /\.(js|css|html)$/.test(x))) {
+    for (const f of listTemplateFiles().filter((x) => x.startsWith('process/templates/vite-app/') && /\.(ts|css|html|json)$/.test(x))) {
       expect(read(f), f).not.toMatch(/https?:\/\/(?!www\.w3\.org)/);
     }
   });
@@ -1234,5 +1342,25 @@ describe('developer docs of templates/ (not copied into projects)', () => {
       expect(readme, `${name} ${color}`).toContain(color);
       expect(authoring, `${name} ${color}`).toContain(color);
     }
+  });
+});
+
+describe('custom ports in the agent docs (spec §7.3)', () => {
+  const read = (rel: string) => fs.readFileSync(path.join(HERE, 'project', rel), 'utf8');
+
+  it('AGENTS.md and process/compile.md say to implement custom ports from name, description and action', () => {
+    for (const rel of ['AGENTS.md', 'process/compile.md']) {
+      const md = read(rel);
+      expect(md, rel).toContain('"custom": true');
+      expect(md, rel).toMatch(/name[^.]*description[^.]*action/);
+    }
+    expect(read('process/compile.md')).toMatch(/Custom ports[\s\S]{0,400}`Inputs` \/ `Outputs`/);
+  });
+
+  it('process/node-authoring.md says when a recurring custom port becomes a node type default', () => {
+    const md = read('process/node-authoring.md');
+    expect(md).toContain('Custom ports → defaults');
+    expect(md).toMatch(/keeps coming back/);
+    expect(md).toContain('Add to node type defaults');
   });
 });

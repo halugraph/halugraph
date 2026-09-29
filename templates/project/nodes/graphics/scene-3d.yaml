@@ -6,7 +6,8 @@ function: |
   Renders 3D objects (from graphics/mesh) with lights and a camera — rotating sculptures, orbiting
   planets, audio-reactive geometry.
 approach: |
-  three.js (`npm install three` in agents/compiles; `import * as THREE from 'three'`; never a CDN).
+  three.js (`npm install three @types/three` in agents/compiles; `import * as THREE from 'three'`;
+  never a CDN).
   `WebGLRenderer({ antialias: true, alpha: true })`, `setPixelRatio(min(devicePixelRatio, 2))`,
   canvas class `vg-canvas`, ResizeObserver → `setSize` + camera aspect.
   - `objects`: fan-in; each value is a THREE.Object3D (or an array of them) → `scene.add` (replace the

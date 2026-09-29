@@ -8,7 +8,9 @@
  *   vibegraph --version | --help        (also bare `help` / `version`; a folder of that name: ./help)
  *
  * Exit codes: 0 normal shutdown · 1 usage / startup error · 3 already running for this project.
- * The start command prints four lines (the e2e tests parse "listening on <url>"), then runs until
+ * The start command prints four lines (the e2e tests parse "listening on <url>"), then
+ * "vibegraph: previews on <previewBaseUrl>" and optional lines (polling, initialized, UI not built),
+ * then runs until
  * SIGINT / SIGTERM / SIGHUP (Windows: SIGBREAK instead of SIGHUP) or `POST /api/shutdown`. A signal
  * more than 1 s after the first forces exit 1; closer ones are the same Ctrl+C delivered twice
  * (process group + a forwarding parent) and are ignored — see createSignalHandler.
@@ -44,6 +46,10 @@ export interface CliOptions {
   port: number;
   /** --port or VIBEGRAPH_PORT given → no auto-increment. */
   explicitPort: boolean;
+  /** --preview-port / VIBEGRAPH_PREVIEW_PORT (undefined → the first free port after the main port). */
+  previewPort?: number;
+  /** --poll / --no-poll / VIBEGRAPH_POLL (undefined → auto: poll on network / VM file systems). */
+  poll?: boolean;
   host: string;
   open: boolean;
   uiDir?: string;
@@ -81,7 +87,11 @@ Usage:
 
 Options:
   --port <n>            port (default ${DEFAULT_PORT}; tries up to +20 when busy unless given explicitly; 0 = any free port)
+  --preview-port <n>    port of the preview origin (default: the first free port after --port; with --port 0 any
+                        free port). Previews get their own origin so generated apps cannot call the vibegraph API.
   --host <h>            host to listen on (default ${DEFAULT_HOST})
+  --poll / --no-poll    watch project files by polling (default: only on network / VM file systems such as
+                        WSL /mnt/c, NFS, SMB — where native file events do not arrive)
   --open / --no-open    open the browser (default: only when stdout is a terminal)
   --name <n>            project name (used when initializing; default: the folder name)
   --description <d>     what you are building (used when initializing)
@@ -91,6 +101,8 @@ Options:
 Environment:
   VIBEGRAPH_HOME        registry of running servers (default ~/.vibegraph)
   VIBEGRAPH_PORT        default port (counts as explicit)
+  VIBEGRAPH_PREVIEW_PORT  preview port (like --preview-port)
+  VIBEGRAPH_POLL        1 / 0: force polling on / off (like --poll / --no-poll)
   VIBEGRAPH_UI_DIR      UI build folder (like --ui-dir)
 
 Exit codes: 0 stopped normally · 1 usage or startup error · 3 already running for this project.`;
@@ -102,6 +114,14 @@ function parsePort(value: string, source: string): number {
   return port;
 }
 
+/** An on / off environment switch: 1 / true / yes / on or 0 / false / no / off (any case). */
+function parseSwitch(value: string, source: string): boolean {
+  const v = value.trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(v)) return true;
+  if (['0', 'false', 'no', 'off'].includes(v)) return false;
+  throw new UsageError(`${source} must be 1 or 0 (got ${JSON.stringify(value)})`);
+}
+
 /** node:util parseArgs with the vibegraph options; parse failures become UsageErrors. */
 function parseRaw(argv: string[]) {
   try {
@@ -109,6 +129,9 @@ function parseRaw(argv: string[]) {
       args: argv,
       options: {
         port: { type: 'string' },
+        'preview-port': { type: 'string' },
+        poll: { type: 'boolean' },
+        'no-poll': { type: 'boolean' },
         host: { type: 'string' },
         open: { type: 'boolean' },
         'no-open': { type: 'boolean' },
@@ -155,6 +178,17 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env, i
     port = parsePort(env.VIBEGRAPH_PORT, 'VIBEGRAPH_PORT');
     explicitPort = true;
   }
+  let previewPort: number | undefined;
+  if (values['preview-port'] !== undefined) previewPort = parsePort(values['preview-port'], '--preview-port');
+  else if (env.VIBEGRAPH_PREVIEW_PORT) previewPort = parsePort(env.VIBEGRAPH_PREVIEW_PORT, 'VIBEGRAPH_PREVIEW_PORT');
+  if (previewPort !== undefined && previewPort !== 0 && previewPort === port) {
+    throw new UsageError(`the preview port must differ from the main port (both are ${port}) — previews need their own origin`);
+  }
+  let poll: boolean | undefined;
+  if (values['no-poll']) poll = false;
+  else if (values.poll) poll = true;
+  else if (env.VIBEGRAPH_POLL) poll = parseSwitch(env.VIBEGRAPH_POLL, 'VIBEGRAPH_POLL');
+
   const options: CliOptions = {
     command,
     path: rest[0] ?? '.',
@@ -165,6 +199,8 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env, i
     allowOrigins: values['allow-origin'] ?? [],
     json: values.json ?? false,
   };
+  if (previewPort !== undefined) options.previewPort = previewPort;
+  if (poll !== undefined) options.poll = poll;
   if (values['ui-dir'] !== undefined) options.uiDir = values['ui-dir'];
   if (values.name !== undefined) options.name = values.name;
   if (values.description !== undefined) options.description = values.description;
@@ -292,6 +328,8 @@ async function runStart(opts: CliOptions, io: CliIO): Promise<number> {
       port: opts.port,
       host: opts.host,
       explicitPort: opts.explicitPort,
+      previewPort: opts.previewPort,
+      poll: opts.poll,
       uiDir: opts.uiDir,
       name: opts.name,
       description: opts.description,
@@ -306,15 +344,8 @@ async function runStart(opts: CliOptions, io: CliIO): Promise<number> {
     }
     return reportError(err, io);
   }
-  const info = server.info();
-  io.out(`vibegraph ${VIBEGRAPH_VERSION} — project "${info.vg.name}" at ${server.root}`);
-  io.out(`vibegraph: listening on ${server.url}`);
-  io.out(server.socket ? `vibegraph: agent socket ${server.socket}` : 'vibegraph: agent socket unavailable — the agent client connects over TCP');
-  io.out(`Start your agent:  cd ${shellQuote(server.root)} && claude   then say: "Read AGENTS.md and strictly follow it."`);
-  if (server.initialized) io.out(`vibegraph: initialized a new project (${server.initialized.created.length} files${server.initialized.commit ? `, committed ${server.initialized.commit.slice(0, 7)}` : ''})`);
-  if (!server.uiDir) io.out('vibegraph: UI not built — run "npm run build" in the vibegraph checkout (the browser shows a placeholder page)');
-  if (opts.open) openBrowser(server.url);
-
+  // before anything is printed: whoever waits for "listening on" may signal right away, and a signal
+  // without a handler kills the process without cleanup (instance.json, registry entry)
   const onSignal = createSignalHandler({
     stop: (signal) => {
       io.out(`vibegraph: stopping (${signal})…`);
@@ -327,6 +358,17 @@ async function runStart(opts: CliOptions, io: CliIO): Promise<number> {
   });
   const signals: NodeJS.Signals[] = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
   for (const s of signals) process.on(s, onSignal);
+  const info = server.info();
+  io.out(`vibegraph ${VIBEGRAPH_VERSION} — project "${info.vg.name}" at ${server.root}`);
+  io.out(`vibegraph: listening on ${server.url}`);
+  io.out(server.socket ? `vibegraph: agent socket ${server.socket}` : 'vibegraph: agent socket unavailable — the agent client connects over TCP');
+  io.out(`Start your agent:  cd ${shellQuote(server.root)} && claude   then say: "Read AGENTS.md and strictly follow it."`);
+  io.out(`vibegraph: previews on ${server.previewBaseUrl}`);
+  if (server.polling) io.out(`vibegraph: watching files by polling (${server.polling})`);
+  if (server.initialized) io.out(`vibegraph: initialized a new project (${server.initialized.created.length} files${server.initialized.commit ? `, committed ${server.initialized.commit.slice(0, 7)}` : ''})`);
+  if (!server.uiDir) io.out('vibegraph: UI not built — run "npm run build" in the vibegraph checkout (the browser shows a placeholder page)');
+  if (opts.open) openBrowser(server.url);
+
   await server.closed;
   for (const s of signals) process.off(s, onSignal);
   io.out('vibegraph: stopped');

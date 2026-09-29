@@ -1,6 +1,6 @@
 /**
- * Tests for vg-runtime.js — the tiny dataflow runtime every compiled vibegraph app uses
- * (templates/project/process/templates/vite-app/src/vg-runtime.js). Node environment:
+ * Tests for vg-runtime.ts — the tiny typed dataflow runtime every compiled vibegraph app uses
+ * (templates/project/process/templates/vite-app/src/vg-runtime.ts). Node environment:
  * browser APIs (requestAnimationFrame, AudioContext, localStorage) are stubbed per test.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +18,7 @@ import {
   mtof,
   subgraph,
   toNumber,
-} from './project/process/templates/vite-app/src/vg-runtime.js';
+} from './project/process/templates/vite-app/src/vg-runtime.ts';
 
 type Info = { from: string | null; port: string | null; slot: number; event: boolean };
 type Ctx = {
@@ -75,15 +75,51 @@ describe('module surface', () => {
   });
 
   it('every export is documented in the vite-app README (the agent reads that, not the source)', async () => {
-    const runtime = await import('./project/process/templates/vite-app/src/vg-runtime.js');
+    const runtime = await import('./project/process/templates/vite-app/src/vg-runtime.ts');
     const fs = await import('node:fs');
     const readme = fs.readFileSync(new URL('./project/process/templates/vite-app/README.md', import.meta.url), 'utf8');
     expect(VG_RUNTIME_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(VG_RUNTIME_VERSION).not.toBe('1.0.0'); // 1.1.0 added svg(), node-scoped frame/listener errors, touch activation
+    // 1.1.0 added svg(), node-scoped frame/listener errors, touch activation; 2.0.0 is the TypeScript port
+    // (same behaviour, typed API) — node modules of 1.x compiles are JavaScript and are not reused.
+    expect(Number(VG_RUNTIME_VERSION.split('.')[0])).toBeGreaterThanOrEqual(2);
     for (const name of Object.keys(runtime)) {
       if (name === 'VG_RUNTIME_VERSION') continue;
       expect(readme, `README does not document ${name}`).toMatch(new RegExp(`\`${name}[(\`]`));
     }
+  });
+
+  it('every exported type is documented in the vite-app README, and the runtime has no `any`', async () => {
+    const fs = await import('node:fs');
+    const source = fs.readFileSync(new URL('./project/process/templates/vite-app/src/vg-runtime.ts', import.meta.url), 'utf8');
+    const readme = fs.readFileSync(new URL('./project/process/templates/vite-app/README.md', import.meta.url), 'utf8');
+    const types = [...source.matchAll(/^export (?:type|interface) (\w+)/gm)].map((m) => m[1]);
+    expect(types).toEqual(expect.arrayContaining(['NodeFactory', 'NodeContext', 'NodeInstance', 'AppServices', 'Graph', 'GraphFactory', 'DeliveryInfo', 'Bang']));
+    for (const name of types) expect(readme, `README does not document the type ${name}`).toMatch(new RegExp(`\`${name}[<\`]`));
+    // Generated code must not use `any`; neither does the runtime it imitates.
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    expect(code).not.toMatch(/\bany\b|@ts-(ignore|nocheck|expect-error)/);
+  });
+
+  it('every exported declaration and every member of an exported interface has TSDoc (editor hovers)', async () => {
+    const fs = await import('node:fs');
+    const lines = fs.readFileSync(new URL('./project/process/templates/vite-app/src/vg-runtime.ts', import.meta.url), 'utf8').split('\n');
+    const undocumented: string[] = [];
+    const documented = (i: number) => {
+      let j = i - 1;
+      while (j >= 0 && lines[j].trim() === '') j--;
+      return j >= 0 && lines[j].trim().endsWith('*/');
+    };
+    let inInterface: string | null = null;
+    lines.forEach((line, i) => {
+      const exported = /^export (?:const|function|type|interface) (\w+)/.exec(line);
+      if (exported && !documented(i) && !(line.startsWith('export function') && lines[i - 1].startsWith('export function'))) undocumented.push(exported[1]);
+      const iface = /^export interface (\w+)/.exec(line);
+      if (iface) inInterface = iface[1];
+      else if (inInterface && line === '}') inInterface = null;
+      // members: two-space indented properties/methods (call signatures of an overloaded interface are documented on the interface)
+      else if (inInterface && /^ {2}(readonly )?[A-Za-z_[]/.test(line) && !documented(i)) undocumented.push(`${inInterface}.${line.trim().replace(/^readonly /, '').split(/[(:<?]/)[0]}`);
+    });
+    expect(undocumented).toEqual([]);
   });
 });
 

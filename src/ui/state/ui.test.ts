@@ -124,6 +124,16 @@ describe('hidden dialogs (Later)', () => {
     useUi.getState().unhideDialogs();
     expect(useUi.getState().hiddenDialogs).toEqual([]);
   });
+
+  it('unhideDialog(id) shows one postponed dialog again and keeps the others hidden', () => {
+    useUi.getState().hideDialog('d1');
+    useUi.getState().hideDialog('d2');
+    useUi.getState().unhideDialog('d1');
+    expect(useUi.getState().hiddenDialogs).toEqual(['d2']);
+    const before = useUi.getState();
+    useUi.getState().unhideDialog('nope');
+    expect(useUi.getState()).toBe(before); // no change, no re-render
+  });
 });
 
 describe('theme', () => {

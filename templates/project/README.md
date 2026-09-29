@@ -28,7 +28,7 @@ Preview.
 
 3. **Patch → save → compile.** Edit a graph, press **Ctrl+S** to save (every save is a git commit you
    can go back to), press **F5** to compile. The result appears in the **Preview** panel and at
-   `http://127.0.0.1:4747/preview/latest/`.
+   `http://127.0.0.1:4748/preview/latest/` (previews run on their own port, next to the editor's).
 
 New to vibegraph? Help → Tutorial in the editor walks you through your first patch, and the graphs in
 `graphs/examples/` show finished patches (a synth, shader art, an image filter, a music visualizer, a
@@ -55,7 +55,8 @@ two-voice synth built from a reusable subgraph).
 - **Problems** found while compiling (contradictions, missing wires, guesses the agent had to make)
   appear in the Problems panel — click one to jump to the node.
 - **Every compile is kept**: `agents/compiles/<timestamp>/` holds the exact graph that was compiled
-  (`input/`), the agent's plan (`plan.md`) and the generated source code (`app/`, one file per node).
+  (`input/`), the agent's plan (`plan.md`) and the generated source code (`app/`, a TypeScript
+  project with one file per node).
 - Sound, microphone, camera and MIDI need a click and/or permission in the browser — the apps ask for
   them when needed.
 

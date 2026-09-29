@@ -1,15 +1,30 @@
 /**
  * Toast stack (bottom-right, above the status bar). Non-error toasts auto-hide after 6 s (paused
  * while hovered); errors stay until dismissed. At most MAX_VISIBLE_TOASTS are shown.
+ *
+ * Stacking: below dialogs / menus (modal z-index) and below the tutorial card, above the tutorial's
+ * dimming. While the tutorial's card or spotlight sits in the bottom-right corner (`useUi.toastAvoid`)
+ * the stack moves to the first free corner (toastPlacement.ts). It also keeps clear of controls marked
+ * with `data-toast-avoid` (toastAvoidDom.ts — the Compiles row actions), re-measured while toasts are up
+ * (every TOAST_REMEASURE_MS and on scroll / resize: panels switch and lists scroll under the stack).
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Box, Button, IconButton, Typography } from '@mui/material';
 import { alpha, keyframes } from '@mui/material/styles';
 import CloseIcon from '@mui/icons-material/Close';
 import { useUi, type ToastEntry } from '../state/ui';
 import { LevelIcon } from './LevelIcon';
+import type { Rect } from '../tutorial/geometry';
+import { collectToastAvoidRects } from './toastAvoidDom';
+import { TOAST_MARGIN, toastCorner } from './toastPlacement';
 
 export const TOAST_AUTO_HIDE_MS = 6000;
+/** While toasts are shown, marked controls are re-measured this often (ms). */
+export const TOAST_REMEASURE_MS = 400;
+
+const NO_RECTS: Rect[] = [];
+const sameRects = (a: readonly Rect[], b: readonly Rect[]) =>
+  a.length === b.length && a.every((r, i) => r.x === b[i].x && r.y === b[i].y && r.width === b[i].width && r.height === b[i].height);
 
 const slideIn = keyframes`
   from { opacity: 0; transform: translateY(8px) scale(0.98); }
@@ -90,21 +105,60 @@ function Toast({ toast }: { toast: ToastEntry }) {
   );
 }
 
+/** Width of one toast (px), also the stack size estimate before it is measured. */
+const TOAST_WIDTH = 380;
+const TOAST_HEIGHT_ESTIMATE = 72;
+
 export function Toasts() {
   const toasts = useUi((s) => s.toasts);
-  if (toasts.length === 0) return null;
+  const avoid = useUi((s) => s.toastAvoid);
+  const ref = useRef<HTMLDivElement>(null);
+  const [measured, setMeasured] = useState<{ width: number; height: number } | null>(null);
+  const [soft, setSoft] = useState<Rect[]>(NO_RECTS);
+  const measureSoft = useCallback(() => {
+    const next = collectToastAvoidRects();
+    setSoft((cur) => (sameRects(cur, next) ? cur : next.length ? next : NO_RECTS));
+  }, []);
+  const shown = toasts.length > 0;
+  useLayoutEffect(() => {
+    const r = ref.current?.getBoundingClientRect();
+    const next = r && r.width > 0 && r.height > 0 ? { width: Math.round(r.width), height: Math.round(r.height) } : null;
+    setMeasured((m) => (m?.width === next?.width && m?.height === next?.height ? m : next));
+    if (shown) measureSoft();
+  }, [toasts, shown, measureSoft]);
+  useEffect(() => {
+    if (!shown) return;
+    const timer = setInterval(measureSoft, TOAST_REMEASURE_MS);
+    window.addEventListener('scroll', measureSoft, true);
+    window.addEventListener('resize', measureSoft);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('scroll', measureSoft, true);
+      window.removeEventListener('resize', measureSoft);
+    };
+  }, [shown, measureSoft]);
+  if (!shown) return null;
+  const size = measured ?? { width: Math.min(TOAST_WIDTH, window.innerWidth - 2 * TOAST_MARGIN.side), height: toasts.length * TOAST_HEIGHT_ESTIMATE };
+  const corner = avoid.length || soft.length ? toastCorner(size, { width: window.innerWidth, height: window.innerHeight }, avoid, soft) : 'bottom-right';
+  const right = corner.endsWith('right');
+  const bottom = corner.startsWith('bottom');
   return (
     <Box
+      ref={ref}
       aria-label="Notifications"
+      data-corner={corner}
+      style={{
+        ...(right ? { right: TOAST_MARGIN.side } : { left: TOAST_MARGIN.side }),
+        ...(bottom ? { bottom: TOAST_MARGIN.bottom } : { top: TOAST_MARGIN.top }),
+      }}
       sx={{
         position: 'fixed',
-        right: 16,
-        bottom: 34,
-        zIndex: (t) => t.zIndex.snackbar,
+        // below dialogs / menus (modal) and the tutorial card (modal - 40), above its dimming (modal - 50)
+        zIndex: (t) => t.zIndex.modal - 45,
         display: 'flex',
-        flexDirection: 'column',
         gap: 1,
-        alignItems: 'flex-end',
+        alignItems: right ? 'flex-end' : 'flex-start',
+        flexDirection: bottom ? 'column' : 'column-reverse',
         pointerEvents: 'none',
       }}
     >

@@ -18,6 +18,9 @@ describe('public API (src/shared/index.ts)', () => {
       'disconnect', 'removeEdges', 'disconnectPort', 'moveConnections', 'reconnectEdge', 'addPort', 'removePort', 'renamePort', 'movePort',
       'normalizeGraph', 'graphInterface', 'syncSubgraphPorts', 'copyNodes', 'pasteNodes', 'isClipboardData', 'extractSubgraph',
       'renameTypeReferences', 'renameGraphReferences',
+      // custom ports (spec §7.3)
+      'acceptsCustomPorts', 'customPortFlags', 'isCustomPort', 'declaredPorts', 'suggestPortName', 'describeGeneratedPort', 'addDescribedPort',
+      'editPort', 'setPortDescription', 'addWiredPort', 'generatedPortSpec',
       // validate / resolve
       'validateGraph', 'validateNodeType', 'validateProject', 'graphUsers', 'findSubgraphCycles', 'typesUsedBy', 'resolveGraph', 'resolveProjectGraph',
     ];

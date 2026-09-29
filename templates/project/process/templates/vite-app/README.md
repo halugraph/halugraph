@@ -1,47 +1,73 @@
-# vite-app — starting point for every generated app
+# vite-app — starting point for every generated app (Vite + TypeScript)
 
 `process/compile.md` copies this folder into `agents/compiles/<id>/app/` (without `src/graphs/` and
-`src/nodes/`) and the agent adds one module per graph node plus a wiring file per graph.
+`src/nodes/`) and the agent adds one TypeScript module per graph node plus a wiring file per graph.
 
 ```
-index.html            mounts <div id="app">, loads src/main.js
-vite.config.js        base './' (the app works under /preview/<id>/); no imports needed
-package.json          private ESM package; list extra libraries under "dependencies"
-src/main.js           bootstrap: createApp → entry graph → graph.start()
-src/vg-runtime.js     the dataflow runtime (copy verbatim, never edit inside a compile)
+index.html            mounts <div id="app">, loads src/main.ts
+vite.config.ts        base './' (the app works under /preview/<id>/); no imports needed
+tsconfig.json         strict type check of src/ (noEmit, verbatimModuleSyntax, .ts import extensions)
+package.json          private ESM package; scripts dev / typecheck / build; list extra libraries under "dependencies"
+src/main.ts           bootstrap: createApp → entry graph → graph.start()
+src/vg-runtime.ts     the typed dataflow runtime (copy verbatim, never edit inside a compile)
+src/vite-env.d.ts     Vite's client types (import.meta.hot, CSS and asset imports)
 src/style.css         default look: dark/light, responsive, vg-* classes
-src/graphs/examples/hello-button.js          reference compile: wiring of graphs/examples/hello-button.yml
-src/nodes/examples/hello-button/*.js         reference compile: one module per node
+src/graphs/examples/hello-button.ts          reference compile: wiring of graphs/examples/hello-button.yml
+src/nodes/examples/hello-button/*.ts         reference compile: one module per node
 ```
 
 The reference compile is a complete, working example of the conventions — read it before generating
 code. It is excluded when the template is copied.
 
-The toolchain lives in `agents/compiles/node_modules` (shared by every compile). Build command, run
-from the project root (`process/compile.md` Step 8):
-`node agents/compiles/node_modules/vite/bin/vite.js build agents/compiles/<id>/app --outDir ../../build/<id> --emptyOutDir --base ./`.
-A dev server for experiments (hot reload re-runs `main.js`; it keeps running, so start it in the
-background and stop it when done): `node agents/compiles/node_modules/vite/bin/vite.js agents/compiles/<id>/app`.
+The toolchain (Vite + TypeScript) lives in `agents/compiles/node_modules` (shared by every compile).
+Commands, run from the project root (`process/compile.md` Steps 8–9):
+
+```bash
+node agents/compiles/node_modules/typescript/bin/tsc --noEmit -p agents/compiles/<id>/app
+node agents/compiles/node_modules/vite/bin/vite.js build agents/compiles/<id>/app --outDir ../../build/<id> --emptyOutDir --base ./
+```
+
+Vite does not check types; `tsc` does (no output = no errors). A dev server for experiments (hot
+reload re-runs `main.ts`; it keeps running, so start it in the background and stop it when done):
+`node agents/compiles/node_modules/vite/bin/vite.js agents/compiles/<id>/app`.
 
 ---
 
-## Runtime API (`src/vg-runtime.js`)
+## Runtime API (`src/vg-runtime.ts`)
+
+Import values and types from the runtime with the `.ts` extension; types need the `type` modifier:
+
+```ts
+// in src/nodes/examples/synth/osc.ts (one ../ per folder of nodes/<graph>/)
+import { h, toNumber, type Bang, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+```
 
 ### Nodes
 
-A node module default-exports a **factory** that is called once per node instance. The factory must
-be synchronous (the runtime reports an `async` factory as an error); `start()` and input handlers may
-be `async` — a rejected promise is reported with the node id:
+A node module default-exports a **factory** (`NodeFactory`) that is called once per node instance.
+Describe the node's ports with two object types: `Inputs` (every value `unknown` — wires are not
+checked at run time, so coerce) and `Outputs` (what each output carries). `NodeContext<Outputs>`
+then type-checks every `ctx.emit` / `ctx.bang`, and `NodeInstance<Inputs>` types the handlers. The
+factory must be synchronous (the type check rejects an `async` factory; at run time it is reported as
+an error); `start()` and input handlers may be `async` — a rejected promise is reported with the node id:
 
-```js
-export default function node_slider1(ctx) {
-  const input = ctx.app.h('input', { type: 'range', class: 'vg-slider', min: 0, max: 1, step: 'any' });
-  ctx.listen(input, 'input', () => ctx.emit('value', Number(input.value)));
+```ts
+// src/nodes/main/slider1.ts — node slider1 of graph main
+import { h, type NodeContext, type NodeInstance } from '../../vg-runtime.ts';
+
+type Inputs = { min: unknown; max: unknown; value: unknown };
+type Outputs = { element: HTMLInputElement; value: number };
+
+export default function node_slider1(ctx: NodeContext<Outputs>): NodeInstance<Inputs> {
+  const input = h('input', { type: 'range', class: 'vg-slider', min: 0, max: 1, step: 'any' });
+  ctx.listen(input, 'input', () => ctx.emit('value', input.valueAsNumber));
   ctx.emit('element', input);              // values are replayed to wires connected later
-  ctx.emit('value', Number(input.value));
+  ctx.emit('value', input.valueAsNumber);
   return {
     inputs: {                              // one handler per input port name
-      value(v, info) { input.value = String(v); },
+      value(v, info) { input.value = String(v); void info; },
+      min(v) { input.min = String(v); },
+      max(v) { input.max = String(v); },
     },
     start() {},                            // optional: after the whole graph is wired
     dispose() {},                          // optional: release what ctx.* does not
@@ -49,50 +75,78 @@ export default function node_slider1(ctx) {
 }
 ```
 
-`ctx` (per node):
+`ctx` (per node, `NodeContext<Outputs>`):
 
 | member | purpose |
 |---|---|
-| `ctx.id`, `ctx.meta` | node id; meta given to `g.add` (`type`, `action`, …) |
-| `ctx.app` | shared app services (below) |
-| `ctx.graph` | the graph this node belongs to |
-| `ctx.emit(port, value, { replay })` | send a value (`replay: false` → an event, not replayed) |
-| `ctx.bang(port)` | send an event without payload (`BANG`) |
-| `ctx.lastValue(port)` | last value emitted on one of this node's outputs |
-| `ctx.listen(target, type, fn, opts)` | `addEventListener`, removed automatically on dispose; a throwing handler is reported with the node id |
+| `ctx.id`, `ctx.meta` | node id; meta given to `g.add` (`NodeMeta`: `type`, `action`, `graph`, …) |
+| `ctx.app` | shared app services (`AppServices`, below) |
+| `ctx.graph` | the graph this node belongs to (`Graph`) |
+| `ctx.emit(port, value, { replay })` | send a value (`replay: false` → an event, not replayed); `port` and `value` are checked against `Outputs` |
+| `ctx.bang(port)` | send an event without payload (`BANG`); only ports typed `Bang` in `Outputs` |
+| `ctx.lastValue(port)` | last value emitted on one of this node's outputs (`Outputs[port] \| undefined`) |
+| `ctx.listen(target, type, fn, opts)` | `addEventListener`, removed automatically on dispose; a throwing handler is reported with the node id; the event type is inferred for every target — elements (`'pointermove'` → `PointerEvent`), `window`, `document`, and Web API objects (`MIDIInput` `'midimessage'` → `MIDIMessageEvent`, `WebSocket` `'message'` → `MessageEvent`, `MediaQueryList` `'change'`, an oscillator's `'ended'`, `SpeechSynthesisUtterance`, `FileReader`…) — no casts needed |
 | `ctx.onFrame(fn)` | `fn(timeMs, dtSeconds, frame)` every animation frame, stopped on dispose; a throwing callback is reported with the node id and keeps running |
 | `ctx.onDispose(fn)` | cleanup callback |
 | `ctx.error(err)` | report a runtime problem (console + visible banner in the page) |
 
-Input handlers receive `(value, info)` with `info = { from, port, slot, event }`: source node id and
-output port, `slot` = index of the wire among the wires into this input (fan-in order, in `connect`
-order), `event` = true for bangs/events.
+Input handlers receive `(value, info)` with `info: DeliveryInfo = { from, port, slot, event }`: source
+node id and output port, `slot` = index of the wire among the wires into this input (fan-in order, in
+`connect` order), `event` = true for bangs/events. Their return value is ignored, so concise arrows
+(`(v) => (el.textContent = String(v))`) and `async` handlers are fine.
 
 ### Graphs
 
-```js
-import { createGraph, graphInput, graphOutput, subgraph } from '../vg-runtime.js';
+A second node for the wiring example — a label showing the slider value:
 
-export default function graph_main({ app }) {    // a graph factory
+```ts
+// src/nodes/main/label1.ts — node label1 of graph main
+import { h, toNumber, type NodeContext, type NodeInstance } from '../../vg-runtime.ts';
+
+type Inputs = { text: unknown };
+type Outputs = { element: HTMLParagraphElement };
+
+export default function node_label1(ctx: NodeContext<Outputs>): NodeInstance<Inputs> {
+  const el = h('p', { class: 'vg-label' }, '–');
+  ctx.emit('element', el);
+  return { inputs: { text: (v) => (el.textContent = toNumber(v).toFixed(2)) } };
+}
+```
+
+The graph's wiring file adds every node (in YAML order) and connects every wire once:
+
+```ts
+// src/graphs/main.ts — the wiring of graph main
+import { createGraph, type Graph, type GraphDeps } from '../vg-runtime.ts';
+import node_slider1 from '../nodes/main/slider1.ts';
+import node_label1 from '../nodes/main/label1.ts';
+
+export default function graph_main({ app }: GraphDeps): Graph {    // a graph factory (GraphFactory)
   const g = createGraph({ app, name: 'main' });
-  g.add('slider1', node_slider1, { type: 'ui/slider', action: '…' });
-  g.connect('slider1', 'value', 'osc1', 'frequency');
+  g.add('slider1', node_slider1, { type: 'ui/slider', action: 'Volume 0–1' });
+  g.add('label1', node_label1, { type: 'ui/label', action: 'Show the slider value' });
+  g.connect('slider1', 'value', 'label1', 'text');
   return g;
 }
 ```
 
+Subgraphs (`graphInput`, `graphOutput`, `subgraph`, one wiring file per graph): `process/compile.md` §4.2.
+
 | member | purpose |
 |---|---|
-| `createGraph({ app, name, maxDeferred })` | new graph (`maxDeferred`: feedback hops per task before yielding, default 1000) |
+| `createGraph({ app, name, maxDeferred })` | new graph (`GraphOptions`; `maxDeferred`: feedback hops per task before yielding, default 1000) |
 | `g.add(id, factory, meta)` | add a node; a **graph factory** also works here (it becomes a subgraph node) |
 | `g.connect(fromId, outPort, toId, inPort)` | wire; fan-out and fan-in allowed; the source's last value is replayed to the new wire |
 | `g.disconnect(fromId, outPort, toId, inPort)` | remove a wire |
 | `g.send(toId, inPort, value, { event })` | push a value into a node input from outside |
 | `g.start()` / `g.dispose()` | start nodes (add order) / dispose them (reverse order); both idempotent |
 | `g.lastValue(id, port)`, `g.nodeIds()` | inspection (also handy in the browser console via `__vg.graph`) |
-| `g.interface`, `g.input(name, value)`, `g.onOutput(fn)` | subgraph interface (used by the runtime) |
+| `g.interface`, `g.input(name, value)`, `g.onOutput(fn)` | subgraph interface (`GraphInterface`, `GraphOutputListener`; used by the runtime) |
 | `graphInput(name)` / `graphOutput(name)` | factories for graph-input / graph-output nodes |
 | `subgraph(graphFactory)` | explicit wrapper to use a graph factory as a node |
+
+Wires are strings (`g.connect('a', 'out', 'b', 'in')`) and are not type-checked; the graph file is the
+source of truth for them.
 
 Delivery is synchronous and in wire order. A value that would re-enter a node still handling a value
 (a feedback loop) is deferred to a microtask, so loops never overflow the stack; endless loops yield to
@@ -103,21 +157,23 @@ caught, reported through `app.reportError` (console + banner, naming the node) a
 of the graph. A repeating error (e.g. every frame) is logged three times and then only counted in the
 banner (`message (×120)`); the banner lists at most ten distinct messages.
 
-### App services (`ctx.app`, created once by `createApp` in main.js)
+### App services (`ctx.app: AppServices`, created once by `createApp` in main.ts)
 
 | member | purpose |
 |---|---|
-| `createApp({ name, root, errorOverlay })` | `root`: element or selector (default `#app`, falls back to `body`) |
+| `createApp({ name, root, errorOverlay })` | `AppOptions`; `root`: element or selector (default `#app`, falls back to `body`) |
 | `app.root`, `app.mount(el, parent?)` → unmount | place elements; the output node mounts the page |
 | `app.container(name)` | a named `<div>` region created once (e.g. `'messages'`, `'overlay'`) |
-| `app.h(tag, props, …children)` (also exported as `h`) | tiny DOM builder: `class`, `style` (string/object; numbers get no unit), `dataset`, `on<event>`, booleans |
+| `app.h(tag, props, …children)` (also exported as `h`) | tiny DOM builder: `class`, `style` (string/object; numbers get no unit), `dataset`, `on<event>` (lowercase, typed events), booleans; the result type follows the tag (`h('canvas')` → `HTMLCanvasElement`) |
 | `svg(tag, props, …children)` (exported) | the same for SVG elements — use it for everything inside an `<svg>` (`h('circle')` would not render) |
 | `app.onFrame(fn)` → unsubscribe | the shared requestAnimationFrame loop |
-| `app.state.get/set/has/delete/subscribe/snapshot` | tiny in-memory key/value store shared by all nodes |
-| `app.storage.get(key, fallback)/set/remove` | persistent JSON storage, namespaced per app (`vgapp:<name>:`) |
-| `app.audioContext()` | the shared AudioContext (lazy; one per app) |
+| `app.state.get/set/has/delete/subscribe/snapshot` | tiny in-memory key/value store shared by all nodes (`StateStore`; `state.get<number>('k')`, `state.get('k', 0)`) |
+| `app.storage.get(key, fallback)/set/remove` | persistent JSON storage, namespaced per app (`vgapp:<name>:`) (`AppStorage`) |
+| `app.audioContext()` | the shared `AudioContext` (lazy; one per app) |
 | `app.requireUserGesture({ title, text, button })` | shows a "click to start" overlay until the first user gesture; resolves after it (and resumes audio) |
 | `app.onUserGesture(fn)`, `app.hadUserGesture`, `app.unlockAudio()`, `app.audioRunning` | gesture/audio helpers |
+| `app.reportError(err, context)`, `app.onError(fn)` | error reporting (`ErrorContext`, `ErrorListener`) |
+| `app.dispose()` | stop frames, close audio, run disposers, remove containers, overlay and error banner |
 
 Gestures are detected the way browsers grant "user activation": a click, a key (not Escape), a
 mouse press, or the END of a tap (a touch `pointerdown` does not count — browsers refuse to start
@@ -125,17 +181,36 @@ audio there). A later gesture resumes the AudioContext again if the OS interrupt
 context the app suspended itself (`audioContext().suspend()`, e.g. a pause button) stays suspended
 until the app calls `app.unlockAudio()`. A context created after the first gesture is resumed
 immediately.
-| `app.reportError(err, context)`, `app.onError(fn)` | error reporting |
-| `app.dispose()` | stop frames, close audio, run disposers, remove containers, overlay and error banner |
+
+### Types
+
+| type | what it is |
+|---|---|
+| `NodeFactory<In, Out>` | a node module's default export: `(ctx: NodeContext<Out>) => NodeInstance<In> \| Graph \| void` |
+| `NodeContext<Out>` | the per-node API above; `Out` = the output port types |
+| `NodeInstance<In>` | `{ inputs?, start?, dispose? }`; `In` = the input port types |
+| `InputHandlers<In>`, `InputHandler<T>` | the `inputs` object / one handler `(value: T, info: DeliveryInfo) => void` |
+| `Ports`, `PortName<P>`, `BangPort<P>` | the default port map (`Record<string, unknown>`), its names, the ports that may carry a `Bang` |
+| `Bang` | the type of `BANG` |
+| `DeliveryInfo` | `{ from, port, slot, event }` |
+| `EmitOptions` | `{ replay?: boolean }` |
+| `NodeMeta` | the meta object of `g.add` |
+| `FrameCallback` | `(timeMs, dtSeconds, frame) => void` |
+| `Listen`, `ListenOptions`, `EventFor<T, K>` | the typed signature of `ctx.listen`, its options, and the event type target `T` delivers for event `K` (read from its `on<K>` property; `Event` for custom events) |
+| `Graph`, `GraphFactory`, `GraphDeps`, `GraphOptions`, `GraphInterface`, `GraphOutputListener` | graphs and graph factories (`({ app }: GraphDeps) => Graph`) |
+| `AppServices` (short: `App`), `AppOptions`, `StateStore`, `AppStorage`, `GestureOverlayOptions`, `ErrorContext`, `ErrorListener` | app services |
+| `ElementProps`, `EventHandlerProps`, `Child` | props and children of `h` / `svg` |
 
 ### Helpers
 
-`BANG`, `isBang(v)`, `toNumber(v, fallback)`, `clamp(v, min, max)`, `lerp(a, b, t)`,
+`BANG`, `isBang(v)` (a type guard), `toNumber(v, fallback)`, `clamp(v, min, max)`, `lerp(a, b, t)`,
 `mapRange(v, inMin, inMax, outMin, outMax, clamp?)`, `mtof(note)`, `h`, `svg`. `VG_RUNTIME_VERSION`
-is the runtime's version (the API only grows, so node modules reused from older compiles keep working).
+is the runtime's version (the API only grows, so node modules reused from older TypeScript compiles
+keep working; 2.0.0 is the first TypeScript version).
 
 Naming in generated code (`process/compile.md` §4.3): node factories are `node_<id>`, graph factories
-`graph_<name>`, with every character outside `A–Z a–z 0–9 _` replaced by `_`.
+`graph_<name>`, with every character outside `A–Z a–z 0–9 _` replaced by `_`. TypeScript conventions
+(no `any`, null checks, library types): `process/compile.md` §4.4.
 
 ---
 
@@ -161,7 +236,7 @@ light/dark switch keeps working.
 
 ## Assets
 
-Import files placed under `src/assets/` (`import sampleUrl from './assets/kick.wav'`) — Vite bundles
-and fingerprints them and the URL stays relative. A `public/` folder also works (copied as-is to the
-build root; reference with `new URL('./file.ext', document.baseURI)`), but it is not needed for most
-apps. Never load files from CDNs or absolute `/…` paths.
+Import files placed under `src/assets/` (`import sampleUrl from './assets/kick.wav'` — typed by
+`vite-env.d.ts`) — Vite bundles and fingerprints them and the URL stays relative. A `public/` folder
+also works (copied as-is to the build root; reference with `new URL('./file.ext', document.baseURI)`),
+but it is not needed for most apps. Never load files from CDNs or absolute `/…` paths.

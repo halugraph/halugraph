@@ -1,4 +1,4 @@
-import { danglingLinks, invariantProblems, makeRng, mkGraph, mkNode, mulberry32, rawWire, resolveRaw } from './testHelpers';
+import { cpuMs, danglingLinks, invariantProblems, makeRng, mkGraph, mkNode, mulberry32, rawWire, resolveRaw } from './testHelpers';
 
 describe('mulberry32 / makeRng', () => {
   it('is deterministic per seed and in [0, 1)', () => {
@@ -53,5 +53,44 @@ describe('danglingLinks', () => {
       'a.output0: garbage',
       'b.input0: ghost.x',
     ]);
+  });
+});
+
+describe('cpuMs (performance budgets that hold on a loaded machine)', () => {
+  const work = (): number => {
+    let x = 0;
+    for (let i = 0; i < 3_000_000; i++) x = (x + i * 7) % 1_000_003;
+    return x;
+  };
+  /** Block this thread for `ms` without using CPU (what being descheduled looks like to a wall clock). */
+  const block = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+  it('warms up once, then runs `runs` times and returns the last result', () => {
+    let calls = 0;
+    const r = cpuMs(() => ++calls, { runs: 4 });
+    expect(calls).toBe(5);
+    expect(r.result).toBe(5);
+    expect(r.ms).toBeGreaterThanOrEqual(0);
+  });
+
+  it('reports the best run, so one slow (interrupted) run does not fail a budget', () => {
+    let call = 0;
+    const heavy = cpuMs(work, { runs: 1 }).ms;
+    const mixed = cpuMs(() => (++call === 4 ? 0 : work()), { runs: 5 }).ms;
+    expect(heavy).toBeGreaterThan(0);
+    expect(mixed).toBeLessThan(heavy / 2);
+  });
+
+  const hasThreadClock = typeof (globalThis as { process?: { threadCpuUsage?: unknown } }).process?.threadCpuUsage === 'function';
+  it.runIf(hasThreadClock)('does not count time the thread spends blocked or descheduled (thread CPU clock)', () => {
+    const { ms, clock } = cpuMs(() => block(120), { runs: 1 });
+    expect(clock).toBe('thread-cpu');
+    expect(ms).toBeLessThan(60);
+  });
+
+  it('falls back to a wall clock where the runtime has no thread CPU clock', () => {
+    const r = cpuMs(() => block(30), { runs: 2, threadCpu: null });
+    expect(r.clock).toBe('wall');
+    expect(r.ms).toBeGreaterThanOrEqual(25);
   });
 });

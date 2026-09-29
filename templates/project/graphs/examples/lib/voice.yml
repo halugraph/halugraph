@@ -27,7 +27,7 @@ nodes:
   - id: osc
     type: audio/oscillator
     action: Triangle wave, soft and round
-    position: { x: 300, y: 220 }
+    position: { x: 420, y: 240 }
     inputs:
       - name: frequency
         connection: frequency_in.frequency
@@ -41,7 +41,7 @@ nodes:
   - id: env
     type: audio/envelope
     action: "Soft envelope: 0.05 s attack, 0.3 s decay, sustain 0.6, 0.8 s release"
-    position: { x: 300, y: 420 }
+    position: { x: 420, y: 480 }
     inputs:
       - name: gate
         connection: gate_in.gate
@@ -59,7 +59,7 @@ nodes:
   - id: vca
     type: audio/gain
     action: VCA controlled by the envelope
-    position: { x: 560, y: 300 }
+    position: { x: 800, y: 240 }
     inputs:
       - name: signal
         connection: osc.signal
@@ -71,7 +71,7 @@ nodes:
   - id: signal_out
     type: graph-output
     action: The voice's audio output
-    position: { x: 820, y: 300 }
+    position: { x: 1180, y: 240 }
     inputs:
       - name: signal
         connection: vca.signal

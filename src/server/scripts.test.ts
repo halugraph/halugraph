@@ -4,7 +4,7 @@
  * server proxy). Everything runs as real processes in temp folders outside the repository, so a
  * bundle that silently needed node_modules would fail here.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VIBEGRAPH_VERSION } from '../shared/version';
+import { spawnNodeWatched } from './testSpawn';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -52,7 +53,8 @@ interface Proc {
 
 /** `detached`: own process group, so a test can signal the whole group like a terminal's Ctrl+C does. */
 function run(args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; detached?: boolean } = {}): Proc {
-  const child = spawn(process.execPath, args, { cwd: opts.cwd ?? REPO, env: { ...env, ...opts.env }, stdio: ['ignore', 'pipe', 'pipe'], detached: opts.detached ?? false });
+  // watched: a server (or dev.mjs with its server and vite) never outlives a killed runner (testSpawn.ts)
+  const child = spawnNodeWatched(args, { cwd: opts.cwd ?? REPO, env: { ...env, ...opts.env }, detached: opts.detached ?? false });
   children.push(child);
   if (opts.detached) groups.push(child.pid!);
   let out = '';

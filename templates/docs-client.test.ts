@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseGraphYaml, validateProject, type Diagnostic } from '../src/shared/index';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, 'project');
@@ -102,9 +103,99 @@ describe.skipIf(!available)('documented client commands parse with the real clie
         const i = args.indexOf('--file');
         if (i >= 0) args[i + 1] = markdown;
       }
+      // `ping --wait S` really waits S seconds for vibegraph: one attempt is enough to prove it parses.
+      if (args[0] === 'ping') {
+        const i = args.indexOf('--wait');
+        if (i >= 0) args[i + 1] = '0';
+      }
       const r = spawnSync('python3', [CLIENT, '--root', fakeRoot, ...args], { encoding: 'utf8', timeout: 20000 });
       if (r.status !== 3) problems.push(`${file}: exit ${r.status}: ${line}\n    ${String(r.stderr).trim().slice(0, 240)}`);
     }
     expect(problems).toEqual([]);
+  });
+});
+
+describe('tools/doc/vibegraph-client.md examples match what vibegraph really prints', () => {
+  const doc = fs.readFileSync(path.join(ROOT, 'tools', 'doc', 'vibegraph-client.md'), 'utf8');
+  const section = (heading: string) => {
+    const start = doc.indexOf(heading);
+    expect(start, heading).toBeGreaterThanOrEqual(0);
+    const end = doc.indexOf('\n## ', start);
+    const next = doc.indexOf('\n### ', start + heading.length);
+    return doc.slice(start, Math.min(...[end, next].filter((i) => i >= 0), doc.length));
+  };
+
+  it('the `validate` example is exactly the diagnostic the real validator reports for a misspelled type', () => {
+    const example = JSON.parse(/```json\n([\s\S]*?)```/.exec(section('### `validate`'))![1]) as { diagnostics: Diagnostic[] };
+    expect(example.diagnostics).toHaveLength(1);
+    const shown = example.diagnostics[0];
+    // Rebuild the situation the example describes: node osc2 in graph main has the type "audio/oscilator".
+    const typo = /unknown type \\?"([^"\\]+)\\?"/.exec(shown.message)?.[1];
+    expect(typo).toBe('audio/oscilator');
+    const graph = parseGraphYaml(`description: ""\nnodes:\n  - id: ${shown.node}\n    type: ${typo}\n    action: ""\n    inputs: []\n    outputs: []\n`);
+    expect(graph.diagnostics).toEqual([]);
+    const real = validateProject({ graphs: { [shown.graph!]: graph.value! }, nodeTypes: {}, main: shown.graph }).filter((d) => d.code === 'unknown-type');
+    expect(real).toEqual([shown]);
+  });
+
+  it('the `ask` row and section list all three results (answered, pending, cancelled)', () => {
+    const row = doc.split('\n').find((l) => l.startsWith('| [`ask`]'));
+    for (const status of ['answered', 'pending', 'cancelled']) {
+      expect(row, status).toContain(`\`${status}\``);
+      expect(section('### `ask`')).toContain(`"status": "${status}"`);
+    }
+  });
+
+  it('`ping --wait` is documented as the way to wait for vibegraph (no sleep loops anywhere in the agent docs)', () => {
+    expect(section('### `ping`')).toContain('tools/cmd/vibegraph-client ping [--wait S]');
+    for (const f of markdownFiles().concat(['tools/doc/vibegraph-client.md', 'tools/README.md'])) {
+      const text = fs.readFileSync(path.join(ROOT, f), 'utf8');
+      expect(text, f).not.toMatch(/\bsleep \d+/);
+    }
+  });
+});
+
+// Previews are served on their OWN origin (spec §5.3: same host, the next port — 4748 next to the
+// default 4747), not on the vibegraph UI's origin; all builds of a project share that preview origin.
+describe('the template docs describe the preview origin as the server serves it', () => {
+  const all = markdownFiles().concat(['tools/doc/vibegraph-client.md', 'tools/README.md']).filter((f) => fs.existsSync(path.join(ROOT, f)));
+  const read = (f: string) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+
+  it('no doc or node type says the preview shares its origin with the vibegraph UI', () => {
+    const nodeTypes: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+        const rel = `${dir}/${e.name}`;
+        if (e.isDirectory()) walk(rel);
+        else if (/\.ya?ml$/.test(e.name)) nodeTypes.push(rel);
+      }
+    };
+    walk('nodes');
+    expect(nodeTypes.length).toBeGreaterThan(50);
+    for (const f of [...all, ...nodeTypes, 'process/templates/vite-app/src/vg-runtime.ts']) {
+      expect(read(f), f).not.toMatch(/shares? (its|the) origin with the vibegraph UI|same origin as the vibegraph UI|\*\*Shared origin\.\*\*|previews share the vibegraph origin/i);
+    }
+  });
+
+  it('absolute preview URLs use the preview port (4748), never the UI port (4747)', () => {
+    let seen = 0;
+    for (const f of all) {
+      const text = read(f);
+      expect(text, f).not.toMatch(/127\.0\.0\.1:4747\/preview\//);
+      seen += (text.match(/127\.0\.0\.1:4748\/preview\//g) ?? []).length;
+    }
+    expect(seen).toBeGreaterThanOrEqual(3); // README, and the client reference's previewBaseUrl examples
+  });
+
+  it('process/compile.md tells the agent the preview is its own origin, shared by every build → namespaced storage', () => {
+    const md = read('process/compile.md');
+    expect(md).toMatch(/own origin/i);
+    expect(md).toContain('ctx.app.storage');
+    expect(md).toMatch(/every build|all builds/i);
+  });
+
+  it('the client reference explains that previewUrl is a path on the preview origin (previewBaseUrl)', () => {
+    const doc = read('tools/doc/vibegraph-client.md');
+    expect(doc).toMatch(/previewBaseUrl[\s\S]{0,120}(own origin|another port|preview origin)/i);
   });
 });

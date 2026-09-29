@@ -27,7 +27,6 @@
       "Bash(grep *)",
       "Bash(tee *)",
       "Bash(test *)",
-      "Bash(sleep *)",
       "Bash(pwd)",
       "Bash(git status)",
       "Bash(git status *)",

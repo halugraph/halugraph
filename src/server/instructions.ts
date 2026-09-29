@@ -17,8 +17,10 @@ export const MAX_LISTED_DIAGNOSTICS = 30;
 export interface InstructionContext {
   /** Absolute project root (for "restart with: vibegraph <root>"). */
   root?: string;
-  /** Base URL of the UI, e.g. `http://127.0.0.1:4747/` (makes preview URLs absolute). */
+  /** Base URL of the UI, e.g. `http://127.0.0.1:4747/` (makes preview URLs absolute when no previewBaseUrl). */
   url?: string;
+  /** ProjectInfo.previewBaseUrl — previews have their own origin, e.g. `http://127.0.0.1:4748/preview/`. */
+  previewBaseUrl?: string;
 }
 
 const SEVERITY_ORDER: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
@@ -82,12 +84,13 @@ function countBySeverity(diagnostics: Diagnostic[]): string {
 
 /** Instructions of a `compile` event. */
 export function compileInstructions(
-  e: Pick<CompileEvent, 'compileId' | 'graph' | 'paths' | 'diagnostics' | 'previous' | 'previewUrl'>,
+  e: Pick<CompileEvent, 'compileId' | 'graph' | 'paths' | 'diagnostics' | 'previous' | 'seededFrom' | 'previewUrl'>,
   ctx: InstructionContext = {},
 ): string {
   const { compileId: id, graph, paths } = e;
-  const preview = absoluteUrl(e.previewUrl, ctx.url);
-  const latest = absoluteUrl(`/preview/latest/`, ctx.url);
+  const previewBase = ctx.previewBaseUrl || ctx.url;
+  const preview = absoluteUrl(e.previewUrl, previewBase);
+  const latest = absoluteUrl(`/preview/latest/`, previewBase);
   const lines: string[] = [
     `The user asked you to compile graph "${graph}" (compile ${id}). Follow process/compile.md step by step; the essentials:`,
     `1. Start now: ${CLIENT} compile start ${id}`,
@@ -108,7 +111,12 @@ export function compileInstructions(
     `   Report every problem you find with: ${CLIENT} error "<what is wrong>" --compile ${id} --graph <graph> --node <nodeId>`,
     `4. Write your interpretation and plan to ${paths.plan}.`,
   );
-  if (e.previous) {
+  if (e.seededFrom) {
+    const prev = compilePaths(e.seededFrom);
+    lines.push(
+      `5. The app is pre-seeded: vibegraph already copied the app of compile ${e.seededFrom} into ${paths.app}/ (sources, config, node_modules and caches — not dist/ or logs). Do not copy the template over it. Update it in place (process/compile.md Steps 6–7): diff ${prev.input}/ against ${paths.input}/, KEEP the modules of unchanged nodes where they are, rewrite the changed ones, delete the modules and wiring files of nodes and graphs that no longer exist (Step 7's stale-module command), and re-copy the template files only when the template's VG_RUNTIME_VERSION differs from the app's. Write ${paths.plan} fresh.`,
+    );
+  } else if (e.previous) {
     const prev = compilePaths(e.previous);
     lines.push(
       `5. Incremental reuse: the previous successful compile is ${e.previous}. Diff ${prev.input}/ against ${paths.input}/ and copy the modules of unchanged nodes from ${prev.app}/src/nodes/ instead of regenerating them.`,
@@ -117,9 +125,12 @@ export function compileInstructions(
     lines.push(`5. There is no previous successful compile: generate every node module.`);
   }
   lines.push(
-    `6. Generate the Vite app in ${paths.app}/ from process/templates/vite-app: one module per node, src/nodes/<graph>/<nodeId> (file names, language and checks exactly as process/compile.md describes).`,
+    e.seededFrom
+      ? `6. Update the Vite app in ${paths.app}/ (already seeded — no template copy): one module per node, src/nodes/<graph>/<nodeId> (file names, language and checks exactly as process/compile.md describes).`
+      : `6. Generate the Vite app in ${paths.app}/ from process/templates/vite-app: one module per node, src/nodes/<graph>/<nodeId> (file names, language and checks exactly as process/compile.md describes).`,
     `   Report progress as you go: ${CLIENT} compile progress ${id} "Generating modules" --progress 0.5`,
-    `7. Build it with the shared toolchain in agents/compiles/ into ${paths.build}/ (vite build --base ./), writing the output to ${paths.log}. Fix type and build errors.`,
+    `7. Type-check it first (Vite does not): node agents/compiles/node_modules/typescript/bin/tsc --noEmit -p ${paths.app} — fix every error until it prints nothing.`,
+    `   Then build it with the shared toolchain in agents/compiles/ into ${paths.build}/ (vite build --base ./), writing the output to ${paths.log}. Fix type and build errors.`,
     `8. Check that ${paths.build}/index.html exists, then finish: ${CLIENT} compile done ${id} --summary "<one line: what you built>"`,
     `   If you cannot produce a working build: ${CLIENT} compile done ${id} --failed --summary "<why>"`,
     `9. The build will be served at ${preview} (and as the latest build at ${latest}); vibegraph copies it to ${paths.latest}/ itself.`,

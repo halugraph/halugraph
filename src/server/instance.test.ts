@@ -12,6 +12,8 @@ import {
   detectRunningInstance,
   instanceFile,
   isAlive,
+  isLocalAddress,
+  isLocalUrl,
   listInstances,
   readInstance,
   register,
@@ -86,7 +88,7 @@ async function deadPid(): Promise<number> {
 
 function info(root: string, url: string, pid = process.pid): InstanceInfo {
   const u = new URL(url);
-  return { pid, root, url, host: u.hostname, port: Number(u.port), socket: chooseSocketPath(root), version: '0.1.0', startedAt: '2026-09-28T18:00:00.000Z' };
+  return { pid, root, url, host: u.hostname, port: Number(u.port), previewPort: Number(u.port) + 1, socket: chooseSocketPath(root), version: '0.1.0', startedAt: '2026-09-28T18:00:00.000Z' };
 }
 
 describe('chooseSocketPath', () => {
@@ -126,6 +128,14 @@ describe('instance.json', () => {
     await writeInstance(i);
     expect(await readInstance(root)).toEqual(i);
     expect(JSON.parse(await fsp.readFile(instanceFile(root), 'utf8'))).toEqual(i);
+  });
+
+  it('instance.json from an older server (no previewPort) reads as previewPort null', async () => {
+    const root = await tmp();
+    const { previewPort: _, ...old } = info(root, 'http://127.0.0.1:4747/');
+    await fsp.mkdir(path.join(root, 'util'));
+    await fsp.writeFile(instanceFile(root), JSON.stringify(old));
+    expect(await readInstance(root)).toEqual({ ...old, previewPort: null });
   });
 
   it.each(['', 'not json', '[]', '42', '{"pid":"1","root":"/x","url":"http://x/"}', '{"pid":1,"url":"http://x/"}', '{"pid":1,"root":"/x"}'])('ignores malformed content %j', async (content) => {
@@ -228,6 +238,81 @@ describe('isAlive', () => {
     const root = await tmp();
     const url = await projectServer(root);
     expect(await isAlive({ ...info(root, url), ...patch } as InstanceInfo)).toBe(false);
+  });
+});
+
+describe('local-only liveness probes (a committed instance.json must never make vibegraph contact another host)', () => {
+  it.each([
+    ['127.0.0.1', true],
+    ['127.3.4.5', true],
+    ['0.0.0.0', true],
+    ['::1', true],
+    ['[::1]', true],
+    ['::', true],
+    ['::ffff:127.0.0.1', true],
+    ['::ffff:7f00:1', true],
+    ['8.8.8.8', false],
+    ['10.255.255.1', false],
+    ['::ffff:8.8.8.8', false],
+    ['2001:4860:4860::8888', false],
+    ['localhost', false], // a name, not an address
+    ['', false],
+    ['not an ip', false],
+  ])('isLocalAddress(%j) → %s', (address, expected) => {
+    expect(isLocalAddress(address)).toBe(expected);
+  });
+
+  it('isLocalAddress accepts the addresses of this machine\'s interfaces', () => {
+    for (const list of Object.values(os.networkInterfaces())) {
+      for (const a of list ?? []) expect(isLocalAddress(a.address), a.address).toBe(true);
+    }
+  });
+
+  it.each([
+    ['http://127.0.0.1:4747/', true],
+    ['http://localhost:4747/', true],
+    ['http://LOCALHOST:4747/', true],
+    ['http://[::1]:4747/', true],
+    ['http://2130706433:4747/', true], // 127.0.0.1 spelled as a number
+    ['http://0x7f.1:4747/', true],
+    ['http://[0:0:0:0:0:0:0:1]:4747/', true],
+    ['http://example.com:4747/', false],
+    ['http://evil.localhost:4747/', false],
+    ['http://localhost.:4747/', false],
+    ['http://8.8.8.8:4747/', false],
+    ['http://[2001:db8::1]:4747/', false],
+    ['http://attacker.example:80/', false],
+  ])('isLocalUrl(%j) → %s', async (url, expected) => {
+    expect(await isLocalUrl(new URL(url))).toBe(expected);
+  });
+
+  it('isAlive never sends a request to a remote url, even for a live pid and a matching root', async () => {
+    const root = await tmp();
+    const calls: string[] = [];
+    const spy = (async (input: string | URL | Request) => {
+      calls.push(String(input));
+      return new Response(JSON.stringify({ root }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    for (const url of ['http://example.com:4747/', 'http://8.8.8.8:4747/', 'http://[2001:db8::1]:4747/', 'https://attacker.example/']) {
+      expect(await isAlive({ ...info(root, 'http://127.0.0.1:1/', 1), url }, { fetch: spy }), url).toBe(false);
+    }
+    expect(calls).toEqual([]);
+    // the same spy is used for a local url (so the assertion above is meaningful)
+    expect(await isAlive(info(root, 'http://127.0.0.1:1/'), { fetch: spy })).toBe(true);
+    expect(calls).toEqual(['http://127.0.0.1:1/api/project']);
+  });
+
+  it('a committed instance.json pointing at a remote host counts as stale: removed, no exit 3', async () => {
+    const root = await tmp();
+    const calls: string[] = [];
+    const spy = (async (input: string | URL | Request) => {
+      calls.push(String(input));
+      return new Response(JSON.stringify({ root }), { status: 200 });
+    }) as typeof fetch;
+    await writeInstance({ ...info(root, 'http://127.0.0.1:1/', 1), url: 'http://vibegraph.attacker.example:4747/' });
+    expect(await detectRunningInstance(root, { fetch: spy })).toEqual({ running: null, stale: true });
+    expect(fs.existsSync(instanceFile(root))).toBe(false);
+    expect(calls).toEqual([]);
   });
 });
 

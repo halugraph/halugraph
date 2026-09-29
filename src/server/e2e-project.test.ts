@@ -9,8 +9,9 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { launchServer, startProject } from '../../e2e/project';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { TUTORIAL_STORAGE_KEY, dismissTutorialInvitation, launchServer, startProject, waitForExit } from '../../e2e/project';
 
 const hasPython = spawnSync('python3', ['--version']).status === 0;
 const tmpDirs: string[] = [];
@@ -60,6 +61,17 @@ describe('launchServer', () => {
     await waitFor(() => !pidAlive(pid));
   });
 
+  it('the parent watch never keeps a server alive by itself: a stopped server exits on its own', async () => {
+    // exits naturally once its interval is cleared; a ref'd stdin pipe would keep it alive until SIGKILL
+    const launched = await launchServer({
+      // the handler is installed BEFORE "listening" is printed: the SIGTERM may follow right away
+      args: ['-e', 'const t = setInterval(() => {}, 1000); process.on("SIGTERM", () => clearInterval(t)); console.log("vibegraph: listening on http://127.0.0.1:1")'],
+    });
+    launched.child.kill('SIGTERM');
+    const code = await waitForExit(launched.child, 5000);
+    expect({ code, signal: launched.child.signalCode }).toEqual({ code: 0, signal: null });
+  });
+
   it('resolves with the URL (always with a trailing slash)', async () => {
     const launched = await launchServer({ args: ['-e', 'console.log("vibegraph: listening on http://127.0.0.1:1234"); setInterval(() => {}, 1000)'] });
     try {
@@ -90,16 +102,196 @@ describe('startProject', () => {
       expect(vg.root).toContain('e2e project ✨');
       expect((await vg.api.get('/api/project')).vg.name).toBe('Harness ✨');
       expect(await (await fetch(vg.url)).text()).toContain('vibegraph test ui');
+      // previews live on their own origin
+      expect(vg.previewBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/preview\/$/);
+      expect(new URL(vg.previewBaseUrl).origin).not.toBe(new URL(vg.url).origin);
+      expect(vg.previewBaseUrl).toBe((await vg.api.get('/api/project')).previewBaseUrl);
+      expect((await fetch(`${vg.previewBaseUrl}latest/`)).status).toBe(404); // nothing built yet
+      expect(vg.output()).toContain(`vibegraph: previews on ${vg.previewBaseUrl}`);
       const ping = await vg.client(['ping']);
       expect(ping.code, ping.stderr).toBe(0);
       expect(ping.json).toMatchObject({ ok: true, root: vg.root });
       await expect(vg.api.get('/api/graph?name=nope')).rejects.toThrow(/HTTP 404/);
+      const previewBaseUrl = vg.previewBaseUrl;
       await vg.dispose();
       disposed = true;
       expect(await vg.stop()).toBe(0);
+      await expect(fetch(previewBaseUrl)).rejects.toThrow();
       expect(fs.readdirSync(tmpRoot)).toEqual(['ui']);
     } finally {
       if (!disposed) await vg.dispose();
     }
   }, 60_000);
+});
+
+const PROJECT_TS = pathToFileURL(fileURLToPath(new URL('../../e2e/project.ts', import.meta.url))).href;
+
+/**
+ * Run `code` (an ES module with top-level await; `harness` = e2e/project.ts) in a separate "Playwright
+ * worker" process, resolve with the first stdout line starting with `READY ` (its JSON payload). The
+ * caller SIGKILLs it: no fixture teardown runs, exactly like a worker killed by a tool or CI timeout.
+ */
+function spawnWorker(code: string): Promise<{ worker: ReturnType<typeof spawn>; ready: any }> {
+  const src = `const harness = await import(${JSON.stringify(PROJECT_TS)});\n${code}\nsetInterval(() => {}, 1000);`;
+  const worker = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', src], { stdio: ['ignore', 'pipe', 'pipe'] });
+  return new Promise((resolve, reject) => {
+    let out = '';
+    const timer = setTimeout(() => (worker.kill('SIGKILL'), reject(new Error(`worker never got ready:\n${out}`))), 30_000);
+    const onData = (d: Buffer) => {
+      out += d.toString('utf8');
+      const m = /^READY (.*)$/m.exec(out);
+      if (m) {
+        clearTimeout(timer);
+        resolve({ worker, ready: JSON.parse(m[1]) });
+      }
+    };
+    worker.stdout!.on('data', onData);
+    worker.stderr!.on('data', onData);
+    worker.once('exit', (c) => (clearTimeout(timer), reject(new Error(`worker exited (${c}):\n${out}`))));
+  });
+}
+
+describe('a server outlives nothing: when the process that launched it dies (even by SIGKILL)', () => {
+  it('launchServer: the server stops', async () => {
+    const { worker, ready } = await spawnWorker(
+      `const l = await harness.launchServer({ args: ['-e', 'console.log("vibegraph: listening on http://127.0.0.1:1"); setInterval(() => {}, 1000)'] });\n` +
+        `console.log('READY ' + JSON.stringify({ pid: l.child.pid }));`,
+    );
+    try {
+      expect(pidAlive(ready.pid)).toBe(true);
+      worker.kill('SIGKILL');
+      await waitFor(() => !pidAlive(ready.pid), 10_000);
+    } finally {
+      worker.kill('SIGKILL');
+      if (pidAlive(ready.pid)) process.kill(ready.pid, 'SIGKILL');
+    }
+  }, 30_000);
+
+  it('a server still starting (no SIGTERM handler yet) exits too and removes its folder', async () => {
+    const dir = await tmp('vg-e2e-orphan-');
+    await fsp.writeFile(path.join(dir, 'gitconfig'), '');
+    const { worker, ready } = await spawnWorker(
+      `harness.launchServer({ args: ['-e', 'setInterval(() => {}, 1000)'], removeOnOrphan: ${JSON.stringify(dir)}, ` +
+        `onSpawn: (c) => console.log('READY ' + JSON.stringify({ pid: c.pid })) }).catch(() => {});`,
+    );
+    try {
+      worker.kill('SIGKILL');
+      await waitFor(() => !pidAlive(ready.pid), 10_000);
+      await waitFor(() => !fs.existsSync(dir), 5000);
+    } finally {
+      worker.kill('SIGKILL');
+      if (pidAlive(ready.pid)) process.kill(ready.pid, 'SIGKILL');
+    }
+  }, 30_000);
+
+  it('startProject: the real server stops and its temp world (project, VIBEGRAPH_HOME) is removed', async () => {
+    const tmpRoot = await tmp('vg-e2e-harness-');
+    const ui = path.join(tmpRoot, 'ui');
+    await fsp.mkdir(ui);
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><title>vibegraph test ui</title>');
+    const { worker, ready } = await spawnWorker(
+      `const vg = await harness.startProject({ uiDir: ${JSON.stringify(ui)}, tmpRoot: ${JSON.stringify(tmpRoot)} });\n` +
+        `const { pid } = JSON.parse((await import('node:fs')).readFileSync(vg.root + '/util/instance.json', 'utf8'));\n` +
+        `console.log('READY ' + JSON.stringify({ url: vg.url, pid }));`,
+    );
+    const pid: number = ready.pid;
+    try {
+      expect(pidAlive(pid)).toBe(true);
+      expect(fs.readdirSync(tmpRoot).sort()).toHaveLength(2); // ui + the vg-e2e-* world
+      worker.kill('SIGKILL');
+      await waitFor(() => fs.readdirSync(tmpRoot).length === 1, 15_000);
+      expect(fs.readdirSync(tmpRoot)).toEqual(['ui']);
+      await waitFor(() => !pidAlive(pid), 10_000);
+      await expect(fetch(ready.url)).rejects.toThrow();
+    } finally {
+      worker.kill('SIGKILL');
+      if (pidAlive(pid)) process.kill(pid, 'SIGKILL');
+    }
+  }, 60_000);
+});
+
+describe('dismissTutorialInvitation (the fixture\'s browser init script)', () => {
+  function fakeEnv(origin: string, initial: Record<string, string> = {}, opts: { throwing?: boolean } = {}) {
+    const store = new Map(Object.entries(initial));
+    const localStorage = {
+      getItem: (k: string) => {
+        if (opts.throwing) throw new Error('SecurityError: storage disabled');
+        return store.has(k) ? store.get(k)! : null;
+      },
+      setItem: (k: string, v: string) => {
+        if (opts.throwing) throw new Error('SecurityError: storage disabled');
+        store.set(k, v);
+      },
+    };
+    return { env: { location: { origin }, localStorage }, store };
+  }
+  const arg = { origin: 'http://127.0.0.1:41234', key: TUTORIAL_STORAGE_KEY };
+
+  it('uses the UI\'s tutorial key', () => {
+    expect(TUTORIAL_STORAGE_KEY).toBe('vibegraph.tutorial.v1');
+  });
+
+  it('marks the invitation dismissed on a first visit to the UI origin', () => {
+    const { env, store } = fakeEnv('http://127.0.0.1:41234');
+    dismissTutorialInvitation(arg, env);
+    expect(store.get(TUTORIAL_STORAGE_KEY)).toBe('dismissed');
+  });
+
+  it('never overwrites tutorial progress (reloads keep a started tour)', () => {
+    for (const progress of ['{"step":3}', 'done', '', 'dismissed']) {
+      const { env, store } = fakeEnv('http://127.0.0.1:41234', { [TUTORIAL_STORAGE_KEY]: progress });
+      dismissTutorialInvitation(arg, env);
+      expect(store.get(TUTORIAL_STORAGE_KEY), JSON.stringify(progress)).toBe(progress);
+    }
+  });
+
+  it('leaves other origins alone (the preview origin belongs to the builds)', () => {
+    for (const origin of ['http://127.0.0.1:41235', 'http://localhost:41234', 'null', 'https://127.0.0.1:41234']) {
+      const { env, store } = fakeEnv(origin);
+      dismissTutorialInvitation(arg, env);
+      expect(store.size, origin).toBe(0);
+    }
+  });
+
+  it('does not throw when storage is unavailable', () => {
+    const { env } = fakeEnv('http://127.0.0.1:41234', {}, { throwing: true });
+    expect(() => dismissTutorialInvitation(arg, env)).not.toThrow();
+  });
+
+  it('is self-contained, so Playwright can serialize it into the page', () => {
+    // addInitScript sends fn.toString(): no imports or module-level references may be used inside
+    const fn = new Function(`return (${dismissTutorialInvitation.toString()})`)() as typeof dismissTutorialInvitation;
+    const { env, store } = fakeEnv('http://127.0.0.1:41234');
+    fn(arg, env);
+    expect(store.get(TUTORIAL_STORAGE_KEY)).toBe('dismissed');
+  });
+});
+
+describe('playwright.config.ts', () => {
+  const saved = process.env.PW_OUTPUT_DIR;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.PW_OUTPUT_DIR;
+    else process.env.PW_OUTPUT_DIR = saved;
+    vi.resetModules();
+  });
+  async function load() {
+    vi.resetModules();
+    return (await import('../../playwright.config')).default;
+  }
+
+  it('writes artifacts to PW_OUTPUT_DIR when set (parallel runs in one checkout must not share test-results/)', async () => {
+    process.env.PW_OUTPUT_DIR = path.join(os.tmpdir(), 'vg pw ✨ out');
+    expect((await load()).outputDir).toBe(path.join(os.tmpdir(), 'vg pw ✨ out'));
+  });
+
+  it('defaults to test-results (also for an empty PW_OUTPUT_DIR)', async () => {
+    delete process.env.PW_OUTPUT_DIR;
+    expect((await load()).outputDir).toBe('test-results');
+    process.env.PW_OUTPUT_DIR = '';
+    expect((await load()).outputDir).toBe('test-results');
+  });
+
+  it('keeps the global setup registered', async () => {
+    expect((await load()).globalSetup).toBe('./e2e/global-setup.ts');
+  });
 });

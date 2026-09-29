@@ -29,7 +29,7 @@ nodes:
   - id: mtof
     type: math/math
     action: Convert the MIDI note a to Hz (mtof)
-    position: { x: 300, y: 240 }
+    position: { x: 420, y: 240 }
     inputs:
       - name: a
         connection: kb.note
@@ -45,7 +45,7 @@ nodes:
   - id: fifth
     type: math/math
     action: "A perfect fifth above: a * 1.5"
-    position: { x: 560, y: 440 }
+    position: { x: 800, y: 460 }
     inputs:
       - name: a
         connection: mtof.result
@@ -60,7 +60,7 @@ nodes:
     type: subgraph
     graph: examples/lib/voice
     action: Root note voice
-    position: { x: 820, y: 240 }
+    position: { x: 800, y: 240 }
     inputs:
       - name: frequency
         connection: mtof.result
@@ -73,7 +73,7 @@ nodes:
     type: subgraph
     graph: examples/lib/voice
     action: Fifth voice
-    position: { x: 820, y: 440 }
+    position: { x: 1180, y: 240 }
     inputs:
       - name: frequency
         connection: fifth.result
@@ -85,7 +85,7 @@ nodes:
   - id: mix
     type: audio/mixer
     action: Mix both voices equally at 0.5 each
-    position: { x: 1080, y: 300 }
+    position: { x: 1560, y: 240 }
     inputs:
       - name: a
         connection: voice1.signal
@@ -103,7 +103,7 @@ nodes:
   - id: dac
     type: audio/dac
     action: Both speakers, volume 0.7
-    position: { x: 1340, y: 240 }
+    position: { x: 1940, y: 240 }
     inputs:
       - name: left
         connection: mix.signal
@@ -115,7 +115,7 @@ nodes:
   - id: app
     type: output
     action: "Page “Power chords”: a heading, one line of help (“play with the mouse or the A–K keys”) and the keyboard, big and centred; dark, stage-like look"
-    position: { x: 1340, y: 480 }
+    position: { x: 1940, y: 480 }
     inputs:
       - name: content
         connection: kb.element

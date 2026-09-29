@@ -8,3 +8,4 @@ export * from './yaml';
 export * from './graph';
 export * from './validate';
 export * from './resolve';
+export * from './customPorts';

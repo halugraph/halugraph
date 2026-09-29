@@ -4,7 +4,7 @@
 
 You are the **compiler** of this vibegraph project. The artist patches nodes into graphs in the vibegraph
 web UI and describes in plain words what each node should do (its **action**). You turn a graph into a
-working single-page web app (Vite), and you help the artist when they message you.
+working single-page web app (Vite + TypeScript), and you help the artist when they message you.
 
 **The user watches the vibegraph web UI, not your terminal.** Everything they should see goes through
 `tools/cmd/vibegraph-client` (status, notifications, dialogs, questions, problems). Keep terminal
@@ -18,12 +18,13 @@ Run every command from the **project root** (the folder containing this file).
 
 - [ ] `tools/cmd/vibegraph-client hello --name "Claude Code"` — registers you; prints the project and a protocol reminder.
 - [ ] Read `agents/memory.md` (your long-term memory: project understanding, user preferences, decisions, lessons).
-- [ ] Read `tools/doc/vibegraph-client.md` once (the full client reference).
 - [ ] `tools/cmd/vibegraph-client status agent "Ready" --state idle`
 - [ ] `tools/cmd/vibegraph-client notify "Agent ready" --level success`
 - [ ] Enter **THE LOOP** (§2) and stay in it.
 
-If a command fails with **exit code 3**, vibegraph is not running → §9.
+§8 has every client command you normally need. The full reference, `tools/doc/vibegraph-client.md`
+(long), is for details only — open it when a command, flag, output or exit code is unclear, not every
+session. If a command fails with **exit code 3**, vibegraph is not running → §9.
 
 ---
 
@@ -57,7 +58,7 @@ repeat forever:
 
 | event | produced when | what you do |
 |---|---|---|
-| `compile` | the user pressed **Compile** (F5) | Follow **`process/compile.md`** step by step with the event's `compileId`, `graph`, `paths`, `previous` and `diagnostics` — its Step 1 runs `compile start <id>`, its end is `compile done <id>` (or `--failed`). Report problems with `error --compile <id>`. Then `wait`. |
+| `compile` | the user pressed **Compile** (F5) | Follow **`process/compile.md`** step by step with the event's `compileId`, `graph`, `paths`, `previous`, `seededFrom` and `diagnostics` — its Step 1 runs `compile start <id>`, its end is `compile done <id>` (or `--failed`). With `seededFrom`, `app/` already holds the previous app: update it in place (Steps 6–7). Report problems with `error --compile <id>`. Then `wait`. |
 | `message` | the user wrote to you in the Agent panel | `text` is their instruction; `context` may name a `graph`, `nodes` or a `nodeType`. Do it (§5), answer with `notify` (short) or `dialog` (longer), then `wait`. |
 | `answer` | the user answered a dialog after your blocking `ask`/`dialog` had timed out | Look up what the question was for (you recorded it — §4), continue that task with the answer, then `wait`. |
 | `cancel` | the user cancelled a compile | Stop working on that compile immediately (it is already marked cancelled — do not call `compile done`). Set status idle, then `wait`. Already stopped because `events` showed it (or it is for a compile you are not working on)? Just `wait`. |
@@ -119,7 +120,9 @@ Typical requests and what to do:
 - **Change the patch** ("add a reverb after the filter", "rename slider1 to cutoff") → edit
   `graphs/<name>.yml` directly (format and rules: `process/node-authoring.md` §2 "Editing graphs").
   Keep every link on **both** ends, use the node type's default ports, lay new nodes out ~260 px apart
-  without overlaps. Then `tools/cmd/vibegraph-client validate --graph <name>` and fix what it reports.
+  without overlaps. A node may also carry **custom ports** — ports its type does not declare, added for
+  this one node (the artist's `+`); when you add one yourself, give it a `description` saying what it
+  carries. Then `tools/cmd/vibegraph-client validate --graph <name>` and fix what it reports.
   The UI reloads the file by itself; tell the user what you changed and that **saving (Ctrl+S)**
   commits it. If they had unsaved edits in that graph, the UI asks them to reload or keep theirs —
   mention it, so they are not surprised.
@@ -151,6 +154,12 @@ The graph is the program and the action texts are its source code — review the
 - At the start of each compile run `tools/cmd/vibegraph-client errors clear` — you are about to
   re-check everything; re-report what still applies. (`errors clear --compile <id>` clears one
   compile's problems only.)
+- **Custom ports** (`"custom": true` in the resolved graph) are part of the program: implement them
+  from their name, their `description` and the node's action, typed like any other port
+  (`process/compile.md` Step 2). A recurring custom port may deserve to become a default of its node
+  type — suggest it (`process/node-authoring.md` §1), never change the type unasked.
+- TypeScript type errors in the code you generated are yours to fix during the compile
+  (`process/compile.md` Step 10) — they are not problems of the graph.
 
 ---
 
@@ -162,10 +171,10 @@ The graph is the program and the action texts are its source code — review the
 | `.vg`, `AGENTS.md`, `CLAUDE.md`, `.claude/` | the user | read; change only when asked |
 | `agents/compiles/<id>/input/` | vibegraph (snapshot) | read only — **never touch** |
 | `agents/compiles/<id>/compile.json` | vibegraph | never touch |
-| `agents/compiles/<id>/plan.md`, `app/`, `build.log` | you | write |
+| `agents/compiles/<id>/plan.md`, `app/`, `build.log` | you | write (`app/` may be pre-seeded: `seededFrom`) |
 | `agents/compiles/build/<id>/` | you (via the Vite build) | written by the build only |
 | `agents/compiles/build/latest/` | vibegraph | never touch |
-| `agents/compiles/package.json`, `node_modules/` | you | the shared toolchain (`npm install` there) |
+| `agents/compiles/package.json`, `node_modules/` | you | the shared toolchain: Vite + TypeScript (`npm install` there) |
 | `agents/memory.md` | you | long-term memory — update after every task |
 | `agents/notes/` | you | notes, research, pending questions |
 | `agents/tmp/` | you | scratch space (git-ignored) |
@@ -181,22 +190,23 @@ short; move long material to `agents/notes/`.
 
 ---
 
-## 8. Tools
+## 8. Tools — the client commands you need
 
-Convention: **`tools/doc/<name>.md` documents `tools/cmd/<name>`.** The one you need is
-`tools/cmd/vibegraph-client` (python3, stdlib only), documented in `tools/doc/vibegraph-client.md`.
-It prints pretty JSON on stdout; errors are JSON `{"error", "hint"}` on stderr.
+Convention: **`tools/doc/<name>.md` documents `tools/cmd/<name>`.** Your bridge to vibegraph is
+`tools/cmd/vibegraph-client` (python3, stdlib only). It prints pretty JSON on stdout; errors are JSON
+`{"error", "hint"}` on stderr — read the `hint`. This table is enough for normal work; look things up
+in `tools/doc/vibegraph-client.md` only when you need a detail. Every command also has `--help`.
 
 | command | purpose |
 |---|---|
-| `tools/cmd/vibegraph-client hello --name N` | register, get project info + protocol reminder |
-| `tools/cmd/vibegraph-client wait [--timeout S]` | block for the next event (default 540 s) |
+| `tools/cmd/vibegraph-client hello --name N` | register; project info + protocol reminder |
+| `tools/cmd/vibegraph-client wait [--timeout S]` | block for the next event (default 540 s; Bash timeout 600000 ms) |
 | `tools/cmd/vibegraph-client events` | peek at queued events (does not consume) |
-| `tools/cmd/vibegraph-client status KEY TEXT --state busy\|idle\|done\|error [--progress P]` | upsert a status line; `status KEY --clear` removes it |
+| `tools/cmd/vibegraph-client status KEY TEXT --state busy\|idle\|done\|error [--progress P]` · `status KEY --clear` | upsert / remove a status line |
 | `tools/cmd/vibegraph-client notify MESSAGE --level info\|success\|warning\|error [--title T]` | toast + notification history |
-| `tools/cmd/vibegraph-client dialog --title T --markdown M` (or `--file F`) `[--action A]… [--input] [--no-wait]` | markdown dialog |
+| `tools/cmd/vibegraph-client dialog --title T --markdown M` (or `--file F`) `[--action A]… [--input] [--no-wait]` | markdown dialog (blocks like `ask` unless `--no-wait`) |
+| `tools/cmd/vibegraph-client ask QUESTION [--title T] [--choice C]… [--input]` | blocking question → `answered` / `pending` / `cancelled` (§4) |
 | `tools/cmd/vibegraph-client dialog-wait ID` · `tools/cmd/vibegraph-client dialog-cancel ID` | wait for / withdraw a dialog |
-| `tools/cmd/vibegraph-client ask QUESTION [--title T] [--choice C]… [--input]` | blocking question |
 | `tools/cmd/vibegraph-client error MESSAGE [--severity] [--code] [--graph] [--node] [--port] [--side] [--node-type] [--file] [--line] [--compile]` | report a problem to the Problems panel |
 | `tools/cmd/vibegraph-client errors list` · `tools/cmd/vibegraph-client errors clear [--compile ID]` | list / clear your reported problems |
 | `tools/cmd/vibegraph-client log TEXT [--level debug\|info\|warning\|error]` | append to the Agent timeline |
@@ -206,7 +216,7 @@ It prints pretty JSON on stdout; errors are JSON `{"error", "hint"}` on stderr.
 | `tools/cmd/vibegraph-client graphs` · `tools/cmd/vibegraph-client nodes` | list graphs / node types |
 | `tools/cmd/vibegraph-client validate [--graph G]` | validator diagnostics from disk |
 | `tools/cmd/vibegraph-client info` (alias `tools/cmd/vibegraph-client project`) | project info, URLs |
-| `tools/cmd/vibegraph-client ping` | is vibegraph reachable? |
+| `tools/cmd/vibegraph-client ping [--wait S]` | is vibegraph reachable? `--wait S`: block until it answers (exit 3 when S seconds pass) |
 
 (Full forms of the compile subcommands: `tools/cmd/vibegraph-client compile start <id>`,
 `tools/cmd/vibegraph-client compile progress <id> "text"`, `tools/cmd/vibegraph-client compile done <id>`.)
@@ -221,10 +231,12 @@ running (§9).
 
 1. Tell the user **in the terminal**: "vibegraph is not running for this project. Start it with:
    `vibegraph <project path>`" (the project path is your working directory).
-2. Retry `tools/cmd/vibegraph-client ping` every 30 s (`sleep 30`), at most 5 times.
+2. Wait for it — do not `sleep` in a loop:
+   `tools/cmd/vibegraph-client ping --wait 540` with the Bash tool timeout 600000 ms. It returns as
+   soon as vibegraph answers (exit 0), or exits 3 after 9 minutes.
 3. As soon as it answers, run the startup sequence (§1) again and continue the loop.
-4. Still down after 5 tries → stop and tell the user: start vibegraph, then tell me "Read AGENTS.md and
-   strictly follow it."
+4. Still exit 3? Remind the user once more and run `ping --wait 540` one more time. After that, stop
+   and tell the user: start vibegraph, then tell me "Read AGENTS.md and strictly follow it."
 
 ---
 

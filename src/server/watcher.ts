@@ -8,12 +8,21 @@
  *
  * Native events do not arrive for changes made on the other side of a network / VM file system (e.g. a
  * Windows editor saving into a WSL2 `/mnt/c/…` project, NFS, SMB), so on Linux the watcher polls by
- * default when the project lives on such a mount (see pollingFilesystem).
+ * default when the project lives on such a mount (see pollingFilesystem). The server can force either
+ * mode: `--poll` / `VIBEGRAPH_POLL=1` → polling, `--no-poll` / `VIBEGRAPH_POLL=0` → native events
+ * (passed in as `usePolling`).
  *
  * chokidar drops every further `change` of a path for 50 ms after it emitted one (no trailing event).
  * When that one event was the server's own write (suppressed as an echo), an external edit landing in
  * the window would be lost — so a suppressed echo is re-read once after ECHO_RECHECK_MS and reported
- * as a `change` if the content is no longer the server's.
+ * as a `change` if the file no longer holds the server's LAST write of it (ProjectStore.isLatestOwnWrite).
+ * Any own write within the window counts as an echo at first (the watcher reads files late, possibly
+ * between two quick server writes), but only the last one is the state the server left: an external
+ * revert to an earlier version is reported by the re-check. The store records a write before the file
+ * changes, so a re-check waits while one is in flight (ProjectStore.isWriting) and reads again when one
+ * was recorded during its read (ProjectStore.ownWriteVersion). Likewise a delete event
+ * matching an own delete is an echo only while the server's last word was that delete or the file
+ * exists again.
  */
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -185,17 +194,30 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
       rechecks.delete(file);
       const target = classifyProjectPath(abs, file);
       if (closed || !target) return;
+      // an own write / delete of it is under way: judge the file once it landed (the file still shows
+      // the previous own write, which is not the latest one — that is no change)
+      if (store.isWriting(file)) return recheckEcho(file);
+      const version = store.ownWriteVersion(file);
       const content = await fsp.readFile(file).catch(() => null);
-      // gone → chokidar reports the unlink itself; still ours → nothing happened
-      if (closed || content === null || store.isOwnWrite(file, content)) return;
+      if (closed) return;
+      // the server wrote / deleted it while we read: what we read may predate that → read again
+      if (store.isWriting(file) || store.ownWriteVersion(file) !== version) return recheckEcho(file);
+      // gone → chokidar reports the unlink itself; still what the server left there → nothing happened
+      if (content === null || store.isLatestOwnWrite(file, content)) return;
       push({ ...target, event: 'change' });
     }, ECHO_RECHECK_MS);
     rechecks.set(file, t);
   }
 
+  /** A delete event that matches an own delete: ours unless the server re-created the file since and it is gone now. */
+  function isOwnDelete(file: string): boolean {
+    if (!store.isOwnWrite(file, null)) return false;
+    return store.isLatestOwnWrite(file, null) || fs.existsSync(file);
+  }
+
   function onUnlink(file: string): void {
     const target = classifyProjectPath(abs, file);
-    if (!target || closed || store.isOwnWrite(file, null)) return;
+    if (!target || closed || isOwnDelete(file)) return;
     if (target.kind !== 'project') {
       // the other extension of the same name may still exist (x.yml + x.yaml) → the entity changed
       let remaining: string[] = [];

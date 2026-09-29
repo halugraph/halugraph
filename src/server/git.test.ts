@@ -153,6 +153,59 @@ describe('commitAll', () => {
     expect(rawGit(dir, env, 'ls-files').trim()).toBe('.gitignore');
   });
 
+  // macOS / Windows: git sets core.ignorecase there. After a case-only rename (Foo.yml deleted, foo.yml
+  // written) `git add -A` alone records the deletion but skips foo.yml as "already tracked" → the file
+  // silently drops out of git. Linux with core.ignorecase=true shows the same (simulated here).
+  it('case-only renames on a case-insensitive setup: the removed spelling is dropped from the index first', async () => {
+    const { dir, git, env } = await repo();
+    rawGit(dir, env, 'config', 'core.ignorecase', 'true');
+    await fsp.mkdir(path.join(dir, 'graphs', 'My Folder ü'), { recursive: true });
+    await fsp.writeFile(path.join(dir, 'graphs', 'My Folder ü', 'Foo.yml'), 'old');
+    await fsp.writeFile(path.join(dir, 'graphs', '[x]*.yml'), 'glob chars');
+    await git.commitAll('add');
+    await fsp.rm(path.join(dir, 'graphs', 'My Folder ü', 'Foo.yml'));
+    await fsp.writeFile(path.join(dir, 'graphs', 'My Folder ü', 'foo.yml'), 'new');
+    const sha = await git.commitAll('rename', { removed: ['graphs/My Folder ü/Foo.yml', 'graphs/never-tracked.yml', 'graphs/*.yml' /* literal, not a glob */] });
+    expect(sha).toMatch(/^[0-9a-f]{40}$/);
+    expect(rawGit(dir, env, '-c', 'core.quotepath=false', 'ls-files').trim().split('\n').sort()).toEqual(['graphs/My Folder ü/foo.yml', 'graphs/[x]*.yml']);
+    expect(rawGit(dir, env, 'status', '--porcelain')).toBe('');
+    expect(rawGit(dir, env, 'show', 'HEAD:graphs/My Folder ü/foo.yml')).toBe('new');
+  });
+
+  it('removed paths that still exist on disk are committed as they are (nothing is lost)', async () => {
+    const { dir, git, env } = await repo();
+    await fsp.writeFile(path.join(dir, 'a'), 'a');
+    await git.commitAll('add');
+    await fsp.writeFile(path.join(dir, 'a'), 'a2');
+    expect(await git.commitAll('keep', { removed: ['a'] })).toMatch(/^[0-9a-f]{40}$/);
+    expect(rawGit(dir, env, 'ls-files').trim()).toBe('a');
+    expect(rawGit(dir, env, 'show', 'HEAD:a')).toBe('a2');
+    // and nothing to commit stays nothing to commit
+    expect(await git.commitAll('again', { removed: ['a', 'gone'] })).toBeNull();
+  });
+
+  it('commitPaths commits only the given paths (unicode, spaces, glob characters); the rest stays pending', async () => {
+    const { dir, git, env } = await repo();
+    await fsp.writeFile(path.join(dir, 'base.txt'), 'v1');
+    await git.commitAll('base');
+    await fsp.writeFile(path.join(dir, 'base.txt'), 'v2'); // pending edit of the user
+    await fsp.writeFile(path.join(dir, 'staged.txt'), 's');
+    rawGit(dir, env, 'add', 'staged.txt');
+    await fsp.mkdir(path.join(dir, 'sub dir ü'));
+    await fsp.writeFile(path.join(dir, 'sub dir ü', 'new file ✨.md'), 'n');
+    await fsp.writeFile(path.join(dir, '[a]*.txt'), 'g');
+    await fsp.writeFile(path.join(dir, 'a.txt'), 'not me'); // would match the glob if it were one
+    await fsp.writeFile(path.join(dir, '.gitignore'), 'secret.log\n');
+    await fsp.writeFile(path.join(dir, 'secret.log'), 'x');
+    const sha = await git.commitPaths('init', ['sub dir ü/new file ✨.md', '[a]*.txt', 'secret.log', '.gitignore', 'sub dir ü/new file ✨.md']);
+    expect(sha).toMatch(/^[0-9a-f]{40}$/);
+    const committed = rawGit(dir, env, '-c', 'core.quotepath=false', 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort();
+    expect(committed).toEqual(['.gitignore', '[a]*.txt', 'sub dir ü/new file ✨.md']);
+    expect(rawGit(dir, env, 'status', '--porcelain').split('\n').filter(Boolean).sort()).toEqual([' M base.txt', '?? a.txt', 'A  staged.txt']);
+    expect(await git.commitPaths('again', ['sub dir ü/new file ✨.md', 'secret.log'])).toBeNull(); // nothing new
+    expect(await git.commitPaths('none', [])).toBeNull();
+  });
+
   it('keeps messages exact: newlines, unicode, quotes, leading dashes, # lines, shell syntax', async () => {
     const { dir, git } = await repo();
     const messages = ['Save: graphs main, synth/voice; nodes ui/slider', 'multi\n\nline body ü 🎛️\n# not a comment', '--amend -m "quoted" \'single\'', '$(touch pwned) `touch pwned2`; rm -rf /tmp/x'];
@@ -286,6 +339,25 @@ describe('repository states and ignore rules', () => {
     expect(sha).toMatch(/^[0-9a-f]{40}$/);
     expect(rawGit(dir, env, 'rev-list', '--parents', '-n1', 'HEAD').trim().split(' ')).toHaveLength(3); // a merge commit
     expect(rawGit(dir, env, 'status', '--porcelain')).toBe('');
+  });
+
+  it('commitPaths during a merge in progress commits nothing and leaves the merge alone (git refuses partial commits there)', async () => {
+    const { dir, git, env } = await repo();
+    const id = ['-c', 'user.name=u', '-c', 'user.email=u@x'];
+    await fsp.writeFile(path.join(dir, 'f'), 'base\n');
+    await git.commitAll('base');
+    rawGit(dir, env, 'checkout', '-q', '-b', 'other');
+    await fsp.writeFile(path.join(dir, 'f'), 'other\n');
+    rawGit(dir, env, ...id, 'commit', '-q', '-am', 'other side');
+    rawGit(dir, env, 'checkout', '-q', 'main');
+    await fsp.writeFile(path.join(dir, 'f'), 'mine\n');
+    rawGit(dir, env, ...id, 'commit', '-q', '-am', 'my side');
+    expect(() => rawGit(dir, env, ...id, 'merge', '-q', 'other')).toThrow(); // conflict
+    const head = await git.head();
+    await fsp.writeFile(path.join(dir, 'README.md'), 'restored');
+    expect(await git.commitPaths('vibegraph: initialize project', ['README.md'])).toBeNull();
+    expect(await git.head()).toBe(head);
+    expect(rawGit(dir, env, 'status', '--porcelain').split('\n').filter(Boolean).sort()).toEqual(['?? README.md', 'UU f']);
   });
 
   it('log at the repository top level shows the full history (also commits that touch no file)', async () => {

@@ -8,6 +8,8 @@
  *   The editor selects the new node. If the graph has no open editor, it is opened first by the emitter
  *   (workbench.openGraph) and the editor consumes the request on mount via `takePendingAddNode(graph)`.
  * - `focusInspector`: move keyboard focus to a field of the Inspector (canvas Enter → action, F2 → id).
+ * - `openDocs`: workbench.openDocs(page) found the docs tab `panelId` already open — that tab should
+ *   show `page` again (the user may have browsed elsewhere inside it; its id keeps the first page).
  */
 import type { Position } from '../../shared';
 
@@ -19,6 +21,7 @@ export interface UiEvents {
   compileRequested: { id: string; graph: string };
   addNode: { graph: string; type: string; position?: Position };
   focusInspector: { field: 'action' | 'id' | 'label' };
+  openDocs: { panelId: string; page: string };
 }
 
 type Handler<K extends keyof UiEvents> = (payload: UiEvents[K]) => void;
@@ -73,7 +76,23 @@ export function takePendingAddNode(graph: string): UiEvents['addNode'][] {
   return list;
 }
 
-/** Test helper: forget pending requests. */
+const addFallbacks = new Set<ReturnType<typeof setTimeout>>();
+
+/**
+ * Run `fn` after `ms` — the safety net of an add request no editor took (panels/library/addNode.ts).
+ * Kept here, next to the pending requests, so resetting those also cancels their fallbacks.
+ */
+export function scheduleAddFallback(fn: () => void, ms: number): void {
+  const t = setTimeout(() => {
+    addFallbacks.delete(t);
+    fn();
+  }, ms);
+  addFallbacks.add(t);
+}
+
+/** Test helper: forget pending requests and cancel their fallbacks (a stale one would take the next test's request). */
 export function __resetPendingAddNodesForTests(): void {
   pendingAddNodes.clear();
+  for (const t of addFallbacks) clearTimeout(t);
+  addFallbacks.clear();
 }

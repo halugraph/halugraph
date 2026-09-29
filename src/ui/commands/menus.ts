@@ -13,7 +13,7 @@ export const MENUS: MenuDef[] = [
   {
     id: 'file',
     label: 'File',
-    items: ['file.newGraph', 'file.newNodeType', DIVIDER, 'file.quickOpen', 'file.openMain', DIVIDER, 'file.save', 'file.saveWithMessage'],
+    items: ['file.newGraph', 'file.newAppGraph', 'file.newNodeType', DIVIDER, 'file.quickOpen', 'file.openMain', DIVIDER, 'file.save', 'file.saveWithMessage'],
   },
   { id: 'edit', label: 'Edit', items: ['edit.undo', 'edit.redo', DIVIDER, 'edit.commandPalette'] },
   {

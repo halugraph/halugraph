@@ -1,0 +1,207 @@
+# Compiling and preview
+
+A **compile** turns one graph into a web app. vibegraph prepares it and keeps records; the agent
+does the actual work; the **Preview** shows the result.
+
+## What happens when you press Compile
+
+```
+ F5
+  │
+  ▼
+ save ──────────────▶ one git commit of everything unsaved
+  │
+  ▼
+ snapshot ──────────▶ agents/compiles/<id>/input/
+  │
+  ▼
+ prepare ───────────▶ the previous app (with its libraries) is copied into agents/compiles/<id>/app/
+  │
+  ▼
+ queued ────────────▶ status bar: "Waiting for agent…"
+  │
+  ▼
+ agent: start ▶ review ▶ plan ▶ generate ▶ type-check + build
+  │                │
+  │                ├──▶ problems ───▶ Problems panel
+  │                └──▶ questions ──▶ dialogs
+  ▼
+ done ──────────────▶ build/<id>/ is copied to build/latest/ ──▶ the Preview reloads
+```
+
+1. **Save.** If anything is unsaved, vibegraph saves (and commits) first.
+2. **Snapshot.** It copies `.vg`, `graphs/` and `nodes/` into `agents/compiles/<id>/input/`. The
+   agent compiles exactly this snapshot, so you can keep patching while it works. The **id** is the
+   time you pressed Compile: `20260928-181500` (with `-2`, `-3` for several in the same second).
+   The compile is recorded in `agents/compiles/<id>/compile.json`.
+3. **Prepare.** If an earlier compile succeeded, vibegraph copies its app — the code, the settings
+   and the installed libraries (`node_modules`), but not its old build output — into the new
+   compile's `app/` folder, so the agent can start from it. It takes the last successful compile of
+   the same graph, else the build the Preview shows as *latest*. While it copies, the status bar says
+   *Preparing 20260928-181500 from 20260928-175900…*; you can keep working (or cancel). On disks that
+   support it (APFS on a Mac, btrfs, XFS, ReFS) the copy takes almost no extra space.
+4. **Queue.** vibegraph checks the snapshot (the same checks as the Problems panel) and queues a
+   *compile* event for the agent. The status bar says *Waiting for agent…* until the agent picks it
+   up.
+5. **The agent compiles** (the steps are in `process/compile.md` in your project):
+   * reviews the graph and reports problems (see [The AI agent](agent.md#problems));
+   * writes `plan.md` — its reading of your app, one line per node, its assumptions;
+   * keeps the code of unchanged nodes from the previous compile and removes the code of nodes you
+     deleted;
+   * writes the app — **one TypeScript module per node**;
+   * type-checks and builds it with Vite, fixes errors, and checks the result;
+   * finishes with a summary ("Built synth: 9 nodes (7 reused), 2 assumptions — see plan.md").
+6. **Done.** vibegraph copies the build to `agents/compiles/build/latest/`, notifies you
+   ("Build … ready") and the Preview reloads.
+
+**Which graph?** `F5` and the Compile button build the **main** graph. **Run → Compile active graph**
+and the **Compile this graph** button in a graph's toolbar build the graph you are looking at (it
+needs an App node).
+
+## Where everything goes
+
+```
+agents/compiles/
+  <id>/
+    input/                    the snapshot the agent compiles — read-only
+      .vg  graphs/…  nodes/…
+    compile.json              the record: graph, state, times, summary, git commit
+    plan.md                   the agent's plan: reading, node → module map, assumptions, questions
+    app/                      the generated app: a Vite + TypeScript project
+                              (it starts as a copy of the previous compile's app)
+      index.html  vite.config.ts  tsconfig.json  package.json
+      src/main.ts                   starts the graph and mounts the page
+      src/vg-runtime.ts             the small dataflow runtime every app shares
+      src/style.css                 the look (colours, fonts, layout)
+      src/graphs/<graph>.ts         the wiring of each graph (subgraphs too)
+      src/nodes/<graph>/<id>.ts     ONE MODULE PER NODE — the "source code" of that node
+    build.log                 what the build printed
+  build/
+    <id>/                     the built app of that compile (index.html + assets)
+    latest/                   a copy of the build that succeeded last
+  node_modules/               the shared build tools (Vite, TypeScript, libraries), installed once
+  package.json
+```
+
+Everything in `agents/compiles/<id>/` is kept: you can always look at the exact graph that was
+compiled, what the agent understood and the code it wrote. `app/src/nodes/main/slider1.ts` is the
+code for the node `slider1` of the graph `main` — a good place to see how your action was read. The
+built apps and the tools (`build/`, `node_modules/`) are not committed to git; the rest is, with your
+next save.
+
+The first compile of a project installs the build tools into `agents/compiles/node_modules/` with
+npm (a minute or two; needs the internet). Apps that need a library (e.g. `three` for 3D) get it
+installed there too — never loaded from the internet at runtime.
+
+## Incremental compiles
+
+Each compile reuses what it can from the previous successful one. A node's module is **reused** when nothing
+that matters changed: its type, action, ports and wires, and its node type's definition. Moving
+nodes around or renaming a label does not count. `plan.md` lists for every node whether it was
+*reused*, *regenerated* or *new* — so a small change to a big graph compiles quickly.
+
+Because the new compile starts from a copy of the previous app (see *Prepare* above), the agent only
+rewrites the nodes that changed and deletes the code of nodes you removed; the libraries it installed
+are already there, and the app keeps its look. When vibegraph's app template itself changed (after an
+update), the agent refreshes the template files too.
+
+## The Compiles panel
+
+One row per compile, newest first:
+
+| state | meaning |
+|---|---|
+| **queued** | waiting for the agent (or *Preparing* — copying the previous app first) |
+| **running** | the agent is working on it — progress text and bar |
+| **succeeded** | built; *Preview* opens it |
+| **failed** | the agent could not build it — its summary says why and what you can do |
+| **cancelled** | you cancelled it |
+
+Actions: open the preview of that build, cancel a running or queued compile, copy the compile's folder
+path (paste it into your file manager or terminal to look at the code), and delete a finished compile.
+
+### Deleting old compiles
+
+Every compile keeps its whole app, including its libraries, so compiles add up on your disk. The
+Compiles panel can remove them:
+
+* **Delete compile** (the bin on a row) removes one compile — its folder and its build — after asking.
+* **Delete old compiles…** in the panel's toolbar keeps the newest 5 successful builds (change the
+  number in the dialog) and deletes every other finished compile, failed and cancelled ones too. The
+  dialog lists exactly what goes before anything is deleted.
+
+Some compiles cannot be deleted right now: the build the Preview shows as *latest* (compile again
+first), the compile a queued or running compile builds on (wait until that one has finished), and
+compiles that are still queued or running (they have no bin — cancel them first). The bin is greyed out
+and says why when you point at it. A deleted build that the Preview was showing switches it back to
+*Latest build*.
+
+## Cancelling
+
+**Run → Cancel compile** (or the Compiles panel) cancels the running compile — or the newest queued
+one. A queued compile is simply withdrawn; a running one gets a *cancel* event and the agent stops
+right away. A cancelled compile never becomes `latest`.
+
+If a compile seems stuck, look at the Agent panel: is the agent connected, is it waiting for your
+answer to a question? See [Troubleshooting](troubleshooting.md#a-compile-seems-stuck).
+
+## When a compile fails
+
+The agent fails a compile only when it cannot produce a working build — for example when the build
+tools cannot be installed (offline), or when the graph contradicts itself in a way it cannot resolve.
+You get an error notification with its summary, and details in the Problems panel. Fix what it says
+and compile again. Problems that only needed an assumption do *not* fail the compile: they appear as
+warnings and the app is built anyway.
+
+## The Preview
+
+The **Preview** panel shows your app in a frame, exactly as it would run in its own tab.
+
+* The **URL bar** shows the full address of the build, e.g.
+  `http://127.0.0.1:4748/preview/latest/`. Copy it, open it in a new tab (**Run → Open preview in new
+  tab**), or reload it.
+* The **build selector** switches between **Latest build** and any earlier successful compile
+  (`/preview/<id>/`) — handy to compare versions. *Latest* is the build that finished last, the one
+  `/preview/latest/` serves; a picked older build stays until you pick *Latest* again.
+* The **device** button shows the app **Responsive** (filling the panel) or at the size of a
+  **Phone** (390×844), **Tablet** (820×1180) or **Desktop** (1440×900), scaled down to fit. The choice
+  is remembered.
+* It **reloads by itself** when a compile succeeds, and keeps running when you switch to another tab
+  of its panel group.
+* Before the first successful compile it explains how to get one.
+
+Previews are served on **their own port** — by default the next free one after vibegraph's (4747 →
+4748). That keeps generated apps apart from vibegraph itself: an app (or a library it uses) can never
+talk to your project's files. Old `…:4747/preview/…` links are redirected. Choose the port with
+`--preview-port <n>`.
+
+To try an app on your phone, start vibegraph with `--host 0.0.0.0` and open the editor by your
+computer's network address (`http://192.168.1.20:4747/`): the Preview's links then use that address
+too. Camera, microphone and MIDI need a secure page, which such an address is not (see
+[Troubleshooting](troubleshooting.md#camera-microphone-or-midi-do-not-work)).
+
+### Sound, camera, microphone, MIDI
+
+The preview frame allows autoplay, the microphone, the camera, MIDI, fullscreen and the clipboard.
+Your browser still asks for permission the first time an app wants the microphone, camera or MIDI.
+Browsers only start sound after a click or key press on the page, so apps that make sound show a
+*click to start* overlay first.
+
+## Trying the build elsewhere
+
+A build is a plain static web app. `agents/compiles/build/<id>/` works from any static web server
+(all its paths are relative), for example:
+
+```bash
+python3 -m http.server 8000 --directory agents/compiles/build/latest    # then open http://localhost:8000/
+```
+
+To experiment with the generated source, run the Vite dev server on a compile's app:
+
+```bash
+node agents/compiles/node_modules/vite/bin/vite.js agents/compiles/<id>/app
+```
+
+Changes you make by hand in `app/` are not safe: the next compile starts from a copy of the latest
+successful app, and the agent rewrites the code of every node you changed in the graph. Put what you
+want to keep into the actions or node types.

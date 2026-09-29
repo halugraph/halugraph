@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 /**
- * DOM-facing parts of vg-runtime.js (h, mount, containers, start overlay, error banner) and the
+ * DOM-facing parts of vg-runtime.ts (h, mount, containers, start overlay, error banner) and the
  * vite-app template's example app (the reference compile of graphs/examples/hello-button.yml),
  * exercised in jsdom.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp, createGraph, h, svg } from './project/process/templates/vite-app/src/vg-runtime.js';
+import { createApp, createGraph, h, svg } from './project/process/templates/vite-app/src/vg-runtime.ts';
 
 class FakeAudioContext {
   state = 'suspended';
@@ -189,7 +189,7 @@ describe('error banner', () => {
 describe('template example app (reference compile of examples/hello-button)', () => {
   it('renders the button and label and counts clicks', async () => {
     const { default: helloButton } = await import(
-      './project/process/templates/vite-app/src/graphs/examples/hello-button.js'
+      './project/process/templates/vite-app/src/graphs/examples/hello-button.ts'
     );
     const app = createApp({ name: 'hello' });
     const graph = helloButton({ app });
@@ -353,7 +353,7 @@ describe('review fixes: app.dispose() cleans up the page', () => {
 
 describe('review fixes: reference output node theming', () => {
   it('a style object themes the whole page through the --vg-* variables; CSS text becomes a <style>', async () => {
-    const { default: outputNode } = await import('./project/process/templates/vite-app/src/nodes/examples/hello-button/app.js');
+    const { default: outputNode } = await import('./project/process/templates/vite-app/src/nodes/examples/hello-button/app.ts');
     const app = createApp();
     const g = createGraph({ app });
     g.add('app', outputNode, { type: 'output' });
@@ -371,10 +371,10 @@ describe('review fixes: reference output node theming', () => {
   });
 });
 
-describe('review fixes: src/main.js bootstrap', () => {
+describe('review fixes: src/main.ts bootstrap', () => {
   it('builds the entry graph into #app and shows uncaught errors in the page', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    await import('./project/process/templates/vite-app/src/main.js');
+    await import('./project/process/templates/vite-app/src/main.ts');
     const vg = (window as unknown as { __vg: { graph: { nodeIds(): string[]; dispose(): void }; app: { dispose(): void } } }).__vg;
     expect(vg.graph.nodeIds()).toEqual(['button1', 'label1', 'app']);
     expect(document.querySelector('#app .vg-button')).not.toBeNull();

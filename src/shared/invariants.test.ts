@@ -35,6 +35,7 @@ import {
   syncSubgraphPorts,
   updateNode,
 } from './graph';
+import { addDescribedPort, addWiredPort, editPort, generatedPortSpec, setPortDescription, type NewPortWire } from './customPorts';
 import type { GraphDoc, GraphInterface, NodeTypeDef, PortRef, Side } from './types';
 import { parseGraphYaml, serializeGraphYaml } from './yaml';
 import { deepEqual } from './util';
@@ -244,6 +245,40 @@ function randomOp(rng: Rng, extracted: { child: GraphDoc; maxDangling: number }[
     },
     { name: 'reviveDangling', run: (x) => revive(rng, x) },
     { name: 'renameTypeReferences', run: (x) => renameTypeReferences(x, rng.pick(TYPES), rng.pick(TYPES)) },
+    // custom ports (spec §7.3): the canvas `+` handle
+    {
+      name: 'addDescribedPort',
+      run: (x) => {
+        const p = randomPort(rng, x);
+        return addDescribedPort(x, p.node, p.side, { name: rng.pick(PORT_NAMES), ...(rng.chance(0.5) ? { description: rng.pick(TEXTS) } : {}) });
+      },
+    },
+    {
+      name: 'editPort',
+      run: (x) => {
+        const p = randomPort(rng, x);
+        return editPort(x, p.node, p.side, p.index, { ...(rng.chance(0.6) ? { name: rng.pick(PORT_NAMES) } : {}), ...(rng.chance(0.6) ? { description: rng.pick(TEXTS) } : {}) });
+      },
+    },
+    { name: 'setPortDescription', run: (x) => { const p = randomPort(rng, x); return setPortDescription(x, p.node, p.side, p.index, rng.pick(TEXTS)); } },
+    {
+      name: 'addWiredPort',
+      run: (x) => {
+        if (!x.nodes.length) return x;
+        const target = rng.pick([...x.nodes.map((n) => n.id), 'nope']);
+        const side: Side = rng.chance(0.5) ? 'input' : 'output';
+        const edges = getEdges(x);
+        const kind = rng.int(3);
+        const wire: NewPortWire =
+          kind === 0 || !edges.length
+            ? { kind: 'connect', peer: randomPort(rng, x, side === 'input' ? 'output' : 'input') }
+            : kind === 1
+              ? { kind: 'reconnect', edge: rng.pick(edges) }
+              : { kind: 'move', from: randomPort(rng, x, rng.chance(0.9) ? side : undefined) };
+        const spec = generatedPortSpec(x, target, side, wire, (n) => DEFS[n.type]) ?? { name: rng.pick(PORT_NAMES) };
+        return addWiredPort(x, target, side, spec, wire);
+      },
+    },
     { name: 'renameGraphReferences', run: (x) => renameGraphReferences(x, 'lib/voice', rng.pick(['lib/voice2', 'lib/voice'])) },
   ];
   return rng.pick(ops);
@@ -330,7 +365,7 @@ describe('graph op invariants (seeded random sequences)', () => {
       if (name === 'normalizeGraph') expect(s.changed, 'ops must leave graphs normalized').toBe(0);
       else expect(s.changed, `${name} never changed anything`).toBeGreaterThan(0);
     }
-    expect(stats.size).toBe(23);
+    expect(stats.size).toBe(27);
   });
 });
 
@@ -379,6 +414,18 @@ describe('robustness on hand-edited, non-canonical graphs', () => {
         ['syncSubgraphPorts', () => syncSubgraphPorts(g, rng.pick(IDS), randomIface(rng))],
         ['copy/paste', () => pasteNodes(g, copyNodes(g, [rng.pick(IDS), rng.pick(IDS)]), intPos(rng))],
         ['extractSubgraph', () => extractSubgraph(g, [rng.pick(IDS), rng.pick(IDS)], 'sub')],
+        ['addDescribedPort', () => addDescribedPort(g, rng.pick(IDS), rng.pick(sides), { name: rng.pick(NAMES), description: rng.pick(NAMES) })],
+        ['editPort', () => editPort(g, rng.pick(IDS), rng.pick(sides), rng.int(4), { name: rng.pick(NAMES), description: rng.pick(NAMES) })],
+        [
+          'addWiredPort',
+          () => {
+            const side = rng.pick(sides);
+            const e = getEdges(g);
+            const wire: NewPortWire = e.length && rng.chance(0.5) ? { kind: 'reconnect', edge: rng.pick(e) } : rng.chance(0.5) ? { kind: 'move', from: { ...ref(), side } } : { kind: 'connect', peer: ref() };
+            const spec = generatedPortSpec(g, rng.pick(IDS), side, wire, () => undefined);
+            return addWiredPort(g, rng.pick(IDS), side, spec ?? { name: 'x' }, wire);
+          },
+        ],
         ['graphInterface', () => graphInterface(g)],
         ['validateGraph', () => validateGraph(g, 'main', { graphs: { main: g, g }, nodeTypes: DEFS, main: 'main' })],
         ['serialize/parse', () => parseGraphYaml(serializeGraphYaml(g))],

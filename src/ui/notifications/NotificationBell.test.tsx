@@ -29,6 +29,17 @@ describe('NotificationBell', () => {
     expect(screen.getByLabelText(/notifications/i)).toHaveTextContent('2');
   });
 
+  // The bell sits at the top edge of the menu bar: a badge centred on the icon's top-right corner touched
+  // the window's top edge (cut off). It is nudged down/in so it stays fully inside the bar.
+  it('keeps the unread badge inside the menu bar (offset down from the icon corner)', () => {
+    renderBell();
+    act(() => notify('one'));
+    const badge = screen.getByText('1');
+    expect(badge).toHaveClass('MuiBadge-badge');
+    expect(parseFloat(getComputedStyle(badge).height)).toBeLessThanOrEqual(16);
+    expect(parseFloat(getComputedStyle(badge).top)).toBeGreaterThanOrEqual(3);
+  });
+
   it('opens the history (newest first, incl. older server notifications) and marks read', async () => {
     const user = userEvent.setup();
     useStore.setState({

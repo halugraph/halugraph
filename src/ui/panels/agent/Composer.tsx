@@ -1,0 +1,201 @@
+/**
+ * Agent panel message composer: multiline box (Enter sends, Shift+Enter new line), optional graph /
+ * selection context, quick prompt chips that fill the box, and a draft kept in localStorage.
+ */
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { Box, Chip, CircularProgress, IconButton, InputBase, Tooltip } from '@mui/material';
+import { alpha } from '@mui/material/styles';
+import AccountTreeOutlined from '@mui/icons-material/AccountTreeOutlined';
+import ArrowUpward from '@mui/icons-material/ArrowUpward';
+import type { AgentMessageRequest } from '../../../shared/api';
+import { useStore } from '../../state/store';
+import { quickPrompts } from './timeline';
+
+export const DRAFT_STORAGE_KEY = 'vibegraph.agent.draft';
+
+function loadDraft(): string {
+  try {
+    return localStorage.getItem(DRAFT_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function saveDraft(text: string) {
+  try {
+    if (text) localStorage.setItem(DRAFT_STORAGE_KEY, text);
+    else localStorage.removeItem(DRAFT_STORAGE_KEY);
+  } catch {
+    // storage unavailable: the draft just isn't kept
+  }
+}
+
+export interface ComposerProps {
+  /** Sends the message; resolves when the server accepted it (rejects on failure). */
+  onSend(text: string, context: AgentMessageRequest['context']): Promise<void>;
+  agentConnected: boolean;
+}
+
+export function Composer({ onSend, agentConnected }: ComposerProps) {
+  const [text, setText] = useState(loadDraft);
+  const [sending, setSending] = useState(false);
+  const [includeContext, setIncludeContext] = useState(true);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const activeGraph = useStore((s) => s.activeGraph);
+  const selGraph = useStore((s) => s.selection.graph);
+  const selNodes = useStore((s) => s.selection.nodes);
+  const main = useStore((s) => s.vg?.main);
+  const nodes = activeGraph && selGraph === activeGraph ? selNodes : [];
+  const prompts = quickPrompts({ activeGraph, main });
+
+  useEffect(() => saveDraft(text), [text]);
+
+  const contextLabel = `Context: ${activeGraph}${nodes.length ? ` · ${nodes.length} node${nodes.length === 1 ? '' : 's'}` : ''}`;
+  const context: AgentMessageRequest['context'] =
+    includeContext && activeGraph ? { graph: activeGraph, ...(nodes.length ? { nodes: [...nodes] } : {}) } : undefined;
+
+  const send = async () => {
+    const msg = text.trim();
+    if (!msg || sending) return;
+    setSending(true);
+    try {
+      await onSend(msg, context);
+      setText('');
+    } catch {
+      // the panel reported the error; keep the text so nothing is lost
+    } finally {
+      setSending(false);
+      setTimeout(() => inputRef.current?.focus(), 0);
+    }
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    void send();
+  };
+
+  const fill = (value: string) => {
+    setText(value);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(value.length, value.length);
+    });
+    // jsdom / tests: focus synchronously as well
+    inputRef.current?.focus();
+  };
+
+  // one row that scrolls sideways when narrow (wrapping would eat the conversation's height)
+  const promptChips = (
+    <Box
+      sx={{
+        display: 'flex',
+        gap: 0.5,
+        flexWrap: 'nowrap',
+        minWidth: 0,
+        flex: '1 1 auto',
+        overflowX: 'auto',
+        scrollbarWidth: 'none',
+        '&::-webkit-scrollbar': { display: 'none' },
+        '& > *': { flexShrink: 0 },
+        // a chip cut by the edge fades out instead of ending in a hard line (the row scrolls sideways)
+        maskImage: 'linear-gradient(to right, #000 calc(100% - 20px), transparent)',
+      }}
+      role="group"
+      aria-label="Quick prompts"
+    >
+      {prompts.map((p) => (
+        <Chip
+          key={p.label}
+          label={p.label}
+          size="small"
+          variant="outlined"
+          onClick={() => fill(p.text)}
+          disabled={sending}
+          sx={(t) => ({ height: 20, fontSize: 11.5, borderColor: t.palette.vg.border, color: 'text.secondary', '&:hover': { color: 'text.primary' } })}
+        />
+      ))}
+    </Box>
+  );
+
+  return (
+    <Box sx={(t) => ({ flexShrink: 0, borderTop: `1px solid ${t.palette.vg.border}`, px: 1, pt: 0.75, pb: 0.75, display: 'flex', flexDirection: 'column', gap: 0.625 })}>
+      <Box
+        sx={(t) => ({
+          display: 'flex',
+          alignItems: 'flex-end',
+          gap: 0.5,
+          p: 0.375,
+          pl: 1,
+          borderRadius: 1.5,
+          bgcolor: t.palette.vg.input,
+          border: `1px solid ${t.palette.vg.inputBorder}`,
+          transition: 'border-color 120ms',
+          '&:focus-within': { borderColor: t.palette.primary.main, boxShadow: `0 0 0 2px ${alpha(t.palette.primary.main, 0.15)}` },
+        })}
+      >
+        <InputBase
+          inputRef={inputRef}
+          multiline
+          minRows={1}
+          maxRows={6}
+          value={text}
+          disabled={sending}
+          // short, so the box stays one line in a narrow dock (Shift+Enter is in the Send tooltip)
+          placeholder={agentConnected ? 'Message the agent — Enter to send' : 'Message — sent once an agent connects'}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKeyDown}
+          inputProps={{ 'aria-label': 'Message to the agent', spellCheck: true }}
+          sx={{ flex: 1, fontSize: 13, lineHeight: 1.45, py: 0.25 }}
+        />
+        <Tooltip title="Send (Enter) · new line: Shift+Enter">
+          <span>
+            <IconButton
+              aria-label="Send"
+              disabled={sending || text.trim() === ''}
+              onClick={() => void send()}
+              sx={(t) => ({
+                width: 26,
+                height: 26,
+                bgcolor: text.trim() && !sending ? t.palette.primary.main : 'transparent',
+                color: text.trim() && !sending ? '#fff' : 'text.disabled',
+                '&:hover': { bgcolor: t.palette.primary.dark },
+                '&.Mui-disabled': { color: 'text.disabled' },
+              })}
+            >
+              {sending ? <CircularProgress size={13} color="inherit" /> : <ArrowUpward sx={{ fontSize: 16 }} />}
+            </IconButton>
+          </span>
+        </Tooltip>
+      </Box>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+        {promptChips}
+        {activeGraph && (
+          <Tooltip describeChild title={includeContext ? 'The agent is told which graph (and selected nodes) you mean — click to leave it out' : 'Click to tell the agent which graph you mean'}>
+            <Chip
+              icon={<AccountTreeOutlined />}
+              size="small"
+              label={contextLabel}
+              aria-label={contextLabel}
+              aria-pressed={includeContext}
+              onClick={() => setIncludeContext((v) => !v)}
+              variant={includeContext ? 'filled' : 'outlined'}
+              sx={{
+                height: 20,
+                fontSize: 11,
+                flexShrink: 0,
+                ml: 'auto',
+                maxWidth: 'min(260px, 45%)',
+                textDecoration: includeContext ? 'none' : 'line-through',
+                opacity: includeContext ? 1 : 0.7,
+                '& .MuiChip-icon': { fontSize: 12 },
+              }}
+            />
+          </Tooltip>
+        )}
+      </Box>
+    </Box>
+  );
+}

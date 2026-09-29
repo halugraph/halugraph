@@ -20,6 +20,7 @@ import shlex
 import socket
 import sys
 import textwrap
+import time
 from urllib.parse import quote, urlencode, urlsplit
 
 CLIENT_VERSION = '0.1.0'
@@ -37,6 +38,9 @@ DEFAULT_WAIT = 540        # default long-poll (s) for wait / ask / dialog / dial
 MAX_WAIT = 3600           # the server clamps long-polls to this; so does the client (keeps timeouts sane)
 MAX_BODY = 10 * 1024 * 1024  # the server rejects larger request bodies (413)
 TIMEOUT_MARGIN = 30       # long-poll socket timeout = requested seconds + this margin
+POLL_FIRST = 0.2          # ping --wait: first pause between attempts (s); doubles up to POLL_MAX
+POLL_MAX = 1.0
+POLL_MIN_TIMEOUT = 1.0    # ping --wait: an attempt's socket timeout never drops below this (s)
 
 AGENT_HEADER = 'x-vibegraph-client'
 AGENT_VALUE = 'agent'
@@ -72,6 +76,10 @@ class ClientError(Exception):
         if self.status is not None:
             data['status'] = self.status
         return data
+
+
+class RequestTimeout(ClientError):
+    """The server accepted the connection but did not answer in time (exit 2; ``ping --wait`` retries)."""
 
 
 def usage_error(message, hint=None):
@@ -416,9 +424,9 @@ class Client(object):
             response = conn.getresponse()
             status, raw = response.status, response.read()
         except socket.timeout:
-            raise ClientError(EXIT_REQUEST, 'request timed out after %s s (%s %s)' % (_number(timeout), method, path),
-                              'vibegraph did not answer in time. Retry; if it keeps happening ask the user '
-                              'whether vibegraph is still running.')
+            raise RequestTimeout(EXIT_REQUEST, 'request timed out after %s s (%s %s)' % (_number(timeout), method, path),
+                                 'vibegraph did not answer in time. Retry; if it keeps happening ask the user '
+                                 'whether vibegraph is still running.')
         except (http.client.RemoteDisconnected, ConnectionError, http.client.IncompleteRead):
             raise not_running(self.root, 'the connection to vibegraph was closed before it answered (%s %s)'
                               % (method, path))
@@ -512,18 +520,23 @@ def line_number(text):
 
 
 class Plan(object):
-    """One HTTP request derived from the command line, plus an optional result transform."""
+    """One HTTP request derived from the command line, plus an optional result transform.
 
-    def __init__(self, method, path, query=None, body=None, timeout=DEFAULT_TIMEOUT, transform=None):
+    ``poll`` (seconds, ``ping --wait``) retries the request until vibegraph answers or the time is up.
+    """
+
+    def __init__(self, method, path, query=None, body=None, timeout=DEFAULT_TIMEOUT, transform=None, poll=None):
         self.method = method
         self.path = path
         self.query = query
         self.body = body
         self.timeout = timeout
         self.transform = transform
+        self.poll = poll
 
     def __repr__(self):
-        return 'Plan(%s %s %r %r timeout=%r)' % (self.method, self.path, self.query, self.body, self.timeout)
+        return 'Plan(%s %s %r %r timeout=%r poll=%r)' % (self.method, self.path, self.query, self.body, self.timeout,
+                                                         self.poll)
 
 
 def _long_poll(wait_seconds):
@@ -758,13 +771,51 @@ def plan_events(args):
 
 
 def ping_result(data, client=None):
-    """Summarize GET /api/project as ``{"ok": true, "url", "root", "via"}``."""
+    """Summarize GET /api/project as ``{"ok": true, "url", "root", "via"}`` (+ ``"waited"`` after ``--wait``)."""
     data = data if isinstance(data, dict) else {}
-    return {'ok': True, 'url': data.get('url'), 'root': data.get('root'), 'via': client.via if client else None}
+    result = {'ok': True, 'url': data.get('url'), 'root': data.get('root'), 'via': client.via if client else None}
+    waited = getattr(client, 'waited', None)
+    if waited is not None:
+        result['waited'] = waited
+    return result
 
 
 def plan_ping(args):
-    return Plan('GET', '/api/project', transform=ping_result)
+    return Plan('GET', '/api/project', transform=ping_result, poll=getattr(args, 'wait', None))
+
+
+def request_until_up(client, plan, clock=None, sleep=None):
+    """Send ``plan`` until vibegraph answers or ``plan.poll`` seconds pass (``ping --wait``).
+
+    "Not running" (exit 3) and request timeouts mean "not up yet": the request is retried after a pause
+    that starts at POLL_FIRST and doubles up to POLL_MAX, never sleeping past the deadline. Each attempt's
+    socket timeout is the time left (at least POLL_MIN_TIMEOUT, at most the plan's timeout). Any other
+    failure — an HTTP error is an answer — is raised at once. When the time is up, raises exit 3 naming the
+    last reason. On success ``client.waited`` holds the seconds spent (one decimal).
+    """
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    started = clock()
+    deadline = started + plan.poll
+    pause = POLL_FIRST
+    while True:
+        left = deadline - clock()
+        timeout = min(plan.timeout, max(left, POLL_MIN_TIMEOUT))
+        try:
+            data = client.request(plan.method, plan.path, query=plan.query, body=plan.body, timeout=timeout)
+        except ClientError as exc:
+            if exc.exit_code != EXIT_NOT_RUNNING and not isinstance(exc, RequestTimeout):
+                raise
+            last = exc
+        else:
+            client.waited = _number(round(clock() - started, 1))
+            return data
+        left = deadline - clock()
+        if left <= 0:
+            raise ClientError(EXIT_NOT_RUNNING, 'vibegraph did not answer within %s s (%s)'
+                              % (_number(plan.poll), last.error), not_running_hint(client.root))
+        sleep(min(pause, left))
+        pause = min(pause * 2, POLL_MAX)
 
 
 SUBCOMMANDS = {'errors': ('list', 'clear'), 'compile': ('start', 'progress', 'done', 'list')}
@@ -836,7 +887,8 @@ class _Formatter(argparse.RawDescriptionHelpFormatter):
 
 
 TOP_DESCRIPTION = """\
-The agent's bridge to the vibegraph server of this project (read %s first).
+The agent's bridge to the vibegraph server of this project. AGENTS.md §8 lists the everyday commands;
+%s is the full reference — open it for details only.
 
 Typical loop:  hello → wait → handle the event (compile / message / answer / cancel) → wait → …
 """ % DOC_PATH
@@ -904,7 +956,8 @@ def build_parser(out=None):
     p = add(sub, 'ask', 'ask the user a question in the UI and wait for the answer',
             'POST /api/dialogs. Without --choice the user gets a text field and a "Submit" button; with '
             'choices they get one button per choice (add --input for a text field too). Prints '
-            '{"status": "answered", "action", "text"}, {"status": "cancelled"} or, when the timeout '
+            '{"status": "answered", "action", "text", "dialogId"}, {"status": "cancelled", "dialogId"} (the dialog '
+            'was withdrawn) or, when the timeout '
             'passes first, {"status": "pending", "dialogId"} — the answer then arrives via wait as an '
             '"answer" event.',
             ['ask "What should the slider control?"',
@@ -987,7 +1040,7 @@ def build_parser(out=None):
             '#N for the N-th (0-based) port; --side says which side (default input).',
             ['error "Cutoff above Nyquist" --severity warning --graph main --node filter1 --port cutoff --compile 20260928-180000',
              'error "Two outputs drive the same element" --graph main --node out1 --code fan-in',
-             'error "Build failed: missing export" --file agents/compiles/20260928-180000/app/src/main.js --line 12'])
+             'error "Type check still fails after 5 attempts: TS2345" --file agents/compiles/20260928-180000/app/src/nodes/main/osc1.ts --line 12 --compile 20260928-180000'])
     p.add_argument('message', nargs='+', metavar='MESSAGE', help='what is wrong and how to fix it')
     p.add_argument('--severity', choices=SEVERITIES, help='error (default), warning or info')
     p.add_argument('--code', metavar='C', help='kebab-case machine code, e.g. "missing-input"')
@@ -1049,8 +1102,15 @@ def build_parser(out=None):
             ['info', 'project'], aliases=['project'])
     p.set_defaults(plan=plan_info)
 
-    p = add(sub, 'ping', 'check that vibegraph is reachable',
-            'GET /api/project; prints {"ok": true, "url", "root", "via"}.', ['ping'])
+    p = add(sub, 'ping', 'check that vibegraph is reachable (--wait S: until it answers)',
+            'GET /api/project; prints {"ok": true, "url", "root", "via"}. With --wait S it retries until vibegraph '
+            'answers or S seconds pass (then exit 3), and also prints "waited" (seconds). When vibegraph is not '
+            'running (exit 3), ask the user to start it and block in ping --wait 540 (shell tool timeout 10 '
+            'minutes) instead of sleeping.',
+            ['ping', 'ping --wait 540'])
+    p.add_argument('--wait', type=seconds, metavar='S',
+                   help='retry for up to S seconds until vibegraph answers (default: one attempt; at most %d)'
+                   % MAX_WAIT)
     p.set_defaults(plan=plan_ping)
 
     p = add(sub, 'graphs', 'list graphs', 'GET /api/graphs.', ['graphs'])
@@ -1124,8 +1184,11 @@ def run(argv=None, env=None, cwd=None, stdout=None, stderr=None, script_path=Non
         request = plan(args)
         root = find_root(getattr(args, 'root', None), env, script_path, args.cwd)
         client = Client(root)
-        data = client.request(request.method, request.path, query=request.query, body=request.body,
-                              timeout=request.timeout)
+        if request.poll is not None:
+            data = request_until_up(client, request)
+        else:
+            data = client.request(request.method, request.path, query=request.query, body=request.body,
+                                  timeout=request.timeout)
         _emit(stdout, request.transform(data, client) if request.transform else data)
         return EXIT_OK
     except ClientError as exc:

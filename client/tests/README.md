@@ -8,11 +8,22 @@ uses to talk to the vibegraph server (spec §6). New projects receive a verbatim
 ## Running
 
 ```bash
-npm run test:py                                    # all python tests (≈ 10 s)
+npm run test:py                                    # all python tests (≈ 16–25 s, 244 tests)
 python3 -m unittest discover -s client/tests -p 'test_*.py' -v      # same thing
 cd client/tests && python3 -m unittest test_commands.AskTest -v      # one class
-npx vitest run client/tests                        # client ↔ real server (skipped until src/server exists)
+npx vitest run client/                             # the two real-server suites below (part of `npm test`)
 ```
+
+Two vitest suites run the client against the **real** server (both are part of `npm test`; they skip
+themselves only when python3 is missing):
+
+* `client/tests/client-server.test.ts` — the server as a subprocess (`node --import tsx src/server/cli.ts
+  <tmp> --port 0 --no-open`, spawned with `spawnNodeWatched` from `src/server/testSpawn.ts` so it stops
+  even when the runner is killed), exactly as an agent meets it: hello, wait, messages, dialogs, a full
+  compile, `ping --wait` while the server starts late, a stray `ping` not counting as an agent, shutdown.
+  The python suite itself starts no real server (only in-process `FakeServer` threads).
+* `client/client.integration.test.ts` — the server in-process (`startServer`), **every** client command
+  with its printed JSON and its effect on the server, plus a scripted fake agent doing a whole compile.
 
 The python tests need only python3 ≥ 3.8 and its standard library (no pytest). They are run on 3.12
 here (no older interpreter is installed); `test_compat.py` enforces 3.8-compatible syntax and APIs
@@ -32,8 +43,10 @@ any of them can switch bytecode off.
 | `test_cli.py` | the script as a real subprocess: `--help` for every command, exit codes, a copy inside a project, shebang execution, unicode/C locale/ASCII stdout, `--file -`, broken pipe, SIGINT, closed stdin/stdout/stderr (`<&-`, `>&-`, `2>&-`), non-UTF-8 argv bytes and project paths |
 | `test_compat.py` | python 3.8 syntax (`ast.parse(feature_version=(3, 8))`) for the client and this suite, no 3.9+ APIs (banned-name scan, no `\|` operator), stdlib-only imports, single executable file |
 | `test_spec.py` | parses the command table of `docs/spec.md` §6.1: every spec command and flag exists in the parser, every implemented command is in the spec, defaults (540 s, +30 s, header) and exit codes match |
-| `test_docs.py` | `tools/doc/vibegraph-client.md` documents every command, flag, exit code and event type; its JSON examples parse; every example command line in the doc and in every `--help` epilog parses with the real parser; `tools/README.md` explains the convention |
-| `client-server.test.ts` | vitest: the python client against the **real** server (`tsx src/server/cli.ts <tmp> --port 0`): hello, wait, messages, dialogs answered from the UI, problems, statuses, a full compile, shutdown |
+| `test_ping_wait.py` | `ping --wait S`: polls until vibegraph answers — servers that start late (unix socket appearing, TCP port + `instance.json` written late, a stale socket replaced, connections dropped while it restarts), exit 3 with the last reason when the time is up, `--wait 0` = one attempt, an HTTP error answers at once, a hanging server cannot stretch the wait, bounded backoff (`request_until_up` with a fake clock), SIGINT while retrying → 130 (synchronised on the fake server's requests, no sleeps) |
+| `test_docs.py` | `tools/doc/vibegraph-client.md` documents every command, flag (backticked, in the command's own section), exit code and event type; its JSON examples parse; every example command line in the doc and in every `--help` epilog parses with the real parser; no help text tells the agent to read the long reference first (AGENTS.md §8 is the everyday table); `tools/README.md` explains the convention |
+| `client-server.test.ts` | vitest: the python client against the **real** server (`tsx src/server/cli.ts <tmp> --port 0`): hello, wait, messages, dialogs answered from the UI, problems, statuses, a full compile, `ping --wait` against a server that starts late, shutdown |
+| `../client.integration.test.ts` | vitest: every client command against an in-process server (see Running) |
 
 ## Test helpers
 
@@ -42,6 +55,9 @@ any of them can switch bytecode off.
   `server.script('POST', '/api/agent/wait', Reply(delay=0.3, body={...}))`. `Reply` can also return a
   non-2xx status, a raw body, or `close=True` (drop the connection without answering). Unscripted
   requests get sensible defaults (`/api/project` → a ProjectInfo, `/api/dialogs` → an open dialog).
+* **`FakeServer(kind='tcp', port=N)`** binds a fixed port (pick a free one with `closed_port()`) — for
+  a server that "starts late" on a port already written into `util/instance.json`. Start a server
+  late with `threading.Timer(delay, server.start)`.
 * **`TempProject(name, tcp=True, unix=True)`** creates `<tmp>/<name>/.vg` + `util/`, starts the
   requested fake servers (unix at `util/vibegraph.sock`) and writes `util/instance.json` pointing at
   them. Always use it as a context manager or call `cleanup()`.
@@ -58,8 +74,9 @@ any of them can switch bytecode off.
   is missing from the doc.
 * **Parallel-safe and hermetic.** Use temp dirs from `tempfile.mkdtemp`, port 0, unix sockets inside the
   temp project, and no fixed global paths. Never depend on the developer's environment.
-* **Fast.** The whole python suite must stay well under 20 s. Scripted delays are fractions of a second,
-  and long waits are cut short by stopping the fake server.
+* **Fast.** The whole python suite takes about 16–25 s (the `ping --wait` timing tests are most of it);
+  keep it under 30 s. Scripted delays are fractions of a second, and long waits are cut short by stopping
+  the fake server.
 * **No bytecode in the template.** `vgclient_support` sets `sys.dont_write_bytecode` before it loads the
   client, so no `__pycache__` ever appears in `templates/project/tools/cmd/` (that folder is copied into
   every project). `test_compat.py` checks that the folder holds exactly one file.
@@ -92,5 +109,9 @@ any of them can switch bytecode off.
   `socket.settimeout`.
 * Text sent on the wire goes through `wire_text()`: undecodable argv bytes (surrogate escapes) become
   U+FFFD. Filesystem paths (`--root`, `--file`) keep their surrogates so the OS finds them.
+* `ping --wait S` (`request_until_up`) retries only "not running" (exit 3) and request timeouts, pausing
+  0.2 s doubling to 1 s and never past the deadline; each attempt's socket timeout is the time left
+  (1–30 s). An HTTP error is an answer (exit 2 at once); when the time is up it exits 3 naming the last
+  reason. The output adds `waited` (seconds). It replaces `sleep` loops in the agent docs.
 * An empty `--compile ""` is a usage error wherever it narrows an operation (`errors clear`, `graph`):
   it must never silently widen to "clear everything" or "read the live files".

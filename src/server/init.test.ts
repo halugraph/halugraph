@@ -268,6 +268,53 @@ describe('initProject', () => {
     expect(git(root, 'status', '--porcelain').trim()).toBe('M README.md');
   });
 
+  // In a repository the user already works in, init commits only what it created (and the .gitignore
+  // rules it added) — never the user's own pending edits, staged or not.
+  it('re-init restoring template files commits only those files; the user’s pending work stays pending', async () => {
+    const root = await tmp();
+    const t = await miniTemplate();
+    await initProject(root, { now: NOW, git: { env }, templateDir: t });
+    await fsp.rm(path.join(root, 'README.md'));
+    git(root, 'add', '-A');
+    git(root, '-c', 'user.name=u', '-c', 'user.email=u@x', 'commit', '-q', '-m', 'drop readme');
+    await fsp.writeFile(path.join(root, 'graphs', 'main.yml'), 'description: "half done"\nnodes: []\n'); // unstaged edit
+    await fsp.writeFile(path.join(root, 'sketch notes.txt'), 'ideas'); // untracked
+    await fsp.writeFile(path.join(root, 'staged.txt'), 'staged');
+    git(root, 'add', 'staged.txt'); // staged by the user
+    const again = await initProject(root, { now: NOW, git: { env }, templateDir: t });
+    expect(again.created).toEqual(['README.md']);
+    expect(again.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(git(root, 'show', '--name-only', '--format=%s', 'HEAD').trim().split('\n')).toEqual([INIT_COMMIT_MESSAGE, '', 'README.md']);
+    expect(git(root, 'status', '--porcelain').split('\n').filter(Boolean).sort()).toEqual([' M graphs/main.yml', '?? "sketch notes.txt"', 'A  staged.txt']);
+  });
+
+  it('init in an existing repository commits the seeded files and the amended .gitignore only', async () => {
+    const root = await tmp();
+    git(root, 'init', '-q');
+    await fsp.writeFile(path.join(root, 'old.txt'), 'x');
+    await fsp.writeFile(path.join(root, '.gitignore'), '*.md\n'); // the user's; README.md is ignored by it
+    git(root, 'add', '-A');
+    git(root, '-c', 'user.name=u', '-c', 'user.email=u@x', 'commit', '-q', '-m', 'existing history');
+    await fsp.writeFile(path.join(root, 'old.txt'), 'pending edit');
+    const res = await initProject(root, { now: NOW, git: { env }, templateDir: await miniTemplate() });
+    expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
+    const committed = git(root, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort();
+    expect(committed).toEqual(['.gitignore', '.vg', 'graphs/main.yml', 'tools/cmd/vibegraph-client']);
+    expect(git(root, 'status', '--porcelain').trim()).toBe('M old.txt');
+    expect(fs.existsSync(path.join(root, 'README.md'))).toBe(true); // created, but ignored by the user's rules
+  });
+
+  it('init in a repository without commits yet keeps the user’s staged files staged', async () => {
+    const root = await tmp();
+    git(root, 'init', '-q');
+    await fsp.writeFile(path.join(root, 'mine.txt'), 'x');
+    git(root, 'add', 'mine.txt');
+    const res = await initProject(root, { now: NOW, git: { env }, templateDir: await miniTemplate() });
+    expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(git(root, 'ls-tree', '-r', '--name-only', 'HEAD').split('\n')).not.toContain('mine.txt');
+    expect(git(root, 'status', '--porcelain').trim()).toBe('A  mine.txt');
+  });
+
   it('seeds the real template with a hostile name: every JSON / YAML file still parses', async () => {
     const root = await tmp();
     const name = 'a: "b" {c} [d] #e \\ ü 🎛️';

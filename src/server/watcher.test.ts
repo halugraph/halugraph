@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { FileChange } from '../shared/types';
 import { ProjectStore } from './store';
-import { classifyProjectPath, mergeChange, pollingFilesystem, watchProject, type ProjectWatcher } from './watcher';
+import { ECHO_RECHECK_MS, classifyProjectPath, mergeChange, pollingFilesystem, watchProject, type ProjectWatcher } from './watcher';
 
 const tmpDirs: string[] = [];
 const watchers: ProjectWatcher[] = [];
@@ -160,6 +160,112 @@ describe('watchProject', () => {
     await h.store.deleteNode('a/b');
     await h.barrier();
     expect(h.all().filter((c) => !c.name.startsWith('zz-sentinel'))).toEqual([]);
+  });
+
+  it('an echo re-check while an own write / delete is still in flight waits for it (no stale "change")', async () => {
+    // the store records its write before the file changes: a re-check landing in between read the
+    // previous own content, found it was not the LAST own write and reported a phantom change (seen
+    // under load: add, change, unlink, change for a graph the agent edited and deleted)
+    const h = await harness();
+    await h.store.writeGraph('race', { description: 'first', nodes: [] });
+    await h.store.writeGraph('race', { description: 'second', nodes: [] });
+    const target = path.join(h.root, 'graphs', 'race.yml');
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const realRm = fsp.rm.bind(fsp);
+    const spy = vi.spyOn(fsp, 'rm').mockImplementation(async (p, o) => {
+      if (String(p) === target) await held;
+      return realRm(p, o);
+    });
+    try {
+      const deleting = h.store.deleteGraph('race');
+      // several echo re-checks (80 ms each) run while the delete is recorded but not done
+      await new Promise((r) => setTimeout(r, ECHO_RECHECK_MS * 6));
+      release();
+      await deleting;
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+    await h.barrier();
+    expect(h.all().filter((c) => c.name === 'race')).toEqual([]);
+  });
+
+  it('an echo re-check whose read overlaps an own delete re-reads (no stale "change" after the unlink)', async () => {
+    // the re-check read the file, the store deleted it meanwhile (an open file still reads on Linux), and
+    // the stale content was compared with the new LAST own write ("deleted") → phantom change
+    const h = await harness();
+    const target = path.join(h.root, 'graphs', 'overlap.yml');
+    const realRead = fsp.readFile.bind(fsp) as (...a: unknown[]) => Promise<Buffer>;
+    let reads = 0;
+    let deleted: Promise<string[]> | null = null;
+    const spy = vi.spyOn(fsp, 'readFile').mockImplementation((async (...args: unknown[]) => {
+      const data = await realRead(...args);
+      // read 1: the echo of the write; read 2: its re-check → the whole delete happens during that read
+      if (String(args[0]) === target && ++reads === 2) {
+        deleted = h.store.deleteGraph('overlap');
+        await deleted;
+      }
+      return data;
+    }) as typeof fsp.readFile);
+    try {
+      await h.store.writeGraph('overlap', { description: 'by the server', nodes: [] });
+      await waitFor(() => deleted !== null, 're-check read');
+      await deleted;
+      await h.barrier();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(h.all().filter((c) => c.name === 'overlap')).toEqual([]);
+  });
+
+  it('suppresses the echoes of quick successive own writes, delete + re-create included (no stale reads reported)', async () => {
+    // the watcher reads a file some time after its event; by then the store may have written it again
+    // (or deleted it) — every own write within the window is an echo, not just the latest one
+    for (let round = 0; round < 5; round++) {
+      const h = await harness();
+      const writes = [
+        () => h.store.writeGraph('agent/made', { description: `first ${round}`, nodes: [] }),
+        () => h.store.writeGraph('agent/made', `description: second ${round}\nnodes: []\n`),
+        () => h.store.deleteGraph('agent/made'),
+        () => h.store.writeGraph('agent/made', { description: `again ${round}`, nodes: [] }),
+        () => h.store.writeGraph('main', { description: `main ${round}`, nodes: [] }),
+        () => h.store.deleteGraph('main'),
+      ];
+      for (const [i, w] of writes.entries()) {
+        await w();
+        await new Promise((r) => setTimeout(r, i * 7)); // vary the gaps against chokidar's timing
+      }
+      await h.barrier();
+      expect(h.all().filter((c) => !c.name.startsWith('zz-sentinel')), `round ${round}`).toEqual([]);
+    }
+  });
+
+  it('reports an external revert to content the server wrote earlier in the window (only the latest own write is the file’s state)', async () => {
+    // e.g. the UI saves twice, then `git checkout` / an editor's undo restores the first version: the
+    // file no longer holds what the server left there, so the UI must hear about it
+    const h = await harness();
+    const file = path.join(h.root, 'graphs', 'main.yml');
+    await h.store.writeGraph('main', { description: 'first', nodes: [] });
+    const first = await fsp.readFile(file, 'utf8');
+    await h.store.writeGraph('main', { description: 'second', nodes: [] });
+    await h.barrier();
+    expect(h.all().filter((c) => c.name === 'main')).toEqual([]);
+    await put(h.root, 'graphs/main.yml', first);
+    await waitFor(() => h.has({ kind: 'graph', name: 'main', event: 'change' }), 'the revert');
+  });
+
+  it('reports an external delete right after the server deleted and re-created the file', async () => {
+    const h = await harness();
+    await h.store.deleteGraph('main');
+    await h.store.writeGraph('main', { description: 'back again', nodes: [] });
+    await h.barrier();
+    expect(h.all().filter((c) => c.name === 'main')).toEqual([]);
+    // step out of chokidar's own ~100 ms "atomic rewrite" window (an unlink right after a re-add is
+    // swallowed by chokidar itself); still well inside our 2 s echo window
+    await new Promise((r) => setTimeout(r, 300));
+    await fsp.rm(path.join(h.root, 'graphs', 'main.yml'));
+    await waitFor(() => h.has({ kind: 'graph', name: 'main', event: 'unlink' }), 'the external delete');
   });
 
   it('still reports an external edit right after an own write', async () => {

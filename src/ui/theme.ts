@@ -90,10 +90,12 @@ export function createAppTheme(mode: ThemeMode): Theme {
       mode,
       primary: { main: accent, contrastText: '#ffffff' },
       secondary: { main: dark ? '#c586c0' : '#af00db' },
-      error: { main: dark ? '#f85149' : '#e51400' },
-      warning: { main: dark ? '#cca700' : '#bf8803' },
-      info: { main: dark ? '#3794ff' : '#1a85ff' },
-      success: { main: dark ? '#2ea043' : '#388a34' },
+      // Light: text-grade status colours (≥ 4.5:1 on the editor / sidebar / widget surfaces, see
+      // theme.test.ts) — they colour problem counts and Explorer names, not just icons.
+      error: { main: dark ? '#f85149' : '#d1242f' },
+      warning: { main: dark ? '#cca700' : '#9a6700' },
+      info: { main: dark ? '#3794ff' : '#0969da' },
+      success: { main: dark ? '#2ea043' : '#1a7f37' },
       background: { default: vg.editor, paper: vg.widget },
       text: { primary: text, secondary: textSecondary, disabled: dark ? '#6e6e6e' : '#a0a0a0' },
       divider: vg.border,
@@ -154,6 +156,8 @@ export function createAppTheme(mode: ThemeMode): Theme {
       },
       MuiToolbar: { defaultProps: { variant: 'dense' } },
       MuiTextField: { defaultProps: { size: 'small', variant: 'outlined' } },
+      // a text or placeholder wider than a narrow field ends in "…", not in a cut word
+      MuiInputBase: { styleOverrides: { input: { textOverflow: 'ellipsis' } } },
       MuiOutlinedInput: {
         styleOverrides: {
           root: {

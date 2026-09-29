@@ -3,6 +3,13 @@
 > Status: **binding contract** for everyone (human or agent) working on this repo.
 > TypeScript contracts live in `src/shared/types.ts` and `src/shared/api.ts`; this document is the prose
 > version and wins where the code comments are silent. If you must deviate, update this file in the same change.
+>
+> This revision records milestones **M1** (headless core + UI foundation) and **M2** (web UI, TypeScript
+> app template, separate preview origin) as implemented. Behaviour added on top of the original contract
+> is written into the section it belongs to (UI details marked *(M1)* / *(M2)*); the complete list of
+> diagnostic codes is in [Appendix A](#appendix-a--diagnostic-codes). §6.5 (MCP, M3), §10 (Windows, M5)
+> and §11 (terminal + agent launcher, M4) are still **planned**. Some tables are **parsed by tests**
+> (§3.4, §4, §4.3, §6.1, §6.2 — see §9.1): keep their shape.
 
 ## 1. Vision
 
@@ -53,7 +60,7 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
     compile.md                # THE compile procedure the agent follows
     review.md                 # how to sanity-check a graph (contradictions, nonsense)
     node-authoring.md         # how to create/modify node types when the user asks
-    templates/vite-app/…      # TypeScript starting point for generated apps (incl. vg-runtime.ts)
+    templates/vite-app/…      # Vite + TypeScript starting point for generated apps (vg-runtime.ts, §8)
   tools/
     README.md                 # convention: tools/doc/<name>.md documents tools/cmd/<name>
     cmd/vibegraph-client      # python3, stdlib only, executable
@@ -62,18 +69,60 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
     README.md                 # runtime files: vibegraph.sock, instance.json (git-ignored)
 ```
 
-Then `git init` (unless already inside a repo work tree rooted here) and an initial commit
-`vibegraph: initialize project`. Existing files are never overwritten (reported as skipped).
+Existing files are never overwritten (reported as skipped). Then git per the policy in §2.2 and, where
+the policy says so, an initial commit `vibegraph: initialize project`.
+
+### 2.1 Template materialization (`src/server/templates.ts`, `init.ts`)
 
 Templates live in this repo under `templates/project/`. Path segments starting with `_` map to a leading
-dot (`_vg` → `.vg`, `_gitignore` → `.gitignore`, `_claude/` → `.claude/`). Text files (`.md .yml .yaml .json
-_vg _gitignore`) get placeholder substitution: `{{PROJECT_NAME}}`, `{{PROJECT_DESCRIPTION}}`,
-`{{VIBEGRAPH_VERSION}}`, `{{CREATED}}` (ISO date). `tools/cmd/*` files are copied verbatim and chmod 755.
+dot (`_vg` → `.vg`, `_gitignore` → `.gitignore`, `_claude/` → `.claude/`; a segment that is exactly `_`
+is not mapped). Text files (`.md .yml .yaml .json _vg _gitignore`, extension compared case-insensitively)
+get placeholder substitution: `{{PROJECT_NAME}}`, `{{PROJECT_DESCRIPTION}}`, `{{VIBEGRAPH_VERSION}}`,
+`{{CREATED}}` (ISO date); values are inserted literally and unknown placeholders are left alone. Other
+files (`.js .css .html …`) are copied verbatim. `tools/cmd/*` files are copied verbatim and chmod 755; other
+files keep their mode.
+
+* Files are created exclusively (concurrent inits are safe; an existing file is *skipped*). When a file
+  blocks a template folder (e.g. a file named `nodes`), that folder's files are reported as skipped.
+* Template noise is never copied: `.DS_Store`, `Thumbs.db`, `node_modules/`, `__pycache__/`, `.git/`.
+* `--name` defaults to the folder name (`vibegraph-project` for `/`). Line breaks in name / description
+  become single spaces (the template's `_vg` writes both as folded `>-` scalars, so raw substitution stays
+  valid YAML). If the seeded `.vg` does not read back exactly, it is rewritten with the canonical
+  serializer (§3.1).
+* git is required: when git is missing, init fails **before creating anything**. A `root` that is a file → error.
+* The seeded `.claude/settings.json` pre-approves what the procedures need (the client, npm / node / vite,
+  read-only git, a few shell utilities, edits under `agents/`, `graphs/`, `nodes/`) and denies edits to
+  compile snapshots (`agents/compiles/*/input/**`) and records (`agents/compiles/*/compile.json`).
 
 Project `.gitignore` must include: `node_modules/`, `util/*.sock`, `util/instance.json`, `agents/tmp/*`
-(but `!agents/tmp/README.md`), `agents/compiles/build/`, `agents/compiles/node_modules/`.
+(but `!agents/tmp/README.md`), `agents/compiles/build/`, `agents/compiles/node_modules/`. When the folder
+already had its own `.gitignore` (so the template's was skipped), every missing rule of this list is
+appended under a `# vibegraph: …` comment; the user's lines are never changed and CRLF files stay CRLF.
+The seeded `.gitignore` also ignores `agents/compiles/*/app/dist/` (an `npm run build` inside an app
+folder) and OS / editor noise; those lines are not topped up.
+
+### 2.2 Git policy
+
+| where the project folder is | what init does |
+|---|---|
+| not inside any git work tree | `git init` (branch `main` unless `init.defaultBranch` is configured) + initial commit |
+| inside a work tree whose ignore rules exclude it (e.g. a `$HOME` dotfiles repo with `*`) | the same — its own repository (`git add` refuses ignored paths, so saves could never commit otherwise) |
+| the top level of an existing repository | initial commit there |
+| nested inside a larger repository | **no nested repository and no initial commit**; later saves commit only the project folder (§5.5), so the first save commits the seeded files into the enclosing repository |
+
+In an existing repository (top level) init commits **only the files it created**, plus `.gitignore` when
+it appended rules (`Git.commitPaths`: `git add` of those paths, then `git commit --only -- <paths>`). The
+user's unstaged edits, untracked files and staged changes stay exactly as they were; created files the
+user's ignore rules exclude are not committed. Re-running `vibegraph init` on a complete project creates
+nothing and commits nothing (`commit: null`); a re-init that restores deleted template files commits just
+those files. During a merge, cherry-pick or revert no init commit is made (`commit: null`) and the index
+is left alone.
 
 ## 3. File formats
+
+All three formats are read and written by `src/shared/yaml.ts`. **Parsers never throw**: any text yields a
+best-effort value plus diagnostics (source `yaml`, with line/column; codes in Appendix A.2). Writing is
+deterministic and canonical, and `parse(serialize(x))` deep-equals `x`.
 
 ### 3.1 `.vg`
 
@@ -83,13 +132,20 @@ vibegraph: 0.1.0
 name: my-project
 description: A reactive synth with a psychedelic visualizer
 main: main
-created: 2026-09-28T18:00:00.000Z
+created: "2026-09-28T18:00:00.000Z"
 ```
+
+Key order `vibegraph, name, description, main, created`, then unknown keys (kept in `extra`). The
+serializer writes the first-line comment above and double-quotes `created` (a YAML 1.1 reader would read
+it as a timestamp, §3.2). The seeded `.vg` uses folded scalars (§2.1), so the server's first `.vg` write
+(e.g. “Set as main graph”) reformats it; the content round-trips losslessly. Diagnostics of `.vg` carry
+`file: '.vg'`.
 
 ### 3.2 Graphs — `graphs/<name>.yml`
 
 Graph name = path relative to `graphs/` without extension (`graphs/synth/voice.yml` → `synth/voice`).
-`.yml` and `.yaml` are both read; new graphs are written as `.yml`.
+`.yml` and `.yaml` are both read (when both exist, `.yml` wins and the other file is reported as
+`duplicate-file`); new graphs are written as `.yml`, an existing file keeps its extension.
 
 ```yaml
 description: Tiny synth with a frequency slider
@@ -125,21 +181,76 @@ nodes:
 Node fields (see `GraphNode` in types.ts): `id`, `type`, `action` (user provided, may be empty), `inputs`,
 `outputs` (arrays of `{name, connection}`; name may be empty), plus vibegraph extensions: `position`,
 `label`, `graph` (subgraph target), `function/approach/deliverables/preconditions` (freeform only),
-`size`. Unknown keys are preserved.
+`size`. Unknown keys are preserved at **graph, node and port level** (`GraphDoc.extra`, `GraphNode.extra`,
+`Port.extra` — e.g. an agent's `type: number` on a port) and written back after the known keys.
 
-**Links**: `<nodeId>.<portName>` or `<nodeId>.#<index>` (0-based) when the peer port has no name.
+**Names.** Graph and node-type names are `/`-separated paths; each segment matches
+`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`, no empty segments, and no `..` anywhere in the name (`a..b` is invalid
+too). Node ids match `^[A-Za-z_][A-Za-z0-9_-]*$` (never a dot). `__proto__` is **reserved** — as a node id
+and as a name segment — because records keyed by it would silently lose the entry. Files whose path is not
+a valid name are ignored and reported (`invalid-file-name`).
+
+**Links**: `<nodeId>.<portName>` or `<nodeId>.#<index>` (0-based). A link is split at the **first** dot, so
+port names may contain dots (`osc.a.b` → node `osc`, port `a.b`); `#<digits>` is an index, `#abc` a name.
+The **canonical spelling** uses the port name when that name resolves back to exactly this port, and
+`#<index>` otherwise: for unnamed ports, a later port repeating an earlier port's name, a name that looks
+like `#3`, and a name with leading/trailing whitespace. Tools always write the canonical spelling.
+Links resolve to the first node with a given id.
+
 Connections are stored on **both** ends (the user's schema); tools keep them symmetric. An output may have
 many wires (fan-out) and an input may also have many wires (fan-in, e.g. several elements into
-`output.content`). Self-loops/feedback are allowed.
+`output.content`). Self-loops/feedback are allowed. Wire order is meaningful (fan-in order into
+`output.content`); editing tools keep a re-targeted link in its slot and append new links.
+
+**Dangling links** (naming a node or port that does not exist, e.g. from a hand edit) are kept and
+reported (`dangling-link`). As soon as the node or port they name appears (add, rename, paste, port
+add/rename, subgraph port sync) they become real wires: respelled canonically and given their back-link.
+
+**Reading normalizes** (never an error unless noted):
+
+* `connection`: missing / `""` / `null` / a string / a list → always `string[]` (trimmed, empties dropped,
+  de-duplicated, order kept). A mapping or a non-string list item → `yaml-invalid-connection`.
+* `inputs` / `outputs`: missing, `""` or `null` → `[]`; other non-lists → `yaml-invalid-ports`. A port given
+  as a bare string `freq` means `{name: "freq", connection: []}`; a `null` item is an unnamed port.
+* Scalars in text fields keep their **exact source text** (`action: 0x10` → `"0x10"`, `1.0` → `"1.0"`);
+  a missing / `null` `action` or `name` is `""`; optional text fields given as `null` are omitted.
+* `position` / `size` given as `null`, `~`, empty or `""` are absent; other non-`{x, y}` /
+  `{width, height}` numbers → `yaml-invalid-position` (ignored). Unknown keys inside them are dropped.
+* Known keys match case-insensitively (`Action:`, `Inputs:`); if two spellings exist, the exact lower-case
+  one wins and the other is kept in `extra` with a `yaml-duplicate-key` warning.
+* YAML 1.1 merge keys (`<<: *base`) are not expanded (YAML 1.2): `yaml-merge-key` warning, kept as the
+  unknown key `<<`. Aliases work; alias bombs / cycles are reported, never followed forever.
+
+**Writing** is deterministic: graph keys `description, nodes`; node keys `id, type, label, graph, action,
+function, approach, deliverables, preconditions, position, size, inputs, outputs`, then `extra`; port keys
+`name, connection, description`, then `extra`. `name` and `connection` are always written for every port
+(`connection: ""` when empty, a plain string for one link, a list for several). Optional node fields are
+omitted when undefined; positions and sizes are rounded to integers (flow style `{ x: 80, y: 120 }`);
+multi-line text is a `|` block scalar (trailing newlines preserved exactly); no line folding. Strings a
+YAML 1.1 reader (e.g. PyYAML) would misread are double-quoted: `yes/no/on/off/y/n/true/false` in any
+case variant, `null`/`~`, numbers incl. `0x10`, `0o7`, `1_000`, `12:30`, `.inf`/`.nan`, dates, `<<`, `=`,
+and the empty string — so a port named `y` is written `name: "y"`. Multi-line strings that a block scalar
+cannot represent (whitespace-only lines, `\r`, control characters) are double-quoted. An omitted optional
+field whose case variant is kept in `extra` (e.g. `Label` next to a removed `label`) is written as
+`label: null`, so the variant is not promoted on the next read.
+
+**JSON boundary.** Graphs, node types and `.vg` that arrive as JSON (HTTP bodies, clipboard, agent output)
+go through `coerceGraphDoc` / `coerceGraphNode` / `coerceNodeTypeDef` / `coerceVgFile`, which apply the same
+normalization as the reader (scalars stringified, `connection: "a.b"` → `["a.b"]`, bare-string ports
+named, non-finite positions dropped, `extra` kept only when it is a mapping, copied as JSON-like data and
+cut at 100 levels / cycles), never throw, and are the identity on well-formed data. The serializers coerce
+first, so serializing untrusted JSON is safe.
 
 ### 3.3 Node types — `nodes/<name>.yaml`
 
-The type name is inferred from the path (no `name` key). Core fields are free-form text (markdown OK):
+The type name is inferred from the path (no `name` key); `.yaml` is preferred over `.yml`. Core fields are
+free-form text (markdown OK):
 
 ```yaml
 description: Sine/square/saw/triangle oscillator     # one-liner for the palette (optional)
 category: Audio                                       # optional, defaults from folder
 color: "#7e57c2"                                      # optional header color
+icon: graphic_eq                                      # optional Material icon name (snake_case)
 function: |
   Generates a periodic audio-rate signal.
 approach: |
@@ -155,9 +266,18 @@ outputs:
   - name: signal
 ```
 
-Keys for the core four are matched case-insensitively on read (`Function:` works); written lowercase.
+Keys for the core four are matched case-insensitively on read (`Function:` works); written lowercase and
+**always** written (empty → `""`). Key order: `description, category, color, icon, function, approach,
+deliverables, preconditions, inputs, outputs`, then `extra`. Default ports are `PortSpec`s
+(`name`, `description`, plus unknown keys in `PortSpec.extra`, e.g. `default: 440`). `inputs` / `outputs`
+given as `null` / `~` / empty are **omitted** (no default ports); `""` means an empty list.
+
+`category` defaults from the first folder: a two-letter folder is upper-cased (`ui` → `UI`, `3d` → `3D`),
+others are split on `-` / `_` and capitalized (`my-stuff` → `My Stuff`); a root-level type → `Core`.
 
 ### 3.4 Special node types (exact names, shipped in `nodes/`)
+
+<!-- parsed by templates/seed.test.ts: exactly one row per special type, no other table in this section -->
 
 | type | behaviour |
 |---|---|
@@ -168,12 +288,52 @@ Keys for the core four are matched case-insensitively on read (`Function:` works
 | `subgraph` | Calls another graph: field `graph: <name>` (UI: dropdown). Ports mirror the target's interface (`graphInterface`). |
 | `comment` | Sticky note; `action` is the text; no ports; ignored by the compiler. |
 
+Details as implemented (`src/shared/graph.ts`):
+
+* `createNode('graph-input' | 'graph-output', def)`: a non-empty `def.outputs` (resp. `def.inputs`) replaces
+  the default `in` (resp. `out`) port; a graph-input never gets inputs and a graph-output never gets outputs.
+* A new `subgraph` node suggests its id from the target graph (`synth/voice` → `voice1`).
+* `graphInterface(graph)` lists graph-input / graph-output ports in node order; each entry's
+  `description` is the port's description, else the node's action (omitted when empty).
+  `syncSubgraphPorts` matches ports **by name** (keeping their wires and descriptions).
+
+### 3.5 Graph editing contract (`src/shared/graph.ts`)
+
+Every graph operation used by the UI and tools is pure: it never mutates its input, shares untouched nodes,
+and returns the **same reference** when nothing changed (invalid request or no-op) — the UI uses this to
+skip undo steps. After every op links are symmetric and canonical (`normalizeGraph(result) === result`),
+node ids stay unique, and no op adds a dangling link (property-tested with seeded random op sequences).
+Specific rules:
+
+* `addPort` / `renamePort` trim the port name (`' x '` → `x`). Port changes re-index `#index` links of peers.
+* `updateNode(…, {field: undefined})` removes the field. Non-finite positions are ignored.
+* `moveConnections` (bulk rewire, Shift/right-drag) and `reconnectEdge` replace the link on the stationary
+  end **in place** (fan-in order survives) and merge duplicate wires; dangling links stay on the source port.
+* `copyNodes` keeps only links between selected nodes (external and dangling ones are dropped);
+  `pasteNodes` treats the payload as untrusted (coerced, `isClipboardData` guard), gives fresh ids,
+  treats a missing position as 0,0 before the offset and drops links that do not resolve among the pasted nodes.
+* `extractSubgraph(selection)` moves the selection into a new graph with graph-input / graph-output nodes
+  for the boundary wires (grouped per outside source port / per inside source port; unnamed inner ports
+  become `in` / `out`) and puts a `subgraph` node wired back into the parent. `graph-input`,
+  `graph-output` and `output` nodes are never moved; link slots are preserved on both sides. An invalid
+  child name or a selection without a movable node is a no-op.
+* `renameTypeReferences` / `renameGraphReferences` rewrite `type` / subgraph `graph` references for renames.
+* Custom ports (§7.3, `src/shared/customPorts.ts`): `isCustomPort` / `customPortFlags` / `declaredPorts`
+  (a subgraph node's declared ports are its target's interface), `suggestPortName`,
+  `describeGeneratedPort`, and the ops `addDescribedPort`, `editPort`, `setPortDescription` and
+  `addWiredPort` (add a port **and** wire it — a new wire, a re-assigned wire end or a bulk rewire — as one
+  op; a no-op returns the input). They keep the invariants above (property-tested with the other ops).
+
 ## 4. Standard node library (seeded into `nodes/`)
 
 Every node type below ships as a YAML file with thoughtful `function/approach/deliverables/preconditions`
-aimed at an AI compiler targeting a browser SPA, plus `description`, `category`, `color`, default ports.
+aimed at an AI compiler targeting a browser SPA, plus `description`, `category`, `color`, `icon`, default ports.
 UI-ish nodes expose an `element` output (the DOM element) that is wired into `output.content`
 (or `ui/layout`/`ui/panel` `children`). “bang” = an event without payload.
+
+### 4.1 Types and default ports
+
+<!-- parsed by templates/seed.test.ts: one row per library node type (ports must equal the node files); no other table anywhere in §4 -->
 
 | type | inputs | outputs |
 |---|---|---|
@@ -250,6 +410,22 @@ UI-ish nodes expose an `element` output (the DOM element) that is wired into `ou
 The six the user named explicitly map to: DAC → `audio/dac`, Shader → `graphics/shader`, Image →
 `media/image`, Audio → `media/audio`, File → `data/file`, Math → `math/math`.
 
+### 4.2 Library conventions (as seeded in M1)
+
+* 69 library types (above) + the 6 special types of §3.4 = **75 node type files**.
+* One colour per category — UI `#42a5f5`, Audio `#7e57c2`, Media `#ec407a`, Graphics `#ff7043`,
+  Data `#26a69a`, Math `#66bb6a`, Logic `#c0ca33`, Time `#8d6e63`, Text `#26c6da`, MIDI `#ef5350`,
+  Input `#ab47bc`; special types (category `Core`): output `#f9a825`, subgraph `#5c6bc0`, comment
+  `#fff176`, freeform `#90a4ae`, graph-input / graph-output `#78909c`.
+* `icon` is a Material icon name in snake_case that exists in `@mui/icons-material` (`graphic_eq` →
+  `GraphicEq`). Special types: output `web`, freeform `edit_note`, graph-input `login`, graph-output
+  `logout`, subgraph `account_tree`, comment `sticky_note_2`.
+* graph-input declares `outputs: [{name: in}]`, graph-output `inputs: [{name: out}]`; freeform, subgraph
+  and comment declare no ports. Every port carries a `description`.
+* Behaviour choices the spec leaves open (e.g. `math/compare` emits only on change, `logic/trigger` fires
+  on the rising edge, `input/mouse` y runs top→bottom while `ui/xy-pad` y runs bottom→top) are written in
+  the node texts, which are what the compiler reads.
+
 ### 4.3 Seeded graphs
 
 * `graphs/main.yml` — an `output` node (id `app`, action describing a placeholder app) + a `comment` with
@@ -262,7 +438,13 @@ The six the user named explicitly map to: DAC → `audio/dac`, Shader → `graph
 * `graphs/examples/lib/voice.yml` (graph-inputs `frequency`, `gate`; graph-output `signal`) used by
   `graphs/examples/poly-synth.yml` via two `subgraph` nodes.
 
-All seeded graphs must validate with **zero errors** (a test enforces it).
+All seeded graphs must validate with **zero errors** (a test enforces it). Exactly one warning is expected
+and allowed: `unconnected-output-node` on main's `app` node — wiring it is step 7 of the tutorial (§7.8).
+Seeded graph and node files are byte-identical to the serializer's output (the first save produces no
+diff), links are symmetric, and poly-synth's subgraph nodes carry exactly `graphInterface(examples/lib/voice)`.
+*(M2)* The example graphs are laid out on 380 px columns (x = 40, 420, 800, …; rows from y = 240 under the
+“about” comment), so no two nodes overlap at their rendered size (nodes render 190–320 px wide); a
+template test checks this with a rendered-size model.
 
 ## 5. Server
 
@@ -271,14 +453,29 @@ All seeded graphs must validate with **zero errors** (a test enforces it).
 ```
 vibegraph [path] [options]          init (if needed) + start the server for the project at path (default ".")
 vibegraph init [path] [--name N] [--description D]    init only, no server
-vibegraph list                      list running instances (from the registry)
+vibegraph list [--json]             list running instances (from the registry)
 vibegraph stop [path]               stop the instance for that project
-vibegraph --version | --help
+vibegraph --version | --help        (also -v / -h, and bare `vibegraph version` / `vibegraph help`)
 options: --port <n> (default 4747; auto-increments up to +20 when busy unless given explicitly; 0 = ephemeral)
+         --preview-port <n> (the preview origin, §5.3; default: the first free port after --port)
          --host <h> (default 127.0.0.1)   --open / --no-open (default: open browser only when stdout is a TTY)
+         --poll / --no-poll (force watching files by polling on / off; default: auto, §5.5)
          --name, --description (used when initializing)   --ui-dir <dir> (serve a different UI build; tests)
-env: VIBEGRAPH_HOME (default ~/.vibegraph), VIBEGRAPH_PORT, VIBEGRAPH_UI_DIR
+         --allow-origin <origin> (repeatable; also accept requests from this origin, e.g. the Vite dev server)
+env: VIBEGRAPH_HOME (default ~/.vibegraph), VIBEGRAPH_PORT (counts as an explicit port),
+     VIBEGRAPH_PREVIEW_PORT (like --preview-port), VIBEGRAPH_POLL (1/true/yes/on or 0/false/no/off, any
+     case; empty = auto; anything else → usage error; --poll / --no-poll win), VIBEGRAPH_UI_DIR
 ```
+
+*(M2)* Preview port: an explicit `--preview-port` / `VIBEGRAPH_PREVIEW_PORT` equal to the (non-zero) main
+port is a usage error; an explicit one that is busy is a startup error (exit 1, with a `--preview-port`
+hint). Without one, the first free port of main+1 … main+21 is used (the main port's own retry skips an
+explicit preview port), falling back to an ephemeral port when all are busy; with `--port 0` it is
+ephemeral too.
+
+`init`, `list` and `stop` are commands only as the first word; a folder with such a name is `./init`.
+Bare `help` / `version` print help / version instead of creating a project folder of that name (`./help`
+does that). Options are parsed strictly (unknown option → usage error, exit 1).
 
 On successful start it prints (the e2e tests parse the second line):
 
@@ -287,174 +484,478 @@ vibegraph 0.1.0 — project "<name>" at <root>
 vibegraph: listening on http://127.0.0.1:4747/
 vibegraph: agent socket <root>/util/vibegraph.sock
 Start your agent:  cd <root> && claude   then say: "Read AGENTS.md and strictly follow it."
+vibegraph: previews on http://127.0.0.1:4748/preview/
 ```
 
-Exit codes: 0 normal shutdown, 1 usage/startup error, 3 already running for this project (prints
-`vibegraph: already running for <root> at <url> (pid <pid>)`).
+Without a unix socket the third line is `vibegraph: agent socket unavailable — the agent client connects
+over TCP`. `<root>` in the `cd` line is shell-quoted when needed (`cd '/tmp/my project' && claude`).
+*(M2)* A fifth line always follows: `vibegraph: previews on <previewBaseUrl>` (e.g.
+`http://127.0.0.1:4748/preview/`). Informational lines may follow the five (`vibegraph: watching files by
+polling (<why>)`, `vibegraph: initialized a new project (…)`, `vibegraph: UI not built — run "npm run
+build" …`); on stop it prints `vibegraph: stopping (<signal>)…` and `vibegraph: stopped`. The lines are
+printed only once the server is fully started (listening, watcher ready, instance.json and registry
+written).
+
+* `vibegraph init` prints what it created, `vibegraph: created a git repository for it` / `vibegraph:
+  committed <sha7> "vibegraph: initialize project"` when applicable, and `Start it with:  vibegraph <root>`.
+* `vibegraph list` prints `<url>  pid <pid>  <root>` per live instance (or `vibegraph: no running
+  instances`); `--json` prints the instance records.
+* `vibegraph stop` sends `POST /api/shutdown` and waits ≤ 5 s for the process / instance.json to go.
+* **Signals**: the first SIGINT / SIGTERM / SIGHUP (Windows: SIGBREAK instead of SIGHUP) stops gracefully;
+  further signals within 1 s are the same Ctrl+C delivered twice (terminal process group + a forwarding
+  parent such as npm or `scripts/dev.mjs`) and are ignored; a later one forces exit 1. *(M2)* The handlers
+  are installed **before** the first startup line is printed, so a signal sent in response to `listening
+  on <url>` always stops gracefully (exit 0, runtime files removed).
+* `--open` opens the browser: `$BROWSER`, else macOS `open`, Windows `cmd /c start "" <url>` (verbatim
+  arguments), WSL `wslview`, else `cmd.exe /c start <url>` (cmd.exe from PATH or
+  `/mnt/c/Windows/System32/cmd.exe`), else `xdg-open`; detached, failures silent.
+* `bin/vibegraph.js` runs the bundled `dist/server/cli.mjs` when it exists, else the TypeScript sources
+  through tsx (`VIBEGRAPH_FROM_SOURCE=1` forces the sources).
+
+Exit codes: 0 normal shutdown, 1 usage/startup error (also `stop` when nothing is running), 3 already
+running for this project (prints `vibegraph: already running for <root> at <url> (pid <pid>)` on stderr and,
+when `--open` applies, opens the browser at the running instance).
 
 ### 5.2 Instances — one per project, many per machine
 
-* `util/instance.json`: `{pid, root, url, host, port, socket, version, startedAt}`.
+* `util/instance.json`: `{pid, root, url, host, port, previewPort, socket, version, startedAt}`
+  (`previewPort` *(M2)*; `null` in files of older servers).
 * On start: if instance.json exists, its pid is alive and `GET /api/project` on its url answers with the
-  same root → already running (exit 3). Otherwise stale: delete instance.json and the socket file.
+  same root within 1 s → already running (exit 3). Otherwise stale: delete instance.json and the socket file.
+  *(M2)* The probe only ever contacts **this machine** (`isLocalUrl`): `localhost`, loopback / unspecified
+  IP literals (also IPv4-mapped IPv6), addresses of local interfaces, and `os.hostname()` (also
+  `<name>.local`) only when it resolves to local addresses. Other names are never resolved (the DNS query
+  itself would leak); an instance.json naming a remote url (e.g. from a cloned repository) is stale and
+  removed without any request. Consequence: a server started with `--host <other DNS alias>` is not
+  recognized as running.
+  (A live server that does not answer in time counts as stale, so a server **listens first** and writes
+  instance.json afterwards.) Cleanup only ever deletes the two socket paths vibegraph uses for that root,
+  never a path read from the JSON.
+* Starts of one project are serialized by a lock file `<os.tmpdir()>/vibegraph-<sha1(root)[0:12]>.starting.lock`
+  (outside the project, so a commit cannot pick it up): two simultaneous starts yield one server and one exit 3.
+* Ports: 4747, then +1 … +20 on `EADDRINUSE` unless the port is explicit (`--port`, `VIBEGRAPH_PORT`) or 0.
+  URL host: `0.0.0.0` → `127.0.0.1`, `::` → `[::1]`.
 * Socket: `<root>/util/vibegraph.sock`; if that absolute path is longer than 100 bytes, use
-  `<os.tmpdir()>/vibegraph-<sha1(root)[0:12]>.sock`. If listening on the socket fails, continue TCP-only
-  (`socket: null`).
+  `<os.tmpdir()>/vibegraph-<sha1(root)[0:12]>.sock`. The socket is `chmod 0600`. A socket file that answers
+  belongs to someone else, and any listen failure means TCP only (`socket: null`); no socket on Windows (M5).
+* instance.json and the registry entry are written after listening and after the file watcher is ready.
 * Registry: `$VIBEGRAPH_HOME/instances/<sha1(root)[0:16]>.json` (same content). `vibegraph list` prints
   live ones and prunes dead ones.
-* Shutdown (SIGINT/SIGTERM/`POST /api/shutdown`): deliver `shutdown` events to blocked waiters, close
-  HTTP servers, remove instance.json, socket, and registry entry. Must complete within 3 s.
+* Shutdown (SIGINT/SIGTERM/`POST /api/shutdown`): deliver `shutdown` events to blocked waiters, close the
+  watcher, WebSocket and HTTP servers (API, unix socket and preview listener; busy connections forced after
+  1.5 s), remove instance.json and socket
+  (only while instance.json is still ours: same pid and url) and the registry entry. Must complete within
+  3 s, and nothing may keep the process alive afterwards.
 
 ### 5.3 Transport & security
 
 The same Express app is served over TCP (browser, tests) **and** the unix socket (python client). A
 WebSocket server is attached to the TCP server at `/ws`.
 
-* Mutating requests (POST/PUT/DELETE) must have `Content-Type: application/json` → else 415.
-* If an `Origin` header is present it must equal the server's own origin (`http://<host>:<port>` or
-  `http://localhost:<port>` / `http://127.0.0.1:<port>`) → else 403. No CORS headers are ever sent.
-* `Host` header (TCP only) must be `localhost`, `127.0.0.1`, `[::1]` or the configured host (with port) → else 403
-  (DNS-rebinding guard).
-* Request bodies limited to 10 MB. Unknown `/api/*` routes → 404 JSON.
-* Requests carrying header `x-vibegraph-client: agent` mark agent activity (presence `lastSeen`).
+**Preview origin** *(M2)*. Generated apps (and every npm package they bundle) must not be able to call the
+API, so builds are served by a **third listener** of the same process (`src/server/preview.ts`) on the
+same host and its own port (§5.1 `--preview-port`) — a different origin. It serves only `GET`/`HEAD`
+`/preview/<id>/…` and `/preview/latest/…` (§5.4), plus a small HTML index of the builds at `/` and
+`/preview/`; it has no API, UI or WebSocket. Other methods → 405 JSON (`Allow: GET, HEAD`); anything else →
+an HTML 404 page (a missing build or file links to the build's start page or the latest build, all builds
+and vibegraph; other paths link to the latest build and all builds). Every file served from a build carries
+`X-Vibegraph-Build: <id>` (the compile id of the build served — also for `/preview/latest/…`; `latest` only
+when the `build/latest/` folder itself was used); every `GET` / `HEAD` response carries
+`X-Content-Type-Options: nosniff`. The same Host / Origin checks as the API apply (403 bodies are JSON). `ProjectInfo.previewBaseUrl` is `http://<host>:<previewPort>/preview/`
+(`0.0.0.0` → `127.0.0.1` like `url`). All builds of a project share this one origin (they can read each
+other's localStorage); different projects run on different ports.
+
+* Mutating requests (POST/PUT/PATCH/DELETE) must have `Content-Type: application/json` (parameters
+  ignored), even with an empty body → else 415. A bodiless DELETE with that header is fine.
+* If an `Origin` header is present it must be `http://` + `localhost` / `127.0.0.1` / `[::1]` / the
+  configured host **on the server's port**, or equal the request's `Host` header (a same-origin page behind
+  a proxy such as the Vite dev server), or be listed with `--allow-origin` → else 403. `null` / opaque
+  origins are refused. No CORS headers are ever sent.
+* `Host` header (TCP only) must name `localhost`, `127.0.0.1`, `[::1]` or the configured host → else 403
+  (DNS-rebinding guard). Only the hostname is compared, not the port. When bound to all interfaces
+  (`0.0.0.0` / `::`), any IP literal is accepted, never a DNS name. A request counts as a unix-socket
+  request only when the listening server's address is a path (fails closed).
+* *(M2)* **Fetch Metadata**: a browser request made by a page of another origin without CORS (`<img>`,
+  `<script>`, `fetch(…, {mode: 'no-cors'})`: no `Origin` header, `Sec-Fetch-Site: same-site | cross-site`
+  and a `Sec-Fetch-Mode` other than `navigate` / `nested-navigate`) → 403. The preview origin (same host,
+  another port) is *same-site*, so a generated app cannot even fire GETs at the API; links and frames that
+  navigate to the UI still work, and clients without Fetch Metadata (curl, the python client) are
+  unaffected.
+* *(M2)* Every response of the main listener (API, UI, redirects) carries
+  `Cross-Origin-Resource-Policy: same-origin` (the preview listener does not); UI responses also carry
+  `Content-Security-Policy: frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN` (no clickjacking of
+  the UI from a preview or any other page).
+* WebSocket upgrades get the same Host / Origin checks (403) and exist only at `/ws` (else 404). Requests
+  and upgrades from the preview origin fail the Origin check (another port) → 403.
+* Request bodies limited to 10 MB (→ 413). Unknown `/api/*` routes → 404 JSON (`{error, hint}`); other
+  unknown non-UI paths → 404 JSON.
+* Requests carrying header `x-vibegraph-client: agent` mark agent activity (presence `lastSeen`) once the
+  agent introduced itself with `hello` or `wait` (§6.4).
+* Errors are `{error, hint?}` with the status of the failure (400 invalid input, 404 unknown entity, 409
+  wrong state / conflict, 413, 415, 500 internal or git failure).
 
 ### 5.4 HTTP API
 
-All JSON. Names with slashes are passed as query params (`?name=synth/voice`). Invalid names → 400.
-Missing files → 404. See `src/shared/api.ts` for request/response types.
+All JSON. Names with slashes are passed as query params (`?name=synth/voice`); a query parameter may appear
+only once. Invalid names → 400. Missing files → 404. Long-poll seconds (`wait`, `timeout`) are numbers
+clamped to [0, 3600] (non-numbers → 400). See `src/shared/api.ts` for request/response types; shapes the
+contract left open are given here.
 
-| Method & path | Who | Semantics |
+| Method & path | Who | Semantics → response |
 |---|---|---|
 | `GET /api/project` | any | ProjectInfo |
-| `GET /api/state` | UI | full ServerState |
-| `GET /api/all` | UI | vg + every graph + node type (parsed + text + diagnostics) |
-| `GET /api/graphs`, `GET /api/nodes` | any | lists (sorted by name) |
-| `GET/PUT/DELETE /api/graph?name=` | any | read / write (no commit) / delete one graph |
-| `GET/PUT/DELETE /api/node?name=` | any | same for node types |
-| `POST /api/save` | UI | write graphs/nodes/vg given, delete listed, `git add -A`, commit. Default message `Save: <summary>` (e.g. `Save: graphs main, synth/voice; nodes ui/slider`). Nothing changed → `commit: null`. Broadcasts `saved`. |
-| `GET /api/history?limit=` | UI | git log (default 50) |
-| `GET /api/validate[?graph=]` | any | validator + yaml diagnostics from disk |
-| `GET /api/resolved?name=[&compile=]` | agent | `resolveProjectGraph` from disk or from the compile's snapshot |
-| `POST /api/compile` | UI | request a compile (§5.6) |
-| `GET /api/compiles` | any | newest first |
-| `POST /api/compile/cancel` | UI | mark cancelled + queue `cancel` event (if it was queued/running) |
-| `POST /api/compile/start` / `progress` / `done` | agent | compile lifecycle (§5.6) |
-| `POST /api/agent/hello` | agent | presence connected (+name), returns project + instructions |
-| `POST /api/agent/wait` | agent | long-poll next event (§6.2) |
-| `GET /api/agent/events` | any | peek queue |
-| `POST /api/agent/message` | UI | queue a `message` event; also appended to log with source `user` |
-| `POST /api/agent/notify` | agent | toast + notification history |
-| `POST /api/agent/status`, `DELETE /api/agent/status/:key` | agent | upsert / remove status |
-| `POST /api/agent/log` | agent | append to the agent log |
-| `GET/POST/DELETE /api/diagnostics`, `DELETE /api/diagnostics/:id` | agent/UI | errors window entries reported by the agent |
-| `POST /api/dialogs`, `GET /api/dialogs/:id?wait=`, `DELETE /api/dialogs/:id` | agent | dialogs (§6.3) |
-| `POST /api/dialogs/:id/answer` | UI | answer (action must be one of the dialog's actions → else 400; not open → 409) |
-| `POST /api/shutdown` | CLI | graceful stop |
-| `GET /preview/<id>/…` | browser | static files of `agents/compiles/build/<id>/` (`latest` too); `index.html` fallback for directories; 404 page when missing |
-| `GET /` and other non-API paths | browser | the UI (`dist/ui`, SPA fallback to index.html). If no UI build is found, a small HTML page saying “UI not built — run npm run build”. |
+| `GET /api/state` | UI | full ServerState (refreshes the cached HEAD first) |
+| `GET /api/all` | UI | vg + every graph + node type (parsed + text + diagnostics); `.vg` defaults when missing |
+| `GET /api/graphs`, `GET /api/nodes` | any | `{graphs: EntryInfo[]}` / `{nodes: (EntryInfo & {category})[]}` (sorted by name) |
+| `GET/PUT/DELETE /api/graph?name=` | any | read → GraphResponse / write (no commit) → the fresh GraphResponse + `created`, `changed` (`PutGraphResponse`) / delete → `{deleted: files}` (404 when nothing was deleted). Writes and deletes broadcast `files` (§5.5) |
+| `GET/PUT/DELETE /api/node?name=` | any | same for node types (NodeResponse) |
+| `POST /api/save` | UI | delete listed, write graphs/nodes given, merge a (partial) `vg` into `.vg`, commit (§5.5) → SaveResponse. Default message `Save: <summary>` (e.g. `Save: graphs main, synth/voice; nodes ui/slider`). Nothing changed → `commit: null`. Broadcasts `saved`. |
+| `GET /api/history?limit=` | UI | `{commits}` — git log (default 50, at most 1000) |
+| `GET /api/validate[?graph=]` | any | `{diagnostics}` — yaml + server + validator diagnostics from disk; with `graph` narrowed to that graph's closure (§5.6); invalid graph name → 400, unknown → 404 |
+| `GET /api/resolved?name=[&compile=]` | agent | `resolveProjectGraph` from disk or from the compile's snapshot (404 when the graph or snapshot is missing) |
+| `POST /api/compile` | UI | request a compile (§5.6; `graph` missing, `null`, `""` or blank → the main graph) → `{compile}` at once — *(M2 addendum)* while the previous compile's app is being copied into it the record carries `preparingFrom`, and the agent's `compile` event follows when the copy has ended |
+| `GET /api/compiles` | any | `{compiles}` newest first |
+| `POST /api/compile/cancel` | UI | `{id}` → `{compile, cancelled}` (§5.6) |
+| `DELETE /api/compiles/<id>` | UI | *(M2 addendum)* delete a finished compile (§5.6 “Deleting compiles”): `agents/compiles/<id>/`, `agents/compiles/build/<id>/` and its record → `{deleted, removed}` (`CompileDeleteResponse`; `removed` = the project-relative folders that existed); the compile's server / agent diagnostics are cleared; broadcasts `state`. Unknown or malformed id → 404. 409 with a hint for: a queued (also preparing), running or finishing compile; the build served as `latest`; a compile whose app is being copied into a new compile, or that a compile request in flight has just chosen as `previous`; the `previous` of a queued or running compile (its agent compares against it); a compile already being deleted |
+| `POST /api/compile/start` / `progress` / `done` | agent | compile lifecycle (§5.6) → `{compile}` |
+| `POST /api/agent/hello` | agent | presence connected (+name) → `{project, instructions, pendingEvents}` |
+| `POST /api/agent/wait` | agent | long-poll next event (§6.2), `{timeout}` seconds (default 540) → AgentEvent |
+| `GET /api/agent/events` | any | `{events}` — peek queue |
+| `POST /api/agent/message` | UI | `{text, context?}` → queue a `message` event; also appended to log with source `user` → `{event}` |
+| `POST /api/agent/notify` | agent | toast + notification history → `{notification}` |
+| `POST /api/agent/status`, `DELETE /api/agent/status/:key` | agent | upsert → `{status}` / remove → `{removed}` (200 also for an unknown key) |
+| `POST /api/agent/log` | agent | append to the agent log → `{entry}` |
+| `GET/POST/DELETE /api/diagnostics`, `DELETE /api/diagnostics/:id` | agent/UI | errors window entries reported by the agent: list / add → `{diagnostics}`; `DELETE [?compileId=]` → `{removed: n, diagnostics: remaining}`; dismiss one → `{removed}` (200 also for an unknown id) |
+| `GET /api/dialogs` | any | `{dialogs}` — the open dialogs |
+| `POST /api/dialogs`, `GET /api/dialogs/:id?wait=`, `DELETE /api/dialogs/:id` | agent | dialogs (§6.3) → `{dialog}` |
+| `POST /api/dialogs/:id/answer` | UI | answer → `{dialog}` (action must be one of the dialog's actions → else 400; not open → 409; unknown → 404) |
+| `POST /api/shutdown` | CLI | graceful stop → `{ok: true}` |
+| `GET /preview/<id>/…` | browser | *preview origin* (§5.3): static files of `agents/compiles/build/<id>/`; `index.html` for directories; `/preview/<id>` redirects to the slash form; dotfiles hidden; `Cache-Control: no-cache`; traversal-safe; an HTML 404 page for an invalid id or a missing build / file. `latest` serves `build/<id>/` of the compile that succeeded **last** (by `finishedAt`, ties → the later id) directly, so it never 404s while `build/latest/` is being replaced; the `build/latest/` folder only when no such record or folder exists. *API origin*: `GET`/`HEAD /preview*` → 302 to the same path and query on the preview origin, keeping the host name the browser used (a UI opened as `localhost` or by a LAN address is not sent to 127.0.0.1); other methods → JSON 404 |
+| `GET /` and other non-API paths | browser | the UI (`dist/ui`, SPA fallback to index.html for one-segment paths **without** a file extension — a missing `/assets/x.js` stays 404; a deeper extensionless path such as `/a/b` → 302 `/` keeping the query, because the UI loads its assets relative to the page; `/api`, `/preview`, `/ws` never fall back). If no UI build is found, a small HTML page (status 200) saying “UI not built — run npm run build”, at any such path. |
 
-Every state change (statuses, diagnostics, dialogs, compiles, presence, notifications, log, queue size,
-head) broadcasts `{type:'state', state}` over `/ws` (coalesced: at most one broadcast per 50 ms).
-New notifications additionally broadcast `{type:'notification'}`; compile record changes broadcast
-`{type:'compile'}`; a new client receives `{type:'state'}` immediately on connect.
+`PUT /api/graph` / `PUT /api/node` take `{graph}` / `{nodeType}` (an object, coerced and written
+canonically) or `{text}` (raw YAML written verbatim; text wins when both are sent). Raw text is rejected
+(400 naming the code and line) only when its parse diagnostics contain an **error**; warnings do not block.
+Identical content is not rewritten. A folder occupying the file path → 409.
+
+*(M2)* **Case-only name collisions → 409.** Creating a graph or node type (by `PUT` or in a save) whose
+name — or one of its folders — differs only in letter case from an existing one of the same kind
+(`Synth/x` next to `synth/voice`, `Main` next to `main`) is refused with 409 and a hint naming the existing
+spelling: such names are the same file on macOS / Windows. Graphs and node types are separate namespaces;
+names deleted in the same save do not count, so a case-only rename (delete `Main` + write `main` in one
+save) works; two new names in one request that differ only in case also collide. The check and the write
+are atomic: `PUT` / `DELETE` of graphs and node types run under the store's save lock (an agent's `PUT`
+waits while a save's git commit runs). The UI refuses the same names earlier (§7.2).
+
+*(M2)* Responses the contract left open are typed additively in `src/shared/api.ts` (`PutGraphResponse`,
+`PutNodeResponse`, `DeleteEntityResponse`, `CompileCancelResponse`, `CompileDeleteResponse`, `AgentMessageResponse`, `LogResponse`,
+`StatusDeleteResponse`, `DiagnosticsClearResponse`, `DiagnosticDismissResponse`, `DialogListResponse`,
+`ShutdownResponse`); `http.ts` checks its responses against them with `satisfies`.
+
+Agent diagnostics (`POST /api/diagnostics {diagnostics: DiagnosticInput[]}`): all inputs are validated
+first (400, nothing added); defaults `code: agent-report`, `severity: error`; ids `agent:<12 hex>`; a port
+given by name gets its index from the graph on disk, `port.index = -1` meaning unknown (graph, node or port
+not found — use `port.name`); at most 1000 kept.
+
+WebSocket `/ws` (server → UI only; client messages are ignored): every state change (statuses,
+diagnostics, dialogs, compiles, presence, notifications, log, queue size, head) broadcasts
+`{type:'state', state}` (coalesced: at most one broadcast per 50 ms, the state built at send time). New
+notifications additionally broadcast `{type:'notification'}`; compile record changes broadcast
+`{type:'compile'}`; saves broadcast `{type:'saved', commit, message}`; file changes broadcast
+`{type:'files', changes}` (§5.5); a new client receives `{type:'state'}` immediately on connect. A deleted
+compile disappears with the next `{type:'state'}` (there is no removal message). Clients that miss a
+heartbeat ping (every 30 s) are dropped.
 
 ### 5.5 Files, watching, saving
 
-* The server owns reads/writes of `graphs/`, `nodes/`, `.vg`; writes are atomic (write temp + rename).
-* chokidar watches `graphs/`, `nodes/`, `.vg` (ignore dotfiles other than `.vg`, ignore temp files) and
-  broadcasts `{type:'files', changes}` (debounced 100 ms). **Echo suppression**: changes caused by the
-  server's own writes (same content hash as last written within 2 s) are not broadcast.
-* Save = write + delete + `git add -A` + `git commit -m <message>` (with `-c user.name=vibegraph
-  -c user.email=vibegraph@localhost` only when no identity is configured). Git missing → startup error
-  with a clear message.
+* The server owns reads/writes of `graphs/`, `nodes/`, `.vg`; writes are atomic (write temp + rename; temp
+  names use at most 40 characters of the file name) and never escape the project.
+* chokidar watches the project root filtered to `graphs/**`, `nodes/**` and `.vg` (so the folders may be
+  deleted, re-created or not exist yet; dotfiles other than `.vg`, temp files, other extensions and invalid
+  names are ignored) and broadcasts `{type:'files', changes}` (coalesced within 100 ms of the first change:
+  add+change → add, add+unlink → dropped, unlink+add/change → change). On Linux a project on a network /
+  VM file system (`9p` e.g. WSL2 `/mnt/c`, `drvfs`, `nfs`, `cifs`, `smb`, `sshfs`, `vboxsf`, `prl_fs`) is
+  **polled**, because native events never arrive for edits made on the other side. *(M2)* `--poll` /
+  `--no-poll` / `VIBEGRAPH_POLL` force polling on or off (auto-detection reads `/proc/mounts`, Linux only);
+  when polling, the CLI prints why (`vibegraph: watching files by polling (<why>)`).
+* **Echo suppression**: watcher events caused by the server's own writes are not broadcast. *(M2)* Every
+  own write (or delete) of a path within the last 2 s counts (at most 16 per path), so a read that lands
+  between two quick server writes (PUT → PUT → DELETE) is no phantom change. A suppressed echo is re-read
+  once after 80 ms, and that re-check (and the delete check) compares with the server's **latest** own
+  write only (`isLatestOwnWrite`), so a real external revert to earlier content, or an external delete
+  right after the server re-created a file, is still reported. Own writes are recorded before the file
+  changes; a re-check that fires while one is in flight waits for it (`isWriting`), and one whose read
+  overlapped an own write reads again (`ownWriteVersion`), so an in-progress or just-landed server write
+  is never reported as a change. Writes through the API (`PUT`/`DELETE` `/api/graph|node`, e.g. by the
+  agent, over TCP or the socket) broadcast exactly one `files` message each themselves; a save broadcasts
+  `saved` instead.
+* Listing: files are found recursively; a path that is not a valid name → `invalid-file-name` (ignored);
+  `x.yml` + `x.yaml` → `duplicate-file` (the non-preferred one ignored); a missing `.vg` → `missing-vg`;
+  unreadable files → `read-error` (codes in Appendix A.3).
+* **Save** (`POST /api/save`): the whole request is checked first (names, shapes, no folder in the way of a
+  written file, case-only collisions §5.4) → 400 / 409 with nothing written. Then deletes (a name that is
+  both written and deleted is kept, with its extension) **before** writes — so a case-only rename cannot
+  delete the file it just wrote on a case-insensitive disk — then writes of changed files only, `.vg`, and
+  the commit. *(M2)* `vg` may be partial (`SaveRequest.vg: Partial<VgFile>`): the given fields are merged
+  into the existing `.vg` (a field set to `undefined` counts as not given, `null` clears it, a given
+  `extra` replaces the file's), unknown keys are kept. Saves are serialized, so
+  each commit holds exactly its own files. An empty request `{}` is valid (it commits pending changes on
+  disk, e.g. agent edits; message `Save`). The default message lists `graphs …; nodes …; deleted graphs …;
+  deleted nodes …; project settings` (each list capped at 8 names, `(+N more)`). `written` / `deleted` list
+  only real changes. A git failure → 500 after the files were written.
+* **Git** (`execFile`, never a shell; 60 s timeout per call): `git add -A -- .`, commit only when something
+  is staged. The pathspec `-- .` limits `add` to the project folder always, and `commit` / `log` too when the
+  project is **nested** in a larger repository (a nested project never commits what the user staged
+  elsewhere). At the repository's top level `commit` / `log` run without a pathspec, so a save also
+  concludes an in-progress merge and history shows every commit. `-c user.name=vibegraph` /
+  `-c user.email=vibegraph@localhost` are added only for the missing half of the identity (an `EMAIL`
+  environment variable counts as configured). Hooks and signing settings are respected (a failure → 500).
+  *(M2)* Files the store deleted since its last successful commit (by saves or direct `DELETE`s) are first
+  dropped from the index (`git rm --cached --ignore-unmatch`), so a case-only rename is recorded under
+  `core.ignorecase` (the macOS / Windows default), where `git add -A` alone would skip the new spelling
+  as already tracked. (The list lives in memory; it does not survive a restart.)
+  Commits are serialized per project and retried (~4 s) while another process holds `.git/index.lock`.
+  Git missing → startup error with a clear message.
 
 ### 5.6 Compile pipeline (server side)
 
 `POST /api/compile {graph?}`:
-1. graph defaults to `.vg` main; unknown graph → 400.
-2. `id` = local time `YYYYMMDD-HHMMSS` (+`-2`, `-3`… if the folder exists).
-3. Snapshot: copy `.vg`, `graphs/`, `nodes/` into `agents/compiles/<id>/input/` (the compile input, same
-   timestamp as the other folders).
-4. Record `agents/compiles/<id>/compile.json` (CompileRecord, state `queued`, `commit` = HEAD sha).
+1. graph defaults to `.vg` main (also for `null`, `""` or a blank string); unknown or invalid graph → 400
+   (the hint lists the graphs); no graph and no `.vg` → 400.
+2. `id` = local time `YYYYMMDD-HHMMSS` (+`-2`, `-3`… if the folder exists; unique under concurrent
+   requests via an exclusive `mkdir`).
+3. Snapshot: copy `.vg`, `graphs/`, `nodes/` (without dotfiles / temp files) into
+   `agents/compiles/<id>/input/` (the compile input, same timestamp as the other folders).
+4. Record `agents/compiles/<id>/compile.json` (CompileRecord, state `queued`, `commit` = HEAD sha or null).
 5. Validate the snapshot; queue a `compile` event (CompileEvent) with `paths`, diagnostics, `previous`
-   (latest succeeded compile id) and `previewUrl` (`/preview/<id>/`), and explicit `instructions` (§6.2).
-6. Status `compile` = busy “Waiting for agent…” until started.
+   *(M2 addendum: the succeeded compile of the same graph that finished last, else the succeeded compile
+   of any graph that finished last — the build `/preview/latest/` serves; “last” means by `finishedAt`,
+   ties → the build in `build/latest`, else the newer id)*, `seededFrom` (below) and `previewUrl`
+   (`/preview/<id>/`, a path on the preview origin — resolve it with `new URL(previewUrl, project.previewBaseUrl)`), and explicit
+   `instructions` (§6.2), which give the absolute preview URLs on the preview origin.
+   The diagnostics are **narrowed** to the compiled graph's closure: the graph, the graphs it calls through
+   subgraph nodes (transitively), the node types they use, and project-level ones.
+   *(M2 addendum)* When `agents/compiles/<previous>/app/` exists, that app is first copied into the new
+   compile's `app/` and the event is queued only when the copy has ended (“Seeded compile folders” below).
+6. When no agent is connected, a warning notification tells the user to start one
+   (`cd <root> && claude`, then “Read AGENTS.md and strictly follow it.”).
 
-Agent lifecycle: `compile/start` → `running` (+ `startedAt`), status `compile` busy “Compiling <graph>…”;
-`compile/progress` → progress text/value (status mirrors it); `compile/done {status}`:
-* `succeeded` requires `agents/compiles/build/<id>/index.html` (else 400 with a hint). The server replaces
-  `agents/compiles/build/latest/` with a copy of `build/<id>/`, sets `previewUrl`, notification
-  “Build <id> ready” (success), removes the `compile` status.
-* `failed` → state failed, error notification with the summary.
-* Done on a `cancelled` compile → 200, state stays cancelled.
+State machine (unknown / malformed id → 404; a transition not listed → 409 with a hint):
+
+| call | from | result |
+|---|---|---|
+| `compile/start` | queued (running: no-op) | running + `startedAt` |
+| `compile/progress {text, progress?}` | queued / running | running (a queued compile starts); `progress` clamped to [0, 1], non-number → 400 |
+| `compile/done {status: succeeded}` | queued / running | requires `agents/compiles/build/<id>/index.html` (else 400 with a hint); `build/latest/` is replaced by a copy of `build/<id>/`; `previewUrl` set |
+| `compile/done {status: failed}` | queued / running | failed |
+| `compile/done` | cancelled | 200, state stays cancelled |
+| `compile/done` with the same status | succeeded / failed | no-op (idempotent retry, no second notification); another status → 409 |
+| `compile/start` / `progress` | cancelled / finished | 409 (“compile <id> was cancelled”, with a hint to run `tools/cmd/vibegraph-client wait` / “already finished”) |
+| `compile/cancel` | queued / running | cancelled (`cancelled: true`); otherwise `cancelled: false` and nothing is queued |
+
+* **Cancel** queues a `cancel` event, and when the compile's `compile` event has not been delivered yet it
+  is **withdrawn** from the queue (the agent never sees a compile that was cancelled while queued).
+* While `done(succeeded)` copies the build into `build/latest` the compile is *finishing*: a cancel returns
+  `cancelled: false` (a cancelled compile never ends up in `latest`), and a concurrent `done` waits and is
+  judged against the final state. A failed copy leaves the compile running.
+* The **`compile` status** (key `compile`) is derived after every compile route, and when a preparation
+  ends, from the oldest active compile: running → its progress text (or `Compiling <graph>…`) with its
+  progress value; else one being prepared → `Preparing <id> from <previous>…`; only queued → `Waiting for
+  agent…`; none → removed (also after a failure).
+* Notifications: success titled `Compiled <graph>` with `Build <id> ready[ — summary]`; failure titled
+  `Compile of <graph> failed` with `Build <id> failed[: summary]` (so the agent does not notify again).
+
+**Seeded compile folders** *(M2 addendum, implemented: `src/server/seedCopy.ts`, `CompileManager` in
+`src/server/compiles.ts`, `http.ts`)*. A new compile starts from the previous compile's app instead of from
+nothing, so the agent only touches what changed, and dependencies and caches are not reinstalled or rebuilt.
+
+* **Seed source.** `previous` is the succeeded compile of the **same graph** that finished last, else the
+  succeeded compile of any graph that finished last (`latestBuild()`, what `/preview/latest/` serves).
+  “Last” means *finished* last (`finishedAt`; ties → the build in `build/latest`, else the newer id) —
+  M1's `previous` was the newest *request*; `previous` and `/preview/latest/` now mean the same “latest”.
+  A compile that is being deleted is never chosen. The seed is `agents/compiles/<previous>/app/` when it
+  is a real folder (a symlink is not followed). There is no fallback to an older compile when that folder
+  is missing: then nothing is seeded (the event still names `previous`).
+* **Copy** (`copySeed`), between the snapshot (step 3) and queueing the event (step 5), into
+  `agents/compiles/<id>/app/`, which must not exist yet:
+  * copied: sources, config, lockfiles, `app/node_modules/` verbatim (incl. `.vite`) and `*.tsbuildinfo`;
+  * not copied: `dist` at the top of the app (folder, file or symlink — a symlink could point the new
+    compile at the old compile's build), and — outside `node_modules/` — `*.log` and temp files (`*.tmp`,
+    `*~`, editor swap / lock files);
+  * files are cloned with `COPYFILE_FICLONE` (copy-on-write on btrfs, XFS, APFS, ReFS; a normal copy
+    elsewhere), never hard-linked (the new compile can never change the old one), and keep their
+    permission bits;
+  * symlinks are recreated as symlinks and never followed (a link out of the app, a dangling link or a
+    cycle is copied as the link itself); an absolute target inside the seed is rebased into the copy;
+  * FIFOs, sockets and devices are skipped;
+  * at most 8 file operations run at once, and the copy is fully asynchronous: API calls are served while
+    it runs, and memory and event-loop turns stay bounded for any tree size (100k files in one folder
+    included).
+* **Asynchronous.** `POST /api/compile` answers at once (state `queued`, `preparingFrom: <previous>`). The
+  copy runs in the background under the `compile` status “Preparing <id> from <previous>…”. When it ends,
+  `preparingFrom` is removed and `seededFrom` is set, and only then is the `compile` event queued. Events
+  keep request order: a compile requested behind a preparing one is queued after it. While preparing,
+  `compile/start` / `progress` / `done` → 409 “still being prepared” (hint: wait for the event).
+* **Cancel while preparing** stops the copy between files, removes the partial `app/` before the response,
+  and queues no `compile` event (a `cancel` event is queued, as for any queued compile).
+* **Copy failure** (e.g. a full disk) removes the partial `app/`, adds a `seed-copy-failed` warning
+  (Appendix A.3) to the Problems list and to the event's `diagnostics`, logs it, and queues the event
+  unseeded (the agent copies the template).
+* **Shutdown during a copy** stops it within the §5.2 3 s budget: only in-flight file operations are
+  awaited, and a request that reaches the copy after shutdown began copies nothing. The record stays
+  `queued` + `preparingFrom`; the next start marks it `failed` “interrupted (server restarted)”, drops
+  `preparingFrom` and removes its partial `app/` (see Records below).
+* **Contract** (additive): `CompileEvent.seededFrom` and `CompileRecord.seededFrom` (the id the app was
+  copied from; always equal to `previous` when present), `CompileRecord.preparingFrom` (during the copy;
+  there is no new `CompileState`). The event's instructions say the app is pre-seeded and must be updated
+  in place (§6.2).
+* **Agent side** (process/compile.md Steps 6–7, AGENTS.md; §8): with `seededFrom`, `app/` already holds
+  the previous app — no template copy. The agent diffs the inputs as before and keeps reusable modules in
+  place, rewriting the changed ones. It deletes the modules and wiring files of nodes and graphs that no
+  longer exist with a documented `node -e` one-liner fed by
+  `tools/cmd/vibegraph-client graph <graph> --resolved --compile <id>`, compares `VG_RUNTIME_VERSION` of the
+  template and the app with `grep -h`, and only when they differ re-copies `tsconfig.json`, `main.ts`,
+  `vg-runtime.ts` and `vite-env.d.ts`. `plan.md` is written fresh (it lives outside `app/` and is never
+  copied). Without `seededFrom` the agent copies the template as before. Every command is run verbatim by
+  `templates/compile-procedure.test.ts`, on an app seeded by the real `copySeed`.
+* **Deleting compiles.** Every compile keeps a full `app/`, so compiles can be deleted: `DELETE
+  /api/compiles/<id>` (§5.4) and the Compiles panel's **Delete compile** / **Delete old compiles…** (§7.5).
+  The folders are renamed aside first (`.deleted-*`; the record disappears at once, `'removed'` → a `state`
+  broadcast), then removed. While a delete runs, `compile/start` / `progress` / `done` of that compile →
+  409 “being deleted” and a cancel returns `cancelled: false`. Removing the folders never fails the delete
+  and never follows symlinks: what cannot be removed yet (EACCES, EBUSY) goes at the next start, and a
+  leftover never stops the server from starting. A delete that finds a folder in use (the rename fails)
+  → 409 and nothing is deleted.
+* **Deviations from the plan**: “latest” changed meaning for `previous` (finished last, above); besides the
+  planned cases, the server also refuses to delete a compile being copied or claimed as a seed and the
+  `previous` of an active compile; the bulk-delete confirmation lists the compiles but not the disk space
+  they free (that would need walking every `node_modules`).
+* **Tests**: `seedCopy.test.ts` (contents, exclusions, symlinks, unicode / space / odd names, cycles,
+  special files, EACCES / ENOSPC, abort, seeded random trees, a 20k-entry event-loop budget),
+  `compiles.test.ts` (seed choice, preparing, cancel, failure, order, close + restart, remove rules and
+  races, trash cleanup), `http.test.ts`, `server.test.ts` (shutdown during a copy, restart recovery, delete
+  broadcast), `instructions.test.ts`, `templates/compile-procedure.test.ts`, the Compiles panel unit tests,
+  `e2e/compile-loop.spec.ts` (the next compile is seeded before its event) and `e2e/compiles.spec.ts`
+  (Delete compile, Delete old compiles…).
+
 Records persist in `compile.json`; the list is reloaded from disk at startup (stale queued/running ones
-from a previous run are marked `failed` with summary “interrupted (server restarted)”).
+from a previous run are marked `failed` with summary “interrupted (server restarted)”). Such an
+interrupted compile behaves like a running one: an agent that kept working may still progress and
+finish it. *(M2 addendum)* A record still carrying `preparingFrom` (its seed copy was interrupted) is marked
+the same way, and its partial `app/` is removed at load; `.deleted-*` leftovers of interrupted deletes are
+removed too (a failure to remove them is ignored).
 
 ## 6. Agent protocol & python client
 
 ### 6.1 Client — `tools/cmd/vibegraph-client` (python3 ≥ 3.8, stdlib only)
 
 Finds the project root: `--root` flag, `VIBEGRAPH_ROOT` env, the script's own location (`tools/cmd/../..`
-containing `.vg`), then walking up from cwd. Reads `util/instance.json`; connects over the unix socket
-when available, else TCP. Sends `x-vibegraph-client: agent` and JSON bodies. Prints **pretty JSON** to
-stdout. Errors: JSON `{"error", "hint"}` on stderr.
+containing `.vg`), then walking up from cwd. An explicit root (`--root`, `VIBEGRAPH_ROOT`) must contain
+`.vg` itself (no walk-up); no project found → exit 1. Reads `util/instance.json` and trusts it only when its
+`root` names this project (`os.path.samefile`) — a copied or committed instance.json of another project is
+ignored (exit 3 with the reason). Connects over the unix socket when available (the one in instance.json,
+then `util/vibegraph.sock`), else TCP — and TCP only to this machine (localhost, loopback or a local
+interface address). Sends `x-vibegraph-client: agent` and JSON bodies (bodiless DELETEs still send
+`Content-Type: application/json`; bodies over 10 MB are refused before sending). Prints **pretty JSON**
+to stdout. Errors: JSON `{"error", "hint"}` on stderr (plus `status` for HTTP failures; unexpected client
+failures too, as `vibegraph-client internal error: …`).
 
 Exit codes: 0 ok · 1 usage error · 2 request failed (4xx/5xx, message printed) · 3 vibegraph not running
-(hint: “Ask the user to start vibegraph: vibegraph <root>”).
+(hint: “vibegraph is not running for <root>. Ask the user to start it: vibegraph <root>”, root
+shell-quoted) · 130 interrupted (Ctrl+C). A request timeout exits 2; a dropped connection exits 3.
+
+<!-- parsed by client/tests/test_spec.py and templates/seed.test.ts: every backticked form in the first column is a client command; keep one table -->
 
 | command | endpoint | notes |
 |---|---|---|
 | `hello [--name N]` | POST /api/agent/hello | prints project + instructions |
 | `wait [--timeout S]` | POST /api/agent/wait | default 540 s; socket timeout = S+30; prints the event |
-| `ask QUESTION [--title T] [--choice C]… [--input/--no-input] [--timeout S]` | POST /api/dialogs (wait=S, default 540) | no choices → text input + "Submit"; choices → buttons (+input if `--input`). Prints `{"status":"answered","action","text"}` or `{"status":"pending","dialogId"}` (answer then arrives via `wait` as an `answer` event) |
-| `dialog --title T (--markdown M \| --file F) [--action A]… [--input] [--no-wait] [--timeout S]` | POST /api/dialogs | default action "OK"; `--no-wait` returns immediately with the dialog id |
-| `dialog-wait ID [--timeout S]` | GET /api/dialogs/:id?wait= | |
+| `ask QUESTION [--title T] [--choice C]… [--input/--no-input] [--timeout S]` | POST /api/dialogs (wait=S, default 540) | no choices → text input + "Submit" (`--no-input` → a single "OK"); choices → buttons (+input if `--input`). Prints `{"status":"answered","action","text","dialogId"}`, `{"status":"cancelled","dialogId"}` (the user or agent cancelled the dialog) or `{"status":"pending","dialogId"}` (answer then arrives via `wait` as an `answer` event). Default title "Question from the agent" |
+| `dialog --title T (--markdown M \| --file F) [--action A]… [--input] [--no-wait] [--timeout S]` | POST /api/dialogs | default action "OK"; `--no-wait` returns immediately with the dialog id; prints the server's `{dialog}`; `--file -` reads stdin |
+| `dialog-wait ID [--timeout S]` | GET /api/dialogs/:id?wait= | prints `{dialog}` |
 | `dialog-cancel ID` | DELETE /api/dialogs/:id | |
 | `notify MESSAGE [--level info\|success\|warning\|error] [--title T]` | POST /api/agent/notify | |
-| `status KEY TEXT [--state idle\|busy\|done\|error] [--progress P]` · `status KEY --clear` | POST/DELETE /api/agent/status | |
-| `error MESSAGE [--severity error\|warning\|info] [--code C] [--graph G] [--node N] [--port P] [--side input\|output] [--node-type T] [--file F] [--line L] [--compile ID]` | POST /api/diagnostics | |
+| `status KEY TEXT [--state idle\|busy\|done\|error] [--progress P]` · `status KEY --clear` | POST/DELETE /api/agent/status | the server owns the key `compile` (use `compile progress`) |
+| `error MESSAGE [--severity error\|warning\|info] [--code C] [--graph G] [--node N] [--port P] [--side input\|output] [--node-type T] [--file F] [--line L] [--compile ID]` | POST /api/diagnostics | `--port #N` = index N; `--side` defaults to input and is ignored without `--port` |
 | `errors list` · `errors clear [--compile ID]` | GET/DELETE /api/diagnostics | |
 | `log TEXT [--level debug\|info\|warning\|error]` | POST /api/agent/log | |
 | `compile start ID` · `compile progress ID TEXT [--progress P]` · `compile done ID [--failed] [--summary S]` · `compile list` | /api/compile/* | |
 | `info` / `project` | GET /api/project | |
 | `graphs` · `nodes` | GET /api/graphs, /api/nodes | |
-| `graph NAME [--resolved] [--compile ID]` | GET /api/graph or /api/resolved | |
+| `graph NAME [--resolved] [--compile ID]` | GET /api/graph or /api/resolved | `--compile` implies `--resolved` |
 | `node NAME` | GET /api/node | |
 | `validate [--graph G]` | GET /api/validate | |
 | `events` | GET /api/agent/events | |
-| `ping` | GET /api/project | prints `{"ok":true,"url"}` |
+| `ping [--wait S]` | GET /api/project | prints `{"ok":true,"url","root","via"}` (`via`: `unix` or `tcp`). `--wait S` retries (pauses 0.2 s doubling to 1 s) until vibegraph answers or S seconds pass, adds `"waited"` (seconds); not running / a request timeout is retried, an HTTP error exits 2 at once; at the deadline exit 3 naming the last reason. AGENTS.md uses `ping --wait 540` instead of sleeping |
+
+Client rules beyond the table: `--root` works before or after the command; `errors` and `compile` need a
+subcommand; free-text positionals (QUESTION, MESSAGE, TEXT) may be several words (joined with spaces) and
+must not be blank; `--timeout` must be finite and ≥ 0 and is capped at 3600 (the server's limit);
+`--progress` must be in 0..1, `--line` ≥ 1, ids / keys / names / choices / titles non-empty (an empty
+`--compile ""` is a usage error, never “all compiles”); command-line bytes that are not UTF-8 are sent with
+U+FFFD; `--version` prints the client version. The agent-facing reference is
+`templates/project/tools/doc/vibegraph-client.md` (seeded as `tools/doc/vibegraph-client.md`).
 
 ### 6.2 Events delivered by `wait`
 
 `wait` blocks until an event is queued, then returns (and removes) the oldest one. Events are delivered
 exactly once to a live waiter: if the waiting HTTP connection closes before delivery (e.g. the agent's
-shell killed the client), the waiter is dropped and the event stays queued. Multiple concurrent waiters
-are served FIFO. On timeout → `{type:'timeout'}`. On shutdown → `{type:'shutdown'}`.
+shell killed the client), the waiter is dropped and the event stays queued (an event resolved into a
+connection that just died is put back at the front). Multiple concurrent waiters are served FIFO. On
+timeout → `{type:'timeout'}`. On shutdown → `{type:'shutdown'}`. The server's wait defaults to 540 s and
+is clamped to [0, 3600]; `timeout: 0` answers `timeout` at once when nothing is queued.
 
 `save` is **not** an agent event: saving is handled by the server (git commit) without the agent.
 
+<!-- parsed by templates/seed.test.ts: exactly one row per event type -->
+
 | type | produced by | instructions (gist) |
 |---|---|---|
-| `compile` | UI Compile | run `compile start`, follow `process/compile.md` with the given paths, report problems with `error --compile`, finish with `compile done`, then `wait` again |
+| `compile` | UI Compile | follow `process/compile.md` (which starts with `compile start`) with the given paths, report problems with `error --compile`, finish with `compile done`, then `wait` again. The text lists the snapshot's validator problems (at most 30 lines; the full list is the event's `diagnostics`), the reuse hint (`previous`) — or, with `seededFrom`, that `app/` is pre-seeded and is updated in place — and the absolute preview URL |
 | `message` | UI Agent panel | the user's instruction (with optional graph/node context): do it (editing graphs/nodes YAML is allowed when asked — the UI reloads), reply with `notify`/`dialog`, then `wait` again |
 | `answer` | user answered a dialog after the agent's blocking call timed out | continue the task that needed the answer, then `wait` again |
-| `cancel` | UI cancel | stop working on that compile immediately (already marked cancelled), then `wait` again |
+| `cancel` | UI cancel | stop working on that compile immediately (already marked cancelled; a still-queued `compile` event was withdrawn), then `wait` again |
 | `timeout` | nothing happened | call `wait` again immediately |
 | `shutdown` | server stopping | stop the loop; tell the user in the terminal that vibegraph stopped |
 
-Every event's `instructions` is complete, imperative prose naming the exact commands and paths.
+Every event's `instructions` is complete, imperative prose naming the exact commands
+(`tools/cmd/vibegraph-client …`) and paths. The compile text names no module file extension: the app's
+language and layout are defined by `process/compile.md` alone. *(M2)* Its step 7 tells the agent to
+type-check before building (`node agents/compiles/node_modules/typescript/bin/tsc --noEmit -p <paths.app>`,
+fix every error until it prints nothing — the same command as compile.md Step 8), then build. `hello` returns `{project, instructions,
+pendingEvents}`, where the instructions summarize the loop and anything already pending.
+
+*(M2 addendum)* `compile` event fields: `compileId`, `graph`, `paths`, `diagnostics` (may include a
+`seed-copy-failed` warning), `previous?` (§5.6: the same graph first, finished last), `seededFrom?`
+(present when `paths.app` already holds a copy of that compile's app; always equal to `previous`) and
+`previewUrl`. A seeded compile's event is queued only after the copy has ended. With `seededFrom`, the
+instructions' step 5 says the app is pre-seeded — do not copy the template, keep unchanged modules in
+place, rewrite the changed ones, delete stale ones with Step 7's command, re-copy the template files only
+when `VG_RUNTIME_VERSION` differs, write `plan.md` fresh — and step 6 says “Update the Vite app”.
 
 ### 6.3 Dialogs
 
-`POST /api/dialogs {title, markdown, actions?, input?, wait?}` creates an open dialog (source agent) and
-broadcasts. With `wait > 0` the request blocks until answered/cancelled or timeout and returns the dialog.
-When the user answers: if any request is blocked on that dialog (POST wait or GET ?wait) it receives it;
-otherwise an `answer` event is queued. Dialogs stay open until answered or cancelled.
+`POST /api/dialogs {title, markdown?, actions?, input?, wait?}` creates an open dialog (source agent) and
+broadcasts. `markdown` defaults to `""`, `actions` to `["OK"]` (non-empty strings, duplicates removed),
+`input` is `null` or `{placeholder?, multiline?, default?}`. With `wait > 0` the request blocks until
+answered/cancelled or timeout and returns the dialog. When the user answers: if any request is blocked on
+that dialog (POST wait or GET ?wait) it receives it; otherwise an `answer` event is queued. Dialogs stay
+open until answered or cancelled. Cancelling (`DELETE`) releases blocked requests, queues nothing and is
+a no-op on closed dialogs. The last 200 closed dialogs stay readable via `GET /api/dialogs/:id`.
 
 ### 6.4 Presence
 
 `connected` = an agent request within the last 90 s **or** a wait in progress. `waiting` = at least one
-wait in progress. Presence is re-evaluated every 10 s and on every agent request; changes broadcast.
+wait in progress. The end of a wait counts as activity (no flicker between two waits). Only an agent that
+introduced itself counts: agent requests count as activity after the first `hello` **or** `wait` of this
+server run (a `wait` stands in for `hello`, e.g. an agent resuming its loop after a restart); before that
+they change nothing (a user's stray `ping` or `graphs` in a terminal does not show an agent as working). Once
+greeted, agent requests keep counting for the rest of the server run (a stray `ping` after the agent left
+shows it connected for 90 s). Presence is
+re-evaluated every 10 s and on every agent request; changes broadcast (a request that only refreshes
+`lastSeen` broadcasts at most every 10 s). Statuses (`POST /api/agent/status`) are upserted by key (keeping
+their position; `state` defaults to `busy`, `progress` clamped to 0..1); the newest 50 notifications and
+500 log entries are kept. Nothing of the bridge (queue, dialogs, statuses, log) survives a server restart.
 
 ### 6.5 MCP transport (planned — milestone M3, after the web UI)
 
@@ -464,7 +965,7 @@ AgentBridge (the HTTP API and the python CLI client remain and stay the referenc
 * **Transport**: a stdio MCP server shim `tools/cmd/vibegraph-mcp` (seeded into projects) that forwards to the
   running instance over `util/vibegraph.sock` (TCP fallback via `util/instance.json`), registered through a
   project-level `.mcp.json` so Claude Code discovers it automatically in the project folder.
-* **Tools** (typed schemas, 1:1 with §6.1): `wait_for_event`, `hello`, `ask_user`, `show_dialog`, `notify`,
+* **Tools** (typed schemas mirroring §6.1; the final list is settled in M3): `wait_for_event`, `hello`, `ask_user`, `show_dialog`, `notify`,
   `set_status`, `clear_status`, `report_error`, `clear_errors`, `log`, `compile_start`, `compile_progress`,
   `compile_done`, `list_graphs`, `list_nodes`, `get_graph` (optionally resolved / from a compile snapshot),
   `get_node`, `validate`, `list_events`.
@@ -480,16 +981,22 @@ AgentBridge (the HTTP API and the python CLI client remain and stay the referenc
 React 19 + MUI 9 + dockview-react + @xyflow/react + zustand, dark VS-Code-like theme (light theme toggle).
 Built by Vite from `src/ui` into `dist/ui`.
 
+M1 built the **UI foundation** (shell, store, workbench, commands, dialogs, notifications, API clients);
+M2 built everything on it: the graph editor with custom ports, the Inspector, the Explorer, Library,
+Problems, Agent, Preview, Compiles, History and Welcome panels, the node type editor, the Docs panel with
+the user guide (`docs/user/*.md`), the shortcuts dialog and the interactive tutorial. Where the
+implementation refines this section it is marked *(M1)* or *(M2)*; the folder map of `src/ui` is in
+`src/ui/README.md`, the contracts between panels in `src/ui/AGENTS.md`.
+
 ### 7.1 Layout
 
 ```
-┌ MenuBar: logo · project name · File Edit View Run Help ·······  [Save●] [▶ Compile ⟳] [agent chip] [🔔] ┐
-├ dockview workbench ───────────────────────────────────────────────────────────────────────────────────┤
-│ left group: Explorer | Library │ center: editor tabs (graphs, node types, docs, welcome) │ right: Inspector │
-│                                │                                                         │ ───────────────  │
-│                                │                                                         │ Preview          │
-│ bottom group: Problems | Agent | Compiles | History                                                      │
-├ StatusBar: ● agent waiting · ⟳ Compiling main… ▓▓▓░ · ⚠ 2 ⛔ 1 · git a1b2c3d · http://…/preview/latest/ ┤
+┌ MenuBar: logo · project name · File Edit View Run Help ·······  [Save●] [▶ Compile ⟳] [agent chip] [☀] [🔔] ┐
+├ dockview workbench ────────────────────────────────────────────────────────────────────────────────────────┤
+│ left: Explorer | Library │ center: editor tabs (graphs, node types, docs, welcome)  │ right: Inspector       │
+│                          │──────────────────────────────────────────────────────────│────────────────────────│
+│                          │ bottom: Problems | Agent | Compiles | History            │ Preview                │
+├ StatusBar: ● agent waiting · ⟳ Compiling main… ▓▓▓░ · 1 question · ⚠ 2 ⛔ 1 · git a1b2c3d · http://…/preview/latest/ ┤
 ```
 
 Panels are dockview panels (movable, tab-able, floating); layout persists in localStorage
@@ -500,6 +1007,42 @@ Panels are dockview panels (movable, tab-able, floating); layout persists in loc
 
 A thin busy indicator (MUI LinearProgress) at the top of the status bar + a spinner in the Compile button
 show while any status is `busy` or a compile is queued/running. They never block interaction.
+
+*(M1)* Layout details as implemented:
+
+* The bottom group (Problems | Agent | Compiles | History) sits **under the editor area only**, between
+  the side columns (the VS Code convention); the left column and the right column (Inspector over Preview)
+  are full height.
+* The layout is saved debounced and flushed on `pagehide` / unmount; an invalid or unknown saved layout
+  falls back to the default. Reset layout keeps the open editors.
+* Editor tabs: opening an open editor focuses it; a dirty dot (orange when the file changed on disk) turns
+  into a close button on hover; middle-click closes; tabs follow renames and close for docs deleted while
+  the UI runs. Panel (tool-window) tabs have no close button — they close via middle-click or the tab
+  context menu (Close / Close Others / Close All / Maximize / Float) and reopen from **View**.
+* Themes: dark (VS Code Dark Modern: editor `#1f1f1f`, sidebars `#181818`, borders `#2b2b2b`, accent
+  `#0078d4`) and light (Light Modern, accent `#005fb8` for contrast), toggled from the menu bar / View and
+  stored in localStorage `vibegraph.theme`. Compact density; Inter / system UI font, monospace for code.
+* `window.__vibegraph = { store, ui, workbench, runCommand, notify }` is set at startup for debugging and
+  e2e tests (not a public API for projects).
+
+*(M2)* As implemented:
+
+* The **Preview** panel is always rendered (dockview `renderer: 'always'`, also applied to layouts saved by
+  older versions), so the running app never reloads when its tab is hidden in a shared group. The
+  workbench is memoized: App re-renders cause no dockview re-layout (only a theme change pushes the
+  `theme` option).
+* **Every panel is implemented** (§7.3–§7.5); besides the ids above the tutorial relies on the hooks
+  `data-tour="inspector-action"` (the Inspector's action editor), xyflow's `.react-flow` pane and
+  `.react-flow__node[data-id]` inside `[data-tour="graph:<name>"]`, and the Library rows'
+  `data-item="e:<section>:<type>"`.
+* Light-theme status colours are text-grade (error `#d1242f`, warning `#9a6700`, info `#0969da`, success
+  `#1a7f37`: at least 4.5:1 on editor, sidebar and widget surfaces, enforced by a test); dark is unchanged.
+  Single-line inputs end overflowing text with an ellipsis.
+* Per-browser preferences in localStorage: `vibegraph.layout.v1`, `vibegraph.theme`,
+  `vibegraph.tutorial.v1`, `vibegraph.explorer.v1`, `vibegraph.library.v1`, `vibegraph.library.recent.v1`,
+  `vibegraph.inspector.sections`, `vibegraph.problems.filters.v1`, `vibegraph.preview.device`,
+  `vibegraph.agent.draft`, `vibegraph.graph.minimap`, `vibegraph.graph.snap`. localStorage is per origin
+  (host:port), so a project opened on another port starts fresh.
 
 ### 7.2 UI store (zustand) — contract
 
@@ -559,6 +1102,68 @@ input}) → Promise<{action, text?}>`, `notify(message, level)`.
 External file changes (`files` WS message): docs that are not dirty are reloaded silently; dirty docs get
 `conflict: true` and a warning toast (“graph X changed on disk — Reload / Keep mine”).
 
+*(M1)* The store as implemented (additive to the contract above):
+
+* Extra fields: `DocState.onDisk` (a file exists for the name) and `DocState.file` (project-relative path);
+  `GraphState.lastEdit` (undo coalescing bookkeeping); `Store.saving`; `Store.vgBase`. Extra actions:
+  `resolveConflict(kind, name, 'reload' | 'keep')`, `refreshHistory()`, `dispose()`. `createAppStore(deps)`
+  builds an isolated store (tests).
+* `validation` = `validateProject(in-memory docs)` **plus the YAML parse diagnostics** of the loaded docs,
+  de-duplicated by id (one list for the Problems panel); debounced 100 ms. A doc's YAML diagnostics are
+  cleared when the UI saves it and when it is renamed.
+* `dirty` compares `doc` with `base` deeply (undoing back to the saved version makes a doc clean).
+  `updateGraph` ignores results that deep-equal the current doc (no undo step, no re-render); edits with
+  `history: false` keep the undo stack but clear redo; reloading a clean doc from disk is an undoable step.
+  Renames move the doc with its undo history and are all-or-nothing.
+* `save()` always POSTs — `{}` when nothing is dirty — so pending changes on disk (e.g. agent edits) still
+  get committed; saves run one at a time. `compile()` saves first when dirty.
+* Loading: `GET /api/all` (shape-checked; a malformed answer shows the error banner with Retry), history
+  and state; the WebSocket connects as soon as the docs are loaded, and after **any** connection gap
+  (including a first connect that needed retries) the store resyncs everything from `/api/all`.
+* The store never prompts. The **commands** `file.save`, `file.saveWithMessage` and `run.compile` ask
+  **Overwrite / Cancel** first when docs are in `conflict`, so the agent's version is never replaced
+  silently; UI buttons call the commands, not the store.
+* `state/events.ts` is the typed bus for cross-panel signals that are not state: `revealNode`,
+  `docRenamed`, `docRemoved`, `saved`, `compileRequested`, `addNode` (`requestAddNode` / `takePendingAddNode`
+  for an editor that mounts later) and `focusInspector`. Reveal requests are also kept for an editor that
+  mounts later (`takePendingReveal`, expiring after 10 s).
+* `showDialog` resolves `{action: ''}` when dismissed (Esc / backdrop).
+
+*(M2)* Store additions (all additive):
+
+* `DocState.rewrite?: boolean` and `markForRewrite(kind, name)`: Save writes the doc even when it equals
+  the disk version (the node type editor's repair of a file that is not valid YAML but whose readable part
+  equals the form); cleared by a save or a clean reload.
+* `extractGraph(parent, next, child, childDoc)`: Ctrl+G as **one undo step of the parent** — undo also
+  removes the new child graph (kept aside with its edits and history), redo brings it back and follows
+  renames. False (nothing changed) for an unknown parent or an invalid / taken name.
+* `updateGraphs(edits: Record<graph, fn>, {amend?})`: several graphs edited as **one undo step** — undo /
+  redo in any of them applies to all of them while none was edited since; `amend` folds further edits into
+  that step (custom ports on subgraph nodes, §7.3). These links live in memory like the rest of the undo
+  history (lost on reload).
+* `onBeforeSave(flush) → unregister` and `flushPendingEdits()`: `save()` and `compile()` (and the Save /
+  Compile commands before they look at dirty state) first run every registered flusher, so editors that
+  buffer text until blur (graph Source view, Inspector draft fields, Welcome inline edits, the node type
+  colour field, the canvas port editor) save what is on screen. Components use `useBeforeSave(flush,
+  active)` (`state/useBeforeSave.ts`); a throwing flusher is logged and does not stop the others.
+* **Case-insensitive names**: `createGraph` / `createNodeType` / `renameGraph` / `renameNodeType` return
+  false for a name that differs only in letter case from an existing name, one of its folders, or a
+  pending delete, and for case-only renames (the server's 409, §5.4, would come too late; a case-only
+  rename is refused because the UI cannot order it safely on a case-insensitive disk). Every create /
+  rename entry point checks with `newNameProblem(kind, name)` (`state/newName.ts`) first to show a
+  friendly message.
+* Selection follows renames: while a graph editor is mounted, `selection` is remapped when the doc changes
+  under it (undo / redo of a node rename from anywhere keeps the node selected; ids of vanished nodes are
+  dropped) — `editors/graph/selectionRemap.ts`.
+* Node type edits keep no store-level undo history; the node type editor keeps its own per-type undo
+  stacks (`editors/nodetype/history.ts`, same 500 ms coalescing).
+* Events: `openDocs {panelId, page}` re-targets an open Docs tab. `requestAddNode` falls back to adding
+  the node itself when no graph editor takes the request within 1.5 s (the Library's `addNodeToGraph`).
+* `useUi` gains `unhideDialog(id)` / `unhideDialogs()` and `toastAvoid` / `setToastAvoid(rects)` (§7.6).
+* Drag-and-drop types are defined once in `state/dnd.ts`: `application/x-vibegraph-node-type` (a node
+  type name), `application/x-vibegraph-graph` (a graph name) and
+  `application/x-vibegraph-explorer-<graph|node>` (moves inside the Explorer).
+
 ### 7.3 Graph editor (`graph:<name>` tabs)
 
 Canvas: @xyflow/react, controlled from the store (node components read their GraphNode from the store).
@@ -572,10 +1177,13 @@ diagnostics badge (error/warning count, tooltip). Special looks: `output` (gold,
 
 Mouse:
 * Left-drag node → move (one undo step per drag). Left-drag on empty canvas → box select (Shift adds).
-* **Middle-drag or right-drag on canvas → pan.** Wheel → zoom.
-* Right-click without moving → context menu (canvas: Add node…, Paste, Select all, Fit view; node: Open
-  subgraph/definition, Rename, Duplicate, Delete, Disconnect all, Extract to subgraph, Ask agent about
-  this node; wire: Delete; port: Disconnect, Rename, Remove).
+* **Middle-drag or right-drag → pan** — anywhere, also starting on a node, a wire or the selection box,
+  except on a port (there a right-drag bulk-rewires). Wheel → zoom.
+* Right-click without moving → context menu (canvas: Add node…, Paste, Select all, Fit view, Tidy up; node:
+  Open subgraph/definition, Edit action (comment: Edit note), Rename…, Add input / Add output, Duplicate,
+  Copy, Disconnect all, Extract to subgraph…, Ask agent about this node…, Delete; wire: Delete wire; port:
+  Disconnect, Rename… (custom: Edit name & description…), Add input / output, Add to node type defaults
+  (custom only), Remove port).
 * Drag from a port to a compatible port → new wire (output↔input either direction). Drop on empty canvas
   → Quick-add popup; the new node is auto-wired to its first compatible port.
 * Drag a wire's end → re-assign that wire; drop on empty canvas → delete the wire.
@@ -588,12 +1196,133 @@ Keyboard (canvas focused): Delete/Backspace delete · Ctrl+Z / Ctrl+Shift+Z / Ct
 Ctrl+C/X/V copy/cut/paste (clipboard also written as YAML text) · Ctrl+D duplicate · Ctrl+A select all ·
 Space or Tab → Quick-add · F2 rename node id · Ctrl+G extract selection to subgraph · F / Ctrl+0 fit view ·
 arrows nudge 10 px (Shift 50 px) · Enter focus action in Inspector · Esc clear selection/cancel.
+*(M2)* Also: Alt+arrows select the nearest node in that direction · arrows pan the view when nothing is
+selected · Menu key / Shift+F10 opens the context menu of the selected node.
 
 Quick-add: popup with search (fuzzy over name, description, category) — Enter inserts, arrows navigate.
 
 Toolbar (top of editor): graph name + dirty dot, Undo/Redo, Fit, Add node, Source (YAML view/edit via
 CodeMirror, applied on blur/Ctrl+Enter with parse diagnostics), “Compile this graph” (enabled when it
-contains an `output` node).
+contains an `output` node). *(M2)* Also Tidy up, Snap to grid, MiniMap (both remembered per browser), a
+★ on the main graph and the graph's problem counts.
+
+**Custom ports** *(M2)*. Artists can invent inputs and outputs on any node instance, beyond the ports its
+node type defines.
+
+* A port is **defined** when the node type declares a default port with the same name on the same side;
+  every other port is **custom**. This is derived, not a stored flag, so files are unchanged: custom ports are
+  ordinary `{name, connection, description}` entries (§3.2). A custom port's `description` tells the agent what
+  it is for.
+* **`+` handle.** Every node except `comment`, `graph-input` and `graph-output` shows a small round `+` handle
+  after its last port, on both sides (`in:+` / `out:+`), in the row after that side's last port (a node
+  whose sides are equally long gets one extra, lower row). It is dimmed until the node is hovered or
+  selected, and highlighted as a drop target while a wire is dragged. It never starts a wire. The idle `+`
+  is dimmed through its colours (a faint solid ring), never `opacity` — a performance requirement with two
+  handles per node (guarded by `graphStyles.test.ts`). Keyboard: the node menu (Menu key / Shift+F10) has
+  **Add input** / **Add output**, the port menu **Add input** / **Add output** for its side — the same as a
+  click on `+`. The `+` is not in the Tab order.
+* **Click `+`**: adds a port on that side with the first free name `in1`, `in2`, … (`out1`, … for outputs) and
+  opens an inline editor for its name (selected) and description. Enter or blur confirms; Esc on a port that
+  was just added removes it again. The whole gesture is one undo step. A double-click on `+` adds ONE port
+  and keeps its editor open. While a port editor is open its node is drawn above its neighbours. An empty
+  name is allowed (an unnamed port, as in the Inspector).
+* **Drop on `+`** creates the port with a generated name and description, then wires it, as one undo step
+  and without a prompt. Its node is selected and the port pulses briefly; F2 (while its node stays selected;
+  otherwise F2 renames the node), double-clicking its label, or the port menu's **Edit name &
+  description…** edits it — even when the port is *defined* (on a subgraph node the mirrored port belongs to
+  the called graph's interface; the mirror follows the edit).
+  The drop works for:
+  * a new wire,
+  * a re-assigned wire end,
+  * a bulk rewire (Shift / right-drag: all picked-up wires move onto the one new port).
+
+  Generation rules:
+  * **Name**: the peer port's name, or for a bulk rewire the picked-up port's name. When that is empty, the
+    peer node's id. The name is made unique on that side with `_2`, `_3`, … and always resolves canonically (§3.2).
+    On a subgraph node the called graph's interface names on that side count too (`value_3`, never
+    `value_2_2`), and an edited name may not take one of them.
+  * **Description**: the peer port's instance `description`, else its node type's port description. Without
+    either, a sentence such as “Receives `value` from slider1 (ui/slider).” or “Sends to `frequency` of osc1
+    (audio/oscillator).”
+* **Look.**
+  * Custom ports have a dashed handle ring and an italic name, and their description is shown as a
+    tooltip. Double-clicking the name of a custom port opens its editor (defined ports keep **Rename…** in
+    the port menu). Freeform and unknown-type nodes show all their ports as custom (nothing declares them).
+  * Port menu of a custom port: **Disconnect** · **Edit name & description…** · **Add input / Add output** ·
+    **Add to node type defaults** · **Remove port**. “Add to node type defaults” appends the port with its
+    description to the type's `inputs` / `outputs` (written to `nodes/<type>.yaml` on the next Save;
+    existing instances keep their ports, which are then defined). It is not offered for the built-in special
+    types or unknown types, and it is not a graph undo step (the node type stays unsaved until Save or an
+    edit in the node type editor).
+  * The Inspector's ports editor lists defined and custom ports in separate groups and edits descriptions
+    (§7.4).
+* **Subgraph nodes**: `+` also adds a matching `graph-input` / `graph-output` node to the target graph,
+  with the same name and description, so the interface stays in sync. This is one multi-document undo step
+  (`store.updateGraphs`). The new node is stacked under the called graph's existing ones of that kind (else
+  placed left / right of everything); a later name / description edit of the port follows into it. Other
+  subgraph nodes calling the same graph are not changed (they show the `subgraph-port-mismatch` warning
+  with **Sync ports**). A subgraph node without an existing target (or calling its own graph) just gets
+  the port.
+* **Agent**: resolved graphs mark custom ports (`ResolvedNode.inputs` / `outputs` are `ResolvedPort`s: a
+  `Port` plus additive `custom?: true`, absent on defined ports) and carry their descriptions as written on
+  the instance. The project template's AGENTS.md and process/compile.md say to implement custom ports from
+  their name, description and the node's action. process/node-authoring.md says when a recurring custom
+  port should become a node type default.
+
+*(M1)* Canvas keys are handled by the focused canvas, not the global listener: the commands `edit.undo` /
+`edit.redo` are canvas-scoped (their keys show in menus). Canvas code matches keys with the shared
+`parseKeybinding` / `matchKeybinding` helpers (§7.7) and uses the pure ops of §3.5 through `updateGraph`
+with a `coalesce` key per gesture.
+
+*(M2)* The canvas as implemented (details: `src/ui/editors/graph/README.md`):
+
+* **Nodes and wires**: xyflow controlled from the store with per-id cached conversion, so a drag frame
+  rebuilds only the moved nodes and node bodies never re-render on a move. Headers use the shared node type
+  icon and colour (`components/NodeTypeIcon.tsx`: the type's own colour when it is a valid CSS colour —
+  keywords like `tomato` included — else the category palette colour, a stable hashed hue for custom
+  categories; special types without a file keep their colour, unknown types are grey). Nodes show problem
+  badges, port tooltips and filled handles for wired ports; wires are beziers coloured like their source
+  node; a selected node's wires are raised above other nodes.
+* **Undo per gesture**: a drag or a comment resize is ONE undo step however long the pointer rests (the
+  first frame records, later frames amend) — never split by the 500 ms coalesce window.
+* **Right-click vs right-drag**: a right press opens the menu on pointerup when the pointer travelled
+  ≤ 4 px, otherwise it panned; the browser's `contextmenu` event is always prevented (Linux fires it on
+  mousedown) and only opens a menu for the keyboard (Menu key / Shift+F10). A right-click while a menu is
+  open moves the menu there.
+* **Ports win over wires**: a press on a wire where it covers a port belongs to the port (a new wire, or a
+  Shift / right-drag bulk rewire); wire-end anchors keep re-assigning their wire. A bulk rewire never
+  changes the selection.
+* **Drops**: a wire dropped on empty canvas stays drawn (dashed) until the quick-add pick (Esc cancels); a
+  wire pulled out of an input opens quick-add to the left. A wire dropped on another node's body wires that
+  node's first free compatible port (a notice when there is none); on its own node it does nothing,
+  silently. While a node type (Library, Explorer) or a graph (Explorer → a `subgraph` node calling it) is
+  dragged over the canvas, a dashed “Drop to add it here” frame shows (`data-drop-target="true"`).
+* **Placement**: a node added without a drop point (Library Enter / double-click / +, the `addNode` event)
+  goes to the free spot nearest the view centre that is fully in view and clear of the minimap and zoom
+  controls; if there is none, the view pans just enough to show it (no zoom change). The new node is
+  selected.
+* **Fit view** (F, Ctrl+0, the zoom controls, Tidy up, first open) keeps a 150 px band at the bottom free
+  while the minimap is shown, so no node ends up under it.
+* **First open**: a graph opened for the first time in a session is fitted (at most 1:1) but never below
+  zoom 0.6, the smallest zoom at which node text stays readable. If it does not fit at 0.6 the view shows
+  its beginning — the left edge (signal flow runs left → right: sources and controls) and the top if it is
+  also too tall; an axis that fits stays centred. F and the minimap show the rest; reopening a tab keeps
+  its last view.
+* **Tidy up** lays out the selection (2+ nodes) or the whole graph in layers by depth, graph-inputs first
+  and sinks last.
+* **Toolbar clicks** on a canvas tool (Undo, Redo, Fit, Tidy up, Snap, MiniMap) give the keyboard back to the
+  canvas; keyboard activation keeps the focus on the toolbar.
+* **Source view**: its header shows the file path, plus “· includes unsaved changes” when the graph is
+  dirty; YAML colours follow the theme. Unapplied text is applied before Save / Compile (beforeSave, §7.2),
+  so Ctrl+S while typing saves the edited YAML; text with parse errors is not applied (the problems bar
+  says so).
+* **Ctrl+G** is one undo step that also removes / restores the created child graph (`store.extractGraph`);
+  child names that differ only in letter case from a graph or folder are refused.
+* **Compile this graph** (toolbar, Inspector) calls `compileGraph(name)` (`commands/builtin.ts`): the same
+  conflict prompt and no-agent warning as F5, for THIS graph; the active graph is left alone. F5 keeps
+  compiling the main graph (§7.7).
+* Screen readers hear the selection, bulk-rewire results and new ports (a polite live region); the canvas root is `role="application"` with
+  `tabIndex=0` (the Inspector's Esc returns focus there).
 
 ### 7.4 Inspector
 
@@ -603,6 +1332,42 @@ add, remove, reorder, show wires; unnamed allowed), freeform fields (function/ap
 preconditions), subgraph target dropdown (all graphs except itself + “New graph…”), graph-input/output
 port name. Multiple selection: count + delete + “Extract to subgraph”. Nothing selected: graph
 description, interface summary, node count, “Set as main graph”.
+
+*(M2)* As implemented (`panels/Inspector.tsx`, `panels/inspector/`):
+
+* **One node**: a header (type icon tile, special-kind badge, type name opening its definition, Show in
+  graph, Delete, the node's problems); **Id** checked live with plain-language errors and a one-click fix
+  (“Use `lead_osc`”), applied on Enter / blur with peers rewritten and the selection following, Esc
+  reverts; **Label** live; **Action** — a large autosizing editor with Write / Preview (markdown) tabs, a
+  type-specific example placeholder, character and word counts, one typing burst = one undo step;
+  type-specific fields (freeform's four definition fields; subgraph target list grouped by folder + “New
+  graph…” which creates a graph with one graph-input and one graph-output, links and opens it, a
+  port-mismatch warning with **Sync ports** — choosing a target syncs in the same undo step — and Open
+  graph; a **Port name** field for graph-input / graph-output with a duplicate check; a **Note** editor for
+  comments); **Inputs / Outputs**; a collapsible “What this node type does”; and **Ask the agent** (empty
+  = “review this node”, sent with `{graph, nodes}` context).
+* **Ports editor**: rename inline (unnamed ports shown as “(unnamed #i)”, duplicate names refused), add
+  (like the canvas `+`: the first free `in1` / `out1` …, focused), remove (asks first when wired), move
+  up / down (buttons only), wire chips (“→ osc1.frequency”: click shows the peer, × disconnects; dangling
+  links flagged). Ports the node type declares and custom ports (§7.3) are listed in separate groups
+  (“From <type>” / “Custom · only this node”) when a node has both; moves stay within a group. Every
+  editable port has a description field bound live to the store (one typing burst = one undo step,
+  trimmed on blur; the type's description of that port is its placeholder; an instance's own description
+  wins). Subgraph ports are read-only (wires still shown and disconnectable): use Sync ports or the canvas
+  `+`, which mirrors into the called graph. Unknown port keys (`Port.extra`) survive every edit.
+* **Several nodes**: count, type summary, a list (click selects one; 50 shown until “Show all”), Align left /
+  top, “Extract to subgraph…” (the canvas's `graph.extract` command when the graph is active) and Delete.
+* **Nothing selected**: description, node and wire counts, the interface, “Set as main graph” (★ when it
+  is), “Compile this graph” (`compileGraph`, disabled without an App node) and the top 5 problems.
+  **Nothing open**: “Open main graph” / “Browse graphs”.
+* **Keys**: `focusInspector` — `action` puts the caret at the END (the whole action selected would be
+  replaced by the first keystroke), `id` / `label` select all; requests are held 1.5 s for a view that
+  mounts later. Enter commits a draft field; Esc reverts a draft, a second Esc (or Esc in any other field)
+  returns focus to the canvas. Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y in live fields and on the panel undo / redo
+  the graph; draft fields and Ask the agent keep the browser's own undo. After Delete the focus goes to the
+  canvas. Section open / closed state is kept in `vibegraph.inspector.sections`.
+* Colours: type colours are checked before use (MUI colour maths throws on keywords, and a raw value could
+  inject CSS) and made readable as text (WCAG AA). Canvas drags never re-render the Inspector.
 
 ### 7.5 Other panels
 
@@ -615,10 +1380,11 @@ description, interface summary, node count, “Set as main graph”.
   severity icon, message, location (graph › node › port / node type / file:line), source chip, compile id.
   Filters (errors/warnings/info, source), search, count badges. Click → navigate (revealNode / open type).
   Agent entries dismissible; “Clear agent problems”; “Ask agent to fix” (sends a message with the list).
+  An agent diagnostic's `port.index` of `-1` means unknown — use `port.name`.
 * **Agent**: presence + how-to-connect card when no agent (`cd <root> && claude` then “Read AGENTS.md and
   strictly follow it.” with copy buttons); statuses with progress; timeline (log, user messages,
   notifications); message box (Enter send, Shift+Enter newline); pending events count.
-* **Preview**: URL bar showing the full testing URL (`<url>preview/latest/`) with copy / open-in-new-tab /
+* **Preview**: URL bar showing the full testing URL (`<previewBaseUrl>latest/`, the preview origin §5.3) with copy / open-in-new-tab /
   reload / build selector (latest or a specific compile); iframe with `allow="autoplay; microphone;
   camera; midi; fullscreen; clipboard-read; clipboard-write"`; auto-reload when a compile succeeds;
   empty state explaining how to compile.
@@ -631,6 +1397,94 @@ description, interface summary, node count, “Set as main graph”.
   `import.meta.glob('…/docs/user/*.md', {query:'?raw'})`), with a page list; also a generated
   “Node reference” page from the loaded node types.
 
+*(M2)* As implemented:
+
+* **Explorer**: two collapsible sticky sections (Graphs, Node types), each a keyboard tree (arrows,
+  Home/End, PageUp/PageDown, Left/Right, Enter/Space open, F2, Delete, Shift+F10, type-ahead). Rows: icon
+  (graphs with an App node get their own), name, dirty dot, ★ main, conflict marker, problem counts (rolled
+  up onto folders). Header buttons: New graph, New app graph, New node type, New folder (`folder/untitled`),
+  Collapse all. Inline create / rename with live validation (case-insensitive collisions incl. folders and
+  pending deletes, case-only renames refused, friendly messages). Context menus: Open, Add to graph, New …
+  here, Rename, Duplicate, Delete (confirmed, with an Undo toast), Set as main graph, Reveal usages, Copy
+  name / path, Expand / Collapse all. Drag rows or whole folders onto a folder (or the empty area = root)
+  to move them; drag a graph or node type onto the canvas (a subgraph node / a node). The six built-in
+  types cannot be renamed, deleted or moved. It follows the active graph editor. Single selection only.
+* **Library**: search (ranked flat list: fuzzy on the full type name, plus per-word matching over name,
+  category, summary and function, highlighted) or, without a query, collapsible categories with counts and
+  a **Recent** section (last 8 used types). Rows: tinted icon, name, folder, one-line summary; hover card
+  with the function and ports. Double-click / Enter / + adds to the active graph (else main, opened first)
+  via `requestAddNode`; right-click / Shift+F10 / Menu key: Add to “graph”, Open definition, Copy name.
+  Drag sets `application/x-vibegraph-node-type` and `text/plain` with a drag image in the type colour.
+* **Problems**: a keyboard tree grouped by project / graph (main first) / node type / other file, each
+  group collapsible with counts. Rows: severity icon, first message line, location (“osc1 › in
+  frequency”; a port given only by index is named from the graph, `-1` shows the name), source chip and a
+  compile-id chip that opens the Compiles panel at that compile. Severity toggles with counts (remembered),
+  a source menu, multi-word search. Click / Enter navigates (node reveal, node type editor, Welcome for
+  `.vg` problems); Delete dismisses agent entries. **Ask agent to fix** sends the visible problems as a
+  numbered list (with graph / node context when they share a graph), also without a connected agent (the
+  message waits in the queue; a toast offers How to connect). Empty state “No problems — nice patching!”.
+* **Agent**: two columns from 600 px wide (timeline | info, the info column on the right), stacked when
+  narrow (info on top). Info: presence (ready /
+  working / no agent), pending requests, the connect card (`components/AgentConnectCard`: copyable
+  `cd <root>`, `claude`, “Read AGENTS.md and strictly follow it.”), postponed questions with Answer,
+  statuses. Timeline: server log, user messages, agent messages and notifications, answered / withdrawn
+  dialogs (tracked in the browser from startup, answers fetched from `GET /api/dialogs/:id`; not persisted);
+  a server log line repeating a notification within 5 s is dropped; it follows new entries unless scrolled
+  up (“N new”). Composer: Enter sends, Shift+Enter newline, draft kept, optional graph / selection context
+  chip, quick prompts **Check before I compile** (a review of the main graph without file changes — never a
+  compile), **Explain this graph**, **Suggest improvements**.
+* **Preview**: build selector (**Latest build** = the build `/preview/latest/` serves: the succeeded compile
+  that FINISHED last; or a specific succeeded compile), device menu (Responsive / Phone 390×844 / Tablet
+  820×1180 / Desktop 1440×900, a scaled frame; switching keeps the running app), reload, open in new tab,
+  the full URL with copy. The iframe has the allow list above and no sandbox; it is cross-origin (§5.3), so
+  the UI never touches its DOM. Loading bar, auto-reload with an “Updated to build X” badge when a newer
+  build succeeds, a building banner while a compile runs, a notice when viewing an older build, an empty
+  state with F5, a Compile button and the compact connect card. URLs always come from
+  `ProjectInfo.previewBaseUrl` (+ `CompileRecord.previewUrl`); when the page is opened from another machine
+  (page host not loopback) and the announced preview host is loopback, the UI swaps in
+  `window.location.hostname` (same port and path; a DNS name still needs `--host <name>`).
+* **Compiles**: state pill, id, graph, progress bar + text (or summary), start time, a live duration;
+  filters by state with counts; the row shown in Preview is highlighted. Row actions: Preview (selects the
+  build, shows the Preview panel), open in new tab, Cancel (confirmed; refused for a compile that just
+  finished), Copy folder path (absolute `<root>/agents/compiles/<id>`). `showCompile(id)` opens the panel
+  at one compile (clears a filter hiding it, scrolls, highlights 2 s). *(M2 addendum)* A compile being
+  prepared (queued with `preparingFrom`, §5.6) shows “Preparing — copying the app of <id>…” with an
+  indeterminate bar. Row action **Delete compile** (a confirmation lists what goes) exists for finished
+  compiles; it is disabled, with the reason as its tooltip, for the build served as latest, a compile whose
+  app is being copied, and the compile a still-active compile was seeded from; it is absent for active
+  compiles (cancel first). The server also refuses the unseeded `previous` of an active compile (409),
+  shown as an error toast with the hint. Toolbar **Delete old compiles…** keeps the newest N successful
+  builds (by request time; default 5, editable in the confirmation — a changed N shows the new list before
+  anything is deleted), the latest build and every compile that cannot be deleted, and deletes the rest
+  (also failed and cancelled compiles) one by one, reporting refusals. A deleted row disappears at once,
+  and a Preview pinned to a deleted build falls back to latest.
+* **History**: commits grouped by day on a timeline — subject (full message on hover), short sha (click
+  copies the full id), HEAD marker, author, relative time. Refreshes on mount, after every save, when the
+  server's HEAD moves to a commit it does not list, and on Refresh.
+* **Welcome**: project name and description editable inline (saved into `.vg` by the next save), quick
+  actions (Open main graph, New app graph, Start tutorial, Documentation, Keyboard shortcuts), a
+  three-step “How vibegraph works”, an examples gallery with SVG thumbnails, the agent status or connect
+  card and the five most recent compiles.
+* **Node type editor** (`node:<name>`): header (icon tile, name, description, category and usage-count
+  chips, Unsaved / New, undo / redo, a split “Add to <graph>” button, ⋯ Rename / Duplicate / Copy YAML /
+  Discard / Delete — the built-in types cannot be deleted, case-only names are refused). **Definition**
+  tab: description, category (autocomplete), icon (searchable picker), colour (hex, 16 swatches, system
+  picker; CSS keywords accepted) with a live preview of the canvas node; the four core fields as
+  CodeMirror markdown editors with Write / Preview; default ports (add, remove, reorder by buttons,
+  Alt+↑/↓ or drag; unknown keys like `default: 0.8` shown read-only and kept); usages (click reveals the
+  node); a problems list (validator, the file's YAML problems, agent reports). **YAML** tab: the
+  canonical YAML, editable, applied as soon as it parses, errors underlined with clickable line numbers;
+  for a file on disk that is not valid YAML it loads the file's own text, and once the repair parses the
+  type is marked for rewrite (Save writes it). Per-type undo in the editor (§7.2). A conflict banner and
+  not-found / deleted states.
+* **Docs** (`docs:<page>`): Guide and Reference page groups, links `page.md#anchor`, `docs:<page>`,
+  `node:<type>` (opens the node type editor) and `graph:<name>` (external links open a new tab; other
+  schemes are stripped), GitHub-style heading anchors, back / forward (Alt+←/→) keeping the scroll
+  position, an outline on wide panels, keycaps for shortcuts in code spans, copyable code blocks, search
+  over every page and the node reference (Ctrl+F or `/`, substring with light stemming), the page list as
+  an overlay on narrow panels; the tab title follows the page. It takes the keyboard focus when its tab
+  becomes active (so does the node type editor).
+
 ### 7.6 Dialogs & notifications
 
 * Server dialogs (open ones in `server.dialogs`) are shown one at a time as MUI Dialogs: title, markdown
@@ -639,6 +1493,23 @@ description, interface summary, node count, “Set as main graph”.
 * Local dialogs (`showDialog`) reuse the same component.
 * Notifications → toasts (bottom-right, stacked, auto-hide 6 s except errors) + bell menu with history.
 
+*(M1)* As implemented: server dialogs are shown oldest first, local `showDialog` prompts before them.
+**Esc on a server dialog means “Later”** (postpone), never an answer. At most 5 toasts are visible; hover
+pauses auto-hide; errors are announced as `role="alert"`, everything else as `role="status"`. A failing
+command shows an error toast with the server's `hint` on a second line. Save shows a success toast with the
+short commit id; Compile without a connected agent warns with a “How to connect” action. The toast stack
+keeps clear of what must stay usable: the tutorial card and spotlight first, then controls marked
+`data-toast-avoid` (the Compiles panel's row actions, re-measured while toasts are up); it moves to the first
+free corner (bottom-right, bottom-left, top-right, top-left).
+
+*(M2)* Details: the tutorial overlay publishes its card and spotlight rects as `useUi.toastAvoid`; controls
+opt in with `{...toastAvoidProps}` (`notifications/toastAvoidDom.ts`), measured clipped to their scrolling
+ancestors and the viewport, every 400 ms and on scroll / resize while toasts are visible. Placement picks a
+corner free of both, else the least tutorial overlap, then the least control overlap. Toasts sit below
+dialogs and menus and below the tutorial card, but above the tutorial's dimming. Postponed questions are
+also listed in the Agent panel (“Open questions” → Answer shows the dialog again, `useUi.unhideDialog`). An
+answer field without an agent-given placeholder shows “Type your answer…” and is named “Your answer”.
+
 ### 7.7 Commands & shortcuts (global)
 
 Command registry (`src/ui/commands/registry.ts`): `registerCommand({id, title, category, keys?, run,
@@ -646,9 +1517,49 @@ when?})`, `runCommand(id)`, `useCommands()`. Global keys: Ctrl+S save · Ctrl+Sh
 F5 or Ctrl+Enter compile · Ctrl+Shift+P / F1 command palette · Ctrl+P quick open (graphs/node types) ·
 Ctrl+` agent panel · Ctrl+Shift+M problems · Ctrl+/ keyboard shortcuts overlay · Ctrl+N new graph.
 
+*(M1)* As implemented:
+
+* One global keydown listener (`commands/keybindings.ts`); features register commands instead of adding
+  listeners. While focus is in a text field, textarea, contenteditable or CodeMirror **only** Ctrl+S,
+  Ctrl+Shift+S, F5, Ctrl+Shift+P and F1 work (`INPUT_SAFE_BINDINGS`), so typing is never hijacked.
+* On macOS both Cmd and Ctrl satisfy `Ctrl` bindings. Letters match the key label (`event.key`), so Ctrl+Z
+  on a QWERTZ keyboard is Undo, never Ctrl+Y; the physical key (`event.code`) is only a fallback for
+  non-letters and non-Latin layouts. Browsers reserve some combinations (Chrome: Ctrl+N) — the menu and
+  the palette always work.
+* Quick open: type `>` to switch to commands. Pickers close first and then run the picked action, so an
+  editor that focuses itself keeps the focus.
+* Extra commands: File → Open main graph, File → New node type…, Run → Compile active graph, Run → Cancel
+  compile (targets the running compile, else the newest queued one), Run → Open preview in new tab,
+  Run → Message the agent…, Run → Clear agent problems, View → one entry per panel, View → Toggle light /
+  dark theme (also a button in the menu bar), Help → About.
+
+*(M2)* As implemented:
+
+* Menus: **File** New graph… (Ctrl+N) · New app graph… (`file.newAppGraph`, no key: asks a name, creates
+  a graph with an App node `app` and opens it) · New node type… · Go to graph or node type… (Ctrl+P) ·
+  Open main graph · Save (Ctrl+S) · Save with message… (Ctrl+Shift+S). **Edit** Undo · Redo · Command
+  palette… **View** one entry per panel (Problems Ctrl+Shift+M, Agent Ctrl+`) · Reset layout · Toggle
+  theme. **Run** Compile (F5 / Ctrl+Enter) · Compile active graph · Cancel compile · Open preview in new
+  tab · Message the agent… · Clear agent problems. **Help** Tutorial · Documentation · Keyboard shortcuts
+  (Ctrl+/) · About vibegraph.
+* **F5 / Ctrl+Enter (`run.compile`) always compile the MAIN graph** (flush pending edits, ask Overwrite /
+  Cancel for docs in conflict, save, compile, warn with “How to connect” when no agent is connected).
+  **Compile active graph** compiles the focused graph editor's graph; the “Compile this graph” buttons
+  (graph toolbar, Inspector) call the exported `compileGraph(graph)` with the same semantics for their
+  graph, without changing the active graph (errors become toasts; it never throws).
+* The graph editor registers a “Graph” command group while mounted (its keys are canvas-scoped, §7.3), e.g.
+  `graph.fitView`, `graph.extract` (Ctrl+G).
+* Esc also stops the tutorial (hidden command `help.stopTutorial`, §7.8) — only while it runs and focus is
+  not in a text field, a dialog / menu / list or an editor, so every other Esc keeps working.
+* **Keyboard shortcuts** (Ctrl+/ or Help): a searchable dialog of every registry command with keys
+  (canvas-scoped ones merged with the static canvas keys) plus groups for the mouse gestures, lists,
+  dialogs and chat; keys render as `<kbd>` (⌘ on macOS); multi-word search by title, group or key
+  (“ctrl+s”, “cmd+s”); a “Full reference” link opens `docs:keyboard-and-mouse`.
+
 ### 7.8 Tutorial (interactive, dismissible)
 
-`src/ui/tutorial/index.ts` exports `startTutorial()`, `stopTutorial()`, `TutorialOverlay`. Auto-offers
+`src/ui/tutorial/index.tsx` exports `startTutorial()`, `stopTutorial()`, `TutorialOverlay` (a `.tsx`
+module because it exports a component). Auto-offers
 itself on first visit (localStorage `vibegraph.tutorial.v1` = `done|dismissed|<step>`); Help → Tutorial
 restarts. Spotlight + popover anchored to `data-tour` targets; Back / Next / Skip; Esc dismisses.
 Steps advance on predicates over the store:
@@ -660,6 +1571,36 @@ advances on save. 10. Connect the agent (Agent panel) → Next or advances when 
 → advances when a compile is requested. 12. Status bar / Problems / Preview tour. 13. Done (docs &
 shortcuts).
 
+*(M2)* As implemented (`src/ui/tutorial/`, see its README):
+
+* **Scratch graph.** The tour never touches the user's graphs: it patches a scratch graph **`tutorial`**
+  (created with an App node `app` when missing, recognized by its description, opened on start). When the
+  user has a graph of their own called `tutorial` (any letter case) it uses `tutorial-2` (`-3`, …). The
+  last step offers **Keep the tutorial graph** / **Delete it** (a saved scratch graph's removal is
+  committed at once — message “Remove the tutorial graph” — only when nothing else is unsaved; otherwise it
+  stays pending until the user's next save). Dismissing before anything was patched removes the untouched
+  scratch graph again.
+* **Steps** (ids): welcome · explorer · add-button · add-label · wire-click · label-action · wire-app ·
+  rewire-tip · save · agent · compile · watch · finish. Deviations from the list above: step 7 needs
+  **both** Button `element` and Label `element` wired into App `content` (a two-item checklist — with the
+  label alone the app would have no button); step 11 explains that F5 builds the project's **main**
+  graph and offers **Compile this graph** (`run.compileActive` on the scratch graph) — either advances;
+  step 12 (“Watch it build”) spotlights Preview, Problems and the status bar and offers “Compile the
+  tutorial graph” when the last compile built another graph.
+* **Card**: non-blocking — an SVG dim with rounded cutouts (`pointer-events: none`) and a card with
+  `n / 13`, markdown body, progress dots, Back / Next, “Do it to continue” + **Do it for me** + **Skip
+  this step** on action steps, a collapse toggle and ✕. Placed by pure geometry next to its target without
+  covering the step's other targets or the scratch graph's nodes, else in a corner; it stays put while its
+  spot is still good. A missing target opens the right panel and offers “Show me”. The add steps ring the
+  type's Library row (scrolled into view once); the canvas steps fit the view when a scratch node is cut
+  off. Starting moves focus into the card. `prefers-reduced-motion` turns off transitions.
+* **Invitation**: a first visit shows a small non-modal card bottom-left (“New to vibegraph? Take the
+  3-minute tour” — **Start the tour** / **Not now**).
+* **Progress** in `vibegraph.tutorial.v1` (`done`, `dismissed` or the current step id): a reload resumes,
+  rewinding to the first graph step whose result is gone (the unsaved scratch graph is lost with the page).
+* **Esc** / ✕ / “No thanks” dismiss without asking (Esc = the hidden command `help.stopTutorial`, §7.7);
+  Help → Tutorial restarts from step 1.
+
 ## 8. Compile process (agent side, `process/compile.md`)
 
 Folder conventions per compile `<id>`:
@@ -668,12 +1609,15 @@ Folder conventions per compile `<id>`:
 agents/compiles/<id>/input/        snapshot (server) — READ ONLY
 agents/compiles/<id>/compile.json  record (server) — do not edit
 agents/compiles/<id>/plan.md       agent: interpretation, node→module mapping, assumptions, questions
-agents/compiles/<id>/app/          agent: the Vite + TypeScript project (from process/templates/vite-app)
+agents/compiles/<id>/app/          agent: the Vite + TypeScript project (from process/templates/vite-app,
+                                   or — M2 addendum — pre-seeded by the server with the previous app, §5.6)
     index.html  vite.config.ts  tsconfig.json  package.json
     src/main.ts                    bootstraps the entry graph, mounts the Output node
-    src/vg-runtime.ts              tiny typed dataflow runtime (copied from the template)
+    src/vg-runtime.ts              tiny typed dataflow runtime (copied verbatim from the template)
+    src/vite-env.d.ts  src/style.css
     src/graphs/<graph>.ts          wiring for each graph (subgraphs are factories)
     src/nodes/<graph>/<nodeId>.ts  ONE MODULE PER GRAPH NODE — the "node source code"
+    src/lib/…  src/assets/…        optional shared helpers (incl. *.d.ts for Web APIs TS lacks) / assets
 agents/compiles/<id>/build.log     build output
 agents/compiles/build/<id>/        vite build output (index.html + assets) — `--base ./`
 agents/compiles/build/latest/      copied by the server on `compile done`
@@ -682,24 +1626,119 @@ agents/compiles/node_modules/      shared toolchain: vite + typescript (npm inst
 
 Steps: start → read snapshot (`graph NAME --resolved --compile ID`) → sanity review per
 `process/review.md`, reporting contradictions/nonsense with `error --compile` (fatal ones: ask the user
-or fail) → plan.md → incremental reuse (diff against `previous` input, copy unchanged node modules) →
-generate app (one TypeScript module per node, strict mode) → type-check (`tsc --noEmit` from the shared
+or fail) → plan.md → incremental reuse (diff against `previous` input; *(M2 addendum)* with `seededFrom`
+the app is pre-seeded: keep reused modules in place, delete stale modules / wiring files with the
+documented command, re-copy the template files only when `VG_RUNTIME_VERSION` differs; without it copy the
+template and the unchanged node modules) → generate app (one TypeScript module per node, strict mode) → type-check (`tsc --noEmit` from the shared
 toolchain) → build with the shared toolchain → fix type/build errors → verify
 `build/<id>/index.html` → `compile done` → update `agents/memory.md` → status idle → wait.
+
+*(M2)* The TypeScript app template as implemented (`templates/project/process/templates/vite-app`, no
+JavaScript left):
+
+* **Toolchain**: `agents/compiles/package.json` pins `typescript` `^7.0.2` and `vite` `^8.3.1` (the repo's
+  versions). The app's `package.json` has `dev`, `typecheck` (`tsc --noEmit -p .`), `build`
+  (`tsc --noEmit -p . && vite build`) and `preview`; npm finds the shared `node_modules/.bin`.
+* **`tsconfig.json`**: strict, `noEmit`, ES2022 + DOM, `moduleResolution: Bundler`, `isolatedModules`,
+  `verbatimModuleSyntax`, `allowImportingTsExtensions`, `types: []` (no Node globals in browser code),
+  `include: ["src"]` (so `vite.config.ts`, which has no imports, is not type-checked).
+* **Imports keep the `.ts` extension, types are imported with `type`**:
+  `import { h, toNumber, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';` — paths are
+  relative to the importing file and depend on the graph's folder depth.
+* **Per-node module**: `app/src/nodes/<graph>/<nodeId>.ts` (the file named exactly after the node id)
+  with a header comment (node, type, graph, action, ports — custom ones marked), `type Inputs = {…}` (every
+  input `unknown`, narrowed / coerced), `type Outputs = {…}` (what each output carries), and a
+  default-exported factory `export default function node_<id>(ctx: NodeContext<Outputs>):
+  NodeInstance<Inputs>` returning `{inputs: {…handlers}, start?, dispose?}` synchronously (handlers and
+  `start` may be async). Identifiers: `node_<id>` / `graph_<name>` with every character outside
+  `A–Z a–z 0–9 _` replaced by `_` (collisions get `_2`, `_3` …); file names and `g.add` / `g.connect`
+  strings keep the original id. Library types, `freeform` and `output` get a module; `comment`,
+  `graph-input`, `graph-output` and `subgraph` nodes do not (they are wired by the graph file:
+  `graphInput('<port>')`, `graphOutput('<port>')`, `subgraph(graph_<target>)`).
+* **Runtime** `vg-runtime.ts` (`VG_RUNTIME_VERSION` 2.0.0 — modules from 1.x JavaScript compiles are not
+  reusable): typed ports `NodeContext<Outputs>` / `NodeInstance<Inputs>`, `NodeFactory`, `Bang`,
+  `AppServices` (alias `App`, incl. `audioContext()`), `Graph`, `GraphFactory`, `GraphDeps`; `ctx.bang` only
+  accepts ports typed `Bang`, `h()` / `svg()` return the concrete element type and `ctx.listen` infers the
+  event type, also on Web API targets (`EventFor<T, K>` reads it from the target's `on<event>` property:
+  `MIDIInput` `'midimessage'` → `MIDIMessageEvent`).
+* **Conventions** (compile.md §4.4): no `any`, `as any`, `@ts-ignore` or `@ts-nocheck`; null checks
+  instead of `!`; `JSON.parse` / `response.json()` / `MessageEvent.data` assigned to `unknown` at once;
+  `@types/<lib>` for libraries; Web APIs missing from TypeScript's DOM types are declared in
+  `src/lib/<api>.d.ts`.
+* **Type-check step** (compile.md Step 8, before the build in Step 9; the compile event's step 7 says the
+  same, §6.2): `node agents/compiles/node_modules/typescript/bin/tsc --noEmit -p agents/compiles/<id>/app`
+  from the project root — no output and exit 0 means OK; every `TS<code>` error is fixed before building
+  (Step 10 has a table of common tsc and Vite errors, each produced for real by a template test). A failed
+  Vite build is read with `grep -v '^    at ' build.log` (the stack trace hides the error).
 
 ## 9. Testing
 
 * TDD: write the failing test first, then the code. Every module has a sibling `*.test.ts(x)`.
-* `npm test` — vitest, parallel by default (project `node`: shared/server/templates/client; project `ui`:
-  jsdom). `npm run test:py` — python unittest for the client. `npm run test:e2e` — Playwright, fully
-  parallel; each test gets its own temp project + server on an ephemeral port (`e2e/fixtures.ts`).
+* `npm test` — vitest, parallel by default (project `node`: `src/shared`, `src/server`, `templates`,
+  `client`, `scripts`; project `ui`: `src/ui` in jsdom). `npm run test:py` — python unittest for the client
+  (`client/tests`). `npm run test:e2e` — Playwright, fully parallel; `e2e/global-setup.ts` builds the UI
+  once per run into a temp folder, and each test gets its own temp project + server on an ephemeral port
+  (`e2e/fixtures.ts`, harness in `e2e/project.ts`). `npm run typecheck` — the root tsconfig (`src`, `e2e`,
+  `client`, `scripts`, configs) **and** `templates/tsconfig.json`.
 * Required integration coverage: CLI init → server start → UI loads → edit → save creates a git commit →
   compile queues an event → a scripted fake agent (python client) handles it and writes a build →
-  preview serves it → UI shows success. Plus python client ↔ real server tests.
+  preview serves it → UI shows success. Plus python client ↔ real server tests. *(M2)* The whole browser
+  journey is covered with the real mouse and keyboard by `e2e/journey.spec.ts` (Explorer → native Library
+  drags → handle wiring → Inspector action → bulk rewire → undo / redo → Ctrl+S commit → F5 with a fake
+  agent → Compiles and Preview on its own origin → agent question → Problems → node type edit → History)
+  and `e2e/tutorial-real.spec.ts` (all 13 tutorial steps at 1600×1000 and 1280×760); every panel has its
+  own spec (`e2e/README.md` lists them).
+
+### 9.1 Tests that read this document
+
+These tests parse `docs/spec.md` so the spec, the client and the seeded project cannot drift apart. A
+change to these tables needs the matching code / template change **in the same commit**:
+
+* `client/tests/test_spec.py` — §6.1: every backticked form in the first column of the command table must
+  exist in the python client with all its flags, the client must have no command the table lacks, and the
+  section must state the defaults (`default 540`, `socket timeout = S+30`, `default action "OK"`, the
+  `x-vibegraph-client: agent` header) and the exit codes 0–3.
+* `templates/seed.test.ts` — §3.4 (the six special types), §4 (every table row of §4 is a library type
+  whose ports must equal the seeded node file — so §4 holds no other table), §4.3 (the backticked
+  `graphs/…yml` names are exactly the seeded graphs), §6.1 (every client command and flag used in the
+  project template's docs is in the table) and §6.2 (the seeded `AGENTS.md` has a row per event type).
+
+### 9.2 Conventions
+
+* Randomized and property tests use the seeded PRNG `makeRng(seed)` from `src/shared/testHelpers.ts`;
+  failures name the seed. Never `Math.random` in tests (library code also avoids `Date.now` and
+  `localeCompare`; `src/shared/index.test.ts` guards it).
+* Parallel-safe by construction: temp dirs from `fs.mkdtemp(os.tmpdir())`, `--port 0`, `VIBEGRAPH_HOME`
+  and git config pointed at temp files, no shared global state. Anything a test spawns is killed and its
+  temp folder removed on every failure path.
+* Bugs found in review get a failing test first, and the fix is mutation-checked (undo the fix, watch the
+  test fail, restore). Each area's `PROCESS.md` records its techniques and review log.
+* *(M2)* **Performance budgets** use `cpuMs(fn, {runs})` from `src/shared/testHelpers.ts` (a JIT warm-up,
+  then the best of N runs on the thread CPU clock; wall clock where the runtime has none), never a single
+  `performance.now()` / `Date.now()` sample, which also counts time the test spends descheduled on a
+  loaded machine. The budgets themselves stay tight.
+* *(M2)* **Nothing a test spawns outlives the runner**, even when the runner is SIGKILLed: e2e servers
+  (`launchServer` in `e2e/project.ts`) and every test that starts a real server (`src/server/cli.test.ts`,
+  `scripts.test.ts`, `client/tests/client-server.test.ts`, via the test-only `src/server/testSpawn.ts`)
+  get a stdin pipe nobody writes to plus the preload `e2e/parent-watch.mjs`: when the pipe ends the
+  server stops gracefully (SIGTERM; exits at once while still starting; forced after 10 s) and removes its
+  temp project (`VIBEGRAPH_E2E_ORPHAN_RM`).
+* *(M2)* **Playwright in a shared checkout**: each concurrent run needs its own output folder —
+  `npx playwright test --output <dir>` or `PW_OUTPUT_DIR=<dir>` (`playwright.config.ts` `outputDir`) —
+  otherwise runs delete each other's `test-results/`. The `vg` fixture dismisses the first-visit tutorial
+  invitation on the UI origin (only when nothing is stored yet); a spec about it opts out with
+  `test.use({ tutorialInvitation: true })`. `e2e/harness.spec.ts` tests the harness itself.
+* *(M2)* **Visual QA**: `node scripts/screenshots.mjs <outDir> [--theme dark|light|both] [--size
+  1600x1000,1280x800] [--ui-dir <build>] [--only <regex>] [--jobs n]` builds the UI into a temp folder
+  (unless `--ui-dir`), starts a real server + temp project per theme × size, plays the agent with the
+  python client and writes `<outDir>/<theme>-<W>x<H>/<nn>-<scene>.png` (plus panel crops and `index.md`)
+  for every panel, state, menu, dialog and tutorial step; exit 1 when a scene failed (`-FAILED.png`). No
+  pixel baselines: the pictures are for human / agent review in both themes.
 
 ## 10. Platform support
 
-Linux and macOS are first-class from M1. **Windows is planned for milestone M4 (after MCP).** Until then,
+Linux and macOS are first-class from M1 (so far only Linux / WSL2 has actually been run; macOS is untested — CHANGELOG
+known gaps). **Windows is planned for milestone M5 (after MCP and the integrated terminal).** Until then,
 write code that does not *preclude* Windows. Specifically:
 
 * always use `path.join` / `path.relative` and never hand-concatenate paths with `/`;
@@ -707,7 +1746,7 @@ write code that does not *preclude* Windows. Specifically:
 * parsers accept CRLF;
 * don't rely on shebangs, chmod, or POSIX signals for correctness.
 
-M4 design:
+M5 design *(planned — none of this is built yet)*:
 
 * **Transport**: the TCP listener is always on. Instead of the unix socket, the server listens on a named pipe
   `\\.\pipe\vibegraph-<sha1(root)[0:12]>` (recorded as `socket` in instance.json) for Node-based consumers.
@@ -722,5 +1761,163 @@ M4 design:
   `process.kill(pid, 0)` plus an HTTP ping; the browser is opened with `cmd /c start "" <url>`.
 * **Compile process**: commands in process/compile.md must work in Git Bash and must not need `tee`/`diff`
   (provide node one-liners or client helpers where needed).
+* **Terminal** (§11): the PTY backend uses ConPTY; the default shell is Git Bash when present, else PowerShell;
+  the launcher finds `claude.cmd` / `codex.cmd` via `where`.
 * **Verification**: the vitest node suite, the python tests and a Playwright smoke test are run on real Windows
   through WSL interop (Windows Node/Git/Python), in a Windows-side checkout with its own `npm install`.
+
+## 11. Integrated terminal & agent launcher (planned — milestone M4, after MCP)
+
+Artists should not need a separate terminal window to run the compiler agent. The web UI gets a terminal,
+and a launcher that starts an agent inside it.
+
+**Terminal panel** (`terminal:<id>` tabs, View → New terminal, `` Ctrl+` `` — today that key shows the Agent
+panel, §7.7; M4 decides the new binding for both):
+
+* Renders with xterm.js (`@xterm/xterm` + fit / web-links / unicode addons), themed to match the workbench (dark
+  and light). Copy/paste, find, clickable links (file paths open the matching graph or node type when they name one),
+  and resize that follows the dock.
+* Each tab is a server-side PTY session in the project root, running the user's login shell (`$SHELL`, else
+  `/bin/sh`). It gets `VIBEGRAPH_URL` and `VIBEGRAPH_ROOT` in its environment.
+* Sessions survive UI reloads: the server keeps a replay buffer (the last ~1 MB of output) and the UI reattaches
+  by session id. Sessions end when their shell exits, when the user closes the tab (with a confirmation if a
+  process is running), or when the server shuts down (the §5.2 3-second rule still holds: the process group is
+  killed). There is a cap on concurrent sessions (default 8).
+* Protocol: a WebSocket at `/ws/terminal/<sessionId>` carrying binary frames for PTY I/O and JSON text
+  frames for control (`resize {cols, rows}`, `exit {code, signal}`, `title`). REST: `GET/POST /api/terminals`,
+  `DELETE /api/terminals/<id>`.
+* PTY backend (decided during M4, with a written rationale): the server bundle must stay self-contained
+  (§5.1), and `node-pty` is a native module. Candidates are (a) `node-pty` as an optional dependency, loaded
+  lazily and shipped with wip builds; and (b) a stdlib python `pty` helper on Linux/macOS, with `node-pty` /
+  ConPTY on Windows only (M5). When no backend is available, the panel explains why and falls back to the
+  manual instructions.
+
+**Security** (a terminal is arbitrary code execution by design):
+
+* Terminals are on by default only when the server is bound to loopback. `--no-terminal` turns them off.
+  With a non-loopback `--host`, they stay off unless `--allow-remote-terminal` is given (with a startup warning).
+* The §5.3 Host / Origin checks apply to `/ws/terminal/*` and `/api/terminals*`. The preview origin
+  (§5.3) can never reach them.
+* A per-launch secret token is embedded in the UI's HTML and required on terminal routes. This is defense in
+  depth against other local web pages and local users probing the port. Terminal routes are not available
+  on the agent's unix socket.
+
+**Agent launcher** ("Start agent", in the Agent panel, the Welcome panel, tutorial step 10 and the status bar
+when no agent is connected):
+
+* Options:
+  1. **Claude Code**: `claude "Read AGENTS.md and strictly follow it."`
+  2. **Codex**: `codex "Read AGENTS.md and strictly follow it."`
+  3. **Manual instructions**: the current connect card, with copyable commands for the user's own terminal.
+* `GET /api/agents/available` reports which CLIs are on `PATH`, with their versions. Missing ones are shown
+  with an install hint.
+* The chosen option is remembered per project, locally in the browser. Launching opens a terminal tab that
+  runs the command inside the login shell, so the tab stays usable after the agent exits. The launcher warns
+  when an agent is already connected (§6.4), and the Agent panel links to the agent's terminal tab.
+* **Codex compatibility** (researched and verified against the installed `codex` CLI during M4):
+  * AGENTS.md is read natively.
+  * The blocking `wait` must fit Codex's shell-command timeout; `--timeout` is tuned per agent, and
+    AGENTS.md gets a per-agent note.
+  * Codex's sandbox must allow the client to reach the local socket/TCP port: the project template gains the
+    Codex equivalent of `.claude/settings.json`, and the pre-approved commands.
+  * For M3's MCP, the stdio shim is registered in Codex's config as well.
+
+**Tests**:
+
+* Unit (Node): the PTY backend (echo, unicode, resize, large output, exit codes, kill on shutdown, replay after
+  reattach), the WebSocket protocol, and the security rules (foreign origin, missing/wrong token, preview
+  origin, non-loopback host, `--no-terminal`).
+* UI unit (jsdom): xterm mocked.
+* e2e: open a terminal and run a command. The launcher starts fake `claude` / `codex` stubs put on `PATH`
+  by the test; each stub runs the python client's `hello` + `wait`, and the Agent panel shows it connected.
+* A manual real-agent smoke test with both CLIs, recorded in PROCESS.md.
+
+## Appendix A — Diagnostic codes
+
+A `Diagnostic` (`src/shared/types.ts`) has `id`, `severity` (`error` | `warning` | `info`), `code`,
+`message`, `source` (`validator` | `yaml` | `server` | `agent`) and optional location fields (`graph`,
+`node`, `port {side, index, name?}`, `nodeType`, `file`, `line`, `column`, `compileId`). The UI's Problems
+list is the union of its own validation (validator + yaml, §7.2) and `ServerState.diagnostics`
+(agent-reported). The server's `GET /api/validate` and the compile event carry yaml + server + validator
+diagnostics.
+
+### A.1 Validator (`src/shared/validate.ts`, source `validator`)
+
+Ids: `validator:<code>:<graph|nodeType>:<node>:<side><index>` (missing parts empty; repeats get `:2`,
+`:3`, …). Sorted errors → warnings → info, then by graph / node type, then node.
+
+| code | severity | meaning |
+|---|---|---|
+| `duplicate-node-id` | error | a node id is used more than once (reported on each repeat) |
+| `invalid-node-id` | error | a node id does not match the node-id rule (§3.2) |
+| `missing-type` | error | a node has an empty `type` |
+| `unknown-type` | error | no `nodes/<type>.yaml` for a node's type |
+| `malformed-link` | error | a link is not `node.port` / `node.#index` |
+| `dangling-link` | error | a link names a missing node or port |
+| `wrong-direction` | error | a link connects two inputs or two outputs |
+| `asymmetric-link` | warning | a link is listed on one end only |
+| `duplicate-port-name` | error | two ports on the same side of a node share a non-empty name |
+| `subgraph-missing-graph` | error | a subgraph node does not say which graph it calls |
+| `subgraph-unknown-graph` | error | a subgraph node calls a graph that does not exist |
+| `subgraph-recursion` | error | a graph calls itself, directly or through other graphs |
+| `subgraph-port-mismatch` | warning | a subgraph node's ports differ from the target's interface (one per node) |
+| `graph-port-unnamed` | warning | a graph-input / graph-output node has no usable port name |
+| `graph-port-duplicate` | error | two graph inputs (or outputs) share a name |
+| `freeform-empty` | warning | a freeform node has no `function` |
+| `empty-action` | info | a (non-special, non-comment) node has an empty action |
+| `no-output` | warning | the **main** graph has no `output` node (skipped when no main is known) |
+| `multiple-outputs` | warning | more than one `output` node in a graph (reported on each extra one) |
+| `output-in-subgraph` | warning | an `output` node inside a graph that is used as a subgraph |
+| `unconnected-output-node` | warning | an `output` node without incoming wires |
+| `invalid-name` | error | a graph or node type name is not a valid name (§3.2) |
+| `node-type-no-function` | warning | a node type has no `function` |
+| `node-type-duplicate-port` | error | a node type declares two default ports with the same name on one side |
+| `missing-main` | error | the `.vg` main graph does not exist (`file: .vg`) |
+
+`validateGraph(graph, name, ctx)` validates an unsaved in-memory version of one graph against the rest of
+the project. Budget: 50 graphs × 200 nodes in well under 300 ms.
+
+### A.2 YAML reader (`src/shared/yaml.ts`, source `yaml`)
+
+Ids: `yaml:<code>:<graph|nodeType|file>:<line>:<column>` (+ `:<n>` on collision).
+
+| code | severity | meaning |
+|---|---|---|
+| `yaml-syntax` | error | the YAML parser rejected the text (tabs, unclosed quotes, duplicate keys, several documents, …) |
+| `yaml-warning` | warning | the YAML parser warned (e.g. unknown tag) |
+| `yaml-not-a-mapping` | error | the file is a list or a scalar instead of `key: value` pairs |
+| `yaml-invalid-nodes` | error | `nodes` is not a list |
+| `yaml-invalid-node` | error | an entry of `nodes` is not a mapping (skipped) |
+| `yaml-invalid-ports` | error | `inputs` / `outputs` has the wrong shape |
+| `yaml-invalid-port` | error | one port entry has the wrong shape |
+| `yaml-invalid-connection` | error | `connection` is a mapping, or a list item is not a string |
+| `yaml-invalid-field` | error | a text field holds a list / mapping (read as empty) |
+| `yaml-invalid-position` | warning | `position` / `size` is not `{x, y}` / `{width, height}` numbers (ignored) |
+| `yaml-duplicate-key` | warning | a known key appears twice with different case (§3.2) |
+| `yaml-merge-key` | warning | a YAML 1.1 merge key `<<: *anchor` (not expanded; kept as the unknown key `<<`) |
+| `yaml-unresolved-alias` | error | an alias names no anchor |
+| `yaml-cyclic-alias` | error | an alias refers to itself |
+| `yaml-too-complex` | error | alias expansion is too large (alias bomb) |
+
+### A.3 Server (`src/server/store.ts`, `src/server/http.ts`, source `server`)
+
+Ids: `server:<code>:<file>`. `duplicate-file` and `read-error` also carry `graph` / `nodeType`, so they are
+narrowed with the graph they belong to. *(M2 addendum)* `seed-copy-failed` is created by the compile
+pipeline instead (`http.ts` through the bridge: id `server:<12 hex>`, with `compileId` and `file` = the
+compile's app path); it is listed in `ServerState.diagnostics` (the Problems panel), carried in that
+compile event's `diagnostics`, and cleared with the compile's other diagnostics (`errors clear --compile`,
+or when the compile is deleted).
+
+| code | severity | meaning |
+|---|---|---|
+| `invalid-file-name` | warning | a `.yml` / `.yaml` file whose path is not a valid name (e.g. `graphs/My Synth.yml`) — ignored |
+| `duplicate-file` | warning | `x.yml` and `x.yaml` both exist — the non-preferred one is ignored |
+| `missing-vg` | error | the project has no `.vg` |
+| `read-error` | error | a file could not be read |
+| `seed-copy-failed` | warning | *(M2 addendum)* the previous compile's `app/` could not be copied into the new compile's `app/` (§5.6; the partial copy was removed; the agent builds from the template) |
+
+### A.4 Agent (`POST /api/diagnostics`, source `agent`)
+
+Ids: `agent:<12 hex>`. The agent chooses the code (kebab-case, e.g. `bad-cutoff`); the default is
+`agent-report` with severity `error`. `port.index = -1` means the port was given by a name that could not
+be resolved. See `process/review.md` in the project template for how the agent reports review findings.

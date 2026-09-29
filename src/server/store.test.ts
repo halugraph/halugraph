@@ -7,7 +7,7 @@ import type { FileChange, GraphDoc, NodeTypeDef, SaveResponse, VgFile } from '..
 import { parseGraphYaml, parseNodeTypeYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeVgYaml } from '../shared/yaml';
 import { Git } from './git';
 import { initProject } from './init';
-import { ProjectStore, StoreError, diagnosticsForGraph, isStoreError, saveMessage } from './store';
+import { ProjectStore, StoreError, caseCollision, diagnosticsForGraph, isStoreError, saveMessage } from './store';
 
 const tmpDirs: string[] = [];
 async function tmp(prefix = 'vg-store-'): Promise<string> {
@@ -38,6 +38,17 @@ async function put(root: string, rel: string, content: string): Promise<void> {
 }
 
 const VG: VgFile = { vibegraph: '0.1.0', name: 'test ü', description: 'd', main: 'main', created: '2026-09-28T18:00:00.000Z' };
+
+/** true when the temp folder's file system ignores case (macOS / Windows defaults). */
+function tmpIsCaseInsensitive(): boolean {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-case-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'Probe'), '');
+    return fs.existsSync(path.join(dir, 'probe'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 function graph(description: string, extra: Partial<GraphDoc> = {}): GraphDoc {
   return { description, nodes: [], ...extra };
@@ -323,6 +334,164 @@ describe('writing', () => {
   });
 });
 
+describe('case-insensitive name collisions (macOS / Windows portability)', () => {
+  it('caseCollision: exact names and distinct names are fine; name and folder variants are reported', () => {
+    const existing = ['main', 'synth/voice', 'fx/deep/echo'];
+    expect(caseCollision('main', existing)).toBeNull();
+    expect(caseCollision('mainly', existing)).toBeNull();
+    expect(caseCollision('synth', existing)).toBeNull(); // a graph named like a folder is another file
+    expect(caseCollision('synth/other', existing)).toBeNull();
+    expect(caseCollision('Main', existing)).toEqual({ kind: 'name', existing: 'main', given: 'Main' });
+    expect(caseCollision('Synth/other', existing)).toEqual({ kind: 'folder', existing: 'synth', given: 'Synth' });
+    expect(caseCollision('fx/Deep/other', existing)).toEqual({ kind: 'folder', existing: 'fx/deep', given: 'fx/Deep' });
+    expect(caseCollision('x', [])).toBeNull();
+  });
+
+  it.each([
+    ['graph', 'Main', 'main'],
+    ['graph', 'MAIN', 'main'],
+    ['graph', 'synth/Voice', 'synth/voice'],
+    ['graph', 'Synth/voice', 'synth/voice'],
+    ['graph', 'SYNTH/new-one', 'synth'],
+    ['graph', 'Legacy', 'legacy'],
+    ['node', 'Output', 'output'],
+    ['node', 'audio/OSC', 'audio/osc'],
+    ['node', 'Audio/brand-new', 'audio'],
+  ] as const)('%s %j → 409 naming %j, nothing written', async (kind, name, existing) => {
+    const { store, root } = await project();
+    const events = collect(store);
+    const before = (await fsp.readdir(root, { recursive: true })).map(String).sort();
+    const err = await expectStoreError(kind === 'graph' ? store.writeGraph(name, graph('x')) : store.writeNode(name, NODE_TYPE), 409);
+    expect(err.message).toContain(JSON.stringify(existing));
+    expect(err.message).toMatch(/only in (upper\/lower )?case/);
+    expect(err.hint).toMatch(/macOS|Windows/);
+    expect(err.hint).toContain(existing);
+    expect((await fsp.readdir(root, { recursive: true })).map(String).sort()).toEqual(before);
+    expect(events).toEqual([]);
+  });
+
+  it('the exact existing name, new distinct names and the other kind are fine', async () => {
+    const { store } = await project();
+    expect((await store.writeGraph('main', graph('same name'))).changed).toBe(true);
+    expect((await store.writeGraph('synth/voice2', graph('same folder'))).created).toBe(true);
+    expect((await store.writeGraph('Output', graph('graphs and node types live apart'))).created).toBe(true);
+    expect((await store.writeNode('audio/filter', NODE_TYPE)).created).toBe(true);
+    expect((await store.writeGraph('mainly', graph('prefix is not a collision'))).created).toBe(true);
+  });
+
+  it('text writes are checked too', async () => {
+    const { store } = await project();
+    await expectStoreError(store.writeGraph('Main', 'description: x\nnodes: []\n'), 409);
+  });
+
+  it('two concurrent creations differing only in case: exactly one wins', async () => {
+    const { store } = await project();
+    const results = await Promise.allSettled([store.writeGraph('dup', graph('a')), store.writeGraph('Dup', graph('b'))]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const failed = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
+    expect(failed).toHaveLength(1);
+    expect((failed[0].reason as StoreError).status).toBe(409);
+    expect((await store.listGraphs()).filter((g) => g.name.toLowerCase() === 'dup')).toHaveLength(1);
+  });
+
+  it('save: a new name colliding with an existing one → 409 before anything is written', async () => {
+    const { store, git, root } = await repoProject();
+    const before = await fsp.readFile(path.join(root, 'graphs', 'main.yml'), 'utf8');
+    const err = await expectStoreError(store.save({ graphs: { main: graph('changed'), Legacy: graph('clash') }, deleted: { graphs: ['synth/voice'] } }, git), 409);
+    expect(err.message).toContain('"legacy"');
+    expect(await fsp.readFile(path.join(root, 'graphs', 'main.yml'), 'utf8')).toBe(before);
+    expect(fs.existsSync(path.join(root, 'graphs', 'synth', 'voice.yml'))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'graphs', 'Legacy.yml'))).toBe(false);
+    expect(rawGit(root, 'rev-list', '--count', 'HEAD').trim()).toBe('1');
+  });
+
+  it('save: two new names in one request that differ only in case → 409', async () => {
+    const { store, git } = await repoProject();
+    await expectStoreError(store.save({ graphs: { 'fx/Echo': graph('a'), 'fx/echo': graph('b') } }, git), 409);
+    await expectStoreError(store.save({ nodes: { 'My/type': NODE_TYPE, 'my/other': NODE_TYPE } }, git), 409);
+    expect(await store.readGraph('fx/echo')).toBeNull();
+  });
+
+  it('save: renaming by case (delete the old spelling + write the new one) works', async () => {
+    const { store, git, root } = await repoProject();
+    const res = await store.save({ graphs: { Legacy: graph('renamed') }, deleted: { graphs: ['legacy'] } }, git);
+    expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(res.deleted).toEqual(['graphs/legacy.yaml']);
+    expect(res.written).toEqual(['graphs/Legacy.yml']);
+    expect((await store.listGraphs()).map((g) => g.name)).toContain('Legacy');
+    expect(fs.existsSync(path.join(root, 'graphs', 'legacy.yaml'))).toBe(false);
+    const folder = await store.save({ graphs: { 'Synth/voice': graph('moved') }, deleted: { graphs: ['synth/voice'] } }, git);
+    expect(folder.written).toEqual(['graphs/Synth/voice.yml']);
+  });
+
+  // On a case-insensitive disk graphs/legacy.yaml and graphs/Legacy.yml are ONE file: writing the new
+  // spelling first and deleting the old one second would delete what was just written.
+  it('save: a case-only rename deletes the old spelling BEFORE writing the new one', async () => {
+    const { store, git, root } = await repoProject();
+    const ops: string[] = [];
+    const realRm = fsp.rm;
+    const realRename = fsp.rename;
+    const rmSpy = vi.spyOn(fsp, 'rm').mockImplementation(async (p, o) => {
+      ops.push(`rm ${path.relative(root, String(p)).split(path.sep).join('/')}`);
+      return realRm(p, o);
+    });
+    const renameSpy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      ops.push(`write ${path.relative(root, String(to)).split(path.sep).join('/')}`);
+      return realRename(from, to);
+    });
+    try {
+      await store.save({ graphs: { Legacy: graph('renamed') }, nodes: { 'audio/Osc': NODE_TYPE }, deleted: { graphs: ['legacy'], nodes: ['audio/osc'] } }, git);
+    } finally {
+      rmSpy.mockRestore();
+      renameSpy.mockRestore();
+    }
+    const at = (op: string) => {
+      const i = ops.indexOf(op);
+      expect(i, `${op} in ${JSON.stringify(ops)}`).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    expect(at('rm graphs/legacy.yaml')).toBeLessThan(at('write graphs/Legacy.yml'));
+    expect(at('rm nodes/audio/osc.yaml')).toBeLessThan(at('write nodes/audio/Osc.yaml'));
+  });
+
+  // git sets core.ignorecase on macOS / Windows; there `git add -A` would stage the deletion of
+  // legacy.yaml but skip Legacy.yml — the renamed graph would silently drop out of the history.
+  it('save: a case-only rename is committed with core.ignorecase (the new spelling is tracked)', async () => {
+    const { store, git, root } = await repoProject();
+    execFileSync('git', ['config', 'core.ignorecase', 'true'], { cwd: root, env });
+    const res = await store.save({ graphs: { Legacy: graph('renamed'), 'Synth/voice': graph('moved') }, deleted: { graphs: ['legacy', 'synth/voice'] } }, git);
+    expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
+    const tracked = execFileSync('git', ['ls-files', 'graphs'], { cwd: root, env, encoding: 'utf8' }).trim().split('\n');
+    expect(tracked).toContain('graphs/Legacy.yml');
+    expect(tracked).toContain('graphs/Synth/voice.yml');
+    expect(tracked).not.toContain('graphs/legacy.yaml');
+    expect(tracked).not.toContain('graphs/synth/voice.yml');
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: root, env, encoding: 'utf8' })).toBe('');
+  });
+
+  it('a direct delete (agent DELETE) followed by a save with the new spelling is committed as a rename too', async () => {
+    const { store, git, root } = await repoProject();
+    execFileSync('git', ['config', 'core.ignorecase', 'true'], { cwd: root, env });
+    await store.deleteGraph('synth/voice');
+    await store.writeGraph('synth/Voice', graph('renamed'));
+    await store.save({ graphs: { main: OUTPUT_GRAPH } }, git);
+    const tracked = execFileSync('git', ['ls-files', 'graphs'], { cwd: root, env, encoding: 'utf8' }).trim().split('\n');
+    expect(tracked).toContain('graphs/synth/Voice.yml');
+    expect(tracked).not.toContain('graphs/synth/voice.yml');
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: root, env, encoding: 'utf8' })).toBe('');
+  });
+
+  // Runs for real where the temp folder is case-insensitive (macOS, Windows); skipped on Linux.
+  it.runIf(tmpIsCaseInsensitive())('save: a case-only rename on a real case-insensitive disk keeps the file', async () => {
+    const { store, git, root } = await repoProject();
+    const res = await store.save({ graphs: { Legacy: graph('renamed') }, deleted: { graphs: ['legacy'] } }, git);
+    expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(fs.readdirSync(path.join(root, 'graphs'))).toContain('Legacy.yml');
+    expect((await store.readGraph('Legacy'))?.graph.description).toBe('renamed');
+    expect(execFileSync('git', ['ls-files', 'graphs'], { cwd: root, env, encoding: 'utf8' })).toContain('graphs/Legacy.yml');
+  });
+});
+
 describe('deleting', () => {
   it('deletes both extensions, prunes empty folders up to graphs/, emits unlink', async () => {
     const { store, root } = await project();
@@ -357,6 +526,62 @@ describe('deleting', () => {
 });
 
 describe('echo suppression bookkeeping', () => {
+  it('ownWriteVersion moves with every own write / delete of a path (and only of that path)', async () => {
+    const { root, store } = await project();
+    const file = path.join(root, 'graphs', 'ver.yml');
+    const other = path.join(root, 'graphs', 'other.yml');
+    expect(store.ownWriteVersion(file)).toBe(0);
+    await store.writeGraph('ver', graph('a'));
+    const v1 = store.ownWriteVersion(file);
+    expect(v1).toBeGreaterThan(0);
+    await store.writeGraph('ver', graph('a')); // unchanged content: not written, not recorded
+    expect(store.ownWriteVersion(file)).toBe(v1);
+    await store.writeGraph('ver', graph('b'));
+    const v2 = store.ownWriteVersion(file);
+    expect(v2).not.toBe(v1);
+    expect(store.ownWriteVersion(path.join(root, 'graphs', '.', 'ver.yml'))).toBe(v2);
+    await store.writeGraph('other', graph('x'));
+    expect(store.ownWriteVersion(file)).toBe(v2);
+    expect(store.ownWriteVersion(other)).toBeGreaterThan(0);
+    await store.deleteGraph('ver');
+    expect(store.ownWriteVersion(file)).not.toBe(v2);
+  });
+
+  it('isWriting: true while an own write / delete is recorded but not done, false once it settled (also on failure)', async () => {
+    const { root, store } = await project();
+    const file = path.join(root, 'graphs', 'flight.yml');
+    await store.writeGraph('flight', graph('x'));
+    expect(store.isWriting(file)).toBe(false);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const realRm = fsp.rm.bind(fsp);
+    const spy = vi.spyOn(fsp, 'rm').mockImplementation(async (p, o) => {
+      if (String(p) === file) {
+        await held;
+        throw Object.assign(new Error('EACCES: denied'), { code: 'EACCES' });
+      }
+      return realRm(p, o);
+    });
+    try {
+      const deleting = store.deleteGraph('flight');
+      await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+      expect(store.isWriting(file)).toBe(true);
+      expect(store.isWriting(path.join(root, 'graphs', '..', 'graphs', 'flight.yml'))).toBe(true);
+      expect(store.isWriting(path.join(root, 'graphs', 'other.yml'))).toBe(false);
+      release();
+      await expect(deleting).rejects.toThrow(/EACCES/);
+      expect(store.isWriting(file)).toBe(false);
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+    // concurrent own writes of one path: in flight until the last one settled
+    const a = store.writeGraph('flight', graph('a'));
+    const b = store.writeGraph('flight', graph('b'));
+    await Promise.all([a, b]);
+    expect(store.isWriting(file)).toBe(false);
+  });
+
   it('matches the same content within the window only', () => {
     let now = 1000;
     const store = new ProjectStore('/tmp/x', { clock: () => now, echoWindowMs: 2000 });
@@ -372,15 +597,59 @@ describe('echo suppression bookkeeping', () => {
     expect(store.isOwnWrite('/tmp/x/graphs/a.yml', 'abc')).toBe(false);
   });
 
-  it('tracks deletions and the latest write per path', () => {
-    const now = 0;
+  it('remembers every own write of a path within the window (a watcher may read between two quick writes)', () => {
+    let now = 0;
     const store = new ProjectStore('/tmp/x', { clock: () => now });
     store.recordOwnWrite('/tmp/x/a', 'one');
+    now = 500;
     store.recordOwnWrite('/tmp/x/a', 'two');
     expect(store.isOwnWrite('/tmp/x/a', 'two')).toBe(true);
-    expect(store.isOwnWrite('/tmp/x/a', 'one')).toBe(false);
+    expect(store.isOwnWrite('/tmp/x/a', 'one')).toBe(true); // stale read of the first write
+    expect(store.isOwnWrite('/tmp/x/a', null)).toBe(false);
+    now = 1000;
     store.recordOwnWrite('/tmp/x/a', null);
+    store.recordOwnWrite('/tmp/x/a', 'three'); // delete + re-create: the late unlink event is still ours
     expect(store.isOwnWrite('/tmp/x/a', null)).toBe(true);
+    expect(store.isOwnWrite('/tmp/x/a', 'three')).toBe(true);
+    expect(store.isOwnWrite('/tmp/x/a', 'someone else')).toBe(false);
+    now = 2001; // 'one' is out of the window, 'two' (at 500) is not
+    expect(store.isOwnWrite('/tmp/x/a', 'one')).toBe(false);
+    expect(store.isOwnWrite('/tmp/x/a', 'two')).toBe(true);
+    now = 2501;
+    expect(store.isOwnWrite('/tmp/x/a', 'two')).toBe(false);
+    expect(store.isOwnWrite('/tmp/x/a', 'three')).toBe(true);
+  });
+
+  it('isLatestOwnWrite: only the last own write of a path is the state the server left there', () => {
+    let now = 0;
+    const store = new ProjectStore('/tmp/x', { clock: () => now });
+    expect(store.isLatestOwnWrite('/tmp/x/a', 'one')).toBe(false);
+    expect(store.isLatestOwnWrite('/tmp/x/a', null)).toBe(false);
+    store.recordOwnWrite('/tmp/x/a', 'one');
+    expect(store.isLatestOwnWrite('/tmp/x/a', 'one')).toBe(true);
+    now = 100;
+    store.recordOwnWrite('/tmp/x/a', 'two');
+    expect(store.isLatestOwnWrite('/tmp/x/a', 'one')).toBe(false); // an older write: an echo, but no longer the state
+    expect(store.isLatestOwnWrite('/tmp/x/./a', Buffer.from('two'))).toBe(true);
+    store.recordOwnWrite('/tmp/x/a', null);
+    expect(store.isLatestOwnWrite('/tmp/x/a', null)).toBe(true);
+    expect(store.isLatestOwnWrite('/tmp/x/a', 'two')).toBe(false);
+    // a re-check shortly after the window closed still knows the latest write (writes of other paths prune)
+    now = 2150;
+    store.recordOwnWrite('/tmp/x/b', 'other');
+    expect(store.isOwnWrite('/tmp/x/a', null)).toBe(false);
+    expect(store.isLatestOwnWrite('/tmp/x/a', null)).toBe(true);
+    now = 10_000;
+    store.recordOwnWrite('/tmp/x/b', 'later');
+    expect(store.isLatestOwnWrite('/tmp/x/a', null)).toBe(false);
+  });
+
+  it('keeps the bookkeeping bounded under many writes of one path', () => {
+    const store = new ProjectStore('/tmp/x', { clock: () => 0 });
+    for (let i = 0; i < 10_000; i++) store.recordOwnWrite('/tmp/x/a', `v${i}`);
+    expect(store.isOwnWrite('/tmp/x/a', 'v9999')).toBe(true);
+    expect(store.isOwnWrite('/tmp/x/a', 'v9990')).toBe(true);
+    expect(store.isOwnWrite('/tmp/x/a', 'v0')).toBe(false); // dropped: only the most recent ones are kept
   });
 });
 
@@ -553,6 +822,39 @@ describe('save', () => {
     expect((await store.readVg()).description).toBe('changed');
     expect(saved).toEqual([res]);
     expect(filesEvents).toEqual([]); // saves are announced via 'saved', not 'files'
+  });
+
+  it('a partial vg is merged into the existing .vg: only the given fields change', async () => {
+    const { store, git, root } = await repoProject();
+    const res = await store.save({ vg: { main: 'synth/voice' } }, git);
+    expect(res.written).toEqual(['.vg']);
+    expect(res.message).toBe('Save: project settings');
+    expect(await store.readVg()).toEqual({ ...VG, main: 'synth/voice' });
+    await store.save({ vg: { description: '' } }, git);
+    expect(await store.readVg()).toEqual({ ...VG, main: 'synth/voice', description: '' });
+    const nothing = await store.save({ vg: {} }, git);
+    expect(nothing).toMatchObject({ commit: null, written: [] });
+    expect(await store.readVg()).toEqual({ ...VG, main: 'synth/voice', description: '' });
+    expect(rawGit(root, 'status', '--porcelain')).toBe('');
+  });
+
+  it('a partial vg keeps unknown keys of the file; undefined fields count as not given', async () => {
+    const { store, git, root } = await repoProject();
+    await fsp.appendFile(path.join(root, '.vg'), 'theme: dark\n');
+    await store.save({ vg: { name: 'Renamed ✨', description: undefined } as Partial<VgFile> }, git);
+    const vg = await store.readVg();
+    expect(vg).toMatchObject({ name: 'Renamed ✨', description: 'd', main: 'main', created: VG.created });
+    expect(vg.extra).toEqual({ theme: 'dark' });
+    expect(await fsp.readFile(path.join(root, '.vg'), 'utf8')).toMatch(/^theme: dark$/m);
+  });
+
+  it('a partial vg without an existing .vg starts from the defaults', async () => {
+    const { store, git, root } = await repoProject();
+    await fsp.rm(path.join(root, '.vg'));
+    await store.save({ vg: { main: 'synth/voice' } }, git);
+    const vg = await store.readVg();
+    expect(vg).toMatchObject({ name: path.basename(root), main: 'synth/voice', description: '' });
+    expect(vg.vibegraph).toMatch(/^\d+\.\d+\.\d+/);
   });
 
   it('returns commit null and writes nothing when nothing changed', async () => {

@@ -83,6 +83,7 @@ describe('api client — URLs, methods, bodies', () => {
     { name: 'compile default', call: (a) => a.compile(), method: 'POST', url: '/api/compile', body: {} },
     { name: 'listCompiles', call: (a) => a.listCompiles(), method: 'GET', url: '/api/compiles' },
     { name: 'cancelCompile', call: (a) => a.cancelCompile('c1'), method: 'POST', url: '/api/compile/cancel', body: { id: 'c1' } },
+    { name: 'deleteCompile', call: (a) => a.deleteCompile('20260928-120000 a/b'), method: 'DELETE', url: '/api/compiles/20260928-120000%20a%2Fb' },
     { name: 'compileStart', call: (a) => a.compileStart('c1'), method: 'POST', url: '/api/compile/start', body: { id: 'c1' } },
     {
       name: 'compileProgress',

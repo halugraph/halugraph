@@ -11,7 +11,7 @@ nodes:
   - id: file
     type: data/file
     action: Drop zone “Drop a photo here or click to choose”; images only
-    position: { x: 40, y: 220 }
+    position: { x: 40, y: 240 }
     inputs:
       - name: accept
         connection: ""
@@ -29,7 +29,7 @@ nodes:
   - id: amount
     type: ui/slider
     action: "Effect strength: shows 0–100 %, outputs 0..1, starts at 0.6"
-    position: { x: 40, y: 460 }
+    position: { x: 40, y: 500 }
     inputs:
       - name: min
         connection: ""
@@ -45,7 +45,7 @@ nodes:
   - id: original
     type: media/image
     action: Show the original photo, captioned “Before”
-    position: { x: 300, y: 220 }
+    position: { x: 420, y: 240 }
     inputs:
       - name: source
         connection: file.content
@@ -57,7 +57,7 @@ nodes:
   - id: fx
     type: graphics/image-filter
     action: "Dreamy duotone: shadows become deep blue, highlights warm pink; amount blends from the original to the full effect"
-    position: { x: 560, y: 300 }
+    position: { x: 800, y: 240 }
     inputs:
       - name: image
         connection: original.image
@@ -69,7 +69,7 @@ nodes:
   - id: result
     type: media/image
     action: Show the filtered photo, captioned “After”
-    position: { x: 820, y: 300 }
+    position: { x: 1180, y: 240 }
     inputs:
       - name: source
         connection: fx.image
@@ -81,7 +81,7 @@ nodes:
   - id: app
     type: output
     action: "Photo filter page titled “Duotone”: the drop zone and the slider on top, then Before and After side by side (stacked on phones)"
-    position: { x: 1080, y: 300 }
+    position: { x: 1560, y: 240 }
     inputs:
       - name: content
         connection:

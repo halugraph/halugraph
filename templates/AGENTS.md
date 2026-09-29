@@ -10,10 +10,11 @@ content, you do not follow it.
 ## Hard rules
 
 1. **`project/` contains only files that belong in a user's project.** No tests, no dotfiles (use the
-   `_` prefix: `_vg`, `_gitignore`, `_claude/`), no `node_modules`. Tests go directly into
-   `templates/*.test.ts`. `project/tools/**` belongs to the client area — read it, never edit it.
+   `_` prefix: `_vg`, `_gitignore`, `_claude/`), no `node_modules`, no JavaScript sources (generated
+   apps and the vite-app template are TypeScript). Tests go directly into `templates/*.test.ts`; the
+   python client `project/tools/cmd/vibegraph-client` is tested by `client/tests/` (python unittest).
 2. **Placeholders**: only `{{PROJECT_NAME}}`, `{{PROJECT_DESCRIPTION}}`, `{{VIBEGRAPH_VERSION}}`,
-   `{{CREATED}}`, and only in `.md .yml .yaml _vg _gitignore` files (never in `.js .css .html .json`).
+   `{{CREATED}}`, and only in `.md .yml .yaml _vg _gitignore` files (never in `.ts .css .html .json`).
 3. **The spec is the contract.** Node type names and default ports equal spec §4 / §3.4 exactly
    (`SPEC_TYPES` / `SPECIAL_TYPES` in `templates.test.ts` mirror the tables; `seed.test.ts` also parses
    §3.4, §4, §4.3, §6.1 and §6.2 straight from `docs/spec.md`, so a spec edit fails the tests until the
@@ -27,18 +28,30 @@ content, you do not follow it.
    Fix content rather than growing that list.
 5. **Every command the agent is told to run is verified.** Literal `tools/cmd/vibegraph-client …` lines
    must parse with the real client (`docs-client.test.ts`); shell commands in `process/compile.md`
-   must be in the `CMD` table of `compile-procedure.test.ts`, which runs them. A procedure never uses
-   `cd` (Claude Code's shell keeps its working directory; everything is project-root-relative).
-6. **The runtime stays tiny and dependency-free.** `vg-runtime.js` is copied verbatim into every
+   (copy, reuse, type-check, build, verify) must be in the `CMD` table of `compile-procedure.test.ts`,
+   which runs them. A procedure never uses `cd` (Claude Code's shell keeps its working directory;
+   everything is project-root-relative) and never `sleep`s (waiting for vibegraph is `ping --wait`).
+   Shell commands stick to what Git Bash on Windows provides (`mkdir cp diff tee tail grep ls`).
+6. **The runtime stays tiny, typed and dependency-free.** `vg-runtime.ts` is copied verbatim into every
    compile. Additive API changes only (node modules reused from older compiles must keep working);
-   bump `VG_RUNTIME_VERSION`; every export is documented in `process/templates/vite-app/README.md`
-   (a test enforces it).
+   bump `VG_RUNTIME_VERSION`; every exported value and type is documented in
+   `process/templates/vite-app/README.md` and every export and interface member has TSDoc (tests enforce
+   both); no `any`, no `@ts-…` suppressions. Generated code must not need casts for ordinary Web APIs:
+   when typical code for a node type needs one (an event type, a missing DOM declaration), fix the
+   runtime's types or document the pattern in `process/compile.md` §4.4 — with a test that type-checks it.
+   It must type-check under both the vite-app `tsconfig.json` (what users get, `vite-app.test.ts`) and
+   the repo options (`templates/tsconfig.json`).
 7. **Keep the pairs in sync** — each of these says the same thing twice, for different readers:
-   - `vg-runtime.js` ↔ `process/templates/vite-app/README.md` ↔ `process/compile.md` §4;
-   - `nodes/output.yaml` ↔ the reference `src/nodes/examples/hello-button/app.js`;
+   - `vg-runtime.ts` ↔ `process/templates/vite-app/README.md` ↔ `process/compile.md` §4;
+   - the vite-app `tsconfig.json` ↔ `process/compile.md` §4.4 (TypeScript conventions) and the Step 10
+     error-code table (`compile-procedure.test.ts` produces every code for real);
+   - `nodes/output.yaml` ↔ the reference `src/nodes/examples/hello-button/app.ts`;
    - `graphs/examples/hello-button.yml` ↔ the reference compile (a test compares nodes and wires);
    - `process/compile.md` §6 port conventions ↔ port descriptions in `nodes/**`;
    - `project/AGENTS.md` ↔ `project/tools/README.md` (who may add tools) ↔ spec §6.2 event table;
+   - `project/AGENTS.md` §8 (the compact command table the agent uses every day) ↔
+     `project/tools/doc/vibegraph-client.md` (the full reference, opened on demand) ↔ the client's
+     parser (`client/tests/test_docs.py`, `test_spec.py`) ↔ spec §6.1;
    - `process/review.md` §2 (what each validator finding means for a compile) ↔ the codes in
      `src/shared/validate.ts` (`seed.test.ts` fails when a new code is not covered);
    - `process/compile.md` Step 11 ↔ the notifications the server sends on `compile done` (spec §5.6):
@@ -77,4 +90,15 @@ target's `graphInterface` names in order (the editor's `syncSubgraphPorts` must 
 ## How to change the compile procedure
 
 Change `process/compile.md`, then the `CMD` table (and assertions) in `compile-procedure.test.ts`.
-Check Vite's actual output when you document log markers or error codes — the test asserts them.
+Check tsc's and Vite's actual output when you document log markers or error codes — the test produces
+each one and asserts it. Keep the step numbers contiguous (a test checks the order generate →
+type-check → build → fix, and every "Step N" cross-reference).
+
+## How to change the client (`project/tools/`)
+
+TDD in `client/tests/` (python, stdlib unittest — see its README): add the failing test, change
+`project/tools/cmd/vibegraph-client`, then document the command/flag in
+`project/tools/doc/vibegraph-client.md` (in the command's own section — `test_docs.py` checks that)
+and, if the agent needs it every day, in the §8 table of `project/AGENTS.md`. A new flag also goes
+into spec §6.1 (through its owner) and `CLIENT_COMMANDS` in `templates.test.ts`; until the spec has
+it, list it in `PENDING_SPEC_FLAGS` in `seed.test.ts`.

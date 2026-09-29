@@ -191,6 +191,7 @@ export interface Diagnostic {
   source: DiagnosticSource;
   graph?: string;
   node?: string;
+  /** The port concerned; `index` -1 = unknown (a port the node does not have) — use `name` then. */
   port?: { side: Side; index: number; name?: string };
   /** For node-type-definition problems. */
   nodeType?: string;
@@ -213,9 +214,21 @@ export type DiagnosticInput = Omit<Diagnostic, 'id' | 'source' | 'createdAt' | '
 // Resolved graph (what the agent compiles from)
 // ---------------------------------------------------------------------------
 
+/** A port of a resolved node. */
+export interface ResolvedPort extends Port {
+  /**
+   * `true` when the port is custom (spec §7.3): not declared by the node type on that side (for subgraph
+   * nodes: not in the target graph's interface). Absent on defined ports. Implement a custom port from its
+   * name, its `description` and the node's action.
+   */
+  custom?: boolean;
+}
+
 export interface ResolvedNode extends GraphNode {
   /** The node type definition (inline one for freeform nodes). null when the type is unknown. */
   definition: NodeTypeDef | null;
+  inputs: ResolvedPort[];
+  outputs: ResolvedPort[];
 }
 
 export interface ResolvedGraph {
@@ -270,9 +283,19 @@ export interface CompileEvent extends AgentEventBase {
   paths: CompilePaths;
   /** Validator diagnostics on the snapshot at request time. */
   diagnostics: Diagnostic[];
-  /** Id of the previous successful compile, if any (for incremental reuse). */
+  /**
+   * Id of the previous successful compile, if any (for incremental reuse): the succeeded compile of the
+   * same graph that finished last, else the succeeded compile of any graph that finished last (spec §5.6).
+   */
   previous?: string;
-  /** Preview URL the build will be served at once done. */
+  /**
+   * *(M2 addendum)* Set when `paths.app` is **pre-seeded**: vibegraph copied that compile's `app/`
+   * (sources, config, node_modules, caches — not dist/ or logs) into this compile's `app/` before queueing
+   * the event. Always equal to `previous` when present. Absent → `app/` does not exist yet (copy the
+   * template).
+   */
+  seededFrom?: string;
+  /** Where the build will be served once done: a path (`/preview/<id>/`) on the preview origin — resolve it with `new URL(previewUrl, project.previewBaseUrl)`. */
   previewUrl: string;
 }
 
@@ -306,7 +329,7 @@ export interface ShutdownEvent extends AgentEventBase {
 export type AgentEvent = CompileEvent | MessageEvent | AnswerEvent | CancelEvent | TimeoutEvent | ShutdownEvent;
 
 export interface AgentPresence {
-  /** An agent called hello / any agent endpoint recently (<= 90 s) or is currently waiting. */
+  /** An agent is currently waiting, or made a request (<= 90 s ago) after its hello / first wait (spec §6.4). */
   connected: boolean;
   /** An agent is currently blocked in `wait`. */
   waiting: boolean;
@@ -384,8 +407,16 @@ export interface CompileRecord {
   /** HEAD commit at request time. */
   commit?: string | null;
   progress?: { text: string; value?: number };
-  /** `/preview/<id>/` once succeeded. */
+  /** `/preview/<id>/` once succeeded: a path on the preview origin — resolve it with `new URL(previewUrl, project.previewBaseUrl)`. */
   previewUrl?: string;
+  /**
+   * *(M2 addendum)* While the compile is being **prepared** (state `queued`): the id of the compile whose
+   * `app/` is being copied into this compile's `app/`. Its `compile` event is queued once the copy ends
+   * (the field is then removed). Spec §5.6 "Seeded compile folders".
+   */
+  preparingFrom?: string;
+  /** *(M2 addendum)* The compile whose `app/` this compile's `app/` was seeded from (see CompileEvent.seededFrom). */
+  seededFrom?: string;
 }
 
 export interface CommitInfo {
@@ -404,7 +435,7 @@ export interface ProjectInfo {
   version: string;
   /** Base URL of the UI, e.g. http://127.0.0.1:4747/ */
   url: string;
-  /** Absolute base URL for previews, e.g. http://127.0.0.1:4747/preview/ */
+  /** Absolute base URL for previews — their own origin (the same host, another port), e.g. http://127.0.0.1:4748/preview/ */
   previewBaseUrl: string;
   /** Unix socket path, or null when only TCP is available. */
   socket: string | null;

@@ -1,0 +1,251 @@
+/**
+ * GraphDoc → xyflow nodes / edges (spec §7.3). The canvas is controlled from the store: node objects
+ * are tiny (`data = { graph, nodeId }`) and node components read their GraphNode from the store.
+ *
+ * Both converters cache their output per id: an object is only rebuilt when its inputs changed
+ * (GraphNode reference, selection, measured size, …). Shared graph ops share untouched nodes, so a
+ * drag frame rebuilds only the dragged nodes and xyflow re-renders only those. A rebuilt node keeps its
+ * `data` object, so the memoized node components (and their bodies) skip a move or a (de)selection.
+ */
+import type { Edge as FlowEdge, Node as FlowNode } from '@xyflow/react';
+import {
+  COMMENT_TYPE,
+  FREEFORM_TYPE,
+  GRAPH_INPUT_TYPE,
+  GRAPH_OUTPUT_TYPE,
+  OUTPUT_TYPE,
+  SUBGRAPH_TYPE,
+  getEdges,
+  type Edge,
+  type GraphDoc,
+  type GraphNode,
+  type PortRef,
+} from '../../../shared';
+import { handleId } from './handles';
+
+/** xyflow node type (component) per special kind. */
+export type VgNodeKind = 'vg' | 'vgOutput' | 'vgSubgraph' | 'vgComment' | 'vgGraphInput' | 'vgGraphOutput' | 'vgFreeform';
+
+/** Node data: just enough for the component to find its GraphNode in the store. */
+export type VgNodeData = { graph: string; nodeId: string };
+export type VgFlowNode = FlowNode<VgNodeData, VgNodeKind>;
+
+export type VgEdgeData = { color: string; sourceNode: string; targetNode: string };
+export type VgFlowEdge = FlowEdge<VgEdgeData, 'vg'>;
+
+export interface Size {
+  width: number;
+  height: number;
+}
+
+/** Default size of a comment without `size`. */
+export const COMMENT_DEFAULT_SIZE: Size = { width: 260, height: 140 };
+/** Minimum size of a resized comment. */
+export const COMMENT_MIN_SIZE: Size = { width: 120, height: 60 };
+
+const KINDS: Record<string, VgNodeKind> = {
+  [OUTPUT_TYPE]: 'vgOutput',
+  [SUBGRAPH_TYPE]: 'vgSubgraph',
+  [COMMENT_TYPE]: 'vgComment',
+  [GRAPH_INPUT_TYPE]: 'vgGraphInput',
+  [GRAPH_OUTPUT_TYPE]: 'vgGraphOutput',
+  [FREEFORM_TYPE]: 'vgFreeform',
+};
+
+/** The xyflow node type of a GraphNode type. */
+export function nodeKind(type: string): VgNodeKind {
+  return Object.prototype.hasOwnProperty.call(KINDS, type) ? KINDS[type] : 'vg';
+}
+
+export interface NodeConvertOptions {
+  graph: string;
+  selected: ReadonlySet<string>;
+  /** Last measured size per node id (keeps xyflow from re-measuring rebuilt nodes). */
+  measured: ReadonlyMap<string, Size>;
+}
+
+interface NodeCacheEntry {
+  src: GraphNode;
+  graph: string;
+  selected: boolean;
+  measured: Size | undefined;
+  out: VgFlowNode;
+}
+
+function commentSize(node: GraphNode): Size {
+  const w = node.size?.width;
+  const h = node.size?.height;
+  return {
+    width: Number.isFinite(w) && (w as number) > 0 ? Math.max(COMMENT_MIN_SIZE.width, w as number) : COMMENT_DEFAULT_SIZE.width,
+    height: Number.isFinite(h) && (h as number) > 0 ? Math.max(COMMENT_MIN_SIZE.height, h as number) : COMMENT_DEFAULT_SIZE.height,
+  };
+}
+
+function buildNode(node: GraphNode, graph: string, selected: boolean, measured: Size | undefined, data: VgNodeData): VgFlowNode {
+  const kind = nodeKind(node.type);
+  const p = node.position;
+  const out: VgFlowNode = {
+    id: node.id,
+    type: kind,
+    position: p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x, y: p.y } : { x: 0, y: 0 },
+    data,
+    selected,
+  };
+  if (kind === 'vgComment') {
+    const size = commentSize(node);
+    out.width = size.width;
+    out.height = size.height;
+    out.zIndex = -1;
+    out.ariaLabel = `Comment ${node.id}`;
+  } else {
+    out.ariaLabel = `${node.label?.trim() || node.id} (${node.type})`;
+  }
+  if (measured) out.measured = { width: measured.width, height: measured.height };
+  return out;
+}
+
+/**
+ * A node converter with its own cache (one per editor). Nodes that repeat an earlier id are skipped
+ * (xyflow requires unique ids; the validator reports the duplicate).
+ */
+export function createNodeConverter(): (doc: GraphDoc, opts: NodeConvertOptions) => VgFlowNode[] {
+  let cache = new Map<string, NodeCacheEntry>();
+  return (doc, opts) => {
+    const next = new Map<string, NodeCacheEntry>();
+    const out: VgFlowNode[] = [];
+    for (const node of doc.nodes) {
+      if (next.has(node.id)) continue;
+      const selected = opts.selected.has(node.id);
+      const measured = opts.measured.get(node.id);
+      const prev = cache.get(node.id);
+      let entry: NodeCacheEntry;
+      if (prev && prev.src === node && prev.graph === opts.graph && prev.selected === selected && sameSize(prev.measured, measured)) {
+        entry = prev;
+      } else {
+        // keep `data` while it means the same node: the node components are memoized on it, so a drag
+        // frame or a selection change re-renders xyflow's wrapper only, not the node body
+        const data = prev && prev.graph === opts.graph ? prev.out.data : { graph: opts.graph, nodeId: node.id };
+        entry = { src: node, graph: opts.graph, selected, measured, out: buildNode(node, opts.graph, selected, measured, data) };
+      }
+      next.set(node.id, entry);
+      out.push(entry.out);
+    }
+    cache = next;
+    return out;
+  };
+}
+
+function sameSize(a: Size | undefined, b: Size | undefined): boolean {
+  if (a === b) return true;
+  return !!a && !!b && a.width === b.width && a.height === b.height;
+}
+
+export interface EdgeConvertOptions {
+  selected: ReadonlySet<string>;
+  /** Wire color by source node id. */
+  colorOf: (sourceNodeId: string) => string;
+  /** Port whose wires are being carried by a bulk rewire (rendered faded). */
+  pickedUp?: PortRef | null;
+}
+
+interface EdgeCacheEntry {
+  selected: boolean;
+  color: string;
+  picked: boolean;
+  out: VgFlowEdge;
+}
+
+function touches(e: Edge, p: PortRef | null | undefined): boolean {
+  if (!p) return false;
+  return p.side === 'output' ? e.source.node === p.node && e.source.index === p.index : e.target.node === p.node && e.target.index === p.index;
+}
+
+const edgesOfDoc = new WeakMap<GraphDoc, Edge[]>();
+
+/** getEdges, memoized per doc reference. */
+export function edgesOf(doc: GraphDoc): Edge[] {
+  let edges = edgesOfDoc.get(doc);
+  if (!edges) {
+    edges = getEdges(doc);
+    edgesOfDoc.set(doc, edges);
+  }
+  return edges;
+}
+
+/** An edge converter with its own cache (one per editor). */
+export function createEdgeConverter(): (doc: GraphDoc, opts: EdgeConvertOptions) => VgFlowEdge[] {
+  let cache = new Map<string, EdgeCacheEntry>();
+  return (doc, opts) => {
+    const next = new Map<string, EdgeCacheEntry>();
+    const out: VgFlowEdge[] = [];
+    for (const e of edgesOf(doc)) {
+      const selected = opts.selected.has(e.id);
+      const color = opts.colorOf(e.source.node);
+      const picked = touches(e, opts.pickedUp);
+      const prev = cache.get(e.id);
+      let entry: EdgeCacheEntry;
+      if (prev && prev.selected === selected && prev.color === color && prev.picked === picked) {
+        entry = prev;
+      } else {
+        const edge: VgFlowEdge = {
+          id: e.id,
+          type: 'vg',
+          source: e.source.node,
+          target: e.target.node,
+          sourceHandle: handleId('output', e.source.index),
+          targetHandle: handleId('input', e.target.index),
+          selected,
+          data: { color, sourceNode: e.source.node, targetNode: e.target.node },
+          ariaLabel: `Wire from ${e.source.node} to ${e.target.node}`,
+        };
+        if (picked) edge.className = 'vg-picked';
+        entry = { selected, color, picked, out: edge };
+      }
+      next.set(e.id, entry);
+      out.push(entry.out);
+    }
+    cache = next;
+    return out;
+  };
+}
+
+const nodeIndexOfDoc = new WeakMap<GraphDoc, Map<string, GraphNode>>();
+
+/** id → first node with that id, memoized per doc reference (O(1) lookups for node components). */
+export function nodeIndex(doc: GraphDoc): Map<string, GraphNode> {
+  let index = nodeIndexOfDoc.get(doc);
+  if (!index) {
+    index = new Map();
+    for (const n of doc.nodes) if (!index.has(n.id)) index.set(n.id, n);
+    nodeIndexOfDoc.set(doc, index);
+  }
+  return index;
+}
+
+/**
+ * Handles with at least one wire, per node, as a sorted comma-separated key (e.g. "in:0,out:1") —
+ * a primitive, so a zustand selector returning it only re-renders a node when its own wiring changed.
+ */
+export function connectedHandlesKey(doc: GraphDoc, nodeId: string): string {
+  return connectedIndex(doc).get(nodeId) ?? '';
+}
+
+const connectedOfDoc = new WeakMap<GraphDoc, Map<string, string>>();
+
+function connectedIndex(doc: GraphDoc): Map<string, string> {
+  let index = connectedOfDoc.get(doc);
+  if (index) return index;
+  const sets = new Map<string, Set<string>>();
+  const add = (node: string, h: string) => {
+    let s = sets.get(node);
+    if (!s) sets.set(node, (s = new Set()));
+    s.add(h);
+  };
+  for (const e of edgesOf(doc)) {
+    add(e.source.node, handleId('output', e.source.index));
+    add(e.target.node, handleId('input', e.target.index));
+  }
+  index = new Map([...sets].map(([node, s]) => [node, [...s].sort().join(',')]));
+  connectedOfDoc.set(doc, index);
+  return index;
+}

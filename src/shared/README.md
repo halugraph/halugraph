@@ -30,12 +30,13 @@ property testing, review checklist) next.
 | `graphQuery.ts` | read-only queries: `findNode`, `getEdges`, `canConnect`, `graphInterface` |
 | `graphClipboard.ts` | `copyNodes`, `pasteNodes`, `isClipboardData` |
 | `graphExtract.ts` | `extractSubgraph` |
+| `customPorts.ts` | custom (per-instance) ports, spec §7.3: `isCustomPort`, names / descriptions for new ports, the `+` handle ops |
 | `graphDraft.ts` | internal: copy-on-write working copy that powers every op |
 | `subgraphs.ts` | internal: project call graph (reachability, users, cycles, dependencies) |
 | `validate.ts` | validator → `Diagnostic[]` |
 | `resolve.ts` | resolved graphs for the agent |
 | `util.ts` | `deepEqual`, own-property lookup, deterministic string compare |
-| `testHelpers.ts` | test-only: seeded PRNG, fixture builders, invariant checker (not exported) |
+| `testHelpers.ts` | test-only: seeded PRNG, fixture builders, invariant checker, `cpuMs` for performance budgets (not exported) |
 
 ## Names (`names.ts`)
 
@@ -125,7 +126,7 @@ Every op is **pure and immutable**: it returns a new `GraphDoc` sharing untouche
 its input, and returns the **same reference** when nothing changed (invalid request or no-op) — so the
 UI can cheaply detect no-ops and skip undo entries.
 
-Invariants every op maintains. They are checked after each of 2500 random ops (23 op kinds) in
+Invariants every op maintains. They are checked after each of 2500 random ops (27 op kinds) in
 `invariants.test.ts`, and cross-checked against the validator:
 
 * links are **symmetric** — both ends list each other;
@@ -153,6 +154,30 @@ mutates its input. This is also property-tested.
 | `copyNodes`, `pasteNodes` | JSON clipboard; fresh ids; internal wires kept, external and dangling ones dropped; paste treats the payload as untrusted (coerced, unresolvable links dropped); ~15 ms for 50 nodes into 2000 |
 | `extractSubgraph` | selection → new graph with graph-input/graph-output nodes + a `subgraph` node in the parent, link slots preserved on both sides; `graph-input`, `graph-output` and `output` nodes stay in the parent |
 | `renameTypeReferences`, `renameGraphReferences` | for node-type / graph renames |
+| `addDescribedPort`, `editPort`, `setPortDescription` | custom ports (`customPorts.ts`): add a port with name + description; rename + describe in one op; a live description field's raw text |
+| `addWiredPort(graph, node, side, spec, wire)` | the drop on `+`: add a port AND wire it in ONE op — `connect` (new wire), `reconnect` (a re-assigned wire end), `move` (bulk rewire); an invalid wire adds nothing (same reference) |
+
+## Custom ports (`customPorts.ts`)
+
+A port is **defined** when the node type declares a port with that name on that side (the k-th port
+with a name when the type declares it k times); every other port is **custom** — derived, never stored.
+`declaredPorts(node, ctx)` is what a node declares: its node type, or for a `subgraph` node the called
+graph's interface (so mirrored ports are defined). `customPortFlags` / `isCustomPort` answer per port;
+comment / graph-input / graph-output ports are never custom and those types take no `+`
+(`acceptsCustomPorts`).
+
+* `suggestPortName(node, side, base?)` — the first free `in1`, `in2` … / `out1` …; or `base` (trimmed, one
+  line, `#3` → `3`) made unique on that side with `_2`, `_3` …; never `__proto__`; a link naming it always
+  resolves back to it (property-tested).
+* `describeGeneratedPort(side, peer | peers)` — the peer port's own description, else its type's
+  description of that port, else “Receives `value` from slider1 (ui/slider).” / “Sends to `frequency`
+  of osc1 (audio/oscillator).”; several peers (bulk rewire) are listed in one sentence.
+* `generatedPortSpec(graph, node, side, wire, declaredOf)` — the name + description a drop on `+` gets
+  (named after the peer port — the fixed end of a re-assigned wire, the picked-up port of a bulk
+  rewire — or the peer node's id when unnamed); null when the wire cannot be applied.
+
+Resolved graphs mark custom ports with `custom: true` (`ResolvedPort`, additive) and keep their
+descriptions — what the agent implements them from.
 
 ## Validation (`validate.ts`)
 
@@ -165,7 +190,8 @@ version of one graph against the rest of the project. The full list of codes is 
 ## Resolution (`resolve.ts`)
 
 `resolveProjectGraph(name, ctx)` is what the agent compiles from: every node with its inlined node type
-`definition` (freeform nodes: built from the node's own fields; unknown types: `null`), edges, the
+`definition` (freeform nodes: built from the node's own fields; unknown types: `null`) and its custom
+ports marked `custom: true` (spec §7.3), edges, the
 interface, transitive subgraph `dependencies` (depth-first, unique) and each dependency resolved in
 `subgraphs`. Cycles are cut; unknown graphs throw `unknown graph: <name>`.
 

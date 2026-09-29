@@ -47,6 +47,16 @@ def all_parsers():
     return found
 
 
+def command_sections():
+    """Map every command name to the text of the doc section whose heading names it (```…``` headings)."""
+    sections = {}
+    parts = re.split(r'^(#{3,4} .*)$', DOC_TEXT, flags=re.M)
+    for heading, body in zip(parts[1::2], parts[2::2]):
+        for name in re.findall(r'`([a-z][a-z -]*)`', heading):
+            sections.setdefault(name, heading + body)
+    return sections
+
+
 def doc_examples():
     """Every `tools/cmd/vibegraph-client …` invocation in the doc's ```bash blocks (continuations joined)."""
     lines = []
@@ -80,6 +90,28 @@ class DocTest(unittest.TestCase):
                         self.assertIn(opt, DOC_TEXT, 'flag %s is not documented' % opt)
 
         walk(parser)
+
+    def test_every_flag_is_documented_in_its_commands_section(self):
+        # A bare substring check is too weak (the anchor "#dialog-wait--wait-…" contains "--wait"): each flag
+        # must appear backticked in the section of its own command.
+        import argparse
+        sections = command_sections()
+        problems = []
+
+        def walk(p, prefix):
+            for action in p._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    for name, sub in action.choices.items():
+                        walk(sub, (prefix + ' ' + name).strip())
+                for opt in action.option_strings:
+                    if not opt.startswith('--') or opt in ('--help', '--version', '--root') or not prefix:
+                        continue
+                    section = sections.get(prefix) or sections.get(prefix.split()[0], '')
+                    if not re.search(r'`%s[`\s]' % re.escape(opt), section):
+                        problems.append('%s %s' % (prefix, opt))
+
+        walk(vg.build_parser(out=io.StringIO()), '')
+        self.assertEqual(problems, [])
 
     def test_exit_codes_documented(self):
         for code in ('0', '1', '2', '3', '130'):
@@ -126,6 +158,19 @@ class DocTest(unittest.TestCase):
                 except vg.ClientError as exc:
                     self.fail('--help example does not parse: %s\n  %s' % (line, exc.error))
         self.assertGreater(count, 30)
+
+    def test_help_sends_the_agent_to_the_long_reference_only_for_details(self):
+        # AGENTS.md §8 is the everyday command table; the ~35 KB reference is opened on demand (it costs
+        # context on every read), so no help text may tell the agent to read it first.
+        out = io.StringIO()
+        vg.build_parser(out=out).print_help()
+        top = out.getvalue()
+        self.assertNotRegex(top, r'read [^\n]*vibegraph-client\.md first')
+        self.assertIn('AGENTS.md', top)
+        self.assertIn(vg.DOC_PATH, top)
+        for parser in all_parsers():
+            text = (parser.description or '') + (parser.epilog or '')
+            self.assertNotRegex(text, r'read [^\n]*first', parser.prog)
 
     def test_tools_readme_explains_convention(self):
         with open(TOOLS_README, encoding='utf-8') as f:

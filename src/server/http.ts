@@ -1,33 +1,53 @@
 /**
- * The vibegraph HTTP API (spec §5.4), previews and the UI, as one Express app. The same app is served over
- * TCP (browser, tests) and the unix socket (python agent client); see server.ts.
+ * The vibegraph HTTP API (spec §5.4) and the UI, as one Express app. The same app is served over TCP
+ * (browser, tests) and the unix socket (python agent client); see server.ts.
  *
- * Layers, in order: security guard (§5.3: Host / Origin / JSON content type) → JSON body parser (10 MB)
- * → agent presence (`x-vibegraph-client: agent` → bridge.touch()) → `/api/*` routes → `/preview/<id>/`
- * static builds → the UI build (SPA fallback) or a "UI not built" page → JSON 404 → error handler.
+ * Layers, in order: security guard (§5.3: Host / Origin / Fetch Metadata / JSON content type; CORP
+ * same-origin) → JSON body parser (10 MB) → agent presence (`x-vibegraph-client: agent` →
+ * bridge.touch()) → `/api/*` routes → `/preview/*` → 302 to the preview origin (previews are served by
+ * their own listener, preview.ts, so generated apps cannot call this API) → no framing by other origins
+ * (clickjacking) → the UI build (SPA fallback; deep paths → 302 `/`) or a "UI not built" page → JSON 404
+ * → error handler.
  *
  * Errors: StoreError → its status with `{ error, hint }`; body-parser errors → 400 / 413 / 415; anything
  * else → 500 `{ error, hint }` (and logged). Validation lives in the core modules (store, compiles,
  * bridge) wherever possible; this file maps requests onto them and adds the cross-module behaviour:
  * compile events + the `compile` status + compile notifications (§5.6), long-poll plumbing (§6.2, §6.3).
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import express, { type ErrorRequestHandler, type Express, type Request, type RequestHandler, type Response } from 'express';
-import { AGENT_CLIENT_HEADER, AGENT_CLIENT_VALUE, type DialogRequest, type SaveRequest, type StatusRequest } from '../shared/api';
+import {
+  AGENT_CLIENT_HEADER,
+  AGENT_CLIENT_VALUE,
+  type AgentMessageResponse,
+  type CompileCancelResponse,
+  type CompileDeleteResponse,
+  type DeleteEntityResponse,
+  type DiagnosticDismissResponse,
+  type DiagnosticsClearResponse,
+  type DialogListResponse,
+  type DialogRequest,
+  type LogResponse,
+  type PutGraphResponse,
+  type PutNodeResponse,
+  type SaveRequest,
+  type ShutdownResponse,
+  type StatusDeleteResponse,
+  type StatusRequest,
+} from '../shared/api';
 import { isValidEntityName } from '../shared/names';
 import { resolveProjectGraph } from '../shared/resolve';
-import type { CompileRecord, DiagnosticInput, GraphDoc, MessageEvent, ProjectContext, ProjectInfo } from '../shared/types';
+import type { CompileEvent, CompileRecord, DiagnosticInput, GraphDoc, MessageEvent, ProjectContext, ProjectInfo } from '../shared/types';
 import { getOwn } from '../shared/util';
 import type { AgentBridge } from './bridge';
-import { type CompileManager, previewPath } from './compiles';
+import { type CompileManager, type CompilePreparation, SEED_COPY_FAILED, previewPath } from './compiles';
 import type { Git } from './git';
+import { htmlPage } from './html';
 import { cancelInstructions, compileInstructions, helloInstructions, messageInstructions, shellQuote } from './instructions';
-import { BUILDS_DIR, LATEST_BUILD, StoreError, assertEntityName, entityFile, isStoreError } from './paths';
-import { BODY_LIMIT_BYTES, jsonBody, securityGuard, type SecurityOptions } from './security';
+import { StoreError, assertEntityName, entityFile, isStoreError } from './paths';
+import { BODY_LIMIT_BYTES, isUnixSocketRequest, jsonBody, parseHostHeader, securityGuard, type SecurityOptions } from './security';
 import { HeadTracker, buildServerState } from './state';
 import type { ProjectStore } from './store';
-import { isCompileId } from './timestamp';
 
 /** Default long-poll of `wait` in seconds (spec §6.1). */
 export const DEFAULT_WAIT_SECONDS = 540;
@@ -121,26 +141,6 @@ function cancelOnClose(res: Response, cancel: () => void): void {
   });
 }
 
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-}
-
-function htmlPage(title: string, body: string): string {
-  return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)}</title>
-<style>
-  :root { color-scheme: dark light; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 15px/1.5 system-ui, sans-serif; background: #1e1e1e; color: #ddd; }
-  main { max-width: 34rem; padding: 2rem; }
-  h1 { font-size: 1.3rem; margin: 0 0 .5rem; color: #fff; }
-  code { background: #333; padding: .1rem .35rem; border-radius: 4px; }
-  @media (prefers-color-scheme: light) { body { background: #fafafa; color: #333; } h1 { color: #111; } code { background: #eee; } }
-</style></head>
-<body><main><h1>${escapeHtml(title)}</h1>${body}</main></body></html>
-`;
-}
-
 const UI_NOT_BUILT_PAGE = htmlPage(
   'UI not built — run npm run build',
   `<p>The vibegraph server is running, but it found no built web UI (<code>dist/ui/index.html</code>).</p>
@@ -168,10 +168,8 @@ export function createApp(ctx: AppContext): Express {
     next();
   });
   app.use('/api', apiRouter(ctx, head));
-  app.use('/preview/:id', previewHandler(ctx.root));
-  app.use('/preview', (_req, res) => {
-    res.status(404).type('html').send(htmlPage('No such preview', '<p>Previews live at <code>/preview/latest/</code> or <code>/preview/&lt;compile id&gt;/</code>.</p>'));
-  });
+  app.use('/preview', previewRedirect(ctx));
+  app.use(noFraming);
   for (const handler of uiHandlers(ctx.uiDir)) app.use(handler);
   app.use((req, res) => {
     res.status(404).json({ error: `not found: ${req.method} ${req.path}`, hint: 'The UI is at /, the API under /api/, previews under /preview/<id>/.' });
@@ -231,14 +229,16 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
       throw new StoreError(400, 'expected "graph" (an object) or "text" (YAML)', 'Send {"graph": {"description": "…", "nodes": [...]}} or {"text": "<yaml>"}.');
     }
     const written = await store.writeGraph(name, input as GraphDoc | string);
-    res.json({ ...(await store.readGraph(name)), created: written.created, changed: written.changed });
+    const fresh = await store.readGraph(name);
+    if (!fresh) throw new StoreError(500, `graph "${name}" vanished right after it was written`, 'Something else deleted the file — write it again.');
+    res.json({ ...fresh, created: written.created, changed: written.changed } satisfies PutGraphResponse);
   });
 
   api.delete('/graph', async (req, res) => {
     const name = requiredQuery(req, 'name', NAME_HINT.graph);
     const deleted = await store.deleteGraph(name);
     if (!deleted.length) throw await store.unknownGraph(name, 404);
-    res.json({ deleted });
+    res.json({ deleted } satisfies DeleteEntityResponse);
   });
 
   api.get('/node', async (req, res) => {
@@ -256,14 +256,16 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
       throw new StoreError(400, 'expected "nodeType" (an object) or "text" (YAML)', 'Send {"nodeType": {"function": "…", …}} or {"text": "<yaml>"}.');
     }
     const written = await store.writeNode(name, input as string);
-    res.json({ ...(await store.readNode(name)), created: written.created, changed: written.changed });
+    const fresh = await store.readNode(name);
+    if (!fresh) throw new StoreError(500, `node type "${name}" vanished right after it was written`, 'Something else deleted the file — write it again.');
+    res.json({ ...fresh, created: written.created, changed: written.changed } satisfies PutNodeResponse);
   });
 
   api.delete('/node', async (req, res) => {
     const name = requiredQuery(req, 'name', NAME_HINT.node);
     const deleted = await store.deleteNode(name);
     if (!deleted.length) throw new StoreError(404, `unknown node type "${name}"`, 'List the node types with GET /api/nodes (client: nodes).');
-    res.json({ deleted });
+    res.json({ deleted } satisfies DeleteEntityResponse);
   });
 
   api.post('/save', async (req, res) => {
@@ -311,15 +313,18 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
 
   // ---- compile (§5.6) ---------------------------------------------------------
 
-  /** Mirror the oldest active compile in the `compile` status (or remove it). */
+  /** Mirror the oldest active compile in the `compile` status (or remove it): running, else preparing, else queued. */
   const syncCompileStatus = (): void => {
     const active = compiles
       .list()
       .filter((r) => r.state === 'queued' || r.state === 'running')
       .reverse();
     const running = active.find((r) => r.state === 'running');
+    const preparing = active.find((r) => r.preparingFrom !== undefined);
     if (running) {
       bridge.setStatus({ key: COMPILE_STATUS_KEY, text: running.progress?.text || `Compiling ${running.graph}…`, state: 'busy', progress: running.progress?.value });
+    } else if (preparing) {
+      bridge.setStatus({ key: COMPILE_STATUS_KEY, text: preparingText(preparing), state: 'busy' });
     } else if (active.length) {
       bridge.setStatus({ key: COMPILE_STATUS_KEY, text: WAITING_FOR_AGENT, state: 'busy' });
     } else {
@@ -333,19 +338,40 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     const result = await compiles.request(graph);
     const { record } = result;
     const previewUrl = previewPath(record.id);
-    const info = ctx.info();
-    const event = {
-      type: 'compile' as const,
-      compileId: record.id,
-      graph: record.graph,
-      paths: result.paths,
-      diagnostics: result.diagnostics,
-      previewUrl,
-      instructions: compileInstructions({ compileId: record.id, graph: record.graph, paths: result.paths, diagnostics: result.diagnostics, previous: result.previous, previewUrl }, { url: info.url, root: ctx.root }),
-      ...(result.previous !== undefined ? { previous: result.previous } : {}),
+    /** Queue the agent's event once the compile is prepared (seeded app/ copied, spec §5.6). */
+    const queueEvent = (prep: CompilePreparation): void => {
+      if (prep.outcome === 'withdrawn') {
+        // cancelled while preparing: the cancel route queued the cancel event; nothing to deliver
+        if (prep.reason === 'cancelled') syncCompileStatus();
+        return;
+      }
+      const diagnostics = [...result.diagnostics];
+      if (prep.seedError !== undefined) {
+        const message = `The app of compile ${result.seed} could not be copied into compile ${record.id} (${prep.seedError}). The agent builds this compile from the template instead.`;
+        diagnostics.push(...bridge.addDiagnostics([{ severity: 'warning', code: SEED_COPY_FAILED, message, compileId: record.id, file: result.paths.app }], 'server'));
+        bridge.log({ source: 'server', level: 'warning', text: message });
+      } else if (prep.seededFrom !== undefined) {
+        bridge.log({ source: 'server', text: `Compile ${record.id} prepared: app copied from ${prep.seededFrom}` });
+      }
+      const info = ctx.info();
+      const fields: Pick<CompileEvent, 'compileId' | 'graph' | 'paths' | 'diagnostics' | 'previous' | 'seededFrom' | 'previewUrl'> = {
+        compileId: record.id,
+        graph: record.graph,
+        paths: result.paths,
+        diagnostics,
+        previewUrl,
+        ...(result.previous !== undefined ? { previous: result.previous } : {}),
+        ...(prep.seededFrom !== undefined ? { seededFrom: prep.seededFrom } : {}),
+      };
+      bridge.enqueue({ type: 'compile', ...fields, instructions: compileInstructions(fields, { url: info.url, previewBaseUrl: info.previewBaseUrl, root: ctx.root }) });
+      syncCompileStatus();
     };
-    bridge.enqueue(event);
-    bridge.log({ source: 'server', text: `Compile ${record.id} of ${record.graph} requested` });
+    bridge.log({ source: 'server', text: `Compile ${record.id} of ${record.graph} requested${result.seed !== undefined ? ` (preparing it from ${result.seed})` : ''}` });
+    if (result.preparing) {
+      result.ready.then(queueEvent).catch((err: unknown) => console.error('vibegraph: could not queue the compile event:', err));
+    } else {
+      queueEvent(await result.ready);
+    }
     syncCompileStatus();
     if (!bridge.presence().connected) {
       bridge.notify({
@@ -355,11 +381,19 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
         message: `Compile ${record.id} is waiting for an agent. Start one in a terminal: cd ${shellQuote(ctx.root)} && claude — then say "Read AGENTS.md and strictly follow it."`,
       });
     }
-    res.json({ compile: record });
+    res.json({ compile: compiles.get(record.id) ?? record });
   });
 
   api.get('/compiles', (_req, res) => {
     res.json({ compiles: compiles.list() });
+  });
+
+  api.delete('/compiles/:id', async (req, res) => {
+    const id = String(req.params.id);
+    const { removed } = await compiles.remove(id);
+    bridge.clearDiagnostics(id); // its problems pointed into the deleted snapshot
+    bridge.log({ source: 'server', text: `Compile ${id} deleted` });
+    res.json({ deleted: id, removed } satisfies CompileDeleteResponse);
   });
 
   const ID_HINT = 'Pass the compile id, e.g. {"id": "20260928-181500"} (list them with GET /api/compiles).';
@@ -374,7 +408,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
       bridge.log({ source: 'server', text: `Compile ${id} cancelled by the user` });
       syncCompileStatus();
     }
-    res.json({ compile: compiles.get(id), cancelled });
+    res.json({ compile: compiles.get(id)!, cancelled } satisfies CompileCancelResponse);
   });
 
   api.post('/compile/start', async (req, res) => {
@@ -450,9 +484,9 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
       text,
       ...(context ? { context } : {}),
       instructions: messageInstructions({ text, context }, { files, root: ctx.root, url: ctx.info().url }),
-    });
+    }) as MessageEvent;
     bridge.log({ source: 'user', text });
-    res.json({ event });
+    res.json({ event } satisfies AgentMessageResponse);
   });
 
   api.post('/agent/notify', (req, res) => {
@@ -466,12 +500,12 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   });
 
   api.delete('/agent/status/:key', (req, res) => {
-    res.json({ removed: bridge.removeStatus(String(req.params.key)) });
+    res.json({ removed: bridge.removeStatus(String(req.params.key)) } satisfies StatusDeleteResponse);
   });
 
   api.post('/agent/log', (req, res) => {
     const body = bodyOf(req);
-    res.json({ entry: bridge.log({ text: body.text as string, level: body.level as never, source: 'agent' }) });
+    res.json({ entry: bridge.log({ text: body.text as string, level: body.level as never, source: 'agent' }) } satisfies LogResponse);
   });
 
   // ---- diagnostics ------------------------------------------------------------
@@ -489,17 +523,17 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   api.delete('/diagnostics', (req, res) => {
     const compileId = queryParam(req, 'compileId');
     const removed = bridge.clearDiagnostics(compileId === '' ? undefined : compileId);
-    res.json({ removed: removed.length, diagnostics: bridge.diagnostics() });
+    res.json({ removed: removed.length, diagnostics: bridge.diagnostics() } satisfies DiagnosticsClearResponse);
   });
 
   api.delete('/diagnostics/:id', (req, res) => {
-    res.json({ removed: bridge.dismissDiagnostic(String(req.params.id)) });
+    res.json({ removed: bridge.dismissDiagnostic(String(req.params.id)) } satisfies DiagnosticDismissResponse);
   });
 
   // ---- dialogs (§6.3) ---------------------------------------------------------
 
   api.get('/dialogs', (_req, res) => {
-    res.json({ dialogs: bridge.openDialogs() });
+    res.json({ dialogs: bridge.openDialogs() } satisfies DialogListResponse);
   });
 
   api.post('/dialogs', async (req, res) => {
@@ -540,13 +574,18 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
 
   api.post('/shutdown', (_req, res) => {
     res.on('close', () => setImmediate(ctx.onShutdown));
-    res.json({ ok: true });
+    res.json({ ok: true } satisfies ShutdownResponse);
   });
 
   api.use((req, res) => {
     res.status(404).json({ error: `unknown API route: ${req.method} ${req.originalUrl.split('?')[0]}`, hint: 'The routes are listed in docs/spec.md §5.4.' });
   });
   return api;
+}
+
+/** The `compile` status text of a compile whose app is being seeded. */
+export function preparingText(r: Pick<CompileRecord, 'id' | 'preparingFrom'>): string {
+  return `Preparing ${r.id} from ${r.preparingFrom}…`;
 }
 
 /** Success / failure notification + log line for a compile that just finished. */
@@ -604,45 +643,64 @@ async function resolvePortIndexes(store: ProjectStore, inputs: unknown): Promise
 }
 
 // ---------------------------------------------------------------------------
-// /preview/<id>/
+// /preview/* → the preview origin
 // ---------------------------------------------------------------------------
 
-function previewNotFound(res: Response, id: string, what: string): void {
-  const body =
-    id === LATEST_BUILD && what === 'build'
-      ? `<p>Nothing has been built yet. Press <b>Compile</b> (F5) in vibegraph; once your agent finishes the build it appears here.</p>`
-      : what === 'build'
-        ? `<p>There is no build <code>${escapeHtml(id)}</code>. Compile again, or open <a href="/preview/latest/">the latest build</a>.</p>`
-        : `<p><code>${escapeHtml(what)}</code> is not part of build <code>${escapeHtml(id)}</code>.</p>`;
-  res.status(404).setHeader('Cache-Control', 'no-cache');
-  res.type('html').send(htmlPage('Preview not found', body));
+/**
+ * The preview origin as the browser that sent `req` reaches it: the preview port of
+ * `ProjectInfo.previewBaseUrl` on the host name the request used (it passed the Host check, so it is
+ * localhost / a loopback / the configured host / an IP literal with --host 0.0.0.0) — a UI opened as
+ * `http://localhost:4747/` or via a LAN address is not sent to 127.0.0.1. Unix-socket requests (Host not
+ * checked) use previewBaseUrl's host. Null when unknown, or when it is the request's own origin (a
+ * misconfiguration that would redirect in a loop).
+ */
+function previewOriginFor(req: Request, previewBaseUrl: string): string | null {
+  let base: URL;
+  try {
+    base = new URL(previewBaseUrl);
+  } catch {
+    return null;
+  }
+  if (base.protocol !== 'http:') return null;
+  const previewPort = base.port || '80';
+  const host = isUnixSocketRequest(req) ? null : parseHostHeader(req.get('host'));
+  const target = `http://${host?.hostname ?? base.hostname}:${previewPort}`;
+  if (host && (host.port || '80') === previewPort) return null;
+  return target;
 }
 
 /**
- * Static files of `agents/compiles/build/<id>/` (and `latest`), no-cache, traversal-safe (serve-static).
- * serve-static also redirects `/preview/<id>` to `/preview/<id>/` (builds use relative asset URLs).
+ * Previews are served by their own listener (preview.ts) on another port = another origin, so a
+ * generated app cannot call this API. Old links (`<url>preview/latest/`) keep working: GET / HEAD
+ * answer 302 with the same path and query on the preview origin (previewOriginFor). A preview origin
+ * equal to this one (misconfiguration) gets a 404 page instead of a redirect loop.
  */
-function previewHandler(root: string): RequestHandler {
+function previewRedirect(ctx: AppContext): RequestHandler {
   return (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
-    const id = String(req.params.id);
-    if (id !== LATEST_BUILD && !isCompileId(id)) return previewNotFound(res, id, 'build');
-    const dir = path.join(root, ...BUILDS_DIR.split('/'), id);
-    if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return previewNotFound(res, id, 'build');
-    const serve = express.static(dir, {
-      index: ['index.html'],
-      dotfiles: 'ignore',
-      redirect: true,
-      fallthrough: true,
-      setHeaders: (r) => r.setHeader('Cache-Control', 'no-cache'),
-    });
-    serve(req, res, () => previewNotFound(res, id, req.path));
+    const origin = previewOriginFor(req, ctx.info().previewBaseUrl);
+    res.setHeader('Cache-Control', 'no-cache');
+    if (!origin) {
+      res.status(404).type('html').send(htmlPage('No preview server', '<p>This vibegraph server has no separate preview origin configured.</p>'));
+      return;
+    }
+    res.redirect(302, `${origin}${req.originalUrl}`);
   };
 }
 
 // ---------------------------------------------------------------------------
 // UI
 // ---------------------------------------------------------------------------
+
+/**
+ * The UI may only be framed by itself: a generated app (preview origin) or any web page must not put
+ * the vibegraph UI in a transparent frame and trick the user into clicking it (clickjacking).
+ */
+const noFraming: RequestHandler = (_req, res, next) => {
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  next();
+};
 
 /** GET / HEAD of a path that belongs to the UI (not the API, previews or the WebSocket). */
 function isUiPath(req: Request): boolean {
@@ -669,6 +727,13 @@ function uiHandlers(uiDir: string | null): RequestHandler[] {
     // app routes (no file extension) get index.html; a missing asset stays a 404
     if (!isUiPath(req) || path.posix.extname(req.path)) return next();
     res.setHeader('Cache-Control', 'no-cache');
+    // the UI has no routes and loads its assets relative to the page ("./assets/…"): a deep path such as
+    // /a/b would resolve them below /a/ and show a blank page → back to the root (query kept)
+    if (req.path.slice(1).includes('/')) {
+      const query = req.originalUrl.indexOf('?');
+      res.redirect(302, query >= 0 ? `/${req.originalUrl.slice(query)}` : '/');
+      return;
+    }
     res.sendFile('index.html', { root: uiDir });
   };
   return [statics, spaFallback];

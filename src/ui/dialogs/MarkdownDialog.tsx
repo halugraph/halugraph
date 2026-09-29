@@ -92,7 +92,8 @@ export function MarkdownDialog(props: MarkdownDialogProps) {
             multiline={!!input.multiline}
             minRows={input.multiline ? 3 : undefined}
             maxRows={input.multiline ? 12 : undefined}
-            placeholder={input.placeholder}
+            placeholder={input.placeholder || 'Type your answer…'}
+            slotProps={{ htmlInput: { 'aria-label': 'Your answer' } }}
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKeyDown}

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
-import { BODY_LIMIT_BYTES, checkUpgrade, isAllowedHost, isAllowedOrigin, isUnixSocketRequest, jsonBody, securityGuard, type SecurityOptions } from './security';
+import { BODY_LIMIT_BYTES, checkRequest, checkUpgrade, isAllowedHost, isAllowedOrigin, isUnixSocketRequest, jsonBody, securityGuard, type SecurityOptions } from './security';
 
 function opts(extra: Partial<SecurityOptions> = {}): SecurityOptions {
   return { host: '127.0.0.1', port: () => 4747, ...extra };
@@ -78,6 +78,15 @@ describe('isAllowedOrigin', () => {
     expect(isAllowedOrigin('http://evil.example:5173', 'evil.example:5173', opts())).toBe(false); // host not allowed
   });
 
+  it('refuses the preview origin (same host, the preview port): a generated app cannot call the API', () => {
+    // previews are served by a second listener (e.g. :4748); a page there calling the API (:4747) sends
+    // Origin http://127.0.0.1:4748 with Host 127.0.0.1:4747
+    for (const origin of ['http://127.0.0.1:4748', 'http://localhost:4748', 'http://[::1]:4748']) {
+      expect(isAllowedOrigin(origin, '127.0.0.1:4747', opts()), origin).toBe(false);
+      expect(isAllowedOrigin(origin, 'localhost:4747', opts()), origin).toBe(false);
+    }
+  });
+
   it('accepts explicitly allowed origins', () => {
     expect(isAllowedOrigin('http://localhost:5173', '127.0.0.1:4747', opts({ allowOrigins: ['http://localhost:5173/'] }))).toBe(true);
   });
@@ -148,6 +157,54 @@ describe('securityGuard + jsonBody over TCP', () => {
     const res = await request(server).get('/echo').set('host', `evil.example:${port}`);
     expect(res.status).toBe(403);
     expect(res.body.error).toMatch(/host/i);
+  });
+
+  // A page of another origin (the preview origin is "same-site": same host, other port) can still make
+  // no-cors GETs — <img>, <script>, fetch(…, {mode: 'no-cors'}) — without an Origin header. Browsers
+  // label them with Fetch Metadata; such requests never come from the vibegraph UI itself.
+  it.each([
+    ['same-site', 'no-cors', 'empty'], // fetch(api, { mode: 'no-cors' }) from the preview origin
+    ['same-site', 'no-cors', 'image'], // <img src="http://127.0.0.1:4747/api/state">
+    ['same-site', 'no-cors', 'script'],
+    ['cross-site', 'no-cors', 'image'], // any web page
+    ['cross-site', 'cors', 'empty'], // a CORS request whose Origin was stripped
+    ['same-site', 'same-origin', 'empty'], // nonsense combination: fail closed
+  ])('a cross-origin subresource request without Origin (site %s, mode %s, dest %s) → 403', async (site, mode, dest) => {
+    const res = await request(server).get('/echo').set('sec-fetch-site', site).set('sec-fetch-mode', mode).set('sec-fetch-dest', dest);
+    expect(res.status).toBe(403);
+    expect(res.body.error).toMatch(/another origin|cross-origin/i);
+    expect(res.body.hint).toBeTruthy();
+    expect(res.headers['access-control-allow-origin']).toBeUndefined();
+  });
+
+  it.each([
+    [{}], // curl, the python client, supertest: no Fetch Metadata at all
+    [{ 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' }], // the UI's own fetch
+    [{ 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' }], // the UI's own <img>
+    [{ 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }], // typed into the address bar
+    [{ 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }], // "Open vibegraph" link on the preview index
+    [{ 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }], // a link from anywhere
+    [{ 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'iframe' }], // framed: the framing page cannot read it
+    [{ 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'nested-navigate', 'sec-fetch-dest': 'iframe' }], // older Chromium spelling
+  ])('allowed: %j', async (headers) => {
+    const res = await request(server).get('/echo').set(headers);
+    expect(res.status).toBe(200);
+  });
+
+  it('a CORS request from an explicitly allowed origin (same-site / cross-site, Origin present) is still fine', async () => {
+    const o: SecurityOptions = { host: '127.0.0.1', port: () => 1, allowOrigins: ['http://localhost:5173'] };
+    const res = await request(makeApp(o))
+      .get('/echo')
+      .set('origin', 'http://localhost:5173')
+      .set('sec-fetch-site', 'cross-site')
+      .set('sec-fetch-mode', 'cors');
+    expect(res.status).toBe(200);
+  });
+
+  it('every response says Cross-Origin-Resource-Policy: same-origin (no-cors reads from other origins are blocked)', async () => {
+    expect((await request(server).get('/echo')).headers['cross-origin-resource-policy']).toBe('same-origin');
+    expect((await request(server).get('/echo').set('host', 'evil.example')).headers['cross-origin-resource-policy']).toBe('same-origin');
+    expect((await request(server).post('/echo').set('content-type', 'text/plain').send('x')).headers['cross-origin-resource-policy']).toBe('same-origin');
   });
 
   it('bodies over 10 MB → 413', async () => {
@@ -230,6 +287,18 @@ describe('over a unix socket', () => {
     // anything that is not provably a unix socket gets the Host check
     expect(isUnixSocketRequest({ socket: {} } as never)).toBe(false);
     expect(isUnixSocketRequest({ socket: { localPort: 4747 } } as never)).toBe(false);
+  });
+});
+
+describe('checkRequest (plain requests, e.g. the preview listener)', () => {
+  const o = opts({ port: () => 4748 });
+  const req = (headers: Record<string, string>) => ({ headers, socket: {} }) as unknown as http.IncomingMessage;
+  it('same rules as the API: Host by name, Origin by origin', () => {
+    expect(checkRequest(req({ host: '127.0.0.1:4748' }), o)).toBeNull();
+    expect(checkRequest(req({ host: '127.0.0.1:4748', origin: 'http://127.0.0.1:4748' }), o)).toBeNull();
+    expect(checkRequest(req({ host: 'evil.example:4748' }), o)?.status).toBe(403);
+    expect(checkRequest(req({ host: '127.0.0.1:4748', origin: 'http://evil.example' }), o)?.status).toBe(403);
+    expect(checkRequest(req({ host: '127.0.0.1:4748', origin: 'http://127.0.0.1:4747' }), o)?.status).toBe(403);
   });
 });
 

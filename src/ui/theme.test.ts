@@ -1,3 +1,7 @@
+import { createElement } from 'react';
+import { render, screen } from '@testing-library/react';
+import { InputBase, TextField } from '@mui/material';
+import { ThemeProvider } from '@mui/material/styles';
 import { DOCK_CLASS, createAppTheme, dockviewTheme, dockviewVars, monoFont, vgTokens } from './theme';
 
 describe('theme', () => {
@@ -46,4 +50,48 @@ describe('theme', () => {
     expect(dockviewTheme('light').className).toContain('dockview-theme-light');
     expect(dockviewTheme('light').className).toContain(DOCK_CLASS);
   });
+
+  // A long placeholder in a narrow field (Problems filter at 1280 px, sidebar searches) ended in a cut
+  // word ("…node, cod"); single-line inputs end overflowing text with an ellipsis instead.
+  it('single-line inputs end overflowing text (and placeholders) with an ellipsis', () => {
+    render(
+      createElement(
+        ThemeProvider,
+        { theme: createAppTheme('dark') },
+        createElement(InputBase, { placeholder: 'Filter — text, graph, node, code', inputProps: { 'aria-label': 'base' } }),
+        createElement(TextField, { placeholder: 'Search node types…', slotProps: { htmlInput: { 'aria-label': 'field' } } }),
+      ),
+    );
+    for (const name of ['base', 'field']) expect(getComputedStyle(screen.getByRole('textbox', { name })).textOverflow).toBe('ellipsis');
+  });
+
+  // Status colours are used as TEXT too (problem counts, Explorer names with problems, "1 question",
+  // toolbar badges), so they need the WCAG AA text contrast (4.5:1) on every surface they sit on.
+  it.each(['dark', 'light'] as const)('status colours are readable as text on the %s surfaces (WCAG AA)', (mode) => {
+    const t = createAppTheme(mode);
+    const surfaces = { editor: t.palette.vg.editor, sidebar: t.palette.vg.sidebar, widget: t.palette.vg.widget };
+    for (const status of ['error', 'warning', 'info', 'success'] as const) {
+      for (const [name, bg] of Object.entries(surfaces)) {
+        const ratio = contrast(t.palette[status].main, bg);
+        expect(ratio, `${mode} ${status}.main ${t.palette[status].main} on ${name} ${bg}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
 });
+
+function luminance(hex: string): number {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  if (!m) throw new Error(`not a #rrggbb colour: ${hex}`);
+  const [r, g, b] = m.slice(1).map((h) => {
+    const c = parseInt(h, 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** WCAG contrast ratio of two #rrggbb colours. */
+function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+

@@ -7,7 +7,7 @@ import {
   validateProject,
 } from './validate';
 import type { Diagnostic, GraphDoc, NodeTypeDef, ProjectContext } from './types';
-import { clone, makeRng, mkGraph, mkNode, rawWire } from './testHelpers';
+import { clone, cpuMs, makeRng, mkGraph, mkNode, rawWire } from './testHelpers';
 
 function def(inputs: string[], outputs: string[], fn = 'Does a thing.'): NodeTypeDef {
   return {
@@ -441,10 +441,8 @@ describe('validateProject', () => {
       graphs[`g${gi}`] = g;
     }
     const c = ctx(graphs, 'g0');
-    validateProject(c); // warm-up (JIT)
-    const start = performance.now();
-    const ds = validateProject(c);
-    const ms = performance.now() - start;
+    // best of 3 on this thread's CPU clock (after a JIT warm-up): a loaded machine does not fail it
+    const { ms, result: ds } = cpuMs(() => validateProject(c), { runs: 3 });
     expect(ds.length).toBeGreaterThan(0);
     expect(ms).toBeLessThan(300);
   });

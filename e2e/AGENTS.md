@@ -18,6 +18,24 @@ Read [`README.md`](README.md) (running, the `vg` fixture, how to write tests) an
    Harness logic lives in `project.ts` (no Playwright import) and is tested by
    `src/server/e2e-project.test.ts`; `fixtures.ts` only wires it into Playwright.
 7. **Parallel by default.** `fullyParallel: true` — tests must not depend on each other or on order.
-8. **Never leak a process.** Anything the harness spawns is killed on every failure path (start timeout,
+8. **Previews are untrusted and cross-origin.** Load builds from `vg.previewBaseUrl`; never weaken the
+   separation to make a test easier (no CORS, no same-origin shortcuts). `server-preview.spec.ts` guards it.
+   To prove the *server* refused something the browser also blocks (CORS, `Cross-Origin-Resource-Policy`),
+   read the status lines over CDP (`Network.responseReceivedExtraInfo`) — Playwright emits no `response`
+   event for a response Chromium blocked. A CORS write stops at its preflight (`OPTIONS … 403`).
+9. **Never leak a process.** Anything the harness spawns is killed on every failure path (start timeout,
    early exit, test failure) and its temp folder removed — a leaked server outlives the Playwright worker.
-   Add a failing case to `e2e-project.test.ts` before changing that code.
+   That includes a worker killed without teardown: servers go through `launchServer`, whose stdin pipe +
+   `parent-watch.mjs` preload stop them when the worker dies. Never spawn a server around it (and keep
+   `stdin` a pipe). Add a failing case to `e2e-project.test.ts` before changing that code. vitest suites
+   that start servers use the same preload through `spawnNodeWatched` (`src/server/testSpawn.ts`).
+10. **Private output folder when others run e2e too.** Playwright empties its output folder at the start
+    of a run; runs sharing `test-results/` delete each other's traces mid-run. Pass
+    `--output <private dir>` or set `PW_OUTPUT_DIR=<private dir>` (see README "Running").
+11. **The tutorial invitation is off by default.** The fixture pre-dismisses it on the UI origin (never
+    overwriting stored progress). Don't add your own `addInitScript` for it; a spec that tests the
+    invitation or the tour declares `test.use({ tutorialInvitation: true })`.
+12. **Real input for what you claim.** A test that claims a gesture works drives it with `page.mouse`
+    / `page.keyboard` / `locator.dragTo` on the real canvas and panels; `window.__vibegraph` is for
+    setup that is not under test and for assertions (the journeys use it for assertions only).
+13. **List new spec files** in the README's Files tables (what each covers) in the same change.

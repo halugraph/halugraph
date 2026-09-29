@@ -9,9 +9,16 @@
  *
  * Roots are used as given (resolved to absolute); pass a canonical root (paths.canonicalRoot) so the
  * same folder always hashes the same.
+ *
+ * Liveness probes only ever go to this machine (`isLocalUrl`): instance.json may come from a cloned
+ * repository, and its `url` must never make vibegraph contact another host (a remote url counts as
+ * stale). Accepted: `localhost`, loopback / unspecified addresses, addresses of local interfaces, and
+ * this machine's own host name when it resolves to local addresses only.
  */
+import dns from 'node:dns';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { atomicWrite, rmrf, sha1 } from './fsutil';
@@ -30,6 +37,8 @@ export interface InstanceInfo {
   url: string;
   host: string;
   port: number;
+  /** Port of the preview listener (same host, its own origin); null in files of older servers. */
+  previewPort: number | null;
   /** Unix socket path, or null when TCP only. */
   socket: string | null;
   /** vibegraph version of the server. */
@@ -66,6 +75,7 @@ function asInstanceInfo(value: unknown): InstanceInfo | null {
     url: v.url,
     host: typeof v.host === 'string' ? v.host : '',
     port: typeof v.port === 'number' ? v.port : 0,
+    previewPort: typeof v.previewPort === 'number' ? v.previewPort : null,
     socket: typeof v.socket === 'string' ? v.socket : null,
     version: typeof v.version === 'string' ? v.version : '',
     startedAt: typeof v.startedAt === 'string' ? v.startedAt : '',
@@ -123,11 +133,92 @@ function sameRoot(a: string, b: string): boolean {
   }
 }
 
+/** IPv4-mapped IPv6 (`::ffff:127.0.0.1`, or `::ffff:7f00:1` as URLs spell it) → the IPv4 address. */
+function mappedIPv4(ip: string): string | null {
+  const dotted = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (dotted) return dotted[1];
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
+  if (!hex) return null;
+  const [hi, lo] = [parseInt(hex[1], 16), parseInt(hex[2], 16)];
+  return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+}
+
 /**
- * True when the instance's process exists AND `GET <url>api/project` answers (within `timeoutMs`,
- * default 1 s) with a project whose root is the same folder.
+ * True when `address` (an IP literal, IPv6 optionally bracketed / with a zone) is this machine:
+ * loopback (127.0.0.0/8, ::1), unspecified (0.0.0.0, ::) or an address of a local network interface.
+ * Names (even `localhost`) are not addresses → false.
  */
-export async function isAlive(info: InstanceInfo, opts: { timeoutMs?: number } = {}): Promise<boolean> {
+export function isLocalAddress(address: string): boolean {
+  let ip = address.trim().toLowerCase();
+  if (ip.startsWith('[') && ip.endsWith(']')) ip = ip.slice(1, -1);
+  const zone = ip.indexOf('%');
+  if (zone >= 0) ip = ip.slice(0, zone);
+  const family = net.isIP(ip);
+  if (family === 0) return false;
+  if (family === 4 && (ip.startsWith('127.') || ip === '0.0.0.0')) return true;
+  if (family === 6) {
+    if (ip === '::1' || ip === '::') return true;
+    const v4 = mappedIPv4(ip);
+    if (v4) return isLocalAddress(v4);
+  }
+  const norm = (a: string) => {
+    const lower = a.toLowerCase();
+    const z = lower.indexOf('%');
+    return z >= 0 ? lower.slice(0, z) : lower;
+  };
+  return Object.values(os.networkInterfaces()).some((list) => (list ?? []).some((a) => norm(a.address) === ip || (net.isIPv6(ip) && net.isIPv6(a.address) && sameIPv6(norm(a.address), ip))));
+}
+
+/** Compare two IPv6 literals regardless of spelling (URL parsing already compresses them). */
+function sameIPv6(a: string, b: string): boolean {
+  try {
+    return new URL(`http://[${a}]/`).hostname === new URL(`http://[${b}]/`).hostname;
+  } catch {
+    return false;
+  }
+}
+
+/** dns.lookup(all) bounded by `ms`; [] on failure or timeout. */
+function lookupAll(hostname: string, ms: number): Promise<string[]> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve([]), ms);
+    timer.unref();
+    dns.lookup(hostname, { all: true }, (err, addresses) => {
+      clearTimeout(timer);
+      resolve(err ? [] : addresses.map((a) => a.address));
+    });
+  });
+}
+
+/**
+ * True when `url` points at this machine: `localhost`, a local IP literal (see isLocalAddress), or this
+ * machine's own host name (`os.hostname()`, also with `.local`) resolving to local addresses only.
+ * Other names are never resolved — a DNS query for an attacker's name would already leak.
+ */
+export async function isLocalUrl(url: URL, opts: { timeoutMs?: number } = {}): Promise<boolean> {
+  const host = url.hostname.toLowerCase();
+  if (host === 'localhost') return true;
+  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  if (net.isIP(bare)) return isLocalAddress(bare);
+  const own = os.hostname().toLowerCase();
+  if (!own || (host !== own && host !== `${own}.local`)) return false;
+  const addresses = await lookupAll(host, opts.timeoutMs ?? ALIVE_TIMEOUT_MS);
+  return addresses.length > 0 && addresses.every(isLocalAddress);
+}
+
+export interface AliveOptions {
+  /** Budget for the HTTP probe (default 1 s). */
+  timeoutMs?: number;
+  /** fetch implementation (tests observe the probes). */
+  fetch?: typeof fetch;
+}
+
+/**
+ * True when the instance's process exists AND its url is on this machine (isLocalUrl — never a remote
+ * host) AND `GET <url>api/project` answers (within `timeoutMs`, default 1 s) with a project whose root
+ * is the same folder.
+ */
+export async function isAlive(info: InstanceInfo, opts: AliveOptions = {}): Promise<boolean> {
   if (!info || !pidAlive(info.pid)) return false;
   let url: URL;
   try {
@@ -137,8 +228,9 @@ export async function isAlive(info: InstanceInfo, opts: { timeoutMs?: number } =
     return false;
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  if (!(await isLocalUrl(url, opts))) return false;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(opts.timeoutMs ?? ALIVE_TIMEOUT_MS), headers: { accept: 'application/json' } });
+    const res = await (opts.fetch ?? fetch)(url, { signal: AbortSignal.timeout(opts.timeoutMs ?? ALIVE_TIMEOUT_MS), headers: { accept: 'application/json' } });
     if (!res.ok) {
       await res.body?.cancel();
       return false;
@@ -154,7 +246,7 @@ export async function isAlive(info: InstanceInfo, opts: { timeoutMs?: number } =
  * Startup check for a project: `running` is the live instance (then touch nothing — the caller exits 3);
  * otherwise a leftover instance.json / socket is removed and `stale` is true.
  */
-export async function detectRunningInstance(root: string, opts: { timeoutMs?: number } = {}): Promise<{ running: InstanceInfo | null; stale: boolean }> {
+export async function detectRunningInstance(root: string, opts: AliveOptions = {}): Promise<{ running: InstanceInfo | null; stale: boolean }> {
   const file = instanceFile(root);
   if (!fs.existsSync(file)) return { running: null, stale: false };
   const info = await readInstance(root);
@@ -194,7 +286,7 @@ export async function unregister(root: string, pid?: number): Promise<void> {
 }
 
 /** Live registered instances sorted by root; dead and malformed entries are deleted. */
-export async function listInstances(opts: { timeoutMs?: number } = {}): Promise<InstanceInfo[]> {
+export async function listInstances(opts: AliveOptions = {}): Promise<InstanceInfo[]> {
   const dir = registryDir();
   let names: string[];
   try {

@@ -7,6 +7,10 @@ show up in the UI: statuses, notifications, dialogs, problems, compile progress.
 
 Everything the user sees from you goes through this client. Never talk to the HTTP API with `curl`.
 
+`AGENTS.md` §8 has the compact command table for everyday work. This file is the full reference: open
+it when you need a detail (a flag, an output shape, an exit code, a troubleshooting row), not every
+session.
+
 * python3 ≥ 3.8, standard library only, a single executable file.
 * Run it from the project root: `tools/cmd/vibegraph-client <command> [options]`.
 * Every command prints **pretty JSON on stdout**. Failures print JSON `{"error", "hint"}` on **stderr**
@@ -33,7 +37,7 @@ tools/cmd/vibegraph-client wait                         # blocks up to 540 s →
 ```
 
 `wait` blocks for up to 9 minutes by default. **Give your shell tool a 10-minute timeout** for `wait`,
-`ask` and `dialog` (Claude Code: Bash `timeout: 600000`). If your tool cannot wait that long, pass a
+`ask`, `dialog` and `ping --wait` (Claude Code: Bash `timeout: 600000`). If your tool cannot wait that long, pass a
 shorter `--timeout` (for example `wait --timeout 100` under a 2-minute tool limit). Nothing is lost when
 a `wait` is cut short or times out: undelivered events stay queued for the next `wait`.
 
@@ -71,7 +75,8 @@ body.
 
 **Timeouts.** Ordinary requests time out after 30 s. `wait`, `ask`, `dialog` and `dialog-wait` use the
 requested wait time plus 30 s, so the server always answers first. Waits are capped at 3600 s (the
-server's limit); a larger `--timeout` is sent as 3600.
+server's limit); a larger `--timeout` is sent as 3600. `ping --wait S` retries every 0.2–1 s until
+vibegraph answers or `S` seconds pass (also capped at 3600).
 
 **Limits and text.** Request bodies are limited to 10 MB (checked before anything is sent). Arguments
 that are not valid UTF-8 (bytes from a non-UTF-8 terminal) are sent with U+FFFD `�` in their place.
@@ -121,7 +126,7 @@ exit code. An empty response body prints `{"ok": true}`.
 | [`hello`](#hello--announce-yourself) | POST /api/agent/hello | announce yourself, get project + protocol |
 | [`wait`](#wait--block-until-the-next-event) | POST /api/agent/wait | next event (long-poll) |
 | [`events`](#events--peek-at-the-queue) | GET /api/agent/events | peek at queued events |
-| [`ask`](#ask--ask-the-user-a-question) | POST /api/dialogs | question dialog, returns the answer |
+| [`ask`](#ask--ask-the-user-a-question) | POST /api/dialogs | question dialog; prints `answered` (with the answer), `pending` (answer comes later as an `answer` event) or `cancelled` |
 | [`dialog`](#dialog--show-a-markdown-dialog) | POST /api/dialogs | markdown dialog with custom buttons |
 | [`dialog-wait`](#dialog-wait--wait-for-a-dialogs-answer) | GET /api/dialogs/:id?wait= | wait for an open dialog |
 | [`dialog-cancel`](#dialog-cancel--close-a-dialog) | DELETE /api/dialogs/:id | close a dialog |
@@ -132,7 +137,7 @@ exit code. An empty response body prints `{"ok": true}`.
 | [`errors list` / `errors clear`](#errors-list--errors-clear--list-or-clear-reported-problems) | GET/DELETE /api/diagnostics | list/clear your problems |
 | [`compile start/progress/done/list`](#compile-start--compile-progress--compile-done--compile-list--compile-lifecycle) | /api/compile/* | compile lifecycle |
 | [`info` / `project`](#info--project--project-info) | GET /api/project | project info |
-| [`ping`](#ping--is-vibegraph-reachable) | GET /api/project | reachability check |
+| [`ping`](#ping--is-vibegraph-reachable) | GET /api/project | reachability check; `--wait S` blocks until vibegraph answers (exit 3 when `S` seconds pass) |
 | [`graphs` / `nodes`](#graphs--nodes--list-graphs-and-node-types) | GET /api/graphs, /api/nodes | lists |
 | [`graph`](#graph--read-a-graph) | GET /api/graph, /api/resolved | read a graph (resolved for compiling) |
 | [`node`](#node--read-a-node-type) | GET /api/node | read a node type |
@@ -146,7 +151,9 @@ tools/cmd/vibegraph-client hello [--name N]
 
 `POST /api/agent/hello {"name"?}`. Marks you as connected in the UI (agent chip, Agent panel). Prints the
 project info, a short protocol reminder (`instructions`) and how many events are already waiting. Call it
-once when you start, then `wait`.
+once when you start, then `wait`. `url` is the editor; `previewBaseUrl` is where builds are served — their
+own origin (the same host on another port), so a compile's `previewUrl` path resolves against it
+(`/preview/<id>/` → `http://127.0.0.1:4748/preview/<id>/`).
 
 | flag | meaning |
 |---|---|
@@ -163,7 +170,7 @@ tools/cmd/vibegraph-client hello --name "Claude Code"
     "vg": { "vibegraph": "0.1.0", "name": "synth", "description": "A reactive synth", "main": "main" },
     "version": "0.1.0",
     "url": "http://127.0.0.1:4747/",
-    "previewBaseUrl": "http://127.0.0.1:4747/preview/",
+    "previewBaseUrl": "http://127.0.0.1:4748/preview/",
     "socket": "/home/ada/art/synth/util/vibegraph.sock",
     "pid": 41235
   },
@@ -313,7 +320,7 @@ answered; it arrives via `wait` as an `answer` event) or `cancelled`.
   "dialog": {
     "id": "d-4c19",
     "title": "Compile plan",
-    "markdown": "# Plan\n\n| node | module |\n|---|---|\n| osc1 | src/nodes/main/osc1.js |",
+    "markdown": "# Plan\n\n| node | module |\n|---|---|\n| osc1 | src/nodes/main/osc1.ts |",
     "actions": ["Stop", "Build it"],
     "input": null,
     "source": "agent",
@@ -644,7 +651,7 @@ tools/cmd/vibegraph-client project
   "vg": { "vibegraph": "0.1.0", "name": "synth", "description": "A reactive synth", "main": "main" },
   "version": "0.1.0",
   "url": "http://127.0.0.1:4747/",
-  "previewBaseUrl": "http://127.0.0.1:4747/preview/",
+  "previewBaseUrl": "http://127.0.0.1:4748/preview/",
   "socket": "/home/ada/art/synth/util/vibegraph.sock",
   "pid": 41235
 }
@@ -653,10 +660,23 @@ tools/cmd/vibegraph-client project
 ### `ping` — is vibegraph reachable?
 
 ```
-tools/cmd/vibegraph-client ping
+tools/cmd/vibegraph-client ping [--wait S]
 ```
 
-`GET /api/project`, summarised. `via` says how the client connected (`unix` or `tcp`).
+`GET /api/project`, summarised. `via` says how the client connected (`unix` or `tcp`). Without
+`--wait` it is one attempt: exit 0 when vibegraph answers, exit 3 when it is not running.
+
+| flag | meaning |
+|---|---|
+| `--wait S` | keep trying for up to `S` seconds (at most `3600`) until vibegraph answers: retries every 0.2–1 s while it is not running (or not answering yet). Exit 0 as soon as it answers, with `waited` (seconds) in the output; exit **3** when the time is up (`vibegraph did not answer within S s (…last reason…)`). An HTTP error is an answer: exit 2 at once. |
+
+Use `ping --wait` instead of `sleep` loops when vibegraph is not running: ask the user to start it,
+then block until it is up (give the shell tool a 10-minute timeout for `--wait 540`).
+
+```bash
+tools/cmd/vibegraph-client ping
+tools/cmd/vibegraph-client ping --wait 540    # after asking the user to start vibegraph
+```
 
 ```json
 {
@@ -664,6 +684,27 @@ tools/cmd/vibegraph-client ping
   "url": "http://127.0.0.1:4747/",
   "root": "/home/ada/art/synth",
   "via": "unix"
+}
+```
+
+With `--wait`:
+
+```json
+{
+  "ok": true,
+  "url": "http://127.0.0.1:4747/",
+  "root": "/home/ada/art/synth",
+  "via": "unix",
+  "waited": 12.4
+}
+```
+
+Exit code 3 after `--wait 540`:
+
+```json
+{
+  "error": "vibegraph did not answer within 540 s (cannot reach vibegraph: no live socket and util/instance.json is missing)",
+  "hint": "vibegraph is not running for /home/ada/art/synth. Ask the user to start it: vibegraph /home/ada/art/synth"
 }
 ```
 
@@ -704,7 +745,10 @@ tools/cmd/vibegraph-client graph NAME [--resolved] [--compile ID]
   `diagnostics`. Read this before you edit a graph file.
 * `--resolved`: `GET /api/resolved?name=NAME` returns the graph with every node's type definition inlined
   (`definition`), the wires as `edges`, the graph's `interface`, its `dependencies` and all `subgraphs`.
-  **Compile from this.**
+  **Compile from this.** A **custom port** — one the user added to this node only, which its node type
+  does not declare (for a subgraph node: not in the called graph's interface) — carries `"custom": true`;
+  declared ports have no `custom` key. Implement a custom port from its name, its `description` and the
+  node's action.
 * `--compile ID` (implies `--resolved`): `GET /api/resolved?name=NAME&compile=ID` reads the compile's
   frozen snapshot (`agents/compiles/<ID>/input`) instead of the live files, which the user may already be
   editing again.
@@ -727,7 +771,10 @@ tools/cmd/vibegraph-client graph main --resolved --compile 20260928-180000
       "id": "slider1",
       "type": "ui/slider",
       "action": "Frequency slider, 50–2000 Hz, logarithmic feel",
-      "inputs": [{ "name": "min", "connection": [] }],
+      "inputs": [
+        { "name": "min", "connection": [] },
+        { "name": "reset", "description": "a bang jumps back to 440 Hz", "connection": [], "custom": true }
+      ],
       "outputs": [{ "name": "value", "connection": ["osc1.frequency"] }],
       "definition": {
         "function": "A horizontal slider …",
@@ -795,10 +842,10 @@ Run it after you edit graph or node YAML.
 {
   "diagnostics": [
     {
-      "id": "validator:unknown-type:main:osc2",
+      "id": "validator:unknown-type:main:osc2:",
       "severity": "error",
       "code": "unknown-type",
-      "message": "Unknown node type \"audio/oscilator\"",
+      "message": "Node \"osc2\" has unknown type \"audio/oscilator\" (no nodes/audio/oscilator.yaml)",
       "source": "validator",
       "graph": "main",
       "node": "osc2"
@@ -820,9 +867,13 @@ Follow the instructions; the notes below are the gist.
 
 The user pressed Compile. Run `compile start <compileId>`, follow `process/compile.md` using `paths`
 (read the snapshot with `graph <graph> --resolved --compile <compileId>`), report problems with
-`error … --compile <compileId>`, finish with `compile done`, then `wait` again. `previous` is the last
-successful compile, which you can reuse for an incremental build. `diagnostics` are the validator's
-findings on the snapshot.
+`error … --compile <compileId>`, finish with `compile done`, then `wait` again. `previous` is the
+successful compile this one builds on (the one of the same graph that finished last, else the one of
+any graph that finished last), which you can reuse for an incremental build. When `seededFrom` is set,
+vibegraph already copied that compile's `app/` (sources, config, `node_modules`, caches — not `dist/` or
+logs) into `paths.app`: update it in place instead of copying the template (process/compile.md
+Steps 6–7). `diagnostics` are the validator's findings on the snapshot (plus a `seed-copy-failed`
+warning when that copy failed — then `app/` does not exist and you start from the template).
 
 ```json
 {
@@ -843,6 +894,7 @@ findings on the snapshot.
   },
   "diagnostics": [],
   "previous": "20260928-174512",
+  "seededFrom": "20260928-174512",
   "previewUrl": "/preview/20260928-180000/"
 }
 ```
@@ -930,7 +982,8 @@ commands would exit 3.
 hello --name "Claude Code"                       # once; read "instructions" and "pendingEvents"
 loop:
     event = wait                                  # shell tool timeout 10 min (or wait --timeout 100)
-    exit code 3?  → tell the user "vibegraph is not running — please start it: vibegraph <root>"; stop
+    exit code 3?  → tell the user "vibegraph is not running — please start it: vibegraph <root>",
+                    then ping --wait 540 (shell tool timeout 10 min) and start over with hello
     switch event.type:
         compile  → compile start ID → process/compile.md → compile done ID [--failed] --summary …
         message  → do it → notify / dialog with the result
@@ -955,7 +1008,8 @@ Good habits:
 
 | symptom | cause and fix |
 |---|---|
-| exit 3, `vibegraph is not running for …` | The server is not started for this project, or it stopped. Ask the user to run the command in the hint (`vibegraph <root>`), then `ping` until it answers. |
+| exit 3, `vibegraph is not running for …` | The server is not started for this project, or it stopped. Ask the user to run the command in the hint (`vibegraph <root>`), then `ping --wait 540` (shell tool timeout 10 min) — it returns as soon as vibegraph answers. Do not `sleep` in a loop. |
+| exit 3, `vibegraph did not answer within … s` | `ping --wait` gave up: vibegraph was not started in time. Tell the user again (in the terminal) and wait once more, or stop and ask them to tell you when it runs. |
 | exit 3 while `util/vibegraph.sock` exists | A stale socket from a crashed server. The client already tried TCP too. Ask the user to restart vibegraph, which cleans up. |
 | exit 1, `no vibegraph project found` | You are outside the project and the client is not the project's own copy. `cd` to the project root, or pass `--root <project>`. |
 | exit 1, `--root … is not a vibegraph project` | `--root` / `VIBEGRAPH_ROOT` must be the folder that contains `.vg`, not a subfolder. |

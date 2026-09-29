@@ -8,7 +8,7 @@ function: |
   Everything wired into `content` becomes the page, in wire order. A graph needs exactly one output
   node to be compiled as an app; graphs used as subgraphs have none.
 approach: |
-  Module `src/nodes/<graph>/<id>.js` creates a root element (`<main class="vg-output">`), keeps
+  Module `src/nodes/<graph>/<id>.ts` creates a root element (`<main class="vg-output">`), keeps
   incoming `content` values in an array indexed by `info.slot` (the wire order) and re-renders with
   `root.replaceChildren(...)` whenever one arrives. It mounts the root with `ctx.app.mount(root)` in
   `start()` and unmounts in `dispose()`.

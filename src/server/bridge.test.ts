@@ -240,6 +240,49 @@ describe('presence', () => {
     expect(b.presence().name).toBe('Claude ✨');
   });
 
+  it('before any hello or wait, agent requests do not count (a stray ping / list is not an agent)', async () => {
+    vi.useFakeTimers();
+    const b = make();
+    const onChange = vi.fn();
+    b.on('change', onChange);
+    b.touch();
+    b.touch();
+    expect(b.presence()).toEqual({ connected: false, waiting: false });
+    expect(onChange).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20_000);
+    b.touch();
+    expect(b.presence()).toEqual({ connected: false, waiting: false });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('after hello, agent activity keeps counting, also once the 90 s window lapsed', async () => {
+    vi.useFakeTimers();
+    const b = make();
+    b.hello('A');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(b.presence().connected).toBe(false);
+    b.touch();
+    expect(b.presence()).toMatchObject({ connected: true, waiting: false, name: 'A' });
+  });
+
+  it.each([
+    ['a blocking wait', (b: AgentBridge) => b.wait(60_000).cancel()],
+    ['a wait with timeout 0', (b: AgentBridge) => void b.wait(0)],
+    ['a wait that returns a queued event', (b: AgentBridge) => (b.enqueue(message('x')), void b.wait(60_000))],
+  ])('%s counts like a hello (an agent resuming its loop after a server restart)', async (_label, doWait) => {
+    vi.useFakeTimers();
+    const b = make();
+    b.touch();
+    expect(b.presence().connected).toBe(false);
+    doWait(b);
+    expect(b.presence()).toMatchObject({ connected: true, waiting: false });
+    expect(b.presence().lastSeen).toBeDefined();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(b.presence().connected).toBe(false);
+    b.touch();
+    expect(b.presence().connected).toBe(true);
+  });
+
   it('hello without a name keeps a previous name; blank names are ignored', () => {
     const b = make();
     b.hello('A');
@@ -263,7 +306,7 @@ describe('presence', () => {
   it('re-evaluates every 10 s and emits change when the agent drops', async () => {
     vi.useFakeTimers();
     const b = make();
-    b.touch();
+    b.hello();
     const onChange = vi.fn();
     b.on('change', onChange);
     await vi.advanceTimersByTimeAsync(90_000);
@@ -278,9 +321,13 @@ describe('presence', () => {
   it('touch emits change when presence flips, not for every request', async () => {
     vi.useFakeTimers();
     const b = make();
+    b.hello();
+    await vi.advanceTimersByTimeAsync(100_000); // dropped (90 s window)
+    expect(b.presence().connected).toBe(false);
     const onChange = vi.fn();
     b.on('change', onChange);
     b.touch();
+    expect(b.presence().connected).toBe(true);
     expect(onChange).toHaveBeenCalledTimes(1);
     b.touch();
     b.touch();

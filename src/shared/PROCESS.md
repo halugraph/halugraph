@@ -48,10 +48,16 @@ Graph ops run on every mouse gesture in the UI, so each op makes a constant numb
 graph. Never loop over all links once per selected node; `settleLinks(ids)` takes a *set* for this reason.
 Tests guard the budgets:
 
-| what | budget | measured |
+| what | budget | measured (thread CPU, best run) |
 |---|---|---|
-| `validateProject`, 50 graphs × 200 nodes | < 300 ms | ≈ 80 ms |
-| `pasteNodes`, 50 wired nodes into 2000 nodes / 5000 wires | < 150 ms | ≈ 15 ms |
+| `validateProject`, 50 graphs × 200 nodes | < 300 ms | ≈ 65 ms |
+| `pasteNodes`, 50 wired nodes into 2000 nodes / 5000 wires | < 150 ms | ≈ 8 ms |
+
+Measure a budget with `cpuMs(fn, { runs })` from `testHelpers.ts`: a JIT warm-up, then the best of `runs`
+calls on this thread's CPU clock (`process.threadCpuUsage`, wall clock where the runtime lacks it). A single
+`performance.now()` sample also counts the time the test spends descheduled. While the whole suite, e2e
+and other engineers' runs shared the machine, the old wall-clock budgets failed about 1 run in 3 (validate
+measured 306–625 ms); with `cpuMs` they failed none of 12 runs in the same load.
 
 YAML parsing is dominated by the `yaml` library (≈ 0.6 µs per character), which is why the property tests
 spend most of their time on the serialize → parse round-trip.
@@ -94,3 +100,13 @@ These are the bug classes found in earlier reviews. Check each one when touching
 
   The property test got targeted dangling-link revival, a check that the dangling count never grows, a
   cross-check against the validator, and a robustness test on messy hand-edited graphs.
+
+- **2026-09-29, adversarial review of custom ports (M2).** Found and fixed in `customPorts.ts`, each with a
+  failing test first:
+  - `addWiredPort` threw the whole change away when the new port's name revived an old dangling link to
+    the same peer (a drop on `+` silently did nothing).
+  - (UI side, `src/ui/state/customPorts.ts`) generated names on subgraph nodes double-suffixed
+    (`value_2_2` instead of `value_3`): `suggestPortName` must be given the called graph's interface too.
+
+  The seeded invariants test now covers 27 op kinds (the custom-port ops included), plus seeded property
+  tests for generated names and drops.

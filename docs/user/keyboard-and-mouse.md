@@ -1,0 +1,180 @@
+# Keyboard and mouse
+
+Everything you can do with the keyboard and the mouse, in one place. **Ctrl** means **Cmd (⌘)** on
+macOS (Ctrl works there too). **Help → Keyboard shortcuts** (`Ctrl+/`) shows the same list inside the
+app, and the command palette shows each command's shortcut next to it. What the panels are is
+explained in [The editor](editor.md).
+
+## Everywhere
+
+| keys | what it does |
+|---|---|
+| `Ctrl+S` | Save — writes every change and makes a git commit |
+| `Ctrl+Shift+S` | Save with a message (the commit message) |
+| `F5` or `Ctrl+Enter` | Compile the main graph (saves first) |
+| `Ctrl+Shift+P` or `F1` | Command palette — every command, searchable |
+| `Ctrl+P` | Go to a graph or node type (quick open); type `>` for commands |
+| `Ctrl+N` | New graph |
+| `` Ctrl+` `` | Show the Agent panel |
+| `Ctrl+Shift+M` | Show the Problems panel |
+| `Ctrl+/` | Keyboard shortcuts |
+
+**While you type** in a text field or a code editor, only `Ctrl+S`, `Ctrl+Shift+S`, `F5`,
+`Ctrl+Shift+P` and `F1` work — everything else is left to the text you are writing (so `Ctrl+Z`
+undoes your typing, and `Ctrl+Enter` in a source editor applies it).
+
+Browsers keep a few combinations for themselves: Chrome and Edge open a new window on `Ctrl+N`
+(use **File → New graph**), Firefox may use `Ctrl+Shift+P` for a private window (use `F1`). The menus
+and the command palette always work.
+
+## Graph canvas — keyboard
+
+These work when the canvas has the focus (click on it first).
+
+| keys | what it does |
+|---|---|
+| `Delete` or `Backspace` | Delete the selected nodes and wires |
+| `Ctrl+Z` | Undo |
+| `Ctrl+Shift+Z` or `Ctrl+Y` | Redo |
+| `Ctrl+C` | Copy the selection (also as YAML text — paste it into a message or a file) |
+| `Ctrl+X` | Cut |
+| `Ctrl+V` | Paste (new ids, wires between the pasted nodes are kept) |
+| `Ctrl+D` | Duplicate the selection |
+| `Ctrl+A` | Select all |
+| `Space` or `Tab` | Quick-add a node at the pointer |
+| `F2` | Rename the selected node's id — right after a drop on a **+**, rename and describe the new port instead |
+| `Ctrl+G` | Extract the selection into a new [subgraph](subgraphs.md#extract-to-subgraph) |
+| `F` or `Ctrl+0` | Fit the whole graph into view |
+| `↑` `↓` `←` `→` | Nudge the selection by 10 px; with nothing selected, pan the view |
+| `Shift+↑` `Shift+↓` `Shift+←` `Shift+→` | Nudge by 50 px |
+| `Alt+↑` `Alt+↓` `Alt+←` `Alt+→` | Select the nearest node in that direction (walk the graph without the mouse) |
+| `Enter` | Jump into the selected node's action in the Inspector |
+| `Menu` or `Shift+F10` | The right-click menu of the selected node (of the canvas when nothing is selected) — e.g. **Add input** / **Add output** without the mouse |
+| `Esc` | Clear the selection, or cancel what you are dragging |
+
+## Graph canvas — mouse
+
+| gesture | what it does |
+|---|---|
+| **Left-drag** a node | Move it (all selected nodes move together; one undo step per drag) |
+| Click a node / a wire | Select it; `Shift`+click adds to (or removes from) the selection |
+| **Left-drag** on empty canvas | Box-select; with `Shift` held, add to the selection |
+| **Middle-drag** or **right-drag** | Pan — a right-drag pans wherever it starts (on nodes and wires too), except on a port: there it picks up the port's wires (see below) |
+| **Wheel** | Zoom (around the pointer) |
+| **Double-click** empty canvas | Quick-add a node right there |
+| **Double-click** a node's action text | Edit the action in place |
+| **Double-click** a subgraph node | Open the graph it calls |
+| **Right-click** (without moving) | Context menu of what is under the pointer; right-click somewhere else while it is open and it moves there |
+| **Drag** a type from the Library onto the canvas | Create a node where you drop it — a dashed frame (*Drop to add it here*) shows the canvas will take it |
+| **Drag** a graph from the Explorer onto the canvas | Create a subgraph node that calls it |
+
+### Wiring
+
+| gesture | what it does |
+|---|---|
+| **Drag from a port** to a port | New wire. Output → input or input → output, both work. |
+| Drag from a port and **drop on empty canvas** | Quick-add opens; the new node is wired to its first matching port |
+| **Drag a wire's end** to another port | Move that one wire |
+| Drag a wire's end and **drop on empty canvas** | Delete that wire |
+| **Shift+left-drag** or **right-drag** starting on a port | **Pick up all wires of that port** — ghost wires follow the pointer |
+| … then drop on another port of the same side | Move all those wires there (input → input, output → output, any node) |
+| … then drop anywhere else, or press `Esc` | Cancel, nothing changes |
+
+Bulk rewiring is the quickest way to replace a node: pick up all wires of the old node's output with
+**Shift+drag** (or right-drag), drop them on the new node's output, delete the old node. The order of
+the wires (e.g. the page order in the App's `content`) is kept.
+
+```
+ before:                            after Shift+drag from osc1.signal to noise1.signal:
+
+ osc1.signal ──┬──▶ filter.signal   noise1.signal ──┬──▶ filter.signal
+               └──▶ scope.signal                    └──▶ scope.signal
+```
+
+### Custom ports
+
+Every node (except comments, graph inputs and graph outputs) has a small **+** after its last input
+and after its last output. It shows when you hover or select the node, and lights up while you drag
+a wire.
+
+| gesture | what it does |
+|---|---|
+| **Click +** | Add an input (left) or output (right) and name it: type the name, `Tab` to the description, `Enter` confirms, `Esc` removes the port again |
+| **Drop a wire on +** — a new wire, a wire's end, or all wires of a port (Shift+drag / right-drag) | Create a port there, named and described after the port it comes from, and wire it |
+| `F2` right after such a drop | Rename and describe the new port |
+| **Double-click** a custom port's name | Edit its name and description |
+| `Menu` / `Shift+F10` on a selected node → **Add input** / **Add output** | The **+** from the keyboard |
+
+Each of these is one undo step. Custom ports have a dashed ring; hover one to read its description.
+See [The editor](editor.md#adding-your-own-ports).
+
+### Right-click menus
+
+| on | items |
+|---|---|
+| the canvas | Add node…, Paste, Select all, Fit view, Tidy up |
+| a node | Open subgraph (or Open definition), Edit action, Rename…, Add input, Add output, Duplicate, Copy, Disconnect all, Extract to subgraph…, Ask agent about this node…, Delete |
+| a wire | Delete wire |
+| a port | Disconnect, Rename… (a custom port: Edit name & description…), Add input / Add output, Add to node type defaults (custom ports), Remove port |
+| a **+** | the node's menu |
+
+With several nodes selected, the node menu acts on all of them (*Duplicate 3 nodes*, *Delete 3 nodes*).
+
+## Quick-add, quick open and the command palette
+
+| keys | what it does |
+|---|---|
+| type | Filter (fuzzy: `osc` finds `audio/oscillator`, `sl` finds `ui/slider`) |
+| `↑` `↓` | Move through the list |
+| `Enter` | Insert the node / open the item / run the command |
+| `Esc` | Close without doing anything |
+
+## Panels
+
+| where | keys / gestures |
+|---|---|
+| **Explorer** | `Enter`, `Space` or double-click opens · `F2` renames in place (`Enter` keeps, `Esc` cancels) · `Delete` deletes after asking (the toast has **Undo**) · `←` `→` close / open a folder · type letters to jump to a name · drag an entry onto a folder to move it, or onto a canvas · right-click (or `Menu` / `Shift+F10`) for the menu |
+| **Library** | type to search (`↑` `↓` move through the results, `Enter` adds, `Esc` clears) · `←` `→` collapse / expand a category · drag onto a graph · double-click or `Enter` adds to the graph you worked on last (or the main graph) · right-click (or `Menu` / `Shift+F10`) for Add to…, Open definition, Copy name |
+| **Inspector** | `Enter` confirms a name field (id, port name), `Esc` puts it back · `Ctrl+Z` / `Ctrl+Shift+Z` in the action, label and description fields undo / redo the graph (one step per burst of typing) · `Esc` returns to the canvas · ports: rename inline, add, remove, reorder |
+| **History** | click a commit's short id to copy the full id |
+| **Agent** | `Enter` sends your message · `Shift+Enter` starts a new line |
+| **Problems** | click (or `Enter`) jumps to the node or node type |
+| **Preview** | click into the app to give it the keyboard (apps that make sound need one click first) |
+| **Any tab** | middle-click closes it · drag it to move or split the layout · right-click for close / float / maximize |
+
+## Node type editor
+
+| keys | what it does |
+|---|---|
+| `Ctrl+Z` / `Ctrl+Shift+Z` (outside text fields) | Undo / redo changes to the node type |
+| `Alt+↑` / `Alt+↓` in a port row | Move the port up / down |
+| `Enter` in the colour field | Apply the typed colour (`Esc` restores it) |
+| `Esc`, then `Tab` in the YAML editor | Leave the editor (`Tab` alone indents) |
+
+Text fields and the definition editors have their own undo (`Ctrl+Z` while typing).
+
+## Documentation
+
+| keys | what it does |
+|---|---|
+| `Ctrl+F` or `/` | Search the documentation |
+| `↓` in the search box | Move into the results; `↑` `↓` move between them, `Enter` opens |
+| `Enter` in the search box | Open the best match |
+| `Esc` in the search box | Clear the search |
+| `Alt+←` / `Alt+→` | Back / forward |
+
+## Dialogs and the tutorial
+
+| keys | what it does |
+|---|---|
+| `Enter` | The primary (last) button, e.g. *Create* or the agent's suggested answer (`Ctrl+Enter` in a multi-line answer) |
+| `Esc` on an agent's question | **Later** — the question waits in the status bar |
+| `Esc` on your own prompt (rename, new graph…) | Cancel |
+| `Esc` in the tutorial | Leave the tutorial (restart it from Help → Tutorial) |
+| `Tab` / `Shift+Tab` | Move between buttons and fields |
+
+## Keyboard layouts and macOS
+
+* Letters are matched by what is printed on the key: `Ctrl+Z` is Undo on a German keyboard too.
+* On keyboards without a Latin layout, vibegraph falls back to the physical key position.
+* On macOS menus show ⌘ ⇧ ⌥ instead of Ctrl, Shift, Alt.

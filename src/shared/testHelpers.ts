@@ -256,3 +256,40 @@ export const TRICKY_STRINGS: readonly string[] = [
   'rtl \u05e9\u05dc\u05d5\u05dd',
   'emoji \u{1F469}\u200D\u{1F4BB} zwj',
 ];
+
+/** A per-thread CPU clock in microseconds (Node's `process.threadCpuUsage`), or null. */
+export type ThreadCpuClock = (() => { user: number; system: number }) | null;
+
+function nodeThreadCpuClock(): ThreadCpuClock {
+  const proc = (globalThis as { process?: { threadCpuUsage?: () => { user: number; system: number } } }).process;
+  return typeof proc?.threadCpuUsage === 'function' ? () => proc.threadCpuUsage!() : null;
+}
+
+/**
+ * Milliseconds `fn` takes: one warm-up call (JIT), then the BEST of `runs` calls, measured with this
+ * thread's CPU clock. Performance budgets use this instead of one wall-clock sample, so time the test
+ * spends descheduled on a loaded machine (the whole suite, e2e runs, other engineers' runs) does not
+ * count; only a real slowdown of `fn` does. Falls back to `performance.now()` (`clock: 'wall'`) where
+ * the runtime has no thread CPU clock (`threadCpu: null` forces that, for tests).
+ */
+export function cpuMs<T>(
+  fn: () => T,
+  opts: { runs?: number; threadCpu?: ThreadCpuClock } = {},
+): { ms: number; result: T; clock: 'thread-cpu' | 'wall' } {
+  const runs = Math.max(1, opts.runs ?? 5);
+  const cpu = opts.threadCpu === undefined ? nodeThreadCpuClock() : opts.threadCpu;
+  const now = cpu
+    ? () => {
+        const u = cpu();
+        return (u.user + u.system) / 1000;
+      }
+    : () => performance.now();
+  let result = fn();
+  let best = Infinity;
+  for (let i = 0; i < runs; i++) {
+    const start = now();
+    result = fn();
+    best = Math.min(best, now() - start);
+  }
+  return { ms: best, result, clock: cpu ? 'thread-cpu' : 'wall' };
+}

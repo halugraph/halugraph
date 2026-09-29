@@ -1,0 +1,199 @@
+/**
+ * "How to attach the compiler agent" card (spec §7.5, Agent panel / Welcome / Preview): the terminal
+ * commands `cd <root>` + `claude` and the one sentence to say, each with a copy button, plus a link to
+ * the agent documentation. The clipboard helpers live in components/CopyButton.tsx.
+ */
+import { useId, type ReactNode } from 'react';
+import { Box, Button, IconButton, Tooltip, Typography, type SxProps, type Theme } from '@mui/material';
+import { alpha } from '@mui/material/styles';
+import ContentCopy from '@mui/icons-material/ContentCopy';
+import MenuBookOutlined from '@mui/icons-material/MenuBookOutlined';
+import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
+import { useStore } from '../state/store';
+import { notify } from '../state/ui';
+import { workbench } from '../state/workbench';
+import { monoFont } from '../theme';
+import { CopyButton, copyText, shellQuote } from './CopyButton';
+
+/** The sentence the user tells Claude Code (spec §1). */
+export const AGENT_INSTRUCTION = 'Read AGENTS.md and strictly follow it.';
+
+/** Shown instead of the folder while the project is not loaded yet. */
+const ROOT_PLACEHOLDER = '<your project folder>';
+
+/** One copyable line: a monospace command (with a `$` prompt) or a sentence. */
+function CopyLine({ text, label, prompt, testId }: { text: string; label: string; prompt?: boolean; testId?: string }) {
+  return (
+    <Box
+      data-testid={testId}
+      sx={(t) => ({
+        display: 'flex',
+        alignItems: 'center',
+        gap: 0.75,
+        minWidth: 0,
+        pl: 1,
+        pr: 0.25,
+        py: 0.25,
+        borderRadius: 1,
+        bgcolor: t.palette.vg.editor,
+        border: `1px solid ${t.palette.vg.border}`,
+      })}
+    >
+      {prompt && (
+        <Box component="span" aria-hidden="true" sx={{ fontFamily: monoFont, fontSize: 12, color: 'text.disabled', userSelect: 'none' }}>
+          $
+        </Box>
+      )}
+      <Box
+        component={prompt ? 'code' : 'span'}
+        sx={{
+          flex: 1,
+          minWidth: 0,
+          fontFamily: prompt ? monoFont : 'inherit',
+          fontSize: 12.5,
+          color: 'text.primary',
+          userSelect: 'all',
+          overflowWrap: 'anywhere',
+          fontStyle: prompt ? undefined : 'italic',
+        }}
+      >
+        {text}
+      </Box>
+      <CopyButton text={text} label={label} size={14} />
+    </Box>
+  );
+}
+
+function Step({ n, title, children }: { n: number; title: string; children: ReactNode }) {
+  return (
+    <Box component="li" sx={{ display: 'grid', gridTemplateColumns: '20px 1fr', columnGap: 1, rowGap: 0.5, alignItems: 'center' }}>
+      <Box
+        aria-hidden="true"
+        sx={(t) => ({
+          width: 20,
+          height: 20,
+          borderRadius: '50%',
+          display: 'grid',
+          placeItems: 'center',
+          fontSize: 11,
+          fontWeight: 700,
+          color: 'primary.main',
+          bgcolor: alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.18 : 0.1),
+        })}
+      >
+        {n}
+      </Box>
+      <Typography variant="body2" sx={{ color: 'text.secondary', fontWeight: 500 }}>
+        {title}
+      </Typography>
+      <Box sx={{ gridColumn: 2, minWidth: 0 }}>{children}</Box>
+    </Box>
+  );
+}
+
+export interface AgentConnectCardProps {
+  /** Project root; defaults to the server's project root. */
+  root?: string;
+  /** `compact` drops the explanation (for tight spaces such as the Preview empty state). */
+  variant?: 'full' | 'compact';
+  sx?: SxProps<Theme>;
+}
+
+/** How to start Claude Code as this project's compiler. */
+export function AgentConnectCard({ root, variant = 'full', sx }: AgentConnectCardProps) {
+  const storeRoot = useStore((s) => s.server?.project.root);
+  const titleId = useId();
+  const folder = root ?? storeRoot;
+  const cd = `cd ${folder ? shellQuote(folder) : ROOT_PLACEHOLDER}`;
+  const full = variant === 'full';
+  return (
+    <Box
+      role="region"
+      aria-labelledby={titleId}
+      data-testid="agent-connect-card"
+      sx={[
+        (t) => ({
+          p: full ? 1.75 : 1.25,
+          borderRadius: 1.5,
+          border: `1px solid ${t.palette.vg.border}`,
+          bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.02) : alpha(t.palette.common.black, 0.015),
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 1.25,
+          minWidth: 0,
+        }),
+        ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
+      ]}
+    >
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+        <Box
+          aria-hidden="true"
+          sx={(t) => ({
+            width: 26,
+            height: 26,
+            borderRadius: 1,
+            display: 'grid',
+            placeItems: 'center',
+            flexShrink: 0,
+            color: '#fff',
+            background: `linear-gradient(135deg, ${t.palette.info.main}, ${t.palette.secondary.main})`,
+          })}
+        >
+          <TerminalOutlined sx={{ fontSize: 16 }} />
+        </Box>
+        <Box sx={{ minWidth: 0, flex: 1 }}>
+          <Typography id={titleId} variant="subtitle1" component="h3" sx={{ lineHeight: 1.3 }}>
+            Connect the compiler agent
+          </Typography>
+          {full && (
+            <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+              An AI coding agent (Claude Code) turns your graph into a real app.
+            </Typography>
+          )}
+        </Box>
+        <Tooltip title="Copy both terminal commands">
+          <IconButton
+            aria-label="Copy both terminal commands"
+            onClick={async () => {
+              const ok = await copyText(`${cd} && claude`);
+              if (ok) notify('Commands copied — paste them into a terminal', 'success');
+              else notify('Could not copy — select the text and press Ctrl+C instead.', 'error', { title: 'Clipboard unavailable' });
+            }}
+            sx={{ color: 'text.secondary', alignSelf: 'flex-start' }}
+          >
+            <ContentCopy sx={{ fontSize: 15 }} />
+          </IconButton>
+        </Tooltip>
+      </Box>
+
+      <Box component="ol" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <Step n={1} title="Open a terminal in the project folder">
+          <CopyLine text={cd} label="the cd command" prompt testId="agent-connect-cd" />
+        </Step>
+        <Step n={2} title="Start Claude Code">
+          <CopyLine text="claude" label="the claude command" prompt />
+        </Step>
+        <Step n={3} title="Tell it">
+          <CopyLine text={AGENT_INSTRUCTION} label="the instruction" />
+        </Step>
+      </Box>
+
+      {full && (
+        <Typography variant="body2" sx={{ color: 'text.secondary', lineHeight: 1.5 }}>
+          The agent then waits for work from this window: press <b>Compile</b> (F5) or send it a message. Its questions pop up
+          here, and its progress shows in the status bar.
+        </Typography>
+      )}
+      <Box>
+        <Button
+          size="small"
+          startIcon={<MenuBookOutlined sx={{ fontSize: '16px !important' }} />}
+          onClick={() => workbench.openDocs('agent')}
+          sx={{ ml: -0.75, color: 'primary.main' }}
+        >
+          How the agent works
+        </Button>
+      </Box>
+    </Box>
+  );
+}

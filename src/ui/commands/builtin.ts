@@ -2,15 +2,17 @@
  * Built-in global commands (spec §7.7) — everything reachable from the menu bar, the command
  * palette and the global keyboard shortcuts. `registerBuiltinCommands()` is called once at startup.
  */
+import { createNode, OUTPUT_TYPE, type GraphDoc } from '../../shared';
 import { VIBEGRAPH_VERSION } from '../../shared/version';
 import { openShortcuts } from '../help/ShortcutsDialog';
 import { PANEL_IDS, PANEL_META, type PanelId } from '../layout/panelIds';
+import { newNameProblem } from '../state/newName';
 import { activeCompiles, currentCompile, latestPreviewUrl } from '../state/selectors';
 import { useStore } from '../state/store';
 import { notify, showDialog, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
 import { startTutorial } from '../tutorial';
-import { registerCommand, type Command } from './registry';
+import { registerCommand, reportError, type Command } from './registry';
 
 const NAME_HELP = 'Letters, digits, `_`, `-` and `.`; use `/` for folders (e.g. `synth/voice`).';
 
@@ -30,6 +32,7 @@ export function normalizeEntityInput(text: string): string {
     .replace(/^\/+|\/+$/g, '');
 }
 
+
 async function promptName(opts: { title: string; what: string; suggestion: string }): Promise<string | null> {
   const res = await showDialog({
     title: opts.title,
@@ -46,8 +49,40 @@ async function newGraph() {
   const s = useStore.getState();
   const name = await promptName({ title: 'New graph', what: 'graph', suggestion: suggestName('untitled', Object.keys(s.graphs)) });
   if (!name) return;
-  if (useStore.getState().graphs[name]) throw new Error(`A graph named "${name}" already exists.`);
+  const taken = newNameProblem('graph', name);
+  if (taken) throw new Error(taken);
   if (!useStore.getState().createGraph(name)) throw new Error(`"${name}" is not a valid graph name. ${NAME_HELP.replace(/`/g, '')}`);
+  workbench.openGraph(name);
+}
+
+/**
+ * "New app graph…" (File menu, Welcome page): ask for a name and create a graph with an App
+ * (`output`) node, then open it. Problems (invalid / taken name, also in another letter case) are
+ * reported as an error toast; never throws.
+ */
+export async function newAppGraph(): Promise<void> {
+  const res = await showDialog({
+    title: 'New app graph',
+    markdown: 'Name of the new graph. It starts with an **App** node — wire what you want to see into its `content`. Use `/` for folders (e.g. `apps/visuals`).',
+    actions: ['Cancel', 'Create'],
+    input: { placeholder: 'app', default: suggestName('app', Object.keys(useStore.getState().graphs)) },
+  });
+  if (res.action !== 'Create') return;
+  const name = normalizeEntityInput(res.text ?? '');
+  if (!name) return;
+  const taken = newNameProblem('graph', name);
+  if (taken) {
+    notify(taken, 'error', { title: 'New app graph' });
+    return;
+  }
+  const s = useStore.getState();
+  const app = createNode(OUTPUT_TYPE, s.nodeTypes[OUTPUT_TYPE]?.doc, { id: 'app', action: 'Describe your app here: what it shows and how it should feel.' });
+  app.position = { x: 480, y: 160 };
+  const doc: GraphDoc = { description: '', nodes: [app] };
+  if (!s.createGraph(name, doc)) {
+    notify(`"${name}" is not a valid graph name. Letters, digits, _, - and . — use / for folders.`, 'error', { title: 'New app graph' });
+    return;
+  }
   workbench.openGraph(name);
 }
 
@@ -55,7 +90,8 @@ async function newNodeType() {
   const s = useStore.getState();
   const name = await promptName({ title: 'New node type', what: 'node type', suggestion: suggestName('custom/node', Object.keys(s.nodeTypes)) });
   if (!name) return;
-  if (useStore.getState().nodeTypes[name]) throw new Error(`A node type named "${name}" already exists.`);
+  const taken = newNameProblem('node', name);
+  if (taken) throw new Error(taken);
   if (!useStore.getState().createNodeType(name)) throw new Error(`"${name}" is not a valid node type name. ${NAME_HELP.replace(/`/g, '')}`);
   workbench.openNodeType(name);
 }
@@ -87,12 +123,15 @@ async function confirmOverwrite(): Promise<boolean> {
 }
 
 async function save(message?: string) {
+  // Editors with unapplied text (Source view, Inspector fields …) apply it first: Ctrl+S saves what is on screen.
+  useStore.getState().flushPendingEdits();
   if (!(await confirmOverwrite())) return;
   const res = await useStore.getState().save(message);
   notify(res.commit ? `Saved — commit ${res.commit.slice(0, 7)}` : 'Saved — nothing new to commit', 'success');
 }
 
 async function saveWithMessage() {
+  useStore.getState().flushPendingEdits(); // before the dialog takes the focus
   const res = await showDialog({
     title: 'Save with message',
     markdown: 'Describe what you changed. Every save is a git commit.',
@@ -103,9 +142,11 @@ async function saveWithMessage() {
   await save(res.text?.trim() || undefined);
 }
 
-async function compile(graph?: string) {
+/** Save + compile `graph` (main when omitted); throws on failure. False when the user cancelled. */
+async function compile(graph?: string): Promise<boolean> {
+  useStore.getState().flushPendingEdits();
   const s = useStore.getState();
-  if (s.isDirty() && !(await confirmOverwrite())) return;
+  if (s.isDirty() && !(await confirmOverwrite())) return false;
   const rec = await useStore.getState().compile(graph);
   const agent = useStore.getState().server?.agent;
   if (!agent?.connected) {
@@ -113,6 +154,23 @@ async function compile(graph?: string) {
       title: 'Waiting for an agent',
       actions: [{ label: 'How to connect', run: () => workbench.showPanel('agent') }],
     });
+  }
+  return true;
+}
+
+/**
+ * "Compile this graph" (graph toolbar, Inspector): save and compile `graph` with exactly the
+ * semantics of the Run commands — ask before overwriting docs changed on disk, warn when no agent is
+ * connected — without changing the active graph. F5 / `run.compile` keeps compiling the MAIN graph
+ * (spec §7.7). Errors become an error toast (with the server's hint); never throws. Resolves true
+ * when a compile was requested.
+ */
+export async function compileGraph(graph?: string): Promise<boolean> {
+  try {
+    return await compile(graph);
+  } catch (e) {
+    reportError(e, 'Compile');
+    return false;
   }
 }
 
@@ -195,6 +253,13 @@ export function builtinCommands(): Command[] {
   return [
     // File
     { id: 'file.newGraph', title: 'New graph…', category: 'File', keys: 'Ctrl+N', run: newGraph },
+    {
+      id: 'file.newAppGraph',
+      title: 'New app graph…',
+      category: 'File',
+      description: 'A new graph that starts with an App node',
+      run: newAppGraph,
+    },
     { id: 'file.newNodeType', title: 'New node type…', category: 'File', run: newNodeType },
     { id: 'file.quickOpen', title: 'Go to graph or node type…', category: 'File', keys: 'Ctrl+P', run: () => useUi.getState().openOverlay('quickOpen') },
     {
@@ -231,13 +296,13 @@ export function builtinCommands(): Command[] {
     { id: 'view.resetLayout', title: 'Reset layout', category: 'View', run: () => workbench.resetLayout() },
     { id: 'view.toggleTheme', title: 'Toggle light / dark theme', category: 'View', run: () => useUi.getState().toggleTheme() },
     // Run
-    { id: 'run.compile', title: 'Compile', category: 'Run', keys: ['F5', 'Ctrl+Enter'], description: 'Save and compile the main graph', run: () => compile() },
+    { id: 'run.compile', title: 'Compile', category: 'Run', keys: ['F5', 'Ctrl+Enter'], description: 'Save and compile the main graph', run: async () => void (await compile()) },
     {
       id: 'run.compileActive',
       title: 'Compile active graph',
       category: 'Run',
       when: hasActiveGraph,
-      run: () => compile(useStore.getState().activeGraph ?? undefined),
+      run: async () => void (await compile(useStore.getState().activeGraph ?? undefined)),
     },
     { id: 'run.cancelCompile', title: 'Cancel compile', category: 'Run', when: () => activeCompiles(useStore.getState().server).length > 0, run: cancelCompile },
     { id: 'run.openPreview', title: 'Open preview in new tab', category: 'Run', run: openPreview },

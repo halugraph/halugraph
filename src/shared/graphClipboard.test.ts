@@ -2,7 +2,7 @@ import { copyNodes, getEdges, normalizeGraph, pasteNodes, type ClipboardData } f
 import { isClipboardData } from './graphClipboard';
 import { parseGraphYaml, serializeGraphYaml } from './yaml';
 import type { GraphDoc } from './types';
-import { clone, deepFreeze, invariantProblems, makeRng, mkGraph, mkNode, rawWire } from './testHelpers';
+import { clone, cpuMs, deepFreeze, invariantProblems, makeRng, mkGraph, mkNode, rawWire } from './testHelpers';
 
 function fixture(): GraphDoc {
   const g = mkGraph([
@@ -222,11 +222,10 @@ describe('paste performance', () => {
       }
     }
     const clip = copyNodes(g, Array.from({ length: 50 }, (_, i) => `n${i}`));
-    pasteNodes(g, clip, { x: 1, y: 1 }); // warm-up (JIT)
-    const start = performance.now();
-    const { ids } = pasteNodes(g, clip, { x: 1, y: 1 });
-    expect(ids).toHaveLength(50);
-    expect(performance.now() - start).toBeLessThan(150); // ≈ 15 ms measured
+    // best of 5 on this thread's CPU clock (after a JIT warm-up): a loaded machine does not fail it
+    const { ms, result } = cpuMs(() => pasteNodes(g, clip, { x: 1, y: 1 }));
+    expect(result.ids).toHaveLength(50);
+    expect(ms).toBeLessThan(150); // ≈ 15 ms measured
   });
 });
 

@@ -13,7 +13,7 @@ nodes:
   - id: button1
     type: ui/button
     action: A big friendly “Click me” button
-    position: { x: 40, y: 260 }
+    position: { x: 40, y: 240 }
     inputs:
       - name: label
         connection: ""
@@ -29,7 +29,7 @@ nodes:
   - id: label1
     type: ui/label
     action: Show how many times the button was clicked
-    position: { x: 300, y: 380 }
+    position: { x: 420, y: 240 }
     inputs:
       - name: text
         connection: button1.clicked
@@ -39,7 +39,7 @@ nodes:
   - id: app
     type: output
     action: "A tiny page titled “Hello button”: the button and the click counter, centred on a dark background"
-    position: { x: 560, y: 260 }
+    position: { x: 800, y: 240 }
     inputs:
       - name: content
         connection:

@@ -6,11 +6,13 @@
  *  - folder inside a work tree whose ignore rules exclude it (e.g. a `$HOME` dotfiles repository that
  *    ignores `*`) → treated like "not inside": own `git init` + initial commit (git would refuse to add
  *    anything there, so saves could never be committed otherwise);
- *  - folder is the top level of an existing repository → initial commit in that repository;
+ *  - folder is the top level of an existing repository → a commit in that repository of exactly the
+ *    files this call created (plus `.gitignore` when rules were added) — the user's pending edits,
+ *    untracked files and staged changes are left as they are (Git.commitPaths);
  *  - folder nested inside a larger repository → no nested repository and no commit (the user's
  *    repository is left alone; later saves commit only the project folder, see git.ts).
  * The initial commit is only made when this call created files or the repository (re-running init on
- * a complete project never commits the user's pending changes).
+ * a complete project makes no commit; re-running it on one missing template files commits just those).
  *
  * `.gitignore`: the rules spec §2 requires (`REQUIRED_GITIGNORE`) that the file lacks are appended —
  * typically when the folder already had its own `.gitignore` (so the template's was skipped) — so saves
@@ -128,7 +130,8 @@ export async function initProject(root: string, opts: InitOptions = {}): Promise
     gitInitialized = true;
     commit = await git.commitAll(INIT_COMMIT_MESSAGE);
   } else if (realpathOr(toplevel) === realpathOr(abs) && (result.created.length > 0 || amendedGitignore)) {
-    commit = await git.commitAll(INIT_COMMIT_MESSAGE);
+    // the user's repository: commit what init created (and the .gitignore rules it added), nothing else
+    commit = await git.commitPaths(INIT_COMMIT_MESSAGE, amendedGitignore ? [...result.created, GITIGNORE] : result.created);
   }
   return { root: abs, created: result.created, skipped: result.skipped, commit, gitInitialized };
 }

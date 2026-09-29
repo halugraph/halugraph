@@ -28,9 +28,12 @@ Go through every node (skip `comment` nodes, but read them for intent):
    provides a default ("starts at 1200 Hz", default 440 Hz). It is a problem when the node cannot do
    its job without it.
 4. **Type mismatches.** Compare what each wire carries with what the receiving port expects (port
-   conventions: `process/compile.md` §6): an audio signal into `ui/label.text`, a number into
-   `output.content`, a File into `data/csv.text`, a DOM element into `audio/dac.left`, a colour into
-   an oscillator's `frequency`.
+   conventions and their TypeScript types: `process/compile.md` §6): an audio signal into
+   `ui/label.text`, a number into `output.content`, a File into `data/csv.text`, a DOM element into
+   `audio/dac.left`, a colour into an oscillator's `frequency`. These are graph problems — report them
+   here. (TypeScript errors in the code you generate later are not: you fix those yourself in
+   `process/compile.md` Step 10. Wires are not type-checked by TypeScript, so this review is the only
+   check a wire gets.)
 5. **Contradictions.** Two nodes (or a node and the output's action) demand incompatible things:
    "full-screen canvas" on the output but three stacked panels in `content`; a slider "0–1" feeding a
    filter whose action says "cutoff 200–8000 Hz"; `audio/delay` feedback of 1.5.

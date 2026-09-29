@@ -7,7 +7,7 @@ function: |
   panels (filter resonance, detune, mix…).
 approach: |
   An SVG or CSS knob (`<div class="vg-knob" role="slider" tabindex="0">` with an indicator line or an
-  arc showing the value over a 270° sweep — build SVG parts with `svg()` from vg-runtime.js, not
+  arc showing the value over a 270° sweep — build SVG parts with `svg()` from vg-runtime.ts, not
   `h()`), a caption and a value readout in a `vg-field`.
   - Drag vertically to turn (up = more; ~200 px for the full range; Shift = fine), wheel to nudge,
     arrow keys ±1 % (PageUp/PageDown ±10 %), double-click resets to the initial value.

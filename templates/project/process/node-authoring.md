@@ -44,7 +44,11 @@ The four core fields (`function`, `approach`, `deliverables`, `preconditions`) a
 
 - **Concrete APIs and data types.** "Web Audio `DelayNode` + feedback `GainNode`", not "delays the
   sound". State what flows through every port using the conventions in `process/compile.md` §6 (audio
-  ports carry AudioNodes, element ports carry DOM elements, bang ports carry events…).
+  ports carry AudioNodes, element ports carry DOM elements, bang ports carry events…). Generated apps
+  are TypeScript: naming the concrete types (`AudioNode`, `HTMLCanvasElement`, `Float32Array`) tells
+  the compiler exactly what to declare in the module's `Outputs` type.
+- **Libraries**: name the npm package and whether it needs an `@types/…` package
+  (`npm install --prefix agents/compiles three @types/three`); never a CDN.
 - **Defaults and ranges** for every input ("time in seconds, default 0.3, clamp 0..5").
 - **Edge cases**: unwired inputs, wrong types, NaN, empty data, permissions denied, unsupported browser.
 - **Definition of done**: what the user sees/hears/gets when it works.
@@ -55,6 +59,16 @@ The four core fields (`function`, `approach`, `deliverables`, `preconditions`) a
 **Default ports.** Give the ports most instances need, with short `description`s (range, default,
 type). UI-ish nodes expose an `element` output (the DOM element) to be wired into `output.content` or a
 `ui/layout`/`ui/panel` `children`. Port names are lowercase kebab-case and unique per side.
+
+**Custom ports → defaults.** Artists add ports to single nodes (the `+` on the canvas); they are
+*custom* ports — ports the type does not declare, marked `"custom": true` in resolved graphs, each
+specified by its `description`. When the same custom port keeps coming back — on several instances of
+a type, or across graphs, with the same meaning — it belongs in the type: suggest it to the user (a
+`dialog`), and once they agree add it to the type's `inputs` / `outputs` with a short description, and
+mention it in `approach` / `deliverables` so every future compile implements it the same way. Leave a
+one-off port alone: it is what that one node needs. (The artist can do it themselves too: the port's
+menu has **Add to node type defaults**.) Existing instances keep their ports; the promoted ones simply
+stop being custom.
 
 **Category and colour.** Reuse the existing palette so the canvas stays readable:
 
@@ -151,6 +165,9 @@ Rules:
 - `freeform` nodes carry their own definition: `function`, `approach`, `deliverables` and
   `preconditions` on the node itself (same meaning as in a node type), plus whatever ports the user
   asked for.
+- **Custom ports**: any node may carry ports its type does not declare (a port entry like any other,
+  after the default ports). Give each one a `description` — it is the port's specification:
+  `- name: wobble` / `connection: ""` / `description: Pitch wobble depth 0..1 (from the LFO)`.
 - Fan-in order matters: the order of an input's connection list is the order in the page for
   `output.content` and layout `children`.
 - New nodes get the type's default ports (from `nodes/<type>.yaml`) and a meaningful `action`.

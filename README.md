@@ -19,6 +19,29 @@ agent replaces the compiler.
                                         │ git commit on save   │ agents/compiles/<ts>/…
 ```
 
+> **Status:** early development. Milestones M1 (headless core) and M2 (the web UI) are done: you can
+> patch, save, compile and preview entirely in the browser. Next: MCP transport (M3), an integrated
+> terminal with an agent launcher (M4), Windows (M5) — see [`PROCESS.md`](PROCESS.md) and
+> [`CHANGELOG.md`](CHANGELOG.md).
+
+## What you can do
+
+* **Patch** on a canvas: drag node types from the Library, wire ports, carry all wires of a port to
+  another with Shift- or right-drag, quick-add with a double-click, undo everything.
+* **Describe** each node in plain words in the Inspector — the action text is the source code. Invent your
+  own inputs and outputs on any node with the **+** after its last port.
+* **Organize** graphs and node types in the Explorer; wrap a selection into a subgraph (Ctrl+G); edit or
+  create node types in the node type editor.
+* **Save** (Ctrl+S) — every save is a git commit, listed in History.
+* **Compile** (F5) — Claude Code, running in the project folder, turns the graph into a Vite + TypeScript
+  app; follow it in the status bar, Compiles and Agent panels, answer its questions in the UI, and see
+  its findings in Problems. Each compile starts from a copy of the previous app (libraries included), so
+  the agent only rewrites what changed; old compiles can be deleted from the Compiles panel.
+* **Try** the result in the Preview panel (phone / tablet / desktop sizes) or its own browser tab.
+  Generated apps run on their own origin, so they cannot reach the vibegraph API.
+* **Learn** with the interactive tutorial (Help → Tutorial), the built-in user guide (Help →
+  Documentation) and the shortcuts overview (Ctrl+/). Dark and light themes.
+
 ## Quick start
 
 ```bash
@@ -29,39 +52,87 @@ cd ~/art/my-first-app && claude
 > Read AGENTS.md and strictly follow it.
 ```
 
-Then patch in the browser, press **Ctrl+S** to save (every save is a git commit) and **F5** to compile.
-The build appears in the Preview panel and at `http://127.0.0.1:4747/preview/latest/`.
+`vibegraph` prints where it listens (the UI on `http://127.0.0.1:4747/`, previews on
+`http://127.0.0.1:4748/preview/` — the next free ports when those are busy). Then patch in the browser,
+press **Ctrl+S** to save (every save is a git commit) and **F5** to compile the main graph. The build
+appears in the Preview panel and at `http://127.0.0.1:4748/preview/latest/`.
 
-New here? The UI offers an interactive tutorial on first launch (Help → Tutorial).
+New here? The UI offers a 3-minute interactive tutorial on first launch (Help → Tutorial); it patches a
+scratch graph and leaves your own graphs alone. The user guide starts at
+[`docs/user/index.md`](docs/user/index.md).
+
+Useful commands (`vibegraph` = `node bin/vibegraph.js` unless you `npm link` it):
+
+```bash
+vibegraph <folder>             # init if needed + start (one server per project; port 4747, +1… when busy)
+vibegraph init <folder>        # init only
+vibegraph list                 # running servers on this machine
+vibegraph stop <folder>        # stop the server of that project
+vibegraph --help               # all options (--port, --preview-port, --host, --no-open, --poll, --name, …)
+```
 
 ## What `vibegraph <folder>` creates
 
 ```
 .vg            project marker (YAML: version, name, description, main graph)
-graphs/        your graphs (YAML), folders allowed
-nodes/         node type definitions (YAML), seeded with a standard library
+graphs/        your graphs (YAML), folders allowed — main.yml + examples/
+nodes/         node type definitions (YAML), seeded with a standard library of 75 types
 agents/        the agent's notes, memory, compiles and builds
 process/       compile.md & friends — the procedures the agent follows
 tools/         cmd/vibegraph-client (python3) + doc/vibegraph-client.md
 util/          runtime files (unix socket, instance info)
-AGENTS.md      the agent's operating manual
+AGENTS.md      the agent's operating manual   (CLAUDE.md points Claude Code at it)
+README.md      what the project is, for people opening the folder
+.claude/       pre-approved permissions for the agent
+.gitignore     keeps node_modules, builds and runtime files out of git
 ```
+
+The folder becomes a git repository with an initial commit. Inside an existing repository vibegraph
+never creates a nested one: saves are committed to that repository, limited to the project folder
+(unless that repository ignores the folder — then the project gets its own).
 
 ## Documentation
 
-* User guide: [`docs/user/`](docs/user) (also inside the app: Help → Documentation)
+* User guide (also inside the app: Help → Documentation): [start here](docs/user/index.md) ·
+  [getting started](docs/user/getting-started.md) · [concepts](docs/user/concepts.md) ·
+  [the editor](docs/user/editor.md) · [keyboard & mouse](docs/user/keyboard-and-mouse.md) ·
+  [the agent](docs/user/agent.md) · [compiling & preview](docs/user/compiling-and-preview.md) ·
+  [node library](docs/user/node-library.md) · [subgraphs](docs/user/subgraphs.md) ·
+  [file formats](docs/user/file-formats.md) · [git & history](docs/user/git-and-history.md) ·
+  [troubleshooting](docs/user/troubleshooting.md) · [FAQ](docs/user/faq.md)
 * Specification: [`docs/spec.md`](docs/spec.md)
 * Architecture: [`docs/architecture.md`](docs/architecture.md)
-* Contributing: [`AGENTS.md`](AGENTS.md), [`PROCESS.md`](PROCESS.md)
+* Changes: [`CHANGELOG.md`](CHANGELOG.md)
+* Contributing: [`AGENTS.md`](AGENTS.md) (repository map, rules), [`PROCESS.md`](PROCESS.md) (how we work)
+* Per area: [`src/shared`](src/shared/README.md), [`src/server`](src/server/README.md),
+  [`src/ui`](src/ui/README.md), [`templates`](templates/README.md), [`client/tests`](client/tests/README.md),
+  [`e2e`](e2e/README.md) — most of them also have an `AGENTS.md` (rules) and a `PROCESS.md` (workflow)
 
 ## Development
 
 ```bash
-npm test            # all unit/integration tests (parallel)
-npm run test:py     # python client tests
-npm run test:e2e    # Playwright end-to-end
-npm run typecheck
-npm run dev         # server + Vite dev server
+npm test            # all vitest tests (node + ui projects, parallel)
+npm run test:py     # python client tests (client/tests)
+npm run test:e2e    # Playwright end-to-end (builds the UI itself)
+npm run typecheck   # tsc for the repo and for templates/
+npm run test:all    # all of the above + build
+npm run dev         # server from source + Vite dev server (project: .dev-project/)
 ```
+
+Running Playwright next to someone else's run in the same checkout? Give each run its own output folder:
+`npx playwright test --output <dir>` (or `PW_OUTPUT_DIR=<dir>`).
+
+### Screenshots
+
+There are no checked-in screenshots; make current ones of every panel, dialog, menu and tutorial step, in
+both themes and two window sizes, against a real server and project:
+
+```bash
+node scripts/screenshots.mjs /tmp/vg-shots                                   # everything (~2–3 min)
+node scripts/screenshots.mjs /tmp/vg-shots --theme light --size 1280x800 --only 'inspector|menu'
+node scripts/screenshots.mjs --help
+```
+
+The files land in `/tmp/vg-shots/<theme>-<W>x<H>/<nn>-<scene>.png`, with a list in `index.md`.
 
 Requirements: Node ≥ 22, git, python3 ≥ 3.8 (for the agent client).

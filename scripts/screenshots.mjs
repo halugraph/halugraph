@@ -1,0 +1,950 @@
+#!/usr/bin/env node
+/**
+ * Visual QA: screenshot the real UI against a real server, in every theme and window size.
+ *
+ *   node scripts/screenshots.mjs <outDir> [--theme dark|light|both] [--size 1600x1000,1280x800]
+ *                                         [--ui-dir <built ui>] [--only <regex>] [--jobs <n>]
+ *
+ *   node scripts/screenshots.mjs /tmp/vg-shots                      # everything, 2 themes × 2 sizes
+ *   node scripts/screenshots.mjs /tmp/vg-shots --theme light --size 1280x800 --only 'inspector|menu'
+ *   npm run build && node scripts/screenshots.mjs /tmp/vg-shots --ui-dir dist/ui   # reuse a build
+ *
+ * Output: `<outDir>/<theme>-<W>x<H>/<nn>-<scene>.png` (plus `<outDir>/index.md`, a list of every file).
+ * Open the folders side by side to compare dark / light and the two sizes.
+ *
+ * How it works (the same world the Playwright e2e tests use — see e2e/README.md):
+ *
+ * - **UI build.** By default the UI is built fresh with Vite into a temp folder (like
+ *   e2e/global-setup.ts) and deleted at the end, so the pictures always show the current sources —
+ *   `dist/ui` is NOT used by default because it is only as new as the last `npm run build`. Pass
+ *   `--ui-dir <dir>` (e.g. `dist/ui` right after `npm run build`, or a folder from
+ *   `npx vite build --outDir <dir>`) to skip the build (a few seconds).
+ * - **Server + project.** Every theme × size combination gets its own temp project and real server
+ *   (`startProject` from e2e/project.ts: `node --import tsx src/server/cli.ts <tmp> --port 0 --no-open
+ *   --ui-dir <build>`, a private VIBEGRAPH_HOME and git config), removed afterwards. Combinations run
+ *   in parallel (`--jobs`, default: all of them).
+ * - **The agent** is the project's own python client (`tools/cmd/vibegraph-client`), scripted: it says
+ *   hello, reports statuses / problems, asks questions and "compiles" by writing a small HTML build.
+ * - **Scenes.** Each scene gets a fresh browser context (clean localStorage → default layout; theme and
+ *   "tutorial invitation dismissed" preset), drives the UI through `window.__vibegraph` and real mouse /
+ *   keyboard input, and writes one or more PNGs. Server state (commits, compiles, problems) builds up
+ *   across scenes in the order below, so empty states come first. A scene that fails is reported and
+ *   the rest still run; the exit code is 1 when any scene failed.
+ *
+ * Requirements: `npx playwright install chromium`, python3, git (same as the e2e tests). Emoji in the
+ * pictures (the ✨ in the project name) need a colour emoji font on the machine (Linux:
+ * `fonts-noto-color-emoji`); without one they render as empty boxes — that is not a UI bug.
+ */
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { register } from 'tsx/esm/api';
+import { chromium } from '@playwright/test';
+
+register();
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const { startProject, runClient, TUTORIAL_STORAGE_KEY } = await import(join(REPO, 'e2e', 'project.ts'));
+
+// ---------------------------------------------------------------------------------------------- args
+
+const USAGE = `usage: node scripts/screenshots.mjs <outDir> [--theme dark|light|both] [--size 1600x1000,1280x800]
+                                   [--ui-dir <built ui>] [--only <regex>] [--jobs <n>]`;
+
+function parseArgs(argv) {
+  const opts = { outDir: null, themes: ['dark', 'light'], sizes: ['1600x1000', '1280x800'], uiDir: null, only: null, jobs: 0 };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const val = () => {
+      const v = argv[++i];
+      if (v === undefined) fail(`${a} needs a value`);
+      return v;
+    };
+    if (a === '--help' || a === '-h') {
+      console.log(USAGE);
+      process.exit(0);
+    } else if (a === '--theme') {
+      const t = val();
+      if (!['dark', 'light', 'both'].includes(t)) fail(`--theme must be dark, light or both (got ${t})`);
+      opts.themes = t === 'both' ? ['dark', 'light'] : [t];
+    } else if (a === '--size') {
+      opts.sizes = val().split(',').map((s) => s.trim()).filter(Boolean);
+      for (const s of opts.sizes) if (!/^\d{3,5}x\d{3,5}$/.test(s)) fail(`--size wants WxH[,WxH…] (got ${s})`);
+    } else if (a === '--ui-dir') opts.uiDir = resolve(val());
+    else if (a === '--only') opts.only = new RegExp(val(), 'i');
+    else if (a === '--jobs') opts.jobs = Number(val());
+    else if (a.startsWith('--')) fail(`unknown option ${a}`);
+    else if (!opts.outDir) opts.outDir = resolve(a);
+    else fail(`unexpected argument ${a}`);
+  }
+  if (!opts.outDir) fail('missing <outDir>');
+  return opts;
+}
+
+function fail(message) {
+  console.error(`screenshots: ${message}\n${USAGE}`);
+  process.exit(1);
+}
+
+// ------------------------------------------------------------------------------------------- helpers
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** A small, colourful "built app" for the Preview panel. */
+const BUILD_HTML = `<!doctype html><meta charset="utf-8"><title>Neon synth</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at 30% 20%,#3b1d6e,#0d0b1a 70%);color:#f4ecff;font:16px system-ui,sans-serif}
+.card{padding:32px 40px;border-radius:18px;background:#ffffff14;backdrop-filter:blur(6px);text-align:center;box-shadow:0 10px 40px #0008}
+h1{margin:0 0 8px;font-size:34px;letter-spacing:.02em}button{margin-top:18px;padding:10px 22px;border:0;border-radius:999px;background:#ff5fa2;color:#fff;font-size:15px}
+input{width:220px;accent-color:#7ee7ff}</style>
+<div class="card"><h1>Neon synth ✨</h1><div>Play the keys, turn the cutoff.</div><p><input type="range" value="60"></p><button>Play</button></div>`;
+
+const IDEAS_GRAPH = `description: Ideas board — sketches for the next app
+nodes:
+  - id: note
+    type: comment
+    action: |
+      Ideas
+
+      - A glowing button that counts clicks
+      - A slider that tints the page
+    position: { x: 40, y: 40 }
+    size: { width: 320, height: 180 }
+    inputs: []
+    outputs: []
+  - id: button
+    type: ui/button
+    action: A big round button that glows when pressed.
+    position: { x: 420, y: 40 }
+    inputs:
+      - name: label
+        connection: ""
+    outputs:
+      - name: clicked
+        connection: label.text
+      - name: element
+        connection: app.content
+  - id: label
+    type: ui/label
+    position: { x: 420, y: 260 }
+    inputs:
+      - name: text
+        connection: ""
+    outputs:
+      - name: element
+        connection: app.content
+  - id: app
+    type: output
+    action: Centre everything on a deep purple page.
+    position: { x: 760, y: 80 }
+    inputs:
+      - name: content
+        connection: ""
+      - name: title
+        connection: ""
+      - name: style
+        connection: ""
+    outputs: []
+`;
+
+/** A graph with problems the validator finds (unknown type, unknown port). */
+const BROKEN_GRAPH = `description: Broken on purpose — shows validation problems
+nodes:
+  - id: mystery
+    type: fx/does-not-exist
+    position: { x: 40, y: 40 }
+    inputs: []
+    outputs:
+      - name: out
+        connection: app.nowhere
+  - id: app
+    type: output
+    position: { x: 400, y: 40 }
+    inputs:
+      - name: content
+        connection: ""
+      - name: title
+        connection: ""
+      - name: style
+        connection: ""
+    outputs: []
+`;
+
+// ------------------------------------------------------------------------------------------- scenes
+
+/**
+ * Every scene: `{ name, fresh?: false, tutorial?: true, run(s) }`. `s` is the scene context (see
+ * `makeScene`); `s.shot(label?)` writes `<nn>-<name>[-<label>].png`.
+ */
+const SCENES = [
+  // ---- empty / first-run states (nothing happened on the server yet)
+  {
+    name: 'welcome-first-visit',
+    tutorial: true,
+    async run(s) {
+      await s.open();
+      await s.page.getByRole('region', { name: 'New to vibegraph?' }).waitFor({ timeout: 5000 }).catch(() => {});
+      await s.shot();
+    },
+  },
+  {
+    name: 'welcome',
+    async run(s) {
+      await s.open();
+      await s.shot();
+      await s.panelShot('welcome');
+    },
+  },
+  {
+    name: 'empty-panels',
+    async run(s) {
+      await s.open();
+      for (const id of ['problems', 'compiles', 'history', 'agent', 'preview']) {
+        await s.showPanel(id);
+        await s.settle(250);
+        await s.panelShot(id, id);
+      }
+      await s.showPanel('inspector');
+      await s.panelShot('inspector', 'inspector-nothing');
+    },
+  },
+  {
+    name: 'explorer',
+    async run(s) {
+      await s.open();
+      await s.showPanel('explorer');
+      const ex = s.panel('explorer');
+      const folder = ex.getByRole('treeitem', { name: /examples/ }).first();
+      if (await folder.count()) {
+        const expanded = await folder.getAttribute('aria-expanded');
+        if (expanded === 'false') await folder.click();
+      }
+      await s.settle(200);
+      await s.shot();
+      await s.panelShot('explorer');
+      const filter = ex.getByRole('textbox').first();
+      if (await filter.count()) {
+        await filter.fill('zzz no such thing');
+        await s.settle(200);
+        await s.panelShot('explorer', 'no-match');
+      }
+    },
+  },
+  {
+    name: 'library',
+    async run(s) {
+      await s.open();
+      await s.showPanel('library');
+      await s.settle(200);
+      await s.panelShot('library');
+      const search = s.panel('library').getByPlaceholder(/Search node types/);
+      await search.fill('osc');
+      await s.settle(250);
+      await s.panelShot('library', 'search');
+      await search.fill('zzz no such node');
+      await s.settle(250);
+      await s.panelShot('library', 'no-results');
+    },
+  },
+  // ---- graphs
+  {
+    name: 'graph-main',
+    async run(s) {
+      await s.open();
+      await s.openGraph('main');
+      await s.shot();
+    },
+  },
+  {
+    name: 'graph-synth',
+    async run(s) {
+      await s.open();
+      await s.openGraph('examples/synth');
+      await s.shot();
+      await s.select('examples/synth', ['osc']);
+      await s.settle(200);
+      await s.shot('selected');
+      // the fitted view of a wide graph is small: look at the nodes up close too
+      const zoomIn = s.page.locator('[data-tour="graph:examples/synth"] .react-flow__controls-zoomin');
+      for (let i = 0; i < 4; i++) await zoomIn.click();
+      await s.settle(400);
+      await s.shot('zoomed');
+    },
+  },
+  {
+    name: 'graph-poly-synth',
+    async run(s) {
+      await s.open();
+      await s.openGraph('examples/poly-synth');
+      await s.shot();
+    },
+  },
+  {
+    name: 'inspector',
+    async run(s) {
+      await s.open();
+      await s.openGraph('examples/synth');
+      await s.showPanel('inspector');
+      await s.select('examples/synth', []);
+      await s.settle(150);
+      await s.shot('nothing');
+      await s.select('examples/synth', ['filter']);
+      await s.settle(200);
+      await s.shot('one');
+      await s.panelShot('inspector', 'one-panel');
+      await s.select('examples/synth', ['osc', 'filter', 'vca']);
+      await s.settle(200);
+      await s.panelShot('inspector', 'multi');
+      await s.openGraph('examples/poly-synth');
+      await s.showPanel('inspector');
+      await s.select('examples/poly-synth', ['voice1']);
+      await s.settle(200);
+      await s.panelShot('inspector', 'subgraph');
+      await s.openGraph('main');
+      await s.showPanel('inspector');
+      await s.select('main', ['start']);
+      await s.settle(200);
+      await s.panelShot('inspector', 'comment');
+      await s.select('main', ['app']);
+      await s.settle(200);
+      await s.panelShot('inspector', 'output');
+    },
+  },
+  {
+    name: 'context-menus',
+    async run(s) {
+      await s.open();
+      const canvas = await s.openGraph('examples/synth');
+      const menu = s.page.getByRole('menu');
+      // canvas
+      const spot = await s.emptySpot(canvas);
+      await s.page.mouse.click(spot.x, spot.y, { button: 'right' });
+      await menu.first().waitFor();
+      await s.shot('canvas');
+      await s.page.keyboard.press('Escape');
+      await menu.first().waitFor({ state: 'hidden' });
+      await s.page.locator('.MuiBackdrop-root').waitFor({ state: 'detached' }).catch(() => {});
+      // node
+      const header = canvas.locator('.react-flow__node[data-id="filter"] .vg-node__header');
+      const hb = await header.boundingBox();
+      await s.page.mouse.click(hb.x + hb.width / 2, hb.y + hb.height / 2, { button: 'right' });
+      await menu.first().waitFor();
+      await s.shot('node');
+      await s.page.keyboard.press('Escape');
+      await menu.first().waitFor({ state: 'hidden' });
+      await s.page.locator('.MuiBackdrop-root').waitFor({ state: 'detached' }).catch(() => {});
+      // edge
+      const p = await s.edgePoint(canvas, 'env.0->vca.1');
+      await s.page.mouse.click(p.x, p.y, { button: 'right' });
+      await menu.first().waitFor();
+      await s.shot('edge');
+      await s.page.keyboard.press('Escape');
+      await menu.first().waitFor({ state: 'hidden' });
+      await s.page.locator('.MuiBackdrop-root').waitFor({ state: 'detached' }).catch(() => {});
+      // port
+      const port = await s.center(s.handle(canvas, 'filter', 'in:1'));
+      await s.page.mouse.click(port.x, port.y, { button: 'right' });
+      await menu.first().waitFor();
+      await s.shot('port');
+      await s.page.keyboard.press('Escape');
+    },
+  },
+  {
+    name: 'quick-add',
+    async run(s) {
+      await s.open();
+      const canvas = await s.openGraph('examples/synth');
+      const spot = await s.emptySpot(canvas);
+      await s.page.mouse.dblclick(spot.x, spot.y);
+      await s.page.getByTestId('quick-add').waitFor();
+      await s.settle(150);
+      await s.shot();
+      await s.page.keyboard.type('osc');
+      await s.settle(200);
+      await s.shot('typed');
+      await s.page.keyboard.type('zzzz');
+      await s.settle(200);
+      await s.shot('no-match');
+    },
+  },
+  {
+    name: 'rewire-ghost',
+    async run(s) {
+      await s.open();
+      const canvas = await s.openGraph('examples/synth');
+      const from = await s.center(s.handle(canvas, 'app', 'in:0'));
+      const to = await s.emptySpot(canvas);
+      await s.page.mouse.move(from.x, from.y);
+      await s.page.mouse.down({ button: 'right' });
+      await s.page.mouse.move(from.x - 20, from.y + 30, { steps: 5 });
+      await s.page.mouse.move(to.x, to.y, { steps: 12 });
+      await s.page.getByTestId('ghost-wires').waitFor();
+      await s.settle(100);
+      await s.shot();
+      await s.page.keyboard.press('Escape');
+      await s.page.mouse.up({ button: 'right' });
+    },
+  },
+  {
+    name: 'source-view',
+    async run(s) {
+      await s.open();
+      await s.openGraph('examples/synth');
+      await s.page.getByRole('toolbar', { name: 'Graph examples/synth' }).getByRole('button', { name: 'Source (YAML)' }).click();
+      await s.page.locator('[data-testid="graph-source"] .cm-content').waitFor();
+      await s.settle(300);
+      await s.shot();
+    },
+  },
+  {
+    name: 'nodetype-editor',
+    async run(s) {
+      await s.open();
+      await s.vg((vg) => vg.workbench.openNodeType('audio/filter'));
+      const editor = s.page.locator('[data-tour="node:audio/filter"]');
+      await editor.getByRole('heading', { level: 1 }).waitFor();
+      await s.settle(300);
+      await s.shot('form');
+      await editor.getByRole('tab', { name: 'YAML' }).click();
+      await editor.locator('.cm-content').waitFor();
+      await s.settle(300);
+      await s.shot('yaml');
+      await s.vg((vg) => vg.workbench.openNodeType('ui/button'));
+      await s.page.locator('[data-tour="node:ui/button"]').getByRole('heading', { level: 1 }).waitFor();
+      await s.settle(300);
+      await s.shot('button-form');
+    },
+  },
+  {
+    name: 'docs',
+    async run(s) {
+      await s.open();
+      await s.vg((vg) => vg.workbench.openDocs());
+      await s.page.locator('[data-tour="docs:index"]').getByRole('article').waitFor();
+      await s.settle(300);
+      await s.shot('index');
+      await s.vg((vg) => vg.workbench.openDocs('editor'));
+      await s.page.locator('[data-tour="docs:editor"]').getByRole('article').waitFor();
+      await s.settle(300);
+      await s.shot('editor-page');
+      await s.vg((vg) => vg.workbench.openDocs('node-reference'));
+      await s.page.locator('[data-tour="docs:node-reference"]').getByRole('article').waitFor();
+      await s.settle(400);
+      await s.shot('node-reference');
+    },
+  },
+  {
+    name: 'overlays',
+    async run(s) {
+      await s.open();
+      await s.openGraph('examples/synth');
+      await s.command('edit.commandPalette');
+      await s.page.getByRole('dialog').waitFor();
+      await s.settle(200);
+      await s.shot('command-palette');
+      await s.page.keyboard.type('comp');
+      await s.settle(200);
+      await s.shot('command-palette-typed');
+      await s.page.keyboard.press('Escape');
+      await s.settle(200);
+      await s.command('file.quickOpen');
+      await s.page.getByRole('dialog').waitFor();
+      await s.settle(200);
+      await s.shot('quick-open');
+      await s.page.keyboard.type('syn');
+      await s.settle(200);
+      await s.shot('quick-open-typed');
+      await s.page.keyboard.press('Escape');
+      await s.settle(200);
+      await s.command('help.shortcuts');
+      await s.page.getByRole('dialog').waitFor();
+      await s.settle(300);
+      await s.shot('shortcuts');
+    },
+  },
+  {
+    name: 'menus',
+    async run(s) {
+      await s.open();
+      await s.openGraph('main');
+      for (const m of ['File', 'Edit', 'View', 'Run', 'Help']) {
+        const btn = s.page.getByRole('navigation', { name: 'Main menu' }).getByRole('button', { name: m });
+        if (!(await btn.count())) continue;
+        await btn.click();
+        await s.page.getByRole('menu').first().waitFor();
+        await s.settle(150);
+        await s.shot(m.toLowerCase());
+        await s.page.keyboard.press('Escape');
+        await s.page.getByRole('menu').first().waitFor({ state: 'hidden' });
+      }
+    },
+  },
+  // ---- server state from here on
+  {
+    name: 'toasts',
+    async run(s) {
+      await s.open();
+      await s.openGraph('main');
+      await s.vg((vg) => {
+        vg.notify('Saved — commit 1a2b3c4', 'success');
+        vg.notify('The agent is not connected yet. Start Claude Code in the project folder.', 'warning', { title: 'Compile queued' });
+        vg.notify('vite build failed: see Problems', 'error', { title: 'Build 20260929-101500 failed' });
+      });
+      await s.settle(400);
+      await s.shot();
+    },
+  },
+  {
+    name: 'history',
+    async run(s) {
+      await s.api.put('/api/graph?name=sketches/ideas', { text: IDEAS_GRAPH });
+      await s.api.post('/api/save', { message: 'Sketch an ideas board ✨' });
+      await s.api.put('/api/graph?name=sketches/broken', { text: BROKEN_GRAPH });
+      await s.api.post('/api/save', { message: 'Add a broken graph (on purpose)' });
+      await s.open();
+      await s.showPanel('history');
+      await s.settle(400);
+      await s.shot();
+      await s.panelShot('history');
+    },
+  },
+  {
+    name: 'graph-ideas',
+    async run(s) {
+      await s.open();
+      await s.openGraph('sketches/ideas');
+      await s.shot();
+    },
+  },
+  {
+    name: 'problems',
+    async run(s) {
+      await s.client(['error', 'The app needs a title ✨', '--graph', 'main', '--node', 'app', '--code', 'no-title']);
+      await s.client(['error', 'Cutoff range is too narrow to hear', '--graph', 'examples/synth', '--node', 'cutoff', '--severity', 'warning']);
+      await s.client(['error', 'Consider a reverb after the gain', '--graph', 'examples/synth', '--node', 'vca', '--severity', 'info']);
+      await s.client(['error', 'No such port', '--graph', 'main', '--node', 'app', '--port', 'sparkle', '--side', 'input']);
+      await s.open();
+      await s.showPanel('problems');
+      await s.settle(400);
+      await s.shot();
+      await s.panelShot('problems');
+      await s.openGraph('sketches/broken');
+      await s.settle(200);
+      await s.shot('broken-graph');
+    },
+  },
+  {
+    name: 'agent',
+    async run(s) {
+      await s.open();
+      await s.showPanel('agent');
+      await s.settle(200);
+      await s.panelShot('agent', 'before-hello'); // "No agent connected": client calls before the first hello / wait do not count as presence (spec §6.4)
+      await s.client(['hello', '--name', 'Claude Code']);
+      await s.client(['log', 'Reading graphs/examples/synth.yml…']);
+      await s.client(['status', 'plan', 'Planning the modules', '--progress', '0.4']);
+      await s.client(['notify', 'All wired up', '--level', 'success', '--title', 'Done']);
+      await s.client(['log', 'Generated 7 node modules']);
+      await s.page.getByRole('textbox', { name: 'Message to the agent' }).fill('Make the button glow ✨');
+      const waiting = s.client(['wait', '--timeout', '4'], { timeoutMs: 20_000 });
+      await s.panel('agent').getByTestId('agent-presence').filter({ hasText: /ready/ }).waitFor({ timeout: 5000 }).catch(() => {});
+      await s.settle(300);
+      await s.shot('connected');
+      await s.panelShot('agent', 'connected-panel');
+      await waiting;
+      await s.client(['status', 'plan', '--clear']);
+    },
+  },
+  {
+    name: 'agent-dialogs',
+    async run(s) {
+      await s.open();
+      await s.openGraph('examples/synth');
+      const plan = await s.client([
+        'dialog',
+        '--title',
+        'Plan: neon synth',
+        '--markdown',
+        '## What I will build\n\n1. A **keyboard** that plays an oscillator\n2. A low-pass **filter** on a slider\n3. A glowing page\n\n```\nkb → mtof → osc → filter → vca → dac\n```\n\nShall I go ahead?',
+        '--action',
+        'Change the plan',
+        '--action',
+        'Build it', // the last action is the primary one (spec §7)
+        '--no-wait',
+      ]);
+      await s.page.getByRole('dialog').waitFor();
+      await s.settle(300);
+      await s.shot('plan');
+      await s.page.getByRole('dialog').getByRole('button', { name: /Later/ }).click();
+      await s.settle(200);
+      const asked = s.client(['ask', 'What should the slider control? The **cutoff**, the **volume**, or something else?', '--title', 'Which slider?', '--choice', 'Cutoff', '--choice', 'Volume', '--input', '--timeout', '3'], { timeoutMs: 20_000 });
+      await s.page.getByRole('dialog').filter({ hasText: 'Which slider?' }).waitFor();
+      await s.settle(300);
+      await s.shot('question');
+      const askedRes = await asked;
+      await s.page.keyboard.press('Escape').catch(() => {});
+      await s.showPanel('agent');
+      await s.settle(300);
+      await s.panelShot('agent', 'open-questions');
+      // withdraw what is still open, so later scenes start without dialogs
+      await s.client(['dialog-cancel', plan.json.dialog.id]).catch(() => {});
+      const pending = askedRes.json?.dialogId;
+      if (pending) await s.client(['dialog-cancel', pending]).catch(() => {});
+    },
+  },
+  {
+    name: 'compiles',
+    async run(s) {
+      await s.client(['hello', '--name', 'Claude Code']);
+      // failed
+      const failed = await s.startCompile();
+      await s.client(['compile', 'progress', failed, 'Running vite build', '--progress', '0.8']);
+      await s.client(['compile', 'done', failed, '--failed', '--summary', 'vite build failed: see Problems']);
+      // cancelled
+      const cancelled = await s.startCompile();
+      await s.api.post('/api/compile/cancel', { id: cancelled });
+      await s.client(['wait', '--timeout', '1']).catch(() => {});
+      // succeeded, with a build
+      const ok = await s.startCompile();
+      await s.client(['compile', 'progress', ok, 'Generating modules', '--progress', '0.5']);
+      const build = join(s.root, 'agents', 'compiles', 'build', ok);
+      mkdirSync(build, { recursive: true });
+      writeFileSync(join(build, 'index.html'), BUILD_HTML);
+      await s.client(['compile', 'done', ok, '--summary', 'neon synth: keyboard, filter, glow']);
+      // running (left running for the pictures, cancelled at the end)
+      const running = await s.startCompile();
+      await s.client(['compile', 'progress', running, 'Generating node modules (4/7)', '--progress', '0.57']);
+      await s.open();
+      await s.openGraph('examples/synth');
+      await s.showPanel('compiles');
+      await s.settle(500);
+      await s.shot('running');
+      await s.panelShot('compiles');
+      await s.api.post('/api/compile/cancel', { id: running });
+      await s.client(['wait', '--timeout', '1']).catch(() => {});
+      await s.settle(500);
+      await s.panelShot('compiles', 'done');
+    },
+  },
+  {
+    name: 'preview',
+    async run(s) {
+      await s.open();
+      await s.showPanel('preview');
+      await s.page.frameLocator('[data-tour="preview"] iframe').locator('h1').waitFor({ timeout: 8000 }).catch(() => {});
+      await s.settle(500);
+      await s.shot();
+      await s.panelShot('preview');
+    },
+  },
+  {
+    name: 'conflict',
+    async run(s) {
+      await s.open();
+      const canvas = await s.openGraph('sketches/ideas');
+      await s.vg((vg) =>
+        vg.store.getState().updateGraph('sketches/ideas', (doc) => ({ ...doc, description: `${doc.description} (edited here)` })),
+      );
+      const file = join(s.root, 'graphs', 'sketches', 'ideas.yml');
+      writeFileSync(file, readFileSync(file, 'utf8').replace('Ideas board', 'Ideas board (edited on disk)'));
+      await s.page.getByText(/changed on disk/i).first().waitFor({ timeout: 8000 }).catch(() => {});
+      await s.settle(300);
+      void canvas;
+      await s.shot();
+      await s.showPanel('explorer');
+      await s.settle(200);
+      await s.panelShot('explorer', 'explorer');
+    },
+  },
+  {
+    name: 'status-busy',
+    async run(s) {
+      await s.open();
+      await s.openGraph('examples/synth');
+      const id = await s.startCompile();
+      await s.client(['compile', 'progress', id, 'Generating node modules (2/7)', '--progress', '0.3']);
+      await s.settle(400);
+      await s.shot();
+      await s.api.post('/api/compile/cancel', { id });
+      await s.client(['wait', '--timeout', '1']).catch(() => {});
+    },
+  },
+  // ---- tutorial: every step
+  {
+    name: 'tutorial',
+    tutorial: true,
+    async run(s) {
+      await s.open();
+      const inv = s.page.getByRole('region', { name: 'New to vibegraph?' });
+      await inv.waitFor();
+      await s.settle(300);
+      await s.shot('00-invitation');
+      await inv.getByRole('button', { name: 'Start the tour' }).click();
+      const card = s.page.getByTestId('tutorial-card');
+      await card.waitFor();
+      const titleOf = async () => ((await card.getByRole('heading').first().textContent().catch(() => '')) ?? '').trim();
+      // Screenshot every step; perform it ("Do it for me" / the compile button + a scripted agent) and
+      // screenshot the done state; then move on. Steps that advance by themselves are not skipped.
+      let n = 0;
+      for (let guard = 0; guard < 40; guard++) {
+        await s.settle(700);
+        const title = await titleOf();
+        const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30);
+        const tag = String(++n).padStart(2, '0');
+        await s.shot(`${tag}-${slug}`);
+        const finish = card.getByRole('button', { name: /Keep the tutorial graph|^Finish$/ });
+        if (await finish.count()) {
+          await finish.first().click();
+          break;
+        }
+        const compileBtn = card.getByRole('button', { name: /Compile (this|the tutorial) graph/ });
+        if (await compileBtn.count()) {
+          const agentRun = s.fakeAgentCompile();
+          await compileBtn.first().click();
+          await s.settle(1500);
+          await s.shot(`${tag}-${slug}-compiling`);
+          await agentRun;
+          await s.settle(1500);
+          if ((await titleOf()) !== title) continue; // advanced by itself
+          await s.shot(`${tag}-${slug}-built`);
+        }
+        const doIt = card.getByRole('button', { name: 'Do it for me' });
+        if (await doIt.count()) {
+          await doIt.click();
+          await s.settle(400);
+          await s.shot(`${tag}-${slug}-done`);
+          await s.settle(1200);
+          if ((await titleOf()) !== title) continue; // advanced by itself
+        }
+        const next = card.getByRole('button', { name: /^(Next|Let's go)$/ });
+        if ((await next.count()) && (await next.isEnabled())) await next.click();
+        else {
+          const skip = card.getByRole('button', { name: 'Skip this step' });
+          if (await skip.count()) await skip.click();
+          else break;
+        }
+      }
+    },
+  },
+];
+
+// -------------------------------------------------------------------------------------------- runner
+
+function makeScene({ page, vgp, dir, index, name, errors, written }) {
+  const s = {
+    page,
+    root: vgp.root,
+    api: vgp.api,
+    async open() {
+      await page.goto(vgp.url);
+      await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true, null, { timeout: 20_000 });
+      await page.evaluate(() => document.fonts.ready);
+      await s.settle(400);
+    },
+    settle: (ms = 300) => page.waitForTimeout(ms),
+    vg: (fn, arg) => page.evaluate(`(${fn.toString()})(window.__vibegraph, ${JSON.stringify(arg ?? null)})`),
+    async command(id) {
+      await page.evaluate((cid) => void window.__vibegraph.runCommand(cid), id);
+    },
+    async showPanel(id) {
+      await page.evaluate((pid) => window.__vibegraph.workbench.showPanel(pid), id);
+      await page.locator(`[data-tour="${id}"]`).first().waitFor();
+    },
+    panel: (id) => page.locator(`[data-tour="${id}"]`).first(),
+    async openGraph(graph) {
+      await page.evaluate((g) => window.__vibegraph.workbench.openGraph(g), graph);
+      const canvas = page.locator(`[data-tour="graph:${graph}"] [data-testid="graph-canvas"]`);
+      await canvas.locator('.react-flow__node').first().waitFor();
+      await s.settle(500);
+      return canvas;
+    },
+    async select(graph, nodes) {
+      await page.evaluate(([g, n]) => window.__vibegraph.store.getState().setSelection({ graph: g, nodes: n, edges: [] }), [graph, nodes]);
+    },
+    handle: (canvas, node, id) => canvas.locator(`.react-flow__node[data-id="${node}"] .react-flow__handle[data-handleid="${id}"]`),
+    async center(l) {
+      await l.waitFor({ state: 'visible' });
+      const b = await l.boundingBox();
+      return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    },
+    async edgePoint(canvas, edgeId) {
+      const path = canvas.locator(`.react-flow__edge[data-id="${edgeId}"] path`).first();
+      await path.waitFor({ state: 'attached' });
+      return path.evaluate((el, id) => {
+        const p = el.getPointAtLength(el.getTotalLength() / 2);
+        const m = el.getScreenCTM();
+        const pt = { x: p.x * m.a + p.y * m.c + m.e, y: p.x * m.b + p.y * m.d + m.f };
+        const hit = document.elementFromPoint(pt.x, pt.y);
+        if (!hit?.closest(`.react-flow__edge[data-id="${id}"]`)) throw new Error(`edge ${id} is covered at ${pt.x},${pt.y} by ${hit?.className?.baseVal ?? hit?.className}`);
+        return pt;
+      }, edgeId);
+    },
+    async emptySpot(canvas) {
+      const b = await canvas.boundingBox();
+      const spot = await page.evaluate((b) => {
+        for (let yi = 9; yi >= 0; yi--)
+          for (let xi = 13; xi >= 0; xi--) {
+            const x = b.x + 60 + ((b.width - 120) * xi) / 13;
+            const y = b.y + 60 + ((b.height - 120) * yi) / 9;
+            const clear = [[0, 0], [40, 0], [-40, 0], [0, 40], [0, -40]].every(([dx, dy]) =>
+              document.elementFromPoint(x + dx, y + dy)?.classList.contains('react-flow__pane'),
+            );
+            if (clear) return { x, y };
+          }
+        return null;
+      }, b);
+      if (!spot) throw new Error('no empty spot on the canvas');
+      return spot;
+    },
+    async client(args, opts) {
+      const res = await runClient(vgp.root, args, opts);
+      if (res.code !== 0 && args[0] !== 'wait' && args[0] !== 'ask') throw new Error(`vibegraph-client ${args.join(' ')} → ${res.code}: ${res.stderr}`);
+      return res;
+    },
+    /** Queue a compile (POST /api/compile), take it as the agent, mark it started; resolves with its id. */
+    async startCompile() {
+      const { compile } = await vgp.api.post('/api/compile', {});
+      await s.client(['wait', '--timeout', '2']);
+      await s.client(['compile', 'start', compile.id]);
+      return compile.id;
+    },
+    /** The agent side of one compile the UI requests: wait, start, progress, write a build, done. */
+    async fakeAgentCompile() {
+      await s.client(['hello', '--name', 'Claude Code']);
+      const got = await s.client(['wait', '--timeout', '20'], { timeoutMs: 40_000 });
+      if (got.json?.type !== 'compile') return;
+      const id = got.json.compileId;
+      await s.client(['compile', 'start', id]);
+      await s.client(['compile', 'progress', id, 'Generating modules', '--progress', '0.5']);
+      await sleep(1200);
+      const build = join(vgp.root, got.json.paths.build);
+      mkdirSync(build, { recursive: true });
+      writeFileSync(join(build, 'index.html'), BUILD_HTML);
+      await s.client(['compile', 'done', id, '--summary', 'button + label']);
+    },
+    /** Whole window. */
+    async shot(label) {
+      const file = join(dir, `${String(index).padStart(2, '0')}-${name}${label ? `-${label}` : ''}.png`);
+      await page.screenshot({ path: file, animations: 'disabled', caret: 'hide' });
+      written.push(file);
+    },
+    /** Just one panel (its dock group, with the tab strip). */
+    async panelShot(id, label) {
+      const el = page.locator(`[data-tour="${id}"]`).first();
+      const group = el.locator('xpath=ancestor::*[contains(concat(" ", @class, " "), " dv-groupview ")][1]');
+      const target = (await group.count()) ? group : el;
+      const file = join(dir, `${String(index).padStart(2, '0')}-${name}-panel-${label ?? id}.png`);
+      await target.screenshot({ path: file, animations: 'disabled', caret: 'hide' });
+      written.push(file);
+    },
+  };
+  void errors;
+  return s;
+}
+
+async function runCombo({ browser, uiDir, theme, size, outDir, only }) {
+  const [width, height] = size.split('x').map(Number);
+  const dir = join(outDir, `${theme}-${size}`);
+  mkdirSync(dir, { recursive: true });
+  const vgp = await startProject({ uiDir, name: 'Neon Garden ✨' });
+  const failures = [];
+  const written = [];
+  try {
+    for (const [i, scene] of SCENES.entries()) {
+      if (only && !only.test(scene.name)) continue;
+      const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
+      await context.addInitScript(
+        ({ theme, key, tutorial, origin }) => {
+          if (location.origin !== origin) return;
+          try {
+            localStorage.setItem('vibegraph.theme', theme);
+            if (!tutorial && localStorage.getItem(key) === null) localStorage.setItem(key, 'dismissed');
+          } catch {}
+        },
+        { theme, key: TUTORIAL_STORAGE_KEY, tutorial: !!scene.tutorial, origin: new URL(vgp.url).origin },
+      );
+      const page = await context.newPage();
+      page.setDefaultTimeout(10_000);
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+      page.on('console', (m) => {
+        if (m.type() === 'error') errors.push(`console: ${m.text()}`);
+      });
+      try {
+        await scene.run(makeScene({ page, vgp, dir, index: i + 1, name: scene.name, errors, written }));
+      } catch (err) {
+        failures.push(`${theme}-${size} ${scene.name}: ${err.message.split('\n')[0]}`);
+        await page.screenshot({ path: join(dir, `${String(i + 1).padStart(2, '0')}-${scene.name}-FAILED.png`) }).catch(() => {});
+      }
+      for (const e of errors) console.log(`  [${theme}-${size} ${scene.name}] ${e}`);
+      await context.close();
+    }
+  } finally {
+    await vgp.dispose();
+  }
+  return { failures, written };
+}
+
+async function pool(tasks, jobs) {
+  const results = [];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.max(1, Math.min(jobs, tasks.length)) }, async () => {
+      while (next < tasks.length) {
+        const i = next++;
+        results[i] = await tasks[i]();
+      }
+    }),
+  );
+  return results;
+}
+
+// ---------------------------------------------------------------------------------------------- main
+
+const opts = parseArgs(process.argv.slice(2));
+mkdirSync(opts.outDir, { recursive: true });
+let uiDir = opts.uiDir;
+let builtDir = null;
+if (uiDir) {
+  if (!existsSync(join(uiDir, 'index.html'))) fail(`--ui-dir ${uiDir} has no index.html (build it first: npm run build)`);
+} else {
+  builtDir = mkdtempSync(join(tmpdir(), 'vg-shots-ui-'));
+  console.log(`building the UI into ${builtDir} …`);
+  execFileSync(process.execPath, [join(REPO, 'node_modules', 'vite', 'bin', 'vite.js'), 'build', '--outDir', builtDir, '--emptyOutDir', '--logLevel', 'warn'], {
+    cwd: REPO,
+    stdio: 'inherit',
+  });
+  uiDir = builtDir;
+}
+
+const browser = await chromium.launch();
+const started = Date.now();
+let results;
+try {
+  const combos = opts.themes.flatMap((theme) => opts.sizes.map((size) => ({ theme, size })));
+  results = await pool(
+    combos.map((c) => async () => {
+      console.log(`${c.theme} ${c.size} …`);
+      const r = await runCombo({ browser, uiDir, outDir: opts.outDir, only: opts.only, ...c });
+      console.log(`${c.theme} ${c.size}: ${r.written.length} screenshots${r.failures.length ? `, ${r.failures.length} failed scenes` : ''}`);
+      return r;
+    }),
+    opts.jobs > 0 ? opts.jobs : combos.length,
+  );
+} finally {
+  await browser.close();
+  if (builtDir) rmSync(builtDir, { recursive: true, force: true });
+}
+
+const written = results.flatMap((r) => r.written).sort();
+const failures = results.flatMap((r) => r.failures);
+writeFileSync(
+  join(opts.outDir, 'index.md'),
+  `# vibegraph screenshots\n\n${new Date().toISOString()} · ${written.length} files\n\n${written.map((f) => `- ${relative(opts.outDir, f)}`).join('\n')}\n` +
+    (failures.length ? `\n## Failed scenes\n\n${failures.map((f) => `- ${f}`).join('\n')}\n` : ''),
+);
+console.log(`\n${written.length} screenshots in ${opts.outDir} (${Math.round((Date.now() - started) / 1000)} s)`);
+if (failures.length) {
+  console.log(`\n${failures.length} scene(s) failed:\n${failures.map((f) => `  ${f}`).join('\n')}`);
+  process.exitCode = 1;
+}

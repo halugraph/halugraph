@@ -326,10 +326,19 @@ describe.skipIf(!hasPython)('vibegraph-client ↔ real server (every command)', 
     const done = await ok(['compile', 'done', id, '--summary', 'Built hello-button: 3 nodes']);
     expect(done.compile).toMatchObject({ id, state: 'succeeded', previewUrl: `/preview/${id}/`, summary: 'Built hello-button: 3 nodes' });
 
-    const latest = await fetch(`${server.url}preview/latest/`);
+    // previews have their own origin: resolve the record's path against previewBaseUrl
+    const project = await ok(['info']);
+    expect(new URL(project.previewBaseUrl).origin).not.toBe(new URL(project.url).origin);
+    const own = new URL(done.compile.previewUrl, project.previewBaseUrl).href;
+    expect((await fetch(own)).status).toBe(200);
+    const latest = await fetch(`${project.previewBaseUrl}latest/`);
     expect(latest.status).toBe(200);
     expect(await latest.text()).toContain('hello button ✨');
-    expect(await (await fetch(`${server.url}preview/latest/assets/app.js`)).text()).toContain('document.title');
+    expect(await (await fetch(`${project.previewBaseUrl}latest/assets/app.js`)).text()).toContain('document.title');
+    // old links on the UI origin redirect there
+    const old = await fetch(`${server.url}preview/latest/`);
+    expect(old.url).toBe(`${project.previewBaseUrl}latest/`);
+    expect(await old.text()).toContain('hello button ✨');
     const list = await ok(['compile', 'list']);
     expect(list.compiles[0]).toMatchObject({ id, state: 'succeeded' });
     const state = await ui('GET', '/api/state');
@@ -354,6 +363,20 @@ describe.skipIf(!hasPython)('vibegraph-client ↔ real server (every command)', 
     const refused = await client(['compile', 'progress', cancelled, 'still going']);
     expect(refused.code).toBe(2);
     expect(refused.json.status).toBe(409);
+  });
+
+  it('a compile cancelled before the agent saw it: wait returns only the cancel; start → exit 2 (409 "was cancelled")', async () => {
+    const id = (await ui('POST', '/api/compile', { graph: '' })).compile.id as string; // "" → the main graph
+    expect((await ui('GET', '/api/compiles')).compiles[0]).toMatchObject({ id, graph: 'main' });
+    expect((await ui('POST', '/api/compile/cancel', { id })).cancelled).toBe(true);
+    expect((await ok(['events'])).events.map((e: any) => e.type)).toEqual(['cancel']);
+    expect(await ok(['wait', '--timeout', '5'])).toMatchObject({ type: 'cancel', compileId: id });
+    expect((await ok(['wait', '--timeout', '0'])).type).toBe('timeout');
+    const start = await client(['compile', 'start', id]);
+    expect(start.code).toBe(2);
+    expect(start.json.status).toBe(409);
+    expect(start.json.error).toBe(`compile ${id} was cancelled`);
+    expect(start.json.hint).toMatch(/wait/);
   });
 
   // ---- shutdown ------------------------------------------------------------------------

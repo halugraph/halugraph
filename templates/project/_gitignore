@@ -14,6 +14,8 @@ agents/tmp/*
 # build outputs and the shared toolchain of the compiler agent (re-created by the agent)
 agents/compiles/build/
 agents/compiles/node_modules/
+# `npm run build` inside a compile's app folder
+agents/compiles/*/app/dist/
 
 # OS / editor noise
 .DS_Store

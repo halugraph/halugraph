@@ -6,8 +6,9 @@
  * client, exactly like an agent would. UI-side actions (answering dialogs, sending messages, requesting a
  * compile) are done over TCP with fetch. Only spec-defined behaviour is asserted.
  *
- * Skipped until the server exists (src/server/cli.ts) so the suite stays green while it is being built.
- * Parallel-safe: temp project + temp VIBEGRAPH_HOME, ephemeral port.
+ * Skipped only when python3 (or tsx / src/server/cli.ts) is missing.
+ * Parallel-safe: temp project + temp VIBEGRAPH_HOME, ephemeral port. Servers start through
+ * spawnNodeWatched (src/server/testSpawn.ts): they stop when this runner dies, even by SIGKILL.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import {
@@ -25,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { spawnNodeWatched } from '../../src/server/testSpawn';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = join(REPO, 'src', 'server', 'cli.ts');
@@ -78,10 +80,13 @@ async function ok(root: string, args: string[]): Promise<any> {
 function startServer(root: string, home: string): Promise<{ proc: ChildProcess; url: string }> {
   const env: NodeJS.ProcessEnv = { ...process.env, VIBEGRAPH_HOME: home };
   delete env.VIBEGRAPH_PORT;
-  const proc = spawn(TSX, [CLI, root, '--port', '0', '--no-open'], { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawnNodeWatched(['--import', 'tsx', CLI, root, '--port', '0', '--no-open'], { cwd: REPO, env });
   return new Promise((resolvePromise, reject) => {
     let output = '';
-    const timer = setTimeout(() => reject(new Error(`server did not start:\n${output}`)), 25000);
+    const timer = setTimeout(() => {
+      proc.kill('SIGKILL'); // never leave a half-started server behind
+      reject(new Error(`server did not start:\n${output}`));
+    }, 25000);
     const onData = (d: Buffer) => {
       output += d.toString('utf8');
       const m = /listening on (http:\/\/\S+?\/?)\s/.exec(output);
@@ -327,4 +332,66 @@ describe.skipIf(!enabled)('vibegraph-client ↔ real server', () => {
     expect(after.code).toBe(3);
     expect(after.json.hint).toContain('Ask the user to start it: vibegraph');
   });
+});
+
+describe.skipIf(!enabled)('vibegraph-client ping --wait ↔ real server (the agent waiting for vibegraph to start)', () => {
+  let base: string;
+  let root: string;
+  let home: string;
+  let server: { proc: ChildProcess; url: string } | undefined;
+
+  beforeAll(async () => {
+    base = mkdtempSync(join(tmpdir(), 'vgc-wait-'));
+    root = join(base, 'late start ✨');
+    home = join(base, 'home');
+    mkdirSync(home);
+    // First start initializes the project (seeds the client); then vibegraph stops, as if the user quit it.
+    const first = await startServer(root, home);
+    await stopServer(first.proc);
+  }, 30000);
+
+  afterAll(async () => {
+    if (server) await stopServer(server.proc);
+    if (base) rmSync(base, { recursive: true, force: true });
+  });
+
+  it('gives up with exit 3 when vibegraph is not started in time', async () => {
+    const res = await client(root, ['ping', '--wait', '1']);
+    expect(res.code, res.stderr).toBe(3);
+    expect(res.json.error).toContain('did not answer within 1 s');
+    expect(res.json.hint).toContain('Ask the user to start it: vibegraph');
+  });
+
+  it('returns as soon as the user starts vibegraph', async () => {
+    const waiting = client(root, ['ping', '--wait', '60'], 70000);
+    await new Promise((r) => setTimeout(r, 800));
+    server = await startServer(root, home);
+    const res = await waiting;
+    expect(res.code, res.stderr).toBe(0);
+    expect(res.json.ok).toBe(true);
+    expect(realpathSync(res.json.root)).toBe(realpathSync(root));
+    expect(res.json.url).toBe(server.url);
+    expect(res.json.waited).toBeGreaterThanOrEqual(0.5);
+    expect(res.json.waited).toBeLessThan(60);
+  }, 80000);
+
+  it('a user\'s ping / graphs is not an agent: presence stays disconnected until hello (spec §6.4)', async () => {
+    expect(server, 'started by the previous test').toBeDefined();
+    const presence = async () => (await (await fetch(`${server!.url}api/state`)).json()).agent;
+    await ok(root, ['ping']);
+    await ok(root, ['graphs']);
+    await ok(root, ['info']);
+    expect(await presence()).toEqual({ connected: false, waiting: false });
+    await ok(root, ['hello', '--name', 'Claude']);
+    expect(await presence()).toMatchObject({ connected: true, waiting: false, name: 'Claude' });
+  });
+
+  it('the server stops gracefully when this runner is gone (its stdin pipe ends)', async () => {
+    const proc = server!.proc;
+    const exited = new Promise<number | null>((r) => proc.on('exit', (c) => r(c)));
+    proc.stdin!.end(); // what the OS does when a killed runner's end of the pipe closes
+    expect(await exited).toBe(0);
+    expect(existsSync(join(root, 'util', 'instance.json'))).toBe(false);
+    server = undefined;
+  }, 20000);
 });

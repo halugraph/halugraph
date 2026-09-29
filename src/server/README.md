@@ -2,13 +2,14 @@
 
 One Node process per project (`vibegraph <project>`). It owns the project's files, commits every save
 with git, snapshots graphs for the AI compiler, tracks compiles, talks to the AI agent (event queue,
-dialogs, statuses), serves the web UI and the previews, and knows which servers are running on this
-machine. Two layers:
+dialogs, statuses), serves the web UI and — on a **second port, i.e. their own origin** — the previews,
+and knows which servers are running on this machine. Two layers:
 
 * the **core** (`paths`, `fsutil`, `templates`, `init`, `git`, `store`, `watcher`, `instance`,
   `timestamp`, `compiles`) — files, git, compiles; no HTTP;
-* the **server layer** (`bridge`, `instructions`, `security`, `state`, `http`, `ws`, `server`, `cli`,
-  `open`) — the agent protocol, the HTTP / WebSocket API, composition and the command line.
+* the **server layer** (`bridge`, `instructions`, `security`, `state`, `http`, `preview`, `html`, `ws`,
+  `server`, `cli`, `open`) — the agent protocol, the HTTP / WebSocket API, the preview origin,
+  composition and the command line.
 
 The shipping pieces around it live outside this folder: `bin/vibegraph.js`, `scripts/build.mjs`,
 `scripts/dev.mjs` (tested here in `scripts.test.ts`) and the Playwright fixtures in `e2e/`.
@@ -26,27 +27,31 @@ testing techniques, review checklist) next. The binding contract is [`docs/spec.
 | `templates.ts` | `materializeTemplate` — seed `templates/project` into a folder | §2 |
 | `init.ts` | `isProject`, `initProject` — seed + git policy + initial commit | §2 |
 | `git.ts` | `Git` — init / commitAll / head / log / toplevel via `execFile` (never a shell) | §5.5 |
-| `store.ts` | `ProjectStore` — reads / writes / lists graphs, node types, `.vg`; save; echo bookkeeping | §5.4, §5.5 |
+| `store.ts` | `ProjectStore` — reads / writes / lists graphs, node types, `.vg`; save (partial `.vg` merged); case-collision 409s; echo bookkeeping | §5.4, §5.5 |
 | `watcher.ts` | `watchProject` — chokidar → coalesced `FileChange[]`, own writes suppressed | §5.5 |
 | `instance.ts` | `util/instance.json`, socket path rule, liveness probe, `$VIBEGRAPH_HOME` registry | §5.2 |
 | `timestamp.ts` | compile ids `YYYYMMDD-HHMMSS[-n]` | §5.6 |
-| `compiles.ts` | `CompileManager` — snapshot, records, lifecycle, `build/latest` | §5.6, §8 |
+| `compiles.ts` | `CompileManager` — snapshot, records, lifecycle, `build/latest`, `latestBuild()`, seeded app folders (`previousFor`, preparing, `close()`), `remove()` | §5.6, §8 |
+| `seedCopy.ts` | `copySeed(src, dst, opts)` — the previous compile's `app/` → the new one (copy-on-write clone, symlinks as symlinks, exclusions, bounded concurrency, abortable) | §5.6 |
 | `bridge.ts` | `AgentBridge` — event queue + long-poll waiters, presence, statuses, notifications, log, agent diagnostics, dialogs | §6 |
 | `instructions.ts` | the imperative `instructions` text of every agent event (+ the hello text) | §6.2 |
-| `security.ts` | Host / Origin / JSON-content-type guard, 10 MB JSON parser, WebSocket upgrade check | §5.3 |
+| `security.ts` | Host / Origin / Fetch Metadata / JSON-content-type guard (+ CORP header), 10 MB JSON parser, WebSocket upgrade check, `checkRequest` | §5.3 |
 | `state.ts` | `HeadTracker` (cached short HEAD sha), `buildServerState` | §5.4 |
-| `http.ts` | `createApp(ctx)` — every `/api/*` route, `/preview/<id>/`, the UI (SPA fallback / "UI not built") | §5.4, §5.6 |
+| `http.ts` | `createApp(ctx)` — every `/api/*` route, `/preview/*` → 302 to the preview origin, the UI (SPA fallback, deep paths → `/`, "UI not built") | §5.4, §5.6 |
+| `preview.ts` | `createPreviewApp(ctx)` — the preview listener: `/preview/<id>/` + `latest` (read from `build/<id>/` directly), an index of builds; no API / UI / WebSocket | §5.3, §5.4 |
+| `html.ts` | `escapeHtml`, `htmlPage` — the small self-contained pages (UI not built, preview 404, build index) | — |
 | `ws.ts` | `attachWebSocket` — `/ws`: state on connect, coalesced state broadcasts, relays, heartbeat | §5.4 |
-| `server.ts` | `startServer(opts)` — init, instance lock, TCP + unix socket, wiring, watcher, graceful `close()` | §5.2–§5.5 |
+| `server.ts` | `startServer(opts)` — init, instance lock, TCP + preview listener + unix socket, wiring, watcher (polling), graceful `close()` | §5.2–§5.5 |
 | `cli.ts` | `vibegraph` commands, output lines, exit codes, signal policy (`main`, `run`, `parseCli`, `createSignalHandler`) | §5.1 |
 | `open.ts` | open the browser (`$BROWSER`, macOS, Windows, WSL, xdg-open) | §5.1 |
+| `testSpawn.ts` | test-only (never bundled): `spawnNodeWatched(args, opts)` — every test that starts a real server spawns it through this (`e2e/parent-watch.mjs` preload + stdin pipe), so it stops even when the runner is SIGKILLed | — |
 
 Every module has a sibling `*.test.ts`; `scripts.test.ts` covers `scripts/build.mjs`, `bin/vibegraph.js`
 and `scripts/dev.mjs`; `e2e-project.test.ts` covers the Playwright harness helpers in `e2e/project.ts`.
 
 ## How the pieces fit
 
-`startServer({ root, port, host, explicitPort, uiDir, open, name, description, allowOrigins, socket, git, log })`
+`startServer({ root, port, host, explicitPort, previewPort, poll, uiDir, open, name, description, allowOrigins, socket, git, log })`
 (`server.ts`) is the composition root; `cli.ts` only parses arguments, prints and handles signals.
 
 ```ts
@@ -58,6 +63,7 @@ await withStartLock(root, async () => {                 // <tmp>/vibegraph-<sha1
   if (running) throw new AlreadyRunningError(root, running.url, running.pid);   // CLI exit 3
   // store, compiles.load() (interrupted → failed), bridge, head
   // createApp(ctx) → the same Express app on TCP (port … +20) and on the unix socket (or none)
+  // createPreviewApp(…) → the preview listener on its own port (first free after the main one)
   // attachWebSocket(tcp) and the wiring below, watchProject(), then writeInstance() + register()
 });
 ```
@@ -67,9 +73,10 @@ await withStartLock(root, async () => {                 // <tmp>/vibegraph-<sha1
 | `AgentBridge` | `'change'` | coalesced `{type:'state'}` (≤ 1 per 50 ms) |
 | `AgentBridge` | `'notification'` | `{type:'notification'}` (+ state) |
 | `CompileManager` | `'change'` | `{type:'compile'}` + state |
-| `ProjectStore` | `'files'` (API writes) | `{type:'files'}` (`.vg` changes refresh `ProjectInfo.vg`) |
+| `CompileManager` | `'removed'` (a deleted compile) | state (the record is gone from `compiles`) |
+| `ProjectStore` | `'files'` (API writes: `PUT` / `DELETE /api/graph\|node`, e.g. the agent) | `{type:'files'}` — exactly once per write (`.vg` changes refresh `ProjectInfo.vg`) |
 | `ProjectStore` | `'saved'` | `{type:'saved'}`, HEAD refresh, `.vg` refresh |
-| watcher | external changes | `{type:'files'}`, HEAD refresh |
+| watcher | external changes (echoes of the server's own writes suppressed) | `{type:'files'}`, HEAD refresh |
 | `HeadTracker` | `'change'` | state |
 
 HTTP handlers map `StoreError` to `{ error: err.message, hint: err.hint }` with `err.status`
@@ -101,6 +108,23 @@ HTTP handlers map `StoreError` to `{ error: err.message, hint: err.hint }` with 
   copies file symlinks as files, never follows directory symlinks, skips dangling links.
 * `walkFiles(dir)` → sorted posix paths, skipping dotfiles and temp files (`isTempFile`: `*.tmp`, `*~`,
   vim swap, emacs `#x#` / `.#x`).
+* `copySeed(src, dst, { signal?, concurrency? = 8, beforeEntry? })` (`seedCopy.ts`, spec §5.6) →
+  `{ files, links, dirs, skipped }`. `dst` must not exist (`EEXIST`). Copies everything of an
+  app folder except `dist` at its top (a folder, file or symlink — a relative `dist` link would point the
+  new compile at the old one's build) and — outside `node_modules/` — `*.log` and temp files
+  (`isSeedExcluded`); `node_modules/` (incl. `.vite`) is copied verbatim. Files:
+  `copyFile(…, COPYFILE_EXCL | COPYFILE_FICLONE)` — a copy-on-write clone where the file system supports
+  it, a normal copy otherwise, never a hard link; permission bits kept. Symlinks: recreated from
+  `readlink` (never followed — a link to an outside folder or a cycle is copied as the link); an absolute
+  target inside the seed is rebased into the copy. FIFOs / sockets / devices are skipped and listed.
+  A fixed pool of `concurrency` workers (one file operation each at a time) takes entries from one
+  depth-first queue; folders are read in batches of 64 (`opendir`), and a folder reader copies entries
+  itself once 1024 are queued — memory stays bounded and no event-loop turn does much work, also for
+  100k files in one folder (measured on ext4/WSL: 100k files, 8k folders ≈ 7 s, +5 MB RSS, < 2 ms
+  event-loop lag; the per-entry task design before used +270–340 MB and stalled 0.7 s on a flat folder).
+  No `stat` per copied file (it doubled the time). `signal` is checked before every entry; on abort or
+  error it rejects only once every in-flight operation settled (the caller then removes the partial
+  copy without racing a late write). `beforeEntry` is a test hook (hold / slow / fail a copy).
 * `Mutex.run(fn)` serializes async work (a failing task does not block the queue).
 
 ## Templates and init (`templates.ts`, `init.ts`)
@@ -131,11 +155,11 @@ template noise (`.DS_Store`, `Thumbs.db`, `node_modules/`, `__pycache__/`, `.git
    |---|---|
    | not in any work tree | `git init` (branch `main` unless `init.defaultBranch` is configured) + commit `vibegraph: initialize project` |
    | inside a work tree that **ignores** it (e.g. a `$HOME` dotfiles repo with `*` in `.gitignore`) | same as above — its own repository (`git add` refuses ignored paths, so saves could never be committed otherwise) |
-   | the top level of an existing repository | commit there — only if this call created files or amended `.gitignore` |
+   | the top level of an existing repository | commit there — only if this call created files or amended `.gitignore`, and **only those files** (`Git.commitPaths`): the user's unstaged edits, untracked files and staged changes stay as they were; created files the user's `.gitignore` excludes are skipped |
    | nested inside a larger repository | **no nested repo, no commit** (later saves commit only the project folder) |
 
 Re-running is idempotent (nothing created, `commit: null` — the user's pending changes are never swept
-into an init commit) and restores deleted template files.
+into an init commit) and restores deleted template files (committing just those).
 
 ## Git (`git.ts`)
 
@@ -145,12 +169,21 @@ read-only commands use `GIT_OPTIONAL_LOCKS=0`; every call has a timeout (60 s).
 
 * `isAvailable()`, `isRepo()`, `toplevel()` (null outside a work tree), `isIgnored()` (the enclosing
   repository's ignore rules exclude root), `init()`, `head()` (full sha or null).
-* `commitAll(message)`: `git add -A -- .`; commit only if `git diff --cached --quiet -- .` says something
+* `commitAll(message, { removed? })`: first `git rm --cached --ignore-unmatch` of the `removed` paths
+  (literal pathspecs; the files the store deleted since its last commit), then `git add -A -- .`; commit only if `git diff --cached --quiet -- .` says something
   is staged; `-c user.name=vibegraph` / `-c user.email=vibegraph@localhost` only for the missing half of
   the identity (an `EMAIL` environment variable counts as a configured address, as for git itself);
   `git commit -m <message>` → sha, or `null` when nothing changed. Blank message → `vibegraph: save`.
   Serialized per root across `Git` instances; retried while a foreign `.git/index.lock` exists (up to
   ~4 s). Hooks and signing settings of the user's repository are respected (a failing hook → GitError).
+  Why `removed`: with `core.ignorecase` (set by git on macOS / Windows) a case-only rename — `Foo.yml`
+  deleted, `foo.yml` written — is otherwise committed wrong: `git add -A` stages the deletion but skips
+  `foo.yml` as "already tracked" (or keeps the old spelling), and the renamed file drops out of git.
+* `commitPaths(message, paths)`: commit exactly `paths` (literal): `git add -A -- <paths>` (minus
+  untracked paths the ignore rules exclude), then `git commit --only -- <paths>`; everything else the
+  user has pending stays as it was (also on an unborn branch). `null` when none of them changed, and
+  during a merge / cherry-pick / revert (nothing is touched: git refuses partial commits there). Used by
+  `initProject` in an existing repository.
 * **Scope**: `add` always uses the pathspec `.`. When root is **nested** in a larger repository, `commit`
   and `log` use it too — saves commit only the project folder, never what the user staged elsewhere, and
   `log` shows only commits touching it. When root **is** the repository's top level they run without a
@@ -170,18 +203,26 @@ read-only commands use `GIT_OPTIONAL_LOCKS=0`; every call has a timeout (60 s).
 | `writeVg(vg)` | coerced + serialized; `{ file, text, changed }` |
 | `listGraphs()` / `listNodes({ category? })` | sorted `EntryInfo[]` (recursive, both extensions, noise and invalid names skipped) |
 | `readGraph(name)` / `readNode(name)` | `GraphResponse` / `NodeResponse` (yaml diagnostics only) or `null`; invalid name → 400 |
-| `writeGraph(name, doc \| text)` / `writeNode(…)` | object → canonical YAML; text → verbatim after a parse check (any yaml **error** → 400 naming the code and line); keeps the existing extension; `{ name, file, text, created, changed }`; identical content is not rewritten; a **folder** occupying the file path → 409 with a hint |
+| `writeGraph(name, doc \| text)` / `writeNode(…)` | object → canonical YAML; text → verbatim after a parse check (any yaml **error** → 400 naming the code and line); keeps the existing extension; `{ name, file, text, created, changed }`; identical content is not rewritten; a **folder** occupying the file path → 409 with a hint; a name differing **only in case** from an existing one (or one of its folders) → 409 (see below) |
 | `deleteGraph(name)` / `deleteNode(name)` | removes both extensions, prunes empty folders below `graphs/` / `nodes/`; returns deleted files (`[]` → caller answers 404) |
 | `loadContext()` | `{ ctx: ProjectContext, diagnostics }` — yaml diagnostics of every file + server diagnostics |
 | `loadAll()` | `AllResponse` (`.vg` defaults when missing) |
 | `validate(graph?)` | yaml + server + `validateProject` diagnostics; with `graph`, narrowed by `diagnosticsForGraph`; invalid graph name → 400, unknown graph → 404 (hint lists the graphs) |
 | `unknownGraph(name, 400 \| 404)` | the StoreError for a missing graph (hint lists existing graphs); also used by `CompileManager.request` |
 | `save(req, git)` | see below |
-| `recordOwnWrite(abs, content \| null)` / `isOwnWrite(abs, content \| null)` | echo bookkeeping: same sha1 within the window (`null` = deleted) |
+| `recordOwnWrite(abs, content \| null)` / `isOwnWrite(abs, content \| null)` | echo bookkeeping: the content (sha1; `null` = deleted) matches **any** own write of that path within the window (≤ 16 kept per path) |
+| `isWriting(abs)` / `ownWriteVersion(abs)` | an own write / delete of that path is recorded but not done (the file still shows the previous state) / a counter that moves with every own write of the path; the watcher's re-check waits while one is in flight and reads again when one was recorded during its read |
+| `isLatestOwnWrite(abs, content \| null)` | the content is the server's **last** write of that path (within twice the window): the state the server left there — the watcher's re-check uses it, so an external revert to an earlier version is still reported |
 
 **Save** (`POST /api/save`): the whole request is validated first (names, shapes, no folder in the way
-of a written file) → StoreError 400 / 409 with nothing written; then deletes (a name that is also written
-is not deleted, so it keeps its extension), writes of changed files, `.vg`, and `git.commitAll(message)`.
+of a written file, no case collision) → StoreError 400 / 409 with nothing written; then deletes (a name
+that is also written is not deleted, so it keeps its extension), writes of changed files, `.vg`, and
+`git.commitAll(message, { removed })`. **Deletes run before writes**: on a case-insensitive disk a
+case-only rename (`deleted: ['Foo']` + write `foo`) names one file twice, and writing first would delete
+what was just written. `removed` lists every file the store deleted since its last successful commit
+(saves and direct DELETEs), so git records the new spelling even with `core.ignorecase`. A `vg` in the request is **merged** into the existing `.vg` (or its defaults
+when missing): only the fields given change (`{ main: 'synth' }` keeps name, description, created and
+unknown keys; `undefined` counts as not given).
 Saves are serialized, so each commit holds exactly its own files. Default message (`saveMessage`):
 `Save: graphs a, b; nodes c; deleted graphs d; deleted nodes e; project settings` (lists capped at 8
 names, `(+N more)`; a name both written and deleted is listed as written only), or `Save` for an empty
@@ -189,9 +230,23 @@ request. A git failure → StoreError 500 (files stay written); when the enclosi
 project folder the hint says so and suggests `git init` in the project. `written` / `deleted` list only
 files that actually changed.
 
+**Case collisions** (`caseCollision(name, existing)`): `Main` next to `main` are two files on Linux but
+one on macOS / Windows (and `Synth/voice` would land in the existing `synth/` folder there). Creating a
+graph / node type whose name — or one of its folders — differs only in case from an existing one of the
+same kind, or from another new name in the same save, → **409** with a hint. Exact names are fine
+(overwrite); names deleted in the same save do not count, so a rename by case (`deleted: ['main']` +
+`graphs: { Main }`) works. Graphs and node types are separate namespaces. `writeGraph` / `writeNode` /
+`deleteGraph` / `deleteNode` run under the save lock, so two concurrent creations of `dup` and `Dup`
+cannot both pass the check.
+
 **Events**: `'files'` (FileChange[]) after direct writes / deletes — broadcast them (they are how the UI
 learns about an agent's `PUT /api/graph`, since the watcher suppresses the server's own writes);
-`'saved'` (SaveResponse, FileChange[]) after a save, which emits no `'files'`.
+`'saved'` (SaveResponse, FileChange[]) after a save, which emits no `'files'`. **Echo suppression** thus
+only hides the watcher's copies: every API write reaches the UI exactly once (from the store), a save
+reaches it as `saved`. The watcher may read a file some time after its event — after a second write or a
+delete by the server — so the bookkeeping remembers every own write within the window, not only the
+latest (otherwise that stale read was reported as an external change; `watcher.test.ts` /
+`server.test.ts` reproduce it).
 
 **Server diagnostics** (source `server`, id `server:<code>:<file>`):
 
@@ -202,6 +257,13 @@ learns about an agent's `PUT /api/graph`, since the watcher suppresses the serve
 | `missing-vg` | error | the project has no `.vg` |
 | `read-error` | error | a file could not be read |
 
+The compile pipeline adds one more (created by `http.ts` through the bridge, id `server:<hex>`, with
+`compileId` and `file` = the compile's app path; also in the event's `diagnostics`):
+
+| code | severity | meaning |
+|---|---|---|
+| `seed-copy-failed` | warning | the previous compile's `app/` could not be copied into the new compile's `app/` (the partial copy was removed; the agent builds from the template) |
+
 `duplicate-file` and `read-error` also carry `graph` / `nodeType` (the entity they belong to), so the UI
 can navigate to them and `validate(graph)` / compile diagnostics drop those of unrelated entities.
 
@@ -211,7 +273,9 @@ subgraph nodes (transitively, cycles cut), of the node types those use, and proj
 ## Watcher (`watcher.ts`)
 
 `watchProject(root, store, onChanges, { debounceMs = 100, usePolling?, onError? })` →
-`{ ready, close() }`. `usePolling` defaults to `pollingFilesystem(root) !== null`: on Linux, a project on
+`{ ready, close() }`. The server passes `usePolling` from `--poll` / `--no-poll` / `VIBEGRAPH_POLL=1|0`
+(`startServer({ poll })`; the CLI prints `vibegraph: watching files by polling (<why>)` when it polls).
+Without it `usePolling` defaults to `pollingFilesystem(root) !== null`: on Linux, a project on
 a network / VM file system (`9p` — e.g. WSL2 `/mnt/c/…` —, `drvfs`, `nfs`, `nfs4`, `cifs`, `smb3`,
 `smbfs`, `fuse.sshfs`, `vboxsf`, `prl_fs`; the longest `/proc/mounts` entry containing the root decides)
 is polled, because native events never arrive for changes made on the other side (a Windows editor). The project root is watched with a filter (only `.vg`, `graphs/**`, `nodes/**`;
@@ -225,7 +289,16 @@ Pass the store and the watcher the **same root string**.
 **Echo re-check.** chokidar drops every further `change` of a path for 50 ms after it emitted one (no
 trailing event). When that one event was the server's own write (suppressed), an external edit landing
 inside the window would be lost; so a suppressed echo is re-read once after `ECHO_RECHECK_MS` (80 ms) and
-reported as a `change` when the content is no longer the server's.
+reported as a `change` when the file no longer holds the server's **last** write (`isLatestOwnWrite`).
+Any own write in the window counts as an echo at first (the watcher reads files late — between two quick
+server writes it sees the earlier one), but only the last one is what the server left: an external revert
+to an earlier version (`git checkout`, an editor's undo) within 2 s is reported. The store records a
+write before the file changes, so a re-check that fires while one is in flight (`isWriting`) waits for it:
+and a re-check whose read overlapped an own write reads again (`ownWriteVersion` moved): otherwise it
+would read the previous own write, find it is not the last one and report a phantom `change`
+(seen under load as add, change, unlink, **change** for a graph the agent edited and deleted). Likewise an `unlink`
+matching an own delete is an echo only while that delete is the server's last word or the file exists
+again (a delete + re-create); an external delete after the re-creation is reported.
 
 ## Instances (`instance.ts`)
 
@@ -234,8 +307,15 @@ reported as a `change` when the content is no longer the server's.
 * `instanceFile` / `readInstance` (null when missing or malformed) / `writeInstance` (atomic) /
   `removeInstance` (instance.json + only the two socket paths vibegraph uses for this root — never an
   arbitrary path read from the JSON).
-* `isAlive(info, { timeoutMs = 1000 })`: `process.kill(pid, 0)` (EPERM counts as alive) **and**
-  `GET <url>api/project` answering with the same root (symlink-tolerant).
+* instance.json / registry entries also record `previewPort` (`null` when read from an older server).
+* `isAlive(info, { timeoutMs = 1000, fetch? })`: `process.kill(pid, 0)` (EPERM counts as alive) **and**
+  the url is on this machine (`isLocalUrl`) **and** `GET <url>api/project` answering with the same root
+  (symlink-tolerant). **Probes never leave this machine**: instance.json may come from a cloned repository,
+  so a url naming another host counts as not running (stale → removed) without any request.
+  `isLocalUrl`: `localhost`, loopback / unspecified IPs (127.0.0.0/8, ::1, 0.0.0.0, ::, IPv4-mapped),
+  addresses of local interfaces, or this machine's own host name (`os.hostname()`, also `.local`) when it
+  resolves to local addresses only. Other names are never resolved (the DNS query itself would leak), so
+  `--host my-alias` with a DNS alias counts as not running.
 * `detectRunningInstance(root)` → `{ running, stale }`: running → untouched; otherwise leftovers removed.
   Per spec, a server whose pid lives but which does not answer within the timeout counts as stale — so
   the server must **listen first and write instance.json afterwards**, never the other way round.
@@ -245,14 +325,52 @@ reported as a `change` when the content is no longer the server's.
 
 ## Compiles (`compiles.ts`, `timestamp.ts`)
 
-`new CompileManager(root, store, git, { clock? })`, events `'change'` (CompileRecord copy).
+`new CompileManager(root, store, git, { clock?, seedCopy? })` (`seedCopy`: options passed to every seed
+copy — tests hold or slow a copy with `beforeEntry`), events `'change'` (CompileRecord copy) and
+`'removed'` (id, after `remove()`).
 
-* `request(graph?, now?)`: graph defaults to `.vg` main; invalid / unknown → 400 (the hint lists existing
-  graphs). The id (`compileId`: local `YYYYMMDD-HHMMSS`, `-2`, `-3`… — also unique under concurrent
+* `request(graph?, now?)`: graph defaults to `.vg` main — also for `''` / blank; invalid / unknown → 400
+  (the hint lists existing graphs). The id (`compileId`: local `YYYYMMDD-HHMMSS`, `-2`, `-3`… — also unique under concurrent
   requests via an exclusive `mkdir`) names `agents/compiles/<id>/`; `.vg`, `graphs/`, `nodes/` are copied
   to `input/` (without dotfiles / temp files); `compile.json` is written (`queued`, `commit` = HEAD or
-  null); the snapshot is validated. Returns `{ record, paths, diagnostics, previous? }` —
-  `paths` = `compilePaths(id)` (project-relative), `previous` = latest succeeded id.
+  null); the seed copy starts (below); the snapshot is validated. Returns `{ record, paths, diagnostics,
+  previous?, seed?, preparing, ready }` — `paths` = `compilePaths(id)` (project-relative), `previous` =
+  `previousFor(graph)`, `seed` = the compile whose app is being copied, `ready` settles (never rejects)
+  when the agent's event may be queued: `{ outcome: 'ready', record, seededFrom?, seedError? }` or
+  `{ outcome: 'withdrawn', reason: 'cancelled' | 'shutdown', record }`. `preparing: false` → `ready`
+  settles at once (no copy for it or an earlier compile).
+* **Seeded app folders** (spec §5.6 "Seeded compile folders"). `previousFor(graph)`: the succeeded
+  compile of the same graph that finished last (`finishedAt`, ties → the newer id; when `latestBuild()`
+  is of that graph it is the one), else `latestBuild()` — "latest" means *finished last* everywhere,
+  like `/preview/latest/` (M1's `previous` was the newest *request*; an older request that finished
+  later — or a resumed interrupted compile — now wins, which is the app the user last saw).
+  `latestSucceeded()` is kept as an alias of `latestBuild()`. When `agents/compiles/<previous>/app/` is
+  a real folder (not a symlink) the compile is **preparing**: the record carries `preparingFrom`, and
+  `copySeed` copies that app into `app/` in the background. Then `preparingFrom` is removed and
+  `seededFrom` set (or, on a copy error, the partial `app/` is removed and `ready` carries `seedError`).
+  `ready` settles in request order (a compile behind a preparing one waits for it), so events keep the
+  request order. While preparing: `start` / `progress` / `done` → 409 “still being prepared” (hint:
+  wait for the event), `remove` → 409; `cancel` aborts the copy, removes the partial `app/` before it
+  returns and `ready` settles `withdrawn`. `close()` (server shutdown) aborts running copies and waits
+  only for in-flight file operations; records stay `queued` + `preparingFrom` and new requests are not
+  seeded — also a request that chose its seed before `close()` and reaches the copy after it (it copies
+  nothing and settles `withdrawn`/`shutdown`). `isPreparing(id)`.
+  From the moment `request()` chooses `previous` until its record and copy exist, that compile is
+  **claimed** (`remove` → 409), so a delete can never pull a seed away between the choice and the copy;
+  a compile being deleted is never chosen as `previous`.
+* `remove(id)` → `{ removed }` (project-relative folders that existed): deletes a finished compile —
+  `build/<id>/` and `<id>/` are renamed to `.deleted-<id>-<pid>-<hex>` (the record vanishes at once;
+  a failed rename → 409 with a hint, the build is moved back), the record is dropped, `'removed'` (id)
+  is emitted, then the folders are removed. 404 unknown; 409 for queued / preparing / running /
+  finishing compiles (hint: cancel first), the build `latestBuild()` names (hint: compile again), a
+  compile whose app is being copied into another one or that a request in flight has chosen as
+  `previous`, the `previous` of a queued / running compile (its agent diffs against its input and app;
+  known for compiles requested by this process, else from `seededFrom`), or one already being deleted.
+  While a delete runs, `start` / `progress` / `done` of that compile → 409 “being deleted” (an
+  interrupted compile an agent resumes) and `cancel` → false. A pending compile.json write is awaited
+  first (it would re-create the folder). Symlinks inside the deleted folders are removed, never followed.
+  Removing the renamed folders never fails the delete (nor `load()`'s cleanup of `.deleted-*` folders and
+  partial seed copies): what cannot be removed now (EACCES, EBUSY) is retried at the next start.
 * Lifecycle (unknown / malformed id → 404, wrong state → 409 with a hint):
 
   | call | from | to |
@@ -272,9 +390,14 @@ reported as a `change` when the content is no longer the server's.
 
 * `load()`: reads `agents/compiles/<id>/compile.json` (malformed / mismatched ones skipped); `queued` /
   `running` ones become `failed` “interrupted (server restarted)” (persisted, emitted). An agent that
-  keeps working after the restart may still `progress` / `done` such a compile.
-* `list()` newest first (`compareCompileIds`: `-10` after `-2`), `get(id)`, `latestSucceeded()`,
-  `paths(id)`, `snapshotContext(id)` (ProjectContext read from `input/` for `/api/resolved?compile=`).
+  keeps working after the restart may still `progress` / `done` such a compile. A record that still has
+  `preparingFrom` (the server stopped during its seed copy) loses it and its partial `app/` is removed
+  (awaited). `.deleted-*` folders of an interrupted `remove` are removed.
+* `list()` newest first (`compareCompileIds`: `-10` after `-2`), `get(id)`, `previousFor(graph)` (the
+  event's `previous`, above), `latestSucceeded()` (= `latestBuild()`), `latestBuild()` (the compile whose build is in `build/latest`: the
+  one that succeeded last in this process, else by `finishedAt`, ties → newer id — what
+  `/preview/latest/` serves), `paths(id)`, `snapshotContext(id)` (ProjectContext read from `input/` for
+  `/api/resolved?compile=`).
 * Every mutation persists `compile.json` (writes chained per id; the file always ends with the latest
   state) and emits `'change'`. Returned records are copies.
 
@@ -288,7 +411,7 @@ persists across restarts. Events: `'change'` (no payload, every state change) an
 |---|---|---|
 | queue | `enqueue(e)` / `peek()` / `removeEvents(pred)` / `requeue(e)` / `pendingEvents` | FIFO; `enqueue` assigns `id` + `createdAt` and hands the event to the oldest **live** waiter; `requeue` puts an undelivered event back at the front |
 | waits | `wait(ms, { alive? })` → `{ promise, cancel }` | oldest queued event at once; else blocks → event or `timeout` event; `ms <= 0` → immediate timeout; waiters served FIFO; `cancel()` (connection closed) drops the waiter — the event stays queued; `alive()` is consulted at delivery time (dead waiters are skipped); after `shutdown()` → a `shutdown` event at once |
-| presence | `hello(name?)`, `touch()`, `presence()` | connected = request within 90 s **or** a wait in progress; waiting = a wait in progress; the end of a wait counts as activity (no flicker between two waits); re-evaluated by an unref'd 10 s timer (cleared by `dispose()`); a `touch()` that changes nothing but `lastSeen` emits `'change'` at most every 10 s |
+| presence | `hello(name?)`, `touch()`, `presence()` | connected = request within 90 s **or** a wait in progress, where `touch()` counts only after the first `hello()` / `wait()` of the run (a stray `ping` is not an agent); waiting = a wait in progress; the end of a wait counts as activity (no flicker between two waits); re-evaluated by an unref'd 10 s timer (cleared by `dispose()`); a `touch()` that changes nothing but `lastSeen` emits `'change'` at most every 10 s |
 | statuses | `setStatus(req)` / `removeStatus(key)` / `status(key)` | upsert by key (keeps its position), state default `busy`, progress clamped to 0..1 |
 | notifications | `notify({ message, level?, title?, source? })` | newest 50 kept (newest last); emits `'notification'` |
 | log | `log({ text, level?, source? })` | newest 500 kept (oldest first); sources `agent` / `server` / `user` |
@@ -324,59 +447,122 @@ wording here and in `templates/project/AGENTS.md` / `process/compile.md` togethe
   never a DNS name → else **403**. `isUnixSocketRequest(req)` is true only when the *listening server's*
   address is a path (unix socket; later a Windows named pipe) — it fails closed. (A missing
   `socket.localPort` is not proof: it is also undefined once a TCP connection has been destroyed.)
+* **Fetch Metadata** (`checkFetchMetadata`): a browser request made by a page of another origin *without*
+  CORS — `<img>`, `<script>`, `fetch(…, {mode: 'no-cors'})` — has no `Origin` header, so the Origin rule
+  cannot see it. Browsers label it `Sec-Fetch-Site: same-site | cross-site` (the preview origin is
+  same-site: same host, other port) with a mode other than `navigate` → **403**, before any route runs.
+  Navigations (links, frames, the address bar) and clients without Fetch Metadata (curl, the python client,
+  tests) pass; a CORS request (Origin present) is left to the Origin rule.
+* Every response carries `Cross-Origin-Resource-Policy: same-origin`: browsers drop no-cors responses of
+  this origin in other origins' pages (also where Fetch Metadata is missing).
 * `jsonBody()` = `express.json({ limit: 10 MB })` → 413 / 400 via the error handler. No CORS headers.
-* `checkUpgrade(req, opts)` applies the Host / Origin rules to WebSocket upgrades.
+* `checkUpgrade(req, opts)` applies the Host / Origin rules to WebSocket upgrades; `checkRequest(req,
+  opts)` the same to any request (the preview listener).
+* The **preview origin** (same host, the preview port) is just another port to these rules: the API and
+  `/ws` answer it with 403 — a generated app cannot read, write, fire no-cors GETs or subscribe. Never add
+  it to `allowOrigins`, never send CORS headers for it. (The preview listener itself only applies the
+  Host / Origin rules: the UI may embed and link its builds.)
 
 ## HTTP API (`http.ts`)
 
 `createApp({ root, store, git, compiles, bridge, info, uiDir, onShutdown, head?, security? })` → Express
 app, used for both transports. Order: security guard → JSON parser → agent presence
-(`x-vibegraph-client: agent` → `bridge.touch()`) → `/api` → `/preview/:id` → UI → JSON 404 → error
-handler. Request validation: names via the store (`assertEntityName`), query parameters must appear once,
+(`x-vibegraph-client: agent` → `bridge.touch()`) → `/api` → `/preview` (302 to the preview origin) →
+no framing (`Content-Security-Policy: frame-ancestors 'self'` + `X-Frame-Options: SAMEORIGIN`: a
+generated app or any page cannot put the UI in a transparent frame — clickjacking) → UI → JSON 404 →
+error handler. Request validation: names via the store (`assertEntityName`), query parameters must appear once,
 bodies must be JSON objects, long-poll seconds are numbers clamped to [0, 3600] (else 400 with a hint).
 
-Responses the spec leaves open (all additive):
+Responses the spec leaves open (all additive; typed in `src/shared/api.ts` and checked with `satisfies`
+in the routes):
 
 | route | response |
 |---|---|
-| `PUT /api/graph`, `PUT /api/node` | the fresh `GraphResponse` / `NodeResponse` + `created`, `changed`; body `{graph}` / `{nodeType}` or `{text}` (text wins) |
-| `DELETE /api/graph`, `DELETE /api/node` | `{ deleted: [files] }`; nothing deleted → 404 |
-| `POST /api/compile/cancel` | `{ compile, cancelled }` — `cancelled: false` when it was not queued / running (then nothing is queued) |
-| `POST /api/agent/message` | `{ event }` |
-| `POST /api/agent/log` | `{ entry }` |
-| `DELETE /api/agent/status/:key` | `{ removed }` — 200 also for an unknown key |
-| `DELETE /api/diagnostics[?compileId=]` | `{ removed: n, diagnostics: remaining }` |
-| `DELETE /api/diagnostics/:id` | `{ removed }` — 200 also for an unknown id (idempotent dismiss) |
-| `GET /api/dialogs` | `{ dialogs: open dialogs }` (extra route) |
-| `POST /api/shutdown` | `{ ok: true }`, then `onShutdown()` once the response is out |
+| route | type | response |
+|---|---|---|
+| `PUT /api/graph`, `PUT /api/node` | `PutGraphResponse` / `PutNodeResponse` | the fresh `GraphResponse` / `NodeResponse` + `created`, `changed`; body `{graph}` / `{nodeType}` or `{text}` (text wins) |
+| `DELETE /api/graph`, `DELETE /api/node` | `DeleteEntityResponse` | `{ deleted: [files] }`; nothing deleted → 404 |
+| `POST /api/compile/cancel` | `CompileCancelResponse` | `{ compile, cancelled }` — `cancelled: false` when it was not queued / running (then nothing is queued) |
+| `DELETE /api/compiles/:id` | `CompileDeleteResponse` | `{ deleted: id, removed: [project-relative folders] }`; 404 unknown, 409 active / latest build / seed in use / previous of an active compile |
+| `POST /api/agent/message` | `AgentMessageResponse` | `{ event }` |
+| `POST /api/agent/log` | `LogResponse` | `{ entry }` |
+| `DELETE /api/agent/status/:key` | `StatusDeleteResponse` | `{ removed }` — 200 also for an unknown key |
+| `DELETE /api/diagnostics[?compileId=]` | `DiagnosticsClearResponse` | `{ removed: n, diagnostics: remaining }` |
+| `DELETE /api/diagnostics/:id` | `DiagnosticDismissResponse` | `{ removed }` — 200 also for an unknown id (idempotent dismiss) |
+| `GET /api/dialogs` | `DialogListResponse` | `{ dialogs: open dialogs }` (extra route) |
+| `POST /api/shutdown` | `ShutdownResponse` | `{ ok: true }`, then `onShutdown()` once the response is out |
 
 Cross-module behaviour:
 
-* **Compile** (`POST /api/compile`): `compiles.request(graph)` → a `compile` event (paths,
-  diagnostics, `previous`, `previewUrl` `/preview/<id>/`, instructions with the absolute URL) → log line.
+* **Compile** (`POST /api/compile`): `compiles.request(graph)` (missing / `null` / `""` → main) → log
+  line → the response (`{compile}`, at once — with `preparingFrom` while the app is being seeded). The
+  `compile` event (paths, diagnostics, `previous`, `seededFrom`, `previewUrl` `/preview/<id>/`,
+  instructions with the absolute URL **on the preview origin** and — seeded — the "pre-seeded, update in
+  place" step) is queued when `ready` settles `ready` (at once when nothing is copied); `withdrawn` →
+  nothing. A `seedError` adds a **`seed-copy-failed`** warning (source `server`, `compileId`, `file` =
+  the app path) to the Problems list *and* to the event's diagnostics, and a log line; the event is then
+  unseeded (the agent copies the template).
   Without a connected agent a warning notification tells the user to start one (`cd <root> && claude`).
-* The **`compile` status** mirrors the oldest active compile after every compile route: running →
-  its progress text (or `Compiling <graph>…`) + progress value; only queued → `Waiting for agent…`; none →
-  removed (also after `failed`).
+* **Delete** (`DELETE /api/compiles/:id`): `compiles.remove(id)` → `{ deleted, removed }`
+  (`CompileDeleteResponse`); the agent diagnostics of that compile are cleared (they pointed into its
+  snapshot), a log line; server.ts turns `'removed'` into a state broadcast.
+* The **`compile` status** mirrors the oldest active compile after every compile route (and when a
+  preparation ends): running → its progress text (or `Compiling <graph>…`) + progress value; else a
+  preparing one → `Preparing <id> from <previous>…`; only queued → `Waiting for agent…`; none → removed
+  (also after `failed`).
 * `compile/done` that changed the record → success notification `Build <id> ready[ — summary]` or error
   notification `Build <id> failed[: summary]` (+ log); idempotent retries notify nothing.
 * **Cancel**: `compiles.cancel(id)`; when it changed, the still-undelivered `compile` event of that id is
-  withdrawn from the queue and a `cancel` event is queued.
+  withdrawn from the queue and a `cancel` event is queued — an agent that had not seen the compile gets
+  only the `cancel`. `compile/start` / `progress` on a cancelled compile → 409 `compile <id> was
+  cancelled` (hint: stop and run `tools/cmd/vibegraph-client wait`).
 * **Diagnostics**: a `port` given by name (`--port content`) gets its index from the graph on disk
   (`-1` when the graph / node / port is unknown).
 * **Long polls** (`agent/wait`, `POST /api/dialogs` with `wait`, `GET /api/dialogs/:id?wait=`): the
   waiter is withdrawn when the response closes before it was written (`res` `'close'` without
   `writableFinished`), `alive()` checks the socket at delivery time, and an event resolved into an
   already-dead connection is `requeue`d.
-* **Previews** `/preview/<id>/…` (`id` = compile id or `latest`): `express.static` on
-  `agents/compiles/build/<id>/` — directories → `index.html`, `/preview/<id>` → redirect to the slash
-  form, dotfiles hidden, `Cache-Control: no-cache`, traversal refused by `send` (→ our 404 page). Invalid
-  id / missing build / missing file → a small HTML 404 page (for `latest`: "press Compile").
+* **Previews**: GET / HEAD `/preview…` → **302** to the same path + query on the preview origin,
+  `Cache-Control: no-cache`; other methods → JSON 404. The target is the preview port of
+  `ProjectInfo.previewBaseUrl` on the **host name the request used** (it passed the Host check): a UI
+  opened as `http://localhost:4747/`, through the Vite proxy or via a LAN address (`--host 0.0.0.0`) is not
+  sent to 127.0.0.1 (unix-socket requests use previewBaseUrl's host). A target equal to the request's own
+  origin (misconfiguration) → 404 page instead of a redirect loop.
 * **UI**: `uiDir` null → the "UI not built — run npm run build" page (200) for every UI path; otherwise
-  static files (`index.html` no-cache) and an SPA fallback to `index.html` for paths **without** a file
-  extension (a missing `/assets/x.js` stays 404). `/api`, `/preview`, `/ws` never fall back.
+  static files (`index.html` no-cache) and an SPA fallback to `index.html` for one-segment paths
+  **without** a file extension (a missing `/assets/x.js` stays 404). **Deep paths** (`/a/b`, `/a/`) →
+  302 to `/` (query kept): the UI has no routes and loads `./assets/…` relative to the page, so a deep
+  path would show a blank page. `/api`, `/preview`, `/ws` never fall back.
 * **Errors**: StoreError → status + `{error, hint}`; parser errors → 400 / 413 / 415; other 4xx
   http-errors keep their status; anything else → 500 (logged).
+
+## Previews — their own origin (`preview.ts`)
+
+A generated app is untrusted code (plus whatever npm packages the agent bundled). Served from the API's
+origin it could call the whole API (save, shutdown, answer dialogs…); a CSP sandbox would break mic,
+camera and storage. So `startServer` runs a **second TCP listener** for previews on the same host:
+
+* **Port**: `--preview-port <n>` / `VIBEGRAPH_PREVIEW_PORT` (exactly that, 0 = ephemeral; busy →
+  StartupError with a `--preview-port` hint; the main port's +1 … +20 retry skips it), else the first free
+  port after the main port (up to +21, then ephemeral); with `--port 0` an ephemeral one. `ProjectInfo.previewBaseUrl` =
+  `http://<host>:<previewPort>/preview/`; instance.json / registry record `previewPort`.
+* **Serves only** `/preview/<id>/…` (compile ids + `latest`) and an HTML index of the builds at `/` and
+  `/preview/` (links, graph, finish time, summary — escaped; a link back to the UI). Everything else →
+  404 page; methods other than GET / HEAD → 405 (`Allow: GET, HEAD`); no WebSocket. Same Host / Origin
+  checks as the API (`checkRequest`); `X-Content-Type-Options: nosniff`, `Cache-Control: no-cache`.
+  404 pages are never dead ends: "Nothing built yet" (with a link to the UI), an unknown build, or a file
+  that is not part of the build — each links to the build's start page / the latest build, all builds and
+  vibegraph.
+* **`/preview/latest/` never 404s during the `build/latest` swap**: it serves `build/<id>/` of
+  `compiles.latestBuild()` directly; the `build/latest` folder (still maintained for agents / users) is
+  only the fallback when there is no succeeded record or its folder is gone. The header
+  `X-Vibegraph-Build` names what was served (`<id>` or `latest`).
+* Static serving: `express.static` — directories → `index.html`, `/preview/<id>` → `/preview/<id>/`,
+  dotfiles hidden, traversal refused by `send` (→ our 404 page).
+* Records keep `previewUrl: "/preview/<id>/"` (a path): clients resolve it against `previewBaseUrl`
+  (`new URL(record.previewUrl, project.previewBaseUrl)`). Old links on the API origin get a 302.
+* Hosting builds on one shared preview origin means builds can read each other's storage — fine, they
+  are all the user's apps; what matters is that none of them can reach the API.
 
 ## WebSocket (`ws.ts`)
 
@@ -390,26 +576,29 @@ Clients that do not answer a ping before the next heartbeat are terminated. Clie
 
 ## Composition and shutdown (`server.ts`)
 
-`startServer(opts)` → `RunningServer { root, url, socket, info(), initialized, uiDir, bridge, store,
-compiles, closed, close() }`. Errors: `AlreadyRunningError { root, url, pid }` (CLI exit 3),
-`StartupError { message, hint }` (git missing, root is a file, port busy / not allowed / bad host; CLI exit 1).
+`startServer(opts)` → `RunningServer { root, url, previewBaseUrl, socket, polling, info(), initialized,
+uiDir, bridge, store, compiles, closed, close() }` (`polling`: why the watcher polls, or null). Errors:
+`AlreadyRunningError { root, url, pid }` (CLI exit 3), `StartupError { message, hint }` (git missing,
+root is a file, port / preview port busy / not allowed / bad host; CLI exit 1).
 
 * **Start lock**: `<tmpdir>/vibegraph-<sha1(root)[0:12]>.starting.lock` (exclusive create, holds the pid;
   a dead holder's lock or one older than 20 s is broken) serializes init + detection + listen, so two
   simultaneous starts of one project yield exactly one server and one `AlreadyRunningError`. It lives in
   the temp dir so an initial commit can never pick it up.
 * **Ports**: `port` (default 4747), then +1 … +20 on `EADDRINUSE` unless `explicitPort` (CLI `--port` /
-  `VIBEGRAPH_PORT`) or port 0. URL host: 0.0.0.0 → 127.0.0.1, :: → [::1], IPv6 literals bracketed.
+  `VIBEGRAPH_PORT`) or port 0. URL host: 0.0.0.0 → 127.0.0.1, :: → [::1], IPv6 literals bracketed. Then
+  the preview listener (see "Previews").
 * **Unix socket**: `chooseSocketPath(root)`; a socket file that answers belongs to someone else → TCP only;
   a stale one is removed; any listen failure (e.g. a folder in the way) → TCP only (`socket: null`); the
   socket is `chmod 0600`. Not on Windows. `socket: false` disables it.
 * **instance.json + registry** are written after listening and after the watcher is ready (bounded
   10 s). A failure after listening tears everything down again.
 * **close()** (idempotent; `POST /api/shutdown` calls it too; `closed` resolves afterwards):
-  `bridge.shutdown()` (blocked waits answer `shutdown`) → watcher + WebSocket hub closed → both HTTP
-  servers closed (idle connections at once, busy ones forced after 1.5 s) → instance.json + socket
-  removed (only when instance.json is still ours: same pid **and** url) → registry entry removed. Well
-  under the 3 s budget. Nothing is left that keeps the process alive: every timer is cleared or unref'd
+  `bridge.shutdown()` (blocked waits answer `shutdown`) → watcher + WebSocket hub closed and running seed
+  copies stopped (`compiles.close()`: only in-flight file operations are awaited) → all three HTTP
+  servers (TCP, preview, unix socket) closed (idle connections at once, busy ones forced after 1.5 s) →
+  instance.json + socket removed (only when instance.json is still ours: same pid **and** url) → registry
+  entry removed. Well under the 3 s budget. Nothing is left that keeps the process alive: every timer is cleared or unref'd
   (the bounded wait for the watcher uses `withTimeout`, not a `Promise.race` with a sleep — that one kept
   a closed server's process alive for 10 s; `server.test.ts` checks a child process exits on its own
   right after `close()`).
@@ -426,20 +615,24 @@ imports it and calls `run()`.
 
 | command | output | exit |
 |---|---|---|
-| `vibegraph [path]` | the four spec lines (`vibegraph 0.1.0 — project "<name>" at <root>` / `vibegraph: listening on <url>` / `vibegraph: agent socket <path>` (or "unavailable") / `Start your agent:  cd <root> && claude …` — root shell-quoted), then optional lines (initialized, UI not built); runs until SIGINT / SIGTERM / SIGHUP (Windows: SIGBREAK) or `POST /api/shutdown` (signal policy below) | 0 / 1 / 3 |
+| `vibegraph [path]` | the four spec lines (`vibegraph 0.1.0 — project "<name>" at <root>` / `vibegraph: listening on <url>` / `vibegraph: agent socket <path>` (or "unavailable") / `Start your agent:  cd <root> && claude …` — root shell-quoted), then `vibegraph: previews on <previewBaseUrl>`, then optional lines (`watching files by polling (<why>)`, initialized, UI not built); runs until SIGINT / SIGTERM / SIGHUP (Windows: SIGBREAK) or `POST /api/shutdown` (signal policy below) | 0 / 1 / 3 |
 | `vibegraph init [path] [--name] [--description]` | what was created, the commit, `Start it with:  vibegraph <root>` | 0 / 1 |
 | `vibegraph list [--json]` | `<url>  pid <pid>  <root>` per live instance (dead entries pruned) | 0 |
 | `vibegraph stop [path]` | `POST /api/shutdown`, waits ≤ 5 s for the process / instance.json to go | 0 / 1 (not running) |
 
-Options: `--port`, `--host`, `--open` / `--no-open` (default: stdout is a TTY), `--name`,
-`--description`, `--ui-dir`, `--allow-origin` (repeatable), `--json`, `-v/--version`, `-h/--help`.
-`VIBEGRAPH_PORT` counts as an explicit port. `vibegraph init` / `list` / `stop` are subcommands only as
-the first word — a folder with such a name is `./init`. A bare `vibegraph help` / `vibegraph version`
+Options: `--port`, `--preview-port`, `--host`, `--open` / `--no-open` (default: stdout is a TTY),
+`--poll` / `--no-poll`, `--name`, `--description`, `--ui-dir`, `--allow-origin` (repeatable), `--json`,
+`-v/--version`, `-h/--help`. Environment: `VIBEGRAPH_HOME`, `VIBEGRAPH_PORT` (counts as an explicit
+port), `VIBEGRAPH_PREVIEW_PORT`, `VIBEGRAPH_POLL` (`1/true/yes/on` or `0/false/no/off`; the flags win),
+`VIBEGRAPH_UI_DIR`. A preview port equal to the main port is a usage error. `vibegraph init` / `list` /
+`stop` are subcommands only as the first word — a folder with such a name is `./init`. A bare `vibegraph help` / `vibegraph version`
 prints the help / version (instead of creating and starting a project folder called `help`; use
 `./help` for that). Already running → the spec message on stderr (and the browser opens the running
 instance when `--open` applies).
 
-**Signals** (`createSignalHandler`): the first SIGINT / SIGTERM / SIGHUP stops gracefully; further
+**Signals** (`createSignalHandler`): the handlers are installed **before** the first line is printed, so a
+signal sent in reply to `listening on` always stops gracefully (before, a signal landing in that gap under
+load hit the default action and killed the server without cleanup). The first SIGINT / SIGTERM / SIGHUP stops gracefully; further
 signals within `DUPLICATE_SIGNAL_MS` (1 s) are ignored; a later one forces exit 1. One Ctrl+C often
 arrives twice: the terminal signals the whole process group **and** a parent such as npm or
 `scripts/dev.mjs` forwards it. Without the window, `npm run dev` + Ctrl+C force-exited the server and left
@@ -468,17 +661,20 @@ with `^`.
   hint.
 * `node scripts/dev.mjs [project] [--port N] [--ui-port 5173]`: server from source on `project`
   (default `./.dev-project`) with `--no-open --allow-origin http://localhost:<ui-port>`, then the Vite dev
-  server with `VIBEGRAPH_BACKEND` = the printed URL (vite.config.ts proxies `/api`, `/preview`, `/ws`).
+  server with `VIBEGRAPH_BACKEND` = the printed URL (vite.config.ts proxies `/api`, `/preview`, `/ws`;
+  `/preview` answers with the 302 to the preview origin, and the UI loads previews from
+  `previewBaseUrl` directly anyway).
   Ctrl+C stops both (the server ignores the duplicate signal it gets from the process group plus the
   forwarded SIGTERM — see "Signals"); either one exiting stops the other.
 
 ## Tests
 
 ```bash
-npx vitest run src/server        # ≈ 690 tests, ≈ 25 s (real temp dirs, git, chokidar, servers, processes)
+npx vitest run src/server        # ≈ 810 tests, ≈ 25 s (real temp dirs, git, chokidar, servers, processes)
 npx vitest run client            # python client ↔ real server (client.integration.test.ts + client/tests)
 npx tsc --noEmit -p tsconfig.json --noUnusedLocals --noUnusedParameters 2>&1 | grep src/server   # empty
 ```
 
-End-to-end: `e2e/README.md`. The Playwright harness helpers (`e2e/project.ts`) are unit-tested here in
-`e2e-project.test.ts` — vitest does not collect from `e2e/` (Playwright would pick up a `*.test.ts` there).
+End-to-end: `e2e/README.md` (`e2e/server-preview.spec.ts` proves the preview origin in a real browser).
+The Playwright harness helpers (`e2e/project.ts`) are unit-tested here in `e2e-project.test.ts` — vitest
+does not collect from `e2e/` (Playwright would pick up a `*.test.ts` there).

@@ -1,0 +1,149 @@
+/**
+ * Agent panel (spec §7.5) against the real server and the project's python client: presence, statuses,
+ * the timeline, the message composer (→ a `message` event for the waiting agent) and questions
+ * postponed with "Later".
+ */
+import type { Page } from '@playwright/test';
+import { expect, test } from './fixtures';
+
+async function showPanel(page: Page, id: string) {
+  await page.evaluate((panel) => (window as unknown as { __vibegraph: { workbench: { showPanel(id: string): void } } }).__vibegraph.workbench.showPanel(panel), id);
+}
+
+test('a message typed in the Agent panel reaches the waiting agent', async ({ page, vg }) => {
+  await page.goto(vg.url);
+  await showPanel(page, 'agent');
+  const agent = page.locator('[data-tour="agent"]');
+  await expect(agent.getByTestId('agent-presence')).toContainText('No agent connected');
+  await expect(agent.getByTestId('agent-connect-card')).toBeVisible();
+
+  const box = agent.getByRole('textbox', { name: 'Message to the agent' });
+  await box.fill('Make the button glow ✨');
+  await box.press('Enter');
+  await expect(box).toHaveValue('');
+
+  // the message waits in the queue until an agent asks for work
+  await expect(agent.getByTestId('agent-pending')).toContainText('1 request waiting for the agent');
+  const got = await vg.client(['wait', '--timeout', '5']);
+  expect(got.code, got.stderr).toBe(0);
+  expect(got.json).toMatchObject({ type: 'message', text: 'Make the button glow ✨' });
+  await expect(agent.getByRole('log', { name: 'Agent timeline' }).getByTestId('timeline-user')).toContainText('Make the button glow ✨');
+  await expect(agent.getByTestId('agent-pending')).toHaveCount(0);
+});
+
+test('Shift+Enter makes a new line and quick prompts fill the box', async ({ page, vg }) => {
+  await page.goto(vg.url);
+  await showPanel(page, 'agent');
+  const agent = page.locator('[data-tour="agent"]');
+  const box = agent.getByRole('textbox', { name: 'Message to the agent' });
+  await agent.getByRole('button', { name: 'Explain this graph' }).click();
+  await expect(box).toHaveValue(/Explain what the graph `main` does/);
+  await box.press('End');
+  await box.press('Shift+Enter');
+  await box.pressSequentially('Keep it short.');
+  await expect(box).toHaveValue(/in plain language\.\nKeep it short\.$/);
+  await box.press('Enter');
+  const got = await vg.client(['wait', '--timeout', '5']);
+  expect(got.json.type).toBe('message');
+  expect(got.json.text).toMatch(/\nKeep it short\.$/);
+});
+
+test('an unsent draft survives a page reload', async ({ page, vg }) => {
+  await page.goto(vg.url);
+  await showPanel(page, 'agent');
+  const box = page.locator('[data-tour="agent"]').getByRole('textbox', { name: 'Message to the agent' });
+  await box.fill('Half a thought about the glow…');
+  await page.reload();
+  await showPanel(page, 'agent');
+  await expect(page.locator('[data-tour="agent"]').getByRole('textbox', { name: 'Message to the agent' })).toHaveValue('Half a thought about the glow…');
+});
+
+test('presence, statuses and notifications from the client show in the panel', async ({ page, vg }) => {
+  await page.goto(vg.url);
+  await showPanel(page, 'agent');
+  const agent = page.locator('[data-tour="agent"]');
+
+  expect((await vg.client(['hello', '--name', 'Fake agent'])).code).toBe(0);
+  await expect(agent.getByTestId('agent-presence')).toContainText('Fake agent');
+  await expect(agent.getByTestId('agent-connect-card')).toHaveCount(0);
+
+  expect((await vg.client(['status', 'plan', 'Planning the modules', '--progress', '0.25'])).code).toBe(0);
+  const status = agent.getByTestId('agent-status-plan');
+  await expect(status).toContainText('Planning the modules');
+  await expect(status).toContainText('25%');
+  expect((await vg.client(['status', 'plan', 'Plan ready', '--state', 'done'])).code).toBe(0);
+  await expect(status).toHaveAttribute('data-state', 'done');
+  expect((await vg.client(['status', 'plan', '--clear'])).code).toBe(0);
+  await expect(status).toHaveCount(0);
+
+  expect((await vg.client(['notify', 'All wired up', '--level', 'success', '--title', 'Done'])).code).toBe(0);
+  expect((await vg.client(['log', 'Reading the graph…'])).code).toBe(0);
+  const timeline = agent.getByRole('log', { name: 'Agent timeline' });
+  await expect(timeline.getByTestId('timeline-notification').filter({ hasText: 'All wired up' })).toBeVisible();
+  await expect(timeline.getByTestId('timeline-agent').filter({ hasText: 'Reading the graph…' })).toBeVisible();
+
+  // blocked in wait → "ready"
+  const waiting = vg.client(['wait', '--timeout', '6'], { timeoutMs: 30_000 });
+  await expect(agent.getByTestId('agent-presence')).toHaveAttribute('data-presence', 'waiting');
+  await expect(agent.getByTestId('agent-presence')).toContainText('Fake agent is ready');
+  await waiting;
+});
+
+test('client commands before hello do not show an agent; hello → working, wait → ready (§6.4)', async ({ page, vg }) => {
+  await page.goto(vg.url);
+  const welcome = page.locator('[data-tour="welcome"]');
+  await expect(welcome.getByTestId('agent-connect-card')).toBeVisible();
+
+  // the artist tries the client in a terminal: ping, graphs, a log line — none of that is an agent
+  for (const args of [['ping'], ['graphs'], ['log', 'just trying the client']]) {
+    const res = await vg.client(args);
+    expect(res.code, `${args.join(' ')}: ${res.stderr}`).toBe(0);
+  }
+  await showPanel(page, 'agent');
+  const agent = page.locator('[data-tour="agent"]');
+  // the log line arrived through a state broadcast, so the presence shown is the server's current one
+  await expect(agent.getByRole('log', { name: 'Agent timeline' })).toContainText('just trying the client');
+  await expect(agent.getByTestId('agent-presence')).toHaveAttribute('data-presence', 'none');
+  await expect(agent.getByTestId('agent-presence')).toContainText('No agent connected');
+  await expect(agent.getByTestId('agent-presence')).not.toContainText('working');
+  await showPanel(page, 'welcome');
+  await expect(welcome.getByTestId('agent-connect-card')).toBeVisible();
+  await expect(welcome.getByTestId('welcome-agent')).toHaveCount(0);
+
+  // a real agent says hello → working; its requests queue
+  expect((await vg.client(['hello', '--name', 'Claude'])).code).toBe(0);
+  await expect(welcome.getByTestId('welcome-agent')).toContainText('Claude is working');
+  await expect(welcome.getByTestId('welcome-agent')).toContainText('Your requests wait in its queue.');
+  await expect(welcome.getByTestId('agent-connect-card')).toHaveCount(0);
+
+  // blocked in wait → ready
+  const waiting = vg.client(['wait', '--timeout', '6'], { timeoutMs: 30_000 });
+  await expect(welcome.getByTestId('welcome-agent')).toContainText('Claude is ready');
+  await showPanel(page, 'agent');
+  await expect(agent.getByTestId('agent-presence')).toHaveAttribute('data-presence', 'waiting');
+  await waiting;
+});
+
+test('a question postponed with Later is listed and can be answered from the Agent panel', async ({ page, vg }) => {
+  await page.goto(vg.url);
+  await showPanel(page, 'agent');
+  const agent = page.locator('[data-tour="agent"]');
+  const res = await vg.client(['dialog', '--title', 'Which glow color?', '--markdown', 'Pick one', '--action', 'Blue', '--action', 'Pink', '--no-wait']);
+  expect(res.code, res.stderr).toBe(0);
+  const dialogId: string = res.json.dialog.id;
+
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Which glow color?');
+  await dialog.getByRole('button', { name: /Later/ }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const questions = agent.getByRole('list', { name: 'Open questions' });
+  await questions.getByRole('button', { name: 'Answer: Which glow color?' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Which glow color?');
+  await page.getByRole('dialog').getByRole('button', { name: 'Pink' }).click();
+  await expect(questions).toHaveCount(0);
+
+  await expect(agent.getByRole('log', { name: 'Agent timeline' }).getByTestId('timeline-dialog')).toContainText('You answered Pink');
+  const answered = await vg.client(['dialog-wait', dialogId, '--timeout', '1']);
+  expect(answered.json.dialog).toMatchObject({ state: 'answered', answer: { action: 'Pink' } });
+});

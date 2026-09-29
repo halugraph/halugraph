@@ -9,6 +9,8 @@ interface Harness {
   port: number;
   hub: WsHub;
   builds: () => number;
+  /** When the hub built each state (once per broadcast, on the server side). */
+  stateTimes: number[];
   close(): Promise<void>;
 }
 
@@ -21,9 +23,11 @@ async function setup(extra: Partial<WsHubOptions> = {}): Promise<Harness> {
   const server = http.createServer((_req, res) => res.end('plain http'));
   let port = 0;
   let builds = 0;
+  const stateTimes: number[] = [];
   const hub = attachWebSocket(server, {
     getState: () => {
       builds++;
+      stateTimes.push(Date.now());
       return { pendingEvents: builds } as ServerState;
     },
     security: { host: '127.0.0.1', port: () => port },
@@ -36,6 +40,7 @@ async function setup(extra: Partial<WsHubOptions> = {}): Promise<Harness> {
     port,
     hub,
     builds: () => builds,
+    stateTimes,
     async close() {
       await hub.close();
       server.closeAllConnections();
@@ -111,9 +116,14 @@ describe('attachWebSocket', () => {
     }
     await sleep(100);
     const states = c.messages.slice(1).filter((m) => m.type === 'state');
-    expect(states.length).toBeGreaterThanOrEqual(3);
+    // throttled, not starved: several broadcasts during the 300 ms burst, never more than one per 50 ms
+    expect(states.length).toBeGreaterThanOrEqual(2);
     expect(states.length).toBeLessThanOrEqual(8);
-    for (let i = 1; i < states.length; i++) expect(states[i].at - states[i - 1].at).toBeGreaterThanOrEqual(40);
+    // gaps measured where the throttle works (when the server built each state): receive times bunch up
+    // on a loaded machine, send times cannot get closer than the throttle (late timers only widen them)
+    const sent = h.stateTimes.slice(1);
+    expect(sent).toHaveLength(states.length);
+    for (let i = 1; i < sent.length; i++) expect(sent[i] - sent[i - 1], `gap ${i}`).toBeGreaterThanOrEqual(45);
     const last = states[states.length - 1] as { state: ServerState };
     expect(last.state.pendingEvents).toBe(h.builds());
   });

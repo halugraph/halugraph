@@ -2,8 +2,9 @@
  * CLI (spec §5.1). Parsing, --help / --version and `init` run in-process through main(); the server
  * commands run as real processes (`node --import tsx src/server/cli.ts …`) so signals, exit codes and
  * printed lines are the real thing. Parallel-safe: temp projects, temp VIBEGRAPH_HOME, --port 0.
+ * Every process goes through spawnNodeWatched (testSpawn.ts): a server never outlives a killed runner.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
@@ -13,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { VIBEGRAPH_VERSION } from '../shared/version';
 import { createSignalHandler, main, parseCli } from './cli';
 import { instanceFile, readInstance, registryFile } from './instance';
+import { spawnNodeWatched } from './testSpawn';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = path.join(REPO, 'src', 'server', 'cli.ts');
@@ -39,7 +41,7 @@ beforeAll(async () => {
     HOME: home,
     GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()),
   };
-  for (const k of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_DIR', 'GIT_WORK_TREE', 'VIBEGRAPH_PORT', 'VIBEGRAPH_UI_DIR', 'BROWSER']) delete env[k];
+  for (const k of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_DIR', 'GIT_WORK_TREE', 'VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_UI_DIR', 'BROWSER']) delete env[k];
   Object.assign(process.env, { VIBEGRAPH_HOME: env.VIBEGRAPH_HOME, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: env.GIT_CEILING_DIRECTORIES });
 });
 afterAll(async () => {
@@ -63,7 +65,7 @@ interface Proc {
 }
 
 function cli(args: string[], extraEnv: NodeJS.ProcessEnv = {}): Proc {
-  const child = spawn(process.execPath, ['--import', 'tsx', CLI, ...args], { cwd: REPO, env: { ...env, ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawnNodeWatched(['--import', 'tsx', CLI, ...args], { cwd: REPO, env: { ...env, ...extraEnv } });
   children.push(child);
   let all = '';
   let out = '';
@@ -110,6 +112,32 @@ describe('parseCli', () => {
     expect(parseCli(['--port', '0'], {})).toMatchObject({ port: 0 });
     for (const bad of ['abc', '-1', '65536', '1.5', '']) expect(() => parseCli(['--port', bad], {}), bad).toThrow(/port/);
     expect(() => parseCli([], { VIBEGRAPH_PORT: 'x' })).toThrow(/VIBEGRAPH_PORT/);
+  });
+
+  it('preview port: none by default; --preview-port / VIBEGRAPH_PREVIEW_PORT (flag wins), 0, invalid, equal to --port', () => {
+    expect(parseCli([], {}).previewPort).toBeUndefined();
+    expect(parseCli(['--preview-port', '5000'], {}).previewPort).toBe(5000);
+    expect(parseCli([], { VIBEGRAPH_PREVIEW_PORT: '5001' }).previewPort).toBe(5001);
+    expect(parseCli(['--preview-port', '5002'], { VIBEGRAPH_PREVIEW_PORT: '5001' }).previewPort).toBe(5002);
+    expect(parseCli(['--preview-port', '0'], {}).previewPort).toBe(0);
+    expect(parseCli(['--port', '0', '--preview-port', '0'], {}).previewPort).toBe(0);
+    expect(parseCli([], { VIBEGRAPH_PREVIEW_PORT: '' }).previewPort).toBeUndefined();
+    for (const bad of ['abc', '-1', '65536', '1.5', '']) expect(() => parseCli(['--preview-port', bad], {}), bad).toThrow(/--preview-port/);
+    expect(() => parseCli([], { VIBEGRAPH_PREVIEW_PORT: 'x' })).toThrow(/VIBEGRAPH_PREVIEW_PORT/);
+    expect(() => parseCli(['--port', '5000', '--preview-port', '5000'], {})).toThrow(/differ/);
+    expect(() => parseCli(['--preview-port', '4747'], {})).toThrow(/differ/); // the default main port
+  });
+
+  it('polling: auto by default; --poll / --no-poll / VIBEGRAPH_POLL (flag wins), invalid values', () => {
+    expect(parseCli([], {}).poll).toBeUndefined();
+    expect(parseCli(['--poll'], {}).poll).toBe(true);
+    expect(parseCli(['--no-poll'], {}).poll).toBe(false);
+    for (const on of ['1', 'true', 'TRUE', 'yes', 'on']) expect(parseCli([], { VIBEGRAPH_POLL: on }).poll, on).toBe(true);
+    for (const off of ['0', 'false', 'no', 'off']) expect(parseCli([], { VIBEGRAPH_POLL: off }).poll, off).toBe(false);
+    expect(parseCli([], { VIBEGRAPH_POLL: '' }).poll).toBeUndefined();
+    expect(parseCli(['--no-poll'], { VIBEGRAPH_POLL: '1' }).poll).toBe(false);
+    expect(parseCli(['--poll'], { VIBEGRAPH_POLL: '0' }).poll).toBe(true);
+    expect(() => parseCli([], { VIBEGRAPH_POLL: 'maybe' })).toThrow(/VIBEGRAPH_POLL/);
   });
 
   it('--open / --no-open / TTY default', () => {
@@ -183,7 +211,9 @@ describe('main (in-process)', () => {
     const h = capture();
     expect(await main(['--help'], h.io)).toBe(0);
     const help = h.out.join('\n');
-    for (const word of ['init', 'list', 'stop', '--port', '--host', '--no-open', '--ui-dir', 'VIBEGRAPH_HOME', 'VIBEGRAPH_PORT', 'VIBEGRAPH_UI_DIR']) expect(help).toContain(word);
+    for (const word of ['init', 'list', 'stop', '--port', '--preview-port', '--poll', '--host', '--no-open', '--ui-dir', 'VIBEGRAPH_HOME', 'VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_UI_DIR']) {
+      expect(help).toContain(word);
+    }
   });
 
   it('usage errors exit 1 with a hint on stderr', async () => {
@@ -216,6 +246,35 @@ describe('main (in-process)', () => {
     expect(c.err.join('\n')).toMatch(/not a folder/);
   });
 
+  it('start: the signal handlers are in place before "listening on" is printed (a Ctrl+C right after it stops gracefully)', async () => {
+    // "listening on" is the readiness line (the e2e harness, scripts, tests wait for it); a signal sent in
+    // reply to it used to find no handler yet under load, and the default action killed the process
+    // without cleanup (instance.json and the registry entry left behind)
+    const root = path.join(await tmp('vg-cli-sig-'), 'p');
+    const counts = () => [process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')];
+    const before = counts();
+    let atListening: number[] | null = null;
+    let url = '';
+    const io = {
+      out: (line: string) => {
+        const m = /listening on (\S+)/.exec(line);
+        if (m) {
+          url = m[1].endsWith('/') ? m[1] : `${m[1]}/`;
+          atListening = counts();
+        }
+      },
+      err: () => undefined,
+      isTTY: false,
+    };
+    const done = main([root, '--port', '0', '--no-open'], io);
+    await waitFor(() => url !== '', 25_000, 'listening on');
+    const res = await fetch(`${url}api/shutdown`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    expect(res.status).toBe(200);
+    expect(await done).toBe(0);
+    expect(atListening).toEqual([before[0] + 1, before[1] + 1]);
+    expect(counts()).toEqual(before); // and removed again once stopped
+  }, 30_000);
+
   it('list with nothing running; stop when not running → 1', async () => {
     const c = capture();
     expect(await main(['list'], c.io)).toBe(0);
@@ -240,11 +299,33 @@ describe('vibegraph as a process', () => {
     expect(lines[1]).toMatch(/^vibegraph: listening on http:\/\/127\.0\.0\.1:\d+\/$/);
     expect(lines[2]).toBe(`vibegraph: agent socket ${root}/util/vibegraph.sock`);
     expect(lines[3]).toBe(`Start your agent:  cd '${root}' && claude   then say: "Read AGENTS.md and strictly follow it."`);
+    await waitFor(() => /previews on/.test(p.stdout()), 5000, 'the previews line');
+    const previewLine = p.stdout().split('\n')[4];
+    expect(previewLine).toMatch(/^vibegraph: previews on http:\/\/127\.0\.0\.1:\d+\/preview\/$/);
+    const previewBaseUrl = previewLine.replace('vibegraph: previews on ', '');
+    expect(new URL(previewBaseUrl).port).not.toBe(new URL(url).port);
+    expect(p.stdout()).not.toMatch(/polling/); // a local temp folder: native file events
     const info = await (await fetch(`${url}api/project`)).json();
     expect(info.root).toBe(root);
+    expect(info.previewBaseUrl).toBe(previewBaseUrl);
+    expect((await readInstance(root))?.previewPort).toBe(Number(new URL(previewBaseUrl).port));
+    const index = await fetch(previewBaseUrl);
+    expect(index.status).toBe(200);
+    expect(await index.text()).toContain('Nothing has been built yet');
     expect((await readInstance(root))?.url).toBe(url);
     p.child.kill('SIGTERM');
     expect(await p.exit).toBe(0);
+    expect(fs.existsSync(instanceFile(root))).toBe(false);
+  });
+
+  it('a server started by these tests stops gracefully when the test runner is gone (its stdin pipe ends)', async () => {
+    const root = path.join(await tmp('vg-cli-orphan-'), 'orphan');
+    const p = cli([root, '--port', '0', '--no-open']);
+    await started(p);
+    expect(fs.existsSync(instanceFile(root))).toBe(true);
+    p.child.stdin!.end(); // what the OS does when a killed runner's end of the pipe closes
+    expect(await p.exit).toBe(0);
+    expect(p.output()).toMatch(/vibegraph: stopped/);
     expect(fs.existsSync(instanceFile(root))).toBe(false);
   });
 
@@ -274,6 +355,27 @@ describe('vibegraph as a process', () => {
     expect(fs.existsSync(instanceFile(root))).toBe(false);
   });
 
+  it('--poll / VIBEGRAPH_POLL=1 print that the watcher polls; --preview-port is used', async () => {
+    const probe = net.createServer();
+    await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
+    const free = (probe.address() as net.AddressInfo).port;
+    await new Promise((r) => probe.close(r));
+    const root = path.join(await tmp('vg-cli-poll-'), 'p');
+    const p = cli([root, '--port', '0', '--no-open', '--poll', '--preview-port', String(free)]);
+    await started(p);
+    await waitFor(() => /polling/.test(p.stdout()), 5000, 'the polling line');
+    expect(p.stdout()).toContain(`vibegraph: previews on http://127.0.0.1:${free}/preview/`);
+    expect(p.stdout()).toContain('vibegraph: watching files by polling (forced by --poll / VIBEGRAPH_POLL)');
+    p.child.kill('SIGTERM');
+    expect(await p.exit).toBe(0);
+
+    const viaEnv = cli([path.join(await tmp('vg-cli-poll-env-'), 'p'), '--port', '0', '--no-open'], { VIBEGRAPH_POLL: '1' });
+    await started(viaEnv);
+    await waitFor(() => /polling/.test(viaEnv.stdout()), 5000, 'the polling line');
+    viaEnv.child.kill('SIGTERM');
+    expect(await viaEnv.exit).toBe(0);
+  });
+
   it('SIGINT (Ctrl+C) stops gracefully with exit 0', async () => {
     const root = path.join(await tmp('vg-cli-int-'), 'p');
     const p = cli([root, '--port', '0', '--no-open']);
@@ -301,7 +403,7 @@ describe('vibegraph as a process', () => {
   it('bare "help" prints the usage and creates no folder', async () => {
     const cwd = await tmp('vg-cli-help-');
     const tsx = pathToFileURL(path.join(REPO, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href; // cwd is outside the repo
-    const child = spawn(process.execPath, ['--import', tsx, CLI, 'help'], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawnNodeWatched(['--import', tsx, CLI, 'help'], { cwd, env });
     children.push(child);
     let out = '';
     child.stdout!.setEncoding('utf8').on('data', (d: string) => (out += d));
@@ -331,6 +433,19 @@ describe('vibegraph as a process', () => {
       expect(p.output()).toMatch(/--port/);
     } finally {
       await new Promise((r) => blocker.close(r));
+    }
+    const busyPreview = net.createServer();
+    await new Promise<void>((r) => busyPreview.listen(0, '127.0.0.1', r));
+    const taken = (busyPreview.address() as net.AddressInfo).port;
+    try {
+      const root = path.join(await tmp('vg-cli-busy-prev-'), 'p');
+      const p = cli([root, '--port', '0', '--preview-port', String(taken), '--no-open']);
+      expect(await p.exit).toBe(1);
+      expect(p.output()).toContain(`preview port ${taken}`);
+      expect(p.output()).toMatch(/--preview-port/);
+      expect(fs.existsSync(instanceFile(root))).toBe(false);
+    } finally {
+      await new Promise((r) => busyPreview.close(r));
     }
     const file = path.join(await tmp('vg-cli-file-'), 'f');
     await fsp.writeFile(file, 'x');

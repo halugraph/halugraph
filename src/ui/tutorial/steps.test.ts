@@ -1,0 +1,178 @@
+import type { GraphState } from '../state/store';
+import { makeCompile, makeGraph, makeNode, makeServerState } from '../test/fixtures';
+import { NO_EVENTS, PROGRESS_DISMISSED, PROGRESS_DONE, isSatisfied, parseProgress, requiresAction, type StoreView } from './engine';
+import { shellQuote as sharedShellQuote } from '../components/CopyButton';
+import { AGENT_PROMPT, TUTORIAL_STEPS, agentCommand, shellQuote, stepIndex } from './steps';
+import { resolveTargets } from './targets';
+import { graphState } from './testing';
+
+const ctx = { graph: 'tutorial' };
+
+function view(nodes = [makeNode('app', 'output')], patch: Partial<StoreView> = {}): StoreView {
+  const graphs: Record<string, GraphState> = { tutorial: graphState('tutorial', makeGraph(nodes)) };
+  return { graphs, selection: { graph: null, nodes: [], edges: [] }, server: makeServerState(), ...patch };
+}
+
+const step = (id: string) => TUTORIAL_STEPS[stepIndex(id)];
+
+describe('the tutorial steps (spec §7.8)', () => {
+  it('are the 13 steps of the spec, in order, with unique ids', () => {
+    expect(TUTORIAL_STEPS.map((s) => s.id)).toEqual([
+      'welcome',
+      'explorer',
+      'add-button',
+      'add-label',
+      'wire-click',
+      'label-action',
+      'wire-app',
+      'rewire-tip',
+      'save',
+      'agent',
+      'compile',
+      'watch',
+      'finish',
+    ]);
+    expect(new Set(TUTORIAL_STEPS.map((s) => s.id)).size).toBe(13);
+    expect(stepIndex('nope')).toBe(-1);
+  });
+
+  it('no step id collides with the reserved progress values (a reload on it would count as finished)', () => {
+    for (const s of TUTORIAL_STEPS) {
+      expect(parseProgress(s.id), s.id).toEqual({ kind: 'step', id: s.id });
+      expect(s.id).toBe(s.id.trim());
+    }
+    expect([PROGRESS_DONE, PROGRESS_DISMISSED]).toEqual(['done', 'dismissed']);
+  });
+
+  it('the canvas steps keep the nodes clear of the card', () => {
+    for (const id of ['add-button', 'add-label', 'wire-click', 'label-action', 'wire-app', 'rewire-tip']) expect(step(id).keepClear, id).toBeTypeOf('function');
+  });
+
+  it('writing the action does not jump ahead while the user is still typing, and the field is scrolled into view', () => {
+    expect(step('label-action').holdWhileTyping).toBe(true);
+    expect(step('label-action').revealTarget).toBe(true);
+    expect(step('label-action').doneText).toMatch(/Next/);
+    for (const s of TUTORIAL_STEPS.filter((x) => x.id !== 'label-action')) expect(s.holdWhileTyping, s.id).toBeFalsy();
+  });
+
+  it('every step has a title and a non-empty body', () => {
+    for (const s of TUTORIAL_STEPS) {
+      expect(s.title.trim(), s.id).not.toBe('');
+      const body = typeof s.body === 'function' ? s.body(view(), ctx) : s.body;
+      expect(body.trim(), s.id).not.toBe('');
+    }
+  });
+
+  it('the graph steps block Next, can be done for the user and rewind on resume', () => {
+    for (const id of ['add-button', 'add-label', 'wire-click', 'label-action', 'wire-app']) {
+      expect(requiresAction(step(id)), id).toBe(true);
+      expect(step(id).doIt, id).toBeTypeOf('function');
+      expect(step(id).rewindOnResume, id).toBe(true);
+    }
+  });
+
+  it('the info steps never block', () => {
+    for (const id of ['welcome', 'explorer', 'rewire-tip', 'agent', 'watch', 'finish']) expect(requiresAction(step(id)), id).toBe(false);
+  });
+
+  it('save and compile wait for their UI events', () => {
+    expect(isSatisfied(step('save'), view(), NO_EVENTS, ctx)).toBe(false);
+    expect(isSatisfied(step('save'), view(), { ...NO_EVENTS, saved: 1 }, ctx)).toBe(true);
+    expect(isSatisfied(step('compile'), view(), { ...NO_EVENTS, saved: 1 }, ctx)).toBe(false);
+    expect(isSatisfied(step('compile'), view(), { ...NO_EVENTS, compileRequested: 1 }, ctx)).toBe(true);
+  });
+
+  it('the agent step is met once an agent is connected', () => {
+    expect(isSatisfied(step('agent'), view(), NO_EVENTS, ctx)).toBe(false);
+    const connected = view(undefined, { server: makeServerState({ agent: { connected: true, waiting: false } }) });
+    expect(isSatisfied(step('agent'), connected, NO_EVENTS, ctx)).toBe(true);
+    expect(isSatisfied(step('agent'), view(undefined, { server: null }), NO_EVENTS, ctx)).toBe(false);
+  });
+
+  it('adding a node rings the Library, the canvas and the node type to add in the Library', () => {
+    document.body.innerHTML = `
+      <div data-tour="library" id="library">
+        <div data-item="e:cat:ui:ui/button" id="button"></div>
+        <div data-item="e:cat:ui:ui/label" id="label"></div>
+      </div>
+      <div data-tour="graph:tutorial" id="canvas"></div>`;
+    for (const el of document.querySelectorAll('[data-item]')) el.getBoundingClientRect = () => new DOMRect(0, 100, 240, 40);
+    try {
+      const ids = (id: string) => resolveTargets(step(id).target, { ...ctx, state: view(), doc: document }).map((e) => e.id);
+      expect(ids('add-button')).toEqual(['library', 'canvas', 'button']);
+      expect(ids('add-label')).toEqual(['library', 'canvas', 'label']);
+    } finally {
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('look at the scratch graph only', () => {
+    const other: StoreView = { ...view(), graphs: { main: graphState('main', makeGraph([makeNode('b', 'ui/button')])) } };
+    expect(isSatisfied(step('add-button'), other, NO_EVENTS, ctx)).toBe(false);
+    expect(isSatisfied(step('add-button'), view([makeNode('b', 'ui/button')]), NO_EVENTS, ctx)).toBe(true);
+  });
+
+  it('the agent step shows the command for the project folder and the prompt', () => {
+    const body = step('agent').body;
+    const text = typeof body === 'function' ? body(view(), ctx) : body;
+    expect(text).toContain("cd '/tmp/my project'\nclaude");
+    expect(text).toContain(AGENT_PROMPT);
+    const noServer = typeof body === 'function' ? body(view(undefined, { server: null }), ctx) : body;
+    expect(noServer).toContain('```\nclaude\n```');
+  });
+
+  it('the last step offers keep / delete (finishing) plus docs and shortcuts', () => {
+    const ids = (step('finish').actions ?? []).map((a) => a.id);
+    expect(ids).toEqual(expect.arrayContaining(['docs', 'shortcuts', 'keep-graph', 'delete-graph']));
+    expect(
+      step('finish')
+        .actions!.filter((a) => a.finish)
+        .map((a) => a.id),
+    ).toEqual(['delete-graph', 'keep-graph']);
+  });
+
+  it('compiling: the main call to action builds the tutorial graph (F5 builds the main graph)', () => {
+    const compile = step('compile');
+    const primary = (compile.actions ?? []).filter((a) => a.primary);
+    expect(primary.map((a) => a.id)).toEqual(['compile-tutorial']);
+    const body = typeof compile.body === 'function' ? compile.body(view(), ctx) : compile.body;
+    expect(body).toMatch(/Compile this graph/);
+    expect(body).toMatch(/F5/);
+    expect(body).toMatch(/main/);
+  });
+
+  it('watching: the text follows the graph that was compiled', () => {
+    const watch = step('watch');
+    const text = (v: StoreView) => (typeof watch.body === 'function' ? watch.body(v, ctx) : watch.body);
+    const withCompile = (graph: string) =>
+      view(undefined, { server: makeServerState({ compiles: [makeCompile('c2', { graph }), makeCompile('c1', { graph: 'tutorial' })] }) });
+    const again = (watch.actions ?? []).find((a) => a.id === 'compile-tutorial');
+    expect(again).toBeDefined();
+    // the tutorial graph was built: go and click the button
+    expect(text(withCompile('tutorial'))).toMatch(/click/i);
+    expect(again!.visible!(withCompile('tutorial'), ctx)).toBe(false);
+    // F5 built the main graph: say so, and offer to build the click counter
+    expect(text(withCompile('main'))).toMatch(/main/);
+    expect(again!.visible!(withCompile('main'), ctx)).toBe(true);
+    // nothing compiled (step skipped)
+    expect(text(view())).not.toBe('');
+    expect(again!.visible!(view(), ctx)).toBe(true);
+  });
+});
+
+describe('shell quoting', () => {
+  it('leaves simple paths alone and single-quotes the rest', () => {
+    expect(shellQuote('/home/me/my-project_2')).toBe('/home/me/my-project_2');
+    expect(shellQuote('/tmp/my project')).toBe("'/tmp/my project'");
+    expect(shellQuote("/tmp/it's ✨")).toBe("'/tmp/it'\\''s ✨'");
+    // the same quoting as the Agent connect card (one helper): Windows paths get double quotes
+    expect(shellQuote('C:\\Users\\me')).toBe('"C:\\Users\\me"');
+    expect(shellQuote).toBe(sharedShellQuote);
+  });
+
+  it('builds the agent command', () => {
+    expect(agentCommand('/tmp/my project')).toBe("cd '/tmp/my project' && claude");
+    expect(agentCommand(undefined)).toBe('claude');
+    expect(agentCommand('')).toBe('claude');
+  });
+});

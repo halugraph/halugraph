@@ -1,9 +1,8 @@
 {
-  "//": "Typechecks the template test files (templates/*.test.ts). The root tsconfig does not include templates/; run: npx tsc --noEmit -p templates/tsconfig.json. templates/project/** is copied into user projects and is plain JavaScript (allowJs, not type-checked).",
+  "//": "Typechecks the template test files (templates/*.test.ts) and, through them, the TypeScript sources of the vite-app template under the repo's compiler options. The root tsconfig does not include templates/; `npm run typecheck` runs this config after the root one (alone: npx tsc --noEmit -p templates/tsconfig.json). The vite-app template's own settings (what every generated app is checked with) are in project/process/templates/vite-app/tsconfig.json; vite-app.test.ts runs tsc with those.",
   "extends": "../tsconfig.json",
   "compilerOptions": {
-    "allowJs": true,
-    "checkJs": false
+    "allowImportingTsExtensions": true
   },
-  "include": ["*.test.ts"]
+  "include": ["*.test.ts", "project/process/templates/vite-app/src/**/*.ts"]
 }

@@ -1,0 +1,62 @@
+# Welcome to vibegraph
+
+**Patch your app as a graph. Let an AI be the compiler.**
+
+vibegraph is a visual patching environment — in the spirit of VVVV, Max or plugdata — for building
+web apps: interactive toys, synths, visualizers, generative art, little tools. You place **nodes**,
+wire them together and write in plain words what each node should do. An AI coding agent (Claude
+Code) reads your graph and writes a real web app from it, which you try right away in the
+**Preview**.
+
+```
+   you                          vibegraph                         the agent (Claude Code)
+ ┌──────────────┐  save  ┌──────────────────────┐  compile  ┌──────────────────────────┐
+ │ patch nodes, │ ─────▶ │ keeps your files,    │ ────────▶ │ reads the graph, writes  │
+ │ write actions│        │ commits them to git, │           │ one module per node,     │
+ │              │ ◀───── │ shows the preview    │ ◀──────── │ builds the app           │
+ └──────────────┘ preview└──────────────────────┘  build    └──────────────────────────┘
+```
+
+The graph is the program. The **action** you write on each node is its source code. The agent is
+the compiler — it also answers questions, asks you when something is unclear and reports problems
+right on your nodes.
+
+## Where to start
+
+| if you want to… | read |
+|---|---|
+| install vibegraph and build your first app | [Getting started](getting-started.md) |
+| understand graphs, nodes, ports and actions | [Concepts](concepts.md) |
+| find your way around the window | [The editor](editor.md) |
+| look up a shortcut or mouse gesture | [Keyboard and mouse](keyboard-and-mouse.md) |
+| know what the agent does and how to talk to it | [The AI agent](agent.md) |
+| understand compiles, builds and the preview | [Compiling and preview](compiling-and-preview.md) |
+| browse the built-in nodes or make your own | [The node library](node-library.md) · [Node reference](docs:node-reference) |
+| reuse a patch inside another one | [Subgraphs](subgraphs.md) |
+| read or edit the files by hand | [File formats](file-formats.md) |
+| go back to an earlier version | [Git and history](git-and-history.md) |
+| fix something that does not work | [Troubleshooting](troubleshooting.md) · [FAQ](faq.md) |
+
+> **New here?** Choose **Help → Tutorial** in the menu bar. It walks you through your first patch —
+> a button and a click counter — in about three minutes. It works in a scratch graph called
+> `tutorial` (your own graphs stay untouched), and at the end you keep or delete it.
+
+## The words we use
+
+| word | meaning |
+|---|---|
+| **project** | a folder with a `.vg` file; everything lives in it, under git |
+| **graph** | one patch (a YAML file in `graphs/`); `main` is the one compiled by default |
+| **node** | one box in a graph: an instance of a node type, with an id, ports and an action |
+| **node type** | what kind of node it is — `ui/slider`, `audio/oscillator`, … (a YAML file in `nodes/`) |
+| **action** | your plain-language description of what *this* node should do |
+| **port**, **wire** | inputs on the left, outputs on the right; wires carry values and events between them |
+| **compile** | one agent run that turns a graph into an app build |
+| **preview** | the built app, served by vibegraph so you can try it |
+
+## Getting help inside the app
+
+* **Help → Documentation** opens these pages (search them with the box at the top left).
+* **Help → Keyboard shortcuts** (`Ctrl+/`) shows every shortcut.
+* **Ctrl+Shift+P** opens the command palette: every action of the app, searchable.
+* Ask the agent: write to it in the **Agent** panel — "why is my synth silent?" works.

@@ -2,7 +2,7 @@
  * The docking workbench (spec §7.1): dockview with our panel registry, theme and persisted layout.
  * Registers its dockview api with state/workbench.ts so the rest of the app can open editors etc.
  */
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Box } from '@mui/material';
 import { DockviewReact, type DockviewApi, type DockviewReadyEvent } from 'dockview-react';
 import { useUi } from '../state/ui';
@@ -10,11 +10,21 @@ import { attachDockApi, installDocSync, noteActivePanel, noteRemovedPanel } from
 import { dockviewTheme } from '../theme';
 import { dockComponents, tabComponents, Watermark } from './panels';
 import { restoreLayout, writeLayout } from './persistence';
+import { ensurePanelRenderer } from './placement';
 
 /** Debounce for writing the layout to localStorage. */
 export const LAYOUT_SAVE_DELAY_MS = 300;
 
-export function Workbench() {
+type TabMenuItem = 'close' | 'closeOthers' | 'closeAll' | 'separator' | 'maximize' | 'float';
+/** Tab right-click menu (a module constant: a new function per render would make dockview re-lay out). */
+const getTabContextMenuItems = (): TabMenuItem[] => ['close', 'closeOthers', 'closeAll', 'separator', 'maximize', 'float'];
+
+/**
+ * The workbench. Memoized (it has no props): App re-renders (dirty flag, busy state …) must not reach
+ * DockviewReact, which pushes every prop whose identity changed into dockview (updateOptions → a full
+ * layout with forced reflow). Every prop below is stable; only a theme change updates dockview.
+ */
+export const Workbench = memo(function Workbench() {
   const mode = useUi((s) => s.themeMode);
   const theme = useMemo(() => dockviewTheme(mode), [mode]);
   const cleanup = useRef<Array<() => void>>([]);
@@ -22,6 +32,7 @@ export function Workbench() {
   const onReady = useCallback((event: DockviewReadyEvent) => {
     const api: DockviewApi = event.api;
     restoreLayout(api);
+    for (const p of api.panels) ensurePanelRenderer(p);
 
     let timer: ReturnType<typeof setTimeout> | null = null;
     const write = () => {
@@ -45,6 +56,7 @@ export function Workbench() {
       api.onDidLayoutChange(save),
       api.onDidActivePanelChange((e) => noteActivePanel(e.panel)),
       api.onDidRemovePanel((p) => noteRemovedPanel(p)),
+      api.onDidAddPanel((p) => ensurePanelRenderer(p)),
     ];
     const offDocSync = installDocSync();
     window.addEventListener('pagehide', flush);
@@ -76,8 +88,8 @@ export function Workbench() {
         watermarkComponent={Watermark}
         onReady={onReady}
         noPanelsOverlay="watermark"
-        getTabContextMenuItems={() => ['close', 'closeOthers', 'closeAll', 'separator', 'maximize', 'float']}
+        getTabContextMenuItems={getTabContextMenuItems}
       />
     </Box>
   );
-}
+});

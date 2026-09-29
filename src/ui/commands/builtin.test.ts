@@ -2,7 +2,7 @@ import { useStore } from '../state/store';
 import { resetUiForTests, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
 import { makeCompile, makeGraph, makeServerState, makeVg } from '../test/fixtures';
-import { normalizeEntityInput, registerBuiltinCommands, suggestName } from './builtin';
+import { compileGraph, normalizeEntityInput, registerBuiltinCommands, suggestName } from './builtin';
 import { DIVIDER, MENUS } from './menus';
 import { __resetCommandsForTests, getCommand, getCommands, isCommandEnabled, runCommand } from './registry';
 
@@ -60,6 +60,28 @@ describe('builtin commands', () => {
     expect(await runCommand('file.save')).toBe(true);
     expect(save).toHaveBeenCalledWith(undefined);
     expect(useUi.getState().toasts[0].message).toMatch(/abcdef1/);
+  });
+
+  it('Save / Compile flush pending editor text before they look at dirty state (Ctrl+S from the Source view)', async () => {
+    const save = vi.fn(async () => ({ commit: null, message: '', written: [], deleted: [] }));
+    const compile = vi.fn(async () => makeCompile('c1'));
+    useStore.setState({ graphs: {}, nodeTypes: {}, save, compile, server: makeServerState({ agent: { connected: true, waiting: true } }) });
+    useStore.getState().createGraph('main', makeGraph());
+    useStore.setState((s) => ({ graphs: { ...s.graphs, main: { ...s.graphs.main, onDisk: true, dirty: false, conflict: true } } }));
+    // the flusher makes 'main' dirty: only then does the conflict need confirming
+    const off = useStore.getState().onBeforeSave(() => useStore.getState().updateGraph('main', (g) => ({ ...g, description: 'typed' })));
+    let p = runCommand('file.save');
+    await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.title).toBe('Overwrite changes on disk?'));
+    await answerNextDialog('Overwrite');
+    await p;
+    expect(save).toHaveBeenCalledTimes(1);
+    useStore.setState((s) => ({ graphs: { ...s.graphs, main: { ...s.graphs.main, doc: s.graphs.main.base, dirty: false } } }));
+    p = runCommand('run.compile');
+    await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.title).toBe('Overwrite changes on disk?'));
+    await answerNextDialog('Cancel');
+    await p;
+    expect(compile).not.toHaveBeenCalled();
+    off();
   });
 
   it('save failures become error toasts', async () => {
@@ -164,6 +186,45 @@ describe('builtin commands', () => {
     await answerNextDialog('Create', 'taken');
     expect(await p).toBe(false);
     expect(useUi.getState().toasts.at(-1)!.message).toMatch(/already exists/);
+    // only the letter case differs → refused with a clear message (one file on macOS / Windows)
+    p = runCommand('file.newGraph');
+    await answerNextDialog('Create', 'TAKEN');
+    expect(await p).toBe(false);
+    expect(useUi.getState().toasts.at(-1)!.message).toBe('A graph named “taken” already exists (names are not case-sensitive).');
+    useStore.getState().createGraph('synth/voice');
+    p = runCommand('file.newGraph');
+    await answerNextDialog('Create', 'Synth/pad');
+    expect(await p).toBe(false);
+    expect(useUi.getState().toasts.at(-1)!.message).toMatch(/folder “Synth” differs only in letter case from “synth”/);
+  });
+
+  it('new node type refuses case-only clashes too', async () => {
+    vi.spyOn(workbench, 'openNodeType').mockImplementation(() => {});
+    useStore.setState({ nodeTypes: {} });
+    useStore.getState().createNodeType('ui/slider');
+    const p = runCommand('file.newNodeType');
+    await answerNextDialog('Create', 'UI/knob');
+    expect(await p).toBe(false);
+    expect(useUi.getState().toasts.at(-1)!.message).toMatch(/folder “UI” differs only in letter case from “ui”/);
+  });
+
+  it('New app graph… (file.newAppGraph) sits next to New graph and creates a graph with an App node', async () => {
+    const file = MENUS.find((m) => m.id === 'file')!;
+    expect(file.items.indexOf('file.newAppGraph')).toBe(file.items.indexOf('file.newGraph') + 1);
+    expect(getCommand('file.newAppGraph')!.title).toBe('New app graph…');
+    const openGraph = vi.spyOn(workbench, 'openGraph').mockImplementation(() => {});
+    useStore.setState({ graphs: {} });
+    useStore.getState().createGraph('main');
+    let p = runCommand('file.newAppGraph');
+    await answerNextDialog('Create', 'apps/visuals.yml');
+    await p;
+    expect(useStore.getState().graphs['apps/visuals'].doc.nodes.map((n) => [n.id, n.type])).toEqual([['app', 'output']]);
+    expect(openGraph).toHaveBeenCalledWith('apps/visuals');
+    p = runCommand('file.newAppGraph');
+    await answerNextDialog('Create', 'MAIN');
+    await p;
+    expect(useUi.getState().toasts.at(-1)).toMatchObject({ level: 'error', message: 'A graph named “main” already exists (names are not case-sensitive).' });
+    expect(useStore.getState().graphs.MAIN).toBeUndefined();
   });
 
   it('new node type creates and opens the editor', async () => {
@@ -197,6 +258,53 @@ describe('builtin commands', () => {
     useStore.setState({ activeGraph: 'synth' });
     await runCommand('run.compileActive');
     expect(compile).toHaveBeenCalledWith('synth');
+  });
+
+  describe('compileGraph(graph) — the "Compile this graph" buttons (toolbar, Inspector)', () => {
+    it('compiles exactly that graph (not the active one) and warns without an agent', async () => {
+      const compile = vi.fn(async () => makeCompile('c1', { graph: 'synth' }));
+      useStore.setState({ compile, activeGraph: 'other', server: makeServerState() });
+      expect(await compileGraph('synth')).toBe(true);
+      expect(compile).toHaveBeenCalledWith('synth');
+      expect(useUi.getState().toasts[0]).toMatchObject({ level: 'warning', title: 'Waiting for an agent' });
+      expect(useStore.getState().activeGraph).toBe('other');
+    });
+
+    it('does not warn with a connected agent', async () => {
+      useStore.setState({ compile: vi.fn(async () => makeCompile('c1')), server: makeServerState({ agent: { connected: true, waiting: true } }) });
+      expect(await compileGraph('main')).toBe(true);
+      expect(useUi.getState().toasts).toHaveLength(0);
+    });
+
+    it('asks before overwriting docs changed on disk (same dialog as Save / F5); Cancel does not compile', async () => {
+      const compile = vi.fn(async () => makeCompile('c1'));
+      useStore.setState({ graphs: {}, nodeTypes: {}, compile, server: makeServerState({ agent: { connected: true, waiting: true } }) });
+      useStore.getState().createGraph('main', makeGraph());
+      useStore.setState((s) => ({ graphs: { ...s.graphs, main: { ...s.graphs.main, onDisk: true, conflict: true } } }));
+      let p = compileGraph('main');
+      await answerNextDialog('Cancel');
+      expect(await p).toBe(false);
+      expect(compile).not.toHaveBeenCalled();
+      p = compileGraph('main');
+      await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.title).toBe('Overwrite changes on disk?'));
+      await answerNextDialog('Overwrite');
+      expect(await p).toBe(true);
+      expect(compile).toHaveBeenCalledWith('main');
+    });
+
+    it('reports a failure with its hint as an error toast and never throws', async () => {
+      const err = Object.assign(new Error('no output node'), { hint: 'Add an App node' });
+      useStore.setState({ compile: vi.fn(async () => Promise.reject(err)), server: makeServerState() });
+      await expect(compileGraph('main')).resolves.toBe(false);
+      expect(useUi.getState().toasts[0]).toMatchObject({ level: 'error', title: 'Compile', message: 'no output node\nAdd an App node' });
+    });
+
+    it('F5 (run.compile) still compiles the MAIN graph whatever is active', async () => {
+      const compile = vi.fn(async () => makeCompile('c1'));
+      useStore.setState({ compile, activeGraph: 'synth', server: makeServerState({ agent: { connected: true, waiting: true } }) });
+      await runCommand('run.compile');
+      expect(compile).toHaveBeenCalledWith(undefined);
+    });
   });
 
   it('cancel compile targets the active compile', async () => {

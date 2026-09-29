@@ -1,0 +1,387 @@
+/**
+ * The 13 steps of the interactive tutorial (spec §7.8), adapted to a scratch graph (`tutorial`) so
+ * the user's own graphs are never touched: welcome → explorer → add a Button → add a Label → wire
+ * clicked → text → write the label's action → wire the elements into the App → rewiring tip → save →
+ * connect the agent → compile → watch it build → done.
+ */
+import { shellQuote } from '../components/CopyButton';
+import type { GraphDoc } from '../../shared/types';
+import { formatKeybinding, IS_MAC, runCommand } from '../commands/registry';
+import { openShortcuts } from '../help/ShortcutsDialog';
+import { editorId } from '../layout/panelIds';
+import { notify } from '../state/ui';
+import { getDockApi } from '../state/workbench';
+import { OUTPUT_TYPE } from '../../shared/types';
+import {
+  BUTTON_TYPE,
+  LABEL_ACTION,
+  LABEL_TYPE,
+  addTutorialNode,
+  hasNodeOfType,
+  hasWire,
+  labelHasAction,
+  nodesOfType,
+  selectedLabel,
+  setLabelAction,
+  wirePorts,
+  type PortEnd,
+} from './checks';
+import type { StepContext, StepEnv, StoreView, TargetContext, TutorialStep } from './engine';
+import { deleteTutorialGraph } from './scratch';
+import { byTour, canvasNodes, graphEditor, graphNodeElement, inspectorAction, libraryItem } from './targets';
+
+export const AGENT_PROMPT = 'Read AGENTS.md and strictly follow it.';
+
+const CLICKED: PortEnd = { type: BUTTON_TYPE, port: 'clicked' };
+const TEXT: PortEnd = { type: LABEL_TYPE, port: 'text' };
+const BUTTON_ELEMENT: PortEnd = { type: BUTTON_TYPE, port: 'element' };
+const LABEL_ELEMENT: PortEnd = { type: LABEL_TYPE, port: 'element' };
+const CONTENT: PortEnd = { type: 'output', port: 'content' };
+
+const docOf = (s: StoreView, ctx: StepContext) => s.graphs[ctx.graph]?.doc;
+
+/** Quote a path for a shell `cd` (the one helper of components/CopyButton.tsx; re-exported). */
+export { shellQuote };
+
+/** The command that starts the agent in the project folder. */
+export function agentCommand(root: string | undefined): string {
+  return root ? `cd ${shellQuote(root)} && claude` : 'claude';
+}
+
+async function copy(text: string, what: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    notify(`${what} copied`, 'success');
+  } catch {
+    notify(`Could not copy — select the text in the tutorial card instead.`, 'warning');
+  }
+}
+
+function edit(env: StepEnv, fn: (g: GraphDoc) => GraphDoc): void {
+  env.store.getState().updateGraph(env.graph, fn);
+}
+
+/**
+ * Show the scratch graph. An editor tab that is already visible is left alone: re-activating it would
+ * move keyboard focus into the canvas (away from the tutorial card).
+ */
+function openTutorialGraph(env: StepEnv): void {
+  if (getDockApi()?.getPanel(editorId('graph', env.graph))?.api.isVisible) return;
+  env.workbench.openGraph(env.graph);
+}
+
+const present = (e: Element | null): e is Element => e !== null;
+
+/**
+ * Fit the canvas to the scratch graph when one of its nodes is cut off by the edge of the canvas
+ * (a node dropped near the border of a small canvas) — the step is about to point at it. A view in
+ * which every node is visible is left alone. Runs on the next frame, once the editor is shown.
+ */
+function showAllNodes(env: StepEnv): void {
+  requestAnimationFrame(() => {
+    const editor = graphEditor(document, env.graph);
+    if (!editor) return;
+    const pane = (editor.querySelector('.react-flow') ?? editor).getBoundingClientRect();
+    const cutOff = canvasNodes(document, env.graph).some((n) => {
+      const r = n.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      return r.left < pane.left || r.top < pane.top || r.right > pane.right || r.bottom > pane.bottom;
+    });
+    if (!cutOff) return;
+    env.store.getState().setActiveGraph(env.graph);
+    void runCommand('graph.fitView');
+  });
+}
+
+/** Show the scratch graph with all its nodes in sight (the canvas steps). */
+function openTutorialCanvas(env: StepEnv): void {
+  openTutorialGraph(env);
+  showAllNodes(env);
+}
+
+/** Library + the canvas it drops into + the Library row of the type to add. */
+function libraryAndCanvas(type: string): (ctx: TargetContext) => Element[] {
+  return (ctx) => [byTour(ctx.doc, 'library'), graphEditor(ctx.doc, ctx.graph), libraryItem(ctx.doc, type)].filter(present);
+}
+
+function canvasTarget(ctx: TargetContext): Element | null {
+  return graphEditor(ctx.doc, ctx.graph);
+}
+
+/** The canvas plus a ring around the first node of each of `types` (the nodes the step talks about). */
+function canvasAnd(types: readonly string[]): (ctx: TargetContext) => Element[] {
+  return (ctx) => {
+    const doc = docOf(ctx.state, ctx);
+    const nodes = types.map((t) => {
+      const n = nodesOfType(doc, t)[0];
+      return n ? graphNodeElement(ctx.doc, ctx.graph, n.id) : null;
+    });
+    return [graphEditor(ctx.doc, ctx.graph), ...nodes].filter(present);
+  };
+}
+
+/** The card never covers the scratch graph's nodes when it can help it. */
+function nodesOnCanvas(ctx: TargetContext): Element[] {
+  return canvasNodes(ctx.doc, ctx.graph);
+}
+
+/** The newest compile of the project (server.compiles is newest first). */
+const newestCompile = (s: StoreView) => s.server?.compiles[0] ?? null;
+
+async function compileTutorialGraph(env: StepEnv): Promise<void> {
+  env.workbench.openGraph(env.graph);
+  env.store.getState().setActiveGraph(env.graph);
+  await runCommand('run.compileActive');
+}
+
+/** Step 6: the selected label → the Inspector's action field; else the label on the canvas. */
+function labelActionTargets(ctx: TargetContext): Element[] {
+  const doc = docOf(ctx.state, ctx);
+  const selected = selectedLabel(doc, ctx.state.selection, ctx.graph);
+  if (selected) {
+    const field = inspectorAction(ctx.doc);
+    const node = graphNodeElement(ctx.doc, ctx.graph, selected);
+    return [field, node].filter(present);
+  }
+  const label = nodesOfType(doc, LABEL_TYPE)[0];
+  const node = label ? graphNodeElement(ctx.doc, ctx.graph, label.id) : null;
+  return [node ?? graphEditor(ctx.doc, ctx.graph), byTour(ctx.doc, 'inspector')].filter(present);
+}
+
+const key = (binding: string) => `**${formatKeybinding(binding, IS_MAC)}**`;
+
+export const TUTORIAL_STEPS: TutorialStep[] = [
+  {
+    id: 'welcome',
+    title: 'Welcome to vibegraph',
+    placement: 'center',
+    body:
+      'vibegraph is a patcher for apps. You **wire nodes** together and **describe in plain words** what each one ' +
+      'should do — an AI agent (Claude Code) is the compiler that turns your patch into a real web app.\n\n' +
+      "In about three minutes you'll patch a tiny click counter. It lives in a scratch graph called **tutorial**, " +
+      'so your own graphs stay untouched.',
+    onEnter: openTutorialGraph,
+  },
+  {
+    id: 'explorer',
+    title: 'Your project',
+    target: 'explorer',
+    placement: 'right',
+    body:
+      'The **Explorer** lists your **graphs** (patches) and **node types** (the building blocks). ' +
+      'The ★ marks the main graph — the app your project compiles. The **tutorial** graph is in here too.',
+    onEnter: (env) => env.workbench.showPanel('explorer'),
+  },
+  {
+    id: 'add-button',
+    title: 'Add a Button',
+    target: libraryAndCanvas(BUTTON_TYPE),
+    reveal: (ctx) => libraryItem(ctx.doc, BUTTON_TYPE),
+    keepClear: nodesOnCanvas,
+    placement: 'right',
+    body:
+      'The **Library** holds every node type. Find **button** under *UI* (or type to search) and **drag it onto ' +
+      'the canvas** — or double-click it to drop it into the open graph.',
+    onEnter: (env) => {
+      openTutorialGraph(env);
+      env.workbench.showPanel('library');
+    },
+    advanceWhen: (s, _e, ctx) => hasNodeOfType(docOf(s, ctx), BUTTON_TYPE),
+    rewindOnResume: true,
+    doneText: 'Button added!',
+    doIt: (env) => edit(env, (g) => addTutorialNode(g, BUTTON_TYPE, env.store.getState().nodeTypes[BUTTON_TYPE]?.doc)),
+  },
+  {
+    id: 'add-label',
+    title: 'Add a Label',
+    target: libraryAndCanvas(LABEL_TYPE),
+    reveal: (ctx) => libraryItem(ctx.doc, LABEL_TYPE),
+    keepClear: nodesOnCanvas,
+    placement: 'right',
+    body: 'Now add a **label** (also under *UI*) the same way. It will show the number of clicks.',
+    onEnter: (env) => {
+      openTutorialGraph(env);
+      env.workbench.showPanel('library');
+    },
+    advanceWhen: (s, _e, ctx) => hasNodeOfType(docOf(s, ctx), LABEL_TYPE),
+    rewindOnResume: true,
+    doneText: 'Label added!',
+    doIt: (env) => edit(env, (g) => addTutorialNode(g, LABEL_TYPE, env.store.getState().nodeTypes[LABEL_TYPE]?.doc)),
+  },
+  {
+    id: 'wire-click',
+    title: 'Wire the click',
+    target: canvasAnd([BUTTON_TYPE, LABEL_TYPE]),
+    keepClear: nodesOnCanvas,
+    body:
+      "Drag from the Button's **clicked** output (its right edge) to the Label's **text** input (its left edge). " +
+      'Every click now flows into the label.',
+    onEnter: openTutorialCanvas,
+    advanceWhen: (s, _e, ctx) => hasWire(docOf(s, ctx), CLICKED, TEXT),
+    rewindOnResume: true,
+    doneText: 'Wired!',
+    doIt: (env) => edit(env, (g) => wirePorts(g, CLICKED, TEXT)),
+  },
+  {
+    id: 'label-action',
+    title: 'Say what it should do',
+    target: labelActionTargets,
+    keepClear: nodesOnCanvas,
+    revealTarget: true,
+    holdWhileTyping: true,
+    body:
+      'Click the **Label** to select it, then write its **action** in the Inspector:\n\n' +
+      `> ${LABEL_ACTION}\n\n` +
+      'That sentence *is* the code — the agent reads it and programs the node.',
+    onEnter: (env) => {
+      openTutorialCanvas(env);
+      env.workbench.showPanel('inspector');
+    },
+    advanceWhen: (s, _e, ctx) => labelHasAction(docOf(s, ctx)),
+    rewindOnResume: true,
+    doneText: 'Nicely put — press Next when you are done writing.',
+    actions: [{ id: 'copy-action', label: 'Copy the sentence', variant: 'link', run: () => copy(LABEL_ACTION, 'Sentence') }],
+    doIt: (env) => {
+      edit(env, (g) => setLabelAction(g, LABEL_ACTION));
+      const label = nodesOfType(env.store.getState().graphs[env.graph]?.doc, LABEL_TYPE)[0];
+      if (label) env.store.getState().setSelection({ graph: env.graph, nodes: [label.id], edges: [] });
+    },
+  },
+  {
+    id: 'wire-app',
+    title: 'Put it on the page',
+    target: canvasAnd([BUTTON_TYPE, LABEL_TYPE, OUTPUT_TYPE]),
+    keepClear: nodesOnCanvas,
+    body:
+      'Everything you want to **see** goes into the **App** node. Wire both **element** outputs — the ' +
+      "Button's and the Label's — into App's **content** input. Wire order is page order.",
+    onEnter: openTutorialCanvas,
+    checklist: [
+      { label: 'Button element → App content', done: (s, ctx) => hasWire(docOf(s, ctx), BUTTON_ELEMENT, CONTENT) },
+      { label: 'Label element → App content', done: (s, ctx) => hasWire(docOf(s, ctx), LABEL_ELEMENT, CONTENT) },
+    ],
+    rewindOnResume: true,
+    doneText: 'Your app has a page.',
+    doIt: (env) => edit(env, (g) => wirePorts(wirePorts(g, BUTTON_ELEMENT, CONTENT), LABEL_ELEMENT, CONTENT)),
+  },
+  {
+    id: 'rewire-tip',
+    title: 'Rewiring & moving around',
+    target: canvasTarget,
+    keepClear: nodesOnCanvas,
+    body:
+      '- **Shift-drag** (or right-drag) a port to pick up **all** its wires and drop them on another port.\n' +
+      '- **Middle- or right-drag** the empty canvas to pan, **wheel** to zoom.\n' +
+      '- **Right-click** anything for more; **double-click** the canvas to quick-add a node.',
+    onEnter: openTutorialGraph,
+  },
+  {
+    id: 'save',
+    title: 'Save your work',
+    target: 'save-button',
+    placement: 'bottom',
+    spotlightPadding: 4,
+    body: () => `Press ${key('Ctrl+S')} to save. Every save is a **git commit**, so you can always go back — the **History** panel lists them.`,
+    advanceWhen: (_s, ev) => ev.saved > 0,
+    hint: `Press ${formatKeybinding('Ctrl+S', IS_MAC)} to continue`,
+    doneText: 'Saved — that was a commit.',
+  },
+  {
+    id: 'agent',
+    title: 'Connect the agent',
+    target: 'agent',
+    body: (s) =>
+      'The compiler is **Claude Code**, running in your project folder. In a terminal:\n\n' +
+      '```\n' +
+      `${s.server?.project.root ? `cd ${shellQuote(s.server.project.root)}\n` : ''}claude\n` +
+      '```\n\n' +
+      `then tell it: *${AGENT_PROMPT}*\n\n` +
+      'This step goes on by itself once the agent is connected — or press Next and connect it later.',
+    onEnter: (env) => env.workbench.showPanel('agent'),
+    advanceWhen: (s) => !!s.server?.agent.connected,
+    allowNext: true,
+    doneText: 'The agent is connected.',
+    actions: [
+      { id: 'copy-command', label: 'Copy command', run: (env) => copy(agentCommand(env.store.getState().server?.project.root), 'Command') },
+      { id: 'copy-prompt', label: 'Copy prompt', run: () => copy(AGENT_PROMPT, 'Prompt') },
+    ],
+  },
+  {
+    id: 'compile',
+    title: 'Compile!',
+    target: 'compile-button',
+    placement: 'bottom',
+    spotlightPadding: 4,
+    body: () =>
+      'Time to build it. **Compile this graph** saves your patch and hands it to the agent, which turns it into a ' +
+      'real web app.\n\n' +
+      `Day to day you'll press ${key('F5')} (or the **Compile** button): it builds your project's **main** graph ★.`,
+    advanceWhen: (_s, ev) => ev.compileRequested > 0,
+    hint: 'Compile to continue',
+    doneText: 'Compile requested.',
+    actions: [{ id: 'compile-tutorial', label: 'Compile this graph', primary: true, run: compileTutorialGraph }],
+  },
+  {
+    id: 'watch',
+    title: 'Watch it build',
+    target: ['preview', 'problems', 'statusbar'],
+    body: (s, ctx) => {
+      const compiled = newestCompile(s);
+      const preview =
+        compiled?.graph === ctx.graph
+          ? '- **Preview** shows the finished app, live, once the agent is done. Click that button a few times!'
+          : compiled
+            ? `- **Preview** shows the finished app, live. That compile builds your **${compiled.graph}** graph — ` +
+              'to try the click counter, compile the tutorial graph too.'
+            : '- **Preview** shows the finished app, live, after a compile.';
+      return (
+        '- The **status bar** shows what the agent is doing, with progress.\n' +
+        '- **Problems** lists anything odd it finds in your patch — click one to jump to the node.\n' +
+        preview
+      );
+    },
+    onEnter: (env) => {
+      env.workbench.showPanel('problems');
+      env.workbench.showPanel('preview');
+    },
+    actions: [
+      {
+        id: 'compile-tutorial',
+        label: 'Compile the tutorial graph',
+        visible: (s, ctx) => newestCompile(s)?.graph !== ctx.graph,
+        run: compileTutorialGraph,
+      },
+    ],
+  },
+  {
+    // not 'done': that is a reserved progress value (engine.ts), a reload here would count as finished
+    id: 'finish',
+    title: "That's it — you're patching!",
+    placement: 'center',
+    body:
+      'You placed nodes, wired them, described them in plain words and let the agent compile them. Next:\n\n' +
+      '- Open the graphs in **examples/** for ideas.\n' +
+      '- **Help → Tutorial** runs this tour again.',
+    actions: [
+      { id: 'docs', label: 'Documentation', variant: 'link', run: (env) => env.workbench.openDocs() },
+      { id: 'shortcuts', label: 'Keyboard shortcuts', variant: 'link', run: () => openShortcuts() },
+      { id: 'delete-graph', label: 'Delete it', finish: true, visible: (s, ctx) => !!s.graphs[ctx.graph], run: removeScratchGraph },
+      { id: 'keep-graph', label: 'Keep the tutorial graph', primary: true, finish: true, visible: (s, ctx) => !!s.graphs[ctx.graph], run: () => {} },
+    ],
+  },
+];
+
+async function removeScratchGraph(env: StepEnv): Promise<void> {
+  try {
+    const outcome = await deleteTutorialGraph(env.store, env.graph);
+    if (outcome === 'pending') notify(`The ${env.graph} graph is removed — your next save deletes its file too.`, 'info');
+    else if (outcome === 'saved') notify(`The ${env.graph} graph is deleted.`, 'success');
+  } catch (e) {
+    notify(`Could not delete the ${env.graph} graph: ${e instanceof Error ? e.message : String(e)}`, 'error');
+  }
+}
+
+/** Index of a step by id (-1 when unknown). */
+export function stepIndex(id: string): number {
+  return TUTORIAL_STEPS.findIndex((s) => s.id === id);
+}

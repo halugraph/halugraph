@@ -1,18 +1,465 @@
-import { Box, Typography } from '@mui/material';
-
 /**
- * PLACEHOLDER — Preview panel (spec §7.5). Replace this file's contents; keep the export name and
- * `data-tour="preview"` on the root element (the tutorial and tests rely on it).
+ * Preview panel (spec §7.5): the built app in an iframe. Toolbar with the build selector (latest or a
+ * specific succeeded compile), device presets (scaled frame), reload / open in a new tab, and the full
+ * testing URL with a copy button. Reloads by itself when a new build succeeds; explains how to compile
+ * when there is nothing to show yet.
+ *
+ * URLs always come from ProjectInfo.previewBaseUrl + CompileRecord.previewUrl (previews may be served
+ * from their own origin).
  */
-export function PreviewPanel() {
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import {
+  Box,
+  Button,
+  CircularProgress,
+  IconButton,
+  InputBase,
+  LinearProgress,
+  ListItemIcon,
+  ListItemText,
+  Menu,
+  MenuItem,
+  Select,
+  Tooltip,
+  Typography,
+} from '@mui/material';
+import { alpha } from '@mui/material/styles';
+import Check from '@mui/icons-material/Check';
+import DesktopWindowsOutlined from '@mui/icons-material/DesktopWindowsOutlined';
+import FitScreenOutlined from '@mui/icons-material/FitScreenOutlined';
+import HistoryOutlined from '@mui/icons-material/HistoryOutlined';
+import LanguageOutlined from '@mui/icons-material/LanguageOutlined';
+import OpenInNew from '@mui/icons-material/OpenInNew';
+import PhoneIphoneOutlined from '@mui/icons-material/PhoneIphoneOutlined';
+import PlayArrow from '@mui/icons-material/PlayArrow';
+import Refresh from '@mui/icons-material/Refresh';
+import TabletMacOutlined from '@mui/icons-material/TabletMacOutlined';
+import type { SvgIconComponent } from '@mui/icons-material';
+import type { CompileRecord } from '../../shared/types';
+import { runCommand } from '../commands/registry';
+import { AgentConnectCard } from '../components/AgentConnectCard';
+import { CopyButton } from '../components/CopyButton';
+import { currentCompile } from '../state/selectors';
+import { useStore } from '../state/store';
+import { monoFont } from '../theme';
+import { latestBuildStamp, latestServedCompile, progressPercent, succeededCompiles } from './compiles/model';
+import { DEVICE_IDS, DEVICES, fitScale, previewTarget, type DeviceId, type Size } from './preview/model';
+import { usePreviewUi } from './preview/previewState';
+
+/** Permissions the generated apps may ask for (spec §7.5). No sandbox: the app is the user's own. */
+export const PREVIEW_ALLOW = 'autoplay; microphone; camera; midi; fullscreen; clipboard-read; clipboard-write';
+
+const EMPTY: CompileRecord[] = [];
+const FRAME_PADDING = 16;
+const UPDATED_BADGE_MS = 4000;
+
+const DEVICE_ICONS: Record<DeviceId, SvgIconComponent> = {
+  responsive: FitScreenOutlined,
+  phone: PhoneIphoneOutlined,
+  tablet: TabletMacOutlined,
+  desktop: DesktopWindowsOutlined,
+};
+
+function useElementSize(ref: RefObject<HTMLElement | null>): Size {
+  const [size, setSize] = useState<Size>({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      setSize((s) => (s.width === r.width && s.height === r.height ? s : { width: r.width, height: r.height }));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return size;
+}
+
+function DeviceMenu({ device, onPick }: { device: DeviceId; onPick: (d: DeviceId) => void }) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const Icon = DEVICE_ICONS[device];
   return (
-    <Box data-tour="preview" sx={{ p: 1.5, height: '100%', overflow: 'auto' }}>
-      <Typography variant="overline" color="text.secondary">
-        Preview
-      </Typography>
-      <Typography variant="body2" color="text.secondary">
-        Live preview of the latest build.
-      </Typography>
+    <>
+      <Tooltip title="Device size">
+        <Button
+          aria-label={`Device: ${DEVICES[device].label}`}
+          aria-haspopup="menu"
+          aria-expanded={anchor ? 'true' : undefined}
+          onClick={(e) => setAnchor(e.currentTarget)}
+          startIcon={<Icon sx={{ fontSize: '16px !important' }} />}
+          sx={{ minWidth: 0, px: 0.75, color: 'text.secondary', '& .MuiButton-startIcon': { mr: 0.5 }, flexShrink: 0 }}
+        >
+          <Box component="span" className="device-label">
+            {DEVICES[device].label}
+          </Box>
+        </Button>
+      </Tooltip>
+      <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}>
+        {DEVICE_IDS.map((id) => {
+          const ItemIcon = DEVICE_ICONS[id];
+          const size = DEVICES[id].size;
+          return (
+            <MenuItem
+              key={id}
+              role="menuitemradio"
+              aria-checked={device === id}
+              selected={device === id}
+              onClick={() => {
+                onPick(id);
+                setAnchor(null);
+              }}
+            >
+              <ListItemIcon>
+                <ItemIcon sx={{ fontSize: 16 }} />
+              </ListItemIcon>
+              <ListItemText primary={DEVICES[id].label} secondary={size ? `${size.width} × ${size.height}` : 'Fill the panel'} slotProps={{ secondary: { sx: { fontSize: 11 } } }} />
+              {device === id && <Check sx={{ fontSize: 16, ml: 2, color: 'primary.main' }} />}
+            </MenuItem>
+          );
+        })}
+      </Menu>
+    </>
+  );
+}
+
+function BuildingBanner({ rec, overlay }: { rec: CompileRecord; overlay: boolean }) {
+  const pct = progressPercent(rec);
+  const text = rec.state === 'queued' ? 'Waiting for the agent…' : rec.progress?.text || 'Compiling…';
+  return (
+    <Box
+      data-testid="preview-building"
+      role="status"
+      sx={(t) => ({
+        display: 'flex',
+        alignItems: 'center',
+        gap: 1,
+        px: 1.25,
+        py: 0.75,
+        borderRadius: 1,
+        fontSize: 12,
+        maxWidth: '100%',
+        bgcolor: t.palette.vg.widget,
+        border: `1px solid ${t.palette.vg.widgetBorder}`,
+        boxShadow: overlay ? (t.palette.mode === 'dark' ? '0 4px 16px rgba(0,0,0,0.5)' : '0 4px 16px rgba(0,0,0,0.12)') : 'none',
+      })}
+    >
+      <CircularProgress size={12} thickness={5} aria-hidden="true" />
+      <Box sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        Building <b>{rec.graph}</b> — {text}
+        {pct !== null && ` ${pct}%`}
+      </Box>
+    </Box>
+  );
+}
+
+function EmptyState({ building, agentConnected }: { building: CompileRecord | null; agentConnected: boolean }) {
+  return (
+    <Box sx={{ height: '100%', overflow: 'auto', p: 2, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5 }}>
+      <Box sx={{ flex: 1, minHeight: 8, maxHeight: 48 }} />
+      <Box aria-hidden="true" sx={(t) => ({ color: t.palette.text.disabled })}>
+        <svg width="112" height="76" viewBox="0 0 112 76" fill="none">
+          <rect x="1" y="1" width="110" height="74" rx="8" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M1 15h110" stroke="currentColor" strokeWidth="1.5" />
+          <circle cx="9" cy="8" r="2" fill="currentColor" />
+          <circle cx="16" cy="8" r="2" fill="currentColor" />
+          <circle cx="23" cy="8" r="2" fill="currentColor" />
+          <rect x="14" y="26" width="32" height="18" rx="3" stroke="#3794ff" strokeWidth="1.5" />
+          <rect x="66" y="44" width="32" height="18" rx="3" stroke="#c586c0" strokeWidth="1.5" />
+          <path d="M46 35 C 58 35, 54 53, 66 53" stroke="#8a7cf0" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      </Box>
+      <Box sx={{ textAlign: 'center', maxWidth: 340 }}>
+        <Typography variant="subtitle1">Nothing to preview yet</Typography>
+        <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.5 }}>
+          Compile your graph (<b>F5</b>) — the agent builds it into a web app and it shows up right here, live. Every new build reloads this preview.
+        </Typography>
+      </Box>
+      {building ? (
+        <BuildingBanner rec={building} overlay={false} />
+      ) : (
+        <Button variant="contained" startIcon={<PlayArrow />} onClick={() => void runCommand('run.compile')}>
+          Compile
+        </Button>
+      )}
+      {!agentConnected && <AgentConnectCard variant="compact" sx={{ maxWidth: 420, width: '100%', mt: 1 }} />}
+    </Box>
+  );
+}
+
+function buildLabel(c: CompileRecord): string {
+  return `${c.id} · ${c.graph}`;
+}
+
+export function PreviewPanel() {
+  const server = useStore((s) => s.server);
+  const compiles = server?.compiles ?? EMPTY;
+  const build = usePreviewUi((s) => s.build);
+  const device = usePreviewUi((s) => s.device);
+  const reloadToken = usePreviewUi((s) => s.reloadToken);
+  const setBuild = usePreviewUi((s) => s.setBuild);
+  const setDevice = usePreviewUi((s) => s.setDevice);
+  const reload = usePreviewUi((s) => s.reload);
+
+  const succeeded = useMemo(() => succeededCompiles(compiles), [compiles]);
+  const stamp = useMemo(() => latestBuildStamp(compiles), [compiles]);
+  const target = useMemo(() => previewTarget(server, build), [server, build]);
+  const building = currentCompile(server);
+  const hasBuild = succeeded.length > 0;
+  const shownBuild = target?.build ?? 'latest';
+
+  // auto-reload the latest build when a new one succeeds
+  const [autoToken, setAutoToken] = useState(0);
+  const [updated, setUpdated] = useState<string | null>(null);
+  const lastStamp = useRef(stamp);
+  useEffect(() => {
+    if (lastStamp.current === stamp) return;
+    const had = lastStamp.current !== '';
+    lastStamp.current = stamp;
+    // the first build (or the first state after mounting) mounts a fresh frame anyway: no second load
+    if (!stamp || !had || shownBuild !== 'latest') return;
+    setAutoToken((n) => n + 1);
+    setUpdated(stamp.split('@')[0]);
+  }, [stamp, shownBuild]);
+  useEffect(() => {
+    if (!updated) return;
+    const t = setTimeout(() => setUpdated(null), UPDATED_BADGE_MS);
+    return () => clearTimeout(t);
+  }, [updated]);
+
+  const frameKey = `${target?.url ?? ''}#${reloadToken}#${autoToken}`;
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const loading = loadedKey !== frameKey;
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const stage = useElementSize(stageRef);
+  const size = DEVICES[device].size;
+  const scale = size ? fitScale(stage, size, FRAME_PADDING) : 1;
+
+  // the build /preview/latest/ really serves (finished last), not simply the newest id
+  const latestRec = useMemo(() => latestServedCompile(compiles), [compiles]);
+
+  return (
+    <Box
+      data-tour="preview"
+      sx={{
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+        minHeight: 0,
+        containerType: 'inline-size',
+        '@container (max-width: 380px)': { '& .device-label': { display: 'none' } },
+      }}
+    >
+      {/* toolbar: build · device · reload · open */}
+      <Box sx={(t) => ({ display: 'flex', alignItems: 'center', gap: 0.5, px: 0.75, pt: 0.75, pb: 0.5, flexShrink: 0, borderBottom: hasBuild ? 'none' : `1px solid ${t.palette.vg.border}` })}>
+        <Select
+          size="small"
+          value={hasBuild ? shownBuild : 'latest'}
+          onChange={(e) => setBuild(String(e.target.value))}
+          disabled={!hasBuild}
+          inputProps={{ 'aria-label': 'Build' }}
+          renderValue={(v) => (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+              {v === 'latest' ? <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: hasBuild ? 'success.main' : 'text.disabled', flexShrink: 0 }} /> : <HistoryOutlined sx={{ fontSize: 14, color: 'text.secondary' }} />}
+              <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {v === 'latest' ? 'Latest build' : String(v)}
+              </Box>
+            </Box>
+          )}
+          sx={{ flex: 1, minWidth: 0, maxWidth: 320, mr: 'auto', fontSize: 12.5, '& .MuiSelect-select': { py: '3px', display: 'flex' } }}
+        >
+          <MenuItem value="latest" data-value="latest">
+            <ListItemText primary="Latest build" secondary={latestRec ? `${buildLabel(latestRec)} — reloads on every new build` : 'Nothing built yet'} slotProps={{ secondary: { sx: { fontSize: 11 } } }} />
+          </MenuItem>
+          {succeeded.map((c) => (
+            <MenuItem key={c.id} value={c.id} data-value={c.id}>
+              <ListItemText
+                primary={<Box component="span" sx={{ fontFamily: monoFont, fontSize: 12 }}>{c.id}</Box>}
+                secondary={`${c.graph}${c.summary ? ` — ${c.summary}` : ''}`}
+                slotProps={{ secondary: { sx: { fontSize: 11, maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } } }}
+              />
+            </MenuItem>
+          ))}
+        </Select>
+        <DeviceMenu device={device} onPick={setDevice} />
+        <Tooltip title="Reload">
+          <span>
+            <IconButton aria-label="Reload" onClick={reload} disabled={!target || !hasBuild}>
+              <Refresh sx={{ fontSize: 17 }} />
+            </IconButton>
+          </span>
+        </Tooltip>
+        <Tooltip title="Open in a new tab">
+          <span>
+            <IconButton aria-label="Open in a new tab" disabled={!target || !hasBuild} onClick={() => target && window.open(target.url, '_blank', 'noopener')}>
+              <OpenInNew sx={{ fontSize: 16 }} />
+            </IconButton>
+          </span>
+        </Tooltip>
+      </Box>
+
+      {/* URL bar */}
+      {hasBuild && target && (
+        <Box sx={(t) => ({ px: 0.75, pb: 0.75, flexShrink: 0, borderBottom: `1px solid ${t.palette.vg.border}` })}>
+          <Box
+            sx={(t) => ({
+              display: 'flex',
+              alignItems: 'center',
+              gap: 0.5,
+              pl: 1,
+              pr: 0.25,
+              height: 26,
+              borderRadius: 13,
+              bgcolor: t.palette.vg.input,
+              border: `1px solid ${t.palette.vg.inputBorder}`,
+              '&:focus-within': { borderColor: t.palette.primary.main },
+            })}
+          >
+            <LanguageOutlined sx={{ fontSize: 14, color: 'text.secondary', flexShrink: 0 }} />
+            <InputBase
+              value={target.url}
+              readOnly
+              onFocus={(e) => e.currentTarget.select()}
+              inputProps={{ 'aria-label': 'Preview URL', spellCheck: false }}
+              sx={{ flex: 1, minWidth: 0, fontFamily: monoFont, fontSize: 12, '& input': { p: 0, textOverflow: 'ellipsis' } }}
+            />
+            <CopyButton text={target.url} label="preview URL" tooltip="Copy the testing URL (open it on your phone too)" size={14} />
+          </Box>
+        </Box>
+      )}
+
+      {/* stage */}
+      <Box
+        ref={stageRef}
+        sx={(t) => ({
+          position: 'relative',
+          flex: 1,
+          minHeight: 0,
+          overflow: 'hidden',
+          bgcolor: size ? (t.palette.mode === 'dark' ? '#141414' : '#ececec') : t.palette.vg.editor,
+          backgroundImage: size ? `radial-gradient(${alpha(t.palette.text.primary, 0.09)} 1px, transparent 1px)` : 'none',
+          backgroundSize: '14px 14px',
+        })}
+      >
+        {!hasBuild || !target ? (
+          <EmptyState building={building} agentConnected={!!server?.agent.connected} />
+        ) : (
+          <>
+            {shownBuild !== 'latest' && (
+              <Box
+                data-testid="preview-older-build"
+                sx={(t) => ({
+                  position: 'absolute',
+                  top: 8,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 2,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 1,
+                  pl: 1.25,
+                  pr: 0.5,
+                  py: 0.25,
+                  borderRadius: 1,
+                  fontSize: 12,
+                  whiteSpace: 'nowrap',
+                  bgcolor: t.palette.vg.widget,
+                  border: `1px solid ${t.palette.vg.widgetBorder}`,
+                  boxShadow: '0 2px 10px rgba(0,0,0,0.25)',
+                })}
+              >
+                <HistoryOutlined sx={{ fontSize: 14, color: 'warning.main' }} />
+                <span>
+                  Build <Box component="code" sx={{ fontFamily: monoFont }}>{shownBuild}</Box>
+                </span>
+                <Button size="small" onClick={() => setBuild('latest')} sx={{ minHeight: 22, py: 0 }}>
+                  Show latest
+                </Button>
+              </Box>
+            )}
+            {loading && (
+              <LinearProgress data-testid="preview-loading" aria-label="Loading the preview" sx={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 3 }} />
+            )}
+            {/*
+              One element tree for every device preset: switching presets resizes the frame instead of
+              re-mounting it (a re-mounted iframe reloads the app and loses its state).
+            */}
+            <Box
+              sx={
+                size
+                  ? { position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 0.75 }
+                  : { position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' }
+              }
+            >
+              <Box
+                sx={(t) =>
+                  size
+                    ? {
+                        width: size.width * scale,
+                        height: size.height * scale,
+                        flexShrink: 0,
+                        borderRadius: device === 'desktop' ? 1 : 2.5,
+                        overflow: 'hidden',
+                        bgcolor: '#fff',
+                        boxShadow:
+                          t.palette.mode === 'dark'
+                            ? `0 0 0 1px ${t.palette.vg.widgetBorder}, 0 12px 36px rgba(0,0,0,0.55)`
+                            : `0 0 0 1px ${t.palette.vg.widgetBorder}, 0 12px 36px rgba(0,0,0,0.16)`,
+                      }
+                    : { flex: 1, minHeight: 0, overflow: 'hidden', bgcolor: '#fff' }
+                }
+              >
+                <iframe
+                  key={frameKey}
+                  title="App preview"
+                  src={target.url}
+                  allow={PREVIEW_ALLOW}
+                  onLoad={() => setLoadedKey(frameKey)}
+                  style={
+                    size
+                      ? { width: `${size.width}px`, height: `${size.height}px`, border: 0, display: 'block', transform: `scale(${scale})`, transformOrigin: '0 0', background: '#fff' }
+                      : { width: '100%', height: '100%', border: 0, display: 'block', background: '#fff' }
+                  }
+                />
+              </Box>
+              {size && (
+                <Typography data-testid="preview-device-label" variant="caption" sx={{ color: 'text.secondary', fontVariantNumeric: 'tabular-nums' }}>
+                  {DEVICES[device].label} · {size.width} × {size.height} · {Math.round(scale * 100)}%
+                </Typography>
+              )}
+            </Box>
+            {(building || updated) && (
+              <Box sx={{ position: 'absolute', bottom: 10, left: 10, right: 10, display: 'flex', justifyContent: 'center', pointerEvents: 'none', zIndex: 2 }}>
+                {building ? (
+                  <BuildingBanner rec={building} overlay />
+                ) : (
+                  <Box
+                    data-testid="preview-updated"
+                    role="status"
+                    sx={(t) => ({
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 0.75,
+                      px: 1.25,
+                      py: 0.5,
+                      borderRadius: 1,
+                      fontSize: 12,
+                      color: '#fff',
+                      bgcolor: t.palette.success.main,
+                      boxShadow: '0 4px 16px rgba(0,0,0,0.3)',
+                    })}
+                  >
+                    <Check sx={{ fontSize: 15 }} />
+                    Updated to build <Box component="code" sx={{ fontFamily: monoFont }}>{updated}</Box>
+                  </Box>
+                )}
+              </Box>
+            )}
+          </>
+        )}
+      </Box>
     </Box>
   );
 }

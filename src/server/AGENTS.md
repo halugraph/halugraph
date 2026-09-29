@@ -13,7 +13,8 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
    `ProjectStore` (snapshots copy them read-only). Writes use `atomicWrite` and call
    `recordOwnWrite(abs, content)` **before** writing (or `null` before deleting) so the watcher can
    suppress the echo.
-3. **Git only through `Git`.** `execFile`, never a shell; commits only through `commitAll` (pathspec `.`
+3. **Git only through `Git`.** `execFile`, never a shell; commits only through `commitAll` (saves) or
+   `commitPaths` (init in the user's own repository: exactly the created files); `commitAll` uses pathspec `.`
    for `add`, and for `commit` / `log` only when the project is nested in a larger repository — a
    pathspec commit fails during a merge; identity fallback; lock retry; per-root mutex). Don't add
    `--no-verify` or signing overrides — the user's repository configuration wins. Test repository
@@ -65,6 +66,35 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
 20. **Command lines for Windows are quoted by hand.** cmd.exe does not understand the `\"` escaping that
     Node (win32) and WSL interop produce: spawn `cmd` with `windowsVerbatimArguments`, never pass `""`
     through WSL interop, escape `& | < > ^` with `^` (`open.ts`).
+21. **Generated apps never share the API's origin.** Builds are served only by the preview listener
+    (`preview.ts`, its own port); the API origin only redirects `/preview/*` there. Never serve build
+    files from `createApp`, never add the preview origin to `allowOrigins`, never answer it with CORS
+    headers, never give the preview app a JSON body parser, API route or WebSocket. Anything new a build
+    needs from vibegraph must be designed so an untrusted page cannot abuse it. The Origin check alone
+    is not enough: no-cors GETs (`<img>`, `fetch(…, {mode:'no-cors'})`) carry no Origin — keep the Fetch
+    Metadata check, `Cross-Origin-Resource-Policy: same-origin` and the UI's `frame-ancestors 'self'`,
+    and keep every GET route free of side effects.
+22. **Probes stay on this machine.** Anything read from `util/instance.json` (or the registry) is
+    untrusted — a cloned repository can carry one. Only contact its url after `isLocalUrl` said yes
+    (never resolve a foreign DNS name), and only delete the socket paths vibegraph itself derives.
+23. **New names are portable.** Creating a graph / node type goes through the store's case-collision
+    check (409 for `Main` next to `main`); keep create paths under the save lock so the check and the
+    write are atomic.
+24. **Echo bookkeeping remembers every own write in the window**, not only the latest: the watcher reads
+    files late. But only the **last** own write is the file's state (`isLatestOwnWrite`): the re-check of
+    an echo and the delete check use it, so an external revert / delete right after quick server writes
+    still reaches the UI. Record before writing, through `ownWrite` (it also marks the path in flight for
+    `isWriting` until the write settled, so a re-check never compares the previous own write with the new
+    one), and let API writes announce themselves via the store's `'files'` event — the watcher's copy of
+    the same write is suppressed.
+25. **Compile folders are independent.** A new compile's `app/` is a *copy* of the previous one
+    (`seedCopy.ts`: copy-on-write clone or plain copy, never a hard link; symlinks recreated, never
+    followed), so nothing done in one compile can change another. The agent's `compile` event is queued
+    only after the copy ended; a cancel during the copy withdraws it and removes the partial `app/`.
+    Background work (seed copies) is abortable and stopped by `close()` within the 3 s budget — also
+    work a request in flight would start after `close()`. A compile a request has chosen as `previous`,
+    or that an active compile builds on, cannot be deleted; background copies keep memory and event-loop
+    turns bounded for any tree size (no task per entry).
 
 ## How to…
 
@@ -102,8 +132,16 @@ sees (`compile` status, notifications, events) belongs in the compile routes of 
 `syncCompileStatus()` the single place that decides the `compile` status.
 
 **…add a CLI option or command.** `parseCli` (tests in `cli.test.ts` › parseCli), the `HELP` text, the
-README table and spec §5.1. Anything that starts a server needs a spawned-process test (exit codes and
-printed lines are part of the contract — the e2e fixture parses `listening on <url>`).
+README table and spec §5.1. Anything that starts a server needs a spawned-process test, spawned through
+`spawnNodeWatched` from `testSpawn.ts` so it never outlives a killed test runner (exit codes and
+printed lines are part of the contract — the e2e fixture parses `listening on <url>`; new informational
+lines go **after** the four documented ones and `previews on <url>`). Environment switches read by
+`parseCli` get a matching entry in the env scrub lists of `cli.test.ts` and `e2e/project.ts`.
+
+**…touch previews.** Serving logic lives in `preview.ts` (tests: `preview.test.ts` — traversal, the
+`latest` resolution, "only previews" checks), the redirect in `http.ts`, the listener in `server.ts`.
+Prove security properties in a real browser too (`e2e/server-preview.spec.ts`: a page on the preview
+origin must not be able to read or write the API or open `/ws`).
 
 **…touch startup or shutdown.** Test with real processes / servers in `server.test.ts` or `cli.test.ts`:
 instance files created and removed, the socket reachable via `http.request({ socketPath })`, a second

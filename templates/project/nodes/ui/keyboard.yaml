@@ -26,7 +26,7 @@ deliverables: |
 preconditions: |
   - `element` must be wired into the page for mouse/touch play (warning when unwired; the computer
     keyboard still works).
-  - Oscillators need Hz, not note numbers: convert with `mtof` (vg-runtime.js) in the receiving node
+  - Oscillators need Hz, not note numbers: convert with `mtof` (vg-runtime.ts) in the receiving node
     or through a math/math node — note the choice in plan.md.
   - `gate` is what envelopes need; `note` alone never stops a sound.
 inputs:

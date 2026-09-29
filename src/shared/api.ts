@@ -4,6 +4,20 @@
  *
  * All mutating requests (POST/PUT/DELETE) MUST send `Content-Type: application/json`.
  * Errors are returned as `ApiError` with a 4xx/5xx status.
+ *
+ * **Previews live on their own origin.** Generated apps (and their npm dependencies) must not be able to
+ * call this API, so builds are served by a second listener of the same server on another port:
+ * `ProjectInfo.previewBaseUrl` (e.g. `http://127.0.0.1:4748/preview/`). `CompileRecord.previewUrl` and
+ * `CompileEvent.previewUrl` stay the *path* `/preview/<id>/` — resolve them against the preview origin:
+ *
+ *   new URL(record.previewUrl, project.previewBaseUrl).href   // → http://127.0.0.1:4748/preview/<id>/
+ *   new URL('latest/', project.previewBaseUrl).href            // → the newest successful build
+ *
+ * The API origin answers `/preview/*` with a 302 to the preview origin (old links keep working), and it
+ * refuses requests whose `Origin` is the preview origin (403) — a preview page cannot use the API. No-cors
+ * requests of other origins (`<img>`, `fetch(…, {mode: 'no-cors'})`, no Origin header) are refused by
+ * their Fetch Metadata (403), responses say `Cross-Origin-Resource-Policy: same-origin`, and the UI may
+ * only be framed by itself (`frame-ancestors 'self'`).
  */
 import type {
   AgentEvent,
@@ -15,7 +29,9 @@ import type {
   DialogInputSpec,
   FileChange,
   GraphDoc,
+  LogEntry,
   LogLevel,
+  MessageEvent,
   NodeTypeDef,
   NotificationEntry,
   NotificationLevel,
@@ -67,11 +83,22 @@ export interface GraphResponse {
   graph: GraphDoc;
   diagnostics: Diagnostic[];
 }
-/** PUT /api/graph?name=<name>  (writes the file, no commit) */
+/**
+ * PUT /api/graph?name=<name>  (writes the file, no commit). The UI learns about it through a
+ * `{type:'files'}` WebSocket message. A new name that differs only in case from an existing graph
+ * (`Main` next to `main`) → 409: it would collide on macOS / Windows file systems.
+ */
 export interface PutGraphRequest {
   graph?: GraphDoc;
   /** Alternatively raw YAML text (written verbatim after a parse check). */
   text?: string;
+}
+/** PUT /api/graph response: the graph as now on disk. */
+export interface PutGraphResponse extends GraphResponse {
+  /** The file did not exist before. */
+  created: boolean;
+  /** The content on disk changed (false when identical content was already there). */
+  changed: boolean;
 }
 
 /** GET /api/node?name=<name> */
@@ -82,10 +109,21 @@ export interface NodeResponse {
   nodeType: NodeTypeDef;
   diagnostics: Diagnostic[];
 }
-/** PUT /api/node?name=<name> */
+/** PUT /api/node?name=<name> (same rules as PUT /api/graph, incl. the case-collision 409). */
 export interface PutNodeRequest {
   nodeType?: NodeTypeDef;
   text?: string;
+}
+/** PUT /api/node response: the node type as now on disk. */
+export interface PutNodeResponse extends NodeResponse {
+  created: boolean;
+  changed: boolean;
+}
+
+/** DELETE /api/graph?name= and DELETE /api/node?name= (404 when nothing was deleted). */
+export interface DeleteEntityResponse {
+  /** Project-relative files removed (both extensions when both existed). */
+  deleted: string[];
 }
 
 /** GET /api/all — bulk load for the UI. */
@@ -95,13 +133,18 @@ export interface AllResponse {
   nodes: Record<string, { file: string; text: string; nodeType: NodeTypeDef; diagnostics: Diagnostic[] }>;
 }
 
-/** POST /api/save — write everything given, delete what's listed, then `git add -A && git commit`. */
+/**
+ * POST /api/save — write everything given, delete what's listed, then `git add -A && git commit`.
+ * Deletions happen first, so renaming `Main` → `main` in one save works; creating a name that differs
+ * only in case from one that stays → 409.
+ */
 export interface SaveRequest {
   message?: string;
   graphs?: Record<string, GraphDoc>;
   nodes?: Record<string, NodeTypeDef>;
   deleted?: { graphs?: string[]; nodes?: string[] };
-  vg?: VgFile;
+  /** Merged into the existing `.vg`: only the fields given change (e.g. `{ main: 'synth' }`). */
+  vg?: Partial<VgFile>;
 }
 export interface SaveResponse {
   /** Full sha of the new commit, or null when there was nothing to commit. */
@@ -127,12 +170,19 @@ export type ResolvedResponse = ResolvedGraph;
 
 // ---- compile ----------------------------------------------------------------
 
-/** POST /api/compile (UI) */
+/**
+ * POST /api/compile (UI) — answers at once with the `queued` record. *(M2 addendum)* When a previous
+ * successful compile's `app/` exists, the record first carries `preparingFrom` while that app is copied
+ * into the new compile's `app/` in the background; the agent's `compile` event is queued only once the
+ * copy ended (spec §5.6 "Seeded compile folders").
+ */
 export interface CompileRequest {
-  /** Graph to compile; defaults to the main graph. */
+  /** Graph to compile; missing, null or "" → the `.vg` main graph. */
   graph?: string;
 }
+/** Also the response of compile/start, compile/progress and compile/done. */
 export interface CompileResponse {
+  /** `previewUrl` (once succeeded) is a path: resolve it against `ProjectInfo.previewBaseUrl`. */
   compile: CompileRecord;
 }
 /** GET /api/compiles */
@@ -143,7 +193,29 @@ export interface CompileListResponse {
 export interface CompileCancelRequest {
   id: string;
 }
-/** POST /api/compile/start (agent) */
+export interface CompileCancelResponse {
+  compile: CompileRecord;
+  /**
+   * True when it was queued / running and is now cancelled: a still-undelivered `compile` event is
+   * withdrawn from the agent queue and a `cancel` event is queued. False otherwise (nothing queued).
+   */
+  cancelled: boolean;
+}
+/**
+ * DELETE /api/compiles/<id> (UI) — delete a finished compile: its folder `agents/compiles/<id>/` (snapshot,
+ * app, plan, log, record) and its build `agents/compiles/build/<id>/`. Unknown id → 404. Refused with 409
+ * for a queued (incl. preparing) or running compile, for the build currently served as `latest`, for a
+ * compile whose app is being copied into a new compile, for the `previous` of a queued/running compile (its
+ * agent diffs against it), for a compile a request in flight has just chosen as `previous`, and while
+ * another delete of it is running. Broadcasts `state` (the record is gone).
+ */
+export interface CompileDeleteResponse {
+  /** The deleted compile's id. */
+  deleted: string;
+  /** Project-relative folders that were removed (those that existed). */
+  removed: string[];
+}
+/** POST /api/compile/start (agent). A cancelled compile → 409 "compile <id> was cancelled" (+ hint). */
 export interface CompileStartRequest {
   id: string;
 }
@@ -191,6 +263,10 @@ export interface AgentMessageRequest {
   text: string;
   context?: { graph?: string; nodes?: string[]; nodeType?: string };
 }
+export interface AgentMessageResponse {
+  /** The queued `message` event. */
+  event: MessageEvent;
+}
 
 /** POST /api/agent/notify (agent) */
 export interface NotifyRequest {
@@ -214,24 +290,51 @@ export interface StatusResponse {
   status: StatusEntry;
 }
 
+/** DELETE /api/agent/status/:key — 200 also for an unknown key (idempotent). */
+export interface StatusDeleteResponse {
+  removed: boolean;
+}
+
 /** POST /api/agent/log (agent) */
 export interface LogRequest {
   text: string;
   level?: LogLevel;
 }
+export interface LogResponse {
+  entry: LogEntry;
+}
 
 // ---- diagnostics ------------------------------------------------------------
 
-/** POST /api/diagnostics (agent) — report problems to the errors window. */
+/**
+ * POST /api/diagnostics (agent) — report problems to the errors window.
+ *
+ * A `port` given by name only (`{ side, name }`) gets its index from the graph on disk. When the graph,
+ * node or port is unknown the stored `Diagnostic.port.index` is **-1**, meaning "unknown": show / match
+ * the port by `port.name` then.
+ */
 export interface DiagnosticsPostRequest {
   diagnostics: DiagnosticInput[];
 }
+/** GET / POST /api/diagnostics. `port.index === -1` means the index is unknown (use `port.name`). */
 export interface DiagnosticsResponse {
   diagnostics: Diagnostic[];
 }
 // GET /api/diagnostics → DiagnosticsResponse (agent/server-reported only)
-// DELETE /api/diagnostics[?compileId=<id>]  → clears agent diagnostics (optionally only one compile's)
-// DELETE /api/diagnostics/:id               → dismiss one (UI)
+// DELETE /api/diagnostics[?compileId=<id>]  → DiagnosticsClearResponse
+// DELETE /api/diagnostics/:id               → DiagnosticDismissResponse (UI)
+
+/** DELETE /api/diagnostics[?compileId=<id>] — clears agent diagnostics (optionally only one compile's). */
+export interface DiagnosticsClearResponse {
+  /** How many were removed. */
+  removed: number;
+  /** What is left. */
+  diagnostics: Diagnostic[];
+}
+/** DELETE /api/diagnostics/:id — dismiss one; 200 also for an unknown id (idempotent). */
+export interface DiagnosticDismissResponse {
+  removed: boolean;
+}
 
 // ---- dialogs ----------------------------------------------------------------
 
@@ -248,13 +351,24 @@ export interface DialogRequest {
 export interface DialogResponse {
   dialog: DialogEntry;
 }
+/** GET /api/dialogs — the open dialogs, oldest first. */
+export interface DialogListResponse {
+  dialogs: DialogEntry[];
+}
 // GET /api/dialogs/:id[?wait=<seconds>] → DialogResponse (long-poll until answered/cancelled or timeout)
 // DELETE /api/dialogs/:id → cancel (agent)
 
-/** POST /api/dialogs/:id/answer (UI) */
+/** POST /api/dialogs/:id/answer (UI) → DialogResponse */
 export interface DialogAnswerRequest {
   action: string;
   text?: string;
+}
+
+// ---- lifecycle ----------------------------------------------------------------
+
+/** POST /api/shutdown — answered first, then the server stops. */
+export interface ShutdownResponse {
+  ok: true;
 }
 
 // ---- WebSocket (/ws), server → UI only --------------------------------------

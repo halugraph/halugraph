@@ -6,9 +6,10 @@ function: |
   Speech to text: voice commands, live captions, talking to an installation — recognised phrases
   flow out as strings for labels, lists, conditions or text-to-speech.
 approach: |
-  Web Speech API: `new (window.SpeechRecognition || window.webkitSpeechRecognition)()`, `continuous =
-  true`, `interimResults` only when the action wants live/partial text, `lang` from the action (else
-  `navigator.language`). `listen`: true starts, false stops, a bang toggles; default off unless the
+  Web Speech API: `new (window.SpeechRecognition ?? window.webkitSpeechRecognition)()` — neither is in
+  TypeScript's DOM types: declare them in `src/lib/speech-recognition.d.ts` (process/compile.md
+  §4.4). `continuous = true`, `interimResults` only when the action wants live/partial text, `lang`
+  from the action (else `navigator.language`). `listen`: true starts, false stops, a bang toggles; default off unless the
   action says "always listening". Recognition stops by itself after silence — restart in `onend`
   while listen is true. On `result` emit the final transcript (trimmed) on `text`.
   Start only after a user gesture (`ctx.app.requireUserGesture({ text: 'Click to start listening' })`).

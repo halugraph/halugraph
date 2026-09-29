@@ -1,0 +1,86 @@
+/**
+ * "Ask the agent about this node": a small inline prompt sent as an agent message with the node as
+ * context. Empty prompt → a review request. Enter sends, Shift+Enter adds a line.
+ */
+import { useState, type KeyboardEvent } from 'react';
+import { Box, Button, CircularProgress, Link, TextField, Typography } from '@mui/material';
+import SmartToyOutlined from '@mui/icons-material/SmartToyOutlined';
+import { useStore } from '../../state/store';
+import { notify } from '../../state/ui';
+import { workbench } from '../../state/workbench';
+import { Section } from './Section';
+
+/** The prompt sent when the box is empty. */
+export function defaultAgentPrompt(nodeId: string): string {
+  return `Please review node "${nodeId}": is its action clear, complete and consistent with its type and wiring? Suggest improvements.`;
+}
+
+function errorText(e: unknown): string {
+  const hint: unknown = e && typeof e === 'object' ? (e as { hint?: unknown }).hint : undefined;
+  const msg = e instanceof Error ? e.message : String(e);
+  return typeof hint === 'string' && hint ? `${msg}\n${hint}` : msg;
+}
+
+/** Inline agent prompt for one node. */
+export function AskAgent({ graph, nodeId }: { graph: string; nodeId: string }) {
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
+  const connected = useStore((s) => s.server?.agent.connected ?? false);
+
+  const send = async () => {
+    if (sending) return;
+    const prompt = text.trim() || defaultAgentPrompt(nodeId);
+    setSending(true);
+    try {
+      await useStore.getState().sendAgentMessage(prompt, { graph, nodes: [nodeId] });
+      setText('');
+      notify(connected ? `Asked the agent about ${nodeId}` : `Message about ${nodeId} queued — it is delivered when an agent connects`, 'info');
+    } catch (e) {
+      notify(errorText(e), 'error', { title: 'Could not send the message' });
+    } finally {
+      setSending(false);
+    }
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void send();
+    }
+  };
+
+  return (
+    <Section id="ask-agent" title="Ask the agent">
+      <TextField
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={onKeyDown}
+        multiline
+        minRows={2}
+        maxRows={8}
+        fullWidth
+        placeholder="e.g. Why is this silent? — or leave empty for a review"
+        slotProps={{ htmlInput: { 'aria-label': 'Question for the agent', 'data-native-undo': 'true' } }}
+        sx={{ '& .MuiInputBase-root': { py: 0.75, px: 1 }, '& .MuiInputBase-input': { fontSize: 12.5, lineHeight: 1.5 } }}
+      />
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.75 }}>
+        <Button
+          variant="outlined"
+          size="small"
+          startIcon={sending ? <CircularProgress size={14} color="inherit" /> : <SmartToyOutlined />}
+          onClick={() => void send()}
+          disabled={sending}
+        >
+          Ask the agent about this node
+        </Button>
+      </Box>
+      {!connected && (
+        <Typography variant="caption" component="div" sx={{ color: 'text.secondary', mt: 0.75, lineHeight: 1.4 }}>
+          No agent is connected — it gets the message when it connects.{' '}
+          <Link component="button" type="button" underline="hover" onClick={() => workbench.showPanel('agent')} sx={{ fontSize: 'inherit', verticalAlign: 'baseline' }}>
+            How to connect
+          </Link>
+        </Typography>
+      )}
+    </Section>
+  );
+}

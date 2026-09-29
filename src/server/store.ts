@@ -18,6 +18,13 @@
  *  - `missing-vg` (error): the project has no `.vg`.
  *  - `read-error` (error): a file could not be read.
  * `duplicate-file` and `read-error` also carry `graph` / `nodeType`, so they narrow like validator ones.
+ *
+ * Case collisions: creating a graph / node type whose name (or one of its folders) differs only in
+ * upper / lower case from an existing one → StoreError 409 (`Main` next to `main` is two files on Linux
+ * but one on macOS / Windows). Writes, deletes and saves that could create names are serialized, so two
+ * concurrent creations of `dup` and `Dup` cannot both pass the check.
+ *
+ * `.vg` in a save is merged into the existing file: only the fields given change.
  */
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -50,6 +57,8 @@ export { StoreError, isStoreError } from './paths';
 
 /** Default echo-suppression window (spec §5.5: same content hash within 2 s). */
 export const ECHO_WINDOW_MS = 2000;
+/** Own writes remembered per path within the echo window (older ones are dropped first). */
+const OWN_WRITES_PER_PATH = 16;
 /** Names listed per kind in a default save message before "(+N more)". */
 const MESSAGE_LIST_LIMIT = 8;
 
@@ -114,6 +123,32 @@ function listNames(names: string[]): string {
   return `${sorted.slice(0, MESSAGE_LIST_LIMIT).join(', ')} (+${sorted.length - MESSAGE_LIST_LIMIT} more)`;
 }
 
+/** `a/b/c` → `['a', 'a/b']` (the folders a name lives in). */
+function folderPrefixes(name: string): string[] {
+  const parts = name.split('/');
+  return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/'));
+}
+
+/**
+ * Why `name` cannot be created next to `existing` on a case-insensitive file system: the existing
+ * entity or folder whose spelling differs only in case, or null. Exact matches are not collisions.
+ */
+export function caseCollision(name: string, existing: Iterable<string>): { kind: 'name' | 'folder'; existing: string; given: string } | null {
+  const lower = name.toLowerCase();
+  const folders = folderPrefixes(name);
+  for (const other of existing) {
+    if (other === name) continue;
+    if (other.toLowerCase() === lower) return { kind: 'name', existing: other, given: name };
+    const otherFolders = folderPrefixes(other);
+    for (let i = 0; i < Math.min(folders.length, otherFolders.length); i++) {
+      if (folders[i] !== otherFolders[i] && folders[i].toLowerCase() === otherFolders[i].toLowerCase()) {
+        return { kind: 'folder', existing: otherFolders[i], given: folders[i] };
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Commit message for a save: the trimmed `message`, else `Save: <summary>` listing the graphs, node
  * types, deletions and project settings in the request (spec §5.4), or just `Save` for an empty request.
@@ -168,8 +203,19 @@ export class ProjectStore extends EventEmitter {
   readonly root: string;
   private readonly clock: () => number;
   private readonly echoWindowMs: number;
-  private readonly ownWrites = new Map<string, { hash: string; at: number }>();
+  /** Per absolute path: the server's own writes (content hash or 'deleted') within the echo window, oldest first. */
+  private readonly ownWrites = new Map<string, { hash: string; at: number }[]>();
+  /** Per absolute path: own writes / deletes recorded but not done yet (the file still shows the previous state). */
+  private readonly inFlight = new Map<string, number>();
+  /** Per absolute path: how many own writes / deletes were recorded (never reset; see `ownWriteVersion`). */
+  private readonly ownWriteCounts = new Map<string, number>();
   private readonly saveLock = new Mutex();
+  /**
+   * Files (relative to root) this store deleted since its last successful commit — by a save or a direct
+   * DELETE. The next save hands them to git (commitAll `removed`) so case-only renames are committed
+   * where git ignores case (core.ignorecase on macOS / Windows).
+   */
+  private readonly removedSinceCommit = new Set<string>();
 
   constructor(root: string, opts: StoreOptions = {}) {
     super();
@@ -182,18 +228,81 @@ export class ProjectStore extends EventEmitter {
   // echo suppression
   // -------------------------------------------------------------------------
 
-  /** Remember that the server is about to write `content` to `absPath` (null = delete it). */
+  /**
+   * Remember that the server is about to write `content` to `absPath` (null = delete it). Every write
+   * within the window is kept (at most OWN_WRITES_PER_PATH per path): the watcher may read the file
+   * between two quick writes, or report a delete after the file was re-created — both are our echoes.
+   * Entries live twice the window, so a re-check just after the window still knows the latest write.
+   */
   recordOwnWrite(absPath: string, content: string | Uint8Array | null): void {
     const now = this.clock();
-    for (const [key, entry] of this.ownWrites) if (now - entry.at > this.echoWindowMs) this.ownWrites.delete(key);
-    this.ownWrites.set(path.resolve(absPath), { hash: content === null ? 'deleted' : sha1(content), at: now });
+    for (const [key, entries] of this.ownWrites) {
+      const fresh = entries.filter((e) => now - e.at <= 2 * this.echoWindowMs);
+      if (fresh.length) this.ownWrites.set(key, fresh);
+      else this.ownWrites.delete(key);
+    }
+    const key = path.resolve(absPath);
+    this.ownWriteCounts.set(key, (this.ownWriteCounts.get(key) ?? 0) + 1);
+    const entries = this.ownWrites.get(key) ?? [];
+    entries.push({ hash: content === null ? 'deleted' : sha1(content), at: now });
+    if (entries.length > OWN_WRITES_PER_PATH) entries.splice(0, entries.length - OWN_WRITES_PER_PATH);
+    this.ownWrites.set(key, entries);
   }
 
-  /** True when `content` (null = file gone) at `absPath` is what the server itself wrote within the window. */
+  /** Record an own write (null = delete) and run `op`, the write itself; `isWriting` is true until it settled. */
+  private async ownWrite<T>(absPath: string, content: string | Uint8Array | null, op: () => Promise<T>): Promise<T> {
+    this.recordOwnWrite(absPath, content);
+    const key = path.resolve(absPath);
+    this.inFlight.set(key, (this.inFlight.get(key) ?? 0) + 1);
+    try {
+      return await op();
+    } finally {
+      const left = (this.inFlight.get(key) ?? 1) - 1;
+      if (left > 0) this.inFlight.set(key, left);
+      else this.inFlight.delete(key);
+    }
+  }
+
+  /**
+   * True while an own write / delete of `absPath` is recorded but not done: the file does not show it
+   * yet, so comparing it with `isLatestOwnWrite` would report the server's previous write as a change.
+   */
+  isWriting(absPath: string): boolean {
+    return this.inFlight.has(path.resolve(absPath));
+  }
+
+  /**
+   * Changes whenever the server records an own write / delete of `absPath`. A reader compares it before
+   * and after reading the file: when it moved, what it read may predate the server's latest write.
+   */
+  ownWriteVersion(absPath: string): number {
+    return this.ownWriteCounts.get(path.resolve(absPath)) ?? 0;
+  }
+
+  /**
+   * True when `content` (null = file gone) at `absPath` is something the server itself wrote within the
+   * window — any of its writes, so a late read of an earlier one is an echo too. Whether the file still
+   * holds what the server left there is `isLatestOwnWrite`.
+   */
   isOwnWrite(absPath: string, content: string | Uint8Array | null): boolean {
-    const entry = this.ownWrites.get(path.resolve(absPath));
-    if (!entry || this.clock() - entry.at > this.echoWindowMs) return false;
-    return entry.hash === (content === null ? 'deleted' : sha1(content));
+    const entries = this.ownWrites.get(path.resolve(absPath));
+    if (!entries) return false;
+    const now = this.clock();
+    const hash = content === null ? 'deleted' : sha1(content);
+    return entries.some((e) => now - e.at <= this.echoWindowMs && e.hash === hash);
+  }
+
+  /**
+   * True when `content` (null = file gone) is the server's LAST write of `absPath` (within twice the
+   * window): the state the server left there. The watcher re-checks an echo of an older write with it, so
+   * an external revert to an earlier version (or a delete after the server re-created the file) is
+   * still reported.
+   */
+  isLatestOwnWrite(absPath: string, content: string | Uint8Array | null): boolean {
+    const entries = this.ownWrites.get(path.resolve(absPath));
+    const last = entries?.[entries.length - 1];
+    if (!last || this.clock() - last.at > 2 * this.echoWindowMs) return false;
+    return last.hash === (content === null ? 'deleted' : sha1(content));
   }
 
   // -------------------------------------------------------------------------
@@ -263,30 +372,22 @@ export class ProjectStore extends EventEmitter {
    * errors, else StoreError 400). Keeps an existing file's extension; new files get `.yml`.
    */
   async writeGraph(name: string, input: GraphDoc | string): Promise<WriteResult> {
-    const res = await this.writeEntity('graph', name, this.prepare('graph', name, input));
-    this.emitWrite('graph', res);
-    return res;
+    return this.writeDirect('graph', name, this.prepare('graph', name, input));
   }
 
   /** Write a node type (NodeTypeDef or YAML text; new files get `.yaml`). */
   async writeNode(name: string, input: NodeTypeDef | string): Promise<WriteResult> {
-    const res = await this.writeEntity('node', name, this.prepare('node', name, input));
-    this.emitWrite('node', res);
-    return res;
+    return this.writeDirect('node', name, this.prepare('node', name, input));
   }
 
   /** Delete a graph (both extensions) and the folders it leaves empty below graphs/. Returns deleted files ([] = none). */
   async deleteGraph(name: string): Promise<string[]> {
-    const files = await this.deleteEntity('graph', name);
-    if (files.length) this.emit('files', [{ kind: 'graph', name, event: 'unlink' }] satisfies FileChange[]);
-    return files;
+    return this.deleteDirect('graph', name);
   }
 
   /** Delete a node type (see deleteGraph). */
   async deleteNode(name: string): Promise<string[]> {
-    const files = await this.deleteEntity('node', name);
-    if (files.length) this.emit('files', [{ kind: 'node', name, event: 'unlink' }] satisfies FileChange[]);
-    return files;
+    return this.deleteDirect('node', name);
   }
 
   // -------------------------------------------------------------------------
@@ -340,11 +441,16 @@ export class ProjectStore extends EventEmitter {
    * POST /api/save: validate the whole request (StoreError 400 before anything is written), delete the
    * listed entities (a name that is also written is kept), write graphs / node types / `.vg` whose
    * content changed, then `git add -A` + commit (message: see saveMessage). Saves are serialized.
+   * Deletes run before writes, so a case-only rename (write `Foo`, delete `foo`) cannot delete the file
+   * it just wrote on a case-insensitive disk (both spellings are one file there); the deleted files are
+   * also dropped from git's index first, so git records the new spelling (see Git.commitAll `removed`).
    * A git failure → StoreError 500 (the files stay written). Emits `'saved'`.
    */
   save(req: SaveRequest, git: Git): Promise<SaveResponse> {
     return this.saveLock.run(async () => {
       const plan = this.planSave(req);
+      await this.assertNoCaseCollisions('graph', plan.graphs.map(([n]) => n), plan.deleteGraphs);
+      await this.assertNoCaseCollisions('node', plan.nodes.map(([n]) => n), plan.deleteNodes);
       const changes: FileChange[] = [];
       const deleted: string[] = [];
       for (const [kind, names] of [['graph', plan.deleteGraphs], ['node', plan.deleteNodes]] as const) {
@@ -365,7 +471,7 @@ export class ProjectStore extends EventEmitter {
         }
       }
       if (plan.vg) {
-        const res = await this.writeVgQuiet(plan.vg);
+        const res = await this.writeVgQuiet(await this.mergeVg(plan.vg));
         if (res.changed) {
           written.push(res.file);
           changes.push({ kind: 'project', name: '', event: 'change' });
@@ -374,7 +480,9 @@ export class ProjectStore extends EventEmitter {
       const message = saveMessage(req);
       let commit: string | null;
       try {
-        commit = await git.commitAll(message);
+        const removed = [...this.removedSinceCommit];
+        commit = await git.commitAll(message, { removed });
+        for (const file of removed) this.removedSinceCommit.delete(file);
       } catch (err) {
         const hint = (await git.isIgnored())
           ? `The project folder is ignored by the enclosing git repository (${(await git.toplevel()) ?? 'its .gitignore'}), so nothing can be committed. Run "git init" in the project folder to give it its own history, or stop ignoring the folder.`
@@ -398,7 +506,7 @@ export class ProjectStore extends EventEmitter {
   // internals
   // -------------------------------------------------------------------------
 
-  private planSave(req: SaveRequest): { graphs: [string, string][]; nodes: [string, string][]; deleteGraphs: string[]; deleteNodes: string[]; vg: VgFile | null } {
+  private planSave(req: SaveRequest): { graphs: [string, string][]; nodes: [string, string][]; deleteGraphs: string[]; deleteNodes: string[]; vg: Partial<VgFile> | null } {
     if (!isPlainObject(req)) throw new StoreError(400, 'save request must be a JSON object');
     const docs = (kind: EntityKind, value: unknown): [string, string][] => {
       if (value === undefined) return [];
@@ -428,7 +536,44 @@ export class ProjectStore extends EventEmitter {
     const deleteGraphs = deletions('graph', req.deleted?.graphs, graphs);
     const deleteNodes = deletions('node', req.deleted?.nodes, nodes);
     if (req.vg !== undefined && req.vg !== null && !isPlainObject(req.vg)) throw new StoreError(400, '"vg" must be an object');
-    return { graphs, nodes, deleteGraphs, deleteNodes, vg: (req.vg ?? null) as VgFile | null };
+    return { graphs, nodes, deleteGraphs, deleteNodes, vg: (req.vg ?? null) as Partial<VgFile> | null };
+  }
+
+  /** `.vg` fields given in a save (undefined = not given) over the current file (or its defaults). */
+  private async mergeVg(given: Partial<VgFile>): Promise<VgFile> {
+    const current = (await this.loadVgTolerant()).vg;
+    const merged: Record<string, unknown> = { ...current };
+    for (const [key, value] of Object.entries(given)) if (value !== undefined) merged[key] = value;
+    return merged as unknown as VgFile;
+  }
+
+  /**
+   * 409 when a name about to be created differs only in case from an existing entity (or folder) of the
+   * same kind — or from another name in the same request. `deleted` names do not count (renaming
+   * `Main` → `main` in one save is fine: deletions happen first).
+   */
+  private async assertNoCaseCollisions(kind: EntityKind, names: string[], deleted: string[] = []): Promise<void> {
+    if (!names.length) return;
+    const gone = new Set(deleted);
+    const known = new Set((await this.scan(kind)).entries.map((e) => e.name).filter((n) => !gone.has(n)));
+    for (const name of names) {
+      if (known.has(name)) continue;
+      const clash = caseCollision(name, known);
+      if (clash) {
+        const label = entityLabel(kind);
+        const dir = entityDir(kind);
+        const message =
+          clash.kind === 'name'
+            ? `${label} "${name}" differs only in upper/lower case from the existing ${label} "${clash.existing}"`
+            : `${label} "${name}": its folder "${clash.given}" differs only in upper/lower case from the existing folder "${clash.existing}" (${dir}/${clash.existing}/)`;
+        throw new StoreError(
+          409,
+          message,
+          `Such names collide on macOS and Windows, where they are the same file. Use "${clash.existing}"${clash.kind === 'folder' ? ` as the folder (${name.replace(clash.given, clash.existing)})` : ''}, or choose a different name. To change only the case, delete the old spelling in the same save.`,
+        );
+      }
+      known.add(name);
+    }
   }
 
   /** Validate input for writeGraph / writeNode and turn it into the text to write. */
@@ -466,8 +611,7 @@ export class ProjectStore extends EventEmitter {
     const target = this.writableFile(kind, name);
     const before = target.exists ? await readTextIfExists(target.abs) : null;
     if (before === text) return { name, file: target.rel, text, created: false, changed: false };
-    this.recordOwnWrite(target.abs, text);
-    await atomicWrite(target.abs, text);
+    await this.ownWrite(target.abs, text, () => atomicWrite(target.abs, text));
     return { name, file: target.rel, text, created: before === null, changed: true };
   }
 
@@ -476,23 +620,37 @@ export class ProjectStore extends EventEmitter {
     const file = path.join(this.root, VG_FILE);
     const text = serializeVgYaml(vg);
     if ((await readTextIfExists(file)) === text) return { file: VG_FILE, text, changed: false };
-    this.recordOwnWrite(file, text);
-    await atomicWrite(file, text);
+    await this.ownWrite(file, text, () => atomicWrite(file, text));
     return { file: VG_FILE, text, changed: true };
   }
 
-  private emitWrite(kind: EntityKind, res: WriteResult): void {
-    if (res.changed) this.emit('files', [{ kind, name: res.name, event: res.created ? 'add' : 'change' }] satisfies FileChange[]);
+  /** writeGraph / writeNode: case check + write under the save lock, then `'files'`. */
+  private writeDirect(kind: EntityKind, name: string, text: string): Promise<WriteResult> {
+    return this.saveLock.run(async () => {
+      await this.assertNoCaseCollisions(kind, [name]);
+      const res = await this.writeEntity(kind, name, text);
+      if (res.changed) this.emit('files', [{ kind, name: res.name, event: res.created ? 'add' : 'change' }] satisfies FileChange[]);
+      return res;
+    });
+  }
+
+  /** deleteGraph / deleteNode under the save lock, then `'files'`. */
+  private deleteDirect(kind: EntityKind, name: string): Promise<string[]> {
+    return this.saveLock.run(async () => {
+      const files = await this.deleteEntity(kind, name);
+      if (files.length) this.emit('files', [{ kind, name, event: 'unlink' }] satisfies FileChange[]);
+      return files;
+    });
   }
 
   private async deleteEntity(kind: EntityKind, name: string): Promise<string[]> {
     const files = existingEntityFiles(this.root, kind, name);
     const deleted: string[] = [];
     for (const abs of files) {
-      this.recordOwnWrite(abs, null);
       try {
-        await fsp.rm(abs);
+        await this.ownWrite(abs, null, () => fsp.rm(abs));
         deleted.push(relPath(this.root, abs));
+        this.removedSinceCommit.add(relPath(this.root, abs));
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       }

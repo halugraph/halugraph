@@ -13,10 +13,11 @@ Follows the repo-wide [`../../PROCESS.md`](../../PROCESS.md); this adds what is 
 4. **Refactor** — small focused modules; pure logic in `*.ts` with unit tests, thin components.
 5. **Verify**
    ```bash
-   npx vitest run src/ui                                         # all UI tests (parallel, jsdom)
+   npx vitest run --project ui                                   # all UI tests (parallel, jsdom)
    npx tsc --noEmit -p tsconfig.json 2>&1 | grep src/ui          # must print nothing
    OUT=$(mktemp -d); npx vite build --outDir "$OUT"              # the build must not break
-   node src/ui/test/screenshots.mjs "$OUT" "$OUT-shots"          # look at the result (dark + light)
+   node scripts/screenshots.mjs "$OUT-shots" --ui-dir "$OUT" --only '<your scenes>'   # look (dark + light)
+   npx playwright test e2e/<your specs> --workers=3 --output <private dir>             # the real app
    rm -rf "$OUT" "$OUT-shots"
    ```
 6. **Docs** — update `README.md` / `AGENTS.md` here when structure or contracts change, user docs in
@@ -24,12 +25,18 @@ Follows the repo-wide [`../../PROCESS.md`](../../PROCESS.md); this adds what is 
 
 ## Visual checks
 
-`test/mock-server.mjs` serves a UI build with canned `/api/*` data and one WebSocket `state` message
-(scenarios: `basic`, `busy`, `dialog`, `empty`). `test/screenshots.mjs` drives it with Playwright
-(chromium) and writes PNGs: dark, light, File menu, palette, open editors + toasts, busy status bar,
-agent dialog, no-agent state. Use it after any visual change; compare before/after.
+**`scripts/screenshots.mjs`** is the visual QA tool: `node scripts/screenshots.mjs <outDir> [--theme
+dark|light|both] [--size 1600x1000,1280x800] [--ui-dir <build>] [--only <regex>] [--jobs <n>]`. It
+builds the UI into a temp folder unless `--ui-dir` is given, starts a real server and temp project per
+theme × size (in parallel), plays the agent with the project's python client and writes
+`<outDir>/<theme>-<WxH>/<nn>-<scene>.png` (plus panel crops and `index.md`) — every panel, state and
+tutorial step. It exits 1 when a scene failed (that scene gets a `*-FAILED.png`). Read the images in
+both themes after any visual change and compare before / after. Emoji need a colour emoji font
+(`fonts-noto-color-emoji`); boxes instead of ✨ are the machine, not the UI.
 
-For the real thing: `npm run build` then `node bin/vibegraph.js /tmp/some-project --ui-dir <build>`.
+The older `test/mock-server.mjs` + `test/screenshots.mjs` (canned `/api/*` data, a few scenes) still
+work without a server. For the real thing by hand: `npm run build` then
+`node bin/vibegraph.js /tmp/some-project --ui-dir dist/ui`.
 
 ## Test patterns
 
@@ -59,6 +66,19 @@ new code for the same classes of problem before calling it done:
 | theme | a white hover overlay on the (white) light status bar | `layout/StatusBar.test.tsx` |
 | unicode | `"İ".toLowerCase()` changes length and shifted fuzzy highlights | `commands/fuzzy.test.ts` |
 | stale state | a reveal request was replayed on a much later mount; renamed docs kept diagnostics for the old file; the layout debounce dropped the last change on reload | `layout/Workbench.test.tsx`, store › rename |
+
+The M2 panel, canvas and journey reviews added these classes:
+
+| class | what went wrong | where the test lives |
+|---|---|---|
+| performance | 400 `+` handles dimmed with `opacity` made wire drags ~40 % slower; node bodies re-rendered on every drag frame | `editors/graph/graphStyles.test.ts`, `editors/graph/nodes/nodes.test.tsx` |
+| undo granularity | a drag that paused mid-way became two undo steps (time-window coalescing) | `editors/graph` actions / e2e `graph-editor.spec.ts` |
+| focus | the first click after a port menu was ignored (MUI restored focus to the menu anchor); Ctrl+Z did nothing right after quick open | e2e `graph-ports.spec.ts`, `nodetype.spec.ts` |
+| hidden rows | the keyboard cursor row scrolled under a sticky header | e2e `explorer.spec.ts` / `library.spec.ts` (`elementFromPoint` at the row centre) |
+| user colours | a node type `color: tomato` crashed the Inspector (MUI colour maths) | `components/cssColor.test.ts`, Inspector tests |
+| names | `Main` → `main` deleted the file on case-insensitive disks | `state/names.test.ts`, Explorer tests |
+| covered controls | success toasts covered the Compiles row actions and the tutorial card | `notifications/toastPlacement.test.ts`, e2e `compiles.spec.ts` |
+| lost typing | Ctrl+S while typing in the Source view / a draft field saved the old text | `state/store.test.ts` (flushPendingEdits), `editors/graph/SourceView.test.tsx`, e2e `graph-editor.spec.ts` |
 
 Questions to ask of every change: what if the server answers garbage or nothing? what if two of these
 run at once? what if the user does this on a German / Russian keyboard, in the light theme, with a

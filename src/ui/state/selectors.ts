@@ -69,11 +69,43 @@ export function splitDialogs(server: ServerState | null, hiddenIds: string[]): {
   return { visible: open.filter((d) => !hidden.has(d.id)), hidden: open.filter((d) => hidden.has(d.id)) };
 }
 
-/** Full URL of the latest build preview (`<previewBaseUrl>latest/`). */
-export function latestPreviewUrl(server: ServerState | null): string | null {
-  if (!server) return null;
-  const base = server.project.previewBaseUrl.replace(/\/*$/, '/');
-  return `${base}latest/`;
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+const isLoopback = (host: string) => LOOPBACK_HOSTS.has(host.toLowerCase()) || /^127\./.test(host);
+
+/** The page's hostname ('' where there is no window, e.g. tests of pure code). */
+function pageHostname(): string {
+  return typeof window !== 'undefined' ? window.location.hostname : '';
+}
+
+/**
+ * The preview base URL as this browser must use it. The server announces its own view
+ * (`http://127.0.0.1:<previewPort>/preview/`); when the UI was opened from another machine
+ * (`--host 0.0.0.0`, page host e.g. 192.168.1.5) that loopback name would point at the viewer's own
+ * computer — so a loopback preview host is replaced by the page's hostname when the page is not on
+ * loopback itself. Anything else (relative, unparsable, non-loopback) is returned unchanged.
+ */
+export function resolvePreviewBase(previewBaseUrl: string, pageHost: string = pageHostname()): string {
+  if (!pageHost || isLoopback(pageHost)) return previewBaseUrl;
+  let url: URL;
+  try {
+    url = new URL(previewBaseUrl);
+  } catch {
+    return previewBaseUrl;
+  }
+  if (!isLoopback(url.hostname) || url.hostname === pageHost) return previewBaseUrl;
+  url.hostname = pageHost;
+  return url.href;
+}
+
+/** The resolved preview base of `server` (see resolvePreviewBase), or null without a server state. */
+export function previewBaseOf(server: ServerState | null, pageHost?: string): string | null {
+  return server ? resolvePreviewBase(server.project.previewBaseUrl, pageHost) : null;
+}
+
+/** Full URL of the latest build preview (`<previewBaseUrl>latest/`, resolved for this browser). */
+export function latestPreviewUrl(server: ServerState | null, pageHost?: string): string | null {
+  const base = previewBaseOf(server, pageHost);
+  return base === null ? null : `${base.replace(/\/*$/, '/')}latest/`;
 }
 
 export type PresenceKind = 'waiting' | 'connected' | 'none';

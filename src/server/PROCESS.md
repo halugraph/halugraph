@@ -20,11 +20,12 @@ techniques that proved their worth here, and the review checklist.
 5. **Verify.**
    ```bash
    npx vitest run src/server client                                                               # ≈ 30 s
-   npx tsc --noEmit -p tsconfig.json --noUnusedLocals --noUnusedParameters 2>&1 | grep src/server  # empty
-   npx playwright test e2e/smoke.spec.ts          # needs globalSetup (e2e/README.md) or VIBEGRAPH_E2E_UI_DIR
+   npx tsc --noEmit -p tsconfig.json --noUnusedLocals --noUnusedParameters 2>&1 | grep -E 'src/server|client/|e2e/'  # empty
+   npx playwright test e2e/smoke.spec.ts --output <scratch>/pw   # global setup builds the UI; private --output
    ```
-   `client/` is not in the root tsconfig's `include`; typecheck `client/*.test.ts` with a scratch
-   tsconfig that extends the root one and includes it. For timing-sensitive changes (watcher, locks,
+   The root tsconfig includes `src`, `e2e`, `client` (and the config files), so the grep above covers the
+   client suites and the e2e harness; `npm run typecheck` additionally checks `templates/tsconfig.json`
+   (the template tests and the vite-app's TypeScript). For timing-sensitive changes (watcher, locks,
    liveness, long polls, WebSocket coalescing) also run the suite 3–5× in a row and once as part of the
    full node project (`npx vitest run --project node`) to catch flakiness under load.
 6. **Docs.** Module header, `README.md` (behaviour, codes, tables), `AGENTS.md` (rules); hand the
@@ -92,6 +93,12 @@ techniques that proved their worth here, and the review checklist.
 * **Windows command lines from WSL without side effects.** To see what cmd.exe receives, run the chosen
   command with `echo` in place of `start` (`/mnt/c/Windows/System32/cmd.exe /c echo …`) — no browser
   opens, and the printed line shows the quoting WSL interop applied.
+* **Hold a background copy with a gate.** `CompileManager({ seedCopy: { beforeEntry } })` (and
+  `startServer({ seedCopy })`) runs a hook before every file the seed copy writes: an async hook that
+  awaits a promise holds the copy mid-way (test "preparing" states, cancel / delete / shutdown during the
+  copy), a throwing one makes it fail at a chosen file. Arm the gate only after the setup compiles (they
+  seed too). To prove "no operation still in flight when the promise settled", wrap `fsp.copyFile` with
+  `vi.spyOn` + an in-flight counter (seedCopy.test.ts).
 * **Harness code is code.** The Playwright helpers (`e2e/project.ts`) have their own vitest file
   (`e2e-project.test.ts`) including the failure paths (early exit, start timeout → process killed, temp
   folder removed).
@@ -132,13 +139,39 @@ Each of these was reverted temporarily and made at least one test fail:
 | duplicate-signal window 0 (every second signal forces) | scripts: dev.mjs process-group Ctrl+C test; cli: burst test |
 | `isUnixSocketRequest` back to "no local port" | security: destroyed-connection test |
 | e2e harness: no kill on start timeout / no temp cleanup on failure | e2e-project: 2 tests |
+| echo bookkeeping back to "latest write only" | store: 2 tests; watcher: successive-writes test; server: unix-socket files test |
+| direct writes without the save lock (case check not atomic) | store: concurrent `dup` / `Dup` test |
+| `/preview/latest/` served from the `build/latest` folder again | preview: 3 tests (deterministic: `build/latest` removed) |
+| API Origin check disabled | e2e/server-preview.spec.ts (a preview page reaches the API) |
+| `latestBuild` ignores the tracked id (tie → newer id) | compiles: "older request finishes later" test |
+| `isAlive` without the `isLocalUrl` gate | instance: remote-url spy test + committed-instance.json test |
+| watcher re-check back to "any own write" (`isOwnWrite`) | watcher: external-revert test |
+| unlink echo = any own delete in the window (no re-create check) | watcher: external-delete-after-re-create test |
+| no Fetch Metadata check | security: 6 no-cors / cross-site tests; e2e/server-preview.spec.ts (no-cors GET / `<img>` reach the API) |
+| no `Cross-Origin-Resource-Policy` | security: CORP test; e2e/server-preview.spec.ts (no-cors answers become readable-opaque) |
+| no `frame-ancestors` / `X-Frame-Options` on the UI | http: framing test; e2e/server-preview.spec.ts (a preview page frames the UI) |
+| `/preview/*` redirect always to previewBaseUrl's host | http: Host-name tests (localhost, [::1], LAN with 0.0.0.0) |
+| main-port retry may take the explicit preview port | server: skip-reserved-port test |
+| compile event queued at request time instead of after the seed copy | http: 3 seeded-compile tests |
+| cancel during the seed copy keeps the partial `app/` | compiles: cancel-while-preparing test |
+| `copySeed` rejects on abort / error without waiting for in-flight file operations | seedCopy: in-flight test |
+| `remove` ignores a request's claim on its `previous` (window between seed choice and copy) | compiles: claimed-seed test |
+| `prepare` copies after `close()` | compiles: request-reaches-copy-after-close test |
+| `start` / `progress` / `done` allowed while a delete runs | compiles: interrupted-compile delete test |
+| `previousFor` picks a compile that is being deleted | compiles: being-deleted test |
+| top-level `dist` symlink copied | seedCopy: dist-symlink test |
+| leftover cleanup (trash, partial app) rethrows | compiles: 2 tests (load() and remove() with an unremovable folder) |
+| huge folder listed in one batch with an unbounded queue (the original per-entry design) | seedCopy: 20k-entry folder test (103 ms CPU in one turn vs. < 60; ~4 ms fixed) |
 
 A mutation that **survived** and was acted on: removing the explicit `/preview/<id>` → `/preview/<id>/`
 redirect changed nothing — serve-static already redirects at the mount point — so the redundant code
 was deleted.
 
 Not covered by an automated test: the *default* `usePolling` wiring in `watchProject` (it needs a real
-9p / NFS mount); `pollingFilesystem` itself is unit-tested with a synthetic `/proc/mounts`.
+9p / NFS mount); `pollingFilesystem` itself is unit-tested with a synthetic `/proc/mounts`, and the forced
+mode (`--poll`, `startServer({ poll: true })`) is tested end to end. The concurrent "never 404 during the
+swap" preview test is probabilistic (the swap window is a few ms); the deterministic stand-in removes
+`build/latest` and still expects 200.
 
 ## Review checklist
 
@@ -164,10 +197,86 @@ Not covered by an automated test: the *default* `usePolling` wiring in `watchPro
   `Promise.race` with a sleep, child processes / watchers / sockets closed.
 - **Signals.** One user action may deliver several signals (process group + forwarding parents).
 - **Fail closed.** Trust decisions (transport, origin, host) need positive evidence.
+- **Background work.** Anything started by a request and finished later (seed copies) is abortable, is
+  stopped by `close()` within the 3 s budget, leaves a state `load()` recovers, and never queues an agent
+  event for a compile that was cancelled meanwhile.
 - **Agent texts vs. the templates.** Event instructions must not contradict `process/compile.md` (file
   layout, language, commands) — name the procedure, not details that the template owns.
 
 ## Review log
+
+- **2026-09-29, adversarial review of seeded compile folders + Delete compile.** Found and fixed (failing
+  test first, each mutation-checked):
+  1. **Delete could pull a seed away between the seed choice and the copy** (`request()` awaits the id,
+     the snapshot and `git head` before the copy is registered) → the chosen `previous` is *claimed*
+     until the record and copy exist; a compile being deleted is never chosen as `previous`.
+  2. **A request in flight during `close()` started its copy after the server stopped** → `prepare`
+     aborts at once when closed (`withdrawn` / `shutdown`; the next start recovers the record).
+  3. **An interrupted compile could be resumed by the agent while it was being deleted** (the state was
+     checked before the renames) → `start` / `progress` / `done` → 409 “being deleted”.
+  4. **The `previous` of an active compile could be deleted** — "Delete old compiles…" does so when
+     other graphs built more recently — while its agent still diffs against its input and app → 409
+     (the UI shows the reason for a seeded one).
+  5. **A top-level `dist` symlink was copied** — a relative link would point the new compile's `dist`
+     at the old compile's build → excluded like the folder.
+  6. **Huge folders**: one task + closure per entry, all queued synchronously: 100k files in one folder
+     stalled the event loop 0.7 s and took +340 MB RSS (+270 MB for a normal 100k-file tree) → worker
+     pool + depth-first queue + `opendir` batches + reader back-pressure: < 2 ms lag, +5 MB. Dropping
+     the per-file `stat` (only fed an unused byte count) halved the copy time.
+  7. **A leftover that could not be removed stopped the server from starting** (`load()` rethrew the
+     EACCES / EBUSY of a `.deleted-*` folder or a partial seed copy), and `remove()` answered 500 for a
+     compile it had already deleted when part of its folder could not be removed → cleanup of leftovers
+     never throws; what is left goes at the next start.
+  8. UI: the "Delete old compiles…" toolbar label rendered as "Delete oldcompiles…" (flex items swallow
+     a leading space) → one span; e2e checks the rendered text.
+  Checked and found sound: path traversal in `DELETE /api/compiles/<id>` in every encoding (isCompileId
+  gate), deleting never follows symlinks (also to `/` or the project), ENOSPC mid-copy (seedError, partial
+  app removed, seed untouched), the documented stale-module command against a **real** server and client
+  (seeded from another graph: every foreign module deleted; same graph with a removed node: exactly that
+  module deleted, subgraph modules kept), the delete / bulk-delete dialogs in dark and light.
+
+- **2026-09-29, M2 integration and flake hunt.** Found and fixed (failing test first, mutation-checked):
+  **presence** counted any request with the agent header, so a user's own `ping` / `graphs` / `log` in a
+  terminal showed the agent as working — `AgentBridge` now counts agent requests only after the first
+  `hello` or `wait` of the run (`greeted`; a `wait` stands in for hello after a restart). The watcher's
+  echo re-check waits for an in-flight own write and re-reads when one landed during its read (a
+  phantom change after the server's own write). Signal handlers are installed before the first startup
+  line, so a signal sent right after `listening on` stops gracefully. `init` in an existing repository
+  commits only the files it created (`Git.commitPaths`). Save deletes before it writes and drops files
+  deleted since the last commit from the index (case-only renames under `core.ignorecase`). Every test
+  that starts a real server spawns it through `testSpawn.ts` (`spawnNodeWatched`: the
+  `e2e/parent-watch.mjs` preload + a stdin pipe), so it stops even when the runner is SIGKILLed.
+
+- **2026-09-28, adversarial review of the M2 server follow-ups.** Found and fixed (failing test first;
+  the watcher fixes also mutation-checked one by one):
+  1. **A generated app could still fire requests at the API**: `fetch(api, {mode: 'no-cors'})` and `<img>`
+     GETs carry no `Origin`, so `GET /api/state` from the preview page ran (200, opaque) — proven in
+     Chromium. Now a Fetch Metadata check refuses cross-origin subresource requests (403) and every
+     response says `Cross-Origin-Resource-Policy: same-origin`. The e2e spec reads the real status lines
+     over CDP (Chromium hides blocked responses from Playwright).
+  2. **The UI could be framed by the preview (or any page)** — clickjacking. UI responses now carry
+     `frame-ancestors 'self'` + `X-Frame-Options: SAMEORIGIN`; proven in Chromium both ways.
+  3. **"Every own write is an echo" made the UI go stale**: an external revert to content the server had
+     written earlier within 2 s (two UI saves, then `git checkout` / an editor's undo), and an external
+     delete right after the server deleted and re-created a file, were both swallowed. The re-check and
+     the delete check now compare with the server's *last* write (`isLatestOwnWrite`).
+  4. The `/preview/*` compat redirect always went to `127.0.0.1` — broken for a UI opened via a LAN
+     address (`--host 0.0.0.0`); it now keeps the host name the request used (it passed the Host check).
+  5. A busy default port could retry onto an explicit `--preview-port` and then fail to start.
+  6. Preview 404 pages were dead ends; they now link to the build / all builds / vibegraph. The
+     cancelled-compile hint names the exact client command.
+
+- **2026-09-28, M2 server follow-ups.** Test-first: previews moved to **their own origin** (a second
+  listener, `preview.ts`; `ProjectInfo.previewBaseUrl`; the API origin 302s `/preview/*` there and
+  answers the preview Origin with 403 — proven in Chromium by `e2e/server-preview.spec.ts`);
+  `/preview/latest/` reads `build/<latestBuild().id>/` directly (no 404 during the swap); `POST
+  /api/compile` with `""` → main; a partial `.vg` in a save is merged; case-insensitive name collisions →
+  409 (atomic under the save lock); liveness probes only contact this machine (`isLocalUrl`); SPA deep
+  paths → 302 `/`; `--poll` / `VIBEGRAPH_POLL`; `--preview-port` / `VIBEGRAPH_PREVIEW_PORT`; typed
+  additive responses in `api.ts` (checked with `satisfies`). Found and fixed on the way (failing test
+  first): **a quick PUT → PUT → DELETE by the agent produced a phantom external `add`** — the watcher read
+  the file between two own writes, but the echo bookkeeping only remembered the latest hash; it now keeps
+  every own write within the window (a late `unlink` after delete + re-create was the same bug).
 
 - **2026-09-28, adversarial review of the server layer.** Found and fixed (failing test first, then a
   mutation check of the fix):

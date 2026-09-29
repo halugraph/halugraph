@@ -6,7 +6,9 @@ import { __resetCommandsForTests } from './commands/registry';
 import { useStore } from './state/store';
 import { resetUiForTests, useUi } from './state/ui';
 import { getDockApi, resetWorkbenchForTests } from './state/workbench';
-import { makeGraph, makeServerState, makeVg } from './test/fixtures';
+import { makeDialog, makeGraph, makeServerState, makeVg } from './test/fixtures';
+import { api } from './api/client';
+import { resetDialogHistoryForTests, useDialogHistory } from './panels/agent/dialogHistory';
 
 const initial = useStore.getState();
 
@@ -79,6 +81,21 @@ describe('bootstrap', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
     await new Promise((r) => setTimeout(r, 10));
     expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it('tracks answered / closed agent dialogs from startup, without the Agent or Welcome panel mounted', async () => {
+    resetDialogHistoryForTests(); // earlier App renders mounted the Welcome panel, which installs it too
+    const getDialog = vi.spyOn(api, 'getDialog').mockResolvedValue({ dialog: makeDialog('d1', { state: 'cancelled' }) });
+    useStore.setState({ server: makeServerState({ dialogs: [makeDialog('d1')] }) });
+    const dispose = bootstrap({ init: false });
+    try {
+      useStore.setState({ server: makeServerState({ dialogs: [] }) });
+      await waitFor(() => expect(useDialogHistory.getState().closed.map((c) => c.dialog.id)).toEqual(['d1']));
+    } finally {
+      dispose();
+      resetDialogHistoryForTests();
+      getDialog.mockRestore();
+    }
   });
 
   it('warns before unload only with unsaved changes', () => {

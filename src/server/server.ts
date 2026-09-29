@@ -6,15 +6,19 @@
  *      initialize the folder when it has no `.vg` (init.ts), then detectRunningInstance →
  *      a live server → AlreadyRunningError (url, pid); leftovers of a dead one are removed
  *   3. ProjectStore, CompileManager.load() (interrupted compiles → failed), AgentBridge, HeadTracker
- *   4. listen on TCP (port, +1 … +20 when busy unless explicit; 0 = ephemeral), then on the unix socket
- *      (`chooseSocketPath`; any failure → TCP only, `socket: null`), WebSocket hub on the TCP server
- *   5. wire broadcasts: bridge → state / notification, compiles → compile + state, store → files /
+ *   4. listen on TCP (port, +1 … +20 when busy unless explicit; 0 = ephemeral), then the PREVIEW
+ *      listener (same host, its own port = its own origin, so generated apps cannot call the API:
+ *      `previewPort` when given, else the first free port after the main one, ephemeral with port 0),
+ *      then the unix socket (`chooseSocketPath`; any failure → TCP only, `socket: null`), WebSocket hub
+ *      on the main TCP server
+ *   5. wire broadcasts: bridge → state / notification, compiles → compile + state (a deleted compile →
+ *      state), store → files /
  *      saved (+ HEAD refresh), watcher → files (+ `.vg` refresh), HEAD → state
  *   6. start the watcher, then write `util/instance.json` + the registry entry (after listening — the
  *      liveness probe of a second start needs a server that answers)
  *
- * `close()` (idempotent, < 3 s): shutdown events to blocked waiters, stop the watcher and the WebSocket
- * hub, close both servers (idle connections at once, busy ones forced after 1.5 s), remove
+ * `close()` (idempotent, < 3 s): shutdown events to blocked waiters, stop the watcher, the WebSocket
+ * hub and running seed copies (`CompileManager.close()`), close all three servers (idle connections at once, busy ones forced after 1.5 s), remove
  * instance.json / socket / registry entry. SIGINT / SIGTERM handling lives in cli.ts.
  */
 import fs from 'node:fs';
@@ -35,10 +39,12 @@ import { initProject, isProject, type InitResult } from './init';
 import { chooseSocketPath, detectRunningInstance, readInstance, register, removeInstance, unregister, writeInstance, type InstanceInfo } from './instance';
 import { openBrowser } from './open';
 import { canonicalRoot, findUiDir, isStoreError } from './paths';
+import { createPreviewApp } from './preview';
 import type { SecurityOptions } from './security';
+import type { SeedCopyOptions } from './seedCopy';
 import { HeadTracker } from './state';
 import { ProjectStore } from './store';
-import { watchProject, type ProjectWatcher } from './watcher';
+import { pollingFilesystem, watchProject, type ProjectWatcher } from './watcher';
 import { attachWebSocket, type WsHub } from './ws';
 
 export const DEFAULT_PORT = 4747;
@@ -60,6 +66,13 @@ export interface StartOptions {
   host?: string;
   /** Do not try port + 1 … + 20 when the port is busy. */
   explicitPort?: boolean;
+  /**
+   * Port of the preview listener (its own origin). Given → exactly that one (0 = ephemeral). Omitted →
+   * the first free port after the main port (ephemeral when the main port is 0).
+   */
+  previewPort?: number;
+  /** Watch files by polling: true forces it, false forces native events, undefined = auto (network / VM file systems poll). */
+  poll?: boolean;
   /** UI build folder: undefined → findUiDir() (env / dist/ui), a string → that folder, null → none. */
   uiDir?: string | null;
   /** Open the browser once listening. */
@@ -73,6 +86,8 @@ export interface StartOptions {
   socket?: boolean;
   /** Git wrapper options (tests: a deterministic environment). */
   git?: GitOptions;
+  /** Seed-copy options of the compile pipeline (tests: `beforeEntry` holds a copy; spec §5.6). */
+  seedCopy?: Omit<SeedCopyOptions, 'signal'>;
   /** Warnings that do not stop the server (default: ignored). */
   log?: (line: string) => void;
 }
@@ -81,8 +96,12 @@ export interface RunningServer {
   root: string;
   /** Base URL, e.g. http://127.0.0.1:4747/ */
   url: string;
+  /** Previews (their own origin), e.g. http://127.0.0.1:4748/preview/ */
+  previewBaseUrl: string;
   /** Unix socket path, or null (TCP only). */
   socket: string | null;
+  /** Why the file watcher polls (e.g. "--poll / VIBEGRAPH_POLL", "the project is on a 9p file system"), or null (native events). */
+  polling: string | null;
   /** ProjectInfo at the time of the call. */
   info(): ProjectInfo;
   /** Result of initializing the folder, or null when it already was a project. */
@@ -198,19 +217,54 @@ function listenTcp(server: http.Server, port: number, host: string): Promise<voi
   });
 }
 
-/** Listen on `port`, or the next free one up to +20 unless `explicit` (or port 0). */
-async function listenWithRetry(server: http.Server, port: number, host: string, explicit: boolean): Promise<number> {
+/**
+ * Listen with the preview server: `explicit` → exactly that port (0 = ephemeral); otherwise the first
+ * free port after `mainPort` (up to +PORT_ATTEMPTS; ephemeral when none is free or the main port was 0).
+ */
+async function listenPreview(server: http.Server, mainPort: number, requestedMain: number, host: string, explicit: number | undefined): Promise<number> {
+  const listenOn = async (candidate: number): Promise<number> => {
+    await listenTcp(server, candidate, host);
+    return (server.address() as net.AddressInfo).port;
+  };
+  if (explicit !== undefined) {
+    try {
+      return await listenOn(explicit);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'EADDRINUSE') throw new StartupError(`preview port ${explicit} is already in use on ${host}`, 'Start vibegraph with another preview port: --preview-port <n> (or leave it out: the first free port after --port is used).');
+      if (code === 'EACCES') throw new StartupError(`not allowed to listen on preview port ${explicit}`, 'Use a port above 1024: --preview-port 4748.');
+      throw err;
+    }
+  }
+  if (requestedMain !== 0) {
+    for (let candidate = mainPort + 1; candidate <= Math.min(65535, mainPort + 1 + PORT_ATTEMPTS); candidate++) {
+      try {
+        return await listenOn(candidate);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw err;
+      }
+    }
+  }
+  return listenOn(0);
+}
+
+/**
+ * Listen on `port`, or the next free one up to +20 unless `explicit` (or port 0). `reserved` (an
+ * explicit preview port) is never taken by the retry — only when it is `port` itself.
+ */
+async function listenWithRetry(server: http.Server, port: number, host: string, explicit: boolean, reserved?: number): Promise<number> {
   const attempts = explicit || port === 0 ? 0 : PORT_ATTEMPTS;
-  for (let i = 0; ; i++) {
-    const candidate = port + i;
+  const candidates: number[] = [];
+  for (let i = 0; i <= attempts && port + i <= 65535; i++) if (i === 0 || port + i !== reserved) candidates.push(port + i);
+  for (const [n, candidate] of candidates.entries()) {
     try {
       await listenTcp(server, candidate, host);
       return (server.address() as net.AddressInfo).port;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'EADDRINUSE' && i < attempts && candidate < 65535) continue;
+      if (code === 'EADDRINUSE' && n < candidates.length - 1) continue;
       if (code === 'EADDRINUSE') {
-        const range = attempts ? `ports ${port}–${candidate} are` : `port ${port} is`;
+        const range = candidates.length > 1 ? `ports ${port}–${candidate} are` : `port ${port} is`;
         throw new StartupError(`${range} already in use on ${host}`, `Start vibegraph with another port: --port <n> (or --port 0 for any free port).`);
       }
       if (code === 'EACCES') throw new StartupError(`not allowed to listen on port ${candidate}`, 'Use a port above 1024: --port 4747.');
@@ -220,6 +274,7 @@ async function listenWithRetry(server: http.Server, port: number, host: string, 
       throw err;
     }
   }
+  throw new StartupError(`port ${port} is not a valid port`, 'Use --port with a number between 0 and 65535.');
 }
 
 /** Is something accepting connections on this unix socket path? */
@@ -300,17 +355,21 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
 async function launch(opts: StartOptions & { root: string; host: string; log: (line: string) => void }, git: Git, initialized: InitResult | null): Promise<RunningServer> {
   const { root, host, log } = opts;
   const store = new ProjectStore(root);
-  const compiles = new CompileManager(root, store, git);
+  const compiles = new CompileManager(root, store, git, { seedCopy: opts.seedCopy });
   await compiles.load();
   const head = new HeadTracker(git);
   await head.refresh();
   let vg: VgFile = await store.readVg();
   const bridge = new AgentBridge({ root });
+  const pollingFs = opts.poll === undefined ? pollingFilesystem(root) : null;
+  const polling: string | null = opts.poll === true ? 'forced by --poll / VIBEGRAPH_POLL' : pollingFs ? `the project is on a ${pollingFs} file system` : null;
 
   let port: number | null = null;
+  let previewPort: number | null = null;
   let url = '';
+  let previewBaseUrl = '';
   let socket: string | null = null;
-  const info = (): ProjectInfo => ({ root, vg, version: VIBEGRAPH_VERSION, url, previewBaseUrl: `${url}preview/`, socket, pid: process.pid });
+  const info = (): ProjectInfo => ({ root, vg, version: VIBEGRAPH_VERSION, url, previewBaseUrl, socket, pid: process.pid });
   const security: SecurityOptions = { host, port: () => port, allowOrigins: opts.allowOrigins ?? [] };
 
   let requestShutdown: () => void = () => undefined;
@@ -330,7 +389,16 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
 
   const tcp = http.createServer(app);
   const unix = http.createServer(app);
-  for (const s of [tcp, unix]) s.on('clientError', (_err, sock) => sock.destroy());
+  const preview = http.createServer(
+    createPreviewApp({
+      root,
+      compiles,
+      security: { host, port: () => previewPort },
+      projectName: () => vg.name,
+      uiUrl: () => url,
+    }),
+  );
+  for (const s of [tcp, unix, preview]) s.on('clientError', (_err, sock) => sock.destroy());
   const hub: WsHub = attachWebSocket(tcp, { getState: () => ({ project: info(), ...bridge.getState(), compiles: compiles.list(), head: head.get() }), security });
   let watcher: ProjectWatcher | null = null;
 
@@ -339,18 +407,22 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     const force = setTimeout(() => {
       tcp.closeAllConnections();
       unix.closeAllConnections();
+      preview.closeAllConnections();
     }, FORCE_CLOSE_MS);
     force.unref();
     bridge.shutdown(); // blocked waits answer with shutdown events before the servers close
-    await Promise.all([watcher?.close().catch(() => undefined), hub.close()]);
-    await Promise.all([closeHttpServer(tcp), closeHttpServer(unix)]);
+    // seed copies stop between files (a partial app/ is cleaned up by the next start, §5.6)
+    await Promise.all([watcher?.close().catch(() => undefined), hub.close(), compiles.close().catch(() => undefined)]);
+    await Promise.all([closeHttpServer(tcp), closeHttpServer(unix), closeHttpServer(preview)]);
     clearTimeout(force);
     bridge.dispose();
   };
 
   try {
-    port = await listenWithRetry(tcp, opts.port ?? DEFAULT_PORT, host, opts.explicitPort ?? false);
+    port = await listenWithRetry(tcp, opts.port ?? DEFAULT_PORT, host, opts.explicitPort ?? false, opts.previewPort || undefined);
     url = `http://${urlHost(host)}:${port}/`;
+    previewPort = await listenPreview(preview, port, opts.port ?? DEFAULT_PORT, host, opts.previewPort);
+    previewBaseUrl = `http://${urlHost(host)}:${previewPort}/preview/`;
     if (opts.socket !== false) socket = await listenSocket(unix, chooseSocketPath(root), log);
 
     const refreshVg = (): void => {
@@ -372,6 +444,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
       hub.broadcast({ type: 'compile', compile });
       hub.scheduleState();
     });
+    compiles.on('removed', () => hub.scheduleState()); // a deleted compile disappears with the next state
     head.on('change', () => hub.scheduleState());
     store.on('files', onFiles);
     store.on('saved', (res: SaveResponse) => {
@@ -387,11 +460,11 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
         onFiles(changes);
         void head.refresh(); // an external commit / checkout usually changes files too
       },
-      { onError: (err) => log(`vibegraph: file watcher error: ${err.message}`) },
+      { usePolling: polling !== null, onError: (err) => log(`vibegraph: file watcher error: ${err.message}`) },
     );
     await withTimeout(watcher.ready, WATCHER_READY_TIMEOUT_MS);
 
-    const instance: InstanceInfo = { pid: process.pid, root, url, host, port, socket, version: VIBEGRAPH_VERSION, startedAt: new Date().toISOString() };
+    const instance: InstanceInfo = { pid: process.pid, root, url, host, port, previewPort, socket, version: VIBEGRAPH_VERSION, startedAt: new Date().toISOString() };
     await writeInstance(instance);
     await register(instance);
   } catch (err) {
@@ -399,7 +472,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     await removeInstance(root).catch(() => undefined);
     throw err;
   }
-  bridge.log({ source: 'server', text: `vibegraph ${VIBEGRAPH_VERSION} started at ${url}` });
+  bridge.log({ source: 'server', text: `vibegraph ${VIBEGRAPH_VERSION} started at ${url} (previews on ${previewBaseUrl})` });
 
   let resolveClosed!: () => void;
   const closed = new Promise<void>((r) => (resolveClosed = r));
@@ -420,5 +493,5 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
 
   if (opts.open) openBrowser(url);
 
-  return { root, url, socket, info, initialized, uiDir, bridge, store, compiles, closed, close };
+  return { root, url, previewBaseUrl, socket, polling, info, initialized, uiDir, bridge, store, compiles, closed, close };
 }

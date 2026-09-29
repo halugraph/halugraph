@@ -17,7 +17,15 @@ export interface PanelBaseOptions {
   tabComponent: string;
   title: string;
   params: Record<string, unknown>;
+  renderer?: 'always';
 }
+
+/**
+ * Panels dockview must keep rendered while hidden (renderer 'always'): the Preview hosts the
+ * running app in an iframe, and detaching it from the DOM (a hidden tab of a shared group) would
+ * reload the app and lose its state.
+ */
+export const ALWAYS_RENDERED: ReadonlySet<string> = new Set<PanelId>(['preview']);
 
 /** Options for adding a panel by id (component = id, tab = 'panel' or 'editor'). */
 export function panelOptions(id: PanelId): PanelBaseOptions {
@@ -27,7 +35,13 @@ export function panelOptions(id: PanelId): PanelBaseOptions {
     tabComponent: id === 'welcome' ? 'editor' : 'panel',
     title: PANEL_META[id].title,
     params: {},
+    ...(ALWAYS_RENDERED.has(id) ? { renderer: 'always' as const } : {}),
   };
+}
+
+/** Give `panel` the renderer it needs (layouts saved by older versions lack it). */
+export function ensurePanelRenderer(panel: IDockviewPanel): void {
+  if (ALWAYS_RENDERED.has(panel.id) && panel.api.renderer !== 'always') panel.api.setRenderer('always');
 }
 
 /** Options for adding an editor tab. */

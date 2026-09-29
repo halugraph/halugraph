@@ -53,6 +53,14 @@ export interface LocalDialog {
 
 export type Overlay = 'palette' | 'quickOpen' | 'shortcuts';
 
+/** A rectangle in viewport pixels. */
+export interface ScreenRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface UiState {
   themeMode: ThemeMode;
   /** Visible toasts, oldest first (max MAX_VISIBLE_TOASTS). */
@@ -66,6 +74,11 @@ export interface UiState {
   localDialogs: LocalDialog[];
   /** Server dialog ids the user postponed with "Later". */
   hiddenDialogs: string[];
+  /**
+   * Screen areas the toast stack must not cover (the running tutorial's card and spotlight); the
+   * stack moves to a free corner (notifications/toastPlacement.ts).
+   */
+  toastAvoid: ScreenRect[];
   overlay: Overlay | null;
   /** Initial query for the overlay (e.g. ">" to open quick open in command mode). */
   overlayQuery: string;
@@ -77,7 +90,11 @@ export interface UiState {
   clearNotifications(): void;
   resolveLocalDialog(id: string, result: DialogResult): void;
   hideDialog(id: string): void;
+  /** Show one postponed ("Later") dialog again. */
+  unhideDialog(id: string): void;
   unhideDialogs(): void;
+  /** Set `toastAvoid` (equal lists are ignored, so calling it on every render is fine). */
+  setToastAvoid(rects: ScreenRect[]): void;
   openOverlay(overlay: Overlay, query?: string): void;
   closeOverlay(): void;
 }
@@ -114,6 +131,7 @@ const initialState = () => ({
   notificationsClearedAt: null as string | null,
   localDialogs: [] as LocalDialog[],
   hiddenDialogs: [] as string[],
+  toastAvoid: [] as ScreenRect[],
   overlay: null as Overlay | null,
   overlayQuery: '',
 });
@@ -146,8 +164,16 @@ export const useUi = create<UiState>()((set, get) => ({
   hideDialog(id) {
     set((s) => (s.hiddenDialogs.includes(id) ? s : { hiddenDialogs: [...s.hiddenDialogs, id] }));
   },
+  unhideDialog(id) {
+    set((s) => (s.hiddenDialogs.includes(id) ? { hiddenDialogs: s.hiddenDialogs.filter((x) => x !== id) } : s));
+  },
   unhideDialogs() {
     set({ hiddenDialogs: [] });
+  },
+  setToastAvoid(rects) {
+    const cur = get().toastAvoid;
+    const same = cur.length === rects.length && cur.every((r, i) => r.x === rects[i].x && r.y === rects[i].y && r.width === rects[i].width && r.height === rects[i].height);
+    if (!same) set({ toastAvoid: rects });
   },
   openOverlay(overlay, query = '') {
     set({ overlay, overlayQuery: query });

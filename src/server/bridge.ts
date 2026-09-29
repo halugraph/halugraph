@@ -14,7 +14,9 @@
  *  - `shutdown()` resolves every waiter with a `shutdown` event; later waits return one immediately.
  *
  * Presence (§6.4): connected = an agent request within 90 s or a wait in progress; waiting = a wait in
- * progress. Re-evaluated on every agent request (`touch`) and by an unref'd 10 s timer.
+ * progress. Only an agent that introduced itself counts: requests before the first `hello` or `wait` of
+ * this server run (a user's stray `ping` / `list`) are ignored. Re-evaluated on every agent request
+ * (`touch`) and by an unref'd 10 s timer.
  *
  * Events: `'change'` (no payload) on every state change — the server coalesces these into WebSocket
  * state broadcasts; `'notification'` (NotificationEntry) for each new notification.
@@ -153,6 +155,8 @@ export class AgentBridge extends EventEmitter {
   private readonly dialogs = new Map<string, DialogRecord>();
   private agentName?: string;
   private lastSeenMs?: number;
+  /** A hello or a wait happened in this server run (before that, agent requests are not presence). */
+  private greeted = false;
   private lastBroadcastPresence = '';
   private lastSeenBroadcastMs = 0;
   private readonly presenceTimer: NodeJS.Timeout;
@@ -222,13 +226,19 @@ export class AgentBridge extends EventEmitter {
    */
   wait(timeoutMs: number, opts: WaitOptions = {}): Waiter<AgentEvent> {
     if (this.isClosed) return settled(this.systemEvent('shutdown'));
+    // waiting for events is the agent loop: it counts like a hello (an agent resuming after a restart)
+    this.greeted = true;
+    this.lastSeenMs = Date.now();
     const next = this.queue.shift();
     if (next) {
-      this.changed();
+      this.presenceMaybeChanged(true);
       return settled(next);
     }
     const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0;
-    if (ms === 0) return settled(this.systemEvent('timeout'));
+    if (ms === 0) {
+      this.presenceMaybeChanged(false);
+      return settled(this.systemEvent('timeout'));
+    }
     let resolve!: (e: AgentEvent) => void;
     const promise = new Promise<AgentEvent>((r) => (resolve = r));
     const waiter: PendingWaiter<AgentEvent> = { resolve, timer: null, alive: opts.alive ?? (() => true), done: false };
@@ -251,12 +261,14 @@ export class AgentBridge extends EventEmitter {
   /** `hello`: mark the agent connected and remember its name (blank names keep the previous one). */
   hello(name?: string): void {
     if (typeof name === 'string' && name.trim()) this.agentName = name.trim();
+    this.greeted = true;
     this.lastSeenMs = Date.now();
     this.presenceMaybeChanged(true);
   }
 
-  /** Any agent request: refresh lastSeen. */
+  /** Any agent request: refresh lastSeen — once the agent said hello or waited (§6.4); ignored before. */
   touch(): void {
+    if (!this.greeted) return;
     this.lastSeenMs = Date.now();
     this.presenceMaybeChanged(false);
   }

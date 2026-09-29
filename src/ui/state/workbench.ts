@@ -108,7 +108,13 @@ export const workbench: Workbench = {
     run((api) => openEditorIn(api, 'node', name, lastEditorGroupId));
   },
   openDocs(page = 'index') {
-    run((api) => openEditorIn(api, 'docs', page, lastEditorGroupId));
+    run((api) => {
+      const id = editorId('docs', page);
+      const open = api.getPanel(id) !== undefined;
+      openEditorIn(api, 'docs', page, lastEditorGroupId);
+      // An open tab may show another page by now (links inside it): bring it back to `page`.
+      if (open) emitUiEvent('openDocs', { panelId: id, page });
+    });
   },
   showPanel(id) {
     run((api) => showPanelIn(api, id, lastEditorGroupId));

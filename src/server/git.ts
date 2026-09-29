@@ -88,6 +88,13 @@ function withoutConfigArgs(args: string[]): string[] {
   return out;
 }
 
+/** `list` in slices of `size` (keeps command lines short). */
+function chunks<T>(list: readonly T[], size = 200): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -182,15 +189,62 @@ export class Git {
    * Uses `-c user.name=vibegraph -c user.email=vibegraph@localhost` only for the parts of the identity
    * that are not configured. Returns the new commit's full sha, or null when there was nothing to commit.
    * Concurrent calls (also from other Git instances for the same root) run one after another.
+   *
+   * `removed`: paths (relative to root, taken literally) the caller deleted. They are dropped from the
+   * index first (`git rm --cached --ignore-unmatch`), so a case-only rename (Foo.yml deleted, foo.yml
+   * written) is committed as such where git runs with core.ignorecase (macOS / Windows): `git add -A`
+   * alone would stage the deletion but skip foo.yml as "already tracked" (or keep the old spelling).
+   * A removed path that exists again is simply re-added by `git add -A`.
    */
-  commitAll(message: string): Promise<string | null> {
+  commitAll(message: string, opts: { removed?: readonly string[] } = {}): Promise<string | null> {
     const text = typeof message === 'string' && message.trim() ? message : DEFAULT_COMMIT_MESSAGE;
+    const removed = [...new Set(opts.removed ?? [])].filter((p) => typeof p === 'string' && p !== '');
     return lockFor(this.root).run(async () => {
+      for (const chunk of chunks(removed)) {
+        await this.withLockRetry(['--literal-pathspecs', 'rm', '--cached', '--quiet', '--ignore-unmatch', '--', ...chunk]);
+      }
       await this.withLockRetry(['add', '-A', '--', '.']);
       const staged = await this.run(['diff', '--cached', '--quiet', '--', '.'], { allow: [1] });
       if (staged.code === 0) return null;
       const identity = await this.identityArgs();
       await this.withLockRetry([...identity, 'commit', '--quiet', '-m', text, ...(await this.scope())]);
+      const sha = await this.head();
+      if (!sha) throw new GitError('git commit succeeded but HEAD is missing', null, '', ['rev-parse', 'HEAD']);
+      return sha;
+    });
+  }
+
+  /**
+   * Commit only `paths` (relative to root, taken literally): `git add -A` of those paths, then
+   * `git commit --only -- <paths>` — whatever else the user has pending (unstaged edits, untracked files,
+   * even staged changes) stays exactly as it was. Paths the repository ignores are skipped. Returns the
+   * new commit's sha, or null when none of the paths has anything to commit — or when a merge,
+   * cherry-pick or revert is in progress (nothing is touched then). Used by `vibegraph init`
+   * in an existing repository (it commits the files it created, never the user's work).
+   */
+  commitPaths(message: string, paths: readonly string[]): Promise<string | null> {
+    const text = typeof message === 'string' && message.trim() ? message : DEFAULT_COMMIT_MESSAGE;
+    const wanted = [...new Set(paths)].filter((p) => typeof p === 'string' && p !== '');
+    return lockFor(this.root).run(async () => {
+      // git refuses partial commits while a merge / cherry-pick / revert is in progress: leave the files
+      // and the index alone — they go into the user's own commit (or the next save) instead
+      for (const ref of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
+        const r = await this.run(['rev-parse', '-q', '--verify', ref], { allow: [1, 128], readOnly: true });
+        if (r.code === 0) return null;
+      }
+      const ignored = new Set<string>();
+      for (const chunk of chunks(wanted)) {
+        // untracked files the ignore rules exclude (`git add` refuses those); -z: NUL-separated, never quoted
+        const r = await this.run(['--literal-pathspecs', 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...chunk], { readOnly: true });
+        for (const file of r.stdout.split('\0')) if (file) ignored.add(file);
+      }
+      const list = wanted.filter((p) => !ignored.has(p));
+      if (!list.length) return null;
+      for (const chunk of chunks(list)) await this.withLockRetry(['--literal-pathspecs', 'add', '-A', '--', ...chunk]);
+      const staged = await this.run(['--literal-pathspecs', 'diff', '--cached', '--quiet', '--', ...list], { allow: [1] });
+      if (staged.code === 0) return null;
+      const identity = await this.identityArgs();
+      await this.withLockRetry([...identity, '--literal-pathspecs', 'commit', '--quiet', '-m', text, '--only', '--', ...list]);
       const sha = await this.head();
       if (!sha) throw new GitError('git commit succeeded but HEAD is missing', null, '', ['rev-parse', 'HEAD']);
       return sha;

@@ -1,18 +1,136 @@
-import { Box, Typography } from '@mui/material';
-
 /**
- * PLACEHOLDER — Agent panel (spec §7.5). Replace this file's contents; keep the export name and
- * `data-tour="agent"` on the root element (the tutorial and tests rely on it).
+ * Agent panel (spec §7.5): who the compiler agent is and what it is doing (presence, queued requests,
+ * statuses with progress), how to connect one, questions postponed with "Later", and the conversation —
+ * a timeline of log entries, notifications and answered questions with a message composer.
+ *
+ * Wide: conversation on the left, info column on the right. Narrow: info on top, conversation below.
  */
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Box } from '@mui/material';
+import type { AgentMessageRequest } from '../../shared/api';
+import type { DialogEntry, LogEntry, NotificationEntry, StatusEntry } from '../../shared/types';
+import { AgentConnectCard } from '../components/AgentConnectCard';
+import { useStore } from '../state/store';
+import { notify, useUi } from '../state/ui';
+import { OpenQuestions, PresenceCard, StatusList } from './agent/AgentInfo';
+import { AgentTimeline, type PendingMessage } from './agent/AgentTimeline';
+import { Composer } from './agent/Composer';
+import { ensureDialogTracking, useDialogHistory } from './agent/dialogHistory';
+import { buildTimeline } from './agent/timeline';
+import { useNow } from './compiles/CompileStateChip';
+
+const NO_LOG: LogEntry[] = [];
+const NO_NOTES: NotificationEntry[] = [];
+const NO_STATUSES: StatusEntry[] = [];
+const NO_DIALOGS: DialogEntry[] = [];
+/** A pending message still unmatched by a log entry after this long is dropped. */
+const PENDING_TTL_MS = 15_000;
+/** A user log entry this much older than the send still counts as its echo (clock skew). */
+const ECHO_SKEW_MS = 5000;
+
+let pendingSeq = 0;
+
+function errorText(e: unknown): string {
+  const err = e as Error & { hint?: unknown };
+  const msg = err?.message || String(e);
+  return typeof err?.hint === 'string' && err.hint ? `${msg}\n${err.hint}` : msg;
+}
+
 export function AgentPanel() {
+  const agent = useStore((s) => s.server?.agent);
+  const pendingEvents = useStore((s) => s.server?.pendingEvents ?? 0);
+  const statuses = useStore((s) => s.server?.statuses ?? NO_STATUSES);
+  const log = useStore((s) => s.server?.log ?? NO_LOG);
+  const notifications = useStore((s) => s.server?.notifications ?? NO_NOTES);
+  const dialogs = useStore((s) => s.server?.dialogs ?? NO_DIALOGS);
+  const hiddenIds = useUi((s) => s.hiddenDialogs);
+  const closed = useDialogHistory((s) => s.closed);
+  const [pending, setPending] = useState<PendingMessage[]>([]);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const now = useNow(true, 30_000);
+  const connected = !!agent?.connected;
+
+  useEffect(() => ensureDialogTracking(), []);
+
+  const items = useMemo(() => buildTimeline(log, notifications, closed), [log, notifications, closed]);
+  // open questions the user postponed with "Later", oldest first
+  const hidden = useMemo(() => {
+    const ids = new Set(hiddenIds);
+    return dialogs.filter((d) => d.state === 'open' && ids.has(d.id)).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }, [dialogs, hiddenIds]);
+
+  // a pending message disappears once the server logged it (source user)
+  const visiblePending = useMemo(
+    () =>
+      pending.filter(
+        (p) => !log.some((l) => l.source === 'user' && l.text === p.text && Date.parse(l.createdAt) >= p.startedAt - ECHO_SKEW_MS),
+      ),
+    [pending, log],
+  );
+  useEffect(() => {
+    if (pending.length === 0) return;
+    if (visiblePending.length !== pending.length) {
+      setPending(visiblePending);
+      return;
+    }
+    // due when the oldest one expires (not a fresh TTL after every re-render: a chatty agent re-renders often)
+    const oldest = Math.min(...pending.map((p) => p.startedAt));
+    const due = Math.max(0, oldest + PENDING_TTL_MS - Date.now());
+    const t = setTimeout(() => setPending((ps) => ps.filter((p) => Date.now() - p.startedAt < PENDING_TTL_MS)), due);
+    return () => clearTimeout(t);
+  }, [pending, visiblePending]);
+
+  const send = useCallback(async (text: string, context: AgentMessageRequest['context']) => {
+    const startedAt = Date.now();
+    try {
+      await useStore.getState().sendAgentMessage(text, context);
+    } catch (e) {
+      notify(errorText(e), 'error', { title: 'Could not send the message' });
+      throw e;
+    }
+    setPending((ps) => [...ps, { id: `pending-${++pendingSeq}`, text, startedAt }]);
+  }, []);
+
+  const showCard = !connected || helpOpen;
+
   return (
-    <Box data-tour="agent" sx={{ p: 1.5, height: '100%', overflow: 'auto' }}>
-      <Typography variant="overline" color="text.secondary">
-        Agent
-      </Typography>
-      <Typography variant="body2" color="text.secondary">
-        Agent presence, statuses, timeline and chat.
-      </Typography>
+    <Box
+      data-tour="agent"
+      sx={{
+        height: '100%',
+        minHeight: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        // a size container: the layout adapts to the panel's width AND height (the bottom dock is short)
+        containerType: 'size',
+        '& .agent-layout': { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
+        // narrow: info on top; it may take more room while the connection help is showing
+        '& .agent-info': { maxHeight: showCard ? '65%' : '45%', borderBottom: 1, borderColor: 'divider' },
+        // narrow and short (e.g. a small window): keep the conversation visible — info shrinks to its essentials
+        '@container (max-width: 599.98px) and (max-height: 360px)': {
+          '& .agent-info': { maxHeight: showCard ? '50%' : '34%', py: 0.75 },
+          '& .presence-sub': { display: 'none' },
+        },
+        '@container (min-width: 600px)': {
+          '& .agent-layout': { flexDirection: 'row-reverse' },
+          // the connection help needs room to read (and there is little conversation without an agent)
+          '& .agent-info': { maxHeight: 'none', width: showCard ? 'min(400px, 50%)' : 272, flexShrink: 0, borderBottom: 0, borderLeft: 1, borderColor: 'divider' },
+        },
+        '@container (min-width: 960px)': { '& .agent-info': { width: showCard ? 400 : 320 } },
+      }}
+    >
+      <Box className="agent-layout">
+        <Box className="agent-info" sx={{ overflowY: 'auto', p: 1.25, display: 'flex', flexDirection: 'column', gap: 1.5, flexShrink: 0 }}>
+          <PresenceCard agent={agent} pendingEvents={pendingEvents} now={now} onToggleHelp={() => setHelpOpen((v) => !v)} helpOpen={helpOpen} />
+          {showCard && <AgentConnectCard />}
+          <OpenQuestions dialogs={hidden} now={now} />
+          <StatusList statuses={statuses} now={now} />
+        </Box>
+        <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+          <AgentTimeline items={items} pending={visiblePending} />
+          <Composer onSend={send} agentConnected={connected} />
+        </Box>
+      </Box>
     </Box>
   );
 }

@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Diagnostic, ProjectInfo } from '../shared/types';
 import { compilePaths } from './compiles';
 import {
@@ -50,6 +53,17 @@ describe('compile instructions', () => {
     expect(text).toMatch(/type/i); // type / build errors are fixed before compile done
   });
 
+  it('type-checks with tsc before the build, with the command process/compile.md gives (Step 8 before Step 9)', () => {
+    const text = compileText();
+    const p = compilePaths(ID);
+    const tsc = `node agents/compiles/node_modules/typescript/bin/tsc --noEmit -p ${p.app}`;
+    expect(text).toContain(tsc);
+    expect(text.indexOf(tsc)).toBeLessThan(text.indexOf('vite build'));
+    const compileMd = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../templates/project/process/compile.md'), 'utf8');
+    expect(compileMd).toContain(tsc.replace(ID, '<id>'));
+    expect(compileMd.indexOf('### Step 8 — Type-check')).toBeLessThan(compileMd.indexOf('### Step 9 — Build'));
+  });
+
   it('names the compile paths', () => {
     const text = compileText();
     const p = compilePaths(ID);
@@ -61,6 +75,16 @@ describe('compile instructions', () => {
     const text = compileText();
     expect(text).toContain(`http://127.0.0.1:4747/preview/${ID}/`);
     expect(text).toContain('http://127.0.0.1:4747/preview/latest/');
+  });
+
+  it('uses the preview origin (previewBaseUrl) for the preview URLs when given', () => {
+    const text = compileInstructions(
+      { compileId: ID, graph: 'main', paths: compilePaths(ID), diagnostics: [], previewUrl: `/preview/${ID}/` },
+      { url: 'http://127.0.0.1:4747/', previewBaseUrl: 'http://127.0.0.1:4748/preview/', root: '/r' },
+    );
+    expect(text).toContain(`http://127.0.0.1:4748/preview/${ID}/`);
+    expect(text).toContain('http://127.0.0.1:4748/preview/latest/');
+    expect(text).not.toContain('http://127.0.0.1:4747/preview/');
   });
 
   it('falls back to the relative preview path without a base url', () => {
@@ -75,6 +99,25 @@ describe('compile instructions', () => {
     expect(text).toContain(compilePaths(PREV).input);
     expect(text).toContain(`${compilePaths(PREV).app}/src/nodes`);
     expect(text).toMatch(/reuse|copy/i);
+  });
+
+  it('a pre-seeded app (seededFrom): update it in place — keep, rewrite, delete stale, refresh the template only on a version change', () => {
+    const text = compileText({ previous: PREV, seededFrom: PREV });
+    expect(text).toMatch(/pre-seeded/);
+    expect(text).toContain(`copied the app of compile ${PREV} into ${compilePaths(ID).app}/`);
+    expect(text).toContain(`${compilePaths(PREV).input}/ against ${compilePaths(ID).input}/`);
+    expect(text).toMatch(/KEEP the modules of unchanged nodes where they are/);
+    expect(text).toMatch(/delete the modules and wiring files of nodes and graphs that no longer exist/);
+    expect(text).toContain('VG_RUNTIME_VERSION');
+    expect(text).toContain(`Write ${compilePaths(ID).plan} fresh`);
+    expect(text).toMatch(/Do not copy the template over it/);
+    expect(text).toMatch(/6\. Update the Vite app/);
+    expect(text).not.toMatch(/6\. Generate the Vite app/);
+    // not seeded (no app to copy, or the copy failed): the template is copied as before
+    const unseeded = compileText({ previous: PREV });
+    expect(unseeded).not.toMatch(/pre-seeded/);
+    expect(unseeded).toMatch(/6\. Generate the Vite app in .* from process\/templates\/vite-app/);
+    expect(unseeded).toContain(`${compilePaths(PREV).app}/src/nodes`);
   });
 
   it('lists validator problems (errors first) or says there are none', () => {

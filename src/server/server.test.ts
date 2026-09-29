@@ -93,12 +93,16 @@ describe('startServer', () => {
     expect(s.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
 
     const info = await getJson(`${s.url}api/project`);
-    expect(info).toMatchObject({ root, url: s.url, previewBaseUrl: `${s.url}preview/`, version: VIBEGRAPH_VERSION, pid: process.pid, socket: s.socket });
+    expect(info).toMatchObject({ root, url: s.url, previewBaseUrl: s.previewBaseUrl, version: VIBEGRAPH_VERSION, pid: process.pid, socket: s.socket });
     expect(info.vg.name).toBe('My Synth ✨');
+    expect(s.previewBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/preview\/$/);
+    expect(new URL(s.previewBaseUrl).origin).not.toBe(new URL(s.url).origin);
 
     const inst = await readInstance(root);
     expect(inst).toMatchObject({ pid: process.pid, root, url: s.url, host: '127.0.0.1', socket: chooseSocketPath(root), version: VIBEGRAPH_VERSION });
     expect(inst!.port).toBe(Number(new URL(s.url).port));
+    expect(inst!.previewPort).toBe(Number(new URL(s.previewBaseUrl).port));
+    expect(JSON.parse(fs.readFileSync(registryFile(root), 'utf8')).previewPort).toBe(inst!.previewPort);
     expect(Date.parse(inst!.startedAt)).not.toBeNaN();
     expect(JSON.parse(fs.readFileSync(registryFile(root), 'utf8')).url).toBe(s.url);
 
@@ -118,6 +122,7 @@ describe('startServer', () => {
     await s.close();
     expect(Date.now() - began).toBeLessThan(3000);
     expect((await wait).type).toBe('shutdown');
+    await expect(fetch(s.previewBaseUrl)).rejects.toThrow(); // the preview listener is closed too
     expect(fs.existsSync(instanceFile(root))).toBe(false);
     expect(fs.existsSync(registryFile(root))).toBe(false);
     expect(fs.existsSync(chooseSocketPath(root))).toBe(false);
@@ -178,7 +183,7 @@ process.stdout.write('closed\\n');`;
     const root = await project();
     await start(root).then((s) => s.close());
     const pid = await deadPid();
-    await writeInstance({ pid, root, url: 'http://127.0.0.1:1/', host: '127.0.0.1', port: 1, socket: chooseSocketPath(root), version: '0.0.1', startedAt: 'x' });
+    await writeInstance({ pid, root, url: 'http://127.0.0.1:1/', host: '127.0.0.1', port: 1, previewPort: 2, socket: chooseSocketPath(root), version: '0.0.1', startedAt: 'x' });
     await fsp.writeFile(chooseSocketPath(root), 'stale');
     const s = await start(root);
     expect((await readInstance(root))!.pid).toBe(process.pid);
@@ -201,6 +206,133 @@ process.stdout.write('closed\\n');`;
     } finally {
       await new Promise((r) => blocker.close(r));
     }
+  });
+
+  it('serves previews on their own origin; the API origin redirects there and refuses that origin', async () => {
+    const s = await start(await project());
+    const { compile } = await (await fetch(`${s.url}api/compile`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json();
+    const build = path.join(s.root, 'agents', 'compiles', 'build', compile.id);
+    await fsp.mkdir(build, { recursive: true });
+    await fsp.writeFile(path.join(build, 'index.html'), '<h1>built ✨</h1>');
+    await s.compiles.done(compile.id, 'succeeded');
+    const direct = await fetch(`${s.previewBaseUrl}latest/`);
+    expect(direct.status).toBe(200);
+    expect(await direct.text()).toBe('<h1>built ✨</h1>');
+    const redirected = await fetch(`${s.url}preview/${compile.id}/`, { redirect: 'manual' });
+    expect(redirected.status).toBe(302);
+    expect(redirected.headers.get('location')).toBe(`${s.previewBaseUrl}${compile.id}/`);
+    // the preview origin has no API, and the API does not answer it
+    expect((await fetch(`${new URL(s.previewBaseUrl).origin}/api/project`)).status).toBe(404);
+    const previewOrigin = new URL(s.previewBaseUrl).origin;
+    expect((await fetch(`${s.url}api/project`, { headers: { origin: previewOrigin } })).status).toBe(403);
+    const ws = new WebSocket(`${s.url.replace('http', 'ws')}ws`, { origin: previewOrigin });
+    const outcome = await new Promise<string>((resolve) => {
+      ws.once('open', () => resolve('open'));
+      ws.once('unexpected-response', (_req, res) => resolve(`http ${res.statusCode}`));
+      ws.once('error', () => resolve('error'));
+    });
+    ws.terminate();
+    expect(outcome).toBe('http 403');
+  });
+
+  it('the preview port defaults to the first free port after the main port', async () => {
+    // find P with P+1 busy (blocked by us), so the preview must skip it
+    let blocker: net.Server | null = null;
+    let mainPort = 0;
+    for (let attempt = 0; attempt < 20 && !blocker; attempt++) {
+      const probe = net.createServer();
+      await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
+      const p = (probe.address() as net.AddressInfo).port;
+      await new Promise((r) => probe.close(r));
+      if (p >= 65000) continue;
+      const b = net.createServer();
+      const ok = await new Promise<boolean>((resolve) => {
+        b.once('error', () => resolve(false));
+        b.listen(p + 1, '127.0.0.1', () => resolve(true));
+      });
+      if (ok) {
+        blocker = b;
+        mainPort = p;
+      }
+    }
+    expect(blocker).not.toBeNull();
+    try {
+      const s = await start(await project(), { port: mainPort, explicitPort: true });
+      expect(Number(new URL(s.url).port)).toBe(mainPort);
+      const pp = Number(new URL(s.previewBaseUrl).port);
+      expect(pp).toBeGreaterThan(mainPort + 1);
+      expect(pp).toBeLessThanOrEqual(mainPort + 22);
+    } finally {
+      await new Promise((r) => blocker!.close(r));
+    }
+  });
+
+  it('an explicit preview port is used as given; a busy one is a StartupError that leaves nothing behind', async () => {
+    const probe = net.createServer();
+    await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
+    const free = (probe.address() as net.AddressInfo).port;
+    await new Promise((r) => probe.close(r));
+    const s = await start(await project(), { previewPort: free });
+    expect(s.previewBaseUrl).toBe(`http://127.0.0.1:${free}/preview/`);
+    expect((await readInstance(s.root))!.previewPort).toBe(free);
+
+    const root = await project();
+    const err = await start(root, { previewPort: free }).catch((e: unknown) => e); // busy: taken by `s`
+    expect(err).toBeInstanceOf(StartupError);
+    expect((err as StartupError).message).toContain(String(free));
+    expect((err as StartupError).hint).toMatch(/--preview-port/);
+    expect(fs.existsSync(instanceFile(root))).toBe(false);
+    expect(fs.existsSync(registryFile(root))).toBe(false);
+  });
+
+  it('a busy default port skips over an explicit preview port instead of taking it (and then failing)', async () => {
+    // find P (busy: blocked by us) with P+1 and P+2 free; start on P with --preview-port P+1
+    let blocker: net.Server | null = null;
+    let busy = 0;
+    const free = (p: number) =>
+      new Promise<boolean>((resolve) => {
+        const probe = net.createServer();
+        probe.once('error', () => resolve(false));
+        probe.listen(p, '127.0.0.1', () => probe.close(() => resolve(true)));
+      });
+    for (let attempt = 0; attempt < 20 && !blocker; attempt++) {
+      const b = net.createServer();
+      await new Promise<void>((r) => b.listen(0, '127.0.0.1', r));
+      const p = (b.address() as net.AddressInfo).port;
+      if (p < 65000 && (await free(p + 1)) && (await free(p + 2))) {
+        blocker = b;
+        busy = p;
+      } else await new Promise((r) => b.close(r));
+    }
+    expect(blocker).not.toBeNull();
+    try {
+      const s = await start(await project(), { port: busy, previewPort: busy + 1 });
+      expect(s.previewBaseUrl).toBe(`http://127.0.0.1:${busy + 1}/preview/`);
+      expect(Number(new URL(s.url).port)).toBeGreaterThan(busy + 1);
+    } finally {
+      await new Promise((r) => blocker!.close(r));
+    }
+  });
+
+  it('with port 0 the preview port is ephemeral too', async () => {
+    const s = await start(await project(), { port: 0 });
+    const [main, prev] = [Number(new URL(s.url).port), Number(new URL(s.previewBaseUrl).port)];
+    expect(prev).toBeGreaterThan(0);
+    expect(prev).not.toBe(main);
+  });
+
+  it('poll: true forces a polling watcher that still reports external edits; false / default → native events', async () => {
+    const polled = await start(await project(), { poll: true });
+    expect(polled.polling).toMatch(/--poll/);
+    const messages: WsMessage[] = [];
+    const ws = new WebSocket(`${polled.url.replace('http', 'ws')}ws`);
+    ws.on('message', (d) => messages.push(JSON.parse(String(d))));
+    await new Promise((r) => ws.once('open', r));
+    await fsp.writeFile(path.join(polled.root, 'graphs', 'polled.yml'), 'description: polled\nnodes: []\n');
+    await waitFor(() => messages.some((m) => m.type === 'files' && m.changes.some((c) => c.name === 'polled')));
+    ws.close();
+    expect((await start(await project(), { poll: false })).polling).toBeNull();
+    expect((await start(await project())).polling).toBeNull(); // a local temp folder: native events
   });
 
   it('uses the tmp-dir socket for long project paths', async () => {
@@ -233,6 +365,8 @@ process.stdout.write('closed\\n');`;
     const s = await start(await project(), { host: '::1' });
     expect(s.url).toMatch(/^http:\/\/\[::1\]:\d+\/$/);
     expect((await getJson(`${s.url}api/project`)).url).toBe(s.url);
+    expect(s.previewBaseUrl).toMatch(/^http:\/\/\[::1\]:\d+\/preview\/$/);
+    expect((await fetch(s.previewBaseUrl)).status).toBe(200); // the index of builds, on [::1] too
     expect((await readInstance(s.root))!.host).toBe('::1');
   });
 
@@ -250,6 +384,46 @@ process.stdout.write('closed\\n');`;
     await fsp.writeFile(file, 'x');
     const notDir = await start(file).catch((e: unknown) => e);
     expect(notDir).toBeInstanceOf(StartupError);
+  });
+
+  it('close() during a seed copy stays within 3 s; the next start marks that compile interrupted and removes its partial app/', async () => {
+    const root = await project();
+    let hold = false;
+    let entered = 0;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const s = await start(root, {
+      seedCopy: {
+        beforeEntry: async () => {
+          if (!hold) return;
+          entered++;
+          await held;
+        },
+      },
+    });
+    const post = (p: string, body: unknown) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+    const prev = (await post('api/compile', {})).compile.id as string;
+    await fsp.mkdir(path.join(root, 'agents/compiles', prev, 'app/src'), { recursive: true });
+    await fsp.writeFile(path.join(root, 'agents/compiles', prev, 'app/src/main.ts'), 'x');
+    await fsp.writeFile(path.join(root, 'agents/compiles', prev, 'app/src/other.ts'), 'y');
+    await fsp.mkdir(path.join(root, 'agents/compiles/build', prev), { recursive: true });
+    await fsp.writeFile(path.join(root, 'agents/compiles/build', prev, 'index.html'), 'ok');
+    await post('api/compile/done', { id: prev, status: 'succeeded' });
+    hold = true;
+    const { compile } = await post('api/compile', {});
+    expect(compile.preparingFrom).toBe(prev);
+    await waitFor(() => entered > 0);
+    const began = Date.now();
+    const closing = s.close();
+    setTimeout(release, 100); // the in-flight file operation settles; nothing after it starts
+    await closing;
+    expect(Date.now() - began).toBeLessThan(3000);
+    const second = await start(root);
+    const rec = (await getJson(`${second.url}api/compiles`)).compiles.find((c: { id: string }) => c.id === compile.id);
+    expect(rec).toMatchObject({ state: 'failed', summary: 'interrupted (server restarted)' });
+    expect(rec.preparingFrom).toBeUndefined();
+    expect(fs.existsSync(path.join(root, 'agents/compiles', compile.id, 'app'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'agents/compiles', prev, 'app/src/main.ts'))).toBe(true);
   });
 
   it('recovers compiles interrupted by a previous run', async () => {
@@ -305,10 +479,72 @@ describe('WebSocket broadcasts from the running server', () => {
     await waitFor(() => messages.some((m) => m.type === 'files' && m.changes.some((c) => c.name === 'api-written')));
   });
 
+  /** Every `files` change seen so far for an entity. */
+  const changesOf = (kind: string, name: string) => messages.flatMap((m) => (m.type === 'files' ? m.changes.filter((c) => c.kind === kind && c.name === name) : []));
+  /** Wait until the watcher delivered an external sentinel edit — everything earlier has been broadcast by then. */
+  const barrier = async (tag: string) => {
+    await fsp.writeFile(path.join(s.root, 'graphs', `barrier-${tag}.yml`), `description: ${tag}\nnodes: []\n`);
+    await waitFor(() => changesOf('graph', `barrier-${tag}`).length > 0);
+  };
+
+  it('agent writes over the unix socket (PUT / DELETE of graphs and node types) reach the UI as files — exactly once each', async () => {
+    const viaSocket = (method: string, urlPath: string, body?: unknown) =>
+      new Promise<number>((resolve, reject) => {
+        const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+        const req = http.request({ socketPath: s.socket!, method, path: urlPath, headers: { 'content-type': 'application/json', 'x-vibegraph-client': 'agent', ...(data ? { 'content-length': String(data.length) } : {}) } }, (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode!));
+        });
+        req.on('error', reject);
+        req.end(data);
+      });
+    expect(await viaSocket('PUT', '/api/graph?name=agent/made', { graph: { description: 'by the agent', nodes: [] } })).toBe(200);
+    await waitFor(() => changesOf('graph', 'agent/made').some((c) => c.event === 'add'));
+    expect(await viaSocket('PUT', '/api/graph?name=agent/made', { text: 'description: edited by the agent\nnodes: []\n' })).toBe(200);
+    await waitFor(() => changesOf('graph', 'agent/made').some((c) => c.event === 'change'));
+    expect(await viaSocket('PUT', '/api/node?name=agent/type', { nodeType: { function: 'made by the agent' } })).toBe(200);
+    await waitFor(() => changesOf('node', 'agent/type').some((c) => c.event === 'add'));
+    expect(await viaSocket('DELETE', '/api/node?name=agent/type')).toBe(200);
+    await waitFor(() => changesOf('node', 'agent/type').some((c) => c.event === 'unlink'));
+    expect(await viaSocket('DELETE', '/api/graph?name=agent/made')).toBe(200);
+    await waitFor(() => changesOf('graph', 'agent/made').some((c) => c.event === 'unlink'));
+    await barrier('api');
+    // the watcher's echoes of these writes are suppressed: one message per write, no duplicates
+    expect(changesOf('graph', 'agent/made').map((c) => c.event)).toEqual(['add', 'change', 'unlink']);
+    expect(changesOf('node', 'agent/type').map((c) => c.event)).toEqual(['add', 'unlink']);
+  });
+
+  it('an identical PUT (nothing changed on disk) broadcasts nothing', async () => {
+    const body = JSON.stringify({ graph: { description: 'same', nodes: [] } });
+    const putSame = () => fetch(`${s.url}api/graph?name=same-twice`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body }).then((r) => r.json());
+    expect((await putSame()).changed).toBe(true);
+    expect((await putSame()).changed).toBe(false);
+    await barrier('same');
+    expect(changesOf('graph', 'same-twice')).toEqual([{ kind: 'graph', name: 'same-twice', event: 'add' }]);
+  });
+
+  it('the UI\'s own saves arrive as saved only — their watcher echoes are suppressed (no files)', async () => {
+    const saved = await post('api/save', { graphs: { 'ui/saved': { description: 'from the UI', nodes: [] } }, deleted: { graphs: ['external'] } });
+    await waitFor(() => messages.some((m) => m.type === 'saved' && m.commit === saved.commit));
+    await barrier('save');
+    expect(changesOf('graph', 'ui/saved')).toEqual([]);
+    expect(changesOf('graph', 'external').map((c) => c.event)).toEqual(['add']); // the add from the first test only
+  });
+
   it('broadcasts compile records and state changes of the compile pipeline', async () => {
     const { compile } = await post('api/compile', {});
     await waitFor(() => messages.some((m) => m.type === 'compile' && m.compile.id === compile.id && m.compile.state === 'queued'));
     await waitFor(() => messages.some((m) => m.type === 'state' && m.state.pendingEvents > 0 && m.state.statuses.some((st) => st.key === 'compile')));
+  });
+
+  it('a deleted compile disappears from the next state broadcast', async () => {
+    const { compile } = await post('api/compile', { graph: 'examples/synth' });
+    await post('api/compile/cancel', { id: compile.id });
+    await waitFor(() => messages.some((m) => m.type === 'state' && m.state.compiles.some((c) => c.id === compile.id && c.state === 'cancelled')));
+    const res = await fetch(`${s.url}api/compiles/${compile.id}`, { method: 'DELETE', headers: { 'content-type': 'application/json' } });
+    expect(res.status).toBe(200);
+    const from = messages.length;
+    await waitFor(() => messages.slice(from).some((m) => m.type === 'state' && !m.state.compiles.some((c) => c.id === compile.id)));
   });
 
   it('project settings edits refresh ProjectInfo.vg', async () => {

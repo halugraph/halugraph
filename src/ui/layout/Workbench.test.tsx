@@ -1,9 +1,11 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { ThemeProvider } from '@mui/material/styles';
 import type { DockviewApi } from 'dockview-react';
 import { createAppTheme } from '../theme';
 import { emitUiEvent, onUiEvent } from '../state/events';
 import { useStore } from '../state/store';
+import { useUi } from '../state/ui';
 import { REVEAL_TTL_MS, attachDockApi, getDockApi, resetWorkbenchForTests, takePendingReveal, workbench } from '../state/workbench';
 import { LAYOUT_STORAGE_KEY, isValidLayout, readLayout } from './persistence';
 import { LAYOUT_SAVE_DELAY_MS, Workbench } from './Workbench';
@@ -290,5 +292,110 @@ describe('workbench API', () => {
     attachDockApi(fake);
     expect(spy).toHaveBeenCalled();
     spy.mockRestore();
+  });
+});
+
+describe('Preview panel keeps its iframe alive (renderer "always")', () => {
+  it('the default layout renders Preview always, so dockview never detaches (reloads) the running app', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    expect(dock().getPanel('preview')!.api.renderer).toBe('always');
+    // the others keep the cheaper default
+    expect(dock().getPanel('inspector')!.api.renderer).toBe('onlyWhenVisible');
+  });
+
+  it('also after Preview was closed and re-opened, moved into another group, or restored from an older saved layout', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const r = renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => dock().getPanel('preview')!.api.close());
+    act(() => workbench.showPanel('preview'));
+    await waitFor(() => expect(dock().getPanel('preview')).toBeDefined());
+    expect(dock().getPanel('preview')!.api.renderer).toBe('always');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(LAYOUT_SAVE_DELAY_MS + 50);
+    });
+    // an older saved layout without the renderer field
+    const saved = JSON.parse(localStorage.getItem(LAYOUT_STORAGE_KEY)!) as { panels: Record<string, { renderer?: string }> };
+    delete saved.panels.preview.renderer;
+    r.unmount();
+    localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(saved));
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    expect(dock().getPanel('preview')!.api.renderer).toBe('always');
+    vi.useRealTimers();
+  });
+
+  it('the iframe element survives switching to another tab of the same group', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    // put Preview into the Inspector's group, as a user dragging it there would
+    act(() => dock().getPanel('preview')!.api.moveTo({ group: dock().getPanel('inspector')!.group, position: 'center' }));
+    await waitFor(() => expect(document.querySelector('[data-tour="preview"]')).not.toBeNull());
+    const root = document.querySelector('[data-tour="preview"]');
+    act(() => dock().getPanel('inspector')!.api.setActive());
+    expect(document.querySelector('[data-tour="preview"]')).toBe(root);
+    expect(root!.isConnected).toBe(true);
+    act(() => dock().getPanel('preview')!.api.setActive());
+    expect(document.querySelector('[data-tour="preview"]')).toBe(root);
+  });
+});
+
+describe('Workbench re-render cost', () => {
+  /** Count DockviewComponent.updateOptions calls (each one re-lays out the whole grid). */
+  function spyUpdateOptions() {
+    // DockviewApi keeps its DockviewComponent in `component`; dockview-react calls updateOptions on it
+    // whenever one of its props changes identity.
+    const component = (dock() as unknown as { component: { updateOptions(o: unknown): void } }).component;
+    return vi.spyOn(component, 'updateOptions');
+  }
+
+  it('re-rendering the App around it does not push options into dockview (no forced layout per App render)', async () => {
+    let bump: () => void = () => {};
+    function Parent() {
+      const [n, setN] = useState(0);
+      bump = () => setN((x) => x + 1);
+      return (
+        <ThemeProvider theme={createAppTheme('dark')}>
+          <span data-n={n} />
+          <Workbench />
+        </ThemeProvider>
+      );
+    }
+    render(<Parent />);
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    const spy = spyUpdateOptions();
+    for (let i = 0; i < 10; i++) act(() => bump());
+    expect(spy).toHaveBeenCalledTimes(0);
+  });
+
+  it('a theme change still reaches dockview', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    const spy = spyUpdateOptions();
+    act(() => useUi.getState().toggleTheme());
+    expect(spy).toHaveBeenCalled();
+    expect(spy.mock.calls.some(([o]) => typeof o === 'object' && o !== null && 'theme' in o)).toBe(true);
+    for (const [o] of spy.mock.calls) expect(Object.keys(o as object)).not.toContain('getTabContextMenuItems');
+    act(() => useUi.getState().toggleTheme());
+  });
+});
+
+describe('workbench.openDocs', () => {
+  it('opens a docs tab; on an already open tab it focuses it and asks it to show the page again', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    const seen: Array<{ panelId: string; page: string }> = [];
+    const off = onUiEvent('openDocs', (e) => seen.push(e));
+    act(() => workbench.openDocs('agent'));
+    expect(dock().getPanel('docs:agent')).toBeDefined();
+    expect(seen).toEqual([]); // a new tab starts on its page anyway
+    act(() => dock().getPanel('welcome')!.api.setActive());
+    act(() => workbench.openDocs('agent'));
+    expect(dock().activePanel?.id).toBe('docs:agent');
+    expect(seen).toEqual([{ panelId: 'docs:agent', page: 'agent' }]);
+    act(() => workbench.openDocs());
+    expect(dock().getPanel('docs:index')).toBeDefined();
+    off();
   });
 });

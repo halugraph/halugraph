@@ -1,0 +1,232 @@
+/**
+ * Agent panel side column: presence (connected / waiting / none, name, last seen, queued requests),
+ * how to connect, the agent's statuses with progress, and questions postponed with "Later".
+ */
+import { Box, Button, CircularProgress, LinearProgress, Tooltip, Typography } from '@mui/material';
+import { alpha } from '@mui/material/styles';
+import CheckCircleOutlined from '@mui/icons-material/CheckCircleOutlined';
+import ErrorOutlined from '@mui/icons-material/ErrorOutlined';
+import InboxOutlined from '@mui/icons-material/InboxOutlined';
+import QuestionAnswerOutlined from '@mui/icons-material/QuestionAnswerOutlined';
+import type { AgentPresence, DialogEntry, StatusEntry } from '../../../shared/types';
+import { timeAgo } from '../../components/time';
+import { presenceOf } from '../../state/selectors';
+import { useUi } from '../../state/ui';
+import { monoFont } from '../../theme';
+
+function SectionTitle({ children, id }: { children: string; id?: string }) {
+  return (
+    <Typography id={id} variant="overline" component="h3" sx={{ color: 'text.secondary', display: 'block', mb: 0.25 }}>
+      {children}
+    </Typography>
+  );
+}
+
+/** Presence header: colored dot + who + what it is doing + last seen + queued requests. */
+export function PresenceCard({ agent, pendingEvents, now, onToggleHelp, helpOpen }: { agent: AgentPresence | null | undefined; pendingEvents: number; now: number; onToggleHelp?: () => void; helpOpen?: boolean }) {
+  const kind = presenceOf(agent);
+  const name = agent?.name?.trim() || 'Agent';
+  const title = kind === 'none' ? 'No agent connected' : kind === 'waiting' ? `${name} is ready` : `${name} is working`;
+  const sub =
+    kind === 'none'
+      ? 'Start Claude Code in the project folder to compile and chat.'
+      : kind === 'waiting'
+        ? 'Waiting for work — compile or send a message.'
+        : 'Busy with a request; new ones wait in the queue.';
+  const color = kind === 'waiting' ? 'success.main' : kind === 'connected' ? 'info.main' : 'text.disabled';
+  const seen = agent?.lastSeen ? timeAgo(agent.lastSeen, now) : '';
+  return (
+    <Box data-testid="agent-presence" data-presence={kind} sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+      <Box sx={{ position: 'relative', width: 10, height: 10, mt: 0.5, flexShrink: 0 }}>
+        <Box sx={{ position: 'absolute', inset: 0, borderRadius: '50%', bgcolor: color }} />
+        {kind === 'waiting' && (
+          <Box
+            aria-hidden="true"
+            sx={{
+              position: 'absolute',
+              inset: -3,
+              borderRadius: '50%',
+              border: '2px solid',
+              borderColor: 'success.main',
+              opacity: 0.5,
+              animation: 'vg-agent-pulse 2s ease-out infinite',
+              '@keyframes vg-agent-pulse': { '0%': { transform: 'scale(0.6)', opacity: 0.7 }, '100%': { transform: 'scale(1.6)', opacity: 0 } },
+              '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
+            }}
+          />
+        )}
+      </Box>
+      <Box sx={{ minWidth: 0, flex: 1 }}>
+        <Typography variant="subtitle1" sx={{ lineHeight: 1.35 }}>
+          {title}
+        </Typography>
+        <Typography className="presence-sub" variant="body2" sx={{ color: 'text.secondary' }}>
+          {sub}
+          {seen && kind !== 'none' && ` Last seen ${seen}.`}
+        </Typography>
+        {pendingEvents > 0 && (
+          <Tooltip title="Compiles, messages and answers the agent picks up with its next `wait`">
+            <Box
+              data-testid="agent-pending"
+              sx={(t) => ({
+                mt: 0.75,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 0.5,
+                px: 0.75,
+                py: 0.25,
+                borderRadius: 1,
+                fontSize: 12,
+                color: 'warning.main',
+                bgcolor: alpha(t.palette.warning.main, t.palette.mode === 'dark' ? 0.12 : 0.08),
+              })}
+            >
+              <InboxOutlined sx={{ fontSize: 14 }} />
+              {pendingEvents} {pendingEvents === 1 ? 'request' : 'requests'} waiting for the agent
+            </Box>
+          </Tooltip>
+        )}
+        {onToggleHelp && kind !== 'none' && (
+          <Box>
+            <Button size="small" onClick={onToggleHelp} sx={{ ml: -0.75, mt: 0.25, minHeight: 22, py: 0 }}>
+              {helpOpen ? 'Hide connection help' : 'How to connect'}
+            </Button>
+          </Box>
+        )}
+      </Box>
+    </Box>
+  );
+}
+
+const STATE_COLORS: Record<StatusEntry['state'], 'info' | 'success' | 'error' | null> = { busy: 'info', done: 'success', error: 'error', idle: null };
+
+function StateChip({ state }: { state: StatusEntry['state'] }) {
+  const color = STATE_COLORS[state];
+  return (
+    <Box
+      component="span"
+      sx={(t) => {
+        const main = color ? t.palette[color].main : t.palette.text.secondary;
+        return {
+          px: 0.625,
+          height: 15,
+          lineHeight: '15px',
+          borderRadius: 0.75,
+          fontSize: 10,
+          fontWeight: 600,
+          letterSpacing: '0.02em',
+          flexShrink: 0,
+          color: main,
+          bgcolor: alpha(main, t.palette.mode === 'dark' ? 0.16 : 0.1),
+        };
+      }}
+    >
+      {state}
+    </Box>
+  );
+}
+
+function StatusRow({ s, now }: { s: StatusEntry; now: number }) {
+  const pct = typeof s.progress === 'number' && Number.isFinite(s.progress) ? Math.round(Math.min(1, Math.max(0, s.progress)) * 100) : null;
+  const icon =
+    s.state === 'busy' ? (
+      <CircularProgress size={12} thickness={5} aria-hidden="true" />
+    ) : s.state === 'error' ? (
+      <ErrorOutlined sx={{ fontSize: 14, color: 'error.main' }} />
+    ) : s.state === 'done' ? (
+      <CheckCircleOutlined sx={{ fontSize: 14, color: 'success.main' }} />
+    ) : (
+      <Box sx={{ width: 6, height: 6, m: '4px', borderRadius: '50%', bgcolor: 'text.disabled' }} />
+    );
+  return (
+    <Box component="li" data-testid={`agent-status-${s.key}`} data-state={s.state} sx={{ listStyle: 'none', py: 0.5, opacity: s.state === 'idle' ? 0.7 : 1 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+        <Box sx={{ width: 14, display: 'grid', placeItems: 'center', flexShrink: 0 }}>{icon}</Box>
+        <Typography variant="body2" sx={{ flex: 1, minWidth: 0, color: s.state === 'error' ? 'error.main' : 'text.primary' }} noWrap title={s.text}>
+          {s.text}
+        </Typography>
+        {pct !== null && (
+          <Typography variant="caption" sx={{ color: 'text.secondary', fontVariantNumeric: 'tabular-nums' }}>
+            {pct}%
+          </Typography>
+        )}
+      </Box>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, pl: 2.75, mt: 0.25 }}>
+        <Box component="code" sx={{ fontFamily: monoFont, fontSize: 10.5, color: 'text.disabled' }}>
+          {s.key}
+        </Box>
+        {(s.state === 'busy' || pct !== null) && (
+          <LinearProgress
+            variant={pct === null ? 'indeterminate' : 'determinate'}
+            {...(pct === null ? {} : { value: pct })}
+            aria-label={`${s.text} progress`}
+            color={s.state === 'error' ? 'error' : 'primary'}
+            sx={{ flex: 1, height: 3, borderRadius: 2 }}
+          />
+        )}
+        <Box sx={{ flex: pct === null && s.state !== 'busy' ? 1 : 0 }} />
+        <StateChip state={s.state} />
+        <Typography variant="caption" sx={{ color: 'text.disabled', fontSize: 10.5, whiteSpace: 'nowrap' }}>
+          {timeAgo(s.updatedAt, now)}
+        </Typography>
+      </Box>
+    </Box>
+  );
+}
+
+export function StatusList({ statuses, now }: { statuses: StatusEntry[]; now: number }) {
+  if (statuses.length === 0) return null;
+  return (
+    <Box>
+      <SectionTitle id="agent-statuses-title">Status</SectionTitle>
+      <Box component="ul" aria-label="Agent statuses" sx={{ m: 0, p: 0 }}>
+        {statuses.map((s) => (
+          <StatusRow key={s.key} s={s} now={now} />
+        ))}
+      </Box>
+    </Box>
+  );
+}
+
+/** Questions the user postponed with "Later"; Answer shows the dialog again. */
+export function OpenQuestions({ dialogs, now }: { dialogs: DialogEntry[]; now: number }) {
+  if (dialogs.length === 0) return null;
+  const answer = (id: string) => useUi.getState().unhideDialog(id);
+  return (
+    <Box>
+      <SectionTitle>Open questions</SectionTitle>
+      <Box component="ul" aria-label="Open questions" sx={{ m: 0, p: 0, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+        {dialogs.map((d) => (
+          <Box
+            component="li"
+            key={d.id}
+            sx={(t) => ({
+              listStyle: 'none',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 1,
+              px: 1,
+              py: 0.75,
+              borderRadius: 1,
+              border: `1px solid ${alpha(t.palette.secondary.main, 0.4)}`,
+              bgcolor: alpha(t.palette.secondary.main, t.palette.mode === 'dark' ? 0.08 : 0.05),
+            })}
+          >
+            <QuestionAnswerOutlined sx={{ fontSize: 16, color: 'secondary.main', flexShrink: 0 }} />
+            <Box sx={{ minWidth: 0, flex: 1 }}>
+              <Typography variant="body2" noWrap sx={{ fontWeight: 600 }} title={d.title}>
+                {d.title}
+              </Typography>
+              <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                asked {timeAgo(d.createdAt, now)}
+              </Typography>
+            </Box>
+            <Button size="small" variant="outlined" color="secondary" aria-label={`Answer: ${d.title}`} onClick={() => answer(d.id)} sx={{ minHeight: 22, py: 0, flexShrink: 0 }}>
+              Answer
+            </Button>
+          </Box>
+        ))}
+      </Box>
+    </Box>
+  );
+}

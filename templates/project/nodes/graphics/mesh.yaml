@@ -6,8 +6,9 @@ function: |
   One 3D object: a shape (box, sphere, torus, knot, custom) with a material, placed and rotated in a
   graphics/scene-3d.
 approach: |
-  three.js (`import * as THREE from 'three'`). Build the THREE.Mesh once at creation and emit it on
-  `object`; later inputs mutate it in place (the scene re-renders every frame).
+  three.js (`import * as THREE from 'three'`, types from `@types/three`). Build the THREE.Mesh once
+  at creation and emit it on `object`; later inputs mutate it in place (the scene re-renders every
+  frame).
   - `geometry`: "box" | "sphere" | "torus" | "torusKnot" | "plane" | "cone" | "cylinder" |
     "icosahedron"… or `{ type, ...params }`; default from the action, else an icosahedron.
     Replacing geometry disposes the old one.

@@ -142,3 +142,45 @@ describe('resolveProjectGraph', () => {
     expect(() => resolveProjectGraph('nope', ctx())).toThrow('unknown graph: nope');
   });
 });
+
+describe('custom ports in resolved graphs (spec §7.3)', () => {
+  function project(): ProjectContext {
+    const g = mkGraph([
+      mkNode('s1', 'ui/slider', ['min', 'wobble'], ['value', 'element', 'peak'], { action: 'x' }),
+      mkNode('ff', 'freeform', ['in'], [], { function: 'F' }),
+      mkNode('v1', 'subgraph', ['frequency', 'detune'], ['signal'], { graph: 'voice' }),
+      mkNode('gi', 'graph-input', [], ['cue']),
+      mkNode('note', 'comment', [], []),
+    ]);
+    g.nodes[0].inputs[1].description = 'How much the knob shakes';
+    return { graphs: { main: g, voice: voice(), 'lib/osc': mkGraph([]) }, nodeTypes: { 'ui/slider': slider }, main: 'main' };
+  }
+
+  it('marks custom ports with custom: true and keeps their descriptions; defined ports carry no flag', () => {
+    const r = resolveGraph('main', project());
+    const s1 = r.nodes.find((n) => n.id === 's1')!;
+    expect(s1.inputs.map((p) => p.custom)).toEqual([undefined, true]);
+    expect(s1.inputs[1]).toEqual({ name: 'wobble', connection: [], description: 'How much the knob shakes', custom: true });
+    expect(s1.outputs.map((p) => p.custom)).toEqual([undefined, undefined, true]);
+    expect('custom' in s1.inputs[0]).toBe(false);
+  });
+
+  it('subgraph ports that mirror the target interface are defined; extra ones are custom', () => {
+    const v1 = resolveGraph('main', project()).nodes.find((n) => n.id === 'v1')!;
+    expect(v1.inputs.map((p) => p.custom)).toEqual([undefined, true]);
+    expect(v1.outputs.map((p) => p.custom)).toEqual([undefined]);
+  });
+
+  it('freeform ports are custom; graph-input / comment ports never are', () => {
+    const r = resolveGraph('main', project());
+    expect(r.nodes.find((n) => n.id === 'ff')!.inputs[0].custom).toBe(true);
+    expect(r.nodes.find((n) => n.id === 'gi')!.outputs[0].custom).toBeUndefined();
+  });
+
+  it('does not change the project (flags live on the fresh copy only)', () => {
+    const p = project();
+    const before = JSON.stringify(p);
+    resolveProjectGraph('main', p);
+    expect(JSON.stringify(p)).toBe(before);
+  });
+});
