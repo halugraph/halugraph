@@ -46,12 +46,14 @@ export async function replaceAttachmentFile(graph: string, nodeId: string, name:
 }
 
 /**
- * Files dropped (or an image pasted) on empty canvas: upload, then create one node per file at `position`
- * (offset for several) with the type from nodeTypeForMime and the file attached (embed where accepted,
- * else reference on a comment); one undo step; resolves with the new node ids (selected by the caller).
+ * Files dropped on empty canvas: upload, then create one node per file at `position` (offset for several)
+ * with the type from nodeTypeForMime and the file attached (embed where accepted, else reference on a
+ * comment); one undo step; resolves with the new node ids (selected by the caller).
+ * `asReference: true` (an image pasted with nothing selected): always a `comment` node holding the file as
+ * a reference — "a sticky with a screenshot".
  */
-export async function createNodesForFiles(graph: string, files: readonly File[], position: Position): Promise<string[]> {
-  return todo(`createNodesForFiles(${graph}, ${files.length}, ${position.x},${position.y})`);
+export async function createNodesForFiles(graph: string, files: readonly File[], position: Position, opts?: { asReference?: boolean }): Promise<string[]> {
+  return todo(`createNodesForFiles(${graph}, ${files.length}, ${position.x},${position.y}, ${opts?.asReference ?? false})`);
 }
 
 /** The files of a drop / paste (DataTransfer.files, plus clipboard items of kind 'file'); [] when none. */

@@ -5,7 +5,8 @@
  * the shared-model engineer replaces every body (test-first). Semantics:
  *
  * - Asset files are content-addressed: `assets/<sha256[0:16]>-<sanitized original name>`. A sketch made in
- *   the built-in sketch pad is an SVG whose sanitized name ends with `.sketch.svg`.
+ *   the built-in sketch pad is a PNG whose sanitized name ends with `.sketch.png` (editable strokes in an
+ *   iTXt chunk `vibegraph-sketch`) — a PNG so that the agent's image viewer can see it.
  * - Operations are pure like §3.5: never mutate, return the SAME graph reference on a no-op / invalid
  *   request (unknown node, unknown attachment name, nothing changed), keep `extra`, keep other nodes shared.
  * - Attachment names are unique per node, compared case-insensitively; trimmed; never empty.
@@ -16,7 +17,7 @@ const todo = (what: string): never => {
   throw new Error(`${what}: not implemented yet (M3 in progress)`);
 };
 
-/** What kind of viewer / thumbnail an attachment gets. `sketch` = an SVG named `*.sketch.svg`. */
+/** What kind of viewer / thumbnail an attachment gets. `sketch` = a PNG named `*.sketch.png`. */
 export type AttachmentKind = 'image' | 'sketch' | 'audio' | 'video' | 'text' | 'pdf' | 'other';
 
 /**
@@ -38,7 +39,7 @@ export function isAssetPath(file: string): boolean {
   return todo(`isAssetPath(${file})`);
 }
 
-/** Classify by MIME (and the `.sketch.svg` file name convention). */
+/** Classify by MIME (and the `.sketch.png` file name convention). */
 export function attachmentKind(a: { mime?: string; file?: string }): AttachmentKind {
   return todo(`attachmentKind(${a.file})`);
 }

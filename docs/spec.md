@@ -1906,8 +1906,10 @@ CSV behind `data/csv`. Any node instance can carry attachments of both kinds.
   * **Record audio** (MediaRecorder, saved as WebM/Opus);
   * **Take photo** (webcam);
   * **Sketch…**, the built-in sketch pad: pen, marker, eraser, shapes, arrows, text, a colour palette,
-    undo/redo and a background image to trace over (e.g. a pasted screenshot). It saves an SVG that stays
-    editable, so "Edit sketch" reopens its strokes.
+    undo/redo and a background image to trace over (e.g. a pasted screenshot). It saves a **PNG** named
+    `*.sketch.png`, so the agent sees a real picture: Claude Code's Read tool shows PNG/JPEG/GIF/WebP and
+    PDF, but an SVG would reach it as XML text. The editable strokes and the background go into an `iTXt`
+    chunk (keyword `vibegraph-sketch`, JSON), so "Edit sketch" reopens them.
 * **Canvas**:
   * a node with attachments shows a paperclip badge with a count, and the first image or sketch as a small
     thumbnail under the action (toggleable in the toolbar);
