@@ -541,6 +541,11 @@ export interface ProjectInfo {
   previewBaseUrl: string;
   /** Unix socket path, or null when only TCP is available. */
   socket: string | null;
+  /**
+   * *(M4)* The server's platform (Node's `process.platform`: "linux", "darwin", "win32", …), so the UI can
+   * show commands for the right shell (cmd / PowerShell / Git Bash on Windows).
+   */
+  platform?: string;
   /** *(M3)* Upload limit for one attachment in bytes (`--max-attachment-mb`, default 50 MB), so the UI can refuse before uploading. */
   maxAttachmentBytes?: number;
   pid: number;
