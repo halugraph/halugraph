@@ -1830,7 +1830,7 @@ viewer, the capture dialogs and the sketch pad are app dialogs mounted once (`At
 Command registry (`src/ui/commands/registry.ts`): `registerCommand({id, title, category, keys?, run,
 when?})`, `runCommand(id)`, `useCommands()`. Global keys: Ctrl+S save · Ctrl+Shift+S save with message ·
 F5 or Ctrl+Enter compile · Ctrl+Shift+P / F1 command palette · Ctrl+P quick open (graphs/node types) ·
-Ctrl+` agent panel · Ctrl+Shift+M problems · Ctrl+/ keyboard shortcuts overlay · Ctrl+N new graph.
+Ctrl+Shift+Y agent panel *(M5; was Ctrl+`)* · Ctrl+` toggle terminal · Ctrl+Shift+` new terminal *(M5)* · Ctrl+Shift+M problems · Ctrl+/ keyboard shortcuts overlay · Ctrl+N new graph.
 
 *(M1)* As implemented:
 
@@ -1853,7 +1853,7 @@ Ctrl+` agent panel · Ctrl+Shift+M problems · Ctrl+/ keyboard shortcuts overlay
 * Menus: **File** New graph… (Ctrl+N) · New app graph… (`file.newAppGraph`, no key: asks a name, creates
   a graph with an App node `app` and opens it) · New node type… · Go to graph or node type… (Ctrl+P) ·
   Open main graph · Save (Ctrl+S) · Save with message… (Ctrl+Shift+S). **Edit** Undo · Redo · Command
-  palette… **View** one entry per panel (Problems Ctrl+Shift+M, Agent Ctrl+`) · Reset layout · Toggle
+  palette… **View** one entry per panel (Problems Ctrl+Shift+M, Agent Ctrl+Shift+Y, Terminal Ctrl+` *(M5)*) · Reset layout · Toggle
   theme. **Run** Compile (F5 / Ctrl+Enter) · Compile active graph · Cancel compile · Open preview in new
   tab · Message the agent… · Clear agent problems. **Help** Tutorial · Documentation · Keyboard shortcuts
   (Ctrl+/) · About vibegraph.
@@ -2325,31 +2325,52 @@ local Windows user against the pipe (its access rules are read from a live pipe 
 owned by another user (git may refuse it as “dubious ownership” — add it to `safe.directory`); a machine
 with `LongPathsEnabled=0`; an interactive Git Bash (mintty) Ctrl+C.
 
-## 11. Integrated terminal & agent launcher (planned — milestone M5, after attachments and Windows)
+## 11. Integrated terminal & agent launcher *(M5 — in progress)*
 
 Artists should not need a separate terminal window to run the compiler agent. The web UI gets a terminal,
 and a launcher that starts an agent inside it.
 
-**Terminal panel** (`terminal:<id>` tabs, View → New terminal, `` Ctrl+` `` — today that key shows the Agent
-panel, §7.7; M5 decides the new binding for both):
+**Terminal panel** (`terminal:<id>` tabs, in the bottom dock by default; View → Terminal):
 
-* Renders with xterm.js (`@xterm/xterm` + fit / web-links / unicode addons), themed to match the workbench (dark
-  and light). Copy/paste, find, clickable links (file paths open the matching graph or node type when they name one),
-  and resize that follows the dock.
+* **Keys** (VS Code's convention): `` Ctrl+` `` toggles the terminal panel (focus the last terminal; opens one
+  when none exists), `` Ctrl+Shift+` `` opens a new terminal. The Agent panel moves from `` Ctrl+` `` to
+  **Ctrl+Shift+Y** (§7.7). Inside a focused terminal every key goes to the shell except the input-safe
+  bindings of §7.7 that the user explicitly keeps (none by default: Ctrl+S / F5 / Ctrl+P reach the shell; the
+  terminal is a modal key scope like the sketch pad, and the browser defaults of global keys are blocked).
+
+* Renders with xterm.js 6 (`@xterm/xterm` + `addon-fit` / `web-links` / `unicode11` / `search`, exact versions,
+  **lazy-loaded** on the first terminal, ~106 KB gzipped), themed from the MUI palette (dark and light, live).
+  Copy/paste, find (Ctrl+Shift+F inside the terminal), clickable links (URLs; file paths open the matching graph
+  or node type when they name one), and resize that follows the dock (ResizeObserver; hidden 0×0 tabs are not
+  fitted). On a Windows server: `windowsPty: { backend: 'conpty' }`.
+* **Resize**: the client debounces resizes (~100 ms) and never sends a size equal to the current one — on
+  Windows, Git Bash under ConPTY can lose the first key typed after a resize (measured), so fewer resizes = fewer
+  lost keys.
 * Each tab is a server-side PTY session in the project root, running the user's login shell (`$SHELL`, else
-  `/bin/sh`). It gets `VIBEGRAPH_URL` and `VIBEGRAPH_ROOT` in its environment.
+  `/bin/sh`; on Windows Git Bash when installed, else PowerShell — `TerminalCreateRequest.shell` picks another).
+  It gets `VIBEGRAPH_URL` and `VIBEGRAPH_ROOT` in its environment.
 * Sessions survive UI reloads: the server keeps a replay buffer (the last ~1 MB of output) and the UI reattaches
-  by session id. Sessions end when their shell exits, when the user closes the tab (with a confirmation if a
+  by session id. The replay is framed by `replay start/end` control messages, and the UI drops xterm's own
+  answers to terminal queries (cursor position, device attributes, colour reports) found in the replay — else
+  they would reach the shell as garbage input. Sessions end when their shell exits, when the user closes the tab (with a confirmation if a
   process is running), or when the server shuts down (the §5.2 3-second rule still holds: the process group is
   killed). There is a cap on concurrent sessions (default 8).
-* Protocol: a WebSocket at `/ws/terminal/<sessionId>` carrying binary frames for PTY I/O and JSON text
-  frames for control (`resize {cols, rows}`, `exit {code, signal}`, `title`). REST: `GET/POST /api/terminals`,
-  `DELETE /api/terminals/<id>`.
-* PTY backend (decided during M5, with a written rationale): the server bundle must stay self-contained
-  (§5.1), and `node-pty` is a native module. Candidates are (a) `node-pty` as an optional dependency, loaded
-  lazily and shipped with wip builds; and (b) a stdlib python `pty` helper on Linux/macOS, with `node-pty` /
-  ConPTY on Windows (built in M5 on top of the Windows support of M4, §10). When no backend is available, the panel explains why and falls back to the
-  manual instructions.
+* Protocol (types in `src/shared/api.ts`): a WebSocket at `/ws/terminal/<sessionId>?token=…` carrying binary
+  frames for PTY I/O and JSON text frames for control (`TerminalControlMessage`: `resize {cols, rows}`,
+  `replay {phase}`, `exit {code, signal}`, `title`). REST: `GET/POST /api/terminals`, `DELETE /api/terminals/<id>`,
+  `GET /api/agents/available`, `POST /api/agents/launch`. `ServerState.terminals` lists the sessions;
+  `ProjectInfo.terminal` says whether terminals are available and why not.
+* **PTY backend (decided, from real measurements on Linux and Windows):** `@lydell/node-pty` **1.2.0-beta.15**
+  (exact; an optionalDependency). It is Microsoft's node-pty 1.2 binaries split into per-platform packages: no
+  compiler, no install scripts, Node-ABI independent; ConPTY on Windows (cmd, PowerShell and Git Bash verified).
+  The esbuild bundle keeps it external; `scripts/build.mjs` / `make-wip.mjs` copy the main package and all six
+  `@lydell/node-pty-<os>-<cpu>` packages (npm pack for other platforms; no `*.pdb`; ~4 MB) into
+  `dist/server/node_modules/`, so wip builds work without npm install on every OS. Loaded lazily
+  (`createRequire`); fallback order: `@lydell/node-pty` → `node-pty` → a stdlib python `pty` helper (Linux /
+  macOS only) → "terminal unavailable: <reason>" with the manual instructions. Notes: with 1.2-beta `pty.pid`
+  is 0 right after spawn (read it later); kill ends the whole console tree on Windows (~1 s).
+  Rejected: `node-pty` 1.1.0 (no Linux prebuilds → needs a compiler), the homebridge fork (per-Node-ABI
+  binaries downloaded from GitHub at install time).
 
 **Security** (a terminal is arbitrary code execution by design):
 
@@ -2368,18 +2389,32 @@ when no agent is connected):
   1. **Claude Code**: `claude "Read AGENTS.md and strictly follow it."`
   2. **Codex**: `codex "Read AGENTS.md and strictly follow it."`
   3. **Manual instructions**: the current connect card, with copyable commands for the user's own terminal.
-* `GET /api/agents/available` reports which CLIs are on `PATH`, with their versions. Missing ones are shown
-  with an install hint.
+* `GET /api/agents/available` reports which CLIs are on `PATH` (`where claude` / `where codex` on Windows — the
+  native installs are `.exe`, not `.cmd`), with their versions. Missing ones are shown with an install hint.
+  **Outdated Codex:** `codex --version` printing `codex-cli X.Y.Z` is the current CLI; a bare `0.1.…` is the
+  obsolete 2025 TypeScript CLI (it reads `codex.md`, not AGENTS.md, and has no sandbox) → `outdated: true` with
+  the hint `npm i -g @openai/codex@latest`.
 * The chosen option is remembered per project, locally in the browser. Launching opens a terminal tab that
   runs the command inside the login shell, so the tab stays usable after the agent exits. The launcher warns
   when an agent is already connected (§6.4), and the Agent panel links to the agent's terminal tab.
-* **Codex compatibility** (researched and verified against the installed `codex` CLI during M5):
-  * AGENTS.md is read natively.
-  * The blocking `wait` must fit Codex's shell-command timeout; `--timeout` is tuned per agent, and
-    AGENTS.md gets a per-agent note.
-  * Codex's sandbox must allow the client to reach the local socket/TCP port: the project template gains the
-    Codex equivalent of `.claude/settings.json`, and the pre-approved commands.
-  * When MCP lands (M6), its stdio shim is registered in Codex's config as well.
+* **Codex compatibility** (verified with `@openai/codex` 0.159.2 against a mock model, on Linux and Windows):
+  * AGENTS.md is read natively (the first 32 KiB).
+  * Long commands: Codex returns from a command after ~10 s and then polls its session (each poll ≤ 300 s);
+    nothing is killed. AGENTS.md gets a Codex note: use `wait --timeout 280`; when a wait comes back as
+    "Process running with session ID N", keep polling that session (write_stdin) — never start a second wait.
+  * Sandbox: Codex's default `workspace-write` sandbox blocks 127.0.0.1 AND unix sockets (loopback cannot be
+    allowed alone). The project template ships **`.codex/rules/vibegraph.rules`** with `prefix_rule(…,
+    decision="allow")` rules for `tools/cmd/vibegraph-client` (also `python3 …`, `python …` and the `.cmd`
+    forms), so Codex runs the client outside the sandbox without asking, and **`.codex/config.toml`**
+    (`sandbox_mode = "workspace-write"`, `approval_policy = "on-request"`, network off). Both load only after the
+    user trusts the folder in Codex's first-run dialog (answered once in the terminal tab). Without trust, the
+    documented fallback is `codex -s workspace-write -c sandbox_workspace_write.network_access=true "…"` (opens
+    the network to every command — documented, never the default).
+  * When MCP lands (M6), `[mcp_servers.vibegraph]` goes into that `.codex/config.toml` with a raised
+    `tool_timeout_sec` (default 60 s).
+  * Claude Code: `claude "<prompt>"` starts an interactive session with the prompt as the first message; an
+    untrusted folder shows Claude's trust dialog first (answered in the terminal tab). `-n <name>` sets the
+    terminal title.
 
 **Tests**:
 

@@ -26,6 +26,8 @@ export interface UiEvents {
   openAttachment: { graph: string; nodeId: string; name: string };
   /** *(M3)* Open the sketch pad: a new sketch for the node, or `name` to edit an existing sketch attachment. */
   openSketch: { graph: string; nodeId: string; name?: string };
+  /** *(M5)* Show a terminal tab: an existing session by id, or a new one (optionally launching an agent CLI). */
+  openTerminal: { id?: string; agent?: 'claude' | 'codex' };
 }
 
 type Handler<K extends keyof UiEvents> = (payload: UiEvents[K]) => void;

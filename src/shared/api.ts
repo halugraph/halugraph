@@ -23,6 +23,8 @@
  * only be framed by itself (`frame-ancestors 'self'`).
  */
 import type {
+  AgentCli,
+  AgentCliInfo,
   AgentEvent,
   AssetInfo,
   CommitInfo,
@@ -42,6 +44,8 @@ import type {
   ProjectInfo,
   ResolvedGraph,
   ServerState,
+  TerminalInfo,
+  TerminalShellKind,
   StatusEntry,
   StatusState,
   VgFile,
@@ -431,6 +435,74 @@ export interface AssetCleanupResponse {
   /** Commit of the removal, or null when nothing tracked was removed. */
   commit: string | null;
 }
+
+// ---------------------------------------------------------------------------
+// Terminals & agent launcher (M5, spec §11)
+// ---------------------------------------------------------------------------
+//
+// Terminal routes are guarded twice: the usual Origin/Host checks, AND a per-launch secret token that the
+// server embeds in the UI's index.html as <meta name="vibegraph-terminal-token" content="…">. REST calls send
+// it as the header `x-vibegraph-terminal-token`; the WebSocket as the query `?token=`. Missing / wrong → 403.
+// Terminal routes never answer on the agent socket / pipe and never on the preview origin. When terminals
+// are unavailable (ProjectInfo.terminal.available false) they answer 503 with the reason as hint.
+
+/** GET /api/terminals (UI) */
+export interface TerminalListResponse {
+  terminals: TerminalInfo[];
+}
+/** POST /api/terminals (UI) — open a terminal in the project root. */
+export interface TerminalCreateRequest {
+  /** Default: the user's login shell ($SHELL) on POSIX; Git Bash if installed, else PowerShell, on Windows. */
+  shell?: TerminalShellKind;
+  cols: number;
+  rows: number;
+}
+export interface TerminalCreateResponse {
+  terminal: TerminalInfo;
+}
+/** DELETE /api/terminals/<id> (UI) — kill the process tree and forget the session. */
+export interface TerminalDeleteResponse {
+  deleted: string;
+}
+/** GET /api/agents/available (UI) — which agent CLIs are on PATH (cached ~10 s). */
+export interface AgentsAvailableResponse {
+  agents: AgentCliInfo[];
+}
+/**
+ * POST /api/agents/launch (UI) — open a terminal running the agent CLI with the standard first prompt
+ * ("Read AGENTS.md and strictly follow it.") inside the default shell, so the tab stays usable after the
+ * agent exits. 409 when that CLI is not found / outdated (hint says how to install).
+ */
+export interface AgentLaunchRequest {
+  agent: AgentCli;
+  cols: number;
+  rows: number;
+}
+export interface AgentLaunchResponse {
+  terminal: TerminalInfo;
+}
+
+/**
+ * WebSocket /ws/terminal/<id>?token=<t> (UI). Binary frames both ways carry raw PTY bytes (UTF-8).
+ * Text frames are JSON control messages:
+ *   client → server: { type: 'resize', cols, rows }   (debounced by the client; equal sizes are not sent)
+ *   server → client: { type: 'replay', phase: 'start' | 'end' }   — the output buffered while no client was
+ *                    attached (≤ ~1 MB) is sent between these; the client must NOT answer terminal queries
+ *                    found in it (drop xterm's onData while replaying)
+ *                  | { type: 'exit', code: number | null, signal: string | null }
+ *                  | { type: 'title', title: string }
+ * Several clients may attach to one session (e.g. two browser tabs); input from any is written.
+ */
+export type TerminalControlMessage =
+  | { type: 'resize'; cols: number; rows: number }
+  | { type: 'replay'; phase: 'start' | 'end' }
+  | { type: 'exit'; code: number | null; signal: string | null }
+  | { type: 'title'; title: string };
+
+/** Name of the <meta> tag carrying the terminal token in the UI's index.html. */
+export const TERMINAL_TOKEN_META = 'vibegraph-terminal-token';
+/** Header carrying the terminal token on REST terminal routes. */
+export const TERMINAL_TOKEN_HEADER = 'x-vibegraph-terminal-token';
 
 export type WsMessage =
   | { type: 'state'; state: ServerState }

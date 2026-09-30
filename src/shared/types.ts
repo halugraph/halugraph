@@ -557,6 +557,8 @@ export interface ProjectInfo {
   platform?: string;
   /** *(M3)* Upload limit for one attachment in bytes (`--max-attachment-mb`, default 50 MB), so the UI can refuse before uploading. */
   maxAttachmentBytes?: number;
+  /** *(M5)* Whether this server can open terminals (spec §11), and why not. */
+  terminal?: TerminalAvailability;
   pid: number;
 }
 
@@ -581,6 +583,8 @@ export interface ServerState {
   head: string | null;
   /** *(M3)* Every file in `assets/` (sorted by path); updated on upload, cleanup and external changes. */
   assets?: AssetInfo[];
+  /** *(M5)* Open terminal sessions (oldest first), incl. exited ones until their tab is closed. */
+  terminals?: TerminalInfo[];
 }
 
 export type FileKind = 'graph' | 'node' | 'project';
@@ -590,4 +594,55 @@ export interface FileChange {
   /** Graph / node type name; "" for project (.vg). */
   name: string;
   event: 'add' | 'change' | 'unlink';
+}
+
+// ---------------------------------------------------------------------------
+// Terminals & agent launcher (M5, spec §11)
+// ---------------------------------------------------------------------------
+
+/** Why terminals are (not) available on this server. */
+export interface TerminalAvailability {
+  available: boolean;
+  /** The PTY backend in use, e.g. "@lydell/node-pty", "node-pty", "python-pty". */
+  backend?: string;
+  /** Why not (no backend could be loaded, --no-terminal, a non-loopback --host without --allow-remote-terminal, …). */
+  reason?: string;
+}
+
+/** A shell the server can start a terminal with. */
+export type TerminalShellKind = 'default' | 'bash' | 'zsh' | 'sh' | 'gitbash' | 'cmd' | 'powershell' | 'pwsh';
+
+/** The agent CLIs the launcher knows. */
+export type AgentCli = 'claude' | 'codex';
+
+/** One server-side PTY session. */
+export interface TerminalInfo {
+  /** Opaque id (URL-safe), e.g. "t3". */
+  id: string;
+  /** Tab title: the shell or agent name, updated from the terminal's OSC title when it sets one. */
+  title: string;
+  /** What runs in it: a plain shell, or a shell that started an agent CLI. */
+  kind: 'shell' | 'agent';
+  agent?: AgentCli;
+  shell: TerminalShellKind;
+  cols: number;
+  rows: number;
+  /** false once the process exited (the tab shows the exit and can restart). */
+  running: boolean;
+  exitCode?: number | null;
+  createdAt: string;
+}
+
+/** What the launcher found for an agent CLI on the server's PATH. */
+export interface AgentCliInfo {
+  id: AgentCli;
+  found: boolean;
+  /** Parsed from `<cli> --version`. */
+  version?: string;
+  /** Absolute path of the executable. */
+  path?: string;
+  /** true when the CLI is too old to follow AGENTS.md (e.g. the 2025 TypeScript `codex` 0.1.x, which reads codex.md). */
+  outdated?: boolean;
+  /** Install / update hint when missing or outdated. */
+  hint?: string;
 }
