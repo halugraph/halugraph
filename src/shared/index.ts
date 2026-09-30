@@ -9,3 +9,4 @@ export * from './graph';
 export * from './validate';
 export * from './resolve';
 export * from './customPorts';
+export * from './attachments';

@@ -70,8 +70,68 @@ export interface GraphNode {
   preconditions?: string;
   /** Optional size (comment nodes / resized nodes). */
   size?: { width: number; height: number };
+  /**
+   * *(M3)* Files attached to this node instance (spec §12): reference material for the agent (sketches,
+   * screenshots, example sounds) or content embedded in the app (a sample, a picture, a data file).
+   * Written after `outputs`; omitted when empty.
+   */
+  attachments?: Attachment[];
   /** Unknown keys, preserved on round-trip. */
   extra?: Record<string, unknown>;
+}
+
+// ---------------------------------------------------------------------------
+// Attachments (M3, spec §12)
+// ---------------------------------------------------------------------------
+
+/** Project folder holding attached files, content-addressed: `assets/<sha256[0:16]>-<sanitized name>`. */
+export const ASSETS_DIR = 'assets';
+
+/**
+ * `reference` — guidance for the agent (layout sketch, screenshot, mood board, example sound); never shipped.
+ * `embed` — shipped in the generated app as a static asset, read at runtime through `ctx.attachment(name)`.
+ */
+export type AttachmentRole = 'reference' | 'embed';
+
+/** One attachment of a node instance (graph YAML key `attachments`, list items). */
+export interface Attachment {
+  /** Project-relative path of the file, always under `assets/` (e.g. "assets/3f9a2c1be07d44aa-sketch.svg"). */
+  file: string;
+  /** Display name, unique per node (case-insensitive); defaults to the original file name. Used by `ctx.attachment(name)`. */
+  name: string;
+  role: AttachmentRole;
+  /** MIME type as sniffed at upload (e.g. "image/png", "audio/webm"). */
+  mime?: string;
+  /** What this attachment shows / is for — read by the agent (essential for audio references). */
+  description?: string;
+  /** Unknown attachment keys, preserved on round-trip. */
+  extra?: Record<string, unknown>;
+}
+
+/** Node type hint for attachments (node type YAML key `attachments`). */
+export interface AttachmentHint {
+  /** Accepted MIME patterns for embeds, e.g. ["audio/*"] or ["text/csv", "application/json"]. */
+  accepts?: string[];
+  /** Default role of new attachments on this type (default: reference). */
+  role?: AttachmentRole;
+  /** Short UI hint, e.g. "The sound to play". */
+  hint?: string;
+  extra?: Record<string, unknown>;
+}
+
+/** Facts about one file in `assets/` (server-computed). */
+export interface AssetInfo {
+  /** Project-relative path, "assets/<hash16>-<name>". */
+  file: string;
+  size: number;
+  mime: string;
+  /** Full hex sha256 of the bytes. */
+  sha256: string;
+  /** Images / video: pixel size when known. */
+  width?: number;
+  height?: number;
+  /** Audio / video: duration in seconds when known. */
+  duration?: number;
 }
 
 /** A graph file graphs/<name>.yml. */
@@ -117,6 +177,8 @@ export interface NodeTypeDef {
   inputs?: PortSpec[];
   /** Default output ports for new instances. */
   outputs?: PortSpec[];
+  /** *(M3)* What attachments make sense on instances of this type (default role, accepted embeds). */
+  attachments?: AttachmentHint;
   /** Unknown keys, preserved on round-trip. */
   extra?: Record<string, unknown>;
 }
@@ -172,6 +234,11 @@ export interface ProjectContext {
   nodeTypes: Record<string, NodeTypeDef>;
   /** Entry graph name (from .vg). */
   main?: string;
+  /**
+   * *(M3)* Files present in `assets/`, keyed by project-relative path. When absent the validator skips
+   * attachment existence checks (`missing-attachment`) and `unused-asset`.
+   */
+  assets?: Record<string, AssetInfo>;
 }
 
 // ---------------------------------------------------------------------------
@@ -224,11 +291,21 @@ export interface ResolvedPort extends Port {
   custom?: boolean;
 }
 
+/** *(M3)* An attachment as the agent sees it: the node's entry plus file facts (when known). */
+export interface ResolvedAttachment extends Attachment {
+  size?: number;
+  width?: number;
+  height?: number;
+  duration?: number;
+}
+
 export interface ResolvedNode extends GraphNode {
   /** The node type definition (inline one for freeform nodes). null when the type is unknown. */
   definition: NodeTypeDef | null;
   inputs: ResolvedPort[];
   outputs: ResolvedPort[];
+  /** *(M3)* With file facts from ProjectContext.assets. `file` stays project-relative; in a compile it lives at `<paths.input>/<file>`. */
+  attachments?: ResolvedAttachment[];
 }
 
 export interface ResolvedGraph {
@@ -461,6 +538,8 @@ export interface ServerState {
   pendingEvents: number;
   /** Short sha of HEAD, or null. */
   head: string | null;
+  /** *(M3)* Every file in `assets/` (sorted by path); updated on upload, cleanup and external changes. */
+  assets?: AssetInfo[];
 }
 
 export type FileKind = 'graph' | 'node' | 'project';

@@ -2,7 +2,10 @@
  * HTTP + WebSocket API contract between the vibegraph server, the web UI and the python
  * agent client (tools/cmd/vibegraph-client). See docs/spec.md §5 for semantics.
  *
- * All mutating requests (POST/PUT/DELETE) MUST send `Content-Type: application/json`.
+ * All mutating requests (POST/PUT/DELETE) MUST send `Content-Type: application/json` — except the asset
+ * upload `PUT /api/assets` *(M3)*, which sends the raw bytes with a non-CORS-safelisted content type
+ * (`application/octet-stream` or the file's own type; text/plain, multipart/form-data and
+ * application/x-www-form-urlencoded → 415), so a cross-site page still cannot send it without a preflight.
  * Errors are returned as `ApiError` with a 4xx/5xx status.
  *
  * **Previews live on their own origin.** Generated apps (and their npm dependencies) must not be able to
@@ -21,6 +24,7 @@
  */
 import type {
   AgentEvent,
+  AssetInfo,
   CommitInfo,
   CompileRecord,
   Diagnostic,
@@ -129,6 +133,8 @@ export interface DeleteEntityResponse {
 /** GET /api/all — bulk load for the UI. */
 export interface AllResponse {
   vg: VgFile;
+  /** *(M3)* Every file in `assets/`. */
+  assets?: AssetInfo[];
   graphs: Record<string, { file: string; text: string; graph: GraphDoc; diagnostics: Diagnostic[] }>;
   nodes: Record<string, { file: string; text: string; nodeType: NodeTypeDef; diagnostics: Diagnostic[] }>;
 }
@@ -372,6 +378,44 @@ export interface ShutdownResponse {
 }
 
 // ---- WebSocket (/ws), server → UI only --------------------------------------
+
+// ---------------------------------------------------------------------------
+// Attachments / assets (M3, spec §12)
+// ---------------------------------------------------------------------------
+
+/**
+ * PUT /api/assets?name=<original file name> (UI) — body: the raw bytes (see the header comment for the
+ * content type rule). Stores the file content-addressed in `assets/` (not committed until a saved graph
+ * references it) and answers its facts. The same bytes and name → the same `file` (`existed: true`).
+ * Over the size limit (default 50 MB, `--max-attachment-mb`) → 413. The MIME type is sniffed.
+ */
+export interface AssetUploadResponse extends AssetInfo {
+  /** true when this exact file was already in `assets/`. */
+  existed: boolean;
+}
+
+/** GET /api/assets (UI, agent) — every file in `assets/` and where saved graphs reference it. */
+export interface AssetListResponse {
+  assets: (AssetInfo & { referencedBy: { graph: string; node: string; name: string }[] })[];
+}
+
+/**
+ * GET /api/assets/<file name> — the bytes (`X-Content-Type-Options: nosniff`; SVG/HTML/PDF also
+ * `Content-Security-Policy: sandbox`). Only files directly inside `assets/`; anything else → 404.
+ */
+
+/**
+ * POST /api/assets/cleanup {files?} (UI) — delete unreferenced files from `assets/` (all of them, or the
+ * listed ones; a file that a saved graph references → 409) and commit the removal.
+ */
+export interface AssetCleanupRequest {
+  files?: string[];
+}
+export interface AssetCleanupResponse {
+  removed: string[];
+  /** Commit of the removal, or null when nothing tracked was removed. */
+  commit: string | null;
+}
 
 export type WsMessage =
   | { type: 'state'; state: ServerState }
