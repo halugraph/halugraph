@@ -20,8 +20,8 @@ agent replaces the compiler.
 ```
 
 > **Status:** early development. Milestones M1 (headless core) and M2 (the web UI) are done: you can
-> patch, save, compile and preview entirely in the browser. Next: MCP transport (M3), an integrated
-> terminal with an agent launcher (M4), Windows (M5) — see [`PROCESS.md`](PROCESS.md) and
+> patch, save, compile and preview entirely in the browser. Next: node attachments — sketches, screenshots,
+> audio (M3), Windows (M4), an integrated terminal with an agent launcher (M5), MCP transport (M6) — see [`PROCESS.md`](PROCESS.md) and
 > [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What you can do

@@ -157,7 +157,7 @@ graph, Compile this graph and top problems for the graph; Enter / F2 / Esc keybo
   space it frees. Seed copies are only tested on ext4 / WSL2 (copy-on-write never actually ran; btrfs,
   XFS, APFS untested), and the stale-module one-liner and symlink creation were not run on Windows. The
   *Preparing…* row has no e2e test (it needs a deliberately slow copy).
-- Not verified on macOS / Windows (Windows is M5) or with a real Claude Code session running the
+- Not verified on macOS / Windows (Windows is M4) or with a real Claude Code session running the
   TypeScript compile procedure end to end.
 
 ### M1 — headless core + UI foundation
@@ -305,7 +305,7 @@ tests green; typecheck clean.
 - Graph editor, inspector and panels, node type editor, tutorial and in-app docs are placeholders.
 - Previews are served from the same origin as the API.
 - Old compile folders are never pruned.
-- Not verified on macOS / Windows (Windows is planned for M5) or with a real Claude Code session end to end.
+- Not verified on macOS / Windows (Windows is planned for M4) or with a real Claude Code session end to end.
 
 ### M0 — scaffold & contracts
 - Toolchain: Node 22, TypeScript 7, Vite 8, React 19, MUI 9, dockview-react 8, @xyflow/react 12, zustand 5, vitest 5, Playwright 1.63.

@@ -7,8 +7,8 @@
 > This revision records milestones **M1** (headless core + UI foundation) and **M2** (web UI, TypeScript
 > app template, separate preview origin) as implemented. Behaviour added on top of the original contract
 > is written into the section it belongs to (UI details marked *(M1)* / *(M2)*); the complete list of
-> diagnostic codes is in [Appendix A](#appendix-a--diagnostic-codes). §6.5 (MCP, M3), §10 (Windows, M5)
-> and §11 (terminal + agent launcher, M4) are still **planned**. Some tables are **parsed by tests**
+> diagnostic codes is in [Appendix A](#appendix-a--diagnostic-codes). §12 (node attachments, M3), §10 (Windows, M4),
+> §11 (terminal + agent launcher, M5) and §6.5 (MCP, M6) are still **planned**. Some tables are **parsed by tests**
 > (§3.4, §4, §4.3, §6.1, §6.2 — see §9.1): keep their shape.
 
 ## 1. Vision
@@ -537,7 +537,7 @@ when `--open` applies, opens the browser at the running instance).
   URL host: `0.0.0.0` → `127.0.0.1`, `::` → `[::1]`.
 * Socket: `<root>/util/vibegraph.sock`; if that absolute path is longer than 100 bytes, use
   `<os.tmpdir()>/vibegraph-<sha1(root)[0:12]>.sock`. The socket is `chmod 0600`. A socket file that answers
-  belongs to someone else, and any listen failure means TCP only (`socket: null`); no socket on Windows (M5).
+  belongs to someone else, and any listen failure means TCP only (`socket: null`); no socket on Windows (M4).
 * instance.json and the registry entry are written after listening and after the file watcher is ready.
 * Registry: `$VIBEGRAPH_HOME/instances/<sha1(root)[0:16]>.json` (same content). `vibegraph list` prints
   live ones and prunes dead ones.
@@ -957,7 +957,7 @@ re-evaluated every 10 s and on every agent request; changes broadcast (a request
 their position; `state` defaults to `busy`, `progress` clamped to 0..1); the newest 50 notifications and
 500 log entries are kept. Nothing of the bridge (queue, dialogs, statuses, log) survives a server restart.
 
-### 6.5 MCP transport (planned — milestone M3, after the web UI)
+### 6.5 MCP transport (planned — milestone M6, after attachments, Windows and the terminal)
 
 The agent protocol will also be exposed over the Model Context Protocol, as a second adapter over the same
 AgentBridge (the HTTP API and the python CLI client remain and stay the reference):
@@ -965,7 +965,7 @@ AgentBridge (the HTTP API and the python CLI client remain and stay the referenc
 * **Transport**: a stdio MCP server shim `tools/cmd/vibegraph-mcp` (seeded into projects) that forwards to the
   running instance over `util/vibegraph.sock` (TCP fallback via `util/instance.json`), registered through a
   project-level `.mcp.json` so Claude Code discovers it automatically in the project folder.
-* **Tools** (typed schemas mirroring §6.1; the final list is settled in M3): `wait_for_event`, `hello`, `ask_user`, `show_dialog`, `notify`,
+* **Tools** (typed schemas mirroring §6.1; the final list is settled in M6): `wait_for_event`, `hello`, `ask_user`, `show_dialog`, `notify`,
   `set_status`, `clear_status`, `report_error`, `clear_errors`, `log`, `compile_start`, `compile_progress`,
   `compile_done`, `list_graphs`, `list_nodes`, `get_graph` (optionally resolved / from a compile snapshot),
   `get_node`, `validate`, `list_events`.
@@ -1738,7 +1738,7 @@ change to these tables needs the matching code / template change **in the same c
 ## 10. Platform support
 
 Linux and macOS are first-class from M1 (so far only Linux / WSL2 has actually been run; macOS is untested — CHANGELOG
-known gaps). **Windows is planned for milestone M5 (after MCP and the integrated terminal).** Until then,
+known gaps). **Windows is planned for milestone M4 (after node attachments).** Everything built later (terminal M5, MCP M6) must support Windows from the start. Until then,
 write code that does not *preclude* Windows. Specifically:
 
 * always use `path.join` / `path.relative` and never hand-concatenate paths with `/`;
@@ -1746,7 +1746,7 @@ write code that does not *preclude* Windows. Specifically:
 * parsers accept CRLF;
 * don't rely on shebangs, chmod, or POSIX signals for correctness.
 
-M5 design *(planned — none of this is built yet)*:
+M4 design *(planned — none of this is built yet)*:
 
 * **Transport**: the TCP listener is always on. Instead of the unix socket, the server listens on a named pipe
   `\\.\pipe\vibegraph-<sha1(root)[0:12]>` (recorded as `socket` in instance.json) for Node-based consumers.
@@ -1761,18 +1761,18 @@ M5 design *(planned — none of this is built yet)*:
   `process.kill(pid, 0)` plus an HTTP ping; the browser is opened with `cmd /c start "" <url>`.
 * **Compile process**: commands in process/compile.md must work in Git Bash and must not need `tee`/`diff`
   (provide node one-liners or client helpers where needed).
-* **Terminal** (§11): the PTY backend uses ConPTY; the default shell is Git Bash when present, else PowerShell;
-  the launcher finds `claude.cmd` / `codex.cmd` via `where`.
+* **Terminal** (§11, built later in M5, which must meet these rules): the PTY backend uses ConPTY; the
+  default shell is Git Bash when present, else PowerShell; the launcher finds `claude.cmd` / `codex.cmd` via `where`.
 * **Verification**: the vitest node suite, the python tests and a Playwright smoke test are run on real Windows
   through WSL interop (Windows Node/Git/Python), in a Windows-side checkout with its own `npm install`.
 
-## 11. Integrated terminal & agent launcher (planned — milestone M4, after MCP)
+## 11. Integrated terminal & agent launcher (planned — milestone M5, after attachments and Windows)
 
 Artists should not need a separate terminal window to run the compiler agent. The web UI gets a terminal,
 and a launcher that starts an agent inside it.
 
 **Terminal panel** (`terminal:<id>` tabs, View → New terminal, `` Ctrl+` `` — today that key shows the Agent
-panel, §7.7; M4 decides the new binding for both):
+panel, §7.7; M5 decides the new binding for both):
 
 * Renders with xterm.js (`@xterm/xterm` + fit / web-links / unicode addons), themed to match the workbench (dark
   and light). Copy/paste, find, clickable links (file paths open the matching graph or node type when they name one),
@@ -1786,10 +1786,10 @@ panel, §7.7; M4 decides the new binding for both):
 * Protocol: a WebSocket at `/ws/terminal/<sessionId>` carrying binary frames for PTY I/O and JSON text
   frames for control (`resize {cols, rows}`, `exit {code, signal}`, `title`). REST: `GET/POST /api/terminals`,
   `DELETE /api/terminals/<id>`.
-* PTY backend (decided during M4, with a written rationale): the server bundle must stay self-contained
+* PTY backend (decided during M5, with a written rationale): the server bundle must stay self-contained
   (§5.1), and `node-pty` is a native module. Candidates are (a) `node-pty` as an optional dependency, loaded
   lazily and shipped with wip builds; and (b) a stdlib python `pty` helper on Linux/macOS, with `node-pty` /
-  ConPTY on Windows only (M5). When no backend is available, the panel explains why and falls back to the
+  ConPTY on Windows (built in M5; Windows support lands in M4, before the terminal). When no backend is available, the panel explains why and falls back to the
   manual instructions.
 
 **Security** (a terminal is arbitrary code execution by design):
@@ -1814,13 +1814,13 @@ when no agent is connected):
 * The chosen option is remembered per project, locally in the browser. Launching opens a terminal tab that
   runs the command inside the login shell, so the tab stays usable after the agent exits. The launcher warns
   when an agent is already connected (§6.4), and the Agent panel links to the agent's terminal tab.
-* **Codex compatibility** (researched and verified against the installed `codex` CLI during M4):
+* **Codex compatibility** (researched and verified against the installed `codex` CLI during M5):
   * AGENTS.md is read natively.
   * The blocking `wait` must fit Codex's shell-command timeout; `--timeout` is tuned per agent, and
     AGENTS.md gets a per-agent note.
   * Codex's sandbox must allow the client to reach the local socket/TCP port: the project template gains the
     Codex equivalent of `.claude/settings.json`, and the pre-approved commands.
-  * For M3's MCP, the stdio shim is registered in Codex's config as well.
+  * When MCP lands (M6), its stdio shim is registered in Codex's config as well.
 
 **Tests**:
 
@@ -1831,6 +1831,124 @@ when no agent is connected):
 * e2e: open a terminal and run a command. The launcher starts fake `claude` / `codex` stubs put on `PATH`
   by the test; each stub runs the python client's `hello` + `wait`, and the Agent panel shows it connected.
 * A manual real-agent smoke test with both CLIs, recorded in PROCESS.md.
+
+## 12. Node attachments (planned — milestone M3, next)
+
+Artists often explain things faster with a picture or a sound than with words: a sketch of the layout, a
+screenshot of an app they like, a mood board, a recorded example of the sound they want. Other files are
+simply *content*: the sample a `media/audio` node should play, the picture a `media/image` node shows, the
+CSV behind `data/csv`. Any node instance can carry attachments of both kinds.
+
+**Roles.**
+
+* **reference**: guidance for the agent. Layout sketches, screenshots, mood boards, example sounds or
+  videos, a spec PDF. These are never shipped in the app. The agent looks at them while compiling (Claude
+  Code's Read tool views images and PDFs).
+* **embed**: shipped inside the generated app as a static asset and handed to the node's module at runtime.
+  Examples: a built-in sample for `media/audio`, the picture for `media/image`, a video for `media/video`, the
+  file for `data/file` / `data/csv` / `data/json`, a texture for `graphics/shader`, a font.
+* The default role comes from the node type (below). Otherwise it is **reference**. The user can switch
+  the role per attachment.
+
+**Storage (files, not base64 in YAML).**
+
+* Attached files live in the project's `assets/` folder, content-addressed as
+  `assets/<sha256[0:16]>-<sanitized original name>`. They are immutable and deduplicated. Renaming or
+  copy/pasting nodes and graphs never moves a file, and git diffs of graph files stay readable.
+* Graph YAML gets an optional node key `attachments` (written after `outputs`, before `extra`):
+
+  ```yaml
+      attachments:
+        - file: assets/3f9a2c1be07d44aa-layout-sketch.svg
+          name: layout sketch            # display name, unique per node; default: the original file name
+          role: reference                # reference | embed
+          mime: image/svg+xml
+          description: Two big knobs on top, the waveform below, dark background.
+  ```
+
+  Reading normalizes it the way ports are normalized (§3.2), with coerce support, and unknown keys are kept.
+* Node types gain an optional `attachments` hint, for example on `media/audio`:
+  `{ accepts: ["audio/*"], role: embed, hint: "The sound to play" }`. The seeded types that get one are
+  `media/audio|image|video`, `data/file|csv|json`, `graphics/shader` (textures) and `output` (app-level mock-ups,
+  reference). A type hint only changes the default role and the drop target.
+* Size: a 50 MB default limit per file (`--max-attachment-mb`). Above 10 MB the UI warns that git history
+  grows, and the docs explain Git LFS.
+* Saving commits the referenced `assets/` files together with the graph. Unreferenced assets are reported
+  (info) and can be removed with "Clean up unused attachments" (a dialog listing them, then one commit).
+
+**Server & API.**
+
+* `PUT /api/assets?name=<original name>` with the raw bytes as the body answers `{file, sha256, size, mime}`.
+  Uploading the same bytes again returns the same `file`.
+  * This is the one exception to "mutating requests are JSON only" (§5.3). Its content type must be a
+    non-CORS-safelisted type (`application/octet-stream` or the file's own type); `text/plain`,
+    `multipart/form-data` and `application/x-www-form-urlencoded` get 415. Such requests always need a
+    preflight, which the server never answers with CORS, so cross-site pages still cannot upload. The Origin
+    and Host checks apply as usual.
+  * The MIME type is sniffed from magic bytes. The declared type is only a fallback.
+* `GET /api/assets/<file>` serves an asset to the UI. Responses carry `X-Content-Type-Options: nosniff`, and
+  SVG, HTML and PDF also carry `Content-Security-Policy: sandbox`, so an attachment can never run script on
+  the UI origin. The preview origin never serves `assets/` directly; embedded files reach the preview only
+  through the compiled build.
+* Compile snapshot (§5.6): the referenced files are copied to `input/assets/`. They are part of the
+  incremental-reuse diff: a changed attachment makes its node's module count as changed.
+* Validator codes (Appendix A): `missing-attachment` (error: the file does not exist),
+  `attachment-role-mismatch` (warning: e.g. an embed whose type the node type does not accept),
+  `unused-asset` (info, project level).
+
+**UI.**
+
+* **Inspector → Attachments section**: thumbnails for images, SVG and video, a waveform for audio, and an
+  icon for anything else. Each has its name, role toggle, description and remove button. Add them by:
+  * the file picker;
+  * drag-and-drop from the desktop;
+  * pasting a screenshot with **Ctrl+V** while a node is selected and the canvas or Inspector has focus;
+  * **Record audio** (MediaRecorder, saved as WebM/Opus);
+  * **Take photo** (webcam);
+  * **Sketch…**, the built-in sketch pad: pen, marker, eraser, shapes, arrows, text, a colour palette,
+    undo/redo and a background image to trace over (e.g. a pasted screenshot). It saves an SVG that stays
+    editable, so "Edit sketch" reopens its strokes.
+* **Canvas**:
+  * a node with attachments shows a paperclip badge with a count, and the first image or sketch as a small
+    thumbnail under the action (toggleable in the toolbar);
+  * hovering shows a preview, and audio attachments get an inline play button;
+  * dropping files on a node attaches them;
+  * dropping files on empty canvas creates a matching node: an image → `media/image`, audio →
+    `media/audio`, video → `media/video`, CSV/JSON → `data/csv` / `data/json`, anything else → a `comment`
+    holding it as a reference. The new node's attachment role is embed where the type accepts it;
+  * pasting an image with nothing selected creates a `comment` with it as a reference ("a sticky with a
+    screenshot").
+* **Viewer**: a lightbox for images and sketches (zoom, pan), a player for audio and video, and a preview
+  for text, CSV, JSON and PDF. Opens from the Inspector, the canvas badge and the Problems panel.
+* Copy/paste and duplicate carry the attachments along (by reference). Extract to subgraph keeps them on
+  the moved nodes. Undo covers adding, removing and editing attachments. Uploaded bytes stay in `assets/`
+  and are only committed when referenced at save.
+
+**Agent.**
+
+* Resolved graphs (§6.1 `graph --resolved`) list each node's attachments with their role, mime, description,
+  size, the path inside the compile snapshot, image dimensions and audio/video duration.
+* AGENTS.md and process/compile.md cover both roles:
+  * **reference**: open every image or sketch attachment and treat it as part of the node's action, and
+    say in plan.md how it was interpreted. The agent cannot hear audio, so it relies on the description and
+    the metadata, and asks the user (`ask`) when an audio reference is decisive and has no description.
+  * **embed**: copy the file to `app/public/assets/<node>/<name>` and read it through the typed runtime
+    API `ctx.attachment(name): string` (a URL relative to the app base). vg-runtime gains an
+    `attachments` table per node.
+* The MCP transport (M6) will return image attachments as MCP image content, so the agent sees them directly.
+
+**Tests**:
+
+* shared: YAML round trip and coercion of `attachments`, validator codes, copy/paste/extract carrying
+  attachments, content-address names (unicode, long names, collisions);
+* server: the upload route (limits, 415 on safelisted types, sniffing, dedup, Origin/Host, CSP headers on
+  SVG/HTML), snapshot copying, the reuse diff, cleaning up unused assets;
+* UI unit: the sketch pad (strokes, undo, SVG round trip), the attachments section, paste handling,
+  canvas drops;
+* e2e: paste a screenshot into a node, draw a sketch, record audio (fake media stream), drop an image on
+  the canvas → a `media/image` node with an embed, save → `assets/` committed, compile → the snapshot has
+  them and the resolved graph lists them;
+* template: the runtime's `ctx.attachment` in the reference compile.
 
 ## Appendix A — Diagnostic codes
 
