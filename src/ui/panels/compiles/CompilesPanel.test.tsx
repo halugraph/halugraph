@@ -194,6 +194,14 @@ describe('CompilesPanel', () => {
     await expect(navigator.clipboard.readText()).resolves.toBe('/home/ada/my synth/agents/compiles/c1');
   });
 
+  it('copies the compile folder path with backslashes on a Windows server', async () => {
+    useStore.setState({ server: makeServerState({ project: makeProject({ root: 'C:/Users/Ada/my synth', platform: 'win32' }), compiles: [makeCompile('c1', { state: 'failed' })] }) });
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(within(rowOf('c1')).getByRole('button', { name: 'Copy folder path of c1' }));
+    await expect(navigator.clipboard.readText()).resolves.toBe('C:\\Users\\Ada\\my synth\\agents\\compiles\\c1');
+  });
+
   it('filters by state with counts', async () => {
     setCompiles([
       makeCompile('c3', { state: 'running' }),

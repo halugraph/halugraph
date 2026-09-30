@@ -6,7 +6,9 @@
  * client, exactly like an agent would. UI-side actions (answering dialogs, sending messages, requesting a
  * compile) are done over TCP with fetch. Only spec-defined behaviour is asserted.
  *
- * Skipped only when python3 (or tsx / src/server/cli.ts) is missing.
+ * Skipped only when python (python3; Windows: python — testSpawn.ts `pythonCommand`) or tsx /
+ * src/server/cli.ts is missing. Runs on Linux and on real Windows, where the client connects over TCP
+ * (spec §10: no AF_UNIX client there; the server's named pipe is for Node-based consumers).
  * Parallel-safe: temp project + temp VIBEGRAPH_HOME, ephemeral port. Servers start through
  * spawnNodeWatched (src/server/testSpawn.ts): they stop when this runner dies, even by SIGKILL.
  */
@@ -18,7 +20,6 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -26,12 +27,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawnNodeWatched } from '../../src/server/testSpawn';
+import { forceKill, pythonCommand, removeTree, spawnNodeWatched } from '../../src/server/testSpawn';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = join(REPO, 'src', 'server', 'cli.ts');
 const TSX = join(REPO, 'node_modules', '.bin', 'tsx');
-const hasPython = spawnSync('python3', ['--version']).status === 0;
+const WIN = process.platform === 'win32';
+const PYTHON = pythonCommand();
+const hasPython = spawnSync(PYTHON, ['--version']).status === 0;
 const enabled = existsSync(CLI) && existsSync(TSX) && hasPython;
 
 interface ClientResult {
@@ -50,18 +53,18 @@ function parse(text: string): unknown {
   }
 }
 
-/** Run the project's own client with python3 (cwd = project root). */
+/** Run the project's own client with python3 / Windows python (cwd = project root). */
 function client(root: string, args: string[], timeoutMs = 25000): Promise<ClientResult> {
   return new Promise((resolvePromise, reject) => {
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
     delete env.VIBEGRAPH_ROOT;
-    const proc = spawn('python3', [join(root, 'tools', 'cmd', 'vibegraph-client'), ...args], { cwd: root, env });
+    const proc = spawn(PYTHON, [join(root, 'tools', 'cmd', 'vibegraph-client'), ...args], { cwd: root, env, windowsHide: true });
     let stdout = '';
     let stderr = '';
     proc.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));
     proc.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
     const timer = setTimeout(() => {
-      proc.kill('SIGKILL');
+      forceKill(proc);
       reject(new Error(`client ${args.join(' ')} timed out; stderr: ${stderr}`));
     }, timeoutMs);
     proc.on('close', (code) => {
@@ -84,7 +87,7 @@ function startServer(root: string, home: string): Promise<{ proc: ChildProcess; 
   return new Promise((resolvePromise, reject) => {
     let output = '';
     const timer = setTimeout(() => {
-      proc.kill('SIGKILL'); // never leave a half-started server behind
+      forceKill(proc); // never leave a half-started server behind
       reject(new Error(`server did not start:\n${output}`));
     }, 25000);
     const onData = (d: Buffer) => {
@@ -104,15 +107,18 @@ function startServer(root: string, home: string): Promise<{ proc: ChildProcess; 
   });
 }
 
-function stopServer(proc: ChildProcess): Promise<void> {
+/** Stop gracefully: SIGTERM; on Windows (no SIGTERM) POST /api/shutdown like `vibegraph stop`. Forced after 5 s. */
+function stopServer(server: { proc: ChildProcess; url: string }): Promise<void> {
+  const { proc } = server;
   return new Promise((resolvePromise) => {
     if (proc.exitCode !== null || proc.signalCode !== null) return resolvePromise();
-    const timer = setTimeout(() => proc.kill('SIGKILL'), 5000);
+    const timer = setTimeout(() => forceKill(proc), 5000);
     proc.on('exit', () => {
       clearTimeout(timer);
       resolvePromise();
     });
-    proc.kill('SIGTERM');
+    if (!WIN) proc.kill('SIGTERM');
+    else void fetch(`${server.url}api/shutdown`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => undefined);
   });
 }
 
@@ -147,22 +153,25 @@ describe.skipIf(!enabled)('vibegraph-client ↔ real server', () => {
   }, 30000);
 
   afterAll(async () => {
-    if (server) await stopServer(server.proc);
-    if (base) rmSync(base, { recursive: true, force: true });
+    if (server) await stopServer(server);
+    if (base) await removeTree(base);
   });
 
-  it('seeds the client into the project as an executable', () => {
+  it('seeds the client into the project as an executable (Windows: the exec bit lives in git\'s index)', () => {
     const script = join(root, 'tools', 'cmd', 'vibegraph-client');
     expect(existsSync(script)).toBe(true);
-    expect(statSync(script).mode & 0o111).not.toBe(0);
+    // Windows file systems have no exec bit (stat reports 0o666): the committed mode is what a clone or
+    // Git Bash on another machine sees
+    if (WIN) expect(spawnSync('git', ['ls-files', '-s', 'tools/cmd/vibegraph-client'], { cwd: root, encoding: 'utf8' }).stdout).toMatch(/^100755 /);
+    else expect(statSync(script).mode & 0o111).not.toBe(0);
     expect(existsSync(join(root, 'tools', 'doc', 'vibegraph-client.md'))).toBe(true);
   });
 
-  it('ping connects over the unix socket', async () => {
+  it('ping connects over the agent socket (Windows: over TCP, spec §10)', async () => {
     const out = await ok(root, ['ping']);
     expect(out.ok).toBe(true);
     expect(realpathSync(out.root)).toBe(realpathSync(root));
-    expect(out.via).toBe('unix');
+    expect(out.via).toBe(WIN ? 'tcp' : 'unix');
     expect(out.url).toBe(server.url);
   });
 
@@ -324,7 +333,7 @@ describe.skipIf(!enabled)('vibegraph-client ↔ real server', () => {
       if (!sawWaiter) await new Promise((r) => setTimeout(r, 50));
     }
     expect(sawWaiter, 'the blocked wait never showed up as agent.waiting in /api/state').toBe(true);
-    await stopServer(server.proc);
+    await stopServer(server);
     const res = await waiting;
     expect(res.code, res.stderr).toBe(0);
     expect(res.json.type).toBe('shutdown');
@@ -347,12 +356,12 @@ describe.skipIf(!enabled)('vibegraph-client ping --wait ↔ real server (the age
     mkdirSync(home);
     // First start initializes the project (seeds the client); then vibegraph stops, as if the user quit it.
     const first = await startServer(root, home);
-    await stopServer(first.proc);
+    await stopServer(first);
   }, 30000);
 
   afterAll(async () => {
-    if (server) await stopServer(server.proc);
-    if (base) rmSync(base, { recursive: true, force: true });
+    if (server) await stopServer(server);
+    if (base) await removeTree(base);
   });
 
   it('gives up with exit 3 when vibegraph is not started in time', async () => {

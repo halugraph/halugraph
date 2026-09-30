@@ -14,8 +14,13 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { VIBEGRAPH_VERSION } from '../shared/version';
 import { createSignalHandler, main, parseCli } from './cli';
-import { instanceFile, readInstance, registryFile } from './instance';
-import { spawnNodeWatched } from './testSpawn';
+import { chooseSocketPath, instanceFile, readInstance, registryFile } from './instance';
+import { agentStartLine, stopSignals, userShellQuote } from './platform';
+import { forceKill, gracefulStopSignal, removeTree, signalChild, spawnNodeWatched } from './testSpawn';
+
+const WIN = process.platform === 'win32';
+/** SIGTERM on POSIX; on Windows (no SIGTERM there) a real Ctrl+Break — see testSpawn.ts. */
+const STOP = gracefulStopSignal();
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = path.join(REPO, 'src', 'server', 'cli.ts');
@@ -46,10 +51,10 @@ beforeAll(async () => {
   Object.assign(process.env, { VIBEGRAPH_HOME: env.VIBEGRAPH_HOME, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: env.GIT_CEILING_DIRECTORIES });
 });
 afterAll(async () => {
-  for (const c of children) if (c.exitCode === null && c.signalCode === null) c.kill('SIGKILL');
+  for (const c of children) if (c.exitCode === null && c.signalCode === null) forceKill(c);
   for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
   Object.assign(process.env, saved);
-  await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
+  await Promise.all(tmpDirs.map((d) => removeTree(d)));
 });
 
 function capture() {
@@ -65,8 +70,9 @@ interface Proc {
   exit: Promise<number | null>;
 }
 
-function cli(args: string[], extraEnv: NodeJS.ProcessEnv = {}): Proc {
-  const child = spawnNodeWatched(['--import', 'tsx', CLI, ...args], { cwd: REPO, env: { ...env, ...extraEnv } });
+/** A CLI process (signals: the test will signalChild it — on Windows it then gets its own console). */
+function cli(args: string[], extraEnv: NodeJS.ProcessEnv = {}, signals = false): Proc {
+  const child = spawnNodeWatched(['--import', 'tsx', CLI, ...args], { cwd: REPO, env: { ...env, ...extraEnv }, signals });
   children.push(child);
   let all = '';
   let out = '';
@@ -244,7 +250,10 @@ describe('main (in-process)', () => {
     const text = c.out.join('\n');
     expect(text).toContain('initialized');
     expect(text).toContain(dir);
-    expect(text).toMatch(/vibegraph '.*new project ✨'/);
+    // a command the user types, quoted for their shell: POSIX '…'; Windows cmd "…", PowerShell / Git Bash '…'
+    // (whichever shell runs the tests — platform.test.ts covers each)
+    expect(text).toContain(`Start it with:  vibegraph ${userShellQuote(dir)}`);
+    if (!WIN) expect(text).toContain(`Start it with:  vibegraph '${dir}'`);
     const again = capture();
     expect(await main(['init', dir], again.io)).toBe(0);
     expect(again.out.join('\n')).toMatch(/already a vibegraph project/);
@@ -263,7 +272,8 @@ describe('main (in-process)', () => {
     // reply to it used to find no handler yet under load, and the default action killed the process
     // without cleanup (instance.json and the registry entry left behind)
     const root = path.join(await tmp('vg-cli-sig-'), 'p');
-    const counts = () => [process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')];
+    // every stop signal of this platform (Windows: SIGINT, SIGBREAK, SIGHUP; POSIX: SIGINT, SIGTERM, SIGHUP)
+    const counts = () => stopSignals().map((sig) => process.listenerCount(sig));
     const before = counts();
     let atListening: number[] | null = null;
     let url = '';
@@ -283,7 +293,7 @@ describe('main (in-process)', () => {
     const res = await fetch(`${url}api/shutdown`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
     expect(res.status).toBe(200);
     expect(await done).toBe(0);
-    expect(atListening).toEqual([before[0] + 1, before[1] + 1]);
+    expect(atListening).toEqual(before.map((n) => n + 1));
     expect(counts()).toEqual(before); // and removed again once stopped
   }, 30_000);
 
@@ -301,16 +311,22 @@ describe('main (in-process)', () => {
 });
 
 describe('vibegraph as a process', () => {
-  it('starts, prints the documented lines, answers HTTP, stops on SIGTERM with exit 0', async () => {
+  it(`starts, prints the documented lines, answers HTTP, stops on ${STOP} with exit 0`, async () => {
     const root = path.join(await tmp('vg cli proc ü-'), 'my project ✨');
-    const p = cli([root, '--port', '0', '--no-open', '--name', 'Proc ✨']);
+    const p = cli([root, '--port', '0', '--no-open', '--name', 'Proc ✨'], {}, true);
     const url = await started(p);
     await waitFor(() => /Start your agent/.test(p.stdout()), 5000, 'all lines');
     const lines = p.stdout().split('\n');
     expect(lines[0]).toBe(`vibegraph ${VIBEGRAPH_VERSION} — project "Proc ✨" at ${root}`);
     expect(lines[1]).toMatch(/^vibegraph: listening on http:\/\/127\.0\.0\.1:\d+\/$/);
-    expect(lines[2]).toBe(`vibegraph: agent socket ${root}/util/vibegraph.sock`);
-    expect(lines[3]).toBe(`Start your agent:  cd '${root}' && claude   then say: "Read AGENTS.md and strictly follow it."`);
+    // POSIX: <root>/util/vibegraph.sock; Windows: \\.\pipe\vibegraph-<hash>
+    expect(lines[2]).toBe(`vibegraph: agent socket ${chooseSocketPath(root)}`);
+    if (WIN) expect(lines[2]).toMatch(/^vibegraph: agent socket \\\\\.\\pipe\\vibegraph-[0-9a-f]{12}$/);
+    else expect(lines[2]).toBe(`vibegraph: agent socket ${root}/util/vibegraph.sock`);
+    expect(lines[3]).toBe(agentStartLine(root));
+    // Windows: the command of shared/shellCommands.ts for the shell the tests run in, named (platform.test.ts has every shell)
+    if (WIN) expect(lines[3]).toMatch(/^Start your agent \((Command Prompt|PowerShell|Git Bash)\):  .+ claude   then say: "Read AGENTS\.md and strictly follow it\."$/);
+    else expect(lines[3]).toBe(`Start your agent:  cd '${root}' && claude   then say: "Read AGENTS.md and strictly follow it."`);
     await waitFor(() => /previews on/.test(p.stdout()), 5000, 'the previews line');
     const previewLine = p.stdout().split('\n')[4];
     expect(previewLine).toMatch(/^vibegraph: previews on http:\/\/127\.0\.0\.1:\d+\/preview\/$/);
@@ -325,8 +341,10 @@ describe('vibegraph as a process', () => {
     expect(index.status).toBe(200);
     expect(await index.text()).toContain('Nothing has been built yet');
     expect((await readInstance(root))?.url).toBe(url);
-    p.child.kill('SIGTERM');
+    expect(info.platform).toBe(process.platform);
+    signalChild(p.child, STOP);
     expect(await p.exit).toBe(0);
+    expect(p.output()).toContain(`vibegraph: stopping (${STOP})…`);
     expect(fs.existsSync(instanceFile(root))).toBe(false);
   });
 
@@ -368,23 +386,35 @@ describe('vibegraph as a process', () => {
   });
 
   it('--poll / VIBEGRAPH_POLL=1 print that the watcher polls; --preview-port is used', async () => {
-    const probe = net.createServer();
-    await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
-    const free = (probe.address() as net.AddressInfo).port;
-    await new Promise((r) => probe.close(r));
-    const root = path.join(await tmp('vg-cli-poll-'), 'p');
-    const p = cli([root, '--port', '0', '--no-open', '--poll', '--preview-port', String(free)]);
-    await started(p);
+    // A probed free port can be taken by a parallel test before the server binds it (TOCTOU): only that
+    // exact refusal is retried with a fresh port, anything else fails at once.
+    let free = 0;
+    let p: ReturnType<typeof cli> | null = null;
+    for (let attempt = 1; !p; attempt++) {
+      const probe = net.createServer();
+      await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
+      free = (probe.address() as net.AddressInfo).port;
+      await new Promise((r) => probe.close(r));
+      const root = path.join(await tmp('vg-cli-poll-'), 'p');
+      const tryP = cli([root, '--port', '0', '--no-open', '--poll', '--preview-port', String(free)], {}, true);
+      try {
+        await started(tryP);
+        p = tryP;
+      } catch (e) {
+        if (attempt >= 5 || !/preview port \d+ is already in use/.test(tryP.output())) throw e;
+        await tryP.exit;
+      }
+    }
     await waitFor(() => /polling/.test(p.stdout()), 5000, 'the polling line');
     expect(p.stdout()).toContain(`vibegraph: previews on http://127.0.0.1:${free}/preview/`);
     expect(p.stdout()).toContain('vibegraph: watching files by polling (forced by --poll / VIBEGRAPH_POLL)');
-    p.child.kill('SIGTERM');
+    signalChild(p.child, STOP);
     expect(await p.exit).toBe(0);
 
-    const viaEnv = cli([path.join(await tmp('vg-cli-poll-env-'), 'p'), '--port', '0', '--no-open'], { VIBEGRAPH_POLL: '1' });
+    const viaEnv = cli([path.join(await tmp('vg-cli-poll-env-'), 'p'), '--port', '0', '--no-open'], { VIBEGRAPH_POLL: '1' }, true);
     await started(viaEnv);
     await waitFor(() => /polling/.test(viaEnv.stdout()), 5000, 'the polling line');
-    viaEnv.child.kill('SIGTERM');
+    signalChild(viaEnv.child, STOP);
     expect(await viaEnv.exit).toBe(0);
   });
 
@@ -398,37 +428,52 @@ describe('vibegraph as a process', () => {
         req.on('error', reject);
         req.end(Buffer.alloc(bytes, 1));
       });
-    const p = cli([path.join(await tmp('vg-cli-att-'), 'p'), '--port', '0', '--no-open', '--max-attachment-mb', '0.5']);
+    const p = cli([path.join(await tmp('vg-cli-att-'), 'p'), '--port', '0', '--no-open', '--max-attachment-mb', '0.5'], {}, true);
     const url = await started(p);
     expect(await put(url, 512 * 1024 + 1)).toBe(413);
     expect(await put(url, 512 * 1024)).toBe(200);
-    p.child.kill('SIGTERM');
+    signalChild(p.child, STOP);
     expect(await p.exit).toBe(0);
-    const viaEnv = cli([path.join(await tmp('vg-cli-att-env-'), 'p'), '--port', '0', '--no-open'], { VIBEGRAPH_MAX_ATTACHMENT_MB: '1' });
+    const viaEnv = cli([path.join(await tmp('vg-cli-att-env-'), 'p'), '--port', '0', '--no-open'], { VIBEGRAPH_MAX_ATTACHMENT_MB: '1' }, true);
     const url2 = await started(viaEnv);
     expect(await put(url2, 1024 * 1024 + 1)).toBe(413);
-    viaEnv.child.kill('SIGTERM');
+    signalChild(viaEnv.child, STOP);
     expect(await viaEnv.exit).toBe(0);
   });
 
-  it('SIGINT (Ctrl+C) stops gracefully with exit 0', async () => {
+  it('SIGINT (Ctrl+C — on Windows a real console Ctrl+C) stops gracefully with exit 0', async () => {
     const root = path.join(await tmp('vg-cli-int-'), 'p');
-    const p = cli([root, '--port', '0', '--no-open']);
+    const p = cli([root, '--port', '0', '--no-open'], {}, true);
     await started(p);
-    p.child.kill('SIGINT');
+    signalChild(p.child, 'SIGINT');
     expect(await p.exit).toBe(0);
     expect(p.output()).toMatch(/stopping \(SIGINT\)/);
     expect(fs.existsSync(instanceFile(root))).toBe(false);
+    expect(fs.existsSync(registryFile(root))).toBe(false);
   });
 
-  it('Ctrl+C under a forwarding parent (SIGINT + SIGTERM at once) still stops gracefully and cleans up', async () => {
-    // npm run dev: the terminal signals the whole process group AND dev.mjs forwards SIGTERM
+  // POSIX only: Windows raises SIGHUP when the console window is closed, which no program can simulate;
+  // that the CLI listens for it there is checked by the in-process test "the signal handlers are in place…"
+  it.skipIf(WIN)('SIGHUP (the terminal went away) stops gracefully with exit 0, even with nobody reading its output', async () => {
+    const root = path.join(await tmp('vg-cli-hup-'), 'p');
+    const p = cli([root, '--port', '0', '--no-open'], {}, true);
+    await started(p);
+    p.child.stdout!.destroy(); // the terminal is gone: writes fail (EPIPE) from now on
+    p.child.stderr!.destroy();
+    signalChild(p.child, 'SIGHUP');
+    expect(await p.exit).toBe(0);
+    expect(fs.existsSync(instanceFile(root))).toBe(false);
+    expect(fs.existsSync(registryFile(root))).toBe(false);
+  });
+
+  it(`Ctrl+C under a forwarding parent (SIGINT + ${STOP} at once) still stops gracefully and cleans up`, async () => {
+    // npm run dev: the terminal signals the whole process group AND dev.mjs forwards SIGTERM (Windows:
+    // Ctrl+C then Ctrl+Break in one burst)
     const root = path.join(await tmp('vg-cli-burst-'), 'p');
-    const p = cli([root, '--port', '0', '--no-open']);
+    const p = cli([root, '--port', '0', '--no-open'], {}, true);
     await started(p);
     await waitFor(() => fs.existsSync(registryFile(root)), 5000, 'registry entry');
-    p.child.kill('SIGINT');
-    p.child.kill('SIGTERM');
+    signalChild(p.child, 'SIGINT', STOP);
     expect(await p.exit, p.output()).toBe(0);
     expect(p.output()).not.toMatch(/exiting immediately/);
     expect(fs.existsSync(instanceFile(root))).toBe(false);

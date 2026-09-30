@@ -16,7 +16,7 @@
  * Use a distinct --key per engineer / parallel run so checkouts never clash. Examples:
  *   node scripts/win-test.mjs --key server -- npx vitest run --project node src/server
  *   node scripts/win-test.mjs --key client -- python -m unittest discover -s client/tests -p "test_*.py"
- *   node scripts/win-test.mjs --key tpl --shell bash -- 'tools/cmd/vibegraph-client --help'
+ *   node scripts/win-test.mjs --key tpl --shell bash -- 'templates/project/tools/cmd/vibegraph-client --help'
  *
  * Only works inside WSL with Windows interop (cmd.exe reachable under /mnt/c).
  */

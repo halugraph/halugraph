@@ -15,7 +15,7 @@
  * Pages start with the first-visit tutorial invitation dismissed (see `tutorialInvitation`).
  */
 import { test as base, expect } from '@playwright/test';
-import { TUTORIAL_STORAGE_KEY, dismissTutorialInvitation, startProject, type VgProject } from './project';
+import { TUTORIAL_STORAGE_KEY, dismissTutorialInvitation, startProject, uiLoadProblem, type FailedRequest, type VgProject } from './project';
 
 export type { ClientResult, VgApi, VgProject } from './project';
 export { TUTORIAL_STORAGE_KEY, startProject } from './project';
@@ -43,11 +43,18 @@ export const test = base.extend<VgOptions & { vg: VgProject }>({
   },
   // Every page of the test's context (also ones opened with context.newPage()) gets the init script.
   // Depending on `vg` also closes the browser context before the server stops.
-  context: async ({ context, vg, tutorialInvitation }, use) => {
+  // It also records the browser's failed requests: when the test failed and the page ran without the
+  // app's own files (a stylesheet that never arrived: no layout, a click times out far away), the reason
+  // is added as a second error (uiLoadProblem in project.ts).
+  context: async ({ context, vg, tutorialInvitation }, use, testInfo) => {
     if (!tutorialInvitation) {
       await context.addInitScript(dismissTutorialInvitation, { origin: new URL(vg.url).origin, key: TUTORIAL_STORAGE_KEY });
     }
+    const failed: FailedRequest[] = [];
+    context.on('requestfailed', (request) => failed.push({ url: request.url(), failure: request.failure()?.errorText ?? null }));
     await use(context);
+    const problem = testInfo.status !== testInfo.expectedStatus ? uiLoadProblem(vg.url, failed) : null;
+    if (problem) throw new Error(problem);
   },
 });
 

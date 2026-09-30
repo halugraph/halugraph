@@ -199,7 +199,7 @@ short; move long material to `agents/notes/`.
 ## 8. Tools — the client commands you need
 
 Convention: **`tools/doc/<name>.md` documents `tools/cmd/<name>`.** Your bridge to vibegraph is
-`tools/cmd/vibegraph-client` (python3, stdlib only). It prints pretty JSON on stdout; errors are JSON
+`tools/cmd/vibegraph-client` (Python ≥ 3.8, stdlib only). It prints pretty JSON on stdout; errors are JSON
 `{"error", "hint"}` on stderr — read the `hint`. This table is enough for normal work; look things up
 in `tools/doc/vibegraph-client.md` only when you need a detail. Every command also has `--help`.
 
@@ -229,7 +229,7 @@ in `tools/doc/vibegraph-client.md` only when you need a detail. Every command al
 
 **Exit codes:** `0` ok · `1` usage error (fix the command) · `2` request failed (read the JSON error and
 `hint` on stderr, fix the call; do not retry blindly — except `wait`, see §2) · `3` vibegraph not
-running (§9).
+running (§9) · `127` no python found (§11).
 
 ---
 
@@ -255,3 +255,12 @@ running (§9).
 - [ ] update `agents/memory.md` (and `plan.md` for compiles)
 - [ ] `status agent "Ready" --state idle`
 - [ ] `wait` again — never stop
+
+---
+
+## 11. Windows
+
+Run every command here and in `process/` with Claude Code's **Bash tool** (Git Bash): unchanged, same
+timeouts — not the PowerShell tool, where `cp a b dir/`, `diff`, `grep` and `node -e '…'` break. No Bash
+tool → ask the user to install Git for Windows. cmd.exe / PowerShell users: `tools\cmd\vibegraph-client.cmd`.
+Exit code `127` = no python 3.8+: ask the user to install it (python.org) or to set `VIBEGRAPH_PYTHON`.

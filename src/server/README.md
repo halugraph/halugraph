@@ -27,11 +27,13 @@ testing techniques, review checklist) next. The binding contract is [`docs/spec.
 | `templates.ts` | `materializeTemplate` — seed `templates/project` into a folder | §2 |
 | `init.ts` | `isProject`, `initProject` — seed + git policy + initial commit | §2 |
 | `git.ts` | `Git` — init / commitAll / head / log / toplevel via `execFile` (never a shell) | §5.5 |
-| `store.ts` | `ProjectStore` — reads / writes / lists graphs, node types, `.vg`; save (partial `.vg` merged; referenced attachments committed, unreferenced uploads left untracked); case-collision 409s; echo bookkeeping; `assets` (the AssetIndex), `assetList()`, `cleanupAssets()` | §5.4, §5.5, §12 |
+| `store.ts` | `ProjectStore` — reads / writes / lists graphs, node types, `.vg`; save (partial `.vg` merged; referenced attachments committed, unreferenced uploads left untracked); case-collision 409s, Windows-reserved names 400; echo bookkeeping; `assets` (the AssetIndex), `assetList()`, `cleanupAssets()` | §5.4, §5.5, §12 |
 | `assets.ts` | `AssetIndex` — the project's `assets/`: streamed, content-addressed uploads (sha256, size limit → 413, dedup, case-only name clashes), the listing with cached facts, `open` (for serving), `remove`; `'change'` | §12 |
 | `assetSniff.ts` | `sniffAsset` — MIME type by magic bytes + image size / media duration (pure, never throws); `isPassiveType` (what is served without a CSP sandbox) | §12 |
 | `watcher.ts` | `watchProject` — chokidar → coalesced `FileChange[]`, own writes suppressed | §5.5 |
-| `instance.ts` | `util/instance.json`, socket path rule, liveness probe, `$VIBEGRAPH_HOME` registry | §5.2 |
+| `instance.ts` | `util/instance.json`, socket path rule (Windows: named pipe), liveness probe, `$VIBEGRAPH_HOME` registry | §5.2, §10 |
+| `platform.ts` | *(M4)* transport / process differences as pure helpers taking the platform: `pipePath`, `isPipePath`, `rootKey`, `stopSignals`, `userShell` (the user's terminal: POSIX; Windows Git Bash / PowerShell / cmd), `agentStartLine` + `userShellQuote` (built on `shared/shellCommands.ts`, like the UI's connect card), `reservedPort` / `deniedPortProblem` (Windows excluded port ranges) | §10 |
+| `staticGuard.ts` | *(M4)* `isCanonicalRequest(root, urlPath)` — one name per served file: on Windows a file is served only under its real on-disk name (no 8.3 short name such as `GITIGN~1`, no `:stream`, trailing dot / space, device name, junction); used by the preview listener and the UI static files | §10 |
 | `timestamp.ts` | compile ids `YYYYMMDD-HHMMSS[-n]` | §5.6 |
 | `compiles.ts` | `CompileManager` — snapshot, records, lifecycle, `build/latest`, `latestBuild()`, seeded app folders (`previousFor`, preparing, `close()`), `remove()` | §5.6, §8 |
 | `seedCopy.ts` | `copySeed(src, dst, opts)` — the previous compile's `app/` → the new one (copy-on-write clone, symlinks as symlinks, exclusions, bounded concurrency, abortable) | §5.6 |
@@ -44,10 +46,12 @@ testing techniques, review checklist) next. The binding contract is [`docs/spec.
 | `preview.ts` | `createPreviewApp(ctx)` — the preview listener: `/preview/<id>/` + `latest` (read from `build/<id>/` directly), an index of builds; no API / UI / WebSocket | §5.3, §5.4 |
 | `html.ts` | `escapeHtml`, `htmlPage` — the small self-contained pages (UI not built, preview 404, build index) | — |
 | `ws.ts` | `attachWebSocket` — `/ws`: state on connect, coalesced state broadcasts, relays, heartbeat | §5.4 |
-| `server.ts` | `startServer(opts)` — init, instance lock, TCP + preview listener + unix socket, wiring, watcher (polling), graceful `close()` | §5.2–§5.5 |
+| `server.ts` | `startServer(opts)` — init, instance lock, TCP + preview listener + agent socket (unix socket / Windows named pipe), wiring, watcher (polling), graceful `close()` | §5.2–§5.5, §10 |
 | `cli.ts` | `vibegraph` commands, output lines, exit codes, signal policy (`main`, `run`, `parseCli`, `createSignalHandler`) | §5.1 |
 | `open.ts` | open the browser (`$BROWSER`, macOS, Windows, WSL, xdg-open) | §5.1 |
-| `testSpawn.ts` | test-only (never bundled): `spawnNodeWatched(args, opts)` — every test that starts a real server spawns it through this (`e2e/parent-watch.mjs` preload + stdin pipe), so it stops even when the runner is SIGKILLed | — |
+| `testSpawn.ts` | test-only (never bundled): `spawnNodeWatched(args, opts)` — every test that starts a real server spawns it through this (`e2e/parent-watch.mjs` preload + stdin pipe), so it stops even when the runner is SIGKILLed; *(M4)* `signalChild` (real Ctrl+C / Ctrl+Break on Windows), `gracefulStopSignal`, `forceKill` (`taskkill /T /F` on Windows), `removeTree` / `removeTreeSync` (retried as a whole for at most 10 s — not fs.rm's per-entry `maxRetries`), `pythonCommand` | — |
+| `testWindows.ts` | test-only: `shortNameOf(file)` — the 8.3 short name of a file on Windows (null elsewhere / when the volume has none), for the alias tests of the static file servers | — |
+| `testSocket.ts` | test-only: `testSocketPath(dir, name)` — a unix socket file, on Windows a unique named pipe | — |
 
 Every module has a sibling `*.test.ts`; `scripts.test.ts` covers `scripts/build.mjs`, `bin/vibegraph.js`
 and `scripts/dev.mjs`; `e2e-project.test.ts` covers the Playwright harness helpers in `e2e/project.ts`.
@@ -96,31 +100,59 @@ HTTP handlers map `StoreError` to `{ error: err.message, hint: err.hint }` with 
   esbuild). Throws when nothing is found.
 * `findUiDir(override?, from?)`: `override` (`--ui-dir`), else `$VIBEGRAPH_UI_DIR`, else the first
   `dist/ui/index.html` upward. An override without `index.html` → `null` (serve the "UI not built" page).
-* `safeJoin(root, rel)` rejects `../x`, `a/../../b`, absolute paths and NUL bytes with StoreError 400.
+* `safeJoin(root, rel, platform?)` rejects `../x`, `a/../../b`, absolute paths, NUL bytes, `:` (a Windows
+  drive or alternate data stream) and `\` (project paths are `/`-separated) with StoreError 400 — on every
+  platform; on win32 also segments ending in `.` or a space (Windows drops those: `a.` is `a`).
+* `isInside(child, parent, platform?)` — the one containment check (safeJoin, seed-copy symlink rebasing,
+  store pruning, the watcher filter): on win32 case-insensitive, both separators, any drive-letter case,
+  UNC paths, `\\?\` / `\\.\` prefixes seen through (`stripWin32Prefix`); a different drive is never inside.
+  Pure: the `platform` argument lets both rule sets be tested on every OS.
 * `entityFile(root, 'graph' | 'node', name)` → `{ abs, rel, exists }`; `graphFile` / `nodeFile` → abs.
   An existing file wins (`.yml` before `.yaml` for graphs, `.yaml` before `.yml` for node types); new
   files get `.yml` (graphs) / `.yaml` (node types). Invalid names (`isValidEntityName`) → StoreError 400.
-* `canonicalRoot(root)` resolves symlinks of the existing part of the path.
+  Existing files count only with their **exact spelling** (`existsWithExactCase`, by `readdir`): on a
+  case-insensitive disk (Windows, macOS) `Main` does not find `main.yml`, so reads, writes and deletes
+  behave as on Linux.
+* `nonPortableNameProblem(name)` (defined in `src/shared/names.ts` — the UI applies the same rule —
+  and re-exported here) → why Windows cannot store a (valid) graph / node type name, or null:
+  a segment that is a reserved device name (`WINDOWS_RESERVED_NAMES`: `con prn aux nul com0–9 lpt0–9`,
+  case-insensitive, also before an extension: `con.v2`) or ends with a dot. The store refuses such names
+  when they are **created**, on every platform (see Store).
+* `canonicalRoot(root, platform?, realpaths?)` resolves symlinks of the existing part of the path (a
+  missing tail is appended as given). *(M4)* On Windows it gives the **on-disk case** and an upper-case
+  drive letter (`c:\users\me\my synth` → `C:\Users\Me\My Synth`, via `realpathSync.native`) and drops
+  `\\?\`; a **subst or mapped network drive keeps its letter** (native would give the target folder / the
+  `\\server\share` path — cmd.exe cannot `cd` to a UNC path), with the on-disk case below it; a file system
+  without a native realpath falls back to the JS one. POSIX (macOS too) is unchanged. Pure with an
+  injected `Realpaths` (tests: a fake disk). `realpathOr(p)`
+  (`realpathSync.native`: long names and on-disk case on Windows) and `sameFolder(a, b)` compare folders
+  by the platform's rules (git prints `C:/Proj` for a top level on Windows).
 
 ## Files (`fsutil.ts`)
 
-* `atomicWrite(file, content)`: temp file `.<name prefix>.<pid>.<rand>.tmp` in the same folder, then
-  `rename`; parent folders created; the replaced file's mode is kept; a folder pruned concurrently is
-  re-created. Only the first 40 characters of the name go into the temp name, so files whose names are
-  close to the 255-byte limit can still be written.
-* `copyDir(src, dst, { overwrite = true, filter })` → copied files (sorted posix paths). Keeps mode bits,
-  copies file symlinks as files, never follows directory symlinks, skips dangling links.
+* `atomicWrite(file, content, opts?)`: temp file `.<name prefix>.<pid>.<rand>.tmp` in the same folder,
+  then `renameRetrying`; parent folders created; the replaced file's mode is kept (POSIX); a folder pruned
+  concurrently is re-created. Only the first 40 characters of the name go into the temp name, so files
+  whose names are close to the 255-byte limit can still be written.
+* `copyDir(src, dst, { overwrite = true, filter })` → copied files (sorted posix paths). Keeps mode bits
+  (POSIX), copies file symlinks as files, never follows directory symlinks, skips dangling links.
+* `rmrf(p)`: `rm -rf`, retried **as a whole** on ENOTEMPTY / EBUSY (and on Windows EPERM / EACCES), ~2.8 s
+  at most. Never Node's `maxRetries`: the async `fs.rm` retries every nested entry with its own budget, so a
+  folder that stays locked costs (maxRetries + 1)^depth attempts — measured on Windows with a process
+  whose current folder is 3 levels down: 0 → 6 ms, 1 → 0.4 s, 2 → 2.2 s, 3 → 6.9 s, 10 → minutes.
 * `walkFiles(dir)` → sorted posix paths, skipping dotfiles and temp files (`isTempFile`: `*.tmp`, `*~`,
   vim swap, emacs `#x#` / `.#x`).
-* `copySeed(src, dst, { signal?, concurrency? = 8, beforeEntry? })` (`seedCopy.ts`, spec §5.6) →
-  `{ files, links, dirs, skipped }`. `dst` must not exist (`EEXIST`). Copies everything of an
+* `copySeed(src, dst, { signal?, concurrency? = 8, beforeEntry?, symlink? })` (`seedCopy.ts`, spec §5.6) →
+  `{ files, links, dirs, skipped, unlinked }`. `dst` must not exist (`EEXIST`). Copies everything of an
   app folder except `dist` at its top (a folder, file or symlink — a relative `dist` link would point the
   new compile at the old one's build) and — outside `node_modules/` — `*.log` and temp files
   (`isSeedExcluded`); `node_modules/` (incl. `.vite`) is copied verbatim. Files:
   `copyFile(…, COPYFILE_EXCL | COPYFILE_FICLONE)` — a copy-on-write clone where the file system supports
   it, a normal copy otherwise, never a hard link; permission bits kept. Symlinks: recreated from
   `readlink` (never followed — a link to an outside folder or a cycle is copied as the link); an absolute
-  target inside the seed is rebased into the copy. FIFOs / sockets / devices are skipped and listed.
+  target inside the seed is rebased into the copy (`isInside`: case-insensitive on Windows). Without the
+  symlink privilege (Windows: EPERM) a file link is copied as its file, a folder link becomes a junction,
+  a dangling link is skipped — listed in `unlinked`. FIFOs / sockets / devices are skipped and listed.
   A fixed pool of `concurrency` workers (one file operation each at a time) takes entries from one
   depth-first queue; folders are read in batches of 64 (`opendir`), and a folder reader copies entries
   itself once 1024 are queued — memory stays bounded and no event-loop turn does much work, also for
@@ -131,13 +163,47 @@ HTTP handlers map `StoreError` to `{ error: err.message, hint: err.hint }` with 
   copy without racing a late write). `beforeEntry` is a test hook (hold / slow / fail a copy).
 * `Mutex.run(fn)` serializes async work (a failing task does not block the queue).
 
+### Windows (spec §10 "Filesystem")
+
+* **Transient locks.** Antivirus, the search indexer, an editor or the preview server reading a file make
+  a rename / mkdir / unlink fail for a moment with EPERM / EBUSY / EACCES. `transientRetryDelay(code,
+  attempt, platform)` is the pure policy (win32 only, those three codes, delays
+  `TRANSIENT_RETRY_DELAYS_MS` = 10, 20, 40, 80, 160, then 250 ms × 10 ≈ 2.8 s); `retryTransient(op, opts,
+  permanent?)` applies it; `renameRetrying(from, to)` never retries onto an existing folder or a read-only
+  file (Windows reports those as EPERM too; they cannot succeed). Used by atomicWrite (rename + mkdir),
+  the compile folder moves and `build/latest` swap, asset placement / removal and entity deletes. Tests
+  inject failing fs calls and a recording `sleep` (`RetryOptions`), so the policy is tested on Linux too.
+* **No permission bits.** `chmod` is skipped on win32 (atomicWrite, copyDir, materializeTemplate). A
+  file with the **read-only attribute** (the only "mode" Windows has) is replaced by atomicWrite as POSIX
+  replaces a 0444 file (and as `fs.rm` deletes one on Windows): the attribute is cleared for the rename
+  and set again, so it stays read-only for other programs *(M4 review decision)*. The launchers are
+  committed as 100755 anyway (Git `executable`, see Git).
+* **A file another program holds** (an editor, OneDrive / Dropbox, a virus scan) past the retries, or —
+  POSIX — no write permission: a store write / delete of a graph, node type or `.vg` → StoreError
+  (`fileAccessProblem`): EBUSY, and on Windows EPERM / EACCES → **409** "cannot write graphs/x.yml: another
+  program is holding the file (EBUSY)" + a hint to close it; POSIX EACCES / EPERM → 500 "permission
+  denied"; EROFS → 500. Never "internal error … vibegraph bug" *(M4 review)*.
+* **Never `fs.cp` / `fs.cpSync` for trees.** Node 22.20 on Windows: `cpSync(…, { recursive: true })` copies
+  *nothing* (no error) into a destination with non-ASCII characters, and a non-ASCII *source* ends the
+  process (exit 9, no exception). `copyDir` (readdir + copyFile) is used instead; a test scans the server
+  sources for `cp` / `cpSync`.
+* **Symlinks** need Developer Mode or an elevated process: `copySeed` falls back on EPERM (file link →
+  a copy of the file, folder link → a junction, dangling → skipped; each in `result.unlinked`).
+* **A folder some process works in** (a terminal's current folder, a dev server) can be neither renamed
+  nor removed: deleting such a compile → 409 "could not be deleted … close it and try again"; a leftover
+  `.deleted-*` / partial app is removed at the next start (rmrf gives up in ~3 s, never blocks load()).
+* **Names.** Windows-reserved names are refused at create time (nonPortableNameProblem); tests that need
+  names Windows forbids (`*`, `?`, `"`, `:`, trailing dots / spaces, control characters) use legal
+  look-alikes there (`GLOB_FILE` in git.test.ts, the name lists in seedCopy.test.ts).
+
 ## Templates and init (`templates.ts`, `init.ts`)
 
 `materializeTemplate(templateDir, targetDir, vars)` → `{ created, skipped }` (target-relative, sorted):
 `_x` path segments become `.x`; `.md .yml .yaml .json _vg _gitignore` get `{{KEY}}` substitution (values
 inserted literally, unknown placeholders left alone); `tools/cmd/*` verbatim + chmod 755; other files keep
-their mode; existing files are never overwritten (exclusive create, so concurrent runs are safe) — when a
-file blocks a template folder (a file named `nodes`, say), that folder's files are reported as skipped;
+their mode (POSIX; chmod is skipped on Windows); existing files are never overwritten (exclusive create, so concurrent runs are safe) — when a
+file blocks a template folder (a file named `nodes`, say — Windows reports ENOENT there, POSIX ENOTDIR),
+that folder's files are reported as skipped;
 template noise (`.DS_Store`, `Thumbs.db`, `node_modules/`, `__pycache__/`, `.git/`) is ignored.
 
 `initProject(root, { name?, description?, now?, templateDir?, git? })` →
@@ -163,13 +229,19 @@ template noise (`.DS_Store`, `Thumbs.db`, `node_modules/`, `__pycache__/`, `.git
    | nested inside a larger repository | **no nested repo, no commit** (later saves commit only the project folder) |
 
 Re-running is idempotent (nothing created, `commit: null` — the user's pending changes are never swept
-into an init commit) and restores deleted template files (committing just those).
+into an init commit) and restores deleted template files (committing just those). The created
+`tools/cmd/*` files are passed as `executable`, so the launchers are 100755 in the repository even when
+created on Windows (git's `core.fileMode=false` there would record 100644 and break a clone on Linux).
 
 ## Git (`git.ts`)
 
 `new Git(root, { binary?, env?, timeoutMs? })`. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, … are
 stripped from the environment (so running inside a git hook cannot redirect it); `GIT_TERMINAL_PROMPT=0`;
-read-only commands use `GIT_OPTIONAL_LOCKS=0`; every call has a timeout (60 s).
+read-only commands use `GIT_OPTIONAL_LOCKS=0`; every call has a timeout (60 s). Every call gets
+`PORTABLE_CONFIG`: `-c core.safecrlf=false` (a user's `core.autocrlf=true` + `core.safecrlf=true` would make
+`git add` of an LF file fatal: "LF would be replaced by CRLF"), `-c core.longpaths=true` (Git for Windows,
+paths over 260 characters) and `-c core.quotepath=false`. The project's `.gitattributes`
+(`* text=auto eol=lf`, from the template) keeps text LF in the repository whatever `core.autocrlf` says.
 
 * `isAvailable()`, `isRepo()`, `toplevel()` (null outside a work tree), `isIgnored()` (the enclosing
   repository's ignore rules exclude root), `init()`, `head()` (full sha or null).
@@ -186,9 +258,14 @@ read-only commands use `GIT_OPTIONAL_LOCKS=0`; every call has a timeout (60 s).
   Why `removed`: with `core.ignorecase` (set by git on macOS / Windows) a case-only rename — `Foo.yml`
   deleted, `foo.yml` written — is otherwise committed wrong: `git add -A` stages the deletion but skips
   `foo.yml` as "already tracked" (or keeps the old spelling), and the renamed file drops out of git.
-* `commitPaths(message, paths)`: commit exactly `paths` (literal): `git add -A -- <paths>` (minus
+* `executable` (commitAll / commitPaths): paths committed as 100755 whatever the file system says
+  (`git update-index --chmod=+x`; with `core.fileMode=false` — the Windows default — git would record
+  100644).
+* `commitPaths(message, paths, { executable? })`: commit exactly `paths` (literal): `git add -A -- <paths>` (minus
   untracked paths the ignore rules exclude), then `git commit --only -- <paths>`; everything else the
-  user has pending stays as it was (also on an unborn branch). `null` when none of them changed, and
+  user has pending stays as it was (also on an unborn branch). `--only` re-reads modes from the file
+  system, so with `executable` paths the commit is built in a temporary index instead (`GIT_INDEX_FILE` =
+  `.git/vibegraph-index-<pid>-<rand>`: `read-tree HEAD` + exactly these paths, removed afterwards). `null` when none of them changed, and
   during a merge / cherry-pick / revert (nothing is touched: git refuses partial commits there). Used by
   `initProject` in an existing repository.
 * **Scope**: `add` always uses the pathspec `.`. When root is **nested** in a larger repository, `commit`
@@ -211,7 +288,7 @@ read-only commands use `GIT_OPTIONAL_LOCKS=0`; every call has a timeout (60 s).
 | `writeVg(vg)` | coerced + serialized; `{ file, text, changed }` |
 | `listGraphs()` / `listNodes({ category? })` | sorted `EntryInfo[]` (recursive, both extensions, noise and invalid names skipped) |
 | `readGraph(name)` / `readNode(name)` | `GraphResponse` / `NodeResponse` (yaml diagnostics only) or `null`; invalid name → 400 |
-| `writeGraph(name, doc \| text)` / `writeNode(…)` | object → canonical YAML; text → verbatim after a parse check (any yaml **error** → 400 naming the code and line); keeps the existing extension; `{ name, file, text, created, changed }`; identical content is not rewritten; a **folder** occupying the file path → 409 with a hint; a name differing **only in case** from an existing one (or one of its folders) → 409 (see below) |
+| `writeGraph(name, doc \| text)` / `writeNode(…)` | object → canonical YAML; text → verbatim after a parse check (any yaml **error** → 400 naming the code and line); keeps the existing extension; `{ name, file, text, created, changed }`; identical content is not rewritten; a **folder** occupying the file path → 409 with a hint; a name differing **only in case** from an existing one (or one of its folders) → 409 (see below); a **new** name Windows cannot store (a segment `con`, `aux`, `nul`, `com1`, `lpt1`, … — also `con.v2` — or a folder ending in `.`; `nonPortableNameProblem`) → 400 with a hint, on every platform (existing such files can still be read, written and deleted) |
 | `deleteGraph(name)` / `deleteNode(name)` | removes both extensions, prunes empty folders below `graphs/` / `nodes/`; returns deleted files (`[]` → caller answers 404) |
 | `loadContext()` | `{ ctx: ProjectContext, diagnostics }` — yaml diagnostics of every file + server diagnostics; `ctx.assets` = the asset listing (so the validator checks attachments: `missing-attachment`, `unused-asset`, …) |
 | `loadAll()` | `AllResponse` (`.vg` defaults when missing; `assets` = the listing) |
@@ -375,7 +452,11 @@ the snapshot's assets, so resolved attachments carry `size`, `width` / `height`,
 Without it `usePolling` defaults to `pollingFilesystem(root) !== null`: on Linux, a project on
 a network / VM file system (`9p` — e.g. WSL2 `/mnt/c/…` —, `drvfs`, `nfs`, `nfs4`, `cifs`, `smb3`,
 `smbfs`, `fuse.sshfs`, `vboxsf`, `prl_fs`; the longest `/proc/mounts` entry containing the root decides)
-is polled, because native events never arrive for changes made on the other side (a Windows editor). The project root is watched with a filter (only `.vg`, `graphs/**`, `nodes/**`;
+is polled, because native events never arrive for changes made on the other side (a Windows editor).
+On Windows (`windowsPollingReason`, pure): UNC paths poll — `wsl` for `\\wsl$\…` / `\\wsl.localhost\…`
+(a project inside WSL opened with Windows Node), `unc` for network shares (`\\server\share`; a mapped
+drive letter is resolved to its UNC path with `realpathSync.native` first). Native events there are
+chokidar's `fs.watch` (ReadDirectoryChangesW); paths arrive with `\` and go through `relPath` / `isInside`. The project root is watched with a filter (only `.vg`, `graphs/**`, `nodes/**`;
 dotfiles, temp files, other extensions and invalid names ignored), so `graphs/` may be deleted,
 re-created or not exist yet. For `add`/`change` the file is read and dropped when
 `store.isOwnWrite(path, content)`; `unlink` likewise with `null`. Deleting one of two duplicate files
@@ -400,15 +481,22 @@ and a re-check whose read overlapped an own write reads again (`ownWriteVersion`
 would read the previous own write, find it is not the last one and report a phantom `change`
 (seen under load as add, change, unlink, **change** for a graph the agent edited and deleted). Likewise an `unlink`
 matching an own delete is an echo only while that delete is the server's last word or the file exists
-again (a delete + re-create); an external delete after the re-creation is reported.
+again (a delete + re-create) — or its re-creation is still being written (`isWriting`: the event can
+arrive in that gap, seen on Windows); an external delete after the re-creation is reported.
 
 ## Instances (`instance.ts`)
 
-* `chooseSocketPath(root)`: `<root>/util/vibegraph.sock` if that path is ≤ 100 **bytes**, else
-  `<tmpdir>/vibegraph-<sha1(root)[0:12]>.sock`.
+* `chooseSocketPath(root, platform?)`: POSIX → `unixSocketPath(root)` = `<root>/util/vibegraph.sock` if that
+  path is ≤ 100 **bytes**, else `<tmpdir>/vibegraph-<sha1(root)[0:12]>.sock`. *(M4)* Windows → the named
+  pipe `\\.\pipe\vibegraph-<sha1(rootKey)[0:12]>` (`platform.ts` `pipePath`; `rootKey` = the resolved root,
+  lower-cased on Windows, so every spelling of one folder maps to one pipe; no length rule).
 * `instanceFile` / `readInstance` (null when missing or malformed) / `writeInstance` (atomic) /
-  `removeInstance` (instance.json + only the two socket paths vibegraph uses for this root — never an
-  arbitrary path read from the JSON).
+  `removeInstance` (instance.json + only the two unix socket paths vibegraph uses for this root — never an
+  arbitrary path read from the JSON, never a pipe: a pipe vanishes with its process; a socket file a WSL
+  run of the same folder left is removed on Windows too).
+* `sameRoot(a, b, platform?)` — the liveness probe's "same project" test: equal `rootKey`s (Windows:
+  case-insensitive — `canonicalRoot` keeps the letter case the user typed, e.g. `c:\art` vs `C:\Art`), else
+  equal `realpathSync.native` paths.
 * instance.json / registry entries also record `previewPort` (`null` when read from an older server).
 * `isAlive(info, { timeoutMs = 1000, fetch? })`: `process.kill(pid, 0)` (EPERM counts as alive) **and**
   the url is on this machine (`isLocalUrl`) **and** `GET <url>api/project` answering with the same root
@@ -549,7 +637,8 @@ wording here and in `templates/project/AGENTS.md` / `process/compile.md` togethe
 * TCP only: the `Host` hostname must be localhost / 127.0.0.1 / [::1] / the configured host — the port
   is not compared (DNS rebinding changes the name). Bound to 0.0.0.0 / :: → any IP literal is accepted,
   never a DNS name → else **403**. `isUnixSocketRequest(req)` is true only when the *listening server's*
-  address is a path (unix socket; later a Windows named pipe) — it fails closed. (A missing
+  address is a path (unix socket or Windows named pipe — tested with real pipes on Windows) — it fails
+  closed. (A missing
   `socket.localPort` is not proof: it is also undefined once a TCP connection has been destroyed.)
 * **Fetch Metadata** (`checkFetchMetadata`): a browser request made by a page of another origin *without*
   CORS — `<img>`, `<script>`, `fetch(…, {mode: 'no-cors'})` — has no `Origin` header, so the Origin rule
@@ -667,7 +756,11 @@ camera and storage. So `startServer` runs a **second TCP listener** for previews
   only the fallback when there is no succeeded record or its folder is gone. The header
   `X-Vibegraph-Build` names what was served (`<id>` or `latest`).
 * Static serving: `express.static` — directories → `index.html`, `/preview/<id>` → `/preview/<id>/`,
-  dotfiles hidden, traversal refused by `send` (→ our 404 page).
+  dotfiles hidden, traversal refused by `send` (→ our 404 page). *(M4)* `send` decides "hidden" from the
+  requested name, and on Windows one file has several: `staticGuard.ts` serves a file only under its real
+  on-disk name (`realpath.native` relative to the build folder, case aside), so `GITIGN~1` (8.3 name of
+  `.gitignore`), `GIT~1/config`, `index.html:hidden` / `::$DATA`, `index.html.`, `NUL` or a junction → 404.
+  The UI static files use the same guard; `/api/assets/<file>` needs none (content-address names only).
 * Records keep `previewUrl: "/preview/<id>/"` (a path): clients resolve it against `previewBaseUrl`
   (`new URL(record.previewUrl, project.previewBaseUrl)`). Old links on the API origin get a 302.
 * Hosting builds on one shared preview origin means builds can read each other's storage — fine, they
@@ -690,16 +783,32 @@ uiDir, bridge, store, compiles, closed, close() }` (`polling`: why the watcher p
 `AlreadyRunningError { root, url, pid }` (CLI exit 3), `StartupError { message, hint }` (git missing,
 root is a file, port / preview port busy / not allowed / bad host; CLI exit 1).
 
-* **Start lock**: `<tmpdir>/vibegraph-<sha1(root)[0:12]>.starting.lock` (exclusive create, holds the pid;
+* **Start lock**: `<tmpdir>/vibegraph-<sha1(rootKey(root))[0:12]>.starting.lock` (Windows: case-folded root;
+  exclusive create, holds the pid;
   a dead holder's lock or one older than 20 s is broken) serializes init + detection + listen, so two
   simultaneous starts of one project yield exactly one server and one `AlreadyRunningError`. It lives in
   the temp dir so an initial commit can never pick it up.
 * **Ports**: `port` (default 4747), then +1 … +20 on `EADDRINUSE` unless `explicitPort` (CLI `--port` /
-  `VIBEGRAPH_PORT`) or port 0. URL host: 0.0.0.0 → 127.0.0.1, :: → [::1], IPv6 literals bracketed. Then
+  `VIBEGRAPH_PORT`) or port 0. *(M4)* Windows: (1) binding 127.0.0.1:P succeeds there while another
+  program holds 0.0.0.0:P or [::]:P (no exclusive binds), and would silently take its loopback traffic —
+  so `claimTcp` first checks whether anything answers on that port (the host, or the loopback of a
+  wildcard host) and treats it as busy, like POSIX's EADDRINUSE; (2) ports inside an excluded range
+  (`netsh interface ipv4 show excludedportrange protocol=tcp`: Hyper-V / WSL / Docker reserve blocks of
+  ~100) fail with EACCES — the search skips them without counting (at most 1000), an explicit one is a
+  StartupError naming the range command (`deniedPortProblem`; POSIX: the privileged-port hint). The same
+  rules hold for the preview port. URL host: 0.0.0.0 → 127.0.0.1, :: → [::1], IPv6 literals bracketed. Then
   the preview listener (see "Previews").
-* **Unix socket**: `chooseSocketPath(root)`; a socket file that answers belongs to someone else → TCP only;
-  a stale one is removed; any listen failure (e.g. a folder in the way) → TCP only (`socket: null`); the
-  socket is `chmod 0600`. Not on Windows. `socket: false` disables it.
+* **Agent socket**: `chooseSocketPath(root)`. POSIX: a socket file that answers belongs to someone else →
+  TCP only; a stale one is removed; any listen failure (e.g. a folder in the way) → TCP only
+  (`socket: null`); the socket is `chmod 0600`. *(M4)* Windows: the named pipe — no file, no stale pipe
+  (it vanishes with its process), no chmod (the default pipe security gives the user, SYSTEM and
+  administrators write access; everyone else can at most open it for reading, which cannot send a
+  request). A name that is taken (`EADDRINUSE`: another server for this folder, or a squatter — pipe
+  names are machine-global) → a log line and TCP only. The python client uses TCP on Windows (spec §10);
+  the pipe serves Node-based consumers (M6 MCP). `security.ts` treats pipe requests like unix-socket ones
+  (the listening address is a string on both). `socket: false` disables it.
+* **`ProjectInfo.platform`** *(M4)* = `process.platform`, in every ProjectInfo (GET /api/project, the state,
+  the WebSocket state, the hello answer).
 * **instance.json + registry** are written after listening and after the watcher is ready (bounded
   10 s). A failure after listening tears everything down again.
 * **close()** (idempotent; `POST /api/shutdown` calls it too; `closed` resolves afterwards):
@@ -724,8 +833,8 @@ imports it and calls `run()`.
 
 | command | output | exit |
 |---|---|---|
-| `vibegraph [path]` | the four spec lines (`vibegraph 0.1.0 — project "<name>" at <root>` / `vibegraph: listening on <url>` / `vibegraph: agent socket <path>` (or "unavailable") / `Start your agent:  cd <root> && claude …` — root shell-quoted), then `vibegraph: previews on <previewBaseUrl>`, then optional lines (`watching files by polling (<why>)`, initialized, UI not built); runs until SIGINT / SIGTERM / SIGHUP (Windows: SIGBREAK) or `POST /api/shutdown` (signal policy below) | 0 / 1 / 3 |
-| `vibegraph init [path] [--name] [--description]` | what was created, the commit, `Start it with:  vibegraph <root>` | 0 / 1 |
+| `vibegraph [path]` | the four spec lines (`vibegraph 0.1.0 — project "<name>" at <root>` / `vibegraph: listening on <url>` / `vibegraph: agent socket <path>` (Windows: `\\.\pipe\vibegraph-<hash>`; or "unavailable") / `agentStartLine`: `Start your agent:  cd <root> && claude …` — root shell-quoted; Windows: `startAgentCommand` of shared/shellCommands.ts for the shell vibegraph was started from, named — `Start your agent (Command Prompt):  cd /d "<root>" && claude …`, `(PowerShell):  Set-Location -LiteralPath '<root>'; claude …`, `(Git Bash):  cd '/c/…' && claude …`), then `vibegraph: previews on <previewBaseUrl>`, then optional lines (`watching files by polling (<why>)`, initialized, UI not built); runs until a stop signal (`stopSignals`: SIGINT / SIGTERM / SIGHUP; Windows: SIGINT = Ctrl+C, SIGBREAK = Ctrl+Break, SIGHUP = console window closed) or `POST /api/shutdown` (signal policy below) | 0 / 1 / 3 |
+| `vibegraph init [path] [--name] [--description]` | what was created, the commit, `Start it with:  vibegraph <root>` (`userShellQuote`: quoted for the user's shell — POSIX / Git Bash `'…'`, cmd `"…"`, PowerShell `'…'` — when needed) | 0 / 1 |
 | `vibegraph list [--json]` | `<url>  pid <pid>  <root>` per live instance (dead entries pruned) | 0 |
 | `vibegraph stop [path]` | `POST /api/shutdown`, waits ≤ 5 s for the process / instance.json to go | 0 / 1 (not running) |
 
@@ -747,16 +856,26 @@ signals within `DUPLICATE_SIGNAL_MS` (1 s) are ignored; a later one forces exit 
 arrives twice: the terminal signals the whole process group **and** a parent such as npm or
 `scripts/dev.mjs` forwards it. Without the window, `npm run dev` + Ctrl+C force-exited the server and left
 instance.json, the socket and the registry entry behind (`scripts.test.ts` signals the dev script's
-whole process group to cover it).
+whole process group to cover it). The stop handler also swallows stdout / stderr write errors (SIGHUP:
+the terminal is gone; a write would otherwise crash the cleanup with EPIPE).
 
-`openBrowser(url, deps?)` (`open.ts`): `$BROWSER` (command + args, `%s`, first of a `:` list) → macOS
+*(M4)* **Windows**: there is no SIGTERM, and no process can signal another one gracefully —
+`process.kill` / `child.kill` are TerminateProcess (no handler, exit 1). Ctrl+C / Ctrl+Break in the
+console arrive as SIGINT / SIGBREAK, closing the console window as SIGHUP (Windows ends the process
+~10 s later; the stop takes < 3 s). Everything else stops the server with `POST /api/shutdown`
+(`vibegraph stop`, the e2e harness, `scripts/dev.mjs`). Tests deliver real console events
+(`testSpawn.ts` `signalChild`).
+
+`openBrowser(url, deps?)` (`open.ts`): `$BROWSER` (command + args, `%s`, first of a `:` list — Windows `;`,
+whose paths contain `:`; a double-quoted command path may contain spaces, `splitCommandLine`) → macOS
 `open` → Windows `cmd /c start "" <url>` with `windowsVerbatimArguments` → WSL (`/proc/version` mentions
 Microsoft) `wslview` when on PATH, else `cmd.exe /c start <url>` with cmd.exe from PATH or
 `/mnt/c/Windows/System32/cmd.exe` (many WSL setups do not append the Windows PATH) → `xdg-open`.
 Detached, unref'd, every failure silent. Quoting matters here: Node on Windows and WSL interop both turn
 an argument `""` into `"\"\""`, which cmd.exe's `start` misreads — hence verbatim arguments on Windows
 and no empty title from WSL (an unquoted URL is what `start` opens). `& | < > ^` in the URL are escaped
-with `^`.
+with `^`, and `%` becomes `%^` so `%NAME%` never expands (`cmdEscape`; open.test.ts runs the real cmd.exe
+on Windows).
 
 ## Build, launcher, dev mode (`scripts/build.mjs`, `bin/vibegraph.js`, `scripts/dev.mjs`)
 
@@ -769,19 +888,26 @@ with `^`.
 * `bin/vibegraph.js`: runs `dist/server/cli.mjs` when it exists, else `src/server/cli.ts` through
   `tsx/esm/api` (a dev checkout); `VIBEGRAPH_FROM_SOURCE=1` forces the sources; neither → exit 1 with a
   hint.
+* *(M4)* `bin/vibegraph.cmd` (CRLF): `node "%~dp0vibegraph.js" %*` for cmd.exe / PowerShell, exit code
+  passed through, a hint when `node` is not on PATH (Git Bash runs `bin/vibegraph.js`). `npm run wip`
+  ships it with `bin/`. A bundle built on Linux runs unchanged on Windows Node.
 * `node scripts/dev.mjs [project] [--port N] [--ui-port 5173]`: server from source on `project`
   (default `./.dev-project`) with `--no-open --allow-origin http://localhost:<ui-port>`, then the Vite dev
   server with `VIBEGRAPH_BACKEND` = the printed URL (vite.config.ts proxies `/api`, `/preview`, `/ws`;
   `/preview` answers with the 302 to the preview origin, and the UI loads previews from
   `previewBaseUrl` directly anyway).
   Ctrl+C stops both (the server ignores the duplicate signal it gets from the process group plus the
-  forwarded SIGTERM — see "Signals"); either one exiting stops the other.
+  forwarded SIGTERM — see "Signals"); either one exiting stops the other. *(M4)* Windows: the server is
+  stopped with `POST /api/shutdown` (never TerminateProcess), Vite is terminated, leftovers after 4 s get
+  `taskkill /T /F`. Vite inherits stdin only from a terminal: a second process opening a pipe another
+  one reads hangs at startup on Windows.
 
 ## Tests
 
 ```bash
 npx vitest run src/server        # ≈ 1150 tests, ≈ 60 s (real temp dirs, git, chokidar, servers, processes)
 npx vitest run client            # python client ↔ real server (client.integration.test.ts + client/tests)
+node scripts/win-test.mjs --key <k> -- npx vitest run --project node src/server client   # the same on real Windows (M4)
 npx tsc --noEmit -p tsconfig.json --noUnusedLocals --noUnusedParameters 2>&1 | grep src/server   # empty
 ```
 

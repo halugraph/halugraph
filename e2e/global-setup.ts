@@ -7,10 +7,11 @@
  * `VIBEGRAPH_E2E_UI_DIR=/tmp/vg-ui npx playwright test` — an existing build is then reused and kept.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { removeTreeSync } from '../src/server/testSpawn';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -25,6 +26,6 @@ export default async function globalSetup(): Promise<(() => Promise<void>) | und
   if (!existsSync(join(dir, 'index.html'))) throw new Error(`e2e global setup: the UI build in ${dir} has no index.html`);
   process.env.VIBEGRAPH_E2E_UI_DIR = dir;
   return async () => {
-    rmSync(dir, { recursive: true, force: true });
+    removeTreeSync(dir); // Windows: handles close late (bounded retries)
   };
 }

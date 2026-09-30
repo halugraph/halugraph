@@ -339,8 +339,9 @@ test('"Do it for me" builds the patch; "Delete it" removes the saved scratch gra
   await expect(card(page)).toHaveCount(0);
 
   await expect.poll(async () => (await vg.api.get('/api/graphs')).graphs.map((g: { name: string }) => g.name)).not.toContain('tutorial');
-  const { commits } = await vg.api.get('/api/history');
-  expect(commits[0].message).toContain('Remove the tutorial graph');
+  // the graph leaves the server's list when its file is removed, a moment before the commit lands
+  // (git is slower on Windows): poll the history too
+  await expect.poll(async () => (await vg.api.get('/api/history')).commits[0]?.message ?? '').toContain('Remove the tutorial graph');
   expect((await vg.api.get('/api/graph?name=main')).text).toBe(mainBefore.text);
   expect(await progress(page)).toBe('done');
 });

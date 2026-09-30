@@ -1,4 +1,4 @@
-import { addNode, connect, createNode, getEdges, updateNode } from '../../shared';
+import { addNode, connect, createNode, getEdges, isValidEntityName, nonPortableNameProblem, updateNode } from '../../shared';
 import type { GraphDoc, NodeTypeDef } from '../../shared/types';
 import { makeGraph, makeNode, makeNodeType } from '../test/fixtures';
 import {
@@ -63,6 +63,15 @@ describe('scratchGraphName', () => {
     expect(scratchGraphName(graphs({ tutorial: own(), 'tutorial-2': scratch() }))).toBe('tutorial-2');
     // graphs in folders do not collide
     expect(scratchGraphName(graphs({ 'lessons/tutorial': own() }))).toBe('tutorial');
+  });
+
+  it('is always a name every platform can store (spec §10: no device names, no trailing dot)', () => {
+    const taken: Record<string, GraphDoc> = {};
+    for (let i = 0; i < 12; i++) {
+      const name = scratchGraphName(graphs(taken));
+      expect(isValidEntityName(name) && nonPortableNameProblem(name), name).toBeNull();
+      taken[name] = own();
+    }
   });
 });
 

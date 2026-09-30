@@ -336,11 +336,22 @@ const GRAPH_NAMES = TEMPLATE_GRAPHS.map((f) => entityNameFromRelPath(f.slice('gr
 const NODE_NAMES = TEMPLATE_NODES.map((f) => entityNameFromRelPath(f.slice('nodes/'.length))!).sort();
 
 describe('seeding like vibegraph init (spec §2)', () => {
-  it('only _vg, _gitignore and _claude/ become dotfiles — no graph or node path starts with "_"', () => {
+  it('only _vg, _gitignore, _gitattributes and _claude/ become dotfiles — no graph or node path starts with "_"', () => {
     const underscored = templateFiles().filter((f) => f.split('/').some((seg) => seg.startsWith('_')));
     const roots = new Set(underscored.map((f) => f.split('/')[0]));
-    expect([...roots].sort()).toEqual(['_claude', '_gitignore', '_vg']);
+    expect([...roots].sort()).toEqual(['_claude', '_gitattributes', '_gitignore', '_vg']);
     for (const f of underscored) expect(f.split('/').slice(1).some((seg) => seg.startsWith('_')), f).toBe(false);
+  });
+
+  it('seeds .gitattributes and both client launchers byte for byte (the .cmd keeps its CRLF, spec §10)', () => {
+    const same = (rel: string, seeded: string) =>
+      expect(fs.readFileSync(path.join(project.root, seeded)).equals(fs.readFileSync(path.join(TEMPLATE, rel))), seeded).toBe(true);
+    same('_gitattributes', '.gitattributes');
+    same('tools/cmd/vibegraph-client', 'tools/cmd/vibegraph-client');
+    same('tools/cmd/vibegraph-client.cmd', 'tools/cmd/vibegraph-client.cmd');
+    const cmd = fs.readFileSync(path.join(project.root, 'tools/cmd/vibegraph-client.cmd'), 'latin1');
+    expect(cmd.replace(/\r\n/g, '')).not.toContain('\n');
+    expect(fs.readFileSync(path.join(project.root, 'tools/cmd/vibegraph-client'), 'latin1')).not.toContain('\r');
   });
 
   it('seeds .vg, graphs/ and nodes/ into a project path with spaces and unicode', () => {

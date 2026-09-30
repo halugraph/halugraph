@@ -6,10 +6,13 @@
  *      initialize the folder when it has no `.vg` (init.ts), then detectRunningInstance →
  *      a live server → AlreadyRunningError (url, pid); leftovers of a dead one are removed
  *   3. ProjectStore, CompileManager.load() (interrupted compiles → failed), AgentBridge, HeadTracker
- *   4. listen on TCP (port, +1 … +20 when busy unless explicit; 0 = ephemeral), then the PREVIEW
+ *   4. listen on TCP (port, +1 … +20 when busy unless explicit; 0 = ephemeral; every listen goes through
+ *      `claimTcp`: busy = something answers there — Windows would let us shadow a wildcard listener —,
+ *      Windows' reserved port ranges skipped), then the PREVIEW
  *      listener (same host, its own port = its own origin, so generated apps cannot call the API:
  *      `previewPort` when given, else the first free port after the main one, ephemeral with port 0),
- *      then the unix socket (`chooseSocketPath`; any failure → TCP only, `socket: null`), WebSocket hub
+ *      then the agent socket (`chooseSocketPath`: a unix socket, on Windows a named pipe; any failure →
+ *      TCP only, `socket: null`), WebSocket hub
  *      on the main TCP server
  *   5. wire broadcasts: bridge → state / notification, compiles → compile + state (a deleted compile →
  *      state), store → files /
@@ -41,6 +44,7 @@ import { initProject, isProject, type InitResult } from './init';
 import { chooseSocketPath, detectRunningInstance, readInstance, register, removeInstance, unregister, writeInstance, type InstanceInfo } from './instance';
 import { openBrowser } from './open';
 import { canonicalRoot, findUiDir, isStoreError } from './paths';
+import { deniedPortProblem, isPipePath, reservedPort, rootKey } from './platform';
 import { createPreviewApp } from './preview';
 import type { SecurityOptions } from './security';
 import type { SeedCopyOptions } from './seedCopy';
@@ -84,7 +88,7 @@ export interface StartOptions {
   description?: string;
   /** Extra accepted Origins (e.g. the Vite dev server). */
   allowOrigins?: string[];
-  /** Listen on the unix socket too (default true; never on Windows). */
+  /** Listen on the agent socket too — the unix socket, on Windows the named pipe (default true). */
   socket?: boolean;
   /** Git wrapper options (tests: a deterministic environment). */
   git?: GitOptions;
@@ -102,7 +106,7 @@ export interface RunningServer {
   url: string;
   /** Previews (their own origin), e.g. http://127.0.0.1:4748/preview/ */
   previewBaseUrl: string;
-  /** Unix socket path, or null (TCP only). */
+  /** Unix socket path (Windows: named pipe path), or null (TCP only). */
   socket: string | null;
   /** Why the file watcher polls (e.g. "--poll / VIBEGRAPH_POLL", "the project is on a 9p file system"), or null (native events). */
   polling: string | null;
@@ -178,7 +182,8 @@ function pidAlive(pid: number): boolean {
  * holding the pid. A lock of a dead process, or one older than the timeout, is broken.
  */
 async function withStartLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
-  const lock = path.join(os.tmpdir(), `vibegraph-${sha1(root).slice(0, 12)}.starting.lock`);
+  // rootKey: on Windows every letter case of one folder shares the lock (file names ignore case there)
+  const lock = path.join(os.tmpdir(), `vibegraph-${sha1(rootKey(root)).slice(0, 12)}.starting.lock`);
   const deadline = Date.now() + START_LOCK_TIMEOUT_MS;
   for (;;) {
     try {
@@ -221,57 +226,122 @@ function listenTcp(server: http.Server, port: number, host: string): Promise<voi
   });
 }
 
+function unbracketHost(host: string): string {
+  return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+}
+
+/** Where a listener on `host` is reached from this machine (a wildcard: through the loopback of each family it covers). */
+function probeAddresses(host: string): string[] {
+  if (host === '0.0.0.0' || host === '') return ['127.0.0.1'];
+  if (host === '::' || host === '[::]') return ['127.0.0.1', '::1'];
+  return [unbracketHost(host)];
+}
+
+/** Does something accept TCP connections on address:port right now? (A silent address counts as no.) */
+function tcpAnswers(address: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const conn = net.connect({ host: address, port });
+    const done = (answers: boolean) => {
+      conn.destroy();
+      resolve(answers);
+    };
+    conn.once('connect', () => done(true));
+    conn.once('error', () => done(false));
+    conn.setTimeout(500, () => done(false));
+  });
+}
+
+function addressInUse(port: number, host: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(`listen EADDRINUSE: address already in use ${host}:${port} (another program listens on it)`), { code: 'EADDRINUSE' });
+}
+
+/**
+ * Listen on host:port — only when no other program already serves that port there. POSIX refuses such a
+ * bind (EADDRINUSE). Windows does not: without SO_EXCLUSIVEADDRUSE (which Node never sets) a socket may
+ * bind 127.0.0.1:P while another program's socket holds 0.0.0.0:P or [::]:P, and the connections to
+ * 127.0.0.1 then silently go to the newcomer — vibegraph would shadow that program (and its own preview
+ * port could shadow one). So on win32 a port on which something answers counts as busy (EADDRINUSE).
+ */
+async function claimTcp(server: http.Server, port: number, host: string, platform: NodeJS.Platform = process.platform): Promise<number> {
+  if (platform === 'win32' && port !== 0) {
+    for (const address of probeAddresses(host)) if (await tcpAnswers(address, port)) throw addressInUse(port, host);
+  }
+  await listenTcp(server, port, host);
+  return (server.address() as net.AddressInfo).port;
+}
+
+/** A port search skips at most this many system-reserved ports (Windows excluded ranges, `reservedPort`). */
+const MAX_RESERVED_SKIPS = 1000;
+
 /**
  * Listen with the preview server: `explicit` → exactly that port (0 = ephemeral); otherwise the first
- * free port after `mainPort` (up to +PORT_ATTEMPTS; ephemeral when none is free or the main port was 0).
+ * free port after `mainPort` (up to +PORT_ATTEMPTS busy ones, reserved ones skipped; ephemeral when none
+ * is free or the main port was 0).
  */
 async function listenPreview(server: http.Server, mainPort: number, requestedMain: number, host: string, explicit: number | undefined): Promise<number> {
-  const listenOn = async (candidate: number): Promise<number> => {
-    await listenTcp(server, candidate, host);
-    return (server.address() as net.AddressInfo).port;
-  };
   if (explicit !== undefined) {
     try {
-      return await listenOn(explicit);
+      return await claimTcp(server, explicit, host);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === 'EADDRINUSE') throw new StartupError(`preview port ${explicit} is already in use on ${host}`, 'Start vibegraph with another preview port: --preview-port <n> (or leave it out: the first free port after --port is used).');
-      if (code === 'EACCES') throw new StartupError(`not allowed to listen on preview port ${explicit}`, 'Use a port above 1024: --preview-port 4748.');
+      if (code === 'EACCES') {
+        const problem = deniedPortProblem(explicit, 'preview port');
+        throw new StartupError(problem.message, problem.hint);
+      }
       throw err;
     }
   }
   if (requestedMain !== 0) {
-    for (let candidate = mainPort + 1; candidate <= Math.min(65535, mainPort + 1 + PORT_ATTEMPTS); candidate++) {
+    let busy = 0;
+    let reserved = 0;
+    for (let candidate = mainPort + 1; candidate <= 65535 && busy <= PORT_ATTEMPTS; candidate++) {
       try {
-        return await listenOn(candidate);
+        return await claimTcp(server, candidate, host);
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw err;
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'EADDRINUSE') busy++;
+        else if (reservedPort(code) && ++reserved <= MAX_RESERVED_SKIPS) continue;
+        else throw err;
       }
     }
   }
-  return listenOn(0);
+  return claimTcp(server, 0, host);
 }
 
 /**
- * Listen on `port`, or the next free one up to +20 unless `explicit` (or port 0). `reserved` (an
- * explicit preview port) is never taken by the retry — only when it is `port` itself.
+ * Listen on `port`, or the next free one up to +20 busy ones unless `explicit` (or port 0); ports the
+ * system reserved (Windows excluded ranges) are skipped without counting. `reserved` (an explicit preview
+ * port) is never taken by the retry — only when it is `port` itself.
  */
 async function listenWithRetry(server: http.Server, port: number, host: string, explicit: boolean, reserved?: number): Promise<number> {
-  const attempts = explicit || port === 0 ? 0 : PORT_ATTEMPTS;
-  const candidates: number[] = [];
-  for (let i = 0; i <= attempts && port + i <= 65535; i++) if (i === 0 || port + i !== reserved) candidates.push(port + i);
-  for (const [n, candidate] of candidates.entries()) {
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new StartupError(`port ${port} is not a valid port`, 'Use --port with a number between 0 and 65535.');
+  const searching = !explicit && port !== 0;
+  let busy = 0;
+  let skipped = 0;
+  for (let candidate = port; candidate <= 65535; candidate++) {
+    if (candidate !== port && candidate === reserved) continue;
     try {
-      await listenTcp(server, candidate, host);
-      return (server.address() as net.AddressInfo).port;
+      return await claimTcp(server, candidate, host);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'EADDRINUSE' && n < candidates.length - 1) continue;
-      if (code === 'EADDRINUSE') {
-        const range = candidates.length > 1 ? `ports ${port}–${candidate} are` : `port ${port} is`;
-        throw new StartupError(`${range} already in use on ${host}`, `Start vibegraph with another port: --port <n> (or --port 0 for any free port).`);
+      if (searching && code === 'EADDRINUSE' && busy < PORT_ATTEMPTS && candidate < 65535) {
+        busy++;
+        continue;
       }
-      if (code === 'EACCES') throw new StartupError(`not allowed to listen on port ${candidate}`, 'Use a port above 1024: --port 4747.');
+      if (searching && reservedPort(code) && skipped < MAX_RESERVED_SKIPS && candidate < 65535) {
+        skipped++;
+        continue;
+      }
+      if (code === 'EADDRINUSE' || (searching && reservedPort(code))) {
+        const what = skipped ? 'already in use or reserved by Windows' : 'already in use';
+        const range = candidate !== port ? `ports ${port}–${candidate} are ${what}` : `port ${port} is ${what}`;
+        throw new StartupError(`${range} on ${host}`, `Start vibegraph with another port: --port <n> (or --port 0 for any free port).`);
+      }
+      if (code === 'EACCES') {
+        const problem = deniedPortProblem(candidate, 'port');
+        throw new StartupError(problem.message, problem.hint);
+      }
       if (code === 'EADDRNOTAVAIL' || code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
         throw new StartupError(`cannot listen on host ${JSON.stringify(host)} (${code})`, 'Use --host 127.0.0.1 (the default) or an address of this machine.');
       }
@@ -295,9 +365,40 @@ function socketAnswers(socketPath: string): Promise<boolean> {
   });
 }
 
-/** Listen on the unix socket; null (TCP only) on any problem. */
+function listenPath(server: http.Server, socketPath: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(socketPath, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+}
+
+/**
+ * Listen on the Windows named pipe; null (TCP only) on any problem. A pipe name that is taken belongs to
+ * a live process (pipes vanish with their process — nothing stale to remove): another server for this
+ * folder (normally caught by instance.json first) or a squatter; either way this server goes TCP-only.
+ * Access: the default security descriptor of a named pipe — full control for the user who started
+ * vibegraph, SYSTEM and administrators; everyone else may at most open it for reading, which cannot send a
+ * request (the counterpart of the unix socket's 0600; the same rules apply to a connection over SMB).
+ */
+async function listenPipe(server: http.Server, pipe: string, log: (line: string) => void): Promise<string | null> {
+  try {
+    await listenPath(server, pipe);
+    return pipe;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'EADDRINUSE') log(`vibegraph: ${pipe} is in use by another process — the agent will connect over TCP`);
+    else log(`vibegraph: cannot listen on ${pipe} (${(err as Error).message}) — the agent will connect over TCP`);
+    return null;
+  }
+}
+
+/** Listen on the agent socket (unix socket, Windows named pipe); null (TCP only) on any problem. */
 async function listenSocket(server: http.Server, socketPath: string, log: (line: string) => void): Promise<string | null> {
-  if (process.platform === 'win32') return null;
+  if (isPipePath(socketPath)) return listenPipe(server, socketPath, log);
+  if (process.platform === 'win32') return null; // a file path cannot be listened on there
   try {
     await fsp.mkdir(path.dirname(socketPath), { recursive: true });
     if (fs.existsSync(socketPath)) {
@@ -307,13 +408,7 @@ async function listenSocket(server: http.Server, socketPath: string, log: (line:
       }
       await fsp.rm(socketPath, { force: true });
     }
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(socketPath, () => {
-        server.off('error', reject);
-        resolve();
-      });
-    });
+    await listenPath(server, socketPath);
     await fsp.chmod(socketPath, 0o600).catch(() => undefined);
     return socketPath;
   } catch (err) {
@@ -377,7 +472,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   let socket: string | null = null;
   // the upload limit (spec §12; the UI refuses bigger files before uploading): at least 1 byte
   const maxAttachmentBytes = opts.maxAttachmentMb === undefined ? DEFAULT_MAX_ATTACHMENT_BYTES : Math.max(1, Math.floor(opts.maxAttachmentMb * 1024 * 1024));
-  const info = (): ProjectInfo => ({ root, vg, version: VIBEGRAPH_VERSION, url, previewBaseUrl, socket, maxAttachmentBytes, pid: process.pid });
+  const info = (): ProjectInfo => ({ root, vg, version: VIBEGRAPH_VERSION, url, previewBaseUrl, socket, maxAttachmentBytes, pid: process.pid, platform: process.platform });
   const security: SecurityOptions = { host, port: () => port, allowOrigins: opts.allowOrigins ?? [] };
 
   let requestShutdown: () => void = () => undefined;
@@ -497,7 +592,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
       // only remove what is ours (same pid AND url — tests run several servers in one process)
       const current = await readInstance(root);
       if (!current || (current.pid === process.pid && current.url === url)) await removeInstance(root);
-      else if (socket) await fsp.rm(socket, { force: true }).catch(() => undefined);
+      else if (socket && !isPipePath(socket)) await fsp.rm(socket, { force: true }).catch(() => undefined);
       await unregister(root, process.pid);
       resolveClosed();
     })();

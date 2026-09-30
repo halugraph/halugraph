@@ -15,6 +15,9 @@ import { Git } from './git';
 import { initProject } from './init';
 import { PREVIEW_BUILD_HEADER, createPreviewApp } from './preview';
 import { ProjectStore } from './store';
+import { shortNameOf } from './testWindows';
+
+const WIN = process.platform === 'win32';
 
 const tmpDirs: string[] = [];
 async function tmp(prefix: string): Promise<string> {
@@ -184,6 +187,66 @@ describe('serving builds', () => {
       expect(raw.text, attempt).not.toContain(marker);
     }
   });
+
+  it('(M4) Windows path tricks — drive / UNC paths, device names, streams — never leave the build folder and never hang', async () => {
+    const marker = 'TOP-SECRET-win-5e1d';
+    const secret = path.join(h.root, 'secret-win.txt');
+    await fsp.writeFile(secret, marker);
+    const abs = encodeURIComponent(secret); // C%3A%5CUsers%5C… on Windows, %2Ftmp%2F… elsewhere
+    const attempts = [
+      `/preview/${id}/${abs}`,
+      `/preview/${id}/${abs.replace(/%3A/gi, ':')}`,
+      `/preview/latest/%5c%5c%3f%5c${abs}`,
+      `/preview/latest/%5c%5c.%5c${abs}`,
+      `/preview/${id}/C:secret-win.txt`,
+      `/preview/${id}/..%5csecret-win.txt::$DATA`,
+      ...['CON', 'NUL', 'AUX', 'PRN', 'COM1', 'LPT1', 'CONIN$', 'CONOUT$', 'con.txt', 'nul.html'].map((d) => `/preview/${id}/${d}`),
+    ];
+    for (const attempt of attempts) {
+      const raw = await Promise.race([rawGet(h, attempt), new Promise<null>((r) => setTimeout(() => r(null), 5000))]);
+      expect(raw, `${attempt} hung`).not.toBeNull();
+      expect(raw!.status, attempt).not.toBe(200);
+      expect(raw!.text, attempt).not.toContain(marker);
+    }
+    // the build itself still works afterwards
+    expect((await rawGet(h, `/preview/${id}/`)).status).toBe(200);
+  }, 60_000);
+});
+
+describe('(M4) hidden files have no second name (Windows 8.3 short names, streams, trailing dots)', () => {
+  it('a dot file, a dot folder and a named stream of a build are never served under an alias — the real files still are', async () => {
+    const h = await setup();
+    const id = await succeed(h, { 'index.html': 'root page', '.env': 'SECRET-env', '.gitignore': 'SECRET-gitignore', '.git/config': 'SECRET-config', 'a rather long name.html': 'long page' });
+    const build = path.join(h.root, compilePaths(id).build);
+    if (WIN) await fsp.writeFile(path.join(build, 'index.html:hidden'), 'SECRET-stream');
+    const aliases = ['.env', '.gitignore', '.git', 'a rather long name.html'].map((n) => shortNameOf(path.join(build, n)));
+    const [env, gitignore, git, long] = aliases;
+    if (WIN && aliases.includes(null)) console.warn(`preview.test: ${build} has no 8.3 names — only streams / trailing dots / devices were exercised`);
+    const attempts = [
+      ...(env ? [env, env.toLowerCase(), `${env}.`, `${env}::$DATA`] : []),
+      ...(gitignore ? [gitignore] : []),
+      ...(git ? [`${git}/config`, `${git.toLowerCase()}/config`, `${git}/`] : []),
+      ...(long ? [long] : []),
+      'index.html:hidden',
+      'index.html%3Ahidden',
+      'index.html::$DATA',
+      'index.html.',
+      'index.html%20',
+      '.env::$DATA',
+      '.env.',
+      'GITIGN~1',
+      'ENV~1',
+      'GIT~1/config',
+    ];
+    for (const a of attempts) {
+      const res = await rawGet(h, `/preview/${id}/${a}`);
+      expect(res.status, a).toBe(404);
+      expect(res.text, a).not.toMatch(/SECRET-|root page|long page/);
+    }
+    expect((await rawGet(h, `/preview/${id}/`)).text).toBe('root page');
+    expect((await rawGet(h, `/preview/${id}/a%20rather%20long%20name.html`)).text).toBe('long page');
+    expect((await rawGet(h, `/preview/latest/index.html`)).text).toBe('root page');
+  });
 });
 
 describe('/preview/latest/ resolves to the newest build directly', () => {
@@ -239,7 +302,7 @@ describe('/preview/latest/ resolves to the newest build directly', () => {
       expect(statuses.every((s) => s === 200), statuses.join(',')).toBe(true);
       expect((await h.api.get('/preview/latest/')).text).toBe(`round ${round}`);
     }
-  });
+  }, 120_000); // 3 × 300 file copies: slow on Windows (antivirus scans every new file)
 });
 
 describe('the index of builds', () => {

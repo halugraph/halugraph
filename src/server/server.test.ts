@@ -1,6 +1,7 @@
 /**
- * startServer (spec §5.2–§5.4 composition): init, instance lock, TCP + unix socket, instance.json /
- * registry, WebSocket broadcasts, watcher, graceful close. Real temp projects, real git, ports 0 / free.
+ * startServer (spec §5.2–§5.4 composition): init, instance lock, TCP + agent socket (unix socket; on
+ * Windows the named pipe, spec §10), instance.json / registry, WebSocket broadcasts, watcher, graceful
+ * close. Real temp projects, real git, ports 0 / free. Runs on Linux and on real Windows.
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -9,12 +10,14 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
 import type { WsMessage } from '../shared/api';
+import { makeRng } from '../shared/testHelpers';
 import { VIBEGRAPH_VERSION } from '../shared/version';
-import { chooseSocketPath, instanceFile, readInstance, registryFile, writeInstance } from './instance';
+import { chooseSocketPath, instanceFile, readInstance, registryFile, unixSocketPath, writeInstance } from './instance';
+import { isPipePath } from './platform';
 import { AlreadyRunningError, StartupError, startServer, type RunningServer, type StartOptions } from './server';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -77,6 +80,8 @@ async function waitFor(pred: () => boolean | Promise<boolean>, ms = 8000): Promi
   }
 }
 
+const WIN = process.platform === 'win32';
+
 async function deadPid(): Promise<number> {
   const child = spawn(process.execPath, ['-e', '']);
   const pid = child.pid!;
@@ -84,8 +89,89 @@ async function deadPid(): Promise<number> {
   return pid;
 }
 
+/**
+ * Test ports: NOT from the ephemeral range. Windows hands out ephemeral ports sequentially
+ * (listen(0) → 59774, then 59775 …), so "the port after an ephemeral one" is exactly what the next
+ * process on the machine gets — under a parallel test run it is taken before we can hold it. Ports are
+ * picked (seeded by the pid, named on failure) from 20000–31999: below Linux' 32768–60999 and Windows'
+ * 49152–65535, and each is probed before use (Windows may reserve ranges anywhere: EACCES).
+ */
+const PORT_SEED = process.pid;
+const portRng = makeRng(PORT_SEED);
+const portSeedNote = `(test ports seeded with ${PORT_SEED})`;
+
+function closeServer(server: net.Server): Promise<void> {
+  return new Promise((r) => server.close(() => r()));
+}
+
+/** Listen on `port` (host default 127.0.0.1) → the server, or null when that fails. */
+function hold(port: number, host = '127.0.0.1'): Promise<net.Server | null> {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once('error', () => resolve(null));
+    server.listen({ port, host }, () => resolve(server));
+  });
+}
+
+async function canBind(port: number, host = '127.0.0.1'): Promise<boolean> {
+  const server = await hold(port, host);
+  if (server) await closeServer(server);
+  return server !== null;
+}
+
+/** The error code of listening on `port` (127.0.0.1), or null when it could be bound. */
+function bindError(port: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once('error', (err: NodeJS.ErrnoException) => resolve(err.code ?? 'error'));
+    server.listen({ port, host: '127.0.0.1' }, () => server.close(() => resolve(null)));
+  });
+}
+
+/** Does something accept connections on 127.0.0.1:port? */
+function answers(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const conn = net.connect({ host: '127.0.0.1', port });
+    conn.once('connect', () => (conn.destroy(), resolve(true)));
+    conn.once('error', () => resolve(false));
+    conn.setTimeout(1000, () => (conn.destroy(), resolve(false)));
+  });
+}
+
+/** A port P held by us (on `host`) with P+1 … P+free bindable. */
+async function busyPortWithFreeNext(free: number, host = '127.0.0.1'): Promise<[number, net.Server]> {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const p = 20000 + portRng.int(12000);
+    const blocker = await hold(p, host);
+    if (!blocker) continue;
+    let ok = true;
+    for (let i = 1; i <= free && ok; i++) ok = await canBind(p + i);
+    if (ok) return [p, blocker];
+    await closeServer(blocker);
+  }
+  throw new Error(`no usable test port found ${portSeedNote}`);
+}
+
+/** A bindable port P whose next port P+1 is held by us (on `host`). */
+async function portWithBusyNext(host = '127.0.0.1'): Promise<[number, net.Server]> {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const p = 20000 + portRng.int(12000);
+    const blocker = await hold(p + 1, host);
+    if (!blocker) continue;
+    if (await canBind(p)) return [p, blocker];
+    await closeServer(blocker);
+  }
+  throw new Error(`no usable test port found ${portSeedNote}`);
+}
+
+/** Windows: the TCP port ranges the system reserved (Hyper-V, WSL, Docker …) as [start, end] pairs. */
+function windowsExcludedPortRanges(): [number, number][] {
+  const out = execFileSync('netsh', ['interface', 'ipv4', 'show', 'excludedportrange', 'protocol=tcp'], { encoding: 'utf8' });
+  return [...out.matchAll(/^\s*(\d+)\s+(\d+)/gm)].map((m) => [Number(m[1]), Number(m[2])]);
+}
+
 describe('startServer', () => {
-  it('initializes a new folder, listens on TCP + unix socket and writes instance.json + registry', async () => {
+  it('initializes a new folder, listens on TCP + the agent socket (Windows: named pipe) and writes instance.json + registry', async () => {
     const root = await project();
     const s = await start(root, { name: 'My Synth ✨', description: 'wobbly' });
     expect(s.root).toBe(root);
@@ -94,7 +180,7 @@ describe('startServer', () => {
     expect(s.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
 
     const info = await getJson(`${s.url}api/project`);
-    expect(info).toMatchObject({ root, url: s.url, previewBaseUrl: s.previewBaseUrl, version: VIBEGRAPH_VERSION, pid: process.pid, socket: s.socket });
+    expect(info).toMatchObject({ root, url: s.url, previewBaseUrl: s.previewBaseUrl, version: VIBEGRAPH_VERSION, pid: process.pid, socket: s.socket, platform: process.platform });
     expect(info.vg.name).toBe('My Synth ✨');
     expect(s.previewBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/preview\/$/);
     expect(new URL(s.previewBaseUrl).origin).not.toBe(new URL(s.url).origin);
@@ -111,7 +197,63 @@ describe('startServer', () => {
     const viaSocket = await socketGet(s.socket!, '/api/project');
     expect(viaSocket.status).toBe(200);
     expect(viaSocket.json.root).toBe(root);
-    expect((fs.statSync(s.socket!).mode & 0o077)).toBe(0); // only the user may connect
+    if (WIN) {
+      // Windows: a named pipe (no file, no chmod — its default security admits only this user for writing)
+      expect(isPipePath(s.socket!)).toBe(true);
+      expect(fs.existsSync(path.join(root, 'util', 'vibegraph.sock'))).toBe(false);
+    } else {
+      expect((fs.statSync(s.socket!).mode & 0o077)).toBe(0); // only the user may connect
+    }
+  });
+
+  it('(M4) every ProjectInfo carries platform (process.platform): GET /api/project, GET /api/state, the WebSocket state, the agent hello, the agent socket', async () => {
+    const s = await start(await project('platform everywhere'));
+    expect(s.info().platform).toBe(process.platform);
+    expect((await getJson(`${s.url}api/project`)).platform).toBe(process.platform);
+    expect((await getJson(`${s.url}api/state`)).project.platform).toBe(process.platform);
+    expect((await socketGet(s.socket!, '/api/project')).json.platform).toBe(process.platform);
+    const hello = await fetch(`${s.url}api/agent/hello`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-vibegraph-client': 'agent' }, body: JSON.stringify({ name: 'test' }) }).then((r) => r.json());
+    expect(hello.project.platform).toBe(process.platform);
+    const ws = new WebSocket(`${s.url.replace('http', 'ws')}ws`);
+    try {
+      const first = await new Promise<WsMessage>((resolve, reject) => {
+        ws.once('message', (d) => resolve(JSON.parse(String(d))));
+        ws.once('error', reject);
+      });
+      expect((first as Extract<WsMessage, { type: 'state' }>).state.project.platform).toBe(process.platform);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it.runIf(WIN)('(M4, Windows) a pipe name taken by another process → TCP only (socket null), and the next start gets the pipe back', async () => {
+    const root = await project('pipe squatted');
+    const squatter = net.createServer();
+    await new Promise<void>((r) => squatter.listen(chooseSocketPath(root), r));
+    const logs: string[] = [];
+    try {
+      const s = await start(root, { log: (l) => logs.push(l) });
+      expect(s.socket).toBeNull();
+      expect((await readInstance(root))!.socket).toBeNull();
+      expect(logs.join('\n')).toMatch(/in use by another process — the agent will connect over TCP/);
+      await s.close();
+    } finally {
+      await new Promise((r) => squatter.close(r));
+    }
+    const again = await start(root);
+    expect(again.socket).toBe(chooseSocketPath(root));
+    expect((await socketGet(again.socket!, '/api/project')).json.root).toBe(root);
+  });
+
+  it.runIf(WIN)('(M4, Windows) the pipe is released on close (a pipe disappears with its listener; nothing to delete)', async () => {
+    const root = await project('pipe released');
+    const s = await start(root);
+    const pipe = s.socket!;
+    await s.close();
+    await expect(socketGet(pipe, '/api/project')).rejects.toThrow(/ENOENT/);
+    const probe = net.createServer(); // the name is free again
+    await new Promise<void>((r) => probe.listen(pipe, r));
+    await new Promise((r) => probe.close(r));
   });
 
   it('(M3) ProjectInfo.maxAttachmentBytes is the upload limit (default 50 MB; --max-attachment-mb), and the route enforces the same number', async () => {
@@ -213,6 +355,21 @@ process.stdout.write('closed\\n');`;
     expect((await getJson(`${first.url}api/project`)).root).toBe(root);
   });
 
+  // Windows only (case-insensitive file names); the rule itself is unit-tested for every platform (instance.test.ts › sameRoot)
+  it.runIf(WIN)('(M4, Windows) the same folder spelled in another letter case is the same project: AlreadyRunningError, also for concurrent starts', async () => {
+    const root = await project('Case Project');
+    const first = await start(root);
+    for (const variant of [root.toUpperCase(), root.toLowerCase()]) {
+      const err = await start(variant).catch((e: unknown) => e);
+      expect(err, variant).toBeInstanceOf(AlreadyRunningError);
+      expect(err).toMatchObject({ url: first.url });
+    }
+    await first.close();
+    const both = await Promise.allSettled([start(root.toUpperCase()), start(root.toLowerCase())]);
+    expect(both.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(both.filter((r) => r.status === 'rejected' && r.reason instanceof AlreadyRunningError)).toHaveLength(1);
+  });
+
   it('two concurrent starts for the same project: exactly one wins', async () => {
     const root = await project();
     await start(root, { name: 'init once' }).then((s) => s.close()); // initialize first
@@ -229,10 +386,13 @@ process.stdout.write('closed\\n');`;
     await start(root).then((s) => s.close());
     const pid = await deadPid();
     await writeInstance({ pid, root, url: 'http://127.0.0.1:1/', host: '127.0.0.1', port: 1, previewPort: 2, socket: chooseSocketPath(root), version: '0.0.1', startedAt: 'x' });
-    await fsp.writeFile(chooseSocketPath(root), 'stale');
+    // POSIX: the dead server's socket file; Windows: its pipe is gone with it, but a socket file a WSL run
+    // of the same folder left behind is removed all the same
+    await fsp.writeFile(unixSocketPath(root), 'stale');
     const s = await start(root);
     expect((await readInstance(root))!.pid).toBe(process.pid);
     expect((await socketGet(s.socket!, '/api/project')).json.root).toBe(root);
+    if (WIN) expect(fs.existsSync(unixSocketPath(root))).toBe(false);
   });
 
   it('auto-increments a busy default port, but not an explicit one', async () => {
@@ -281,34 +441,16 @@ process.stdout.write('closed\\n');`;
   });
 
   it('the preview port defaults to the first free port after the main port', async () => {
-    // find P with P+1 busy (blocked by us), so the preview must skip it
-    let blocker: net.Server | null = null;
-    let mainPort = 0;
-    for (let attempt = 0; attempt < 20 && !blocker; attempt++) {
-      const probe = net.createServer();
-      await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
-      const p = (probe.address() as net.AddressInfo).port;
-      await new Promise((r) => probe.close(r));
-      if (p >= 65000) continue;
-      const b = net.createServer();
-      const ok = await new Promise<boolean>((resolve) => {
-        b.once('error', () => resolve(false));
-        b.listen(p + 1, '127.0.0.1', () => resolve(true));
-      });
-      if (ok) {
-        blocker = b;
-        mainPort = p;
-      }
-    }
-    expect(blocker).not.toBeNull();
+    // P free and P+1 busy (held by us), so the preview must skip it
+    const [mainPort, blocker] = await portWithBusyNext();
     try {
       const s = await start(await project(), { port: mainPort, explicitPort: true });
-      expect(Number(new URL(s.url).port)).toBe(mainPort);
+      expect(Number(new URL(s.url).port), portSeedNote).toBe(mainPort);
       const pp = Number(new URL(s.previewBaseUrl).port);
-      expect(pp).toBeGreaterThan(mainPort + 1);
-      expect(pp).toBeLessThanOrEqual(mainPort + 22);
+      expect(pp, portSeedNote).toBeGreaterThan(mainPort + 1);
+      expect(pp, portSeedNote).toBeLessThanOrEqual(mainPort + 22);
     } finally {
-      await new Promise((r) => blocker!.close(r));
+      await closeServer(blocker);
     }
   });
 
@@ -331,33 +473,70 @@ process.stdout.write('closed\\n');`;
   });
 
   it('a busy default port skips over an explicit preview port instead of taking it (and then failing)', async () => {
-    // find P (busy: blocked by us) with P+1 and P+2 free; start on P with --preview-port P+1
-    let blocker: net.Server | null = null;
-    let busy = 0;
-    const free = (p: number) =>
-      new Promise<boolean>((resolve) => {
-        const probe = net.createServer();
-        probe.once('error', () => resolve(false));
-        probe.listen(p, '127.0.0.1', () => probe.close(() => resolve(true)));
-      });
-    for (let attempt = 0; attempt < 20 && !blocker; attempt++) {
-      const b = net.createServer();
-      await new Promise<void>((r) => b.listen(0, '127.0.0.1', r));
-      const p = (b.address() as net.AddressInfo).port;
-      if (p < 65000 && (await free(p + 1)) && (await free(p + 2))) {
-        blocker = b;
-        busy = p;
-      } else await new Promise((r) => b.close(r));
-    }
-    expect(blocker).not.toBeNull();
+    // P busy (held by us) with P+1 and P+2 free; start on P with --preview-port P+1
+    const [busy, blocker] = await busyPortWithFreeNext(2);
     try {
       const s = await start(await project(), { port: busy, previewPort: busy + 1 });
-      expect(s.previewBaseUrl).toBe(`http://127.0.0.1:${busy + 1}/preview/`);
-      expect(Number(new URL(s.url).port)).toBeGreaterThan(busy + 1);
+      expect(s.previewBaseUrl, portSeedNote).toBe(`http://127.0.0.1:${busy + 1}/preview/`);
+      expect(Number(new URL(s.url).port), portSeedNote).toBeGreaterThan(busy + 1);
     } finally {
-      await new Promise((r) => blocker!.close(r));
+      await closeServer(blocker);
     }
   });
+
+  it.each(['0.0.0.0', '::'])('(M4) a port another program listens on for ALL interfaces (%s) is busy — also on Windows, where binding 127.0.0.1 would succeed and silently shadow it', async (wildcard) => {
+    const [busy, blocker] = await busyPortWithFreeNext(2, wildcard);
+    try {
+      const err = await start(await project(), { port: busy, explicitPort: true }).catch((e: unknown) => e);
+      expect(err, portSeedNote).toBeInstanceOf(StartupError);
+      expect((err as StartupError).message).toContain(`port ${busy} is already in use`);
+      const s = await start(await project(), { port: busy });
+      expect(Number(new URL(s.url).port), portSeedNote).toBeGreaterThan(busy);
+      // an explicit preview port on it is refused the same way
+      const perr = await start(await project(), { previewPort: busy }).catch((e: unknown) => e);
+      expect(perr, portSeedNote).toBeInstanceOf(StartupError);
+      expect((perr as StartupError).hint).toMatch(/--preview-port/);
+    } finally {
+      await closeServer(blocker);
+    }
+  }, 90_000);
+
+  it('(M4) the default preview port skips a port another program listens on for all interfaces', async () => {
+    const [mainPort, blocker] = await portWithBusyNext('0.0.0.0');
+    try {
+      const s = await start(await project(), { port: mainPort, explicitPort: true });
+      expect(Number(new URL(s.previewBaseUrl).port), portSeedNote).toBeGreaterThan(mainPort + 1);
+    } finally {
+      await closeServer(blocker);
+    }
+  });
+
+  it.runIf(WIN)('(M4, Windows only: excluded port ranges exist only there — the POSIX counterpart is the privileged-port hint, platform.test.ts deniedPortProblem) ports Windows reserved (netsh excludedportrange → EACCES) are skipped by the default port search and explained for an explicit port', async () => {
+    const ranges = windowsExcludedPortRanges();
+    // a reserved range with a free port right after it, below the ephemeral range's busy end
+    let chosen: [number, number] | null = null;
+    // (a range whose port some system service still serves, e.g. 5357 = WSD over http.sys, is busy rather than reserved)
+    for (const [lo, hi] of ranges) {
+      if (chosen || hi >= 65000 || lo <= 1024) continue;
+      if ((await bindError(lo)) === 'EACCES' && !(await answers(lo)) && (await canBind(hi + 1)) && (await canBind(hi + 2))) chosen = [lo, hi];
+    }
+    if (!chosen) {
+      // no excluded range on this machine: nothing to skip — prove that at least the explanation holds
+      console.warn('server.test: this Windows machine has no usable excluded port range (netsh int ipv4 show excludedportrange protocol=tcp)');
+      return;
+    }
+    const [lo, hi] = chosen;
+    const s = await start(await project(), { port: lo });
+    expect(Number(new URL(s.url).port), `excluded ${lo}–${hi}`).toBeGreaterThan(hi);
+    const err = await start(await project(), { port: lo, explicitPort: true }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(StartupError);
+    expect((err as StartupError).message).toMatch(new RegExp(`port ${lo} is reserved by Windows`));
+    expect((err as StartupError).hint).toMatch(/netsh interface ipv4 show excludedportrange protocol=tcp/);
+    const perr = await start(await project(), { previewPort: lo }).catch((e: unknown) => e);
+    expect(perr).toBeInstanceOf(StartupError);
+    expect((perr as StartupError).message).toMatch(new RegExp(`preview port ${lo} is reserved by Windows`));
+    expect((perr as StartupError).hint).toMatch(/--preview-port/);
+  }, 90_000);
 
   it('with port 0 the preview port is ephemeral too', async () => {
     const s = await start(await project(), { port: 0 });
@@ -380,17 +559,19 @@ process.stdout.write('closed\\n');`;
     expect((await start(await project())).polling).toBeNull(); // a local temp folder: native events
   });
 
-  it('uses the tmp-dir socket for long project paths', async () => {
+  it('uses the tmp-dir socket for long project paths (Windows: the same short pipe name as always)', async () => {
     const root = path.join(await tmp('vg-long-'), 'x'.repeat(90));
     const s = await start(root);
     expect(s.socket).toBe(chooseSocketPath(root));
-    expect(s.socket!.startsWith(os.tmpdir())).toBe(true);
+    if (WIN) expect(isPipePath(s.socket!)).toBe(true);
+    else expect(s.socket!.startsWith(os.tmpdir())).toBe(true);
     expect((await socketGet(s.socket!, '/api/project')).json.root).toBe(root);
     await s.close();
-    expect(fs.existsSync(s.socket!)).toBe(false);
+    if (!WIN) expect(fs.existsSync(s.socket!)).toBe(false);
   });
 
-  it('continues TCP-only (socket null) when the socket cannot be created', async () => {
+  // POSIX only: on Windows a folder cannot be "in the way" of a pipe — its counterpart is the squatted-pipe test above
+  it.skipIf(WIN)('continues TCP-only (socket null) when the socket cannot be created', async () => {
     const root = await project();
     await start(root).then((s) => s.close());
     await fsp.mkdir(chooseSocketPath(root)); // a folder is in the way
@@ -413,6 +594,33 @@ process.stdout.write('closed\\n');`;
     expect(s.previewBaseUrl).toMatch(/^http:\/\/\[::1\]:\d+\/preview\/$/);
     expect((await fetch(s.previewBaseUrl)).status).toBe(200); // the index of builds, on [::1] too
     expect((await readInstance(s.root))!.host).toBe('::1');
+  });
+
+  it.runIf(WIN)('(M4, Windows only — the POSIX counterpart is the 0600 check of the socket file in the first test) the named pipe\'s access rules: full access for the user, SYSTEM and Administrators only; everyone else (other users, anonymous) may at most open it for READING, which cannot send a request', async () => {
+    const s = await start(await project());
+    expect(isPipePath(s.socket!)).toBe(true);
+    const name = s.socket!.replace(/^\\\\\.\\pipe\\/, '');
+    // the pipe's security descriptor, read through a client handle (ReadData + ReadPermissions)
+    const ps = [
+      "$ErrorActionPreference = 'Stop'",
+      `$c = New-Object System.IO.Pipes.NamedPipeClientStream('.', '${name}', [System.IO.Pipes.PipeAccessRights]'ReadData,ReadPermissions', [System.IO.Pipes.PipeOptions]::None, [System.Security.Principal.TokenImpersonationLevel]::None, [System.IO.HandleInheritability]::None)`,
+      '$c.Connect(5000)',
+      "$c.GetAccessControl().GetSecurityDescriptorSddlForm('Owner,Access')",
+      '$c.Dispose()',
+      '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+    ].join('; ');
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/);
+    const [sddl, me] = [out[0].trim(), out[out.length - 1].trim()];
+    expect(sddl.startsWith(`O:${me}`), sddl).toBe(true);
+    const aces = [...sddl.matchAll(/\(([^)]*)\)/g)].map((m) => m[1].split(';'));
+    expect(aces.length, sddl).toBeGreaterThan(0);
+    for (const [type, , rights, , , sid] of aces) {
+      expect(type, sddl).toBe('A');
+      const full = ['SY', 'BA', me].includes(sid);
+      // FR = FILE_GENERIC_READ (no FILE_WRITE_DATA, no FILE_CREATE_PIPE_INSTANCE): cannot send a request or add an instance
+      if (!full) expect(rights, `${sid} in ${sddl}`).toBe('FR');
+    }
+    expect(aces.some(([, , rights, , , sid]) => sid === me && rights === 'FA'), sddl).toBe(true);
   });
 
   it('can run without a unix socket on request', async () => {
@@ -532,7 +740,7 @@ describe('WebSocket broadcasts from the running server', () => {
     await waitFor(() => changesOf('graph', `barrier-${tag}`).length > 0);
   };
 
-  it('agent writes over the unix socket (PUT / DELETE of graphs and node types) reach the UI as files — exactly once each', async () => {
+  it('agent writes over the agent socket (PUT / DELETE of graphs and node types) reach the UI as files — exactly once each', async () => {
     const viaSocket = (method: string, urlPath: string, body?: unknown) =>
       new Promise<number>((resolve, reject) => {
         const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body));

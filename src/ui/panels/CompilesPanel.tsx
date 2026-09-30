@@ -141,6 +141,7 @@ function CompileRow({
   rec,
   now,
   root,
+  platform,
   previewBase,
   previewing,
   focused,
@@ -149,6 +150,7 @@ function CompileRow({
   rec: CompileRecord;
   now: number;
   root: string | undefined;
+  platform: string | undefined;
   previewBase: string;
   previewing: boolean;
   focused: boolean;
@@ -157,7 +159,7 @@ function CompileRow({
 }) {
   const url = compilePreviewUrl(rec, previewBase);
   const ms = compileDurationMs(rec, now);
-  const folder = compileFolder(root, rec.id);
+  const folder = compileFolder(root, rec.id, platform);
   const active = isActiveCompile(rec);
   return (
     <TableRow
@@ -271,6 +273,7 @@ function EmptyState({ filter, onShowAll }: { filter: CompileFilter; onShowAll: (
 export function CompilesPanel() {
   const compiles = useStore((s) => s.server?.compiles ?? EMPTY);
   const root = useStore((s) => s.server?.project.root);
+  const platform = useStore((s) => s.server?.project.platform);
   const previewBase = useStore((s) => previewBaseOf(s.server) ?? '/preview/');
   const previewBuild = usePreviewUi((s) => s.build);
   const [filter, setFilter] = useState<CompileFilter>('all');
@@ -423,6 +426,7 @@ export function CompilesPanel() {
                     rec={rec}
                     now={now}
                     root={root}
+                    platform={platform}
                     previewBase={previewBase}
                     previewing={shownId !== '' && shownId === rec.id}
                     focused={flash?.id === rec.id}

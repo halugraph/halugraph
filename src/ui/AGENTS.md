@@ -17,7 +17,7 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
 | custom ports (add, edit, cancel, promote, subgraph mirror) | `state/customPorts.ts` (`addCustomPort`, `editCustomPort`, `cancelNewPort`, `portNameProblem`, `promotePortToType`, `promoteProblem`, `customFlagsKey`) — shared by canvas and Inspector; the pure ops live in `src/shared/customPorts.ts` |
 | an editor that buffers text until blur / apply | `useBeforeSave(flush, active)` from `state/useBeforeSave.ts` (store `onBeforeSave` / `flushPendingEdits`), so Ctrl+S / F5 while typing saves what is on screen. Used by the graph Source view, Inspector `CommitField`, Welcome `InlineEdit`, node type colour field and the canvas port editor. Name fields that create / rename things (Explorer inline input) are deliberately not flushed |
 | write a doc on Save although it equals disk | `store.markForRewrite(kind, name)` (a repaired broken file) |
-| a name for a new graph / node type | `newNameProblem(kind, name)` from `state/newName.ts` — case-insensitive, incl. folder prefixes and pending deletes; low level in `state/names.ts`. The server answers 409 for the same collisions (macOS / Windows); check client-side in every create / rename |
+| a name for a new graph / node type | `newNameProblem(kind, name)` from `state/newName.ts` — case-insensitive, incl. folder prefixes and pending deletes; low level in `state/names.ts`. *(M4)* It also refuses names Windows cannot store (`portableNameProblem`: device names like `con` / `Aux.v2`, a segment ending in `.` — the shared `nonPortableNameProblem` of the server's save); the Explorer's `checkName` does both. The server answers 409 for the same collisions (macOS / Windows); check client-side in every create / rename |
 | open editors / panels | `workbench` from `state/workbench.ts` (`openGraph`, `openNodeType`, `openDocs`, `showPanel`, `revealNode`, `resetLayout`, `closeEditor`) — calls are queued until the workbench is ready |
 | center a node on reveal | `takePendingReveal(graph)` on mount **and** inside your `onUiEvent('revealNode', …)` handler (consumes it; requests expire after `REVEAL_TTL_MS`) |
 | add a node of type T from anywhere | `addNodeToGraph(type, { graph?, position? })` from `panels/library/addNode.ts`: picks the active graph, else main, else the first; opens it; emits `requestAddNode`; applies the request itself if no editor takes it within 1.5 s (`takePendingAddNode` is atomic — never twice) |
@@ -33,8 +33,10 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
 | bring a compile into view | `panels/compiles/focus.ts` (used by the Problems compile chip and the Welcome page) |
 | node type icons and colours | `<NodeTypeIcon type def/>`, `nodeTypeIcon`, `nodeTypeColor`, `categoryColor` (palette colour, else a stable hashed hue), `readableTint` from `components/NodeTypeIcon.tsx`; `editors/graph/colors.ts` only adds special / unknown-type fallbacks and `withAlpha` (color-mix). A type looks the same on the canvas, Library, Explorer, Inspector and node type editor |
 | colour maths on user / agent colours | `resolveCssColor` / `CSS_NAMED_COLORS` (`components/cssColor.ts`) first. Never pass a node type's `color:` to MUI `alpha` / `darken` / `lighten` / `getContrastRatio` directly — they throw on keywords like `tomato` |
-| copy to the clipboard | `CopyButton` / `copyText` / `shellQuote` from `components/CopyButton.tsx` |
+| copy to the clipboard | `CopyButton` / `copyText` from `components/CopyButton.tsx` (`shellQuote` is POSIX-only quoting) |
 | how to start the agent | `<AgentConnectCard root variant/>` from `components/AgentConnectCard.tsx` |
+| *(M4)* a command for the user's terminal | `useTerminalShell()` (`state/terminalShell.ts`) for the shell, then `cdCommand(shell, root)` / `startAgentCommand(shell, root)` / `andThen` from `src/shared/shellCommands.ts` — never build `cd …` by hand: Windows servers get PowerShell / cmd / Git Bash with their own quoting (`%` in cmd, `’` in PowerShell) |
+| *(M4)* an absolute path on the server's disk | `joinNativePath(osFamilyOf(project), root, …parts)` (`\` on Windows) — project-relative paths (`agents/compiles/x`, entity names) stay `/`-separated |
 | toasts / prompts | `notify(message, level, { title, actions })` and `await showDialog({ title, markdown, actions, input })` from `state/ui.ts` |
 | buttons a toast must not cover | spread `toastAvoidProps` from `notifications/toastAvoidDom.ts` on their container (the Compiles row actions do); hard obstacles (the tutorial) go through `useUi.setToastAvoid(rects)` |
 | show a postponed dialog again | `useUi.getState().unhideDialog(id)` |
@@ -135,7 +137,10 @@ editor background) and an error boundary — make your root `height: 100%` and s
   panel also routes `docs:<page>`, `node:<type>`, `graph:<name>`. `panels/docs/content.test.ts` checks
   every link and anchor, diagram width / alignment, and that `keyboard-and-mouse.md` lists every
   keybinding of `builtinCommands()` and `editors/graph/keymap.ts`. Keep the static gesture lists in
-  `help/shortcuts.ts` in step with that page.
+  `help/shortcuts.ts` in step with that page. *(M4)* `panels/docs/windows.test.ts` generates the
+  commands, startup lines and messages the Windows docs quote (connect card, `agentStartLine`,
+  `portableNameProblem`, `fileAccessProblem`, `deniedPortProblem`) and requires them verbatim — change
+  one of those and update `docs/user/getting-started.md` / `troubleshooting.md` in the same change.
 * *(M3)* **Modal editors** (the sketch pad) are ONE Dialog for loading / error / editing (swapping
   Dialogs lets MUI's focus restore send keys behind it for a moment); keys go through `padKey(e)`
   (the typed Latin letter, else the physical key); canvases that cache strokes repaint the damaged
@@ -146,6 +151,13 @@ editor background) and an error boundary — make your root `height: 100%` and s
 * *(M3)* **Project-level diagnostics** computed in the UI (`unused-asset`) must respect the saved graphs
   (`base`) and pending uploads, not just the in-memory docs — or Problems contradicts Clean up and the
   server.
+* *(M4)* **Windows**: the server's OS is `ProjectInfo.platform` (undefined on older servers: `osFamilyOf`
+  guesses from the root, then the browser). Keyboard labels stay Ctrl on Windows (`IS_MAC` is about the
+  *browser*). Module names must differ in more than letter case (`scripts/repo-hygiene.test.ts`: a
+  `Foo.tsx` next to `foo.ts` breaks the build on a case-insensitive disk; so does a `Foo/index.ts` next
+  to `foo.ts`, and a file `Guide` next to a folder `guide/`), and no file name may use
+  `< > : " | ? * \` or a device name (`con`, `nul`, `conin$`, …). Graph / node type names the user
+  types are held to the same rule at create / rename time (`portableNameProblem`, see the table above).
 * **Names**: built-in node types (`output`, `freeform`, `graph-input`, `graph-output`, `subgraph`,
   `comment`) are never renamed, moved or deleted from the UI (`panels/explorer/actions.ts`
   `lockedReason`); duplicating is fine.
@@ -175,6 +187,11 @@ editor background) and an error boundary — make your root `height: 100%` and s
   `new Audio()` outside the DOM and flip their label before the sound starts: record
   `HTMLMediaElement.prototype.play` in an init script to prove "one sound at a time"
   (`e2e/attachments-journey.spec.ts`).
+
+* *(M4)* **Windows timers**: Node's timers tick every ~15.6 ms there. `@uiw/react-codemirror` holds an
+  external `value` for 200 ticks of a 1 ms interval after the last edit (~3 s on Windows): a test that
+  types into CodeMirror and then expects a programmatic change on screen needs a `waitFor` timeout of
+  several seconds (`NodeTypeEditor.actions.test.tsx` › reformat).
 
 ## MUI 9 / library gotchas
 

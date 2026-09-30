@@ -57,7 +57,9 @@ describe('NodeTypeEditor — YAML tab', () => {
     await setCm(container, 'description:    External\n');
     expect(screen.getByRole('button', { name: 'Reformat' })).toBeEnabled();
     await user.click(screen.getByRole('button', { name: 'Reformat' }));
-    await waitFor(() => expect(cmText(container)).toBe(serializeNodeTypeYaml(doc())));
+    // @uiw/react-codemirror holds external value updates for 200 ticks of a 1 ms setInterval after the last
+    // edit: ~0.2 s on Linux, but ~3 s on Windows, where Node's timers tick every ~15.6 ms
+    await waitFor(() => expect(cmText(container)).toBe(serializeNodeTypeYaml(doc())), { timeout: 8000 });
     expect(screen.getByRole('button', { name: 'Reformat' })).toBeDisabled();
   });
 

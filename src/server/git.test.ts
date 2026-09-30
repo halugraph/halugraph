@@ -4,6 +4,14 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_COMMIT_MESSAGE, FALLBACK_EMAIL, FALLBACK_NAME, Git, GitError } from './git';
+import { rmrf } from './fsutil';
+
+const WIN = process.platform === 'win32';
+// Names with glob characters (taken literally by git). `*` and `?` cannot be in a Windows file name: there the
+// glob is `[x]` alone plus a decoy the glob would match.
+const GLOB_GRAPH = WIN ? '[x] (1).yml' : '[x]*.yml';
+const GLOB_FILE = WIN ? '[a] {1}.txt' : '[a]*.txt';
+const GLOB_DECOY = WIN ? 'a {1}.txt' : 'a.txt'; // what GLOB_FILE matches as a glob
 
 const tmpDirs: string[] = [];
 async function tmp(prefix = 'vg-git-'): Promise<string> {
@@ -12,7 +20,7 @@ async function tmp(prefix = 'vg-git-'): Promise<string> {
   return dir;
 }
 afterAll(async () => {
-  await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
+  await Promise.all(tmpDirs.map((d) => rmrf(d)));
 });
 
 /**
@@ -155,19 +163,20 @@ describe('commitAll', () => {
 
   // macOS / Windows: git sets core.ignorecase there. After a case-only rename (Foo.yml deleted, foo.yml
   // written) `git add -A` alone records the deletion but skips foo.yml as "already tracked" → the file
-  // silently drops out of git. Linux with core.ignorecase=true shows the same (simulated here).
+  // silently drops out of git. Linux with core.ignorecase=true shows the same (simulated here); on Windows
+  // and macOS the disk really is case-insensitive.
   it('case-only renames on a case-insensitive setup: the removed spelling is dropped from the index first', async () => {
     const { dir, git, env } = await repo();
     rawGit(dir, env, 'config', 'core.ignorecase', 'true');
     await fsp.mkdir(path.join(dir, 'graphs', 'My Folder ü'), { recursive: true });
     await fsp.writeFile(path.join(dir, 'graphs', 'My Folder ü', 'Foo.yml'), 'old');
-    await fsp.writeFile(path.join(dir, 'graphs', '[x]*.yml'), 'glob chars');
+    await fsp.writeFile(path.join(dir, 'graphs', GLOB_GRAPH), 'glob chars');
     await git.commitAll('add');
     await fsp.rm(path.join(dir, 'graphs', 'My Folder ü', 'Foo.yml'));
     await fsp.writeFile(path.join(dir, 'graphs', 'My Folder ü', 'foo.yml'), 'new');
     const sha = await git.commitAll('rename', { removed: ['graphs/My Folder ü/Foo.yml', 'graphs/never-tracked.yml', 'graphs/*.yml' /* literal, not a glob */] });
     expect(sha).toMatch(/^[0-9a-f]{40}$/);
-    expect(rawGit(dir, env, '-c', 'core.quotepath=false', 'ls-files').trim().split('\n').sort()).toEqual(['graphs/My Folder ü/foo.yml', 'graphs/[x]*.yml']);
+    expect(rawGit(dir, env, '-c', 'core.quotepath=false', 'ls-files').trim().split('\n').sort()).toEqual(['graphs/My Folder ü/foo.yml', `graphs/${GLOB_GRAPH}`]);
     expect(rawGit(dir, env, 'status', '--porcelain')).toBe('');
     expect(rawGit(dir, env, 'show', 'HEAD:graphs/My Folder ü/foo.yml')).toBe('new');
   });
@@ -193,15 +202,16 @@ describe('commitAll', () => {
     rawGit(dir, env, 'add', 'staged.txt');
     await fsp.mkdir(path.join(dir, 'sub dir ü'));
     await fsp.writeFile(path.join(dir, 'sub dir ü', 'new file ✨.md'), 'n');
-    await fsp.writeFile(path.join(dir, '[a]*.txt'), 'g');
-    await fsp.writeFile(path.join(dir, 'a.txt'), 'not me'); // would match the glob if it were one
+    await fsp.writeFile(path.join(dir, GLOB_FILE), 'g');
+    await fsp.writeFile(path.join(dir, GLOB_DECOY), 'not me'); // would match the glob if it were one
     await fsp.writeFile(path.join(dir, '.gitignore'), 'secret.log\n');
     await fsp.writeFile(path.join(dir, 'secret.log'), 'x');
-    const sha = await git.commitPaths('init', ['sub dir ü/new file ✨.md', '[a]*.txt', 'secret.log', '.gitignore', 'sub dir ü/new file ✨.md']);
+    const sha = await git.commitPaths('init', ['sub dir ü/new file ✨.md', GLOB_FILE, 'secret.log', '.gitignore', 'sub dir ü/new file ✨.md']);
     expect(sha).toMatch(/^[0-9a-f]{40}$/);
     const committed = rawGit(dir, env, '-c', 'core.quotepath=false', 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort();
-    expect(committed).toEqual(['.gitignore', '[a]*.txt', 'sub dir ü/new file ✨.md']);
-    expect(rawGit(dir, env, 'status', '--porcelain').split('\n').filter(Boolean).sort()).toEqual([' M base.txt', '?? a.txt', 'A  staged.txt']);
+    expect(committed).toEqual(['.gitignore', GLOB_FILE, 'sub dir ü/new file ✨.md']);
+    const decoy = GLOB_DECOY.includes(' ') ? `"${GLOB_DECOY}"` : GLOB_DECOY;
+    expect(rawGit(dir, env, 'status', '--porcelain').split('\n').filter(Boolean).sort()).toEqual([' M base.txt', `?? ${decoy}`, 'A  staged.txt'].sort());
     expect(await git.commitPaths('again', ['sub dir ü/new file ✨.md', 'secret.log'])).toBeNull(); // nothing new
     expect(await git.commitPaths('none', [])).toBeNull();
   });
@@ -284,14 +294,119 @@ describe('commitAll', () => {
   it('times out hung git processes', async () => {
     const env = await gitEnv();
     const dir = await tmp();
-    const fake = path.join(dir, 'slow-git');
-    await fsp.writeFile(fake, '#!/bin/sh\nsleep 5\n');
-    await fsp.chmod(fake, 0o755);
+    // a "git" that hangs, on every platform (no shebang scripts: Windows cannot execFile them): node, which
+    // loads a blocking module through NODE_OPTIONS before it would look at the git arguments
+    const hang = path.join(dir, 'hang.cjs');
+    await fsp.writeFile(hang, 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);\n');
     const started = Date.now();
-    const err = await new Git(dir, { env, binary: fake, timeoutMs: 200 }).commitAll('x').catch((e: unknown) => e);
+    const err = await new Git(dir, { env: { ...env, NODE_OPTIONS: `--require "${hang}"` }, binary: process.execPath, timeoutMs: 200 }).commitAll('x').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(GitError);
     expect((err as GitError).message).toMatch(/timed out/);
     expect(Date.now() - started).toBeLessThan(3000);
+  });
+});
+
+describe('portability: line-ending settings, long paths, executables, git.exe paths (spec §10)', () => {
+  it('a global core.autocrlf=true + core.safecrlf=true (common on Windows) never makes a save fatal', async () => {
+    const { dir, git, env } = await repo('[core]\n\tautocrlf = true\n\tsafecrlf = true\n');
+    // (plain git refuses this file: "fatal: LF would be replaced by CRLF")
+    await fsp.writeFile(path.join(dir, 'lf.yml'), 'a: 1\nb: 2\n');
+    expect(() => rawGit(dir, env, 'add', 'lf.yml')).toThrow(/CRLF/);
+    await fsp.writeFile(path.join(dir, 'crlf.yml'), 'a: 1\r\nb: 2\r\n');
+    expect(await git.commitAll('save')).toMatch(/^[0-9a-f]{40}$/);
+    await fsp.writeFile(path.join(dir, 'more.yml'), 'c: 3\n');
+    expect(await git.commitPaths('init', ['more.yml'])).toMatch(/^[0-9a-f]{40}$/);
+    expect(rawGit(dir, env, 'ls-files').trim().split('\n').sort()).toEqual(['crlf.yml', 'lf.yml', 'more.yml']);
+    expect(rawGit(dir, env, 'show', 'HEAD:more.yml')).toBe('c: 3\n');
+  });
+
+  it('with the project .gitattributes (* text=auto eol=lf) the repository holds LF even for a CRLF file', async () => {
+    const { dir, git, env } = await repo('[core]\n\tautocrlf = true\n');
+    await fsp.writeFile(path.join(dir, '.gitattributes'), '* text=auto eol=lf\n');
+    await fsp.writeFile(path.join(dir, 'win.yml'), 'a: 1\r\nb: 2\r\n');
+    await fsp.writeFile(path.join(dir, 'sketch.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0x0d, 0x0a]));
+    await git.commitAll('save');
+    expect(rawGit(dir, env, 'show', 'HEAD:win.yml')).toBe('a: 1\nb: 2\n');
+    // binary content is never converted
+    expect(execFileSync('git', ['show', 'HEAD:sketch.png'], { cwd: dir, env })).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0x0d, 0x0a]));
+  });
+
+  it('paths longer than 260 characters are committed (core.longpaths for Git for Windows)', async () => {
+    const { dir, git, env } = await repo();
+    const segs = Array.from({ length: 6 }, (_, i) => `folder number ${i} with a rather long name ü`);
+    const rel = [...segs, 'a graph file with a long name too.yml'].join('/');
+    expect(path.join(dir, rel).length).toBeGreaterThan(300);
+    await fsp.mkdir(path.join(dir, ...segs), { recursive: true });
+    await fsp.writeFile(path.join(dir, ...rel.split('/')), 'deep');
+    expect(await git.commitAll('deep')).toMatch(/^[0-9a-f]{40}$/);
+    expect(rawGit(dir, env, '-c', 'core.quotepath=false', '-c', 'core.longpaths=true', 'ls-files').trim()).toBe(rel);
+    expect(await git.log(1)).toHaveLength(1);
+  });
+
+  it('executable paths are committed as 100755 where git does not trust the file system (core.fileMode=false, the Windows default)', async () => {
+    const { dir, git, env } = await repo();
+    rawGit(dir, env, 'config', 'core.fileMode', 'false');
+    await fsp.mkdir(path.join(dir, 'tools', 'cmd'), { recursive: true });
+    await fsp.writeFile(path.join(dir, 'tools', 'cmd', 'vibegraph-client'), '#!/usr/bin/env python3\n'); // 644 on disk
+    await fsp.writeFile(path.join(dir, 'README.md'), 'r');
+    expect(await git.commitAll('init', { executable: ['tools/cmd/vibegraph-client', 'tools/cmd/missing', ''] })).toMatch(/^[0-9a-f]{40}$/);
+    expect(rawGit(dir, env, 'ls-tree', 'HEAD', 'tools/cmd/vibegraph-client')).toMatch(/^100755 /);
+    expect(rawGit(dir, env, 'ls-tree', 'HEAD', 'README.md')).toMatch(/^100644 /);
+    expect(rawGit(dir, env, 'status', '--porcelain')).toBe('');
+    // later saves keep the mode
+    await fsp.writeFile(path.join(dir, 'tools', 'cmd', 'vibegraph-client'), '#!/usr/bin/env python3\n# v2\n');
+    await git.commitAll('save');
+    expect(rawGit(dir, env, 'ls-tree', 'HEAD', 'tools/cmd/vibegraph-client')).toMatch(/^100755 /);
+  });
+
+  it("commitPaths with executable paths: 100755 in the commit, the user's staged and pending work untouched", async () => {
+    const { dir, git, env } = await repo();
+    rawGit(dir, env, 'config', 'core.fileMode', 'false');
+    await fsp.writeFile(path.join(dir, 'base.txt'), 'v1');
+    await git.commitAll('base');
+    await fsp.writeFile(path.join(dir, 'base.txt'), 'v2'); // pending edit of the user
+    await fsp.writeFile(path.join(dir, 'staged.txt'), 's');
+    rawGit(dir, env, 'add', 'staged.txt'); // staged by the user: must stay staged, not committed
+    await fsp.mkdir(path.join(dir, 'tools', 'cmd'), { recursive: true });
+    await fsp.writeFile(path.join(dir, 'tools', 'cmd', 'vibegraph-client'), '#!/usr/bin/env python3\n');
+    await fsp.writeFile(path.join(dir, 'AGENTS.md'), 'a');
+    const sha = await git.commitPaths('vibegraph: initialize project', ['tools/cmd/vibegraph-client', 'AGENTS.md'], { executable: ['tools/cmd/vibegraph-client', 'not-listed'] });
+    expect(sha).toMatch(/^[0-9a-f]{40}$/);
+    expect(rawGit(dir, env, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort()).toEqual(['AGENTS.md', 'tools/cmd/vibegraph-client']);
+    expect(rawGit(dir, env, 'ls-tree', 'HEAD', 'tools/cmd/vibegraph-client')).toMatch(/^100755 /);
+    expect(rawGit(dir, env, 'log', '-1', '--format=%s')).toBe('vibegraph: initialize project\n');
+    expect(rawGit(dir, env, 'status', '--porcelain').split('\n').filter(Boolean).sort()).toEqual([' M base.txt', 'A  staged.txt']);
+    // no temporary index is left in the git dir
+    expect(fs.readdirSync(path.join(dir, '.git')).filter((n) => n.startsWith('vibegraph-index'))).toEqual([]);
+    // on an unborn branch too
+    const fresh = await repo();
+    rawGit(fresh.dir, fresh.env, 'config', 'core.fileMode', 'false');
+    await fsp.writeFile(path.join(fresh.dir, 'run'), 'x');
+    await fsp.writeFile(path.join(fresh.dir, 'mine.txt'), 'm');
+    rawGit(fresh.dir, fresh.env, 'add', 'mine.txt');
+    expect(await fresh.git.commitPaths('init', ['run'], { executable: ['run'] })).toMatch(/^[0-9a-f]{40}$/);
+    expect(rawGit(fresh.dir, fresh.env, 'ls-tree', '--name-only', 'HEAD').trim()).toBe('run');
+    expect(rawGit(fresh.dir, fresh.env, 'ls-tree', 'HEAD', 'run')).toMatch(/^100755 /);
+    expect(rawGit(fresh.dir, fresh.env, 'status', '--porcelain').trim()).toBe('A  mine.txt');
+  });
+
+  it('a git binary whose path has spaces (C:\\Program Files\\Git\\cmd\\git.exe on Windows) works', async () => {
+    const env = await gitEnv();
+    let binary: string;
+    if (WIN) {
+      binary = execFileSync('where', ['git'], { encoding: 'utf8' }).split(/\r?\n/)[0].trim();
+    } else {
+      const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+      binary = path.join(await tmp('vg git bin ü-'), 'my tools', 'git');
+      await fsp.mkdir(path.dirname(binary));
+      await fsp.symlink(real, binary);
+    }
+    const dir = await tmp();
+    const git = new Git(dir, { env, binary });
+    expect(await git.isAvailable()).toBe(true);
+    await git.init();
+    await fsp.writeFile(path.join(dir, 'x'), 'x');
+    expect(await git.commitAll('x')).toMatch(/^[0-9a-f]{40}$/);
   });
 });
 

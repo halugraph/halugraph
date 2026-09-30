@@ -12,7 +12,12 @@
  *    ReFS) and copies them normally otherwise — never a hard link, so the new compile can never change the
  *    old one; permission bits are kept;
  *  - recreates symlinks as symlinks (never follows them — a link to a folder outside the app, or a cycle,
- *    is copied as the link itself); an absolute target inside the seed is rebased into the copy;
+ *    is copied as the link itself); an absolute target inside the seed is rebased into the copy (compared
+ *    by the platform's rules: case-insensitive on Windows, `\\?\` prefixes seen through);
+ *  - Windows without the symlink privilege (no Developer Mode, not elevated: `symlink` fails with EPERM):
+ *    a link to a file is copied as the file it points to, a link to a folder becomes a junction (which
+ *    needs no privilege), a dangling link is skipped — each reported in `unlinked` (npm's own links in
+ *    `node_modules/.bin` are `.cmd` shims there, so this is rare);
  *  - skips special files (FIFOs, sockets, devices) and reports them in `skipped`;
  *  - is fully asynchronous: a fixed pool of `concurrency` workers (one file operation each at a time) takes
  *    entries from one depth-first queue; folders are listed in small batches (`opendir`) and a folder with
@@ -28,6 +33,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { isTempFile } from './fsutil';
+import { isInside } from './paths';
 
 /** Default number of file operations in flight (libuv's thread pool has 4 threads; a few more keep it busy). */
 export const SEED_COPY_CONCURRENCY = 8;
@@ -39,6 +45,8 @@ export interface SeedCopyOptions {
   concurrency?: number;
   /** Test hook: runs (inside a concurrency slot) before each file / symlink is copied. */
   beforeEntry?: (rel: string) => void | Promise<void>;
+  /** Test hook: replaces fs.symlink (e.g. to fail with EPERM like Windows without the privilege). */
+  symlink?: (target: string, file: string, type?: 'file' | 'dir' | 'junction') => Promise<void>;
 }
 
 export interface SeedCopyResult {
@@ -50,6 +58,11 @@ export interface SeedCopyResult {
   dirs: number;
   /** Special files that were skipped (posix paths relative to the seed). */
   skipped: string[];
+  /**
+   * Symlinks that could not be created as symlinks (Windows without the privilege, see the module
+   * header), with what was done instead: `copied` (the file it points to), `junction`, `skipped` (dangling).
+   */
+  unlinked: Array<{ path: string; as: 'copied' | 'junction' | 'skipped' }>;
 }
 
 /**
@@ -70,11 +83,6 @@ function abortError(signal: AbortSignal): Error {
   const err = new Error('the seed copy was aborted');
   err.name = 'AbortError';
   return err;
-}
-
-function isInside(child: string, parent: string): boolean {
-  const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
 /** A queued entry of the copy (posix path relative to the seed). */
@@ -102,7 +110,8 @@ export async function copySeed(src: string, dst: string, opts: SeedCopyOptions =
   await fsp.mkdir(path.dirname(dstRoot), { recursive: true });
   await fsp.mkdir(dstRoot); // EEXIST when it exists: never merge into an existing app
 
-  const result: SeedCopyResult = { files: 0, links: 0, dirs: 0, skipped: [] };
+  const result: SeedCopyResult = { files: 0, links: 0, dirs: 0, skipped: [], unlinked: [] };
+  const symlink = opts.symlink ?? ((target: string, file: string, type?: 'file' | 'dir' | 'junction') => fsp.symlink(target, file, type));
   let failure: unknown;
   const stopped = (): boolean => failure !== undefined || signal?.aborted === true;
   const from = (rel: string): string => (rel ? path.join(srcRoot, ...rel.split('/')) : srcRoot);
@@ -130,13 +139,35 @@ export async function copySeed(src: string, dst: string, opts: SeedCopyOptions =
     if (item.kind === 'link') {
       let target = await fsp.readlink(from(item.rel));
       if (path.isAbsolute(target) && isInside(path.resolve(target), srcRoot)) target = path.join(dstRoot, path.relative(srcRoot, path.resolve(target)));
-      let type: 'file' | 'dir' | undefined;
-      if (process.platform === 'win32') type = (await fsp.stat(from(item.rel)).catch(() => null))?.isDirectory() ? 'dir' : 'file';
-      await fsp.symlink(target, to(item.rel), type);
-      result.links++;
+      // what the link points to (Windows needs the link type; the EPERM fallback needs it too)
+      const pointsTo = (): Promise<fs.Stats | null> => fsp.stat(from(item.rel)).catch(() => null);
+      const type = process.platform === 'win32' ? ((await pointsTo())?.isDirectory() ? 'dir' : 'file') : undefined;
+      try {
+        await symlink(target, to(item.rel), type);
+        result.links++;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EPERM') throw err;
+        await linkFallback(item.rel, target, await pointsTo());
+      }
     } else {
       await fsp.copyFile(from(item.rel), to(item.rel), fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
       result.files++;
+    }
+  };
+
+  /** No privilege to create symlinks (Windows): copy a file, junction a folder, skip a dangling link. */
+  const linkFallback = async (rel: string, target: string, pointsTo: fs.Stats | null): Promise<void> => {
+    if (pointsTo?.isFile()) {
+      await fsp.copyFile(from(rel), to(rel), fs.constants.COPYFILE_EXCL); // (follows the link)
+      result.files++;
+      result.unlinked.push({ path: rel, as: 'copied' });
+    } else if (pointsTo?.isDirectory()) {
+      // a junction needs an absolute target (relative ones are resolved from the link's folder)
+      await symlink(path.resolve(path.dirname(to(rel)), target), to(rel), 'junction');
+      result.links++;
+      result.unlinked.push({ path: rel, as: 'junction' });
+    } else {
+      result.unlinked.push({ path: rel, as: 'skipped' });
     }
   };
 
@@ -193,5 +224,6 @@ export async function copySeed(src: string, dst: string, opts: SeedCopyOptions =
   if (failure !== undefined) throw failure;
   if (signal?.aborted) throw abortError(signal);
   result.skipped.sort();
+  result.unlinked.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return result;
 }

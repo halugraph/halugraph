@@ -9,6 +9,8 @@ from vgclient_support import SCRIPT, TOOLS_DIR
 
 with open(SCRIPT, encoding='utf-8') as _f:
     SOURCE = _f.read()
+# The file starts with its sh launcher, which python reads as a string: scan only the python after it.
+PYTHON_SOURCE = SOURCE[SOURCE.index('\n"""\n') + 5:]
 
 # APIs that do not exist in Python 3.8 (and are easy to reach for by habit).
 BANNED = [
@@ -23,7 +25,7 @@ BANNED = [
 
 STDLIB_FALLBACK = {
     '__future__', 'argparse', 'errno', 'http', 'io', 'json', 'math', 'os', 'shlex', 'signal', 'socket',
-    'sys', 'urllib', 'typing', 'stat', 'time', 'codecs',
+    'sys', 'urllib', 'typing', 'stat', 'time', 'codecs', 're', 'textwrap', 'threading', 'ctypes',
 }
 
 
@@ -32,8 +34,9 @@ class CompatTest(unittest.TestCase):
         ast.parse(SOURCE, filename=SCRIPT, feature_version=(3, 8))
 
     def test_no_3_9_plus_apis(self):
+        self.assertIn('import argparse', PYTHON_SOURCE)
         for pattern in BANNED:
-            self.assertIsNone(re.search(pattern, SOURCE), 'uses %s (not available in Python 3.8)' % pattern)
+            self.assertIsNone(re.search(pattern, PYTHON_SOURCE), 'uses %s (not available in Python 3.8)' % pattern)
 
     def test_no_builtin_generic_annotations(self):
         # list[str] / dict[str, x] / X | None in annotations fail at runtime on 3.8
@@ -83,8 +86,9 @@ class CompatTest(unittest.TestCase):
         self.assertIn("if __name__ == '__main__':", SOURCE)
 
     def test_single_file_no_py_extension(self):
+        # the client is one python file (its first lines are its own sh launcher) plus the cmd.exe launcher
         self.assertFalse(SCRIPT.endswith('.py'))
-        self.assertEqual(sorted(os.listdir(os.path.join(TOOLS_DIR, 'cmd'))), ['vibegraph-client'])
+        self.assertEqual(sorted(os.listdir(os.path.join(TOOLS_DIR, 'cmd'))), ['vibegraph-client', 'vibegraph-client.cmd'])
 
 
 if __name__ == '__main__':

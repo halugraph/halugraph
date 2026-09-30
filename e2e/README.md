@@ -29,8 +29,31 @@ npx vite build --outDir /tmp/vg-ui
 VIBEGRAPH_E2E_UI_DIR=/tmp/vg-ui npx playwright test
 ```
 
-Requirements: `npx playwright install chromium` (already done on the dev machine), python3, git. No
-prior `npm run build` is needed — the server runs from source (`node --import tsx src/server/cli.ts`).
+Requirements: `npx playwright install chromium` (already done on the dev machine), python3 (Windows:
+`python`; `VIBEGRAPH_TEST_PYTHON` overrides), git. No prior `npm run build` is needed — the server runs
+from source (`node --import tsx src/server/cli.ts`).
+
+### Windows *(M4)*
+
+The harness runs on real Windows unchanged. From WSL (a Windows-side copy of the working tree, Windows
+Node / git / python, Chromium installed on first use):
+
+```bash
+node scripts/win-test.mjs --key <your key> --playwright -- npx playwright test --workers=2 --reporter=line --output test-results-<your key>
+```
+
+The **whole suite** runs there (M4: 196 passed, 1 skipped — the Linux-only sound-server check in
+`harness.spec.ts` — in about 11 minutes with 2 workers; green in consecutive runs). The fake agent is the
+real python client, which uses TCP on Windows. No spec needs a Windows exception: paths are joined with
+`node:path`, git prints LF on both, and the connect-card test asserts the Windows shells there. What
+differs, all inside `project.ts` / `src/server/testSpawn.ts`: servers are stopped with
+`POST /api/shutdown` (Windows has no SIGTERM; `child.kill()` would terminate the server without
+cleanup) and forced with `taskkill /PID <pid> /T /F` (the server's git / tsx children too); servers are
+spawned **detached** there (outside Node's kill-on-close job object — otherwise a killed worker would
+take the server down at once, without removing its temp world); temp folders are removed with retries
+bounded to 10 s in total (antivirus / indexers hold just-closed files for a moment); the client runs as `python` (`python3` on
+Windows may be the Microsoft Store stub). Check for leftovers after a run (PowerShell:
+`Get-CimInstance Win32_Process | ? CommandLine -like '*<checkout>*'`).
 
 ## The `vg` fixture (`fixtures.ts`, helpers in `project.ts`)
 
@@ -54,7 +77,7 @@ test('the agent can talk to the user', async ({ page, vg }) => {
 | `client(args, { timeoutMs?, stdin? })` | run the project's python client (cwd = root) → `{ code, stdout, stderr, json }`; `json` is parsed stdout on success, parsed stderr (`{error, hint, status}`) on failure |
 | `api.get / post / put / delete(path, body?)` | JSON calls as the UI makes them; throw on HTTP errors with the response body |
 | `output()` | everything the server printed |
-| `stop()` | SIGTERM the server, resolve with its exit code (SIGKILL after 5 s) |
+| `stop()` | stop the server (SIGTERM; Windows: `POST /api/shutdown`), resolve with its exit code (forced after 5 s: SIGKILL; Windows `taskkill /T /F`) |
 
 **No tutorial invitation by default.** The fixture's browser context runs an init script
 (`dismissTutorialInvitation` in `project.ts`) that marks the first-visit tutorial invitation as dismissed
@@ -67,6 +90,15 @@ invitation or the tour opt out:
 ```ts
 test.use({ tutorialInvitation: true });   // a first-time visitor (e2e/tutorial.spec.ts)
 ```
+
+**A page that ran without the app's own files is named.** The fixture's context records the browser's
+failed requests. When a test failed and a request for the UI's own files (the document, `/assets/*`,
+docs — not `/api/*`, `/ws`, other origins, nor loads a navigation aborted) failed too, a second error
+lists them (`uiLoadProblem` in `project.ts`): a stylesheet that never arrived renders no layout, and the
+test then fails far away (seen once on real Windows: `/assets/index-….css (net::ERR_NO_BUFFER_SPACE)`,
+then a menu click timed out 60 s later). `ERR_NO_BUFFER_SPACE` / `ERR_INSUFFICIENT_RESOURCES` are marked
+as a machine running out of socket buffers — an environment problem, not a vibegraph bug. Passing tests
+are never failed by it.
 
 Per test the fixture creates a temp base folder with the project, a private `VIBEGRAPH_HOME`, an empty
 `GIT_CONFIG_GLOBAL` (deterministic git, no user identity needed) and starts
@@ -82,14 +114,17 @@ startTimeoutMs? })` is exported for tests that need a second project, a custom n
 (before, a hung start left a server running after the Playwright worker was gone). **Nor when the
 worker itself is killed** (a tool or CI timeout SIGKILLs it, so no teardown runs): every launched server
 gets a stdin pipe the harness never writes and the preload `parent-watch.mjs` (`node --import`); when
-the pipe ends, the server stops itself (graceful SIGTERM, exit forced after 10 s; at once while still
-starting) and removes startProject's temp world (`removeOnOrphan`). Only the global setup's UI build
+the pipe ends, the server stops itself (its own stop handler, called in-process — the same graceful stop
+as SIGTERM, also on Windows; exit forced after 10 s; at once while still starting) and removes
+startProject's temp world (`removeOnOrphan`). Only the global setup's UI build
 folder (`vg-e2e-ui-*`) stays behind when the Playwright runner itself is SIGKILLed.
 
 `project.ts` holds the helpers without importing Playwright, so vitest tests them
 (`src/server/e2e-project.test.ts` — vitest does not collect from `e2e/`, and Playwright would pick up a
 `*.test.ts` here): `startProject`, `launchServer({ args, env?, cwd?, startTimeoutMs?, removeOnOrphan? })`,
-`runClient(root, args)`, `makeApi(url)`, `waitForExit(child, ms)`.
+`runClient(root, args)`, `makeApi(url)`, `waitForExit(child, ms)`, `requestStop(child, url, platform?)`.
+The process handling (`spawnNodeWatched`, `forceKill`, `pythonCommand`) is shared with the vitest suites
+(`src/server/testSpawn.ts`).
 
 ## Writing tests
 
@@ -120,9 +155,23 @@ folder (`vg-e2e-ui-*`) stays behind when the Playwright runner itself is SIGKILL
   or `context.grantPermissions`), write a PNG with `navigator.clipboard.write`, then a real `Ctrl+V`. Uploads can be slowed with CDP
   `Network.emulateNetworkConditions` to see progress, cancelling and races (`attachments-flows.spec.ts`,
   `attachments-finish.spec.ts`).
+* **Browser flags**: every browser gets `BROWSER_ARGS` (`project.ts`, set in `playwright.config.ts`).
+  `test.use({ launchOptions })` *replaces* the config's launch options, so a spec that sets its own
+  spreads them first: `args: [...BROWSER_ARGS, …]` (`src/server/e2e-project.test.ts` checks every spec).
+  Today that is `--disable-audio-output`: media plays into Chromium's fake sound output, never the
+  machine's. With the real output an audio test hangs on the sound server — one that does not answer
+  (WSLg's PulseAudio under load) delays `playing` by Chromium's 5 s connect timeout per stream; that was
+  the `played: false` failure of `attachments-journey.spec.ts` under load. `harness.spec.ts` proves it
+  with a sound server that never answers (Linux).
 * **Microphone and camera**: Chromium's fake devices — `test.use({ launchOptions: { args:
-  ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] }, permissions:
+  [...BROWSER_ARGS, '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] }, permissions:
   ['microphone', 'camera'] })` (`attachments-capture.spec.ts`).
+* **Performance budgets measure the app, not the machine.** Wall-clock numbers (frame intervals, a long
+  task's duration) grow when other processes take the cores — the 2000-stroke test's frame p90 went from
+  50 ms idle to 117–133 ms with every core busy and failed its 70 ms budget. Measure the page's
+  main-thread CPU instead: CDP `Performance.enable` + `Performance.getMetrics` → `ThreadTime`, per input
+  event or per step (`sketch-tools.spec.ts`: ~5–8 ms per event idle, ~9 ms with every core busy, budget
+  16 ms; a whole-paper repaint per move measures ~70 ms).
 * **Sound**: the inline players are `new Audio()` elements outside the DOM, and their *Pause* label flips
   before the sound starts. To prove "one sound at a time", record every `HTMLMediaElement.prototype.play`
   in an init script and require the element to reach `playing` and then be paused (`recordMedia` in
@@ -137,9 +186,9 @@ Harness:
 |---|---|
 | `global-setup.ts` | UI build once per run → `VIBEGRAPH_E2E_UI_DIR`, removed afterwards |
 | `fixtures.ts` | `test` with the `vg` fixture and the `tutorialInvitation` option, `expect`, `startProject()` (Playwright wiring only) |
-| `project.ts` | the harness: `startProject`, `launchServer`, `runClient`, `makeApi`, `dismissTutorialInvitation` (plain Node, unit-tested in `src/server/e2e-project.test.ts`) |
+| `project.ts` | the harness: `startProject`, `launchServer`, `runClient`, `makeApi`, `dismissTutorialInvitation`, `uiLoadProblem`, `BROWSER_ARGS` (plain Node, unit-tested in `src/server/e2e-project.test.ts`) |
 | `parent-watch.mjs` | preload of every server `launchServer` starts: it stops (and removes `removeOnOrphan`) when the launching process dies, even by SIGKILL |
-| `harness.spec.ts` | the fixture in a real browser: no invitation by default, the key only on the UI origin, stored progress kept across reloads and pages, `tutorialInvitation: true` shows it |
+| `harness.spec.ts` | the fixture in a real browser: no invitation by default, the key only on the UI origin, stored progress kept across reloads and pages, `tutorialInvitation: true` shows it; media starts at once with a sound server that never answers (the fake sound output of `BROWSER_ARGS`; Linux) |
 
 Server, agent loop and security:
 
@@ -172,7 +221,7 @@ Attachments and the sketch pad (spec §12):
 | `server-assets.spec.ts` | upload and serving security (§12, §5.3): the UI origin uploads raw bytes and reads them back (`<img>` shows, `<audio>` knows its duration and seeks with Range); a CORS-safelisted content type → 415 even from the UI; a page on the preview origin or a foreign site cannot upload, list or read attachments (statuses read over CDP: OPTIONS / GET / POST 403, no CORS headers); SVG / HTML / XHTML / XML attachments with a script, a declared `text/html` and a PNG-headed HTML polyglot never run it, framed by the UI or opened directly; the browser's own MediaRecorder / canvas output is sniffed right (`audio/webm`, `video/webm`, PNG / JPEG / WebP with their size) |
 | `sketch.spec.ts` | the sketch pad with the real mouse / keyboard / clipboard: Inspector *Sketch…* → pen, rectangle (+ fill), text, `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` → *Attach sketch* → `assets/<hash>-sketch.sketch.png` served as a 1280×800 PNG with the drawing in its pixels and the strokes in the `vibegraph-sketch` iTXt chunk; Save commits it; *Edit sketch* reopens the strokes, an arrow is added, *Save changes* replaces the file (name and role kept). A real clipboard screenshot → the background (the paper takes its shape), opacity; closing with changes asks *Keep this sketch?* |
 | `sketch-keys.spec.ts` | the pad as a modal key scope: `Ctrl+S` / `F5` / `Ctrl+Enter` / `Ctrl+P` never save, compile or open anything behind the pad (paper, margin after a stray click, Background menu, paper-size list, prompt); `Ctrl+Z` undoes a stroke; `Ctrl+S` attaches the sketch; after a stray click beside the pad its tool letters and `Ctrl+Z` still work |
-| `sketch-tools.spec.ts` | every tool by its key with one undo step per gesture; select / move / recolour / delete; double-click text; the attached PNG checked by an independent decoder (`node:zlib`: CRCs, iTXt before IEND, pixels); reopening gives the same strokes; stylus pressure + palm rejection (CDP); strokes from the margin; background from a file or the node's picture, opacity drag = one undo step, fit, remove; compressed / garbled / chunk-less sketch files open; 2000 strokes stay responsive; a phone-sized window (no sideways scroll, a finger draws) |
+| `sketch-tools.spec.ts` | every tool by its key with one undo step per gesture; select / move / recolour / delete; double-click text; the attached PNG checked by an independent decoder (`node:zlib`: CRCs, iTXt before IEND, pixels); reopening gives the same strokes; stylus pressure + palm rejection (CDP); strokes from the margin; background from a file or the node's picture, opacity drag = one undo step, fit, remove; compressed / garbled / chunk-less sketch files open; 2000 strokes stay responsive (main-thread CPU per pointer event and per undo, not frame times); a phone-sized window (no sideways scroll, a finger draws) |
 
 Panels (spec §7.5) and help (spec §7.7, §7.8):
 

@@ -53,7 +53,7 @@ import { isAssetPath } from '../shared/attachments';
 import { ASSETS_DIR, type CompilePaths, type CompileRecord, type CompileState, type Diagnostic, type ProjectContext } from '../shared/types';
 import { getOwn } from '../shared/util';
 import { validateProject } from '../shared/validate';
-import { Mutex, atomicWrite, copyDir, isTempFile, rmrf } from './fsutil';
+import { Mutex, atomicWrite, copyDir, isTempFile, renameRetrying, rmrf } from './fsutil';
 import { copySeed, type SeedCopyOptions } from './seedCopy';
 import type { Git } from './git';
 import { BUILDS_DIR, COMPILES_DIR, GRAPHS_DIR, LATEST_BUILD, NODES_DIR, StoreError, VG_FILE, assertEntityName, entityFile } from './paths';
@@ -448,7 +448,9 @@ export class CompileManager extends EventEmitter {
       const trash: string[] = [];
       const moveAside = async (from: string, to: string): Promise<boolean> => {
         try {
-          await fsp.rename(from, to);
+          // (Windows: retried while a scanner / indexer holds a file for a moment; a program working in the
+          // folder — a terminal, a dev server — keeps it locked: 409 below)
+          await renameRetrying(from, to);
           return true;
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
@@ -463,7 +465,7 @@ export class CompileManager extends EventEmitter {
           removed.push(paths.root);
         }
       } catch (err) {
-        if (movedBuild) await fsp.rename(buildTrash, buildDir).catch(() => undefined);
+        if (movedBuild) await renameRetrying(buildTrash, buildDir).catch(() => undefined);
         throw err;
       }
       if (movedBuild) removed.push(paths.build);
@@ -783,11 +785,12 @@ export class CompileManager extends EventEmitter {
     try {
       await copyDir(path.join(builds, id), fresh);
       const hadLatest = fs.existsSync(latest);
-      if (hadLatest) await fsp.rename(latest, old);
+      // (Windows: the preview server may be reading a file of build/latest right now — retried)
+      if (hadLatest) await renameRetrying(latest, old);
       try {
-        await fsp.rename(fresh, latest);
+        await renameRetrying(fresh, latest);
       } catch (err) {
-        if (hadLatest) await fsp.rename(old, latest).catch(() => undefined);
+        if (hadLatest) await renameRetrying(old, latest).catch(() => undefined);
         throw err;
       }
     } finally {

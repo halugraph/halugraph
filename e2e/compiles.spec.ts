@@ -142,7 +142,8 @@ test('filters and the folder path', async ({ page, vg, context }) => {
 
   await row.getByRole('button', { name: `Copy folder path of ${ev.compileId}` }).click();
   const copied = await page.evaluate(() => navigator.clipboard.readText());
-  expect(copied.replace(/\\/g, '/')).toBe(`${vg.root}/agents/compiles/${ev.compileId}`);
+  // the server's own separator (the server runs on this machine): backslashes on Windows, / elsewhere
+  expect(copied).toBe(join(vg.root, 'agents', 'compiles', ev.compileId));
 });
 
 /** True when a click at the centre of `button` would really land on it (nothing floats over it). */

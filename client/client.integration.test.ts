@@ -1,7 +1,8 @@
 /**
  * python agent client ↔ REAL vibegraph server (spec §6, §9): a server started in-process on a fresh temp
- * project, driven by the project's own `tools/cmd/vibegraph-client` (python3, over the unix socket) for
- * EVERY client command, asserting the printed JSON and the server-side effects. UI actions go over TCP.
+ * project, driven by the project's own `tools/cmd/vibegraph-client` (python3 over the unix socket; on
+ * Windows `python` over TCP, spec §10) for EVERY client command, asserting the printed JSON and the
+ * server-side effects. UI actions go over TCP. Runs on Linux and on real Windows.
  *
  * Includes a scripted fake agent: the UI requests a compile → `wait` returns the compile event →
  * `compile start` / `progress` → the test writes the build → `compile done` → /preview/latest/ serves it.
@@ -13,8 +14,11 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { startServer, type RunningServer } from '../src/server/server';
+import { forceKill, pythonCommand, removeTree } from '../src/server/testSpawn';
 
-const hasPython = spawnSync('python3', ['--version']).status === 0;
+const WIN = process.platform === 'win32';
+const PYTHON = pythonCommand();
+const hasPython = spawnSync(PYTHON, ['--version']).status === 0;
 
 interface ClientResult {
   code: number | null;
@@ -45,7 +49,7 @@ function client(args: string[], opts: { cwd?: string; stdin?: string; timeoutMs?
   return new Promise((resolve, reject) => {
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
     delete env.VIBEGRAPH_ROOT;
-    const proc = spawn('python3', [path.join(r, 'tools', 'cmd', 'vibegraph-client'), ...args], { cwd: opts.cwd ?? r, env });
+    const proc = spawn(PYTHON, [path.join(r, 'tools', 'cmd', 'vibegraph-client'), ...args], { cwd: opts.cwd ?? r, env, windowsHide: true });
     let stdout = '';
     let stderr = '';
     proc.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));
@@ -53,7 +57,7 @@ function client(args: string[], opts: { cwd?: string; stdin?: string; timeoutMs?
     if (opts.stdin !== undefined) proc.stdin.end(opts.stdin);
     else proc.stdin.end();
     const timer = setTimeout(() => {
-      proc.kill('SIGKILL');
+      forceKill(proc);
       reject(new Error(`client ${args.join(' ')} timed out; stderr: ${stderr}`));
     }, opts.timeoutMs ?? 25_000);
     proc.on('close', (code) => {
@@ -107,14 +111,14 @@ describe.skipIf(!hasPython)('vibegraph-client ↔ real server (every command)', 
     await server?.close();
     if (savedHome === undefined) delete process.env.VIBEGRAPH_HOME;
     else process.env.VIBEGRAPH_HOME = savedHome;
-    await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
+    await Promise.all(tmpDirs.map((d) => removeTree(d)));
   });
 
   // ---- connection & project ---------------------------------------------------
 
-  it('ping over the unix socket, info / project', async () => {
+  it('ping over the agent socket (Windows: TCP), info / project', async () => {
     const ping = await ok(['ping']);
-    expect(ping).toMatchObject({ ok: true, url: server.url, root, via: 'unix' });
+    expect(ping).toMatchObject({ ok: true, url: server.url, root, via: WIN ? 'tcp' : 'unix' });
     const info = await ok(['info']);
     expect(info).toMatchObject({ root, url: server.url, socket: server.socket });
     expect(info.vg.name).toBe('Client Test ✨');
@@ -287,7 +291,7 @@ describe.skipIf(!hasPython)('vibegraph-client ↔ real server (every command)', 
 
   it('a wait killed mid-flight does not lose the event', async () => {
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
-    const proc = spawn('python3', [path.join(root, 'tools', 'cmd', 'vibegraph-client'), 'wait', '--timeout', '30'], { cwd: root, env });
+    const proc = spawn(PYTHON, [path.join(root, 'tools', 'cmd', 'vibegraph-client'), 'wait', '--timeout', '30'], { cwd: root, env, windowsHide: true });
     await waitFor(async () => (await ui('GET', '/api/state')).agent.waiting || undefined);
     proc.kill('SIGKILL');
     await waitFor(async () => !(await ui('GET', '/api/state')).agent.waiting || undefined);

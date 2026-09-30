@@ -21,8 +21,8 @@
 | M1 | Headless core + UI foundation | **done** | shared model library, server (CLI/init/API/agent bridge/compiles/previews), python client, project templates & standard node library (75 types, 8 graphs), UI foundation (workbench shell, store, commands, dialogs, notifications), e2e harness; first wip build `wip/20260928-221128/` |
 | M2 | Web UI | **done** | graph editor (incl. custom per-instance ports: a `+` after the last port of each side, named / described / wired in one step, `custom: true` in resolved graphs — spec §7.3), Inspector, Explorer / Library / Problems / Agent / Preview / Compiles / History / Welcome panels, node type editor, Docs panel + 13 user-guide pages, shortcuts dialog, interactive tutorial (13 steps); TypeScript vite-app template (type-check step); previews on their own origin; `scripts/screenshots.mjs` (visual QA); e2e journeys with real mouse and keyboard. Addendum: seeded compile folders — each compile starts from a copy of the previous app incl. `node_modules` (`seedCopy.ts`, `seededFrom`, compile.md Steps 6–7 update in place) — and deleting compiles (`DELETE /api/compiles/<id>`, Delete compile / Delete old compiles… in the Compiles panel) (spec §5.6) |
 | M3 | Node attachments | **done** | files on node instances (spec §12): **reference** attachments guide the agent (layout sketches, screenshots, mood boards, example sounds), **embedded** ones ship inside the app (a sample for media/audio, a picture for media/image, data, fonts …). Content-addressed `assets/` with streamed, sniffed, size-limited uploads served inert (CSP sandbox); saves commit referenced files only; conservative clean-up; snapshots into `input/assets/`; typed `ctx.attachment()` in vg-runtime 2.1.0. UI: Inspector Attachments section, viewer, record audio / take photo, the sketch pad (PNG + editable strokes in an iTXt chunk, Draw over it…), canvas badges / thumbnails / inline audio / file drops / screenshot paste, Problems actions; the `examples/sketch-to-app` graph; an attachments e2e journey |
-| M4 | Windows support | planned — next | named-pipe/TCP transport, `.cmd` launchers, path/line-ending/atomic-write hardening, docs; verified on real Windows via WSL interop (Windows Node + Git + Python) |
-| M5 | Integrated terminal & agent launcher | planned | terminal panel in the web UI (xterm.js over a WebSocket to a server-side PTY in the project root); "Start agent" launcher: Claude Code, Codex, or manual instructions; Codex compatibility of the agent protocol and project template (spec §11); incl. Windows (ConPTY, `.cmd` CLIs) since M4 comes first |
+| M4 | Windows support | **done** | spec §10: named-pipe agent socket (TCP for the python client), `bin/vibegraph.cmd`, the client as its own sh / python launcher + `vibegraph-client.cmd`, per-shell start commands (cmd.exe / PowerShell / Git Bash, shared with the UI's connect card), Windows signals, port shadowing / excluded ranges, retried writes and bounded removals, case-insensitive containment, exact-spelling lookups, portable names (device names refused everywhere), one real name per served file (8.3 / streams), git portability flags + `.gitattributes`, UNC / WSL polling, symlink fallback, `scripts/repo-hygiene.test.ts`; every suite (vitest, python, the whole Playwright suite) run on real Windows through `scripts/win-test.mjs` |
+| M5 | Integrated terminal & agent launcher | planned — next | terminal panel in the web UI (xterm.js over a WebSocket to a server-side PTY in the project root); "Start agent" launcher: Claude Code, Codex, or manual instructions; Codex compatibility of the agent protocol and project template (spec §11); incl. Windows (ConPTY, `.cmd` CLIs; the §10 rules) from the start |
 | M6 | MCP transport | planned | MCP server over the same agent bridge: stdio shim `tools/cmd/vibegraph-mcp` → unix socket, `.mcp.json` in the project template, tools/resources/prompts mirroring the CLI client (CLI stays) |
 | M7 | Integration | planned | e2e suite incl. scripted fake agent loop (CLI and MCP, launched from the terminal), real-agent smoke tests with Claude Code and Codex, polish |
 | M8 | Review & hardening | planned | multi-lens review (correctness, UX, security, docs), fixes, final docs, final wip |
@@ -58,6 +58,21 @@ npm run typecheck && npm test && npm run test:py && npm run build && npm run tes
 Run timing-sensitive suites (watcher, locks, long polls, WebSocket coalescing) several times in a row and
 once under load (the full `node` project) to catch flakiness.
 
+**On real Windows** (from WSL, spec §10 Verification) — the same suites in a Windows-side checkout with
+Windows Node, Git for Windows and Python; one `--key` (checkout) per engineer or parallel run:
+
+```bash
+node scripts/win-test.mjs --key <k> -- npx tsc --noEmit -p tsconfig.json
+node scripts/win-test.mjs --key <k> --no-sync -- npx tsc --noEmit -p templates/tsconfig.json
+node scripts/win-test.mjs --key <k> --no-sync -- npx vitest run            # ~6 min for both projects
+node scripts/win-test.mjs --key <k> --no-sync -- npm run test:py
+node scripts/win-test.mjs --key <k> --playwright -- npx playwright test --workers=2 --reporter=line --output test-results-<k>   # 11–17 min
+node scripts/win-test.mjs --key <k> --shell bash -- '<command>'           # in Git Bash (what Claude Code uses)
+```
+
+Never run two commands on one key at the same time (the second sync or command file clobbers the first);
+`--no-sync` reuses the last sync. Afterwards check that nothing was left behind (`tasklist`, `%TEMP%\vg-*`).
+
 **Flake hunt** (before a milestone commit): repeat the timing-sensitive vitest suites 5× and the
 timing-sensitive e2e specs with `--repeat-each=3`, then again while the full vitest suite (and a full
 Playwright run) runs concurrently. Fix flakes at the root — CPU-time budgets (`cpuMs`), tracking in-flight
@@ -87,6 +102,7 @@ commands), and the known gaps. Run a build with:
 
 ```bash
 node wip/<ts>/vibegraph/bin/vibegraph.js /path/to/some/project    # no npm install needed
+wip\<ts>\vibegraph\bin\vibegraph.cmd C:\path\to\some\project     # Windows cmd.exe / PowerShell
 ```
 
 ## Lessons learned
@@ -123,6 +139,33 @@ node wip/<ts>/vibegraph/bin/vibegraph.js /path/to/some/project    # no npm insta
 * **Real input finds real bugs.** The journey specs with the real mouse and keyboard (native HTML5 drag,
   handle drags at laptop size) found four canvas bugs the store-driven tests could not see. Drive at least
   one end-to-end path per feature with real input.
+* **M4: test on the real platform, not a simulation of it.** Pure helpers with a `platform` argument let
+  both rule sets run on Linux, but most Windows bugs only showed up on real Windows through
+  `scripts/win-test.mjs`: 8.3 short names serving `.env` from the preview, `Main` finding (and deleting)
+  `main.yml`, vibegraph silently shadowing another program's port, Git Bash rewriting a `/preview/latest`
+  message into a Windows path, Node's kill-on-close job object terminating test servers without cleanup,
+  `fs.cpSync` copying nothing into a non-ASCII folder, `fs.rm`'s `maxRetries` growing exponentially with
+  the folder depth, Windows' sequential ephemeral ports stealing "the next port" in tests. A simulation
+  encodes what you already believe; the real OS tells you what you did not know.
+* **M4: portability is a rule for every platform.** Names Windows cannot store are refused on Linux too
+  (like M2's case-only collisions), line endings are pinned by `.gitattributes`, and the repository itself
+  is checked by `scripts/repo-hygiene.test.ts` — otherwise a project or commit made on Linux breaks the
+  first Windows user.
+* **M4: one source for text a user types.** The server's “Start your agent” line and the UI's connect card
+  quoted paths differently (and wrongly for cmd.exe `%`); both now come from `src/shared/shellCommands.ts`,
+  and a real-shell test runs the generated commands through sh, bash, cmd.exe, PowerShell and Git Bash with
+  hostile folder names.
+* **M4: know which shell the agent really uses.** Claude Code on Windows has a PowerShell tool next to the
+  Bash tool; the procedures are POSIX, so the seeded manual now says which one to use. Check the real
+  agent environment before assuming it.
+* **M4: load is not a bug report, but name it.** Failures under a heavily shared machine (Windows timer
+  granularity, `ERR_NO_BUFFER_SPACE`, a stalled sound server) were each traced to a root cause, then fixed
+  (CPU-based budgets, a fake audio output) or named by the harness when they happen — never retried away.
+* **M4: run the documentation, not only the code.** Two README lines that "obviously work" failed when
+  typed on real Windows: PowerShell's `npm` is a script that Windows' default policy refuses, and an
+  unquoted `%USERPROFILE%` splits at a user name with a space. A second one hid in the generated wip
+  README, and the “no agent” compile warning still printed a POSIX `cd`. Type every documented command in
+  every shell it names, under default settings, before calling the docs done.
 
 ## Definition of done (per feature)
 
@@ -133,3 +176,15 @@ node wip/<ts>/vibegraph/bin/vibegraph.js /path/to/some/project    # no npm insta
 3. `npm run typecheck` clean (repo + `templates/tsconfig.json`).
 4. User docs updated (`docs/user/…`) when user-visible; the area's README / AGENTS / PROCESS updated.
 5. CHANGELOG.md entry.
+6. *(since M4)* Anything that touches processes, files, paths, shells, ports or git also passes on real
+   Windows (`scripts/win-test.mjs`), with named skips and counterparts where a test is platform-specific.
+
+## Documentation review log
+
+The documentation steward's pass at the end of each milestone (spec, architecture, CHANGELOG, root docs),
+verified against the code rather than the engineers' reports.
+
+| milestone | what was checked | findings / changes |
+|---|---|---|
+| M4 | Every Windows claim of the four build and four review reports against the code (`platform.ts`, `staticGuard.ts`, `server.ts` `claimTcp`, `paths.ts` `canonicalRoot` / `safeJoin`, `fsutil.ts` retry policy, `store.ts` `fileAccessProblem` / portable names, `git.ts` `PORTABLE_CONFIG`, `watcher.ts` `windowsPollingReason`, `seedCopy.ts`, the client launchers, `.gitattributes` files, `shellCommands.ts`, `testSpawn.ts`, `win-test.mjs`, `test-py.mjs`, `repo-hygiene.test.ts`); spec-parsed tables re-run (`templates/seed.test.ts`, `client/tests/test_spec.py`); fresh full runs on Linux and real Windows (numbers in spec §10 and CHANGELOG) | Spec §10 rewritten as implemented; *(M4)* notes in §2, §2.1, §3.2 (portable names), §5.1–§5.6, §6.1 (exit 127, Ctrl+Break, UTF-8, TCP), §7.2 / §7.5 / §7.8, §8 (Git Bash), §9, §12 (413 after the drain). Corrected from the reports: the pipe's access rule is pinned as “only the user, SYSTEM and Administrators get more than read” (not an exact SDDL); the start line is the shared per-shell command, not the earlier `pushd` form; compile.md keeps `diff` / `tee` (the old “must not need tee/diff” plan line is gone). Found still open in code (reported, not mine): the “waiting for an agent” notification still prints the POSIX `cd` form on Windows (`http.ts`); `instance.ts` `sameRoot`'s comment says canonicalRoot keeps the typed case; `scripts/win-test.mjs`'s Git Bash example names `tools/cmd/vibegraph-client`, which exists only under `templates/project/` |
+| M4 (adversarial docs check, key `docs-check`) | The Windows claims of spec §5.1 / §5.2 / §6.1 / §8 / §10, the CHANGELOG M4 entry, the README Windows quick start and the docs/user Windows sections, **run on real Windows** through `scripts/win-test.mjs`: `bin\vibegraph.cmd init` + start + `list` + `stop` (twice) in cmd.exe, Windows PowerShell 5.1 (also under the Restricted policy) and PowerShell 7.6, `node bin/vibegraph.js` in Git Bash; `tools\cmd\vibegraph-client.cmd ping` (cmd, PowerShell) and `tools/cmd/vibegraph-client ping` (Git Bash, `-c` and login shell); the startup lines per shell (pipe name = sha1 of the lower-cased root, checked), the init `Start it with:` quoting, `VIBEGRAPH_PYTHON` (a `C:\…` path works in Git Bash), exit 127 from both launchers without python, exit 3 hint quoting, PowerShell 5.1 decoding of the client's UTF-8; every relative link and anchor in 57 markdown files (256 links) | Wrong claims fixed: README's PowerShell `npm install; npm run build` fails under Windows' default policy (`npm.ps1`: *running scripts is disabled*) → `npm.cmd`; README's unquoted `%USERPROFILE%\…` argument breaks for a user name with a space (“too many arguments”, reproduced) → quoted, same in the wip README generator (`scripts/make-wip.mjs`), guarded by the new `scripts/doc-commands.test.ts` (red first, mutation-checked); getting-started said `npm` works in every shell; troubleshooting's script-policy entry now names `npm`, the exit-127 entry gives the Command Prompt form, the “Terminate batch job” entry no longer says the agent uses the `.cmd`; the connect-card table is labelled as what *Copy both* copies (the card shows two steps); agent.md gained the Windows paragraph (Git Bash / Bash tool, the `.cmd` client, the per-call cost, `[Console]::OutputEncoding` — verified); spec §5.1 stop output (`stopping (<signal>)…` only on a signal; `vibegraph stop`'s own lines and exit 1); “Windows 10” added to Not verified (only 11 was run); fresh counts in spec §10 and CHANGELOG. Code: the “waiting for an agent” warning now uses `startAgentCommand` (test first, red on Windows, mutation-checked; spec §5.6 step 6, known gap removed); `sameRoot` comment and the win-test.mjs Git Bash example corrected. Fresh runs: Linux typecheck clean, vitest 6814 passed / 24 skipped (219 files), python 321 (15 skipped), build ok, Playwright 197/197 (`--workers=3`); Windows typecheck clean, vitest 6836 passed / 13 skipped (219 files), python 321 (20 skipped). Not verified by this check: a real console Ctrl+C / Ctrl+Break / window close, the firewall and SmartScreen prompts, the Store stub, OneDrive, Windows 10, a live Claude Code session on Windows (Claude Code is installed on the test machine; not run, since it would act on the user's account). |

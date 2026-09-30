@@ -9,6 +9,7 @@ import { Git } from './git';
 import { INIT_COMMIT_MESSAGE, REQUIRED_GITIGNORE, ensureGitignoreRules, initProject, isProject, oneLine } from './init';
 import { isStoreError } from './paths';
 import { ProjectStore } from './store';
+import { rmrf } from './fsutil';
 
 const tmpDirs: string[] = [];
 async function tmp(prefix = 'vg-init-'): Promise<string> {
@@ -17,7 +18,7 @@ async function tmp(prefix = 'vg-init-'): Promise<string> {
   return dir;
 }
 afterAll(async () => {
-  await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
+  await Promise.all(tmpDirs.map((d) => rmrf(d)));
 });
 
 let env: NodeJS.ProcessEnv;
@@ -302,6 +303,24 @@ describe('initProject', () => {
     expect(committed).toEqual(['.gitignore', '.vg', 'graphs/main.yml', 'tools/cmd/vibegraph-client']);
     expect(git(root, 'status', '--porcelain').trim()).toBe('M old.txt');
     expect(fs.existsSync(path.join(root, 'README.md'))).toBe(true); // created, but ignored by the user's rules
+    expect(git(root, 'ls-tree', 'HEAD', 'tools/cmd/vibegraph-client')).toMatch(/^100755 /);
+  });
+
+  it('the launcher is committed as 100755 where git ignores the executable bit (core.fileMode=false: Windows), in an existing repository too', async () => {
+    const root = await tmp('vg init mode ü-');
+    git(root, 'init', '-q');
+    git(root, 'config', 'core.fileMode', 'false');
+    await fsp.writeFile(path.join(root, 'old.txt'), 'x');
+    git(root, 'add', '-A');
+    git(root, '-c', 'user.name=u', '-c', 'user.email=u@x', 'commit', '-q', '-m', 'existing history');
+    await fsp.writeFile(path.join(root, 'staged.txt'), 's');
+    git(root, 'add', 'staged.txt'); // the user's staged work stays staged
+    const res = await initProject(root, { now: NOW, git: { env }, templateDir: await miniTemplate() });
+    expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(git(root, 'ls-tree', 'HEAD', 'tools/cmd/vibegraph-client')).toMatch(/^100755 /);
+    expect(git(root, 'ls-files', '-s', 'tools/cmd/vibegraph-client')).toMatch(/^100755 /);
+    expect(git(root, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n')).not.toContain('staged.txt');
+    expect(git(root, 'status', '--porcelain').trim()).toBe('A  staged.txt');
   });
 
   it('init in a repository without commits yet keeps the user’s staged files staged', async () => {

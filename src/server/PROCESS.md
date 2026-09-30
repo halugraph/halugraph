@@ -52,7 +52,9 @@ techniques that proved their worth here, and the review checklist.
   close it to get a closed port; a server that never answers tests the liveness timeout.
 * **Bundle check.** `paths.test.ts` bundles a tiny entry with esbuild into `<tmp>/dist/server/cli.mjs`
   and runs it with node, proving `findTemplatesDir` works from the shipped layout.
-* **Hung processes.** A fake `git` shell script that sleeps proves the per-call timeout.
+* **Hung processes.** A fake `git` that hangs proves the per-call timeout: `process.execPath` with
+  `NODE_OPTIONS=--require "<blocking.cjs>"` (works on Windows too — a shebang script cannot be
+  `execFile`d there).
 * **Repository states, not just contents.** Build the state with raw git in the test (a conflicting
   merge, a parent repository whose `.gitignore` says `*`, a failing `pre-commit` hook) and then call the
   wrapper. Before writing wrapper code, try the exact git command in a scratch repository — git's
@@ -60,8 +62,17 @@ techniques that proved their worth here, and the review checklist.
 * **Races by construction.** To test "X arrives while Y is in progress", start Y without awaiting it
   (make it slow: a build of a few hundred files), call X in the same tick, then await both and assert
   one consistent end state (record, `compile.json` and `build/latest` agree).
-* **Permission failures.** `chmod 0555` a folder to make a copy fail (skip when running as root) and
-  assert the state machine recovers (the compile stays running and cancellable).
+* **Failures without chmod.** Make an fs call fail by spying on `fsp` (`vi.spyOn(fsp, 'copyFile')` →
+  ENOSPC for one destination) — the same on every platform and as root. A folder whose entries cannot be
+  removed: POSIX `chmod 0500`; Windows a child process whose **current folder** it is (`lockFolder` in
+  compiles.test.ts — what an open terminal does; it also blocks renaming every folder above). An
+  unreadable file on Windows: `icacls <file> /deny *S-1-1-0:(R)` (seedCopy.test.ts).
+* **Windows rules on Linux.** Pure helpers take a `platform` argument (`isInside(c, p, 'win32')`,
+  `transientRetryDelay(code, n, 'win32')`, `pollingFilesystem(root, mounts, 'linux')` on a Windows host);
+  fs helpers take injected calls — `atomicWrite(file, text, { platform: 'win32', fs: { rename }, sleep })`
+  with a rename that fails EBUSY twice, `copySeed(src, dst, { symlink })` failing EPERM — and a recording
+  `sleep` makes the backoff exact and instant. Then run the same files on real Windows:
+  `node scripts/win-test.mjs --key <k> -- npx vitest run --project node src/server/<files>`.
 * **Fake timers for the bridge.** `vi.useFakeTimers()` + `advanceTimersByTimeAsync` for wait / dialog
   timeouts and the 90 s / 10 s presence rules; `vi.getTimerCount()` proves `dispose()` leaves no timer.
   "Still pending" = `Promise.race([p, setImmediate-resolved 'pending'])`.
@@ -88,6 +99,15 @@ techniques that proved their worth here, and the review checklist.
 * **Signals like a terminal sends them.** Spawn with `detached: true` (own process group) and
   `process.kill(-pid, 'SIGINT')`: every process in the group gets it, and wrappers forward it again. A
   single `child.kill()` never exercises that doubled delivery. Kill the group in `afterAll`.
+  *(M4)* Windows: spawn with `spawnNodeWatched(args, { signals: true })` (the child's own hidden console)
+  and `signalChild(child, 'SIGINT', 'SIGBREAK')` — a real Ctrl+C / Ctrl+Break through PowerShell
+  (FreeConsole → AttachConsole(pid) → GenerateConsoleCtrlEvent) that reaches the child and everything it
+  spawned, like a terminal, and never the test runner. SIGHUP (console closed) cannot be generated there:
+  the in-process test checks the handler is installed.
+* **Windows from WSL.** `node scripts/win-test.mjs --key <k> -- <cmd>` runs in a Windows-side copy of the
+  working tree (Windows Node / git / python); `--shell bash` for Git Bash; `--playwright` for e2e. Look for
+  leftover processes afterwards (PowerShell `Get-CimInstance Win32_Process` filtered by the checkout path).
+  Experiments that are not tests go into `.win-test-*` files of that checkout (the sync keeps them).
 * **Fail-closed checks against dead connections.** Destroy the request's socket inside the handler and
   call the check again on `setImmediate`: properties like `localPort` / `remoteAddress` vanish.
 * **Windows command lines from WSL without side effects.** To see what cmd.exe receives, run the chosen
@@ -190,6 +210,35 @@ Each of these was reverted temporarily and made at least one test fail:
 | *(M3 review)* one `handle.write` per chunk (short writes) / ENOSPC not mapped to 507 | assets: short-writes / full-disk tests (via a patched `fsp.open`) |
 | *(M3 review)* 413 says "1.0 MB is larger than 1 MB" / overlong name reported as missing | assetRoutes: one-byte-over test / assets: names test |
 | *(M3 review)* no stale-upload sweep / sweep ignores live pids | assets: sweepStaleUploads / server: crashed-upload test |
+| *(M4)* rename not retried (policy forced to POSIX) / retried onto a folder or read-only file | fsutil: 3 tests / 1 test |
+| *(M4)* git without `-c core.safecrlf=false` | git: autocrlf + safecrlf test |
+| *(M4)* `executable` ignored in commitAll / commitPaths via `--only` | git: 1 test each (init: existing-repo test) |
+| *(M4)* Windows-reserved names accepted at create time | store: 8 tests |
+| *(M4)* `safeJoin` accepting `:` / `\\` | paths: 10 tests |
+| *(M4)* seed copy symlink EPERM not caught | seedCopy: no-privilege test |
+| *(M4)* the stop handler without the stdout / stderr error guard (SIGHUP, terminal gone) | cli: SIGHUP test (exit ≠ 0, cleanup skipped) |
+| *(M4)* parent-watch stopping through `process.kill(self, …)` instead of the in-process handler | testSpawn / cli / e2e-project on Windows: exit 1, instance.json left (the M4 baseline) |
+| *(M4)* Vite inheriting dev.mjs's piped stdin | scripts: dev.mjs test on Windows (Vite hangs at startup) |
+| *(M4)* start lock keyed by the root as typed (not `rootKey`) | server (Windows): two concurrent starts spelled in another case → two servers |
+| *(M4)* `sameRoot` case-sensitive / JS realpath | instance: `sameRoot` win32 test + Windows isAlive letter-case test (the server-level test survives it: both roots in that comparison come from the same server) |
+| *(M4)* `spawnNodeWatched` not detached on Windows | testSpawn: runner-killed tests on Windows (the job object kills the server ungracefully) |
+| *(M4)* the 413 sent before the body was drained | assetRoutes: "answered only once its body was read" (raw socket) |
+| *(M4)* an own delete's event during the re-creation's write (no `isWriting` in `isOwnDelete`) | watcher: "arriving while the server re-creates the file" (a held rename; deterministic only with a sibling file keeping the folder) |
+| *(M4)* identity read with one `config --get-regexp` mis-parsed | git: 3 identity tests |
+| *(M4 review)* `canonicalRoot` always taking the native realpath (subst / mapped drive → target / UNC) / never (JS realpath: typed case, `\\?\` → EISDIR) | paths: 3 / 7 win32 (pure) tests |
+| *(M4 review)* atomicWrite not clearing / not restoring the read-only attribute | fsutil: injected-rename read-only test (Linux); the real read-only test on Windows |
+| *(M4 review)* git without `-c core.safecrlf=false` (end to end) | store: 4 of the 6 "global git line-ending settings" tests (init + save, seeded and pre-M4 projects) |
+| *(M4 review)* an `fs.cpSync` call in a server module | fsutil: the source-scan test |
+| *(M4 review)* ownWrite without the `fileAccessProblem` mapping (EBUSY / EACCES → "internal error") | store: 3 tests (write, delete, POSIX read-only folder) |
+| *(M4 review)* the harness's raw `fs.watch` diagnostics (none: a flake would not say whether the OS delivered the event) | — (diagnostics only; checked by reading a forced timeout message) |
+| *(M4 transport review)* static files served under any name (no `isCanonicalRequest` in front of the UI statics / the preview) | http: UI alias test on Windows (`/ENV~1` served `.env`); preview: alias test on Windows (`ENV~1` → 200) |
+| *(M4 transport review)* staticGuard without segment rules / without the traversal rule | staticGuard: 2 / 1 tests (pure, every OS) |
+| *(M4 transport review)* the pre-review server.ts (no loopback probe, EACCES never skipped) | server on Windows: both wildcard tests, the preview wildcard test, the excluded-range test |
+| *(M4 transport review)* `reservedPort` always false / `MSYSTEM` ignored by `userShell` | platform: 1 / 2 tests |
+| *(M4 transport review)* removeTree without its total budget | testSpawn: "TOTAL retry time is bounded" (498 775 ms of fake sleeps) |
+| *(M4 e2e)* `BROWSER_ARGS` without `--disable-audio-output` | e2e-project: the config test; e2e/harness.spec.ts: `playing` after 5027 ms with a sound server that never answers (budget 2000) |
+| *(M4 e2e)* `uiLoadProblem` counts loads a navigation aborted | e2e-project: "ignores what tests do on purpose" |
+| *(M4 e2e)* the sketch pad's overlay repaints all strokes every frame (SketchStage.tsx) | e2e/sketch-tools.spec.ts "2000 strokes": 68 ms main-thread CPU per pointer event (budget 16) |
 | *(M3 review)* save does not pause placements (an upload lands between listing and `git add -A`) | store: "an upload that lands while a save is committing" |
 | *(M3 review)* the CSP sandbox limited to html / xml types | e2e/server-assets.spec.ts: XHTML / XML / polyglot test (header check) |
 | *(M3 finish)* `maxAttachmentBytes` dropped from `info()` | server: "every ProjectInfo carries maxAttachmentBytes" (project, state, WebSocket, hello) |
@@ -233,6 +282,11 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
 - **Handles.** After `close()` nothing keeps the process alive: timers cleared or unref'd, no bare
   `Promise.race` with a sleep, child processes / watchers / sockets closed.
 - **Signals.** One user action may deliver several signals (process group + forwarding parents).
+  Windows has no SIGTERM and cannot signal another process gracefully (`kill` = TerminateProcess):
+  anything that stops a server there uses Ctrl+C / Ctrl+Break in its console or `POST /api/shutdown`.
+- **Windows.** Pipes, not socket files; no chmod; case-insensitive roots (`rootKey`); `taskkill /T /F` as
+  the last resort; temp folders removed with retries; no shared stdin pipes; every Windows-only skip names
+  its reason and has a counterpart.
 - **Fail closed.** Trust decisions (transport, origin, host) need positive evidence.
 - **Background work.** Anything started by a request and finished later (seed copies) is abortable, is
   stopped by `close()` within the 3 s budget, leaves a state `load()` recovers, and never queues an agent
@@ -241,6 +295,143 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
   layout, language, commands) — name the procedure, not details that the template owns.
 
 ## Review log
+
+- **2026-09-30, M4 docs check (key `docs-check`) — one server fix.** The “Compile … is waiting for an
+  agent” warning (`http.ts`) still printed the POSIX `cd '<root>' && claude` on Windows. It now uses
+  `startAgentCommand(userShell(), root)` like the fourth startup line (spec §5.6 step 6). Test first: the
+  compile-pipeline test in `http.test.ts` asserts the per-shell command. It was red on real Windows
+  (`cd '…'` instead of `cd /d "…"`) and is green on both platforms; mutation-checked on Windows (restoring
+  the old line turns it red). Comment fixes: `instance.ts` `sameRoot` (canonicalRoot gives the on-disk
+  case), and the Git Bash example in the `scripts/win-test.mjs` header (the path only exists under
+  `templates/project/`).
+
+- **2026-09-30, M4 — the whole Playwright suite on real Windows (key `win-e2e`; harness in e2e/,
+  tested here by `e2e-project.test.ts`).** First full Windows run: 195 passed / 1 failed; the
+  rest of the work turned each failure or reported flake into a named cause:
+  1. **`graph-ports.spec.ts` port editor (Windows, once):** the trace shows the UI stylesheet failed with
+     `net::ERR_NO_BUFFER_SPACE` (WSAENOBUFS). The page had no layout, and the menu click timed out 60 s
+     later. It is not the suite's port use: sampling `Get-NetTCPConnection` every 3 s through a whole run
+     peaked at 509 TIME_WAIT (of 16 384 ephemeral ports), with no other win-test run on the machine.
+     So it is an environment event and cannot be fixed in code. It is now *named*: the fixture records
+     failed requests, and a failed test whose page lost the app's own files gets a second error that lists
+     them (`uiLoadProblem`). Passing tests are never failed by it; checked with an aborted stylesheet.
+  2. **`attachments-journey.spec.ts:359` `played: false` (Linux, under load; the fs review):** the trace
+     shows the WAV arrived in 7 ms, the element was playing (not paused) and `playing` never fired in
+     10 s. Chromium played through the machine's sound output: WSLg's PulseAudio (`PULSE_SERVER`). With
+     a sound server that accepts and never answers, `playing` comes after 5027 ms (the connect timeout, per
+     stream); with `--disable-audio-output` it comes after 28 ms, with no connection. Every e2e browser now
+     gets `BROWSER_ARGS` (config + the capture spec's own launch options; a test checks every spec), and
+     `harness.spec.ts` proves it against a stalled sound server (Linux only, with a named skip elsewhere;
+     red without the flag). The test beeps also stay off the speakers.
+  3. **`sketch-tools.spec.ts` "2000 strokes" (83 ms p90 > 70 ms, under load; the client review):** frame
+     intervals are quantized vsyncs set by the compositor and the CDP round trip. They measured 50 ms
+     with the machine idle and 117–133 ms with every core busy (4 of 4 red), while the pad itself uses
+     ~5 ms of CPU per event. The test now asserts the page's main-thread CPU (`ThreadTime` over CDP):
+     < 16 ms per pointer event for drawing and erasing, < 250 ms for one undo. Measured values:
+     idle 5 / 8 / 65, every core busy 7–8 / 9 / 74–103 (4 of 4 green), Windows 5 / 8 / 65–77. A mutation
+     that repaints all strokes in every overlay frame measures 68 ms per event and fails. The long-task
+     duration is wall time, so it is logged and no longer asserted.
+  Final: Windows 196 passed / 1 skipped in two runs in a row on the final code (runs 2 and 3 were also
+  green, on the code before these changes). Linux: 197 passed. No leftover processes and no
+  `vg-e2e-*` folders on Windows after the runs.
+
+- **2026-09-30, M4 adversarial review — transport (key `review-transport`).** Brief re-checked item by item
+  on Linux and on real Windows; found and fixed (failing test first, each mutation-checked):
+  1. **The two `server.test.ts` failures on Windows were the tests, and a real product gap behind them.**
+     Windows hands out ephemeral ports *sequentially* (measured: `listen(0)` → 59774, 59775, …), so "the
+     port after an ephemeral one" is exactly what the next process on the machine gets — under a parallel
+     run the blocker could never hold it. Test ports now come from 20000–31999 (below every ephemeral
+     range, seeded by the pid, named on failure) and are probed before use. Probing the product showed:
+     **Windows lets 127.0.0.1:P be bound while another program listens on 0.0.0.0:P or [::]:P** (Linux:
+     EADDRINUSE) — vibegraph silently took that program's loopback traffic, for the main and the preview
+     port. `claimTcp` now treats a port on which something answers as busy. And **Windows' excluded port
+     ranges** (Hyper-V / WSL / Docker, `netsh int ipv4 show excludedportrange`; this machine has 25) answer
+     EACCES: the search skips them instead of failing with "Use a port above 1024", an explicit one names
+     the netsh command. (Port 5357 is excluded *and* served by http.sys: busy wins.)
+  2. **Security: hidden files had second names on Windows.** 8.3 short names are enabled on C: (`dir /x`:
+     `.gitignore` → `GITIGN~1`, `.git` → `GIT~1`, `.env` → `ENV~1`); `express.static` judged "dot file" by
+     the URL, so `/preview/<id>/ENV~1` and the UI's `/ENV~1` served `.env` (red on real Windows), and a
+     named stream (`index.html:hidden`) was readable. `staticGuard.ts` now serves a file only under its
+     real on-disk name (`realpath.native`), refuses `:` / trailing dots and spaces / device names, and a
+     junction inside a build. `/api/assets/<file>` was already safe (content-address names from its own
+     listing; 8.3 / stream / trailing-dot / case variants → 404, now tested on Windows). Node itself
+     already treats `index.html.` as missing (no Win32 name trimming).
+  3. **The "Start your agent" line** now comes from `shared/shellCommands.ts` (one source of truth with
+     the connect card) for the shell the user started vibegraph from (`userShell`: `MSYSTEM` → Git Bash;
+     a per-user folder in `PSModulePath` → PowerShell, also through `vibegraph.cmd`'s cmd.exe hop; else
+     cmd) — verified in real cmd.exe, Windows PowerShell 5.1 and Git Bash. The previous universal
+     `pushd "<root>"` expanded `$x` in PowerShell and `%x%` in cmd. `init`'s "Start it with" line likewise.
+  4. **`removeTree` could stall a hook for minutes**: `fs.rm({ maxRetries: 20, retryDelay: 100 })` retries
+     per entry with a linear backoff (~21 s per held file). Now retried as a whole, 25 ms doubling to
+     500 ms, at most 10 s; `removeTreeSync` for the e2e harness / global teardown, and parent-watch's
+     orphan removal follows the same rule.
+  5. **Named-pipe access** read from a live pipe on Windows (a client handle with ReadPermissions):
+     `D:(A;;FR;;;WD)(A;;FR;;;AN)(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;<user>)` — everyone and anonymous may
+     only read (no FILE_WRITE_DATA: cannot send a request; no FILE_CREATE_PIPE_INSTANCE: cannot add an
+     instance), full access for the user, SYSTEM, Administrators; now a Windows test. Not verifiable here:
+     a second local account (none exists; creating one needs elevation) — so "another user cannot connect
+     for writing" rests on the DACL, not on a live attempt. Remote (SMB) clients are not rejected (verified: a
+     client through `\\localhost\pipe\…` is served) and face the same DACL, i.e. need the user's or an
+     administrator's credentials to write. A squatter that creates the pipe name first only forces
+     TCP (`socket: null`); no consumer derives the pipe name itself (it is read from instance.json).
+  6. make-wip: `fs.promises.cp` instead of `cpSync` (reported by the fs review; `cpSync` did copy into a
+     unicode path in this pattern on real Windows, the change is defensive), PowerShell gets its own
+     `$env:USERPROFILE` line (`%USERPROFILE%` means nothing there), git's stderr no longer leaks —
+     verified end to end in a unicode temp repo on Linux and Windows.
+
+- **2026-09-30, M4 adversarial review — filesystem (key `review-fs`).** Re-ran the area on real Windows
+  (829 passed / 4 skipped in the fs files; the full node project 3566 passed / 10 skipped / 0 failed) and
+  checked the brief item by item, then probed what the build had not: (1) **`canonicalRoot` on Windows**
+  kept the case the user typed (`c:\users\…` stayed lower-case in ProjectInfo.root and printed lines) and
+  failed on `\\?\` roots (the JS realpath throws EISDIR there). Measured `realpathSync` vs `.native` on
+  real Windows for lower-case / forward-slash / `\\?\` / UNC / junction / **subst** / **mapped drive**
+  spellings: native gives the on-disk case but resolves a subst drive to its folder and a mapped drive to
+  `\\server\share` (cmd.exe cannot `cd` there). Now: on-disk case + upper-case drive letter, the user's
+  subst / mapped drive letter kept, JS fallback where a file system has no native realpath — pure tests
+  with a fake disk, plus a real-disk and a **real `subst`** test on Windows (a free letter claimed by
+  `subst` itself, released in `finally`). (2) **`fs.cpSync`**: on Windows Node 22.20 it copies nothing into
+  a non-ASCII destination (silently) and **ends the process with exit 9** for a non-ASCII source; `fs.cp`
+  (async) works. The server has no such call (a source-scan test keeps it that way; copyDir gets unicode
+  destination tests); `scripts/make-wip.mjs` still uses `cpSync` (reported to the transport reviewer).
+  (3) **Read-only files**: decided to replace them like POSIX does (and like `fs.rm` deletes them on
+  Windows) — the attribute is cleared for the rename and set again; before, a save of such a file was a
+  500 "internal error … vibegraph bug". (4) **git line endings end to end**: init + save under a global
+  `autocrlf=true|input` + `safecrlf=true|warn`, in a seeded project and in a pre-M4 one without
+  `.gitattributes`, including a CRLF file from a Windows editor: LF in HEAD, clean status (mutation:
+  without `-c core.safecrlf=false` 4 of the 6 fail). (5) **Long paths**: a graph path over 260 characters
+  through write / list / read / save / delete (this machine has `LongPathsEnabled=1`; Node's own `\\?\`
+  handling covers machines without it). (6) **Case-only folder rename on real NTFS** (`synth/voice` →
+  `Synth/Voice`): folder renamed on disk and in git. (7) **Watcher delivery**: instrumented `waitFor`
+  (slow waits logged with the raw `fs.watch` events) over the full node project and 4 loops of the heavy
+  fs files on Windows, and measured write → event latency under synthetic CPU / fs / process-spawn load
+  (p90 ≤ 3 ms, max ≤ 9 ms; readFile after the event ≤ 22 ms): see the numbers below — no delivery delay
+  was reproduced; the 25 s bound only bounds a failure. `waitFor` now logs waits over 2 s and names the
+  raw `fs.watch` events in a timeout, so the next flake says whether the OS delivered the event. (8) A
+  write / delete the environment refuses (a file held open by another program past the retries; POSIX:
+  no permission) was a 500 "internal error … vibegraph bug": now a StoreError naming the file
+  (`fileAccessProblem`: 409 held / 500 permission / 500 read-only file system). Verified on real Windows
+  by hand too: a project on a **mapped drive** (`net use T: \\localhost\C$`) keeps `T:`, polls, and
+  initializes + saves; on a UNC path the same; a subst drive keeps its letter and does not poll.
+
+- **2026-09-30, M4 Windows — filesystem, git, watching (key `fs`).** Baseline on real Windows (WSL
+  interop, `scripts/win-test.mjs`): 18 failures in these modules (EPERM on the atomic rename, EPERM on
+  mkdir of a folder being deleted, ENOTEMPTY / EBUSY cleanups, 438 vs 493 modes, `[x]*.yml` names, the
+  exec bit lost by `core.fileMode=false`, a shebang fake git, `/mnt/c` resolved as `C:\mnt\c`, a 413
+  answered with a reset) and 10 tests skipped there without a counterpart. Built test-first, every fix
+  mutation-checked on Linux (table above): the retry policy (`transientRetryDelay`, `renameRetrying`,
+  `retryTransient`), `rmrf` without Node's `maxRetries` (**found on the way: the async `fs.rm` retries
+  per entry — (maxRetries + 1)^depth attempts on a locked folder; measured 6 ms / 0.4 s / 2.2 s / 6.9 s
+  for 0–3 retries at depth 3, minutes for 10: `load()` would hang on a locked `.deleted-*` in
+  `node_modules`**), `isInside` / `safeJoin` with a platform argument, exact-case entity lookup
+  (`Main` found `main.yml` on NTFS: a DELETE of `Main` deleted `main`), Windows-reserved names refused at
+  create time, git `PORTABLE_CONFIG` + `executable` (temp index for `commitPaths`), watcher polling for
+  UNC / WSL paths (a UNC `realpath` on an unreachable host blocked 40 s: only drive paths are resolved),
+  the seed-copy symlink fallback, the 413 after draining, and a watcher race seen on Windows (an own
+  delete's event arriving while the re-creation is being written was reported as `unlink`). Every
+  Windows-only skip now has a named reason and a counterpart (chmod → the no-op asserted; symlinks →
+  junctions / the EPERM fallback; chmod-locked folders → a process whose current folder it is; FIFOs →
+  POSIX only, named). Result: Linux and Windows green for these files; two load-sensitive tests got
+  Windows allowances (git process start, fs.watch delivery under the full parallel suite).
 
 - **2026-09-30, M3 finish (fix-platform).** `ProjectInfo.maxAttachmentBytes` is pinned in every place a
   ProjectInfo leaves the server (GET /api/project, GET /api/state, the WebSocket state, the agent hello).

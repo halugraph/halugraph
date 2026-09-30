@@ -18,6 +18,7 @@ import { Logo } from '../components/Logo';
 import { Markdown } from '../components/Markdown';
 import { useUi } from '../state/ui';
 import { useStore } from '../state/store';
+import { useTerminalShellPref } from '../state/terminalShell';
 import {
   bootTutorial,
   dismissInvitation,
@@ -601,7 +602,10 @@ function RunningTutorial() {
   const graphs = useStore((s) => s.graphs);
   const selection = useStore((s) => s.selection);
   const server = useStore((s) => s.server);
-  const view = useMemo<StoreView>(() => ({ graphs, selection, server }), [graphs, selection, server]);
+  // the connect step's commands follow the remembered Windows shell (state/terminalShell.ts): a new view
+  // re-renders the card when the user switches it
+  const windowsShell = useTerminalShellPref((s) => s.windows);
+  const view = useMemo<StoreView>(() => ({ graphs, selection, server }), [graphs, selection, server, windowsShell]);
   const steps = tutorialSteps();
   const step = steps[index] ?? null;
   const motion = !useMediaQuery('(prefers-reduced-motion: reduce)', { noSsr: true });

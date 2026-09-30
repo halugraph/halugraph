@@ -198,6 +198,26 @@ describe('builtin commands', () => {
     expect(useUi.getState().toasts.at(-1)!.message).toMatch(/folder “Synth” differs only in letter case from “synth”/);
   });
 
+  it('New graph / New app graph / New node type refuse names Windows cannot store, saying why', async () => {
+    vi.spyOn(workbench, 'openGraph').mockImplementation(() => {});
+    vi.spyOn(workbench, 'openNodeType').mockImplementation(() => {});
+    useStore.setState({ graphs: {}, nodeTypes: {} });
+    let p = runCommand('file.newGraph');
+    await answerNextDialog('Create', 'con');
+    expect(await p).toBe(false);
+    expect(useUi.getState().toasts.at(-1)!.message).toBe('“con” is a reserved device name on Windows — pick another name, so the project also opens there.');
+    p = runCommand('file.newAppGraph');
+    await answerNextDialog('Create', 'apps/visuals.');
+    await p;
+    expect(useUi.getState().toasts.at(-1)).toMatchObject({ level: 'error', message: expect.stringMatching(/“visuals\.” ends with a dot, which Windows drops/) });
+    p = runCommand('file.newNodeType');
+    await answerNextDialog('Create', 'fx/PRN.v2');
+    expect(await p).toBe(false);
+    expect(useUi.getState().toasts.at(-1)!.message).toMatch(/“PRN\.v2” is a reserved device name on Windows/);
+    expect(Object.keys(useStore.getState().graphs)).toEqual([]);
+    expect(Object.keys(useStore.getState().nodeTypes)).toEqual([]);
+  });
+
   it('new node type refuses case-only clashes too', async () => {
     vi.spyOn(workbench, 'openNodeType').mockImplementation(() => {});
     useStore.setState({ nodeTypes: {} });

@@ -114,8 +114,17 @@ class DocTest(unittest.TestCase):
         self.assertEqual(problems, [])
 
     def test_exit_codes_documented(self):
-        for code in ('0', '1', '2', '3', '130'):
+        for code in ('0', '1', '2', '3', '127', '130'):
             self.assertRegex(DOC_TEXT, r'\|\s*`?%s`?\s*\|' % code)
+
+    def test_documents_the_launchers_and_windows(self):
+        section = DOC_TEXT[DOC_TEXT.index('## Python, shells and Windows'):]
+        section = section[:section.index('\n## ', 1)]
+        for needle in ('python3', 'py -3', 'Microsoft Store', 'VIBEGRAPH_PYTHON', 'Git Bash',
+                       'tools\\cmd\\vibegraph-client.cmd', 'PowerShell', 'TCP', 'UTF-8', 'Ctrl+Break', '127',
+                       'Bash tool', 'PowerShell tool', '[Console]::OutputEncoding = [Text.Encoding]::UTF8'):
+            self.assertIn(needle, section)
+        self.assertIn('[Python, shells and Windows](#python-shells-and-windows)', DOC_TEXT)
 
     def test_event_types_documented(self):
         for event in ('compile', 'message', 'answer', 'cancel', 'timeout', 'shutdown'):
@@ -181,7 +190,15 @@ class DocTest(unittest.TestCase):
 
     def test_every_tool_has_a_doc(self):
         for name in os.listdir(os.path.join(TOOLS_DIR, 'cmd')):
-            self.assertTrue(os.path.isfile(os.path.join(TOOLS_DIR, 'doc', name + '.md')), name)
+            tool = name[:-len('.cmd')] if name.endswith('.cmd') else name  # <name>.cmd = its cmd.exe launcher
+            self.assertTrue(os.path.isfile(os.path.join(TOOLS_DIR, 'doc', tool + '.md')), name)
+            self.assertTrue(os.path.isfile(os.path.join(TOOLS_DIR, 'cmd', tool)), name)
+
+    def test_tools_readme_explains_the_windows_launchers(self):
+        with open(TOOLS_README, encoding='utf-8') as f:
+            text = f.read()
+        self.assertIn('tools/cmd/<name>.cmd', text)
+        self.assertIn('Git Bash', text)
 
 
 if __name__ == '__main__':

@@ -2,7 +2,7 @@
  * Really builds the TypeScript vite-app template (process/templates/vite-app) the way
  * process/compile.md tells the agent to: the template is copied into a simulated
  * `agents/compiles/<id>/app` (temp path with spaces and unicode) whose shared toolchain
- * `agents/compiles/node_modules` is a symlink to this repo's node_modules, then
+ * `agents/compiles/node_modules` is a link to this repo's node_modules (a junction on Windows), then
  *   1. type-checked with the documented command (`tsc --noEmit -p .` from the app folder),
  *   2. built with the documented Vite command (`--base ./`, outDir outside the app, emptyOutDir),
  *   3. and the built bundle is run in jsdom: the reference compile of graphs/examples/hello-button.yml
@@ -15,6 +15,12 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { copyDir, linkDir } from './testPlatform';
+
+// These tests run the real toolchain (Git Bash / bash, node, tsc, vite, python) many times per test: 1–3 s a
+// run on a loaded Windows machine, which the default 30 s budget does not cover (seen on real Windows with
+// the whole suite running in parallel). They check behaviour, not speed.
+vi.setConfig({ testTimeout: 180000, hookTimeout: 60000 });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATE = path.join(HERE, 'project', 'process', 'templates', 'vite-app');
@@ -49,9 +55,9 @@ function newCompile(): Compile {
   const project = path.join(tmp, 'my project — 音');
   const compiles = path.join(project, 'agents', 'compiles');
   fs.mkdirSync(compiles, { recursive: true });
-  fs.symlinkSync(REPO_NODE_MODULES, path.join(compiles, 'node_modules'), 'dir');
+  linkDir(REPO_NODE_MODULES, path.join(compiles, 'node_modules'));
   const app = path.join(compiles, ID, 'app');
-  fs.cpSync(TEMPLATE, app, { recursive: true });
+  copyDir(TEMPLATE, app);
   return { project, app, out: path.join(compiles, 'build', ID) };
 }
 

@@ -47,6 +47,11 @@ test('create, rename and delete graphs and node types, then save → files on di
   await expect(rename).toHaveValue('my-app');
   await rename.fill('bad name');
   await expect(explorer(page).getByRole('alert')).toContainText('try “bad-name”');
+  // a name Windows cannot store is refused on every platform (spec §10), saying why
+  await rename.fill('aux');
+  await expect(explorer(page).getByRole('alert')).toContainText('“aux” is a reserved device name on Windows — pick another name');
+  await rename.press('Enter');
+  expect(await graphNames(page)).not.toContain('studio/aux');
   await rename.fill('jam');
   await rename.press('Enter');
   await expect(row(graphs, 'studio/jam')).toBeVisible();

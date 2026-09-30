@@ -15,8 +15,8 @@ Follow this for every `compile` event. The event gives you:
 Below, `<id>` is `compileId`, `<graph>` is `graph`, `<prev>` is `previous`.
 
 The generated app is **TypeScript** (strict), built by Vite. Every command below runs from the
-**project root** in a POSIX shell (bash/zsh; on Windows, Git Bash — which Claude Code uses there —
-provides `mkdir`, `cp`, `diff`, `tee`, `tail`, `grep` and `ls`).
+**project root** in a POSIX shell (bash/zsh; on Windows, Git Bash — Claude Code's Bash tool, not its
+PowerShell tool — provides `mkdir`, `cp`, `diff`, `tee`, `tail`, `grep` and `ls`).
 
 ---
 

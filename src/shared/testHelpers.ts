@@ -260,36 +260,101 @@ export const TRICKY_STRINGS: readonly string[] = [
 /** A per-thread CPU clock in microseconds (Node's `process.threadCpuUsage`), or null. */
 export type ThreadCpuClock = (() => { user: number; system: number }) | null;
 
+let nodeClock: ThreadCpuClock | undefined;
 function nodeThreadCpuClock(): ThreadCpuClock {
-  const proc = (globalThis as { process?: { threadCpuUsage?: () => { user: number; system: number } } }).process;
-  return typeof proc?.threadCpuUsage === 'function' ? () => proc.threadCpuUsage!() : null;
+  if (nodeClock === undefined) {
+    const proc = (globalThis as { process?: { threadCpuUsage?: () => { user: number; system: number } } }).process;
+    nodeClock = typeof proc?.threadCpuUsage === 'function' ? () => proc.threadCpuUsage!() : null;
+  }
+  return nodeClock;
+}
+
+/** Assumed tick when a clock shows no step within the probe (Windows' GetThreadTimes: 15.625 ms). */
+const FALLBACK_TICK_MS = 15.625;
+const ticks = new WeakMap<() => number, number>();
+
+/**
+ * The step of clock `now` in ms: the largest of three intervals between two consecutive changes of its
+ * reading (the probe spins, so a CPU clock advances), at most ~100 ms of wall time. Thread CPU clocks
+ * are coarse: 15–16 ms on Windows, up to 4 ms on Linux (tick-based accounting); performance.now() µs.
+ */
+function clockTickMs(now: () => number): number {
+  const known = ticks.get(now);
+  if (known !== undefined) return known;
+  const deadline = performance.now() + 100;
+  const nextChange = (from: number): number | null => {
+    let v = now();
+    while (v === from) {
+      if (performance.now() > deadline) return null;
+      v = now();
+    }
+    return v;
+  };
+  let tick = 0;
+  let edge = nextChange(now());
+  for (let i = 0; i < 3 && edge !== null; i++) {
+    const next = nextChange(edge);
+    if (next === null) {
+      edge = null;
+      break;
+    }
+    tick = Math.max(tick, next - edge);
+    edge = next;
+  }
+  if (edge === null && tick === 0) tick = FALLBACK_TICK_MS;
+  ticks.set(now, tick);
+  return tick;
 }
 
 /**
- * Milliseconds `fn` takes: one warm-up call (JIT), then the BEST of `runs` calls, measured with this
+ * Milliseconds `fn` takes: one warm-up call (JIT), then the BEST of `runs` measurements, on this
  * thread's CPU clock. Performance budgets use this instead of one wall-clock sample, so time the test
  * spends descheduled on a loaded machine (the whole suite, e2e runs, other engineers' runs) does not
  * count; only a real slowdown of `fn` does. Falls back to `performance.now()` (`clock: 'wall'`) where
  * the runtime has no thread CPU clock (`threadCpu: null` forces that, for tests).
+ *
+ * A measurement repeats `fn` until the clock advanced by at least 10 of its ticks (and ≥ 1 ms) and
+ * reports the time per call: thread CPU clocks step in whole ticks (Windows 15.6 ms), so one short call
+ * read 0 — or one tick, and the best of several runs hid a regression. `fn` may therefore run more than
+ * `runs + 1` times. A call that uses no CPU (it blocks) ends a measurement after 5× that span of wall
+ * time. `resolutionMs` overrides the measured tick (tests with a virtual clock).
  */
 export function cpuMs<T>(
   fn: () => T,
-  opts: { runs?: number; threadCpu?: ThreadCpuClock } = {},
+  opts: { runs?: number; threadCpu?: ThreadCpuClock; resolutionMs?: number } = {},
 ): { ms: number; result: T; clock: 'thread-cpu' | 'wall' } {
   const runs = Math.max(1, opts.runs ?? 5);
   const cpu = opts.threadCpu === undefined ? nodeThreadCpuClock() : opts.threadCpu;
-  const now = cpu
-    ? () => {
-        const u = cpu();
-        return (u.user + u.system) / 1000;
-      }
-    : () => performance.now();
+  const wall = () => performance.now();
+  const now = cpu ? cpuReader(cpu) : wall;
+  const minMs = Math.max(1, 10 * (opts.resolutionMs ?? clockTickMs(now)));
   let result = fn();
   let best = Infinity;
   for (let i = 0; i < runs; i++) {
     const start = now();
-    result = fn();
-    best = Math.min(best, now() - start);
+    const wallStart = wall();
+    let calls = 0;
+    let spent: number;
+    do {
+      result = fn();
+      calls++;
+      spent = now() - start;
+    } while (spent < minMs && wall() - wallStart < 5 * minMs);
+    best = Math.min(best, spent / calls);
   }
   return { ms: best, result, clock: cpu ? 'thread-cpu' : 'wall' };
+}
+
+const readers = new WeakMap<NonNullable<ThreadCpuClock>, () => number>();
+/** One reader function per clock (so its measured tick is cached): the clock in ms. */
+function cpuReader(cpu: NonNullable<ThreadCpuClock>): () => number {
+  let r = readers.get(cpu);
+  if (!r) {
+    r = () => {
+      const u = cpu();
+      return (u.user + u.system) / 1000;
+    };
+    readers.set(cpu, r);
+  }
+  return r;
 }

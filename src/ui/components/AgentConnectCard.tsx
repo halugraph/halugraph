@@ -1,19 +1,23 @@
 /**
  * "How to attach the compiler agent" card (spec §7.5, Agent panel / Welcome / Preview): the terminal
  * commands `cd <root>` + `claude` and the one sentence to say, each with a copy button, plus a link to
- * the agent documentation. The clipboard helpers live in components/CopyButton.tsx.
+ * the agent documentation. *(M4)* On a Windows server a segmented control picks the shell (PowerShell,
+ * Command Prompt, Git Bash — remembered, `state/terminalShell.ts`) and the commands are written and
+ * quoted for it (`src/shared/shellCommands.ts`). The clipboard helpers live in components/CopyButton.tsx.
  */
 import { useId, type ReactNode } from 'react';
-import { Box, Button, IconButton, Tooltip, Typography, type SxProps, type Theme } from '@mui/material';
+import { Box, Button, IconButton, ToggleButton, ToggleButtonGroup, Tooltip, Typography, type SxProps, type Theme } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import ContentCopy from '@mui/icons-material/ContentCopy';
 import MenuBookOutlined from '@mui/icons-material/MenuBookOutlined';
 import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
 import { useStore } from '../state/store';
+import { useTerminalShell } from '../state/terminalShell';
 import { notify } from '../state/ui';
 import { workbench } from '../state/workbench';
 import { monoFont } from '../theme';
-import { CopyButton, copyText, shellQuote } from './CopyButton';
+import { CopyButton, copyText } from './CopyButton';
+import { SHELL_INFO, andThen, cdCommand, type TerminalShell } from '../../shared/shellCommands';
 
 /** The sentence the user tells Claude Code (spec §1). */
 export const AGENT_INSTRUCTION = 'Read AGENTS.md and strictly follow it.';
@@ -21,8 +25,21 @@ export const AGENT_INSTRUCTION = 'Read AGENTS.md and strictly follow it.';
 /** Shown instead of the folder while the project is not loaded yet. */
 const ROOT_PLACEHOLDER = '<your project folder>';
 
-/** One copyable line: a monospace command (with a `$` prompt) or a sentence. */
-function CopyLine({ text, label, prompt, testId }: { text: string; label: string; prompt?: boolean; testId?: string }) {
+/** `cd` to the placeholder, in the shell's own words (never quoted: it is not a real path). */
+function placeholderCd(shell: TerminalShell): string {
+  if (shell === 'cmd') return `cd /d ${ROOT_PLACEHOLDER}`;
+  if (shell === 'powershell') return `Set-Location ${ROOT_PLACEHOLDER}`;
+  return `cd ${ROOT_PLACEHOLDER}`;
+}
+
+/** The accessible name of a shell button: its full name, containing the visible short label ("Command Prompt (cmd)"). */
+function shellLabel(shell: TerminalShell): string {
+  const { name, short } = SHELL_INFO[shell];
+  return name.includes(short) ? name : `${name} (${short})`;
+}
+
+/** One copyable line: a monospace command (with the shell's prompt, e.g. `$`) or a sentence. */
+function CopyLine({ text, label, prompt, testId }: { text: string; label: string; prompt?: string; testId?: string }) {
   return (
     <Box
       data-testid={testId}
@@ -41,7 +58,7 @@ function CopyLine({ text, label, prompt, testId }: { text: string; label: string
     >
       {prompt && (
         <Box component="span" aria-hidden="true" sx={{ fontFamily: monoFont, fontSize: 12, color: 'text.disabled', userSelect: 'none' }}>
-          $
+          {prompt}
         </Box>
       )}
       <Box
@@ -104,7 +121,9 @@ export function AgentConnectCard({ root, variant = 'full', sx }: AgentConnectCar
   const storeRoot = useStore((s) => s.server?.project.root);
   const titleId = useId();
   const folder = root ?? storeRoot;
-  const cd = `cd ${folder ? shellQuote(folder) : ROOT_PLACEHOLDER}`;
+  const { shell, shells, setShell } = useTerminalShell();
+  const cd = folder ? cdCommand(shell, folder) : placeholderCd(shell);
+  const prompt = SHELL_INFO[shell].prompt;
   const full = variant === 'full';
   return (
     <Box
@@ -155,7 +174,7 @@ export function AgentConnectCard({ root, variant = 'full', sx }: AgentConnectCar
           <IconButton
             aria-label="Copy both terminal commands"
             onClick={async () => {
-              const ok = await copyText(`${cd} && claude`);
+              const ok = await copyText(andThen(shell, cd, 'claude'));
               if (ok) notify('Commands copied — paste them into a terminal', 'success');
               else notify('Could not copy — select the text and press Ctrl+C instead.', 'error', { title: 'Clipboard unavailable' });
             }}
@@ -166,12 +185,35 @@ export function AgentConnectCard({ root, variant = 'full', sx }: AgentConnectCar
         </Tooltip>
       </Box>
 
+      {shells.length > 1 && (
+        <ToggleButtonGroup
+          size="small"
+          exclusive
+          value={shell}
+          onChange={(_e, v: TerminalShell | null) => v && setShell(v)}
+          aria-label="Terminal shell"
+          data-testid="agent-connect-shell"
+          sx={{ alignSelf: 'flex-start', '& .MuiToggleButton-root': { py: 0.125, px: 1, fontSize: 11.5, lineHeight: 1.6, textTransform: 'none' } }}
+        >
+          {shells.map((s) => (
+            <ToggleButton key={s} value={s} aria-label={shellLabel(s)}>
+              {SHELL_INFO[s].short}
+            </ToggleButton>
+          ))}
+        </ToggleButtonGroup>
+      )}
+
       <Box component="ol" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>
-        <Step n={1} title="Open a terminal in the project folder">
-          <CopyLine text={cd} label="the cd command" prompt testId="agent-connect-cd" />
+        <Step n={1} title={shell === 'posix' ? 'Open a terminal in the project folder' : `Open ${SHELL_INFO[shell].name} in the project folder`}>
+          <CopyLine text={cd} label="the cd command" prompt={prompt} testId="agent-connect-cd" />
         </Step>
         <Step n={2} title="Start Claude Code">
-          <CopyLine text="claude" label="the claude command" prompt />
+          <CopyLine text="claude" label="the claude command" prompt={prompt} />
+          {shell === 'powershell' && (
+            <Typography variant="caption" component="p" sx={{ color: 'text.secondary', mt: 0.5, lineHeight: 1.4 }}>
+              If PowerShell says running scripts is disabled, use Command Prompt instead.
+            </Typography>
+          )}
         </Step>
         <Step n={3} title="Tell it">
           <CopyLine text={AGENT_INSTRUCTION} label="the instruction" />

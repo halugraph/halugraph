@@ -8,9 +8,9 @@ product content, not scaffolding:
 |---|---|
 | the **compiler agent** (Claude Code) | `AGENTS.md`, `process/*.md`, `nodes/**` (via `graph --resolved`), `process/templates/vite-app/**`, `tools/doc/**` (on demand) |
 | the **artist** | `README.md`, `graphs/**` (in the editor), `agents/compiles/<id>/plan.md` and the generated `app/` |
-| the **vibegraph server** | `_vg` (→ `.vg`), `graphs/`, `nodes/`, `_gitignore` |
+| the **vibegraph server** | `_vg` (→ `.vg`), `graphs/`, `nodes/`, `_gitignore`, `_gitattributes` |
 
-The rest of this folder (`*.test.ts`, `example-assets.ts`, `tsconfig.json`, this README, `AGENTS.md`,
+The rest of this folder (`*.test.ts`, `example-assets.ts`, `testPlatform.ts`, `tsconfig.json`, this README, `AGENTS.md`,
 `PROCESS.md`) is for vibegraph developers and is **never** copied. Tests never go inside `project/` — everything there ends
 up in users' projects.
 
@@ -19,6 +19,8 @@ up in users' projects.
 ```
 _vg                    → .vg          project marker (vibegraph, name, description, main, created)
 _gitignore             → .gitignore   spec §2 list + OS noise
+_gitattributes         → .gitattributes  LF everywhere (also on Windows with core.autocrlf), CRLF for *.cmd,
+                                      assets/ and every binary type never converted (spec §10)
 _claude/settings.json  → .claude/…    pre-approved Claude Code permissions for the compiler agent
 CLAUDE.md                             "@AGENTS.md" + one line, so Claude Code loads the manual
 AGENTS.md                             THE operating manual of the compiler agent (startup, loop, events,
@@ -44,7 +46,10 @@ assets/                               the attachment files of graphs/examples/sk
                                       README.md for the artist (not an asset: no <hash>- name)
 nodes/**                              69 library node types (spec §4) + 6 special types (spec §3.4)
 util/README.md                        explains the server's runtime files
-tools/cmd/vibegraph-client            the python agent client (stdlib only, tests in ../client/tests/)
+tools/cmd/vibegraph-client            the python agent client (stdlib only, tests in ../client/tests/); its first
+                                      lines are its own sh launcher (finds python3 / python / py -3, skips the
+                                      Microsoft Store stub, Git Bash path handling) — keep it LF
+tools/cmd/vibegraph-client.cmd        the same client for cmd.exe / PowerShell (CRLF; py -3, python, python3)
 tools/doc/vibegraph-client.md         its full reference (the agent opens it on demand)
 tools/README.md                       the tools/doc/<name>.md ↔ tools/cmd/<name> convention
 ```
@@ -52,7 +57,7 @@ tools/README.md                       the tools/doc/<name>.md ↔ tools/cmd/<nam
 ## How init treats these files (spec §2)
 
 * **`_` → `.`**: a path segment starting with `_` becomes a leading dot (`_vg` → `.vg`,
-  `_claude/` → `.claude/`). The only such paths are `_vg`, `_gitignore` and `_claude/`. Never name any
+  `_claude/` → `.claude/`). The only such paths are `_vg`, `_gitignore`, `_gitattributes` and `_claude/`. Never name any
   other file or folder with a leading `_` (it would become a dotfile), and never put real dotfiles here.
 * **Placeholders** are substituted only in text files (`.md .yml .yaml .json _vg _gitignore`):
   `{{PROJECT_NAME}}`, `{{PROJECT_DESCRIPTION}}`, `{{VIBEGRAPH_VERSION}}`, `{{CREATED}}`. No other
@@ -64,6 +69,9 @@ tools/README.md                       the tools/doc/<name>.md ↔ tools/cmd/<nam
   Values with **newlines** would break it — init must strip them first.
 * Existing files are never overwritten; `tools/cmd/*` is copied verbatim and made executable (755).
   Dev noise (`node_modules/`, `__pycache__/`, `.DS_Store`) is skipped by the copier.
+* `_gitattributes` gets no placeholder substitution (not a text-template name) and needs none.
+  `tools/cmd/vibegraph-client.cmd` is the only CRLF file (cmd.exe needs it; the repo's own
+  `.gitattributes` keeps it CRLF in every checkout); everything else is LF.
 
 ## The node library
 
@@ -165,6 +173,44 @@ TypeScript 5.9 has the same `bin/tsc` path, should the pin ever have to go back.
 `verbatimModuleSyntax` (types need `import type`), `types: []` (no Node globals leak into browser code)
 and includes `src/` only (`vite.config.ts` has no imports and is not type-checked).
 
+## Windows (M4, spec §10)
+
+The agent's commands must run **verbatim in Git Bash** (what Claude Code uses on Windows) with Windows
+Node, and on Linux / macOS. What that takes, and what checks it:
+
+* **The client**: `tools/cmd/vibegraph-client` is a sh/python polyglot — `#!/bin/sh`, then `"""":` (a no-op
+  for sh, a string for python) and a launcher that probes `$VIBEGRAPH_PYTHON`, `python3`, `python`,
+  `py -3` (the Store stub fails the probe) and re-runs the file with the winner. For a Windows python it
+  converts `$0`, `--root`, `--file` and `$VIBEGRAPH_ROOT` with `cygpath -w` and exports
+  `MSYS_NO_PATHCONV=1` / `MSYS2_ARG_CONV_EXCL=*` (Git Bash would otherwise turn a message such as
+  `"/preview/latest"` into `C:/Program Files/Git/preview/latest`). No python → exit 127 + JSON.
+  `tools/cmd/vibegraph-client.cmd` does the same for cmd.exe / PowerShell (`call` for the probes, so
+  `.bat` shims return). Tests: `client/tests/test_launcher.py` (fake interpreters on every OS; Git Bash,
+  cmd.exe and PowerShell on real Windows); `docs-client.test.ts` runs every documented client command line
+  verbatim through the launcher in the agent's shell (Git Bash on Windows). Claude Code on Windows also has a
+  PowerShell tool, where the procedures' POSIX commands break: AGENTS.md §11 and compile.md send the agent to
+  the Bash tool, and `.claude/settings.json` pre-approves only the client there.
+* **The procedures**: `process/*.md` use only what Git for Windows ships (`cp`, `mkdir -p`, `ls`, `grep`,
+  `diff`, `tee`, `tail`, `cat`) plus `node` one-liners, relative `/`-separated paths, and never an
+  argument that *starts* with `/` for a Windows program (Git Bash rewrites it — `testPlatform.test.ts`
+  shows the trap). `compile-procedure.test.ts` and `vite-app.test.ts` run them through **Git Bash**
+  found via `git --exec-path` (`testPlatform.ts`), never `bash` from the PATH (on Windows that is WSL).
+* **Links and copies in tests**: the shared toolchain is linked with a junction on Windows
+  (`linkDir`; `fs.rmSync` removes the junction, never its target), and directories are copied with
+  `copyDir` — Node 22's `fs.cpSync(…, {recursive: true})` silently copies nothing into a destination with
+  non-ASCII characters on Windows.
+* **The toolchain** (`agents/compiles/package.json`: typescript ^7 with its native platform package
+  `@typescript/typescript-win32-x64`, vite ^8) installs and builds on Windows — checked with a real
+  `npm install` on Windows (M4); the tests link to the repo's own `node_modules`.
+* **Line endings**: `_gitattributes` (tested with real `git check-attr` and an `autocrlf=true` round trip).
+
+Run them on real Windows from WSL (spec §10, `scripts/win-test.mjs`):
+
+```bash
+node scripts/win-test.mjs --key tpl -- npx vitest run --project node templates/
+node scripts/win-test.mjs --key tpl -- "set PYTHONDONTWRITEBYTECODE=1&& python -m unittest discover -s client/tests -p test_*.py"
+```
+
 ## How the vite-app reference compile is tested
 
 The template ships a complete compile of `graphs/examples/hello-button.yml` (`src/graphs/…` +
@@ -238,20 +284,22 @@ project. The python client has its own suite in `client/tests/` (see its README)
 
 | file | covers |
 |---|---|
-| `templates.test.ts` | file tree (no JS left, no doc/help pointing at a `src/….js` file), placeholders, `.vg` (also via the real `parseVgYaml`), `.gitignore` (real `git check-ignore`, incl. `app/dist/` of `npm run build`), settings, node types = the `SPEC_TYPES` mirror (ports, fields, palette), graphs (links symmetric, examples; layout: no two nodes closer than 24 px at their rendered size — 320 px wide, 120 + 24 px per port row tall, so examples open clean), doc consistency guards (events, commands, AGENTS.md size and command table, compile/review/authoring rules, step order, custom ports — `"custom": true` — in AGENTS.md / compile.md / node-authoring.md), the vite-app files (`tsconfig.json`, scripts, reference compile); *(M3)* the attachment hints (`ATTACHMENT_HINTS`, key order, texts), the example's attachments (both roles, key order), attachments in AGENTS.md / review.md / node-authoring.md / the client reference, `.claude/settings.json` keeps `assets/` read-only, binary files skipped by the placeholder checks |
+| `templates.test.ts` | file tree (no JS left, no doc/help pointing at a `src/….js` file), placeholders, `.vg` (also via the real `parseVgYaml`), `.gitignore` (real `git check-ignore`, incl. `app/dist/` of `npm run build`), *(M4)* `.gitattributes` (real `git check-attr`; a commit + checkout with `core.autocrlf=true` gives back every byte: LF text, CRLF `.cmd`, untouched attachments), AGENTS.md §11 Windows, settings, node types = the `SPEC_TYPES` mirror (ports, fields, palette), graphs (links symmetric, examples; layout: no two nodes closer than 24 px at their rendered size — 320 px wide, 120 + 24 px per port row tall, so examples open clean), doc consistency guards (events, commands, AGENTS.md size and command table, compile/review/authoring rules, step order, custom ports — `"custom": true` — in AGENTS.md / compile.md / node-authoring.md), the vite-app files (`tsconfig.json`, scripts, reference compile); *(M3)* the attachment hints (`ATTACHMENT_HINTS`, key order, texts), the example's attachments (both roles, key order), attachments in AGENTS.md / review.md / node-authoring.md / the client reference, `.claude/settings.json` keeps `assets/` read-only, binary files skipped by the placeholder checks |
 | `seed.test.ts` | the final integration check: seeds `project/` like `vibegraph init` into a temp path with spaces and unicode, loads it like the server (names from paths, `assets/` with size, sha256, MIME, PNG size and WAV duration), then with the real `src/shared`: zero YAML diagnostics, `validateProject` = zero errors and only the `ALLOWED` findings (so no `missing-attachment` / `unused-asset`), canonical `serialize(parse(x)) === x`, normalized links, `resolveProjectGraph` for every graph (the example's attachments with their file facts), poly-synth ports = `graphInterface(examples/lib/voice)`, the default roles and canvas drop targets of the seeded hints; plus the spec tables §3.4/§4/§4.3/§6.1/§6.2 parsed from `docs/spec.md` itself and every validator code covered by `process/review.md` |
 | `runtime.test.ts` | `vg-runtime.ts` in Node with stubbed browser APIs: delivery, replay, feedback, lifecycle, errors, subgraphs, services, audio unlocking, async mistakes, `ctx.attachment` / `ctx.attachments` (lookup, case, unicode, unknown names, malformed meta, subgraphs); every export and exported type documented in the README; TSDoc on every export and interface member; no `any` |
 | `runtime-dom.test.ts` | `vg-runtime.ts` in jsdom: `h`/`svg`, mount/containers, start overlay and touch activation, error banner, dispose cleanup, the reference compile, `main.ts`, attachment URLs resolved against the page |
 | `vite-app.test.ts` | the template type-checks with its own `tsconfig.json` and builds with the documented commands; the built bundle runs in jsdom; README examples type-check and are consistent; tsc rejects typical mistakes; `ctx.listen` event types for non-DOM targets |
 | `compile-procedure.test.ts` | runs the shell commands of `process/compile.md` verbatim in a simulated project (copy, diff, reuse, type-check and build from the project root, failure markers and the failure read-out, the tsc/Vite error tables, the §4.4 Web API declaration, the seeded Steps 6–7 on an app seeded by the real `copySeed` incl. the stale sweep of `public/assets/`); *(M3)* a compile of `examples/sketch-to-app` from a snapshot with its real attachment files: the embed is copied with the documented `mkdir`/`cp`, the app type-checks and builds, the build ships the sound under `assets/<nodeId>/` and never the sketch, and in jsdom `ctx.attachment` resolves under `/preview/<id>/` and the bell plays it |
 | `example-assets.ts` / `example-assets.test.ts` | the generator of the example's attachment files; the test: committed files = generator output byte for byte, content-addressed names (`assetFileName`), the PNG decoded independently (zlib + unfilter) equals the rendering, the sketch pad's `readITxt` + `parseSketch` read it without warnings and `serializeSketch` reproduces it, the WAV header/size/level/pitch, seeded DEFLATE round trips, the regeneration command |
-| `docs-client.test.ts` | every literal `tools/cmd/vibegraph-client …` line in the markdown parses with the real python client (skips without python3); the client reference's `validate` example equals what the real validator reports; `ask` documents all three results; no `sleep` loops (use `ping --wait`); previews are described as their own origin (no doc, node type or runtime comment says they share the UI's origin; absolute preview URLs use the preview port `:4748`) |
+| `toolchain-install.test.ts` | *opt-in, needs the network* (`VIBEGRAPH_TEST_NPM_INSTALL=1`): the documented `npm install --prefix agents/compiles` really installs vite + typescript with its native `@typescript/typescript-<platform>-<arch>` package, and the documented copy / tsc / Vite commands build the template app with it — run it on Windows through `scripts/win-test.mjs` when the toolchain pin changes |
+| `testPlatform.ts` / `testPlatform.test.ts` | the cross-platform helpers of these tests (Git Bash via `git --exec-path`, `sh()` that passes the command verbatim, `findPython()` probing like the launchers, junction links, `copyDir`) and the Git Bash argument-conversion trap |
+| `docs-client.test.ts` | every literal `tools/cmd/vibegraph-client …` line in the markdown parses with the real python client (a python found by `findPython()`; skips only without any python 3.8+); the client reference's `validate` example equals what the real validator reports; `ask` documents all three results; no `sleep` loops (use `ping --wait`); previews are described as their own origin (no doc, node type or runtime comment says they share the UI's origin; absolute preview URLs use the preview port `:4748`) |
 
 ```bash
 npx vitest run templates/                    # all of the above, in parallel (the slash keeps src/server/templates.test.ts out)
 npx tsc --noEmit -p templates/tsconfig.json  # typecheck the tests and the vite-app sources (repo options)
 npm run typecheck                            # the root tsconfig AND templates/tsconfig.json (both must be clean)
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s client/tests -p 'test_*.py'   # the client in tools/cmd
+npm run test:py                              # the client in tools/cmd (client/tests; any OS: probes python3 / python / py -3)
 ```
 
 See `AGENTS.md` (rules) and `PROCESS.md` (how to change things) in this folder.

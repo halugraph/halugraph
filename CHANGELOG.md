@@ -2,6 +2,155 @@
 
 ## Unreleased
 
+### M4 — Windows support
+
+vibegraph now runs on Windows (10 and 11; verified on Windows 11) as well as Linux: the server, the CLI, the web UI, the agent client,
+the project template and the compile procedure, with Claude Code working in Git Bash. Everything was built
+test-first and verified on **real Windows** (Windows Node 22.20, Git for Windows 2.44, Python 3.11) through
+WSL interop with the new `scripts/win-test.mjs`. Spec §10 describes it as implemented; the contract changes
+are marked *(M4)* throughout `docs/spec.md`. Test status at the end of M4 (fresh runs):
+
+| | Linux | Windows |
+|---|---|---|
+| typecheck (repo + templates) | clean | clean |
+| vitest (node + ui) | 6814 passed, 24 skipped (219 files) | 6836 passed, 13 skipped (219 files) |
+| python client tests | 321 run, 15 skipped | 321 run, 20 skipped |
+| Playwright | 197 passed | 196 passed, 1 skipped (a Linux-only sound-server check; an earlier run of the day) |
+
+Every skip names its platform reason and has a counterpart test on the other platform.
+
+**Transport, process and launchers (`src/server`, `bin/`)**
+- The agent socket on Windows is the named pipe `\\.\pipe\vibegraph-<hash>` (the root lower-cased first, so
+  every spelling of a folder is one pipe and one start lock); a taken pipe name → TCP only. Its access rules
+  (others may only read, which cannot send a request) are pinned by a Windows test. The python client uses
+  TCP on Windows.
+- `ProjectInfo.platform` (the server's `process.platform`) in `GET /api/project`, the state, the WebSocket
+  state and the `hello` answer.
+- Ctrl+C, Ctrl+Break and closing the console window stop the server gracefully on Windows; a stop after
+  the terminal is gone no longer crashes on EPIPE (also on POSIX). `vibegraph stop`, `scripts/dev.mjs` and
+  the test harnesses stop servers with `POST /api/shutdown` there.
+- `bin/vibegraph.cmd` for cmd.exe / PowerShell (also in wip builds, whose README has Windows lines); the
+  server bundle built on Linux runs on Windows Node.
+- The “Start your agent” line is written for the shell vibegraph was started from, with the same functions
+  as the UI's connect card (`src/shared/shellCommands.ts`): `cd /d "…" && claude` in cmd.exe,
+  `Set-Location -LiteralPath '…'; claude` in PowerShell, `cd '/c/…' && claude` in Git Bash, each naming
+  its shell. `vibegraph init`'s `Start it with:` line quotes the root for that shell too, and so does the
+  “Compile … is waiting for an agent” warning (it printed the POSIX `cd '…' && claude` on Windows).
+- Ports on Windows: vibegraph no longer takes over another program's port (Windows lets a program bind
+  127.0.0.1:P while another listens on 0.0.0.0:P — now a port where something answers counts as busy), and
+  ports in Windows' excluded ranges (Hyper-V / WSL / Docker) are skipped, or explained with the `netsh`
+  command when given explicitly.
+- `--open`: `$BROWSER` lists use `;` on Windows and may quote a path with spaces; `%` in the URL can no
+  longer expand as a cmd.exe variable.
+- `scripts/dev.mjs` works on Windows (Vite no longer hangs on a shared piped stdin).
+
+**Filesystem, git and watching (`src/server`)**
+- Saves retry while antivirus, the indexer, an editor or a sync client holds a file for a moment (≈ 2.8 s
+  at most). A file still held → 409 “another program is holding the file” with a hint instead of a 500
+  “internal error” (POSIX permission problems and read-only file systems → 500 with a hint).
+- A graph file with the read-only attribute is saved on Windows as on Linux / macOS, and stays read-only.
+- Folder removals retry as a whole with a bound (Node's own `fs.rm` retries grow exponentially with the
+  folder depth: a locked folder could have hung the server's start-up clean-up).
+- chmod is a no-op on Windows; `tools/cmd/*` is committed as executable (100755) even from Windows.
+- Path checks are case-insensitive on Windows and understand both separators, drive letters, UNC paths and
+  `\\?\`; `:`, `\` and (on Windows) trailing dots / spaces never reach the disk.
+- Graphs and node types are found by their exact spelling: deleting `Main` can no longer delete `main` on
+  a case-insensitive disk (seen on Windows; macOS had the same exposure).
+- The project root is shown with its on-disk letter case and an upper-case drive letter on Windows; subst
+  and mapped network drives keep their letter.
+- **Names Windows cannot store** (`con`, `aux`, `nul`, `com1`, `lpt1`, … also `aux.v2`, or a name ending in
+  a dot) are refused when a graph or node type is created or renamed — 400 from the server, a clear message
+  in every UI dialog — on every platform, so a project made on Linux / macOS always opens on Windows.
+  Existing files keep working.
+- git: saves no longer fail under `core.autocrlf=true` + `core.safecrlf=true` (also on Linux); long paths
+  (> 260 characters) work with Git for Windows; unicode names are never quoted.
+- New projects get a `.gitattributes`: LF everywhere, CRLF for batch files, attachments and media binary.
+- The watcher polls automatically for projects on network shares, mapped drives and WSL paths opened from
+  Windows. Fixed: an own delete + re-create could be reported as an external delete.
+- Seeded compile folders work without the Windows symlink privilege (links become copies / junctions); a
+  compile folder a program is working in gives “could not be deleted … close it and try again”.
+- A refused upload's 413 now reaches the client on Windows (it was a connection reset): the rest of the
+  body is drained first.
+
+**Security**
+- Static files are served under their one real name: on Windows `/preview/<id>/ENV~1` returned `.env`
+  (8.3 short names) and named streams (`index.html:hidden`) were readable. The preview listener and the UI
+  now refuse short names, streams, trailing dots, device names and junctions (`staticGuard.ts`);
+  `/api/assets` was already safe and is now tested for every alias.
+
+**Agent client and project template (`templates/project`)**
+- `tools/cmd/vibegraph-client` launches itself: its first lines find a working python 3.8+ (`$VIBEGRAPH_PYTHON`,
+  python3, python, `py -3`; the Microsoft Store stub is skipped; exit 127 with a hint when there is none),
+  and in Git Bash it converts paths and keeps message text literal (Git Bash rewrote `"/preview/latest"`
+  into `C:/Program Files/Git/preview/latest`). `tools\cmd\vibegraph-client.cmd` covers cmd.exe / PowerShell.
+  Every documented command is unchanged.
+- On Windows the client talks TCP, writes UTF-8 on any console code page, ends a blocking `wait` at once
+  on Ctrl+C / Ctrl+Break (130) and detects a stale instance.json without killing anything.
+- AGENTS.md §11 (Windows) and compile.md send the agent to Claude Code's **Bash tool** (Git Bash): its
+  PowerShell tool breaks `cp a b dir/`, `diff`, `grep` and `node -e` quoting. `.claude/settings.json`
+  pre-approves `python tools/cmd/vibegraph-client *` and the client in the PowerShell tool.
+- The compile procedure runs verbatim in Git Bash with Windows Node (tested on real Windows, including a
+  real `npm install` of the agent toolchain); a test guards against `/`-leading arguments MSYS would
+  rewrite. The two documented TS7016 fixes are now tested.
+
+**Web UI (`src/ui`)**
+- The Agent connect card, Welcome, Preview and the tutorial's connect step write the terminal commands for
+  the server's computer; on Windows you pick PowerShell (default), Command Prompt or Git Bash, remembered in
+  the browser, with quoting that survives spaces, `&`, `%`, apostrophes, typographic quotes, `$` and
+  non-Latin letters (checked in the real shells).
+- Compiles → Copy folder path uses backslashes on Windows.
+- The Windows shell buttons' accessible names contain their visible labels (“Command Prompt (cmd)”).
+
+**Repository and tests**
+- `.gitattributes` for the repo (LF everywhere, CRLF for `*.cmd` / `*.bat` in any letter case, binary
+  media), and `scripts/repo-hygiene.test.ts`: no case-only path or module collisions (the UI's
+  `NodeReference.tsx` next to `nodeReference.ts` broke `tsc` on Windows — the model is now
+  `nodeReferenceModel.ts`), no Windows-illegal or device names, paths under 200 characters, line endings as
+  declared.
+- `scripts/win-test.mjs` (run any command on real Windows from WSL, one checkout per key) and
+  `scripts/test-py.mjs` (`npm run test:py` with a probed python, also on Windows).
+- The test and e2e harnesses work on Windows: detached watched servers (Node's kill-on-close job object),
+  real console Ctrl+C / Ctrl+Break, `taskkill`, bounded temp-folder removal, test ports below the ephemeral
+  range.
+- e2e browsers use a fake sound output (`--disable-audio-output`; a stalled PulseAudio delayed `playing`
+  by 5 s); the 2000-stroke sketch test measures main-thread CPU instead of frame times; a failed test
+  whose page lost the app's own files names them; `cpuMs` measures correctly on Windows' 15.6 ms thread
+  clock.
+
+**Documentation**
+- README: a Windows quick start for Command Prompt and PowerShell (`npm.cmd` there, because Windows'
+  default setting refuses PowerShell's `npm` script; the profile folder quoted, so a user name with a space
+  works).
+- User guide: a Windows section in Getting started (install Node, Git for Windows, Python and Claude Code;
+  start vibegraph from PowerShell, Command Prompt or Git Bash with the real startup lines; connect Claude
+  Code with the connect card's shell buttons) and Windows troubleshooting (script policy, `python3` opening
+  the Microsoft Store, WSL's `bash` vs Git Bash, the agent in PowerShell, files held by antivirus or sync
+  clients, OneDrive folders, long paths, firewall / SmartScreen, reserved ports, names Windows refuses,
+  “Terminate batch job”, exit 127 / `VIBEGRAPH_PYTHON`); the agent page covers Git Bash, the `.cmd` client
+  and UTF-8 in Windows PowerShell 5.1. The FAQ no longer sends Windows users to WSL.
+- `src/ui/panels/docs/windows.test.ts` keeps the quoted start lines, connect-card commands and Windows
+  messages identical to the product's; `scripts/doc-commands.test.ts` requires every documented
+  `%USERPROFILE%` / `$env:USERPROFILE` argument to be quoted (docs and the wip README generator).
+
+**Known gaps carried into M5+**
+- macOS is still untested, and Windows 10 was never run (only Windows 11). No live Claude Code session was run on Windows (the permission rules and the
+  procedures were checked by running the documented commands in Git Bash and PowerShell).
+- Under heavy parallel load on Windows, `fs.watch` events can reach vibegraph seconds late (the watcher
+  tests allow 25 s there), and in one full run a watcher wait timed out although the raw events had
+  arrived; lost events (a ReadDirectoryChangesW overflow) are not detected — `--poll` is the workaround.
+- A network share owned by another Windows user may be refused by git (“dubious ownership”): add it to
+  git's `safe.directory`. Not verified: `LongPathsEnabled=0` machines with a project root over 260
+  characters, a second Windows user against the pipe, the real Microsoft Store stub, an interactive
+  mintty Ctrl+C, a folder case-rename while Explorer holds the old folder.
+- One client call through Git Bash costs 0.6–1 s on Windows (MSYS spawn + interpreter probe; setting
+  `VIBEGRAPH_PYTHON` saves ~0.4 s). cmd.exe asks “Terminate batch job (Y/N)?” after Ctrl+C in the `.cmd`
+  launchers (inherent to batch files).
+- On POSIX the preview listener still follows symlinks inside a build folder (unchanged; whatever writes
+  the build already runs code on the machine). Remote (SMB) clients are not rejected by the pipe (they face
+  the same access rules).
+- `net::ERR_NO_BUFFER_SPACE` (a starved Windows machine) failed one e2e test in five full Windows runs; the
+  fixture now names such environment failures.
+
 ### M3 — node attachments
 
 Any node can now carry files. **Reference** attachments show the agent what the artist means (a layout

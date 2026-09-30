@@ -10,8 +10,8 @@ import tempfile
 import time
 import unittest
 
-from vgclient_support import (SCRIPT, FakeServer, Reply, TempProject, clean_env, decode, load_client,
-                              parse_json, run_script)
+from vgclient_support import (HAS_UNIX_SOCKETS, IS_WINDOWS, SCRIPT, FakeServer, Reply, TempProject, clean_env, decode,
+                              load_client, parse_json, run_script)
 
 vg = load_client()
 
@@ -73,7 +73,11 @@ class ExitCodeTest(unittest.TestCase):
             self.assertEqual(res.returncode, 3)
             payload = parse_json(res.stderr)
             self.assertIn('vibegraph is not running for ' + p.root, payload['hint'])
-            self.assertIn("Ask the user to start it: vibegraph '%s'" % p.root, payload['hint'])
+            self.assertIn('Ask the user to start it: vibegraph %s' % vg.shell_quote(p.root), payload['hint'])
+            if not IS_WINDOWS:
+                self.assertIn("Ask the user to start it: vibegraph '%s'" % p.root, payload['hint'])
+            else:  # cmd.exe, PowerShell and Git Bash all read "…"
+                self.assertIn('Ask the user to start it: vibegraph "%s"' % p.root, payload['hint'])
 
     def test_server_error_exit_2(self):
         with TempProject(tcp=True) as p:
@@ -97,10 +101,14 @@ class ExitCodeTest(unittest.TestCase):
 
 
 class ProjectCopyTest(unittest.TestCase):
-    """The script copied into <project>/tools/cmd finds its project from any cwd (as in real projects)."""
+    """The script copied into <project>/tools/cmd finds its project from any cwd (as in real projects), over
+    the unix socket — or TCP on Windows, where the client never uses unix sockets (spec §10)."""
+
+    VIA = 'unix' if HAS_UNIX_SOCKETS else 'tcp'
 
     def setUp(self):
-        self.p = TempProject(name='my art project ✨', unix=True)
+        self.p = TempProject(name='my art project ✨', **{self.VIA: True})
+        self.server = self.p.unix or self.p.tcp
         self.addCleanup(self.p.cleanup)
         cmd_dir = os.path.join(self.p.root, 'tools', 'cmd')
         os.makedirs(cmd_dir)
@@ -112,22 +120,24 @@ class ProjectCopyTest(unittest.TestCase):
     def test_runs_from_unrelated_cwd_over_unix_socket(self):
         res = run_script(['notify', 'Build ready 🎉', '--level', 'success'], cwd=self.outside, script=self.script)
         self.assertEqual(res.returncode, 0, res.stderr)
-        req = self.p.unix.last
+        req = self.server.last
         self.assertEqual(req.path, '/api/agent/notify')
         self.assertEqual(req.json, {'message': 'Build ready 🎉', 'level': 'success'})
         self.assertEqual(req.headers['x-vibegraph-client'], 'agent')
 
+    @unittest.skipIf(IS_WINDOWS, 'Windows cannot exec a script by its shebang; test_launcher.py runs it through Git '
+                                 'Bash and cmd.exe instead')
     def test_direct_execution_via_shebang(self):
         res = run_script(['ping'], cwd=self.outside, script=self.script, direct=True)
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(parse_json(res.stdout)['via'], 'unix')
+        self.assertEqual(parse_json(res.stdout)['via'], self.VIA)
 
     def test_env_root_overrides_script_location(self):
         with TempProject(tcp=True) as other:
             res = run_script(['events'], cwd=self.outside, script=self.script, env_extra={'VIBEGRAPH_ROOT': other.root})
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(len(other.tcp.requests), 1)
-            self.assertEqual(self.p.unix.requests, [])
+            self.assertEqual(self.server.requests, [])
 
 
 class UnicodeAndIoTest(unittest.TestCase):
@@ -156,7 +166,7 @@ class UnicodeAndIoTest(unittest.TestCase):
     def test_dialog_file_from_disk_and_stdin(self):
         md = os.path.join(self.p.base, 'notes dir', 'plan ü.md')
         os.makedirs(os.path.dirname(md))
-        with open(md, 'w', encoding='utf-8') as f:
+        with open(md, 'w', encoding='utf-8', newline='') as f:  # LF on Windows too
             f.write('# Plan ✨\n\n- step\n')
         res = run_script(['--root', self.p.root, 'dialog', '--title', 'Plan', '--file', md, '--no-wait'])
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -241,15 +251,27 @@ class NoBytecodeTest(unittest.TestCase):
 
 
 class SigintTest(unittest.TestCase):
+    @unittest.skipIf(IS_WINDOWS, 'POSIX SIGINT; the Windows counterpart sends Ctrl+Break (test below)')
     def test_sigint_during_wait_exits_130_quietly(self):
+        self.interrupt_during_wait(lambda proc: proc.send_signal(signal.SIGINT), {})
+
+    @unittest.skipUnless(IS_WINDOWS, 'Ctrl+Break to a process group exists only on Windows; POSIX: SIGINT above')
+    def test_ctrl_break_during_wait_exits_130_quietly(self):
+        # Ctrl+C cannot be sent to another console process group; Ctrl+Break can, and the client treats both
+        # alike. The wait is blocked in recv(): this also proves the request thread keeps it interruptible.
+        self.interrupt_during_wait(lambda proc: proc.send_signal(signal.CTRL_BREAK_EVENT),
+                                   {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP})
+
+    def interrupt_during_wait(self, interrupt, popen_kwargs):
         with TempProject(tcp=True) as p:
             p.tcp.script('POST', '/api/agent/wait', Reply(delay=15, body={'type': 'timeout'}))
             proc = subprocess.Popen([sys.executable, SCRIPT, '--root', p.root, 'wait', '--timeout', '10'],
-                                    env=clean_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                    env=clean_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_kwargs)
+            started = time.time()
             try:
                 p.tcp.wait_for_requests(1, timeout=10)
                 time.sleep(0.05)
-                proc.send_signal(signal.SIGINT)
+                interrupt(proc)
                 out, err = proc.communicate(timeout=10)
             finally:
                 if proc.poll() is None:
@@ -259,16 +281,24 @@ class SigintTest(unittest.TestCase):
             self.assertEqual(out, b'')
             self.assertNotIn(b'Traceback', err)
             self.assertEqual(err, b'')
+            self.assertLess(time.time() - started, 9, 'answered the interrupt, not the 15 s reply')
 
 
 class ScriptFileTest(unittest.TestCase):
+    @unittest.skipIf(IS_WINDOWS, 'Windows has no exec bit (chmod is a no-op); counterpart: test_git_bash_sees_it_as_executable')
     def test_template_script_is_executable(self):
         mode = os.stat(SCRIPT).st_mode
         self.assertTrue(mode & stat.S_IXUSR, 'chmod +x templates/project/tools/cmd/vibegraph-client')
 
-    def test_shebang(self):
+    def test_git_bash_sees_it_as_executable(self):
+        # Git Bash (MSYS) treats a file as executable when it starts with "#!" — the Windows counterpart
         with open(SCRIPT, 'rb') as f:
-            self.assertEqual(f.readline(), b'#!/usr/bin/env python3\n')
+            self.assertEqual(f.read(2), b'#!')
+
+    def test_shebang(self):
+        # a POSIX-sh launcher (test_launcher.py): it picks a working python, also where python3 is a Store stub
+        with open(SCRIPT, 'rb') as f:
+            self.assertEqual(f.readline(), b'#!/bin/sh\n')
 
 
 if __name__ == '__main__':

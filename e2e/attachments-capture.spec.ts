@@ -8,9 +8,10 @@ import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { parseGraphYaml } from '../src/shared';
 import { expect, test } from './fixtures';
+import { BROWSER_ARGS } from './project';
 
 test.use({
-  launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] },
+  launchOptions: { args: [...BROWSER_ARGS, '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] },
   permissions: ['microphone', 'camera'],
 });
 

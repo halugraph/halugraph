@@ -20,7 +20,7 @@ property testing, review checklist) next.
 |---|---|
 | `types.ts` | the data model contract (GraphDoc, GraphNode, Port, NodeTypeDef, Diagnostic, …) |
 | `api.ts` | HTTP / WebSocket contract (request/response types) |
-| `names.ts` | name rules: graph / node-type names, node ids, id suggestions, categories |
+| `names.ts` | name rules: graph / node-type names, node ids, id suggestions, categories; *(M4)* names Windows cannot store (`WINDOWS_RESERVED_NAMES`, `nonPortableNameProblem`) |
 | `links.ts` | link strings `node.port` / `node.#index`: parse, format, resolve |
 | `coerce.ts` | JSON boundary: untrusted JSON-like data → model types (same rules as the YAML reader) |
 | `yaml.ts` | parse / serialize graphs, node types, `.vg` — never throws, reports diagnostics |
@@ -38,6 +38,7 @@ property testing, review checklist) next.
 | `validate.ts` | validator → `Diagnostic[]` |
 | `resolve.ts` | resolved graphs for the agent |
 | `util.ts` | `deepEqual`, own-property lookup, deterministic string compare |
+| `shellCommands.ts` | *(M4)* terminal commands for the user's shell, spec §10: `osFamilyOf`, `shellsFor` / `WINDOWS_SHELLS` / `SHELL_INFO`, quoting per shell (`quotePosix`, `quoteCmd`, `quotePowerShell`, `toGitBashPath`), `cdCommand` / `andThen` / `startAgentCommand`, `joinNativePath` — one source for the UI's connect card and the server's "Start your agent" line (see below) |
 | `testHelpers.ts` | test-only: seeded PRNG, fixture builders, invariant checker, `cpuMs` for performance budgets (not exported) |
 
 ## Names (`names.ts`)
@@ -50,6 +51,33 @@ property testing, review checklist) next.
 * `suggestNodeId("ui/slider", ["slider1"])` → `slider2` (last segment, sanitized, smallest free number).
 * `entityNameFromRelPath("synth\\voice.yml")` → `synth/voice`; other extensions → `null`.
 * `defaultCategory("ui/x")` → `UI`, `"audio/x"` → `Audio`, `"my-stuff/x"` → `My Stuff`, root → `Core`.
+* *(M4)* `nonPortableNameProblem(name)` → why Windows cannot store a (valid) name, or null: a segment that
+  is a reserved device name — `WINDOWS_RESERVED_NAMES` = `con prn aux nul com0–9 lpt0–9`, any case, also
+  before an extension (`Aux.v2`, `synth/nul`) — or that ends with a dot (`"drums." ends with a dot, which
+  Windows drops`). The server's store refuses such **new** names with 400 (re-exported by
+  `src/server/paths.ts`), the UI wraps it as `portableNameProblem` (`src/ui/state/names.ts`) — one rule,
+  on every platform, so a project made on Linux / macOS also opens on Windows.
+
+## Shell commands (`shellCommands.ts`, M4)
+
+The commands a **user** types into a terminal, for the OS the vibegraph *server* runs on (the agent runs
+there, not necessarily where the browser is):
+
+| shell | `cdCommand(shell, root)` | `startAgentCommand` joins with |
+|---|---|---|
+| `posix` (Linux / macOS) | `cd '<root>'` (plain when safe; `'` → `'\''`) | `&&` |
+| `gitbash` | `cd '/c/Users/…'` (`toGitBashPath`; `\\nas\share` → `//nas/share`) | `&&` |
+| `cmd` | `cd /d "<root>"` (`pushd` for a UNC folder); each `%` outside the quotes as `"^%"` | `&&` |
+| `powershell` | `Set-Location -LiteralPath '<root>'`; `'` and ‘ ’ ‚ ‛ doubled | `;` (5.1 has no `&&`) |
+
+`osFamilyOf(project, browserPlatform)` picks the family: `ProjectInfo.platform` when the server sends it,
+else a drive / UNC root means Windows, else the browser's platform string, else POSIX. Consumers:
+`src/ui/components/AgentConnectCard.tsx` and the tutorial's connect step (with the remembered choice of
+`src/ui/state/terminalShell.ts`), and `src/server/platform.ts` (`agentStartLine`, `userShellQuote` for the
+shell vibegraph was started from). Quoting is covered per shell by `shellCommands.test.ts` on every OS
+and through the real shells by `src/ui/components/shellCommands.real.test.ts` (sh / bash on Linux; cmd,
+Windows PowerShell and Git Bash on Windows). Commands for the **agent** stay POSIX (Claude Code's Bash
+tool is Git Bash on Windows).
 
 ## Links (`links.ts`)
 

@@ -2,7 +2,7 @@
 import os
 import unittest
 
-from vgclient_support import Reply, TempProject, load_client, parse_json, run_inproc
+from vgclient_support import Reply, TempProject, load_client, parse_json, requires_unix, run_inproc
 
 vg = load_client()
 
@@ -183,7 +183,7 @@ class DialogTest(CommandTestCase):
         path = os.path.join(self.p.base, 'plan dir', 'plän.md')
         os.makedirs(os.path.dirname(path))
         text = '# Plän 🎛\n\n| a | b |\n|---|---|\n| 1 | 2 |\n'
-        with open(path, 'w', encoding='utf-8') as f:
+        with open(path, 'w', encoding='utf-8', newline='') as f:  # LF on Windows too
             f.write(text)
         _, req = self.call('dialog', '--title', 'Plan', '--file', path)
         self.assertEqual(req.json['markdown'], text)
@@ -389,6 +389,7 @@ class ReadCommandsTest(CommandTestCase):
         self.assertEqual(out['root'], self.p.root)
         self.assertEqual(out['via'], 'tcp')
 
+    @requires_unix
     def test_ping_over_unix_reports_via(self):
         with TempProject(unix=True) as p:
             code, out, err = run_inproc(['--root', p.root, 'ping'])

@@ -377,6 +377,7 @@ describe('template file tree (spec §2)', () => {
   const required = [
     '_vg',
     '_gitignore',
+    '_gitattributes',
     'AGENTS.md',
     'CLAUDE.md',
     'README.md',
@@ -444,7 +445,7 @@ describe('template file tree (spec §2)', () => {
 
   it('text files are UTF-8 without tabs in YAML, end with a newline and have no CRLF', () => {
     for (const f of listTemplateFiles()) {
-      if (!/\.(md|ya?ml|json|ts|css|html)$/.test(f) && !['_vg', '_gitignore'].includes(f)) continue;
+      if (!/\.(md|ya?ml|json|ts|css|html)$/.test(f) && !['_vg', '_gitignore', '_gitattributes'].includes(f)) continue;
       const text = read(f);
       expect(text.endsWith('\n'), `${f} ends with newline`).toBe(true);
       expect(text.includes('\r'), `${f} has CR`).toBe(false);
@@ -588,6 +589,84 @@ describe('.gitignore (spec §2)', () => {
   });
 });
 
+describe('.gitattributes (spec §10)', () => {
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-c', 'core.autocrlf=true', '-c', 'core.safecrlf=false', '-c', 'user.name=vg', '-c', 'user.email=vg@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
+
+  it('keeps every text file LF and batch files CRLF', () => {
+    const lines = read('_gitattributes').split('\n').map((l) => l.trim());
+    expect(lines).toContain('* text=auto eol=lf');
+    expect(lines).toContain('*.[cC][mM][dD] text eol=crlf');
+    expect(lines).toContain('*.[bB][aA][tT] text eol=crlf');
+    expect(lines).toContain('assets/** binary');
+    expect(read('_gitattributes')).not.toContain('{{'); // copied verbatim (no placeholder substitution)
+  });
+
+  it('git reads the attributes the way the project needs them (real git check-attr)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg gitattributes ✨ '));
+    try {
+      fs.writeFileSync(path.join(dir, '.gitattributes'), read('_gitattributes'));
+      git(dir, 'init', '-q');
+      const attrs = (rel: string) => {
+        const out = git(dir, 'check-attr', 'text', 'eol', 'diff', '--', rel);
+        return Object.fromEntries(out.trim().split('\n').map((l) => l.split(': ').slice(1) as [string, string]));
+      };
+      for (const rel of ['graphs/main.yml', 'nodes/ui/button.yaml', '.vg', 'AGENTS.md', 'tools/cmd/vibegraph-client', 'agents/compiles/20260928-180000/app/src/main.ts', 'assets/README.md', 'agents/memory.md']) {
+        expect(attrs(rel), rel).toMatchObject({ eol: 'lf' });
+        expect(['auto', 'set'], rel).toContain(attrs(rel).text);
+      }
+      expect(attrs('tools/cmd/vibegraph-client.cmd')).toMatchObject({ text: 'set', eol: 'crlf' });
+      // any letter case: git matches case-sensitively where core.ignorecase is false (Linux), so a SETUP.BAT
+      // committed there would otherwise be LF — and cmd.exe misreads labels in an LF batch file
+      for (const rel of ['tools/cmd/SETUP.BAT', 'tools/cmd/Run.Cmd']) expect(attrs(rel), rel).toMatchObject({ text: 'set', eol: 'crlf' });
+      for (const rel of [
+        'assets/4c6c216fde7979a9-chime.wav',
+        'assets/0123456789abcdef-notes.md', // a text attachment is still content-addressed: bytes stay as they are
+        'assets/0123456789abcdef-data.json',
+        'agents/compiles/20260928-180000/input/assets/0123456789abcdef-notes.txt',
+        'agents/compiles/20260928-180000/app/public/assets/switch/0123456789abcdef-logo.svg',
+        'agents/notes/reference.png',
+        'agents/compiles/build/latest/assets/font.woff2',
+      ]) {
+        expect(attrs(rel), rel).toMatchObject({ text: 'unset', diff: 'unset' });
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a checkout with core.autocrlf=true (the Git for Windows default) gives back exactly the committed bytes', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg autocrlf ✨ '));
+    try {
+      const files: Record<string, Buffer> = {
+        '.gitattributes': Buffer.from(read('_gitattributes')),
+        'graphs/main.yml': Buffer.from('nodes:\n  - id: app\n'),
+        'tools/cmd/vibegraph-client': fs.readFileSync(path.join(ROOT, 'tools', 'cmd', 'vibegraph-client')),
+        'tools/cmd/vibegraph-client.cmd': fs.readFileSync(path.join(ROOT, 'tools', 'cmd', 'vibegraph-client.cmd')),
+        'assets/73e5787d6f709f9a-tap-the-bell.sketch.png': fs.readFileSync(path.join(ROOT, 'assets', '73e5787d6f709f9a-tap-the-bell.sketch.png')),
+        'assets/0123456789abcdef-notes.md': Buffer.from('# notes\r\nwritten on Windows\r\nmixed\nlone\r'),
+        'assets/fedcba9876543210-raw.bin': Buffer.from([0x0d, 0x0a, 0x0a, 0x0d, 0x00, 0x41, 0x0d, 0x0a]),
+      };
+      git(dir, 'init', '-q');
+      for (const [rel, data] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+        fs.writeFileSync(path.join(dir, rel), data);
+      }
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-q', '-m', 'seed');
+      expect(git(dir, 'status', '--porcelain')).toBe(''); // nothing is "modified" right after the commit
+      for (const rel of Object.keys(files)) fs.rmSync(path.join(dir, rel));
+      git(dir, 'checkout', '--', '.');
+      for (const [rel, data] of Object.entries(files)) expect(fs.readFileSync(path.join(dir, rel)).equals(data), rel).toBe(true);
+      // what git stores: LF for text (the .cmd too), the attachment bytes untouched
+      expect(git(dir, 'show', 'HEAD:tools/cmd/vibegraph-client.cmd')).not.toContain('\r');
+      expect(git(dir, 'cat-file', '-p', 'HEAD:assets/0123456789abcdef-notes.md')).toBe('# notes\r\nwritten on Windows\r\nmixed\nlone\r');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('CLAUDE.md', () => {
   it('is "@AGENTS.md" plus exactly one explanatory line', () => {
     const lines = read('CLAUDE.md').split('\n').filter((l) => l.trim() !== '');
@@ -605,7 +684,7 @@ describe('.claude/settings.json', () => {
     const settings = loadSettings();
     expect(Array.isArray(settings.permissions.allow)).toBe(true);
     for (const rule of [...settings.permissions.allow, ...(settings.permissions.deny ?? [])]) {
-      expect(rule, rule).toMatch(/^(Bash|Read|Edit|Write|Glob|Grep)(\([^()]+\))?$/);
+      expect(rule, rule).toMatch(/^(Bash|PowerShell|Read|Edit|Write|Glob|Grep)(\([^()]+\))?$/);
       expect(rule, `${rule} uses the deprecated ":*" syntax`).not.toMatch(/:\*\)$/);
     }
     expect(new Set(settings.permissions.allow).size).toBe(settings.permissions.allow.length);
@@ -615,6 +694,7 @@ describe('.claude/settings.json', () => {
     'Bash(tools/cmd/vibegraph-client *)',
     'Bash(./tools/cmd/vibegraph-client *)',
     'Bash(python3 tools/cmd/vibegraph-client *)',
+    'Bash(python tools/cmd/vibegraph-client *)', // Windows: python3 may be the Microsoft Store stub
     'Bash(npm install *)',
     'Bash(npm ci *)',
     'Bash(npm run *)',
@@ -639,6 +719,22 @@ describe('.claude/settings.json', () => {
     'Write(nodes/**)',
   ])('allows %s', (rule) => {
     expect(loadSettings().permissions.allow).toContain(rule);
+  });
+
+  it('pre-approves the client in the PowerShell tool too (Claude Code on Windows), and nothing else there', () => {
+    // Claude Code on Windows has a PowerShell tool next to the Bash tool (Git Bash). AGENTS.md §11 sends every
+    // command to the Bash tool; should the agent still run the client in PowerShell, `tools/cmd/vibegraph-client`
+    // resolves to tools\cmd\vibegraph-client.cmd there (verified on real Windows: client/tests/test_launcher.py).
+    const ps = loadSettings().permissions.allow.filter((r) => r.startsWith('PowerShell('));
+    expect(ps).toEqual(
+      expect.arrayContaining([
+        'PowerShell(tools/cmd/vibegraph-client *)',
+        'PowerShell(tools\\cmd\\vibegraph-client *)',
+        'PowerShell(tools\\cmd\\vibegraph-client.cmd *)',
+        'PowerShell(.\\tools\\cmd\\vibegraph-client.cmd *)',
+      ]),
+    );
+    for (const rule of ps) expect(rule, rule).toMatch(/^PowerShell\((\.[\\/])?tools[\\/]cmd[\\/]vibegraph-client(\.cmd)? \*\)$/);
   });
 
   it('keeps process/ read-only (no pre-approved edits) and protects compile snapshots', () => {
@@ -1220,6 +1316,25 @@ describe('agent documentation', () => {
     expect(tools).toMatch(/Exit codes/);
     // Keep the manual itself compact: it is loaded into every session through CLAUDE.md.
     expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(18000);
+  });
+
+  it('AGENTS.md has a short Windows section: Git Bash runs every command unchanged, cmd/PowerShell use the .cmd (spec §10)', () => {
+    const windows = agents.slice(agents.indexOf('## 11. Windows'));
+    expect(agents).toContain('## 11. Windows');
+    expect(windows).toContain('Git Bash');
+    expect(windows).toMatch(/unchanged/);
+    // Claude Code on Windows also has a PowerShell tool (primary when enabled), where the POSIX commands of
+    // process/ break (`cp a b dir/`, `diff -rq`, `grep`, `node -e` quoting): the agent must pick the Bash tool.
+    expect(windows).toContain('**Bash tool**');
+    expect(windows).toMatch(/not the PowerShell tool/);
+    expect(windows).toContain('Git for Windows');
+    expect(windows).toContain('tools\\cmd\\vibegraph-client.cmd');
+    expect(fs.existsSync(path.join(ROOT, 'tools', 'cmd', 'vibegraph-client.cmd'))).toBe(true);
+    expect(windows).toContain('`127`');
+    expect(windows).toContain('VIBEGRAPH_PYTHON');
+    expect(between(agents, '## 8. Tools', '## 9.')).toMatch(/`127` no python found \(§11\)/);
+    // the everyday commands stay POSIX-shell commands: no Windows-only spelling outside §11
+    expect(agents.slice(0, agents.indexOf('## 11. Windows'))).not.toMatch(/tools\\cmd|\.cmd\b|python3? tools/);
   });
 
   it('AGENTS.md waits for a stopped vibegraph with ping --wait, never with sleep', () => {

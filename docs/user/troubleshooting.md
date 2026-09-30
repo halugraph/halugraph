@@ -13,9 +13,13 @@ The agent chip stays grey and the Agent panel says *no agent*.
 3. Is vibegraph running for **this** project? The agent's first command (`tools/cmd/vibegraph-client
    hello`) fails with *vibegraph not running* otherwise — start `vibegraph <folder>` and tell the
    agent to try again.
-4. Is `python3` installed? The client needs Python 3.8 or newer (`python3 --version`).
+4. Is Python installed? The client needs Python 3.8 or newer (`python3 --version`; on Windows
+   `python --version`). Without one the agent reports exit code 127 — see
+   [The agent says Python is missing](#the-agent-says-python-is-missing).
 5. Did Claude Code ask for permission in its terminal? `.claude/settings.json` pre-approves the
    client, but if you changed it the agent may be waiting for you to allow a command.
+6. On Windows: does Claude Code have Git Bash? It runs vibegraph's commands with it — see
+   [The agent runs its commands in PowerShell](#the-agent-runs-its-commands-in-powershell).
 
 The agent counts as connected once it said hello — while it is waiting for work, and for 90 seconds
 after its last request. A long step (a big `npm install`) can make the chip say *connected* instead
@@ -29,6 +33,17 @@ count as an agent.
   the agent's memory is in `agents/memory.md`.
 * If it forgot what it was doing, tell it: *"Re-read AGENTS.md and continue."*
 
+## The agent says Python is missing
+
+The agent's tool ends with exit code **127** and *no python 3.8 or newer found (tried python3, python
+and py -3)*. Install Python 3.8 or newer — on Windows from [python.org](https://www.python.org/downloads/windows/)
+with *Add python.exe to PATH* ticked — then **restart Claude Code** (it only sees programs installed
+before it started) and tell it to continue. If Python is installed somewhere unusual, point the tool at
+it before you start `claude`: `export VIBEGRAPH_PYTHON=/opt/python3.12/bin/python3` (Linux, macOS, Git
+Bash), `$env:VIBEGRAPH_PYTHON = 'C:\Python312\python.exe'` (PowerShell) or
+`set VIBEGRAPH_PYTHON=C:\Python312\python.exe` (Command Prompt). The Windows form also works for the
+agent's Git Bash.
+
 ## "Port busy" or the wrong port
 
 vibegraph uses port **4747**. When it is taken (another project, another program), it tries 4748,
@@ -36,6 +51,10 @@ vibegraph uses port **4747**. When it is taken (another project, another program
 free port after that (the startup line `vibegraph: previews on …` says which). To choose yourself:
 `vibegraph <folder> --port 5000 --preview-port 5001` (an explicit port is not changed: if it is busy,
 vibegraph stops with an error). `--port 0` picks any free ports.
+
+On Windows a port also counts as busy when another program listens on it for the whole network, and
+vibegraph skips the ports Windows reserves for itself — see
+[Port … is reserved by Windows](#port--is-reserved-by-windows).
 
 ## "Already running"
 
@@ -55,8 +74,9 @@ and start vibegraph again.
 
 ## "git is not installed"
 
-vibegraph needs git for saving. Install it (`sudo apt install git`, `brew install git`, or
-[git-scm.com](https://git-scm.com/)) and start again.
+vibegraph needs git for saving. Install it (`sudo apt install git`, `brew install git`, on Windows
+**Git for Windows** — `winget install Git.Git` or [git-scm.com](https://git-scm.com/)) and start again
+from a **new** terminal.
 
 ## Save fails
 
@@ -67,6 +87,9 @@ vibegraph needs git for saving. Install it (`sudo apt install git`, `brew instal
   the other version.
 * **The project folder is ignored by an enclosing repository** — e.g. a dotfiles repo in your home
   folder ignoring everything. Run `git init` in the project folder, then save again.
+* **"… another program is holding the file"** — an editor, a sync client or a virus scan kept the file
+  open for longer than vibegraph waits. Close it and save again; see
+  [below](#another-program-is-holding-the-file-antivirus-editors-sync).
 
 ## A compile seems stuck
 
@@ -166,11 +189,13 @@ More in [Attachments › Troubleshooting](attachments.md#troubleshooting).
 
 ## Files changed on disk but the editor does not update
 
-vibegraph watches `graphs/`, `nodes/`, `assets/` and `.vg`. On network drives and in virtual machines (WSL's
-`/mnt/c`, shared folders) file events do not arrive, so vibegraph polls those folders instead — it
-detects this by itself on Linux (the startup output then says *watching files by polling*); force
-it with `vibegraph <folder> --poll` (or `VIBEGRAPH_POLL=1`), switch it off with `--no-poll`. Reloading the page always shows
-the files as they are on disk (unsaved edits are lost then).
+vibegraph watches `graphs/`, `nodes/`, `assets/` and `.vg`. On network drives and in virtual machines
+(WSL's `/mnt/c`, shared folders) file events do not arrive, so vibegraph polls those folders instead.
+It detects this by itself on Linux, and on Windows for network shares, mapped network drives and WSL
+folders (`\\wsl$\…`, `\\wsl.localhost\…`); the startup output then says *watching files by
+polling*. Force it with `vibegraph <folder> --poll` (or `VIBEGRAPH_POLL=1`), switch it off with
+`--no-poll`. Reloading the page always shows the files as they are on disk (unsaved edits are lost
+then).
 
 ## A name can't be changed to the same name in other letters
 
@@ -184,3 +209,116 @@ Windows both spellings are the same file or folder, so the save could lose it. R
   browser asks first when something is unsaved).
 * **Saved changes** are never lost: every save is a git commit — see
   [Git and history](git-and-history.md#going-back-in-time-with-git).
+
+## Windows
+
+vibegraph runs natively on Windows 10 and 11; [Getting started › Windows](getting-started.md#windows)
+covers the installs and the shells. These are the Windows-only surprises.
+
+### "running scripts is disabled on this system"
+
+PowerShell says this when you type `npm`, `claude` or `vibegraph`: Node.js and the programs installed
+with npm come with a small PowerShell script, PowerShell prefers it, and on many computers (Windows'
+default setting) PowerShell refuses to run scripts. Type `npm.cmd` / `claude.cmd` / `vibegraph.cmd`
+instead (same program, no script), or use Command Prompt —
+pick **cmd** in the Agent panel's connect card. (Allowing scripts for your user,
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, also works, if you are comfortable changing
+that setting.)
+
+### `python3` opens the Microsoft Store
+
+That is a Windows shortcut (an *app execution alias*), not Python. vibegraph's agent tool notices and
+uses `python` or `py -3` instead, so you only need a real Python: install it from
+[python.org](https://www.python.org/downloads/windows/) and tick *Add python.exe to PATH*. To make
+`python3` stop opening the Store, switch its aliases off in **Settings → Apps → Advanced app settings →
+App execution aliases** (*python.exe* and *python3.exe*, the ones for *App Installer*).
+
+### `bash` starts Linux (WSL) instead of Git Bash
+
+On a computer with WSL, typing `bash` in PowerShell or Command Prompt starts **WSL's** Linux shell (its
+folders look like `/mnt/c/Users/you`, and it has its own Node and Python). That is a different computer
+as far as vibegraph is concerned. Open **Git Bash** from the Start menu (or its profile in Windows
+Terminal) instead; `uname -s` prints `MINGW64_NT-…` there and `Linux` in WSL. Claude Code picks Git
+Bash by itself. Running everything in WSL works too — then run vibegraph *and* Claude Code there.
+
+### The agent runs its commands in PowerShell
+
+Claude Code on Windows runs commands in Git Bash (its *Bash tool*); some versions also have a
+*PowerShell tool*. vibegraph's procedures are shell commands (`cp`, `diff`, `grep`) that fail in
+PowerShell, so `AGENTS.md` tells the agent to use the Bash tool. If its terminal shows these commands
+failing in PowerShell, tell it: *"Use your Bash tool for AGENTS.md and process/."* If it has no Bash
+tool, install **Git for Windows**, then restart Claude Code; if it still cannot find Git Bash, set
+`CLAUDE_CODE_GIT_BASH_PATH` to `C:\Program Files\Git\bin\bash.exe` before starting it.
+
+### Another program is holding the file (antivirus, editors, sync)
+
+Virus scanners (Windows Security too), the search indexer and sync clients open new files for a moment.
+vibegraph retries for about three seconds; if the file is still held, the save fails with
+*cannot write graphs/main.yml: another program is holding the file (EBUSY)* and the hint to close it.
+Your edits stay in the editor: close the program that has the file open (an editor, OneDrive or
+Dropbox, a running scan) and save again. The same goes for **Delete old compiles**: a compile folder
+that a terminal (or another program) is working in cannot be deleted until you close it.
+
+Compiles install thousands of small library files; a virus scan checking each of them makes the first
+compile of a project slow. That is normal. Excluding a folder from scanning (Windows Security → Virus
+& threat protection → Manage settings → Exclusions) makes it faster — only do that for folders you
+trust.
+
+### Projects in a OneDrive folder
+
+Keep projects **outside** OneDrive (and Dropbox, Google Drive): `C:\Users\you\art\…` rather than the
+synced `Documents` or `Desktop`. A sync client holds files while it uploads them (saves fail as above),
+uploads every compile's libraries (tens of thousands of files), can turn files into online-only
+placeholders, and on a sync conflict adds copies like `main-DESKTOP-4F2.yml` that show up as new
+graphs. Worst of all, syncing a git repository between two computers can damage it. Share projects
+with git instead ([Git and history](git-and-history.md#sharing-a-project)). To move one, stop vibegraph,
+move the folder, and start vibegraph on the new place.
+
+### Long paths: "Filename too long"
+
+Windows limits paths to 260 characters unless long paths are switched on. vibegraph and git handle
+longer paths themselves, but a compile's library folders are deep, and some programs (Explorer, zip
+tools, older editors) fail there with *Filename too long* or `ENAMETOOLONG`. Keep the project folder
+short — `C:\Users\you\art\synth` rather than a folder five levels deep — or switch long paths on
+(PowerShell *as administrator*, then restart):
+
+```powershell
+New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name LongPathsEnabled -Value 1 -PropertyType DWORD -Force
+```
+
+### A firewall or SmartScreen prompt
+
+* **Windows Defender Firewall** normally asks *whether Node.js may communicate on networks* only when
+  a program listens beyond this computer. vibegraph listens on `127.0.0.1` unless you start it with
+  `--host 0.0.0.0` (to open previews on your phone); then allow **private** networks only.
+* **SmartScreen** (*Windows protected your PC*) warns about programs downloaded from the internet that
+  it does not know. vibegraph itself is not an `.exe` — it runs with Node — so you only meet SmartScreen
+  when installing Node.js, Git or Python. Their official installers are signed; if SmartScreen warns
+  about one, download it again from the official site.
+
+### "Port … is reserved by Windows"
+
+Hyper-V, WSL and Docker reserve blocks of ports that no program may use. vibegraph skips them when it
+looks for a free port, but a port you give yourself fails with
+*port 4747 is reserved by Windows (an excluded port range, e.g. for Hyper-V, WSL or Docker)*. See the
+reserved ranges with `netsh interface ipv4 show excludedportrange protocol=tcp` and pick a port
+outside them: `vibegraph <folder> --port 5555`. vibegraph also treats a port as busy when another
+program already listens on it for the whole network, so it never takes that program's traffic.
+
+### Names Windows refuses
+
+Windows cannot store files named after its old devices: `con`, `prn`, `aux`, `nul`, `com0`–`com9` and
+`lpt0`–`lpt9`, in any letter case and also with an extension (`aux.v2`), nor a name that ends with a
+dot. vibegraph refuses them for new graphs and node types **on every computer**, so a project made on
+Linux or macOS always opens on Windows. The app says, for example:
+
+> “con” is a reserved device name on Windows — pick another name, so the project also opens there.
+
+A project from an older vibegraph may already contain such a name; it still works on Linux and macOS,
+but git on Windows cannot check it out. Rename it there before you move the project to Windows.
+
+### "Terminate batch job (Y/N)?"
+
+After `Ctrl+C` in Command Prompt (vibegraph started through `vibegraph.cmd` or `bin\vibegraph.cmd`, or
+`tools\cmd\vibegraph-client.cmd` run by hand), cmd asks this. The program has already stopped;
+answer `Y` or `N`, it makes no difference.

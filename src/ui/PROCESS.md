@@ -19,6 +19,10 @@ Follows the repo-wide [`../../PROCESS.md`](../../PROCESS.md); this adds what is 
    node scripts/screenshots.mjs "$OUT-shots" --ui-dir "$OUT" --only '<your scenes>'   # look (dark + light)
    npx playwright test e2e/<your specs> --workers=3 --output <private dir>             # the real app
    rm -rf "$OUT" "$OUT-shots"
+   # (M4) the same on real Windows, from WSL — own --key per engineer (scripts/win-test.mjs):
+   node scripts/win-test.mjs --key <k> -- npx vitest run --project ui
+   node scripts/win-test.mjs --key <k> -- npx tsc --noEmit -p tsconfig.json
+   node scripts/win-test.mjs --key <k> --playwright -- npx playwright test e2e/<your specs> --workers=2 --output test-results-<k>
    ```
 6. **Docs** — update `README.md` / `AGENTS.md` here when structure or contracts change, user docs in
    `docs/user/` when behaviour visible to artists changes, and add a CHANGELOG line.
@@ -107,13 +111,32 @@ The M3 canvas, sketch pad, finish and journey reviews added (the sketch pad's ow
 | one format | a 0.8 s sound read "0:00" in the Inspector and "0:01" on the canvas — one formatter (`attachments/duration.ts`) | `attachments/duration.test.ts`, e2e `attachments-finish.spec.ts` |
 | dead ends | a missing sound still had a ▶ on the canvas that could only fail | `editors/graph/nodes/Attachments.test.tsx` › inline audio, e2e `attachments-finish.spec.ts` |
 
+The M4 Windows build and its adversarial review (UI + repository hygiene, verified on Linux and on real
+Windows through `scripts/win-test.mjs`) added:
+
+| class | what went wrong | where the test lives |
+|---|---|---|
+| *(M4)* Windows | `./docs/NodeReference` resolved to `nodeReference.ts` on a case-insensitive disk (tsc and Vite failed on Windows only); the compile folder was copied with `/` on a Windows server; `cd "C:\…"` broke on `%` in cmd and on `’` in PowerShell | `scripts/repo-hygiene.test.ts`, `panels/compiles/model.test.ts`, `components/shellCommands.real.test.ts` (real cmd / PowerShell / Git Bash on Windows), e2e `agent.spec.ts` › connect card |
+| *(M4 review)* names Windows cannot store | only the Explorer refused `con` / `lpt1` (with a private list lacking `com0` / `lpt0`); New graph, New app graph (Welcome / File), New node type, Inspector *New graph…*, Ctrl+G and the store itself accepted `con`, `Aux.v2` or `drums.` — the server's save then failed. Now one rule: shared `nonPortableNameProblem` → `state/names.ts` `portableNameProblem` in `newNameProblem`, the Explorer's `checkName` and the store's create / rename / extract; the node-type *not found* page says why instead of offering Create | `state/names.test.ts`, `state/newName.test.ts`, `state/store.test.ts`, `panels/explorer/tree.test.ts`, `commands/builtin.test.ts`, `panels/inspector/SubgraphFields.test.tsx`, `editors/graph/actions.test.ts`, `editors/nodetype/NodeTypeEditor.test.tsx`, `tutorial/checks.test.ts`, e2e `explorer.spec.ts` |
+| *(M4 review)* hygiene gaps | `scripts/repo-hygiene.test.ts` missed a file next to a folder differing only in case (`Guide` / `guide/`), a folder module next to a file module (`Foo/index.ts` / `foo.ts`), `\` in a name (a separator on Windows), `CONIN$` / `CONOUT$`, and an upper-case `SETUP.BAT` (`.gitattributes` patterns are case-sensitive on Linux only — now `*.[cC][mM][dD]`) | `scripts/repo-hygiene.test.ts` (unit + fixture repositories) |
+| *(M4 review)* label in name | the shell chooser's visible `cmd` was not part of its accessible name `Command Prompt` (voice control “click cmd” failed) — now `Command Prompt (cmd)` | `components/AgentConnectCard.test.tsx` |
+| *(M4 review)* UI vs server | the server's `Start your agent:` line on Windows (`pushd "…"`, its own quoting: `%` expands in cmd) differed from every command the card offers — the e2e check failed on real Windows until the server switched to `src/shared/shellCommands.ts` (`Start your agent (Command Prompt):  cd /d "…" && claude`) | e2e `agent.spec.ts` › connect card (Windows: one of the card's shells; Linux: equal to the POSIX line) |
+
+| *(M4 docs review)* docs vs product | the user docs still said *Windows support is planned; use WSL* (getting started, FAQ), showed a stale startup line (115 files), said file-watch polling is detected on Linux only and `python3 --version` was the only Python check — none of it tested. Now `docs/user` has a Windows part written from the code and checked on real Windows (the three shells' startup lines were captured from `vibegraph` started in cmd, PowerShell and Git Bash; PowerShell preferring an npm `.ps1` shim over the `.cmd` and refusing it under the Restricted policy was reproduced with stand-in shims) | `panels/docs/windows.test.ts`: the start lines (`agentStartLine` per shell), the card's commands (`startAgentCommand`) and labels (`SHELL_INFO`), the name / held-file / reserved-port messages (`portableNameProblem`, `fileAccessProblem`, `deniedPortProblem`) must appear verbatim; mutation-checked (the old `pushd` start line and a reworded name message each turn it red) |
+
+Screenshots of the connect card with a forced `win32` server (PowerShell / cmd / Git Bash, dark and light)
+were reviewed in the M4 review: the chooser reads as a segmented control in both themes, long paths wrap
+inside the command line, the PowerShell script-policy hint shows only for PowerShell.
+
 Questions to ask of every change: what if the server answers garbage or nothing? what if two of these
 run at once? what if the user does this on a German / Russian keyboard, in the light theme, with a
 screen reader, with only the keyboard? what happens to a promise nobody awaits? *(M3)* where does the
 keyboard focus go when this closes? does a file dropped or pasted here reach the right node — and one
 dropped elsewhere never leave the app? does the UI agree with the server about which files are used?
+*(M4)* does it work when the server runs on Windows — paths with `\`, a drive letter, `%`, `'`, `&`,
+unicode; a command the user pastes into PowerShell, cmd or Git Bash?
 
 ## Definition of done (UI)
 
-All UI tests green in a parallel run · typecheck clean for `src/ui` · Vite build OK · screenshots
+All UI tests green in a parallel run (Linux **and** real Windows, M4) · typecheck clean for `src/ui` · Vite build OK · screenshots
 reviewed in both themes · keyboard reachable · no blocking modal without "Later"/Esc · docs updated.

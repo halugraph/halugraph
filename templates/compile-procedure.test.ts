@@ -8,8 +8,11 @@
  * Every command is asserted to appear VERBATIM in compile.md (with its <id>/<prev>/<graph>
  * placeholders) before it is run, so the procedure and this test cannot drift apart. The error codes
  * of the Step 10 tables are produced for real and compared with what tsc / Vite print.
- * The shared toolchain (agents/compiles/node_modules) is a symlink to this repo's node_modules;
+ * The shared toolchain (agents/compiles/node_modules) is a link to this repo's node_modules;
  * `npm install` itself needs the network and is not exercised.
+ *
+ * The commands run in the agent's shell: /bin/bash, or Git Bash on Windows (spec §10 — never the WSL
+ * `bash` on the Windows PATH), with the platform's own node (templates/testPlatform.ts).
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -24,6 +27,12 @@ import { parseGraphYaml, parseNodeTypeYaml } from '../src/shared/yaml';
 import type { GraphDoc, ProjectContext } from '../src/shared/types';
 import { copySeed } from '../src/server/seedCopy';
 import { exampleAssets } from './example-assets';
+import { copyDir, linkDir, sh } from './testPlatform';
+
+// These tests run the real toolchain (Git Bash / bash, node, tsc, vite, python) many times per test: 1–3 s a
+// run on a loaded Windows machine, which the default 30 s budget does not cover (seen on real Windows with
+// the whole suite running in parallel). They check behaviour, not speed.
+vi.setConfig({ testTimeout: 180000, hookTimeout: 60000 });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATE_ROOT = path.join(HERE, 'project');
@@ -69,11 +78,6 @@ function documented(cmd: string, values: Record<string, string> = {}): string {
   let out = cmd;
   for (const [k, v] of Object.entries(all)) out = out.split(k).join(v);
   return out;
-}
-
-function sh(cwd: string, command: string) {
-  const r = spawnSync('bash', ['-c', command], { cwd, encoding: 'utf8', timeout: 120000, env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' } });
-  return { status: r.status, out: `${r.stdout}${r.stderr}` };
 }
 
 const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, '');
@@ -204,11 +208,59 @@ beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vg compile ✨ '));
   project = path.join(tmp, 'my project — 音');
   fs.mkdirSync(path.join(project, 'agents', 'compiles', ID), { recursive: true });
-  fs.cpSync(path.join(TEMPLATE_ROOT, 'process'), path.join(project, 'process'), { recursive: true });
-  fs.symlinkSync(REPO_NODE_MODULES, path.join(project, 'agents', 'compiles', 'node_modules'), 'dir');
+  copyDir(path.join(TEMPLATE_ROOT, 'process'), path.join(project, 'process'));
+  linkDir(REPO_NODE_MODULES, path.join(project, 'agents', 'compiles', 'node_modules'));
 });
 afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+/** The words of a shell command line after quote removal (enough for the documented commands). */
+function shellWords(line: string): string[] {
+  const words: string[] = [];
+  const re = /\s*(?:(\d?>&\d|\d?>>?|<|\|\||&&|[|&;()])|'([^']*)'|"((?:[^"\\]|\\.)*)"|([^\s'"|&;<>()]+))/gy;
+  let word: string | null = null;
+  let m: RegExpExecArray | null;
+  let last = 0;
+  while ((m = re.exec(line)) && m[0] !== '') {
+    const glued = m.index === last && word !== null && !/^\s/.test(m[0]);
+    last = re.lastIndex;
+    if (m[1] !== undefined) {
+      if (word !== null) words.push(word);
+      word = null;
+      continue;
+    }
+    const part = m[2] ?? m[3] ?? m[4] ?? '';
+    if (glued) word += part;
+    else {
+      if (word !== null) words.push(word);
+      word = part;
+    }
+  }
+  if (word !== null) words.push(word);
+  return words;
+}
+
+describe('the procedure runs in Git Bash on Windows (spec §10)', () => {
+  it('shellWords splits like a shell (quotes, pipes, redirections)', () => {
+    expect(shellWords(`grep -v '^    at ' a/b.log`)).toEqual(['grep', '-v', '^    at ', 'a/b.log']);
+    expect(shellWords(`node x.js build 2>&1 | tee "a b/c.log"`)).toEqual(['node', 'x.js', 'build', 'tee', 'a b/c.log']);
+    expect(shellWords(`node -e 'a'"b" /abs`)).toEqual(['node', '-e', 'ab', '/abs']);
+  });
+
+  it('says to run the commands with the Bash tool (Git Bash) — in PowerShell `cp a b dir/`, `diff -rq` and `grep` fail', () => {
+    const preamble = COMPILE_MD.slice(0, COMPILE_MD.indexOf('\n## 1.'));
+    expect(preamble).toContain('Git Bash');
+    expect(preamble).toMatch(/Bash\s+tool/);
+    expect(preamble).toMatch(/not\s+(in\s+|with\s+)?(its\s+|the\s+)?PowerShell/);
+  });
+
+  it.each(Object.entries(CMD))('%s passes no argument that starts with "/" (Git Bash would turn it into a Windows path for node)', (_name, cmd) => {
+    const words = shellWords(documented(cmd, { '<nodeId>': 'chime', '<file>': 'assets/4c6c216fde7979a9-chime.wav' }));
+    expect(words.filter((w) => /<[A-Za-z]+>/.test(w)), 'an unfilled placeholder').toEqual([]);
+    expect(words.length).toBeGreaterThan(1);
+    expect(words.filter((w) => w.startsWith('/'))).toEqual([]);
+  });
 });
 
 describe('Step 5 — toolchain', () => {
@@ -368,9 +420,53 @@ export default function node_switch(ctx: NodeContext<Outputs>): NodeInstance {
       write(node, source);
       const r = sh(project, documented(CMD.typecheck));
       const codes = tscErrors(r.out).map((e) => e.split(' ')[1]);
-      expect(codes, `${code}: ${r.out}`).toContain(code);
+      expect(codes, `${code} (exit ${r.status}): ${r.out}`).toContain(code);
       expect(COMPILE_MD, `compile.md Step 10 does not explain ${code}`).toContain(`\`${code}`);
     }
+  });
+});
+
+describe('Step 10 — the documented fixes for TS7016 (a library without types)', () => {
+  const app = `agents/compiles/${ID}/app`;
+
+  it('both work where the agent applies them: @types next to the library in the shared toolchain, or src/lib/<lib>.d.ts', () => {
+    const row = COMPILE_MD.split('\n').find((l) => l.startsWith('| `TS7016'));
+    expect(row, 'compile.md Step 10 has a TS7016 row').toBeDefined();
+    expect(row).toContain('`@types/…`');
+    const shim = /add `src\/lib\/<lib>\.d\.ts` with `(declare module '<lib>';)`/.exec(row!);
+    expect(shim, row).not.toBeNull();
+    copyTemplate();
+    writeGeneratedModules(app);
+    // agents/compiles/node_modules as `npm install --prefix agents/compiles untyped-lib` leaves it: the toolchain
+    // (linked from this repo) plus the library itself. (Unlinking the link never touches this repo's files.)
+    const shared = path.join(project, 'agents', 'compiles', 'node_modules');
+    fs.unlinkSync(shared);
+    fs.mkdirSync(shared);
+    for (const pkg of ['typescript', '@typescript', 'vite']) linkDir(path.join(REPO_NODE_MODULES, pkg), path.join(shared, pkg));
+    expect(fs.existsSync(path.join(REPO_NODE_MODULES, 'typescript', 'package.json'))).toBe(true);
+    write('agents/compiles/node_modules/untyped-lib/package.json', '{ "name": "untyped-lib", "version": "1.0.0", "main": "lib/index.js" }\n');
+    write('agents/compiles/node_modules/untyped-lib/lib/index.js', 'module.exports = 1;\n');
+    const node = `${app}/src/nodes/examples/poly/switch.ts`;
+    write(node, `import lib from 'untyped-lib';\n${read(node)}export const fromLib: number = lib;\n`);
+    const check = () => {
+      const r = sh(project, documented(CMD.typecheck));
+      return { codes: tscErrors(r.out).map((e) => e.split(' ')[1]), status: r.status, out: r.out };
+    };
+    let r = check();
+    expect(r.codes, r.out).toEqual(['TS7016']);
+    // fix 1: `npm install --prefix agents/compiles @types/untyped-lib`
+    write('agents/compiles/node_modules/@types/untyped-lib/package.json', '{ "name": "@types/untyped-lib", "version": "1.0.0", "types": "index.d.ts" }\n');
+    write('agents/compiles/node_modules/@types/untyped-lib/index.d.ts', 'declare const lib: number;\nexport default lib;\n');
+    r = check();
+    expect(r.out.trim(), r.out).toBe('');
+    expect(r.status).toBe(0);
+    // fix 2 (no @types package exists): the declaration file of the table, verbatim
+    fs.rmSync(path.join(shared, '@types'), { recursive: true });
+    expect(check().codes).toEqual(['TS7016']);
+    write(`${app}/src/lib/untyped-lib.d.ts`, `${shim![1].split('<lib>').join('untyped-lib')}\n`);
+    r = check();
+    expect(r.out.trim(), r.out).toBe('');
+    expect(r.status).toBe(0);
   });
 });
 

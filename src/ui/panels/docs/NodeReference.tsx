@@ -11,7 +11,7 @@ import { NodeTypeIcon, nodeTypeColor } from '../../components/NodeTypeIcon';
 import type { NodeTypeDef, PortSpec } from '../../../shared/types';
 import { monoFont } from '../../theme';
 import { docSx } from './DocMarkdown';
-import { NODE_REFERENCE_TITLE, groupColor, groupNodeTypes, nodeAnchor } from './nodeReference';
+import { NODE_REFERENCE_TITLE, groupColor, groupNodeTypes, nodeAnchor } from './nodeReferenceModel';
 
 export interface NodeReferenceProps {
   nodeTypes: Record<string, NodeTypeDef>;

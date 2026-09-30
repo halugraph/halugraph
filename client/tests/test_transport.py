@@ -2,12 +2,11 @@
 mapping (exit codes 2/3/130), headers and socket timeouts."""
 import json
 import os
-import shlex
 import unittest
 from unittest import mock
 
-from vgclient_support import (FakeServer, Reply, TempProject, closed_port, dead_pid, load_client,
-                              make_stale_socket, parse_json, run_inproc)
+from vgclient_support import (HAS_UNIX_SOCKETS, IS_WINDOWS, FakeServer, Reply, TempProject, closed_port, dead_pid,
+                              load_client, make_stale_socket, parse_json, requires_unix, run_inproc, symlink_or_skip)
 
 vg = load_client()
 
@@ -42,8 +41,8 @@ class InstanceFileTest(unittest.TestCase):
 
     def test_socket_candidates_prefer_instance_socket_then_default(self):
         inst = {'socket': '/tmp/vibegraph-abc.sock'}
-        self.assertEqual(vg.socket_candidates(self.p.root, inst),
-                         ['/tmp/vibegraph-abc.sock', self.p.default_socket])
+        self.assertEqual(vg.socket_candidates(self.p.root, inst),  # (on Windows the join adds the drive)
+                         [os.path.join(self.p.root, '/tmp/vibegraph-abc.sock'), self.p.default_socket])
 
     def test_socket_candidates_dedupe_and_null(self):
         self.assertEqual(vg.socket_candidates(self.p.root, {'socket': self.p.default_socket}),
@@ -65,10 +64,13 @@ class InstanceFileTest(unittest.TestCase):
     def test_not_running_hint_quotes_root(self):
         hint = vg.not_running_hint('/tmp/my project')
         self.assertEqual(hint, 'vibegraph is not running for /tmp/my project. Ask the user to start it: '
-                               'vibegraph ' + shlex.quote('/tmp/my project'))
+                               'vibegraph ' + vg.shell_quote('/tmp/my project'))
+        if not IS_WINDOWS:
+            self.assertTrue(hint.endswith("vibegraph '/tmp/my project'"))
 
 
 class SocketPreferenceTest(unittest.TestCase):
+    @requires_unix
     def test_unix_socket_preferred_over_tcp(self):
         with TempProject(tcp=True, unix=True) as p:
             code, out, err = run_inproc(['--root', p.root, 'events'])
@@ -76,6 +78,7 @@ class SocketPreferenceTest(unittest.TestCase):
             self.assertEqual(len(p.unix.requests), 1)
             self.assertEqual(p.tcp.requests, [])
 
+    @requires_unix
     def test_instance_socket_path_used_when_outside_util(self):
         # long roots put the socket in the temp dir; instance.json tells the client where
         with TempProject(tcp=True) as p:
@@ -87,6 +90,7 @@ class SocketPreferenceTest(unittest.TestCase):
                 self.assertEqual(len(alt.requests), 1)
                 self.assertEqual(p.tcp.requests, [])
 
+    @requires_unix
     def test_socket_works_without_instance_json(self):
         with TempProject(unix=True, write_instance=False) as p:
             code, out, err = run_inproc(['--root', p.root, 'events'])
@@ -99,6 +103,7 @@ class SocketPreferenceTest(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertEqual(len(p.tcp.requests), 1)
 
+    @requires_unix
     def test_tcp_fallback_when_socket_stale(self):
         with TempProject(tcp=True) as p:
             make_stale_socket(p.default_socket)
@@ -107,6 +112,7 @@ class SocketPreferenceTest(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertEqual(len(p.tcp.requests), 1)
 
+    @requires_unix
     def test_platform_without_af_unix_uses_tcp(self):
         # patch the client's probe instead of deleting socket.AF_UNIX from the shared socket module
         with TempProject(tcp=True, unix=True) as p:
@@ -125,7 +131,7 @@ class SocketPreferenceTest(unittest.TestCase):
             self.assertEqual(len(p.tcp.requests), 1)
 
     def test_spaces_and_unicode_in_root_over_unix_and_tcp(self):
-        for kind in ('unix', 'tcp'):
+        for kind in ('unix', 'tcp') if HAS_UNIX_SOCKETS else ('tcp',):  # Windows: TCP only (spec §10)
             with TempProject(name='my prøject ✨', **{kind: True}) as p:
                 code, out, err = run_inproc(['--root', p.root, 'events'])
                 self.assertEqual(code, 0, err)
@@ -149,6 +155,7 @@ class ForeignInstanceTest(unittest.TestCase):
             self.assertEqual(payload['hint'], vg.not_running_hint(copy.root))
             self.assertEqual(original.tcp.requests, [])
 
+    @requires_unix
     def test_instance_socket_of_another_root_is_not_used(self):
         with TempProject() as original, TempProject(name='copy') as copy:
             path = os.path.join(original.base, 'other.sock')
@@ -165,7 +172,7 @@ class ForeignInstanceTest(unittest.TestCase):
     def test_instance_root_reached_through_a_symlink_is_the_same_project(self):
         with TempProject(tcp=True) as p:
             link = os.path.join(p.base, 'link to project')
-            os.symlink(p.root, link)
+            symlink_or_skip(self, p.root, link)
             p.write_instance(root=link)
             code, out, err = run_inproc(['--root', p.root, 'events'])
             self.assertEqual(code, 0, err)
@@ -460,6 +467,7 @@ class TimeoutPropagationTest(unittest.TestCase):
                     self.assertEqual(code, 0, (argv, err))
                     self.assertEqual(rec.timeouts[-1], expected, argv)
 
+    @requires_unix
     def test_socket_timeout_over_unix(self):
         with TempProject(unix=True) as p:
             for argv, expected in self.CASES[:3]:
@@ -469,7 +477,7 @@ class TimeoutPropagationTest(unittest.TestCase):
                     self.assertEqual(rec.timeouts, [expected], argv)
 
     def test_unix_sockets_available_probe(self):
-        self.assertEqual(vg.unix_sockets_available(), hasattr(vg.socket, 'AF_UNIX'))
+        self.assertEqual(vg.unix_sockets_available(), hasattr(vg.socket, 'AF_UNIX') and not IS_WINDOWS)
 
     def test_plan_exposes_timeout(self):
         args = vg.build_parser().parse_args(['wait', '--timeout', '100'])

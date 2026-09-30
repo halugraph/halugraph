@@ -9,13 +9,14 @@ AI agent, patch a first graph, save, compile and try the result.
 |---|---|---|
 | **Node.js 22** or newer | runs vibegraph and builds your apps | `node --version` |
 | **git** | every save is a git commit | `git --version` |
-| **Python 3.8** or newer | the agent talks to vibegraph through a small python tool | `python3 --version` |
+| **Python 3.8** or newer | the agent talks to vibegraph through a small python tool | `python3 --version` (Windows: `python --version`) |
 | **Claude Code** | the AI agent that compiles your graphs | `claude --version` |
 | a modern browser | Chrome or Edge recommended (Web MIDI, camera, microphone); Firefox and Safari work for most apps | |
 
-vibegraph runs on **Linux and macOS** (Windows support is planned; on Windows use WSL for now).
-The first compile of a project downloads the build tools (Vite) with npm, so you need an internet
-connection once.
+vibegraph runs on **Linux, macOS and Windows 10 / 11**. On Windows you also need **Git for Windows**
+(it brings Git Bash, the shell Claude Code runs its commands in) — see [Windows](#windows) below for
+the installs and the three Windows shells. The first compile of a project downloads the build tools
+(Vite) with npm, so you need an internet connection once.
 
 ## Install vibegraph
 
@@ -27,7 +28,8 @@ npm run build
 npm link            # optional: makes the `vibegraph` command available everywhere
 ```
 
-Without `npm link`, run it as `node /path/to/vibegraph/bin/vibegraph.js` instead of `vibegraph`.
+Without `npm link`, run it as `node /path/to/vibegraph/bin/vibegraph.js` instead of `vibegraph`
+(on Windows also `C:\path\to\vibegraph\bin\vibegraph.cmd` from Command Prompt or PowerShell).
 Work-in-progress builds (`wip/<timestamp>/vibegraph/`) need no install at all:
 `node wip/<timestamp>/vibegraph/bin/vibegraph.js <folder>`.
 
@@ -49,10 +51,11 @@ vibegraph: listening on http://127.0.0.1:4747/
 vibegraph: agent socket /home/you/art/my-first-app/util/vibegraph.sock
 Start your agent:  cd /home/you/art/my-first-app && claude   then say: "Read AGENTS.md and strictly follow it."
 vibegraph: previews on http://127.0.0.1:4748/preview/
-vibegraph: initialized a new project (115 files, committed 3f2a9c1)
+vibegraph: initialized a new project (121 files, committed 3f2a9c1)
 ```
 
-The last line appears only the first time. The *previews* line is where your built apps are served —
+The last line appears only the first time. (On Windows the socket line names a *named pipe* and the
+start line names your shell — see [Start vibegraph on Windows](#start-vibegraph-on-windows).) The *previews* line is where your built apps are served —
 on a port of their own, next to vibegraph's (see [Compiling and preview](compiling-and-preview.md#the-preview)).
 
 Open the URL in your browser (vibegraph opens it for you when you start it from a terminal). Keep
@@ -71,7 +74,8 @@ Good to know:
 
 ## Connect the agent
 
-The agent is Claude Code, running **in your project folder**. Open a second terminal:
+The agent is Claude Code, running **in your project folder**. Open a second terminal (on Windows:
+PowerShell, Command Prompt or Git Bash — see [Connect Claude Code on Windows](#connect-claude-code-on-windows)):
 
 ```bash
 cd ~/art/my-first-app
@@ -147,6 +151,112 @@ Click the button! The URL bar at the top of the Preview is a real address
 
 Not what you imagined? Change an action ("make the count huge and pink"), save, compile again. The
 agent reuses the code of nodes you did not change, so later compiles are faster.
+
+## Windows
+
+vibegraph runs natively on Windows 10 and 11 — no WSL needed. Everything on this page works the same
+there; this section covers what is different: the installs, the three Windows shells, and how Claude
+Code fits in. Keyboard shortcuts use `Ctrl`, as on Linux.
+
+### Install on Windows
+
+| install | from | good to know |
+|---|---|---|
+| **Node.js 22** or newer | [nodejs.org](https://nodejs.org/) (LTS) or `winget install OpenJS.NodeJS.LTS` | the installer puts `node` and `npm` on the PATH |
+| **Git for Windows** | [git-scm.com](https://git-scm.com/downloads/win) or `winget install Git.Git` | brings **Git Bash** — Claude Code runs its commands in it, so it is required |
+| **Python 3.8** or newer | [python.org](https://www.python.org/downloads/windows/) or `winget install Python.Python.3.12` | tick *Add python.exe to PATH*; the `py` launcher it installs works too |
+| **Claude Code** | Claude Code's Windows installer (see its setup page) | it finds Git Bash by itself |
+
+Open a **new** terminal afterwards (a terminal only sees programs installed before it started) and
+check `node --version`, `git --version`, `python --version` and `claude --version`. Then install
+vibegraph as [above](#install-vibegraph) — `npm install`, `npm run build` and `npm link` work in every
+Windows shell; in PowerShell type `npm.cmd` instead of `npm` if it answers *running scripts is
+disabled* ([more](troubleshooting.md#running-scripts-is-disabled-on-this-system)).
+
+Two things that look broken but are not:
+
+* Typing `python3` may open the **Microsoft Store**. That is a Windows shortcut, not Python —
+  vibegraph's agent tool skips it and uses `python` or `py` ([more](troubleshooting.md#python3-opens-the-microsoft-store)).
+* Typing `bash` in PowerShell or Command Prompt may start **WSL's Linux** shell instead of Git Bash.
+  Open Git Bash from the Start menu ([more](troubleshooting.md#bash-starts-linux-wsl-instead-of-git-bash)).
+
+Keep projects in a short folder on a local disk, **outside OneDrive** — `C:\Users\you\art\my first app`
+is fine; the synced `Documents` or `Desktop` folders are not ([why](troubleshooting.md#projects-in-a-onedrive-folder)).
+
+### Start vibegraph on Windows
+
+Use the shell you like:
+
+| shell | start the project in `C:\Users\you\art\my first app` |
+|---|---|
+| **PowerShell** | `vibegraph.cmd "$env:USERPROFILE\art\my first app"` |
+| **Command Prompt** | `vibegraph "%USERPROFILE%\art\my first app"` |
+| **Git Bash** | `vibegraph "$HOME/art/my first app"` |
+
+In PowerShell type `vibegraph.cmd`: `npm link` also installs a `vibegraph.ps1`, which PowerShell prefers,
+and on many computers PowerShell refuses to run scripts ([more](troubleshooting.md#running-scripts-is-disabled-on-this-system)).
+Without `npm link`, use `C:\path\to\vibegraph\bin\vibegraph.cmd` (PowerShell, Command Prompt) or
+`node /c/path/to/vibegraph/bin/vibegraph.js` (Git Bash).
+
+vibegraph prints the same lines as on Linux. The agent socket is a Windows *named pipe*, and the start
+line is written for the shell you started vibegraph from, and names it:
+
+```
+vibegraph 0.1.0 — project "my first app" at C:\Users\you\art\my first app
+vibegraph: listening on http://127.0.0.1:4747/
+vibegraph: agent socket \\.\pipe\vibegraph-2829bab67a9f
+Start your agent (PowerShell):  Set-Location -LiteralPath 'C:\Users\you\art\my first app'; claude   then say: "Read AGENTS.md and strictly follow it."
+vibegraph: previews on http://127.0.0.1:4748/preview/
+vibegraph: initialized a new project (121 files, committed 3f2a9c1)
+```
+
+Started from Command Prompt or Git Bash, the fourth line reads:
+
+```
+Start your agent (Command Prompt):  cd /d "C:\Users\you\art\my first app" && claude   then say: "Read AGENTS.md and strictly follow it."
+Start your agent (Git Bash):  cd '/c/Users/you/art/my first app' && claude   then say: "Read AGENTS.md and strictly follow it."
+```
+
+To stop vibegraph press `Ctrl+C` (or `Ctrl+Break`), or close its window — all three stop it cleanly —
+or run `vibegraph stop` with the folder. After `Ctrl+C`, Command Prompt may ask *Terminate batch job
+(Y/N)?*: vibegraph has already stopped, answer either way.
+
+vibegraph only listens on `127.0.0.1` (this computer), so Windows normally does not ask about the
+firewall. With `--host 0.0.0.0` (to open previews on your phone) it may ask whether Node.js may use
+networks — allow **private** networks only ([more](troubleshooting.md#a-firewall-or-smartscreen-prompt)).
+
+### Connect Claude Code on Windows
+
+Start Claude Code in the project folder from any of the three shells. Whichever you use, Claude Code
+runs its own commands in **Git Bash** (its *Bash tool*) — that is why it needs Git for Windows. Some
+Claude Code versions also offer a *PowerShell tool*; the project's `AGENTS.md` tells the agent to use
+the Bash tool for everything vibegraph asks of it, because the build steps are shell commands that
+break in PowerShell. Without Git for Windows the agent asks you to install it.
+
+The connect card — in the **Agent** panel, on the **Welcome** page and in an empty **Preview** — shows
+three buttons above the commands when vibegraph runs on Windows: **PowerShell** (the default),
+**cmd** (Command Prompt) and **Git Bash**. Pick the shell you opened; vibegraph remembers the choice in
+this browser, and the tutorial's connect step follows it. The card shows the folder command and `claude`
+as two steps; its *Copy both terminal commands* button copies them as one line — for
+`C:\Users\you\art\my first app`:
+
+| button | both commands |
+|---|---|
+| **PowerShell** | `Set-Location -LiteralPath 'C:\Users\you\art\my first app'; claude` |
+| **cmd** | `cd /d "C:\Users\you\art\my first app" && claude` |
+| **Git Bash** | `cd '/c/Users/you/art/my first app' && claude` |
+
+Use the copy buttons rather than typing: they quote the folder correctly for that shell, also when its
+name contains `&`, `%`, an apostrophe or letters like `é` or `日本`. Then tell Claude Code
+**"Read AGENTS.md and strictly follow it."**, as on Linux.
+
+If PowerShell answers *running scripts is disabled on this system* when you type `claude` (Claude Code
+installed with npm), type `claude.cmd` instead, or use Command Prompt — the card suggests that under
+the PowerShell commands ([more](troubleshooting.md#running-scripts-is-disabled-on-this-system)).
+
+**WSL instead?** You can also run everything inside WSL and follow the Linux instructions. Keep
+vibegraph and Claude Code on the same side — both in WSL or both on Windows: the agent's tool finds
+vibegraph through the project folder, which has a different name on each side.
 
 ## Where to go next
 

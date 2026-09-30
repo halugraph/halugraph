@@ -236,6 +236,10 @@ describe('New graph…', () => {
     answerDialog('Create', 'Synth/pad');
     await waitFor(() => expect(openDialogs()).toHaveLength(1));
     expect(openDialogs()[0].markdown).toMatch(/folder “Synth” differs only in letter case from “synth”/);
+    // names Windows cannot store (spec §10)
+    answerDialog('Create', 'lib/nul');
+    await waitFor(() => expect(openDialogs()).toHaveLength(1));
+    expect(openDialogs()[0].markdown).toMatch(/“nul” is a reserved device name on Windows — pick another name/);
     expect(v1().graph).toBe('synth/voice');
     answerDialog('Create', 'lib/lead');
     await waitFor(() => expect(openGraph).toHaveBeenCalledWith('lib/lead'));

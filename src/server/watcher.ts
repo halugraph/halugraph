@@ -7,10 +7,14 @@
  * deleted and re-created, or do not exist yet, keep being watched.
  *
  * Native events do not arrive for changes made on the other side of a network / VM file system (e.g. a
- * Windows editor saving into a WSL2 `/mnt/c/…` project, NFS, SMB), so on Linux the watcher polls by
- * default when the project lives on such a mount (see pollingFilesystem). The server can force either
- * mode: `--poll` / `VIBEGRAPH_POLL=1` → polling, `--no-poll` / `VIBEGRAPH_POLL=0` → native events
- * (passed in as `usePolling`).
+ * Windows editor saving into a WSL2 `/mnt/c/…` project, NFS, SMB), so the watcher polls by default when
+ * the project lives on such a mount (see pollingFilesystem): on Linux by /proc/mounts; on Windows for UNC
+ * paths — network shares (`\\server\share`, also a mapped drive letter, which resolves to one) and WSL
+ * (`\\wsl$\…`, `\\wsl.localhost\…`). The server can force either mode: `--poll` / `VIBEGRAPH_POLL=1` →
+ * polling, `--no-poll` / `VIBEGRAPH_POLL=0` → native events (passed in as `usePolling`).
+ *
+ * Windows: chokidar uses native `fs.watch` (ReadDirectoryChangesW) there; paths arrive with `\` and are
+ * made project-relative with `/` (relPath) before anything else looks at them.
  *
  * *(M3)* Files directly in `assets/` (attachments, spec §12; not dot files, temp files or sub-folders) are
  * watched too. They are no FileChange: any add / change / unlink calls `onAssets` (debounced like the
@@ -36,7 +40,7 @@ import { watch } from 'chokidar';
 import { entityNameFromRelPath, isValidEntityName } from '../shared/names';
 import { ASSETS_DIR, type FileChange, type FileKind } from '../shared/types';
 import { isTempFile } from './fsutil';
-import { GRAPHS_DIR, NODES_DIR, VG_FILE, canonicalRoot, existingEntityFiles, relPath } from './paths';
+import { GRAPHS_DIR, NODES_DIR, VG_FILE, canonicalRoot, existingEntityFiles, isInside, relPath, stripWin32Prefix } from './paths';
 import type { ProjectStore } from './store';
 
 export interface WatchOptions {
@@ -80,12 +84,44 @@ function unescapeMountPath(p: string): string {
 }
 
 /**
- * The type of the network / VM file system `root` lives on (9p, drvfs, nfs, cifs, …), or null when
- * native file events work there. `mounts` is the text of /proc/mounts (read when omitted; empty on
- * other platforms). The longest mount point containing `root` decides.
+ * Why a Windows project path needs polling, or null (pure): `wsl` for the WSL file system
+ * (`\\wsl$\<distro>\…`, `\\wsl.localhost\<distro>\…` — events from the Linux side never reach Windows),
+ * `unc` for any other UNC path (a network share: SMB does not deliver every change). `\\?\` / `\\.\`
+ * prefixes are seen through; drive paths (`C:\…`) → null.
  */
-export function pollingFilesystem(root: string, mounts: string = readProcMounts()): string | null {
-  const resolved = canonicalRoot(root);
+export function windowsPollingReason(root: string): string | null {
+  const p = stripWin32Prefix(root);
+  const m = /^[\\/]{2}([^\\/?.][^\\/]*)[\\/]/.exec(p) ?? /^[\\/]{2}([^\\/?.][^\\/]*)$/.exec(p);
+  if (!m) return null;
+  const host = m[1].toLowerCase();
+  return host === 'wsl$' || host === 'wsl.localhost' ? 'wsl' : 'unc';
+}
+
+/**
+ * Windows: the real location of a drive path (a mapped network drive resolves to its UNC path), else
+ * `root`. A UNC path is taken as it is — resolving one on an unreachable host blocks for the SMB timeout.
+ */
+function realWindowsPath(root: string): string {
+  if (!/^[A-Za-z]:[\\/]/.test(root)) return root;
+  try {
+    return fs.realpathSync.native(root);
+  } catch {
+    return root;
+  }
+}
+
+/**
+ * The type of the network / VM file system `root` lives on (9p, drvfs, nfs, cifs, …; on Windows `unc` or
+ * `wsl`, see windowsPollingReason), or null when native file events work there. `mounts` is the text of
+ * /proc/mounts (read when omitted; empty on other platforms). The longest mount point containing `root`
+ * decides. `platform` (default: this one) picks the rules; for another platform than this one, `root` is
+ * taken as it is (not resolved on this machine).
+ */
+export function pollingFilesystem(root: string, mounts?: string, platform: NodeJS.Platform = process.platform): string | null {
+  const here = platform === process.platform;
+  if (platform === 'win32') return windowsPollingReason(here ? realWindowsPath(path.resolve(root)) : root);
+  const resolved = here ? canonicalRoot(root) : path.posix.resolve(root);
+  mounts ??= here ? readProcMounts() : '';
   let best: { mount: string; type: string } | null = null;
   for (const line of mounts.split('\n')) {
     const fields = line.trim().split(/\s+/);
@@ -132,9 +168,9 @@ export function isAssetsPath(root: string, abs: string): boolean {
 
 /** Should chokidar skip this path? Only `.vg`, `graphs/**`, `nodes/**` and files directly in `assets/` are of interest. */
 function ignoredPath(root: string, p: string, stats?: { isFile(): boolean }): boolean {
+  if (!isInside(p, root)) return true;
   const rel = relPath(root, p);
   if (rel === '') return false;
-  if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return true;
   const segments = rel.split('/');
   const top = segments[0];
   if (top === ASSETS_DIR) return segments.length > 2 || (segments.length === 2 && !isAssetsPath(root, p));
@@ -236,10 +272,14 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
     rechecks.set(file, t);
   }
 
-  /** A delete event that matches an own delete: ours unless the server re-created the file since and it is gone now. */
+  /**
+   * A delete event that matches an own delete: ours unless the server re-created the file since and it is
+   * gone now — a re-creation still being written (recorded, not landed: `isWriting`) counts as there (the
+   * event can arrive in that gap, seen on Windows; whatever else deleted it, the server's write wins).
+   */
   function isOwnDelete(file: string): boolean {
     if (!store.isOwnWrite(file, null)) return false;
-    return store.isLatestOwnWrite(file, null) || fs.existsSync(file);
+    return store.isLatestOwnWrite(file, null) || fs.existsSync(file) || store.isWriting(file);
   }
 
   function onUnlink(file: string): void {

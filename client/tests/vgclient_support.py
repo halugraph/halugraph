@@ -8,6 +8,9 @@
                          ``util/instance.json``.
 * ``run_inproc`` / ``run_script`` — run the client in-process (fast, patchable) or as a subprocess
                          (true end-to-end CLI behaviour).
+* ``HAS_UNIX_SOCKETS`` / ``requires_unix`` — unix sockets exist (not on Windows, where the client and the
+                         FakeServer use TCP only); ``posix_shell()`` / ``shell_path()`` — the shell that runs
+                         the launcher (/bin/sh, or Git Bash on Windows — never the WSL ``bash.exe`` on its PATH).
 
 Everything is parallel-safe: temp dirs from ``tempfile.mkdtemp``, ephemeral ports, no global paths, and
 ``VIBEGRAPH_ROOT`` is always removed from the environment unless a test sets it on purpose.
@@ -25,6 +28,7 @@ import sys
 import tempfile
 import threading
 import time
+import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -35,8 +39,18 @@ sys.dont_write_bytecode = True
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 TOOLS_DIR = os.path.join(REPO, 'templates', 'project', 'tools')
 SCRIPT = os.path.join(TOOLS_DIR, 'cmd', 'vibegraph-client')
+CMD_SCRIPT = os.path.join(TOOLS_DIR, 'cmd', 'vibegraph-client.cmd')
 DOC = os.path.join(TOOLS_DIR, 'doc', 'vibegraph-client.md')
 TOOLS_README = os.path.join(TOOLS_DIR, 'README.md')
+
+IS_WINDOWS = sys.platform == 'win32'
+
+# Windows has no AF_UNIX in CPython's socket / socketserver modules (and the client uses TCP there anyway,
+# spec §10), so every test that needs a unix socket is skipped on Windows. Each one has a TCP counterpart.
+HAS_UNIX_SOCKETS = hasattr(socket, 'AF_UNIX') and hasattr(socketserver, 'ThreadingUnixStreamServer') and not IS_WINDOWS
+NO_UNIX_REASON = ('unix sockets: CPython on Windows has no AF_UNIX and the client talks TCP there (spec §10); '
+                  'the TCP variant of this test runs on every platform')
+requires_unix = unittest.skipUnless(HAS_UNIX_SOCKETS, NO_UNIX_REASON)
 
 _client_module = None
 
@@ -143,11 +157,14 @@ class _TCPServer(ThreadingHTTPServer):
         pass
 
 
-class _UnixServer(socketserver.ThreadingUnixStreamServer):
-    daemon_threads = True
+if HAS_UNIX_SOCKETS:
+    class _UnixServer(socketserver.ThreadingUnixStreamServer):
+        daemon_threads = True
 
-    def handle_error(self, request, client_address):
-        pass
+        def handle_error(self, request, client_address):
+            pass
+else:
+    _UnixServer = None
 
 
 DEFAULT_PROJECT = {
@@ -192,6 +209,8 @@ class FakeServer(object):
     def start(self):
         if self.kind == 'tcp':
             self._server = _TCPServer(('127.0.0.1', self.bind_port), _Handler)
+        elif _UnixServer is None:
+            raise unittest.SkipTest(NO_UNIX_REASON)
         else:
             self._server = _UnixServer(self.socket_path, _Handler)
         self._server.fake = self
@@ -287,6 +306,8 @@ def closed_port():
 
 def make_stale_socket(path):
     """Leave a unix socket file behind that nobody listens on (connect → ECONNREFUSED)."""
+    if not HAS_UNIX_SOCKETS:
+        raise unittest.SkipTest(NO_UNIX_REASON)
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.bind(path)
     s.close()
@@ -301,7 +322,7 @@ class TempProject(object):
     """
 
     def __init__(self, name='proj', tcp=False, unix=False, write_instance=True, vg=True):
-        self.base = tempfile.mkdtemp(prefix='vgc-')
+        self.base = os.path.realpath(tempfile.mkdtemp(prefix='vgc-'))
         self.root = os.path.join(self.base, name)
         os.makedirs(os.path.join(self.root, 'util'))
         if vg:
@@ -392,3 +413,70 @@ def decode(data):
 def parse_json(text):
     """Parse the client's pretty JSON output."""
     return json.loads(decode(text))
+
+
+def symlink_or_skip(test, target, link):
+    """os.symlink, or skip the test where the OS refuses (Windows without Developer Mode / admin rights)."""
+    try:
+        os.symlink(target, link, target_is_directory=os.path.isdir(target))
+    except (OSError, NotImplementedError) as exc:
+        if not IS_WINDOWS:
+            raise
+        test.skipTest('creating a symlink needs Developer Mode or admin rights on Windows (%s)' % exc)
+
+
+# ---------------------------------------------------------------------------
+# Shells (the launcher part of tools/cmd/vibegraph-client, spec §10)
+# ---------------------------------------------------------------------------
+
+
+def git_bash_candidates(exec_path, program_dirs):
+    """Where Git Bash may live, best first: ``<git>/bin/bash.exe`` above ``git --exec-path``
+    (``<git>/mingw64/libexec/git-core``), then ``<Program Files>/Git/bin/bash.exe``. Pure (tested on every OS)."""
+    out = []
+    if exec_path:
+        d = exec_path.replace('/', '\\').rstrip('\\')
+        for _ in range(4):
+            d = d.rpartition('\\')[0]
+            if not d:
+                break
+            out.append(d + '\\bin\\bash.exe')
+    for base in program_dirs:
+        if base:
+            out.append(base.rstrip('\\') + '\\Git\\bin\\bash.exe')
+    seen = []
+    for c in out:
+        if c not in seen:
+            seen.append(c)
+    return seen
+
+
+_posix_shell = []
+
+
+def posix_shell():
+    """The POSIX shell that runs ``tools/cmd/vibegraph-client`` like the agent's shell does: /bin/sh, or on
+    Windows Git Bash (found through ``git --exec-path`` — ``bash`` on the Windows PATH is WSL's). None
+    when Windows has no Git Bash."""
+    if not IS_WINDOWS:
+        return '/bin/sh'
+    if not _posix_shell:
+        try:
+            exec_path = subprocess.run(['git', '--exec-path'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                       timeout=30).stdout.decode('utf-8', 'replace').strip()
+        except (OSError, subprocess.SubprocessError):
+            exec_path = ''
+        dirs = [os.environ.get(k) for k in ('ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)')]
+        if os.environ.get('LOCALAPPDATA'):  # a per-user Git install
+            dirs.append(os.path.join(os.environ['LOCALAPPDATA'], 'Programs'))
+        found = [c for c in git_bash_candidates(exec_path, dirs) if os.path.isfile(c)]
+        _posix_shell.append(found[0] if found else None)
+    return _posix_shell[0]
+
+
+def shell_path(path, windows=IS_WINDOWS):
+    """A native absolute path as the POSIX shell spells it: ``C:\\a b\\c`` → ``/c/a b/c`` in Git Bash;
+    unchanged elsewhere."""
+    if not windows or len(path) < 2 or path[1] != ':':
+        return path
+    return '/' + path[0].lower() + path[2:].replace('\\', '/')

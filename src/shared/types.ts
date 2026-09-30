@@ -530,7 +530,10 @@ export interface CommitInfo {
 }
 
 export interface ProjectInfo {
-  /** Absolute project root. */
+  /**
+   * Absolute project root, canonical: symlinks resolved; *(M4)* on Windows the on-disk letter case with an
+   * upper-case drive letter (a subst / mapped drive keeps its letter), e.g. `C:\Users\Ada\My Synth`.
+   */
   root: string;
   vg: VgFile;
   /** Server (vibegraph) version. */
@@ -539,11 +542,17 @@ export interface ProjectInfo {
   url: string;
   /** Absolute base URL for previews — their own origin (the same host, another port), e.g. http://127.0.0.1:4748/preview/ */
   previewBaseUrl: string;
-  /** Unix socket path, or null when only TCP is available. */
+  /**
+   * The agent socket: a unix socket path, *(M4)* on Windows a named pipe path
+   * (`\\.\pipe\vibegraph-<hash>`, informative — the python client uses TCP there), or null when only
+   * TCP is available.
+   */
   socket: string | null;
   /**
    * *(M4)* The server's platform (Node's `process.platform`: "linux", "darwin", "win32", …), so the UI can
-   * show commands for the right shell (cmd / PowerShell / Git Bash on Windows).
+   * show commands for the right shell (cmd / PowerShell / Git Bash on Windows). Sent in every ProjectInfo
+   * (GET /api/project, the state, the WebSocket state, the hello answer); absent from older servers — the
+   * UI then guesses from `root` (a drive / UNC path means Windows) and the browser (`osFamilyOf`).
    */
   platform?: string;
   /** *(M3)* Upload limit for one attachment in bytes (`--max-attachment-mb`, default 50 MB), so the UI can refuse before uploading. */

@@ -1196,6 +1196,21 @@ describe('names that differ only in letter case (one file on macOS / Windows)', 
     expect(Object.keys(s().graphs).sort()).toEqual(['lib/drums', 'lib/voice', 'main']);
   });
 
+  it('create / rename / extract refuse names Windows cannot store (the server refuses them at save)', async () => {
+    const { store } = await ready({ api: { getAll: async () => all2() } });
+    const s = () => store.getState();
+    expect(s().createGraph('con')).toBe(false);
+    expect(s().createGraph('lib/Aux.v2')).toBe(false);
+    expect(s().createGraph('drums.')).toBe(false);
+    expect(s().createNodeType('ui/nul')).toBe(false);
+    expect(s().createNodeType('com0')).toBe(false);
+    expect(s().renameGraph('lib/voice', 'lpt1')).toBe(false);
+    expect(s().renameNodeType(Object.keys(s().nodeTypes)[0], 'prn')).toBe(false);
+    expect(s().extractGraph('main', s().graphs.main.doc, 'parts/con', makeGraph())).toBe(false);
+    expect(Object.keys(s().graphs).sort()).toEqual(['lib/voice', 'main']);
+    expect(s().createGraph('console')).toBe(true);
+  });
+
   it('a pending delete frees only its exact name (a case variant would be deleted by the same save)', async () => {
     const { store } = await ready({ api: { getAll: async () => all2() } });
     store.getState().deleteGraph('lib/voice');

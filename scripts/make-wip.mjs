@@ -2,12 +2,16 @@
 // Produce a self-contained work-in-progress build for manual testing:
 //
 //   wip/<YYYYMMDD-HHMMSS>/README.md    what this build contains + how to try it (from --notes)
-//   wip/<YYYYMMDD-HHMMSS>/vibegraph/   bin/, dist/ (bundled server + UI), templates/, docs/
+//   wip/<YYYYMMDD-HHMMSS>/vibegraph/   bin/ (vibegraph.js + the Windows launcher vibegraph.cmd), dist/ (bundled
+//                                      server + UI), templates/, docs/
 //
 // Usage: npm run wip -- --notes path/to/notes.md [--skip-build] [--title "M1 headless core"]
-// The bundled server needs no node_modules: `node wip/<ts>/vibegraph/bin/vibegraph.js <project>`.
+// The bundled server needs no node_modules: `node wip/<ts>/vibegraph/bin/vibegraph.js <project>`
+// (Windows cmd / PowerShell: `wip\<ts>\vibegraph\bin\vibegraph.cmd <project>`). A build made on Linux
+// runs unchanged on Windows Node (verified with scripts/win-test.mjs).
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { cp, copyFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -21,6 +25,14 @@ const { values } = parseArgs({
   },
 });
 
+/** Paths in the README are for the reader's shell, not for this machine: always / resp. \\. */
+function posixJoin(...parts) {
+  return parts.join('/');
+}
+function winJoin(...parts) {
+  return parts.join('\\');
+}
+
 function stamp(d = new Date()) {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
@@ -28,7 +40,7 @@ function stamp(d = new Date()) {
 
 function git(...args) {
   try {
-    return execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+    return execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch {
     return '';
   }
@@ -49,8 +61,10 @@ const out = join(repo, 'wip', ts);
 const app = join(out, 'vibegraph');
 mkdirSync(app, { recursive: true });
 
+// fs.promises.cp, never cpSync: on Windows (Node 22.20) cpSync silently copies nothing into a folder
+// whose path has non-ASCII characters, and ends the process (exit 9) for such a source
 for (const dir of ['bin', 'dist', 'templates', 'docs']) {
-  cpSync(join(repo, dir), join(app, dir), {
+  await cp(join(repo, dir), join(app, dir), {
     recursive: true,
     // test files never ship; the project template must stay exactly as seeded
     filter: (src) => !/\.test\.(ts|tsx|mjs|js)$/.test(src),
@@ -65,7 +79,7 @@ writeFileSync(
     2,
   ) + '\n',
 );
-cpSync(join(repo, 'README.md'), join(app, 'README.md'));
+await copyFile(join(repo, 'README.md'), join(app, 'README.md'));
 
 const notes = values.notes ? readFileSync(resolve(values.notes), 'utf8').trim() : '_No notes given._';
 const sha = git('rev-parse', '--short', 'HEAD');
@@ -76,19 +90,36 @@ Built from commit \`${sha || 'unknown'}\`${dirty} on ${new Date().toISOString()}
 
 ## Run it
 
-Requirements: Node ≥ 22, git, python3 ≥ 3.8. No \`npm install\` needed — the server is a single bundled file.
+Requirements: Node ≥ 22, git, python3 ≥ 3.8 (Windows: Git for Windows and Python from python.org — \`py\` or
+\`python\` on PATH). No \`npm install\` needed — the server is a single bundled file.
 
 \`\`\`bash
-node ${join('wip', ts, 'vibegraph', 'bin', 'vibegraph.js')} ~/vibegraph-test/my-project
+node ${posixJoin('wip', ts, 'vibegraph', 'bin', 'vibegraph.js')} ~/vibegraph-test/my-project
 # optional flags: --port 4747 --host 127.0.0.1 --no-open
 \`\`\`
 
-Then open the printed URL. To attach the AI compiler, in another terminal:
+Windows — Command Prompt (cmd.exe):
+
+\`\`\`bat
+${winJoin('wip', ts, 'vibegraph', 'bin', 'vibegraph.cmd')} "%USERPROFILE%\\vibegraph-test\\my-project"
+\`\`\`
+
+PowerShell (\`%USERPROFILE%\` means nothing there); in Git Bash use the \`node …\` line above:
+
+\`\`\`powershell
+${winJoin('wip', ts, 'vibegraph', 'bin', 'vibegraph.cmd')} "$env:USERPROFILE\\vibegraph-test\\my-project"
+\`\`\`
+
+Then open the printed URL. To attach the AI compiler, in another terminal (the server prints the exact
+line for the shell you started it from — on Windows e.g. \`cd /d "<project>" && claude\` in cmd.exe or
+\`Set-Location -LiteralPath '<project>'; claude\` in PowerShell):
 
 \`\`\`bash
 cd ~/vibegraph-test/my-project && claude
 > Read AGENTS.md and strictly follow it.
 \`\`\`
+
+Stop it with Ctrl+C (Windows: Ctrl+C or Ctrl+Break) or \`vibegraph stop <project>\`.
 
 ## What's in this build
 

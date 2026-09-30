@@ -4,6 +4,7 @@
  * another origin), durations, folders, state metadata and filters.
  */
 import type { CompileRecord, CompileState } from '../../../shared/types';
+import { joinNativePath, osFamilyOf } from '../../../shared/shellCommands';
 
 /** Chip color names understood by MUI `Chip color`. */
 export type StateColor = 'default' | 'info' | 'primary' | 'success' | 'error' | 'warning';
@@ -111,13 +112,13 @@ export function formatDuration(ms: number): string {
   return `${s} s`;
 }
 
-/** Absolute (or project-relative when the root is unknown) folder of a compile. */
-export function compileFolder(root: string | undefined | null, id: string): string {
+/**
+ * Absolute (or project-relative when the root is unknown) folder of a compile, with the separator of the
+ * server's OS (`ProjectInfo.platform`; guessed from the root when an older server does not send it).
+ */
+export function compileFolder(root: string | undefined | null, id: string, platform?: string): string {
   if (!root) return `agents/compiles/${id}`;
-  const windows = root.includes('\\') && !root.includes('/');
-  const sep = windows ? '\\' : '/';
-  const trimmed = root.replace(/[\\/]+$/, '');
-  return [trimmed, 'agents', 'compiles', id].join(sep);
+  return joinNativePath(osFamilyOf({ platform, root }), root, 'agents', 'compiles', id);
 }
 
 /** Determinate progress in percent (0–100), or null when the agent reported none. */

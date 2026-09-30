@@ -28,7 +28,7 @@ import { assetFileName, isAssetPath } from '../shared/attachments';
 import { ASSETS_DIR, type AssetInfo } from '../shared/types';
 import { compareStrings } from '../shared/util';
 import { SNIFF_HEAD_BYTES, SNIFF_TAIL_BYTES, sniffAsset } from './assetSniff';
-import { Mutex, isTempFile } from './fsutil';
+import { Mutex, isTempFile, renameRetrying, retryTransient } from './fsutil';
 import { StoreError } from './paths';
 
 /** Default per-file size limit (spec §12: 50 MB, `--max-attachment-mb`). */
@@ -293,7 +293,7 @@ export class AssetIndex extends EventEmitter {
           if (code === 'EEXIST' || code === 'ENOTDIR') throw new StoreError(409, `cannot store the file: ${ASSETS_DIR} in the project is not a folder`, `Rename or remove the file "${ASSETS_DIR}" in the project folder — attached files are kept in the folder ${ASSETS_DIR}/.`);
           throw err;
         }
-        await fsp.rename(tmp, path.join(this.dir, path.basename(file)));
+        await renameRetrying(tmp, path.join(this.dir, path.basename(file))); // (Windows: a scanner may hold the new file)
         placed = true;
         return false;
       });
@@ -356,7 +356,7 @@ export class AssetIndex extends EventEmitter {
       const abs = path.join(this.dir, path.basename(f));
       const st = await fsp.lstat(abs).catch(() => null);
       if (!st?.isFile()) continue;
-      await fsp.rm(abs, { force: true });
+      await retryTransient(() => fsp.rm(abs, { force: true })); // (Windows: a reader may hold it for a moment)
       removed.push(f);
     }
     if (removed.length) await this.list();

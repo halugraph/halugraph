@@ -181,6 +181,9 @@ describe('checkName', () => {
     ['con', /reserved.*windows/i],
     ['folder/NUL.txt', /reserved.*windows/i],
     ['lpt1', /reserved.*windows/i],
+    ['com0', /reserved.*windows/i], // the shared list (names.ts WINDOWS_RESERVED_NAMES), not a private copy
+    ['lpt0/x', /reserved.*windows/i],
+    ['Aux.v2', /“Aux\.v2” is a reserved device name on Windows — pick another name/],
     ['x'.repeat(101), /too long/i],
   ])('rejects %j', (name, re) => expect(checkName(name, taken, 'graph')).toMatch(re));
 

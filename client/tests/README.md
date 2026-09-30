@@ -1,18 +1,35 @@
 # client/tests — tests for the python agent client
 
-These tests cover `templates/project/tools/cmd/vibegraph-client`, the python3 client that the AI agent
-uses to talk to the vibegraph server (spec §6). New projects receive a verbatim copy of the script
-(`tools/cmd/*` is copied and chmod 755 on init). Its user-facing reference is
-`templates/project/tools/doc/vibegraph-client.md`.
+These tests cover `templates/project/tools/cmd/vibegraph-client`, the python client that the AI agent
+uses to talk to the vibegraph server (spec §6), and its launchers (spec §10): the file's own `sh` part
+and `tools/cmd/vibegraph-client.cmd`. New projects receive a verbatim copy of both (`tools/cmd/*` is
+copied and chmod 755 on init). Its user-facing reference is `templates/project/tools/doc/vibegraph-client.md`.
 
 ## Running
 
 ```bash
-npm run test:py                                    # all python tests (≈ 16–25 s, 244 tests)
-python3 -m unittest discover -s client/tests -p 'test_*.py' -v      # same thing
+npm run test:py                                    # all python tests (≈ 20–30 s, 321 tests, 15 skipped on Linux)
+npm run test:py -- -k Ping                         # extra arguments go to unittest
+python3 -m unittest discover -s client/tests -p 'test_*.py' -v      # same thing (Windows: python)
 cd client/tests && python3 -m unittest test_commands.AskTest -v      # one class
 npx vitest run client/                             # the two real-server suites below (part of `npm test`)
+
+# on real Windows, from WSL (spec §10):
+node scripts/win-test.mjs --key client -- npm run test:py
 ```
+
+`npm run test:py` is `scripts/test-py.mjs` and works on every platform: it runs unittest with the first
+python ≥ 3.8 that answers a probe — `python3`, `python`, then (Windows) `py -3` — so the Microsoft Store
+stub that a fresh Windows has as `python3` is skipped; `VIBEGRAPH_TEST_PYTHON` picks one explicitly. It
+sets `PYTHONDONTWRITEBYTECODE=1`. Typed by hand on Windows, use `python` (Python 3.11 here), never
+`python3`.
+
+On Windows the suite runs 321 tests with 20 skips, each naming its reason and its counterpart: the
+unix-socket tests (the client uses TCP there; each has a TCP twin), POSIX shell redirections, non-UTF-8
+file names, direct shebang execution (Git Bash / cmd.exe run it instead in `test_launcher.py`), the exec
+bit (Windows counterpart: the `#!` Git Bash looks for), and SIGINT (Windows counterpart: Ctrl+Break).
+On Linux the 15 Windows-only tests skip (cmd.exe / PowerShell, `OpenProcess`, Ctrl+Break, drive-letter
+spellings).
 
 Two vitest suites run the client against the **real** server (both are part of `npm test`; they skip
 themselves only when python3 is missing):
@@ -25,9 +42,9 @@ themselves only when python3 is missing):
 * `client/client.integration.test.ts` — the server in-process (`startServer`), **every** client command
   with its printed JSON and its effect on the server, plus a scripted fake agent doing a whole compile.
 
-The python tests need only python3 ≥ 3.8 and its standard library (no pytest). They are run on 3.12
-here (no older interpreter is installed); `test_compat.py` enforces 3.8-compatible syntax and APIs
-statically, for the client and for this suite.
+The python tests need only python ≥ 3.8 and its standard library (no pytest). They are run on 3.12
+(Linux) and 3.11 (Windows) here (no older interpreter is installed); `test_compat.py` enforces
+3.8-compatible syntax and APIs statically, for the client and for this suite.
 
 `__pycache__/` is git-ignored here (`.gitignore`): `unittest discover` compiles the test modules before
 any of them can switch bytecode off.
@@ -49,8 +66,10 @@ reference's `attachments` example parses).
 | `test_discovery.py` | project root discovery: `--root`, `VIBEGRAPH_ROOT`, the script's own location, cwd walk-up, spaces/unicode, symlinks |
 | `test_transport.py` | unix socket first, TCP fallback via `util/instance.json`, stale socket/instance → exit 3, an `instance.json` of another root (copied project) or without `root` is refused, TCP only to local addresses, headers, HTTP error mapping and per-status hints (exit 2), socket timeout = wait + 30 s (capped at 3600 + 30), Ctrl+C → 130 |
 | `test_commands.py` | every command: HTTP method, path, query, JSON body, printed output; usage errors; edge cases; review regressions (`ReviewRegressionTest`); concurrency |
-| `test_cli.py` | the script as a real subprocess: `--help` for every command, exit codes, a copy inside a project, shebang execution, unicode/C locale/ASCII stdout, `--file -`, broken pipe, SIGINT, closed stdin/stdout/stderr (`<&-`, `>&-`, `2>&-`), non-UTF-8 argv bytes and project paths |
-| `test_compat.py` | python 3.8 syntax (`ast.parse(feature_version=(3, 8))`) for the client and this suite, no 3.9+ APIs (banned-name scan, no `\|` operator), stdlib-only imports, single executable file |
+| `test_cli.py` | the script as a real subprocess: `--help` for every command, exit codes, a copy inside a project (unix socket, or TCP on Windows), shebang execution, unicode/C locale/ASCII stdout, `--file -`, broken pipe, SIGINT (Ctrl+Break on Windows), closed stdin/stdout/stderr (`<&-`, `>&-`, `2>&-`), non-UTF-8 argv bytes and project paths |
+| `test_compat.py` | python 3.8 syntax (`ast.parse(feature_version=(3, 8))`) for the client and this suite, no 3.9+ APIs (banned-name scan of the python part, after the sh launcher; no `\|` operator), stdlib-only imports, `tools/cmd/` = the client + its `.cmd` |
+| `test_launcher.py` | *(M4)* the launchers: the sh part picks `$VIBEGRAPH_PYTHON`, `python3`, `python`, `py -3` — skipping a Microsoft Store stub, a python 2 or a silent impostor (fake interpreters on a PATH of stand-ins, through /bin/sh or Git Bash); exit 127 + JSON without python; for a Windows python it converts `$0` / `--root` / `--file` / `$VIBEGRAPH_ROOT` with `cygpath` and turns MSYS conversion off (a recorder shows exactly what python receives); with the real PATH: text starting with `/` arrives verbatim, UTF-8 output, `/c/…` roots and files; cmd.exe (probe order, a `py` stub, a `.bat` shim, no python → 127, `VIBEGRAPH_PYTHON`) and PowerShell on real Windows (exit codes; the documented `tools/cmd/vibegraph-client` spelling resolving to the `.cmd` — what the `.claude/settings.json` PowerShell rules rely on; `ConvertFrom-Json` exact with the documented `[Console]::OutputEncoding` line); the shell eating `tools\cmd\…` backslashes as the troubleshooting row says; the file formats (LF polyglot that compiles without warnings, CRLF `.cmd`, labels, JSON error lines) everywhere |
+| `test_platform.py` | *(M4)* platform behaviour of the client with the platform as a parameter: no unix sockets on Windows, named pipes are never socket candidates (an instance.json with `\\.\pipe\…` goes over TCP), UTF-8 stdout/stderr on a legacy (ASCII / cp1252) console unless `PYTHONIOENCODING` is set, `interruptible()` (requests in a worker thread on Windows: Ctrl+C lands at once), Ctrl+Break → KeyboardInterrupt, MSYS drive paths (`/c/…`) → `C:\…`, the start hint quoted for the platform's shell, the stale-pid probe (`OpenProcess` on Windows — `os.kill(pid, 0)` would kill); real Windows: every spelling of a root, walk-up, case-insensitive `instance.json` roots |
 | `test_spec.py` | parses the command table of `docs/spec.md` §6.1: every spec command and flag exists in the parser, every implemented command is in the spec, defaults (540 s, +30 s, header) and exit codes match |
 | `test_ping_wait.py` | `ping --wait S`: polls until vibegraph answers — servers that start late (unix socket appearing, TCP port + `instance.json` written late, a stale socket replaced, connections dropped while it restarts), exit 3 with the last reason when the time is up, `--wait 0` = one attempt, an HTTP error answers at once, a hanging server cannot stretch the wait, bounded backoff (`request_until_up` with a fake clock), SIGINT while retrying → 130 (synchronised on the fake server's requests, no sleeps) |
 | `test_docs.py` | `tools/doc/vibegraph-client.md` documents every command, flag (backticked, in the command's own section), exit code and event type; its JSON examples parse; every example command line in the doc and in every `--help` epilog parses with the real parser; no help text tells the agent to read the long reference first (AGENTS.md §8 is the everyday table); `tools/README.md` explains the convention |
@@ -67,6 +86,12 @@ reference's `attachments` example parses).
 * **`FakeServer(kind='tcp', port=N)`** binds a fixed port (pick a free one with `closed_port()`) — for
   a server that "starts late" on a port already written into `util/instance.json`. Start a server
   late with `threading.Timer(delay, server.start)`.
+* **`HAS_UNIX_SOCKETS` / `@requires_unix`** — unix sockets exist (never on Windows). `FakeServer('unix')`
+  and `make_stale_socket()` raise `SkipTest` with the reason themselves, but decorate such tests
+  explicitly and give them a TCP twin. **`symlink_or_skip(test, target, link)`** skips only on Windows
+  without the symlink privilege. **`posix_shell()`** is `/bin/sh`, or Git Bash on Windows (found via
+  `git --exec-path`; `bash` on the Windows PATH is WSL's — never use it); **`shell_path()`** spells a
+  Windows path the Git Bash way (`/c/…`).
 * **`TempProject(name, tcp=True, unix=True)`** creates `<tmp>/<name>/.vg` + `util/`, starts the
   requested fake servers (unix at `util/vibegraph.sock`) and writes `util/instance.json` pointing at
   them. Always use it as a context manager or call `cleanup()`.
@@ -92,8 +117,24 @@ reference's `attachments` example parses).
 
 ## Client design notes (for whoever changes the script)
 
-* One file, no extension, `#!/usr/bin/env python3`, stdlib only, python ≥ 3.8. Keep it importable:
-  logic in functions, `main()` behind `if __name__ == '__main__':`.
+* One file, no extension, stdlib only, python ≥ 3.8. Keep it importable: logic in functions, `main()`
+  behind `if __name__ == '__main__':`.
+* *(M4)* It is a **sh/python polyglot**: `#!/bin/sh`, then `"""":` (sh: the no-op `:`; python: a string
+  that runs to the closing `"""`), then the launcher — probe `$VIBEGRAPH_PYTHON` / `python3` / `python` /
+  `py -3` with `-c` printing `vibegraph-python <sys.platform>` (the Store stub, python 2 and impostors
+  fail it), and for a `win32` python with `cygpath` around convert `$0`, `--root X`, `--root=X`,
+  `--file X`, `--file=X`, `$VIBEGRAPH_ROOT` (only values starting with `/`) and export
+  `MSYS_NO_PATHCONV=1` / `MSYS2_ARG_CONV_EXCL=*`; then `exec`. No `"""` and no backslash inside that block
+  (`test_launcher.py` checks), and every path ends in `exec` or `exit` (127 + JSON when nothing works).
+  `vibegraph-client.cmd` (CRLF) mirrors it for cmd.exe / PowerShell with `call` for the probes.
+* *(M4)* Windows: `unix_sockets_available()` is False (TCP only, spec §10) and named-pipe paths are never
+  socket candidates; `main()` switches stdout/stderr to UTF-8 unless `PYTHONIOENCODING` is set
+  (`utf8_output`), installs Ctrl+Break → KeyboardInterrupt, and `Client.request` runs through
+  `interruptible()` — a worker thread while the main thread waits in 0.1 s slices, because Windows only
+  delivers Ctrl+C to a blocked `recv` when it returns. `pid_is_dead()` uses `OpenProcess` /
+  `GetExitCodeProcess` via ctypes there (`os.kill(pid, 0)` terminates a process on Windows!).
+  `native_path()` maps `/c/…` for `--root`, `VIBEGRAPH_ROOT` and `--file`; `shell_quote()` quotes the start
+  hint with `"…"` on Windows.
 * Pipeline: `build_parser()` → `plan(args)` returns a `Plan(method, path, query, body, timeout,
   transform)` → `find_root()` → `Client(root).request()` → optional `transform` (`ask`, `ping`) →
   pretty JSON. `run(argv, env, cwd, stdout, stderr, script_path)` never raises and returns the exit code.

@@ -6,6 +6,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { pipePath } from './platform';
 import {
   SOCKET_PATH_LIMIT,
   chooseSocketPath,
@@ -20,6 +21,8 @@ import {
   registryDir,
   registryFile,
   removeInstance,
+  sameRoot,
+  unixSocketPath,
   unregister,
   writeInstance,
   type InstanceInfo,
@@ -92,30 +95,61 @@ function info(root: string, url: string, pid = process.pid): InstanceInfo {
 }
 
 describe('chooseSocketPath', () => {
+  // roots are resolved first: on Windows "/home/…" becomes "C:\\home\\…", so expectations resolve too
   it('uses util/vibegraph.sock for short roots', () => {
     const root = '/home/artist/projects/synth';
-    expect(chooseSocketPath(root)).toBe(path.join(root, 'util', 'vibegraph.sock'));
+    expect(chooseSocketPath(root, 'linux')).toBe(path.join(path.resolve(root), 'util', 'vibegraph.sock'));
+    expect(unixSocketPath(root)).toBe(chooseSocketPath(root, 'darwin'));
   });
 
   it('falls back to a hashed tmp path when the socket path is longer than 100 bytes', () => {
     expect(SOCKET_PATH_LIMIT).toBe(100);
     const suffix = path.join('util', 'vibegraph.sock');
-    const exact = '/' + 'a'.repeat(100 - suffix.length - 2); // "/aaa…" + "/" + suffix = 100 bytes
+    const base = path.resolve('/'); // "/" (POSIX) or "C:\\" (Windows)
+    const exact = base + 'a'.repeat(100 - base.length - 1 - suffix.length); // base + "aaa…" + sep + suffix = 100 bytes
     expect(Buffer.byteLength(path.join(exact, suffix))).toBe(100);
-    expect(chooseSocketPath(exact)).toBe(path.join(exact, suffix));
+    expect(chooseSocketPath(exact, 'linux')).toBe(path.join(exact, suffix));
     const longer = exact + 'b';
-    expect(chooseSocketPath(longer)).toBe(path.join(os.tmpdir(), `vibegraph-${sha(longer).slice(0, 12)}.sock`));
+    expect(chooseSocketPath(longer, 'linux')).toBe(path.join(os.tmpdir(), `vibegraph-${sha(longer).slice(0, 12)}.sock`));
   });
 
   it('counts bytes, not characters (unicode roots)', () => {
-    const root = '/' + 'ü'.repeat(45); // 45 chars, 90 bytes
+    const root = path.resolve('/' + 'ü'.repeat(45)); // 45 chars, 90 bytes
     expect(root.length + 20).toBeLessThan(100);
-    expect(chooseSocketPath(root)).toBe(path.join(os.tmpdir(), `vibegraph-${sha(root).slice(0, 12)}.sock`));
+    expect(chooseSocketPath(root, 'linux')).toBe(path.join(os.tmpdir(), `vibegraph-${sha(root).slice(0, 12)}.sock`));
   });
 
   it('is stable for equivalent spellings of the root', () => {
     const long = '/x'.repeat(60);
-    expect(chooseSocketPath(long + '/')).toBe(chooseSocketPath(long));
+    expect(chooseSocketPath(long + '/', 'linux')).toBe(chooseSocketPath(long, 'linux'));
+  });
+
+  it('(M4) Windows: the named pipe of the root, whatever its length (no 100-byte rule), any letter case', () => {
+    const root = path.resolve('/home/artist/projects/synth');
+    expect(chooseSocketPath(root, 'win32')).toBe(pipePath(root));
+    expect(chooseSocketPath(root, 'win32')).toMatch(/^\\\\\.\\pipe\\vibegraph-[0-9a-f]{12}$/);
+    const long = path.resolve('/' + 'x'.repeat(200));
+    expect(chooseSocketPath(long, 'win32')).toBe(pipePath(long));
+    expect(chooseSocketPath(long, 'win32').length).toBeLessThan(40);
+    expect(chooseSocketPath('C:\\Art\\Synth', 'win32')).toBe(chooseSocketPath('c:\\art\\synth\\', 'win32'));
+  });
+
+  it('defaults to this platform', () => {
+    const root = path.resolve('/home/artist/p');
+    expect(chooseSocketPath(root)).toBe(chooseSocketPath(root, process.platform));
+  });
+});
+
+describe('sameRoot', () => {
+  it('POSIX: letter case matters, trailing slashes and dot segments do not', () => {
+    expect(sameRoot('/home/a/Synth', '/home/a/Synth/', 'linux')).toBe(true);
+    expect(sameRoot('/home/a/x/../Synth', '/home/a/Synth', 'linux')).toBe(true);
+    expect(sameRoot('/nonexistent-vg/Synth', '/nonexistent-vg/synth', 'linux')).toBe(false);
+  });
+
+  it('(M4) Windows: one folder, however its letters and separators are spelled', () => {
+    expect(sameRoot('C:\\Users\\Artist\\Synth ✨', 'c:/users/artist/SYNTH ✨/', 'win32')).toBe(true);
+    expect(sameRoot('C:\\Users\\Artist\\Synth', 'C:\\Users\\Artist\\Other', 'win32')).toBe(false);
   });
 });
 
@@ -148,7 +182,9 @@ describe('instance.json', () => {
   it('removeInstance deletes instance.json and the project socket, and tolerates missing files', async () => {
     const root = await tmp();
     await writeInstance(info(root, 'http://127.0.0.1:1/'));
-    const sock = chooseSocketPath(root);
+    // on Windows the agent socket is a pipe (nothing to delete), but a socket file a WSL run of the same
+    // folder left behind still goes
+    const sock = unixSocketPath(root);
     await fsp.writeFile(sock, '');
     await removeInstance(root);
     expect(fs.existsSync(instanceFile(root))).toBe(false);
@@ -169,7 +205,7 @@ describe('instance.json', () => {
     const base = await tmp();
     const root = path.join(base, 'x'.repeat(110));
     await fsp.mkdir(root);
-    const sock = chooseSocketPath(root);
+    const sock = unixSocketPath(root);
     expect(path.dirname(sock)).toBe(os.tmpdir());
     await fsp.writeFile(sock, '');
     await removeInstance(root);
@@ -217,6 +253,13 @@ describe('isAlive', () => {
     const started = Date.now();
     expect(await isAlive(info(root, url), { timeoutMs: 200 })).toBe(false);
     expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it.runIf(process.platform === 'win32')('(M4, Windows only: case-insensitive file names) accepts the root in another letter case', async () => {
+    const root = await tmp('vg-inst-Case-');
+    const url = await projectServer(root);
+    expect(await isAlive(info(root.toUpperCase(), url))).toBe(true);
+    expect(await isAlive(info(root.toLowerCase(), url))).toBe(true);
   });
 
   it('accepts an equivalent root spelling (symlink)', async () => {
@@ -325,10 +368,10 @@ describe('detectRunningInstance', () => {
   it('stale → removes instance.json and socket', async () => {
     const root = await tmp();
     await writeInstance(info(root, await closedPortUrl(), await deadPid()));
-    await fsp.writeFile(chooseSocketPath(root), '');
+    await fsp.writeFile(unixSocketPath(root), '');
     expect(await detectRunningInstance(root)).toEqual({ running: null, stale: true });
     expect(fs.existsSync(instanceFile(root))).toBe(false);
-    expect(fs.existsSync(chooseSocketPath(root))).toBe(false);
+    expect(fs.existsSync(unixSocketPath(root))).toBe(false);
   });
 
   it('malformed instance.json counts as stale', async () => {
@@ -358,7 +401,7 @@ describe('registry', () => {
     } finally {
       process.env.VIBEGRAPH_HOME = saved;
     }
-    expect(registryFile('/some/root')).toBe(path.join(registryDir(), `${sha('/some/root').slice(0, 16)}.json`));
+    expect(registryFile('/some/root')).toBe(path.join(registryDir(), `${sha(path.resolve('/some/root')).slice(0, 16)}.json`));
   });
 
   it('register / unregister', async () => {

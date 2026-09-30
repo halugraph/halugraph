@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { makeRng } from '../shared/testHelpers';
 import { SEED_COPY_CONCURRENCY, copySeed, isSeedExcluded } from './seedCopy';
+import { rmrf } from './fsutil';
 
 const tmpDirs: string[] = [];
 async function tmp(prefix = 'vg-seed-'): Promise<string> {
@@ -14,11 +15,35 @@ async function tmp(prefix = 'vg-seed-'): Promise<string> {
   return dir;
 }
 afterAll(async () => {
-  await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
+  await Promise.all(tmpDirs.map((d) => rmrf(d)));
 });
 
 const WIN = process.platform === 'win32';
 const IS_ROOT = typeof process.getuid === 'function' && process.getuid() === 0;
+
+/** Whether this process may create symlinks: always on POSIX; on Windows only with Developer Mode / elevated. */
+function canSymlink(): boolean {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-symprobe-'));
+  try {
+    fs.writeFileSync(path.join(dir, 't'), '');
+    fs.symlinkSync(path.join(dir, 't'), path.join(dir, 'l'), 'file');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+const SYMLINKS = canSymlink();
+
+/** A relative link target as the platform stores it (Windows symlinks keep `\\`: Node converts `/`). */
+const native = (target: string): string => (WIN ? target.replace(/\//g, '\\') : target);
+
+/** fs.symlink as on Windows without the symlink privilege: EPERM, except for junctions. */
+const noSymlinkPrivilege = async (target: string, file: string, type?: 'file' | 'dir' | 'junction'): Promise<void> => {
+  if (type === 'junction') return fsp.symlink(target, file, 'junction');
+  throw Object.assign(new Error(`EPERM: operation not permitted, symlink '${target}' -> '${file}'`), { code: 'EPERM', syscall: 'symlink' });
+};
 
 async function put(root: string, rel: string, content: string | Buffer = rel): Promise<void> {
   const abs = path.join(root, ...rel.split('/'));
@@ -154,7 +179,7 @@ describe('copySeed', () => {
     expect(a.ino).not.toBe(b.ino);
   });
 
-  it.skipIf(WIN)('keeps permission bits (executables in node_modules stay executable)', async () => {
+  it.runIf(!WIN)('POSIX: keeps permission bits (executables in node_modules stay executable)', async () => {
     const { src, dst } = await seedTree();
     await put(src, 'node_modules/x/bin/cli.js', '#!/usr/bin/env node\n');
     await fsp.chmod(path.join(src, 'node_modules/x/bin/cli.js'), 0o755);
@@ -164,7 +189,23 @@ describe('copySeed', () => {
     expect((await fsp.stat(path.join(dst, 'package.json'))).mode & 0o777).toBe(0o600);
   });
 
-  it.skipIf(WIN)('recreates symlinks as symlinks and never follows them (outside targets, folders, cycles, dangling)', async () => {
+  it.runIf(WIN)('Windows: no permission bits — a read-only file stays read-only, the rest is writable', async () => {
+    const { src, dst } = await seedTree();
+    await put(src, 'node_modules/x/bin/cli.js', '#!/usr/bin/env node\n');
+    await fsp.chmod(path.join(src, 'node_modules/x/bin/cli.js'), 0o755); // (no effect on Windows)
+    await fsp.chmod(path.join(src, 'package.json'), 0o444); // the read-only attribute
+    try {
+      await copySeed(src, dst);
+      expect((await fsp.stat(path.join(dst, 'node_modules/x/bin/cli.js'))).mode & 0o777).toBe(0o666);
+      expect((await fsp.stat(path.join(dst, 'package.json'))).mode & 0o777).toBe(0o444);
+    } finally {
+      for (const f of [path.join(src, 'package.json'), path.join(dst, 'package.json')]) await fsp.chmod(f, 0o666).catch(() => undefined);
+    }
+  });
+
+  // (needs the symlink privilege on Windows: Developer Mode or an elevated process; without it the EPERM
+  // fallback below applies — tested everywhere with an injected symlink call, and for real on such machines)
+  it.runIf(SYMLINKS)('recreates symlinks as symlinks and never follows them (outside targets, folders, cycles, dangling)', async () => {
     const { src, dst, outside } = await seedTree();
     await fsp.symlink('../x/index.js', path.join(src, 'node_modules/.bin/x'));
     await fsp.symlink(outside, path.join(src, 'node_modules/escape'));
@@ -173,7 +214,7 @@ describe('copySeed', () => {
     await fsp.symlink('does-not-exist', path.join(src, 'src/dangling'));
     const res = await copySeed(src, dst);
     const all = await listing(dst);
-    expect(all).toContain('node_modules/.bin/x -> ../x/index.js');
+    expect(all).toContain(`node_modules/.bin/x -> ${native('../x/index.js')}`);
     expect(all).toContain(`node_modules/escape -> ${outside}`);
     expect(all).toContain(`secret-link.txt -> ${path.join(outside, 'secret.txt')}`);
     expect(all).toContain('src/self -> .');
@@ -182,11 +223,54 @@ describe('copySeed', () => {
     expect(all.filter((e) => e.includes('secret.txt') && !e.includes('->'))).toEqual([]);
     expect(all.filter((e) => e.startsWith('src/self/'))).toEqual([]);
     expect(res.links).toBe(5);
+    expect(res.unlinked).toEqual([]);
     // a relative link inside the app still resolves inside the NEW app
     expect(await fsp.realpath(path.join(dst, 'node_modules/.bin/x'))).toBe(await fsp.realpath(path.join(dst, 'node_modules/x/index.js')));
   });
 
-  it.skipIf(WIN)('an absolute symlink into the seed is rebased into the copy (the new app never points into the old one)', async () => {
+  it('no symlink privilege (Windows without Developer Mode: EPERM): file links become copies, folder links junctions, dangling links are skipped — all reported', async () => {
+    const { src, dst, outside } = await seedTree();
+    if (SYMLINKS) {
+      await fsp.symlink('../x/index.js', path.join(src, 'node_modules/.bin/x'), 'file');
+      await fsp.symlink(outside, path.join(src, 'node_modules/escape'), 'dir');
+      await fsp.symlink(path.join(src, 'src'), path.join(src, 'src-alias'), 'dir'); // absolute, into the seed
+      await fsp.symlink('does-not-exist', path.join(src, 'src/dangling'), 'file');
+    } else {
+      // (a Windows machine without the privilege: only junctions can exist in the seed)
+      await fsp.symlink(outside, path.join(src, 'node_modules/escape'), 'junction');
+      await fsp.symlink(path.join(src, 'src'), path.join(src, 'src-alias'), 'junction');
+    }
+    const res = await copySeed(src, dst, { symlink: noSymlinkPrivilege });
+    const expected = [
+      ...(SYMLINKS ? [{ path: 'node_modules/.bin/x', as: 'copied' }] : []),
+      { path: 'node_modules/escape', as: 'junction' },
+      { path: 'src-alias', as: 'junction' },
+      ...(SYMLINKS ? [{ path: 'src/dangling', as: 'skipped' }] : []),
+    ];
+    expect(res.unlinked).toEqual(expected);
+    if (SYMLINKS) {
+      expect((await fsp.lstat(path.join(dst, 'node_modules/.bin/x'))).isFile()).toBe(true);
+      expect(await fsp.readFile(path.join(dst, 'node_modules/.bin/x'), 'utf8')).toBe('module.exports = 1;');
+      expect(fs.existsSync(path.join(dst, 'src/dangling'))).toBe(false);
+    }
+    // folder links: never followed (nothing of `outside` was copied in), still pointing where they did —
+    // a link into the seed rebased into the copy
+    expect((await fsp.lstat(path.join(dst, 'node_modules/escape'))).isSymbolicLink()).toBe(true);
+    expect(await fsp.realpath(path.join(dst, 'node_modules/escape'))).toBe(await fsp.realpath(outside));
+    expect(await fsp.realpath(path.join(dst, 'src-alias'))).toBe(await fsp.realpath(path.join(dst, 'src')));
+    expect((await listing(dst)).filter((e) => e.includes('secret.txt'))).toEqual([]);
+  });
+
+  it('other symlink errors are not swallowed', async () => {
+    const { src, dst, outside } = await seedTree();
+    await fsp.symlink(outside, path.join(src, 'node_modules/escape'), WIN && !SYMLINKS ? 'junction' : 'dir');
+    const failing = async (): Promise<void> => {
+      throw Object.assign(new Error('EIO: i/o error, symlink'), { code: 'EIO' });
+    };
+    await expect(copySeed(src, dst, { symlink: failing })).rejects.toMatchObject({ code: 'EIO' });
+  });
+
+  it.runIf(SYMLINKS)('an absolute symlink into the seed is rebased into the copy (the new app never points into the old one)', async () => {
     const { src, dst } = await seedTree();
     await fsp.symlink(path.join(src, 'node_modules', 'x'), path.join(src, 'node_modules/x-alias'));
     await fsp.symlink(src, path.join(src, 'root-link'));
@@ -195,7 +279,7 @@ describe('copySeed', () => {
     expect(await fsp.readlink(path.join(dst, 'root-link'))).toBe(dst);
   });
 
-  it.skipIf(WIN)('a top-level dist that is a symlink (e.g. into the old compile\'s build) is not copied either', async () => {
+  it.runIf(SYMLINKS)('a top-level dist that is a symlink (e.g. into the old compile\'s build) is not copied either', async () => {
     const { src, dst, outside } = await seedTree();
     await fsp.rm(path.join(src, 'dist'), { recursive: true });
     await fsp.symlink('../../build/prev', path.join(src, 'dist'));
@@ -207,7 +291,8 @@ describe('copySeed', () => {
     expect(all.filter((e) => e.startsWith('npm-debug-2.log'))).toEqual([]);
   });
 
-  it.skipIf(WIN)('skips special files (a FIFO, a unix socket) and reports them', async () => {
+  // (POSIX only: Windows has no FIFOs, and its AF_UNIX sockets are not files Node can create or list as such)
+  it.runIf(!WIN)('POSIX: skips special files (a FIFO, a unix socket) and reports them', async () => {
     const { src, dst } = await seedTree();
     const fifo = spawnSync('mkfifo', [path.join(src, 'src', 'pipe')]);
     const hasFifo = fifo.status === 0;
@@ -227,10 +312,13 @@ describe('copySeed', () => {
     }
   });
 
-  it.skipIf(WIN)('odd file names are copied byte for byte (newline, backslash, leading dash, dots, 255 bytes, NFD)', async () => {
+  it('odd file names are copied byte for byte (leading dash, dots, 255 characters, NFD; POSIX: newline, backslash, quotes, trailing space)', async () => {
     const base = await tmp();
     const src = path.join(base, 'src');
-    const names = ['line\nbreak.ts', 'back\\slash.ts', '-rf', '--help', 'a..b', '...', ' lead and trail ', 'x'.repeat(255), 'cafe\u0301.ts', 'café.ts', '$(echo pwned).ts', "it's \"quoted\".ts", 'tab\there.ts'];
+    const portable = ['-rf', '--help', 'a..b', ' lead space', 'x'.repeat(255), 'cafe\u0301.ts', 'café.ts', '$(echo pwned).ts', "it's.ts", '[x] {y} (z) #1 %20 &.ts', '日本語 ✨.ts'];
+    // Windows forbids \\ / : * ? " < > | and control characters in names, and drops trailing dots / spaces
+    const posixOnly = ['line\nbreak.ts', 'back\\slash.ts', '...', ' lead and trail ', "it's \"quoted\".ts", 'tab\there.ts', 'a:b', 'star*?.ts'];
+    const names = WIN ? portable : [...portable, ...posixOnly];
     for (const n of names) await put(src, `src/odd/${n}`, `content of ${JSON.stringify(n)}`);
     const dst = path.join(base, 'dst');
     const res = await copySeed(src, dst);
@@ -325,17 +413,24 @@ describe('copySeed', () => {
     }
   });
 
-  it.skipIf(WIN || IS_ROOT)('a read error rejects (with the file named) after in-flight operations settled', async () => {
+  // (root reads everything: no read error to provoke with chmod)
+  it.skipIf(IS_ROOT)('a read error rejects (with the file named) after in-flight operations settled (POSIX: chmod 000; Windows: an ACL denying reads)', async () => {
     const { src, dst } = await seedTree();
     for (let i = 0; i < 50; i++) await put(src, `node_modules/many/f${i}.js`, `// ${i}`);
-    await fsp.chmod(path.join(src, 'src/nodes/main/osc 1.ts'), 0o000);
+    const unreadable = path.join(src, 'src/nodes/main/osc 1.ts');
+    // Windows: chmod only toggles the read-only attribute; deny reading to Everyone (S-1-1-0) instead
+    const lock = (): void => void (WIN ? spawnSync('icacls', [unreadable, '/deny', '*S-1-1-0:(R)'], { stdio: 'ignore' }) : fs.chmodSync(unreadable, 0o000));
+    const unlock = (): void => void (WIN ? spawnSync('icacls', [unreadable, '/remove:d', '*S-1-1-0'], { stdio: 'ignore' }) : fs.chmodSync(unreadable, 0o644));
+    lock();
     try {
-      await expect(copySeed(src, dst)).rejects.toMatchObject({ code: 'EACCES' });
+      const err = (await copySeed(src, dst).catch((e: unknown) => e)) as NodeJS.ErrnoException;
+      expect(err.code).toBe(WIN ? 'EPERM' : 'EACCES');
+      expect(err.message).toContain('osc 1.ts');
       const after = await listing(dst);
       await new Promise((r) => setTimeout(r, 50));
       expect(await listing(dst)).toEqual(after);
     } finally {
-      await fsp.chmod(path.join(src, 'src/nodes/main/osc 1.ts'), 0o644);
+      unlock();
     }
   });
 
@@ -387,7 +482,8 @@ describe('copySeed', () => {
     for (const rel of expected) expect(await fsp.readFile(path.join(dst, rel), 'utf8'), `seed ${seed}: ${rel}`).toBe(await fsp.readFile(path.join(src, rel), 'utf8'));
   });
 
-  it('one folder with very many entries: no event-loop turn does much work, and every file arrives', async () => {
+  // (Windows: creating and copying 2 × 20k files through NTFS and the virus scanner takes minutes, not seconds)
+  it('one folder with very many entries: no event-loop turn does much work, and every file arrives', { timeout: WIN ? 300_000 : 30_000 }, async () => {
     // (a flat folder used to queue a task per entry in one synchronous loop: 100k entries → ~0.7 s stalls)
     const cpu = (process as { threadCpuUsage?: () => { user: number; system: number } }).threadCpuUsage;
     const base = await tmp();

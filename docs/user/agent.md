@@ -16,12 +16,24 @@ graphs and node types when you ask, and tells you when something does not add up
 ```
 
 1. In the project folder run `claude` and say **"Read AGENTS.md and strictly follow it."**
-   (vibegraph prints this line when it starts, and the Agent panel has copy buttons for it.)
+   (vibegraph prints this line when it starts, and the Agent panel has copy buttons for it — on
+   Windows for the shell you pick: PowerShell, Command Prompt or Git Bash; see
+   [Getting started › Windows](getting-started.md#connect-claude-code-on-windows).)
 2. `AGENTS.md` is the agent's operating manual, created with your project. It tells the agent how
    to talk to vibegraph — only through the small command-line tool `tools/cmd/vibegraph-client` —
    and what it may touch.
 3. The agent says hello, reads its memory (`agents/memory.md`), sets its status to *Ready* and
    starts **the wait loop**.
+
+**On Windows** the agent runs the same commands in **Git Bash** — Claude Code's *Bash tool*, which
+needs Git for Windows. `AGENTS.md` tells it to use that tool rather than its PowerShell tool, where
+the procedures' commands break. Each call of `tools/cmd/vibegraph-client` takes 0.6 to 1 second there
+(Git Bash and Python starting up); setting `VIBEGRAPH_PYTHON` to your `python.exe` saves a little.
+To run the tool yourself, use `tools/cmd/vibegraph-client ping` in Git Bash and
+`tools\cmd\vibegraph-client.cmd ping` in Command Prompt or PowerShell (in the project folder). If you
+read its output into Windows PowerShell 5.1 (`… | ConvertFrom-Json`), run
+`[Console]::OutputEncoding = [Text.Encoding]::UTF8` first, or names with letters like `é` arrive
+garbled.
 
 ## The wait loop
 

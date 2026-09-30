@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { browserCommand, isWsl, openBrowser, type OpenDeps } from './open';
+import { browserCommand, cmdEscape, isWsl, openBrowser, splitCommandLine, type OpenDeps } from './open';
 
 const URL_ = 'http://127.0.0.1:4747/';
 
@@ -23,6 +24,25 @@ describe('browserCommand', () => {
   it('cmd.exe metacharacters in the URL are escaped', () => {
     const url = 'http://127.0.0.1:4747/?a=1&b=<2>|^';
     expect(browserCommand(url, deps({ platform: 'win32' }))?.args[3]).toBe('http://127.0.0.1:4747/?a=1^&b=^<2^>^|^^');
+  });
+
+  it('(M4) a % in the URL can never expand an environment variable (%NAME% → %^NAME%^)', () => {
+    expect(cmdEscape('http://h/%PATH%/a%20b')).toBe('http://h/%^PATH%^/a%^20b');
+    expect(browserCommand('http://h/?q=%USERNAME%', deps({ platform: 'win32' }))?.args[3]).toBe('http://h/?q=%^USERNAME%^');
+  });
+
+  // Windows only: runs the real cmd.exe; the escaping itself is checked on every OS above
+  it.runIf(process.platform === 'win32')('(M4, Windows) the real cmd.exe reads each escaped URL back verbatim (echo in place of start)', () => {
+    const urls = [
+      'http://127.0.0.1:4747/',
+      'http://127.0.0.1:4747/?a=1&b=2|3<4>5^6',
+      'http://127.0.0.1:4747/%PATH%/%USERNAME%/x%20y%',
+      'http://[::1]:4747/preview/a(1)/b;c,d=e!f',
+    ];
+    for (const url of urls) {
+      const r = spawnSync('cmd', ['/d', '/c', 'echo', cmdEscape(url)], { windowsVerbatimArguments: true, encoding: 'utf8', windowsHide: true });
+      expect(r.stdout.replace(/\r?\n$/, ''), url).toBe(url);
+    }
   });
 
   describe('WSL', () => {
@@ -53,6 +73,21 @@ describe('browserCommand', () => {
     expect(browserCommand(URL_, deps({ env: { BROWSER: 'w3m %s' } }))).toEqual({ command: 'w3m', args: [URL_] });
     expect(browserCommand(URL_, deps({ env: { BROWSER: 'first:second' } }))?.command).toBe('first');
     expect(browserCommand(URL_, deps({ env: { BROWSER: '   ' } }))?.command).toBe('xdg-open');
+  });
+
+  it('(M4) Windows $BROWSER: ";" separates the list (":" belongs to the drive), a quoted path may contain spaces', () => {
+    const win = (BROWSER: string) => browserCommand(URL_, deps({ platform: 'win32', env: { BROWSER } }));
+    expect(win('C:\\Tools\\ff.exe;D:\\other.exe')).toEqual({ command: 'C:\\Tools\\ff.exe', args: [URL_] });
+    expect(win('"C:\\Program Files\\Mozilla Firefox\\firefox.exe" -new-window %s')).toEqual({ command: 'C:\\Program Files\\Mozilla Firefox\\firefox.exe', args: ['-new-window', URL_] });
+    expect(browserCommand(URL_, deps({ env: { BROWSER: '"/opt/My Browser/run" --x' } }))).toEqual({ command: '/opt/My Browser/run', args: ['--x', URL_] });
+  });
+
+  it('splitCommandLine: whitespace separates, double quotes group, adjacent pieces join', () => {
+    expect(splitCommandLine('  a  b\tc ')).toEqual(['a', 'b', 'c']);
+    expect(splitCommandLine('"C:\\Program Files\\x.exe" --flag "two words"')).toEqual(['C:\\Program Files\\x.exe', '--flag', 'two words']);
+    expect(splitCommandLine('pre"fix x"post y')).toEqual(['prefix xpost', 'y']);
+    expect(splitCommandLine('""')).toEqual(['']);
+    expect(splitCommandLine('')).toEqual([]);
   });
 
   it('unknown platforms without $BROWSER → null', () => {

@@ -1,6 +1,6 @@
 import { makeNodeType } from '../../test/fixtures';
 import { NODE_REFERENCE_PAGE } from './pages';
-import { CATEGORY_ORDER, groupColor, groupNodeTypes, nodeAnchor, nodeReferenceIndex } from './nodeReference';
+import { CATEGORY_ORDER, groupColor, groupNodeTypes, nodeAnchor, nodeReferenceIndex } from './nodeReferenceModel';
 
 const types = {
   'audio/dac': makeNodeType({ description: 'Speakers', category: 'Audio', inputs: [{ name: 'left' }, { name: 'right' }], outputs: [], function: 'Plays audio.' }),

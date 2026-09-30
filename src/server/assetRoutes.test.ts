@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
@@ -264,6 +265,25 @@ describe('PUT /api/assets', () => {
     const { error } = JSON.parse(res.body.toString()) as { error: string };
     expect(error).toContain('1048577 bytes');
     expect(error).toContain('1048576 bytes');
+  });
+
+  it('a refused upload is answered only once its body was read to the end (closing with unread data resets the connection — reliably on Windows)', async () => {
+    const h = await setup({ maxAttachmentBytes: 1000 });
+    const sock = net.connect(h.port, '127.0.0.1');
+    await new Promise<void>((resolve) => sock.once('connect', () => resolve()));
+    let received = '';
+    sock.on('data', (c: Buffer) => (received += c.toString('latin1')));
+    const closed = new Promise<void>((resolve) => sock.once('close', () => resolve()));
+    const body = Buffer.alloc(200_000, 1);
+    sock.write(`PUT /api/assets?name=big.bin HTTP/1.1\r\nHost: 127.0.0.1:${h.port}\r\nContent-Type: application/octet-stream\r\nContent-Length: ${body.length}\r\n\r\n`);
+    sock.write(body.subarray(0, 50_000));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(received).toBe(''); // (refused by Content-Length at once, but not answered while the body is still coming)
+    sock.write(body.subarray(50_000)); // (no half-close: the server would take that as an aborted request)
+    await closed; // the server answers, then closes (Connection: close)
+    expect(received).toMatch(/^HTTP\/1\.1 413 /);
+    expect(received).toMatch(/connection: close/i);
+    expect(assetsOnDisk(h)).toEqual([]);
   });
 
   it('a large streamed upload over the limit gets its 413 and the client can finish sending (no hang, no reset)', async () => {

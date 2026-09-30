@@ -4,7 +4,8 @@
  * against a temp project where vibegraph is not running, so a valid command line ends with exit 3
  * ("vibegraph not running") and an invalid one with a usage error.
  *
- * Skipped when python3 or the client (owned by the client engineer) is not available.
+ * Runs the client with a working python ≥ 3.8 (templates/testPlatform.ts: python3 / python / py -3, probed —
+ * on Windows `python3` may be the Microsoft Store stub). Skipped only when there is none.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -12,6 +13,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseGraphYaml, validateProject, type Diagnostic } from '../src/shared/index';
+import { copyDir, findPython, posixShell, sh } from './testPlatform';
+
+// These tests run the real toolchain (Git Bash / bash, node, tsc, vite, python) many times per test: 1–3 s a
+// run on a loaded Windows machine, which the default 30 s budget does not cover (seen on real Windows with
+// the whole suite running in parallel). They check behaviour, not speed.
+vi.setConfig({ testTimeout: 180000, hookTimeout: 60000 });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, 'project');
@@ -73,8 +80,8 @@ function documentedCommands(): Array<{ file: string; line: string }> {
   return out;
 }
 
-const python = spawnSync('python3', ['--version']);
-const available = python.status === 0 && fs.existsSync(CLIENT);
+const python = findPython();
+const available = python !== null && fs.existsSync(CLIENT);
 
 describe.skipIf(!available)('documented client commands parse with the real client', () => {
   let fakeRoot: string;
@@ -108,11 +115,72 @@ describe.skipIf(!available)('documented client commands parse with the real clie
         const i = args.indexOf('--wait');
         if (i >= 0) args[i + 1] = '0';
       }
-      const r = spawnSync('python3', [CLIENT, '--root', fakeRoot, ...args], { encoding: 'utf8', timeout: 20000 });
+      const r = spawnSync(python![0], [...python!.slice(1), CLIENT, '--root', fakeRoot, ...args], { encoding: 'utf8', timeout: 20000 });
       if (r.status !== 3) problems.push(`${file}: exit ${r.status}: ${line}\n    ${String(r.stderr).trim().slice(0, 240)}`);
     }
     expect(problems).toEqual([]);
   });
+});
+
+/**
+ * The documented client command lines as the agent would paste them into its shell: fenced lines with their
+ * `\` continuations joined, and inline `…` spans; cut at a pipe / && (what follows is not the client); every
+ * `<placeholder>` filled in (an unknown unquoted one is reported, never run — `<x>` is a redirection in a shell).
+ */
+function shellCommandLines(): Array<{ file: string; line: string }> {
+  const values: Record<string, string> = { ...SUBSTITUTIONS, '<file>': 'notes', '<file name>': 'notes.md' };
+  const seen = new Set<string>();
+  const out: Array<{ file: string; line: string }> = [];
+  for (const file of markdownFiles()) {
+    const text = fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/\\\n\s*/g, ' ');
+    for (const m of text.matchAll(/(?:^|[\s`(])tools\/cmd\/vibegraph-client\s+([^\n`]*)/g)) {
+      let line = m[1].split(/\s+\|\s+|\s+&&\s+/)[0].trim();
+      if (!/^[a-z]/.test(line)) continue;
+      if (/\b[A-Z]{2,}\b|…\]|\[--|\(--/.test(line)) continue; // synopsis lines (NAME, [--flag], (--a | --b))
+      for (const [k, v] of Object.entries(values)) line = line.split(k).join(v);
+      line = line.replace(/--wait \d+/, '--wait 0'); // one attempt proves it parses
+      if (seen.has(line)) continue;
+      seen.add(line);
+      out.push({ file, line });
+    }
+  }
+  return out;
+}
+
+describe.skipIf(!available)('documented client commands run verbatim in the agent shell (Git Bash on Windows) through the launcher', () => {
+  it('every one reaches the client and ends with exit 3 (parsed; vibegraph not running)', () => {
+    posixShell(); // throws with a clear message on a Windows without Git Bash
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'vg docs shell ✨ '));
+    try {
+      const root = path.join(base, 'my project — 音');
+      fs.mkdirSync(path.join(root, 'util'), { recursive: true });
+      fs.writeFileSync(path.join(root, '.vg'), 'vibegraph: 0.1.0\nname: docs-check\ndescription: ""\nmain: main\n');
+      copyDir(path.join(ROOT, 'tools'), path.join(root, 'tools'));
+      const lines = shellCommandLines();
+      expect(lines.length).toBeGreaterThan(30);
+      const problems: string[] = [];
+      const script: string[] = [];
+      lines.forEach(({ file, line }, i) => {
+        const unknown = line.replace(/"[^"]*"|'[^']*'/g, '""').match(/<[^<>\s][^<>]*>/g); // quoted text is just text
+        if (unknown) return problems.push(`${file}: unknown placeholder ${unknown.join(', ')}: ${line}`);
+        for (const m of line.matchAll(/--file[ =](\S+)/g)) {
+          fs.mkdirSync(path.dirname(path.join(root, m[1])), { recursive: true });
+          fs.writeFileSync(path.join(root, m[1]), '# Plan ✨\n');
+        }
+        // each line runs exactly as written (a trailing `# comment` included), its exit code tagged with its index
+        script.push(`{ tools/cmd/vibegraph-client ${line}\n} </dev/null >/dev/null 2>&1; echo "@@${i} $?"`);
+      });
+      const r = sh(root, script.join('\n'), 290000); // ~1 s a line through Git Bash + launcher on Windows
+      const codes = new Map([...r.out.matchAll(/^@@(\d+) (\d+)\r?$/gm)].map((m) => [Number(m[1]), Number(m[2])]));
+      lines.forEach(({ file, line }, i) => {
+        if (codes.has(i) && codes.get(i) !== 3) problems.push(`${file}: exit ${codes.get(i)}: ${line}`);
+      });
+      expect(problems).toEqual([]);
+      expect(codes.size, r.out).toBe(lines.length);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  }, 300000);
 });
 
 describe('tools/doc/vibegraph-client.md examples match what vibegraph really prints', () => {

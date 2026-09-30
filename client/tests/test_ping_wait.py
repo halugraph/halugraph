@@ -7,7 +7,6 @@ servers here "start late" (a unix socket or a TCP port + util/instance.json appe
 import json
 import os
 import re
-import shlex
 import signal
 import subprocess
 import sys
@@ -15,8 +14,9 @@ import threading
 import time
 import unittest
 
-from vgclient_support import (DOC, SCRIPT, FakeServer, Reply, TempProject, clean_env, closed_port, load_client,
-                              make_stale_socket, parse_json, run_inproc, run_script)
+from vgclient_support import (DOC, HAS_UNIX_SOCKETS, IS_WINDOWS, SCRIPT, FakeServer, Reply, TempProject, clean_env,
+                              closed_port, load_client, make_stale_socket, parse_json, requires_unix, run_inproc,
+                              run_script)
 
 vg = load_client()
 
@@ -87,6 +87,7 @@ class PingWaitTest(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertNotIn('waited', parse_json(out))
 
+    @requires_unix
     def test_waits_for_a_unix_socket_server_that_starts_late(self):
         with TempProject(name='late start — ü') as p:
             server = FakeServer('unix', socket_path=p.default_socket, name='late')
@@ -127,6 +128,7 @@ class PingWaitTest(unittest.TestCase):
             data = parse_json(out)
             self.assertEqual((data['via'], data['url']), ('tcp', server.url))
 
+    @requires_unix
     def test_keeps_polling_past_a_stale_socket_file(self):
         with TempProject() as p:
             make_stale_socket(p.default_socket)
@@ -156,7 +158,7 @@ class PingWaitTest(unittest.TestCase):
             payload = parse_json(err)
             self.assertIn('did not answer within 0.6 s', payload['error'])
             self.assertIn('cannot reach vibegraph', payload['error'], 'names the last reason')
-            self.assertIn('Ask the user to start it: vibegraph %s' % shlex.quote(p.root), payload['hint'])
+            self.assertIn('Ask the user to start it: vibegraph %s' % vg.shell_quote(p.root), payload['hint'])
 
     def test_wait_zero_is_one_attempt(self):
         with TempProject() as p:
@@ -288,29 +290,46 @@ class PingWaitDocTest(unittest.TestCase):
         self.assertEqual(example['hint'], vg.not_running_hint('/home/ada/art/synth'))
 
 
-@unittest.skipUnless(os.name == 'posix', 'POSIX signals')
 class PingWaitCliTest(unittest.TestCase):
     def test_as_a_subprocess_waits_for_a_late_server(self):
-        with TempProject(name='cli late') as p:
-            server = FakeServer('unix', socket_path=p.default_socket, name='late')
-            server.project = dict(server.project, root=p.root)
+        # the unix socket where there is one, else (Windows) TCP + util/instance.json appearing late
+        kind = 'unix' if HAS_UNIX_SOCKETS else 'tcp'
+        with TempProject(name='cli late ✨') as p:
+            port = closed_port()
+            server = FakeServer(kind, socket_path=p.default_socket, name='late', port=port)
             self.addCleanup(server.stop)
-            timer = later(0.3, server.start)
+
+            def come_up():
+                server.start()
+                server.project = dict(server.project, root=p.root)
+                if kind == 'tcp':
+                    p.write_instance(port=port, url='http://127.0.0.1:%d/' % port)
+
+            timer = later(0.3, come_up)
             self.addCleanup(timer.cancel)
             res = run_script(['--root', p.root, 'ping', '--wait', '10'])
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(parse_json(res.stdout)['via'], 'unix')
+            self.assertEqual(parse_json(res.stdout)['via'], kind)
 
+    @unittest.skipIf(IS_WINDOWS, 'POSIX SIGINT; the Windows counterpart sends Ctrl+Break (test below)')
     def test_sigint_while_waiting_exits_130_quietly(self):
+        self.interrupt_while_retrying(lambda proc: proc.send_signal(signal.SIGINT), {})
+
+    @unittest.skipUnless(IS_WINDOWS, 'Ctrl+Break to a process group exists only on Windows; POSIX: SIGINT above')
+    def test_ctrl_break_while_waiting_exits_130_quietly(self):
+        self.interrupt_while_retrying(lambda proc: proc.send_signal(signal.CTRL_BREAK_EVENT),
+                                      {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP})
+
+    def interrupt_while_retrying(self, interrupt, popen_kwargs):
         with TempProject(tcp=True) as p:
             # vibegraph is "restarting": every attempt is dropped, so the client keeps retrying
             p.tcp.script('GET', '/api/project', Reply(close=True))
             proc = subprocess.Popen([sys.executable, SCRIPT, '--root', p.root, 'ping', '--wait', '30'],
-                                    env=clean_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                    env=clean_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_kwargs)
             try:
                 # a second attempt proves the client is in its retry loop (no guessing with sleep)
                 p.tcp.wait_for_requests(2, timeout=10)
-                proc.send_signal(signal.SIGINT)
+                interrupt(proc)
                 out, err = proc.communicate(timeout=10)
             finally:
                 if proc.poll() is None:

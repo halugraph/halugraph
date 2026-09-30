@@ -65,5 +65,8 @@ built-in sound).
   project with one file per node).
 - Sound, microphone, camera and MIDI need a click and/or permission in the browser — the apps ask for
   them when needed.
+- **On Windows** the agent needs Git for Windows (Claude Code runs the procedures in Git Bash, its
+  Bash tool) and Python 3.8 or newer (python.org — tick *Add python.exe to PATH*). The project's `.gitattributes`
+  keeps every file's line endings the same on Windows, macOS and Linux.
 
 Created with vibegraph {{VIBEGRAPH_VERSION}} on {{CREATED}}.

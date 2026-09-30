@@ -7,20 +7,23 @@
  * (`node --import tsx src/server/cli.ts <dir> --port 0 --no-open --ui-dir <ui build>`) whose previews live
  * on their own origin (`previewBaseUrl`, another port). Nothing leaks:
  * a start that fails or times out kills the process and removes the temp folder; `dispose()` stops the
- * server (SIGTERM, SIGKILL after 5 s) and removes the folder. When the process running the harness dies
- * without any teardown (a SIGKILLed Playwright worker), the server stops by itself and removes the temp
- * folder (`parent-watch.mjs`).
+ * server (POSIX: SIGTERM; Windows, which has no SIGTERM: `POST /api/shutdown` like `vibegraph stop`;
+ * forced after 5 s — SIGKILL, on Windows `taskkill /T /F` of the whole tree) and removes the folder
+ * (with retries: Windows keeps handles of just-closed files for a moment). When the process running the
+ * harness dies without any teardown (a SIGKILLed Playwright worker), the server stops by itself and
+ * removes the temp folder (`parent-watch.mjs`; the process handling is shared with the vitest suites:
+ * src/server/testSpawn.ts). Runs on Linux and on real Windows (e2e/README.md "Windows").
  */
-import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { forceKill, pythonCommand, removeTreeSync, spawnNodeWatched } from '../src/server/testSpawn';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(REPO, 'src', 'server', 'cli.ts');
-/** Preload of every launched server: it stops when the process that launched it dies (parent-watch.mjs). */
-const PARENT_WATCH = pathToFileURL(join(REPO, 'e2e', 'parent-watch.mjs')).href;
 const START_TIMEOUT_MS = 30_000;
 const STOP_TIMEOUT_MS = 5000;
 
@@ -51,13 +54,13 @@ export interface VgProject {
   root: string;
   /** Project name given at init. */
   name: string;
-  /** Run the project's `tools/cmd/vibegraph-client` with python3 (cwd = project root). */
+  /** Run the project's `tools/cmd/vibegraph-client` with python3 (Windows: python) (cwd = project root). */
   client(args: string[], opts?: { timeoutMs?: number; stdin?: string }): Promise<ClientResult>;
   /** JSON calls as the UI makes them (throw on HTTP errors, with the body in the message). */
   api: VgApi;
   /** Everything the server printed so far. */
   output(): string;
-  /** Stop the server (SIGTERM) and resolve with its exit code. Idempotent. */
+  /** Stop the server (SIGTERM; Windows: POST /api/shutdown) and resolve with its exit code. Idempotent. */
   stop(): Promise<number | null>;
 }
 
@@ -68,6 +71,17 @@ function parse(text: string): unknown {
     return null;
   }
 }
+
+/**
+ * Chromium flags of every e2e browser (playwright.config.ts `use.launchOptions.args`; a spec that sets its
+ * own launch options spreads them first — `test.use` replaces launchOptions as a whole).
+ *
+ * `--disable-audio-output`: media plays into Chromium's fake sink (its own clock), never the machine's
+ * sound output. With the real device the tests hang on the sound server: a server that does not answer
+ * (WSLg's PulseAudio under load; any stalled daemon) delays `playing` by Chromium's connect timeout — 5 s
+ * measured, per stream — and an audio test fails. It also keeps the test beeps off the speakers.
+ */
+export const BROWSER_ARGS: readonly string[] = ['--disable-audio-output'];
 
 /** localStorage key of the UI's tutorial progress (src/ui/tutorial: absent = first visit → invitation). */
 export const TUTORIAL_STORAGE_KEY = 'vibegraph.tutorial.v1';
@@ -100,6 +114,47 @@ export function dismissTutorialInvitation(
   }
 }
 
+/** A request the browser gave up on (Playwright `requestfailed`: `request.url()`, `request.failure()?.errorText`). */
+export interface FailedRequest {
+  url: string;
+  failure: string | null;
+}
+
+/** Network errors that mean "this machine ran out of something", with what that is. */
+const RESOURCE_ERRORS: Record<string, string> = {
+  'net::ERR_NO_BUFFER_SPACE': 'the operating system ran out of socket buffer space (Windows WSAENOBUFS)',
+  'net::ERR_INSUFFICIENT_RESOURCES': 'the browser or the operating system ran out of resources',
+};
+
+/**
+ * Why a page ran without the app's own files, or null. The `vg` fixture collects the browser's failed
+ * requests and, when a test failed, adds this as a second error — a page whose stylesheet or script never
+ * arrived renders no layout, and the test then fails far away (a click that times out 60 s later).
+ * Counted: requests to the UI origin (`uiUrl`) for the app's files. Not counted: loads a navigation or
+ * reload aborted, API and WebSocket calls (tests stop servers and break those on purpose), other origins.
+ */
+export function uiLoadProblem(uiUrl: string, failed: FailedRequest[]): string | null {
+  const origin = new URL(uiUrl).origin;
+  const own = failed.filter((f) => {
+    let u: URL;
+    try {
+      u = new URL(f.url);
+    } catch {
+      return false;
+    }
+    if (u.origin !== origin || f.failure === 'net::ERR_ABORTED') return false;
+    return !u.pathname.startsWith('/api/') && u.pathname !== '/ws';
+  });
+  if (own.length === 0) return null;
+  const lines = own.map((f) => {
+    const u = new URL(f.url);
+    const failure = f.failure ?? 'unknown error';
+    const why = RESOURCE_ERRORS[failure];
+    return `  ${u.pathname}${u.search} (${failure})${why ? ` — ${why}: an environment problem, not a vibegraph bug` : ''}`;
+  });
+  return `the page ran without the app's own files, so the failure above may only be its consequence:\n${lines.join('\n')}`;
+}
+
 /** JSON helpers for `url` (mutations send `Content-Type: application/json`, like the UI). */
 export function makeApi(url: string): VgApi {
   const call = async (method: string, path: string, body?: unknown) => {
@@ -120,19 +175,23 @@ export function makeApi(url: string): VgApi {
   };
 }
 
-/** Run `<root>/tools/cmd/vibegraph-client` with python3 (killed after `timeoutMs`, default 30 s). */
+/**
+ * Run `<root>/tools/cmd/vibegraph-client` with python3 — on Windows `python` (`python3` there may be the
+ * Microsoft Store stub); VIBEGRAPH_TEST_PYTHON overrides (testSpawn.ts `pythonCommand`). Killed after
+ * `timeoutMs` (default 30 s).
+ */
 export function runClient(root: string, args: string[], opts: { timeoutMs?: number; stdin?: string } = {}): Promise<ClientResult> {
   return new Promise((resolvePromise, reject) => {
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
     delete env.VIBEGRAPH_ROOT;
-    const proc = spawn('python3', [join(root, 'tools', 'cmd', 'vibegraph-client'), ...args], { cwd: root, env });
+    const proc = spawn(pythonCommand(), [join(root, 'tools', 'cmd', 'vibegraph-client'), ...args], { cwd: root, env, windowsHide: true });
     let stdout = '';
     let stderr = '';
     proc.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));
     proc.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
     proc.stdin.end(opts.stdin ?? '');
     const timer = setTimeout(() => {
-      proc.kill('SIGKILL');
+      forceKill(proc);
       reject(new Error(`vibegraph-client ${args.join(' ')} timed out\n${stderr}`));
     }, opts.timeoutMs ?? 30_000);
     proc.on('error', (err) => {
@@ -146,11 +205,14 @@ export function runClient(root: string, args: string[], opts: { timeoutMs?: numb
   });
 }
 
-/** Resolve with the exit code once `child` exited; SIGKILL it after `ms`. */
+/**
+ * Resolve with the exit code once `child` exited; force it after `ms` (SIGKILL; Windows: `taskkill /T /F`
+ * — the server's git / tsx children too).
+ */
 export function waitForExit(child: ChildProcess, ms: number): Promise<number | null> {
   return new Promise((resolvePromise) => {
     if (child.exitCode !== null || child.signalCode !== null) return resolvePromise(child.exitCode);
-    const timer = setTimeout(() => child.kill('SIGKILL'), ms);
+    const timer = setTimeout(() => forceKill(child), ms);
     child.once('exit', (code) => {
       clearTimeout(timer);
       resolvePromise(code);
@@ -179,11 +241,9 @@ export interface LaunchOptions {
  * stdin pipe that is never written and a preload (`parent-watch.mjs`) that stops it when the pipe ends.
  */
 export function launchServer(opts: LaunchOptions): Promise<{ child: ChildProcess; url: string; output: () => string }> {
-  const env = { ...(opts.env ?? process.env) };
-  if (opts.removeOnOrphan) env.VIBEGRAPH_E2E_ORPHAN_RM = opts.removeOnOrphan;
-  else delete env.VIBEGRAPH_E2E_ORPHAN_RM;
-  const child = spawn(process.execPath, ['--import', PARENT_WATCH, ...opts.args], { cwd: opts.cwd ?? REPO, env, stdio: ['pipe', 'pipe', 'pipe'] });
-  child.stdin!.on('error', () => {}); // never written; only its end matters (to the child)
+  // stdin pipe + parent-watch preload; on Windows outside the launcher's kill-on-close job (detached),
+  // so a killed worker lets the server stop gracefully and remove its temp world (testSpawn.ts)
+  const child = spawnNodeWatched(opts.args, { cwd: opts.cwd ?? REPO, env: opts.env, removeOnOrphan: opts.removeOnOrphan });
   opts.onSpawn?.(child);
   let output = '';
   const timeoutMs = opts.startTimeoutMs ?? START_TIMEOUT_MS;
@@ -196,7 +256,7 @@ export function launchServer(opts: LaunchOptions): Promise<{ child: ChildProcess
       reject(new Error(`${message}:\n${output}`));
     };
     const timer = setTimeout(() => {
-      child.kill('SIGKILL');
+      forceKill(child);
       fail(`vibegraph did not start within ${timeoutMs} ms`);
     }, timeoutMs);
     const onData = (d: Buffer) => {
@@ -252,15 +312,15 @@ export async function startProject(opts: StartProjectOptions): Promise<VgProject
       removeOnOrphan: base,
     });
   } catch (err) {
-    rmSync(base, { recursive: true, force: true });
+    removeWorld(base);
     throw err;
   }
   const { child, url } = launched;
   let exitCode: Promise<number | null> | null = null;
   const stop = () => {
     if (!exitCode) {
-      child.kill('SIGTERM');
       exitCode = waitForExit(child, STOP_TIMEOUT_MS);
+      requestStop(child, url);
     }
     return exitCode;
   };
@@ -270,7 +330,7 @@ export async function startProject(opts: StartProjectOptions): Promise<VgProject
     previewBaseUrl = String((await api.get('/api/project')).previewBaseUrl);
   } catch (err) {
     await stop();
-    rmSync(base, { recursive: true, force: true });
+    removeWorld(base);
     throw err;
   }
   return {
@@ -284,7 +344,28 @@ export async function startProject(opts: StartProjectOptions): Promise<VgProject
     stop,
     async dispose() {
       await stop();
-      rmSync(base, { recursive: true, force: true });
+      removeWorld(base);
     },
   };
+}
+
+/**
+ * Ask a launched server to stop gracefully: SIGTERM (POSIX); on Windows — no SIGTERM, and the harness's
+ * servers have no console for a Ctrl+Break — `POST /api/shutdown`, like `vibegraph stop`. A server that
+ * cannot be reached is left to waitForExit's forced kill.
+ */
+export function requestStop(child: ChildProcess, url: string, platform: NodeJS.Platform = process.platform): void {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (platform !== 'win32') {
+    child.kill('SIGTERM');
+    return;
+  }
+  fetch(new URL('api/shutdown', url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(STOP_TIMEOUT_MS) })
+    .then((res) => res.body?.cancel())
+    .catch(() => undefined);
+}
+
+/** Remove a temp world (retried for at most 10 s in total: Windows reports EBUSY / EPERM / ENOTEMPTY while handles close). */
+function removeWorld(dir: string): void {
+  removeTreeSync(dir);
 }

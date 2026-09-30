@@ -11,7 +11,8 @@
  * The start command prints four lines (the e2e tests parse "listening on <url>"), then
  * "vibegraph: previews on <previewBaseUrl>" and optional lines (polling, initialized, UI not built),
  * then runs until
- * SIGINT / SIGTERM / SIGHUP (Windows: SIGBREAK instead of SIGHUP) or `POST /api/shutdown`. A signal
+ * SIGINT / SIGTERM / SIGHUP (Windows: SIGINT = Ctrl+C, SIGBREAK = Ctrl+Break, SIGHUP = console window
+ * closed; platform.ts `stopSignals`) or `POST /api/shutdown`. A signal
  * more than 1 s after the first forces exit 1; closer ones are the same Ctrl+C delivered twice
  * (process group + a forwarding parent) and are ignored — see createSignalHandler.
  *
@@ -25,9 +26,9 @@ import { VIBEGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_MAX_ATTACHMENT_MB } from './assets';
 import { initProject, isProject } from './init';
 import { detectRunningInstance, instanceFile, listInstances } from './instance';
-import { shellQuote } from './instructions';
 import { openBrowser } from './open';
 import { canonicalRoot, isStoreError } from './paths';
+import { agentStartLine, stopSignals, userShellQuote } from './platform';
 import { AlreadyRunningError, DEFAULT_HOST, DEFAULT_PORT, StartupError, startServer } from './server';
 
 export const EXIT_OK = 0;
@@ -94,7 +95,8 @@ Options:
                         free port). Previews get their own origin so generated apps cannot call the vibegraph API.
   --host <h>            host to listen on (default ${DEFAULT_HOST})
   --poll / --no-poll    watch project files by polling (default: only on network / VM file systems such as
-                        WSL /mnt/c, NFS, SMB — where native file events do not arrive)
+                        WSL /mnt/c, NFS, SMB, Windows UNC shares and \\\\wsl$ paths — where native file events
+                        do not arrive)
   --open / --no-open    open the browser (default: only when stdout is a terminal)
   --name <n>            project name (used when initializing; default: the folder name)
   --description <d>     what you are building (used when initializing)
@@ -251,7 +253,7 @@ async function runInit(opts: CliOptions, io: CliIO): Promise<number> {
     }
     if (res.gitInitialized) io.out('vibegraph: created a git repository for it');
     if (res.commit) io.out(`vibegraph: committed ${res.commit.slice(0, 7)} "vibegraph: initialize project"`);
-    io.out(`Start it with:  vibegraph ${shellQuote(root)}`);
+    io.out(`Start it with:  vibegraph ${userShellQuote(root)}`);
     return EXIT_OK;
   } catch (err) {
     return reportError(err, io);
@@ -371,6 +373,9 @@ async function runStart(opts: CliOptions, io: CliIO): Promise<number> {
   // without a handler kills the process without cleanup (instance.json, registry entry)
   const onSignal = createSignalHandler({
     stop: (signal) => {
+      // SIGHUP: the terminal / console window is gone — a failing write must not crash the cleanup
+      process.stdout.on('error', () => undefined);
+      process.stderr.on('error', () => undefined);
       io.out(`vibegraph: stopping (${signal})…`);
       void server.close();
     },
@@ -379,13 +384,13 @@ async function runStart(opts: CliOptions, io: CliIO): Promise<number> {
       process.exit(EXIT_ERROR);
     },
   });
-  const signals: NodeJS.Signals[] = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  const signals = stopSignals();
   for (const s of signals) process.on(s, onSignal);
   const info = server.info();
   io.out(`vibegraph ${VIBEGRAPH_VERSION} — project "${info.vg.name}" at ${server.root}`);
   io.out(`vibegraph: listening on ${server.url}`);
   io.out(server.socket ? `vibegraph: agent socket ${server.socket}` : 'vibegraph: agent socket unavailable — the agent client connects over TCP');
-  io.out(`Start your agent:  cd ${shellQuote(server.root)} && claude   then say: "Read AGENTS.md and strictly follow it."`);
+  io.out(agentStartLine(server.root));
   io.out(`vibegraph: previews on ${server.previewBaseUrl}`);
   if (server.polling) io.out(`vibegraph: watching files by polling (${server.polling})`);
   if (server.initialized) io.out(`vibegraph: initialized a new project (${server.initialized.created.length} files${server.initialized.commit ? `, committed ${server.initialized.commit.slice(0, 7)}` : ''})`);

@@ -5,7 +5,7 @@
  * Folders are virtual: they exist because some name contains a `/`. A graph `synth` and a folder
  * `synth/` (from `synth/voice`) can coexist, so row ids carry the row kind.
  */
-import { caseCollision, collisionMessage } from '../../state/names';
+import { caseCollision, collisionMessage, portableNameProblem } from '../../state/names';
 import { isValidEntityName, lastSegment } from '../../../shared/names';
 
 export interface FolderNode {
@@ -137,7 +137,6 @@ export function normalizeNameInput(text: string): string {
     .replace(/\.ya?ml$/i, '');
 }
 
-const WINDOWS_RESERVED = new Set(['con', 'prn', 'aux', 'nul', ...Array.from({ length: 9 }, (_, i) => `com${i + 1}`), ...Array.from({ length: 9 }, (_, i) => `lpt${i + 1}`)]);
 const MAX_SEGMENT = 100;
 const ALLOWED_CHAR = /^[A-Za-z0-9_.-]$/;
 
@@ -163,7 +162,6 @@ function formatProblem(name: string): string | null {
   for (const seg of name.split('/')) {
     if (seg.length > MAX_SEGMENT) return `That name is too long (at most ${MAX_SEGMENT} characters per part).`;
     if (seg === '__proto__') return '“__proto__” is reserved — pick another name.';
-    if (WINDOWS_RESERVED.has(seg.split('.')[0].toLowerCase())) return `“${seg}” is a reserved file name on Windows — pick another name.`;
     if (/\s/.test(seg)) {
       const fix = suggestValidName(name);
       return `Names can’t contain spaces${fix ? ` — try “${fix}”` : ''}.`;
@@ -173,6 +171,9 @@ function formatProblem(name: string): string | null {
     if (/^[.-]/.test(seg)) return 'Each part of a name must start with a letter, a digit or “_”.';
     if (seg.endsWith('.')) return 'A name can’t end with “.”.';
   }
+  // device names (`con`, `Aux.v2` …): the shared rule of the server's save (spec §10)
+  const portable = portableNameProblem(name);
+  if (portable) return portable;
   return isValidEntityName(name) ? null : 'That is not a valid name.';
 }
 

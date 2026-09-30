@@ -110,7 +110,9 @@ describe('bootstrap', () => {
     });
     render(<App />);
     act(() => emitUiEvent('openSketch', { graph: 'main', nodeId: 'player' }));
-    expect(await screen.findByRole('dialog', { name: 'New sketch' }, { timeout: 5000 })).toBeInTheDocument();
+    // the sketch pad is a lazy chunk: under a full parallel run (Linux + Windows at once) its first import
+    // took ~9 s, so wait up to 20 s (the test timeout is 30 s)
+    expect(await screen.findByRole('dialog', { name: 'New sketch' }, { timeout: 20_000 })).toBeInTheDocument();
   });
 
   it('warns before unload only with unsaved changes', () => {

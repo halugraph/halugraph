@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { FileChange } from '../shared/types';
 import { ProjectStore } from './store';
-import { ECHO_RECHECK_MS, classifyProjectPath, mergeChange, pollingFilesystem, watchProject, type ProjectWatcher } from './watcher';
+import { ECHO_RECHECK_MS, classifyProjectPath, mergeChange, pollingFilesystem, watchProject, windowsPollingReason, type ProjectWatcher } from './watcher';
+import { rmrf } from './fsutil';
 
 const tmpDirs: string[] = [];
 const watchers: ProjectWatcher[] = [];
@@ -15,7 +16,7 @@ async function tmp(prefix = 'vg-watch-'): Promise<string> {
 }
 afterAll(async () => {
   await Promise.all(watchers.map((w) => w.close()));
-  await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
+  await Promise.all(tmpDirs.map((d) => rmrf(d)));
 });
 
 async function put(root: string, rel: string, content: string): Promise<void> {
@@ -23,14 +24,26 @@ async function put(root: string, rel: string, content: string): Promise<void> {
   await fsp.writeFile(path.join(root, rel), content);
 }
 
-/** Poll until `predicate` holds (generous timeout; no fixed sleeps). */
-async function waitFor(predicate: () => boolean, what: string, timeoutMs = 8000): Promise<void> {
+/**
+ * Poll until `predicate` holds (generous timeout; no fixed sleeps). Windows: the bound is 25 s — it only
+ * bounds a failure. (M4 review: measured on real Windows, write → event p90 ≤ 3 ms under CPU / fs / spawn
+ * load and no wait over 0.7 s in the full parallel suite + 4 loops of the heavy files; an early build saw
+ * multi-second waits right after a sync, not reproduced.) A slow wait (> 2 s) is logged and a timeout
+ * names the raw `fs.watch` events of the project around it (RAW_EVENTS), so a flake shows whether the OS
+ * delivered the event (then chokidar / the watcher dropped it) or not (then the OS was late).
+ */
+async function waitFor(predicate: () => boolean, what: string, timeoutMs = process.platform === 'win32' ? 25_000 : 8000): Promise<void> {
   const start = Date.now();
+  const raw = (): string => JSON.stringify(RAW_EVENTS.filter(([t]) => t >= start - 500).slice(-20).map(([t, n]) => [t - start, n]));
   while (!predicate()) {
-    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what} — raw fs.watch events [ms since the wait began, file]: ${raw()}`);
     await new Promise((r) => setTimeout(r, 20));
   }
+  if (Date.now() - start > 2000) console.warn(`watcher.test: slow wait for ${what}: ${Date.now() - start} ms — raw fs.watch events: ${raw()}`);
 }
+
+/** Every raw `fs.watch` event of the harness projects: [time, path] (diagnostics for waitFor). */
+const RAW_EVENTS: [number, string][] = [];
 
 interface Harness {
   root: string;
@@ -56,6 +69,13 @@ async function harness(debounceMs = 60): Promise<Harness> {
   const watcher = watchProject(root, store, (changes) => batches.push(changes), { debounceMs });
   watchers.push(watcher);
   await watcher.ready;
+  const raw = fs.watch(root, { recursive: true }, (_event, file) => void RAW_EVENTS.push([Date.now(), String(file)]));
+  raw.on('error', () => undefined); // (diagnostics only)
+  const closeWatcher = watcher.close.bind(watcher);
+  watcher.close = () => {
+    raw.close();
+    return closeWatcher();
+  };
   const all = () => batches.flat();
   const has = (c: FileChange) => all().some((x) => x.kind === c.kind && x.name === c.name && x.event === c.event);
   const barrier = async () => {
@@ -126,8 +146,30 @@ describe('pollingFilesystem', () => {
     ['/srv/nfs/p', 'nfs4'],
     ['/home/artist/proj', null],
     ['/mnt/wsl/x', null],
-  ])('%j → %j', (root, fsType) => {
-    expect(pollingFilesystem(root, MOUNTS)).toBe(fsType);
+  ])('linux: %j → %j', (root, fsType) => {
+    expect(pollingFilesystem(root, MOUNTS, 'linux')).toBe(fsType);
+  });
+
+  it.each([
+    ['C:\\Users\\artist\\my synth', null],
+    ['c:/Users/artist/synth', null],
+    ['\\\\?\\C:\\Users\\artist\\synth', null],
+    ['\\\\wsl$\\Ubuntu\\home\\artist\\synth', 'wsl'],
+    ['\\\\wsl.localhost\\Ubuntu-24.04\\home\\artist\\synth', 'wsl'],
+    ['\\\\WSL.LOCALHOST\\Ubuntu\\x', 'wsl'],
+    ['//wsl$/Ubuntu/home/a', 'wsl'],
+    ['\\\\nas\\projects\\synth', 'unc'],
+    ['\\\\192.168.1.5\\share', 'unc'],
+    ['\\\\?\\UNC\\nas\\projects\\synth', 'unc'],
+    ['\\\\?\\UNC\\wsl.localhost\\Ubuntu\\x', 'wsl'],
+    ['\\\\.\\pipe\\x', null],
+  ])('win32: %j → %j (network shares and WSL poll)', (root, reason) => {
+    expect(windowsPollingReason(root)).toBe(reason);
+    expect(pollingFilesystem(root, '', 'win32')).toBe(reason);
+  });
+
+  it('the real platform: a local temp folder never polls', async () => {
+    expect(pollingFilesystem(await tmp())).toBeNull();
   });
 
   it('is null without a mount table (other platforms, unreadable /proc)', () => {
@@ -241,6 +283,37 @@ describe('watchProject', () => {
     }
   });
 
+  it('the delete event of an own delete arriving while the server re-creates the file (written, not yet renamed into place) is an echo', async () => {
+    const h = await harness();
+    await h.store.writeGraph('agent/keep', { description: 'keeps graphs/agent/ from being pruned', nodes: [] });
+    await h.store.writeGraph('agent/made', { description: 'first', nodes: [] });
+    await h.barrier();
+    const target = path.join(h.root, 'graphs', 'agent', 'made.yml');
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const realRename = fsp.rename.bind(fsp);
+    const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
+      if (String(args[1]) === target) await held; // the re-creation lands only after the unlink event
+      return realRename(...args);
+    });
+    try {
+      await h.store.deleteGraph('agent/made');
+      const recreating = h.store.writeGraph('agent/made', { description: 'again', nodes: [] });
+      // a sentinel next to it: once its event arrived, the unlink event has been handled
+      await put(h.root, 'graphs/agent/zz-sentinel-held.yml', 'description: s\n');
+      await waitFor(() => h.has({ kind: 'graph', name: 'agent/zz-sentinel-held', event: 'add' }), 'the sentinel next to the held file');
+      // chokidar holds an unlink back ~100 ms (an add within that time turns it into a change): let it out
+      await new Promise((r) => setTimeout(r, 300));
+      release();
+      await recreating;
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+    await h.barrier();
+    expect(h.all().filter((c) => c.name === 'agent/made')).toEqual([]);
+  });
+
   it('reports an external revert to content the server wrote earlier in the window (only the latest own write is the file’s state)', async () => {
     // e.g. the UI saves twice, then `git checkout` / an editor's undo restores the first version: the
     // file no longer holds what the server left there, so the UI must hear about it
@@ -295,6 +368,31 @@ describe('watchProject', () => {
     expect(h.all().filter((c) => c.name === 'main')).toEqual([]);
   });
 
+  // Windows: a read-only file is replaced with its attribute cleared first (atomicWrite) — that attribute
+  // change is a file event of its own, arriving while the old content is still there and the write is in
+  // flight. It must be judged once the write landed, not reported as an external change. (On POSIX the
+  // mode is kept on the temp file: no extra event — the same assertions hold.)
+  it('an own write to a read-only file is not reported (the attribute change during the write is an echo)', async () => {
+    const h = await harness();
+    const file = path.join(h.root, 'graphs', 'main.yml');
+    await fsp.chmod(file, 0o444);
+    await h.barrier();
+    const before = h.all().length;
+    try {
+      for (let i = 0; i < 3; i++) await h.store.writeGraph('main', { description: `server ${i}`, nodes: [] });
+      await new Promise((r) => setTimeout(r, 150));
+      await h.barrier();
+      expect(h.all().slice(before).filter((c) => c.name === 'main')).toEqual([]);
+      expect((await fsp.stat(file)).mode & 0o200).toBe(0);
+      // an external edit afterwards is still reported
+      await fsp.chmod(file, 0o666);
+      await put(h.root, 'graphs/main.yml', 'description: external\nnodes: []\n');
+      await waitFor(() => h.has({ kind: 'graph', name: 'main', event: 'change' }), 'the external edit');
+    } finally {
+      await fsp.chmod(file, 0o666).catch(() => undefined);
+    }
+  });
+
   it('ignores dotfiles, temp files, other extensions, invalid names and other folders', async () => {
     const h = await harness();
     await put(h.root, 'graphs/.hidden.yml', 'x');
@@ -310,7 +408,9 @@ describe('watchProject', () => {
   });
 
   it('coalesces a burst of writes to one file into one change', async () => {
-    const h = await harness(150);
+    // (Windows: fs.watch delivers the events of a burst — and the virus scanner slows the writes — over a
+    // longer time than inotify; the window must cover the whole burst for the assertion to mean anything)
+    const h = await harness(process.platform === 'win32' ? 500 : 150);
     for (let i = 0; i < 6; i++) await fsp.writeFile(path.join(h.root, 'graphs', 'main.yml'), `description: v${i}\n`);
     await waitFor(() => h.has({ kind: 'graph', name: 'main', event: 'change' }), 'burst');
     await h.barrier();

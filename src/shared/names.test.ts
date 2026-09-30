@@ -3,11 +3,13 @@ import {
   NAME_SEGMENT_RE,
   NODE_EXTENSIONS,
   NODE_ID_RE,
+  WINDOWS_RESERVED_NAMES,
   defaultCategory,
   entityNameFromRelPath,
   isValidEntityName,
   isValidNodeId,
   lastSegment,
+  nonPortableNameProblem,
   suggestNodeId,
   uniqueName,
 } from './names';
@@ -239,5 +241,37 @@ describe('defaultCategory', () => {
     ['midi/in', 'Midi'],
   ])('%j → %j', (input, expected) => {
     expect(defaultCategory(input)).toBe(expected);
+  });
+});
+
+// (M4, spec §10) Names Windows cannot store — pure, shared by the server (400 at create time) and the UI's
+// name dialogs. Every reserved device name, in any case, alone / before an extension / as any segment.
+describe('nonPortableNameProblem / WINDOWS_RESERVED_NAMES', () => {
+  it('lists con, prn, aux, nul, com0–com9, lpt0–lpt9 (lower-case, each once)', () => {
+    const expected = ['con', 'prn', 'aux', 'nul', ...Array.from({ length: 10 }, (_, i) => [`com${i}`, `lpt${i}`]).flat()];
+    expect([...WINDOWS_RESERVED_NAMES].sort()).toEqual(expected.sort());
+  });
+
+  it('refuses every reserved name in any case, alone, before an extension and as any segment — each a valid entity name', () => {
+    for (const reserved of WINDOWS_RESERVED_NAMES) {
+      for (const seg of [reserved, reserved.toUpperCase(), reserved[0].toUpperCase() + reserved.slice(1), `${reserved}.v2`, `${reserved}.a.b`]) {
+        for (const name of [seg, `synth/${seg}`, `${seg}/voice`, `a/${seg}/b`]) {
+          expect(isValidEntityName(name), name).toBe(true);
+          expect(nonPortableNameProblem(name), name).toMatch(/reserved device name on Windows/);
+        }
+      }
+    }
+  });
+
+  it('accepts names that merely contain a reserved name', () => {
+    for (const name of ['console', 'icon', 'auxiliary', 'nullable', 'com', 'com10', 'lpt', 'x.con', 'a-con', 'con_', '_nul', 'prn2', 'synth/voice', 'a.b/c']) {
+      expect(nonPortableNameProblem(name), name).toBeNull();
+    }
+  });
+
+  it('refuses a segment ending in a dot (Windows drops it: folder "a." is "a")', () => {
+    expect(nonPortableNameProblem('a./b')).toMatch(/ends with a dot/);
+    expect(nonPortableNameProblem('x/y.')).toMatch(/ends with a dot/);
+    expect(nonPortableNameProblem('a.b')).toBeNull();
   });
 });

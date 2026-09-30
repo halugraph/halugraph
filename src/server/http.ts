@@ -39,16 +39,19 @@ import {
 import { isValidEntityName } from '../shared/names';
 import { resolveProjectGraph } from '../shared/resolve';
 import type { CompileEvent, CompileRecord, DiagnosticInput, GraphDoc, MessageEvent, ProjectContext, ProjectInfo } from '../shared/types';
+import { startAgentCommand } from '../shared/shellCommands';
 import { getOwn } from '../shared/util';
 import type { AgentBridge } from './bridge';
 import { assetRouter } from './assetRoutes';
 import { type CompileManager, type CompilePreparation, SEED_COPY_FAILED, previewPath } from './compiles';
 import type { Git } from './git';
 import { htmlPage } from './html';
-import { cancelInstructions, compileInstructions, helloInstructions, messageInstructions, shellQuote } from './instructions';
+import { cancelInstructions, compileInstructions, helloInstructions, messageInstructions } from './instructions';
 import { StoreError, assertEntityName, entityFile, isStoreError } from './paths';
+import { AGENT_PROMPT, userShell } from './platform';
 import { BODY_LIMIT_BYTES, isUnixSocketRequest, jsonBody, parseHostHeader, securityGuard, type SecurityOptions } from './security';
 import { HeadTracker, buildServerState } from './state';
+import { isCanonicalRequest } from './staticGuard';
 import type { ProjectStore } from './store';
 
 /** Default long-poll of `wait` in seconds (spec §6.1). */
@@ -386,7 +389,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
         source: 'server',
         level: 'warning',
         title: 'No agent connected',
-        message: `Compile ${record.id} is waiting for an agent. Start one in a terminal: cd ${shellQuote(ctx.root)} && claude — then say "Read AGENTS.md and strictly follow it."`,
+        message: `Compile ${record.id} is waiting for an agent. Start one in a terminal: ${startAgentCommand(userShell(), ctx.root)} — then say "${AGENT_PROMPT}"`,
       });
     }
     res.json({ compile: compiles.get(record.id) ?? record });
@@ -744,7 +747,13 @@ function uiHandlers(uiDir: string | null): RequestHandler[] {
     }
     res.sendFile('index.html', { root: uiDir });
   };
-  return [statics, spaFallback];
+  // one name per file (Windows 8.3 short names, streams …, staticGuard.ts): an alias skips the static
+  // files — an extension-less one gets the UI page from the fallback, never the file it names
+  const canonicalStatics: RequestHandler = (req, res, next) => {
+    if (!isUiPath(req)) return next();
+    isCanonicalRequest(uiDir, req.path).then((ok) => (ok ? statics(req, res, next) : next()), next);
+  };
+  return [canonicalStatics, spaFallback];
 }
 
 // ---------------------------------------------------------------------------

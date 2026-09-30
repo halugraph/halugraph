@@ -46,6 +46,12 @@ loop, property-testing techniques and the review checklist are in [`PROCESS.md`]
     runtime's `ctx.attachment` key; never compare names with a bare `toLowerCase`). The normalization rules
     live once, in `attachmentRules.ts`, and are shared by the ops, `coerce.ts`, the YAML reader and the
     validator — change them there.
+14. *(M4)* **One rule, every consumer.** Rules the server and the UI must apply identically live here once:
+    names Windows cannot store (`nonPortableNameProblem` in `names.ts`: the server's store and the UI's
+    `portableNameProblem`) and the user's terminal commands (`shellCommands.ts`: the UI's connect card and
+    tutorial, the server's "Start your agent" / "Start it with" lines). Never re-implement one of them in
+    `src/server` or `src/ui`. The user docs quote their output verbatim (`src/ui/panels/docs/windows.test.ts`):
+    a changed command or message needs the matching `docs/user` change.
 
 ## How to add a graph operation
 

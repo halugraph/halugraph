@@ -11,8 +11,10 @@ Everything the user sees from you goes through this client. Never talk to the HT
 it when you need a detail (a flag, an output shape, an exit code, a troubleshooting row), not every
 session.
 
-* python3 ≥ 3.8, standard library only, a single executable file.
-* Run it from the project root: `tools/cmd/vibegraph-client <command> [options]`.
+* Python ≥ 3.8, standard library only, a single executable file that finds a working python by itself
+  (see [Python, shells and Windows](#python-shells-and-windows)).
+* Run it from the project root: `tools/cmd/vibegraph-client <command> [options]` — in every POSIX shell,
+  including Git Bash on Windows.
 * Every command prints **pretty JSON on stdout**. Failures print JSON `{"error", "hint"}` on **stderr**
   and exit non-zero (see [Exit codes](#exit-codes)). Read the `hint`: it tells you what to do.
 * `tools/cmd/vibegraph-client --help` and `tools/cmd/vibegraph-client <command> --help` print usage with
@@ -22,11 +24,12 @@ session.
 
 1. [Quick start](#quick-start)
 2. [Connection and project discovery](#connection-and-project-discovery)
-3. [Exit codes](#exit-codes)
-4. [Commands](#commands)
-5. [Events returned by `wait`](#events-returned-by-wait)
-6. [The recommended loop](#the-recommended-loop)
-7. [Troubleshooting](#troubleshooting)
+3. [Python, shells and Windows](#python-shells-and-windows)
+4. [Exit codes](#exit-codes)
+5. [Commands](#commands)
+6. [Events returned by `wait`](#events-returned-by-wait)
+7. [The recommended loop](#the-recommended-loop)
+8. [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
@@ -54,7 +57,8 @@ a `wait` is cut short or times out: undelivered events stay queued for the next 
 
 If none of these finds a project, the client exits 1 with a hint.
 
-**Transport.** The server listens on a unix socket and on TCP (for the browser):
+**Transport.** The server listens on a unix socket and on TCP (for the browser); on Windows the client
+always uses TCP (step 2):
 
 1. The unix socket named in `util/instance.json` (`"socket"`), then `util/vibegraph.sock`. The socket
    moves to the temp folder when the project path is very long; `instance.json` then has the path.
@@ -80,6 +84,36 @@ vibegraph answers or `S` seconds pass (also capped at 3600).
 
 **Limits and text.** Request bodies are limited to 10 MB (checked before anything is sent). Arguments
 that are not valid UTF-8 (bytes from a non-UTF-8 terminal) are sent with U+FFFD `�` in their place.
+Output is always UTF-8 (whatever the console code page), unless `PYTHONIOENCODING` says otherwise.
+
+## Python, shells and Windows
+
+`tools/cmd/vibegraph-client` is its own launcher: its first lines are a small `sh` script that picks a
+python and runs the same file with it. The first that works wins: `$VIBEGRAPH_PYTHON` (a path to a
+python executable, if set), `python3`, `python`, `py -3`. Each is tried with a tiny probe first, so a
+`python3` that is only the **Microsoft Store** stub (Windows puts one on the PATH) or a python older
+than 3.8 is skipped. No working python → exit **127** with `{"error", "hint"}` on stderr; ask the user
+to install Python 3.8+ (python.org; on Windows tick *Add python.exe to PATH*) or to set
+`VIBEGRAPH_PYTHON`. `python3 tools/cmd/vibegraph-client …` still works where `python3` is a real python.
+
+**Windows.**
+
+* **Git Bash** — Claude Code's **Bash tool** on Windows: run exactly the commands of this reference, with
+  `/` in paths. The launcher turns `--root`, `--file` and `$VIBEGRAPH_ROOT` given as `/c/Users/…` into
+  Windows paths itself and keeps Git Bash from rewriting other arguments — text such as
+  `notify "Open /preview/latest/"` arrives unchanged. Claude Code may also offer a **PowerShell tool**;
+  run the commands of `AGENTS.md` and `process/` with the Bash tool (they are POSIX shell commands).
+* **cmd.exe / PowerShell**: `tools\cmd\vibegraph-client.cmd` with the same arguments, output and exit
+  codes (it tries `py -3`, `python`, `python3`). PowerShell also runs `tools/cmd/vibegraph-client …` as
+  written (it finds the `.cmd`); cmd.exe needs the backslashes. Windows PowerShell 5.1 decodes captured
+  output with the console code page: run `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first when you
+  pipe the JSON on (`| ConvertFrom-Json`), or non-ASCII text arrives garbled. After Ctrl+C, cmd.exe may ask
+  *Terminate batch job (Y/N)?*: the client has already stopped (exit 130), answer either way.
+* The client talks **TCP** to the `url` in `util/instance.json` (vibegraph listens on a named pipe
+  instead of a unix socket there); the same trust rules apply: only this project's file, only this
+  machine.
+* Output is UTF-8 even on a `cp1252` / `cp437` console. Ctrl+C — or **Ctrl+Break** — ends a blocking
+  `wait` at once with exit 130.
 
 ## Exit codes
 
@@ -89,7 +123,8 @@ that are not valid UTF-8 (bytes from a non-UTF-8 terminal) are sent with U+FFFD 
 | `1` | usage error: bad command or flag, empty id/name, unreadable `--file`, request over 10 MB, no project found | fix the command (see `hint`, `--help`) |
 | `2` | request failed: the server answered 4xx/5xx (its `error`/`hint` and `status` are printed), timed out, or sent invalid JSON; also an internal client error (`vibegraph-client internal error: …`) | read `error`/`hint`; fix and retry, or tell the user |
 | `3` | vibegraph is not running for this project (or the connection dropped) | ask the user to start it: `vibegraph <root>`; do not start it yourself |
-| `130` | interrupted (Ctrl+C / SIGINT); nothing printed | just run the command again |
+| `127` | no working python 3.8+ found by the launcher (JSON on stderr, see [Python, shells and Windows](#python-shells-and-windows)) | ask the user to install Python 3.8+ or to set `VIBEGRAPH_PYTHON` |
+| `130` | interrupted (Ctrl+C / SIGINT; Ctrl+Break on Windows); nothing printed | just run the command again |
 
 Error output (stderr) example, exit code 2:
 
@@ -1048,4 +1083,6 @@ Good habits:
 | exit 2, HTTP 404 | Wrong graph/node/compile/dialog name or id. List them with `graphs`, `nodes`, `compile list`. |
 | exit 2, HTTP 409 on a dialog | The dialog is no longer open: it was already answered or cancelled. |
 | output looks escaped (`é`) | stdout is not UTF-8 (e.g. `PYTHONIOENCODING=ascii`). It is still valid JSON; any JSON parser decodes it. |
+| exit 127, `no python 3.8 or newer found` | The launcher found no working python (a `python3` that is only the Microsoft Store stub does not count). Ask the user to install Python 3.8+ from python.org (Windows: tick *Add python.exe to PATH*) or to set `VIBEGRAPH_PYTHON` to a python executable. |
+| Windows: `toolscmdvibegraph-client: command not found` (exit 127, no JSON) | Backslashes are escapes in Git Bash. Write `tools/cmd/vibegraph-client`; `tools\cmd\vibegraph-client.cmd` is for cmd.exe / PowerShell. |
 | names with `/` or spaces | Pass them as they are (`graph "my graphs/über synth"`); the client URL-encodes them. |

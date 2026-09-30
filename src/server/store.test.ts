@@ -7,7 +7,7 @@ import type { FileChange, GraphDoc, NodeTypeDef, SaveResponse, VgFile } from '..
 import { parseGraphYaml, parseNodeTypeYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeVgYaml } from '../shared/yaml';
 import { Git } from './git';
 import { initProject } from './init';
-import { ProjectStore, StoreError, caseCollision, diagnosticsForGraph, isStoreError, saveMessage } from './store';
+import { ProjectStore, StoreError, caseCollision, diagnosticsForGraph, fileAccessProblem, isStoreError, saveMessage } from './store';
 
 const tmpDirs: string[] = [];
 async function tmp(prefix = 'vg-store-'): Promise<string> {
@@ -240,6 +240,26 @@ describe('writing', () => {
     expect(events).toHaveLength(1);
     await store.writeGraph('new/deep/g', graph('changed'));
     expect(events[1]).toEqual([{ kind: 'graph', name: 'new/deep/g', event: 'change' }]);
+  });
+
+  // Windows (spec §10): paths over MAX_PATH (260) — Node's fs uses \\?\ paths internally, git gets
+  // core.longpaths=true. The whole cycle through the store: write, list, read, save + commit, delete.
+  it('a graph whose file path is longer than 260 characters is written, listed, read, committed and deleted', async () => {
+    const { store, git, root } = await repoProject();
+    const name = [...Array.from({ length: 7 }, (_, i) => `folder_${i}_with_a_rather_long_name`), 'a_graph_with_a_long_name_too'].join('/');
+    const abs = path.join(root, 'graphs', ...name.split('/')) + '.yml';
+    expect(abs.length).toBeGreaterThan(260);
+    const res = await store.save({ graphs: { [name]: graph('deep ü') } }, git);
+    expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(fs.readFileSync(abs, 'utf8')).toContain('deep ü');
+    expect((await store.listGraphs()).map((g) => g.name)).toContain(name);
+    expect((await store.readGraph(name))?.graph.description).toBe('deep ü');
+    expect(execFileSync('git', ['-c', 'core.longpaths=true', 'ls-files', 'graphs'], { cwd: root, env, encoding: 'utf8' })).toContain(`graphs/${name}.yml`);
+    const del = await store.save({ deleted: { graphs: [name] } }, git);
+    expect(del.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(fs.existsSync(abs)).toBe(false);
+    expect(fs.existsSync(path.join(root, 'graphs', 'folder_0_with_a_rather_long_name'))).toBe(false); // empty folders pruned
+    expect(execFileSync('git', ['-c', 'core.longpaths=true', 'status', '--porcelain'], { cwd: root, env, encoding: 'utf8' })).toBe('');
   });
 
   it('keeps the existing extension', async () => {
@@ -489,6 +509,167 @@ describe('case-insensitive name collisions (macOS / Windows portability)', () =>
     expect(fs.readdirSync(path.join(root, 'graphs'))).toContain('Legacy.yml');
     expect((await store.readGraph('Legacy'))?.graph.description).toBe('renamed');
     expect(execFileSync('git', ['ls-files', 'graphs'], { cwd: root, env, encoding: 'utf8' })).toContain('graphs/Legacy.yml');
+  });
+
+  // The same for a FOLDER whose case changes (synth/voice → Synth/voice): the old folder must really go
+  // (pruned once empty), or the new file would land in `synth/` on a case-insensitive disk.
+  it.runIf(tmpIsCaseInsensitive())('save: a case-only rename of a folder on a real case-insensitive disk renames the folder, in git too', async () => {
+    const { store, git, root } = await repoProject();
+    const res = await store.save({ graphs: { 'Synth/Voice': graph('moved') }, deleted: { graphs: ['synth/voice'] } }, git);
+    expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(fs.readdirSync(path.join(root, 'graphs'))).toContain('Synth');
+    expect(fs.readdirSync(path.join(root, 'graphs'))).not.toContain('synth');
+    expect(fs.readdirSync(path.join(root, 'graphs', 'Synth'))).toEqual(['Voice.yml']);
+    expect((await store.readGraph('Synth/Voice'))?.graph.description).toBe('moved');
+    expect((await store.listGraphs()).map((g) => g.name)).toContain('Synth/Voice');
+    expect((await store.listGraphs()).map((g) => g.name)).not.toContain('synth/voice');
+    const tracked = execFileSync('git', ['ls-files', 'graphs'], { cwd: root, env, encoding: 'utf8' }).trim().split('\n');
+    expect(tracked).toContain('graphs/Synth/Voice.yml');
+    expect(tracked).not.toContain('graphs/synth/voice.yml');
+    expect(execFileSync('git', ['status', '--porcelain'], { cwd: root, env, encoding: 'utf8' })).toBe('');
+  });
+
+  it.runIf(!tmpIsCaseInsensitive())('(counterpart on a case-sensitive disk) the temp folder really is case-sensitive here, so the real-disk rename tests above are covered by the simulated ones', () => {
+    expect(tmpIsCaseInsensitive()).toBe(false);
+  });
+});
+
+describe('entities are found by their exact spelling (also on a case-insensitive disk: Windows, macOS)', () => {
+  it('a case variant of an existing name reads as missing, and deleting it deletes nothing', async () => {
+    const { store, root } = await project();
+    const before = fs.readFileSync(path.join(root, 'graphs', 'main.yml'), 'utf8');
+    expect(await store.readGraph('Main')).toBeNull();
+    expect(await store.readGraph('MAIN')).toBeNull();
+    expect(await store.deleteGraph('Main')).toEqual([]);
+    expect(fs.readFileSync(path.join(root, 'graphs', 'main.yml'), 'utf8')).toBe(before);
+    expect((await store.readGraph('main'))?.graph).toBeDefined();
+  });
+});
+
+describe('names Windows cannot store (reserved device names, folders ending in a dot) — refused at create time on every platform', () => {
+  it.each([
+    ['graph', 'con'],
+    ['graph', 'Aux'],
+    ['graph', 'synth/nul'],
+    ['graph', 'com1.v2'],
+    ['graph', 'fx./echo'],
+    ['node', 'lpt1'],
+    ['node', 'audio/prn'],
+  ] as const)('%s %j → 400 with a hint, nothing written', async (kind, name) => {
+    const { store, root } = await project();
+    const before = fs.readdirSync(path.join(root, kind === 'graph' ? 'graphs' : 'nodes')).sort();
+    const err = await expectStoreError(kind === 'graph' ? store.writeGraph(name, graph('x')) : store.writeNode(name, NODE_TYPE), 400);
+    expect(err.message).toMatch(/Windows/);
+    expect(err.hint).toMatch(/Windows/);
+    expect(fs.readdirSync(path.join(root, kind === 'graph' ? 'graphs' : 'nodes')).sort()).toEqual(before);
+  });
+
+  it('save: a non-portable new name → 400 before anything is written or committed', async () => {
+    const { store, git, root } = await repoProject();
+    const head = await git.head();
+    const mainBefore = fs.readFileSync(path.join(root, 'graphs', 'main.yml'), 'utf8');
+    await expectStoreError(store.save({ graphs: { main: graph('changed'), 'fx/aux': graph('x') } }, git), 400);
+    await expectStoreError(store.save({ nodes: { con: NODE_TYPE } }, git), 400);
+    expect(fs.readFileSync(path.join(root, 'graphs', 'main.yml'), 'utf8')).toBe(mainBefore);
+    expect(await git.head()).toBe(head);
+  });
+
+  it('look-alikes stay valid: console, auxiliary, com10, x.con, _con', async () => {
+    const { store } = await project();
+    for (const name of ['console', 'auxiliary', 'com10', 'x.con', '_con', 'nul-bus']) {
+      await store.writeGraph(name, graph(name));
+      expect((await store.readGraph(name))?.graph.description, name).toBe(name);
+    }
+  });
+
+  it('an existing file with such a name (made elsewhere) can still be read, updated and deleted', async () => {
+    const { store, root } = await project();
+    // (Node can create it even on Windows — its fs uses \\?\ paths — but Explorer, git and editors cannot)
+    await put(root, 'graphs/aux.yml', 'description: legacy\nnodes: []\n');
+    expect((await store.readGraph('aux'))?.graph.description).toBe('legacy');
+    await store.writeGraph('aux', graph('updated'));
+    expect((await store.readGraph('aux'))?.graph.description).toBe('updated');
+    expect(await store.deleteGraph('aux')).toEqual(['graphs/aux.yml']);
+  });
+});
+
+// A graph / node type / .vg file the server cannot replace or delete (spec §10): on Windows another program
+// holding it open (an editor, OneDrive, a virus scan — past the ~2.8 s of retries), on POSIX missing write
+// permission. That is the user's environment, not a vibegraph bug: a StoreError naming the file and what
+// to do — never "internal error … This is a vibegraph bug".
+describe('files another program holds or protects → a StoreError naming the file (never "internal error")', () => {
+  it.each([
+    ['EBUSY', 'win32', 409, /another program/],
+    ['EPERM', 'win32', 409, /another program/],
+    ['EACCES', 'win32', 409, /another program/],
+    ['EBUSY', 'linux', 409, /another program/],
+    ['EACCES', 'linux', 500, /permission/],
+    ['EPERM', 'darwin', 500, /permission/],
+    ['EROFS', 'linux', 500, /read-only/],
+  ] as const)('fileAccessProblem(%s, %s) → %i', (code, platform, status, text) => {
+    const p = fileAccessProblem(code, 'graphs/a b/main.yml', 'write', platform);
+    expect(p?.status).toBe(status);
+    expect(p?.message).toMatch(/graphs\/a b\/main\.yml/);
+    expect(p?.message).toMatch(text);
+    expect(p?.hint).toBeTruthy();
+    expect(fileAccessProblem(code, 'graphs/x.yml', 'delete', platform)?.message).toMatch(/^cannot delete graphs\/x\.yml/);
+  });
+
+  it.each(['ENOENT', 'ENOSPC', 'EISDIR', undefined])('fileAccessProblem(%s) → null (other errors keep their own handling)', (code) => {
+    expect(fileAccessProblem(code, 'graphs/x.yml', 'write', 'win32')).toBeNull();
+  });
+
+  it('a write whose rename keeps failing with EBUSY → 409 naming the file, the file untouched, no temp file left', async () => {
+    const { store, root } = await project();
+    const target = path.join(root, 'graphs', 'main.yml');
+    const before = await fsp.readFile(target, 'utf8');
+    const realRename = fsp.rename.bind(fsp);
+    const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (String(to) === target) throw Object.assign(new Error('EBUSY: resource busy or locked, rename'), { code: 'EBUSY' });
+      return realRename(from, to);
+    });
+    try {
+      const err = await expectStoreError(store.writeGraph('main', graph('new')), 409);
+      expect(err.message).toBe('cannot write graphs/main.yml: another program is holding the file (EBUSY)');
+      expect(err.hint).toMatch(/[Cc]lose/);
+      const saved = await store.save({ graphs: { main: graph('newer') } }, new Git(root, { env })).catch((e: unknown) => e);
+      expect(isStoreError(saved) && saved.status).toBe(409);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await fsp.readFile(target, 'utf8')).toBe(before);
+    expect((await fsp.readdir(path.join(root, 'graphs'))).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('a delete that keeps failing with EBUSY → 409 "cannot delete …"', async () => {
+    const { store, root } = await project();
+    const target = path.join(root, 'graphs', 'legacy.yaml');
+    const realRm = fsp.rm.bind(fsp);
+    const spy = vi.spyOn(fsp, 'rm').mockImplementation(async (p, o) => {
+      if (String(p) === target) throw Object.assign(new Error('EBUSY: resource busy or locked, unlink'), { code: 'EBUSY' });
+      return realRm(p, o);
+    });
+    try {
+      const err = await expectStoreError(store.deleteGraph('legacy'), 409);
+      expect(err.message).toBe('cannot delete graphs/legacy.yaml: another program is holding the file (EBUSY)');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.existsSync(target)).toBe(true);
+  });
+
+  // POSIX: a folder without write permission (root ignores permissions: skipped there, named). Windows
+  // counterpart: the EPERM / EACCES rows above (there those codes mean "held by another program").
+  it.runIf(process.platform !== 'win32' && process.getuid?.() !== 0)('POSIX: a graphs folder without write permission → 500 naming the file and the permission problem', async () => {
+    const { store, root } = await project();
+    await fsp.chmod(path.join(root, 'graphs'), 0o555);
+    try {
+      const err = await expectStoreError(store.writeGraph('main', graph('new')), 500);
+      expect(err.message).toMatch(/^cannot write graphs\/main\.yml: permission denied \(EACCES\)/);
+      expect(err.hint).toMatch(/permission/);
+    } finally {
+      await fsp.chmod(path.join(root, 'graphs'), 0o755);
+    }
   });
 });
 
@@ -917,7 +1098,9 @@ describe('save', () => {
     expect(res).toMatchObject({ commit: null, deleted: [] });
   });
 
-  it('serializes concurrent saves so each commit holds exactly its own files', async () => {
+  // (Windows: a git process starts ~10× slower — 8 serialized saves of ~6 git calls each take 10–30 s
+  // while the rest of the suite runs in parallel)
+  it('serializes concurrent saves so each commit holds exactly its own files', { timeout: process.platform === 'win32' ? 120_000 : 30_000 }, async () => {
     const { store, git, root } = await repoProject();
     const results = await Promise.all(Array.from({ length: 8 }, (_, i) => store.save({ graphs: { [`c/g${i}`]: graph(`g${i}`) } }, git)));
     for (const [i, res] of results.entries()) {
@@ -951,6 +1134,60 @@ describe('save', () => {
 // ---------------------------------------------------------------------------
 // attachments (M3, spec §12): assets in the context, saving, cleanup
 // ---------------------------------------------------------------------------
+
+// A user's global git settings on Windows (spec §10): Git for Windows installs with core.autocrlf=true;
+// some users add core.safecrlf=true (plain `git add` of an LF file is then fatal: "LF would be replaced by
+// CRLF"), others use autocrlf=input (a CRLF file: "CRLF would be replaced by LF"). A save must commit LF
+// and leave a clean status in all of them — in a project seeded now (with the template's .gitattributes)
+// and in one made before M4 (without it). Simulated with GIT_CONFIG_GLOBAL, so it runs everywhere.
+describe("a user's global git line-ending settings never break a save (spec §10)", () => {
+  const SETTINGS = [
+    ['autocrlf=true + safecrlf=true', '[core]\n\tautocrlf = true\n\tsafecrlf = true\n'],
+    ['autocrlf=input + safecrlf=true', '[core]\n\tautocrlf = input\n\tsafecrlf = true\n'],
+    ['autocrlf=true + safecrlf=warn', '[core]\n\tautocrlf = true\n\tsafecrlf = warn\n'],
+  ] as const;
+
+  async function userEnv(config: string): Promise<NodeJS.ProcessEnv> {
+    const cfg = path.join(await tmp('vg-store-crlf-home-'), 'gitconfig');
+    await fsp.writeFile(cfg, config);
+    return { ...env, GIT_CONFIG_GLOBAL: cfg };
+  }
+  const git = (root: string, e: NodeJS.ProcessEnv, ...args: string[]): string => execFileSync('git', ['-c', 'core.quotepath=false', ...args], { cwd: root, env: e, encoding: 'utf8' });
+
+  async function expectLfSave(root: string, e: NodeJS.ProcessEnv): Promise<void> {
+    const store = new ProjectStore(root);
+    // an external CRLF edit too (a Windows editor saved it with CRLF)
+    await put(root, 'graphs/from-notepad.yml', 'description: crlf\r\nnodes: []\r\n');
+    const res = await store.save({ graphs: { main: OUTPUT_GRAPH, 'synth/voice': graph('saved ü') } }, new Git(root, { env: e }));
+    expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
+    for (const f of ['graphs/main.yml', 'graphs/synth/voice.yml', 'graphs/from-notepad.yml']) {
+      expect(git(root, e, 'show', `HEAD:${f}`), f).not.toContain('\r');
+    }
+    expect(git(root, e, 'show', 'HEAD:graphs/synth/voice.yml')).toContain('saved ü');
+    // the files the server wrote stay LF on disk, and nothing is left "modified" by a conversion
+    expect(await fsp.readFile(path.join(root, 'graphs', 'main.yml'), 'utf8')).not.toContain('\r');
+    expect(git(root, e, 'status', '--porcelain', '--', 'graphs', '.vg')).toBe('');
+  }
+
+  it.each(SETTINGS)('%s: a project seeded now (.gitattributes: * text=auto eol=lf) initializes and saves LF', async (_what, config) => {
+    const e = await userEnv(config);
+    const root = path.join(await tmp(), 'crlf proj ü');
+    const init = await initProject(root, { git: { env: e } });
+    expect(init.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(git(root, e, 'ls-files', '.gitattributes').trim()).toBe('.gitattributes');
+    expect(git(root, e, 'show', 'HEAD:graphs/main.yml')).not.toContain('\r');
+    await expectLfSave(root, e);
+  });
+
+  it.each(SETTINGS)('%s: a project made before M4 (no .gitattributes) saves LF too', async (_what, config) => {
+    const e = await userEnv(config);
+    const { root } = await project();
+    const g = new Git(root, { env: e });
+    await g.init();
+    expect(await g.commitAll('initial')).toMatch(/^[0-9a-f]{40}$/);
+    await expectLfSave(root, e);
+  });
+});
 
 describe('assets', () => {
   async function* bytesOf(data: string | Buffer): AsyncGenerator<Uint8Array> {

@@ -4,6 +4,7 @@ import { ThemeProvider } from '@mui/material/styles';
 import { __resetCommandsForTests } from '../commands/registry';
 import { installGlobalKeybindings } from '../commands/keybindings';
 import { useStore } from '../state/store';
+import { resetTerminalShellForTests } from '../state/terminalShell';
 import { resetUiForTests, useUi, type ThemeMode } from '../state/ui';
 import { resetWorkbenchForTests, workbench } from '../state/workbench';
 import { createAppTheme } from '../theme';
@@ -25,6 +26,7 @@ beforeEach(() => {
   resetWorkbenchForTests();
   __resetCommandsForTests();
   __resetTutorialForTests();
+  resetTerminalShellForTests();
 });
 
 afterEach(() => {
@@ -591,6 +593,21 @@ describe('card', () => {
     expect(card()).toHaveTextContent('Read AGENTS.md and strictly follow it.');
     expect(within(card()).getByRole('button', { name: 'Next' })).toBeEnabled();
     expect(within(card()).getByRole('button', { name: 'Copy command' })).toBeInTheDocument();
+  });
+
+  it('the agent step on a Windows server: the chosen shell, switchable from the card', async () => {
+    const user = userEvent.setup();
+    loadProject();
+    const server = useStore.getState().server!; // loadProject sets it
+    useStore.setState({ server: { ...server, project: { ...server.project, root: 'C:\\Users\\Ada\\my synth', platform: 'win32' } } });
+    renderOverlay();
+    goTo('agent');
+    expect(card()).toHaveTextContent('In PowerShell:');
+    expect(card().querySelector('pre')?.textContent).toBe("Set-Location -LiteralPath 'C:\\Users\\Ada\\my synth'\nclaude\n");
+    await user.click(within(card()).getByRole('button', { name: 'Use Command Prompt' }));
+    expect(card().querySelector('pre')?.textContent).toBe('cd /d "C:\\Users\\Ada\\my synth"\nclaude\n');
+    expect(within(card()).queryByRole('button', { name: 'Use Command Prompt' })).toBeNull();
+    expect(within(card()).getByRole('button', { name: 'Use PowerShell' })).toBeInTheDocument();
   });
 
   it('the last step offers Keep / Delete instead of Next, plus docs and shortcuts links', async () => {

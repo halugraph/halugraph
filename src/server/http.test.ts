@@ -15,10 +15,15 @@ import { CompileManager, SEED_COPY_FAILED, compilePaths } from './compiles';
 import { Git } from './git';
 import { createApp, type AppContext } from './http';
 import { initProject } from './init';
+import { userShell } from './platform';
 import { createPreviewApp } from './preview';
 import { ProjectStore } from './store';
 import type { SeedCopyOptions } from './seedCopy';
 import { HeadTracker } from './state';
+import { shortNameOf } from './testWindows';
+import { startAgentCommand } from '../shared/shellCommands';
+
+const WIN = process.platform === 'win32';
 
 type SeedCopyHooks = Omit<SeedCopyOptions, 'signal'>;
 
@@ -318,9 +323,10 @@ describe('names differing only in case (409, portable to macOS / Windows)', () =
       expect(res.body.error, url).toMatch(/only in upper\/lower case/);
       expect(res.body.hint, url).toMatch(/macOS and Windows/);
     }
-    expect(fs.existsSync(path.join(h.root, 'graphs', 'Main.yml'))).toBe(false);
-    expect(fs.existsSync(path.join(h.root, 'graphs', 'Examples'))).toBe(false);
-    expect(fs.existsSync(path.join(h.root, 'nodes', 'Audio'))).toBe(false);
+    // (exact spellings: on a case-insensitive disk — Windows, macOS — existsSync('Main.yml') finds main.yml)
+    expect(fs.readdirSync(path.join(h.root, 'graphs'))).not.toContain('Main.yml');
+    expect(fs.readdirSync(path.join(h.root, 'graphs'))).not.toContain('Examples');
+    expect(fs.readdirSync(path.join(h.root, 'nodes'))).not.toContain('Audio');
   });
 
   it('POST /api/save with a case variant → 409, nothing committed; a rename by case in one save works', async () => {
@@ -447,6 +453,11 @@ describe('compile pipeline', () => {
     expect(state.compiles[0].id).toBe(record.id);
     // nobody is connected → the user is told how to start the agent
     expect(state.notifications.some((n: { level: string; message: string }) => n.level === 'warning' && /claude/.test(n.message))).toBe(true);
+    // (M4) in the words of the shell vibegraph was started from, like the fourth startup line (spec §5.1):
+    // on Windows `cd /d "…" && claude` / `Set-Location -LiteralPath '…'; claude` / `cd '/c/…' && claude`
+    const root = (await h.api.get('/api/project')).body.root as string;
+    const warning = state.notifications.find((n: { level: string }) => n.level === 'warning') as { message: string };
+    expect(warning.message).toContain(`Start one in a terminal: ${startAgentCommand(userShell(), root)} — then say`);
   });
 
   it('no "no agent" warning when an agent is connected; unknown / invalid graphs → 400', async () => {
@@ -1263,4 +1274,93 @@ describe('UI static serving', () => {
     expect((await h.api.get('/preview/a/b').redirects(0)).headers.location).toBe(`${h.previewBaseUrl}a/b`);
     expect((await post(h, '/a/b', {})).status).toBe(404);
   });
+
+  it('(M4) hidden files of the UI build have no second name (Windows 8.3 short names, streams, trailing dots)', async () => {
+    const ui = await tmp('vg-ui-alias-');
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><div id="root">vibegraph ui</div>');
+    await fsp.writeFile(path.join(ui, '.env'), 'SECRET-env');
+    await fsp.mkdir(path.join(ui, '.git'));
+    await fsp.writeFile(path.join(ui, '.git', 'config'), 'SECRET-config');
+    await fsp.writeFile(path.join(ui, 'a rather long name.js'), 'console.log("long")');
+    if (WIN) await fsp.writeFile(path.join(ui, 'index.html:hidden'), 'SECRET-stream');
+    const [env, git, long] = ['.env', '.git', 'a rather long name.js'].map((n) => shortNameOf(path.join(ui, n)));
+    if (WIN && (!env || !git || !long)) console.warn(`http.test: ${ui} has no 8.3 names — only streams / trailing dots were exercised`);
+    const h = await setup({ uiDir: ui });
+    // any response body as text (supertest leaves res.text undefined for binary types such as octet-stream)
+    const get = async (p: string) => {
+      const res = await h.api.get(p).redirects(0).buffer(true).parse((r, done) => {
+        const chunks: Buffer[] = [];
+        r.on('data', (c: Buffer) => chunks.push(c));
+        r.on('end', () => done(null, Buffer.concat(chunks).toString('utf8')));
+      });
+      return { status: res.status, text: String(res.body) };
+    };
+    expect((await get('/.env')).text).not.toContain('SECRET'); // express.static's own dot-file rule
+    const attempts = [
+      ...(env ? [`/${env}`, `/${env.toLowerCase()}`, `/${env}::$DATA`] : []),
+      ...(git ? [`/${git}/config`, `/${git}/`] : []),
+      '/index.html:hidden',
+      '/index.html%3Ahidden',
+      '/.env::$DATA',
+      '/.env.',
+      '/ENV~1',
+      '/GIT~1/config',
+    ];
+    for (const p of attempts) {
+      const res = await get(p);
+      expect(res.text, p).not.toContain('SECRET');
+      expect([302, 404, 200], p).toContain(res.status);
+      if (res.status === 200) expect(res.text, `${p}: only the UI page itself may answer an alias`).toContain('vibegraph ui');
+    }
+    // a long name's alias is not a second URL of that file
+    if (long) expect((await get(`/${long}`)).text).not.toContain('console.log("long")');
+    expect((await get('/a%20rather%20long%20name.js')).text).toContain('console.log("long")');
+    expect((await get('/')).text).toContain('vibegraph ui');
+  });
+
+  it('(M4) /api/assets serves an attachment under its content-address name only (no 8.3 alias, stream, trailing dot or case variant of the hash)', async () => {
+    const h = await setup();
+    const up = await h.api.put('/api/assets?name=a%20rather%20long%20layout%20name.png').set('content-type', 'application/octet-stream').send(Buffer.from('not really a png, just bytes ✨'));
+    expect(up.status).toBe(200);
+    const name = String(up.body.file).replace(/^assets\//, '');
+    const abs = path.join(h.root, 'assets', name);
+    if (WIN) await fsp.writeFile(`${abs}:hidden`, 'SECRET-stream');
+    expect((await h.api.get(`/api/assets/${encodeURIComponent(name)}`)).status).toBe(200);
+    const short = shortNameOf(abs);
+    const attempts = [
+      ...(short ? [short, short.toLowerCase()] : []),
+      `${name}::$DATA`,
+      `${name}:hidden`,
+      `${name}.`,
+      `${name} `,
+      name.toUpperCase(),
+      `.${name}`,
+    ];
+    for (const a of attempts) {
+      const res = await h.api.get(`/api/assets/${encodeURIComponent(a)}`);
+      expect(res.status, a).toBe(404);
+      expect(JSON.stringify(res.body ?? '') + (res.text ?? ''), a).not.toContain('SECRET');
+    }
+  });
+
+  it('(M4) Windows device names, drive paths and streams never serve another file and never hang', async () => {
+    const ui = await tmp('vg-ui-win-');
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><div id="root">vibegraph ui</div>');
+    const marker = 'UI-SECRET-4c2e';
+    const secret = path.join(await tmp('vg-ui-secret-'), 'secret.txt');
+    await fsp.writeFile(secret, marker);
+    const h = await setup({ uiDir: ui });
+    const attempts = [
+      ...['CON', 'NUL', 'AUX', 'COM1', 'LPT1', 'CONIN$', 'nul.js', 'con.css'].map((d) => `/${d}`),
+      `/${encodeURIComponent(secret)}`,
+      `/..%5c..%5c${encodeURIComponent(path.basename(secret))}`,
+      '/index.html::$DATA',
+    ];
+    for (const p of attempts) {
+      const res = await Promise.race([h.api.get(p).redirects(0).then((r) => r, () => null), new Promise<'hang'>((r) => setTimeout(() => r('hang'), 5000))]);
+      expect(res, `${p} hung`).not.toBe('hang');
+      if (res && res !== 'hang') expect(res.text ?? '', p).not.toContain(marker);
+    }
+    expect((await h.api.get('/')).status).toBe(200);
+  }, 60_000);
 });

@@ -4,7 +4,7 @@ import shutil
 import tempfile
 import unittest
 
-from vgclient_support import SCRIPT, load_client, parse_json, run_inproc
+from vgclient_support import SCRIPT, load_client, parse_json, run_inproc, symlink_or_skip
 
 vg = load_client()
 
@@ -135,7 +135,7 @@ class ScriptLocationTest(DiscoveryTestCase):
         link_dir = os.path.join(self.base, 'bin')
         os.makedirs(link_dir)
         link = os.path.join(link_dir, 'vibegraph-client')
-        os.symlink(real_script, link)
+        symlink_or_skip(self, real_script, link)
         self.assertEqual(self.find(script_path=link), root)
 
 

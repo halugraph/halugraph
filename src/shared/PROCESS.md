@@ -59,6 +59,10 @@ calls on this thread's CPU clock (`process.threadCpuUsage`, wall clock where the
 `performance.now()` sample also counts the time the test spends descheduled. While the whole suite, e2e
 and other engineers' runs shared the machine, the old wall-clock budgets failed about 1 run in 3 (validate
 measured 306–625 ms); with `cpuMs` they failed none of 12 runs in the same load.
+*(M4)* Thread CPU clocks step in whole ticks: 15–16 ms on Windows (GetThreadTimes), up to 4 ms on Linux.
+So a measurement repeats `fn` until the clock advanced by at least 10 ticks (and ≥ 1 ms) and reports
+the time per call. `fn` may run more often than `runs + 1` times and must tolerate that. One short call
+used to read 0 on Windows, and the best of several runs could read one tick below the true cost.
 
 YAML parsing is dominated by the `yaml` library (≈ 0.6 µs per character), which is why the property tests
 spend most of their time on the serialize → parse round-trip.
@@ -98,6 +102,18 @@ These are the bug classes found in earlier reviews. Check each one when touching
   it errs on the side of "used".
 
 ## Review log
+
+- **2026-09-30, M4 (key `win-e2e`): `cpuMs` on a coarse clock.** The full Windows run failed
+  "reports the best run": 3 M loop iterations (~10 ms) measured 0 ms. Measured clock steps:
+  `process.threadCpuUsage` moves in 15 000–16 000 µs steps on Windows and 570–4 100 µs on Linux (tick-based
+  accounting). Besides the false 0, best-of-N on whole ticks hid regressions: a 25 ms call read one
+  15.6 ms tick on a lucky run and passed a 20 ms budget. Now each measurement repeats `fn` until
+  ≥ 10 ticks, and the tick is measured once per clock. Tests use a virtual Windows-like clock
+  (deterministic on every platform): 0.3 / 3 / 10 / 15 / 40 ms calls are read within 10 %, and a 25 ms call
+  is never under 20 ms. A call that blocks (no CPU) ends a measurement after 5× that span of wall time.
+  Mutation-checked: without the repeat, 2 tests are red; without the wall-time cap, the blocking test
+  hangs for 60 s and fails. Every `cpuMs` budget passes on Linux and on real Windows (447 tests in the
+  9 files that use it).
 
 - **2026-09-28, adversarial review of M1.** Found and fixed, each with a failing test first:
   - `renameNode`, `addPort`, `renamePort`, `syncSubgraphPorts`, `addNode` and `pasteNodes` left a

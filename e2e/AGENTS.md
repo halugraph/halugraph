@@ -44,3 +44,16 @@ Read [`README.md`](README.md) (running, the `vg` fixture, how to write tests) an
     upload, the attach and everything after it are real (server, `assets/`, git). Pastes use the real
     clipboard and a real `Ctrl+V`; microphone and camera use Chromium's fake devices. Claims about sound
     ("one at a time") are checked on the media elements, not on button labels (README › Writing tests).
+15. **Windows is a supported test platform (M4).** Keep `project.ts` / `parent-watch.mjs` working there
+    and run the smoke on real Windows after changing them (README › Windows): no signals to stop a
+    server (`requestStop` → `POST /api/shutdown`), `forceKill` (`taskkill /T /F`) as the last resort,
+    `pythonCommand()` for the client, temp folders removed with bounded retries (`removeTreeSync`: at most 10 s in total — never `rmSync({ maxRetries })`, which retries per entry), no `detached` process groups.
+    A spec that cannot run on Windows says why in a `test.skip(process.platform === 'win32', '<reason>')`
+    and names its counterpart. The whole suite passes there: after a change to a spec, run it on Windows too.
+16. **Browser flags go through `BROWSER_ARGS`** (`project.ts`). A spec with its own `launchOptions`
+    spreads them first (`args: [...BROWSER_ARGS, …]`) — `test.use` replaces the config's launch options.
+    Media never uses the machine's sound output (`--disable-audio-output`).
+17. **Performance budgets measure the app, not the machine.** No wall-clock budgets (frame intervals,
+    long-task durations) — they fail when other processes take the cores. Use the page's main-thread
+    CPU (CDP `Performance.getMetrics` → `ThreadTime`) per input event or per step, and mutation-check the
+    budget against a real slowdown (README › Writing tests).

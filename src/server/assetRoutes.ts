@@ -4,8 +4,9 @@
  *  - `PUT /api/assets?name=<original name>` — the raw bytes (the one mutating request that is not JSON;
  *    the content-type rule lives in security.ts, re-checked here) → `AssetUploadResponse`. A
  *    `Content-Length` above the limit → 413 before reading; a streamed body crossing it → 413 as soon as
- *    it does. Either way the rest of the body is read and discarded (bounded in time) so the client gets
- *    the 413 instead of a reset connection, and nothing is stored. A client that disconnects mid-upload
+ *    it does. Either way the rest of the body is read and discarded (bounded in time) before the 413 is
+ *    sent, so the client gets it instead of a reset connection (Windows resets a connection closed with
+ *    unread data), and nothing is stored. A client that disconnects mid-upload
  *    aborts it (its temp file is removed).
  *  - `GET /api/assets` → `AssetListResponse` (referencedBy from the graphs on disk).
  *  - `GET|HEAD /api/assets/<file name>` — only listed files directly in `assets/` (content-address shape,
@@ -46,18 +47,26 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * The request body will not be used (refused upload): read and discard it so the client can read the
- * response, close the connection afterwards, and drop it if the client keeps sending for too long.
+ * The request body will not be used (refused upload): read and discard it, close the connection after the
+ * response, and drop it if the client keeps sending for too long. Resolves once the body was read to its
+ * end (or dropped): the error response is sent only then — closing a connection with unread data resets
+ * it (Windows reliably, so the client would see ECONNRESET instead of the 413).
  */
-function discardBody(req: Request, res: Response): void {
+function discardBody(req: Request, res: Response): Promise<void> {
   res.setHeader('Connection', 'close');
-  if (req.complete || req.readableEnded) return;
+  if (req.complete || req.readableEnded || req.destroyed) return Promise.resolve();
   req.unpipe();
   req.resume();
-  const timer = setTimeout(() => req.destroy(), DRAIN_MS);
-  timer.unref();
-  req.once('end', () => clearTimeout(timer));
-  req.once('close', () => clearTimeout(timer));
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(() => req.destroy(), DRAIN_MS);
+    timer.unref();
+    const done = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    req.once('end', done);
+    req.once('close', done);
+  });
 }
 
 /** `inline; filename="…"; filename*=UTF-8''…` with the original (sanitized) name. */
@@ -112,7 +121,7 @@ export function assetRouter(ctx: AssetRoutesContext): express.Router {
     } catch (err) {
       // the client went away mid-upload: nothing to answer (and no "internal error" to log)
       if (req.destroyed && !req.complete) return;
-      discardBody(req, res);
+      await discardBody(req, res);
       throw err;
     }
   });

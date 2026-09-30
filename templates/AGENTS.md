@@ -1,7 +1,7 @@
 # AGENTS.md — working on templates/
 
 Read `README.md` in this folder first (what is here and who reads it), then the repo-level
-`AGENTS.md`, `docs/spec.md` (§2, §3, §4, §6, §8 are binding for this area) and `PROCESS.md`.
+`AGENTS.md`, `docs/spec.md` (§2, §3, §4, §6, §8 and §10 are binding for this area) and `PROCESS.md`.
 
 **Do not confuse the two manuals.** This file is for you, changing vibegraph's template.
 `project/AGENTS.md` is the manual of the compiler agent inside a user's project — you edit it as
@@ -10,7 +10,7 @@ content, you do not follow it.
 ## Hard rules
 
 1. **`project/` contains only files that belong in a user's project.** No tests, no dotfiles (use the
-   `_` prefix: `_vg`, `_gitignore`, `_claude/`), no `node_modules`, no JavaScript sources (generated
+   `_` prefix: `_vg`, `_gitignore`, `_gitattributes`, `_claude/`), no `node_modules`, no JavaScript sources (generated
    apps and the vite-app template are TypeScript). Tests go directly into `templates/*.test.ts`; the
    python client `project/tools/cmd/vibegraph-client` is tested by `client/tests/` (python unittest).
    The only binary files are the example's attachments in `project/assets/`, written by
@@ -33,7 +33,17 @@ content, you do not follow it.
    (copy, reuse, type-check, build, verify) must be in the `CMD` table of `compile-procedure.test.ts`,
    which runs them. A procedure never uses `cd` (Claude Code's shell keeps its working directory;
    everything is project-root-relative) and never `sleep`s (waiting for vibegraph is `ping --wait`).
-   Shell commands stick to what Git Bash on Windows provides (`mkdir cp diff tee tail grep ls`).
+   Shell commands stick to what Git Bash on Windows provides (`mkdir cp diff tee tail grep ls cat`,
+   `node` one-liners), use relative `/` paths, and never pass a Windows program (node, npm, the client's
+   python) an argument that *starts* with `/` — Git Bash rewrites it into a Windows path (a
+   `compile-procedure.test.ts` guard checks every `CMD` entry).
+9. **Windows is a first-class platform (M4, spec §10).** Tests that run the agent's commands use the
+   helpers in `testPlatform.ts`: `sh()` (Git Bash on Windows, found through `git --exec-path` — never
+   `bash` from the PATH, which is WSL's there), `findPython()` (never a bare `python3`: on Windows it may be
+   the Microsoft Store stub), `linkDir()` (a junction) and `copyDir()` (never `fs.cpSync` into a
+   non-ASCII path). A Windows-only skip names its reason and its counterpart. `project/tools/cmd/vibegraph-client`
+   stays LF with its `#!/bin/sh` launcher lines first; `vibegraph-client.cmd` stays CRLF. Verify on real
+   Windows with `node scripts/win-test.mjs --key <k> -- npx vitest run --project node templates/`.
 6. **The runtime stays tiny, typed and dependency-free.** `vg-runtime.ts` is copied verbatim into every
    compile. Additive API changes only (node modules reused from older compiles must keep working);
    bump `VG_RUNTIME_VERSION`; every exported value and type is documented in
@@ -118,7 +128,10 @@ type-check → build → fix, and every "Step N" cross-reference).
 
 ## How to change the client (`project/tools/`)
 
-TDD in `client/tests/` (python, stdlib unittest — see its README): add the failing test, change
+The client's first lines are its sh launcher (`#!/bin/sh`, then `"""":` — a no-op for sh, the start of a
+string for python — up to the closing `"""`): never put `"""` or a backslash inside that block, end every
+path with `exec` or `exit`, and change `tools/cmd/vibegraph-client.cmd` alongside (`test_launcher.py`
+covers both, on Windows for real). TDD in `client/tests/` (python, stdlib unittest — see its README): add the failing test, change
 `project/tools/cmd/vibegraph-client`, then document the command/flag in
 `project/tools/doc/vibegraph-client.md` (in the command's own section — `test_docs.py` checks that)
 and, if the agent needs it every day, in the §8 table of `project/AGENTS.md`. A new flag also goes

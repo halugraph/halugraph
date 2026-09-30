@@ -1,15 +1,17 @@
 /**
  * Open a URL in the user's browser (spec §5.1 `--open`). Best effort: every failure is silent.
  *
- * Order: `$BROWSER` (a command, optionally with arguments and `%s` for the URL; `a:b` lists take the
- * first) → macOS `open` → Windows `cmd /c start "" <url>` → WSL (`/proc/version` mentions Microsoft):
+ * Order: `$BROWSER` (a command, optionally with arguments and `%s` for the URL; `a:b` lists — Windows:
+ * `a;b` — take the first; `"C:\Program Files\…\firefox.exe" --new-window` may quote a path with spaces)
+ * → macOS `open` → Windows `cmd /c start "" <url>` → WSL (`/proc/version` mentions Microsoft):
  * `wslview` when installed, else `cmd.exe /c start <url>` (cmd.exe from PATH or the C: drive mount) →
  * other Linux / BSD (and WSL without a reachable Windows side) `xdg-open`.
  *
  * Quoting: cmd.exe does not understand the `\"` escapes Node (Windows) and WSL interop (Linux) produce
  * for an argument like `""`. On Windows the arguments are therefore passed verbatim; from WSL the
  * empty title is left out (`start <url>` takes an unquoted URL as the thing to open). cmd.exe
- * metacharacters in the URL are escaped with `^`.
+ * metacharacters in the URL are escaped with `^`, and every `%` is followed by `^` so `%NAME%` can never
+ * expand to an environment variable (cmd removes the caret again; `cmdEscape`, verified on real Windows).
  */
 import { spawn as nodeSpawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -70,9 +72,32 @@ function spawnDetached(command: string, args: string[], options: { windowsVerbat
   return nodeSpawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: options.windowsVerbatimArguments });
 }
 
-/** Escape cmd.exe metacharacters (`& | < > ^`) so a URL stays one argument of `start`. */
-function cmdEscape(text: string): string {
-  return text.replace(/[\^&|<>]/g, (c) => `^${c}`);
+/**
+ * Escape a URL for an unquoted argument of a `cmd /c` command line: `& | < > ^` get a `^`, `%` becomes
+ * `%^` (no `%NAME%` expansion: the variable name would start with `^`, and cmd then drops the caret).
+ */
+export function cmdEscape(text: string): string {
+  return text.replace(/[\^&|<>]/g, (c) => `^${c}`).replace(/%/g, '%^');
+}
+
+/** Split a command line on whitespace; double quotes group (a Windows path with spaces), no escapes. */
+export function splitCommandLine(line: string): string[] {
+  const words: string[] = [];
+  const re = /"([^"]*)"|([^\s"]+)/g;
+  let current: string | null = null;
+  let last = -1;
+  for (let m = re.exec(line); m; m = re.exec(line)) {
+    const part = m[1] ?? m[2];
+    // "C:\Program Files\x"--flag or a"b" stay one word when there is no space between the pieces
+    if (current !== null && m.index === last) current += part;
+    else {
+      if (current !== null) words.push(current);
+      current = part;
+    }
+    last = re.lastIndex;
+  }
+  if (current !== null) words.push(current);
+  return words;
 }
 
 /** True on Linux under WSL (1 or 2). */
@@ -86,9 +111,10 @@ export function isWsl(deps: OpenDeps = {}): boolean {
 export function browserCommand(url: string, deps: OpenDeps = {}): BrowserCommand | null {
   const env = deps.env ?? process.env;
   const platform = deps.platform ?? process.platform;
-  const browser = (env.BROWSER ?? '').split(path.delimiter)[0].trim();
+  // the platform's list separator (':' / Windows ';' — a Windows path has a ':' after its drive letter)
+  const browser = (env.BROWSER ?? '').split(platform === 'win32' ? ';' : ':')[0].trim();
   if (browser) {
-    const [command, ...rest] = browser.split(/\s+/);
+    const [command, ...rest] = splitCommandLine(browser);
     const withUrl = rest.some((a) => a.includes('%s'));
     return { command, args: withUrl ? rest.map((a) => a.replace(/%s/g, url)) : [...rest, url] };
   }

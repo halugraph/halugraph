@@ -65,7 +65,11 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
     exit (`createSignalHandler`). Test signal handling by signalling a whole process group.
 20. **Command lines for Windows are quoted by hand.** cmd.exe does not understand the `\"` escaping that
     Node (win32) and WSL interop produce: spawn `cmd` with `windowsVerbatimArguments`, never pass `""`
-    through WSL interop, escape `& | < > ^` with `^` (`open.ts`).
+    through WSL interop, escape `& | < > ^` with `^` and `%` as `%^` (`open.ts` `cmdEscape`). Commands the
+    **user** types come from `shared/shellCommands.ts` for the shell they started vibegraph from
+    (`platform.ts` `userShell` → `agentStartLine`, `userShellQuote`; the UI's connect card uses the same
+    module) — never a hand-made `"…"` (PowerShell expands `$x` in it, cmd `%x%`); commands for the
+    **agent** keep POSIX quoting (Claude Code runs Git Bash on Windows).
 21. **Generated apps never share the API's origin.** Builds are served only by the preview listener
     (`preview.ts`, its own port); the API origin only redirects `/preview/*` there. Never serve build
     files from `createApp`, never add the preview origin to `allowOrigins`, never answer it with CORS
@@ -123,6 +127,32 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
     Unicode form or case counts as well (`unusedAssets` / `looseAssetKey` from src/shared/attachments —
     never a plain `Set.has` of the exact path).
 
+31. **Windows filesystem rules (M4, spec §10).** Every containment check goes through `isInside` /
+    `safeJoin` (paths.ts: case-insensitive, both separators, drive letters, UNC, `\\?\`) — never
+    `path.relative(…).startsWith('..')` or a string prefix. A rename / mkdir / unlink the server makes
+    in the project goes through `renameRetrying` / `retryTransient` / `atomicWrite` / `ensureDir` (Windows
+    retries EPERM / EBUSY / EACCES: scanners and readers hold files for a moment). Remove trees with
+    `rmrf` — **never** `fs.rm({ maxRetries })` (async, it retries per entry: exponential in the depth of a
+    locked folder, minutes inside `node_modules`). `chmod` does nothing on Windows: never rely on it for
+    correctness (skip it on win32; the launchers get their executable bit in git via `executable`).
+    Entity files are found by their exact spelling (`existingEntityFiles`); a new name Windows cannot
+    store is refused on every platform (`nonPortableNameProblem`, like the case-collision 409).
+32. **Platform-specific behaviour is tested on every platform.** Pure helpers take a `platform` argument
+    (`isInside`, `safeJoin`, `transientRetryDelay`, `rmrfRetryDelay`, `pollingFilesystem`,
+    `windowsPollingReason`) and fs helpers accept injected calls (`RetryOptions.fs` / `sleep`,
+    `copySeed({ symlink })`), so the Windows rules run on Linux; real-Windows behaviour is additionally
+    verified with `node scripts/win-test.mjs`. A test that cannot run on one OS names the reason in its
+    title (`POSIX: …` / `Windows: …`) and has a counterpart asserting what happens on the other.
+33. **A served file has one name (M4).** A static file server that hides files by name (`dotfiles`, a
+    folder allow-list …) puts `staticGuard.ts` `isCanonicalRequest` in front of `express.static` /
+    `send`: on Windows `GITIGN~1` is `.gitignore`, `x.html:secret` a hidden stream, `x.html.` is
+    `x.html`. Serve only files whose real on-disk path is the requested one; `/api/assets` stays safe by
+    serving only content-address names from its own listing.
+34. **A port is busy when something answers on it (M4).** Windows lets a specific address be bound
+    over another program's wildcard listener — every listen of the server goes through `claimTcp`
+    (server.ts), and a new listener must too. Windows' excluded port ranges answer EACCES: a port search
+    skips them (`reservedPort`), an explicit port explains them (`deniedPortProblem`).
+
 ## How to…
 
 **…touch attachments.** Sniffing (`assetSniff.ts`): build the format byte by byte in
@@ -150,7 +180,11 @@ concurrent `cancel` / `done` calls (see `finishing`).
 
 **…touch git behaviour.** Add a test with a real repository in `git.test.ts` using the deterministic
 `gitEnv()` helper — both with an identity in the temp global config and without one — and include the
-nested-repository case when pathspecs are involved.
+nested-repository case when pathspecs are involved. Windows: file names with `*` / `?` / `"` / `:` cannot
+exist there (use `GLOB_FILE`-style look-alikes); a fake `git` is `process.execPath` plus a module loaded
+through `NODE_OPTIONS=--require` (shebang scripts cannot be `execFile`d on Windows); settings that differ on
+Windows (`core.fileMode=false`, `core.autocrlf=true`, `core.ignorecase=true`) can be set in the test repo
+on Linux too.
 
 **…add an HTTP route.** Add the row to the spec §5.4 table (ask the spec owner) and the type to
 `src/shared/api.ts` when the UI or client uses it. Test first in `http.test.ts` against the real temp
@@ -183,7 +217,25 @@ origin must not be able to read or write the API or open `/ws`).
 instance files created and removed, the socket reachable via `http.request({ socketPath })`, a second
 start → AlreadyRunningError / exit 3, stale takeover, shutdown under 3 s with a blocked wait, the
 process exiting on its own after `close()` (no leaked handle), and a doubled signal (SIGINT + SIGTERM at
-once) still cleaning up.
+once; Windows: Ctrl+C + Ctrl+Break) still cleaning up. Run the same files on real Windows
+(`node scripts/win-test.mjs --key <k> -- npx vitest run --project node src/server/<files>`).
+
+**…touch the transport or the process model on Windows (spec §10).** Platform differences go into a
+pure helper that takes the platform (`platform.ts`, `chooseSocketPath(root, platform)`,
+`browserCommand(url, { platform })`) and is tested for every platform on every OS; then a real-Windows
+run. The agent socket there is a named pipe (`\\.\pipe\vibegraph-<hash>`: no file, nothing to chmod or
+delete; the python client uses TCP); a test that listens on "a socket" itself uses
+`testSocketPath(dir, name)`. Windows has no SIGTERM and no way to signal another process gracefully
+(`child.kill()` = TerminateProcess): a test stops a server with `signalChild(child, gracefulStopSignal())`
+(a real Ctrl+Break; spawn with `signals: true`) or `POST /api/shutdown`, and forces with `forceKill`
+(`taskkill /T /F`). Node kills the non-detached children of a dying process on Windows (kill-on-close job
+object) — `spawnNodeWatched` therefore spawns detached there unless `signals: true`. Never let two processes
+share a stdin pipe on Windows (the second one hangs at startup). Remove temp folders with `removeTree` / `removeTreeSync`
+(retried as a whole, at most 10 s: EBUSY / EPERM while handles close — never fs.rm's own `maxRetries`,
+which retry per entry and can stall a hook for minutes). Test ports never come from the ephemeral range
+(Windows hands those out sequentially, so "the port after an ephemeral one" is the next process's):
+see `server.test.ts` `busyPortWithFreeNext`. Never skip a test on Windows silently: name the reason in
+the title or a comment and add the Windows counterpart.
 
 ## Process (TDD)
 

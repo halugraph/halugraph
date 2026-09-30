@@ -123,7 +123,18 @@ describe('compileFolder', () => {
     expect(compileFolder('C:\\Users\\Ada\\synth', 'x')).toBe('C:\\Users\\Ada\\synth\\agents\\compiles\\x');
   });
 
+  it('uses the server platform when known (ProjectInfo.platform)', () => {
+    expect(compileFolder('C:/Users/Ada/synth', 'x', 'win32')).toBe('C:\\Users\\Ada\\synth\\agents\\compiles\\x');
+    expect(compileFolder('C:\\', 'x', 'win32')).toBe('C:\\agents\\compiles\\x');
+    expect(compileFolder('\\\\nas\\share\\synth', 'x', 'win32')).toBe('\\\\nas\\share\\synth\\agents\\compiles\\x');
+    expect(compileFolder('/home/ada/synth', 'x', 'linux')).toBe('/home/ada/synth/agents/compiles/x');
+    expect(compileFolder('/', 'x', 'darwin')).toBe('/agents/compiles/x');
+    // an older server without platform: guessed from the root
+    expect(compileFolder('D:/art/synth', 'x')).toBe('D:\\art\\synth\\agents\\compiles\\x');
+  });
+
   it('is project-relative without a root', () => {
+    expect(compileFolder(undefined, 'x', 'win32')).toBe('agents/compiles/x');
     expect(compileFolder(undefined, 'x')).toBe('agents/compiles/x');
     expect(compileFolder('', 'x')).toBe('agents/compiles/x');
   });

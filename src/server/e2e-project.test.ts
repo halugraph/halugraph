@@ -11,9 +11,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { TUTORIAL_STORAGE_KEY, dismissTutorialInvitation, launchServer, startProject, waitForExit } from '../../e2e/project';
+import { BROWSER_ARGS, TUTORIAL_STORAGE_KEY, dismissTutorialInvitation, launchServer, requestStop, startProject, uiLoadProblem, waitForExit } from '../../e2e/project';
+import { forceKill, pythonCommand, removeTree } from './testSpawn';
 
-const hasPython = spawnSync('python3', ['--version']).status === 0;
+const WIN = process.platform === 'win32';
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const hasPython = spawnSync(pythonCommand(), ['--version']).status === 0;
 const tmpDirs: string[] = [];
 async function tmp(prefix: string): Promise<string> {
   const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
@@ -21,7 +24,7 @@ async function tmp(prefix: string): Promise<string> {
   return dir;
 }
 afterAll(async () => {
-  await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
+  await Promise.all(tmpDirs.map((d) => removeTree(d)));
 });
 
 function pidAlive(pid: number): boolean {
@@ -61,7 +64,18 @@ describe('launchServer', () => {
     await waitFor(() => !pidAlive(pid));
   });
 
-  it('the parent watch never keeps a server alive by itself: a stopped server exits on its own', async () => {
+  it('the parent watch never keeps a server alive by itself: a server that is done exits on its own (both platforms)', async () => {
+    // a ref'd stdin pipe would keep it alive until the forced kill (which would give a non-zero code)
+    const launched = await launchServer({
+      args: ['-e', 'const t = setInterval(() => {}, 1000); setTimeout(() => clearInterval(t), 300); console.log("vibegraph: listening on http://127.0.0.1:1")'],
+    });
+    const code = await waitForExit(launched.child, 5000);
+    expect({ code, signal: launched.child.signalCode }).toEqual({ code: 0, signal: null });
+  });
+
+  // POSIX only: Windows has no SIGTERM (the harness stops Windows servers with POST /api/shutdown — see
+  // the startProject test); the platform-neutral variant is the test above
+  it.skipIf(WIN)('the parent watch never keeps a server alive by itself: a stopped server exits on its own', async () => {
     // exits naturally once its interval is cleared; a ref'd stdin pipe would keep it alive until SIGKILL
     const launched = await launchServer({
       // the handler is installed BEFORE "listening" is printed: the SIGTERM may follow right away
@@ -77,7 +91,38 @@ describe('launchServer', () => {
     try {
       expect(launched.url).toBe('http://127.0.0.1:1234/');
     } finally {
-      launched.child.kill('SIGKILL');
+      forceKill(launched.child);
+    }
+  });
+
+  it('requestStop: SIGTERM on POSIX; on Windows POST /api/shutdown to the url (no signal is sent)', async () => {
+    const seen: string[] = [];
+    const http = await import('node:http');
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => (body += d));
+      req.on('end', () => {
+        seen.push(`${req.method} ${req.url} ${req.headers['content-type']} ${body}`);
+        res.end('{}');
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+    try {
+      const killed: string[] = [];
+      const fake = { exitCode: null, signalCode: null, kill: (s: string) => killed.push(s) } as never;
+      requestStop(fake, url, 'linux');
+      expect(killed).toEqual(['SIGTERM']);
+      requestStop(fake, url, 'win32');
+      await new Promise<void>((resolve) => {
+        const t = setInterval(() => seen.length && (clearInterval(t), resolve()), 10);
+      });
+      expect(seen).toEqual(['POST /api/shutdown application/json {}']);
+      expect(killed).toEqual(['SIGTERM']);
+      requestStop({ exitCode: 0, signalCode: null, kill: (s: string) => killed.push(s) } as never, url, 'linux'); // already gone
+      expect(killed).toEqual(['SIGTERM']);
+    } finally {
+      await new Promise((r) => server.close(r));
     }
   });
 });
@@ -267,6 +312,48 @@ describe('dismissTutorialInvitation (the fixture\'s browser init script)', () =>
   });
 });
 
+describe('uiLoadProblem (the fixture names a page that ran without the app\'s own files)', () => {
+  const ui = 'http://127.0.0.1:64667/';
+
+  it('is null when nothing failed', () => {
+    expect(uiLoadProblem(ui, [])).toBeNull();
+  });
+
+  it('names a UI file that failed to load, with the network error and what it means', () => {
+    // seen on real Windows: the stylesheet failed, the page rendered without layout, a click timed out 60 s later
+    const problem = uiLoadProblem(ui, [{ url: 'http://127.0.0.1:64667/assets/index-Z9sNIp69.css', failure: 'net::ERR_NO_BUFFER_SPACE' }]);
+    expect(problem).toContain('/assets/index-Z9sNIp69.css (net::ERR_NO_BUFFER_SPACE)');
+    expect(problem).toMatch(/not a vibegraph bug/);
+    expect(problem).toMatch(/WSAENOBUFS/);
+  });
+
+  it('lists every failed UI file (document, scripts, fonts), without the query string noise', () => {
+    const problem = uiLoadProblem(ui, [
+      { url: 'http://127.0.0.1:64667/', failure: 'net::ERR_CONNECTION_RESET' },
+      { url: 'http://127.0.0.1:64667/assets/index.js?v=1', failure: 'net::ERR_INSUFFICIENT_RESOURCES' },
+    ])!;
+    expect(problem).toContain('/ (net::ERR_CONNECTION_RESET)');
+    expect(problem).toContain('/assets/index.js?v=1 (net::ERR_INSUFFICIENT_RESOURCES)');
+  });
+
+  it('ignores what tests do on purpose: aborted loads (navigation, reload), API and WebSocket calls, other origins', () => {
+    expect(
+      uiLoadProblem(ui, [
+        { url: 'http://127.0.0.1:64667/assets/index.css', failure: 'net::ERR_ABORTED' },
+        { url: 'http://127.0.0.1:64667/api/state', failure: 'net::ERR_CONNECTION_REFUSED' },
+        { url: 'http://127.0.0.1:64667/ws', failure: 'net::ERR_CONNECTION_REFUSED' },
+        { url: 'http://127.0.0.1:64668/preview/latest/index.html', failure: 'net::ERR_BLOCKED_BY_RESPONSE' },
+        { url: 'http://localhost:64667/assets/index.css', failure: 'net::ERR_CONNECTION_REFUSED' },
+        { url: 'not a url', failure: 'net::ERR_FAILED' },
+      ]),
+    ).toBeNull();
+  });
+
+  it('treats an unknown failure text as a failure too', () => {
+    expect(uiLoadProblem(ui, [{ url: 'http://127.0.0.1:64667/docs/user/index.md', failure: null }])).toContain('/docs/user/index.md (unknown error)');
+  });
+});
+
 describe('playwright.config.ts', () => {
   const saved = process.env.PW_OUTPUT_DIR;
   afterEach(() => {
@@ -293,5 +380,23 @@ describe('playwright.config.ts', () => {
 
   it('keeps the global setup registered', async () => {
     expect((await load()).globalSetup).toBe('./e2e/global-setup.ts');
+  });
+
+  it('the browser never uses the machine\'s sound output (a stalled sound server delayed `playing` past the test timeouts)', async () => {
+    // Without the flag Chromium plays through the real device (Linux: the PulseAudio server, WSL: WSLg's
+    // RDP sink; Windows: the default device). A sound server that does not answer delays `playing` by
+    // Chromium's connect timeout (5 s measured, per stream) — an audio test then fails under load.
+    expect(BROWSER_ARGS).toContain('--disable-audio-output');
+    expect((await load()).use?.launchOptions?.args).toEqual(BROWSER_ARGS);
+  });
+
+  it('a spec that sets its own launch options keeps the shared browser flags (test.use replaces launchOptions)', () => {
+    const dir = path.join(REPO_ROOT, 'e2e');
+    const specs = fs.readdirSync(dir).filter((f) => f.endsWith('.spec.ts'));
+    expect(specs.length).toBeGreaterThan(10);
+    for (const f of specs) {
+      const text = fs.readFileSync(path.join(dir, f), 'utf8');
+      if (/launchOptions\s*:/.test(text)) expect(text, f).toMatch(/args:\s*\[\s*\.\.\.BROWSER_ARGS\b/);
+    }
   });
 });

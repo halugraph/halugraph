@@ -3,6 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { findTemplatesDir } from './paths';
 import { isTextTemplate, materializeTemplate, substitute, targetRelPath } from './templates';
+import { rmrf } from './fsutil';
+
+const WIN = process.platform === 'win32';
 
 const tmpDirs: string[] = [];
 async function tmp(prefix = 'vg-tpl-'): Promise<string> {
@@ -11,7 +14,7 @@ async function tmp(prefix = 'vg-tpl-'): Promise<string> {
   return dir;
 }
 afterAll(async () => {
-  await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
+  await Promise.all(tmpDirs.map((d) => rmrf(d)));
 });
 
 async function write(file: string, content: string | Buffer, mode?: number): Promise<void> {
@@ -111,9 +114,10 @@ describe('materializeTemplate', () => {
     expect(await fsp.readFile(path.join(target, 'img.bin'))).toEqual(await fsp.readFile(path.join(t, 'img.bin')));
     // tools/cmd/* verbatim (no substitution) and executable
     expect(await fsp.readFile(path.join(target, 'tools', 'cmd', 'client'), 'utf8')).toContain('{{PROJECT_NAME}}');
-    expect((await fsp.stat(path.join(target, 'tools', 'cmd', 'client'))).mode & 0o777).toBe(0o755);
-    // other permission bits preserved
-    expect((await fsp.stat(path.join(target, 'scripts', 'run.sh'))).mode & 0o777).toBe(0o750);
+    // other permission bits preserved (POSIX; Windows has none — chmod is skipped there, files are 0o666;
+    // init commits tools/cmd/* as 100755 anyway, see init.test.ts)
+    expect((await fsp.stat(path.join(target, 'tools', 'cmd', 'client'))).mode & 0o777).toBe(WIN ? 0o666 : 0o755);
+    expect((await fsp.stat(path.join(target, 'scripts', 'run.sh'))).mode & 0o777).toBe(WIN ? 0o666 : 0o750);
   });
 
   it('skips dev noise (.DS_Store, node_modules, __pycache__)', async () => {
@@ -164,6 +168,16 @@ describe('materializeTemplate', () => {
     expect(await fsp.readFile(path.join(target, 'nodes'), 'utf8')).toBe('a file where the template has a folder');
   });
 
+  it('a file blocking a folder deeper down: its files are skipped, the rest is created (Windows reports ENOENT there, POSIX ENOTDIR)', async () => {
+    const t = await makeTemplate();
+    const target = await tmp();
+    await write(path.join(target, 'nodes', 'a'), 'a file where the template has nodes/a/');
+    const res = await materializeTemplate(t, target, VARS);
+    expect(res.skipped).toEqual(['nodes/a/b.yaml']);
+    expect(res.created).toContain('graphs/main.yml');
+    expect(await fsp.readFile(path.join(target, 'nodes', 'a'), 'utf8')).toBe('a file where the template has nodes/a/');
+  });
+
   it('creates empty folders of the template', async () => {
     const t = await tmp();
     await fsp.mkdir(path.join(t, 'empty', '_inner'), { recursive: true });
@@ -187,7 +201,8 @@ describe('materializeTemplate', () => {
     expect(res.created).toContain('tools/cmd/vibegraph-client');
     expect(res.created.some((f) => f.startsWith('.claude/'))).toBe(true);
     expect(res.created.some((f) => f.split('/').some((s) => s.startsWith('_')))).toBe(false);
-    expect((await fsp.stat(path.join(target, 'tools', 'cmd', 'vibegraph-client'))).mode & 0o111).toBe(0o111);
+    // (Windows: no executable bit — init commits it as 100755, see init.test.ts)
+    expect((await fsp.stat(path.join(target, 'tools', 'cmd', 'vibegraph-client'))).mode & 0o111).toBe(WIN ? 0 : 0o111);
     for (const rel of res.created.filter(isTextTemplateTarget)) {
       const text = await fsp.readFile(path.join(target, rel), 'utf8');
       expect(text, rel).not.toMatch(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|VIBEGRAPH_VERSION|CREATED)\}\}/);

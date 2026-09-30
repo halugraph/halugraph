@@ -32,6 +32,11 @@ describe('NodeTypeEditor — states', () => {
     const { unmount } = renderEditor('bad name/..');
     expect(screen.queryByRole('button', { name: /^Create/ })).toBeNull();
     unmount();
+    // a graph may reference a type Windows cannot store (a hand-edited file): no Create, and why
+    const second = renderEditor('fx/con');
+    expect(screen.queryByRole('button', { name: /^Create/ })).toBeNull();
+    expect(screen.getByText(/“con” is a reserved device name on Windows/)).toBeInTheDocument();
+    second.unmount();
     useStore.setState({ pendingDeletes: { graphs: [], nodes: ['audio/gone'] } });
     renderEditor('audio/gone');
     expect(screen.getByRole('heading', { name: 'Node type deleted' })).toBeInTheDocument();

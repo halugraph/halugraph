@@ -19,7 +19,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p templates/tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:py": "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s client/tests -p 'test_*.py'",
+    "test:py": "node scripts/test-py.mjs",
     "test:e2e": "playwright test",
     "test:all": "npm run typecheck && npm test && npm run test:py && npm run build && npm run test:e2e",
     "wip": "node scripts/make-wip.mjs"

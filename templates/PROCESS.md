@@ -11,7 +11,10 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
    - the vite-app template (tsconfig, package.json, reference compile, what tsc accepts/rejects, the
      built app) → `vite-app.test.ts`;
    - the python client in `project/tools/cmd/` → `client/tests/test_*.py`;
-   - a new/changed shell command in `process/compile.md` → the `CMD` table in `compile-procedure.test.ts`;
+   - a new/changed shell command in `process/compile.md` → the `CMD` table in `compile-procedure.test.ts`
+     (run through Git Bash on Windows; the `/`-argument guard covers it automatically);
+   - the launchers (`tools/cmd/vibegraph-client` sh part, `vibegraph-client.cmd`) → `client/tests/test_launcher.py`;
+   - `.gitattributes` → the `check-attr` / `autocrlf` tests in `templates.test.ts`;
    - structure/content rules (files, node types, graphs, doc consistency) → `templates.test.ts`;
    - anything the real `src/shared` or the spec tables decide (YAML diagnostics, validator findings,
      canonical format, resolution, subgraph interfaces, spec §3.4/§4/§4.3/§6.1/§6.2) → `seed.test.ts`.
@@ -24,7 +27,12 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
    ```bash
    npx vitest run templates/                     # all template tests (the slash excludes src/server/templates.test.ts)
    npx tsc --noEmit -p templates/tsconfig.json   # must print nothing
-   PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s client/tests -p 'test_*.py'   # when tools/ changed
+   npm run test:py                               # when tools/ changed (client/tests; finds a working python on any OS)
+   # on real Windows (WSL interop, spec §10) — when commands, the client or file handling changed:
+   node scripts/win-test.mjs --key tpl -- npx vitest run --project node templates/
+   node scripts/win-test.mjs --key tpl -- npm run test:py
+   # when agents/compiles/package.json changed (needs the network; also run it through win-test):
+   VIBEGRAPH_TEST_NPM_INSTALL=1 npx vitest run templates/toolchain-install.test.ts
    ```
 6. **Docs** — keep the pairs listed in `AGENTS.md` rule 7 in sync, update `README.md` here when the
    layout or the tests change, and add a CHANGELOG line.
@@ -38,7 +46,8 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
 - [ ] Every event outcome has an instruction: compile/cancel races (a compile cancelled while queued),
       `ask` answered / pending / cancelled, `wait` killed or failing, vibegraph stopped.
 - [ ] Seeded graphs: `seed.test.ts` passes with no new `ALLOWED` entry (fix the content instead).
-- [ ] Every command shown to the agent is runnable from the project root as written (tests cover this).
+- [ ] Every command shown to the agent is runnable from the project root as written — in bash on
+      Linux / macOS and in Git Bash with Windows Node (tests cover this; run them on Windows too).
 - [ ] Node texts: Web APIs named, data type per port, defaults and ranges, unwired/NaN/denied cases,
       what "done" means; no instance-specific behaviour.
 - [ ] Examples: actions read like an artist wrote them; the comment explains the patch; layout is
@@ -70,6 +79,49 @@ phone or with touch emulation), then change one action and compile again (increm
 `plan.md`). Note anything the agent misunderstood and fix the text that misled it.
 
 ## Review log
+
+- **M4 adversarial review (client + template, real Windows).** Launched the client for real on Windows
+  against a running vibegraph in `C:\Users\skmp\vg test ✨ NNNN` from Git Bash (`-c` and login `-l`),
+  cmd.exe (also after `chcp 1252`) and Windows PowerShell 5.1 / pwsh 7: every spelling, `/preview/…` text,
+  `--root` from another folder and UTF-8 output work. Findings, each with a test first:
+  (1) **Claude Code on Windows also has a PowerShell tool — on by default and treated as the primary shell**
+  (Claude Code docs, tools-reference). In PowerShell `cp a b dir/`, `diff -rq` and `grep` fail and PS 5.1
+  mangles the quotes of `node -e '…"…"…'` (checked on real Windows), so AGENTS.md §11 and compile.md now
+  say to run everything with the **Bash tool**; `.claude/settings.json` also pre-approves the client in
+  the PowerShell tool (it resolves `tools/cmd/vibegraph-client` to the `.cmd` there — a real-Windows test).
+  (2) PS 5.1 decodes captured output with the OEM code page, so `… | ConvertFrom-Json` garbled non-ASCII:
+  the reference documents `[Console]::OutputEncoding = [Text.Encoding]::UTF8` (a real-Windows test, red
+  without it). (3) Nothing ran the documented command lines *through a shell*: `docs-client.test.ts` now
+  runs every one verbatim through the launcher in the agent's shell (Git Bash on Windows, ~1 s a line
+  there). (4) The TS7016 fix of the Step 10 table was never tested: `@types/<lib>` next to the library
+  in `agents/compiles/node_modules` and `src/lib/<lib>.d.ts` both clear it, on Linux and Windows. The
+  reported Windows failure of the TS7016 case did not reproduce (isolated, 2× the whole procedure, 420
+  parallel stress runs, 2 full suites); what it printed was an empty tsc output, so the message now
+  carries the exit status. Under a fully loaded Windows machine these toolchain tests took up to 36 s,
+  over the 30 s default: the three files now set 180 s (they check behaviour, not speed). (5) The
+  troubleshooting row for `tools\cmd\…` in Git Bash quoted a message bash never prints (it is
+  `toolscmdvibegraph-client: command not found`, exit 127). (6) `_gitattributes` matched `*.cmd` / `*.bat`
+  case-sensitively (a `SETUP.BAT` stayed LF on Linux). Ctrl+C: a real console Ctrl+C ends a `wait`
+  through the `.cmd` (then cmd asks *Terminate batch job*, documented) and python directly with 130 in
+  0.1 s; through a non-interactive Git Bash no native program receives it (a plain python sleep neither),
+  and killing that Git Bash leaves no python behind with the launcher's `exec`.
+
+- **M4 Windows (client + template).** Ran everything on real Windows (WSL interop: Windows Node 22,
+  Git Bash, Python 3.11) before changing anything: the python suite could not even import
+  (`socketserver.ThreadingUnixStreamServer`), `compile-procedure` / `vite-app` failed because
+  `fs.cpSync(…, {recursive: true})` silently copies **nothing** into a path with non-ASCII characters on
+  Windows (Node 22.20) — the tests' temp paths are deliberately unicode — and the tests ran `bash` from the
+  PATH (WSL's on Windows). Git Bash itself has two traps for the agent: `python3` can be the Microsoft Store
+  stub, and it rewrites any argument that starts with `/` for a Windows program (`notify
+  "/preview/latest …"` arrived as `C:/Program Files/Git/preview/latest …`); it also hands a script its
+  absolute path as `$0`. Fixed with the sh/python polyglot launcher (probes interpreters, converts only
+  the path arguments with `cygpath`, switches MSYS conversion off), `vibegraph-client.cmd` (`call` for
+  probes — a `.bat` shim otherwise never returns), TCP-only + named-pipe-aware transport, UTF-8 output on
+  any code page, Ctrl+Break → 130 and requests in a worker thread (a blocked `recv` on Windows ignores
+  Ctrl+C for up to 570 s), a stale-pid check via `OpenProcess` (`os.kill(pid, 0)` would *kill* the
+  process on Windows), `"…"` quoting in the start hint, `_gitattributes`, and the `testPlatform.ts`
+  helpers. A real `npm install` of `agents/compiles` on Windows pulls `@typescript/typescript-win32-x64`
+  and builds the template app with the documented commands (`toolchain-install.test.ts`, opt-in).
 
 - **M3 finish (fix-platform).** `data/file` accepts `*/*` last, next to its explicit patterns: the
   shared `nodeTypeForMime` no longer lets a catch-all claim a drop, so PDFs / markdown / text / zip still

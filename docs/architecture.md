@@ -3,8 +3,9 @@
 How the pieces of vibegraph fit together. The binding contracts are in [`spec.md`](spec.md); each area has
 its own `README.md` (what it does), `AGENTS.md` (rules for changing it) and `PROCESS.md` (how work on it is
 done) — linked from the repository map in [`../AGENTS.md`](../AGENTS.md). This page describes the state
-after milestone M3 (M2: web UI, TypeScript app template, separate preview origin, seeded compile folders;
-M3: node attachments — content-addressed `assets/`, uploads, the sketch pad, snapshots of attached files).
+after milestone M4 (M2: web UI, TypeScript app template, separate preview origin, seeded compile folders;
+M3: node attachments — content-addressed `assets/`, uploads, the sketch pad, snapshots of attached files;
+M4: Windows support — see [Platform layer](#platform-layer-m4)).
 
 ```
         ┌─────────────────────────────────── browser ──────────────────────────────────────────────┐
@@ -16,7 +17,7 @@ M3: node attachments — content-addressed `assets/`, uploads, the sketch pad, s
         └──────────────────────────────────┼───┼────────────────────┼───────┬──────────────────────┘
                                            ▼   │                    │       ▼
 ┌───────────────────────── vibegraph server (src/server, one process per project) ──────────────────────┐
-│ API listener :4747 (TCP) + unix socket util/vibegraph.sock — the same Express app:                    │
+│ API listener :4747 (TCP) + agent socket (unix socket; Windows: named pipe) — the same Express app:    │
 │   security guard (Host / Origin / Fetch Metadata / JSON; CORP; no framing of the UI)                  │
 │   ├─ ProjectStore: graphs/, nodes/, .vg (atomic writes, own-write bookkeeping, save lock, case check) │
 │   ├─ AssetIndex (assets.ts): assets/ — streamed uploads, sniffing, listing; /api/assets routes        │
@@ -31,8 +32,8 @@ M3: node attachments — content-addressed `assets/`, uploads, the sketch pad, s
 │ preview listener :4748 (TCP, preview.ts): /preview/<id>/ and /preview/latest/ (agents/compiles/build) │
 │ instance.json + $VIBEGRAPH_HOME registry · start lock in the temp dir · graceful close                │
 └───────────────────────────────────────────────▲───────────────────────────────────────────────────────┘
-                                                │ HTTP over the unix socket (or TCP to this machine)
-                             tools/cmd/vibegraph-client (python3, stdlib only)
+                                                │ HTTP over the unix socket, or TCP to this machine (always on Windows)
+                             tools/cmd/vibegraph-client (python ≥ 3.8, stdlib only; sh launcher / .cmd)
                                                 ▲
                               Claude Code agent (follows AGENTS.md, process/compile.md)
                                                 │ writes
@@ -49,7 +50,8 @@ Pure TypeScript (no `node:*`, no DOM, only the `yaml` dependency), used by the s
 | file | role |
 |---|---|
 | `types.ts`, `api.ts`, `version.ts` | the data model, the HTTP/WS contract (typed additive responses), `VIBEGRAPH_VERSION` |
-| `names.ts` | name / node-id rules, id suggestions, `entityNameFromRelPath`, `defaultCategory` |
+| `names.ts` | name / node-id rules, id suggestions, `entityNameFromRelPath`, `defaultCategory`; *(M4)* `WINDOWS_RESERVED_NAMES` / `nonPortableNameProblem` (names Windows cannot store — the one rule of the server's 400 and every UI dialog) |
+| `shellCommands.ts` | *(M4)* terminal commands per shell: `osFamilyOf(project, browserPlatform)`, the shells to offer, `quotePosix` / `quoteCmd` / `quotePowerShell`, `toGitBashPath`, `cdCommand`, `startAgentCommand`, `joinNativePath` — used by the UI's connect card and the server's “Start your agent” line |
 | `links.ts` | `parseLink`, `formatLink` (canonical spelling), `resolvePortIndex` |
 | `coerce.ts` | the JSON boundary: `coerceGraphDoc` / `coerceGraphNode` / `coerceNodeTypeDef` / `coerceVgFile` |
 | `yaml.ts` + internal `yamlRead.ts`, `yamlWrite.ts`, `fields.ts` | parse (never throws, diagnostics) / serialize (deterministic) graphs, node types, `.vg` |
@@ -60,7 +62,7 @@ Pure TypeScript (no `node:*`, no DOM, only the `yaml` dependency), used by the s
 | `validate.ts` | `validateProject` / `validateGraph` / `validateNodeType` → `Diagnostic[]` (codes: spec Appendix A.1; attachment codes when `ProjectContext.assets` is given) |
 | `resolve.ts` | `resolveProjectGraph`: a graph with inlined node definitions, edges, interface and resolved subgraphs — what the agent compiles from; ports carry `custom: true` when custom; attachments carry file facts (invalid paths left out) |
 | `util.ts` | `deepEqual`, own-property lookup (`getOwn`, `defineKey`), deterministic `compareStrings` |
-| `testHelpers.ts` (tests only) | seeded PRNG `makeRng`, `cpuMs` (CPU-time performance budgets), fixture builders, the invariant checker |
+| `testHelpers.ts` (tests only) | seeded PRNG `makeRng`, `cpuMs` (CPU-time performance budgets; *(M4)* repeats `fn` until the thread clock moved ≥ 10 steps — Windows' clock ticks 15.6 ms), fixture builders, the invariant checker |
 
 ### `src/server` — one Node process per project
 
@@ -68,17 +70,17 @@ Two layers. Details: [`src/server/README.md`](../src/server/README.md).
 
 | layer | file | role |
 |---|---|---|
-| core | `paths.ts` | layout constants, `findTemplatesDir` / `findUiDir`, safe path resolution, `StoreError` |
-| core | `fsutil.ts` | `atomicWrite`, `copyDir`, `walkFiles`, `rmrf`, `sha1`, temp-file detection, `Mutex` |
+| core | `paths.ts` | layout constants, `findTemplatesDir` / `findUiDir`, safe path resolution (*(M4)* `isInside` / `safeJoin` take a `platform`: case-insensitive, both separators, drive / UNC / `\\?\`; no `:` or `\`), exact-spelling `existingEntityFiles`, `canonicalRoot` (Windows: on-disk case, subst / mapped drives keep their letter), `StoreError` |
+| core | `fsutil.ts` | `atomicWrite` (*(M4)* rename / mkdir retried on Windows — `transientRetryDelay`; read-only attribute replaced like a 0444 file), `copyDir` (never `fs.cp`), `walkFiles`, `rmrf` (whole-tree bounded retry), `sha1`, temp-file detection, `Mutex` |
 | core | `templates.ts`, `init.ts` | seed `templates/project` into a folder; git policy and initial commit (only the created files, `Git.commitPaths`) |
-| core | `git.ts` | `Git`: init / commitAll (`removed` paths dropped from the index first; *(M3)* `leaveUntracked` keeps unreferenced uploads out) / commitPaths / tracked / head / log / toplevel / isIgnored via `execFile` |
+| core | `git.ts` | `Git`: init / commitAll (`removed` paths dropped from the index first; *(M3)* `leaveUntracked` keeps unreferenced uploads out) / commitPaths / tracked / head / log / toplevel / isIgnored via `execFile`; *(M4)* every call with `PORTABLE_CONFIG` (`core.safecrlf=false`, `core.longpaths=true`, `core.quotepath=false`), `executable` paths committed as 100755 |
 | core | `store.ts` | `ProjectStore`: read / write / list / delete graphs, node types, `.vg`; validate (with the asset listing as `ProjectContext.assets`); save (deletes → writes → partial `.vg` merge → commit of the referenced assets, unreferenced uploads left untracked) under a lock shared with PUT / DELETE and asset clean-up; case-only collision 409s; own-write bookkeeping (`isLatestOwnWrite`, `isWriting`, `ownWriteVersion`); `removedSinceCommit`; `assetList` / `cleanupAssets` (conservative: loose matching, graph files with errors); server diagnostics |
 | core | `assets.ts` | *(M3)* `AssetIndex`: `assets/` — uploads streamed to `agents/tmp/` while hashed, renamed into place under a lock (dedup, case-insensitive reuse), 413 / 507, the listing of content-addressed files with a facts cache, `pausePlacements` (a save's commit window), `remove`, `sweepStaleUploads` |
 | core | `assetSniff.ts` | *(M3)* pure MIME sniffing from magic bytes (images, SVG / HTML / XML, PDF, fonts, archives, audio, video; text by extension), image size and audio / video duration; `isPassiveType` (served without the CSP sandbox) |
-| core | `watcher.ts` | `watchProject`: chokidar → coalesced `FileChange[]`, own writes suppressed with an in-flight-aware re-check, polling on network / VM mounts or when forced; *(M3)* files directly in `assets/` → `onAssets` (the listing is re-read) |
-| core | `instance.ts` | `util/instance.json` (incl. `previewPort`), socket path rule, local-only liveness probe (`isLocalUrl`), `$VIBEGRAPH_HOME` registry |
+| core | `watcher.ts` | `watchProject`: chokidar → coalesced `FileChange[]`, own writes suppressed with an in-flight-aware re-check, polling on network / VM mounts (*(M4)* Windows: UNC / mapped / WSL paths, `windowsPollingReason`) or when forced; *(M3)* files directly in `assets/` → `onAssets` (the listing is re-read) |
+| core | `instance.ts` | `util/instance.json` (incl. `previewPort`), socket path rule (`chooseSocketPath`: unix socket, *(M4)* Windows named pipe), `sameRoot` (case-insensitive on Windows), local-only liveness probe (`isLocalUrl`), `$VIBEGRAPH_HOME` registry |
 | core | `timestamp.ts`, `compiles.ts` | compile ids; `CompileManager` (snapshot incl. the referenced attachment files in `input/assets/`, records, lifecycle, `build/latest`, `latestBuild()`, `previousFor()`, seeded app folders — preparing / cancel / `close()`, `remove()`) |
-| core | `seedCopy.ts` | `copySeed`: the previous compile's `app/` → the new compile's `app/` (copy-on-write clone, symlinks as symlinks, exclusions, a bounded worker pool, abortable) |
+| core | `seedCopy.ts` | `copySeed`: the previous compile's `app/` → the new compile's `app/` (copy-on-write clone, symlinks as symlinks — *(M4)* without the Windows symlink privilege: file links copied, folder links as junctions, dangling ones skipped, reported in `unlinked` —, exclusions, a bounded worker pool, abortable) |
 | server | `bridge.ts` | `AgentBridge`: event queue + waiters, presence (counts only after hello / wait), statuses, notifications, log, agent diagnostics, dialogs |
 | server | `instructions.ts` | the `instructions` text of every event and of `hello` (compile: type-check, then build; a seeded app is updated in place; references vs embeds when the graph has attachments) |
 | server | `security.ts` | Host / Origin / Fetch Metadata / content-type guard (the raw `PUT /api/assets` upload is the one non-JSON mutation: no CORS-safelisted type), CORP header, 10 MB JSON parser (skipped for the upload), WebSocket upgrade check |
@@ -86,16 +88,24 @@ Two layers. Details: [`src/server/README.md`](../src/server/README.md).
 | server | `state.ts` | `HeadTracker` (cached HEAD sha), `buildServerState` |
 | server | `http.ts` | `createApp`: every `/api/*` route, `/preview/*` → 302 to the preview origin, the UI with SPA fallback (deep paths → 302 `/`) and `frame-ancestors 'self'` |
 | server | `preview.ts` | `createPreviewApp`: the preview listener — builds, `latest`, the build index, 404 / 405 pages |
+| server | `staticGuard.ts` | *(M4)* `isCanonicalRequest`: a static file (preview builds, the UI) is served only under its real name — no 8.3 short names, streams, trailing dots, device names or junctions on Windows |
+| server | `platform.ts` | *(M4)* platform differences of transport and process: `rootKey`, `pipePath` / `isPipePath`, `stopSignals`, `userShell` / `userShellQuote` / `agentStartLine` (built on `src/shared/shellCommands.ts`), `reservedPort` / `deniedPortProblem` (Windows excluded port ranges) |
 | server | `html.ts` | small self-contained HTML pages (UI not built, preview index and 404s), dark and light |
 | server | `ws.ts` | `attachWebSocket`: `/ws` hub |
-| server | `server.ts` | `startServer`: composition root — lock, init, instance detection, stale upload sweep, API + socket + preview listeners, wiring (`ProjectInfo.maxAttachmentBytes`), watcher, `close()` |
-| server | `cli.ts`, `open.ts` | the `vibegraph` command line (signal handlers before the first line), opening the browser |
-| tests | `testSpawn.ts` | test-only `spawnNodeWatched`: a spawned server stops when the test runner dies (parent-watch) |
+| server | `server.ts` | `startServer`: composition root — lock, init, instance detection, stale upload sweep, API + socket + preview listeners (*(M4)* `claimTcp`: an answering port is busy on Windows; excluded ranges skipped; the agent socket or named pipe), wiring (`ProjectInfo.maxAttachmentBytes`, `platform`), watcher, `close()` |
+| server | `cli.ts`, `open.ts` | the `vibegraph` command line (signal handlers before the first line; *(M4)* `stopSignals`, the per-shell start line), opening the browser (*(M4)* `$BROWSER` `;` lists on Windows, `%` escaped for cmd.exe) |
+| tests | `testSpawn.ts` | test-only `spawnNodeWatched`: a spawned server stops when the test runner dies (parent-watch); *(M4)* Windows: detached by default, `signalChild` sends a real Ctrl+C / Ctrl+Break, `forceKill` = `taskkill /T /F`, `removeTree` (≤ 10 s), `pythonCommand` |
+| tests | `testSocket.ts`, `testWindows.ts` | *(M4)* test-only: a socket address per platform (a unique named pipe on Windows); 8.3 short names of real files (`shortNameOf`) for the static-guard tests |
 
 Around it: `bin/vibegraph.js` (launcher: bundled `dist/server/cli.mjs`, else sources via tsx),
-`scripts/build.mjs` (Vite UI build + self-contained esbuild server bundle), `scripts/dev.mjs` (server from
-source + Vite dev server with proxy, project `.dev-project/`), `scripts/make-wip.mjs` (wip builds),
-`scripts/screenshots.mjs` (visual QA: every panel and state in both themes against a real server).
+*(M4)* `bin/vibegraph.cmd` (the same for cmd.exe / PowerShell), `scripts/build.mjs` (Vite UI build +
+self-contained esbuild server bundle — built on Linux, it runs on Windows Node), `scripts/dev.mjs` (server
+from source + Vite dev server with proxy, project `.dev-project/`; on Windows it stops the server with
+`POST /api/shutdown`), `scripts/make-wip.mjs` (wip builds, with the Windows launcher and README lines),
+`scripts/screenshots.mjs` (visual QA: every panel and state in both themes against a real server),
+*(M4)* `scripts/win-test.mjs` (run any command on real Windows from WSL, in a Windows-side checkout),
+`scripts/test-py.mjs` (`npm run test:py` with a probed python on every OS) and
+`scripts/repo-hygiene.test.ts` (the repository stays checkout-able on Windows / macOS).
 
 ### `src/ui` — the web UI
 
@@ -110,7 +120,8 @@ panels and editors: [`src/ui/AGENTS.md`](../src/ui/AGENTS.md).
 | `api/client.ts`, `api/ws.ts` | typed REST client (`ApiRequestError`; *(M3)* `uploadAsset` with progress / abort over XHR and a non-safelisted content type, `listAssets`, `cleanupAssets`, `assetFileUrl`), `/ws` client with backoff reconnect |
 | `state/store.ts`, `history.ts`, `equal.ts`, `guards.ts` | the zustand store (spec §7.2: per-graph undo, multi-graph steps `updateGraphs`, `extractGraph`, `markForRewrite`, beforeSave flush), undo helpers, deep equality, response shape checks |
 | `state/workbench.ts`, `events.ts`, `selectors.ts`, `ui.ts` | workbench API, typed UI event bus (`addNode`, `revealNode`, `focusInspector`, `openDocs` …), derived data (preview URLs, presence, problems), local UI state (toasts, toast avoidance, dialogs, theme) |
-| `state/customPorts.ts`, `dnd.ts`, `names.ts`, `newName.ts`, `useBeforeSave.ts` | custom-port actions shared by canvas and Inspector (subgraph mirror), drag-and-drop MIME types, case-insensitive name checks, the beforeSave hook |
+| `state/customPorts.ts`, `dnd.ts`, `names.ts`, `newName.ts`, `useBeforeSave.ts` | custom-port actions shared by canvas and Inspector (subgraph mirror), drag-and-drop MIME types, case-insensitive name checks (*(M4)* and `portableNameProblem`: names Windows cannot store), the beforeSave hook |
+| `state/terminalShell.ts` | *(M4)* the server's OS family and the remembered Windows shell (PowerShell / Command Prompt / Git Bash) for every copyable terminal command (`useTerminalShell`) |
 | `state/attachments.ts` | *(M3)* the attachment actions everyone calls: `uploadAsset`, `attachFiles`, `replaceAttachmentFile`, `createNodesForFiles`, `filesFromDataTransfer`, `assetUrl` — one gesture = one undo step, uploads refused over the limit, cancellable, noted in `store.assets` at once, run as asset gestures (no `unused-asset` flash) |
 | `attachments/` | *(M3)* `AttachmentsHost` (mounted once: viewer, capture dialogs, upload progress, sketch pad host, the window-level file drop guard), `Viewer` (+ `ImageStage`, `TextPreview`), `capture/` (record audio, take photo), `actions.ts` (commands, clean-up), `exclusiveMedia.ts` (one sound at a time), `duration.ts`, `uploads.ts`, `waveform.ts`, `model.ts` — [README](../src/ui/attachments/README.md) |
 | `attachments/sketch/` | *(M3)* the sketch pad: pure model / history / input / render (damage-region repaint), `png.ts` (PNG chunks + iTXt), `file.ts`, `session.ts` (open / save / draw over), `SketchPad` (one modal-key-scope dialog), `SketchPadHost` — [README](../src/ui/attachments/sketch/README.md) |
@@ -119,7 +130,7 @@ panels and editors: [`src/ui/AGENTS.md`](../src/ui/AGENTS.md).
 | `editors/graph/` | the graph editor: `GraphEditor`, `GraphCanvas` (xyflow controlled from the store), toolbar, quick-add, context menus, bulk rewire, clipboard, Source view, node / edge components, `+` handles and `PortEditor`, pure modules (convert, layout, handles, keymap, selectionRemap, colors …); *(M3)* `nodes/Attachments.tsx` (badge, thumbnail, inline audio, sticky image), `attachmentsView.ts`, `attachmentActions.ts` (file drops and paste), `audioPlayback.ts` (the app-wide player) — [README](../src/ui/editors/graph/README.md) |
 | `editors/nodetype/` | the node type editor: form, CodeMirror markdown fields, ports, usages, YAML tab, per-type undo |
 | `panels/` | Explorer, Library, Inspector (+ `inspector/`, incl. *(M3)* `AttachmentsSection.tsx`), Problems (*(M3)* Open / Clean up… on attachment problems), Agent, Preview, Compiles, History, Welcome, Docs (+ one folder of pure models and parts each) |
-| `components/` | shared components: `NodeTypeIcon` (icons + colours for every type), `AgentConnectCard`, `CopyButton`, `cssColor`, `Markdown`, `Picker`, `ErrorBoundary`, `Logo` |
+| `components/` | shared components: `NodeTypeIcon` (icons + colours for every type), `AgentConnectCard` (*(M4)* per-shell commands with a shell chooser on a Windows server), `CopyButton`, `cssColor`, `Markdown`, `Picker`, `ErrorBoundary`, `Logo` |
 | `dialogs/`, `notifications/`, `help/` | markdown dialogs (server + local), toasts (placement, avoidance) and bell, the searchable shortcuts dialog |
 | `tutorial/` | the 13-step interactive tour in a scratch graph (pure engine, steps, geometry, overlay) — [README](../src/ui/tutorial/README.md) |
 | `test/` | vitest setup, fixtures (fake API / WS, data factories), mock server and the older mock-server screenshot tool |
@@ -132,11 +143,43 @@ User documentation lives in `docs/user/*.md` (13 pages) and is bundled into the 
 |---|---|
 | `templates/project/` | seeded into every project: agent manual, `process/*.md`, 75 node types (8 with an attachment hint), 9 graphs, `assets/` (the example's sketch PNG and WAV + a README for artists), the Vite + TypeScript app template (`process/templates/vite-app`, typed `vg-runtime.ts` 2.1.0 with `ctx.attachment`), `.claude/settings.json` ([`templates/README.md`](../templates/README.md)) |
 | `templates/example-assets.ts` | *(M3)* deterministic generator of the seeded example's `assets/` files (a sketch-pad PNG with its iTXt chunk, a WAV) — `npx tsx templates/example-assets.ts` |
-| `templates/project/tools/cmd/vibegraph-client` | the python3 agent client (stdlib only); reference doc `tools/doc/vibegraph-client.md` |
-| `templates/*.test.ts` | template tests (seeding like init, validation against `src/shared`, spec tables, runtime, a real tsc + vite build, the compile procedure's commands and error tables) |
-| `client/tests/` | python unittest suite of the client + `client-server.test.ts` (vitest, real server) ([`client/tests/README.md`](../client/tests/README.md)) |
+| `templates/project/tools/cmd/vibegraph-client` | the agent client (python ≥ 3.8, stdlib only); *(M4)* its first lines are its own sh launcher (finds a working python, converts Git Bash paths), `vibegraph-client.cmd` next to it for cmd.exe / PowerShell; reference doc `tools/doc/vibegraph-client.md` |
+| `templates/testPlatform.ts` | *(M4)* test helpers for the template tests on both OSes: Git Bash via `git --exec-path`, a command-verbatim `sh()`, `findPython()`, junctions, a `copyDir` that avoids `fs.cpSync` |
+| `templates/*.test.ts` | template tests (seeding like init, validation against `src/shared`, spec tables, runtime, a real tsc + vite build, the compile procedure's commands and error tables — run through Git Bash on Windows; *(M4)* opt-in `toolchain-install.test.ts`: a real `npm install` of the agent toolchain) |
+| `client/tests/` | python unittest suite of the client (*(M4)* `test_launcher.py`: the sh / `.cmd` launchers with fake and real interpreters, real Git Bash / cmd.exe / PowerShell on Windows; `test_platform.py`) + `client-server.test.ts` (vitest, real server) ([`client/tests/README.md`](../client/tests/README.md)) |
 | `client/client.integration.test.ts` | every client command against an in-process server, incl. a scripted fake-agent compile loop |
 | `e2e/` | Playwright: `global-setup.ts` (UI build once per run), `fixtures.ts` (`vg` fixture, tutorial invitation dismissed), `project.ts` (harness, unit-tested in `src/server/e2e-project.test.ts`), `parent-watch.mjs` (servers stop when their runner dies), one spec per panel plus `journey.spec.ts` / `tutorial-real.spec.ts` ([`e2e/README.md`](../e2e/README.md)) |
+
+## Platform layer (M4)
+
+vibegraph runs on Linux, Windows and (untested) macOS from one code base. Platform differences are kept in
+a few pure helpers that take the platform as an argument, so both variants are unit-tested on every OS;
+everything else calls them. Binding details: [spec §10](spec.md#10-platform-support).
+
+| concern | POSIX | Windows | where |
+|---|---|---|---|
+| agent socket | unix socket `util/vibegraph.sock` (or the tmp socket), 0600 | named pipe `\\.\pipe\vibegraph-<sha1(lower-cased root)[0:12]>`; nothing stale to delete | `platform.ts` `pipePath`, `instance.ts` `chooseSocketPath`, `server.ts` `listenSocket` |
+| python client transport | the unix socket, else TCP | TCP only (a pipe `socket` is skipped); requests in a worker thread so Ctrl+C / Ctrl+Break interrupt `wait` | `tools/cmd/vibegraph-client` |
+| launching the client | `tools/cmd/vibegraph-client` (its sh part picks python3 / python / py -3) | the same file in Git Bash (paths converted with `cygpath`, MSYS argument conversion off), `vibegraph-client.cmd` in cmd.exe / PowerShell | template `tools/cmd/` |
+| launching vibegraph | `node bin/vibegraph.js` (shebang) | `bin\vibegraph.cmd` | `bin/` |
+| ports | EADDRINUSE → next port | also “something answers” → busy (no shadowing of wildcard listeners); excluded ranges (EACCES) skipped | `server.ts` `claimTcp`, `platform.ts` `reservedPort` |
+| stopping | SIGINT / SIGTERM / SIGHUP | SIGINT (Ctrl+C) / SIGBREAK / SIGHUP (console closed); other processes use `POST /api/shutdown` | `platform.ts` `stopSignals`, `cli.ts` |
+| commands for the user | `cd '<root>' && claude` | PowerShell / cmd.exe / Git Bash forms, quoted per shell | `src/shared/shellCommands.ts`, `platform.ts` `agentStartLine`, `AgentConnectCard` |
+| file writes | rename | rename / mkdir / unlink retried ≈ 2.8 s on EPERM / EBUSY / EACCES; read-only attribute handled | `fsutil.ts` |
+| paths | exact | containment case-insensitive, both separators, drive / UNC / `\\?\`; root in its on-disk case | `paths.ts` |
+| names | — | device names and trailing dots refused on **every** platform | `src/shared/names.ts` |
+| static files | express.static rules | one real name per file (8.3, streams, trailing dots, device names, junctions refused) | `staticGuard.ts` |
+| git | `PORTABLE_CONFIG` flags everywhere; `.gitattributes` keeps LF | same; launchers committed 100755 without an executable bit | `git.ts`, template `_gitattributes` |
+| watching | native, polling on network / VM mounts (`/proc/mounts`) | native on drives, polling on UNC / mapped / WSL paths | `watcher.ts` |
+| symlinks in seed copies | symlinks | without the privilege: copies / junctions | `seedCopy.ts` |
+
+The agent (Claude Code) runs its commands in **Git Bash** on Windows (its Bash tool), so the seeded
+procedures stay POSIX shell commands; the seeded AGENTS.md §11 keeps it off the PowerShell tool.
+
+Verification runs on real Windows from WSL: `scripts/win-test.mjs` syncs the working tree to a
+Windows-side checkout per `--key`, installs with Windows Node and runs any command there (cmd.exe or Git
+Bash; `--playwright` for e2e). Test harnesses are Windows-aware (`src/server/testSpawn.ts`,
+`e2e/parent-watch.mjs`: detached servers, real console Ctrl+C, `taskkill`, bounded removals).
 
 ## Key flows
 
@@ -144,10 +187,11 @@ User documentation lives in `docs/user/*.md` (13 pages) and is bundled into the 
   there is no `.vg` → detect a running instance (local-only probe; exit 3) or clean a stale one → load
   compile records (queued / running ones — and ones interrupted mid seed copy, whose partial `app/` is
   removed — become failed “interrupted”; `.deleted-*` leftovers are removed) → `createApp` on TCP (port retry,
-  skipping an explicit preview port) and the unix socket → the preview listener (main+1 … or explicit /
+  skipping an explicit preview port; on Windows an answering port counts as busy and excluded ranges are
+  skipped) and the agent socket (unix socket, or the named pipe on Windows) → the preview listener (main+1 … or explicit /
   ephemeral) → WebSocket hub and event wiring → watcher ready → write `instance.json` and the registry entry
   (only now, so a half-started server is never reported as running) → the CLI installs its signal handlers,
-  then prints its five lines.
+  then prints its five lines (the fourth for the user's shell).
 * **UI load** (`store.init`): `GET /api/all` (shape-checked) + `/api/history` + `/api/state` → docs become
   `{doc, base}` pairs → the WebSocket connects → validation (validator + YAML diagnostics) runs debounced.
   After any WebSocket gap the store resyncs from `/api/all`. The tutorial boots (resume / invitation).

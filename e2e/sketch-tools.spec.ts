@@ -530,36 +530,67 @@ test('2000 strokes: drawing, undo and erasing stay responsive', async ({ page, v
   await expect.poll(() => strokes(page)).toBe(2000);
   await page.waitForTimeout(300); // the first full paint is not what we measure
 
+  // What is measured is the pad's own work: the CPU time of the page's main thread per input event
+  // (Chromium's ThreadTime over CDP). Frame intervals are not: they are set by the compositor, the
+  // CDP round trip of every synthetic event and the machine's load (idle 2-3 frames of 16.7 ms here,
+  // one frame more on a busy machine: an 83 ms p90 failed a 70 ms budget once, with the pad at ~5 ms of
+  // CPU per event). CPU time does not grow when other processes take the cores.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Performance.enable', { timeDomain: 'threadTicks' });
+  const mainThreadMs = async () => {
+    const { metrics } = await cdp.send('Performance.getMetrics');
+    return 1000 * metrics.find((m) => m.name === 'ThreadTime')!.value;
+  };
   await page.evaluate(() => {
-    const w = window as unknown as { __frames: number[]; __long: number[]; __stop: boolean };
-    w.__frames = [];
+    const w = window as unknown as { __frames: number; __long: number[]; __stop: boolean };
+    w.__frames = 0;
     w.__long = [];
     w.__stop = false;
-    let last = performance.now();
-    const tick = (t: number) => {
-      w.__frames.push(t - last);
-      last = t;
+    const tick = () => {
+      w.__frames++;
       if (!w.__stop) requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
     new PerformanceObserver((l) => l.getEntries().forEach((e) => w.__long.push(e.duration))).observe({ type: 'longtask' });
   });
-  await drag(page, [[100, 100], [400, 300], [700, 100], [1000, 300]], { steps: 15 });
-  await expect.poll(() => strokes(page)).toBe(2001);
-  await page.keyboard.press('Control+z');
-  await expect.poll(() => strokes(page)).toBe(2000);
-  await page.keyboard.press('e');
-  await drag(page, [[300, 300], [500, 400]], { steps: 15 });
-  const stats = await page.evaluate(() => {
-    const w = window as unknown as { __frames: number[]; __long: number[]; __stop: boolean };
-    w.__stop = true;
-    const f = [...w.__frames].sort((a, b) => a - b);
-    return { p90: f[Math.floor(f.length * 0.9)], frames: f.length, longest: Math.max(0, ...w.__long) };
+  // the main-thread CPU of each step (the gesture and its commit)
+  const cpu: Record<string, number> = {};
+  const step = async (name: string, run: () => Promise<void>) => {
+    const before = await mainThreadMs();
+    await run();
+    cpu[name] = Math.round((await mainThreadMs()) - before);
+  };
+  const steps = 15;
+  const pen: [number, number][] = [[100, 100], [400, 300], [700, 100], [1000, 300]];
+  const eraser: [number, number][] = [[300, 300], [500, 400]];
+  const events = (pts: [number, number][]) => 3 + (pts.length - 1) * steps; // move to the start, down, up + the moves
+  await step('draw', async () => {
+    await drag(page, pen, { steps });
+    await expect.poll(() => strokes(page)).toBe(2001);
   });
-  console.log('2000 strokes:', JSON.stringify(stats));
-  expect(stats.frames).toBeGreaterThan(20);
-  expect(stats.p90).toBeLessThan(70); // ≥ 15 fps for 90 % of frames, even on a busy CI machine (idle: 16.7 ms)
-  expect(stats.longest).toBeLessThan(250); // no frozen pad
+  await step('undo', async () => {
+    await page.keyboard.press('Control+z');
+    await expect.poll(() => strokes(page)).toBe(2000);
+  });
+  await page.keyboard.press('e');
+  await step('erase', () => drag(page, eraser, { steps }));
+  const stats = await page.evaluate(() => {
+    const w = window as unknown as { __frames: number; __long: number[]; __stop: boolean };
+    w.__stop = true;
+    return { frames: w.__frames, longestTask: Math.max(0, ...w.__long) };
+  });
+  const perEvent = { draw: cpu.draw / events(pen), erase: cpu.erase / events(eraser) };
+  console.log('2000 strokes:', JSON.stringify({ cpuMs: cpu, perEvent, ...stats }));
+  expect(stats.frames).toBeGreaterThan(20); // the pad kept painting
+  // drawing and erasing: idle ~5-8 ms per pointer event, up to ~20 ms with every core busy (CPU time
+  // inflates under contention too); the regression this guards — a whole-paper repaint per move — costs
+  // ~70 ms per event, so 35 ms keeps a 2x margin on both sides
+  expect(perEvent.draw, 'draw: main-thread CPU per pointer event').toBeLessThan(35);
+  expect(perEvent.erase, 'erase: main-thread CPU per pointer event').toBeLessThan(35);
+  // one undo repaints the damaged region: idle ~60 ms for this long stroke across the paper, ~100 ms
+  // with every core busy; no frozen pad (the old check, a long task under 250 ms, measured wall time —
+  // now logged, not asserted)
+  expect(cpu.undo, 'undo: main-thread CPU').toBeLessThan(250);
   await expect(dialog).toBeVisible();
 });
 

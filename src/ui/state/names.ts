@@ -6,6 +6,20 @@
  * every UI entry point (Explorer, Welcome, Inspector, commands, Ctrl+G, tutorial).
  */
 
+import { nonPortableNameProblem } from '../../shared/names';
+
+/**
+ * Why a new graph / node type name cannot be stored on Windows (a device name like `con` / `Aux.v2`,
+ * or a segment ending in a dot), as an artist-facing sentence, or null. The rule is the shared
+ * `nonPortableNameProblem` the server's save applies (spec §10); the UI refuses such names at
+ * create / rename time on every platform, so a project made on Linux or macOS still opens on Windows.
+ */
+export function portableNameProblem(name: string): string | null {
+  const problem = nonPortableNameProblem(name);
+  if (problem === null) return null;
+  return `${problem.replace(/"([^"]*)"/, '“$1”')} — pick another name, so the project also opens there.`;
+}
+
 /** `a/b/c` → `['a', 'a/b']` (the folders a name lives in). */
 function folderPrefixes(name: string): string[] {
   const parts = name.split('/');

@@ -391,5 +391,5 @@ describe('performance', () => {
     // editing one node's attachments re-renders that node only
     act(() => useStore.getState().updateGraph('main', (g) => updateNode(g, 'n3', { attachments: [] })));
     expect([...renderCounts.keys()]).toEqual(['n3']);
-  });
+  }, 90_000); // 200 xyflow nodes in jsdom take ~30 s on a loaded Windows machine (full parallel run); the checks are the render counts
 });

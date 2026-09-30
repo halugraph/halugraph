@@ -1,26 +1,21 @@
 /**
  * Clipboard helpers shared by the panels: `copyText` (async Clipboard API with an `execCommand`
- * fallback), `CopyButton` (icon button with a "Copied" check mark) and `shellQuote` (a path for a
- * shell `cd`, used by every "cd <project> && claude" line).
+ * fallback), `CopyButton` (icon button with a "Copied" check mark) and `shellQuote` (POSIX quoting).
+ * Commands for the user's terminal come from `src/shared/shellCommands.ts` (`cdCommand`, `startAgentCommand`),
+ * which also quotes for cmd, PowerShell and Git Bash on a Windows server.
  */
 import { useEffect, useRef, useState } from 'react';
 import { IconButton, Tooltip, type SxProps, type Theme } from '@mui/material';
 import Check from '@mui/icons-material/Check';
 import ContentCopy from '@mui/icons-material/ContentCopy';
 import { notify } from '../state/ui';
+import { quotePosix } from '../../shared/shellCommands';
 
 /** How long the "Copied" confirmation stays. */
 export const COPIED_MS = 1500;
 
-/**
- * Quote a path for a shell `cd`: plain when safe, single quotes otherwise (POSIX, same rule as the
- * server's instructions); Windows drive paths get double quotes, which cmd, PowerShell and Git Bash accept.
- */
-export function shellQuote(value: string): string {
-  if (/^[A-Za-z]:[\\/]/.test(value) || /^[A-Za-z]:$/.test(value)) return `"${value}"`;
-  if (/^[A-Za-z0-9_\-./:@%+=,]+$/.test(value)) return value;
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
+/** Quote for a POSIX shell (bash, zsh, Git Bash): plain when safe, single quotes otherwise. */
+export const shellQuote = quotePosix;
 
 function execCommandCopy(text: string): boolean {
   if (typeof document === 'undefined' || typeof document.execCommand !== 'function') return false;

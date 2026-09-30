@@ -2,8 +2,10 @@
  * Running-instance bookkeeping (spec §5.2): one server per project, many per machine.
  *
  *  - `<root>/util/instance.json` — `InstanceInfo` of the server running for that project.
- *  - Socket: `<root>/util/vibegraph.sock`, or `<tmpdir>/vibegraph-<sha1(root)[0:12]>.sock` when that
- *    absolute path would be longer than 100 bytes (unix socket paths are limited to ~104–108 bytes).
+ *  - Socket (POSIX): `<root>/util/vibegraph.sock`, or `<tmpdir>/vibegraph-<sha1(root)[0:12]>.sock` when
+ *    that absolute path would be longer than 100 bytes (unix socket paths are limited to ~104–108 bytes).
+ *    Windows *(M4)*: the named pipe `\\.\pipe\vibegraph-<sha1(root)[0:12]>` (platform.ts `pipePath`, root
+ *    case-folded). A pipe disappears with the process listening on it, so it is never deleted.
  *  - Registry: `$VIBEGRAPH_HOME/instances/<sha1(root)[0:16]>.json` (default `~/.vibegraph`), same content,
  *    for `vibegraph list`.
  *
@@ -23,6 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { atomicWrite, rmrf, sha1 } from './fsutil';
 import { INSTANCE_FILE, SOCKET_FILE } from './paths';
+import { pipePath, rootKey } from './platform';
 
 /** Maximum socket path length in bytes before falling back to the tmp dir. */
 export const SOCKET_PATH_LIMIT = 100;
@@ -39,7 +42,7 @@ export interface InstanceInfo {
   port: number;
   /** Port of the preview listener (same host, its own origin); null in files of older servers. */
   previewPort: number | null;
-  /** Unix socket path, or null when TCP only. */
+  /** Unix socket path (Windows: named pipe path), or null when TCP only. */
   socket: string | null;
   /** vibegraph version of the server. */
   version: string;
@@ -51,12 +54,17 @@ function absRoot(root: string): string {
   return path.resolve(root);
 }
 
-/** Socket path for a project (spec §5.2 100-byte rule). */
-export function chooseSocketPath(root: string): string {
+/** Unix socket path for a project (spec §5.2 100-byte rule). */
+export function unixSocketPath(root: string): string {
   const abs = absRoot(root);
   const preferred = path.join(abs, ...SOCKET_FILE.split('/'));
   if (Buffer.byteLength(preferred, 'utf8') <= SOCKET_PATH_LIMIT) return preferred;
   return path.join(os.tmpdir(), `vibegraph-${sha1(abs).slice(0, 12)}.sock`);
+}
+
+/** The agent socket of a project: the unix socket path, or on Windows the named pipe (spec §10). */
+export function chooseSocketPath(root: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? pipePath(root) : unixSocketPath(root);
 }
 
 /** `<root>/util/instance.json` */
@@ -105,12 +113,14 @@ export async function writeInstance(info: InstanceInfo): Promise<void> {
 }
 
 /**
- * Remove the project's instance.json and its socket file. Only the two socket paths vibegraph itself
- * uses for this root are ever deleted — never an arbitrary path read from instance.json.
+ * Remove the project's instance.json and its socket file. Only the two unix socket paths vibegraph itself
+ * uses for this root are ever deleted — never an arbitrary path read from instance.json, never a pipe
+ * (a Windows named pipe is gone with its process; a socket file left by a WSL / POSIX run of the same
+ * folder is still removed).
  */
 export async function removeInstance(root: string): Promise<void> {
   const abs = absRoot(root);
-  const sockets = new Set([path.join(abs, ...SOCKET_FILE.split('/')), chooseSocketPath(abs)]);
+  const sockets = new Set([path.join(abs, ...SOCKET_FILE.split('/')), unixSocketPath(abs)]);
   await Promise.all([rmrf(instanceFile(abs)), ...[...sockets].map((s) => fsp.rm(s, { force: true }).catch(() => undefined))]);
 }
 
@@ -124,10 +134,16 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-function sameRoot(a: string, b: string): boolean {
-  if (path.resolve(a) === path.resolve(b)) return true;
+/**
+ * True when two root spellings name the same folder: equal after resolving (case-folded on Windows, whose
+ * file names ignore case — `canonicalRoot` gives the on-disk case, but an older server's instance.json, a
+ * folder renamed in another case since, or a subst / mapped drive may still spell it differently), else
+ * equal real paths.
+ */
+export function sameRoot(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (rootKey(a, platform) === rootKey(b, platform)) return true;
   try {
-    return fs.realpathSync(a) === fs.realpathSync(b);
+    return rootKey(fs.realpathSync.native(a), platform) === rootKey(fs.realpathSync.native(b), platform);
   } catch {
     return false;
   }

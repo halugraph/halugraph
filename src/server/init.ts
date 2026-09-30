@@ -18,15 +18,14 @@
  * typically when the folder already had its own `.gitignore` (so the template's was skipped) — so saves
  * never commit runtime files, `node_modules/` or build outputs. The user's own lines stay untouched.
  */
-import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { VIBEGRAPH_VERSION } from '../shared/version';
 import { parseVgYaml, serializeVgYaml } from '../shared/yaml';
 import { atomicWrite } from './fsutil';
 import { Git, type GitOptions } from './git';
-import { StoreError, VG_FILE, findTemplatesDir } from './paths';
-import { materializeTemplate } from './templates';
+import { StoreError, VG_FILE, findTemplatesDir, sameFolder } from './paths';
+import { EXECUTABLE_DIR, materializeTemplate } from './templates';
 
 const GITIGNORE = '.gitignore';
 export const INIT_COMMIT_MESSAGE = 'vibegraph: initialize project';
@@ -83,13 +82,6 @@ export async function isProject(root: string): Promise<boolean> {
   }
 }
 
-function realpathOr(p: string): string {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
-  }
-}
 
 /**
  * Initialize (or complete) a project at `root`: create the folder, seed missing template files
@@ -125,13 +117,16 @@ export async function initProject(root: string, opts: InitOptions = {}): Promise
   const toplevel = await git.toplevel();
   let gitInitialized = false;
   let commit: string | null = null;
-  if (toplevel === null || (realpathOr(toplevel) !== realpathOr(abs) && (await git.isIgnored()))) {
+  // the launchers stay executable in the repository even where the file system has no executable bit
+  // (Windows: git's core.fileMode=false would record them as 100644)
+  const executable = result.created.filter((f) => f.startsWith(EXECUTABLE_DIR));
+  if (toplevel === null || (!sameFolder(toplevel, abs) && (await git.isIgnored()))) {
     await git.init();
     gitInitialized = true;
-    commit = await git.commitAll(INIT_COMMIT_MESSAGE);
-  } else if (realpathOr(toplevel) === realpathOr(abs) && (result.created.length > 0 || amendedGitignore)) {
+    commit = await git.commitAll(INIT_COMMIT_MESSAGE, { executable });
+  } else if (sameFolder(toplevel, abs) && (result.created.length > 0 || amendedGitignore)) {
     // the user's repository: commit what init created (and the .gitignore rules it added), nothing else
-    commit = await git.commitPaths(INIT_COMMIT_MESSAGE, amendedGitignore ? [...result.created, GITIGNORE] : result.created);
+    commit = await git.commitPaths(INIT_COMMIT_MESSAGE, amendedGitignore ? [...result.created, GITIGNORE] : result.created, { executable });
   }
   return { root: abs, created: result.created, skipped: result.skipped, commit, gitInitialized };
 }

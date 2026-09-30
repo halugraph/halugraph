@@ -5,10 +5,11 @@
 > version and wins where the code comments are silent. If you must deviate, update this file in the same change.
 >
 > This revision records milestones **M1** (headless core + UI foundation), **M2** (web UI, TypeScript
-> app template, separate preview origin) and **M3** (node attachments, §12) as implemented. Behaviour added
-> on top of the original contract is written into the section it belongs to (details marked *(M1)* /
-> *(M2)* / *(M3)*); the complete list of diagnostic codes is in [Appendix A](#appendix-a--diagnostic-codes).
-> §10 (Windows, M4), §11 (terminal + agent launcher, M5) and §6.5 (MCP, M6) are still **planned**. Some tables are **parsed by tests**
+> app template, separate preview origin), **M3** (node attachments, §12) and **M4** (Windows support, §10)
+> as implemented. Behaviour added on top of the original contract is written into the section it belongs to
+> (details marked *(M1)* / *(M2)* / *(M3)* / *(M4)*); the complete list of diagnostic codes is in
+> [Appendix A](#appendix-a--diagnostic-codes).
+> §11 (terminal + agent launcher, M5) and §6.5 (MCP, M6) are still **planned**. Some tables are **parsed by tests**
 > (§3.4, §4, §4.3, §6.1, §6.2 — see §9.1): keep their shape.
 
 ## 1. Vision
@@ -24,7 +25,7 @@ Actors:
 * **vibegraph server** — `vibegraph <project>`: one Node process per project; serves the UI, owns files,
   git commits, the agent event queue, previews.
 * **Agent** — Claude Code started by the user in the project folder with “read AGENTS.md and strictly follow it”.
-  It talks to the server exclusively through `tools/cmd/vibegraph-client` (python3) and edits files.
+  It talks to the server exclusively through `tools/cmd/vibegraph-client` (python ≥ 3.8) and edits files.
 
 Glossary: *graph* (a YAML file in `graphs/`), *node type* (a YAML file in `nodes/`), *node* (an instance of a
 type inside a graph), *port* (named input/output on a node), *wire/link* (connection between ports),
@@ -38,6 +39,7 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
 <project>/
   .vg                         # YAML marker: vibegraph version, name, description, main graph
   .gitignore
+  .gitattributes              # (M4) LF everywhere, CRLF for batch files, attachments binary (§10)
   AGENTS.md                   # agent operating manual (the agent MUST follow it)
   CLAUDE.md                   # "@AGENTS.md" — so Claude Code loads the manual automatically
   README.md                   # what this project is, how to run vibegraph + the agent
@@ -65,10 +67,11 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
     templates/vite-app/…      # Vite + TypeScript starting point for generated apps (vg-runtime.ts, §8)
   tools/
     README.md                 # convention: tools/doc/<name>.md documents tools/cmd/<name>
-    cmd/vibegraph-client      # python3, stdlib only, executable
+    cmd/vibegraph-client      # python ≥ 3.8, stdlib only, executable; its first lines are its own sh launcher
+    cmd/vibegraph-client.cmd  # (M4) the same client for cmd.exe / PowerShell (CRLF, §10)
     doc/vibegraph-client.md
   util/
-    README.md                 # runtime files: vibegraph.sock, instance.json (git-ignored)
+    README.md                 # runtime files: vibegraph.sock (not on Windows), instance.json (git-ignored)
 ```
 
 Existing files are never overwritten (reported as skipped). Then git per the policy in §2.2 and, where
@@ -77,12 +80,16 @@ the policy says so, an initial commit `vibegraph: initialize project`.
 ### 2.1 Template materialization (`src/server/templates.ts`, `init.ts`)
 
 Templates live in this repo under `templates/project/`. Path segments starting with `_` map to a leading
-dot (`_vg` → `.vg`, `_gitignore` → `.gitignore`, `_claude/` → `.claude/`; a segment that is exactly `_`
-is not mapped). Text files (`.md .yml .yaml .json _vg _gitignore`, extension compared case-insensitively)
-get placeholder substitution: `{{PROJECT_NAME}}`, `{{PROJECT_DESCRIPTION}}`, `{{VIBEGRAPH_VERSION}}`,
-`{{CREATED}}` (ISO date); values are inserted literally and unknown placeholders are left alone. Other
-files (`.js .css .html …`) are copied verbatim. `tools/cmd/*` files are copied verbatim and chmod 755; other
-files keep their mode.
+dot (`_vg` → `.vg`, `_gitignore` → `.gitignore`, *(M4)* `_gitattributes` → `.gitattributes`, `_claude/` →
+`.claude/`; a segment that is exactly `_` is not mapped). Text files (`.md .yml .yaml .json _vg _gitignore`,
+extension compared case-insensitively) get placeholder substitution: `{{PROJECT_NAME}}`,
+`{{PROJECT_DESCRIPTION}}`, `{{VIBEGRAPH_VERSION}}`, `{{CREATED}}` (ISO date); values are inserted literally
+and unknown placeholders are left alone. Other files (`.js .css .html …`, `_gitattributes`) are copied
+verbatim. `tools/cmd/*` files (`vibegraph-client` and *(M4)* `vibegraph-client.cmd`, which keeps its CRLF
+line endings) are copied verbatim and chmod 755 (skipped on Windows, which has no permission bits); other
+files keep their mode. *(M4)* init commits `tools/cmd/*` as mode 100755 even where git does not trust the
+file system's executable bit (`core.fileMode=false`, the Windows default; `git update-index --chmod=+x`),
+so a project created on Windows has an executable client when cloned on Linux / macOS.
 
 * Files are created exclusively (concurrent inits are safe; an existing file is *skipped*). When a file
   blocks a template folder (e.g. a file named `nodes`), that folder's files are reported as skipped.
@@ -95,6 +102,12 @@ files keep their mode.
 * The seeded `.claude/settings.json` pre-approves what the procedures need (the client, npm / node / vite,
   read-only git, a few shell utilities, edits under `agents/`, `graphs/`, `nodes/`) and denies edits to
   compile snapshots (`agents/compiles/*/input/**`) and records (`agents/compiles/*/compile.json`).
+  *(M4)* The client is allowed as `Bash(tools/cmd/vibegraph-client *)`, `./tools/…`, `python3 tools/…` and
+  `python tools/…` (Windows, where `python3` may be the Microsoft Store stub), and — for Claude Code's
+  PowerShell tool on Windows, which resolves `tools/cmd/vibegraph-client` to the `.cmd` — as
+  `PowerShell(…)` rules in four spellings (`tools/cmd/vibegraph-client *`, `tools\cmd\vibegraph-client *`,
+  `tools\cmd\vibegraph-client.cmd *`, `.\tools\cmd\vibegraph-client.cmd *`). PowerShell rules cover the
+  client only; everything else is a Bash rule (the procedures run in the Bash tool, §10).
   *(M3)* It allows `Read(assets/**)` and denies `Edit` / `Write` on `assets/**` (attachments are added
   through vibegraph only, §12).
 * *(M3)* Binary template files (the example's PNG and WAV in `assets/`) are copied verbatim — placeholder
@@ -195,6 +208,17 @@ Node fields (see `GraphNode` in types.ts): `id`, `type`, `action` (user provided
 too). Node ids match `^[A-Za-z_][A-Za-z0-9_-]*$` (never a dot). `__proto__` is **reserved** — as a node id
 and as a name segment — because records keyed by it would silently lose the entry. Files whose path is not
 a valid name are ignored and reported (`invalid-file-name`).
+
+*(M4)* **Portable names.** A valid name that Windows cannot store is refused when a graph or node type is
+**created** (or renamed to it), on every platform, so a project made on Linux / macOS always opens on
+Windows: a segment that is a reserved device name — `con`, `prn`, `aux`, `nul`, `com0`–`com9`, `lpt0`–`lpt9`,
+in any letter case, alone or before an extension (`Aux.v2`, `synth/nul`) — or a segment ending in a dot
+(Windows drops it: a folder `a.` is `a`). The rule is `nonPortableNameProblem` / `WINDOWS_RESERVED_NAMES`
+in `src/shared/names.ts`, used by the server (400, §5.4) and the UI (every create / rename dialog, §7.5).
+Existing files with such names are still listed, read, written and deleted. It is the counterpart of the
+*(M2)* rule that names differing only in letter case collide (409, §5.4). Names are also **looked up by
+their exact spelling** on every platform: on a case-insensitive disk (macOS, Windows) `Main` does not find
+`main.yml` (GET → 404, DELETE deletes nothing).
 
 **Links**: `<nodeId>.<portName>` or `<nodeId>.#<index>` (0-based). A link is split at the **first** dot, so
 port names may contain dots (`osc.a.b` → node `osc`, port `a.b`); `#<digits>` is an index, `#abc` a name.
@@ -528,6 +552,16 @@ hint). Without one, the first free port of main+1 … main+21 is used (the main 
 explicit preview port), falling back to an ephemeral port when all are busy; with `--port 0` it is
 ephemeral too.
 
+*(M4)* **A port is busy when something already answers on it.** Windows lets a program bind 127.0.0.1:P
+while another program listens on 0.0.0.0:P or [::]:P (POSIX refuses with EADDRINUSE), and the loopback
+connections then silently go to the newcomer. So on Windows every listen (main and preview) first connects
+to the port (the host, or the loopback of each family a wildcard host covers) and treats an answer as
+EADDRINUSE. Ports inside a Windows **excluded port range** (Hyper-V, WSL and Docker reserve blocks of about
+100; `netsh interface ipv4 show excludedportrange protocol=tcp` lists them) fail with EACCES: the default
+searches (main port +1 … +20, the preview port) skip them without counting them (at most 1000), and an
+explicit `--port` / `--preview-port` inside one is a startup error whose hint names that `netsh` command.
+On POSIX an EACCES is a privileged port and stays an error (“Use a port above 1024”).
+
 `init`, `list` and `stop` are commands only as the first word; a folder with such a name is `./init`.
 Bare `help` / `version` print help / version instead of creating a project folder of that name (`./help`
 does that). Options are parsed strictly (unknown option → usage error, exit 1).
@@ -542,30 +576,65 @@ Start your agent:  cd <root> && claude   then say: "Read AGENTS.md and strictly 
 vibegraph: previews on http://127.0.0.1:4748/preview/
 ```
 
-Without a unix socket the third line is `vibegraph: agent socket unavailable — the agent client connects
-over TCP`. `<root>` in the `cd` line is shell-quoted when needed (`cd '/tmp/my project' && claude`).
+The third line names the agent socket: the unix socket (`<root>/util/vibegraph.sock` or the long-path tmp
+socket, §5.2), *(M4)* on Windows the named pipe (`vibegraph: agent socket \\.\pipe\vibegraph-<hash>`).
+Without one it is `vibegraph: agent socket unavailable — the agent client connects over TCP`. `<root>` in
+the `cd` line is shell-quoted when needed (`cd '/tmp/my project' && claude`). *(M4)* The fourth line is
+`startAgentCommand` of `src/shared/shellCommands.ts` (the same commands as the UI's connect card, §7.5) for
+the shell vibegraph was started from (`platform.ts` `userShell`); on Windows it names that shell:
+
+```
+Start your agent (Command Prompt):  cd /d "C:\Users\Ada\My Synth" && claude   then say: "Read AGENTS.md and strictly follow it."
+Start your agent (PowerShell):  Set-Location -LiteralPath 'C:\Users\Ada\My Synth'; claude   then say: "…"
+Start your agent (Git Bash):  cd '/c/Users/Ada/My Synth' && claude   then say: "…"
+```
+
+cmd.exe uses `cd /d` (a plain `cd` does not switch drives; `pushd` for a `\\server\share` folder) and
+puts every `%` outside the quotes as `"^%"`; PowerShell uses `-LiteralPath` (no wildcards), doubles every
+kind of single quote and joins with `;` (Windows PowerShell 5.1 has no `&&`); Git Bash gets the `/c/…` form
+in single quotes. Detection: `MSYSTEM` set → Git Bash; a per-user module folder in `PSModulePath` (which
+PowerShell 5.1 and 7 add for themselves and their children) → PowerShell; else cmd.exe. Linux / macOS keep
+the unlabelled POSIX line.
+
 *(M2)* A fifth line always follows: `vibegraph: previews on <previewBaseUrl>` (e.g.
 `http://127.0.0.1:4748/preview/`). Informational lines may follow the five (`vibegraph: watching files by
 polling (<why>)`, `vibegraph: initialized a new project (…)`, `vibegraph: UI not built — run "npm run
-build" …`); on stop it prints `vibegraph: stopping (<signal>)…` and `vibegraph: stopped`. The lines are
+build" …`); a signal prints `vibegraph: stopping (<signal>)…`, and every stop (also `POST /api/shutdown`,
+i.e. `vibegraph stop`) ends with `vibegraph: stopped`. The lines are
 printed only once the server is fully started (listening, watcher ready, instance.json and registry
 written).
 
 * `vibegraph init` prints what it created, `vibegraph: created a git repository for it` / `vibegraph:
-  committed <sha7> "vibegraph: initialize project"` when applicable, and `Start it with:  vibegraph <root>`.
+  committed <sha7> "vibegraph: initialize project"` when applicable, and `Start it with:  vibegraph <root>`
+  — *(M4)* the root quoted for the user's shell when needed (POSIX / Git Bash `'…'`, cmd.exe `"…"` with `%`
+  outside the quotes, PowerShell `'…'`).
 * `vibegraph list` prints `<url>  pid <pid>  <root>` per live instance (or `vibegraph: no running
   instances`); `--json` prints the instance records.
-* `vibegraph stop` sends `POST /api/shutdown` and waits ≤ 5 s for the process / instance.json to go.
-* **Signals**: the first SIGINT / SIGTERM / SIGHUP (Windows: SIGBREAK instead of SIGHUP) stops gracefully;
-  further signals within 1 s are the same Ctrl+C delivered twice (terminal process group + a forwarding
-  parent such as npm or `scripts/dev.mjs`) and are ignored; a later one forces exit 1. *(M2)* The handlers
-  are installed **before** the first startup line is printed, so a signal sent in response to `listening
-  on <url>` always stops gracefully (exit 0, runtime files removed).
+* `vibegraph stop` sends `POST /api/shutdown`, waits ≤ 5 s for the process / instance.json to go and prints
+  `vibegraph: stopped <root> (pid <pid>)`; with nothing running it prints `vibegraph: not running for
+  <root>` and exits 1.
+* **Signals**: the first SIGINT / SIGTERM / SIGHUP stops gracefully; further signals within 1 s are the
+  same Ctrl+C delivered twice (terminal process group + a forwarding parent such as npm or
+  `scripts/dev.mjs`) and are ignored; a later one forces exit 1. *(M2)* The handlers are installed
+  **before** the first startup line is printed, so a signal sent in response to `listening on <url>`
+  always stops gracefully (exit 0, runtime files removed). *(M4)* Windows: SIGINT (Ctrl+C), SIGBREAK
+  (Ctrl+Break) and SIGHUP (Node's name for the console window being closed; Windows ends the process about
+  10 s later and the graceful stop takes < 3 s) — there is no SIGTERM, and no program can stop another one
+  gracefully by a signal there (`process.kill` terminates without running handlers), so everything else
+  uses `POST /api/shutdown` (`vibegraph stop`, `scripts/dev.mjs`, the test harnesses). The stop handler
+  ignores write errors on stdout / stderr (the terminal may be gone).
 * `--open` opens the browser: `$BROWSER`, else macOS `open`, Windows `cmd /c start "" <url>` (verbatim
   arguments), WSL `wslview`, else `cmd.exe /c start <url>` (cmd.exe from PATH or
-  `/mnt/c/Windows/System32/cmd.exe`), else `xdg-open`; detached, failures silent.
+  `/mnt/c/Windows/System32/cmd.exe`), else `xdg-open`; detached, failures silent. `$BROWSER` lists are
+  `:`-separated (*(M4)* Windows: `;`, since a Windows path contains `:`) and the first entry is used; its
+  command path may be double-quoted (`"C:\Program Files\…\firefox.exe" --new-window %s`). For cmd.exe
+  the URL's `& | < > ^` are escaped with `^` and *(M4)* every `%` becomes `%^`, so `%NAME%` never expands.
 * `bin/vibegraph.js` runs the bundled `dist/server/cli.mjs` when it exists, else the TypeScript sources
-  through tsx (`VIBEGRAPH_FROM_SOURCE=1` forces the sources).
+  through tsx (`VIBEGRAPH_FROM_SOURCE=1` forces the sources). *(M4)* `bin/vibegraph.cmd` (CRLF) runs
+  `node "%~dp0vibegraph.js" %*` for cmd.exe / PowerShell and passes the exit code through (exit 1 with a
+  hint when `node` is not on the PATH); Git Bash runs `node bin/vibegraph.js`. The self-contained server
+  bundle runs on Windows Node, also one built on Linux (`scripts.test.ts` runs the bundle and the `.cmd`
+  from an installed folder with a space and unicode in its path on Windows).
 
 Exit codes: 0 normal shutdown, 1 usage/startup error (also `stop` when nothing is running), 3 already
 running for this project (prints `vibegraph: already running for <root> at <url> (pid <pid>)` on stderr and,
@@ -585,14 +654,30 @@ when `--open` applies, opens the browser at the running instance).
   recognized as running.
   (A live server that does not answer in time counts as stale, so a server **listens first** and writes
   instance.json afterwards.) Cleanup only ever deletes the two socket paths vibegraph uses for that root,
-  never a path read from the JSON.
+  never a path read from the JSON — and never a Windows named pipe (it vanishes with its process); a socket
+  file left by a WSL / POSIX run of the same folder is still removed. *(M4)* “The same root” compares the
+  canonical roots case-insensitively on Windows (and falls back to comparing their real paths).
 * Starts of one project are serialized by a lock file `<os.tmpdir()>/vibegraph-<sha1(root)[0:12]>.starting.lock`
   (outside the project, so a commit cannot pick it up): two simultaneous starts yield one server and one exit 3.
-* Ports: 4747, then +1 … +20 on `EADDRINUSE` unless the port is explicit (`--port`, `VIBEGRAPH_PORT`) or 0.
+  *(M4)* On Windows the root is lower-cased before hashing (`platform.ts` `rootKey`), so two starts that
+  spell one folder in different letter case also share the lock.
+* Ports: 4747, then +1 … +20 on `EADDRINUSE` unless the port is explicit (`--port`, `VIBEGRAPH_PORT`) or 0
+  (*(M4)* Windows: an answering port counts as busy, excluded ranges are skipped — §5.1).
   URL host: `0.0.0.0` → `127.0.0.1`, `::` → `[::1]`.
 * Socket: `<root>/util/vibegraph.sock`; if that absolute path is longer than 100 bytes, use
   `<os.tmpdir()>/vibegraph-<sha1(root)[0:12]>.sock`. The socket is `chmod 0600`. A socket file that answers
-  belongs to someone else, and any listen failure means TCP only (`socket: null`); no socket on Windows (M4).
+  belongs to someone else, and any listen failure means TCP only (`socket: null`).
+  *(M4)* **Windows**: the named pipe `\\.\pipe\vibegraph-<sha1(rootKey)[0:12]>` (`rootKey` = the root
+  lower-cased; `platform.ts` `pipePath`), recorded as `socket`. A pipe disappears with its process, so there
+  is nothing stale to remove, no 100-byte rule and no chmod. Its access rules are Node's default pipe
+  security (observed: `D:(A;;FR;;;WD)(A;;FR;;;AN)(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;<user>)`): Everyone and
+  Anonymous may only open it for reading (`FR`), which cannot send a request or add a pipe instance; the
+  user, SYSTEM and Administrators have full access — the counterpart of 0600. A Windows test reads the
+  descriptor from a live pipe and fails on any other grant. Remote (SMB)
+  clients are not rejected but face the same rules. A pipe name that is taken (pipe names are machine-global:
+  another server for the folder, or a squatter) → TCP only (`socket: null`) with a log line. Consumers take
+  the pipe name from instance.json and never compute it; the python client does not use it (TCP on Windows,
+  §6.1).
 * instance.json and the registry entry are written after listening and after the file watcher is ready.
 * Registry: `$VIBEGRAPH_HOME/instances/<sha1(root)[0:16]>.json` (same content). `vibegraph list` prints
   live ones and prunes dead ones.
@@ -604,8 +689,9 @@ when `--open` applies, opens the browser at the running instance).
 
 ### 5.3 Transport & security
 
-The same Express app is served over TCP (browser, tests) **and** the unix socket (python client). A
-WebSocket server is attached to the TCP server at `/ws`.
+The same Express app is served over TCP (browser, tests) **and** the agent socket — the unix socket
+(python client on Linux / macOS) or *(M4)* the Windows named pipe (Node-based consumers; the python client
+uses TCP on Windows, §6.1). A WebSocket server is attached to the TCP server at `/ws`.
 
 **Preview origin** *(M2)*. Generated apps (and every npm package they bundle) must not be able to call the
 API, so builds are served by a **third listener** of the same process (`src/server/preview.ts`) on the
@@ -629,7 +715,8 @@ other's localStorage); different projects run on different ports.
 * `Host` header (TCP only) must name `localhost`, `127.0.0.1`, `[::1]` or the configured host → else 403
   (DNS-rebinding guard). Only the hostname is compared, not the port. When bound to all interfaces
   (`0.0.0.0` / `::`), any IP literal is accepted, never a DNS name. A request counts as a unix-socket
-  request only when the listening server's address is a path (fails closed).
+  request only when the listening server's address is a path — a unix socket or *(M4)* a Windows named
+  pipe (fails closed).
 * *(M2)* **Fetch Metadata**: a browser request made by a page of another origin without CORS (`<img>`,
   `<script>`, `fetch(…, {mode: 'no-cors'})`: no `Origin` header, `Sec-Fetch-Site: same-site | cross-site`
   and a `Sec-Fetch-Mode` other than `navigate` / `nested-navigate`) → 403. The preview origin (same host,
@@ -649,12 +736,26 @@ other's localStorage); different projects run on different ports.
   415 with a hint. Such a request from another origin needs a preflight, which the server refuses like any
   other (403, no CORS headers). The JSON parser skips it; the Host / Origin / Fetch Metadata checks apply
   unchanged.
+* *(M4)* **One name per served file.** On Windows one file has several names: an 8.3 short name
+  (`.gitignore` is also `GITIGN~1`, enabled on the system drive by default), streams (`x.html::$DATA`,
+  `x.html:hidden`), trailing-dot / trailing-space aliases (`index.html.`), device names (`NUL`, `con.txt`)
+  and junctions leading elsewhere. The two static file servers that hide files by name — the preview
+  listener (dotfiles hidden) and the UI build — therefore serve a file on Windows only when its real
+  on-disk path (`realpath.native`, links resolved) relative to the served folder equals the requested path,
+  ignoring letter case, and never for a segment with `:`, a trailing dot or space, or a device name (`CON`,
+  `CONIN$`, `CLOCK$` …): the preview answers its 404 page, the UI falls through to its usual non-file
+  handling (`src/server/staticGuard.ts` `isCanonicalRequest`). Traversal, NUL bytes and malformed
+  escapes never pass on any platform; on POSIX, names are exact and the preview listener still follows
+  symlinks inside a build folder (as before M4). `/api/assets/<file>` needs no guard: it serves only
+  content-address names from its own listing (8.3, stream, trailing-dot and case variants are 404s, tested
+  on Windows).
 * *(M3)* Served attachments (`GET /api/assets/<file>`) carry `X-Content-Type-Options: nosniff` and — for
   everything except raster images, audio, video and fonts — `Content-Security-Policy: sandbox;
   frame-ancestors 'self'`, so an SVG / HTML / PDF attachment never runs script on the UI origin (§12).
 * JSON request bodies are limited to 10 MB (→ 413). *(M3)* Attachment uploads are limited to
   `--max-attachment-mb` (default 50 MB → 413, checked by `Content-Length` before reading and while
-  streaming; the refused body is drained for at most 10 s with `Connection: close`). Unknown `/api/*` routes → 404 JSON (`{error, hint}`); other
+  streaming; the refused body is drained for at most 10 s with `Connection: close` — *(M4)* before the 413
+  is sent, §12). Unknown `/api/*` routes → 404 JSON (`{error, hint}`); other
   unknown non-UI paths → 404 JSON.
 * Requests carrying header `x-vibegraph-client: agent` mark agent activity (presence `lastSeen`) once the
   agent introduced itself with `hello` or `wait` (§6.4).
@@ -671,7 +772,7 @@ contract left open are given here.
 
 | Method & path | Who | Semantics → response |
 |---|---|---|
-| `GET /api/project` | any | ProjectInfo |
+| `GET /api/project` | any | ProjectInfo (*(M4)* with `platform` = the server's `process.platform`, as in every ProjectInfo: the state, the WebSocket state, the `hello` answer) |
 | `GET /api/state` | UI | full ServerState (refreshes the cached HEAD first; *(M3)* with `assets`, re-listed first) |
 | `GET /api/all` | UI | vg + every graph + node type (parsed + text + diagnostics); `.vg` defaults when missing; *(M3)* `assets` |
 | `GET /api/graphs`, `GET /api/nodes` | any | `{graphs: EntryInfo[]}` / `{nodes: (EntryInfo & {category})[]}` (sorted by name) |
@@ -719,6 +820,23 @@ save) works; two new names in one request that differ only in case also collide.
 are atomic: `PUT` / `DELETE` of graphs and node types run under the store's save lock (an agent's `PUT`
 waits while a save's git commit runs). The UI refuses the same names earlier (§7.2).
 
+*(M4)* **Names Windows cannot store → 400.** Creating a graph or node type (by `PUT` or in a save) whose
+name has a reserved device segment or a segment ending in a dot (§3.2 “Portable names”) is refused on
+every platform, before anything is written: `{error: 'graph name "con" cannot be used: "con" is a reserved
+device name on Windows', hint: 'Such names break the project on Windows …'}` (`node type name …` for node
+types). Existing files with such names stay readable, writable and deletable. Graph / node type names are
+looked up by their exact spelling (§3.2): on a case-insensitive disk `GET` / `DELETE` of `Main` when only
+`main.yml` exists → 404 / nothing deleted.
+
+*(M4)* **A file another program holds.** Writes and deletes of graphs, node types and `.vg` (PUT, DELETE,
+save) retry on Windows while another program holds the file for a moment (§10 Filesystem). When it is still
+held after the retries (EBUSY; on Windows also EPERM / EACCES) → 409 `cannot write graphs/main.yml: another
+program is holding the file (EBUSY)` (`cannot delete …` for deletes) with the hint “Close the program that
+has it open (an editor, a sync client such as OneDrive or Dropbox, a virus scan), then try again.” On POSIX,
+EACCES / EPERM → 500 `… permission denied` and EROFS → 500 `… the project is on a read-only file system`,
+each with a hint (before M4 these were 500 “internal error”). A file with the Windows read-only attribute
+is replaced like a POSIX 0444 file (§10).
+
 *(M2)* Responses the contract left open are typed additively in `src/shared/api.ts` (`PutGraphResponse`,
 `PutNodeResponse`, `DeleteEntityResponse`, `CompileCancelResponse`, `CompileDeleteResponse`, `AgentMessageResponse`, `LogResponse`,
 `StatusDeleteResponse`, `DiagnosticsClearResponse`, `DiagnosticDismissResponse`, `DialogListResponse`,
@@ -743,15 +861,20 @@ heartbeat ping (every 30 s) are dropped.
 ### 5.5 Files, watching, saving
 
 * The server owns reads/writes of `graphs/`, `nodes/`, `.vg`; writes are atomic (write temp + rename; temp
-  names use at most 40 characters of the file name) and never escape the project.
+  names use at most 40 characters of the file name) and never escape the project. *(M4)* On Windows the
+  rename (and mkdir / unlink) is retried while another program holds the file (§10 Filesystem).
 * chokidar watches the project root filtered to `graphs/**`, `nodes/**` and `.vg` (so the folders may be
   deleted, re-created or not exist yet; dotfiles other than `.vg`, temp files, other extensions and invalid
   names are ignored) and broadcasts `{type:'files', changes}` (coalesced within 100 ms of the first change:
   add+change → add, add+unlink → dropped, unlink+add/change → change). On Linux a project on a network /
   VM file system (`9p` e.g. WSL2 `/mnt/c`, `drvfs`, `nfs`, `cifs`, `smb`, `sshfs`, `vboxsf`, `prl_fs`) is
   **polled**, because native events never arrive for edits made on the other side. *(M2)* `--poll` /
-  `--no-poll` / `VIBEGRAPH_POLL` force polling on or off (auto-detection reads `/proc/mounts`, Linux only);
-  when polling, the CLI prints why (`vibegraph: watching files by polling (<why>)`).
+  `--no-poll` / `VIBEGRAPH_POLL` force polling on or off (auto-detection reads `/proc/mounts` on Linux);
+  when polling, the CLI prints why (`vibegraph: watching files by polling (<why>)`). *(M4)* On Windows a
+  project on a UNC path is polled: a network share (`\\server\share\…`, also a mapped drive letter,
+  which resolves to one — `the project is on a unc file system`) or WSL (`\\wsl$\…`,
+  `\\wsl.localhost\…` — `… on a wsl file system`); drive paths and subst drives use native events
+  (`watcher.ts` `windowsPollingReason`).
   *(M3)* Files directly in `assets/` (not dot / temp files, not sub-folders) are watched too. They produce
   no `files` message: a change (debounced like the others) makes the server re-read the asset listing and
   broadcast `state` when it changed.
@@ -791,7 +914,11 @@ heartbeat ping (every 30 s) are dropped.
   missing file is still saved. Upload temp files live in `agents/tmp/` (git-ignored); those of servers that
   no longer run are removed at start.
 * **Git** (`execFile`, never a shell; 60 s timeout per call): `git add -A -- .`, commit only when something
-  is staged. The pathspec `-- .` limits `add` to the project folder always, and `commit` / `log` too when the
+  is staged. *(M4)* Every call passes `-c core.safecrlf=false -c core.longpaths=true -c core.quotepath=false`
+  (`git.ts` `PORTABLE_CONFIG`): a user's `core.autocrlf=true` + `core.safecrlf=true` (common on Windows)
+  would make `git add` of an LF file fatal, Git for Windows needs `core.longpaths` for paths over 260
+  characters, and unicode names stay unquoted. The project's `.gitattributes` keeps text files LF in the
+  repository and the working tree whatever `core.autocrlf` says (§10). The pathspec `-- .` limits `add` to the project folder always, and `commit` / `log` too when the
   project is **nested** in a larger repository (a nested project never commits what the user staged
   elsewhere). At the repository's top level `commit` / `log` run without a pathspec, so a save also
   concludes an in-progress merge and history shows every commit. `-c user.name=vibegraph` /
@@ -832,7 +959,9 @@ heartbeat ping (every 30 s) are dropped.
    *(M2 addendum)* When `agents/compiles/<previous>/app/` exists, that app is first copied into the new
    compile's `app/` and the event is queued only when the copy has ended (“Seeded compile folders” below).
 6. When no agent is connected, a warning notification tells the user to start one
-   (`cd <root> && claude`, then “Read AGENTS.md and strictly follow it.”).
+   (`cd <root> && claude`, then “Read AGENTS.md and strictly follow it.”). *(M4)* The command is
+   `startAgentCommand` for the shell vibegraph was started from, like the fourth startup line (§5.1): on
+   Windows `cd /d "<root>" && claude`, `Set-Location -LiteralPath '<root>'; claude` or `cd '/c/…' && claude`.
 
 State machine (unknown / malformed id → 404; a transition not listed → 409 with a hint):
 
@@ -919,7 +1048,11 @@ nothing, so the agent only touches what changed, and dependencies and caches are
   409 “being deleted” and a cancel returns `cancelled: false`. Removing the folders never fails the delete
   and never follows symlinks: what cannot be removed yet (EACCES, EBUSY) goes at the next start, and a
   leftover never stops the server from starting. A delete that finds a folder in use (the rename fails)
-  → 409 and nothing is deleted.
+  → 409 and nothing is deleted. *(M4)* On Windows the rename is retried first (§10 Filesystem); a folder a
+  program is still working in (a terminal or editor open in it) → 409 `compile <id> could not be deleted: …`
+  with the hint “A program may be using files in its folder (an editor, a terminal, a dev server): close it
+  and try again.” The `build/latest` swap retries the same way, and removals of partial seed copies use
+  the bounded whole-tree retry.
 * **Deviations from the plan**: “latest” changed meaning for `previous` (finished last, above); besides the
   planned cases, the server also refuses to delete a compile being copied or claimed as a seed and the
   `previous` of an active compile; the bulk-delete confirmation lists the compiles but not the disk space
@@ -941,7 +1074,7 @@ removed too (a failure to remove them is ignored).
 
 ## 6. Agent protocol & python client
 
-### 6.1 Client — `tools/cmd/vibegraph-client` (python3 ≥ 3.8, stdlib only)
+### 6.1 Client — `tools/cmd/vibegraph-client` (python ≥ 3.8, stdlib only; its first lines are its own sh launcher, §10)
 
 Finds the project root: `--root` flag, `VIBEGRAPH_ROOT` env, the script's own location (`tools/cmd/../..`
 containing `.vg`), then walking up from cwd. An explicit root (`--root`, `VIBEGRAPH_ROOT`) must contain
@@ -949,14 +1082,21 @@ containing `.vg`), then walking up from cwd. An explicit root (`--root`, `VIBEGR
 `root` names this project (`os.path.samefile`) — a copied or committed instance.json of another project is
 ignored (exit 3 with the reason). Connects over the unix socket when available (the one in instance.json,
 then `util/vibegraph.sock`), else TCP — and TCP only to this machine (localhost, loopback or a local
-interface address). Sends `x-vibegraph-client: agent` and JSON bodies (bodiless DELETEs still send
-`Content-Type: application/json`; bodies over 10 MB are refused before sending). Prints **pretty JSON**
-to stdout. Errors: JSON `{"error", "hint"}` on stderr (plus `status` for HTTP failures; unexpected client
-failures too, as `vibegraph-client internal error: …`).
+interface address). *(M4)* On Windows it never uses unix sockets: it talks TCP to instance.json's `url`
+(a named-pipe `socket` there is skipped), runs each request in a worker thread so Ctrl+C / Ctrl+Break
+interrupt even a long `wait`, checks a stale instance.json's pid with `OpenProcess` / `GetExitCodeProcess`
+(`os.kill(pid, 0)` would terminate the process there), and maps Git Bash `/c/…` paths in `--root`,
+`VIBEGRAPH_ROOT` and `--file` to Windows paths. Sends `x-vibegraph-client: agent` and JSON bodies
+(bodiless DELETEs still send `Content-Type: application/json`; bodies over 10 MB are refused before
+sending). Prints **pretty JSON** to stdout (*(M4)* UTF-8 whatever the console code page, unless
+`PYTHONIOENCODING` chooses an encoding). Errors: JSON `{"error", "hint"}` on stderr (plus `status` for HTTP
+failures; unexpected client failures too, as `vibegraph-client internal error: …`).
 
 Exit codes: 0 ok · 1 usage error · 2 request failed (4xx/5xx, message printed) · 3 vibegraph not running
 (hint: “vibegraph is not running for <root>. Ask the user to start it: vibegraph <root>”, root
-shell-quoted) · 130 interrupted (Ctrl+C). A request timeout exits 2; a dropped connection exits 3.
+shell-quoted — *(M4)* `"…"` on Windows) · *(M4)* 127 no working python 3.8+ (from the launchers, JSON on
+stderr) · 130 interrupted (Ctrl+C; *(M4)* also Ctrl+Break on Windows). A request timeout exits 2; a
+dropped connection exits 3. *(M4)* `VIBEGRAPH_PYTHON` names the interpreter the launchers use (§10).
 
 <!-- parsed by client/tests/test_spec.py and templates/seed.test.ts: every backticked form in the first column is a client command; keep one table -->
 
@@ -1260,6 +1400,12 @@ External file changes (`files` WS message): docs that are not dirty are reloaded
   rename is refused because the UI cannot order it safely on a case-insensitive disk). Every create /
   rename entry point checks with `newNameProblem(kind, name)` (`state/newName.ts`) first to show a
   friendly message.
+* *(M4)* **Portable names**: the same actions (and `extractGraph`) also return false for a name Windows
+  cannot store (§3.2; `portableNameProblem` in `state/names.ts` wraps the shared `nonPortableNameProblem`,
+  the rule the server's 400 applies). Every entry point shows why — New graph, New app graph, New node type
+  (File menu and Welcome), the Inspector's New graph…, Ctrl+G, the Explorer's inline create / rename:
+  “con” is a reserved device name on Windows — pick another name, so the project also opens there. The node
+  type editor's not-found page explains such a name instead of offering Create.
 * Selection follows renames: while a graph editor is mounted, `selection` is remapped when the doc changes
   under it (undo / redo of a node rename from anywhere keeps the node selected; ids of vanished nodes are
   dropped) — `editors/graph/selectionRemap.ts`.
@@ -1533,8 +1679,8 @@ per-node upload rows with cancel.
   Filters (errors/warnings/info, source), search, count badges. Click → navigate (revealNode / open type).
   Agent entries dismissible; “Clear agent problems”; “Ask agent to fix” (sends a message with the list).
   An agent diagnostic's `port.index` of `-1` means unknown — use `port.name`.
-* **Agent**: presence + how-to-connect card when no agent (`cd <root> && claude` then “Read AGENTS.md and
-  strictly follow it.” with copy buttons); statuses with progress; timeline (log, user messages,
+* **Agent**: presence + how-to-connect card when no agent (`cd <root> && claude` — *(M4)* for the server's
+  shell, see below — then “Read AGENTS.md and strictly follow it.” with copy buttons); statuses with progress; timeline (log, user messages,
   notifications); message box (Enter send, Shift+Enter newline); pending events count.
 * **Preview**: URL bar showing the full testing URL (`<previewBaseUrl>latest/`, the preview origin §5.3) with copy / open-in-new-tab /
   reload / build selector (latest or a specific compile); iframe with `allow="autoplay; microphone;
@@ -1581,7 +1727,16 @@ per-node upload rows with cancel.
 * **Agent**: two columns from 600 px wide (timeline | info, the info column on the right), stacked when
   narrow (info on top). Info: presence (ready /
   working / no agent), pending requests, the connect card (`components/AgentConnectCard`: copyable
-  `cd <root>`, `claude`, “Read AGENTS.md and strictly follow it.”), postponed questions with Answer,
+  `cd <root>`, `claude`, “Read AGENTS.md and strictly follow it.” — *(M4)* written for the server's OS,
+  `ProjectInfo.platform`, via `src/shared/shellCommands.ts`: POSIX `cd '<root>'`; for a Windows server a
+  segmented control **PowerShell** (default) · **Command Prompt (cmd)** · **Git Bash**, remembered per
+  browser (`state/terminalShell.ts`, localStorage `vibegraph.terminalShell.v1`), with the shell's prompt:
+  `Set-Location -LiteralPath '<root>'` (every kind of single quote doubled; `;` between commands),
+  `cd /d "<root>"` (`%` as `"^%"`; `pushd` for UNC folders), `cd '/c/…'`, and a hint to switch to Command
+  Prompt when PowerShell blocks scripts. Without `platform` (an older server) a drive / UNC root means
+  Windows, else the browser's platform, else POSIX. The same card and choice serve Welcome, Preview and the
+  tutorial's connect step; the server's own “Start your agent” line uses the same functions, §5.1),
+  postponed questions with Answer,
   statuses. Timeline: server log, user messages, agent messages and notifications, answered / withdrawn
   dialogs (tracked in the browser from startup, answers fetched from `GET /api/dialogs/:id`; not persisted);
   a server log line repeating a notification within 5 s is dropped; it follows new entries unless scrolled
@@ -1601,7 +1756,8 @@ per-node upload rows with cancel.
 * **Compiles**: state pill, id, graph, progress bar + text (or summary), start time, a live duration;
   filters by state with counts; the row shown in Preview is highlighted. Row actions: Preview (selects the
   build, shows the Preview panel), open in new tab, Cancel (confirmed; refused for a compile that just
-  finished), Copy folder path (absolute `<root>/agents/compiles/<id>`). `showCompile(id)` opens the panel
+  finished), Copy folder path (absolute `<root>/agents/compiles/<id>`; *(M4)* with the server's separator —
+  `C:\…\agents\compiles\<id>` on Windows, `joinNativePath`). `showCompile(id)` opens the panel
   at one compile (clears a filter hiding it, scrolls, highlights 2 s). *(M2 addendum)* A compile being
   prepared (queued with `preparingFrom`, §5.6) shows “Preparing — copying the app of <id>…” with an
   indeterminate bar. Row action **Delete compile** (a confirmation lists what goes) exists for finished
@@ -1769,6 +1925,9 @@ shortcuts).
   rewinding to the first graph step whose result is gone (the unsaved scratch graph is lost with the page).
 * **Esc** / ✕ / “No thanks” dismiss without asking (Esc = the hidden command `help.stopTutorial`, §7.7);
   Help → Tutorial restarts from step 1.
+* *(M4)* The **agent** step shows the connect commands for the server's shell (§7.5); for a Windows server
+  it names the chosen shell and offers quiet links to switch to the other two. The scratch graph names
+  (`tutorial`, `tutorial-2` …) are always portable (§3.2).
 
 ## 8. Compile process (agent side, `process/compile.md`)
 
@@ -1805,6 +1964,18 @@ as changed) → generate app (one TypeScript module per node, strict mode; *(M3)
 to `public/assets/<nodeId>/` with the documented `mkdir -p` / `cp` and list it in the node's `g.add` meta) → type-check (`tsc --noEmit` from the shared
 toolchain) → build with the shared toolchain → fix type/build errors → verify
 `build/<id>/index.html` → `compile done` → update `agents/memory.md` → status idle → wait.
+
+*(M4)* **Windows.** Every documented command runs verbatim from the project root in a POSIX shell — on
+Windows **Git Bash, i.e. Claude Code's Bash tool**, never its PowerShell tool (there `cp a b dir/`,
+`diff -rq` and `grep` fail and Windows PowerShell 5.1 mangles the quotes of `node -e '…'`; checked on real
+Windows). The commands use only what Git for Windows ships (`cp`, `mkdir -p`, `ls`, `cat`, `grep`, `diff`,
+`tee`, `tail`) plus `node` one-liners with Windows Node, and never pass a Windows program an argument that
+starts with `/` (MSYS would rewrite it into a Windows path; `templates/compile-procedure.test.ts` guards
+every documented command). compile.md's preamble and AGENTS.md §11 say so. The shared toolchain installs on
+Windows as is (`typescript` 7 pulls its `@typescript/typescript-win32-x64` package; verified with a real
+`npm install`, `templates/toolchain-install.test.ts`). The template tests run the documented commands
+through Git Bash found via `git --exec-path` (`templates/testPlatform.ts`), never `bash` from the PATH
+(WSL's `bash.exe` on Windows), and through `/bin/bash` on Linux.
 
 *(M2)* The TypeScript app template as implemented (`templates/project/process/templates/vite-app`, no
 JavaScript left):
@@ -1860,7 +2031,9 @@ JavaScript left):
 * TDD: write the failing test first, then the code. Every module has a sibling `*.test.ts(x)`.
 * `npm test` — vitest, parallel by default (project `node`: `src/shared`, `src/server`, `templates`,
   `client`, `scripts`; project `ui`: `src/ui` in jsdom). `npm run test:py` — python unittest for the client
-  (`client/tests`). `npm run test:e2e` — Playwright, fully parallel; `e2e/global-setup.ts` builds the UI
+  (`client/tests`; *(M4)* `scripts/test-py.mjs` picks the first python ≥ 3.8 that answers a probe —
+  `python3`, `python`, on Windows also `py -3`, so the Microsoft Store stub is skipped;
+  `VIBEGRAPH_TEST_PYTHON` overrides — and writes no bytecode). `npm run test:e2e` — Playwright, fully parallel; `e2e/global-setup.ts` builds the UI
   once per run into a temp folder, and each test gets its own temp project + server on an ephemeral port
   (`e2e/fixtures.ts`, harness in `e2e/project.ts`). `npm run typecheck` — the root tsconfig (`src`, `e2e`,
   `client`, `scripts`, configs) **and** `templates/tsconfig.json`.
@@ -1875,6 +2048,10 @@ JavaScript left):
   journey the same way (paste a screenshot → sketch → drop a WAV → play → wire → save → compile with a fake
   agent that ships the WAV → the Preview plays it → edit sketch, undo → clean up), plus
   `examples/sketch-to-app`.
+* *(M4)* **Every suite also runs on real Windows** (§10 Verification): `node scripts/win-test.mjs --key <k>
+  [--shell bash] [--playwright] -- <command>` from WSL runs a command in a Windows-side checkout with
+  Windows Node, Git for Windows and Python. `scripts/repo-hygiene.test.ts` (node project) keeps the
+  repository checkout-able on Windows (§10 Repository).
 
 ### 9.1 Tests that read this document
 
@@ -1903,18 +2080,43 @@ change to these tables needs the matching code / template change **in the same c
 * *(M2)* **Performance budgets** use `cpuMs(fn, {runs})` from `src/shared/testHelpers.ts` (a JIT warm-up,
   then the best of N runs on the thread CPU clock; wall clock where the runtime has none), never a single
   `performance.now()` / `Date.now()` sample, which also counts time the test spends descheduled on a
-  loaded machine. The budgets themselves stay tight.
+  loaded machine. The budgets themselves stay tight. *(M4)* Thread CPU clocks move in whole steps (Windows
+  15–16 ms, Linux up to 4 ms), so `cpuMs` repeats `fn` until the clock has advanced at least 10 steps and
+  reports the time per call (`fn` may run more than `runs + 1` times; a wall-time cap ends measurements of
+  calls that block). e2e performance budgets measure the page's main-thread CPU (CDP
+  `Performance.getMetrics` `ThreadTime`) per input event or per step, never frame intervals or long-task
+  durations (wall time).
+* *(M4)* **Platform-specific tests never skip silently.** Platform rules are pure helpers taking a
+  `platform` argument, so both variants run everywhere. A test that can only run on one OS says why in its
+  title or a comment and has a counterpart on the other (chmod: assert the mode on POSIX, the no-op on
+  Windows; symlinks: junctions; a chmod lock: a process holding the folder as its current directory). Test
+  ports come from 20000–31999, below every ephemeral range, probed first and seeded by the pid (Windows hands
+  ephemeral ports out in sequence, so "the port after an ephemeral one" is soon taken).
 * *(M2)* **Nothing a test spawns outlives the runner**, even when the runner is SIGKILLed: e2e servers
   (`launchServer` in `e2e/project.ts`) and every test that starts a real server (`src/server/cli.test.ts`,
   `scripts.test.ts`, `client/tests/client-server.test.ts`, via the test-only `src/server/testSpawn.ts`)
   get a stdin pipe nobody writes to plus the preload `e2e/parent-watch.mjs`: when the pipe ends the
   server stops gracefully (SIGTERM; exits at once while still starting; forced after 10 s) and removes its
-  temp project (`VIBEGRAPH_E2E_ORPHAN_RM`).
+  temp project (`VIBEGRAPH_E2E_ORPHAN_RM`). *(M4)* Windows: parent-watch runs the server's own stop handler
+  in-process (no process can signal another one gracefully there); Node kills non-detached children about
+  0.3 s after their parent dies (a kill-on-close job object), so watched servers are spawned detached;
+  tests that send Ctrl+C / Ctrl+Break give the child its own hidden console and deliver a real console
+  event (`signalChild`: a PowerShell AttachConsole + GenerateConsoleCtrlEvent helper); harness stops use
+  `POST /api/shutdown`, forced ones `taskkill /PID <pid> /T /F`. Temp folders are removed by retrying the
+  whole removal for at most 10 s (`removeTree`), never with `fs.rm`'s own `maxRetries`, which retries every
+  nested entry with a growing delay. Two processes must never share a piped stdin on Windows (the second
+  hangs at startup).
 * *(M2)* **Playwright in a shared checkout**: each concurrent run needs its own output folder —
   `npx playwright test --output <dir>` or `PW_OUTPUT_DIR=<dir>` (`playwright.config.ts` `outputDir`) —
   otherwise runs delete each other's `test-results/`. The `vg` fixture dismisses the first-visit tutorial
   invitation on the UI origin (only when nothing is stored yet); a spec about it opts out with
-  `test.use({ tutorialInvitation: true })`. `e2e/harness.spec.ts` tests the harness itself.
+  `test.use({ tutorialInvitation: true })`. `e2e/harness.spec.ts` tests the harness itself. *(M4)* Browsers
+  play media into Chromium's fake sound output (`--disable-audio-output`, `BROWSER_ARGS` in
+  `e2e/project.ts`, spread into every spec's own `launchOptions`), never the machine's: a sound server that
+  does not answer (WSLg's PulseAudio under load) delayed `playing` by Chromium's 5 s connect timeout per
+  stream. When a test fails and requests for the UI's own files failed (e.g. `net::ERR_NO_BUFFER_SPACE` on a
+  starved Windows machine), the fixture adds a second error listing them as an environment problem
+  (`uiLoadProblem`).
 * *(M2)* **Visual QA**: `node scripts/screenshots.mjs <outDir> [--theme dark|light|both] [--size
   1600x1000,1280x800] [--ui-dir <build>] [--only <regex>] [--jobs n]` builds the UI into a temp folder
   (unless `--ui-dir`), starts a real server + temp project per theme × size, plays the agent with the
@@ -1924,34 +2126,204 @@ change to these tables needs the matching code / template change **in the same c
 
 ## 10. Platform support
 
-Linux and macOS are first-class from M1 (so far only Linux / WSL2 has actually been run; macOS is untested — CHANGELOG
-known gaps). **Windows is planned for milestone M4 (after node attachments).** Everything built later (terminal M5, MCP M6) must support Windows from the start. Until then,
-write code that does not *preclude* Windows. Specifically:
+*(M4 — implemented.)* vibegraph runs on **Linux** (also WSL2) and **Windows 10 / 11**; both are verified
+by the full test suites (Windows 11, Verification below). **macOS** is supported by design (POSIX rules, a
+case-insensitive disk like Windows) but has never been run — CHANGELOG known gaps. Requirements on every
+platform: Node ≥ 22, git (on Windows: Git for Windows, which also brings Git Bash) and python ≥ 3.8 for
+the agent client (on Windows from python.org; the Microsoft Store `python3` stub is skipped, see
+Launchers). Claude Code on Windows needs Git for Windows for its Bash tool.
 
-* always use `path.join` / `path.relative` and never hand-concatenate paths with `/`;
-* keep entity names `/`-separated and normalize `\` when converting from file paths;
-* parsers accept CRLF;
-* don't rely on shebangs, chmod, or POSIX signals for correctness.
+Rules for all code (everything built later — terminal M5, MCP M6 — must follow them too):
 
-M4 design *(planned — none of this is built yet)*:
+* always use `path.join` / `path.relative` and never hand-concatenate paths with `/`; keep entity names
+  `/`-separated and normalize `\` when converting from file paths; parsers accept CRLF;
+* don't rely on shebangs, chmod or POSIX signals for correctness;
+* a platform rule is a pure helper that takes a `platform` argument (`platform.ts`, `paths.ts`,
+  `shellCommands.ts`, `staticGuard.ts`, `watcher.ts` `windowsPollingReason`, the client's helpers …), so
+  both variants are unit-tested on every OS;
+* never `fs.cp` / `fs.cpSync` in the server (Node 22 on Windows: a recursive `cpSync` into a folder with
+  non-ASCII characters copies nothing, and a non-ASCII *source* ends the process with exit 9 — `copyDir`
+  walks the tree itself; a test scans `src/server` for it); never `bash` from the PATH in tests (on Windows
+  that is WSL's `bash.exe` — use Git Bash found via `git --exec-path`).
 
-* **Transport**: the TCP listener is always on. Instead of the unix socket, the server listens on a named pipe
-  `\\.\pipe\vibegraph-<sha1(root)[0:12]>` (recorded as `socket` in instance.json) for Node-based consumers.
-  The python client uses TCP on Windows, because CPython's AF_UNIX support there is unreliable.
-* **Launchers**: `tools/cmd/vibegraph-client.cmd` / `vibegraph-mcp.cmd` wrappers (`py -3`, falling back to
-  `python`), plus `bin/vibegraph.cmd`. AGENTS.md documents invocation for both Git Bash (what Claude Code uses on
-  Windows) and cmd/PowerShell.
-* **Filesystem**: retry atomic renames on EPERM/EBUSY/EACCES (antivirus/indexers); chmod is a no-op; path
-  traversal checks are case-insensitive on win32; the project template adds `.gitattributes`
-  (`* text=auto eol=lf`).
-* **Process**: handle Ctrl+C (SIGINT/SIGBREAK); `vibegraph stop` uses `POST /api/shutdown`; liveness via
-  `process.kill(pid, 0)` plus an HTTP ping; the browser is opened with `cmd /c start "" <url>`.
-* **Compile process**: commands in process/compile.md must work in Git Bash and must not need `tee`/`diff`
-  (provide node one-liners or client helpers where needed).
-* **Terminal** (§11, built later in M5, which must meet these rules): the PTY backend uses ConPTY; the
-  default shell is Git Bash when present, else PowerShell; the launcher finds `claude.cmd` / `codex.cmd` via `where`.
-* **Verification**: the vitest node suite, the python tests and a Playwright smoke test are run on real Windows
-  through WSL interop (Windows Node/Git/Python), in a Windows-side checkout with its own `npm install`.
+**Transport.** The TCP listener is always on (browser, tests, and the python client on Windows). The agent
+socket is a unix socket on POSIX and the named pipe `\\.\pipe\vibegraph-<sha1(rootKey)[0:12]>` on Windows
+(`rootKey` = the root lower-cased; details, access rules and the TCP-only fallback in §5.2), recorded as
+`socket` in instance.json and printed on the third startup line. The python client never uses it on Windows
+(CPython's AF_UNIX support there is unreliable): it talks TCP to instance.json's `url` (`127.0.0.1` by
+default) and skips a named-pipe `socket` (§6.1).
+Every `ProjectInfo` carries `platform` (the server's `process.platform`), so the UI writes commands for
+the server's OS (§7.5). Ports: on Windows an answering port counts as busy (Windows would let vibegraph
+shadow another program's wildcard listener) and excluded port ranges are skipped or explained (§5.1).
+Static files are served under their one real name (8.3 short names, streams, trailing dots, device names,
+junctions → 404; §5.3).
+
+**Launchers.**
+
+* `bin/vibegraph.cmd` (CRLF): `node "%~dp0vibegraph.js" %*` for cmd.exe / PowerShell, exit code passed
+  through, a hint when `node` is missing (§5.1). wip builds ship it (`scripts/make-wip.mjs`; the wip README
+  has cmd.exe and PowerShell lines).
+* `tools/cmd/vibegraph-client` is a **sh / python polyglot**: `#!/bin/sh`, then a `"""":` line (a no-op
+  for sh, the start of a string for python). Its sh part runs the same file with the first interpreter that
+  answers a `-S -c` probe printing a marker — `$VIBEGRAPH_PYTHON` when set (an error if it fails), else
+  `python3`, `python`, `py -3` — so the Microsoft Store stubs, python 2 and impostors are skipped (~20 ms
+  per call on Linux). For a Windows python (Git Bash) it converts `$0`, `--root` / `--root=`, `--file` /
+  `--file=` and `$VIBEGRAPH_ROOT` with `cygpath -w` and exports `MSYS_NO_PATHCONV=1` /
+  `MSYS2_ARG_CONV_EXCL=*`: Git Bash would otherwise rewrite every `/`-leading argument (a message
+  `"/preview/latest …"` became `C:/Program Files/Git/preview/latest …`). No working python → exit 127 with
+  JSON `{error, hint}` on stderr. The file name and every documented command are unchanged.
+* `tools/cmd/vibegraph-client.cmd` (CRLF) does the same for cmd.exe / PowerShell: `%VIBEGRAPH_PYTHON%`, then
+  `py -3`, `python`, `python3`, each probed with `call` (so a `.bat` shim returns), exit codes passed
+  through, 127 when none works. cmd.exe still asks “Terminate batch job (Y/N)?” after Ctrl+C in a batch
+  file (inherent to `.cmd` wrappers, npm's too); the client itself has exited 130.
+* **Claude Code on Windows** has a Bash tool (Git Bash; needs Git for Windows) and a PowerShell tool (on by
+  default for claude.ai / Console accounts and then the primary shell). The procedures are POSIX shell
+  commands, so the seeded AGENTS.md §11 and compile.md tell the agent to run everything with the **Bash
+  tool** — unchanged commands, same timeouts — and to ask the user for Git for Windows when there is none.
+  PowerShell resolves `tools/cmd/vibegraph-client` to the `.cmd`, so `.claude/settings.json` pre-approves
+  the client (and only the client) as `PowerShell(…)` rules too (§2.1). Measured cost of one client call
+  through Git Bash on Windows: 0.6–1 s (the MSYS spawn plus the probe; `VIBEGRAPH_PYTHON` saves ~0.4 s).
+* `vibegraph-mcp.cmd` comes with M6.
+
+**Commands for the user's shell** (`src/shared/shellCommands.ts`, pure, shared by the server and the UI):
+POSIX `cd '<root>' && claude`; Windows cmd.exe `cd /d "<root>" && claude` (`%` outside the quotes as
+`"^%"`; `pushd` for `\\server\share`), PowerShell `Set-Location -LiteralPath '<root>'; claude` (every
+kind of single quote doubled, including ‘ ’ ‚ ‛), Git Bash `cd '/c/…' && claude`. The startup line (§5.1)
+and the “no agent” compile warning (§5.6) use them for the shell vibegraph was started from, the connect
+card (§7.5) for the shell the user picks;
+`vibegraph init`'s `Start it with:` line quotes the root the same way. Commands for the **agent** keep
+POSIX quoting everywhere (it runs Git Bash). A real-shell test runs the generated commands through sh and
+bash on Linux and through cmd.exe, Windows PowerShell 5.1 and Git Bash on Windows with ten hostile folder
+names (`&`, `%USERNAME%`, `'`, typographic quotes, `$`, backticks, `[ ]`, `^`, unicode, spaces): each lands
+in exactly that folder.
+
+**Process.** Ctrl+C (SIGINT), Ctrl+Break (SIGBREAK) and closing the console window (SIGHUP) stop the
+server gracefully; Windows has no SIGTERM and no graceful signal from one program to another, so
+`vibegraph stop`, `scripts/dev.mjs` and the test harnesses use `POST /api/shutdown` (dev.mjs forces
+`taskkill /T /F` after 4 s and never gives Vite a piped stdin — on Windows a second process opening a pipe
+another process reads hangs at startup). Liveness of a recorded instance = `process.kill(pid, 0)` plus the
+local HTTP probe (§5.2). The browser is opened with `cmd /c start "" <url>` (`%` → `%^`, §5.1).
+
+**Filesystem** (`src/server/fsutil.ts`, `paths.ts`, `store.ts`).
+
+* Another program may hold a file for a moment (antivirus, the search indexer, an editor, a sync client, a
+  reader): on Windows a rename, mkdir or unlink the server makes in the project is retried on EPERM / EBUSY /
+  EACCES, waiting 10, 20, 40, 80, 160, then 250 ms × 10 (≈ 2.8 s; `transientRetryDelay`, a pure policy).
+  A rename onto an existing folder is never retried. Still held afterwards → 409 “another program is
+  holding the file” with a hint (§5.4). On POSIX these codes are real permission errors (500 with a hint).
+* Trees are removed by retrying the whole removal (`rmrf`: ENOTEMPTY / EBUSY everywhere, on Windows also
+  EPERM / EACCES, ≈ 2.8 s), never with Node's per-entry `maxRetries`: measured on Windows, a folder held
+  three levels down cost 6 ms / 0.4 s / 2.2 s / 6.9 s for 0–3 retries and effectively forever for 10 —
+  it would have hung the startup clean-up of compile folders.
+* `chmod` is a no-op on Windows (templates, atomicWrite, copyDir keep modes on POSIX only); the launchers
+  are committed as 100755 anyway (§2.1). A file with the **read-only attribute** is replaced by a save the
+  way POSIX replaces a 0444 file in a writable folder: the attribute is cleared for the rename and set
+  again, so the file stays read-only for other programs.
+* Containment checks (`isInside`, `safeJoin`, asset routes, compile folders, seed-copy link rebasing) are
+  case-insensitive on Windows and understand both separators, drive letters in any case, UNC paths and the
+  `\\?\` / `\\.\` prefixes (`\\?\UNC\server\share` = `\\server\share`). Project-relative paths are
+  `/`-separated and never contain `:` (a drive or an alternate data stream) or `\`, on every platform; on
+  Windows a segment ending in a dot or a space is refused too (Windows drops it, so it names another file).
+* Graph and node type files are found by their **exact spelling** (on a case-insensitive disk `Main` would
+  otherwise find `main.yml`, and deleting `Main` deleted `main` — seen on real Windows); names Windows
+  cannot store are refused when created (§3.2).
+* **The project root is canonical** (`canonicalRoot`): symlinks resolved; on Windows the on-disk case of
+  every folder and an upper-case drive letter (`c:\users\me\my synth` → `C:\Users\Me\My Synth`,
+  `realpathSync.native`), `\\?\` dropped. A subst drive or a mapped network drive keeps its letter
+  (`Q:\My Synth`, never the folder or `\\server\share` path it resolves to — cmd.exe cannot `cd` to a UNC
+  path), with the on-disk case below it; a file system without a native realpath falls back to the JS one.
+  ProjectInfo.root, instance.json `root`, the registry and the printed lines use this spelling; comparisons
+  of roots are case-insensitive on Windows (§5.2).
+* Long paths: Node's fs uses `\\?\` internally and git runs with `core.longpaths=true`, so a project with
+  paths over 260 characters saves and commits (tested). A project **root** that long may still fail as
+  git's working directory on a machine with `LongPathsEnabled=0` (not verified: the test machine has 1).
+* Seeded compile folders (§5.6) without the symlink privilege (Windows without Developer Mode, not
+  elevated: `symlink` → EPERM): a link to a file is copied as the file, a link to a folder becomes a
+  junction (no privilege needed), a dangling link is skipped — each reported in `unlinked`.
+
+**Git and line endings.** Every git call passes `-c core.safecrlf=false -c core.longpaths=true -c
+core.quotepath=false` (§5.5); `git.exe` in a folder with spaces works (execFile, never a shell). The
+project template's **`.gitattributes`** keeps every text file LF in the repository *and* the working tree
+whatever `core.autocrlf` says: `* text=auto eol=lf`; `*.[cC][mM][dD]` / `*.[bB][aA][tT]` `text eol=crlf`
+(cmd.exe needs CRLF; letter-case-proof patterns, since git matches them case-sensitively on Linux / macOS
+but not on Windows); `assets/**` binary (except `assets/README.md`), `agents/compiles/*/input/assets/**` and
+`agents/compiles/*/app/public/assets/**` binary (attachments are content-addressed: a converted byte would
+no longer match the name); binary image / audio / video / font / archive / pdf / glb / wasm types. The M2
+case-only rename handling under `core.ignorecase` runs for real on NTFS. Global `autocrlf=true|input` ×
+`safecrlf=true|warn` with a CRLF editor file: HEAD holds LF and the status is clean (tested in a seeded and
+a pre-M4 project).
+
+**Watching.** Drive paths use native events (chokidar → `fs.watch` → ReadDirectoryChangesW). A project on
+a UNC path is polled — a network share, also through a mapped drive letter (`unc`), or WSL
+(`\\wsl$\…`, `\\wsl.localhost\…`: `wsl`); only drive paths are resolved (resolving a UNC path on an
+unreachable host blocked for 40 s). `--poll` / `--no-poll` / `VIBEGRAPH_POLL` still force it (§5.5).
+Fixed on the way: an own delete whose event arrived while the server re-created the file was reported as
+an external `unlink`.
+
+**UI.** Commands for the server's shell with a remembered PowerShell / Command Prompt / Git Bash choice
+(§7.5, §7.8); “Copy folder path” with backslashes on a Windows server; names Windows cannot store refused
+in every dialog (§7.2); keyboard labels stay Ctrl.
+
+**Compile process.** The documented commands run verbatim in Git Bash (Claude Code's Bash tool) with
+Windows Node; nothing needs `tee` / `diff` to be avoided — Git for Windows ships them (§8).
+
+**Repository.** The repo's own `.gitattributes` (`* text=auto eol=lf`, CRLF for `*.[cC][mM][dD]` /
+`*.[bB][aA][tT]`, binary media, `templates/project/assets/**` binary) keeps a Windows clone with
+`core.autocrlf=true` byte-identical, so the byte-exact template and seed tests hold there. Line endings,
+names and lengths are enforced by `scripts/repo-hygiene.test.ts` (node project) over every tracked or new,
+not-ignored file: no two paths equal ignoring case (NFC, case-folded; also a file next to a folder); no
+two modules equal ignoring case and extension (`NodeReference.tsx` next to `nodeReference.ts` broke `tsc`
+and Vite on Windows; a folder module `Foo/index.ts` next to `foo.ts` too; a `.d.ts` next to its `.js` is
+fine); no `< > : " | ? * \` or control characters, no segment ending in a dot or space, no device names
+(`CON` … `LPT9`, `CONIN$`, `CONOUT$`, also with an extension); paths under 200 characters; line endings as
+`.gitattributes` says (LF for text, CRLF throughout for batch files, NUL-byte files marked binary). Test
+fixtures build Windows-illegal names at runtime instead of committing them.
+
+**Terminal** (§11, built in M5, which must meet these rules): the PTY backend uses ConPTY; the default
+shell is Git Bash when present, else PowerShell; the launcher finds `claude.cmd` / `codex.cmd` via `where`.
+
+**Verification.** Every suite runs on real Windows from WSL through Windows interop:
+
+```bash
+node scripts/win-test.mjs --key <k> -- <command…>                  # cmd.exe, Windows Node
+node scripts/win-test.mjs --key <k> --shell bash -- '<command>'    # Git Bash
+node scripts/win-test.mjs --key <k> --playwright -- npx playwright test --workers=2 --reporter=line --output test-results-<k>
+```
+
+`scripts/win-test.mjs` rsyncs the working tree (tracked + untracked, honouring .gitignore; never `.git`,
+`wip/`, `node_modules`) into `%USERPROFILE%\vibegraph-win-<k>` — one checkout per key, so parallel runs
+never clash — runs `npm ci` with Windows Node when `package-lock.json` changed (and installs Chromium for
+Windows Playwright once with `--playwright`), then runs the command from a script file (WSL interop
+re-quotes arguments in a way cmd.exe does not understand) and exits with its exit code (`--no-sync` reuses
+the checkout). The checkout has no `.git`; tests that need one make their own. `npm run test:py` runs the
+python suite on either OS (`scripts/test-py.mjs`). The opt-in `VIBEGRAPH_TEST_NPM_INSTALL=1 npx vitest run
+templates/toolchain-install.test.ts` installs the agent toolchain from the registry and builds an app with
+the documented commands (verified on Windows).
+
+M4 results (fresh runs at the end of the milestone; the test machine: Windows 11 (build 26200) with Node 22.20,
+Git for Windows 2.44, Python 3.11, Windows PowerShell 5.1 and PowerShell 7):
+
+| suite | Linux | Windows |
+|---|---|---|
+| `npm run typecheck` (repo + templates) | clean | clean |
+| vitest (node + ui projects) | 6814 passed, 24 skipped (219 files) | 6836 passed, 13 skipped (219 files) |
+| python client tests (`npm run test:py`) | 321 run, 15 skipped (Windows-only) | 321 run, 20 skipped (POSIX-only) |
+| Playwright (whole suite, 33 spec files) | 197 passed (`--workers=3`, 5.1 min) | 196 passed, 1 skipped (Linux-only sound-server check; `--workers=2`, 16.5 min; an earlier full run of the same day) |
+
+Every skip names its reason and has a counterpart on the other platform (e.g. unix-socket tests have TCP
+twins; the stalled-sound-server e2e check is Linux-only — `PULSE_SERVER` does not exist on Windows — and
+the config test pins the flag everywhere). Checked by hand on Windows: a subst drive, a `net use` mapped
+drive and a UNC root (roots keep their drive, mapped and UNC poll, subst does not, init and save commit);
+the client from Git Bash (`-c` and login shell), cmd.exe (also after `chcp 1252`), Windows PowerShell 5.1
+and PowerShell 7 in a folder named `vg test ✨ …`; a real console Ctrl+C ends a `wait` with 130 in ~0.1 s
+through the `.cmd` and through python directly; no processes or temp folders are left after the suites.
+
+Not verified (CHANGELOG known gaps): macOS; Windows 10 (nothing used is specific to 11, but only 11 was run); a live Claude Code session on Windows (the permission rules
+were checked by reasoning and by running the documented commands in both shells); the real Microsoft
+Store stub (this machine's `python3` is a working Store Python; stubs exiting 9009 are simulated); a second
+local Windows user against the pipe (its access rules are read from a live pipe instead); a network share
+owned by another user (git may refuse it as “dubious ownership” — add it to `safe.directory`); a machine
+with `LongPathsEnabled=0`; an interactive Git Bash (mintty) Ctrl+C.
 
 ## 11. Integrated terminal & agent launcher (planned — milestone M5, after attachments and Windows)
 
@@ -1976,7 +2348,7 @@ panel, §7.7; M5 decides the new binding for both):
 * PTY backend (decided during M5, with a written rationale): the server bundle must stay self-contained
   (§5.1), and `node-pty` is a native module. Candidates are (a) `node-pty` as an optional dependency, loaded
   lazily and shipped with wip builds; and (b) a stdlib python `pty` helper on Linux/macOS, with `node-pty` /
-  ConPTY on Windows (built in M5; Windows support lands in M4, before the terminal). When no backend is available, the panel explains why and falls back to the
+  ConPTY on Windows (built in M5 on top of the Windows support of M4, §10). When no backend is available, the panel explains why and falls back to the
   manual instructions.
 
 **Security** (a terminal is arbitrary code execution by design):
@@ -2170,7 +2542,9 @@ template (`process/compile.md`, `vg-runtime.ts` 2.1.0). The deviations from the 
     `assets/`, so a save during an upload never commits a half-written file) while being hashed, then
     renamed into place under a per-project lock (concurrent uploads of the same bytes make one file; short
     writes are completed). Over the limit → 413 (checked by `Content-Length` before reading and again while
-    streaming; the rest of the body is drained for at most 10 s with `Connection: close`); a name missing,
+    streaming; the rest of the body is drained for at most 10 s with `Connection: close`, and *(M4)* the
+    413 is sent only once it was drained — a connection closed with unread data is reset, reliably on
+    Windows, and the client would see a reset instead of the 413); a name missing,
     blank or repeated → 400, longer than 1024 characters → 400 "too long"; a full disk (`ENOSPC` /
     `EDQUOT` / `EFBIG`, also while creating the temp file) → 507 with a hint; a client that disconnects
     leaves nothing behind. Temp files of servers that no longer run (dead pid) are removed at start.

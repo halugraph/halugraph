@@ -5,6 +5,8 @@
  * connect the agent → compile → watch it build → done.
  */
 import { shellQuote } from '../components/CopyButton';
+import { SHELL_INFO, WINDOWS_SHELLS, cdCommand, osFamilyOf, startAgentCommand, type TerminalShell } from '../../shared/shellCommands';
+import { browserPlatform, shellFor, useTerminalShellPref } from '../state/terminalShell';
 import type { GraphDoc } from '../../shared/types';
 import { formatKeybinding, IS_MAC, runCommand } from '../commands/registry';
 import { openShortcuts } from '../help/ShortcutsDialog';
@@ -43,9 +45,14 @@ const docOf = (s: StoreView, ctx: StepContext) => s.graphs[ctx.graph]?.doc;
 /** Quote a path for a shell `cd` (the one helper of components/CopyButton.tsx; re-exported). */
 export { shellQuote };
 
-/** The command that starts the agent in the project folder. */
-export function agentCommand(root: string | undefined): string {
-  return root ? `cd ${shellQuote(root)} && claude` : 'claude';
+/** The command that starts the agent in the project folder, for `shell` (default POSIX). */
+export function agentCommand(root: string | undefined, shell: TerminalShell = 'posix'): string {
+  return startAgentCommand(shell, root);
+}
+
+/** The shell the tutorial writes commands for: the server's OS family + the remembered Windows choice. */
+function tutorialShell(s: Pick<StoreView, 'server'>): TerminalShell {
+  return shellFor(osFamilyOf(s.server?.project, browserPlatform()), useTerminalShellPref.getState().windows);
 }
 
 async function copy(text: string, what: string): Promise<void> {
@@ -290,20 +297,36 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
     id: 'agent',
     title: 'Connect the agent',
     target: 'agent',
-    body: (s) =>
-      'The compiler is **Claude Code**, running in your project folder. In a terminal:\n\n' +
-      '```\n' +
-      `${s.server?.project.root ? `cd ${shellQuote(s.server.project.root)}\n` : ''}claude\n` +
-      '```\n\n' +
-      `then tell it: *${AGENT_PROMPT}*\n\n` +
-      'This step goes on by itself once the agent is connected — or press Next and connect it later.',
+    body: (s) => {
+      const shell = tutorialShell(s);
+      const root = s.server?.project.root;
+      return (
+        `The compiler is **Claude Code**, running in your project folder. In ${shell === 'posix' ? 'a terminal' : `**${SHELL_INFO[shell].name}**`}:\n\n` +
+        '```\n' +
+        `${root ? `${cdCommand(shell, root)}\n` : ''}claude\n` +
+        '```\n\n' +
+        `then tell it: *${AGENT_PROMPT}*\n\n` +
+        'This step goes on by itself once the agent is connected — or press Next and connect it later.'
+      );
+    },
     onEnter: (env) => env.workbench.showPanel('agent'),
     advanceWhen: (s) => !!s.server?.agent.connected,
     allowNext: true,
     doneText: 'The agent is connected.',
     actions: [
-      { id: 'copy-command', label: 'Copy command', run: (env) => copy(agentCommand(env.store.getState().server?.project.root), 'Command') },
+      { id: 'copy-command', label: 'Copy command', run: (env) => copy(agentCommand(env.store.getState().server?.project.root, tutorialShell(env.store.getState())), 'Command') },
       { id: 'copy-prompt', label: 'Copy prompt', run: () => copy(AGENT_PROMPT, 'Prompt') },
+      // Windows: the other shells, one click away (the choice is shared with the Agent connect card)
+      ...WINDOWS_SHELLS.map((w) => ({
+        id: `shell-${w}`,
+        label: `Use ${SHELL_INFO[w].name}`,
+        variant: 'link' as const,
+        visible: (s: StoreView) => {
+          const current = tutorialShell(s);
+          return current !== 'posix' && current !== w;
+        },
+        run: () => useTerminalShellPref.getState().setShell(w),
+      })),
     ],
   },
   {

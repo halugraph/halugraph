@@ -26,6 +26,7 @@ right on your nodes.
 | if you want to… | read |
 |---|---|
 | install vibegraph and build your first app | [Getting started](getting-started.md) |
+| run it on Windows (PowerShell, Command Prompt or Git Bash) | [Getting started › Windows](getting-started.md#windows) |
 | understand graphs, nodes, ports and actions | [Concepts](concepts.md) |
 | find your way around the window | [The editor](editor.md) |
 | show the agent a sketch or a screenshot, or put a sound or a picture into your app | [Attachments](attachments.md) |

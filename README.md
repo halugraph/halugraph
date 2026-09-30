@@ -19,10 +19,11 @@ agent replaces the compiler.
                                         │ git commit on save   │ agents/compiles/<ts>/…
 ```
 
-> **Status:** early development. Milestones M1 (headless core), M2 (the web UI) and M3 (node attachments:
-> sketches, screenshots, sounds, files) are done: you can patch, sketch, attach, save, compile and preview
-> entirely in the browser. Next: Windows (M4), an integrated terminal with an agent launcher — Claude Code or
-> Codex — (M5) and an MCP transport (M6) — see [`PROCESS.md`](PROCESS.md) and [`CHANGELOG.md`](CHANGELOG.md).
+> **Status:** early development. Milestones M1 (headless core), M2 (the web UI), M3 (node attachments:
+> sketches, screenshots, sounds, files) and M4 (Windows support) are done: you can patch, sketch, attach,
+> save, compile and preview entirely in the browser, on Linux or Windows. Next: an integrated terminal with
+> an agent launcher — Claude Code or Codex — (M5) and an MCP transport (M6) — see [`PROCESS.md`](PROCESS.md)
+> and [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What you can do
 
@@ -65,6 +66,35 @@ cd ~/art/my-first-app && claude
 press **Ctrl+S** to save (every save is a git commit) and **F5** to compile the main graph. The build
 appears in the Preview panel and at `http://127.0.0.1:4748/preview/latest/`.
 
+### On Windows
+
+You need **Node.js 22** or newer, **Git for Windows** (it brings Git Bash — Claude Code runs its commands
+there, so install it even if you use PowerShell) and **Python 3.8** or newer from python.org (tick *Add
+python.exe to PATH*; the `python3` that opens the Microsoft Store is not needed — vibegraph's agent client
+finds a working python by itself, or set `VIBEGRAPH_PYTHON`). In Command Prompt:
+
+```bat
+npm install && npm run build
+bin\vibegraph.cmd "%USERPROFILE%\art\my-first-app"
+```
+
+or in PowerShell (`npm.cmd`, because Windows' default setting refuses PowerShell's `npm` script with
+*running scripts is disabled*):
+
+```powershell
+npm.cmd install; npm.cmd run build
+.\bin\vibegraph.cmd "$env:USERPROFILE\art\my-first-app"
+```
+
+(`node bin/vibegraph.js <folder>` works in every shell, Git Bash included.) vibegraph then prints the
+command that starts the agent in *your* shell, for example `Start your agent (PowerShell):  Set-Location
+-LiteralPath 'C:\Users\you\art\my-first-app'; claude`, and the Agent panel offers the same for
+PowerShell, Command Prompt and Git Bash. Start `claude` there and say *Read AGENTS.md and strictly follow
+it.* Claude Code uses Git Bash (its Bash tool) for vibegraph's procedures; the project's `AGENTS.md` tells
+it so. Ctrl+C (or closing the window) stops vibegraph cleanly. Details: [getting started](docs/user/getting-started.md),
+[troubleshooting](docs/user/troubleshooting.md), and [spec §10](docs/spec.md#10-platform-support) for the
+exact behaviour.
+
 New here? The UI offers a 3-minute interactive tutorial on first launch (Help → Tutorial); it patches a
 scratch graph and leaves your own graphs alone. The user guide starts at
 [`docs/user/index.md`](docs/user/index.md).
@@ -88,12 +118,13 @@ nodes/         node type definitions (YAML), seeded with a standard library of 7
 assets/        files attached to nodes (sketches, screenshots, sounds …), content-addressed and immutable
 agents/        the agent's notes, memory, compiles and builds
 process/       compile.md & friends — the procedures the agent follows
-tools/         cmd/vibegraph-client (python3) + doc/vibegraph-client.md
+tools/         cmd/vibegraph-client (python ≥ 3.8; + a .cmd for cmd.exe / PowerShell) + doc/vibegraph-client.md
 util/          runtime files (unix socket, instance info)
 AGENTS.md      the agent's operating manual   (CLAUDE.md points Claude Code at it)
 README.md      what the project is, for people opening the folder
 .claude/       pre-approved permissions for the agent
 .gitignore     keeps node_modules, builds and runtime files out of git
+.gitattributes keeps text files LF (also on Windows) and attachments binary
 ```
 
 The folder becomes a git repository with an initial commit. Inside an existing repository vibegraph
@@ -122,7 +153,7 @@ never creates a nested one: saves are committed to that repository, limited to t
 
 ```bash
 npm test            # all vitest tests (node + ui projects, parallel)
-npm run test:py     # python client tests (client/tests)
+npm run test:py     # python client tests (client/tests; finds a working python, also on Windows)
 npm run test:e2e    # Playwright end-to-end (builds the UI itself)
 npm run typecheck   # tsc for the repo and for templates/
 npm run test:all    # all of the above + build
@@ -131,6 +162,10 @@ npm run dev         # server from source + Vite dev server (project: .dev-projec
 
 Running Playwright next to someone else's run in the same checkout? Give each run its own output folder:
 `npx playwright test --output <dir>` (or `PW_OUTPUT_DIR=<dir>`).
+
+Working in WSL? Run any command on real Windows (a Windows-side checkout, Windows Node / Git / Python):
+`node scripts/win-test.mjs --key <name> -- npx vitest run src/server` (`--shell bash` for Git Bash,
+`--playwright` for e2e; see [`AGENTS.md`](AGENTS.md)).
 
 ### Screenshots
 
@@ -145,4 +180,5 @@ node scripts/screenshots.mjs --help
 
 The files land in `/tmp/vg-shots/<theme>-<W>x<H>/<nn>-<scene>.png`, with a list in `index.md`.
 
-Requirements: Node ≥ 22, git, python3 ≥ 3.8 (for the agent client).
+Requirements: Node ≥ 22, git (on Windows: Git for Windows), python ≥ 3.8 (for the agent client). Linux and
+Windows are tested; macOS should work but has not been tried yet.

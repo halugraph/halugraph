@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
+import { testSocketPath } from './testSocket';
 import { BODY_LIMIT_BYTES, checkRequest, checkUpgrade, isAllowedHost, isAllowedOrigin, isAssetUpload, isUnixSocketRequest, jsonBody, securityGuard, uploadContentTypeProblem, type SecurityOptions } from './security';
 
 function opts(extra: Partial<SecurityOptions> = {}): SecurityOptions {
@@ -233,10 +234,10 @@ describe('securityGuard + jsonBody over TCP', () => {
   });
 });
 
-describe('over a unix socket', () => {
+describe('over the agent socket (unix socket; Windows: named pipe)', () => {
   it('skips the Host check but still enforces content type and Origin', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-sec-'));
-    const sock = path.join(dir, 's.sock');
+    const sock = testSocketPath(dir, 's.sock');
     const server = http.createServer(makeApp(opts()));
     await new Promise<void>((r) => server.listen(sock, r));
     const call = (method: string, headers: Record<string, string>) =>
@@ -261,7 +262,7 @@ describe('over a unix socket', () => {
 
   it('isUnixSocketRequest tells the transports apart — also once the connection is gone (fail closed)', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-sec-'));
-    const sock = path.join(dir, 's.sock');
+    const sock = testSocketPath(dir, 's.sock');
     const seen: { live: boolean; destroyed: boolean }[] = [];
     const handler = (req: http.IncomingMessage, res: http.ServerResponse) => {
       const live = isUnixSocketRequest(req);
@@ -273,6 +274,7 @@ describe('over a unix socket', () => {
     const unix = http.createServer(handler);
     await new Promise<void>((r) => tcp.listen(0, '127.0.0.1', r));
     await new Promise<void>((r) => unix.listen(sock, r));
+    expect(unix.address()).toBe(sock); // a path on both platforms (the Windows pipe name included)
     const hit = (o: http.RequestOptions) =>
       new Promise<void>((resolve) => {
         const req = http.request(o, () => resolve());

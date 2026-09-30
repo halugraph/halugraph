@@ -431,6 +431,9 @@ describe('names', () => {
     expect(graphNameProblem('other', 'main')).toMatch(/already exists/);
     expect(graphNameProblem('a/../b', 'main')).toMatch(/not a valid/);
     expect(graphNameProblem('new/one', 'main')).toBeNull();
+    // Ctrl+G: names Windows cannot store are refused with the shared rule (spec §10)
+    expect(graphNameProblem('parts/con', 'main')).toMatch(/“con” is a reserved device name on Windows — pick another name/);
+    expect(graphNameProblem('parts.', 'main')).toMatch(/ends with a dot, which Windows drops/);
   });
 
   it('refuses names that differ only in letter case from a graph or folder (they collide on macOS / Windows)', () => {
@@ -455,6 +458,8 @@ describe('dialogs', () => {
     const p = extractSelectionToSubgraph('main');
     await answer('Extract', 'other'); // exists → asked again
     expect(useUi.getState().localDialogs[0].markdown).toMatch(/already exists/);
+    await answer('Extract', 'parts/aux'); // a Windows device name → asked again, saying why
+    expect(useUi.getState().localDialogs[0].markdown).toMatch(/“aux” is a reserved device name on Windows/);
     await answer('Extract', 'parts/sliders.yml');
     const name = await p;
     expect(name).toBe('parts/sliders');

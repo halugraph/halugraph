@@ -22,6 +22,7 @@ import type { CompileManager } from './compiles';
 import { escapeHtml, htmlPage } from './html';
 import { BUILDS_DIR, LATEST_BUILD } from './paths';
 import { checkRequest, type SecurityOptions } from './security';
+import { isCanonicalRequest } from './staticGuard';
 import { compareCompileIds, isCompileId } from './timestamp';
 
 /** Response header naming the build that was served (`<compile id>` or `latest`). */
@@ -102,7 +103,8 @@ function buildHandler(ctx: PreviewContext): RequestHandler {
         r.setHeader(PREVIEW_BUILD_HEADER, found.build);
       },
     });
-    serve(req, res, () => notFound(ctx, res, id, req.path));
+    // one name per file (Windows 8.3 short names, streams …): an alias of a hidden file is not served
+    void isCanonicalRequest(found.dir, req.path).then((ok) => (ok ? serve(req, res, () => notFound(ctx, res, id, req.path)) : notFound(ctx, res, id, req.path)));
   };
 }
 

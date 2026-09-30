@@ -18,6 +18,16 @@ describe('newNameProblem (app store)', () => {
     expect(newNameProblem('graph', 'fresh')).toBeNull();
   });
 
+  it('refuses names Windows cannot store (device names, a trailing dot) for graphs and node types alike', () => {
+    useStore.setState({ graphs: {}, nodeTypes: {}, pendingDeletes: { graphs: [], nodes: [] } });
+    expect(newNameProblem('graph', 'con')).toMatch(/^“con” is a reserved device name on Windows — pick another name/);
+    expect(newNameProblem('graph', 'synth/Aux.v2')).toMatch(/“Aux\.v2” is a reserved device name on Windows/);
+    expect(newNameProblem('graph', 'drums.')).toMatch(/ends with a dot, which Windows drops/);
+    expect(newNameProblem('node', 'ui/nul')).toMatch(/“nul” is a reserved device name on Windows/);
+    expect(newNameProblem('node', 'lpt0')).toMatch(/reserved device name on Windows/);
+    expect(newNameProblem('graph', 'console')).toBeNull();
+  });
+
   it('node types are checked against node types only', () => {
     useStore.setState({ graphs: {}, nodeTypes: {}, pendingDeletes: { graphs: [], nodes: [] } });
     useStore.getState().createGraph('fx/reverb', makeGraph());

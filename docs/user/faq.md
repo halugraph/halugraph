@@ -101,8 +101,21 @@ file reads almost like a description of the patch.
 
 ## Does it work on Windows?
 
-Not yet natively — Windows support is planned. Use WSL (Windows Subsystem for Linux) meanwhile: run
-vibegraph and Claude Code inside WSL and open the printed URL in your Windows browser.
+Yes — natively on Windows 10 and 11, from PowerShell, Command Prompt or Git Bash. You need Git for
+Windows (Claude Code runs its commands in its Git Bash) and Python; the Agent panel writes the commands
+for the shell you pick. See [Getting started › Windows](getting-started.md#windows) and the
+[Windows troubleshooting](troubleshooting.md#windows).
+
+WSL works too: run vibegraph *and* Claude Code inside WSL and open the printed URL in your Windows
+browser. Just keep both on the same side.
+
+## Can I move a project between Windows, macOS and Linux?
+
+Yes — through git (clone, push, pull) or by copying the folder. Projects are made to be portable:
+line endings stay the same on every system (the project's `.gitattributes`), and vibegraph refuses
+names that one of them cannot store — names differing only in letter case, and names Windows reserves
+such as `con` or `aux` ([more](troubleshooting.md#names-windows-refuses)). Don't sync a project with
+OneDrive or Dropbox between computers; use git.
 
 ## Can I use a different agent than Claude Code?
 

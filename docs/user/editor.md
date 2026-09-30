@@ -65,6 +65,9 @@ and highlights it.
 * Names are not case-sensitive: `Synth` next to `synth` is refused, and so is a rename that only
   changes the letter case (`Main` → `main`) — on macOS and Windows both would be the same file. Rename
   it to something else first (`main-2`), save, then to the name you want.
+* Names Windows cannot store are refused on every computer, so the project opens everywhere: `con`,
+  `prn`, `aux`, `nul`, `com0`–`com9`, `lpt0`–`lpt9` (also with an extension, like `aux.v2`) and names
+  ending with a dot ([more](troubleshooting.md#names-windows-refuses)).
 * Renaming, moving or deleting takes effect in the files when you save. Renaming a graph updates every
   subgraph node that uses it; renaming a node type updates every node of that type.
 
@@ -213,8 +216,9 @@ The agent's side of the conversation:
   **context chip** naming the graph and the selected nodes the message is about (click it to leave
   them out).
 
-When no agent is connected, the panel shows how to start one, with copy buttons. See
-[The AI agent](agent.md).
+When no agent is connected, the panel shows how to start one, with copy buttons — when vibegraph
+runs on Windows, with buttons to pick the shell (**PowerShell**, **cmd**, **Git Bash**; remembered in this
+browser). See [The AI agent](agent.md).
 
 ## Preview
 

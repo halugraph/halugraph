@@ -1,13 +1,18 @@
 /**
  * Node preload (`node --import <this file> …`) for every server the e2e harness launches
- * (`launchServer` in project.ts). It makes sure a server never outlives the process that started it.
+ * (`launchServer` in project.ts) and every process a test spawns (`spawnNodeWatched`,
+ * src/server/testSpawn.ts). It makes sure a server never outlives the process that started it.
  *
  * The harness gives the server a stdin pipe it never writes to. That pipe ends only when the harness
  * process is gone, and the OS closes it even when that process was SIGKILLed (a tool or CI timeout kills
- * a Playwright worker, so no fixture teardown runs). The server then stops gracefully, with the same
- * SIGTERM that `dispose()` sends, and is forced to exit after 10 s. A server that is still starting
- * (no SIGTERM handler yet) exits at once. If `VIBEGRAPH_E2E_ORPHAN_RM` names a folder (startProject's
- * temp world), that folder is removed on the way out.
+ * a Playwright worker, so no fixture teardown runs) — on Windows too (TerminateProcess closes its
+ * handles). The server then stops gracefully: its own stop handler runs, exactly as for the signal a
+ * teardown would send (SIGTERM on POSIX; the CLI's SIGINT / SIGBREAK handler on Windows, where no
+ * process can signal another one gracefully — so the handler is called in-process, not through
+ * `process.kill`, which would terminate the process there). Forced after 10 s. A server that is still
+ * starting (no stop handler yet) exits at once. If `VIBEGRAPH_E2E_ORPHAN_RM` names a folder
+ * (startProject's temp world), that folder is removed on the way out (with retries: Windows keeps
+ * handles of just-closed files for a moment).
  *
  * Plain JavaScript without imports of the repo: it runs before tsx in the server process.
  */
@@ -17,21 +22,41 @@ const orphanRm = process.env.VIBEGRAPH_E2E_ORPHAN_RM;
 delete process.env.VIBEGRAPH_E2E_ORPHAN_RM; // not for git or anything else the server spawns
 let orphaned = false;
 
+/** Stop handlers in order of preference (SIGTERM: POSIX servers; SIGINT / SIGBREAK: Windows servers). */
+const STOP_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGBREAK', 'SIGHUP'];
+
 function onParentGone() {
   if (orphaned) return;
   orphaned = true;
   // nobody reads our output any more: a write must not crash the graceful stop with EPIPE
   process.stdout.on('error', () => {});
   process.stderr.on('error', () => {});
-  // still starting (the CLI installs its SIGTERM handler once listening): a SIGTERM would kill us without
-  // 'exit' handlers, so exit directly; otherwise the graceful stop, like dispose()
-  if (process.listenerCount('SIGTERM') === 0) process.exit(1);
-  process.kill(process.pid, 'SIGTERM');
+  // still starting (the CLI installs its handlers once listening): exit directly; otherwise run the
+  // graceful stop in-process, like the signal a teardown sends
+  const signal = STOP_SIGNALS.find((s) => process.listenerCount(s) > 0);
+  if (!signal) process.exit(1);
   setTimeout(() => process.exit(1), 10_000).unref();
+  process.emit(signal, signal);
 }
 
 process.on('exit', () => {
-  if (orphaned && orphanRm) rmSync(orphanRm, { recursive: true, force: true });
+  if (!orphaned || !orphanRm) return;
+  try {
+    // retried as a whole for at most 10 s (testSpawn.ts removeTree: fs.rm's own maxRetries are per entry)
+    const deadline = Date.now() + 10_000;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        rmSync(orphanRm, { recursive: true, force: true });
+        break;
+      } catch (err) {
+        const wait = Math.min(25 * 2 ** attempt, 500);
+        if (!['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY', 'EMFILE', 'ENFILE'].includes(err?.code) || Date.now() + wait > deadline) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+      }
+    }
+  } catch {
+    // best effort: the runner is gone, nobody could report it
+  }
 });
 
 const stdin = process.stdin;

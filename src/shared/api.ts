@@ -90,7 +90,11 @@ export interface GraphResponse {
 /**
  * PUT /api/graph?name=<name>  (writes the file, no commit). The UI learns about it through a
  * `{type:'files'}` WebSocket message. A new name that differs only in case from an existing graph
- * (`Main` next to `main`) → 409: it would collide on macOS / Windows file systems.
+ * (`Main` next to `main`) → 409: it would collide on macOS / Windows file systems. *(M4)* A new name
+ * Windows cannot store (a reserved device segment such as `con` / `aux.v2`, or a segment ending in a dot —
+ * `nonPortableNameProblem` in names.ts) → 400, on every platform. Names are looked up by their exact
+ * spelling (`Main` never finds `main.yml` on a case-insensitive disk). A file another program still holds
+ * after the Windows retries → 409 "another program is holding the file" (spec §5.4).
  */
 export interface PutGraphRequest {
   graph?: GraphDoc;
@@ -113,7 +117,7 @@ export interface NodeResponse {
   nodeType: NodeTypeDef;
   diagnostics: Diagnostic[];
 }
-/** PUT /api/node?name=<name> (same rules as PUT /api/graph, incl. the case-collision 409). */
+/** PUT /api/node?name=<name> (same rules as PUT /api/graph, incl. the case-collision 409 and the *(M4)* non-portable-name 400). */
 export interface PutNodeRequest {
   nodeType?: NodeTypeDef;
   text?: string;
@@ -142,7 +146,8 @@ export interface AllResponse {
 /**
  * POST /api/save — write everything given, delete what's listed, then `git add -A && git commit`.
  * Deletions happen first, so renaming `Main` → `main` in one save works; creating a name that differs
- * only in case from one that stays → 409.
+ * only in case from one that stays → 409; *(M4)* creating a name Windows cannot store → 400 (nothing is
+ * written in either case).
  */
 export interface SaveRequest {
   message?: string;

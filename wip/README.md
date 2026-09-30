@@ -2,6 +2,7 @@
 
 Newest first. Each folder has a README with what it contains and how to run it.
 
+- [20260930-171008](20260930-171008/README.md) — vibegraph wip build 20260930-171008 — M4 Windows support
 - [20260930-103627](20260930-103627/README.md) — vibegraph wip build 20260930-103627 — M3 node attachments
 - [20260930-001151](20260930-001151/README.md) — vibegraph wip build 20260930-001151 — M2 web UI
 - [20260929-174252](20260929-174252/README.md) — vibegraph wip build 20260929-174252 — M2 preview

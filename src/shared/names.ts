@@ -100,3 +100,21 @@ export function defaultCategory(typeName: string): string {
   if (folder.length === 2) return folder.toUpperCase();
   return words.map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
 }
+
+/** Windows device names: a file or folder named like this (with any extension) cannot be used there. */
+export const WINDOWS_RESERVED_NAMES: readonly string[] = ['con', 'prn', 'aux', 'nul', ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((i) => [`com${i}`, `lpt${i}`])];
+
+/**
+ * Why a graph / node type name (already valid by names.ts) cannot be stored on Windows, or null: a
+ * segment that is a reserved device name — alone or before an extension (`con`, `Aux.v2`, `synth/nul`) —
+ * or that ends in a dot (a folder `a.` is `a` there). vibegraph refuses such names when they are
+ * created, on every platform, so a project stays portable (like names differing only in case).
+ */
+export function nonPortableNameProblem(name: string): string | null {
+  for (const seg of name.split('/')) {
+    const stem = seg.split('.')[0].toLowerCase();
+    if (WINDOWS_RESERVED_NAMES.includes(stem)) return `"${seg}" is a reserved device name on Windows`;
+    if (seg.endsWith('.')) return `"${seg}" ends with a dot, which Windows drops`;
+  }
+  return null;
+}

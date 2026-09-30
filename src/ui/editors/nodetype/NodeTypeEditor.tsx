@@ -40,6 +40,7 @@ import UndoIcon from '@mui/icons-material/Undo';
 import { isValidEntityName, lastSegment, serializeNodeTypeYaml, validateNodeType } from '../../../shared';
 import type { Diagnostic, NodeTypeDef, PortSpec, Side } from '../../../shared/types';
 import { normalizeEntityInput } from '../../commands/builtin';
+import { portableNameProblem } from '../../state/names';
 import { isTextInputTarget } from '../../commands/keybindings';
 import { IS_MAC, matchKeybinding, parseKeybinding } from '../../commands/registry';
 import { LevelIcon } from '../../notifications/LevelIcon';
@@ -132,6 +133,8 @@ function NotFound({ name, ready, pendingDelete }: { name: string; ready: boolean
       return false;
     }
   })();
+  // a graph may name a type Windows cannot store (a hand-edited file): say why instead of offering Create
+  const unportable = valid ? portableNameProblem(name) : null;
   if (!ready) {
     return (
       <Box sx={{ p: 4, color: 'text.secondary' }} role="status">
@@ -154,11 +157,17 @@ function NotFound({ name, ready, pendingDelete }: { name: string; ready: boolean
           ) : (
             <>
               There is no <Box component="code" sx={{ fontFamily: monoFont }}>nodes/{name}.yaml</Box> in this project. It may have been renamed or deleted.
+              {unportable && (
+                <>
+                  <br />
+                  It can’t be created: {unportable}
+                </>
+              )}
             </>
           )}
         </Typography>
         <Box sx={{ display: 'flex', gap: 1, mt: 1 }}>
-          {!pendingDelete && valid && (
+          {!pendingDelete && valid && !unportable && (
             <Button
               variant="contained"
               onClick={() => {

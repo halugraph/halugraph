@@ -4,6 +4,15 @@
  * Everything that turns a user-supplied name into a filesystem path goes through here, so
  * traversal (`../x`, `/abs`) is rejected in one place. Also home of `StoreError`, the typed error
  * the server's HTTP layer maps to a status code (`{ error, hint }` body).
+ *
+ * Windows (spec §10 "Filesystem"): containment checks (`isInside`, `safeJoin`) compare case-insensitively,
+ * accept both separators and any drive-letter case, and see through the `\\?\` / `\\.\` prefixes
+ * (`\\?\UNC\server\share` = `\\server\share`); they take a `platform` argument so both rule sets are
+ * tested everywhere. `safeJoin` also refuses what Windows would silently reinterpret: `:` (an alternate
+ * data stream), and segments ending in a dot or a space (Windows drops those, so `a.` is `a`).
+ * Entity files are looked up with their exact spelling (`existingEntityFiles`), so `Main` never finds
+ * `main.yml` on a case-insensitive disk. `nonPortableNameProblem` names what a new graph / node type
+ * name would break on Windows (reserved device names like `con`, `aux`, `nul`, `com1`).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -125,42 +134,170 @@ export function relPath(root: string, abs: string): string {
   return path.relative(path.resolve(root), path.resolve(abs)).split(path.sep).join('/');
 }
 
+/** The path module whose rules apply on `platform`. */
+export function pathFor(platform: NodeJS.Platform = process.platform): path.PlatformPath {
+  return platform === 'win32' ? path.win32 : path.posix;
+}
+
+/**
+ * A Windows path without its `\\?\` (long path) or `\\.\` (device namespace) prefix when it names a
+ * drive or UNC path: `\\?\C:\x` → `C:\x`, `\\?\UNC\srv\share\x` → `\\srv\share\x`. Other
+ * device paths (`\\.\pipe\x`) and ordinary paths are returned unchanged. Either separator is accepted.
+ */
+export function stripWin32Prefix(p: string): string {
+  const m = /^[\\/]{2}[?.][\\/]/.exec(p);
+  if (!m) return p;
+  const rest = p.slice(m[0].length);
+  const unc = /^UNC[\\/]/i.exec(rest);
+  if (unc) return `\\\\${rest.slice(unc[0].length)}`;
+  return /^[A-Za-z]:([\\/]|$)/.test(rest) ? rest : p;
+}
+
+/**
+ * True when `child` is `parent` or lies below it, by the rules of `platform` (default: this one): on
+ * win32 case-insensitive (`C:\Proj` = `c:\proj`), both separators, `\\?\` prefixes seen through, UNC
+ * paths compared as such; a different drive is never inside. Paths are resolved lexically (`a/../b`), not
+ * through symlinks. A name that merely starts with dots (`..foo`) is inside.
+ */
+export function isInside(child: string, parent: string, platform: NodeJS.Platform = process.platform): boolean {
+  const p = pathFor(platform);
+  const norm = (x: string): string => (platform === 'win32' ? stripWin32Prefix(x) : x);
+  // (path.win32.relative compares case-insensitively and returns an absolute path across drives / shares)
+  const rel = p.relative(p.resolve(norm(parent)), p.resolve(norm(child)));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel));
+}
+
+/** `fs.realpathSync.native(p)` (Windows: the long name and on-disk case), or `p` resolved when it does not exist. */
+export function realpathOr(p: string): string {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+/**
+ * True when `a` and `b` are the same folder after resolving symlinks — by the platform's rules (Windows:
+ * `C:\Proj` = `c:/proj`, the spelling git prints for a top level there).
+ */
+export function sameFolder(a: string, b: string): boolean {
+  const [x, y] = [realpathOr(a), realpathOr(b)];
+  return isInside(x, y) && isInside(y, x);
+}
+
+/** The two realpath flavours canonicalRoot consults (tests inject a fake disk). */
+export interface Realpaths {
+  /** `fs.realpathSync`: resolves links component by component, keeps the spelling (case, drive) as given. */
+  js(p: string): string;
+  /** `fs.realpathSync.native` (Windows: GetFinalPathNameByHandle — the on-disk case, but subst / mapped drives resolved away). */
+  native(p: string): string;
+}
+
+const REALPATHS: Realpaths = { js: (p) => fs.realpathSync(p), native: (p) => fs.realpathSync.native(p) };
+
 /**
  * Canonical absolute project root: symlinks resolved for the existing part of the path, so the same
- * folder always yields the same string (registry keys, instance.json `root`, socket hashes).
+ * folder always yields the same string (registry keys, instance.json `root`, socket hashes, the root the
+ * UI shows and the lines it prints). A missing tail is appended as given.
+ *
+ * Windows (spec §10): the on-disk case of every existing folder and an upper-case drive letter
+ * (`c:\users\me\my synth` → `C:\Users\Me\My Synth`, from `fs.realpathSync.native`); `\\?\` prefixes are
+ * dropped. A subst drive or a mapped network drive keeps its letter (`Q:\My Synth`, not the folder / the
+ * `\\server\share` path it resolves to — cmd.exe cannot `cd` to a UNC path, and the user knows the drive),
+ * with the on-disk case below it. A file system without a native realpath falls back to the JS one.
+ * POSIX (macOS too) is unchanged: `fs.realpathSync`.
  */
-export function canonicalRoot(root: string): string {
-  const abs = path.resolve(root);
+export function canonicalRoot(root: string, platform: NodeJS.Platform = process.platform, real: Realpaths = REALPATHS): string {
+  const p = pathFor(platform);
+  const win = platform === 'win32';
+  const abs = win ? upperDrive(p.resolve(stripWin32Prefix(root))) : p.resolve(root);
+  const resolve = win ? (x: string): string => win32Realpath(x, real) : (x: string): string => real.js(x);
   const missing: string[] = [];
   let existing = abs;
   for (;;) {
     try {
-      return path.join(fs.realpathSync(existing), ...missing.reverse());
+      return p.join(resolve(existing), ...missing.reverse());
     } catch {
-      const parent = path.dirname(existing);
+      const parent = p.dirname(existing);
       if (parent === existing) return abs;
-      missing.push(path.basename(existing));
+      missing.push(p.basename(existing));
       existing = parent;
     }
   }
 }
 
+/** `c:\x` → `C:\x` (Windows drive letters are shown upper-case; the native realpath does the same). */
+function upperDrive(p: string): string {
+  return /^[a-z]:/.test(p) ? p[0].toUpperCase() + p.slice(1) : p;
+}
+
+/** canonicalRoot's realpath on Windows (see there); throws when `x` does not exist. */
+function win32Realpath(x: string, real: Realpaths): string {
+  const w = path.win32;
+  const attempt = (f: (p: string) => string): string | null => {
+    try {
+      return stripWin32Prefix(f(x));
+    } catch {
+      return null;
+    }
+  };
+  const native = attempt(real.native);
+  const js = attempt(real.js);
+  if (native === null && js === null) throw new Error(`no such folder: ${x}`);
+  if (native === null) return upperDrive(js!);
+  if (js === null) return upperDrive(native);
+  const rootOf = (q: string): string => w.parse(q).root;
+  if (rootOf(js).toLowerCase() === rootOf(native).toLowerCase()) return upperDrive(native);
+  // a subst / mapped drive: the drive as the user has it, the folder names as the disk has them
+  const parts = (q: string): string[] => q.slice(rootOf(q).length).split(/[\\/]+/).filter(Boolean);
+  const [typed, disk] = [parts(js), parts(native)];
+  const tail = disk.slice(disk.length - typed.length);
+  if (typed.length > disk.length || tail.some((seg, i) => seg.toLowerCase() !== typed[i].toLowerCase())) return upperDrive(js);
+  return w.join(upperDrive(rootOf(js)), ...tail);
+}
+
 /**
- * Join a relative path onto `root`, rejecting anything that escapes it (`../x`, `a/../../b`),
- * absolute paths and NUL bytes with StoreError 400.
+ * Join a relative path onto `root`, rejecting anything that escapes it (`../x`, `a/../../b`), absolute
+ * paths, NUL bytes, `:` (a Windows drive / alternate data stream: `C:x`, `x.yml:s`) and `\\` (project paths
+ * are `/`-separated; a backslash would be a separator on Windows only: `..\\x`, `\\\\srv\\share`) with
+ * StoreError 400 — on every platform. On win32 also segments ending in `.` or a space: Windows strips
+ * those (`a.` is `a`), so they would reach another file than the one named.
  */
-export function safeJoin(root: string, rel: string): string {
-  const base = path.resolve(root);
-  if (typeof rel !== 'string' || rel.includes('\0') || path.isAbsolute(rel) || /^[A-Za-z]:[\\/]/.test(rel) || rel.startsWith('\\')) {
-    throw new StoreError(400, `invalid path ${JSON.stringify(rel)}`, 'Use a path relative to the project folder.');
-  }
-  const abs = path.resolve(base, rel);
-  const back = path.relative(base, abs);
-  if (back === '..' || back.startsWith(`..${path.sep}`) || path.isAbsolute(back)) {
+export function safeJoin(root: string, rel: string, platform: NodeJS.Platform = process.platform): string {
+  const p = pathFor(platform);
+  const base = p.resolve(root);
+  const invalid = (): StoreError => new StoreError(400, `invalid path ${JSON.stringify(rel)}`, 'Use a path relative to the project folder.');
+  if (typeof rel !== 'string' || /[\0:\\]/.test(rel) || path.posix.isAbsolute(rel)) throw invalid();
+  if (platform === 'win32' && rel.split('/').some((seg) => seg !== '.' && seg !== '..' && /[. ]$/.test(seg))) throw invalid();
+  const abs = p.resolve(base, rel);
+  if (!isInside(abs, base, platform)) {
     throw new StoreError(400, `path ${JSON.stringify(rel)} is outside the project`, 'Paths must stay inside the project folder.');
   }
   return abs;
 }
+
+/**
+ * True when every segment of `rel` (below `root`, `/`-separated) exists with exactly this spelling —
+ * `readdir` decides, so on a case-insensitive disk (Windows, macOS) `graphs/Main.yml` does not count
+ * as `graphs/main.yml`. `root` itself is not checked.
+ */
+export function existsWithExactCase(root: string, rel: string): boolean {
+  let dir = root;
+  for (const seg of rel.split('/').filter(Boolean)) {
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      return false;
+    }
+    if (!names.includes(seg)) return false;
+    dir = path.join(dir, seg);
+  }
+  return true;
+}
+
+/** Portability of names (moved to src/shared/names.ts so the UI refuses the same names). */
+export { WINDOWS_RESERVED_NAMES, nonPortableNameProblem } from '../shared/names';
 
 // ---------------------------------------------------------------------------
 // Graph / node type files
@@ -197,13 +334,18 @@ export function assertEntityName(kind: EntityKind, name: string): void {
   }
 }
 
-/** Existing files for an entity (both extensions, preferred one first). Validates the name. */
+/**
+ * Existing files for an entity (both extensions, preferred one first), spelled exactly like `name` (a
+ * case variant on a case-insensitive disk is another entity, see existsWithExactCase). Validates the name.
+ */
 export function existingEntityFiles(root: string, kind: EntityKind, name: string): string[] {
   assertEntityName(kind, name);
-  const base = safeJoin(root, `${entityDir(kind)}/${name}`);
+  const rel = `${entityDir(kind)}/${name}`;
+  const base = safeJoin(root, rel);
   return entityExtensions(kind)
-    .map((ext) => base + ext)
-    .filter(isFile);
+    .map((ext) => [base + ext, rel + ext] as const)
+    .filter(([abs, r]) => isFile(abs) && existsWithExactCase(path.resolve(root), r))
+    .map(([abs]) => abs);
 }
 
 /**

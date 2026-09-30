@@ -32,7 +32,7 @@ import { getDockApi, workbench } from '../state/workbench';
 import { DOC_PAGES } from './docs/content';
 import { DocMarkdown } from './docs/DocMarkdown';
 import { NodeReference } from './docs/NodeReference';
-import { NODE_REFERENCE_TITLE, nodeReferenceIndex } from './docs/nodeReference';
+import { NODE_REFERENCE_TITLE, nodeReferenceIndex } from './docs/nodeReferenceModel';
 import { NODE_REFERENCE_PAGE, type DocLink, type DocPage } from './docs/pages';
 import { indexPage, searchDocs, type SearchHit } from './docs/search';
 

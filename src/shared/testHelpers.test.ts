@@ -65,20 +65,56 @@ describe('cpuMs (performance budgets that hold on a loaded machine)', () => {
   /** Block this thread for `ms` without using CPU (what being descheduled looks like to a wall clock). */
   const block = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-  it('warms up once, then runs `runs` times and returns the last result', () => {
+  /**
+   * A virtual thread CPU clock that ticks like Windows' (GetThreadTimes: 15.625 ms steps, measured on the
+   * M4 machine: 15000 / 16000 µs). `spend(ms)` is the CPU a call uses; reads only see whole ticks.
+   */
+  function coarseClock(tickMs = 15.625) {
+    let t = 0;
+    const clock = () => {
+      const us = Math.floor(t / tickMs) * tickMs * 1000;
+      return { user: us, system: 0 };
+    };
+    return { clock, spend: (ms: number) => void (t += ms), resolutionMs: tickMs };
+  }
+
+  it('warms up once, then measures `runs` times and returns the last result', () => {
     let calls = 0;
     const r = cpuMs(() => ++calls, { runs: 4 });
-    expect(calls).toBe(5);
-    expect(r.result).toBe(5);
+    expect(calls).toBeGreaterThanOrEqual(5);
+    expect(r.result).toBe(calls);
     expect(r.ms).toBeGreaterThanOrEqual(0);
   });
 
-  it('reports the best run, so one slow (interrupted) run does not fail a budget', () => {
+  it('a call shorter than the clock\'s tick is repeated until the clock can measure it (Windows: 15.6 ms ticks)', () => {
+    // the M4 Windows failure: 3 M loop iterations (~10 ms) measured 0 ms on GetThreadTimes' clock
+    for (const cost of [0.3, 3, 10, 15, 40]) {
+      const c = coarseClock();
+      const r = cpuMs(() => c.spend(cost), { runs: 3, threadCpu: c.clock, resolutionMs: c.resolutionMs });
+      expect(r.clock).toBe('thread-cpu');
+      expect(r.ms, `a ${cost} ms call`).toBeGreaterThan(cost * 0.9);
+      expect(r.ms, `a ${cost} ms call`).toBeLessThan(cost * 1.1 + 0.01);
+    }
+  });
+
+  it('a regression is never hidden by a coarse clock (the best run of whole ticks used to read 0 or one tick)', () => {
+    // 25 ms per call on a 15.6 ms clock read 15.6 on a lucky run: a 20 ms budget passed
+    const c = coarseClock();
+    expect(cpuMs(() => c.spend(25), { runs: 5, threadCpu: c.clock, resolutionMs: c.resolutionMs }).ms).toBeGreaterThan(20);
+  });
+
+  it('reports the best run, so one slow run (GC, an interrupt charged to the thread) does not fail a budget', () => {
+    const c = coarseClock(0.001);
     let call = 0;
-    const heavy = cpuMs(work, { runs: 1 }).ms;
-    const mixed = cpuMs(() => (++call === 4 ? 0 : work()), { runs: 5 }).ms;
-    expect(heavy).toBeGreaterThan(0);
-    expect(mixed).toBeLessThan(heavy / 2);
+    // every call costs 5 ms, except a 200 ms stall in the second measured run (call 1 is the warm-up)
+    const r = cpuMs(() => c.spend(++call === 3 ? 200 : 5), { runs: 5, threadCpu: c.clock, resolutionMs: c.resolutionMs });
+    expect(call).toBe(6);
+    expect(r.ms).toBeGreaterThan(4.5);
+    expect(r.ms).toBeLessThan(5.5);
+  });
+
+  it('measures real work above zero on this machine\'s own clock', () => {
+    expect(cpuMs(work, { runs: 2 }).ms).toBeGreaterThan(0);
   });
 
   const hasThreadClock = typeof (globalThis as { process?: { threadCpuUsage?: unknown } }).process?.threadCpuUsage === 'function';

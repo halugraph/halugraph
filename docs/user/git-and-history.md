@@ -67,6 +67,11 @@ Not committed (listed in `.gitignore`): `node_modules/`, the built apps (`agents
 the agent's scratch folder (`agents/tmp/`), and the running server's files (`util/*.sock`,
 `util/instance.json`). Builds can always be made again from the committed source.
 
+Line endings: the project's `.gitattributes` keeps every text file with Unix line endings (LF) on
+every system — also on Windows, whatever git's `core.autocrlf` says — except the Windows batch files
+(`*.cmd`), and never touches attached files. So a project saved on Windows and opened on a Mac (or the
+other way round) shows no changes it did not have.
+
 ## Existing repositories
 
 * A new folder becomes its own repository with a first commit `vibegraph: initialize project`.
@@ -88,6 +93,6 @@ git remote add origin git@github.com:you/night-synth.git
 git push -u origin main
 ```
 
-Whoever clones it runs `vibegraph <folder>` and their own agent. Built apps are not in the
+Whoever clones it — on Linux, macOS or Windows — runs `vibegraph <folder>` and their own agent. Built apps are not in the
 repository; compile once (`F5`) to get one. A build folder (`agents/compiles/build/latest/`) is a
 static website: copy it to any web host to publish your app.

@@ -20,9 +20,9 @@ my-project/
   assets/                files attached to nodes: <fingerprint>-<name> (sketches, screenshots, sounds …)
   agents/                the agent's workspace: memory.md, notes/, tmp/, compiles/
   process/               how the agent works: compile.md, review.md, node-authoring.md, templates/
-  tools/                 the agent's command-line client (cmd/) and its documentation (doc/)
+  tools/                 the agent's command-line client (cmd/; vibegraph-client.cmd for Windows) and its documentation (doc/)
   util/                  files of the running server (socket, instance.json) — not in git
-  .gitignore  .claude/settings.json
+  .gitignore  .gitattributes  .claude/settings.json
 ```
 
 ## Names
@@ -35,6 +35,11 @@ my-project/
 * vibegraph refuses to create or save a name that differs from an existing one **only in letter
   case** — `Main` next to `main`, or `Synth/pad` next to `synth/voice` — because on macOS and Windows
   they would be the same file or folder.
+* It also refuses a **new** name Windows cannot store: a part that is a reserved device name — `con`,
+  `prn`, `aux`, `nul`, `com0`–`com9`, `lpt0`–`lpt9`, in any case, also before an extension (`con.v2`) —
+  or a part ending with a dot. Existing files with such names still load and save.
+* A graph or node type is found by its **exact** spelling: on Windows and macOS `Main` does not open
+  `main.yml`.
 * **Node ids** use letters, digits, `_` and `-`, start with a letter or `_`, and never contain a dot
   (dots separate node and port in links).
 * Graphs are written as `.yml`, node types as `.yaml`; both extensions are read.

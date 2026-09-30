@@ -1,0 +1,55 @@
+# Line endings (spec §10): every text file is LF in the repository AND in every working tree, on every
+# platform — also on a Windows clone with core.autocrlf=true. The project template is copied byte for
+# byte into new projects and the seed tests compare bytes, so a CRLF checkout would break both.
+# scripts/repo-hygiene.test.ts checks that the working tree matches these rules.
+* text=auto eol=lf
+
+# cmd.exe batch files need CRLF (label / goto parsing breaks on LF-only files). Any letter case: git
+# matches patterns case-sensitively on Linux but not on Windows (core.ignorecase), so `SETUP.BAT` would
+# otherwise be LF here and CRLF there.
+*.[cC][mM][dD] text eol=crlf
+*.[bB][aA][tT] text eol=crlf
+
+# The project template's attachments are content-addressed (the name starts with a hash of the bytes):
+# never convert them, whatever their type (the seeded project's own .gitattributes says the same).
+templates/project/assets/** binary
+templates/project/assets/README.md text diff merge eol=lf
+
+# Binary files: never converted, never diffed or merged as text.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.avif binary
+*.bmp binary
+*.ico binary
+*.tif binary
+*.tiff binary
+*.psd binary
+*.icns binary
+*.wav binary
+*.mp3 binary
+*.ogg binary
+*.oga binary
+*.flac binary
+*.aac binary
+*.m4a binary
+*.opus binary
+*.mid binary
+*.midi binary
+*.mp4 binary
+*.webm binary
+*.mov binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.eot binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.tgz binary
+*.glb binary
+*.bin binary
+*.wasm binary

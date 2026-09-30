@@ -8,6 +8,7 @@ import { resetWorkbenchForTests, workbench } from '../state/workbench';
 import { makeProject, makeServerState } from '../test/fixtures';
 import { createAppTheme } from '../theme';
 import { CopyButton, copyText, shellQuote } from './CopyButton';
+import { quotePosix } from '../../shared/shellCommands';
 
 const initial = useStore.getState();
 const wrap = (ui: ReactElement, mode: 'dark' | 'light' = 'dark') => render(<ThemeProvider theme={createAppTheme(mode)}>{ui}</ThemeProvider>);
@@ -43,9 +44,10 @@ describe('shellQuote', () => {
     expect(shellQuote(input)).toBe(expected);
   });
 
-  it('uses double quotes for Windows drive paths (cmd, PowerShell and Git Bash all accept them)', () => {
-    expect(shellQuote('C:\\Users\\Ada\\my synth')).toBe('"C:\\Users\\Ada\\my synth"');
-    expect(shellQuote('D:\\work')).toBe('"D:\\work"');
+  it('is POSIX quoting only: Windows shells get their own (shellCommands.ts)', () => {
+    // double quotes would expand $ and ` in bash / PowerShell and % in cmd
+    expect(shellQuote('C:\\Users\\Ada\\my synth')).toBe("'C:\\Users\\Ada\\my synth'");
+    expect(shellQuote).toBe(quotePosix);
   });
 });
 

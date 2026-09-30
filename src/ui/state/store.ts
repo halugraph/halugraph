@@ -13,6 +13,7 @@ import {
   emptyGraph,
   emptyNodeType,
   isValidEntityName,
+  nonPortableNameProblem,
   renameGraphReferences,
   renameTypeReferences,
   unusedAssets,
@@ -250,6 +251,15 @@ function safeValidName(name: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * A name a NEW graph / node type may take: valid, and storable on Windows (no device name, no segment
+ * ending in a dot — the server's save refuses those on every platform, spec §10). Existing docs with
+ * such names (hand-made files on Linux) still load; they just can't be created or renamed to.
+ */
+function safeNewName(name: string): boolean {
+  return safeValidName(name) && nonPortableNameProblem(name) === null;
 }
 
 /**
@@ -769,7 +779,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
 
 
       createGraph(name, doc) {
-        if (!safeValidName(name) || get().graphs[name] || caseClash(name, get().graphs, get().pendingDeletes.graphs)) return false;
+        if (!safeNewName(name) || get().graphs[name] || caseClash(name, get().graphs, get().pendingDeletes.graphs)) return false;
         const wasPending = get().pendingDeletes.graphs.includes(name);
         set((s) => ({ graphs: { ...s.graphs, [name]: newGraphState(name, doc ?? emptyGraph(), false) } }));
         if (wasPending) setPending('graph', get().pendingDeletes.graphs.filter((n) => n !== name));
@@ -783,7 +793,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       renameGraph(from, to) {
         const s = get();
         const g = s.graphs[from];
-        if (!g || from === to || !safeValidName(to) || s.graphs[to]) return false;
+        if (!g || from === to || !safeNewName(to) || s.graphs[to]) return false;
         // case-only renames too: the save writes `to`, then deletes `from` — the same file there
         if (from.toLowerCase() === to.toLowerCase() || caseClash(to, s.graphs, s.pendingDeletes.graphs, from)) return false;
         // Compute every reference rewrite before touching state so a failure leaves the store unchanged.
@@ -818,7 +828,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       },
 
       createNodeType(name, def) {
-        if (!safeValidName(name) || get().nodeTypes[name] || caseClash(name, get().nodeTypes, get().pendingDeletes.nodes)) return false;
+        if (!safeNewName(name) || get().nodeTypes[name] || caseClash(name, get().nodeTypes, get().pendingDeletes.nodes)) return false;
         const wasPending = get().pendingDeletes.nodes.includes(name);
         set((s) => ({ nodeTypes: { ...s.nodeTypes, [name]: newDocState(name, def ?? emptyNodeType(), false) } }));
         if (wasPending) setPending('node', get().pendingDeletes.nodes.filter((n) => n !== name));
@@ -832,7 +842,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       renameNodeType(from, to) {
         const s = get();
         const d = s.nodeTypes[from];
-        if (!d || from === to || !safeValidName(to) || s.nodeTypes[to]) return false;
+        if (!d || from === to || !safeNewName(to) || s.nodeTypes[to]) return false;
         if (from.toLowerCase() === to.toLowerCase() || caseClash(to, s.nodeTypes, s.pendingDeletes.nodes, from)) return false;
         const rewrites = Object.entries(s.graphs).map(([name, g]) => [name, renameTypeReferences(g.doc, from, to)] as const);
         set((st) => {
@@ -860,7 +870,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
 
       extractGraph(parent, next, child, childDoc) {
         const p = get().graphs[parent];
-        if (!p || parent === child || get().graphs[child] || !safeValidName(child)) return false;
+        if (!p || parent === child || get().graphs[child] || !safeNewName(child)) return false;
         if (!get().createGraph(child, childDoc)) return false;
         const before = get().graphs[parent].doc;
         applyGraphEdit(parent, next);

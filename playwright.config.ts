@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import { BROWSER_ARGS } from './e2e/project';
 
 // End-to-end tests drive the real built app (dist/) against throwaway projects.
 // Each test file starts its own vibegraph server on a free port via e2e/fixtures.ts,
@@ -17,6 +18,8 @@ export default defineConfig({
   reporter: [['list']],
   use: {
     ...devices['Desktop Chrome'],
+    // fake sound output, never the machine's (a stalled sound server delayed `playing`: e2e/project.ts)
+    launchOptions: { args: [...BROWSER_ARGS] },
     viewport: { width: 1600, height: 1000 },
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',

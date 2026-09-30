@@ -1,4 +1,55 @@
-#!/usr/bin/env python3
+#!/bin/sh
+"""": # vibegraph-client: the lines up to the closing quotes are its sh launcher (python reads them as a string)
+# Picks a working python >= 3.8 and runs this same file with it: $VIBEGRAPH_PYTHON when set, else the first
+# of python3, python, py -3 that answers the probe (which skips the Microsoft Store stubs that Windows puts
+# on the PATH as python3 / python; -S keeps it cheap). For a Windows python (Git Bash, where Claude Code runs commands on
+# Windows) it converts $0, --root, --file and $VIBEGRAPH_ROOT to Windows paths with cygpath and turns MSYS's
+# own argument conversion off, which would turn text such as "/preview/latest" into a Windows path.
+vg_probe() {
+  vg_out=$("$@" -S -c 'import sys; sys.version_info[:2] >= (3, 8) and print("vibegraph-python " + sys.platform)' </dev/null 2>/dev/null) || return 1
+  case $vg_out in "vibegraph-python "*) vg_platform=${vg_out#vibegraph-python }; return 0;; esac
+  return 1
+}
+vg_arg=
+if [ -n "${VIBEGRAPH_PYTHON:-}" ]; then
+  vg_py=$VIBEGRAPH_PYTHON
+  vg_probe "$vg_py" || {
+    echo '{"error": "VIBEGRAPH_PYTHON is set but does not run python 3.8 or newer", "hint": "Point VIBEGRAPH_PYTHON at a python 3.8+ executable, or unset it to search python3, python and py -3."}' >&2
+    exit 127
+  }
+elif vg_probe python3; then vg_py=python3
+elif vg_probe python; then vg_py=python
+elif vg_probe py -3; then vg_py=py vg_arg=-3
+else
+  echo '{"error": "no python 3.8 or newer found (tried python3, python and py -3)", "hint": "Ask the user to install Python 3.8+ (python.org; on Windows tick Add python.exe to PATH), or to set VIBEGRAPH_PYTHON to a python executable."}' >&2
+  exit 127
+fi
+vg_self=$0
+case $vg_platform in
+  win32*)
+    if command -v cygpath >/dev/null 2>&1; then
+      vg_win() { cygpath -w -- "$1"; }
+      case $vg_self in /*) vg_self=$(vg_win "$vg_self");; esac
+      case ${VIBEGRAPH_ROOT:-} in /*) VIBEGRAPH_ROOT=$(vg_win "$VIBEGRAPH_ROOT"); export VIBEGRAPH_ROOT;; esac
+      vg_n=$#
+      vg_prev=
+      for vg_a in "$@"; do
+        case $vg_prev in --root|--file) case $vg_a in /*) vg_a=$(vg_win "$vg_a");; esac;; esac
+        case $vg_a in
+          --root=/*) vg_a=--root=$(vg_win "${vg_a#--root=}");;
+          --file=/*) vg_a=--file=$(vg_win "${vg_a#--file=}");;
+        esac
+        set -- "$@" "$vg_a"
+        vg_prev=$vg_a
+      done
+      shift "$vg_n"
+      MSYS_NO_PATHCONV=1
+      MSYS2_ARG_CONV_EXCL='*'
+      export MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
+    fi;;
+esac
+exec "$vg_py" $vg_arg "$vg_self" "$@"
+"""
 """vibegraph-client — the AI agent's bridge to the running vibegraph server of this project.
 
 Full reference: tools/doc/vibegraph-client.md. Python >= 3.8, standard library only, one file.
@@ -6,9 +57,11 @@ Full reference: tools/doc/vibegraph-client.md. Python >= 3.8, standard library o
 The client finds the project root (``--root``, ``$VIBEGRAPH_ROOT``, its own location
 ``tools/cmd/../..``, or the nearest parent of the cwd that contains ``.vg``), connects to the server
 over the unix socket (``util/vibegraph.sock`` or the path in ``util/instance.json``) and falls back to
-TCP (``url`` in ``util/instance.json``). Results are printed as pretty JSON on stdout; failures as JSON
-``{"error", "hint"}`` on stderr with exit code 1 (usage), 2 (request failed), 3 (vibegraph not running)
-or 130 (interrupted).
+TCP (``url`` in ``util/instance.json``); on Windows it always uses TCP. Results are printed as pretty
+UTF-8 JSON on stdout; failures as JSON ``{"error", "hint"}`` on stderr with exit code 1 (usage),
+2 (request failed), 3 (vibegraph not running) or 130 (interrupted: Ctrl+C, or Ctrl+Break on Windows).
+The sh lines above this docstring make the file its own launcher (spec §10): ``tools/cmd/vibegraph-client``
+works in sh / bash / Git Bash, ``tools/cmd/vibegraph-client.cmd`` in cmd.exe / PowerShell.
 """
 import argparse
 import http.client
@@ -17,9 +70,11 @@ import math
 import os
 import re
 import shlex
+import signal
 import socket
 import sys
 import textwrap
+import threading
 import time
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -41,6 +96,8 @@ TIMEOUT_MARGIN = 30       # long-poll socket timeout = requested seconds + this 
 POLL_FIRST = 0.2          # ping --wait: first pause between attempts (s); doubles up to POLL_MAX
 POLL_MAX = 1.0
 POLL_MIN_TIMEOUT = 1.0    # ping --wait: an attempt's socket timeout never drops below this (s)
+INTERRUPTIBLE_REQUESTS = sys.platform == 'win32'  # run requests in a worker thread (see interruptible())
+INTERRUPT_SLICE = 0.1     # the main thread's wait slice while a request runs in the worker (s)
 
 AGENT_HEADER = 'x-vibegraph-client'
 AGENT_VALUE = 'agent'
@@ -87,9 +144,20 @@ def usage_error(message, hint=None):
     return ClientError(EXIT_USAGE, message, hint or 'Run `%s --help` or read %s.' % (PROG, DOC_PATH))
 
 
+_SAFE_WINDOWS_WORD = re.compile(r'^[A-Za-z0-9_.,:=@+\\/-]+$')
+
+
+def shell_quote(text, platform=sys.platform):
+    """Quote ``text`` for the user's shell: POSIX quoting, or on Windows "…" (read the same way by cmd.exe,
+    PowerShell and Git Bash for a Windows path, which cannot contain a double quote)."""
+    if platform != 'win32':
+        return shlex.quote(text)
+    return text if _SAFE_WINDOWS_WORD.match(text) else '"%s"' % text
+
+
 def not_running_hint(root):
     """The standard hint when the server for ``root`` cannot be reached."""
-    return 'vibegraph is not running for %s. Ask the user to start it: vibegraph %s' % (root, shlex.quote(root))
+    return 'vibegraph is not running for %s. Ask the user to start it: vibegraph %s' % (root, shell_quote(root))
 
 
 def not_running(root, message):
@@ -122,8 +190,20 @@ def _has_marker(path):
     return os.path.isfile(os.path.join(path, MARKER))
 
 
+_MSYS_DRIVE = re.compile(r'^/(?:cygdrive/)?([A-Za-z])(?=/|$)')
+
+
+def native_path(path, platform=sys.platform):
+    """On Windows, an MSYS / Cygwin drive path (``/c/Users/me``, ``/cygdrive/c/x``) — what Git Bash users
+    type — becomes ``C:\\Users\\me``. Anything else, and every path on other platforms, is unchanged."""
+    match = _MSYS_DRIVE.match(path) if platform == 'win32' else None
+    if match is None:
+        return path
+    return match.group(1).upper() + ':\\' + path[match.end():].lstrip('/').replace('/', '\\')
+
+
 def _explicit_root(path, source, cwd):
-    root = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+    root = os.path.normpath(os.path.join(cwd, os.path.expanduser(native_path(path))))
     if not os.path.isdir(root):
         raise usage_error('%s points to a folder that does not exist: %s' % (source, root),
                           'Pass the vibegraph project root (the folder that contains .vg).')
@@ -244,16 +324,21 @@ def is_local_address(host):
     return False
 
 
-def unix_sockets_available():
-    """False on platforms without AF_UNIX (some Windows builds): the client then uses TCP only."""
-    return hasattr(socket, 'AF_UNIX')
+def unix_sockets_available(platform=sys.platform):
+    """Whether to try unix sockets at all. Never on Windows (spec §10: vibegraph listens on a named pipe
+    there, and CPython's AF_UNIX support on Windows is missing or unreliable), nor without AF_UNIX."""
+    return platform != 'win32' and hasattr(socket, 'AF_UNIX')
+
+
+_NAMED_PIPE = re.compile(r'^[\\/][\\/][.?][\\/]pipe[\\/]', re.I)
 
 
 def socket_candidates(root, instance):
-    """Unix socket paths to try, in order: instance.json ``socket``, then ``util/vibegraph.sock``."""
+    """Unix socket paths to try, in order: instance.json ``socket``, then ``util/vibegraph.sock``. A Windows
+    named pipe (``\\\\.\\pipe\\…``, what vibegraph records there) is not a unix socket and is skipped."""
     paths = []
     sock = instance.get('socket') if isinstance(instance, dict) else None
-    if isinstance(sock, str) and sock:
+    if isinstance(sock, str) and sock and not _NAMED_PIPE.match(sock):
         paths.append(os.path.join(root, sock))
     default = os.path.join(root, 'util', 'vibegraph.sock')
     if default not in paths:
@@ -285,10 +370,14 @@ def tcp_target(instance):
     return host, port
 
 
-def _pid_is_dead(instance):
-    """True when instance.json names a local process that no longer exists (a stale file)."""
-    pid = instance.get('pid')
-    if os.name != 'posix' or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+def pid_is_dead(pid):
+    """True when ``pid`` names a process of this machine that no longer exists. Anything uncertain (no
+    permission, a nonsense pid, an unknown platform) counts as alive, so the client just tries to connect."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or not 0 < pid < 2 ** 32:
+        return False
+    if os.name == 'nt':
+        return _windows_pid_is_dead(pid)
+    if os.name != 'posix':
         return False
     try:
         os.kill(pid, 0)
@@ -297,6 +386,35 @@ def _pid_is_dead(instance):
     except (OSError, OverflowError, ValueError):
         return False
     return False
+
+
+def _windows_pid_is_dead(pid):
+    """OpenProcess + GetExitCodeProcess (os.kill(pid, 0) would TERMINATE the process on Windows)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 87  # ERROR_INVALID_PARAMETER: no process has this id
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value != 259  # STILL_ACTIVE; an exited process lingers while someone holds a handle
+        finally:
+            kernel32.CloseHandle(handle)
+    except (ImportError, AttributeError, OSError, ValueError):
+        return False
+
+
+def _pid_is_dead(instance):
+    """True when instance.json names a local process that no longer exists (a stale file)."""
+    return pid_is_dead(instance.get('pid'))
 
 
 class UnixHTTPConnection(http.client.HTTPConnection):
@@ -405,8 +523,12 @@ class Client(object):
         """Send one request and return the decoded JSON (``{"ok": true}`` for an empty 2xx body).
 
         Raises ClientError: exit 1 for a body over the server's 10 MB limit (checked before connecting),
-        exit 2 for HTTP errors / timeouts / bad JSON, exit 3 when unreachable.
+        exit 2 for HTTP errors / timeouts / bad JSON, exit 3 when unreachable. KeyboardInterrupt (Ctrl+C)
+        arrives at once on every platform (see interruptible()).
         """
+        return interruptible(lambda: self._request(method, path, query, body, timeout))
+
+    def _request(self, method, path, query, body, timeout):
         url = path + ('?' + _encode_query(query) if query else '')
         headers = {AGENT_HEADER: AGENT_VALUE, 'Accept': 'application/json',
                    'User-Agent': 'vibegraph-client/' + CLIENT_VERSION}
@@ -436,6 +558,60 @@ class Client(object):
         finally:
             conn.close()
         return _decode_response(status, raw)
+
+
+def interruptible(call, enabled=None):
+    """Return ``call()``. With ``enabled`` (default INTERRUPTIBLE_REQUESTS, i.e. on Windows) it runs in a
+    daemon worker thread while the main thread waits in short slices: Windows delivers Ctrl+C to a thread
+    blocked in recv() only when recv returns — up to 570 s into a ``wait`` — but to a waiting main thread
+    within a slice. The call's exception (or result) is passed on unchanged."""
+    if not (INTERRUPTIBLE_REQUESTS if enabled is None else enabled):
+        return call()
+    box = {}
+
+    def work():
+        try:
+            box['result'] = call()
+        except BaseException as exc:  # handed to the main thread below
+            box['error'] = exc
+
+    worker = threading.Thread(target=work, name='vibegraph-client request')
+    worker.daemon = True  # an interrupted request must not keep the process alive
+    worker.start()
+    while worker.is_alive():
+        worker.join(INTERRUPT_SLICE)
+    if 'error' in box:
+        raise box['error']
+    return box.get('result')
+
+
+def _raise_interrupt(signum, frame):
+    raise KeyboardInterrupt()
+
+
+def interrupt_on_ctrl_break(signal_module=signal, platform=sys.platform):
+    """On Windows, Ctrl+Break (SIGBREAK — also what a parent sends a console process group) ends the client
+    like Ctrl+C: exit 130, quietly. By default Windows would kill it with STATUS_CONTROL_C_EXIT."""
+    sigbreak = getattr(signal_module, 'SIGBREAK', None)
+    if platform == 'win32' and sigbreak is not None:
+        signal_module.signal(sigbreak, _raise_interrupt)
+
+
+def utf8_output(streams, env):
+    """Switch text streams to UTF-8 (keeping their error handler) unless PYTHONIOENCODING chose an encoding:
+    a Windows console / pipe defaults to the ANSI code page (cp1252 …), which would write "é" as a byte the
+    agent's UTF-8 reader cannot decode. Streams that are closed, already UTF-8 or not reconfigurable are
+    left alone."""
+    if env.get('PYTHONIOENCODING'):
+        return
+    for stream in streams:
+        encoding = getattr(stream, 'encoding', None) if stream is not None else None
+        if not encoding or encoding.lower().replace('_', '-') in ('utf-8', 'utf8'):
+            continue
+        try:
+            stream.reconfigure(encoding='utf-8')
+        except (AttributeError, ValueError, OSError, LookupError):
+            pass
 
 
 _INVALID = object()
@@ -567,6 +743,8 @@ def _optional(body, key, value):
 
 
 def _read_markdown(path, cwd):
+    if path != '-':
+        path = native_path(path)
     if path == '-':
         try:
             stream = getattr(sys.stdin, 'buffer', sys.stdin)
@@ -896,11 +1074,12 @@ Typical loop:  hello → wait → handle the event (compile / message / answer /
 TOP_EPILOG = """\
 project root: --root DIR, else $VIBEGRAPH_ROOT, else this script's tools/cmd/../.., else the nearest
   folder containing .vg above the current directory. Connects over util/vibegraph.sock (unix socket)
-  and falls back to TCP using util/instance.json.
+  and falls back to TCP using util/instance.json (on Windows: always TCP).
 
-output: pretty JSON on stdout. Failures: JSON {"error", "hint"} on stderr.
+output: pretty UTF-8 JSON on stdout. Failures: JSON {"error", "hint"} on stderr.
 exit codes: 0 ok · 1 usage error · 2 request failed (HTTP 4xx/5xx, timeout) · 3 vibegraph not running
-  (ask the user to start it: vibegraph <root>) · 130 interrupted
+  (ask the user to start it: vibegraph <root>) · 127 no python 3.8+ found · 130 interrupted
+windows: Git Bash runs %(prog)s as everywhere; cmd.exe / PowerShell use tools\\cmd\\vibegraph-client.cmd
 
 examples:
   %(prog)s hello --name "Claude Code"
@@ -1207,6 +1386,8 @@ def run(argv=None, env=None, cwd=None, stdout=None, stderr=None, script_path=Non
 def main():
     """Script entry point: run() with the real argv/streams, then exit with its code."""
     try:
+        utf8_output([sys.stdout, sys.stderr], os.environ)
+        interrupt_on_ctrl_break()
         code = run()
         if sys.stdout is not None:
             sys.stdout.flush()

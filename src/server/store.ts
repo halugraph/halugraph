@@ -47,7 +47,7 @@ import { validateProject } from '../shared/validate';
 import { VIBEGRAPH_VERSION } from '../shared/version';
 import { parseGraphYaml, parseNodeTypeYaml, parseVgYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeVgYaml, type ParseResult } from '../shared/yaml';
 import { AssetIndex } from './assets';
-import { Mutex, atomicWrite, readTextIfExists, sha1, walkFiles } from './fsutil';
+import { Mutex, atomicWrite, readTextIfExists, retryTransient, sha1, walkFiles } from './fsutil';
 import type { Git } from './git';
 import {
   GRAPHS_DIR,
@@ -58,6 +58,8 @@ import {
   entityExtensions,
   entityFile,
   existingEntityFiles,
+  isInside,
+  nonPortableNameProblem,
   relPath,
   safeJoin,
   type EntityFile,
@@ -144,6 +146,34 @@ function folderPrefixes(name: string): string[] {
  * Why `name` cannot be created next to `existing` on a case-insensitive file system: the existing
  * entity or folder whose spelling differs only in case, or null. Exact matches are not collisions.
  */
+/**
+ * A file the server cannot replace / delete because of its environment (spec §10), as a StoreError's
+ * parts, or null for other errors: EBUSY — and on Windows EPERM / EACCES, what a file held open by
+ * another program gives there once the retries are used up — → 409 "another program is holding the file";
+ * POSIX EACCES / EPERM → 500 "permission denied"; EROFS → 500 "read-only file system". `rel` is the
+ * project-relative path named in the message.
+ */
+export function fileAccessProblem(
+  code: string | undefined,
+  rel: string,
+  action: 'write' | 'delete',
+  platform: NodeJS.Platform = process.platform,
+): { status: number; message: string; hint: string } | null {
+  const what = `cannot ${action} ${rel}`;
+  if (code === 'EBUSY' || (platform === 'win32' && (code === 'EPERM' || code === 'EACCES'))) {
+    return {
+      status: 409,
+      message: `${what}: another program is holding the file (${code})`,
+      hint: 'Close the program that has it open (an editor, a sync client such as OneDrive or Dropbox, a virus scan), then try again.',
+    };
+  }
+  if (code === 'EACCES' || code === 'EPERM') {
+    return { status: 500, message: `${what}: permission denied (${code})`, hint: 'vibegraph needs write permission for the project folder and its files — check their owner and permissions.' };
+  }
+  if (code === 'EROFS') return { status: 500, message: `${what}: the project is on a read-only file system`, hint: 'Copy the project to a writable folder, or mount this one writable.' };
+  return null;
+}
+
 export function caseCollision(name: string, existing: Iterable<string>): { kind: 'name' | 'folder'; existing: string; given: string } | null {
   const lower = name.toLowerCase();
   const folders = folderPrefixes(name);
@@ -270,6 +300,11 @@ export class ProjectStore extends EventEmitter {
     this.inFlight.set(key, (this.inFlight.get(key) ?? 0) + 1);
     try {
       return await op();
+    } catch (err) {
+      // another program holds the file / no permission: the user's environment, not a vibegraph bug
+      const problem = fileAccessProblem((err as NodeJS.ErrnoException | null)?.code, relPath(this.root, absPath), content === null ? 'delete' : 'write');
+      if (problem) throw new StoreError(problem.status, problem.message, problem.hint);
+      throw err;
     } finally {
       const left = (this.inFlight.get(key) ?? 1) - 1;
       if (left > 0) this.inFlight.set(key, left);
@@ -669,9 +704,12 @@ export class ProjectStore extends EventEmitter {
   }
 
   /**
-   * 409 when a name about to be created differs only in case from an existing entity (or folder) of the
-   * same kind — or from another name in the same request. `deleted` names do not count (renaming
-   * `Main` → `main` in one save is fine: deletions happen first).
+   * Portability of names about to be created (existing entities are left alone):
+   *  - 400 when Windows cannot store the name (a reserved device name like `con` / `aux` / `com1`, or a
+   *    folder ending in a dot — nonPortableNameProblem), on every platform;
+   *  - 409 when it differs only in case from an existing entity (or folder) of the same kind — or from
+   *    another name in the same request. `deleted` names do not count (renaming `Main` → `main` in one save
+   *    is fine: deletions happen first).
    */
   private async assertNoCaseCollisions(kind: EntityKind, names: string[], deleted: string[] = []): Promise<void> {
     if (!names.length) return;
@@ -679,6 +717,15 @@ export class ProjectStore extends EventEmitter {
     const known = new Set((await this.scan(kind)).entries.map((e) => e.name).filter((n) => !gone.has(n)));
     for (const name of names) {
       if (known.has(name)) continue;
+      const problem = isValidEntityName(name) ? nonPortableNameProblem(name) : null; // (invalid names: 400 from the write)
+      if (problem) {
+        const label = entityLabel(kind);
+        throw new StoreError(
+          400,
+          `${label} name "${name}" cannot be used: ${problem}`,
+          'Such names break the project on Windows (the file cannot be created or committed there). Choose a different name, e.g. add a word: "console", "aux-bus".',
+        );
+      }
       const clash = caseCollision(name, known);
       if (clash) {
         const label = entityLabel(kind);
@@ -769,7 +816,7 @@ export class ProjectStore extends EventEmitter {
     const deleted: string[] = [];
     for (const abs of files) {
       try {
-        await this.ownWrite(abs, null, () => fsp.rm(abs));
+        await this.ownWrite(abs, null, () => retryTransient(() => fsp.rm(abs))); // (Windows: a reader may hold it for a moment)
         deleted.push(relPath(this.root, abs));
         this.removedSinceCommit.add(relPath(this.root, abs));
       } catch (err) {
@@ -783,7 +830,8 @@ export class ProjectStore extends EventEmitter {
   /** rmdir `dir` and its parents while they are empty, stopping at (and keeping) `stop`. */
   private async pruneEmptyDirs(dir: string, stop: string): Promise<void> {
     let current = dir;
-    while (current !== stop && current.startsWith(stop + path.sep)) {
+    // strictly below `stop` (compared by the platform's rules: case-insensitive on Windows)
+    while (isInside(current, stop) && !isInside(stop, current)) {
       try {
         await fsp.rmdir(current);
       } catch {

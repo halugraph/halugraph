@@ -1,8 +1,9 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
 import type { ReactElement } from 'react';
 import { useStore } from '../state/store';
+import { resetTerminalShellForTests, TERMINAL_SHELL_KEY } from '../state/terminalShell';
 import { resetUiForTests, useUi } from '../state/ui';
 import { resetWorkbenchForTests, workbench } from '../state/workbench';
 import { makeProject, makeServerState } from '../test/fixtures';
@@ -18,6 +19,7 @@ const execDescriptor = Object.getOwnPropertyDescriptor(document, 'execCommand');
 beforeEach(() => {
   resetUiForTests();
   resetWorkbenchForTests();
+  resetTerminalShellForTests();
   useStore.setState(initial, true);
   useStore.setState({ server: makeServerState({ project: makeProject({ root: '/home/ada/my synth' }) }) });
 });
@@ -92,5 +94,77 @@ describe('AgentConnectCard', () => {
   it('has a labelled region', () => {
     wrap(<AgentConnectCard />);
     expect(screen.getByRole('region', { name: /Connect the compiler agent/ })).toBeInTheDocument();
+  });
+
+  it('shows no shell chooser for a POSIX server', () => {
+    wrap(<AgentConnectCard />);
+    expect(screen.queryByRole('group', { name: 'Terminal shell' })).toBeNull();
+    expect(screen.getByTestId('agent-connect-cd')).toHaveTextContent('$');
+  });
+});
+
+describe('AgentConnectCard on a Windows server', () => {
+  const root = 'C:\\Users\\Ada\\my synth & 100%';
+  beforeEach(() => {
+    useStore.setState({ server: makeServerState({ project: makeProject({ root, platform: 'win32' }) }) });
+  });
+
+  it('offers PowerShell (default), Command Prompt and Git Bash, each correctly quoted', async () => {
+    const user = userEvent.setup();
+    wrap(<AgentConnectCard />);
+    const group = screen.getByRole('group', { name: 'Terminal shell' });
+    expect(group).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'PowerShell' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText("Set-Location -LiteralPath 'C:\\Users\\Ada\\my synth & 100%'")).toBeInTheDocument();
+    expect(screen.getByTestId('agent-connect-cd')).toHaveTextContent('PS>');
+    expect(screen.getByText(/running scripts is disabled/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Copy both terminal commands' }));
+    await expect(navigator.clipboard.readText()).resolves.toBe("Set-Location -LiteralPath 'C:\\Users\\Ada\\my synth & 100%'; claude");
+
+    await user.click(screen.getByRole('button', { name: 'Command Prompt (cmd)' }));
+    expect(screen.getByText('cd /d "C:\\Users\\Ada\\my synth & 100"^%""')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-connect-cd')).toHaveTextContent('>');
+    expect(screen.queryByText(/running scripts is disabled/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Copy both terminal commands' }));
+    await expect(navigator.clipboard.readText()).resolves.toBe('cd /d "C:\\Users\\Ada\\my synth & 100"^%"" && claude');
+
+    await user.click(screen.getByRole('button', { name: 'Git Bash' }));
+    expect(screen.getByText("cd '/c/Users/Ada/my synth & 100%'")).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Copy the cd command' }));
+    await expect(navigator.clipboard.readText()).resolves.toBe("cd '/c/Users/Ada/my synth & 100%'");
+  });
+
+  it('remembers the choice across cards and reloads', async () => {
+    const user = userEvent.setup();
+    const { unmount } = wrap(<AgentConnectCard />);
+    await user.click(screen.getByRole('button', { name: 'Git Bash' }));
+    expect(JSON.parse(localStorage.getItem(TERMINAL_SHELL_KEY)!)).toEqual({ windows: 'gitbash' });
+    unmount();
+    resetTerminalShellForTests(); // a reload reads storage again
+    wrap(<AgentConnectCard variant="compact" />);
+    expect(screen.getByRole('button', { name: 'Git Bash' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('each shell button’s accessible name contains its visible label (WCAG 2.5.3: “click cmd” works by voice)', () => {
+    wrap(<AgentConnectCard />);
+    const buttons = within(screen.getByRole('group', { name: 'Terminal shell' })).getAllByRole('button');
+    expect(buttons.map((b) => b.textContent)).toEqual(['PowerShell', 'cmd', 'Git Bash']);
+    for (const b of buttons) expect(b.getAttribute('aria-label')).toContain(b.textContent);
+    expect(screen.getByRole('button', { name: 'Command Prompt (cmd)' })).toBeInTheDocument();
+  });
+
+  it('keeps a shell selected when the active one is clicked again', async () => {
+    const user = userEvent.setup();
+    wrap(<AgentConnectCard />);
+    await user.click(screen.getByRole('button', { name: 'PowerShell' }));
+    expect(screen.getByRole('button', { name: 'PowerShell' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('placeholders use the shell’s own cd while the folder is unknown', async () => {
+    const user = userEvent.setup();
+    wrap(<AgentConnectCard root="" />);
+    expect(screen.getByText('Set-Location <your project folder>')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Command Prompt (cmd)' }));
+    expect(screen.getByText('cd /d <your project folder>')).toBeInTheDocument();
   });
 });

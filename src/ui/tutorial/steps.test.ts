@@ -1,5 +1,8 @@
 import type { GraphState } from '../state/store';
-import { makeCompile, makeGraph, makeNode, makeServerState } from '../test/fixtures';
+import { makeCompile, makeGraph, makeNode, makeProject, makeServerState } from '../test/fixtures';
+import { resetTerminalShellForTests, useTerminalShellPref } from '../state/terminalShell';
+import { useStore } from '../state/store';
+import { workbench } from '../state/workbench';
 import { NO_EVENTS, PROGRESS_DISMISSED, PROGRESS_DONE, isSatisfied, parseProgress, requiresAction, type StoreView } from './engine';
 import { shellQuote as sharedShellQuote } from '../components/CopyButton';
 import { AGENT_PROMPT, TUTORIAL_STEPS, agentCommand, shellQuote, stepIndex } from './steps';
@@ -121,6 +124,26 @@ describe('the tutorial steps (spec §7.8)', () => {
     expect(noServer).toContain('```\nclaude\n```');
   });
 
+  it('the agent step speaks the Windows shell the user picked (PowerShell by default)', async () => {
+    resetTerminalShellForTests();
+    const winServer = makeServerState({ project: makeProject({ root: 'C:\\Users\\Ada\\my synth', platform: 'win32' }) });
+    const win = view(undefined, { server: winServer });
+    const s = step('agent');
+    const text = () => (typeof s.body === 'function' ? s.body(win, ctx) : s.body);
+    expect(text()).toContain("In **PowerShell**:\n\n```\nSet-Location -LiteralPath 'C:\\Users\\Ada\\my synth'\nclaude\n```");
+    // the other shells are one click away, as quiet links; POSIX servers have none
+    const links = (s.actions ?? []).filter((a) => a.id.startsWith('shell-'));
+    expect(links.map((a) => a.variant)).toEqual(['link', 'link', 'link']);
+    const visible = () => links.filter((a) => a.visible!(win, ctx)).map((a) => a.label);
+    expect(visible()).toEqual(['Use Command Prompt', 'Use Git Bash']);
+    expect(links.filter((a) => a.visible!(view(), ctx))).toEqual([]);
+    await links.find((a) => a.id === 'shell-gitbash')!.run({ ...ctx, store: useStore, workbench });
+    expect(useTerminalShellPref.getState().windows).toBe('gitbash');
+    expect(text()).toContain("In **Git Bash**:\n\n```\ncd '/c/Users/Ada/my synth'\nclaude\n```");
+    expect(visible()).toEqual(['Use PowerShell', 'Use Command Prompt']);
+    resetTerminalShellForTests();
+  });
+
   it('the last step offers keep / delete (finishing) plus docs and shortcuts', () => {
     const ids = (step('finish').actions ?? []).map((a) => a.id);
     expect(ids).toEqual(expect.arrayContaining(['docs', 'shortcuts', 'keep-graph', 'delete-graph']));
@@ -165,8 +188,8 @@ describe('shell quoting', () => {
     expect(shellQuote('/home/me/my-project_2')).toBe('/home/me/my-project_2');
     expect(shellQuote('/tmp/my project')).toBe("'/tmp/my project'");
     expect(shellQuote("/tmp/it's ✨")).toBe("'/tmp/it'\\''s ✨'");
-    // the same quoting as the Agent connect card (one helper): Windows paths get double quotes
-    expect(shellQuote('C:\\Users\\me')).toBe('"C:\\Users\\me"');
+    // the same quoting as the Agent connect card (one helper); Windows shells: agentCommand(root, shell)
+    expect(shellQuote('C:\\Users\\me')).toBe("'C:\\Users\\me'");
     expect(shellQuote).toBe(sharedShellQuote);
   });
 
@@ -174,5 +197,11 @@ describe('shell quoting', () => {
     expect(agentCommand('/tmp/my project')).toBe("cd '/tmp/my project' && claude");
     expect(agentCommand(undefined)).toBe('claude');
     expect(agentCommand('')).toBe('claude');
+  });
+
+  it('builds the agent command for each Windows shell', () => {
+    expect(agentCommand('C:\\a b', 'cmd')).toBe('cd /d "C:\\a b" && claude');
+    expect(agentCommand('C:\\a b', 'powershell')).toBe("Set-Location -LiteralPath 'C:\\a b'; claude");
+    expect(agentCommand('C:\\a b', 'gitbash')).toBe("cd '/c/a b' && claude");
   });
 });

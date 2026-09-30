@@ -4,6 +4,7 @@
  * postponed with "Later".
  */
 import type { Page } from '@playwright/test';
+import { WINDOWS_SHELLS, cdCommand, startAgentCommand } from '../src/shared/shellCommands';
 import { expect, test } from './fixtures';
 
 async function showPanel(page: Page, id: string) {
@@ -146,4 +147,49 @@ test('a question postponed with Later is listed and can be answered from the Age
   await expect(agent.getByRole('log', { name: 'Agent timeline' }).getByTestId('timeline-dialog')).toContainText('You answered Pink');
   const answered = await vg.client(['dialog-wait', dialogId, '--timeout', '1']);
   expect(answered.json.dialog).toMatchObject({ state: 'answered', answer: { action: 'Pink' } });
+});
+
+test('the connect card writes the commands for the shell of the server (M4: PowerShell / cmd / Git Bash on Windows)', async ({ page, vg, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto(vg.url);
+  await showPanel(page, 'agent');
+  const card = page.locator('[data-tour="agent"]').getByTestId('agent-connect-card');
+  const cd = card.getByTestId('agent-connect-cd');
+  const shells = card.getByRole('group', { name: 'Terminal shell' });
+  const copyBoth = async () => {
+    await card.getByRole('button', { name: 'Copy both terminal commands' }).click();
+    return page.evaluate(() => navigator.clipboard.readText());
+  };
+  // the server's own "Start your agent:" line (spec §5.1) is written by the same helpers as the card
+  const startLine = vg.output().split(/\r?\n/).find((l) => /^Start your agent( \([^)]*\))?:/.test(l)); // Windows names the shell: "Start your agent (PowerShell):"
+  expect(startLine, vg.output()).toBeDefined();
+  if (process.platform === 'win32') {
+    // one of the card's Windows shells, command for command (the server cannot know which one the user opens)
+    const offered = WINDOWS_SHELLS.map((s) => cdCommand(s, vg.root));
+    expect(
+      offered.some((cd) => startLine!.includes(cd)),
+      `the server's start line must use src/shared/shellCommands.ts (one of ${JSON.stringify(offered)}), got: ${startLine}`,
+    ).toBe(true);
+  } else {
+    expect(startLine).toContain(startAgentCommand('posix', vg.root));
+  }
+  if (process.platform === 'win32') {
+    // the server runs on Windows: three shells, PowerShell first; the choice survives a reload
+    await expect(shells.getByRole('button', { name: 'PowerShell' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(cd).toContainText(cdCommand('powershell', vg.root));
+    await shells.getByRole('button', { name: 'Command Prompt' }).click();
+    await expect(cd).toContainText(cdCommand('cmd', vg.root));
+    await shells.getByRole('button', { name: 'Git Bash' }).click();
+    await expect(cd).toContainText(cdCommand('gitbash', vg.root));
+    expect(await copyBoth()).toBe(startAgentCommand('gitbash', vg.root));
+    await page.reload();
+    await showPanel(page, 'agent');
+    await expect(shells.getByRole('button', { name: 'Git Bash' })).toHaveAttribute('aria-pressed', 'true');
+  } else {
+    // Linux / macOS: one POSIX shell, no chooser
+    await expect(card).toBeVisible();
+    await expect(shells).toHaveCount(0);
+    await expect(cd).toContainText(cdCommand('posix', vg.root));
+    expect(await copyBoth()).toBe(startAgentCommand('posix', vg.root));
+  }
 });

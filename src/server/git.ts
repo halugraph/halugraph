@@ -11,13 +11,24 @@
  *
  * Commits are serialized per root (across Git instances) and retried while a foreign `index.lock`
  * exists (e.g. the agent running git at the same moment).
+ *
+ * Portability (spec §10): every call passes `-c core.safecrlf=false` (a user's `core.autocrlf=true` +
+ * `core.safecrlf=true`, common on Windows, would otherwise make `git add` of an LF file fatal: "LF would be
+ * replaced by CRLF"), `-c core.longpaths=true` (Git for Windows: paths over 260 characters) and
+ * `-c core.quotepath=false` (unicode names unquoted). The project's own `.gitattributes` (`* text=auto
+ * eol=lf`, seeded by init) keeps line endings LF in the repository. Where git does not trust the file
+ * system's executable bit (`core.fileMode=false`, the Windows default), paths given as `executable` are
+ * committed as 100755 anyway (`git update-index --chmod=+x`), so a project made on Windows still has an
+ * executable `tools/cmd/vibegraph-client` when cloned on Linux / macOS.
  */
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { CommitInfo } from '../shared/types';
 import { Mutex } from './fsutil';
+import { sameFolder } from './paths';
 
 export const FALLBACK_NAME = 'vibegraph';
 export const FALLBACK_EMAIL = 'vibegraph@localhost';
@@ -28,6 +39,8 @@ export const DEFAULT_COMMIT_MESSAGE = 'vibegraph: save';
 const REDIRECTING_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE'];
 const LOCK_RETRIES = 40;
 const LOCK_RETRY_MS = 100;
+/** Config every invocation gets (see the module header). */
+export const PORTABLE_CONFIG: readonly string[] = ['-c', 'core.safecrlf=false', '-c', 'core.longpaths=true', '-c', 'core.quotepath=false'];
 
 /** A failed git invocation. `code` is the exit code, or a spawn error code such as 'ENOENT'. */
 export class GitError extends Error {
@@ -70,14 +83,6 @@ function lockFor(root: string): Mutex {
   return m;
 }
 
-function realpathOr(p: string): string {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
-  }
-}
-
 /** args without `-c key=value` pairs (for readable error messages). */
 function withoutConfigArgs(args: string[]): string[] {
   const out: string[] = [];
@@ -93,6 +98,11 @@ function chunks<T>(list: readonly T[], size = 200): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
   return out;
+}
+
+/** The distinct non-empty string paths of `paths`. */
+function uniquePaths(paths: readonly string[] | undefined): string[] {
+  return [...new Set(paths ?? [])].filter((p) => typeof p === 'string' && p !== '');
 }
 
 function sleep(ms: number): Promise<void> {
@@ -202,10 +212,10 @@ export class Git {
    * dropped from the index again (`git rm --cached`); a path git already tracked (committed earlier, or
    * staged by the user) is left alone. Missing paths are fine.
    */
-  commitAll(message: string, opts: { removed?: readonly string[]; leaveUntracked?: readonly string[] } = {}): Promise<string | null> {
+  commitAll(message: string, opts: { removed?: readonly string[]; leaveUntracked?: readonly string[]; executable?: readonly string[] } = {}): Promise<string | null> {
     const text = typeof message === 'string' && message.trim() ? message : DEFAULT_COMMIT_MESSAGE;
-    const removed = [...new Set(opts.removed ?? [])].filter((p) => typeof p === 'string' && p !== '');
-    const untracked = [...new Set(opts.leaveUntracked ?? [])].filter((p) => typeof p === 'string' && p !== '');
+    const removed = uniquePaths(opts.removed);
+    const untracked = uniquePaths(opts.leaveUntracked);
     return lockFor(this.root).run(async () => {
       for (const chunk of chunks(removed)) {
         await this.withLockRetry(['--literal-pathspecs', 'rm', '--cached', '--quiet', '--ignore-unmatch', '--', ...chunk]);
@@ -216,6 +226,7 @@ export class Git {
       for (const chunk of chunks(holdBack)) {
         await this.withLockRetry(['--literal-pathspecs', 'rm', '--cached', '--quiet', '--ignore-unmatch', '--', ...chunk]);
       }
+      await this.markExecutable(uniquePaths(opts.executable));
       const staged = await this.run(['diff', '--cached', '--quiet', '--', '.'], { allow: [1] });
       if (staged.code === 0) return null;
       const identity = await this.identityArgs();
@@ -233,10 +244,15 @@ export class Git {
    * new commit's sha, or null when none of the paths has anything to commit — or when a merge,
    * cherry-pick or revert is in progress (nothing is touched then). Used by `vibegraph init`
    * in an existing repository (it commits the files it created, never the user's work).
+   *
+   * `executable`: paths among `paths` committed as 100755 whatever the file system says (see the module
+   * header). `git commit --only` re-reads modes from the file system, so with such paths the commit is
+   * built in a temporary index instead (HEAD + exactly these paths), then the real index gets the same
+   * entries — the user's own staged changes stay out of the commit and in the index, as with `--only`.
    */
-  commitPaths(message: string, paths: readonly string[]): Promise<string | null> {
+  commitPaths(message: string, paths: readonly string[], opts: { executable?: readonly string[] } = {}): Promise<string | null> {
     const text = typeof message === 'string' && message.trim() ? message : DEFAULT_COMMIT_MESSAGE;
-    const wanted = [...new Set(paths)].filter((p) => typeof p === 'string' && p !== '');
+    const wanted = uniquePaths(paths);
     return lockFor(this.root).run(async () => {
       // git refuses partial commits while a merge / cherry-pick / revert is in progress: leave the files
       // and the index alone — they go into the user's own commit (or the next save) instead
@@ -253,14 +269,48 @@ export class Git {
       const list = wanted.filter((p) => !ignored.has(p));
       if (!list.length) return null;
       for (const chunk of chunks(list)) await this.withLockRetry(['--literal-pathspecs', 'add', '-A', '--', ...chunk]);
+      const listed = new Set(list);
+      const executable = await this.markExecutable(uniquePaths(opts.executable).filter((p) => listed.has(p)));
       const staged = await this.run(['--literal-pathspecs', 'diff', '--cached', '--quiet', '--', ...list], { allow: [1] });
       if (staged.code === 0) return null;
       const identity = await this.identityArgs();
-      await this.withLockRetry([...identity, '--literal-pathspecs', 'commit', '--quiet', '-m', text, '--only', '--', ...list]);
+      if (executable.length) await this.commitInTempIndex(identity, text, list, executable);
+      else await this.withLockRetry([...identity, '--literal-pathspecs', 'commit', '--quiet', '-m', text, '--only', '--', ...list]);
       const sha = await this.head();
       if (!sha) throw new GitError('git commit succeeded but HEAD is missing', null, '', ['rev-parse', 'HEAD']);
       return sha;
     });
+  }
+
+  /**
+   * `git update-index --chmod=+x` for those of `paths` that are in the index (see the module header);
+   * returns them. Where the file system's executable bit is trusted and set, this changes nothing.
+   */
+  private async markExecutable(paths: readonly string[], env?: NodeJS.ProcessEnv): Promise<string[]> {
+    if (!paths.length) return [];
+    const inIndex = await this.trackedUnlocked(paths, env);
+    const list = paths.filter((p) => inIndex.has(p));
+    for (const chunk of chunks(list)) await this.withLockRetry(['update-index', '--chmod=+x', '--', ...chunk], { env });
+    return list;
+  }
+
+  /**
+   * Commit HEAD + exactly `list` (as in the working tree, `executable` as 100755) through a temporary
+   * index (`GIT_INDEX_FILE` in the git dir, removed afterwards). The caller staged `list` in the real
+   * index already, so both indexes agree on those paths afterwards.
+   */
+  private async commitInTempIndex(identity: string[], text: string, list: string[], executable: string[]): Promise<void> {
+    const gitDir = (await this.run(['rev-parse', '--absolute-git-dir'], { readOnly: true })).stdout.trim();
+    const index = path.join(gitDir, `vibegraph-index-${process.pid}-${randomBytes(6).toString('hex')}`);
+    const env = { ...this.env, GIT_INDEX_FILE: index };
+    try {
+      if (await this.head()) await this.run(['read-tree', 'HEAD'], { env });
+      for (const chunk of chunks(list)) await this.run(['--literal-pathspecs', 'add', '-A', '--', ...chunk], { env });
+      await this.markExecutable(executable, env);
+      await this.withLockRetry([...identity, 'commit', '--quiet', '-m', text], { env });
+    } finally {
+      await Promise.all([index, `${index}.lock`].map((f) => fs.promises.rm(f, { force: true }).catch(() => undefined)));
+    }
   }
 
   /**
@@ -277,12 +327,12 @@ export class Git {
     }
   }
 
-  /** `git ls-files -z --cached` of `paths` (chunked); paths come back relative to root. */
-  private async trackedUnlocked(paths: readonly string[]): Promise<Set<string>> {
+  /** `git ls-files -z --cached` of `paths` (chunked; of the index `env` names, default the real one); paths come back relative to root. */
+  private async trackedUnlocked(paths: readonly string[], env?: NodeJS.ProcessEnv): Promise<Set<string>> {
     const out = new Set<string>();
     const wanted = new Set(paths);
     for (const chunk of chunks(paths)) {
-      const r = await this.run(['--literal-pathspecs', 'ls-files', '-z', '--cached', '--', ...chunk], { readOnly: true });
+      const r = await this.run(['--literal-pathspecs', 'ls-files', '-z', '--cached', '--', ...chunk], { readOnly: true, env });
       for (const file of r.stdout.split('\0')) if (file && wanted.has(file)) out.add(file);
     }
     return out;
@@ -326,7 +376,7 @@ export class Git {
   /** Pathspec for commit / log: `-- .` when root is nested inside a larger repository, else none. */
   private async scope(): Promise<string[]> {
     const top = await this.toplevel();
-    return top !== null && realpathOr(top) !== realpathOr(this.root) ? ['--', '.'] : [];
+    return top !== null && !sameFolder(top, this.root) ? ['--', '.'] : [];
   }
 
   /**
@@ -334,20 +384,25 @@ export class Git {
    * (an `EMAIL` environment variable also counts as a configured address, as it does for git itself).
    */
   private async identityArgs(): Promise<string[]> {
+    // one git process for both (a process start costs ~10× more on Windows); the last value wins, as in git
+    const r = await this.run(['config', '-z', '--get-regexp', '^user\\.(name|email)$'], { allow: [1] });
+    const values = new Map<string, string>();
+    for (const record of r.stdout.split('\0')) {
+      const nl = record.indexOf('\n');
+      if (nl > 0) values.set(record.slice(0, nl).toLowerCase(), record.slice(nl + 1));
+    }
     const args: string[] = [];
-    const name = await this.run(['config', '--get', 'user.name'], { allow: [1] });
-    if (name.code !== 0 || !name.stdout.trim()) args.push('-c', `user.name=${FALLBACK_NAME}`);
-    const email = await this.run(['config', '--get', 'user.email'], { allow: [1] });
+    if (!values.get('user.name')?.trim()) args.push('-c', `user.name=${FALLBACK_NAME}`);
     const envEmail = this.env.EMAIL?.trim();
-    if ((email.code !== 0 || !email.stdout.trim()) && !envEmail) args.push('-c', `user.email=${FALLBACK_EMAIL}`);
+    if (!values.get('user.email')?.trim() && !envEmail) args.push('-c', `user.email=${FALLBACK_EMAIL}`);
     return args;
   }
 
   /** Run a mutating command, retrying while another process holds `.git/index.lock`. */
-  private async withLockRetry(args: string[]): Promise<RunResult> {
+  private async withLockRetry(args: string[], opts: { env?: NodeJS.ProcessEnv } = {}): Promise<RunResult> {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.run(args);
+        return await this.run(args, opts);
       } catch (err) {
         const lockBusy = err instanceof GitError && /index\.lock|Unable to create .*\.lock/i.test(err.stderr);
         if (!lockBusy || attempt >= LOCK_RETRIES) throw err;
@@ -357,15 +412,16 @@ export class Git {
   }
 
   /**
-   * execFile git. Resolves with the exit code when it is 0 or listed in `allow`; otherwise rejects
-   * with GitError (also for spawn failures and timeouts).
+   * execFile git (with PORTABLE_CONFIG). Resolves with the exit code when it is 0 or listed in `allow`;
+   * otherwise rejects with GitError (also for spawn failures and timeouts). `env` replaces the environment.
    */
-  private run(args: string[], opts: { allow?: number[]; cwd?: string; readOnly?: boolean } = {}): Promise<RunResult> {
-    const env = opts.readOnly ? { ...this.env, GIT_OPTIONAL_LOCKS: '0' } : this.env;
+  private run(args: string[], opts: { allow?: number[]; cwd?: string; readOnly?: boolean; env?: NodeJS.ProcessEnv } = {}): Promise<RunResult> {
+    const base = opts.env ?? this.env;
+    const env = opts.readOnly ? { ...base, GIT_OPTIONAL_LOCKS: '0' } : base;
     return new Promise((resolve, reject) => {
       const child = execFile(
         this.binary,
-        args,
+        [...PORTABLE_CONFIG, ...args],
         { cwd: opts.cwd ?? this.root, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: this.timeoutMs, windowsHide: true },
         (error, stdout, stderr) => {
           if (!error) {

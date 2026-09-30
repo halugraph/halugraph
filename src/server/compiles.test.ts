@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -9,6 +10,33 @@ import { Git } from './git';
 import { isStoreError, type StoreError } from './paths';
 import { ProjectStore } from './store';
 import { formatTimestamp } from './timestamp';
+import { rmrf } from './fsutil';
+
+const WIN = process.platform === 'win32';
+
+/**
+ * Make `dir`'s entries impossible to remove until `release()`: POSIX — a read-only folder (chmod 500);
+ * Windows (where chmod does nothing) — a process whose current folder it is (what an open terminal or dev
+ * server does), which also keeps every folder above it from being renamed.
+ */
+async function lockFolder(dir: string): Promise<{ release: () => Promise<void> }> {
+  if (!WIN) {
+    await fsp.chmod(dir, 0o500);
+    return { release: () => fsp.chmod(dir, 0o700).catch(() => undefined) };
+  }
+  const child = spawn(process.execPath, ['-e', 'process.stdout.write("ready"); setInterval(() => {}, 1e6)'], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] });
+  await new Promise<void>((resolve, reject) => {
+    child.stdout!.once('data', () => resolve());
+    child.once('error', reject);
+  });
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  return {
+    release: async () => {
+      child.kill();
+      await exited;
+    },
+  };
+}
 
 const tmpDirs: string[] = [];
 async function tmp(prefix = 'vg-comp-'): Promise<string> {
@@ -17,7 +45,7 @@ async function tmp(prefix = 'vg-comp-'): Promise<string> {
   return dir;
 }
 afterAll(async () => {
-  await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
+  await Promise.all(tmpDirs.map((d) => rmrf(d)));
 });
 
 let env: NodeJS.ProcessEnv;
@@ -304,19 +332,24 @@ describe('lifecycle', () => {
     expect(mgr.get(record.id)?.summary).toBe('first');
   });
 
-  it.skipIf(process.getuid?.() === 0)('a failed copy to latest leaves the compile running and cancellable', async () => {
+  it('a failed copy to latest leaves the compile running and cancellable', async () => {
     const { root, mgr } = await setup();
     const { record } = await mgr.request('main', T0);
     await mgr.start(record.id);
     await writeBuild(root, record.id);
-    const builds = path.join(root, 'agents', 'compiles', 'build');
-    await fsp.chmod(builds, 0o555); // no temp copy can be created next to the builds
+    // the temp copy next to the builds cannot be written (a full disk; the same on every platform)
+    const realCopy = fsp.copyFile.bind(fsp);
+    const spy = vi.spyOn(fsp, 'copyFile').mockImplementation(async (...args: Parameters<typeof fsp.copyFile>) => {
+      if (String(args[1]).includes('.latest-new-')) throw Object.assign(new Error(`ENOSPC: no space left on device, copyfile '${String(args[0])}'`), { code: 'ENOSPC' });
+      return realCopy(...args);
+    });
     try {
-      await expect(mgr.done(record.id, 'succeeded')).rejects.toThrow();
+      await expect(mgr.done(record.id, 'succeeded')).rejects.toThrow(/ENOSPC/);
     } finally {
-      await fsp.chmod(builds, 0o755);
+      spy.mockRestore();
     }
     expect(mgr.get(record.id)?.state).toBe('running');
+    expect((await fsp.readdir(path.join(root, 'agents', 'compiles', 'build'))).filter((n) => n.startsWith('.latest'))).toEqual([]);
     expect(await mgr.cancel(record.id)).toBe(true);
   });
 
@@ -1106,22 +1139,24 @@ describe('seeded compile folders — races and guards (review)', () => {
     expect((await s.mgr.remove(bare)).removed).toContain(compilePaths(bare).root);
   });
 
-  it.skipIf(process.platform === 'win32')('deleting a compile never follows symlinks out of its folders', async () => {
+  it('deleting a compile never follows symlinks out of its folders (Windows: junctions, which need no privilege)', async () => {
     const s = await seedSetup();
     const outside = await tmp('vg-outside-');
     await put(outside, 'precious.txt', 'keep me');
     const old = await s.succeed('main', APP);
     await s.succeed('main');
-    await fsp.symlink(outside, path.join(s.root, compilePaths(old).app, 'escape'), 'dir');
-    await fsp.symlink(s.root, path.join(s.root, compilePaths(old).app, 'project'), 'dir');
-    await fsp.symlink(outside, path.join(s.root, compilePaths(old).build, 'escape'), 'dir');
+    const type = WIN ? 'junction' : 'dir';
+    await fsp.symlink(outside, path.join(s.root, compilePaths(old).app, 'escape'), type);
+    await fsp.symlink(s.root, path.join(s.root, compilePaths(old).app, 'project'), type);
+    await fsp.symlink(outside, path.join(s.root, compilePaths(old).build, 'escape'), type);
     await s.mgr.remove(old);
     expect(await fsp.readFile(path.join(outside, 'precious.txt'), 'utf8')).toBe('keep me');
     expect(fs.existsSync(path.join(s.root, 'graphs/main.yml'))).toBe(true);
     expect(fs.existsSync(path.join(s.root, compilePaths(old).root))).toBe(false);
   });
 
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a leftover that cannot be removed (trash, partial app) never stops load() — the server still starts', async () => {
+  // (root removes read-only folders anyway: nothing to lock with chmod there)
+  it.skipIf(!WIN && process.getuid?.() === 0)('a leftover that cannot be removed (trash, partial app) never stops load() — the server still starts', async () => {
     const s = await seedSetup();
     const ok = await s.succeed('main', APP);
     const g = gate((rel) => rel.startsWith('node_modules/'));
@@ -1132,11 +1167,12 @@ describe('seeded compile folders — races and guards (review)', () => {
     const closing = mgr.close();
     g.release();
     await closing;
-    // both leftovers hold a folder whose entries cannot be removed (read-only folder)
+    // both leftovers hold a folder whose entries cannot be removed (see lockFolder)
     const locked = [path.join(s.root, r.paths.app, 'src', 'locked'), path.join(s.root, 'agents/compiles/.deleted-20260101-000000-1-ab/locked')];
+    const locks: Array<{ release: () => Promise<void> }> = [];
     for (const dir of locked) {
       await put(dir, 'f.txt', 'x');
-      await fsp.chmod(dir, 0o500);
+      locks.push(await lockFolder(dir));
     }
     try {
       const restarted = new CompileManager(s.root, s.store, s.git, { clock: s.tick });
@@ -1145,11 +1181,33 @@ describe('seeded compile folders — races and guards (review)', () => {
       expect(restarted.get(r.record.id)).toMatchObject({ state: 'failed', summary: INTERRUPTED_SUMMARY });
       expect(restarted.get(r.record.id)?.preparingFrom).toBeUndefined();
     } finally {
-      for (const dir of locked) await fsp.chmod(dir, 0o700).catch(() => undefined);
+      for (const l of locks) await l.release();
     }
-  });
+  }, 30_000);
 
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a compile whose folder cannot be fully removed is still deleted (the rest goes at the next start)', async () => {
+  it.runIf(WIN)('Windows: a compile folder a program works in (its current folder) cannot be moved aside: 409 with a hint, nothing removed; deleting works once the program is gone', async () => {
+    const s = await seedSetup();
+    const old = await s.succeed('main', APP);
+    await s.succeed('main');
+    const locked = path.join(s.root, compilePaths(old).app, 'locked');
+    await put(locked, 'f.txt', 'x');
+    const lock = await lockFolder(locked);
+    try {
+      const err = await expectStoreError(s.mgr.remove(old), 409);
+      expect(err.message).toMatch(/could not be deleted/);
+      expect(err.hint).toMatch(/close it and try again/);
+      expect(s.mgr.get(old)?.state).toBe('succeeded');
+      expect(fs.existsSync(path.join(s.root, compilePaths(old).build, 'index.html'))).toBe(true); // moved back
+      expect(fs.existsSync(path.join(locked, 'f.txt'))).toBe(true);
+    } finally {
+      await lock.release();
+    }
+    expect((await s.mgr.remove(old)).removed).toContain(compilePaths(old).root);
+    expect(fs.existsSync(path.join(s.root, compilePaths(old).root))).toBe(false);
+  }, 30_000);
+
+  // (POSIX: a folder can be renamed while its entries cannot be removed; on Windows see the test above)
+  it.runIf(!WIN && process.getuid?.() !== 0)('POSIX: a compile whose folder cannot be fully removed is still deleted (the rest goes at the next start)', async () => {
     const s = await seedSetup();
     const old = await s.succeed('main', APP);
     await s.succeed('main');

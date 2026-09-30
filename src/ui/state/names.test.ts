@@ -1,4 +1,25 @@
-import { caseCollision, nameTakenProblem } from './names';
+import { nonPortableNameProblem } from '../../shared/names';
+import { caseCollision, nameTakenProblem, portableNameProblem } from './names';
+
+describe('portableNameProblem (names Windows cannot store: refused at create / rename on every platform, spec §10)', () => {
+  it.each([
+    ['con', '“con” is a reserved device name on Windows'],
+    ['Aux.v2', '“Aux.v2” is a reserved device name on Windows'],
+    ['synth/NUL', '“NUL” is a reserved device name on Windows'],
+    ['com0', '“com0” is a reserved device name on Windows'],
+    ['lpt9/x', '“lpt9” is a reserved device name on Windows'],
+    ['end.', '“end.” ends with a dot, which Windows drops'],
+    ['a./b', '“a.” ends with a dot, which Windows drops'],
+  ])('%j → artist-facing message built from the shared rule', (name, head) => {
+    const msg = portableNameProblem(name);
+    expect(msg).toBe(`${head} — pick another name, so the project also opens there.`);
+    expect(nonPortableNameProblem(name)).not.toBeNull(); // the same rule as the server's save
+  });
+
+  it.each(['console', 'com10', 'lpt', 'connect/x', 'aux_bus', 'v1.2', 'main', 'synth/voice'])('%j is portable', (name) => {
+    expect(portableNameProblem(name)).toBeNull();
+  });
+});
 
 describe('caseCollision (mirrors the server: one file on case-insensitive file systems)', () => {
   it.each([
