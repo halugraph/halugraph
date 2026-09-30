@@ -51,6 +51,25 @@ describe('global keybindings', () => {
     expect(runs.agent).toBe(1);
   });
 
+  it('leaves every key to a modal key scope (data-keyscope="modal"), even input-safe ones', async () => {
+    document.body.innerHTML = '<div data-keyscope="modal"><button id="inner">x</button><input id="field" /></div>';
+    const inner = document.getElementById('inner')!;
+    const field = document.getElementById('field')!;
+    const s = press(inner, 's', { ctrlKey: true });
+    press(inner, 'F5');
+    press(field, 'P', { ctrlKey: true, shiftKey: true });
+    await flush();
+    expect(runs.save).toBeUndefined();
+    expect(runs.compile).toBeUndefined();
+    expect(runs.palette).toBeUndefined();
+    // The modal editor itself decides what to do with the key (the sketch pad saves on Ctrl+S and blocks
+    // the browser defaults of the other global keys), so the global listener leaves it untouched.
+    expect(s.defaultPrevented).toBe(false);
+    press(document.body, 's', { ctrlKey: true });
+    await flush();
+    expect(runs.save).toBe(1);
+  });
+
   it('does not handle canvas-scoped keys', async () => {
     const ev = press(document.body, 'z', { ctrlKey: true });
     await flush();

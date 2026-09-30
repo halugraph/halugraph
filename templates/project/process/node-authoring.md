@@ -37,6 +37,11 @@ inputs:                                                  # default ports for new
 outputs:
   - name: signal
     description: The echoed signal (AudioNode)
+attachments:                                             # optional: files that make sense on instances
+  accepts:
+    - audio/*                                            # MIME patterns of useful embeds
+  role: embed                                            # default role of a new attachment
+  hint: An impulse response to echo through              # short hint in the Inspector
 ```
 
 The four core fields (`function`, `approach`, `deliverables`, `preconditions`) are what the compiler
@@ -69,6 +74,18 @@ mention it in `approach` / `deliverables` so every future compile implements it 
 one-off port alone: it is what that one node needs. (The artist can do it themselves too: the port's
 menu has **Add to node type defaults**.) Existing instances keep their ports; the promoted ones simply
 stop being custom.
+
+**Attachment hint.** Artists can attach files to any node (Inspector → Attachments). The optional
+`attachments` key (after `outputs`; keys `accepts`, `role`, `hint`) tells vibegraph what makes sense
+on this type: with `role: embed`, a dropped file whose MIME type matches `accepts` (`audio/*`, exact
+types like `text/csv`) becomes an **embed** — shipped in the app, read with `ctx.attachment(name)` —
+and dropping such a file on empty canvas creates this type; everything else becomes a **reference**
+(guidance for the compiler, never shipped). Give a hint only when the type has a natural built-in
+content (a sample, a picture, a data file, a texture); then say in `approach` how the module uses an
+embed (`ctx.attachment('<name>')`) and what a wired input changes, and in `preconditions` that an
+embedded file can stand in for a required input. List the types the module really handles (e.g. only
+the audio formats HTML audio plays). `*/*` is allowed only last, next to explicit patterns: it lets
+any file be embedded without a warning but never makes this type the drop target for it.
 
 **Category and colour.** Reuse the existing palette so the canvas stays readable:
 
@@ -156,7 +173,7 @@ Rules:
   updating both ends.
 - **Write vibegraph's own format**, so the user's next save does not reformat the file: node keys in
   the order `id`, `type`, `label`, `graph`, `action`, `function`, `approach`, `deliverables`,
-  `preconditions`, `position`, `size`, `inputs`, `outputs` (leave out optional keys you do not need);
+  `preconditions`, `position`, `size`, `inputs`, `outputs`, `attachments` (leave out optional keys you do not need);
   every port has `name` and `connection` — `connection: ""` for no wire, a plain string for one wire,
   a list for several; `position: { x: 80, y: 120 }` with whole numbers; multi-line text as a `|` block;
   double-quote text that YAML could misread (`"y"`, `"on"`, `"yes"`, anything containing `: `).
@@ -174,6 +191,22 @@ Rules:
   `subgraph` nodes also need `graph: <name>` and ports matching that graph's graph-input/graph-output
   nodes. `comment` nodes have `inputs: []` and `outputs: []`; their text is the `action`.
 - Layout: roughly left → right in signal-flow order, ~260 px between columns, no overlapping nodes.
+- **Attachments** (after `outputs`) are files the artist attached in the UI, each with the keys
+  `file`, `name`, `role`, `mime`, `description` in this order:
+
+  ```yaml
+      attachments:
+        - file: assets/3f9a2c1be07d44aa-layout.sketch.png
+          name: layout sketch
+          role: reference
+          mime: image/png
+          description: Two big knobs on top, the waveform below, dark background
+  ```
+
+  You may change `name` (unique per node), `role` (`reference` | `embed`) and `description`, or move /
+  copy an attachment entry to another node, when asked. Never create, write, rename or delete files
+  in `assets/` (they are content-addressed: the name contains a hash of the bytes). To add a new file,
+  ask the user to attach it in the Inspector (drag and drop, paste, or **Sketch…**).
 - Keep the user's ids, actions and layout unless the request is about them.
 - After editing: `tools/cmd/vibegraph-client validate --graph <name>` — fix everything it reports
   about your change. Then tell the user what changed (and that Ctrl+S saves it).

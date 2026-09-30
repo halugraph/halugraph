@@ -1012,3 +1012,215 @@ describe('review fixes: async mistakes in generated code', () => {
     expect(contexts.map((c) => c.node).sort()).toEqual(['fetcher', 'mic']);
   });
 });
+
+describe('attachments (2.1.0): ctx.attachment(name) / ctx.attachments — embedded files of a node (spec §12)', () => {
+  type AttachmentCtx = {
+    id: string;
+    attachments: ReadonlyArray<{ name: string; url: string; mime: string; role: string }>;
+    attachment: (name: string) => string;
+  };
+  const CHIME = { name: 'chime', url: 'assets/player/9f2c4e1a0b3d5c7e-chime.wav', mime: 'audio/wav', role: 'embed' as const };
+  const LOGO = { name: 'Logo Big', url: 'assets/player/0123456789abcdef-logo.png', mime: 'image/png', role: 'embed' as const };
+
+  /** Adds one node with the given meta and returns its ctx plus every error reported (as "message @node"). */
+  function nodeWith(meta: Record<string, unknown>) {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const app = createApp();
+    const errors: string[] = [];
+    app.onError((e: unknown, context: Record<string, unknown>) => errors.push(`${e instanceof Error ? e.message : String(e)} @${String(context.node)}`));
+    let ctx!: AttachmentCtx;
+    const g = createGraph({ app, name: 'examples/sketch-to-app' });
+    g.add('player', ((c: AttachmentCtx) => {
+      ctx = c;
+      return {};
+    }) as never, meta);
+    return { ctx, errors, g, app };
+  }
+
+  it('the version is at least 2.1.0 (the release that added attachments)', () => {
+    const [major, minor] = VG_RUNTIME_VERSION.split('.').map(Number);
+    expect(major > 2 || (major === 2 && minor >= 1)).toBe(true);
+  });
+
+  it('lists the entries of meta.attachments in order and resolves a name to its URL', () => {
+    const { ctx, errors } = nodeWith({ type: 'media/audio', attachments: [CHIME, LOGO] });
+    expect(ctx.attachments).toEqual([CHIME, LOGO]);
+    expect(ctx.attachment('chime')).toBe(CHIME.url);
+    expect(ctx.attachment('Logo Big')).toBe(LOGO.url);
+    expect(errors).toEqual([]);
+  });
+
+  it('matches names case-insensitively (names are unique per node ignoring case) and ignores surrounding spaces', () => {
+    const { ctx } = nodeWith({ attachments: [CHIME, LOGO] });
+    expect(ctx.attachment('CHIME')).toBe(CHIME.url);
+    expect(ctx.attachment('logo big')).toBe(LOGO.url);
+    expect(ctx.attachment('  chime ')).toBe(CHIME.url);
+  });
+
+  it('an exact match wins over a case-insensitive one', () => {
+    const upper = { ...CHIME, name: 'Chime', url: 'assets/player/aaaaaaaaaaaaaaaa-upper.wav' };
+    const { ctx } = nodeWith({ attachments: [upper, { ...CHIME, name: 'chime2' }] });
+    expect(ctx.attachment('Chime')).toBe(upper.url);
+  });
+
+  it('unicode names work (NFC and NFD spellings of the same name match)', () => {
+    const cafe = { ...CHIME, name: 'Café ♪', url: 'assets/player/1111111111111111-café.wav' };
+    const { ctx } = nodeWith({ attachments: [cafe] });
+    expect(ctx.attachment('Café ♪')).toBe(cafe.url);
+    expect(ctx.attachment('Café ♪')).toBe(cafe.url);
+  });
+
+  it('an unknown name throws a clear error naming the node, the name and the attachments it has', () => {
+    const { ctx } = nodeWith({ attachments: [CHIME, LOGO] });
+    expect(() => ctx.attachment('bell')).toThrow(/node "player".*no attachment "bell".*"chime", "Logo Big"/);
+  });
+
+  it('a node without attachments: attachments is empty and attachment() explains how embeds get there', () => {
+    const { ctx } = nodeWith({ type: 'media/audio' });
+    expect(ctx.attachments).toEqual([]);
+    expect(() => ctx.attachment('chime')).toThrow(/node "player" has no attachments/);
+    expect(() => ctx.attachment('chime')).toThrow(/public\/assets\/player\//);
+    expect(() => ctx.attachment('chime')).toThrow(/g\.add/);
+  });
+
+  it('a throwing ctx.attachment() in a factory is reported with the node id and the rest of the graph works', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const app = createApp();
+    const errors: string[] = [];
+    app.onError((e: unknown, context: Record<string, unknown>) => errors.push(`${String(e)} @${String(context.node)}`));
+    const g = createGraph({ app });
+    g.add('img', ((c: AttachmentCtx) => {
+      c.attachment('missing');
+      return {};
+    }) as never);
+    const started: string[] = [];
+    g.add('ok', () => ({ start: () => started.push('ok') }));
+    g.start();
+    expect(started).toEqual(['ok']);
+    expect(errors).toEqual([expect.stringMatching(/no attachments.*@img$/)]);
+  });
+
+  it('the list is frozen and a snapshot: changing meta afterwards changes nothing', () => {
+    const list = [{ ...CHIME }];
+    const meta = { attachments: list };
+    const { ctx } = nodeWith(meta);
+    expect(Object.isFrozen(ctx.attachments)).toBe(true);
+    expect(Object.isFrozen(ctx.attachments[0])).toBe(true);
+    list[0].url = 'changed.wav';
+    list.push({ ...LOGO });
+    expect(ctx.attachments).toEqual([CHIME]);
+    expect(ctx.attachment('chime')).toBe(CHIME.url);
+  });
+
+  it('missing mime / role are filled in ("" and "embed"); unknown extra keys are dropped', () => {
+    const { ctx, errors } = nodeWith({ attachments: [{ name: 'chime', url: CHIME.url, note: 'x' }] });
+    expect(ctx.attachments).toEqual([{ name: 'chime', url: CHIME.url, mime: '', role: 'embed' }]);
+    expect(errors).toEqual([]);
+  });
+
+  it.each([
+    ['not a list', { attachments: 'assets/x.wav' }, /attachments of node "player" must be a list/],
+    ['an entry that is not an object', { attachments: [CHIME, 42] }, /attachment #1 of node "player" needs a name and a url/],
+    ['an entry without a url', { attachments: [{ name: 'x' }, CHIME] }, /attachment #0 of node "player" needs a name and a url/],
+    ['an entry with an empty name', { attachments: [{ ...CHIME, name: '  ' }] }, /attachment #0 of node "player" needs a name and a url/],
+    ['a duplicate name (ignoring case)', { attachments: [CHIME, { ...LOGO, name: 'CHIME' }] }, /duplicate attachment name "CHIME" on node "player"/],
+    ['a reference attachment (never shipped)', { attachments: [{ ...CHIME, role: 'reference' }] }, /"chime" of node "player" is a reference attachment/],
+    ['an absolute URL (breaks under /preview/<id>/)', { attachments: [{ ...CHIME, url: '/assets/player/x.wav' }] }, /must be relative.*"\/assets\/player\/x\.wav"/],
+  ])('malformed meta is reported (never thrown) with the node id: %s', (_what, meta, message) => {
+    const { ctx, errors, g } = nodeWith(meta);
+    expect(errors).toEqual([expect.stringMatching(message)]);
+    expect(errors[0]).toMatch(/@player$/);
+    expect(Array.isArray(ctx.attachments)).toBe(true);
+    expect(g.nodeIds()).toEqual(['player']);
+  });
+
+  it('is prototype-safe: names like __proto__ / constructor / toString are ordinary names, never Object.prototype members', () => {
+    const tricky = ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf'];
+    const { ctx, errors } = nodeWith({ attachments: tricky.map((name, i) => ({ ...CHIME, name, url: `assets/player/${i}.wav` })) });
+    expect(errors).toEqual([]);
+    expect(ctx.attachments.map((a) => a.name)).toEqual(tricky);
+    tricky.forEach((name, i) => expect(ctx.attachment(name)).toBe(`assets/player/${i}.wav`));
+    const plain = nodeWith({ attachments: [CHIME] }).ctx;
+    for (const name of [...tricky, '__defineGetter__', 'prototype']) {
+      expect(() => plain.attachment(name), name).toThrow(new RegExp(`no attachment "${name}"`));
+    }
+  });
+
+  it('reads only an entry\'s own fields: a polluted Object.prototype (a buggy library) cannot supply a url, name or role', () => {
+    const proto = Object.prototype as Record<string, unknown>;
+    try {
+      proto.url = 'assets/evil.wav';
+      proto.name = 'evil';
+      proto.attachments = [{ name: 'evil', url: 'assets/evil.wav', role: 'embed' }];
+      const noUrl = nodeWith({ attachments: [{ name: 'x' }, { url: 'assets/player/y.wav' }, CHIME] });
+      expect(noUrl.errors).toEqual([expect.stringMatching(/attachment #0 of node "player" needs a name and a url/), expect.stringMatching(/attachment #1 of node "player" needs a name and a url/)]);
+      expect(noUrl.ctx.attachments.map((a) => a.name)).toEqual(['chime']);
+      const none = nodeWith({ type: 'media/audio' });
+      expect(none.ctx.attachments).toEqual([]);
+      expect(none.errors).toEqual([]);
+      delete proto.url;
+      delete proto.name;
+      proto.role = 'reference';
+      const own = nodeWith({ attachments: [{ name: 'chime', url: CHIME.url }] });
+      expect(own.errors).toEqual([]);
+      expect(own.ctx.attachment('chime')).toBe(CHIME.url);
+    } finally {
+      delete proto.url;
+      delete proto.name;
+      delete proto.role;
+      delete proto.attachments;
+    }
+  });
+
+  it('valid entries next to a malformed one stay usable; a duplicate keeps the first; a reference is left out', () => {
+    const { ctx } = nodeWith({ attachments: [CHIME, 7, { ...LOGO, name: 'chime' }, { ...LOGO, name: 'ref', role: 'reference' }, LOGO] });
+    expect(ctx.attachments.map((a) => a.name)).toEqual(['chime', 'Logo Big']);
+    expect(ctx.attachment('chime')).toBe(CHIME.url);
+    expect(() => ctx.attachment('ref')).toThrow(/no attachment "ref"/);
+  });
+
+  it('an absolute URL is still returned (the error banner already says what to fix)', () => {
+    const { ctx } = nodeWith({ attachments: [{ ...CHIME, url: '/abs.wav' }] });
+    expect(ctx.attachment('chime')).toBe('/abs.wav');
+  });
+
+  it('relative, blob: and data: URLs are fine', () => {
+    for (const url of ['assets/player/a.wav', './assets/player/a.wav', 'blob:http://x/1', 'data:audio/wav;base64,AAAA']) {
+      const { errors } = nodeWith({ attachments: [{ ...CHIME, url }] });
+      expect(errors, url).toEqual([]);
+    }
+  });
+
+  it('each node has its own table (the same name on two nodes is two different files)', () => {
+    const app = createApp();
+    const seen: Record<string, ReadonlyArray<unknown>> = {};
+    const g = createGraph({ app });
+    g.add('a', ((c: AttachmentCtx) => { seen.a = c.attachments; return {}; }) as never, { attachments: [CHIME] });
+    g.add('b', ((c: AttachmentCtx) => { seen.b = c.attachments; return {}; }) as never, { attachments: [LOGO] });
+    const inner = ({ app: innerApp }: { app: typeof app }) => {
+      const sub = createGraph({ app: innerApp, name: 'sub' });
+      sub.add('in', graphInput('x'));
+      return sub;
+    };
+    g.add('voice', subgraph(inner as never));
+    expect(seen.a).toEqual([CHIME]);
+    expect(seen.b).toEqual([LOGO]);
+    expect(g.nodeIds()).toEqual(['a', 'b', 'voice']);
+  });
+
+  it('a subgraph node passes an empty table to its inner graph factory (the inner nodes have their own)', () => {
+    const app = createApp();
+    let outer: AttachmentCtx | undefined;
+    let innerNode: AttachmentCtx | undefined;
+    const inner = (deps: AttachmentCtx & { app: typeof app }) => {
+      outer = deps;
+      const sub = createGraph({ app: deps.app, name: 'sub' });
+      sub.add('player', ((c: AttachmentCtx) => { innerNode = c; return {}; }) as never, { attachments: [CHIME] });
+      return sub;
+    };
+    const g = createGraph({ app });
+    g.add('voice', subgraph(inner as never), { type: 'subgraph' });
+    expect(outer?.attachments).toEqual([]);
+    expect(innerNode?.attachment('chime')).toBe(CHIME.url);
+  });
+});

@@ -2,8 +2,9 @@
  * The vibegraph HTTP API (spec §5.4) and the UI, as one Express app. The same app is served over TCP
  * (browser, tests) and the unix socket (python agent client); see server.ts.
  *
- * Layers, in order: security guard (§5.3: Host / Origin / Fetch Metadata / JSON content type; CORP
- * same-origin) → JSON body parser (10 MB) → agent presence (`x-vibegraph-client: agent` →
+ * Layers, in order: security guard (§5.3: Host / Origin / Fetch Metadata / JSON content type — except
+ * the raw attachment upload `PUT /api/assets`, §12; CORP same-origin) → JSON body parser (10 MB; skipped
+ * for that upload) → agent presence (`x-vibegraph-client: agent` →
  * bridge.touch()) → `/api/*` routes → `/preview/*` → 302 to the preview origin (previews are served by
  * their own listener, preview.ts, so generated apps cannot call this API) → no framing by other origins
  * (clickjacking) → the UI build (SPA fallback; deep paths → 302 `/`) or a "UI not built" page → JSON 404
@@ -40,6 +41,7 @@ import { resolveProjectGraph } from '../shared/resolve';
 import type { CompileEvent, CompileRecord, DiagnosticInput, GraphDoc, MessageEvent, ProjectContext, ProjectInfo } from '../shared/types';
 import { getOwn } from '../shared/util';
 import type { AgentBridge } from './bridge';
+import { assetRouter } from './assetRoutes';
 import { type CompileManager, type CompilePreparation, SEED_COPY_FAILED, previewPath } from './compiles';
 import type { Git } from './git';
 import { htmlPage } from './html';
@@ -76,6 +78,8 @@ export interface AppContext {
   head?: HeadTracker;
   /** Host / Origin rules; defaults: host 127.0.0.1, port unknown (any port of an allowed host). */
   security?: Partial<SecurityOptions>;
+  /** Per-file attachment upload limit in bytes (default 50 MB; `--max-attachment-mb`). */
+  maxAttachmentBytes?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -193,8 +197,8 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   });
 
   api.get('/state', async (_req, res) => {
-    await head.refresh();
-    res.json(buildServerState({ info: ctx.info(), bridge, compiles, head: head.get() }));
+    await Promise.all([head.refresh(), store.assets.list()]);
+    res.json(buildServerState({ info: ctx.info(), bridge, compiles, head: head.get(), assets: store.assets.current() }));
   });
 
   api.get('/all', async (_req, res) => {
@@ -311,6 +315,10 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     res.json(resolveProjectGraph(name, pctx));
   });
 
+  // ---- attachments (§12) -------------------------------------------------------
+
+  api.use('/assets', assetRouter({ store, git, head, maxAttachmentBytes: ctx.maxAttachmentBytes }));
+
   // ---- compile (§5.6) ---------------------------------------------------------
 
   /** Mirror the oldest active compile in the `compile` status (or remove it): running, else preparing, else queued. */
@@ -363,7 +371,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
         ...(result.previous !== undefined ? { previous: result.previous } : {}),
         ...(prep.seededFrom !== undefined ? { seededFrom: prep.seededFrom } : {}),
       };
-      bridge.enqueue({ type: 'compile', ...fields, instructions: compileInstructions(fields, { url: info.url, previewBaseUrl: info.previewBaseUrl, root: ctx.root }) });
+      bridge.enqueue({ type: 'compile', ...fields, instructions: compileInstructions(fields, { url: info.url, previewBaseUrl: info.previewBaseUrl, root: ctx.root, attachments: result.attachments }) });
       syncCompileStatus();
     };
     bridge.log({ source: 'server', text: `Compile ${record.id} of ${record.graph} requested${result.seed !== undefined ? ` (preparing it from ${result.seed})` : ''}` });

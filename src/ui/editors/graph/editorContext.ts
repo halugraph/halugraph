@@ -29,11 +29,13 @@ export interface EditorUiState {
   portEditor: PortEditorRequest | null;
   /** Port just created by `+` (it pulses; F2 edits it while its node stays selected). */
   freshPort: PortRef | null;
+  /** *(M3)* Node under a drag of OS files (dropping attaches them to it; spec §12 Canvas). */
+  fileDrop: string | null;
 }
 
 /** A fresh per-editor UI store. */
 export function createEditorUiStore(): StoreApi<EditorUiState> {
-  return createStore<EditorUiState>()(() => ({ editing: null, editingPort: null, pulse: null, pickedUp: null, portEditor: null, freshPort: null }));
+  return createStore<EditorUiState>()(() => ({ editing: null, editingPort: null, pulse: null, pickedUp: null, portEditor: null, freshPort: null, fileDrop: null }));
 }
 
 export interface GraphEditorContextValue {

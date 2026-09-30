@@ -14,6 +14,7 @@ import { nodeTypeColor } from '../colors';
 import type { VgFlowNode } from '../convert';
 import { useEditorUi, useGraphEditor } from '../editorContext';
 import { useConnectedHandles, useCustomPorts, useGraphNode, useNodeProblems, useNodeTypeDef, useSubgraphStatus, useTypeKnown } from './hooks';
+import { AttachmentBadge, NodeAttachments } from './Attachments';
 import { ActionPreview, InlineActionEditor, NodeHeader, PortRows, colorVars } from './parts';
 
 export type NodeVariant = 'standard' | 'output' | 'subgraph' | 'freeform';
@@ -91,6 +92,7 @@ export function NodeBody({ graph, id, selected, variant }: { graph: string; id: 
   const custom = useCustomPorts(graph, id);
   const editing = useEditorUi((s) => s.editing === id);
   const pulse = useEditorUi((s) => s.pulse === id);
+  const fileDrop = useEditorUi((s) => s.fileDrop === id);
   const { ui } = useGraphEditor();
   usePortLayoutSync(id, node);
   if (!node) return null;
@@ -109,7 +111,8 @@ export function NodeBody({ graph, id, selected, variant }: { graph: string; id: 
     else startEdit();
   };
 
-  const classes = ['vg-node', `vg-node--${variant}`, known ? '' : 'vg-node--unknown', selected ? 'vg-node--selected' : '', pulse ? 'vg-pulse' : ''].filter(Boolean).join(' ');
+  const classes = ['vg-node', `vg-node--${variant}`, known ? '' : 'vg-node--unknown', selected ? 'vg-node--selected' : '', pulse ? 'vg-pulse' : '', fileDrop ? 'vg-file-drop' : ''].filter(Boolean).join(' ');
+  const chip = variant === 'output' ? <span className="vg-chip vg-chip--app">APP</span> : variant === 'freeform' ? <span className="vg-chip">freeform</span> : null;
 
   return (
     <div className={classes} style={colorVars(color)} onDoubleClick={onDoubleClick} data-node-id={id}>
@@ -119,7 +122,14 @@ export function NodeBody({ graph, id, selected, variant }: { graph: string; id: 
         type={node.type}
         def={def}
         problems={problems}
-        extra={variant === 'output' ? <span className="vg-chip vg-chip--app">APP</span> : variant === 'freeform' ? <span className="vg-chip">freeform</span> : undefined}
+        extra={
+          chip || node.attachments?.length ? (
+            <>
+              {chip}
+              <AttachmentBadge graph={graph} nodeId={id} attachments={node.attachments} />
+            </>
+          ) : undefined
+        }
       />
       {variant === 'subgraph' && <SubgraphTarget graph={graph} node={node} />}
       <PortRows node={node} def={def} connected={connected} custom={custom} plus={acceptsCustomPorts(node.type)} />
@@ -132,6 +142,7 @@ export function NodeBody({ graph, id, selected, variant }: { graph: string; id: 
           onEdit={startEdit}
         />
       )}
+      <NodeAttachments graph={graph} nodeId={id} attachments={node.attachments} />
     </div>
   );
 }

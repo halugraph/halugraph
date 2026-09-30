@@ -20,14 +20,31 @@
  *  - output-in-subgraph (warning: an `output` node inside a graph that is used as a subgraph)
  *  - unconnected-output-node (warning: output node with no incoming wires)
  *  - invalid-name (error: the graph name itself is not a valid entity name)
+ *  - attachments (M3, spec §12), located with `node`, `attachment` (the attachment's name), `file` (its file) and the
+ *    id suffix `attachment<index>`; names and files are JSON-quoted in messages (hand-editable text):
+ *    invalid-attachment-path (error: `file` is not a content-addressed path directly in assets/ — see isAssetPath;
+ *      security relevant: such a file is never opened, and the resolver leaves the attachment out),
+ *    duplicate-attachment-name (error: two attachments of a node share a name — by nameKey: trimmed, NFC, ignoring
+ *      case, like the runtime's ctx.attachment; on each repeat),
+ *    missing-attachment (error: ctx.assets is given and does not contain the file),
+ *    attachment-role-mismatch (warning: an EMBED on a comment / graph-input / graph-output / subgraph node, which is never
+ *      compiled into the app; or an embed whose MIME type — the attachment's, else the asset's — the node type's
+ *      non-empty `attachments.accepts` does not match. References never warn; neither do embeds on node types without
+ *      an accepts list, on freeform or unknown types, or with an unknown MIME type — none, application/octet-stream,
+ *      or not type/subtype)
  * Node type checks: node-type-no-function (warning), node-type-duplicate-port (error), invalid-name (error).
- * Project checks: missing-main (error: `.vg` main graph does not exist).
+ * Project checks: missing-main (error: `.vg` main graph does not exist; id `validator:missing-main:<main>::`),
+ *  unused-asset (info: a file in ctx.assets that no graph references; only when ctx.assets is given;
+ *  `file` set, id `validator:unused-asset:<file>::`).
  */
+import { nameKey, oneLine } from './attachmentRules';
+import { acceptsMime, isAssetPath, unusedAssets } from './attachments';
 import { parseLink, resolvePortIndex, type PortSelector } from './links';
 import { isValidEntityName, isValidNodeId } from './names';
 import { graphInterface } from './graphQuery';
 import { CallGraph } from './subgraphs';
 import {
+  COMMENT_TYPE,
   FREEFORM_TYPE,
   GRAPH_INPUT_TYPE,
   GRAPH_OUTPUT_TYPE,
@@ -52,6 +69,10 @@ interface Location {
   nodeType?: string;
   node?: string;
   port?: { side: Side; index: number; name?: string };
+  /** Index of the node's attachment (id suffix `attachment<index>`). */
+  attachment?: number;
+  /** The attachment's name (Diagnostic.attachment). */
+  attachmentName?: string;
   file?: string;
 }
 
@@ -61,12 +82,13 @@ class Collector {
 
   add(code: string, severity: Severity, message: string, loc: Location): void {
     const where = loc.graph ?? loc.nodeType ?? '';
-    const port = loc.port ? `${loc.port.side}${loc.port.index}` : '';
+    const port = loc.port ? `${loc.port.side}${loc.port.index}` : loc.attachment !== undefined ? `attachment${loc.attachment}` : '';
     const d: Diagnostic = { id: `validator:${code}:${where}:${loc.node ?? ''}:${port}`, severity, code, message, source: 'validator' };
     if (loc.graph !== undefined) d.graph = loc.graph;
     if (loc.nodeType !== undefined) d.nodeType = loc.nodeType;
     if (loc.node !== undefined) d.node = loc.node;
     if (loc.port) d.port = loc.port;
+    if (loc.attachmentName !== undefined) d.attachment = loc.attachmentName;
     if (loc.file !== undefined) d.file = loc.file;
     this.list.push(d);
   }
@@ -311,6 +333,63 @@ function checkInterfaceNodes(c: Collector, graph: GraphDoc, name: string): void 
   }
 }
 
+/** Node types that are not compiled into modules of the app: an embed on them is never shipped. */
+const NOT_COMPILED: readonly string[] = [COMMENT_TYPE, GRAPH_INPUT_TYPE, GRAPH_OUTPUT_TYPE, SUBGRAPH_TYPE];
+
+/** A MIME type the mismatch check can judge: `type/subtype` (parameters dropped, lower case), not the generic octet-stream; else "". */
+function knownMime(mime: unknown): string {
+  if (typeof mime !== 'string') return '';
+  const m = mime.split(';')[0].trim().toLowerCase();
+  return /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+*-]+$/.test(m) && m !== 'application/octet-stream' ? m : '';
+}
+
+function checkAttachments(c: Collector, node: GraphNode, name: string, ctx: ProjectContext): void {
+  const list = node.attachments;
+  if (!Array.isArray(list) || list.length === 0) return;
+  const seen = new Set<string>();
+  const hint = node.type === FREEFORM_TYPE ? undefined : getOwn(ctx.nodeTypes, node.type)?.attachments;
+  const accepts = Array.isArray(hint?.accepts) ? hint.accepts.filter((p): p is string => typeof p === 'string') : [];
+  list.forEach((att, index) => {
+    if (!att || typeof att !== 'object') return;
+    const attName = typeof att.name === 'string' ? att.name : '';
+    const file = typeof att.file === 'string' ? att.file : '';
+    // names and files come from hand-editable YAML: quoted (JSON) so a line break cannot forge message lines
+    const label = `Attachment ${JSON.stringify(attName)} of node "${node.id}"`;
+    const loc: Location = { graph: name, node: node.id, attachment: index, attachmentName: attName, file };
+    const key = nameKey(attName);
+    if (seen.has(key)) {
+      c.add('duplicate-attachment-name', 'error', `Node "${node.id}" has two attachments named ${JSON.stringify(attName)} (names are compared ignoring case) — ctx.attachment(name) must be unambiguous`, loc);
+    }
+    seen.add(key);
+    const valid = isAssetPath(file);
+    const info = valid && ctx.assets ? getOwn(ctx.assets, file) : undefined;
+    if (!valid) {
+      c.add('invalid-attachment-path', 'error', `${label} points to ${JSON.stringify(file)}, which is not a file in assets/ — it is ignored (never opened); attach the file again through vibegraph`, loc);
+    } else if (ctx.assets && !info) {
+      c.add('missing-attachment', 'error', `${label}: the file ${file} is missing from assets/`, loc);
+    }
+    if (att.role !== 'embed') return;
+    if (NOT_COMPILED.includes(node.type)) {
+      c.add(
+        'attachment-role-mismatch',
+        'warning',
+        `Attachment ${JSON.stringify(attName)} is embedded in node "${node.id}", but ${node.type} nodes are not compiled into the app, so it would never be shipped — make it a reference`,
+        loc,
+      );
+      return;
+    }
+    const mime = knownMime(att.mime) || knownMime(info?.mime);
+    if (accepts.length && mime && !acceptsMime(hint, mime)) {
+      c.add(
+        'attachment-role-mismatch',
+        'warning',
+        `Attachment ${JSON.stringify(attName)} (${mime}) is embedded in node "${node.id}", but ${node.type} takes ${accepts.map(oneLine).join(', ')} — make it a reference, or use a node type that accepts it`,
+        loc,
+      );
+    }
+  });
+}
+
 function validateGraphWith(graph: GraphDoc, name: string, a: Analysis): Diagnostic[] {
   const c = new Collector();
   const types = a.ctx.nodeTypes;
@@ -341,6 +420,7 @@ function validateGraphWith(graph: GraphDoc, name: string, a: Analysis): Diagnost
       c.add('empty-action', 'info', `Node "${node.id}" has no action — describe what it should do`, loc);
     }
     if (node.type === OUTPUT_TYPE) outputs.push(node);
+    checkAttachments(c, node, name, a.ctx);
   }
   const links = new LinkIndex(graph);
   checkLinks(c, graph, name, links);
@@ -383,7 +463,10 @@ export function validateNodeType(def: NodeTypeDef, name: string): Diagnostic[] {
   return sortDiagnostics(uniquifyIds(c.list));
 }
 
-/** All graphs + all node types + project-level checks (main graph exists: code "missing-main", error). Sorted: errors first, then by graph/nodeType, node. */
+/**
+ * All graphs + all node types + project-level checks (main graph exists: code "missing-main", error; files in
+ * ctx.assets nobody references: "unused-asset", info). Sorted: errors first, then by graph/nodeType, node.
+ */
 export function validateProject(ctx: ProjectContext): Diagnostic[] {
   const a = new Analysis(ctx);
   const all: Diagnostic[] = [];
@@ -395,6 +478,18 @@ export function validateProject(ctx: ProjectContext): Diagnostic[] {
   }
   for (const name of Object.keys(ctx.graphs).sort(compareStrings)) all.push(...validateGraphWith(ctx.graphs[name], name, a));
   for (const name of Object.keys(ctx.nodeTypes).sort(compareStrings)) all.push(...validateNodeType(ctx.nodeTypes[name], name));
+  if (ctx.assets) {
+    for (const file of unusedAssets(ctx.graphs, ctx.assets)) {
+      all.push({
+        id: `validator:unused-asset:${file}::`,
+        severity: 'info',
+        code: 'unused-asset',
+        message: `${file} is not attached to any node — "Clean up unused attachments" removes it`,
+        source: 'validator',
+        file,
+      });
+    }
+  }
   return sortDiagnostics(uniquifyIds(all));
 }
 

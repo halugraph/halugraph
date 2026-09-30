@@ -29,7 +29,9 @@ and the command palette always work.
 
 ## Graph canvas — keyboard
 
-These work when the canvas has the focus (click on it first).
+These work when the canvas has the focus (click on it first). Opening a graph — from the Explorer,
+`Ctrl+P`, a problem — gives its canvas the keyboard, also when it is already open, so `Ctrl+Z` works
+at once (unless you are typing in a field). So does closing the sketch pad after it changed the graph.
 
 | keys | what it does |
 |---|---|
@@ -38,7 +40,7 @@ These work when the canvas has the focus (click on it first).
 | `Ctrl+Shift+Z` or `Ctrl+Y` | Redo |
 | `Ctrl+C` | Copy the selection (also as YAML text — paste it into a message or a file) |
 | `Ctrl+X` | Cut |
-| `Ctrl+V` | Paste (new ids, wires between the pasted nodes are kept) |
+| `Ctrl+V` | Paste (new ids, wires between the pasted nodes are kept). A **screenshot** or files on the clipboard: attached to the one selected node, or a sticky note showing it when nothing is selected ([Attachments](attachments.md#pasting-a-screenshot)) |
 | `Ctrl+D` | Duplicate the selection |
 | `Ctrl+A` | Select all |
 | `Space` or `Tab` | Quick-add a node at the pointer |
@@ -48,7 +50,7 @@ These work when the canvas has the focus (click on it first).
 | `↑` `↓` `←` `→` | Nudge the selection by 10 px; with nothing selected, pan the view |
 | `Shift+↑` `Shift+↓` `Shift+←` `Shift+→` | Nudge by 50 px |
 | `Alt+↑` `Alt+↓` `Alt+←` `Alt+→` | Select the nearest node in that direction (walk the graph without the mouse) |
-| `Enter` | Jump into the selected node's action in the Inspector |
+| `Enter` | Jump into the selected node's action in the Inspector — on a focused button inside a node (the paperclip, a sound's ▶), `Enter` or `Space` presses it instead |
 | `Menu` or `Shift+F10` | The right-click menu of the selected node (of the canvas when nothing is selected) — e.g. **Add input** / **Add output** without the mouse |
 | `Esc` | Clear the selection, or cancel what you are dragging |
 
@@ -67,6 +69,11 @@ These work when the canvas has the focus (click on it first).
 | **Right-click** (without moving) | Context menu of what is under the pointer; right-click somewhere else while it is open and it moves there |
 | **Drag** a type from the Library onto the canvas | Create a node where you drop it — a dashed frame (*Drop to add it here*) shows the canvas will take it |
 | **Drag** a graph from the Explorer onto the canvas | Create a subgraph node that calls it |
+| **Drop files** from your desktop on a node | Attach them to that node (*Drop to attach to …*) |
+| **Drop files** from your desktop on empty canvas | A new node per file — a picture becomes `media/image`, a sound `media/audio`, a PDF a sticky note … ([Attachments](attachments.md#dropping-files-on-the-canvas)) |
+| Click a node's **paperclip** | Open its attachment in the viewer (a menu to pick one when it has several) |
+| **Double-click** a node's thumbnail | Open the picture or sketch in the viewer (point at it for a larger preview) |
+| Click **▶** on a node | Play / pause its sound — one sound plays at a time |
 
 ### Wiring
 
@@ -113,7 +120,7 @@ See [The editor](editor.md#adding-your-own-ports).
 | on | items |
 |---|---|
 | the canvas | Add node…, Paste, Select all, Fit view, Tidy up |
-| a node | Open subgraph (or Open definition), Edit action, Rename…, Add input, Add output, Duplicate, Copy, Disconnect all, Extract to subgraph…, Ask agent about this node…, Delete |
+| a node | Open subgraph (or Open definition), Edit action, Rename…, Add input, Add output, Attach file…, Sketch…, Record audio…, Take photo…, Open “…” (or Open attachment ▸), Draw over “…”… (pictures), Duplicate, Copy, Disconnect all, Extract to subgraph…, Ask agent about this node…, Delete |
 | a wire | Delete wire |
 | a port | Disconnect, Rename… (a custom port: Edit name & description…), Add input / Add output, Add to node type defaults (custom ports), Remove port |
 | a **+** | the node's menu |
@@ -135,12 +142,43 @@ With several nodes selected, the node menu acts on all of them (*Duplicate 3 nod
 |---|---|
 | **Explorer** | `Enter`, `Space` or double-click opens · `F2` renames in place (`Enter` keeps, `Esc` cancels) · `Delete` deletes after asking (the toast has **Undo**) · `←` `→` close / open a folder · type letters to jump to a name · drag an entry onto a folder to move it, or onto a canvas · right-click (or `Menu` / `Shift+F10`) for the menu |
 | **Library** | type to search (`↑` `↓` move through the results, `Enter` adds, `Esc` clears) · `←` `→` collapse / expand a category · drag onto a graph · double-click or `Enter` adds to the graph you worked on last (or the main graph) · right-click (or `Menu` / `Shift+F10`) for Add to…, Open definition, Copy name |
-| **Inspector** | `Enter` confirms a name field (id, port name), `Esc` puts it back · `Ctrl+Z` / `Ctrl+Shift+Z` in the action, label and description fields undo / redo the graph (one step per burst of typing) · `Esc` returns to the canvas · ports: rename inline, add, remove, reorder |
+| **Inspector** | `Enter` confirms a name field (id, port name), `Esc` puts it back · `Ctrl+Z` / `Ctrl+Shift+Z` in the action, label and description fields undo / redo the graph (one step per burst of typing) · `Esc` returns to the canvas · ports: rename inline, add, remove, reorder · **attachments**: `Ctrl+V` attaches a pasted screenshot, drop files on the section, `Alt+↑` / `Alt+↓` on a row moves it, `Delete` on a focused thumbnail removes it |
 | **History** | click a commit's short id to copy the full id |
 | **Agent** | `Enter` sends your message · `Shift+Enter` starts a new line |
 | **Problems** | click (or `Enter`) jumps to the node or node type |
 | **Preview** | click into the app to give it the keyboard (apps that make sound need one click first) |
 | **Any tab** | middle-click closes it · drag it to move or split the layout · right-click for close / float / maximize |
+
+## Attachment viewer
+
+| keys / gestures | what it does |
+|---|---|
+| `←` / `→` | Previous / next attachment of the node |
+| `+` / `-` | Zoom a picture in / out (also the wheel, around the pointer) |
+| `0` · `1` | Fit the picture into the window · show it at actual size (double-click toggles the two) |
+| drag | Pan a zoomed picture |
+| `Esc` | Close the viewer |
+
+## Sketch pad
+
+The keys of the [sketch pad](attachments.md#the-sketch-pad) (**Sketch…** on a node). They work on
+any keyboard layout. While the pad is open, the project's keys (`Ctrl+S` save, `F5` compile,
+`Ctrl+P` …) do nothing.
+
+| keys | what it does |
+|---|---|
+| `V` | Select — click, `Shift`+click, drag a box; drag to move |
+| `P` · `M` · `E` | Pen · marker · eraser |
+| `L` · `A` | Line · arrow (hold `Shift` for 15° steps) |
+| `R` · `O` | Rectangle · ellipse (hold `Shift` for a square / circle, `Alt` to draw from the centre) |
+| `T` | Text — click and type; `Enter` finishes, `Shift+Enter` for a new line; double-click a text with Select to change it |
+| `1` … `8` | Colour: ink, tomato, tangerine, sunflower, leaf, sky, violet, chalk |
+| `[` / `]` | Thinner / wider |
+| `Ctrl+Z` · `Ctrl+Shift+Z` or `Ctrl+Y` | Undo · redo (one step per stroke, move or change) |
+| `Ctrl+A` · `Delete` or `Backspace` | Select everything · delete the selection |
+| `Ctrl+V` | Paste a screenshot as the background to trace over |
+| `Ctrl+S` or `Ctrl+Enter` | Attach the sketch (or save the changes) |
+| `Esc` | Clear the selection; then close the pad (it asks when you have unsaved strokes) |
 
 ## Node type editor
 

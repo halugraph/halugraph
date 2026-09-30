@@ -13,7 +13,8 @@
  *      on the main TCP server
  *   5. wire broadcasts: bridge → state / notification, compiles → compile + state (a deleted compile →
  *      state), store → files /
- *      saved (+ HEAD refresh), watcher → files (+ `.vg` refresh), HEAD → state
+ *      saved (+ HEAD refresh), watcher → files (+ `.vg` refresh), HEAD → state, the asset listing
+ *      (uploads, cleanups; the watcher's `assets/` events → a re-read) → state (`ServerState.assets`)
  *   6. start the watcher, then write `util/instance.json` + the registry entry (after listening — the
  *      liveness probe of a second start needs a server that answers)
  *
@@ -30,6 +31,7 @@ import path from 'node:path';
 import type { SaveResponse } from '../shared/api';
 import type { CompileRecord, FileChange, NotificationEntry, ProjectInfo, VgFile } from '../shared/types';
 import { VIBEGRAPH_VERSION } from '../shared/version';
+import { DEFAULT_MAX_ATTACHMENT_BYTES } from './assets';
 import { AgentBridge } from './bridge';
 import { CompileManager } from './compiles';
 import { sha1 } from './fsutil';
@@ -42,7 +44,7 @@ import { canonicalRoot, findUiDir, isStoreError } from './paths';
 import { createPreviewApp } from './preview';
 import type { SecurityOptions } from './security';
 import type { SeedCopyOptions } from './seedCopy';
-import { HeadTracker } from './state';
+import { HeadTracker, buildServerState } from './state';
 import { ProjectStore } from './store';
 import { pollingFilesystem, watchProject, type ProjectWatcher } from './watcher';
 import { attachWebSocket, type WsHub } from './ws';
@@ -88,6 +90,8 @@ export interface StartOptions {
   git?: GitOptions;
   /** Seed-copy options of the compile pipeline (tests: `beforeEntry` holds a copy; spec §5.6). */
   seedCopy?: Omit<SeedCopyOptions, 'signal'>;
+  /** Per-file attachment upload limit in MB (default 50; `--max-attachment-mb`, spec §12). */
+  maxAttachmentMb?: number;
   /** Warnings that do not stop the server (default: ignored). */
   log?: (line: string) => void;
 }
@@ -360,6 +364,8 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   const head = new HeadTracker(git);
   await head.refresh();
   let vg: VgFile = await store.readVg();
+  await store.assets.sweepStaleUploads(); // half-written uploads of a server that crashed
+  await store.assets.list(); // the asset listing is part of the state from the first broadcast on
   const bridge = new AgentBridge({ root });
   const pollingFs = opts.poll === undefined ? pollingFilesystem(root) : null;
   const polling: string | null = opts.poll === true ? 'forced by --poll / VIBEGRAPH_POLL' : pollingFs ? `the project is on a ${pollingFs} file system` : null;
@@ -369,7 +375,9 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   let url = '';
   let previewBaseUrl = '';
   let socket: string | null = null;
-  const info = (): ProjectInfo => ({ root, vg, version: VIBEGRAPH_VERSION, url, previewBaseUrl, socket, pid: process.pid });
+  // the upload limit (spec §12; the UI refuses bigger files before uploading): at least 1 byte
+  const maxAttachmentBytes = opts.maxAttachmentMb === undefined ? DEFAULT_MAX_ATTACHMENT_BYTES : Math.max(1, Math.floor(opts.maxAttachmentMb * 1024 * 1024));
+  const info = (): ProjectInfo => ({ root, vg, version: VIBEGRAPH_VERSION, url, previewBaseUrl, socket, maxAttachmentBytes, pid: process.pid });
   const security: SecurityOptions = { host, port: () => port, allowOrigins: opts.allowOrigins ?? [] };
 
   let requestShutdown: () => void = () => undefined;
@@ -385,6 +393,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     onShutdown: () => requestShutdown(),
     head,
     security,
+    maxAttachmentBytes,
   });
 
   const tcp = http.createServer(app);
@@ -399,7 +408,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     }),
   );
   for (const s of [tcp, unix, preview]) s.on('clientError', (_err, sock) => sock.destroy());
-  const hub: WsHub = attachWebSocket(tcp, { getState: () => ({ project: info(), ...bridge.getState(), compiles: compiles.list(), head: head.get() }), security });
+  const hub: WsHub = attachWebSocket(tcp, { getState: () => buildServerState({ info: info(), bridge, compiles, head: head.get(), assets: store.assets.current() }), security });
   let watcher: ProjectWatcher | null = null;
 
   /** Stop everything started so far (used by close() and by a failed start). */
@@ -446,6 +455,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     });
     compiles.on('removed', () => hub.scheduleState()); // a deleted compile disappears with the next state
     head.on('change', () => hub.scheduleState());
+    store.assets.on('change', () => hub.scheduleState()); // uploads, cleanups, external changes (watcher)
     store.on('files', onFiles);
     store.on('saved', (res: SaveResponse) => {
       hub.broadcast({ type: 'saved', commit: res.commit, message: res.message });
@@ -460,7 +470,11 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
         onFiles(changes);
         void head.refresh(); // an external commit / checkout usually changes files too
       },
-      { usePolling: polling !== null, onError: (err) => log(`vibegraph: file watcher error: ${err.message}`) },
+      {
+        usePolling: polling !== null,
+        onError: (err) => log(`vibegraph: file watcher error: ${err.message}`),
+        onAssets: () => void store.assets.refresh().catch(() => undefined),
+      },
     );
     await withTimeout(watcher.ready, WATCHER_READY_TIMEOUT_MS);
 

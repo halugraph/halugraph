@@ -16,12 +16,12 @@ AGENTS.md from `templates/project/AGENTS.md`.)
 
 | path | what | read |
 |---|---|---|
-| `src/shared/` | isomorphic model: types, YAML io, links, graph ops, validation, resolution, JSON coercion (no Node/DOM deps) | [README](src/shared/README.md) · [AGENTS](src/shared/AGENTS.md) · [PROCESS](src/shared/PROCESS.md) |
-| `src/server/` | Node server + CLI: init, store, git, watcher, instances, agent bridge, compiles, security, HTTP API, WebSocket, the preview origin (`preview.ts`) | [README](src/server/README.md) · [AGENTS](src/server/AGENTS.md) · [PROCESS](src/server/PROCESS.md) |
-| `src/ui/` | React web UI (MUI, dockview-react, @xyflow/react, zustand, CodeMirror): graph editor, Inspector, panels, node type editor, docs, tutorial — built by Vite into `dist/ui` | [README](src/ui/README.md) · [AGENTS](src/ui/AGENTS.md) · [PROCESS](src/ui/PROCESS.md) |
-| `templates/project/` | files seeded into new projects (AGENTS.md, process/, tools/, nodes/, graphs/ …) — product content | [README](templates/README.md) · [AGENTS](templates/AGENTS.md) · [PROCESS](templates/PROCESS.md) |
+| `src/shared/` | isomorphic model: types, YAML io, links, graph ops, node attachments (`attachments.ts`: asset names / paths, ops, drop targets, unused assets), validation, resolution, JSON coercion (no Node/DOM deps) | [README](src/shared/README.md) · [AGENTS](src/shared/AGENTS.md) · [PROCESS](src/shared/PROCESS.md) |
+| `src/server/` | Node server + CLI: init, store, git, watcher, instances, agent bridge, compiles, security, HTTP API, WebSocket, the preview origin (`preview.ts`), attachment assets (`assets.ts`, `assetSniff.ts`, `assetRoutes.ts`) | [README](src/server/README.md) · [AGENTS](src/server/AGENTS.md) · [PROCESS](src/server/PROCESS.md) |
+| `src/ui/` | React web UI (MUI, dockview-react, @xyflow/react, zustand, CodeMirror): graph editor, Inspector, panels, node type editor, docs, tutorial, attachments (`attachments/`: viewer, capture, upload progress, drop guard; `attachments/sketch/`: the sketch pad, own README / PROCESS) — built by Vite into `dist/ui` | [README](src/ui/README.md) · [AGENTS](src/ui/AGENTS.md) · [PROCESS](src/ui/PROCESS.md) · [attachments](src/ui/attachments/README.md) · [sketch pad](src/ui/attachments/sketch/README.md) |
+| `templates/project/` | files seeded into new projects (AGENTS.md, process/, tools/, nodes/, graphs/, assets/ …) — product content | [README](templates/README.md) · [AGENTS](templates/AGENTS.md) · [PROCESS](templates/PROCESS.md) |
 | `templates/project/tools/cmd/vibegraph-client` | the python3 agent client (stdlib only); its reference is `tools/doc/vibegraph-client.md` next to it | [client/tests/README](client/tests/README.md) |
-| `templates/*.test.ts`, `templates/tsconfig.json` | template tests (never inside `project/`, which is copied verbatim) | [templates/README](templates/README.md) |
+| `templates/*.test.ts`, `templates/tsconfig.json`, `templates/example-assets.ts` | template tests (never inside `project/`, which is copied verbatim); `example-assets.ts` regenerates the seeded example's `assets/` files deterministically (`npx tsx templates/example-assets.ts`) | [templates/README](templates/README.md) |
 | `client/tests/` | python unittest suite for the client + `client-server.test.ts` (real server) | [README](client/tests/README.md) |
 | `client/client.integration.test.ts` | every client command against an in-process server | — |
 | `e2e/` | Playwright end-to-end tests (real server + real UI build + python client as the fake agent); `parent-watch.mjs` stops servers whose runner died | [README](e2e/README.md) · [AGENTS](e2e/AGENTS.md) |
@@ -57,7 +57,11 @@ Typecheck only your paths while others work in parallel:
   exhaustively (empty/malformed input, unicode, paths with spaces, concurrency, timeouts).
 * Keep `src/shared` pure (no `node:*`, no DOM). Server code may use Node APIs; UI code must not.
 * Never block the UI: long operations show progress but keep the app interactive.
-* Mutating HTTP requests are JSON only; never add CORS.
+* Mutating HTTP requests are JSON only (the single exception: the raw attachment upload `PUT /api/assets`,
+  which still refuses CORS-safelisted content types — spec §5.3); never add CORS.
+* **Deleting user files is conservative.** Anything that decides "unused, so delete" (attachment clean-up,
+  untracked uploads at save) treats a file as used when in doubt: another Unicode form or letter case, a
+  graph file that cannot be parsed, an upload still in flight (spec §12).
 * Don't add dependencies casually; if you must, say why in the commit message.
 * Tests must be parallel-safe: temp dirs via `fs.mkdtemp(os.tmpdir())`, ephemeral ports (`--port 0`),
   `VIBEGRAPH_HOME` pointed at a temp dir, no shared global state. Nothing a test spawns may outlive it —

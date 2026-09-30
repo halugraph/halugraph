@@ -17,6 +17,7 @@ my-project/
   nodes/                 node types (*.yaml), folders allowed — the Library
     output.yaml  comment.yaml  freeform.yaml  subgraph.yaml  graph-input.yaml  graph-output.yaml
     ui/…  audio/…  media/…  graphics/…  data/…  math/…  logic/…  time/…  text/…  midi/…  input/…
+  assets/                files attached to nodes: <fingerprint>-<name> (sketches, screenshots, sounds …)
   agents/                the agent's workspace: memory.md, notes/, tmp/, compiles/
   process/               how the agent works: compile.md, review.md, node-authoring.md, templates/
   tools/                 the agent's command-line client (cmd/) and its documentation (doc/)
@@ -97,6 +98,7 @@ Fields of a node:
 | `function`, `approach`, `deliverables`, `preconditions` | `freeform` nodes only: the inline definition |
 | `position`, `size` | where it sits on the canvas (and the size of resized nodes such as comments) |
 | `inputs`, `outputs` | its ports: a list of `name` + `connection` (+ optional `description`) |
+| `attachments` | optional: files attached to the node — see [Attachments](#attachments) below |
 
 Unknown keys — yours, or an agent's note like `type: number` on a port — are kept as they are.
 
@@ -115,6 +117,56 @@ from:
 
 Whether a port is custom is not stored — it follows from the node type (a port the type does not
 declare on that side is custom).
+
+## Attachments
+
+A node's files ([Attachments](attachments.md)) are listed under `attachments`, after its ports:
+
+```yaml
+  - id: app
+    type: output
+    action: A calm, dark one-screen toy laid out like the attached sketch
+    outputs: []
+    attachments:
+      - file: assets/73e5787d6f709f9a-tap-the-bell.sketch.png
+        name: layout sketch            # unique on the node (letter case does not count)
+        role: reference                # reference (guides the agent) | embed (shipped in the app)
+        mime: image/png
+        description: The title on top, the big round bell in the middle, the status line under it.
+```
+
+| key | meaning |
+|---|---|
+| `file` | the file, always `assets/<fingerprint>-<name>` |
+| `name` | how the node, the agent and the app's code (`ctx.attachment("chime")`) call it; when missing, the file's name without the fingerprint |
+| `role` | `reference` (the default) or `embed` |
+| `mime` | the file type, as vibegraph detected it when you attached it |
+| `description` | optional: what it shows or how it sounds — the agent reads it |
+
+An item may also be just a path (`- assets/3f9a2c1be07d44aa-mood.png`): a reference named after the
+file. Unknown keys are kept; the list is left out when a node has no attachments.
+
+**The files** live in `assets/`, named `<fingerprint>-<name>`: 16 hex characters of the content's
+sha256, a `-`, and the original file name cleaned up (letters and digits of any script, `.`, `_` and
+`-` are kept, anything else becomes `-`, the extension is lower-cased, at most 80 characters). The same
+content attached twice is one file; a changed file gets a new name. Never rename or edit them — a
+renamed file shows as *missing*. Files in `assets/` that do not follow this pattern (like its
+`README.md`) are ignored.
+
+**A node type** may say which files it takes, which role they get by default and what to put there — the
+Inspector shows it, and dropping a file on empty canvas uses it to pick the node type:
+
+```yaml
+attachments:                    # in nodes/media/audio.yaml
+  accepts: [audio/mpeg, audio/wav, audio/ogg, audio/webm, audio/flac, audio/aac, audio/mp4]
+  role: embed
+  hint: The sound to play
+```
+
+`accepts` lists file types (`image/*` for any picture); `"*/*"` means any file may be embedded (it
+never makes a node the target of a drop). A hint only changes the default role and the drop target:
+every node can carry any file as a reference. How to write one for your own types:
+`process/node-authoring.md` in your project.
 
 ## Links
 

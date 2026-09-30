@@ -384,3 +384,32 @@ describe('review fixes: src/main.ts bootstrap', () => {
     vg.app.dispose();
   });
 });
+
+describe('attachments (2.1.0) in a page served from a sub-path', () => {
+  it('ctx.attachment(name) resolves against the page: /preview/<id>/assets/<node>/<file>; the banner names the node for an unknown one', () => {
+    // jsdom's page URL stands in for the preview origin + a compile's sub-path
+    const base = new URL('assets/', document.baseURI);
+    expect(base.pathname).toMatch(/assets\/$/);
+    const errors: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const app = createApp();
+    app.onError((e: unknown, c) => errors.push(`${e instanceof Error ? e.message : String(e)} @${String(c.node)}`));
+    const g = createGraph({ app, name: 'main' });
+    let img: HTMLImageElement | null = null;
+    g.add(
+      'picture',
+      (ctx) => {
+        img = h('img', { alt: 'logo', src: ctx.attachment('Logo') });
+        ctx.attachment('nope');
+        return {};
+      },
+      { type: 'media/image', attachments: [{ name: 'logo', url: 'assets/picture/0123456789abcdef-logo.png', mime: 'image/png', role: 'embed' }] },
+    );
+    expect(img).not.toBeNull();
+    expect(img!.getAttribute('src')).toBe('assets/picture/0123456789abcdef-logo.png');
+    expect(img!.src).toBe(new URL('assets/picture/0123456789abcdef-logo.png', document.baseURI).href);
+    expect(errors).toEqual([expect.stringMatching(/node "picture" has no attachment "nope" — its attachments: "logo" @picture/)]);
+    expect(document.querySelector('.vg-error')?.textContent ?? '').toMatch(/picture/);
+    app.dispose();
+  });
+});

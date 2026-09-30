@@ -45,13 +45,16 @@
       "Write(graphs/**)",
       "Read(nodes/**)",
       "Edit(nodes/**)",
-      "Write(nodes/**)"
+      "Write(nodes/**)",
+      "Read(assets/**)"
     ],
     "deny": [
       "Edit(agents/compiles/*/input/**)",
       "Write(agents/compiles/*/input/**)",
       "Edit(agents/compiles/*/compile.json)",
-      "Write(agents/compiles/*/compile.json)"
+      "Write(agents/compiles/*/compile.json)",
+      "Edit(assets/**)",
+      "Write(assets/**)"
     ]
   }
 }

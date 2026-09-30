@@ -10,7 +10,8 @@ import { compileGraph } from '../../commands/builtin';
 import { editorId } from '../../layout/panelIds';
 import { useStore } from '../../state/store';
 import { notify } from '../../state/ui';
-import { getDockApi, workbench } from '../../state/workbench';
+import { getDockApi, onEditorOpened, workbench } from '../../state/workbench';
+import { mayTakeFocus } from '../nodetype/useFocusOnActivate';
 import { monoFont } from '../../theme';
 import { registerGraphEditor } from './commands';
 import { createEditorUiStore } from './editorContext';
@@ -86,8 +87,12 @@ function Editor({ name }: { name: string }) {
     });
   }, [name]);
 
+  // closing the Source view hands the keyboard back to the canvas (the mount is handled below)
+  const lastSourceOpen = useRef(sourceOpen);
   useEffect(() => {
-    if (!sourceOpen) requestAnimationFrame(() => canvas.current?.focus());
+    const closed = lastSourceOpen.current && !sourceOpen;
+    lastSourceOpen.current = sourceOpen;
+    if (closed) requestAnimationFrame(() => canvas.current?.focus());
   }, [sourceOpen]);
 
   // Commands (palette) act on the editor of the active graph.
@@ -105,19 +110,37 @@ function Editor({ name }: { name: string }) {
     [name, toggleSource],
   );
 
-  // Focus the canvas when this tab becomes active (quick open, reveal, clicking the tab…).
+  // Focus the canvas when this tab opens or becomes active (quick open, Explorer Enter, reveal, clicking
+  // the tab…) — also when code opens it again while it is already active: dockview then re-renders the
+  // tab and the focus falls to <body> without an activation event, so canvas keys (Ctrl+Z) did nothing.
+  // Never from a dialog / menu, or from a text field elsewhere (the Explorer's inline rename).
+  const body = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    let frame = 0;
+    const focus = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (mayTakeFocus(body.current, { keepTextFields: true })) canvas.current?.focus();
+      });
+    };
+    const offOpened = onEditorOpened(editorId('graph', name), focus);
     const panel = getDockApi()?.getPanel(editorId('graph', name));
-    const focus = () => requestAnimationFrame(() => canvas.current?.focus());
     if (!panel) {
       focus();
-      return;
+      return () => {
+        cancelAnimationFrame(frame);
+        offOpened();
+      };
     }
     if (panel.api.isActive) focus();
     const sub = panel.api.onDidActiveChange((e) => {
       if (e.isActive) focus();
     });
-    return () => sub.dispose();
+    return () => {
+      cancelAnimationFrame(frame);
+      sub.dispose();
+      offOpened();
+    };
   }, [name]);
 
   // "Compile this graph": asks before overwriting docs in conflict, saves, then compiles THIS graph
@@ -137,7 +160,7 @@ function Editor({ name }: { name: string }) {
         onFocusCanvas={() => canvas.current?.focus()}
       />
       <ConflictBanner name={name} />
-      <Box sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
+      <Box ref={body} sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
         <Box sx={{ position: 'absolute', inset: 0, visibility: sourceOpen ? 'hidden' : 'visible' }} aria-hidden={sourceOpen}>
           <ReactFlowProvider>
             <GraphCanvas ref={canvas} graph={name} ui={ui} />

@@ -10,7 +10,9 @@ approach: |
   revoke the previous) or a MediaStream (`srcObject`). `play`: true plays, false pauses, a bang
   restarts. Default: muted autoplay + loop for visual loops (browsers allow muted autoplay); with
   sound (the action wants audio), start muted=false only after `ctx.app.requireUserGesture()`.
-  Show native controls only when the action asks for a "player". Set `crossOrigin = 'anonymous'`
+  Embedded video: a node that carries an `embed` attachment (a video) plays it while `source` is
+  unwired — `video.src = ctx.attachment('<name>')` (a URL relative to the app); a wired `source`
+  replaces it. Show native controls only when the action asks for a "player". Set `crossOrigin = 'anonymous'`
   for remote URLs so the frames can be used as textures.
 deliverables: |
   - `video`: the HTMLVideoElement (a CanvasImageSource; consumers read its current frame every
@@ -18,7 +20,8 @@ deliverables: |
   - `element`: the same video element for display, emitted once at creation. When only `video` is
     wired (texture use), keep the element out of the page — it still plays.
 preconditions: |
-  - `source` must be wired or the action must name a bundled video (error otherwise).
+  - `source` must be wired, or the node must carry an embedded video attachment, or the action must
+    name a bundled video (error otherwise).
   - Remote videos need CORS headers to be usable as textures.
 inputs:
   - name: source
@@ -30,3 +33,8 @@ outputs:
     description: The HTMLVideoElement (drawable every frame)
   - name: element
     description: The video DOM element for display
+attachments:
+  accepts:
+    - video/*
+  role: embed
+  hint: The video to play

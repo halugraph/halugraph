@@ -17,13 +17,18 @@ approach: |
   - text-like files (text/*, application/json, .csv, .tsv, .txt, .md, .json, .xml, .yaml) →
     the text (`await file.text()`);
   - everything else (images, audio, video, binary) → the File/Blob itself (media nodes accept Blobs).
+  Built-in file: a node that carries an `embed` attachment acts as if the user had already picked it —
+  in `start()`, `fetch(ctx.attachment('<name>'))`, then emit `name` (the attachment's name), `type`
+  (its MIME type) and `content` (a `new File([await response.blob()], name, { type })`, or the text
+  for text-like files) and show the name in the zone. A later pick or `url` replaces it.
 deliverables: |
   - `element`: the drop zone, emitted once at creation.
   - `name` (string), `type` (MIME string, possibly ""), `content` (string or File/Blob) for every
     chosen/dropped/loaded file.
   - Friendly feedback for rejected types and read errors (inline text + `ctx.error`).
 preconditions: |
-  - `element` must reach the page unless `url` is wired (the user needs something to click).
+  - `element` must reach the page unless `url` is wired or the node carries an embedded file (the user
+    needs something to click).
   - `content` should go to a node that understands it: media/image|audio|video `source` for media,
     data/csv `text` / data/json `input` for text. Wiring a File into a text consumer is a mismatch.
   - Files over ~100 MB: warn in the page before reading them as text.
@@ -41,3 +46,14 @@ outputs:
     description: File name
   - name: type
     description: MIME type
+attachments:
+  accepts:
+    - image/*
+    - audio/*
+    - audio/midi
+    - video/*
+    - font/*
+    - model/*
+    - "*/*"
+  role: embed
+  hint: A built-in file, used until the user picks one

@@ -3,7 +3,8 @@
 How the pieces of vibegraph fit together. The binding contracts are in [`spec.md`](spec.md); each area has
 its own `README.md` (what it does), `AGENTS.md` (rules for changing it) and `PROCESS.md` (how work on it is
 done) — linked from the repository map in [`../AGENTS.md`](../AGENTS.md). This page describes the state
-after milestone M2 (web UI, TypeScript app template, separate preview origin, seeded compile folders).
+after milestone M3 (M2: web UI, TypeScript app template, separate preview origin, seeded compile folders;
+M3: node attachments — content-addressed `assets/`, uploads, the sketch pad, snapshots of attached files).
 
 ```
         ┌─────────────────────────────────── browser ──────────────────────────────────────────────┐
@@ -18,11 +19,12 @@ after milestone M2 (web UI, TypeScript app template, separate preview origin, se
 │ API listener :4747 (TCP) + unix socket util/vibegraph.sock — the same Express app:                    │
 │   security guard (Host / Origin / Fetch Metadata / JSON; CORP; no framing of the UI)                  │
 │   ├─ ProjectStore: graphs/, nodes/, .vg (atomic writes, own-write bookkeeping, save lock, case check) │
+│   ├─ AssetIndex (assets.ts): assets/ — streamed uploads, sniffing, listing; /api/assets routes        │
 │   ├─ watcher: chokidar on the root (filtered), echo-suppressed, coalesced → 'files'                   │
 │   ├─ Git: execFile only; add/commit/log scoped to the project folder when nested; commitPaths (init)  │
 │   ├─ AgentBridge: event queue + FIFO long-poll waiters, presence, statuses, dialogs,                  │
 │   │               agent diagnostics, notifications, log  ──▶ ServerState                              │
-│   ├─ CompileManager: snapshot → <id>/input, seed copy of the previous app/, records, build/latest     │
+│   ├─ CompileManager: snapshot → <id>/input (+ attached files), seed copy of the app/, build/latest    │
 │   ├─ instructions: the imperative text of every agent event                                           │
 │   ├─ WebSocket hub: state on connect, coalesced state broadcasts (≤ 1 / 50 ms), relays                │
 │   └─ / (dist/ui, SPA) · /preview/* → 302 to the preview origin                                        │
@@ -54,8 +56,9 @@ Pure TypeScript (no `node:*`, no DOM, only the `yaml` dependency), used by the s
 | `graph.ts` + `graphQuery.ts`, `graphClipboard.ts`, `graphExtract.ts`, internal `graphDraft.ts` | immutable graph operations (symmetric, canonical links), queries, copy/paste, extract-to-subgraph; `graphDraft` is the copy-on-write working copy behind every op |
 | `customPorts.ts` | custom (per-instance) ports, spec §7.3: defined vs custom (derived from the node type / subgraph interface), generated names and descriptions, `addDescribedPort` / `editPort` / `setPortDescription` / `addWiredPort` |
 | internal `subgraphs.ts` | the project call graph: reachability, users, cycles, dependencies |
-| `validate.ts` | `validateProject` / `validateGraph` / `validateNodeType` → `Diagnostic[]` (codes: spec Appendix A.1) |
-| `resolve.ts` | `resolveProjectGraph`: a graph with inlined node definitions, edges, interface and resolved subgraphs — what the agent compiles from; ports carry `custom: true` when custom |
+| `attachments.ts` + internal `attachmentRules.ts` | *(M3)* node attachments (spec §12): asset names and paths (`sanitizeAssetName`, `assetFileName`, strict `isAssetPath`), `attachmentKind`, `acceptsMime` / `defaultAttachmentRole`, `suggestAttachmentName`, the ops `addAttachments` / `updateAttachment` / `removeAttachment` / `moveAttachment`, `nodeTypeForMime` (drop target), `referencedAssets` / `unusedAssets` / `looseAssetKey` (conservative "used"); `attachmentRules.ts` holds the normalization shared by the ops, the YAML reader and `coerce.ts` (`nameKey` = trimmed + NFC + lower case) |
+| `validate.ts` | `validateProject` / `validateGraph` / `validateNodeType` → `Diagnostic[]` (codes: spec Appendix A.1; attachment codes when `ProjectContext.assets` is given) |
+| `resolve.ts` | `resolveProjectGraph`: a graph with inlined node definitions, edges, interface and resolved subgraphs — what the agent compiles from; ports carry `custom: true` when custom; attachments carry file facts (invalid paths left out) |
 | `util.ts` | `deepEqual`, own-property lookup (`getOwn`, `defineKey`), deterministic `compareStrings` |
 | `testHelpers.ts` (tests only) | seeded PRNG `makeRng`, `cpuMs` (CPU-time performance budgets), fixture builders, the invariant checker |
 
@@ -68,21 +71,24 @@ Two layers. Details: [`src/server/README.md`](../src/server/README.md).
 | core | `paths.ts` | layout constants, `findTemplatesDir` / `findUiDir`, safe path resolution, `StoreError` |
 | core | `fsutil.ts` | `atomicWrite`, `copyDir`, `walkFiles`, `rmrf`, `sha1`, temp-file detection, `Mutex` |
 | core | `templates.ts`, `init.ts` | seed `templates/project` into a folder; git policy and initial commit (only the created files, `Git.commitPaths`) |
-| core | `git.ts` | `Git`: init / commitAll (`removed` paths dropped from the index first) / commitPaths / head / log / toplevel / isIgnored via `execFile` |
-| core | `store.ts` | `ProjectStore`: read / write / list / delete graphs, node types, `.vg`; validate; save (deletes → writes → partial `.vg` merge → commit) under a lock shared with PUT / DELETE; case-only collision 409s; own-write bookkeeping (`isLatestOwnWrite`, `isWriting`, `ownWriteVersion`); `removedSinceCommit`; server diagnostics |
-| core | `watcher.ts` | `watchProject`: chokidar → coalesced `FileChange[]`, own writes suppressed with an in-flight-aware re-check, polling on network / VM mounts or when forced |
+| core | `git.ts` | `Git`: init / commitAll (`removed` paths dropped from the index first; *(M3)* `leaveUntracked` keeps unreferenced uploads out) / commitPaths / tracked / head / log / toplevel / isIgnored via `execFile` |
+| core | `store.ts` | `ProjectStore`: read / write / list / delete graphs, node types, `.vg`; validate (with the asset listing as `ProjectContext.assets`); save (deletes → writes → partial `.vg` merge → commit of the referenced assets, unreferenced uploads left untracked) under a lock shared with PUT / DELETE and asset clean-up; case-only collision 409s; own-write bookkeeping (`isLatestOwnWrite`, `isWriting`, `ownWriteVersion`); `removedSinceCommit`; `assetList` / `cleanupAssets` (conservative: loose matching, graph files with errors); server diagnostics |
+| core | `assets.ts` | *(M3)* `AssetIndex`: `assets/` — uploads streamed to `agents/tmp/` while hashed, renamed into place under a lock (dedup, case-insensitive reuse), 413 / 507, the listing of content-addressed files with a facts cache, `pausePlacements` (a save's commit window), `remove`, `sweepStaleUploads` |
+| core | `assetSniff.ts` | *(M3)* pure MIME sniffing from magic bytes (images, SVG / HTML / XML, PDF, fonts, archives, audio, video; text by extension), image size and audio / video duration; `isPassiveType` (served without the CSP sandbox) |
+| core | `watcher.ts` | `watchProject`: chokidar → coalesced `FileChange[]`, own writes suppressed with an in-flight-aware re-check, polling on network / VM mounts or when forced; *(M3)* files directly in `assets/` → `onAssets` (the listing is re-read) |
 | core | `instance.ts` | `util/instance.json` (incl. `previewPort`), socket path rule, local-only liveness probe (`isLocalUrl`), `$VIBEGRAPH_HOME` registry |
-| core | `timestamp.ts`, `compiles.ts` | compile ids; `CompileManager` (snapshot, records, lifecycle, `build/latest`, `latestBuild()`, `previousFor()`, seeded app folders — preparing / cancel / `close()`, `remove()`) |
+| core | `timestamp.ts`, `compiles.ts` | compile ids; `CompileManager` (snapshot incl. the referenced attachment files in `input/assets/`, records, lifecycle, `build/latest`, `latestBuild()`, `previousFor()`, seeded app folders — preparing / cancel / `close()`, `remove()`) |
 | core | `seedCopy.ts` | `copySeed`: the previous compile's `app/` → the new compile's `app/` (copy-on-write clone, symlinks as symlinks, exclusions, a bounded worker pool, abortable) |
 | server | `bridge.ts` | `AgentBridge`: event queue + waiters, presence (counts only after hello / wait), statuses, notifications, log, agent diagnostics, dialogs |
-| server | `instructions.ts` | the `instructions` text of every event and of `hello` (compile: type-check, then build; a seeded app is updated in place) |
-| server | `security.ts` | Host / Origin / Fetch Metadata / content-type guard, CORP header, 10 MB JSON parser, WebSocket upgrade check |
+| server | `instructions.ts` | the `instructions` text of every event and of `hello` (compile: type-check, then build; a seeded app is updated in place; references vs embeds when the graph has attachments) |
+| server | `security.ts` | Host / Origin / Fetch Metadata / content-type guard (the raw `PUT /api/assets` upload is the one non-JSON mutation: no CORS-safelisted type), CORP header, 10 MB JSON parser (skipped for the upload), WebSocket upgrade check |
+| server | `assetRoutes.ts` | *(M3)* `/api/assets`: `PUT` (streamed upload, 413 / 415 / 507, the refused body drained), `GET` (listing), `GET|HEAD /<file>` (inert serving: nosniff, CSP sandbox for anything but media / fonts, ETag, immutable caching, Range), `POST /cleanup` |
 | server | `state.ts` | `HeadTracker` (cached HEAD sha), `buildServerState` |
 | server | `http.ts` | `createApp`: every `/api/*` route, `/preview/*` → 302 to the preview origin, the UI with SPA fallback (deep paths → 302 `/`) and `frame-ancestors 'self'` |
 | server | `preview.ts` | `createPreviewApp`: the preview listener — builds, `latest`, the build index, 404 / 405 pages |
 | server | `html.ts` | small self-contained HTML pages (UI not built, preview index and 404s), dark and light |
 | server | `ws.ts` | `attachWebSocket`: `/ws` hub |
-| server | `server.ts` | `startServer`: composition root — lock, init, instance detection, API + socket + preview listeners, wiring, watcher, `close()` |
+| server | `server.ts` | `startServer`: composition root — lock, init, instance detection, stale upload sweep, API + socket + preview listeners, wiring (`ProjectInfo.maxAttachmentBytes`), watcher, `close()` |
 | server | `cli.ts`, `open.ts` | the `vibegraph` command line (signal handlers before the first line), opening the browser |
 | tests | `testSpawn.ts` | test-only `spawnNodeWatched`: a spawned server stops when the test runner dies (parent-watch) |
 
@@ -101,15 +107,18 @@ panels and editors: [`src/ui/AGENTS.md`](../src/ui/AGENTS.md).
 |---|---|
 | `main.tsx`, `bootstrap.ts`, `App.tsx` | entry, startup side effects (commands, keybindings, `store.init()`, dialog tracking, unsaved-changes guard, `window.__vibegraph`), shell |
 | `theme.ts` | MUI themes (VS Code Dark / Light Modern tokens, text-grade status colours), dockview theme variables |
-| `api/client.ts`, `api/ws.ts` | typed REST client (`ApiRequestError`), `/ws` client with backoff reconnect |
+| `api/client.ts`, `api/ws.ts` | typed REST client (`ApiRequestError`; *(M3)* `uploadAsset` with progress / abort over XHR and a non-safelisted content type, `listAssets`, `cleanupAssets`, `assetFileUrl`), `/ws` client with backoff reconnect |
 | `state/store.ts`, `history.ts`, `equal.ts`, `guards.ts` | the zustand store (spec §7.2: per-graph undo, multi-graph steps `updateGraphs`, `extractGraph`, `markForRewrite`, beforeSave flush), undo helpers, deep equality, response shape checks |
 | `state/workbench.ts`, `events.ts`, `selectors.ts`, `ui.ts` | workbench API, typed UI event bus (`addNode`, `revealNode`, `focusInspector`, `openDocs` …), derived data (preview URLs, presence, problems), local UI state (toasts, toast avoidance, dialogs, theme) |
 | `state/customPorts.ts`, `dnd.ts`, `names.ts`, `newName.ts`, `useBeforeSave.ts` | custom-port actions shared by canvas and Inspector (subgraph mirror), drag-and-drop MIME types, case-insensitive name checks, the beforeSave hook |
+| `state/attachments.ts` | *(M3)* the attachment actions everyone calls: `uploadAsset`, `attachFiles`, `replaceAttachmentFile`, `createNodesForFiles`, `filesFromDataTransfer`, `assetUrl` — one gesture = one undo step, uploads refused over the limit, cancellable, noted in `store.assets` at once, run as asset gestures (no `unused-asset` flash) |
+| `attachments/` | *(M3)* `AttachmentsHost` (mounted once: viewer, capture dialogs, upload progress, sketch pad host, the window-level file drop guard), `Viewer` (+ `ImageStage`, `TextPreview`), `capture/` (record audio, take photo), `actions.ts` (commands, clean-up), `exclusiveMedia.ts` (one sound at a time), `duration.ts`, `uploads.ts`, `waveform.ts`, `model.ts` — [README](../src/ui/attachments/README.md) |
+| `attachments/sketch/` | *(M3)* the sketch pad: pure model / history / input / render (damage-region repaint), `png.ts` (PNG chunks + iTXt), `file.ts`, `session.ts` (open / save / draw over), `SketchPad` (one modal-key-scope dialog), `SketchPadHost` — [README](../src/ui/attachments/sketch/README.md) |
 | `layout/` | `Workbench` (dockview), panel registry and ids, default layout / zones / renderers, persistence, tabs, `MenuBar`, `StatusBar` |
 | `commands/` | command registry + keybinding matching, built-in commands (incl. `compileGraph`), menus, the global key listener, command palette, quick open, fuzzy search |
-| `editors/graph/` | the graph editor: `GraphEditor`, `GraphCanvas` (xyflow controlled from the store), toolbar, quick-add, context menus, bulk rewire, clipboard, Source view, node / edge components, `+` handles and `PortEditor`, pure modules (convert, layout, handles, keymap, selectionRemap, colors …) — [README](../src/ui/editors/graph/README.md) |
+| `editors/graph/` | the graph editor: `GraphEditor`, `GraphCanvas` (xyflow controlled from the store), toolbar, quick-add, context menus, bulk rewire, clipboard, Source view, node / edge components, `+` handles and `PortEditor`, pure modules (convert, layout, handles, keymap, selectionRemap, colors …); *(M3)* `nodes/Attachments.tsx` (badge, thumbnail, inline audio, sticky image), `attachmentsView.ts`, `attachmentActions.ts` (file drops and paste), `audioPlayback.ts` (the app-wide player) — [README](../src/ui/editors/graph/README.md) |
 | `editors/nodetype/` | the node type editor: form, CodeMirror markdown fields, ports, usages, YAML tab, per-type undo |
-| `panels/` | Explorer, Library, Inspector (+ `inspector/`), Problems, Agent, Preview, Compiles, History, Welcome, Docs (+ one folder of pure models and parts each) |
+| `panels/` | Explorer, Library, Inspector (+ `inspector/`, incl. *(M3)* `AttachmentsSection.tsx`), Problems (*(M3)* Open / Clean up… on attachment problems), Agent, Preview, Compiles, History, Welcome, Docs (+ one folder of pure models and parts each) |
 | `components/` | shared components: `NodeTypeIcon` (icons + colours for every type), `AgentConnectCard`, `CopyButton`, `cssColor`, `Markdown`, `Picker`, `ErrorBoundary`, `Logo` |
 | `dialogs/`, `notifications/`, `help/` | markdown dialogs (server + local), toasts (placement, avoidance) and bell, the searchable shortcuts dialog |
 | `tutorial/` | the 13-step interactive tour in a scratch graph (pure engine, steps, geometry, overlay) — [README](../src/ui/tutorial/README.md) |
@@ -121,7 +130,8 @@ User documentation lives in `docs/user/*.md` (13 pages) and is bundled into the 
 
 | path | role |
 |---|---|
-| `templates/project/` | seeded into every project: agent manual, `process/*.md`, 75 node types, 8 graphs, the Vite + TypeScript app template (`process/templates/vite-app`, typed `vg-runtime.ts`), `.claude/settings.json` ([`templates/README.md`](../templates/README.md)) |
+| `templates/project/` | seeded into every project: agent manual, `process/*.md`, 75 node types (8 with an attachment hint), 9 graphs, `assets/` (the example's sketch PNG and WAV + a README for artists), the Vite + TypeScript app template (`process/templates/vite-app`, typed `vg-runtime.ts` 2.1.0 with `ctx.attachment`), `.claude/settings.json` ([`templates/README.md`](../templates/README.md)) |
+| `templates/example-assets.ts` | *(M3)* deterministic generator of the seeded example's `assets/` files (a sketch-pad PNG with its iTXt chunk, a WAV) — `npx tsx templates/example-assets.ts` |
 | `templates/project/tools/cmd/vibegraph-client` | the python3 agent client (stdlib only); reference doc `tools/doc/vibegraph-client.md` |
 | `templates/*.test.ts` | template tests (seeding like init, validation against `src/shared`, spec tables, runtime, a real tsc + vite build, the compile procedure's commands and error tables) |
 | `client/tests/` | python unittest suite of the client + `client-server.test.ts` (vitest, real server) ([`client/tests/README.md`](../client/tests/README.md)) |
@@ -170,6 +180,37 @@ User documentation lives in `docs/user/*.md` (13 pages) and is bundled into the 
   notifies → WS `compile` + `state` + `notification` (success toast, placed clear of the Compiles row
   actions) → the preview listener serves `/preview/<id>/` and `/preview/latest/` (the last succeeded build,
   read directly); the Preview panel reloads its iframe.
+* **Attachments** *(M3, spec §12)* — upload → `assets/` → save / commit → snapshot → app:
+  1. *Attach*: the Inspector (picker, drop, Ctrl+V, Record audio, Take photo, Sketch…) or the canvas (file drop
+     on a node / empty canvas, Ctrl+V) calls `state/attachments.ts` → the file is refused at once when it is
+     over `ProjectInfo.maxAttachmentBytes` → `PUT /api/assets?name=` with the raw bytes (XHR, progress,
+     cancellable) → `AssetIndex.upload` streams them into `agents/tmp/` while hashing, sniffs the MIME type,
+     size and duration, and renames the file to `assets/<sha256[0:16]>-<name>` (or finds it already there) →
+     `AssetUploadResponse` + a `state` broadcast with the new listing → `store.noteAssets` → one
+     `updateGraph` step adds the attachment (`addAttachments`; role from the node type's hint). While the
+     gesture runs, the new file is *pending*, so Problems never flashes `unused-asset`.
+  2. *Save*: `POST /api/save` writes the graph YAML (`attachments` list) → under the save lock and with asset
+     placement paused, the store lists the unreferenced uploads (loose matching; files mentioned by graph
+     files with errors count as used) → `git add -A`, then `git rm --cached` of the unreferenced, untracked
+     uploads → one commit with the graph and its referenced assets.
+  3. *Compile*: `CompileManager` snapshots `.vg`, `graphs/`, `nodes/`, then copies the files the compiled
+     graph's closure references into `input/assets/` → the snapshot is validated against them
+     (`missing-attachment`) → the `compile` event's instructions mention references vs embeds → the agent
+     reads `graph --resolved --compile` (attachments with file facts), opens references with its Read tool,
+     copies embeds to `app/public/assets/<nodeId>/<file>` and lists them in the node's `g.add` meta →
+     Vite copies `public/` into `build/<id>/assets/<nodeId>/` → the module reads `ctx.attachment(name)` →
+     the preview origin serves the built file (it never serves `assets/` itself).
+  4. *Show*: the UI loads `GET /api/assets/<file>` for thumbnails, waveforms, the viewer and the sketch pad
+     (inert headers: nosniff, CSP sandbox for anything but media and fonts; immutable caching).
+  5. *Clean up*: File → Clean up unused attachments… → files unreferenced on the server AND in the open
+     graphs (minus pending) → confirm → re-check → `POST /api/assets/cleanup {files}` → 409s for files that
+     are (or may still be) used leave those out → the tracked removals are committed alone → `saved` +
+     `state` → `store.forgetAssets`. External changes in `assets/` reach the UI through the watcher
+     (`onAssets` → listing re-read → `state`).
+* **Sketch**: `openSketch {graph, nodeId, name?}` → `SketchPadHost` loads the pad (lazy) → a new sketch, a
+  `*.sketch.png` read back from its `vibegraph-sketch` iTXt chunk, or "Draw over it…" (a picture as the
+  background of a new sketch) → the pad (a modal key scope) → `exportSketchPng` (canvas `toBlob` + iTXt) →
+  `attachFiles` (new, reference) or `replaceAttachmentFile` (edit) → the canvas gets the keyboard back.
 * **Cancel**: `POST /api/compile/cancel` → record cancelled → a still-undelivered `compile` event is
   withdrawn, a `cancel` event queued → the agent stops and waits again; its late `compile start` /
   `progress` get 409 (with a hint to `wait`), its late `compile done` is a no-op. A cancel while the app

@@ -2,7 +2,7 @@
 
 Read the repo-level [`../../AGENTS.md`](../../AGENTS.md) and `docs/spec.md` §7 first, then
 [`README.md`](README.md) (module map, store, data flow). This file is the contract for everyone
-changing the UI: what to build on, the hooks others rely on, and the rules learned in M2.
+changing the UI: what to build on, the hooks others rely on, and the rules learned in M2 and M3.
 
 ## Contracts you build on (don't re-invent them)
 
@@ -24,7 +24,7 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
 | the canvas takes add requests | `takePendingAddNode(name)` on mount and in the `addNode` handler; no position = the free spot nearest the view centre that is fully in view |
 | move focus into the Inspector | `workbench.showPanel('inspector')`, then `emitUiEvent('focusInspector', { field })`. `'action'` puts the caret at the END (switching Preview → Write); `'id'` / `'label'` select all. Requests are held `FOCUS_REQUEST_TTL_MS` (1.5 s), so the event may arrive before the node view mounts |
 | a docs tab should show a page again | `workbench.openDocs(page)` — an open docs tab gets the `openDocs { panelId, page }` event |
-| keyboard focus of an editor tab | `useFocusOnActivate(panelId, rootRef[, withinRef])` from `editors/nodetype/useFocusOnActivate.ts` — focuses on open and every activation, never from inside the editor or from dialogs / menus. Quick open / palette / reveal leave focus to you |
+| keyboard focus of an editor tab | `useFocusOnActivate(panelId, rootRef[, withinRef])` from `editors/nodetype/useFocusOnActivate.ts` — focuses on open and every activation, never from inside the editor or from dialogs / menus (`mayTakeFocus(within, { keepTextFields? })`). Quick open / palette / reveal leave focus to you. *(M3)* Opening the **already active** editor from code re-renders its dockview panel without an activation event: listen to `onEditorOpened(panelId, fn)` from `state/workbench.ts` too (the graph editor and `useFocusOnActivate` do) |
 | drag and drop types | `NODE_TYPE_MIME` (`application/x-vibegraph-node-type`, a type name), `GRAPH_MIME` (`application/x-vibegraph-graph`, a graph name → subgraph node), `explorerMime(kind)` (moves inside the Explorer) from `state/dnd.ts` — never redefine them |
 | compile a specific graph from a button | `compileGraph(graph)` from `commands/builtin.ts` — the same conflict prompt and no-agent warning as F5, errors become toasts, never throws. F5 / `run.compile` stays the MAIN graph |
 | a new graph with an App node | `newAppGraph()` from `commands/builtin.ts` (File menu, Welcome) |
@@ -46,6 +46,16 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
 | markdown | `<Markdown>{text}</Markdown>` from `components/Markdown.tsx` (GFM, safe links, no raw HTML); docs pages use `panels/docs/DocMarkdown.tsx` (anchors, keycaps, copyable code) |
 | CodeMirror editors | `cmTheme(theme, { variant: 'prose' \| 'code' })` + `highlightStyle(dark)` from `editors/nodetype/codemirror.ts` (cached: every `EditorView.theme()` mounts new CSS). Keep the `onChange` passed to `@uiw/react-codemirror` stable (a ref wrapper) — a new identity reconfigures the whole editor |
 | REST not covered by the store | `api` from `api/client.ts` (typed, throws `ApiRequestError`) — prefer store actions |
+| *(M3)* attach / upload files | `attachFiles(graph, nodeId, files, opts?)`, `createNodesForFiles(graph, files, position, { asReference? })`, `replaceAttachmentFile(…)`, `uploadAsset(blob, name)`, `assetUrl(file)`, `filesFromDataTransfer`, `dragHasFiles` from `state/attachments.ts` — one gesture = one undo step; `attachFiles` / `createNodesForFiles` notify and never reject, `uploadAsset` / `replaceAttachmentFile` reject; the size limit (`ProjectInfo.maxAttachmentBytes`), cancelling and the big-file warning are built in. Never upload or attach by hand |
+| *(M3)* asset facts, pending uploads | `store.assets[file]` (`null` = unknown); `store.beginAssetGesture()` / `isPendingAsset(file)` — wrap any new upload-then-attach flow in a gesture, or the fresh file flashes as `unused-asset` |
+| *(M3)* attachment paths and names | `isAssetPath`, `referencedAssets`, `unusedAssets` (NFC / case conservative), `looseAssetKey`, `suggestAttachmentName` (numbering before the extension), `attachmentKind`, `defaultAttachmentRole`, `acceptsMime`, `nodeTypeForMime` from `src/shared` — check `isAssetPath` before handing an attachment's `file` to any request; decide "unused" only with `unusedAssets` |
+| *(M3)* show an attachment | `emitUiEvent('openAttachment', { graph, nodeId, name })` (the viewer; name case-insensitive) |
+| *(M3)* capture / sketch | `openCapture('audio' \| 'photo', graph, nodeId)` (`attachments/capture/captureState.ts`); `emitUiEvent('openSketch', { graph, nodeId, name? })` — no name = a new sketch, a `*.sketch.png` = edit it, any other picture = **Draw over it…** (a NEW sketch with the picture as background; the picture stays). One pad at a time; `SketchPadHost` is mounted once inside `AttachmentsHost` |
+| *(M3)* read / write sketch PNGs | `attachments/sketch/png.ts` (`readPngChunks`, `withITxt`, `readITxt`, `readITxtText`, `SKETCH_KEYWORD`) and `file.ts` (`readSketchFile`, `decodeSketchFile`, `encodeSketchPng`, `sketchFileName`, `isSketchFileName`) — never re-implement the chunk format; never parse a picture that is not `*.sketch.png` as a sketch |
+| *(M3)* sound | one sound at a time across the app: inline players go through `toggleAudio(key, url, label)` / `stopAudio()` / `stopAudioWhere(match)` / `useAudioPlayback((s) => s.playing === key)` from `editors/graph/audioPlayback.ts` with `audioKey(graph, node, name)`; a component's own `<audio>` / `<video>` uses `useExclusiveMedia()` (`attachments/exclusiveMedia.ts`) |
+| *(M3)* canvas attachment view | `canvasAttachmentView`, `attachmentSummary`, `attachmentDisplayName`, `assetInfoOf`, `fileDropTargetAt` from `editors/graph/attachmentsView.ts`; durations only through `formatDuration` / `formatClock` (`attachments/duration.ts`: "0.8 s", "0:05", "1:02:03") |
+| *(M3)* a file drop target | call `claimFileDrop(e.nativeEvent)` (`attachments/fileDropGuard.ts`) in your drop (and dragover) handler — the window-level guard shows *Drop files on a node or on the canvas* for every file drop nobody claimed. `defaultPrevented` does not mean "taken": dockview cancels file drags over its panels |
+| *(M3)* a modal editor with its own keys | spread `MODAL_KEYSCOPE_PROPS` (`commands/keybindings.ts`) on the Dialog **root** and on every portaled popup (`slotProps.root`); the global listener then runs nothing inside; `preventDefault` the global keys yourself (the sketch pad's `swallowGlobalKey`) so the browser's F5 / Ctrl+S / Ctrl+P cannot fire |
 
 ## Hooks others rely on (keep them)
 
@@ -59,6 +69,12 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
   `.react-flow__node[data-id]` (tutorial spotlight); the xyflow pane `.react-flow`; while a drag with
   a node type or graph is over it, `data-drop-target="true"` and a *Drop to add it here* frame.
 * **Library rows** carry `data-item="e:<section>:<type>"` (tutorial).
+* *(M3)* **Attachments on the canvas**: while OS files are dragged over it the canvas root has
+  `data-file-drop="node" | "canvas"` (and `data-drop-target="true"`); nodes carry
+  `data-testid="node-attachments"` (paperclip), `"node-thumbnail"`, `"node-audio"` (`data-missing` when
+  the file is gone), comments `"sticky-image"`. The Inspector: `attachments-section`, `attachment-row`
+  (`data-name`), `attachments-dropzone`, `attachment-input`, `attachment-meta`, `attachment-role`; the
+  sketch pad `sketch-stage`.
 * **Commands** the tutorial runs: `run.compileActive`, `graph.fitView`, `help.tutorial`; the canvas
   extract command is `graph.extract` (the Inspector runs it). The tutorial registers the hidden
   `help.stopTutorial` (Escape) — components that need Esc themselves are safe while focus is in a text
@@ -120,6 +136,16 @@ editor background) and an error boundary — make your root `height: 100%` and s
   every link and anchor, diagram width / alignment, and that `keyboard-and-mouse.md` lists every
   keybinding of `builtinCommands()` and `editors/graph/keymap.ts`. Keep the static gesture lists in
   `help/shortcuts.ts` in step with that page.
+* *(M3)* **Modal editors** (the sketch pad) are ONE Dialog for loading / error / editing (swapping
+  Dialogs lets MUI's focus restore send keys behind it for a moment); keys go through `padKey(e)`
+  (the typed Latin letter, else the physical key); canvases that cache strokes repaint the damaged
+  region (`render.ts` `damage` / `renderRegion`), never the whole paper per frame.
+* *(M3)* **A dialog opened from a menu item** has no opener to restore focus to when it closes: after it
+  changed the graph, hand the keyboard to the canvas (`SketchPadHost.handBackKeyboard`, guarded by
+  `mayTakeFocus`), like Delete in the Inspector — or `Ctrl+Z` does nothing.
+* *(M3)* **Project-level diagnostics** computed in the UI (`unused-asset`) must respect the saved graphs
+  (`base`) and pending uploads, not just the in-memory docs — or Problems contradicts Clean up and the
+  server.
 * **Names**: built-in node types (`output`, `freeform`, `graph-input`, `graph-output`, `subgraph`,
   `comment`) are never renamed, moved or deleted from the UI (`panels/explorer/actions.ts`
   `lockedReason`); duplicating is fine.
@@ -136,6 +162,19 @@ editor background) and an error boundary — make your root `height: 100%` and s
 * jsdom has no `DragEvent`: build a `MouseEvent` with a fake `dataTransfer` (see
   `editors/graph/GraphEditor.test.tsx`); real drags are covered by e2e (`locator.dragTo` does native
   HTML5 drag and drop in headless Chromium).
+* *(M3)* jsdom has no `DataTransfer` / `ClipboardEvent`: use `fileTransfer(files)` and `testFile` from
+  `editors/graph/test-attachments.ts`; mock `state/attachments` with `fakeUiAttachments()`. Double-click
+  draggable node parts with `fireEvent` (user-event's mousedown has no `view`; d3-drag throws).
+* *(M3)* Capture dialogs need fakes for `navigator.mediaDevices.getUserMedia`, `MediaRecorder`,
+  `URL.createObjectURL`, canvas `getContext` / `toBlob` and `HTMLVideoElement.videoWidth`
+  (`attachments/capture/capture.test.tsx`); inline audio: `__setAudioFactoryForTests`. Real capture is
+  e2e with `--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`.
+* *(M3)* Playwright cannot start OS file drags: dispatch a synthetic `DragEvent` carrying real `File`s
+  (`e2e/graph-attachments.spec.ts`). Headless Chromium sends no key events to the page while native
+  `<audio controls>` have focus — close such a viewer with its Close button. The inline players are
+  `new Audio()` outside the DOM and flip their label before the sound starts: record
+  `HTMLMediaElement.prototype.play` in an init script to prove "one sound at a time"
+  (`e2e/attachments-journey.spec.ts`).
 
 ## MUI 9 / library gotchas
 

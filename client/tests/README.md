@@ -32,6 +32,15 @@ statically, for the client and for this suite.
 `__pycache__/` is git-ignored here (`.gitignore`): `unittest discover` compiles the test modules before
 any of them can switch bytecode off.
 
+**Attachments (M3)** need no client command of their own: they reach the agent through `graph <g>
+--resolved [--compile <id>]` (each node's `attachments` with `file`, `name`, `role`, `mime`,
+`description`, `size`, `width` / `height`, `duration`) and through the compile snapshot
+(`<paths.input>/assets/…`). What checks that: `src/shared/resolve.test.ts` (the resolved fields),
+`src/server/instructions.test.ts` (the compile event's instructions), `templates/compile-procedure.test.ts`
+(the documented commands on a resolved graph with embeds), `e2e/attachments-journey.spec.ts` (the real
+client's `graph main --resolved --compile <id>` after an upload), and `test_docs.py` (the client
+reference's `attachments` example parses).
+
 ## Layout
 
 | file | what it covers |

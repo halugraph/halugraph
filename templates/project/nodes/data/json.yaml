@@ -9,6 +9,9 @@ approach: |
   - `input`: a JSON string (parsed with `JSON.parse`) or an already parsed object/array.
   - `path`: dot/bracket path (`a.b[2].c`, `items.0.name`) or a JSON pointer (`/a/b/2`); empty = the
     whole value. Default path from the action ("the list of track titles" → map over items).
+  - Embedded data: a node that carries an `embed` attachment (a .json file) reads it in `start()` —
+    `const data: unknown = await (await fetch(ctx.attachment('<name>'))).json();` — and treats it as
+    its `input` until a wired `input` delivers a value.
   The action may ask for a transformation (map, filter, sort, pick fields) — implement it in plain JS.
   Re-evaluate on every `input` or `path` change. Parse errors or missing paths: keep the last good
   output, report once with `ctx.error` (not on every keystroke from a text input).
@@ -18,8 +21,8 @@ deliverables: |
   - Done when the value matches the path/transformation for valid input and bad input never crashes
     the app.
 preconditions: |
-  - `input` must be wired (data/fetch `response`, data/file `content`, text-input `text`) — error
-    otherwise.
+  - `input` must be wired (data/fetch `response`, data/file `content`, text-input `text`) or the node
+    must carry an embedded JSON attachment — error otherwise.
   - `path` must be a string when wired.
 inputs:
   - name: input
@@ -29,3 +32,8 @@ inputs:
 outputs:
   - name: value
     description: The value found at the path
+attachments:
+  accepts:
+    - application/json
+  role: embed
+  hint: The JSON data to read

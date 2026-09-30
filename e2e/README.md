@@ -72,7 +72,8 @@ Per test the fixture creates a temp base folder with the project, a private `VIB
 `GIT_CONFIG_GLOBAL` (deterministic git, no user identity needed) and starts
 `node --import tsx src/server/cli.ts <root> --port 0 --no-open --ui-dir <ui build> --name "E2E Project ✨"`
 (with `--port 0` the preview port is ephemeral too; `VIBEGRAPH_PORT`, `VIBEGRAPH_PREVIEW_PORT`,
-`VIBEGRAPH_POLL`, `VIBEGRAPH_UI_DIR` are removed from the environment).
+`VIBEGRAPH_POLL`, `VIBEGRAPH_MAX_ATTACHMENT_MB`, `VIBEGRAPH_UI_DIR`, `GIT_DIR`, `GIT_WORK_TREE` and
+`BROWSER` are removed from the environment).
 Teardown stops the server and deletes the folder. `startProject({ uiDir, name?, extraArgs?, tmpRoot?,
 startTimeoutMs? })` is exported for tests that need a second project, a custom name or extra CLI options.
 
@@ -113,6 +114,20 @@ folder (`vg-e2e-ui-*`) stays behind when the Playwright runner itself is SIGKILL
   cross-origin to the UI page: reach into it with `page.frameLocator(...)` / `frame.evaluate(...)`, not
   through `page.evaluate`. Requests the browser blocks by CORS show up as `requestfailed`, not `response`.
 * Nothing global: no fixed ports, no shared folders, no `~/.vibegraph` — the fixture handles all of it.
+* **OS files** (attachments): Playwright cannot start a drag from the desktop — dispatch a synthetic
+  `DragEvent` whose `DataTransfer` carries real `File`s on the target (`graph-attachments.spec.ts`).
+  Pastes use the real clipboard: grant `clipboard-read` / `clipboard-write` (`test.use({ permissions })`
+  or `context.grantPermissions`), write a PNG with `navigator.clipboard.write`, then a real `Ctrl+V`. Uploads can be slowed with CDP
+  `Network.emulateNetworkConditions` to see progress, cancelling and races (`attachments-flows.spec.ts`,
+  `attachments-finish.spec.ts`).
+* **Microphone and camera**: Chromium's fake devices — `test.use({ launchOptions: { args:
+  ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] }, permissions:
+  ['microphone', 'camera'] })` (`attachments-capture.spec.ts`).
+* **Sound**: the inline players are `new Audio()` elements outside the DOM, and their *Pause* label flips
+  before the sound starts. To prove "one sound at a time", record every `HTMLMediaElement.prototype.play`
+  in an init script and require the element to reach `playing` and then be paused (`recordMedia` in
+  `attachments-journey.spec.ts`). Headless Chromium sends no key events to the page while native
+  `<audio controls>` have focus — close such a viewer with its Close button, not `Esc`.
 
 ## Files
 
@@ -145,6 +160,20 @@ Editors (spec §7.3, §7.4):
 | `inspector.spec.ts` | edit action, id, label and ports → YAML + commit; subgraph “New graph…”; graph description and main graph; multiple selection delete; keyboard loop with the real canvas (Enter, Esc, F2, Delete + Ctrl+Z); “Ask the agent about this node”; one-click fixes (taken id, dangling link) |
 | `nodetype.spec.ts` | node type editor: quick open, form edits, YAML tab (valid / broken), File → New node type, usages and “Add to”, keyboard focus, repairing a broken file → YAML on disk + commit |
 
+Attachments and the sketch pad (spec §12):
+
+| file | what |
+|---|---|
+| `attachments.spec.ts` | the Inspector's Attachments section against a real server: file picker → thumbnail served by `/api/assets`, Save → YAML `attachments` + the asset committed; a real `Ctrl+V` of an image into the Inspector (→ `screenshot.png`, one undo step); Reference / Embed toggle, description and rename → YAML (a WAV embeds on `media/audio` by default, its hint text); the viewer (thumbnail → lightbox, `→` to a CSV table, `Esc` → focus back); File → Clean up unused attachments… (the file deleted, one commit) |
+| `attachments-capture.spec.ts` | Record audio (live meter, stop, review, attach → an embedded WebM on `media/audio` that plays inline, saved) and Take photo (live preview, shutter, retake, attach → a JPEG reference shown in the viewer) with Chromium's fake media devices |
+| `attachments-flows.spec.ts` | beyond the happy path: a file over the upload limit (error with the limit + hint, nothing attached); a throttled upload with progress, cancelled (nothing attached, no error); Clean up never deletes a file only an unsaved graph uses; Problems: a missing attachment → Open → the viewer → Replace file, `unused-asset` → Clean up…; keyboard reorder (`Alt+↑/↓` keeps the focus, `Ctrl+Z` undoes it); the PDF viewer's *Open in new tab* / *Download* bar; one sound at a time (viewer ↔ Inspector) |
+| `attachments-finish.spec.ts` | the M3 finish: a file dropped outside every drop target (dock panels, status bar) is kept from the browser and shows the hint, node drops still attach; *0.5 s* on the canvas chip, in the Inspector and in the viewer; a missing audio file has a dashed *missing* row that opens the viewer; *Draw over it…* from the Inspector and the node menu attaches a NEW sketch and keeps the picture; no `unused-asset` flash during a slow multi-file upload (CDP-throttled); Clean up skips a file a broken graph file may still use (409) and removes the rest; Explorer `Enter` / `Ctrl+P` on the already-open graph keeps the keyboard on its canvas (`Ctrl+Z` works at once) |
+| `graph-attachments.spec.ts` | attachments on the canvas: an image dropped on a node → paperclip + thumbnail from `/api/assets`, one undo step; a WAV dropped on empty canvas → a `media/audio` embed; several files → one node each, all selected, one undo step; a real `Ctrl+V` of a clipboard PNG → a sticky (nothing selected) / attached (one selected) / a hint and no stale nodes pasted (several selected); inline audio play / pause, one at a time, `Enter` / `Space` on a play row; *Show attachment thumbnails* remembered across reloads; the node menu opens the viewer and its capture items act on THAT node (Record audio… dialog, Sketch… pad). Drops are synthetic `DragEvent`s carrying real `File`s |
+| `server-assets.spec.ts` | upload and serving security (§12, §5.3): the UI origin uploads raw bytes and reads them back (`<img>` shows, `<audio>` knows its duration and seeks with Range); a CORS-safelisted content type → 415 even from the UI; a page on the preview origin or a foreign site cannot upload, list or read attachments (statuses read over CDP: OPTIONS / GET / POST 403, no CORS headers); SVG / HTML / XHTML / XML attachments with a script, a declared `text/html` and a PNG-headed HTML polyglot never run it, framed by the UI or opened directly; the browser's own MediaRecorder / canvas output is sniffed right (`audio/webm`, `video/webm`, PNG / JPEG / WebP with their size) |
+| `sketch.spec.ts` | the sketch pad with the real mouse / keyboard / clipboard: Inspector *Sketch…* → pen, rectangle (+ fill), text, `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` → *Attach sketch* → `assets/<hash>-sketch.sketch.png` served as a 1280×800 PNG with the drawing in its pixels and the strokes in the `vibegraph-sketch` iTXt chunk; Save commits it; *Edit sketch* reopens the strokes, an arrow is added, *Save changes* replaces the file (name and role kept). A real clipboard screenshot → the background (the paper takes its shape), opacity; closing with changes asks *Keep this sketch?* |
+| `sketch-keys.spec.ts` | the pad as a modal key scope: `Ctrl+S` / `F5` / `Ctrl+Enter` / `Ctrl+P` never save, compile or open anything behind the pad (paper, margin after a stray click, Background menu, paper-size list, prompt); `Ctrl+Z` undoes a stroke; `Ctrl+S` attaches the sketch; after a stray click beside the pad its tool letters and `Ctrl+Z` still work |
+| `sketch-tools.spec.ts` | every tool by its key with one undo step per gesture; select / move / recolour / delete; double-click text; the attached PNG checked by an independent decoder (`node:zlib`: CRCs, iTXt before IEND, pixels); reopening gives the same strokes; stylus pressure + palm rejection (CDP); strokes from the margin; background from a file or the node's picture, opacity drag = one undo step, fit, remove; compressed / garbled / chunk-less sketch files open; 2000 strokes stay responsive; a phone-sized window (no sideways scroll, a finger draws) |
+
 Panels (spec §7.5) and help (spec §7.7, §7.8):
 
 | file | what |
@@ -166,4 +195,5 @@ Journeys (the whole thing with the real mouse and keyboard; `window.__vibegraph`
 | file | what |
 |---|---|
 | `journey.spec.ts` | the artist journey at 1920×1200: Explorer opens main → native Library drags → handle wiring → Inspector action → right-drag and Shift+drag bulk rewire → undo / redo → Ctrl+S (commit + YAML) → F5 with a fake agent (busy status bar, Compiles, Preview on its own origin) → an agent question answered in the UI → an agent error in Problems reveals the node → Ctrl+P node type edit + save → History. Plus: a port under a raised wire can still be wired; a Library add on a small canvas lands in view, clear of the minimap (Fit view too) |
+| `attachments-journey.spec.ts` | the attachments journey (spec §12) at 1920×1200: `Ctrl+V` a screenshot on empty canvas → a sticky; the App's Inspector *Sketch…* → pen, rectangle, text → Attach (paperclip + thumbnail; the canvas keeps the keyboard); a WAV dropped on empty canvas → a `media/audio` embed; inline play, then the viewer's player — only one sound plays (media elements recorded, not just labels); a custom `element` output (+) wired to App.content; the sketch described; an upload attached and removed → `Ctrl+S` (graph YAML + referenced assets committed, the removed upload untracked) → `F5`: a scripted agent gets the compile, `input/assets` has both files, `graph main --resolved --compile` lists role / mime / size / dimensions / duration → the agent ships the WAV under `app/public/assets/<node>/` → the Preview (own origin) loads it → Edit sketch + a stroke → a new file; `Ctrl+S`; `Ctrl+Z` restores the old one (Problems follows the saved graph) → Clean up removes the orphans in one commit. Plus `examples/sketch-to-app`: opens, its sketch opens in the pad, its chime really plays |
 | `tutorial-real.spec.ts` | the whole tutorial through the real Library (search + Enter, drag), canvas handles, Inspector and keyboard, with a scripted agent attached via `wait` building the main and the tutorial graph — at 1600×1000 and 1280×760 |

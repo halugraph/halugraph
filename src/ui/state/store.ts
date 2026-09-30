@@ -15,9 +15,11 @@ import {
   isValidEntityName,
   renameGraphReferences,
   renameTypeReferences,
+  unusedAssets,
   validateProject,
 } from '../../shared';
 import type {
+  AssetInfo,
   CommitInfo,
   CompileRecord,
   Diagnostic,
@@ -102,6 +104,13 @@ export interface Store {
   history: CommitInfo[];
   /** A save request is in flight. */
   saving: boolean;
+  /**
+   * *(M3, spec §12)* Files in `assets/` keyed by project path (sorted), from `/api/all`, then every WS
+   * `state` that carries `assets`, plus uploads noted at once (`noteAssets`). null = not known yet (an
+   * older server): the validator then skips `missing-attachment` / `unused-asset`. The object is kept
+   * while its content does not change, so selectors and validation do not churn on every state push.
+   */
+  assets: Record<string, AssetInfo> | null;
 
   // lifecycle
   init(): Promise<void>;
@@ -162,6 +171,20 @@ export interface Store {
   // selection / navigation
   setSelection(sel: Partial<Selection>): void;
   setActiveGraph(name: string | null): void;
+  // assets (M3)
+  /** Merge freshly uploaded files into `assets` (before the server's next state push arrives). */
+  noteAssets(infos: AssetInfo[]): void;
+  /** Drop removed files from `assets` (after "Clean up unused attachments"). */
+  forgetAssets(files: string[]): void;
+  /**
+   * Start an upload-then-attach gesture (`state/attachments.ts`): until the returned `end()` runs, files
+   * that appear in `assets` after this call are *pending* — never reported as `unused-asset`, never
+   * offered by "Clean up unused attachments" — because their attach has not landed yet. `end()` is
+   * idempotent and re-validates.
+   */
+  beginAssetGesture(): () => void;
+  /** Whether `file` is pending: it appeared while an upload-then-attach gesture runs (see beginAssetGesture). */
+  isPendingAsset(file: string): boolean;
 }
 
 export interface StoreDeps {
@@ -182,6 +205,20 @@ const EMPTY_SELECTION: Selection = { graph: null, nodes: [], edges: [] };
 // ---------------------------------------------------------------------------
 // Pure helpers
 // ---------------------------------------------------------------------------
+
+function isAssetInfo(v: unknown): v is AssetInfo {
+  if (typeof v !== 'object' || v === null) return false;
+  const a = v as Partial<AssetInfo>;
+  return typeof a.file === 'string' && a.file.startsWith('assets/') && typeof a.size === 'number' && typeof a.mime === 'string';
+}
+
+/** A sorted `file → info` record of the well-formed entries; `prev` when the content is the same. */
+function assetRecord(list: readonly unknown[], prev: Record<string, AssetInfo> | null): Record<string, AssetInfo> {
+  const entries = list.filter(isAssetInfo).map((a): [string, AssetInfo] => [a.file, a]);
+  entries.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0));
+  const next = Object.fromEntries(entries);
+  return prev && deepEqual(prev, next) ? prev : next;
+}
 
 function isDocDirty<T>(doc: T, base: T, onDisk: boolean, rewrite = false): boolean {
   return rewrite || !onDisk || !deepEqual(doc, base);
@@ -276,6 +313,12 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
   let fileQueue: Promise<void> = Promise.resolve();
   let validatorWarned = false;
   let historySeq = 0;
+  /** Running upload-then-attach gestures: the asset files known when each began (beginAssetGesture). */
+  const assetGestures = new Set<ReadonlySet<string>>();
+  const isPendingAsset = (file: string) => {
+    for (const known of assetGestures) if (!known.has(file)) return true;
+    return false;
+  };
   /** beforeSave flushers (functions are not state). */
   const flushers = new Set<() => void>();
   /**
@@ -529,13 +572,17 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       for (const [name, g] of Object.entries(get().graphs)) if (g.onDisk && !all.graphs[name]) applyDiskVersion('graph', name, null);
       for (const [name, n] of Object.entries(get().nodeTypes)) if (n.onDisk && !all.nodes[name]) applyDiskVersion('node', name, null);
       if (!get().vgDirty) set({ vg: all.vg, vgBase: all.vg });
+      if (Array.isArray(all.assets)) set((s) => ({ assets: assetRecord(all.assets ?? [], s.assets) }));
       void get().refreshHistory();
     };
 
     const onWsMessage = (msg: WsMessage) => {
       switch (msg.type) {
         case 'state':
-          set({ server: msg.state });
+          set((s) => ({
+            server: msg.state,
+            ...(Array.isArray(msg.state.assets) ? { assets: assetRecord(msg.state.assets, s.assets) } : {}),
+          }));
           break;
         case 'files':
           fileQueue = fileQueue.then(() => handleFileChanges(msg.changes));
@@ -589,12 +636,24 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         return;
       }
       const { graphs, nodeTypes } = docsFromAll(all);
-      set({ graphs, nodeTypes, vg: all.vg, vgBase: all.vg, vgDirty: false, pendingDeletes: { graphs: [], nodes: [] }, ready: true });
+      set({
+        graphs,
+        nodeTypes,
+        vg: all.vg,
+        vgBase: all.vg,
+        vgDirty: false,
+        pendingDeletes: { graphs: [], nodes: [] },
+        ready: true,
+        ...(Array.isArray(all.assets) ? { assets: assetRecord(all.assets, get().assets) } : {}),
+      });
       // Connect before the slower extras so file changes right after loading are not missed.
       connect();
       const [, state] = await Promise.allSettled([get().refreshHistory(), api.getState()]);
       // The WebSocket sends a fresher `state` on connect; only fill in when it has not arrived yet.
-      if (state.status === 'fulfilled' && state.value && !get().server) set({ server: state.value });
+      if (state.status === 'fulfilled' && state.value && !get().server) {
+        const st = state.value;
+        set((s) => ({ server: st, ...(Array.isArray(st.assets) && s.assets === null ? { assets: assetRecord(st.assets, null) } : {}) }));
+      }
     };
 
     // ---- the store ---------------------------------------------------------
@@ -615,6 +674,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       validation: [],
       history: [],
       saving: false,
+      assets: null,
 
       init() {
         if (!initPromise) {
@@ -986,6 +1046,40 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       setActiveGraph(name) {
         set({ activeGraph: name });
       },
+
+      noteAssets(infos) {
+        if (infos.length === 0) return;
+        set((s) => {
+          const merged = { ...(s.assets ?? {}) };
+          for (const a of infos) if (isAssetInfo(a)) merged[a.file] = a;
+          const next = assetRecord(Object.values(merged), s.assets);
+          return next === s.assets ? s : { assets: next };
+        });
+      },
+
+      beginAssetGesture() {
+        const known: ReadonlySet<string> = new Set(Object.keys(get().assets ?? {}));
+        assetGestures.add(known);
+        let ended = false;
+        return () => {
+          if (ended) return;
+          ended = true;
+          assetGestures.delete(known);
+          scheduleValidation();
+        };
+      },
+
+      isPendingAsset(file) {
+        return isPendingAsset(file);
+      },
+
+      forgetAssets(files) {
+        set((s) => {
+          if (!s.assets || !files.some((f) => Object.hasOwn(s.assets!, f))) return s;
+          const gone = new Set(files);
+          return { assets: assetRecord(Object.values(s.assets).filter((a) => !gone.has(a.file)), null) };
+        });
+      },
     };
   });
 
@@ -997,10 +1091,21 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       graphs: Object.fromEntries(Object.entries(s.graphs).map(([n, g]) => [n, g.doc])),
       nodeTypes: Object.fromEntries(Object.entries(s.nodeTypes).map(([n, d]) => [n, d.doc])),
       ...(s.vg ? { main: s.vg.main } : {}),
+      ...(s.assets ? { assets: s.assets } : {}),
     };
     let computed: Diagnostic[];
     try {
       computed = deps.validate(ctx);
+      // a file a running upload-then-attach gesture brought in is not attached YET: pending, not unused
+      if (assetGestures.size > 0) computed = computed.filter((d) => !(d.code === 'unused-asset' && d.file && isPendingAsset(d.file)));
+      // a file the SAVED version of an edited graph still uses is not unused yet: its graph file on disk
+      // references it (Clean up and the server keep it, Undo brings the reference back). It is reported
+      // once that graph is saved without it. Matched like Clean up (unusedAssets: Unicode form, case).
+      const saved = Object.fromEntries(Object.entries(s.graphs).flatMap(([n, g]) => (g.onDisk && g.dirty ? [[n, g.base] as const] : [])));
+      if (s.assets && Object.keys(saved).length > 0 && computed.some((d) => d.code === 'unused-asset')) {
+        const unusedOnDisk = new Set(unusedAssets(saved, s.assets));
+        computed = computed.filter((d) => !(d.code === 'unused-asset' && d.file && !unusedOnDisk.has(d.file)));
+      }
     } catch (e) {
       if (!validatorWarned) console.warn('vibegraph: validation failed', e);
       validatorWarned = true;
@@ -1017,10 +1122,14 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
     store.setState({ validation: out });
   };
 
-  store.subscribe((s, prev) => {
-    if (s.graphs === prev.graphs && s.nodeTypes === prev.nodeTypes && s.vg?.main === prev.vg?.main) return;
+  function scheduleValidation() {
     if (validationTimer) clearTimeout(validationTimer);
     validationTimer = setTimeout(runValidation, deps.validationDelay);
+  }
+
+  store.subscribe((s, prev) => {
+    if (s.graphs === prev.graphs && s.nodeTypes === prev.nodeTypes && s.vg?.main === prev.vg?.main && s.assets === prev.assets) return;
+    scheduleValidation();
   });
 
   return store;

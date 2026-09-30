@@ -210,6 +210,11 @@ export class Mutex {
     return this.pending > 0;
   }
 
+  /** Tasks queued behind the running one (lets a test wait until a task is known to be queued). */
+  get waiting(): number {
+    return Math.max(0, this.pending - 1);
+  }
+
   run<T>(fn: () => T | Promise<T>): Promise<T> {
     this.pending++;
     const result = this.tail.then(fn, fn) as Promise<T>;

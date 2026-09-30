@@ -16,6 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml, parseDocument } from 'yaml';
 import { parseVgYaml } from '../src/shared/index';
+import { isAssetPath } from '../src/shared/attachments';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, 'project');
@@ -135,7 +136,37 @@ const NODE_TYPE_KEYS = new Set([
   ...CORE_FIELDS,
   'inputs',
   'outputs',
+  'attachments',
 ]);
+
+/**
+ * Node type attachment hints (spec §12, `NodeTypeDef.attachments`): exactly these types carry one. A hint
+ * only sets the default role of a new attachment and the canvas drop target (`nodeTypeForMime` in
+ * src/shared/attachments.ts: the first type by name whose embed hint accepts the file, media/* before
+ * data/*; `comment` when none) — so `accepts` lists must not overlap in a way that steals a drop:
+ * data/file must not accept CSV, JSON or anything a comment should hold (PDF, text).
+ */
+const ATTACHMENT_HINTS: Record<string, { accepts?: string[]; role: 'embed' | 'reference'; hint: string }> = {
+  // what HTML audio plays in every browser, as the server sniffs it (aliases like audio/x-wav never reach a
+  // graph: uploads get the sniffed type) — MIDI, AIFF, AMR/3GPP, WMA… are no playable sound, they go to
+  // data/file (media/audio would warn: attachment-role-mismatch)
+  'media/audio': {
+    accepts: ['audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/webm', 'audio/flac', 'audio/aac', 'audio/mp4'],
+    role: 'embed',
+    hint: 'The sound to play',
+  },
+  'media/image': { accepts: ['image/*'], role: 'embed', hint: 'The picture to show' },
+  'media/video': { accepts: ['video/*'], role: 'embed', hint: 'The video to play' },
+  'data/file': {
+    accepts: ['image/*', 'audio/*', 'audio/midi', 'video/*', 'font/*', 'model/*', '*/*'],
+    role: 'embed',
+    hint: 'A built-in file, used until the user picks one',
+  },
+  'data/csv': { accepts: ['text/csv', 'text/tab-separated-values'], role: 'embed', hint: 'The table (CSV or TSV) to read' },
+  'data/json': { accepts: ['application/json'], role: 'embed', hint: 'The JSON data to read' },
+  'graphics/shader': { accepts: ['image/*'], role: 'embed', hint: 'Textures (sampler uniforms)' },
+  output: { role: 'reference', hint: 'App mock-ups, sketches and screenshots of the look you want' },
+};
 
 const ALLOWED_PLACEHOLDERS = ['PROJECT_NAME', 'PROJECT_DESCRIPTION', 'VIBEGRAPH_VERSION', 'CREATED'];
 
@@ -358,6 +389,7 @@ describe('template file tree (spec §2)', () => {
     'graphs/examples/audio-visualizer.yml',
     'graphs/examples/lib/voice.yml',
     'graphs/examples/poly-synth.yml',
+    'graphs/examples/sketch-to-app.yml',
     'agents/README.md',
     'agents/memory.md',
     'agents/notes/README.md',
@@ -377,6 +409,7 @@ describe('template file tree (spec §2)', () => {
     'process/templates/vite-app/src/vite-env.d.ts',
     'process/templates/vite-app/README.md',
     'util/README.md',
+    'assets/README.md',
   ];
 
   it.each(required)('has %s', (rel) => {
@@ -420,9 +453,12 @@ describe('template file tree (spec §2)', () => {
   });
 });
 
+/** Binary files (attachment assets: images, sounds) are copied verbatim by init and never read as text. */
+const isBinary = (rel: string) => /\.(png|jpe?g|gif|webp|wav|mp3|ogg|webm|mp4|pdf|woff2?)$/i.test(rel);
+
 describe('placeholders', () => {
   it('only the four allowed placeholders appear anywhere', () => {
-    for (const f of listTemplateFiles()) {
+    for (const f of listTemplateFiles().filter((x) => !isBinary(x))) {
       const text = read(f);
       for (const m of text.matchAll(/\{\{\s*([^}]*?)\s*\}\}/g)) {
         expect(ALLOWED_PLACEHOLDERS, `${f}: {{${m[1]}}}`).toContain(m[1]);
@@ -436,7 +472,7 @@ describe('placeholders', () => {
 
   it('placeholders only appear in files that get substituted', () => {
     for (const f of listTemplateFiles()) {
-      if (isTextTemplate(f)) continue;
+      if (isTextTemplate(f) || isBinary(f)) continue;
       expect(read(f), f).not.toMatch(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|VIBEGRAPH_VERSION|CREATED)\}\}/);
     }
   });
@@ -613,6 +649,13 @@ describe('.claude/settings.json', () => {
     );
   });
 
+  it('lets the agent look at attachments but never change them (assets/ is content-addressed, spec §12)', () => {
+    const settings = loadSettings();
+    expect(settings.permissions.allow).toContain('Read(assets/**)');
+    expect(settings.permissions.allow.some((r) => /^(Edit|Write)\(assets/.test(r))).toBe(false);
+    expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(assets/**)', 'Write(assets/**)']));
+  });
+
   it('never pre-approves destructive or history-rewriting commands', () => {
     for (const rule of loadSettings().permissions.allow) {
       expect(rule, rule).not.toMatch(/Bash\((rm|sudo|git (push|reset|commit|checkout|clean)|curl|wget)\b/);
@@ -645,6 +688,21 @@ describe('agents/ and util/', () => {
       expect(read(rel).trim().length).toBeGreaterThan(200);
     },
   );
+
+  it('assets/README.md tells the artist what the folder is — and is itself never an attachment file (spec §12)', () => {
+    const text = read('assets/README.md');
+    expect(text.trim().length).toBeGreaterThan(200);
+    // what the server, the snapshot, the clean-up and the UI treat as an asset: only content addresses
+    expect(isAssetPath('assets/README.md')).toBe(false);
+    for (const f of fs.readdirSync(path.join(ROOT, 'assets')).filter((n) => n !== 'README.md')) expect(isAssetPath(`assets/${f}`), f).toBe(true);
+    expect(text).toMatch(/<hash>-<name>|content-addressed/i); // how the names are made
+    expect(text).toMatch(/never rename|do not rename|don't rename/i);
+    expect(text).toMatch(/never (edit|change)|do not edit|don't edit/i);
+    expect(text).toMatch(/Inspector/); // how to attach
+    expect(text).toContain('Clean up unused attachments'); // the File menu command
+    expect(text).toMatch(/Git LFS/);
+    expect(text).not.toMatch(/\{\{/); // no placeholders
+  });
 
   it('util/README.md explains the runtime files', () => {
     const text = read('util/README.md');
@@ -750,6 +808,54 @@ describe('node types (spec §3.3, §3.4, §4)', () => {
     }
   });
 
+  it('attachment hints (spec §12): exactly the documented types have one, with the documented accepts / role / hint', () => {
+    const actual = Object.fromEntries(Object.entries(types).filter(([, def]) => def.attachments !== undefined).map(([name, def]) => [name, def.attachments]));
+    expect(actual).toEqual(ATTACHMENT_HINTS);
+  });
+
+  it.each(Object.keys(ATTACHMENT_HINTS))('%s: the hint is written accepts → role → hint, short and one line', (type) => {
+    const raw = read(`nodes/${type}.yaml`);
+    const block = /^attachments:\n((?: {2}.*\n)+)/m.exec(raw);
+    expect(block, 'attachments block').not.toBeNull();
+    const keys = block![1].split('\n').filter((l) => /^ {2}[a-z]/.test(l)).map((l) => l.trim().split(':')[0]);
+    expect(keys).toEqual(['accepts', 'role', 'hint'].filter((k) => k in ATTACHMENT_HINTS[type]));
+    // the key comes after outputs (serializer order: known keys, then attachments, then extra)
+    expect(raw.indexOf('\nattachments:')).toBeGreaterThan(raw.indexOf('\noutputs:'));
+    const hint = ATTACHMENT_HINTS[type].hint;
+    expect(hint.length).toBeLessThanOrEqual(64);
+    expect(hint).not.toMatch(/[.\n]$/);
+  });
+
+  it.each(Object.entries(ATTACHMENT_HINTS).filter(([, h]) => h.role === 'embed').map(([t]) => t))(
+    '%s: its texts tell the compiler how to use an embedded attachment (ctx.attachment) and what a wired input changes',
+    (type) => {
+      const def = types[type];
+      const body = CORE_FIELDS.map((f) => String(def[f] ?? '')).join('\n');
+      expect(body).toContain('ctx.attachment(');
+      expect(body).toMatch(/embed/);
+      expect(String(def.preconditions)).toMatch(/embedded/);
+    },
+  );
+
+  it('output: its texts treat reference attachments as the design brief the compiler looks at', () => {
+    const body = CORE_FIELDS.map((f) => String(types.output[f] ?? '')).join('\n');
+    expect(body).toMatch(/reference attachments/);
+    expect(body).toMatch(/sketch/);
+    expect(body).toMatch(/plan\.md/);
+  });
+
+  it('accepts patterns are lower-case type/subtype or type/*; */* only last, next to explicit patterns (it accepts any embed, never claims a drop)', () => {
+    for (const [type, h] of Object.entries(ATTACHMENT_HINTS)) {
+      const accepts = h.accepts ?? [];
+      for (const a of accepts) expect(a, type).toMatch(/^([a-z]+\/(\*|[a-z0-9.+-]+)|\*\/\*)$/);
+      if (accepts.includes('*/*')) {
+        expect(accepts.indexOf('*/*'), `${type}: */* goes last`).toBe(accepts.length - 1);
+        expect(accepts.filter((a) => a !== '*/*').length, `${type}: */* only next to explicit patterns (the drop targets)`).toBeGreaterThan(0);
+      }
+    }
+    expect(Object.entries(ATTACHMENT_HINTS).filter(([, h]) => h.accepts?.includes('*/*')).map(([t]) => t)).toEqual(['data/file']);
+  });
+
   it('audio node types talk about Web Audio', () => {
     for (const name of Object.keys(SPEC_TYPES).filter((n) => n.startsWith('audio/'))) {
       const def = types[name];
@@ -774,6 +880,7 @@ describe('graphs (spec §3.2, §4.3)', () => {
         'examples/audio-visualizer',
         'examples/lib/voice',
         'examples/poly-synth',
+        'examples/sketch-to-app',
       ].sort(),
     );
   });
@@ -961,6 +1068,48 @@ describe('graphs (spec §3.2, §4.3)', () => {
     expect([...typesIn('examples/audio-visualizer')]).toEqual(
       expect.arrayContaining(['media/audio', 'audio/analyser', 'graphics/canvas', 'audio/dac', 'output']),
     );
+    expect([...typesIn('examples/sketch-to-app')]).toEqual(expect.arrayContaining(['ui/button', 'media/audio', 'ui/label', 'audio/dac', 'output']));
+  });
+
+  it('examples/sketch-to-app shows both attachment roles: a reference sketch on the App, an embedded sound on the chime (spec §12)', () => {
+    const nodes = graphs['examples/sketch-to-app'].nodes!;
+    const withAttachments = nodes.filter((n) => Array.isArray(n.attachments));
+    expect(withAttachments.map((n) => n.id)).toEqual(['chime', 'app']);
+    const [chime, app] = withAttachments.map((n) => n.attachments as Array<Record<string, unknown>>);
+    expect(chime).toEqual([
+      { file: expect.stringMatching(/^assets\/[0-9a-f]{16}-chime\.wav$/), name: 'chime', role: 'embed', mime: 'audio/wav', description: expect.any(String) },
+    ]);
+    expect(app).toEqual([
+      {
+        file: expect.stringMatching(/^assets\/[0-9a-f]{16}-tap-the-bell\.sketch\.png$/),
+        name: 'layout sketch',
+        role: 'reference',
+        mime: 'image/png',
+        description: expect.stringMatching(/Tap the bell/),
+      },
+    ]);
+    for (const a of [...chime, ...app]) {
+      expect(exists(String(a.file)), String(a.file)).toBe(true);
+      expect(String(a.description).length).toBeGreaterThan(30);
+    }
+    // the actions say how the attachments are used; the embed is played by a wired button
+    expect(String(nodes.find((n) => n.id === 'app')!.action)).toMatch(/attached sketch/);
+    expect(String(nodes.find((n) => n.id === 'chime')!.action)).toMatch(/attached chime/);
+    expect(connections(nodes.find((n) => n.id === 'chime')!.inputs!.find((p) => p.name === 'play')!)).toEqual(['bell.clicked']);
+  });
+
+  it('graph attachments are written file → name → role → mime → description, after outputs (the canonical order, spec §12)', () => {
+    for (const f of yamlFiles('graphs/', ['.yml', '.yaml'])) {
+      const text = read(f);
+      for (const m of text.matchAll(/\n( {4})attachments:\n((?:\1 {2}.*\n)+)/g)) {
+        const keys = m[2].split('\n').filter((l) => /^ {6}(- | {2})?[a-z]+:/.test(l)).map((l) => l.trim().replace(/^- /, '').split(':')[0]);
+        expect(keys.join(','), f).toMatch(/^(file,name,role(,mime)?(,description)?,?)+$/);
+      }
+      // every node's attachments come after its outputs
+      for (const block of text.split('\n  - id: ').slice(1)) {
+        if (block.includes('\n    attachments:')) expect(block.indexOf('\n    attachments:'), f).toBeGreaterThan(block.indexOf('\n    outputs:'));
+      }
+    }
   });
 
   it('the hello-button example is the tutorial end state (button.clicked → label.text)', () => {
@@ -1070,7 +1219,7 @@ describe('agent documentation', () => {
     }
     expect(tools).toMatch(/Exit codes/);
     // Keep the manual itself compact: it is loaded into every session through CLAUDE.md.
-    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(17000);
+    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(18000);
   });
 
   it('AGENTS.md waits for a stopped vibegraph with ping --wait, never with sleep', () => {
@@ -1362,5 +1511,61 @@ describe('custom ports in the agent docs (spec §7.3)', () => {
     expect(md).toContain('Custom ports → defaults');
     expect(md).toMatch(/keeps coming back/);
     expect(md).toContain('Add to node type defaults');
+  });
+});
+
+describe('attachments in the agent docs (spec §12)', () => {
+  const read = (rel: string) => fs.readFileSync(path.join(HERE, 'project', rel), 'utf8');
+
+  it('AGENTS.md: references are looked at with the Read tool, embeds ship via ctx.attachment, assets/ is not the agent\'s', () => {
+    const md = read('AGENTS.md');
+    expect(md).toMatch(/\*\*Attachments\*\*/);
+    expect(md).toMatch(/`reference`[^.]*Read tool/);
+    expect(md).toMatch(/`embed`[^.]*ctx\.attachment\(/);
+    expect(md).toMatch(/process\/compile\.md[^\n]*Steps? 2/);
+    expect(md).toMatch(/^\| `assets\/` \| the user \(the UI adds files\) \| read; never edit, rename or delete/m);
+  });
+
+  it('process/review.md explains every attachment validator code and what to check about attachments', () => {
+    const md = read('process/review.md');
+    const table = md.slice(md.indexOf('## 2. Findings the validator already reported'), md.indexOf('\n## ', md.indexOf('## 2. Findings the validator already reported') + 1));
+    for (const code of ['missing-attachment', 'attachment-role-mismatch', 'unused-asset']) expect(table, code).toContain(`\`${code}\``);
+    // what the resolver really does (src/shared/resolve.ts): an attachment whose file is no asset path is left
+    // out of the resolved graph — the row must not tell the agent to "ignore" something it never sees
+    const invalidRow = table.split('\n').find((l) => l.startsWith('| `invalid-attachment-path`'));
+    expect(invalidRow, 'a row of its own for invalid-attachment-path').toBeDefined();
+    expect(invalidRow).toMatch(/not in the resolved graph/);
+    const duplicateRow = table.split('\n').find((l) => l.startsWith('| `duplicate-attachment-name`'));
+    expect(duplicateRow).toMatch(/ctx\.attachment/);
+    expect(duplicateRow).toMatch(/trimmed/);
+    expect(duplicateRow).toMatch(/Unicode/);
+    expect(md).toMatch(/### Attachments/);
+    expect(md).toMatch(/no description/);
+    expect(md).toMatch(/tools\/cmd\/vibegraph-client error "[^"]*sketch[^"]*" --severity (warning|info) --code [a-z-]+ --graph \S+ --node \S+ --compile \d{8}-\d{6}/);
+    expect(md).toContain('agents/compiles/<id>/input/<file>');
+  });
+
+  it('process/node-authoring.md: the node type hint and the graph attachment format, and that the agent never creates asset files', () => {
+    const md = read('process/node-authoring.md');
+    expect(md).toMatch(/^attachments:[^\n]*\n {2}accepts:/m);
+    expect(md).toMatch(/file: assets\/[0-9a-f]{16}-/);
+    expect(md).toMatch(/file → name → role → mime → description|`file`, `name`, `role`, `mime`, `description`/);
+    expect(md).toMatch(/never (create|write)[^.]*assets\//i);
+    expect(md).toMatch(/Inspector/);
+  });
+
+  it('the client reference shows attachments (with file facts) and custom ports in a resolved graph', () => {
+    const doc = fs.readFileSync(path.join(HERE, 'project', 'tools/doc/vibegraph-client.md'), 'utf8');
+    const section = doc.slice(doc.indexOf('### `graph` — read a graph'), doc.indexOf('### `node` — read a node type'));
+    const example = JSON.parse(/```json\n([\s\S]*?)```/.exec(section)![1]) as { nodes: Array<Record<string, unknown>> };
+    const withAttachments = example.nodes.filter((n) => Array.isArray(n.attachments));
+    expect(withAttachments.length).toBeGreaterThan(0);
+    const keys = new Set(withAttachments.flatMap((n) => (n.attachments as Array<Record<string, unknown>>).flatMap((a) => Object.keys(a))));
+    for (const k of ['file', 'name', 'role', 'mime', 'description', 'size']) expect(keys.has(k), k).toBe(true);
+    expect([...keys].filter((k) => !['file', 'name', 'role', 'mime', 'description', 'size', 'width', 'height', 'duration'].includes(k))).toEqual([]);
+    expect(section).toContain('"custom": true');
+    expect(section).toMatch(/agents\/compiles\/<ID>\/input\/<file>|agents\/compiles\/<id>\/input\/<file>/);
+    expect(section).toMatch(/`reference`/);
+    expect(section).toMatch(/`embed`/);
   });
 });

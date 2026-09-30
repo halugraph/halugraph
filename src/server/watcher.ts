@@ -12,6 +12,11 @@
  * mode: `--poll` / `VIBEGRAPH_POLL=1` → polling, `--no-poll` / `VIBEGRAPH_POLL=0` → native events
  * (passed in as `usePolling`).
  *
+ * *(M3)* Files directly in `assets/` (attachments, spec §12; not dot files, temp files or sub-folders) are
+ * watched too. They are no FileChange: any add / change / unlink calls `onAssets` (debounced like the
+ * changes), and the server re-reads the asset listing (AssetIndex.refresh → a state broadcast when it
+ * changed — the server's own uploads and cleanups are already in the listing, so they broadcast nothing).
+ *
  * chokidar drops every further `change` of a path for 50 ms after it emitted one (no trailing event).
  * When that one event was the server's own write (suppressed as an echo), an external edit landing in
  * the window would be lost — so a suppressed echo is re-read once after ECHO_RECHECK_MS and reported
@@ -29,7 +34,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { watch } from 'chokidar';
 import { entityNameFromRelPath, isValidEntityName } from '../shared/names';
-import type { FileChange, FileKind } from '../shared/types';
+import { ASSETS_DIR, type FileChange, type FileKind } from '../shared/types';
 import { isTempFile } from './fsutil';
 import { GRAPHS_DIR, NODES_DIR, VG_FILE, canonicalRoot, existingEntityFiles, relPath } from './paths';
 import type { ProjectStore } from './store';
@@ -44,6 +49,8 @@ export interface WatchOptions {
   usePolling?: boolean;
   /** Called with watcher errors (default: ignored). */
   onError?: (err: Error) => void;
+  /** Called (debounced) when a file directly in `assets/` was added, changed or removed. */
+  onAssets?: () => void;
 }
 
 export interface ProjectWatcher {
@@ -117,13 +124,20 @@ export function mergeChange(prev: FileChange, next: FileChange): FileChange | nu
   return next;
 }
 
-/** Should chokidar skip this path? Only `.vg`, `graphs/**` and `nodes/**` are of interest. */
+/** A file directly in `assets/` that the asset listing may contain (not a dot / temp file, not deeper). */
+export function isAssetsPath(root: string, abs: string): boolean {
+  const segments = relPath(root, abs).split('/');
+  return segments.length === 2 && segments[0] === ASSETS_DIR && !segments[1].startsWith('.') && !isTempFile(segments[1]);
+}
+
+/** Should chokidar skip this path? Only `.vg`, `graphs/**`, `nodes/**` and files directly in `assets/` are of interest. */
 function ignoredPath(root: string, p: string, stats?: { isFile(): boolean }): boolean {
   const rel = relPath(root, p);
   if (rel === '') return false;
   if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return true;
   const segments = rel.split('/');
   const top = segments[0];
+  if (top === ASSETS_DIR) return segments.length > 2 || (segments.length === 2 && !isAssetsPath(root, p));
   if (segments.length === 1) return !(top === VG_FILE || top === GRAPHS_DIR || top === NODES_DIR);
   if (top !== GRAPHS_DIR && top !== NODES_DIR) return true;
   const last = segments[segments.length - 1];
@@ -142,7 +156,20 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
   const pending = new Map<string, FileChange>();
   const rechecks = new Map<string, NodeJS.Timeout>();
   let timer: NodeJS.Timeout | null = null;
+  let assetsTimer: NodeJS.Timeout | null = null;
   let closed = false;
+
+  /** A file in assets/ changed: tell the server once per debounce window. */
+  function assetsChanged(file: string): boolean {
+    if (!isAssetsPath(abs, file)) return false;
+    if (!closed && opts.onAssets && !assetsTimer) {
+      assetsTimer = setTimeout(() => {
+        assetsTimer = null;
+        if (!closed) opts.onAssets?.();
+      }, debounceMs);
+    }
+    return true;
+  }
 
   const watcher = watch(abs, {
     ignoreInitial: true,
@@ -234,9 +261,9 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
     push({ ...target, event: 'unlink' });
   }
 
-  watcher.on('add', (file: string) => void onUpsert(file, 'add'));
-  watcher.on('change', (file: string) => void onUpsert(file, 'change'));
-  watcher.on('unlink', (file: string) => onUnlink(file));
+  watcher.on('add', (file: string) => void (assetsChanged(file) || onUpsert(file, 'add')));
+  watcher.on('change', (file: string) => void (assetsChanged(file) || onUpsert(file, 'change')));
+  watcher.on('unlink', (file: string) => void (assetsChanged(file) || onUnlink(file)));
   watcher.on('error', (err: unknown) => opts.onError?.(err instanceof Error ? err : new Error(String(err))));
 
   let resolveReady!: () => void;
@@ -251,6 +278,8 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
         closed = true;
         if (timer) clearTimeout(timer);
         timer = null;
+        if (assetsTimer) clearTimeout(assetsTimer);
+        assetsTimer = null;
         for (const t of rechecks.values()) clearTimeout(t);
         rechecks.clear();
         pending.clear();

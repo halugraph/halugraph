@@ -241,3 +241,20 @@ describe('extractSubgraph', () => {
     valid(child);
   });
 });
+
+describe('extractSubgraph keeps attachments on the moved nodes', () => {
+  it('moved nodes carry theirs into the child; nodes staying in the parent keep theirs', () => {
+    const g = JSON.parse(JSON.stringify(synth())) as GraphDoc;
+    const oscAtt = [{ file: 'assets/0000000000000000-tone.wav', name: 'tone', role: 'reference' as const, description: 'warm pad' }];
+    const outAtt = [{ file: 'assets/3f9a2c1be07d44aa-mock.png', name: 'mock-up', role: 'reference' as const, mime: 'image/png' }];
+    g.nodes.find((n) => n.id === 'osc')!.attachments = oscAtt;
+    g.nodes.find((n) => n.id === 'out')!.attachments = outAtt;
+    const frozen = deepFreeze(g);
+    const r = extractSubgraph(frozen, ['osc', 'env', 'out'], 'voice');
+    expect(findNode(r.child, 'osc')!.attachments).toEqual(oscAtt);
+    expect(findNode(r.child, 'env')!.attachments).toBeUndefined();
+    expect(findNode(r.parent, 'out')!.attachments).toEqual(outAtt); // output nodes never move
+    expect(findNode(r.parent, r.subgraphNodeId)!.attachments).toBeUndefined();
+    expect(invariantProblems(r.child)).toEqual([]);
+  });
+});

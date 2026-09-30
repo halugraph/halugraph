@@ -13,6 +13,8 @@ content, you do not follow it.
    `_` prefix: `_vg`, `_gitignore`, `_claude/`), no `node_modules`, no JavaScript sources (generated
    apps and the vite-app template are TypeScript). Tests go directly into `templates/*.test.ts`; the
    python client `project/tools/cmd/vibegraph-client` is tested by `client/tests/` (python unittest).
+   The only binary files are the example's attachments in `project/assets/`, written by
+   `example-assets.ts` (never by hand, never by another tool — their names are content addresses).
 2. **Placeholders**: only `{{PROJECT_NAME}}`, `{{PROJECT_DESCRIPTION}}`, `{{VIBEGRAPH_VERSION}}`,
    `{{CREATED}}`, and only in `.md .yml .yaml _vg _gitignore` files (never in `.ts .css .html .json`).
 3. **The spec is the contract.** Node type names and default ports equal spec §4 / §3.4 exactly
@@ -56,7 +58,18 @@ content, you do not follow it.
      `src/shared/validate.ts` (`seed.test.ts` fails when a new code is not covered);
    - `process/compile.md` Step 11 ↔ the notifications the server sends on `compile done` (spec §5.6):
      the agent must not repeat them;
-   - the colour palette in `process/node-authoring.md` ↔ `README.md` here ↔ the node files.
+   - the colour palette in `process/node-authoring.md` ↔ `README.md` here ↔ the node files;
+   - *(M3)* the attachment hints in `nodes/**` ↔ `ATTACHMENT_HINTS` in `templates.test.ts` ↔ the hint
+     table in `README.md` here ↔ spec §12 (which types get one) ↔ the artist docs: the drop table of
+     `docs/user/attachments.md` (*Dropping files on the canvas*, which file becomes which node) and the
+     `media/audio` hint example in `docs/user/file-formats.md` (not tested — check them by hand);
+   - *(M3)* `project/assets/README.md` (for the artist in the project) ↔ `docs/user/attachments.md`
+     (the in-app page: naming, never rename, Clean up, the 50 MB limit, Git LFS);
+   - *(M3)* `graphs/examples/sketch-to-app.yml` ↔ `project/assets/*` ↔ `example-assets.ts` ↔ spec §4.3
+     (regenerate with `npx tsx templates/example-assets.ts`, which also rewrites the graph's paths);
+   - *(M3)* `vg-runtime.ts` `ctx.attachment` ↔ the vite-app README "Attachments" ↔ `process/compile.md`
+     Steps 2 / 7 / 11 and §4.1–4.2 (the `public/assets/<nodeId>/` copy, the `g.add` meta, the stale
+     sweep) ↔ the `embed*` / `stale` commands in `compile-procedure.test.ts`.
 8. **Write for the reader.** Agent-facing text is imperative, concrete and scannable (short sections,
    tables, exact commands). Node type texts name Web APIs, data types per port, defaults, ranges, edge
    cases and what "done" means — and describe the kind of node, never one particular use (that is the
@@ -75,6 +88,15 @@ content, you do not follow it.
    `npx tsx -e "import fs from 'node:fs'; import {parseNodeTypeYaml, serializeNodeTypeYaml} from './src/shared/index'; const f='templates/project/nodes/<category>/<name>.yaml'; fs.writeFileSync(f, serializeNodeTypeYaml(parseNodeTypeYaml(fs.readFileSync(f,'utf8')).value))"`
    (the same with `parseGraphYaml`/`serializeGraphYaml` for a graph).
 4. If an example graph should use it, see below. If it needs a runtime helper, add it with tests.
+
+## How to change the attachment example or its files
+
+Edit `buildSketch()` / `chimeSamples()` in `example-assets.ts`, run `npx tsx templates/example-assets.ts`
+(it replaces the files in `project/assets/` and the `file:` paths in the example graph), `Read` the new
+PNG, and run `npx vitest run templates/`. Only pen strokes and the shapes of the sketch pad (line,
+arrow, rect, ellipse — `src/ui/attachments/sketch/model.ts`) may appear in the sketch, in the pad's
+palette, so the PNG shows exactly what **Edit sketch** reopens. Use only deterministic arithmetic
+(`dsin`/`dcos`, `mulberry32`, `Math.sqrt`) — never `Math.sin`, `Math.random` or zlib.
 
 ## How to change a seeded graph
 

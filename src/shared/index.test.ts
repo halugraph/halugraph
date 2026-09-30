@@ -21,6 +21,9 @@ describe('public API (src/shared/index.ts)', () => {
       // custom ports (spec §7.3)
       'acceptsCustomPorts', 'customPortFlags', 'isCustomPort', 'declaredPorts', 'suggestPortName', 'describeGeneratedPort', 'addDescribedPort',
       'editPort', 'setPortDescription', 'addWiredPort', 'generatedPortSpec',
+      // attachments (spec §12)
+      'sanitizeAssetName', 'assetFileName', 'isAssetPath', 'attachmentKind', 'acceptsMime', 'defaultAttachmentRole', 'suggestAttachmentName',
+      'addAttachments', 'updateAttachment', 'removeAttachment', 'moveAttachment', 'nodeTypeForMime', 'referencedAssets', 'unusedAssets',
       // validate / resolve
       'validateGraph', 'validateNodeType', 'validateProject', 'graphUsers', 'findSubgraphCycles', 'typesUsedBy', 'resolveGraph', 'resolveProjectGraph',
     ];
@@ -30,11 +33,12 @@ describe('public API (src/shared/index.ts)', () => {
     expect(shared.SPECIAL_TYPES).toContain('output');
     expect(shared.AGENT_CLIENT_HEADER).toBe('x-vibegraph-client');
     expect(shared.MAX_EXTRA_DEPTH).toBeGreaterThan(0);
+    expect(shared.ASSETS_DIR).toBe('assets');
   });
 
   it('does not leak internal helpers', () => {
     const api = shared as unknown as Record<string, unknown>;
-    for (const internal of ['Draft', 'YamlReader', 'CallGraph', 'NODE_KEYS', 'GRAPH_KEYS', 'defineKey', 'deepEqual', 'mulberry32', 'invariantProblems', 'str', 'render']) {
+    for (const internal of ['Draft', 'YamlReader', 'CallGraph', 'NODE_KEYS', 'GRAPH_KEYS', 'ATTACHMENT_KEYS', 'defineKey', 'deepEqual', 'mulberry32', 'invariantProblems', 'str', 'render', 'parseRole', 'uniqueAttachmentName', 'HASH_PREFIX']) {
       expect(api[internal], internal).toBeUndefined();
     }
   });
@@ -43,6 +47,27 @@ describe('public API (src/shared/index.ts)', () => {
     const g = shared.emptyGraph();
     expect(() => shared.validateProject({ graphs: { main: g }, nodeTypes: {}, main: 'main' })).not.toThrow();
     expect(() => shared.resolveProjectGraph('main', { graphs: { main: g }, nodeTypes: {} })).not.toThrow();
+    // the M3 attachment helpers were contract stubs that threw "not implemented yet"
+    const node = shared.createNode('media/image', undefined, { id: 'img' });
+    const withNode = shared.addNode(g, node);
+    const file = shared.assetFileName('0'.repeat(64), 'a.png');
+    const calls: [string, () => unknown][] = [
+      ['sanitizeAssetName', () => shared.sanitizeAssetName('a.png')],
+      ['assetFileName', () => file],
+      ['isAssetPath', () => shared.isAssetPath(file)],
+      ['attachmentKind', () => shared.attachmentKind({ file })],
+      ['acceptsMime', () => shared.acceptsMime({ accepts: ['image/*'] }, 'image/png')],
+      ['defaultAttachmentRole', () => shared.defaultAttachmentRole(null, 'image/png')],
+      ['suggestAttachmentName', () => shared.suggestAttachmentName(node, 'a.png')],
+      ['addAttachments', () => shared.addAttachments(withNode, 'img', [{ file, name: 'a', role: 'reference' }])],
+      ['updateAttachment', () => shared.updateAttachment(withNode, 'img', 'a', { role: 'embed' })],
+      ['removeAttachment', () => shared.removeAttachment(withNode, 'img', 'a')],
+      ['moveAttachment', () => shared.moveAttachment(withNode, 'img', 'a', 0)],
+      ['nodeTypeForMime', () => shared.nodeTypeForMime('image/png', {})],
+      ['referencedAssets', () => shared.referencedAssets({ main: withNode })],
+      ['unusedAssets', () => shared.unusedAssets({ main: withNode }, {})],
+    ];
+    for (const [name, call] of calls) expect(call, name).not.toThrow();
   });
 });
 

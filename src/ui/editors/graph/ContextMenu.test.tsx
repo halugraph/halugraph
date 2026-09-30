@@ -7,7 +7,10 @@ import { useStore } from '../../state/store';
 import { createAppTheme } from '../../theme';
 import { CanvasContextMenu, type MenuActions, type MenuRequest } from './ContextMenu';
 import { createEditorUiStore, GraphEditorContext } from './editorContext';
+import { registerCommand } from '../../commands/registry';
+import { att } from './test-attachments';
 import { gnode, port, seedStore } from './test-utils';
+
 
 function actions(): MenuActions & Record<string, ReturnType<typeof vi.fn>> {
   const names = [
@@ -32,6 +35,9 @@ function actions(): MenuActions & Record<string, ReturnType<typeof vi.fn>> {
     'addPort',
     'editPort',
     'promotePort',
+    'runAttachmentCommand',
+    'openAttachment',
+    'drawOver',
   ];
   // Object.fromEntries loses the key types; every MenuActions key is filled with a vi.fn above.
   return Object.fromEntries(names.map((n) => [n, vi.fn()])) as MenuActions & Record<string, ReturnType<typeof vi.fn>>;
@@ -256,5 +262,101 @@ describe('CanvasContextMenu', () => {
       </ThemeProvider>,
     );
     expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Disconnect 2 wires' })).toBeInTheDocument();
+  });
+});
+
+describe('node menu: attachments (M3, spec §12)', () => {
+  const photo = att('photo', 'image/png');
+  const kick = att('kick', 'audio/wav', { role: 'embed' });
+  const notes = att('notes', 'text/plain');
+
+  function setupWith(attachments: ReturnType<typeof att>[], commands: string[] = []) {
+    seedStore({ main: { description: '', nodes: [gnode('a', 'ui/slider', { attachments }), gnode('b')] } });
+    const offs = commands.map((id) => registerCommand({ id, title: id, category: 'Attachments', run: () => {} }));
+    const a = actions();
+    const utils = render(
+      <ThemeProvider theme={createAppTheme('dark')}>
+        <CanvasContextMenu graph="main" request={{ target: { kind: 'node', nodeId: 'a' }, anchor: at }} actions={a} onClose={() => {}} />
+      </ThemeProvider>,
+    );
+    return { ...utils, a, offs, user: userEvent.setup() };
+  }
+
+  it('hides Attach file… / Sketch… / Record audio… / Take photo… while their commands are not registered', () => {
+    setupWith([]);
+    const texts = items(screen.getByRole('menu')).join('|');
+    for (const t of ['Attach file…', 'Sketch…', 'Record audio…', 'Take photo…', 'Open attachment']) expect(texts).not.toContain(t);
+  });
+
+  it('delegates Attach file… / Sketch… / Record audio… / Take photo… to the registered commands, for this node', async () => {
+    const { a, user } = setupWith([], ['attachments.attachFile', 'attachments.sketch', 'attachments.recordAudio', 'attachments.takePhoto']);
+    const menu = screen.getByRole('menu');
+    expect(items(menu).join('|')).toMatch(/Attach file….*Sketch….*Record audio….*Take photo…/);
+    await user.click(within(menu).getByRole('menuitem', { name: 'Sketch…' }));
+    expect(a.runAttachmentCommand).toHaveBeenCalledWith('attachments.sketch', 'a');
+  });
+
+  it('one attachment: "Open <name>" opens it', async () => {
+    const { a, user } = setupWith([photo]);
+    await user.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Open “photo”' }));
+    expect(a.openAttachment).toHaveBeenCalledWith('a', 'photo');
+  });
+
+  it('several: an "Open attachment" submenu lists them (click, or ArrowRight from the keyboard)', async () => {
+    const { a, user } = setupWith([photo, kick, notes]);
+    const parent = within(screen.getByRole('menu', { name: 'Node a' })).getByRole('menuitem', { name: 'Open attachment' });
+    expect(parent).toHaveAttribute('aria-haspopup', 'menu');
+    await user.click(parent);
+    const sub = await screen.findByRole('menu', { name: 'Open attachment' });
+    expect(items(sub)).toEqual(['photoreference', 'kickembed', 'notesreference']);
+    await user.keyboard('{Escape}');
+    await vi.waitFor(() => expect(screen.queryByRole('menu', { name: 'Open attachment' })).toBeNull());
+    act(() => parent.focus());
+    await user.keyboard('{ArrowRight}');
+    const again = await screen.findByRole('menu', { name: 'Open attachment' });
+    await user.click(within(again).getByRole('menuitem', { name: /kick/ }));
+    expect(a.openAttachment).toHaveBeenCalledWith('a', 'kick');
+  });
+
+  // ---- finish (M3): "Draw over it…" for pictures (not sketches, not missing files)
+  it('one picture: "Draw over “photo”…" opens the sketch pad with it; sketches and other files get none', async () => {
+    const idea = { ...att('idea', 'image/png'), file: 'assets/0123456789abcdef-idea.sketch.png' };
+    const { a, user } = setupWith([photo, idea, kick]);
+    const menu = screen.getByRole('menu', { name: 'Node a' });
+    expect(items(menu).filter((t) => t.startsWith('Draw over'))).toEqual(['Draw over “photo”…']);
+    await user.click(within(menu).getByRole('menuitem', { name: 'Draw over “photo”…' }));
+    expect(a.drawOver).toHaveBeenCalledWith('a', 'photo');
+  });
+
+  it('several pictures: a "Draw over a picture" submenu; a picture whose file is missing is left out', async () => {
+    const shot = att('shot', 'image/jpeg');
+    const gone = att('gone', 'image/png');
+    const { a, user } = setupWith([photo, shot, gone]);
+    act(() => useStore.setState({ assets: Object.fromEntries([photo, shot].map((x) => [x.file, { file: x.file, size: 1, mime: x.mime ?? 'image/png', sha256: 'x' }])) }));
+    const parent = within(screen.getByRole('menu', { name: 'Node a' })).getByRole('menuitem', { name: 'Draw over a picture' });
+    await user.click(parent);
+    const sub = await screen.findByRole('menu', { name: 'Draw over a picture' });
+    expect(items(sub)).toEqual(['photo', 'shot']);
+    await user.click(within(sub).getByRole('menuitem', { name: 'shot' }));
+    expect(a.drawOver).toHaveBeenCalledWith('a', 'shot');
+  });
+
+  it('no pictures, or only sketches: no draw-over item', () => {
+    setupWith([kick, notes]);
+    expect(items(screen.getByRole('menu')).some((t) => t.startsWith('Draw over'))).toBe(false);
+  });
+
+  it('several selected nodes: the attachment items act on the clicked node only', async () => {
+    seedStore({ main: { description: '', nodes: [gnode('a', 'ui/slider', { attachments: [photo] }), gnode('b')] } });
+    useStore.getState().setSelection({ graph: 'main', nodes: ['a', 'b'], edges: [] });
+    registerCommand({ id: 'attachments.attachFile', title: 'x', category: 'Attachments', run: () => {} });
+    const a = actions();
+    render(
+      <ThemeProvider theme={createAppTheme('dark')}>
+        <CanvasContextMenu graph="main" request={{ target: { kind: 'node', nodeId: 'a' }, anchor: at }} actions={a} onClose={() => {}} />
+      </ThemeProvider>,
+    );
+    await userEvent.setup().click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Attach file…' }));
+    expect(a.runAttachmentCommand).toHaveBeenCalledWith('attachments.attachFile', 'a');
   });
 });

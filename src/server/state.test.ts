@@ -70,3 +70,17 @@ describe('buildServerState', () => {
     }
   });
 });
+
+describe('buildServerState: assets (M3)', () => {
+  it('includes the asset listing when given, and omits the key otherwise', () => {
+    const bridge = new AgentBridge();
+    try {
+      const info = { root: '/p', pid: 1 } as ProjectInfo;
+      const assets = [{ file: 'assets/0123456789abcdef-a.png', size: 1, mime: 'image/png', sha256: '0'.repeat(64), width: 1, height: 1 }];
+      expect(buildServerState({ info, bridge, compiles: { list: () => [] }, head: null, assets }).assets).toEqual(assets);
+      expect('assets' in buildServerState({ info, bridge, compiles: { list: () => [] }, head: null })).toBe(false);
+    } finally {
+      bridge.dispose();
+    }
+  });
+});

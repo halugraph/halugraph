@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
 import type { Diagnostic } from '../../../shared/types';
+import { __resetCommandsForTests, registerCommand } from '../../commands/registry';
+import { onUiEvent } from '../../state/events';
 import { useStore } from '../../state/store';
 import { resetUiForTests, useUi } from '../../state/ui';
 import { resetWorkbenchForTests, workbench } from '../../state/workbench';
@@ -479,5 +481,61 @@ describe('Problems — agent actions', () => {
     fireEvent.click(screen.getByRole('button', { name: /Ask agent to fix/ }));
     await act(async () => {});
     expect(useUi.getState().toasts.at(-1)).toMatchObject({ level: 'error' });
+  });
+});
+
+// ---- review (M3): attachment problems get actions -------------------------------------------------
+describe('Problems → attachment actions', () => {
+  const FILE = 'assets/0123456789abcdef-layout.png';
+  beforeEach(() => {
+    __resetCommandsForTests();
+    // (fake timers: the store's debounced validation runs now, not over the test's problems later)
+    vi.useFakeTimers();
+    try {
+      seedDocsNow();
+      useStore.getState().updateGraph('main', (g) => ({
+        ...g,
+        nodes: g.nodes.map((n) => (n.id === 'osc1' ? { ...n, attachments: [{ file: FILE, name: 'Layout', role: 'reference' as const, mime: 'image/png' }] } : n)),
+      }));
+      vi.runOnlyPendingTimers();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('an attachment problem has an Open button → the viewer (by Diagnostic.attachment, else by its file)', async () => {
+    const opened: unknown[] = [];
+    const off = onUiEvent('openAttachment', (p) => opened.push(p));
+    const user = userEvent.setup();
+    setProblems([
+      d('v1', { code: 'missing-attachment', graph: 'main', node: 'osc1', file: FILE, message: 'missing one' }),
+      d('v2', { code: 'attachment-role-mismatch', severity: 'warning', graph: 'main', node: 'osc1', file: 'assets/x', attachment: 'Layout', message: 'role one' }),
+      d('v3', { code: 'dangling-link', graph: 'main', node: 'osc1', message: 'not an attachment' }),
+    ]);
+    renderPanel();
+    await user.click(within(rowByText('missing one')).getByRole('button', { name: 'Open attachment Layout' }));
+    await user.click(within(rowByText('role one')).getByRole('button', { name: 'Open attachment Layout' }));
+    expect(opened).toEqual([
+      { graph: 'main', nodeId: 'osc1', name: 'Layout' },
+      { graph: 'main', nodeId: 'osc1', name: 'Layout' },
+    ]);
+    expect(within(rowByText('not an attachment')).queryByRole('button', { name: /Open attachment/ })).toBeNull();
+    off();
+  });
+
+  it('no Open button when the attachment cannot be found (e.g. the node lost it)', () => {
+    setProblems([d('v1', { code: 'missing-attachment', graph: 'main', node: 'osc1', file: 'assets/0123456789abcdef-other.png', message: 'gone one' })]);
+    renderPanel();
+    expect(within(rowByText('gone one')).queryByRole('button', { name: /Open attachment/ })).toBeNull();
+  });
+
+  it('unused-asset has a Clean up… button that runs "Clean up unused attachments…"', async () => {
+    const run = vi.fn();
+    registerCommand({ id: 'attachments.cleanup', title: 'Clean up unused attachments…', category: 'File', run });
+    const user = userEvent.setup();
+    setProblems([d('v1', { code: 'unused-asset', severity: 'info', file: 'assets/0123456789abcdef-old.png', message: 'unused one' })]);
+    renderPanel();
+    await user.click(within(rowByText('unused one')).getByRole('button', { name: 'Clean up unused attachments…' }));
+    expect(run).toHaveBeenCalledTimes(1);
   });
 });

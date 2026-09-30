@@ -26,7 +26,9 @@ remembered in the browser.
 ## Menu bar
 
 * **File** — new graph, new *app* graph (one that starts with an App node), new node type, go to a
-  graph or node type (quick open), open the main graph, save, save with a message.
+  graph or node type (quick open), open the main graph, save, save with a message, and **Clean up
+  unused attachments…** (removes attached files no node uses any more — see
+  [Attachments](attachments.md#cleaning-up-unused-files)).
 * **Edit** — undo, redo, the command palette.
 * **View** — show any panel, reset the layout, switch between the dark and the light theme.
 * **Run** — compile, compile the active graph, cancel the compile, open the preview in a new tab,
@@ -87,11 +89,15 @@ Each graph opens in its own tab. The canvas is where you patch:
   when they have problems;
 * inputs on the left, outputs on the right; unnamed ports show `·`;
 * the **App** node is gold, **comments** are sticky notes, **subgraph** nodes show the graph they
-  call (double-click opens it), **graph-input / graph-output** nodes are pill-shaped.
+  call (double-click opens it), **graph-input / graph-output** nodes are pill-shaped;
+* nodes with [attachments](attachments.md) show a paperclip with a count, the first picture or sketch
+  as a thumbnail under the action, and a ▶ play row for each sound (up to two); a comment with a
+  picture shows the picture. Drop files from your desktop on a node to attach them, or on empty canvas
+  to get a new node per file; paste a screenshot with `Ctrl+V`.
 
 The toolbar above the canvas has the graph name (★ when it is the main graph, a dot when unsaved),
 undo / redo, add node, fit view, **Tidy up** (arranges the selection or the whole graph), **Snap to
-grid**, the **MiniMap**, **Source** (the graph's YAML — editable; changes apply when you leave the
+grid**, the **MiniMap**, **Show attachment thumbnails**, **Source** (the graph's YAML — editable; changes apply when you leave the
 editor or press `Ctrl+Enter`, and `Ctrl+S` or `F5` while you type there saves what you typed; its
 header says *includes unsaved changes* when the graph has some), the graph's problem count and
 **Compile this graph** (enabled when the graph has an App node — it compiles *this* graph, while `F5`
@@ -151,8 +157,10 @@ Shows what is selected in the active graph:
   the type: the four definition fields of a `freeform` node, the target graph of a `subgraph` node
   (pick one from the list or create a *New graph…*; *Sync ports* when its interface changed — its
   ports are read-only here, add them with the canvas **+**), the port name of a `graph-input` /
-  `graph-output`. At the bottom, **Ask the agent** sends a question about this node (empty: *please
-  review it*).
+  `graph-output`. The **Attachments** section holds the node's files — sketches, screenshots, sounds,
+  pictures — with buttons to add files, record audio, take a photo or sketch, a *Reference / Embed*
+  toggle and a description for each (see [Attachments](attachments.md#in-the-inspector)). At the
+  bottom, **Ask the agent** sends a question about this node (empty: *please review it*).
 * **Several nodes** — how many of which type, **Align left** / **Align top**, *Extract to
   subgraph…* and delete (long selections list 50 nodes, then *Show all*).
 * **Nothing** — the graph's description, its interface (inputs/outputs when used as a subgraph), the
@@ -186,7 +194,8 @@ canvas keep their own ports.
 The errors window: everything vibegraph's checks and the agent found, with severity, message and
 location (graph › node › port, or node type, or file:line), its source (`validator`, `yaml`, `server` or `agent`) and the
 compile it belongs to. Filter by severity and source, or search. **Click a problem** to jump to the
-node or node type. The agent's problems can be dismissed one by one or all at once (*Clear agent
+node or node type. A problem about an attachment (a missing file, say) has an **Open** button that shows
+it in the viewer, and *… is not attached to any node* has **Clean up…**. The agent's problems can be dismissed one by one or all at once (*Clear agent
 problems*), and **Ask agent to fix** sends the problems you see (after filtering) to the agent — even
 when no agent is connected: the request waits in its queue.
 

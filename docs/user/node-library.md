@@ -56,7 +56,9 @@ nodes), `element` (the canvas — wire it to the App).
 ### Image — `media/image`
 
 Loads and shows a picture: from a URL, from a file the user picks (`data/file`), or from another node
-(a filter, a shader). Passes it on as `image` for filters, canvases and shaders.
+(a filter, a shader). Passes it on as `image` for filters, canvases and shaders. **Attach** a picture
+to the node (or drop one on empty canvas) and it ships with the app as the node's built-in picture —
+see [Attachments](attachments.md).
 
 Inputs `source` · outputs `image`, `element`.
 
@@ -64,7 +66,8 @@ Inputs `source` · outputs `image`, `element`.
 
 Plays a sound file or URL — music, a sample, a loop — as an audio `signal` you can analyse, process
 and send to the dac. `play` starts and stops it (a bang restarts), `loop` and `rate` do what they
-say.
+say. **Attach** a WAV, MP3, OGG, FLAC … (drop it on the node, or record one with **Record audio…**)
+and the app plays exactly that sound; `examples/sketch-to-app` does this with a chime.
 
 Inputs `source`, `play`, `loop`, `rate` · outputs `signal`, `playing`.
 
@@ -73,7 +76,9 @@ Inputs `source`, `play`, `loop`, `rate` · outputs `signal`, `playing`.
 A drop zone: the user picks or drops a file (a photo, a song, a CSV), or the node loads one from a
 `url`. Text files come out as text, pictures and sounds as files that `media/*` nodes understand.
 
-Inputs `accept` (e.g. `image/*`), `url` · outputs `element`, `content`, `name`, `type`.
+Inputs `accept` (e.g. `image/*`), `url` · outputs `element`, `content`, `name`, `type`. An attached
+file (embedded) is the built-in one, used until the user picks another — any file works, and MIDI
+files, fonts and 3D models dropped on the canvas land here.
 
 ```
  file1.content ──▶ image1.source      image1.image ──▶ fx1.image      fx1.image ──▶ … App.content
@@ -115,6 +120,10 @@ Three ways, from quickest to most reusable:
    following `process/node-authoring.md`; the Library shows it right away. Review it, then save.
 3. **Write it yourself** — **File → New node type…**, pick a name like `fx/wobble` (the folder becomes
    the default category), and fill in the form.
+
+A type can also say which files make sense on its nodes — the `attachments` hint in its YAML (which
+file types it embeds, the default role, a one-line hint for the Inspector); see
+[File formats](file-formats.md#attachments).
 
 ### Writing a good definition
 

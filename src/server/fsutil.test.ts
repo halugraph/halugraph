@@ -251,6 +251,25 @@ describe('Mutex', () => {
     expect(await p).toBe(42);
     expect(m.busy).toBe(false);
   });
+
+  it('counts the tasks waiting behind the running one (a barrier for tests: "X is queued now")', async () => {
+    const m = new Mutex();
+    expect(m.waiting).toBe(0);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const first = m.run(() => gate);
+    expect(m.waiting).toBe(0);
+    const second = m.run(() => 'b');
+    const third = m.run(() => 'c');
+    expect(m.waiting).toBe(2);
+    release();
+    await first;
+    expect(await second).toBe('b');
+    expect(await third).toBe('c');
+    await Promise.resolve();
+    expect(m.waiting).toBe(0);
+    expect(m.busy).toBe(false);
+  });
 });
 
 describe('atomicWrite vs. concurrent folder removal', () => {

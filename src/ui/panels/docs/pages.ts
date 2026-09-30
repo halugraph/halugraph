@@ -14,6 +14,7 @@ export const PAGE_ORDER: readonly string[] = [
   'getting-started',
   'concepts',
   'editor',
+  'attachments',
   'keyboard-and-mouse',
   'agent',
   'compiling-and-preview',

@@ -2,7 +2,9 @@
  * The graph canvas (spec §7.3): @xyflow/react controlled from the store, plus everything xyflow
  * does not do for us — right-click vs right-drag, bulk rewire (useBulkRewire), quick-add, context
  * menus, the canvas keyboard, clipboard (useCanvasClipboard), library drops, add-node / reveal
- * requests.
+ * requests, and *(M3)* attachments: OS files dropped on a node (attach) or on empty canvas (a node per
+ * file), pasted screenshots (attach to the one selected node, else a sticky), inline audio stops when its
+ * attachment or the editor goes away.
  *
  * Mouse map: left-drag node = move (one undo step), left-drag empty = box select (Shift adds),
  * middle/right-drag = pan (anywhere but on a port), wheel = zoom, right-click without travel = context menu,
@@ -31,7 +33,7 @@ import { useStore as useZustand } from 'zustand';
 import type { StoreApi } from 'zustand/vanilla';
 import { SPECIAL_TYPES, SUBGRAPH_TYPE, acceptsCustomPorts, canConnect, type ClipboardData, type Edge, type Position, type PortRef, type Side } from '../../../shared';
 import { isTextInputTarget } from '../../commands/keybindings';
-import { IS_MAC } from '../../commands/registry';
+import { IS_MAC, runCommand } from '../../commands/registry';
 import { emitUiEvent, onUiEvent, takePendingAddNode, type UiEvents } from '../../state/events';
 import { useStore } from '../../state/store';
 import { notify } from '../../state/ui';
@@ -89,6 +91,11 @@ import { useCanvasClipboard } from './useCanvasClipboard';
 
 export { attrValue } from './useBulkRewire';
 import { GRAPH_MIME, NODE_TYPE_MIME } from '../../state/dnd';
+import { dragHasFiles, filesFromDataTransfer } from '../../state/attachments';
+import { dropFilesOnCanvas, dropFilesOnNode, filePasteTarget } from './attachmentActions';
+import { audioKey, fileDropTargetAt, type FileDropTarget } from './attachmentsView';
+import { stopAudioWhere, useAudioPlayback } from './audioPlayback';
+import { claimFileDrop } from '../../attachments/fileDropGuard';
 
 /** dataTransfer types (spec §7.5) — defined once in state/dnd.ts; re-exported for existing importers. */
 export { GRAPH_MIME, NODE_TYPE_MIME } from '../../state/dnd';
@@ -101,6 +108,22 @@ const MENU_SUPPRESS_MS = 700;
 
 /** Offset between consecutive pastes at the same spot. */
 const PASTE_STEP = 40;
+
+/** What a drag over the canvas would do on drop (drives the drop hint). */
+type DropHint = { kind: 'add' } | { kind: 'files'; target: FileDropTarget };
+
+/** Same hint (avoids a re-render per dragover event). */
+function sameHint(a: DropHint | null, b: DropHint | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === 'add' || b.kind === 'add') return true;
+  return a.target.kind === b.target.kind && (a.target.kind === 'canvas' || (b.target.kind === 'node' && a.target.nodeId === b.target.nodeId));
+}
+
+/** Label of a file drop hint. */
+export function fileDropLabel(target: FileDropTarget, nodeName?: string): string {
+  return target.kind === 'node' ? `Drop to attach to ${nodeName ?? target.nodeId}` : 'Drop to add a node for each file';
+}
 
 /** Screen-reader-only text. */
 const visuallyHidden = { border: 0, clip: 'rect(0 0 0 0)', height: 1, width: 1, margin: -1, padding: 0, overflow: 'hidden', position: 'absolute', whiteSpace: 'nowrap' } as const;
@@ -203,7 +226,19 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   const [quickAdd, setQuickAdd] = useState<QuickAddState | null>(null);
   const [menu, setMenu] = useState<MenuRequest | null>(null);
   const [live, setLive] = useState('');
-  const [dropHint, setDropHint] = useState(false);
+  const [dropHint, setDropHintState] = useState<DropHint | null>(null);
+  const dropHintRef = useRef<DropHint | null>(null);
+  /** Show / clear the drop hint (and the node highlight of a file drag); no re-render when unchanged. */
+  const setDropHint = useCallback(
+    (hint: DropHint | null) => {
+      if (sameHint(dropHintRef.current, hint)) return;
+      dropHintRef.current = hint;
+      setDropHintState(hint);
+      const node = hint?.kind === 'files' && hint.target.kind === 'node' ? hint.target.nodeId : null;
+      if (ui.getState().fileDrop !== node) ui.setState({ fileDrop: node });
+    },
+    [ui],
+  );
   const pointer = useRef<PointerInfo>({ client: { x: 0, y: 0 }, inside: false, pastes: 0 });
   const boxBaseline = useRef<{ nodes: readonly string[]; edges: readonly string[] } | null>(null);
   const reconnecting = useRef<{ edge: Edge; done: boolean } | null>(null);
@@ -644,7 +679,44 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     },
     [graph, toFlow, snapIfNeeded],
   );
-  const clipboard = useCanvasClipboard(graph, rootRef, doPaste);
+  /** Pasted files (a screenshot): attach to the one selected node, or a sticky holding it at the pointer. */
+  const pasteFiles = useCallback(
+    (files: File[]): boolean => {
+      const target = filePasteTarget(selectionOf(graph).nodes);
+      if (target.kind === 'none') return false;
+      if (target.kind === 'attach') {
+        setLive(`Attaching ${files.length === 1 ? 'the pasted file' : `${files.length} pasted files`} to ${target.nodeId}`);
+        void dropFilesOnNode(graph, target.nodeId, files);
+        return true;
+      }
+      const info = pointer.current;
+      const k = info.pastes++;
+      const at = placeNewNode(toFlow(info.inside ? info.client : centerClient()), null);
+      setLive('Adding the pasted image as a note');
+      void dropFilesOnCanvas(graph, files, snapIfNeeded({ x: at.x + PASTE_STEP * k, y: at.y + PASTE_STEP * k }), { asReference: true });
+      return true;
+    },
+    [graph, toFlow, centerClient, snapIfNeeded],
+  );
+  const clipboard = useCanvasClipboard(graph, rootRef, doPaste, pasteFiles);
+
+  // ---- inline audio: stop it when its attachment (or this editor) goes away ------------------
+  useEffect(() => {
+    const prefix = JSON.stringify([graph]).slice(0, -1) + ',';
+    const mine = (key: string) => key.startsWith(prefix);
+    const check = () => {
+      const current = docOf(graph);
+      // ours and its attachment is gone (or the whole graph is)
+      stopAudioWhere((key) => mine(key) && !current?.nodes.some((n) => (n.attachments ?? []).some((a) => audioKey(graph, n.id, a.name) === key)));
+    };
+    const offStore = useStore.subscribe((st, prev) => {
+      if (st.graphs[graph]?.doc !== prev.graphs[graph]?.doc && useAudioPlayback.getState().playing) check();
+    });
+    return () => {
+      offStore();
+      stopAudioWhere(mine);
+    };
+  }, [graph]);
 
   // ---- context menus ---------------------------------------------------------------
   const openMenuAt = useCallback(
@@ -833,39 +905,72 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     pointer.current = { ...pointer.current, inside: false };
   };
 
-  // ---- drops from the Library / Explorer -----------------------------------------------
+  // ---- drops from the Library / Explorer, and OS files (M3) ------------------------------
+  const fileTargetOf = (e: DragEvent<HTMLDivElement>): FileDropTarget | null => {
+    const root = rootRef.current;
+    return root && e.target instanceof Element ? fileDropTargetAt(e.target, root) : null;
+  };
+
   const onDragOver = (e: DragEvent<HTMLDivElement>) => {
     const types = Array.from(e.dataTransfer.types ?? []);
     if (types.includes(NODE_TYPE_MIME) || types.includes(GRAPH_MIME)) {
       e.preventDefault();
       e.dataTransfer.dropEffect = 'copy';
-      if (!dropHint) setDropHint(true);
+      setDropHint({ kind: 'add' });
+      return;
     }
+    if (!dragHasFiles(e.dataTransfer)) return;
+    // always ours: a file dropped where nothing takes it must not make the browser open it (and leave the app)
+    e.preventDefault();
+    const target = fileTargetOf(e);
+    e.dataTransfer.dropEffect = target ? 'copy' : 'none';
+    setDropHint(target ? { kind: 'files', target } : null);
   };
 
   useEffect(() => {
     if (!dropHint) return;
     // a drag cancelled with Esc or dropped somewhere else may never send us a dragleave
-    const off = () => setDropHint(false);
+    const off = () => setDropHint(null);
     window.addEventListener('dragend', off);
     window.addEventListener('drop', off);
     return () => {
       window.removeEventListener('dragend', off);
       window.removeEventListener('drop', off);
     };
-  }, [dropHint]);
+  }, [dropHint, setDropHint]);
 
   const onDragLeave = (e: DragEvent<HTMLDivElement>) => {
     // leaving the canvas (not just moving between its children)
-    if (!(e.relatedTarget instanceof Node) || !rootRef.current?.contains(e.relatedTarget)) setDropHint(false);
+    if (!(e.relatedTarget instanceof Node) || !rootRef.current?.contains(e.relatedTarget)) setDropHint(null);
+  };
+
+  /** OS files dropped: on a node → attached to it; on empty canvas → a matching node per file (spec §12). */
+  const dropFiles = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const target = fileTargetOf(e);
+    const files = filesFromDataTransfer(e.dataTransfer);
+    if (!target || files.length === 0) return;
+    claimFileDrop(e.nativeEvent); // taken: no app-wide "drop files on a node" hint
+    focusCanvas();
+    const what = files.length === 1 ? `“${files[0].name || 'file'}”` : `${files.length} files`;
+    if (target.kind === 'node') {
+      setLive(`Attaching ${what} to ${target.nodeId}`);
+      void dropFilesOnNode(graph, target.nodeId, files);
+    } else {
+      setLive(`Adding ${what}`);
+      void dropFilesOnCanvas(graph, files, snapIfNeeded(placeNewNode(toFlow({ x: e.clientX, y: e.clientY }), null)));
+    }
   };
 
   const onDrop = (e: DragEvent<HTMLDivElement>) => {
-    setDropHint(false);
+    setDropHint(null);
     const types = Array.from(e.dataTransfer.types ?? []);
     const type = types.includes(NODE_TYPE_MIME) ? e.dataTransfer.getData(NODE_TYPE_MIME).trim() : '';
     const graphName = types.includes(GRAPH_MIME) ? e.dataTransfer.getData(GRAPH_MIME).trim() : '';
-    if (!type && !graphName) return;
+    if (!type && !graphName) {
+      if (dragHasFiles(e.dataTransfer)) dropFiles(e);
+      return;
+    }
     e.preventDefault();
     const at = toFlow({ x: e.clientX, y: e.clientY });
     focusCanvas();
@@ -933,6 +1038,9 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     }
     const action = canvasActionForEvent(e.nativeEvent, IS_MAC);
     if (!action) return;
+    // Enter / Space on a control inside a node (the paperclip badge, an audio row, "Open graph") press
+    // that control — they must not edit the action or open quick add instead
+    if ((action.kind === 'editAction' || (action.kind === 'quickAdd' && e.key === ' ')) && e.target !== root && e.target instanceof Element && e.target.closest('button, [role="button"], a[href]')) return;
     if (!keepsBrowserDefault(action)) e.preventDefault();
     const repeatable = action.kind === 'nudge' || action.kind === 'undo' || action.kind === 'redo';
     if (e.repeat && !repeatable) return;
@@ -1038,11 +1146,20 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
       addPort: (nodeId, side) => void setTimeout(() => addPortInteractive(graph, ui, nodeId, side), 0),
       editPort: (port) => void setTimeout(() => editPortInline(ui, port), 0),
       promotePort: (port) => void promotePort(graph, port),
+      // the attachment commands act on the single selected node: make it this one
+      runAttachmentCommand: (commandId, nodeId) => {
+        select(graph, [nodeId]);
+        void runCommand(commandId);
+      },
+      openAttachment: (nodeId, name) => emitUiEvent('openAttachment', { graph, nodeId, name }),
+      drawOver: (nodeId, name) => emitUiEvent('openSketch', { graph, nodeId, name }),
     }),
     [graph, menu, openQuickAdd, centerClient, clipboard, fitView, tidy, ui],
   );
 
   const miniMapColor = useCallback((n: VgFlowNode) => colorOf(n.id), [colorOf]);
+  const dropTarget = dropHint?.kind === 'files' ? dropHint.target : null;
+  const dropNodeName = dropTarget?.kind === 'node' ? doc?.nodes.find((n) => n.id === dropTarget.nodeId)?.label?.trim() || undefined : undefined;
   const savedViewport = viewports.get(graph);
   const empty = (doc?.nodes.length ?? 0) === 0;
 
@@ -1067,7 +1184,8 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
-        data-drop-target={dropHint ? 'true' : undefined}
+        data-drop-target={dropHint && (dropHint.kind === 'add' || dropHint.target.kind === 'canvas') ? 'true' : undefined}
+        data-file-drop={dropHint?.kind === 'files' ? dropHint.target.kind : undefined}
         data-framing={framing ? 'true' : undefined}
       >
         <ReactFlow<VgFlowNode, VgFlowEdge>
@@ -1129,7 +1247,21 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
         </ReactFlow>
         {bulk.ghost && <GhostWires peers={bulk.ghost.peers} pointer={bulk.ghost.pointer} side={bulk.ghost.side} valid={bulk.ghost.valid} />}
         {quickAdd?.pending && <GhostWires peers={[quickAdd.pending.from]} pointer={quickAdd.pending.to} side={quickAdd.pending.side} valid={false} />}
-        {dropHint && <Box className="vg-drop-hint" aria-hidden>Drop to add it here</Box>}
+        {dropHint?.kind === 'add' && (
+          <Box className="vg-drop-hint" aria-hidden>
+            Drop to add it here
+          </Box>
+        )}
+        {dropHint?.kind === 'files' && dropHint.target.kind === 'canvas' && (
+          <Box className="vg-drop-hint vg-drop-hint--files" aria-hidden data-testid="file-drop-hint">
+            {fileDropLabel(dropHint.target)}
+          </Box>
+        )}
+        {dropHint?.kind === 'files' && dropHint.target.kind === 'node' && (
+          <Box className="vg-drop-hint vg-drop-hint--attach" aria-hidden data-testid="file-drop-hint">
+            <span>{fileDropLabel(dropHint.target, dropNodeName)}</span>
+          </Box>
+        )}
         <Box role="status" aria-live="polite" data-testid="canvas-announcer" sx={visuallyHidden}>
           {live}
         </Box>

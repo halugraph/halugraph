@@ -10,15 +10,25 @@ approach: |
   first line (comma, semicolon, tab). With a header row (default, unless the action says there is
   none) emit an array of objects keyed by header; otherwise arrays of strings. Convert a column to
   numbers when every non-empty value in it is numeric. Trim whitespace around unquoted values.
+  Embedded table: a node that carries an `embed` attachment (a .csv/.tsv file) parses it in `start()`
+  — `await (await fetch(ctx.attachment('<name>'))).text()` — and emits its rows; text arriving on a
+  wired `text` input replaces it.
 deliverables: |
   - `rows`: an array of row objects (or arrays), emitted on every new `text`; `[]` for empty text.
   - Malformed input never throws: best-effort rows plus one `ctx.error` note.
 preconditions: |
   - `text` must receive a string (data/file `content` for .csv files, data/fetch `response`,
-    text-input `text`); a File/Blob is a mismatch (read it as text first — data/file does that).
+    text-input `text`), or the node must carry an embedded CSV/TSV attachment; a File/Blob is a
+    mismatch (read it as text first — data/file does that).
 inputs:
   - name: text
     description: CSV/TSV text
 outputs:
   - name: rows
     description: Array of rows (objects keyed by header, or arrays)
+attachments:
+  accepts:
+    - text/csv
+    - text/tab-separated-values
+  role: embed
+  hint: The table (CSV or TSV) to read

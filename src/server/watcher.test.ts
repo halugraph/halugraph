@@ -388,3 +388,50 @@ describe('watchProject', () => {
     await w.ready;
   });
 });
+
+describe('assets/ (attachments, spec §12)', () => {
+  async function assetHarness(debounceMs = 40): Promise<{ root: string; calls: () => number; barrier: () => Promise<void>; has: Harness['has'] }> {
+    const root = await tmp('vg watch assets ü-');
+    await put(root, '.vg', 'name: x\nmain: main\n');
+    await put(root, 'graphs/main.yml', 'description: main\nnodes: []\n');
+    const store = new ProjectStore(root);
+    let n = 0;
+    const batches: FileChange[][] = [];
+    const watcher = watchProject(root, store, (changes) => batches.push(changes), { debounceMs, onAssets: () => n++ });
+    watchers.push(watcher);
+    await watcher.ready;
+    const has = (c: FileChange) => batches.flat().some((x) => x.kind === c.kind && x.name === c.name && x.event === c.event);
+    const barrier = async () => {
+      const name = `zz-asset-sentinel-${++sentinelCounter}`;
+      await put(root, `graphs/${name}.yml`, `description: ${name}\n`);
+      await waitFor(() => has({ kind: 'graph', name, event: 'add' }), `sentinel ${name}`);
+    };
+    return { root, calls: () => n, barrier, has };
+  }
+
+  it('an added, changed or removed file directly in assets/ (also when the folder is created later) calls onAssets, debounced', async () => {
+    // the burst below must fit one debounce window even on a loaded machine: 150 ms like the M2 burst test
+    const h = await assetHarness(150);
+    await put(h.root, 'assets/0123456789abcdef-a.png', 'a');
+    await waitFor(() => h.calls() >= 1, 'onAssets after add');
+    const afterAdd = h.calls();
+    await fsp.rm(path.join(h.root, 'assets/0123456789abcdef-a.png'));
+    await waitFor(() => h.calls() > afterAdd, 'onAssets after unlink');
+    // a burst is coalesced
+    const before = h.calls();
+    await Promise.all(Array.from({ length: 10 }, (_, i) => put(h.root, `assets/0123456789abcde${i}-b${i}.png`, `b${i}`)));
+    await waitFor(() => h.calls() > before, 'onAssets after a burst');
+    await h.barrier();
+    expect(h.calls() - before).toBeLessThanOrEqual(3);
+  });
+
+  it('dot files, temp files and sub-folders of assets/ are ignored; asset changes are no FileChanges', async () => {
+    const h = await assetHarness();
+    await put(h.root, 'assets/.gitkeep', '');
+    await put(h.root, 'assets/0123456789abcdef-x.png.tmp', 'x');
+    await put(h.root, 'assets/sub/0123456789abcdef-deep.png', 'x');
+    await put(h.root, 'agents/tmp/.vg-upload-1-ab.tmp', 'x');
+    await h.barrier();
+    expect(h.calls()).toBe(0);
+  });
+});

@@ -17,6 +17,11 @@ approach: |
   - `play`: true → play, false → pause; a bang → restart from the beginning. Call
     `ctx.app.requireUserGesture({ text: 'Click to start the sound' })` before the first `play()`
     and resume the AudioContext; catch the play() promise rejection.
+  - Embedded sound: a node that carries an `embed` attachment (audio) plays it while `source` is
+    unwired — `ctx.attachment('<name>')` is its URL (relative to the app; process/compile.md copies
+    the file). A wired `source` replaces it; with several embedded sounds the action says which one
+    plays when. Only formats HTML audio plays are embedded here (MP3, WAV, OGG/Opus, WebM, FLAC,
+    AAC/M4A); MIDI, AIFF or AMR files belong to data/file (a module parses or converts them).
   - `loop`: boolean (default false, or from the action). `rate`: playback rate 0.25..4 (default 1);
     set `preservesPitch = false` when the action wants tape-style pitch changes.
   - Emit `playing` true/false from the `play`, `pause` and `ended` events.
@@ -25,8 +30,8 @@ deliverables: |
   - `playing`: boolean, emitted at creation (false) and on every state change.
   - Reliable play/pause/restart, no errors for rejected autoplay, object URLs revoked in `dispose()`.
 preconditions: |
-  - `source` must be wired or the action must name a file bundled with the app; otherwise there is
-    nothing to play (error).
+  - `source` must be wired, or the node must carry an embedded audio attachment, or the action must
+    name a file bundled with the app; otherwise there is nothing to play (error).
   - Audio routed through `createMediaElementSource` is ONLY audible via an audio/dac — `signal` must
     reach one (directly or via effects) or the user hears nothing (error when no dac is reachable).
   - Remote URLs need CORS headers, otherwise Web Audio outputs silence — prefer bundled files or
@@ -45,3 +50,14 @@ outputs:
     description: The playing sound as an AudioNode
   - name: playing
     description: Boolean, true while playing
+attachments:
+  accepts:
+    - audio/mpeg
+    - audio/wav
+    - audio/ogg
+    - audio/webm
+    - audio/flac
+    - audio/aac
+    - audio/mp4
+  role: embed
+  hint: The sound to play

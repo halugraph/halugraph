@@ -96,7 +96,43 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
     or that an active compile builds on, cannot be deleted; background copies keep memory and event-loop
     turns bounded for any tree size (no task per entry).
 
+26. **Attachment paths are addresses, never trusted paths.** A file of an attachment (from a request or a
+    graph) must pass `isAssetPath` (src/shared/attachments.ts) and is opened only as
+    `assets/<basename>` through `AssetIndex` (`open`, `list`, `remove`) — only **regular files**
+    (`lstat`: a symlink or folder posing as an asset is never followed, also not into a compile snapshot).
+    The listing ignores everything that is not a content address (README.md, dot / temp files, hand-named
+    files), so such files are never served, reported unused or cleaned up.
+27. **The upload is the one non-JSON mutation.** Only `PUT /api/assets` (`isAssetUpload`) may carry raw
+    bytes, and only with a well-formed, non-CORS-safelisted content type (`uploadContentTypeProblem`).
+    Never widen the exception (form posts, `text/plain`), never skip the Host / Origin / Fetch Metadata
+    checks for it, never answer its preflight with CORS. Stream the body (never buffer a whole upload),
+    enforce the size limit while streaming, write to `agents/tmp/` (git-ignored) and rename into place.
+    Iterate the request **without destroy-on-return** (`req.iterator({ destroyOnReturn: false })`) — a
+    plain `for await` destroys it on an early exit and the 413 is never answered.
+28. **Attachments are served inert.** `X-Content-Type-Options: nosniff` always; everything but raster
+    images, audio, video and fonts (`isPassiveType`) gets `Content-Security-Policy: sandbox` — an SVG / HTML
+    / PDF must never run script on the UI origin. The preview listener never serves `assets/`: embedded
+    files reach a preview only through the compiled build.
+29. **A save never commits an unreferenced upload** (`commitAll({ leaveUntracked })`, computed from the
+    graphs on disk after the writes, inside `AssetIndex.pausePlacements` so no upload lands in between);
+    what git already tracks stays tracked until the cleanup. The cleanup runs under the save lock and
+    commits exactly the tracked removals (`commitPaths`).
+30. **When in doubt, a file is used.** "Unreferenced" must never include a file that a graph file the
+    parser cannot fully read (YAML errors, ignored names) mentions (`assetReferences().mentioned`) —
+    deleting an untracked upload is irreversible, keeping one costs a few bytes. A reference in another
+    Unicode form or case counts as well (`unusedAssets` / `looseAssetKey` from src/shared/attachments —
+    never a plain `Set.has` of the exact path).
+
 ## How to…
+
+**…touch attachments.** Sniffing (`assetSniff.ts`): build the format byte by byte in
+`assetSniff.test.ts`, add it to the truncation + seeded-mutation robustness tables, keep every read
+bounds-checked (`u32be` & co. return NaN out of range) and every loop guarded. Storage (`assets.ts`):
+real temp folders, concurrency by `Promise.all` of the same upload, failure paths (a throwing / aborted
+source, the limit) must leave `agents/tmp/` and `assets/` clean. Routes (`assetRoutes.test.ts`): raw
+`http.request` for traversal (un-normalized paths) and streamed bodies, supertest for the rest; security
+properties also in a real browser (`e2e/server-assets.spec.ts`). Git behaviour (`leaveUntracked`,
+cleanup commits) with real repositories, incl. the nested-project case.
 
 **…add a store operation.** Test first in `store.test.ts` (happy path, invalid names incl. traversal,
 missing entity, both extensions, events, echo bookkeeping). Validate everything before touching the

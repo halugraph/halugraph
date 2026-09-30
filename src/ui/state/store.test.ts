@@ -1,4 +1,4 @@
-import type { Diagnostic, GraphDoc, ProjectContext } from '../../shared/types';
+import type { AssetInfo, Diagnostic, GraphDoc, ProjectContext } from '../../shared/types';
 import { ApiRequestError } from '../api/client';
 import {
   T0,
@@ -1278,5 +1278,116 @@ describe('updateGraphs: one undo step across several graphs (custom ports on sub
     store.getState().undo('main');
     store.getState().undo('main');
     expect(store.getState().graphs['lib/voice2'].doc.description).toBe(v0.description);
+  });
+});
+
+describe('assets (M3, spec §12): ServerState.assets / AllResponse.assets → store.assets → validation', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const asset = (name: string, patch: Partial<AssetInfo> = {}): AssetInfo => ({
+    file: `assets/0123456789abcdef-${name}`,
+    size: 10,
+    mime: 'image/png',
+    sha256: 'ab'.repeat(32),
+    ...patch,
+  });
+
+  it('is null (unknown) until the server tells, so the validator skips asset checks', async () => {
+    const { store, validate } = setup();
+    await store.getState().init();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(store.getState().assets).toBeNull();
+    const ctx = validate.mock.calls.at(-1)![0] as ProjectContext;
+    expect(ctx.assets).toBeUndefined();
+  });
+
+  it('loads from /api/all and passes them to the validator keyed by file', async () => {
+    const all = makeAll();
+    all.assets = [asset('b.png'), asset('a.png')];
+    const { store, validate } = setup({ api: { getAll: async () => all } });
+    await store.getState().init();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(Object.keys(store.getState().assets!)).toEqual(['assets/0123456789abcdef-a.png', 'assets/0123456789abcdef-b.png']);
+    const ctx = validate.mock.calls.at(-1)![0] as ProjectContext;
+    expect(Object.keys(ctx.assets!).sort()).toEqual(['assets/0123456789abcdef-a.png', 'assets/0123456789abcdef-b.png']);
+    expect(ctx.assets!['assets/0123456789abcdef-a.png']).toEqual(asset('a.png'));
+  });
+
+  it('WS state with assets replaces them and re-validates; identical lists keep the same object (no re-validation)', async () => {
+    const { store, ws, validate } = setup();
+    await store.getState().init();
+    await vi.advanceTimersByTimeAsync(150);
+    validate.mockClear();
+    ws.emit({ type: 'state', state: makeServerState({ assets: [asset('a.png')] }) });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(validate).toHaveBeenCalledTimes(1);
+    const first = store.getState().assets;
+    expect(Object.keys(first!)).toEqual(['assets/0123456789abcdef-a.png']);
+    ws.emit({ type: 'state', state: makeServerState({ assets: [asset('a.png')], head: 'other' }) });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(store.getState().assets).toBe(first);
+    expect(validate).toHaveBeenCalledTimes(1);
+    ws.emit({ type: 'state', state: makeServerState({ assets: [asset('a.png', { size: 11 })] }) });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(store.getState().assets).not.toBe(first);
+    expect(validate).toHaveBeenCalledTimes(2);
+  });
+
+  it('a WS state without assets (older server) keeps what we know', async () => {
+    const all = makeAll();
+    all.assets = [asset('a.png')];
+    const { store, ws } = setup({ api: { getAll: async () => all } });
+    await store.getState().init();
+    const before = store.getState().assets;
+    ws.emit({ type: 'state', state: makeServerState() });
+    expect(store.getState().assets).toBe(before);
+  });
+
+  it('getState at load fills assets when /api/all had none', async () => {
+    const { store } = setup({ api: { getState: async () => makeServerState({ assets: [asset('z.png')] }) } });
+    await store.getState().init();
+    expect(Object.keys(store.getState().assets ?? {})).toEqual(['assets/0123456789abcdef-z.png']);
+  });
+
+  it('resync after a reconnect takes the assets of /api/all', async () => {
+    let assets = [asset('a.png')];
+    const { store, reconnect } = setup({ api: { getAll: async () => ({ ...makeAll(), assets }) } });
+    await store.getState().init();
+    assets = [asset('a.png'), asset('b.png')];
+    reconnect();
+    await flushPromises(20);
+    expect(Object.keys(store.getState().assets!).sort()).toEqual(['assets/0123456789abcdef-a.png', 'assets/0123456789abcdef-b.png']);
+  });
+
+  it('noteAssets merges uploads at once (no missing-attachment flash); forgetAssets drops removed files', async () => {
+    const { store, validate } = setup();
+    await store.getState().init();
+    store.getState().noteAssets([asset('up.png')]);
+    expect(Object.keys(store.getState().assets!)).toEqual(['assets/0123456789abcdef-up.png']);
+    const same = store.getState().assets;
+    store.getState().noteAssets([asset('up.png')]);
+    expect(store.getState().assets).toBe(same);
+    store.getState().noteAssets([]);
+    expect(store.getState().assets).toBe(same);
+    store.getState().noteAssets([asset('b.png'), asset('up.png', { size: 99 })]);
+    expect(store.getState().assets!['assets/0123456789abcdef-up.png'].size).toBe(99);
+    expect(Object.keys(store.getState().assets!)).toEqual(['assets/0123456789abcdef-b.png', 'assets/0123456789abcdef-up.png']);
+    store.getState().forgetAssets(['assets/0123456789abcdef-up.png', 'assets/nope']);
+    expect(Object.keys(store.getState().assets!)).toEqual(['assets/0123456789abcdef-b.png']);
+    const kept = store.getState().assets;
+    store.getState().forgetAssets(['assets/nope']);
+    expect(store.getState().assets).toBe(kept);
+    await vi.advanceTimersByTimeAsync(150);
+    const ctx = validate.mock.calls.at(-1)![0] as ProjectContext;
+    expect(Object.keys(ctx.assets!)).toEqual(['assets/0123456789abcdef-b.png']);
+  });
+
+  it('ignores malformed asset entries from the server', async () => {
+    const all = makeAll();
+    (all as { assets: unknown }).assets = [asset('ok.png'), null, { file: 3 }, 'x', { ...asset('p.png'), file: '__proto__' }];
+    const { store } = setup({ api: { getAll: async () => all } });
+    await store.getState().init();
+    expect(Object.keys(store.getState().assets!)).toEqual(['assets/0123456789abcdef-ok.png']);
   });
 });

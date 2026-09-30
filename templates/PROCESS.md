@@ -71,6 +71,50 @@ phone or with touch emulation), then change one action and compile again (increm
 
 ## Review log
 
+- **M3 finish (fix-platform).** `data/file` accepts `*/*` last, next to its explicit patterns: the
+  shared `nodeTypeForMime` no longer lets a catch-all claim a drop, so PDFs / markdown / text / zip still
+  become reference comments while embedding any file in `data/file` raises no `attachment-role-mismatch`.
+  `media/audio` lists only what HTML audio plays (MP3, WAV, OGG/Opus, WebM, FLAC, AAC/M4A): a `.mid`
+  (`audio/midi`, explicit on `data/file`), AIFF or AMR drop now creates `data/file` instead of a player
+  that stays silent, and embedding one in `media/audio` warns. `process/review.md` §2 splits
+  `invalid-attachment-path` (not in the resolved graph at all — the resolver leaves it out) from
+  `duplicate-attachment-name` (compared like `ctx.attachment`: trimmed, NFC, ignoring case); the
+  node-authoring hint rule says when `*/*` is allowed. The sketch-to-app playback test waits for the play
+  instead of sleeping 10 ms. Tests first (seed.test drop / default-role / role-warning cases,
+  templates.test hint table and `*/*` rule, review.md rows); zero attachment diagnostics on the seed.
+
+- **M3 attachments — adversarial review (templates).** Ran the agent side for real: a real server, the
+  python client, `compile` event → `graph --resolved --compile` → the documented Step 7.3 `mkdir`/`cp`
+  → tsc → vite `--base ./` → `compile done`, then the preview origin in Chromium: tapping the bell
+  played `…/preview/<id>/assets/chime/<hash>-chime.wav` (206, `ended` after 0.8 s); the preview origin
+  404s `/assets/…` itself. The sketch reads as intended with the Read tool, opens in the sketch pad
+  (Edit sketch) and the chime plays in the Inspector, dark and light; the seeded project validates with
+  no attachment warning. Findings (each test-first, mutation-checked): `data/csv` accepted
+  `text/plain`, so dropping a note, `.glsl`, `.srt` or `.log` on the canvas made a CSV parser, and
+  `data/file` accepted `application/zip` / `application/octet-stream`, so an Office document (zip) or
+  any unknown file became a shipped embed — spec §12 says "anything else → a comment" (fonts and 3D
+  models stay on `data/file`, noted for the spec); the runtime read an attachment entry's `name` /
+  `url` / `role` and `meta.attachments` through the prototype chain, so a polluted `Object.prototype`
+  could supply a URL or a role (own fields only now; `__proto__` / `constructor` names were already
+  fine and are now tested). Added: `assets/README.md` for the artist (not an asset: no `<hash>-` name
+  — the seed test's asset listing now filters with `isAssetPath` like the server); a seeded
+  replacement test on the real example (new chime → Step 6 diffs name it → the sweep deletes the old
+  embed → the build ships only the new one); compile.md now says the wiring files are always
+  rewritten in a seeded compile (a replaced embed only changes its URL there), what to do with an
+  embed whose file is missing, and how to hand an attachment URL to a Worker / AudioWorklet.
+
+- **M3 attachments (templates).** The runtime gained `ctx.attachment(name)` / `ctx.attachments`
+  (2.1.0, additive); the eight hinted node types say how an embed is used; `process/compile.md` covers
+  references (Read tool on the snapshot, SVG as text, `ask` for undescribed decisive sounds) and
+  embeds (`public/assets/<nodeId>/`, `g.add` meta, the stale sweep, Step 11 check), all run verbatim by
+  `compile-procedure.test.ts` on the real example files. Findings while building it: the placeholder
+  checks read every template file as text and a PNG's compressed bytes contain `{{` — binaries are
+  now skipped (init copies them verbatim); `data/file` accepting `*/*` would have stolen every canvas
+  drop from `data/json` (sorted first) and from the reference `comment`, so its `accepts` list is
+  explicit; zlib's output is not stable across versions, so the example PNG uses its own DEFLATE to
+  keep its content-addressed name; `AGENTS.md`'s size cap went from 17 000 to 18 000 bytes for the
+  attachments bullet and the `assets/` ownership row.
+
 - **M2 TypeScript template review.** Found by writing the modules an agent would write for midi-in,
   text/speech(-recognition), WebSocket, media queries, audio analysers and file inputs, and by breaking
   real builds: `ctx.listen` typed only element/window/document events (a MIDIInput handler annotated

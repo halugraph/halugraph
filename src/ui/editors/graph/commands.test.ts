@@ -102,6 +102,12 @@ describe('graph commands', () => {
     const minimap = useGraphPrefs.getState().minimap;
     void getCommand('graph.toggleMinimap')!.run();
     expect(useGraphPrefs.getState().minimap).toBe(!minimap);
+    // M3: attachment thumbnails on nodes (spec §12 Canvas)
+    expect(getCommand('graph.toggleThumbnails')?.title).toBe('Toggle attachment thumbnails');
+    const thumbs = useGraphPrefs.getState().thumbnails;
+    void getCommand('graph.toggleThumbnails')!.run();
+    expect(useGraphPrefs.getState().thumbnails).toBe(!thumbs);
+    expect(localStorage.getItem('vibegraph.graph.thumbnails')).toBe(thumbs ? '0' : '1');
   });
 
   it('does nothing without an active editor', () => {

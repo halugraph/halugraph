@@ -4,10 +4,11 @@ The `graph:<name>` editor tab (spec §7.3): an @xyflow/react canvas **controlled
 the toolbar, quick-add, context menus, bulk rewire, clipboard, YAML source view and the canvas keyboard.
 
 ```
-GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on tab activation
- ├ GraphToolbar        name + dirty dot, Undo/Redo, Add node, Fit, Tidy up, Snap, MiniMap, Source, problems, Compile this graph
+GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on tab activation and on re-open from code
+ ├ GraphToolbar        name + dirty dot, Undo/Redo, Add node, Fit, Tidy up, Snap, MiniMap, thumbnails, Source, problems, Compile this graph
  ├ GraphCanvas         ReactFlow + everything xyflow does not do (see the mouse map in its header)
  │  ├ nodes/*          VgNode (+ output / subgraph / freeform looks), CommentNode, IoNode (graph-input/-output pills)
+ │  ├ nodes/Attachments  paperclip badge, thumbnail + hover preview, inline audio, sticky image (M3)
  │  ├ edges/VgEdge     bezier colored like the source node
  │  ├ QuickAdd         fuzzy node-type picker (+ graph picker for subgraph nodes)
  │  ├ ContextMenu      canvas / node / wire / port menus
@@ -34,7 +35,12 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
 | `colors.ts` | node color = the shared `nodeTypeColor` (components/NodeTypeIcon.tsx, same as Library / Inspector) + canvas fallbacks (special types without a file, grey for unknown types), text color on it, `withAlpha` |
 | `selectionRemap.ts` | keeps `store.selection` on existing ids when the doc changes under it (undo / redo of a rename, agent edits, undoing an add) |
 | `commands.ts` | the "Graph" commands for the palette (canvas-scoped keys), registered while an editor is mounted |
-| `prefs.ts` | MiniMap / snap preferences (`vibegraph.graph.minimap`, `vibegraph.graph.snap`) |
+| `prefs.ts` | MiniMap / snap / attachment thumbnail preferences (`vibegraph.graph.minimap`, `vibegraph.graph.snap`, `vibegraph.graph.thumbnails` — default on) |
+| `nodes/Attachments.tsx` | *(M3)* `AttachmentBadge` (paperclip + count in the header; tooltip = names + roles; click opens the only one, or a menu), `AttachmentImage` (`thumb` under the action / `sticky` in a comment: lazy, async, size attributes from `store.assets`, hover → larger preview, double-click → viewer, a missing file → a calm placeholder), `AudioRow` (inline play / pause), `NodeAttachments` (the strip under the action) |
+| `attachmentsView.ts` | *(M3)* pure: `canvasAttachmentView` (count, first image / sketch, ≤ 2 inline audio rows; memoized per attachments array), `attachmentSummary`, `roleLabel`, `formatDuration`, `assetInfoOf` (`store.assets`), `audioKey`, `fileDropTargetAt` (node / canvas / nothing under a file drag) |
+| `attachmentActions.ts` | *(M3)* where files go: `dropFilesOnNode` (attachFiles + select), `dropFilesOnCanvas` (createNodesForFiles + select the new nodes), `filePasteTarget` (1 selected → attach, 0 → sticky, more → node paste), `clipboardImageFiles` (Clipboard API images for the menu Paste), `attachmentCommand` (the `attachments.*` commands of the node menu) |
+| `audioPlayback.ts` | *(M3)* the app-wide inline audio player: ONE audio at a time (`toggleAudio(key, url, label)`, `stopAudio`, `stopAudioWhere`, `useAudioPlayback((s) => s.playing === key)`); a file the browser cannot play → a warning toast |
+| `test-attachments.ts` | *(M3)* test doubles: `fakeUiAttachments()` for `vi.mock('…/state/attachments')`, `fileTransfer` (a DataTransfer with files), `testFile`, `att` |
 | `editorContext.ts` | per-editor UI store (inline editing, reveal pulse, picked-up port) + context for nodes |
 | `nodes/hooks.ts` | store selectors of node components; `useGraphNode` ignores position-only changes, so dragging (even 200 selected nodes) never re-renders node bodies |
 | `graphStyles.ts` | one stylesheet (`.vg-*` classes, xyflow overrides, CSS variables) applied on the canvas root; `graphStyles.test.ts` guards it (idle `+` handles are dimmed through colours, never `opacity` — two per node, a layer each) |
@@ -95,6 +101,48 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
   popup until a node is picked or Esc; for a wire pulled out of an input the popup opens leftwards.
 * The Source view uses the node type editor's YAML highlight colors (`editors/nodetype/codemirror.ts`
   `highlightStyle`), readable in both themes.
+* **Attachments (M3, spec §12 Canvas)**:
+  * A node with attachments shows a muted paperclip + count in its header (comments: top right; graph-input /
+    output pills: next to the problems badge). Its tooltip lists names and roles; a click emits `openAttachment`
+    for the only one, or opens a small menu to pick one.
+  * The first image or sketch shows as a thumbnail under the action while **Show attachment thumbnails** is on
+    (toolbar, palette `graph.toggleThumbnails`, remembered per browser). The `<img>` is `loading="lazy"`,
+    `decoding="async"`, carries the asset's size from `store.assets` (≤ 320 px wide) so loading never resizes the
+    node, and never widens the node (`.vg-thumb`: `width: 0; min-width: 100%`). Hover → a larger preview (name,
+    role, pixel size, description); double-click → the viewer (`openAttachment`); a missing file → "<name> is
+    missing".
+  * Audio attachments get inline play rows (at most 2, then "+N more audio"); one audio plays at a time across
+    the app (`audioPlayback.ts`); the audio stops when its attachment goes away or its editor closes.
+  * A **comment** with an image / sketch is "a sticky with a screenshot": the image fills the note (fitted, the
+    note stays resizable), the text is its caption. Shown whatever the thumbnails toggle says.
+  * **OS files dragged over the canvas**: over a node it gets a dashed outline and a pill says "Drop to attach to
+    <label>"; over empty canvas the dashed frame says "Drop to add a node for each file" (`data-drop-target`,
+    plus `data-file-drop="node" | "canvas"` on the root). A drop on a node → `attachFiles` (one undo step) and the
+    node is selected; on empty canvas → `createNodesForFiles` at the drop point (snapped when snapping is on) and
+    the new nodes are selected. Every file drag is `preventDefault`ed on the canvas, also over the minimap /
+    controls (`dropEffect: none` there), so the browser never opens a dropped file and leaves the app.
+  * **Ctrl+V** (and the menu's Paste): vibegraph nodes on the clipboard paste as nodes, as before. Otherwise
+    pasted files / images: exactly one node selected → attached to it; nothing selected → a `comment` holding it
+    as a reference at the pointer (`asReference`), offset on repeats; several selected → a hint what to select
+    (never the in-memory clipboard: files on the system clipboard mean it was overwritten after the last copy in
+    vibegraph, so its nodes are stale). Pasted files are named like the Inspector names them (`namePastedFile`
+    from `attachments/model.ts`: Chrome's "image.png" → "screenshot.png"). The menu's Paste reads images with
+    `navigator.clipboard.read()`.
+  * **Missing audio file** (the asset list is known and lacks it): no play button — a dashed `missing` row
+    (`data-missing`) whose click opens the viewer (Replace file…), consistent with the Inspector.
+  * **Node menu › Draw over “<picture>”…** (one picture) or a *Draw over a picture* submenu: pictures that are
+    not sketches and not missing → `openSketch` with the picture's name (`MenuActions.drawOver`).
+  * **Durations** come from `attachments/duration.ts` ("0.8 s", "0:05", "1:02:03"), the same text as the Inspector
+    and the viewer.
+  * **Keyboard**: Enter / Space on a focused control inside a node (paperclip badge, audio row, "Open graph")
+    press that control; the canvas's Enter (edit action) and Space (quick add) do not run there. The canvas's Tab
+    is quick add, so the keyboard way to an attachment is the node menu (Menu / Shift+F10 → Open attachment).
+  * The **node menu** has Attach file… / Sketch… / Record audio… / Take photo… (the `attachments.*` commands of
+    `commands/builtin.ts`, run after selecting just this node; hidden while not registered) and "Open “name”" or
+    an **Open attachment ▸** submenu (click, Enter or ArrowRight; Esc / ArrowLeft go back).
+  * Performance: the node reads its own attachments (via `useGraphNode`), the thumbnails preference and per-key
+    primitives (`playing === key`, one asset record); a move re-renders no node body, starting audio re-renders
+    only the playing node (`nodes/Attachments.test.tsx`).
 
 ## Gotchas
 
@@ -120,10 +168,42 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
 ## Tests
 
 ```bash
-npx vitest run src/ui/editors/graph              # ~360 unit/component tests (jsdom)
+npx vitest run src/ui/editors/graph              # ~530 unit/component tests (jsdom)
 npx playwright test e2e/graph-editor.spec.ts e2e/graph-rewire.spec.ts e2e/graph-keyboard.spec.ts \
-  e2e/graph-ports.spec.ts e2e/journey.spec.ts --workers=3 --output <private dir>
+  e2e/graph-ports.spec.ts e2e/graph-attachments.spec.ts e2e/journey.spec.ts --workers=3 --output <private dir>
 ```
 
 The e2e specs drive a real mouse (`page.mouse` with left / middle / right buttons and Shift) and assert
 through `window.__vibegraph.store`. `test-utils.ts` seeds the store for unit tests.
+
+Attachment tests replace the upload module at its boundary:
+`vi.mock('../../state/attachments', async () => (await import('./test-attachments')).fakeUiAttachments())` and read
+the calls from `uiAttachmentsMock()`. jsdom has no DataTransfer / ClipboardEvent: `fileTransfer(files)` builds one;
+double-click draggable node parts with `fireEvent` (user-event's mousedown has no `view`, which d3-drag needs).
+`e2e/graph-attachments.spec.ts` drops real `File`s with synthetic DragEvents (Playwright cannot start OS drags)
+and pastes with a real Ctrl+V after `navigator.clipboard.write` of a PNG.
+
+## Review log
+
+* **M3 adversarial review (canvas attachments).** Checked in the real app, dark + light, zoomed in / out: badges,
+  thumbnails, hover preview, badge menu, inline audio, stickies with images (resize), missing files, file drag
+  highlights, node menu + submenu, viewer from the node menu (AttachmentsHost is mounted). 200 nodes with
+  thumbnails vs 200 without (4× CPU throttle, CDP metrics, dragging one node / the whole selection): no measurable
+  difference in script / style / layout time. Found and fixed (each with a failing test first, mutation-checked):
+  * a pasted screenshot was named "image.png" on the canvas but "screenshot.png" in the Inspector →
+    `namePastedFile` in `useCanvasClipboard` (unit + e2e);
+  * Enter / Space on a focused badge or audio row ran the canvas's edit-action / quick-add and swallowed the
+    press → the canvas leaves them to the control (`GraphCanvas.attachments.test.tsx` › keyboard, e2e inline audio);
+  * a screenshot pasted with several nodes selected pasted nodes copied BEFORE the screenshot (stale in-memory
+    clipboard) → a hint instead, for Ctrl+V and the menu's Paste (unit + e2e);
+  * long names wrapped the badge tooltip rows out of line → one line with an ellipsis.
+
+### Focus when a graph is opened from code (M3 finish)
+
+`workbench.openGraph` on the graph that is ALREADY active re-renders its dockview panel: the focus fell to
+`<body>` without an activation event, so canvas keys (Ctrl+Z) did nothing until a click (quick open, reveal,
+Problems). The workbench now notifies `onEditorOpened(panelId, fn)` on every open; `GraphEditor` focuses the
+canvas on open, activation and re-open — never from a dialog / menu / picker or a text field elsewhere
+(`mayTakeFocus(within, { keepTextFields: true })` from `editors/nodetype/useFocusOnActivate.ts`, which also
+listens to `onEditorOpened`). Tests: `GraphEditor.focus.test.tsx` (real Workbench), e2e
+`attachments-finish.spec.ts` › opening the graph that is already open.

@@ -84,7 +84,11 @@ export interface GraphNode {
 // Attachments (M3, spec §12)
 // ---------------------------------------------------------------------------
 
-/** Project folder holding attached files, content-addressed: `assets/<sha256[0:16]>-<sanitized name>`. */
+/**
+ * Project folder holding attached files, content-addressed: `assets/<sha256[0:16]>-<sanitized name>`
+ * (`assetFileName` / `isAssetPath` in attachments.ts). Only such files are assets; anything else in the
+ * folder (README.md, dot files, sub-folders) is ignored.
+ */
 export const ASSETS_DIR = 'assets';
 
 /**
@@ -93,14 +97,23 @@ export const ASSETS_DIR = 'assets';
  */
 export type AttachmentRole = 'reference' | 'embed';
 
-/** One attachment of a node instance (graph YAML key `attachments`, list items). */
+/**
+ * One attachment of a node instance (graph YAML key `attachments`, list items; written `file, name, role,
+ * mime, description`, then `extra`).
+ */
 export interface Attachment {
-  /** Project-relative path of the file, always under `assets/` (e.g. "assets/3f9a2c1be07d44aa-sketch.svg"). */
+  /**
+   * Project-relative path of the file, directly under `assets/` (e.g. "assets/73e5787d6f709f9a-layout.sketch.png").
+   * A path that fails `isAssetPath` is reported (`invalid-attachment-path`) and never opened.
+   */
   file: string;
-  /** Display name, unique per node (case-insensitive); defaults to the original file name. Used by `ctx.attachment(name)`. */
+  /**
+   * Display name, unique per node by its key — trimmed, NFC, ignoring case (the key `ctx.attachment(name)`
+   * matches with); one line. Defaults to the original file name, numbered before the extension ("shot 2.png").
+   */
   name: string;
   role: AttachmentRole;
-  /** MIME type as sniffed at upload (e.g. "image/png", "audio/webm"). */
+  /** MIME type as sniffed at upload (e.g. "image/png", "audio/webm"); a sketch is "image/png". */
   mime?: string;
   /** What this attachment shows / is for — read by the agent (essential for audio references). */
   description?: string;
@@ -108,9 +121,13 @@ export interface Attachment {
   extra?: Record<string, unknown>;
 }
 
-/** Node type hint for attachments (node type YAML key `attachments`). */
+/** Node type hint for attachments (node type YAML key `attachments`; written `accepts, role, hint`). */
 export interface AttachmentHint {
-  /** Accepted MIME patterns for embeds, e.g. ["audio/*"] or ["text/csv", "application/json"]. */
+  /**
+   * Accepted MIME patterns for embeds: exact types, `type/*`, or a catch-all `*\/*` (any file may be embedded
+   * without attachment-role-mismatch; a catch-all never picks the node type for a dropped file). In YAML also
+   * one comma-separated string.
+   */
   accepts?: string[];
   /** Default role of new attachments on this type (default: reference). */
   role?: AttachmentRole;
@@ -119,7 +136,7 @@ export interface AttachmentHint {
   extra?: Record<string, unknown>;
 }
 
-/** Facts about one file in `assets/` (server-computed). */
+/** Facts about one file in `assets/` (server-computed: sniffed from the bytes, cached by name + size + mtime). */
 export interface AssetInfo {
   /** Project-relative path, "assets/<hash16>-<name>". */
   file: string;
@@ -264,6 +281,8 @@ export interface Diagnostic {
   nodeType?: string;
   /** Project-relative file path, when relevant. */
   file?: string;
+  /** *(M3)* The attachment concerned (its name on `node`), for attachment diagnostics — lets the UI open it. */
+  attachment?: string;
   line?: number;
   column?: number;
   /** Compile this diagnostic belongs to (agent-reported during a compile). */
@@ -291,7 +310,10 @@ export interface ResolvedPort extends Port {
   custom?: boolean;
 }
 
-/** *(M3)* An attachment as the agent sees it: the node's entry plus file facts (when known). */
+/**
+ * *(M3)* An attachment as the agent sees it: the node's entry plus file facts from `ProjectContext.assets`
+ * (when known; `mime` is filled from the asset when the entry has none).
+ */
 export interface ResolvedAttachment extends Attachment {
   size?: number;
   width?: number;
@@ -304,7 +326,10 @@ export interface ResolvedNode extends GraphNode {
   definition: NodeTypeDef | null;
   inputs: ResolvedPort[];
   outputs: ResolvedPort[];
-  /** *(M3)* With file facts from ProjectContext.assets. `file` stays project-relative; in a compile it lives at `<paths.input>/<file>`. */
+  /**
+   * *(M3)* With file facts from ProjectContext.assets. `file` stays project-relative; in a compile it lives at
+   * `<paths.input>/<file>`. Only attachments whose `file` passes `isAssetPath` are listed; omitted when none.
+   */
   attachments?: ResolvedAttachment[];
 }
 
@@ -516,6 +541,8 @@ export interface ProjectInfo {
   previewBaseUrl: string;
   /** Unix socket path, or null when only TCP is available. */
   socket: string | null;
+  /** *(M3)* Upload limit for one attachment in bytes (`--max-attachment-mb`, default 50 MB), so the UI can refuse before uploading. */
+  maxAttachmentBytes?: number;
   pid: number;
 }
 

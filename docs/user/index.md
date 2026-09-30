@@ -28,6 +28,7 @@ right on your nodes.
 | install vibegraph and build your first app | [Getting started](getting-started.md) |
 | understand graphs, nodes, ports and actions | [Concepts](concepts.md) |
 | find your way around the window | [The editor](editor.md) |
+| show the agent a sketch or a screenshot, or put a sound or a picture into your app | [Attachments](attachments.md) |
 | look up a shortcut or mouse gesture | [Keyboard and mouse](keyboard-and-mouse.md) |
 | know what the agent does and how to talk to it | [The AI agent](agent.md) |
 | understand compiles, builds and the preview | [Compiling and preview](compiling-and-preview.md) |
@@ -51,6 +52,7 @@ right on your nodes.
 | **node type** | what kind of node it is — `ui/slider`, `audio/oscillator`, … (a YAML file in `nodes/`) |
 | **action** | your plain-language description of what *this* node should do |
 | **port**, **wire** | inputs on the left, outputs on the right; wires carry values and events between them |
+| **attachment** | a file on a node: a *reference* (a sketch, a screenshot — guides the agent) or an *embed* (a sample, a picture — shipped in the app) |
 | **compile** | one agent run that turns a graph into an app build |
 | **preview** | the built app, served by vibegraph so you can try it |
 

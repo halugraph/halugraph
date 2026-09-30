@@ -12,13 +12,18 @@
  * `npm install` itself needs the network and is not exercised.
  */
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assetFileName } from '../src/shared/attachments';
 import { resolveProjectGraph } from '../src/shared/resolve';
+import { parseGraphYaml, parseNodeTypeYaml } from '../src/shared/yaml';
 import type { GraphDoc, ProjectContext } from '../src/shared/types';
 import { copySeed } from '../src/server/seedCopy';
+import { exampleAssets } from './example-assets';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATE_ROOT = path.join(HERE, 'project');
@@ -47,10 +52,14 @@ const CMD = {
   verifyRefs: `grep -oE '(src|href)="[^"]*"' agents/compiles/build/<id>/index.html`,
   verifyConnects: 'grep -c "g.connect(" agents/compiles/<id>/app/src/graphs/<graph>.ts',
   // seeded compiles (Step 7, "Seeded")
-  stale: `tools/cmd/vibegraph-client graph <graph> --resolved --compile <id> | node -e 'const fs=require("fs"),app=process.argv[1],g=JSON.parse(fs.readFileSync(0,"utf8")),keep=new Set();let n=0;for(const x of [g,...Object.values(g.subgraphs||{})]){keep.add("src/graphs/"+x.name+".ts");for(const v of x.nodes)if(!["comment","graph-input","graph-output","subgraph"].includes(v.type))keep.add("src/nodes/"+x.name+"/"+v.id+".ts")}const sweep=d=>{if(!fs.existsSync(app+"/"+d))return;for(const e of fs.readdirSync(app+"/"+d,{withFileTypes:true})){const f=d+"/"+e.name;if(e.isDirectory())sweep(f);else if(!keep.has(f)){fs.rmSync(app+"/"+f);n++;console.log("deleted "+app+"/"+f)}}if(d.split("/").length>2&&fs.readdirSync(app+"/"+d).length===0)fs.rmdirSync(app+"/"+d)};sweep("src/nodes");sweep("src/graphs");console.log(n+" stale file(s) deleted")' agents/compiles/<id>/app`,
+  stale: `tools/cmd/vibegraph-client graph <graph> --resolved --compile <id> | node -e 'const fs=require("fs"),app=process.argv[1],g=JSON.parse(fs.readFileSync(0,"utf8")),keep=new Set();let n=0;for(const x of [g,...Object.values(g.subgraphs||{})]){keep.add("src/graphs/"+x.name+".ts");for(const v of x.nodes)if(!["comment","graph-input","graph-output","subgraph"].includes(v.type)){keep.add("src/nodes/"+x.name+"/"+v.id+".ts");for(const a of v.attachments||[])if(a.role==="embed")keep.add("public/assets/"+v.id+"/"+a.file.split("/").pop())}}const sweep=d=>{if(!fs.existsSync(app+"/"+d))return;for(const e of fs.readdirSync(app+"/"+d,{withFileTypes:true})){const f=d+"/"+e.name;if(e.isDirectory())sweep(f);else if(!keep.has(f)){fs.rmSync(app+"/"+f);n++;console.log("deleted "+app+"/"+f)}}if(d.split("/").length>2&&fs.readdirSync(app+"/"+d).length===0)fs.rmdirSync(app+"/"+d)};sweep("src/nodes");sweep("src/graphs");sweep("public/assets");console.log(n+" stale file(s) deleted")' agents/compiles/<id>/app`,
   versionGrep: 'grep -h "VG_RUNTIME_VERSION =" process/templates/vite-app/src/vg-runtime.ts agents/compiles/<id>/app/src/vg-runtime.ts',
   refreshTop: 'cp process/templates/vite-app/tsconfig.json agents/compiles/<id>/app/',
   refreshSrc: 'cp process/templates/vite-app/src/main.ts process/templates/vite-app/src/vg-runtime.ts process/templates/vite-app/src/vite-env.d.ts agents/compiles/<id>/app/src/',
+  // embedded attachments (Step 7 item 3, Step 11)
+  embedMkdir: 'mkdir -p agents/compiles/<id>/app/public/assets/<nodeId>',
+  embedCp: 'cp agents/compiles/<id>/input/<file> agents/compiles/<id>/app/public/assets/<nodeId>/',
+  verifyEmbeds: 'ls agents/compiles/build/<id>/assets/<nodeId>/',
 };
 
 /** Returns the documented command with placeholders filled in (and fails when it is not documented). */
@@ -550,7 +559,20 @@ describe('Steps 6–7 — a seeded compile (seededFrom), end to end', () => {
   /** The snapshot of THIS compile: examples/poly (calls examples/lib/voice) — the previous one also had `old-node` and called `examples/gone`. */
   const CTX: ProjectContext = {
     graphs: {
-      'examples/poly': { description: 'poly', nodes: [node('voice1', 'subgraph', { graph: 'examples/lib/voice' }), node('switch', 'ui/label'), node('app', 'output'), node('note', 'comment')] } as GraphDoc,
+      'examples/poly': {
+        description: 'poly',
+        nodes: [
+          node('voice1', 'subgraph', { graph: 'examples/lib/voice' }),
+          node('switch', 'ui/label', {
+            attachments: [
+              { file: 'assets/aaaaaaaaaaaaaaaa-logo.png', name: 'logo', role: 'embed', mime: 'image/png' },
+              { file: 'assets/bbbbbbbbbbbbbbbb-mock-up.png', name: 'mock-up', role: 'reference', mime: 'image/png' },
+            ],
+          }),
+          node('app', 'output'),
+          node('note', 'comment', { attachments: [{ file: 'assets/dddddddddddddddd-idea.png', name: 'idea', role: 'embed', mime: 'image/png' }] }),
+        ],
+      } as GraphDoc,
       'examples/lib/voice': { description: 'voice', nodes: [node('frequency_in', 'graph-input'), node('osc-1', 'audio/oscillator'), node('signal_out', 'graph-output')] } as GraphDoc,
     },
     nodeTypes: {},
@@ -568,6 +590,14 @@ describe('Steps 6–7 — a seeded compile (seededFrom), end to end', () => {
     write(`${prevApp}/src/lib/helper.ts`, 'export const helper = 1;\n');
     write(`${prevApp}/node_modules/local-lib/index.js`, 'module.exports = 42;\n');
     write(`${prevApp}/dist/index.html`, 'a stale vite build output');
+    // embedded attachments of the previous compile: one still embedded, one replaced by a new file, one of a removed node,
+    // a reference copied by mistake, one of a comment (no module) — and a public/ file outside assets/ (not ours to sweep)
+    write(`${prevApp}/public/assets/switch/aaaaaaaaaaaaaaaa-logo.png`, 'logo');
+    write(`${prevApp}/public/assets/switch/cccccccccccccccc-logo.png`, 'the previous logo');
+    write(`${prevApp}/public/assets/old-node/eeeeeeeeeeeeeeee-beep.wav`, 'beep');
+    write(`${prevApp}/public/assets/switch/bbbbbbbbbbbbbbbb-mock-up.png`, 'reference');
+    write(`${prevApp}/public/assets/note/dddddddddddddddd-idea.png`, 'idea');
+    write(`${prevApp}/public/favicon.svg`, '<svg/>');
     write(`${prevApp}/npm-debug.log`, 'log');
     // what vibegraph does before the event reaches the agent (src/server/seedCopy.ts, spec §5.6)
     await copySeed(path.join(project, prevApp), path.join(project, app));
@@ -621,9 +651,16 @@ describe('Steps 6–7 — a seeded compile (seededFrom), end to end', () => {
         `deleted ${app}/src/nodes/examples/gone/x.ts`,
         `deleted ${app}/src/nodes/examples/poly/legacy.js`,
         `deleted ${app}/src/nodes/examples/poly/old-node.ts`,
-        '4 stale file(s) deleted',
+        `deleted ${app}/public/assets/switch/cccccccccccccccc-logo.png`,
+        `deleted ${app}/public/assets/old-node/eeeeeeeeeeeeeeee-beep.wav`,
+        `deleted ${app}/public/assets/switch/bbbbbbbbbbbbbbbb-mock-up.png`,
+        `deleted ${app}/public/assets/note/dddddddddddddddd-idea.png`,
+        '8 stale file(s) deleted',
       ].sort(),
     );
+    // embedded files: exactly the current embeds stay; emptied node folders go; public/ outside assets/ is untouched
+    expect(files(`${app}/public`)).toEqual(['assets/switch/aaaaaaaaaaaaaaaa-logo.png', 'favicon.svg']);
+    expect(exists(`${app}/public/assets/old-node`)).toBe(false);
     expect(exists(`${app}/src/nodes/examples/gone`)).toBe(false); // emptied folder removed
     expect(files(`${app}/src`)).toEqual(
       [
@@ -720,5 +757,361 @@ export default function node_switch(ctx: NodeContext<Outputs>): NodeInstance<Inp
       .join('\n');
     expect(js).toContain('rewritten');
     expect(read(`${app}/src/nodes/examples/lib/voice/osc-1.ts`)).toBe(reused);
+  });
+});
+
+describe('attachments (spec §12) — a compile with a reference sketch and an embedded sound, end to end', () => {
+  const app = `agents/compiles/${ID}/app`;
+  const buildDir = `agents/compiles/build/${ID}`;
+  const GRAPH = 'examples/sketch-to-app';
+  const { sketch, chime } = exampleAssets();
+
+  /** The snapshot vibegraph makes (spec §5.6): the seeded example graph, its node types, its attached files. */
+  function snapshot(): ProjectContext {
+    const input = `agents/compiles/${ID}/input`;
+    const graphText = fs.readFileSync(path.join(TEMPLATE_ROOT, 'graphs', `${GRAPH}.yml`), 'utf8');
+    write(`${input}/graphs/${GRAPH}.yml`, graphText);
+    const graph = parseGraphYaml(graphText).value;
+    const nodeTypes: ProjectContext['nodeTypes'] = {};
+    for (const type of new Set(graph.nodes.map((n) => n.type))) {
+      const text = fs.readFileSync(path.join(TEMPLATE_ROOT, 'nodes', `${type}.yaml`), 'utf8');
+      write(`${input}/nodes/${type}.yaml`, text);
+      nodeTypes[type] = parseNodeTypeYaml(text).value;
+    }
+    for (const a of [sketch, chime]) {
+      fs.mkdirSync(path.join(project, input, 'assets'), { recursive: true });
+      fs.writeFileSync(path.join(project, input, a.file), a.bytes);
+    }
+    return { graphs: { [GRAPH]: graph }, nodeTypes, main: GRAPH };
+  }
+
+  /** Step 7.4: the modules and the wiring an agent writes for the example (following compile.md §4). */
+  function writeModules(chimeUrl: string) {
+    write(
+      `${app}/src/nodes/${GRAPH}/bell.ts`,
+      `/**
+ * vibegraph node  bell
+ * type            ui/button
+ * graph           ${GRAPH}
+ */
+import { BANG, h, type Bang, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+
+type Outputs = { element: HTMLButtonElement; clicked: Bang; pressed: boolean };
+
+export default function node_bell(ctx: NodeContext<Outputs>): NodeInstance {
+  const button = h('button', { class: 'vg-button vg-button--big', 'aria-label': 'Ring the bell' }, '🔔');
+  ctx.listen(button, 'click', () => ctx.emit('clicked', BANG, { replay: false }));
+  ctx.emit('element', button);
+  ctx.emit('pressed', false);
+  return {};
+}
+`,
+    );
+    write(
+      `${app}/src/nodes/${GRAPH}/chime.ts`,
+      `/**
+ * vibegraph node  chime
+ * type            media/audio
+ * graph           ${GRAPH}
+ * Attachments: chime (embed, audio/wav)
+ */
+import { type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+
+type Inputs = { source: unknown; play: unknown; loop: unknown; rate: unknown };
+type Outputs = { signal: AudioNode; playing: boolean };
+
+export default function node_chime(ctx: NodeContext<Outputs>): NodeInstance<Inputs> {
+  const audio = new Audio(ctx.attachment('chime'));
+  audio.preload = 'auto';
+  ctx.listen(audio, 'play', () => ctx.emit('playing', true));
+  ctx.listen(audio, 'ended', () => ctx.emit('playing', false));
+  ctx.emit('playing', false);
+  return {
+    inputs: {
+      source(v) {
+        if (typeof v === 'string') audio.src = v;
+      },
+      async play() {
+        await ctx.app.requireUserGesture({ text: 'Click to start the sound' });
+        audio.currentTime = 0;
+        await audio.play();
+      },
+      loop(v) {
+        audio.loop = v === true;
+      },
+      rate() {},
+    },
+    dispose: () => audio.pause(),
+  };
+}
+`,
+    );
+    write(
+      `${app}/src/nodes/${GRAPH}/status.ts`,
+      `import { h, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+
+type Inputs = { text: unknown };
+type Outputs = { element: HTMLParagraphElement };
+
+export default function node_status(ctx: NodeContext<Outputs>): NodeInstance<Inputs> {
+  const el = h('p', { class: 'vg-label' }, 'Tap the bell');
+  ctx.emit('element', el);
+  return { inputs: { text: (v) => (el.textContent = v === true ? 'Ringing…' : 'Tap the bell') } };
+}
+`,
+    );
+    write(
+      `${app}/src/nodes/${GRAPH}/dac.ts`,
+      `import { type NodeInstance } from '../../../vg-runtime.ts';
+
+type Inputs = { left: unknown; right: unknown; volume: unknown };
+
+export default function node_dac(): NodeInstance<Inputs> {
+  return { inputs: { left() {}, right() {}, volume() {} } };
+}
+`,
+    );
+    write(
+      `${app}/src/nodes/${GRAPH}/app.ts`,
+      `import { h, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+
+type Inputs = { content: unknown; title: unknown; style: unknown };
+
+export default function node_app(ctx: NodeContext): NodeInstance<Inputs> {
+  const root = h('main', { class: 'vg-output vg-output--centered' }, h('h1', { class: 'vg-title' }, 'Tap the bell'));
+  const slots: Array<Node | null> = [];
+  let unmount: (() => void) | null = null;
+  return {
+    inputs: {
+      content(v, info) {
+        slots[info.slot] = v instanceof Node ? v : null;
+        root.replaceChildren(root.children[0], ...slots.filter((n): n is Node => n !== null));
+      },
+      title() {},
+      style() {},
+    },
+    start() { unmount = ctx.app.mount(root); },
+    dispose() { if (unmount) unmount(); },
+  };
+}
+`,
+    );
+    write(
+      `${app}/src/graphs/${GRAPH}.ts`,
+      `import { createGraph, type Graph, type GraphDeps } from '../../vg-runtime.ts';
+import node_bell from '../../nodes/${GRAPH}/bell.ts';
+import node_chime from '../../nodes/${GRAPH}/chime.ts';
+import node_status from '../../nodes/${GRAPH}/status.ts';
+import node_dac from '../../nodes/${GRAPH}/dac.ts';
+import node_app from '../../nodes/${GRAPH}/app.ts';
+
+export default function graph_examples_sketch_to_app({ app }: GraphDeps): Graph {
+  const g = createGraph({ app, name: '${GRAPH}' });
+  g.add('bell', node_bell, { type: 'ui/button' });
+  g.add('chime', node_chime, {
+    type: 'media/audio',
+    attachments: [{ name: 'chime', url: '${chimeUrl}', mime: 'audio/wav', role: 'embed' }],
+  });
+  g.add('status', node_status, { type: 'ui/label' });
+  g.add('dac', node_dac, { type: 'audio/dac' });
+  g.add('app', node_app, { type: 'output' });
+  g.connect('bell', 'element', 'app', 'content');
+  g.connect('bell', 'clicked', 'chime', 'play');
+  g.connect('chime', 'signal', 'dac', 'left');
+  g.connect('chime', 'signal', 'dac', 'right');
+  g.connect('chime', 'playing', 'status', 'text');
+  g.connect('status', 'element', 'app', 'content');
+  return g;
+}
+`,
+    );
+    const main = read(`${app}/src/main.ts`)
+      .replace("import entry from './graphs/examples/hello-button.ts';", `import entry from './graphs/${GRAPH}.ts';`)
+      .replace("createApp({ name: 'examples/hello-button'", `createApp({ name: '${GRAPH}'`);
+    expect(main).toContain(`./graphs/${GRAPH}.ts`);
+    write(`${app}/src/main.ts`, main);
+  }
+
+  it('compile.md tells the agent to Read reference pictures from the snapshot, never ship them, and to embed with ctx.attachment', () => {
+    const step2 = COMPILE_MD.slice(COMPILE_MD.indexOf('### Step 2'), COMPILE_MD.indexOf('### Step 3'));
+    expect(step2).toMatch(/Open every image, sketch\s+\(`\*\.sketch\.png`\) and PDF with your Read tool/);
+    expect(step2).toContain('agents/compiles/<id>/input/<file>');
+    expect(step2).toMatch(/SVG reaches you as XML text/);
+    expect(step2).toMatch(/cannot hear audio/);
+    expect(step2).toMatch(/`ask`/);
+    expect(step2).toContain("ctx.attachment('<name>')");
+    const step6 = COMPILE_MD.slice(COMPILE_MD.indexOf('### Step 6'), COMPILE_MD.indexOf('### Step 7'));
+    expect(step6).toMatch(/`attachments`[^.]*content-addressed[^.]*counts as changed/);
+    const step7 = COMPILE_MD.slice(COMPILE_MD.indexOf('### Step 7'), COMPILE_MD.indexOf('### Step 8'));
+    expect(step7).toMatch(/Never copy `reference` attachments into the app/);
+    // a replaced embed changes only its URL in the wiring meta: seeded compiles must rewrite the wiring too
+    expect(step7).toMatch(/one wiring file per graph \(entry \+ every subgraph; seeded too, always\s+rewritten[^)]*replaced embed\)/);
+    expect(step7).toMatch(/not in the snapshot[^.]*`missing-attachment`[^.]*left out of the meta/);
+    expect(COMPILE_MD).toMatch(/## Attachments\n\| node \| attachment \| role \| how I read \/ used it \|/);
+  });
+
+  it('the embed is copied with the documented commands, the app type-checks and builds, the build ships the sound and never the sketch', () => {
+    const ctx = snapshot();
+    const resolved = resolveProjectGraph(GRAPH, ctx);
+    copyTemplate();
+    // Step 7.3 — for every embed attachment of a node with a module, from the resolved snapshot
+    const embeds = resolved.nodes.flatMap((n) => (n.attachments ?? []).filter((a) => a.role === 'embed').map((a) => ({ node: n.id, a })));
+    expect(embeds.map((e) => [e.node, e.a.name])).toEqual([['chime', 'chime']]);
+    for (const { node, a } of embeds) {
+      expect(sh(project, documented(CMD.embedMkdir, { '<nodeId>': node })).status).toBe(0);
+      const cp = sh(project, documented(CMD.embedCp, { '<nodeId>': node, '<file>': a.file }));
+      expect(cp.status, cp.out).toBe(0);
+    }
+    const fileName = chime.file.slice('assets/'.length);
+    expect(fs.readFileSync(path.join(project, app, 'public/assets/chime', fileName)).equals(Buffer.from(chime.bytes))).toBe(true);
+    // the same commands again (a seeded app already has the file): harmless
+    expect(sh(project, documented(CMD.embedCp, { '<nodeId>': 'chime', '<file>': chime.file })).status).toBe(0);
+
+    writeModules(`assets/chime/${fileName}`);
+    const tc = sh(project, documented(CMD.typecheck));
+    expect(tc.out.trim(), tc.out).toBe('');
+    expect(tc.status).toBe(0);
+    expect(sh(project, documented(CMD.build)).status).toBe(0);
+    expect(stripAnsi(read(`agents/compiles/${ID}/build.log`))).toContain('✓ built in');
+
+    // Step 11: the embedded file is in the build under assets/<nodeId>/, byte for byte; no reference is shipped
+    const listed = sh(project, documented(CMD.verifyEmbeds, { '<nodeId>': 'chime' }));
+    expect(listed.status).toBe(0);
+    expect(listed.out.trim()).toBe(fileName);
+    expect(fs.readFileSync(path.join(project, buildDir, 'assets/chime', fileName)).equals(Buffer.from(chime.bytes))).toBe(true);
+    const shipped = (fs.readdirSync(path.join(project, buildDir), { recursive: true }) as string[]).map((f) => f.split(path.sep).join('/'));
+    expect(shipped.some((f) => f.includes('sketch'))).toBe(false);
+    for (const f of fs.readdirSync(path.join(project, buildDir, 'assets')).filter((x) => x.endsWith('.js'))) {
+      expect(read(`${buildDir}/assets/${f}`)).not.toContain('tap-the-bell');
+    }
+  });
+
+  it('the artist replaces the sound: Step 6 sees the chime changed, the seeded sweep drops the old embed, the build ships only the new one', async () => {
+    const oldName = chime.file.slice('assets/'.length);
+    // the previous compile: the example as seeded, built completely
+    const graphText = fs.readFileSync(path.join(TEMPLATE_ROOT, 'graphs', `${GRAPH}.yml`), 'utf8');
+    const prevInput = `agents/compiles/${PREV}/input`;
+    write(`${prevInput}/graphs/${GRAPH}.yml`, graphText);
+    for (const a of [sketch, chime]) {
+      fs.mkdirSync(path.join(project, prevInput, 'assets'), { recursive: true });
+      fs.writeFileSync(path.join(project, prevInput, a.file), a.bytes);
+    }
+    const prevApp = `agents/compiles/${PREV}/app`;
+    for (const c of [CMD.cpMkdir, CMD.cpTop, CMD.cpSrc]) expect(sh(project, documented(c, { '<id>': PREV })).status).toBe(0);
+    expect(sh(project, documented(CMD.embedMkdir, { '<id>': PREV, '<nodeId>': 'chime' })).status).toBe(0);
+    expect(sh(project, documented(CMD.embedCp, { '<id>': PREV, '<nodeId>': 'chime', '<file>': chime.file })).status).toBe(0);
+    expect(exists(`${prevApp}/public/assets/chime/${oldName}`)).toBe(true);
+
+    // this compile: the artist dropped a new sound on the chime — new bytes, so a new content address
+    const bytes = Buffer.from(chime.bytes);
+    bytes[bytes.length - 1] ^= 1;
+    const newFile = assetFileName(createHash('sha256').update(bytes).digest('hex'), chime.original);
+    expect(newFile).not.toBe(chime.file);
+    const newName = newFile.slice('assets/'.length);
+    const input = `agents/compiles/${ID}/input`;
+    const changedText = graphText.split(chime.file).join(newFile);
+    write(`${input}/graphs/${GRAPH}.yml`, changedText);
+    fs.mkdirSync(path.join(project, input, 'assets'), { recursive: true });
+    fs.writeFileSync(path.join(project, input, sketch.file), sketch.bytes);
+    fs.writeFileSync(path.join(project, input, newFile), bytes);
+    const graph = parseGraphYaml(changedText).value;
+    const nodeTypes: ProjectContext['nodeTypes'] = {};
+    for (const type of new Set(graph.nodes.map((n) => n.type))) {
+      nodeTypes[type] = parseNodeTypeYaml(fs.readFileSync(path.join(TEMPLATE_ROOT, 'nodes', `${type}.yaml`), 'utf8')).value;
+    }
+
+    // Step 6: the documented diffs name the replaced file, and the graph diff shows the chime's attachment changed
+    const quick = sh(project, documented(CMD.diffQuick));
+    expect(quick.out).toContain(`Only in agents/compiles/${PREV}/input/assets: ${oldName}`);
+    expect(quick.out).toContain(`Only in agents/compiles/${ID}/input/assets: ${newName}`);
+    expect(quick.out).not.toContain(path.basename(sketch.file)); // the unchanged sketch is not listed
+    const detail = sh(project, documented(CMD.diffGraphs, { '<graph>': GRAPH }));
+    expect(detail.out).toMatch(new RegExp(`^< +- file: ${chime.file}$`, 'm'));
+    expect(detail.out).toMatch(new RegExp(`^> +- file: ${newFile}$`, 'm'));
+
+    // Step 7, seeded: vibegraph copied the previous app; the documented sweep removes the old embed
+    await copySeed(path.join(project, prevApp), path.join(project, app));
+    const json = path.join(tmp, 'resolved-replaced.json');
+    fs.writeFileSync(json, JSON.stringify(resolveProjectGraph(GRAPH, { graphs: { [GRAPH]: graph }, nodeTypes, main: GRAPH })));
+    write('tools/cmd/vibegraph-client', `#!/bin/sh\n[ "$*" = "graph ${GRAPH} --resolved --compile ${ID}" ] || { echo "unexpected call: $*" >&2; exit 2; }\ncat '${json.replace(/'/g, `'\\''`)}'\n`);
+    fs.chmodSync(path.join(project, 'tools/cmd/vibegraph-client'), 0o755);
+    const swept = sh(project, documented(CMD.stale, { '<graph>': GRAPH }));
+    expect(swept.status, swept.out).toBe(0);
+    expect(swept.out).toContain(`deleted ${app}/public/assets/chime/${oldName}`);
+    expect(exists(`${app}/public/assets/chime`)).toBe(false); // emptied → removed; Step 7.3 recreates it
+
+    // Step 7.3 copies the new file; the wiring lists the new URL; the build ships only the new sound
+    expect(sh(project, documented(CMD.embedMkdir, { '<nodeId>': 'chime' })).status).toBe(0);
+    expect(sh(project, documented(CMD.embedCp, { '<nodeId>': 'chime', '<file>': newFile })).status).toBe(0);
+    writeModules(`assets/chime/${newName}`);
+    expect(sh(project, documented(CMD.build)).status).toBe(0);
+    expect(sh(project, documented(CMD.verifyEmbeds, { '<nodeId>': 'chime' })).out.trim()).toBe(newName);
+    expect(fs.readFileSync(path.join(project, buildDir, 'assets/chime', newName)).equals(bytes)).toBe(true);
+  });
+
+  it('in the built app, ctx.attachment resolves to the shipped file under /preview/<id>/ and the bell plays it', async () => {
+    const ctx = snapshot();
+    const resolved = resolveProjectGraph(GRAPH, ctx);
+    copyTemplate();
+    for (const n of resolved.nodes) {
+      for (const a of (n.attachments ?? []).filter((x) => x.role === 'embed')) {
+        sh(project, documented(CMD.embedMkdir, { '<nodeId>': n.id }));
+        sh(project, documented(CMD.embedCp, { '<nodeId>': n.id, '<file>': a.file }));
+      }
+    }
+    const fileName = chime.file.slice('assets/'.length);
+    writeModules(`assets/chime/${fileName}`);
+    expect(sh(project, documented(CMD.build)).status).toBe(0);
+
+    const { JSDOM } = createRequire(import.meta.url)('jsdom') as {
+      JSDOM: new (html: string, o: Record<string, unknown>) => { window: Window & typeof globalThis & { eval(code: string): unknown; close(): void } };
+    };
+    const base = `http://127.0.0.1:4748/preview/${ID}/`;
+    const dom = new JSDOM(read(`${buildDir}/index.html`), { runScripts: 'outside-only', pretendToBeVisual: true, url: base });
+    const { window } = dom;
+    try {
+      const created: HTMLAudioElement[] = [];
+      const played: string[] = [];
+      const NativeAudio = window.Audio;
+      window.Audio = function (this: unknown, src?: string) {
+        const el = new NativeAudio(src);
+        created.push(el);
+        return el;
+      } as unknown as typeof window.Audio;
+      window.HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+        played.push(this.src);
+        return Promise.resolve();
+      };
+      const errors: unknown[] = [];
+      const origError = console.error;
+      console.error = (...args: unknown[]) => errors.push(args);
+      try {
+        const js = fs
+          .readdirSync(path.join(project, buildDir, 'assets'))
+          .filter((f) => f.endsWith('.js'))
+          .map((f) => read(`${buildDir}/assets/${f}`))
+          .join('\n');
+        window.eval(js);
+      } finally {
+        console.error = origError;
+      }
+      expect(errors).toEqual([]);
+      expect(created).toHaveLength(1);
+      const url = new URL(created[0].src);
+      expect(url.href).toBe(`${base}assets/chime/${fileName}`);
+      // the URL path under /preview/<id>/ maps onto the build folder: the file is really there
+      const onDisk = path.join(project, buildDir, decodeURIComponent(url.pathname.slice(`/preview/${ID}/`.length)));
+      expect(fs.existsSync(onDisk), onDisk).toBe(true);
+      // tapping the bell: the gesture overlay (first tap) unlocks, the chime plays from the attachment URL
+      const button = window.document.querySelector('.vg-button') as HTMLButtonElement;
+      expect(button).not.toBeNull();
+      button.click();
+      // the play() runs after the gesture overlay's async unlock: wait for it (bounded by the test timeout)
+      while (!played.length && !window.document.querySelector('.vg-error')) await new Promise((r) => setTimeout(r, 5));
+      expect(played).toEqual([`${base}assets/chime/${fileName}`]);
+      expect(window.document.querySelector('.vg-error')).toBeNull();
+    } finally {
+      window.close();
+    }
   });
 });

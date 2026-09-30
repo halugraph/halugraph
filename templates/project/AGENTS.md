@@ -158,6 +158,11 @@ The graph is the program and the action texts are its source code — review the
   from their name, their `description` and the node's action, typed like any other port
   (`process/compile.md` Step 2). A recurring custom port may deserve to become a default of its node
   type — suggest it (`process/node-authoring.md` §1), never change the type unasked.
+- **Attachments** (`attachments` on a node): files the artist attached. A `reference` (sketch,
+  screenshot, mock-up, example sound) is part of the action: open every picture and PDF with your
+  Read tool and follow it; for sounds rely on the `description` and `ask` when it is decisive and
+  missing. An `embed` ships in the app and is read with `ctx.attachment(name)`
+  (`process/compile.md` Steps 2 and 7).
 - TypeScript type errors in the code you generated are yours to fix during the compile
   (`process/compile.md` Step 10) — they are not problems of the graph.
 
@@ -168,6 +173,7 @@ The graph is the program and the action texts are its source code — review the
 | path | owner | your rights |
 |---|---|---|
 | `graphs/`, `nodes/` | the user | edit **only** when a `message` asks for it |
+| `assets/` | the user (the UI adds files) | read; never edit, rename or delete (content-addressed attachments) |
 | `.vg`, `AGENTS.md`, `CLAUDE.md`, `.claude/` | the user | read; change only when asked |
 | `agents/compiles/<id>/input/` | vibegraph (snapshot) | read only — **never touch** |
 | `agents/compiles/<id>/compile.json` | vibegraph | never touch |

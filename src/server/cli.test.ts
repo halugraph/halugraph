@@ -7,6 +7,7 @@
 import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,7 +42,7 @@ beforeAll(async () => {
     HOME: home,
     GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()),
   };
-  for (const k of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_DIR', 'GIT_WORK_TREE', 'VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_UI_DIR', 'BROWSER']) delete env[k];
+  for (const k of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_DIR', 'GIT_WORK_TREE', 'VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_UI_DIR', 'VIBEGRAPH_MAX_ATTACHMENT_MB', 'BROWSER']) delete env[k];
   Object.assign(process.env, { VIBEGRAPH_HOME: env.VIBEGRAPH_HOME, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: env.GIT_CEILING_DIRECTORIES });
 });
 afterAll(async () => {
@@ -112,6 +113,17 @@ describe('parseCli', () => {
     expect(parseCli(['--port', '0'], {})).toMatchObject({ port: 0 });
     for (const bad of ['abc', '-1', '65536', '1.5', '']) expect(() => parseCli(['--port', bad], {}), bad).toThrow(/port/);
     expect(() => parseCli([], { VIBEGRAPH_PORT: 'x' })).toThrow(/VIBEGRAPH_PORT/);
+  });
+
+  it('attachment limit: none given by default; --max-attachment-mb / VIBEGRAPH_MAX_ATTACHMENT_MB (flag wins), fractions, invalid', () => {
+    expect(parseCli([], {}).maxAttachmentMb).toBeUndefined();
+    expect(parseCli(['--max-attachment-mb', '200'], {}).maxAttachmentMb).toBe(200);
+    expect(parseCli(['--max-attachment-mb', '0.5'], {}).maxAttachmentMb).toBe(0.5);
+    expect(parseCli([], { VIBEGRAPH_MAX_ATTACHMENT_MB: '5' }).maxAttachmentMb).toBe(5);
+    expect(parseCli(['--max-attachment-mb', '7'], { VIBEGRAPH_MAX_ATTACHMENT_MB: '5' }).maxAttachmentMb).toBe(7);
+    expect(parseCli([], { VIBEGRAPH_MAX_ATTACHMENT_MB: '' }).maxAttachmentMb).toBeUndefined();
+    for (const bad of ['abc', '-1', '0', '', '1e3', 'Infinity', '100001', ' 5x']) expect(() => parseCli(['--max-attachment-mb', bad], {}), bad).toThrow(/--max-attachment-mb/);
+    expect(() => parseCli([], { VIBEGRAPH_MAX_ATTACHMENT_MB: 'lots' })).toThrow(/VIBEGRAPH_MAX_ATTACHMENT_MB/);
   });
 
   it('preview port: none by default; --preview-port / VIBEGRAPH_PREVIEW_PORT (flag wins), 0, invalid, equal to --port', () => {
@@ -211,7 +223,7 @@ describe('main (in-process)', () => {
     const h = capture();
     expect(await main(['--help'], h.io)).toBe(0);
     const help = h.out.join('\n');
-    for (const word of ['init', 'list', 'stop', '--port', '--preview-port', '--poll', '--host', '--no-open', '--ui-dir', 'VIBEGRAPH_HOME', 'VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_UI_DIR']) {
+    for (const word of ['init', 'list', 'stop', '--port', '--preview-port', '--poll', '--host', '--no-open', '--ui-dir', '--max-attachment-mb', 'VIBEGRAPH_HOME', 'VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_UI_DIR', 'VIBEGRAPH_MAX_ATTACHMENT_MB']) {
       expect(help).toContain(word);
     }
   });
@@ -372,6 +384,29 @@ describe('vibegraph as a process', () => {
     const viaEnv = cli([path.join(await tmp('vg-cli-poll-env-'), 'p'), '--port', '0', '--no-open'], { VIBEGRAPH_POLL: '1' });
     await started(viaEnv);
     await waitFor(() => /polling/.test(viaEnv.stdout()), 5000, 'the polling line');
+    viaEnv.child.kill('SIGTERM');
+    expect(await viaEnv.exit).toBe(0);
+  });
+
+  it('--max-attachment-mb / VIBEGRAPH_MAX_ATTACHMENT_MB limit uploads (413 above, 200 at the limit)', async () => {
+    const put = (url: string, bytes: number) =>
+      new Promise<number>((resolve, reject) => {
+        const req = http.request(new URL('api/assets?name=x.bin', url), { method: 'PUT', headers: { 'content-type': 'application/octet-stream', 'content-length': String(bytes) } }, (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode!));
+        });
+        req.on('error', reject);
+        req.end(Buffer.alloc(bytes, 1));
+      });
+    const p = cli([path.join(await tmp('vg-cli-att-'), 'p'), '--port', '0', '--no-open', '--max-attachment-mb', '0.5']);
+    const url = await started(p);
+    expect(await put(url, 512 * 1024 + 1)).toBe(413);
+    expect(await put(url, 512 * 1024)).toBe(200);
+    p.child.kill('SIGTERM');
+    expect(await p.exit).toBe(0);
+    const viaEnv = cli([path.join(await tmp('vg-cli-att-env-'), 'p'), '--port', '0', '--no-open'], { VIBEGRAPH_MAX_ATTACHMENT_MB: '1' });
+    const url2 = await started(viaEnv);
+    expect(await put(url2, 1024 * 1024 + 1)).toBe(413);
     viaEnv.child.kill('SIGTERM');
     expect(await viaEnv.exit).toBe(0);
   });

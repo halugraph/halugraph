@@ -749,6 +749,12 @@ tools/cmd/vibegraph-client graph NAME [--resolved] [--compile ID]
   does not declare (for a subgraph node: not in the called graph's interface) — carries `"custom": true`;
   declared ports have no `custom` key. Implement a custom port from its name, its `description` and the
   node's action.
+  A node's **`attachments`** are files the artist attached: `file` (project-relative,
+  `assets/<hash>-<name>`; in a compile's snapshot at `agents/compiles/<ID>/input/<file>`), `name`,
+  `role`, `mime`, `description` and file facts when known — `size` (bytes), `width` / `height`
+  (pixels of pictures and videos), `duration` (seconds of sounds and videos). A `reference` guides
+  you (open pictures, sketches and PDFs with your Read tool); an `embed` ships in the app and is read
+  with `ctx.attachment(name)` — `process/compile.md` Steps 2 and 7.
 * `--compile ID` (implies `--resolved`): `GET /api/resolved?name=NAME&compile=ID` reads the compile's
   frozen snapshot (`agents/compiles/<ID>/input`) instead of the live files, which the user may already be
   editing again.
@@ -782,6 +788,26 @@ tools/cmd/vibegraph-client graph main --resolved --compile 20260928-180000
         "deliverables": "element, value …",
         "preconditions": "…"
       }
+    },
+    {
+      "id": "app",
+      "type": "output",
+      "action": "A dark page laid out like the sketch",
+      "inputs": [{ "name": "content", "connection": ["slider1.element"] }],
+      "outputs": [],
+      "attachments": [
+        {
+          "file": "assets/3f9a2c1be07d44aa-layout.sketch.png",
+          "name": "layout sketch",
+          "role": "reference",
+          "mime": "image/png",
+          "description": "The slider full width at the bottom, a big frequency readout above it",
+          "size": 48213,
+          "width": 1280,
+          "height": 800
+        }
+      ],
+      "definition": { "function": "The root of the compiled app …", "approach": "…", "deliverables": "…", "preconditions": "…" }
     }
   ],
   "edges": [

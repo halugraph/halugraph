@@ -445,3 +445,83 @@ describe('error messages', () => {
     expect((err as GitError).message).toMatch(/does not exist/);
   });
 });
+
+describe('leaveUntracked (uploaded attachments that no saved graph references, spec §12)', () => {
+  it('new files listed in leaveUntracked stay untracked; everything else is committed', async () => {
+    const { dir, git, env } = await repo();
+    fs.mkdirSync(path.join(dir, 'assets'));
+    fs.writeFileSync(path.join(dir, 'graph.yml'), 'g');
+    fs.writeFileSync(path.join(dir, 'assets', 'used.png'), 'u');
+    fs.writeFileSync(path.join(dir, 'assets', 'unused ü [x].png'), 'n');
+    const sha = await git.commitAll('save', { leaveUntracked: ['assets/unused ü [x].png'] });
+    expect(sha).toMatch(/^[0-9a-f]{40}$/);
+    expect(rawGit(dir, env, '-c', 'core.quotepath=false', 'ls-files').trim().split('\n').sort()).toEqual(['assets/used.png', 'graph.yml']);
+    expect(rawGit(dir, env, '-c', 'core.quotepath=false', 'status', '--porcelain').trim()).toBe('?? "assets/unused ü [x].png"');
+  });
+
+  it('works on an unborn branch and when nothing else changed (→ null)', async () => {
+    const { dir, git, env } = await repo();
+    fs.mkdirSync(path.join(dir, 'assets'));
+    fs.writeFileSync(path.join(dir, 'assets', 'a.png'), 'a');
+    expect(await git.commitAll('save', { leaveUntracked: ['assets/a.png'] })).toBeNull();
+    expect(rawGit(dir, env, 'ls-files').trim()).toBe('');
+    expect(rawGit(dir, env, 'status', '--porcelain').trim()).toBe('?? assets/');
+  });
+
+  it('files already tracked are never dropped (unreferenced but committed earlier: cleanup removes them)', async () => {
+    const { dir, git, env } = await repo();
+    fs.mkdirSync(path.join(dir, 'assets'));
+    fs.writeFileSync(path.join(dir, 'assets', 'old.png'), 'o');
+    await git.commitAll('first');
+    fs.writeFileSync(path.join(dir, 'x.txt'), 'x');
+    await git.commitAll('second', { leaveUntracked: ['assets/old.png'] });
+    expect(rawGit(dir, env, 'ls-files').trim().split('\n').sort()).toEqual(['assets/old.png', 'x.txt']);
+    expect(rawGit(dir, env, 'status', '--porcelain')).toBe('');
+  });
+
+  it('a file the user staged himself counts as tracked (left alone)', async () => {
+    const { dir, git, env } = await repo();
+    fs.mkdirSync(path.join(dir, 'assets'));
+    fs.writeFileSync(path.join(dir, 'assets', 'mine.png'), 'm');
+    rawGit(dir, env, 'add', 'assets/mine.png');
+    fs.writeFileSync(path.join(dir, 'g.yml'), 'g');
+    await git.commitAll('save', { leaveUntracked: ['assets/mine.png'] });
+    expect(rawGit(dir, env, 'ls-files').trim().split('\n').sort()).toEqual(['assets/mine.png', 'g.yml']);
+  });
+
+  it('missing paths and many paths (chunked) are fine', async () => {
+    const { dir, git, env } = await repo();
+    fs.mkdirSync(path.join(dir, 'assets'));
+    const many = Array.from({ length: 450 }, (_, i) => `assets/f${i}.bin`);
+    for (const f of many) fs.writeFileSync(path.join(dir, f), f);
+    fs.writeFileSync(path.join(dir, 'g.yml'), 'g');
+    await git.commitAll('save', { leaveUntracked: [...many, 'assets/gone.bin'] });
+    expect(rawGit(dir, env, 'ls-files').trim()).toBe('g.yml');
+  });
+
+  it('nested project: the held-back file is not committed into the parent repository either', async () => {
+    const env = await gitEnv();
+    const parent = await tmp('vg-git-parent-');
+    rawGit(parent, env, 'init', '-q');
+    const root = path.join(parent, 'my project');
+    fs.mkdirSync(path.join(root, 'assets'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'g.yml'), 'g');
+    fs.writeFileSync(path.join(root, 'assets', 'unused.png'), 'u');
+    fs.writeFileSync(path.join(root, 'assets', 'used.png'), 'u2');
+    const git = new Git(root, { env });
+    await git.commitAll('save', { leaveUntracked: ['assets/unused.png'] });
+    expect(rawGit(parent, env, 'ls-files').trim().split('\n').sort()).toEqual(['my project/assets/used.png', 'my project/g.yml']);
+  });
+
+  it('tracked() lists which of the given paths git tracks (literal pathspecs)', async () => {
+    const { dir, git } = await repo();
+    fs.mkdirSync(path.join(dir, 'assets'));
+    fs.writeFileSync(path.join(dir, 'assets', 'a [1].png'), 'a');
+    fs.writeFileSync(path.join(dir, 'assets', 'b.png'), 'b');
+    await git.commitAll('first', { leaveUntracked: ['assets/b.png'] });
+    expect([...(await git.tracked(['assets/a [1].png', 'assets/b.png', 'assets/*', 'assets/missing.png']))]).toEqual(['assets/a [1].png']);
+    expect(await git.tracked([])).toEqual(new Set());
+    const outside = await tmp();
+    expect(await new Git(outside, { env: await gitEnv() }).tracked(['x'])).toEqual(new Set());
+  });
+});

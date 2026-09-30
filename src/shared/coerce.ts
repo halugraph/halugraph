@@ -9,12 +9,21 @@
  *  - `position` / `size`: finite numbers or numeric strings, else the field is omitted;
  *  - `extra`: kept when it is a mapping, minus keys of known fields; values are copied as JSON-like data
  *    (functions / symbols → null, bigints → numbers, cycles and nesting deeper than MAX_EXTRA_DEPTH → null).
+ *  - `attachments` (node, spec §12): a list (anything else, or an empty result → omitted); an item is a
+ *    mapping with a non-empty `file` or a bare string (the file); `file` trimmed, `name` one trimmed line; a
+ *    missing name is derived from the file (unique on the node, against every explicit name); an unknown / missing role → `reference`; other items dropped.
+ *  - `attachments` (node type hint): a mapping; `accepts` a string (comma-separated) or a list of strings;
+ *    an unknown role is omitted.
+ * The rules match the YAML reader (attachmentRules.ts is shared by both).
  * Other unknown properties are ignored (they may be UI state that must not reach the files).
  *
  * Never throws for JSON-like input. The result is fresh data; for an already well-formed value it
  * deep-equals the input. The serializers in yaml.ts coerce first, so they never throw either.
  */
+import { parseRole, settleReadNames, splitAccepts } from './attachmentRules';
 import {
+  ATTACHMENT_HINT_KEYS,
+  ATTACHMENT_KEYS,
   CORE_FIELDS,
   GRAPH_KEYS,
   NODE_KEYS,
@@ -25,7 +34,7 @@ import {
   PORT_SPEC_KEYS,
   VG_KEYS,
 } from './fields';
-import type { GraphDoc, GraphNode, NodeTypeDef, Port, PortSpec, VgFile } from './types';
+import type { Attachment, AttachmentHint, GraphDoc, GraphNode, NodeTypeDef, Port, PortSpec, VgFile } from './types';
 import { defineKey } from './util';
 
 /** Deepest nesting kept inside `extra` values (deeper values become null; keeps writers off the stack limit). */
@@ -136,6 +145,55 @@ function port(r: Rec): Port {
 
 const unnamedPort = (name: string): Port => ({ name, connection: [] });
 
+/** A node's attachments (see the module comment); undefined when none survive. */
+function attachments(v: unknown): Attachment[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: Attachment[] = [];
+  for (const item of v) {
+    let a: Attachment | undefined;
+    if (isRecord(item)) {
+      const file = text(own(item, 'file'))?.trim() ?? '';
+      if (file === '') continue;
+      a = { file, name: text(own(item, 'name')) ?? '', role: parseRole(own(item, 'role')) ?? 'reference' };
+      const mime = text(own(item, 'mime'));
+      if (mime !== undefined) a.mime = mime;
+      const description = text(own(item, 'description'));
+      if (description !== undefined) a.description = description;
+      const extra = extraOf(item, ATTACHMENT_KEYS);
+      if (extra) a.extra = extra;
+    } else {
+      const file = text(item)?.trim() ?? '';
+      if (file !== '') a = { file, name: '', role: 'reference' };
+    }
+    if (a) out.push(a);
+  }
+  settleReadNames(out);
+  return out.length ? out : undefined;
+}
+
+/** A node type's attachment hint; undefined when `v` is not a mapping. */
+function attachmentHint(v: unknown): AttachmentHint | undefined {
+  if (!isRecord(v)) return undefined;
+  const hint: AttachmentHint = {};
+  const accepts = own(v, 'accepts');
+  if (Array.isArray(accepts)) {
+    hint.accepts = [];
+    for (const item of accepts) {
+      const pattern = text(item)?.trim();
+      if (pattern) hint.accepts.push(pattern);
+    }
+  } else if (text(accepts) !== undefined) {
+    hint.accepts = splitAccepts(text(accepts)!);
+  }
+  const role = parseRole(own(v, 'role'));
+  if (role) hint.role = role;
+  const h = text(own(v, 'hint'));
+  if (h !== undefined) hint.hint = h;
+  const extra = extraOf(v, ATTACHMENT_HINT_KEYS);
+  if (extra) hint.extra = extra;
+  return hint;
+}
+
 /** Coerce one graph node; null when `value` is not a mapping. */
 export function coerceGraphNode(value: unknown): GraphNode | null {
   if (!isRecord(value)) return null;
@@ -154,6 +212,8 @@ export function coerceGraphNode(value: unknown): GraphNode | null {
   if (position) node.position = { x: position[0], y: position[1] };
   const size = pair(own(value, 'size'), 'width', 'height');
   if (size) node.size = { width: size[0], height: size[1] };
+  const list = attachments(own(value, 'attachments'));
+  if (list) node.attachments = list;
   const extra = extraOf(value, NODE_KEYS);
   if (extra) node.extra = extra;
   return node;
@@ -189,6 +249,8 @@ export function coerceNodeTypeDef(value: unknown): NodeTypeDef {
     const v = own(r, key);
     if (v !== undefined && v !== null) def[key] = portList(v, portSpec, (name) => ({ name }));
   }
+  const hint = attachmentHint(own(r, 'attachments'));
+  if (hint) def.attachments = hint;
   const extra = extraOf(r, NODE_TYPE_KEYS);
   if (extra) def.extra = extra;
   return def;

@@ -5,11 +5,11 @@ with git, snapshots graphs for the AI compiler, tracks compiles, talks to the AI
 dialogs, statuses), serves the web UI and — on a **second port, i.e. their own origin** — the previews,
 and knows which servers are running on this machine. Two layers:
 
-* the **core** (`paths`, `fsutil`, `templates`, `init`, `git`, `store`, `watcher`, `instance`,
-  `timestamp`, `compiles`) — files, git, compiles; no HTTP;
-* the **server layer** (`bridge`, `instructions`, `security`, `state`, `http`, `preview`, `html`, `ws`,
-  `server`, `cli`, `open`) — the agent protocol, the HTTP / WebSocket API, the preview origin,
-  composition and the command line.
+* the **core** (`paths`, `fsutil`, `templates`, `init`, `git`, `store`, `assets`, `assetSniff`, `watcher`,
+  `instance`, `timestamp`, `compiles`) — files, attachments, git, compiles; no HTTP;
+* the **server layer** (`bridge`, `instructions`, `security`, `state`, `http`, `assetRoutes`, `preview`,
+  `html`, `ws`, `server`, `cli`, `open`) — the agent protocol, the HTTP / WebSocket API, the preview
+  origin, composition and the command line.
 
 The shipping pieces around it live outside this folder: `bin/vibegraph.js`, `scripts/build.mjs`,
 `scripts/dev.mjs` (tested here in `scripts.test.ts`) and the Playwright fixtures in `e2e/`.
@@ -27,7 +27,9 @@ testing techniques, review checklist) next. The binding contract is [`docs/spec.
 | `templates.ts` | `materializeTemplate` — seed `templates/project` into a folder | §2 |
 | `init.ts` | `isProject`, `initProject` — seed + git policy + initial commit | §2 |
 | `git.ts` | `Git` — init / commitAll / head / log / toplevel via `execFile` (never a shell) | §5.5 |
-| `store.ts` | `ProjectStore` — reads / writes / lists graphs, node types, `.vg`; save (partial `.vg` merged); case-collision 409s; echo bookkeeping | §5.4, §5.5 |
+| `store.ts` | `ProjectStore` — reads / writes / lists graphs, node types, `.vg`; save (partial `.vg` merged; referenced attachments committed, unreferenced uploads left untracked); case-collision 409s; echo bookkeeping; `assets` (the AssetIndex), `assetList()`, `cleanupAssets()` | §5.4, §5.5, §12 |
+| `assets.ts` | `AssetIndex` — the project's `assets/`: streamed, content-addressed uploads (sha256, size limit → 413, dedup, case-only name clashes), the listing with cached facts, `open` (for serving), `remove`; `'change'` | §12 |
+| `assetSniff.ts` | `sniffAsset` — MIME type by magic bytes + image size / media duration (pure, never throws); `isPassiveType` (what is served without a CSP sandbox) | §12 |
 | `watcher.ts` | `watchProject` — chokidar → coalesced `FileChange[]`, own writes suppressed | §5.5 |
 | `instance.ts` | `util/instance.json`, socket path rule, liveness probe, `$VIBEGRAPH_HOME` registry | §5.2 |
 | `timestamp.ts` | compile ids `YYYYMMDD-HHMMSS[-n]` | §5.6 |
@@ -38,6 +40,7 @@ testing techniques, review checklist) next. The binding contract is [`docs/spec.
 | `security.ts` | Host / Origin / Fetch Metadata / JSON-content-type guard (+ CORP header), 10 MB JSON parser, WebSocket upgrade check, `checkRequest` | §5.3 |
 | `state.ts` | `HeadTracker` (cached short HEAD sha), `buildServerState` | §5.4 |
 | `http.ts` | `createApp(ctx)` — every `/api/*` route, `/preview/*` → 302 to the preview origin, the UI (SPA fallback, deep paths → `/`, "UI not built") | §5.4, §5.6 |
+| `assetRoutes.ts` | `assetRouter(ctx)` — `PUT /api/assets` (raw upload), `GET /api/assets[/<file>]` (list; serve with nosniff / CSP sandbox / ETag / Range), `POST /api/assets/cleanup` | §12 |
 | `preview.ts` | `createPreviewApp(ctx)` — the preview listener: `/preview/<id>/` + `latest` (read from `build/<id>/` directly), an index of builds; no API / UI / WebSocket | §5.3, §5.4 |
 | `html.ts` | `escapeHtml`, `htmlPage` — the small self-contained pages (UI not built, preview 404, build index) | — |
 | `ws.ts` | `attachWebSocket` — `/ws`: state on connect, coalesced state broadcasts, relays, heartbeat | §5.4 |
@@ -51,7 +54,7 @@ and `scripts/dev.mjs`; `e2e-project.test.ts` covers the Playwright harness helpe
 
 ## How the pieces fit
 
-`startServer({ root, port, host, explicitPort, previewPort, poll, uiDir, open, name, description, allowOrigins, socket, git, log })`
+`startServer({ root, port, host, explicitPort, previewPort, poll, uiDir, open, name, description, allowOrigins, socket, git, seedCopy, maxAttachmentMb, log })`
 (`server.ts`) is the composition root; `cli.ts` only parses arguments, prints and handles signals.
 
 ```ts
@@ -78,6 +81,7 @@ await withStartLock(root, async () => {                 // <tmp>/vibegraph-<sha1
 | `ProjectStore` | `'saved'` | `{type:'saved'}`, HEAD refresh, `.vg` refresh |
 | watcher | external changes (echoes of the server's own writes suppressed) | `{type:'files'}`, HEAD refresh |
 | `HeadTracker` | `'change'` | state |
+| `AssetIndex` (`store.assets`) | `'change'` (upload, cleanup, the watcher's `assets/` events → `refresh()`) | state (`ServerState.assets`) |
 
 HTTP handlers map `StoreError` to `{ error: err.message, hint: err.hint }` with `err.status`
 (`isStoreError(e)` also recognises errors from a duplicated module instance in a bundle).
@@ -171,7 +175,10 @@ read-only commands use `GIT_OPTIONAL_LOCKS=0`; every call has a timeout (60 s).
   repository's ignore rules exclude root), `init()`, `head()` (full sha or null).
 * `commitAll(message, { removed? })`: first `git rm --cached --ignore-unmatch` of the `removed` paths
   (literal pathspecs; the files the store deleted since its last commit), then `git add -A -- .`; commit only if `git diff --cached --quiet -- .` says something
-  is staged; `-c user.name=vibegraph` / `-c user.email=vibegraph@localhost` only for the missing half of
+  is staged. *(M3)* `leaveUntracked`: paths that stay out of the commit while git does not track them yet —
+  staged by `add -A` like everything else, then dropped from the index again (`git rm --cached`); paths
+  git already tracks (committed earlier or staged by the user) are left alone (uploads no saved graph
+  references, spec §12); `-c user.name=vibegraph` / `-c user.email=vibegraph@localhost` only for the missing half of
   the identity (an `EMAIL` environment variable counts as a configured address, as for git itself);
   `git commit -m <message>` → sha, or `null` when nothing changed. Blank message → `vibegraph: save`.
   Serialized per root across `Git` instances; retried while a foreign `.git/index.lock` exists (up to
@@ -189,6 +196,7 @@ read-only commands use `GIT_OPTIONAL_LOCKS=0`; every call has a timeout (60 s).
   `log` shows only commits touching it. When root **is** the repository's top level they run without a
   pathspec: the same content, but a save also works while a merge is in progress (git refuses partial
   commits during a merge; the save then concludes the merge) and `log` shows the full history.
+* `tracked(paths)` → the subset git tracks (`ls-files --cached`, literal pathspecs); not a repository → empty.
 * `log(limit = 50)` → `CommitInfo[]` newest first, parsed from `git log -z` with `\x1f`-separated fields
   (full multi-line messages, unicode, separator look-alikes). Not a repo / no commits → `[]`.
 * Failures reject with `GitError { code, stderr, args }` (`code: 'ENOENT'` when git is missing).
@@ -205,8 +213,11 @@ read-only commands use `GIT_OPTIONAL_LOCKS=0`; every call has a timeout (60 s).
 | `readGraph(name)` / `readNode(name)` | `GraphResponse` / `NodeResponse` (yaml diagnostics only) or `null`; invalid name → 400 |
 | `writeGraph(name, doc \| text)` / `writeNode(…)` | object → canonical YAML; text → verbatim after a parse check (any yaml **error** → 400 naming the code and line); keeps the existing extension; `{ name, file, text, created, changed }`; identical content is not rewritten; a **folder** occupying the file path → 409 with a hint; a name differing **only in case** from an existing one (or one of its folders) → 409 (see below) |
 | `deleteGraph(name)` / `deleteNode(name)` | removes both extensions, prunes empty folders below `graphs/` / `nodes/`; returns deleted files (`[]` → caller answers 404) |
-| `loadContext()` | `{ ctx: ProjectContext, diagnostics }` — yaml diagnostics of every file + server diagnostics |
-| `loadAll()` | `AllResponse` (`.vg` defaults when missing) |
+| `loadContext()` | `{ ctx: ProjectContext, diagnostics }` — yaml diagnostics of every file + server diagnostics; `ctx.assets` = the asset listing (so the validator checks attachments: `missing-attachment`, `unused-asset`, …) |
+| `loadAll()` | `AllResponse` (`.vg` defaults when missing; `assets` = the listing) |
+| `assets` | the `AssetIndex` of this root (see "Attachments") |
+| `assetList()` | `AssetListResponse`: every asset with `referencedBy` (graph, node, attachment name) from the graphs **on disk** |
+| `cleanupAssets(files?, git)` | see "Attachments" |
 | `validate(graph?)` | yaml + server + `validateProject` diagnostics; with `graph`, narrowed by `diagnosticsForGraph`; invalid graph name → 400, unknown graph → 404 (hint lists the graphs) |
 | `unknownGraph(name, 400 \| 404)` | the StoreError for a missing graph (hint lists existing graphs); also used by `CompileManager.request` |
 | `save(req, git)` | see below |
@@ -226,7 +237,12 @@ unknown keys; `undefined` counts as not given).
 Saves are serialized, so each commit holds exactly its own files. Default message (`saveMessage`):
 `Save: graphs a, b; nodes c; deleted graphs d; deleted nodes e; project settings` (lists capped at 8
 names, `(+N more)`; a name both written and deleted is listed as written only), or `Save` for an empty
-request. A git failure → StoreError 500 (files stay written); when the enclosing repository ignores the
+request. *(M3)* The commit holds the attachment files the graphs on disk reference (they are new files
+under `assets/`, so `git add -A` stages them); uploads **no** graph on disk references are handed to
+`commitAll` as `leaveUntracked` and stay untracked. Already tracked assets stay tracked when a graph stops
+referencing them (the cleanup removes them); a tracked asset deleted from disk is committed as deleted. A
+graph that references a missing file is saved like any other (the validator's `missing-attachment` shows
+it). A git failure → StoreError 500 (files stay written); when the enclosing repository ignores the
 project folder the hint says so and suggests `git init` in the project. `written` / `deleted` list only
 files that actually changed.
 
@@ -270,6 +286,87 @@ can navigate to them and `validate(graph)` / compile diagnostics drop those of u
 `diagnosticsForGraph(diags, ctx, graph)` keeps diagnostics of `graph`, of the graphs it calls through
 subgraph nodes (transitively, cycles cut), of the node types those use, and project-level ones.
 
+## Attachments (`assets.ts`, `assetSniff.ts`, `assetRoutes.ts`; spec §12)
+
+Attached files live in `assets/`, content-addressed as `assets/<sha256[0:16]>-<sanitizeAssetName(name)>`
+(`assetFileName` / `isAssetPath` in `src/shared/attachments.ts`), immutable and deduplicated.
+
+**`AssetIndex`** (`store.assets`, one per ProjectStore root; `'change'` with the listing whenever it changed):
+
+| method | behaviour |
+|---|---|
+| `upload(name, bytes, { maxBytes, declared?, signal? })` | streams into `agents/tmp/.vg-upload-<pid>-<hex>.tmp` (git-ignored by every project, so a save during an upload never commits a half-written file; same file system as `assets/`; short writes are completed; a full disk → 507 with a hint; a name over 1024 characters → 400 "too long") while hashing and keeping the head (256 KB) / tail (64 KB) for sniffing; more than `maxBytes` → 413; a failing / aborted source rejects; nothing is left behind on failure. Then, serialized per index: an existing file at the address with the same sha256 → `existed: true` (a tampered file is replaced); the same bytes under a name that differs **only in case** reuse the existing spelling (one file on macOS / Windows); else rename into place → `AssetUploadResponse` |
+| `list()` / `record()` / `current()` / `refresh()` | the listing: regular files directly in `assets/` whose path is a content address — README.md, dot files, temp files, hand-named files, sub-folders and **symlinks** are ignored (never served, reported unused or cleaned up); sorted; facts cached by name + size + mtime (whole ms) in a module-wide LRU (5000), so a compile snapshot (mtime kept) hits the cache; `current()` is the last listing (ServerState), `refresh()` re-reads and says whether it changed |
+| `open(fileName)` | a listed file by its bare name → `{ abs, info }`, else null (`/`, `\`, NUL, non-address names, temp files) |
+| `remove(files)` | deletes asset paths (400 for anything that is not an asset path, before deleting anything); missing files skipped |
+| `pausePlacements(fn)` | runs `fn` while no upload is renamed into `assets/` (uploads keep streaming and land afterwards) — the save lists the unreferenced files and commits inside it |
+| `sweepStaleUploads()` | removes `agents/tmp/.vg-upload-<pid>-….tmp` of processes that are gone (a crash mid-upload); called at server start |
+
+**Sniffing** (`sniffAsset({ head, tail?, size, name?, declared? })`): magic bytes first (PNG, JPEG — EXIF
+orientation 5–8 swaps the reported size —, GIF, WebP, BMP, TIFF, ICO, AVIF / HEIC, PDF, fonts, ZIP, GZIP,
+MIDI, WAV / AIFF, FLAC, OGG Vorbis / Opus / Theora, WebM / Matroska — audio-only → `audio/webm`, the
+UI's recordings —, MP4 / M4A / MOV / 3GP — `moov` also in the tail —, MP3 with a second-frame check,
+ADTS AAC), then markup (HTML wins over any name or declared type; SVG with width / height in px or
+physical units, else the viewBox; other XML), then text by extension when the bytes are UTF-8 without NUL
+(CSV, TSV, JSON, txt, md, YAML, shaders), then the declared type (well-formed, not octet-stream), else
+`application/octet-stream`. Facts: image `width` / `height`, `duration` for WAV, MP3, OGG, FLAC, WebM, MP4.
+Bounds-checked everywhere; fuzzed with seeded random bytes and every truncation of every format.
+
+**Routes** (`assetRouter`, mounted at `/api/assets`):
+
+* `PUT /api/assets?name=<original>` — the raw bytes. The security guard lets this one mutating request
+  through without JSON when its content type is a well-formed, **non-CORS-safelisted** type
+  (`application/octet-stream` or the file's own, also `application/json` — the JSON parser skips this
+  route); `text/plain`, `multipart/form-data`, `application/x-www-form-urlencoded`, missing / malformed →
+  415 with a hint. Host / Origin / Fetch Metadata checks as everywhere (a cross-site page would need a
+  preflight, which is never answered with CORS). `name` missing / repeated / blank → 400. `Content-Length`
+  above the limit → 413 before reading; a streamed body crossing it → 413 at once. A refused body is read
+  and discarded (at most 10 s, `Connection: close`) so the client gets its answer; the request is iterated
+  **without destroy-on-return** (a plain `for await` destroyed it and the 413 was never sent). A client
+  that disconnects aborts the upload (nothing stored, nothing logged). Limit: `maxAttachmentBytes`
+  (`--max-attachment-mb`, `VIBEGRAPH_MAX_ATTACHMENT_MB`; default 50 MB; the 10 MB JSON limit is unchanged),
+  also sent as `ProjectInfo.maxAttachmentBytes` (in every ProjectInfo: `GET /api/project`, the state of
+  `GET /api/state` and the WebSocket, the agent's hello) so the UI refuses bigger files before uploading.
+  A full disk (ENOSPC / EDQUOT / EFBIG — also while creating the temp file) → 507 with a hint.
+* `GET /api/assets` → `AssetListResponse` (`store.assetList()`).
+* `GET|HEAD /api/assets/<file name>` — only what `open()` finds (the decoded name is checked, so `%2e%2e`,
+  `%2f`, `%5c`, `%00`, double encoding… are 404; a malformed escape is 400). Headers: the sniffed type
+  (text and JSON with `charset=utf-8`), `X-Content-Type-Options: nosniff`, `Content-Security-Policy:
+  sandbox; frame-ancestors 'self'` for everything but raster images, audio, video and fonts (those get
+  `frame-ancestors 'self'` only) — an SVG / HTML / XML / PDF / text attachment can never run script on the
+  UI origin —, `ETag: "<sha256>"`, `Cache-Control: private, max-age=31536000, immutable`,
+  `Content-Disposition: inline` with the original name (ASCII fallback + `filename*`). Range requests
+  (206 / 416), HEAD and `If-None-Match` (304) through `res.sendFile`. An error answer (416, a file removed
+  mid-request) drops the asset's type / ETag / disposition and says `Cache-Control: no-store` (JSON body). CORP same-origin and the Fetch
+  Metadata check apply as for the whole API (a preview page's `<img>` gets 403). The agent may GET too.
+* `POST /api/assets/cleanup {files?}` → `AssetCleanupResponse` (`store.cleanupAssets`), HEAD refreshed
+  after a commit.
+
+**Cleanup** (`store.cleanupAssets(files?, git)`, under the save lock — a concurrent save cannot gain a
+reference to a file being deleted): `files` omitted → every file no graph **on disk** references; given →
+exactly those (a non-list / non-string → 400, a non-asset path → 400, an unknown file → 404, a referenced
+one → 409 with a hint naming graph / node / attachment; nothing is deleted then). "Referenced" is
+decided like the shared `unusedAssets` — conservatively: a reference in another Unicode form (NFD) or
+case (`looseAssetKey`) counts, since macOS / Windows open the file through it (`referencedBy` of
+`GET /api/assets` lists such references too, and a save commits the file). A file whose `<hash16>-`
+prefix appears in a graph file the parser cannot read reliably — YAML errors, or an ignored file (invalid
+name, duplicate `.yaml`) — counts as used too (409 naming that file; never removed by `{}`, never left
+untracked by a save): its attachments are invisible until the YAML is fixed. Files git tracks are
+removed in one commit of exactly those paths (`Git.commitPaths`, message `Clean up unused attachments:
+<names>`), which emits `'saved'` (→ `{type:'saved'}`, the History panel refreshes); untracked ones need no
+commit (`commit: null`). The UI must save first (or pass `files`) — unsaved graphs do not count.
+
+**Compile snapshot** (`CompileManager.request`, spec §5.6): after `.vg`, `graphs/`, `nodes/`, the files
+referenced by the compiled graph and the graphs it calls (read from the copied graphs; content-address
+paths only; regular files only — a symlink or folder posing as an asset is never followed; each once) are
+copied to `input/assets/` (`COPYFILE_FICLONE`, mtime kept) — `<paths.input>/<attachment file>` is the
+file. A missing one is skipped; the snapshot's validation reports `missing-attachment` in the event's
+diagnostics. `request()` returns `attachments: { reference, embed }` of the closure; the compile
+instructions mention them only when there are any (where the files are, open every reference image /
+sketch / PDF and never ship it, copy every embed to `<app>/public/assets/<nodeId>/<file name>` and read it
+with `ctx.attachment('<name>')` — process/compile.md has the procedure). `GET /api/resolved?compile=` sees
+the snapshot's assets, so resolved attachments carry `size`, `width` / `height`, `duration`.
+
 ## Watcher (`watcher.ts`)
 
 `watchProject(root, store, onChanges, { debounceMs = 100, usePolling?, onError? })` →
@@ -285,6 +382,11 @@ re-created or not exist yet. For `add`/`change` the file is read and dropped whe
 (`x.yml` + `x.yaml`) is reported as a `change`. Changes are coalesced per entity within a window that
 starts at the first change (`mergeChange`: add+change → add, add+unlink → dropped, unlink+add → change).
 Pass the store and the watcher the **same root string**.
+
+*(M3)* Files directly in `assets/` (no dot / temp files, no sub-folders; `isAssetsPath`) are watched too.
+They are no FileChange: any add / change / unlink calls `onAssets` once per debounce window, and the
+server re-reads the listing (`store.assets.refresh()` → a state broadcast when it changed; the server's own
+uploads and cleanups are already in the listing, so their echoes broadcast nothing).
 
 **Echo re-check.** chokidar drops every further `change` of a path for 50 ms after it emitted one (no
 trailing event). When that one event was the server's own write (suppressed), an external edit landing
@@ -438,7 +540,9 @@ wording here and in `templates/project/AGENTS.md` / `process/compile.md` togethe
 `securityGuard({ host, port: () => number | null, allowOrigins? })` runs before everything:
 
 * POST / PUT / PATCH / DELETE without `Content-Type: application/json` (parameters ignored, also for an
-  empty body) → **415**.
+  empty body) → **415**. *(M3)* The one exception: `PUT /api/assets` (`isAssetUpload`, matched like the
+  router: any case, trailing slash) with a well-formed, non-CORS-safelisted type
+  (`uploadContentTypeProblem`); `jsonBody()` skips that request (its body is the file).
 * `Origin` present → must be `http://` + localhost / 127.0.0.1 / [::1] / the configured host on the server
   port, or equal the request's Host header (a same-origin page behind a proxy — the Vite dev server), or
   be listed in `allowOrigins` (`--allow-origin`) → else **403**. `null` / opaque origins are refused.
@@ -491,6 +595,11 @@ in the routes):
 | `DELETE /api/diagnostics/:id` | `DiagnosticDismissResponse` | `{ removed }` — 200 also for an unknown id (idempotent dismiss) |
 | `GET /api/dialogs` | `DialogListResponse` | `{ dialogs: open dialogs }` (extra route) |
 | `POST /api/shutdown` | `ShutdownResponse` | `{ ok: true }`, then `onShutdown()` once the response is out |
+| `PUT /api/assets?name=` | `AssetUploadResponse` | *(M3)* raw bytes → `{ file, sha256, size, mime, width?, height?, duration?, existed }` (see "Attachments") |
+| `GET /api/assets` | `AssetListResponse` | *(M3)* `{ assets: [...AssetInfo, referencedBy] }` |
+| `GET /api/assets/<file>` | bytes | *(M3)* nosniff, CSP sandbox (non-media), ETag, Range, HEAD |
+| `POST /api/assets/cleanup` | `AssetCleanupResponse` | *(M3)* `{ removed, commit }`; 400 / 404 / 409 |
+| `GET /api/state` | `ServerState` | *(M3)* also `assets` (the listing, re-read per request) |
 
 Cross-module behaviour:
 
@@ -621,10 +730,11 @@ imports it and calls `run()`.
 | `vibegraph stop [path]` | `POST /api/shutdown`, waits ≤ 5 s for the process / instance.json to go | 0 / 1 (not running) |
 
 Options: `--port`, `--preview-port`, `--host`, `--open` / `--no-open` (default: stdout is a TTY),
-`--poll` / `--no-poll`, `--name`, `--description`, `--ui-dir`, `--allow-origin` (repeatable), `--json`,
+`--poll` / `--no-poll`, `--name`, `--description`, `--ui-dir`, `--allow-origin` (repeatable),
+`--max-attachment-mb <n>` *(M3; > 0, ≤ 100000, fractions allowed; default 50)*, `--json`,
 `-v/--version`, `-h/--help`. Environment: `VIBEGRAPH_HOME`, `VIBEGRAPH_PORT` (counts as an explicit
 port), `VIBEGRAPH_PREVIEW_PORT`, `VIBEGRAPH_POLL` (`1/true/yes/on` or `0/false/no/off`; the flags win),
-`VIBEGRAPH_UI_DIR`. A preview port equal to the main port is a usage error. `vibegraph init` / `list` /
+`VIBEGRAPH_UI_DIR`, `VIBEGRAPH_MAX_ATTACHMENT_MB` (like the flag; the flag wins). A preview port equal to the main port is a usage error. `vibegraph init` / `list` /
 `stop` are subcommands only as the first word — a folder with such a name is `./init`. A bare `vibegraph help` / `vibegraph version`
 prints the help / version (instead of creating and starting a project folder called `help`; use
 `./help` for that). Already running → the spec message on stderr (and the browser opens the running
@@ -670,11 +780,13 @@ with `^`.
 ## Tests
 
 ```bash
-npx vitest run src/server        # ≈ 810 tests, ≈ 25 s (real temp dirs, git, chokidar, servers, processes)
+npx vitest run src/server        # ≈ 1150 tests, ≈ 60 s (real temp dirs, git, chokidar, servers, processes)
 npx vitest run client            # python client ↔ real server (client.integration.test.ts + client/tests)
 npx tsc --noEmit -p tsconfig.json --noUnusedLocals --noUnusedParameters 2>&1 | grep src/server   # empty
 ```
 
-End-to-end: `e2e/README.md` (`e2e/server-preview.spec.ts` proves the preview origin in a real browser).
+End-to-end: `e2e/README.md` (`e2e/server-preview.spec.ts` proves the preview origin in a real browser;
+`e2e/server-assets.spec.ts` the attachment upload / serving rules: UI-origin upload + `<img>` / `<audio>`
+seeking, refusals from the preview origin, a foreign site and safelisted types, sandboxed SVG / HTML).
 The Playwright harness helpers (`e2e/project.ts`) are unit-tested here in `e2e-project.test.ts` — vitest
 does not collect from `e2e/` (Playwright would pick up a `*.test.ts` there).

@@ -1,6 +1,6 @@
 /**
  * Graph editor toolbar (spec §7.3): graph name + dirty dot, Undo / Redo, Fit, Add node, Tidy up,
- * Snap / MiniMap / Source toggles, problem counts and "Compile this graph" (enabled when the graph
+ * Snap / MiniMap / attachment thumbnails *(M3)* / Source toggles, problem counts and "Compile this graph" (enabled when the graph
  * has an `output` node; runs through the command so unsaved-conflict prompts apply).
  */
 import type { MouseEvent, ReactNode } from 'react';
@@ -12,6 +12,7 @@ import ErrorOutlined from '@mui/icons-material/ErrorOutlined';
 import FitScreenOutlined from '@mui/icons-material/FitScreenOutlined';
 import GridOnOutlined from '@mui/icons-material/GridOnOutlined';
 import MapOutlined from '@mui/icons-material/MapOutlined';
+import PhotoLibraryOutlined from '@mui/icons-material/PhotoLibraryOutlined';
 import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded';
 import RedoOutlined from '@mui/icons-material/RedoOutlined';
 import UndoOutlined from '@mui/icons-material/UndoOutlined';
@@ -98,6 +99,7 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
   const problems = useStore((s) => graphProblems(s.validation, s.server, graph));
   const minimap = useGraphPrefs((s) => s.minimap);
   const snap = useGraphPrefs((s) => s.snap);
+  const thumbnails = useGraphPrefs((s) => s.thumbnails);
   const errors = problems.filter((p) => p.severity === 'error').length;
   const warnings = problems.filter((p) => p.severity === 'warning').length;
   const slash = graph.lastIndexOf('/');
@@ -170,6 +172,14 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
       </Tool>
       <Tool title="MiniMap" onClick={() => useGraphPrefs.getState().setMinimap(!minimap)} active={minimap} refocus={sourceOpen ? undefined : onFocusCanvas}>
         <MapOutlined />
+      </Tool>
+      <Tool
+        title="Show attachment thumbnails"
+        onClick={() => useGraphPrefs.getState().setThumbnails(!thumbnails)}
+        active={thumbnails}
+        refocus={sourceOpen ? undefined : onFocusCanvas}
+      >
+        <PhotoLibraryOutlined />
       </Tool>
       <Tool title="Source (YAML)" onClick={onToggleSource} active={sourceOpen}>
         <CodeOutlined />

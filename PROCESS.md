@@ -20,8 +20,8 @@
 | M0 | Scaffold & contracts | **done** | toolchain, configs, spec, shared types/api, repo docs |
 | M1 | Headless core + UI foundation | **done** | shared model library, server (CLI/init/API/agent bridge/compiles/previews), python client, project templates & standard node library (75 types, 8 graphs), UI foundation (workbench shell, store, commands, dialogs, notifications), e2e harness; first wip build `wip/20260928-221128/` |
 | M2 | Web UI | **done** | graph editor (incl. custom per-instance ports: a `+` after the last port of each side, named / described / wired in one step, `custom: true` in resolved graphs — spec §7.3), Inspector, Explorer / Library / Problems / Agent / Preview / Compiles / History / Welcome panels, node type editor, Docs panel + 13 user-guide pages, shortcuts dialog, interactive tutorial (13 steps); TypeScript vite-app template (type-check step); previews on their own origin; `scripts/screenshots.mjs` (visual QA); e2e journeys with real mouse and keyboard. Addendum: seeded compile folders — each compile starts from a copy of the previous app incl. `node_modules` (`seedCopy.ts`, `seededFrom`, compile.md Steps 6–7 update in place) — and deleting compiles (`DELETE /api/compiles/<id>`, Delete compile / Delete old compiles… in the Compiles panel) (spec §5.6) |
-| M3 | Node attachments | planned | attach files to node instances: sketches drawn in a built-in sketch pad, pasted screenshots, images, recorded or uploaded audio, video, data files; **reference** attachments guide the agent (layout mock-ups, mood boards, example sounds), **embedded** ones ship inside the app (a sample for media/audio, a picture for media/image …); content-addressed `assets/`, snapshot into compiles, typed `ctx.attachment()` in vg-runtime (spec §12) — next |
-| M4 | Windows support | planned | named-pipe/TCP transport, `.cmd` launchers, path/line-ending/atomic-write hardening, docs; verified on real Windows via WSL interop (Windows Node + Git + Python) |
+| M3 | Node attachments | **done** | files on node instances (spec §12): **reference** attachments guide the agent (layout sketches, screenshots, mood boards, example sounds), **embedded** ones ship inside the app (a sample for media/audio, a picture for media/image, data, fonts …). Content-addressed `assets/` with streamed, sniffed, size-limited uploads served inert (CSP sandbox); saves commit referenced files only; conservative clean-up; snapshots into `input/assets/`; typed `ctx.attachment()` in vg-runtime 2.1.0. UI: Inspector Attachments section, viewer, record audio / take photo, the sketch pad (PNG + editable strokes in an iTXt chunk, Draw over it…), canvas badges / thumbnails / inline audio / file drops / screenshot paste, Problems actions; the `examples/sketch-to-app` graph; an attachments e2e journey |
+| M4 | Windows support | planned — next | named-pipe/TCP transport, `.cmd` launchers, path/line-ending/atomic-write hardening, docs; verified on real Windows via WSL interop (Windows Node + Git + Python) |
 | M5 | Integrated terminal & agent launcher | planned | terminal panel in the web UI (xterm.js over a WebSocket to a server-side PTY in the project root); "Start agent" launcher: Claude Code, Codex, or manual instructions; Codex compatibility of the agent protocol and project template (spec §11); incl. Windows (ConPTY, `.cmd` CLIs) since M4 comes first |
 | M6 | MCP transport | planned | MCP server over the same agent bridge: stdio shim `tools/cmd/vibegraph-mcp` → unix socket, `.mcp.json` in the project template, tools/resources/prompts mirroring the CLI client (CLI stays) |
 | M7 | Integration | planned | e2e suite incl. scripted fake agent loop (CLI and MCP, launched from the terminal), real-agent smoke tests with Claude Code and Codex, polish |
@@ -109,6 +109,17 @@ node wip/<ts>/vibegraph/bin/vibegraph.js /path/to/some/project    # no npm insta
 * **Nothing outlives its runner.** A SIGKILLed Playwright worker left a server running for hours. Every
   test-started server now has a stdin pipe plus `e2e/parent-watch.mjs`, so the OS closing the pipe stops
   it however the runner dies.
+* **M3: "unused" must mean unused everywhere.** Three places decided whether a file in `assets/` was used —
+  the server's clean-up and save, the UI's clean-up, and the UI's Problems list — and each review found
+  another way they disagreed (NFD vs NFC names, letter case, a graph file with YAML errors, an upload still
+  in flight, an unsaved edit whose saved graph still references the file). Deletions are now conservative
+  and share one rule (`unusedAssets` / `looseAssetKey`, plus the server's "mentioned by an unreadable graph
+  file"). When a feature deletes user files, write that rule once and test every caller against it.
+* **M3: `defaultPrevented` is not "handled".** dockview cancels file drags over its panels without taking
+  the files, and an already-active editor tab re-renders without an activation event. Browser-level
+  signals shared with a library need an explicit claim (`claimFileDrop`, `onEditorOpened`), and the only
+  way to see such bugs is the real browser with real input — the attachments journey found two more that
+  unit tests could not (focus lost after the sketch pad, Problems contradicting Clean up).
 * **Real input finds real bugs.** The journey specs with the real mouse and keyboard (native HTML5 drag,
   handle drags at laptop size) found four canvas bugs the store-driven tests could not see. Drive at least
   one end-to-end path per feature with real input.

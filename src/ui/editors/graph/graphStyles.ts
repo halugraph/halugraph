@@ -8,6 +8,9 @@ import { monoFont } from '../../theme';
 
 const mix = (color: string, pct: number, other = 'transparent') => `color-mix(in srgb, ${color} ${pct}%, ${other})`;
 
+/** Tallest a node's attachment thumbnail gets (px). */
+export const THUMB_MAX_HEIGHT = 140;
+
 /** sx styles of the canvas root for a theme (memoize per theme). */
 export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
   const dark = theme.palette.mode === 'dark';
@@ -283,6 +286,116 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
     '& .vg-badge--warning': { color: dark ? '#1f1f1f' : '#fff', background: theme.palette.warning.main },
     '& .vg-badge--info': { color: '#fff', background: theme.palette.info.main },
 
+    // ---- attachments (M3, spec §12 Canvas) ----------------------------------------
+    // calm on purpose: a muted paperclip, a framed thumbnail, slim audio pills in the node colour
+    '& .vg-attach': {
+      flex: 'none',
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: '1px',
+      height: 18,
+      padding: '0 5px 0 3px',
+      border: 0,
+      borderRadius: '9px',
+      background: 'transparent',
+      color: 'var(--vg-node-muted)',
+      font: 'inherit',
+      fontSize: 11,
+      fontWeight: 600,
+      fontVariantNumeric: 'tabular-nums',
+      cursor: 'pointer',
+      '& svg': { fontSize: 13, transform: 'rotate(45deg)' },
+      '&:hover': { color: 'var(--vg-node-text)', background: mix(muted, 16) },
+      '&:focus-visible': { outline: `2px solid ${primary}`, outlineOffset: 1 },
+    },
+    '& .vg-node__attachments': { display: 'flex', flexDirection: 'column', gap: '4px', padding: '0 8px 8px' },
+    // width 0 + min-width 100%: fills the node without adding to its intrinsic width (a big image never
+    // widens the node); the image keeps its own ratio inside (no letterbox bars), its size is known before
+    // it loads (width / height attributes), so loading never resizes the node
+    '& .vg-thumb': {
+      position: 'relative',
+      width: 0,
+      minWidth: '100%',
+      display: 'flex',
+      justifyContent: 'center',
+      cursor: 'zoom-in',
+      '& img': {
+        display: 'block',
+        width: 'auto',
+        height: 'auto',
+        maxWidth: '100%',
+        maxHeight: THUMB_MAX_HEIGHT,
+        borderRadius: '4px',
+        outline: '1px solid var(--vg-node-divider)',
+        outlineOffset: -1,
+        background: dark ? '#1c1c1c' : '#f5f5f5',
+      },
+    },
+    '& .vg-thumb--broken, & .vg-sticky-image--broken': { cursor: 'default', height: 30, minHeight: 30, borderRadius: '4px', boxShadow: 'inset 0 0 0 1px var(--vg-node-divider)' },
+    '& .vg-thumb__missing, & .vg-sticky-image__missing': {
+      position: 'absolute',
+      inset: 0,
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: '5px',
+      fontSize: 11,
+      color: 'var(--vg-node-muted)',
+      padding: '0 6px',
+      whiteSpace: 'nowrap',
+      overflow: 'hidden',
+    },
+    '& .vg-audio': {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '6px',
+      width: '100%',
+      height: 24,
+      boxSizing: 'border-box',
+      padding: '0 8px 0 3px',
+      border: '1px solid var(--vg-node-divider)',
+      borderRadius: '12px',
+      background: 'transparent',
+      color: 'var(--vg-node-text)',
+      font: 'inherit',
+      fontSize: 11.5,
+      textAlign: 'left',
+      cursor: 'pointer',
+      transition: 'background-color .12s ease, border-color .12s ease',
+      '&:hover': { borderColor: mix('var(--c)', 55), background: mix('var(--c)', 7) },
+      '&:focus-visible': { outline: `2px solid ${primary}`, outlineOffset: 1 },
+    },
+    '& .vg-audio--playing': { borderColor: 'var(--c)', background: mix('var(--c)', dark ? 14 : 10) },
+    // a missing file (spec §12): nothing to play — a dashed, muted row; a click opens the viewer (Replace file…)
+    '& .vg-audio--missing': { borderStyle: 'dashed', color: 'var(--vg-node-muted)', '&:hover': { borderColor: 'var(--vg-node-muted)', background: 'transparent' } },
+    '& .vg-audio--missing .vg-audio__button': { background: 'transparent', color: 'var(--vg-node-muted)', '& svg': { fontSize: 14 } },
+    '& .vg-audio__button': { flex: 'none', width: 18, height: 18, borderRadius: '50%', display: 'grid', placeItems: 'center', background: 'var(--c)', color: 'var(--on-c)', '& svg': { fontSize: 15 } },
+    '& .vg-audio__name': { flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+    '& .vg-audio__time': { flex: 'none', fontFamily: monoFont, fontSize: 10.5, color: 'var(--vg-node-muted)' },
+    '& .vg-audio__eq': {
+      flex: 'none',
+      display: 'inline-flex',
+      alignItems: 'flex-end',
+      gap: '1.5px',
+      height: 10,
+      '& i': { width: 2, height: '100%', borderRadius: 1, background: 'var(--c)', transformOrigin: 'bottom', animation: 'vg-eq .9s ease-in-out infinite' },
+      '& i:nth-of-type(2)': { animationDelay: '-.3s' },
+      '& i:nth-of-type(3)': { animationDelay: '-.6s' },
+    },
+    '@keyframes vg-eq': { '0%, 100%': { transform: 'scaleY(.3)' }, '50%': { transform: 'scaleY(1)' } },
+    '& .vg-audio-more': { fontSize: 10.5, color: 'var(--vg-node-muted)', paddingLeft: '4px' },
+    // a node under a drag of OS files: dropping attaches them
+    '& .vg-file-drop': { outline: `2px dashed ${primary}`, outlineOffset: 3 },
+    '& .vg-file-drop.vg-node, & .vg-file-drop.vg-io': { boxShadow: `0 0 0 4px ${alpha(primary, 0.18)}, ${shadow}` },
+    '& .vg-drop-hint.vg-drop-hint--attach': { inset: 'auto', top: 10, left: '50%', transform: 'translateX(-50%)', border: 0, background: 'transparent', padding: 0, whiteSpace: 'nowrap' },
+    '& .vg-drop-hint--attach > span': {
+      padding: '3px 10px',
+      borderRadius: '12px',
+      background: vg.widget,
+      border: `1px solid ${vg.widgetBorder}`,
+      boxShadow: dark ? '0 2px 8px rgba(0,0,0,.4)' : '0 2px 8px rgba(0,0,0,.1)',
+    },
+
     // ---- subgraph ------------------------------------------------------------
     '& .vg-subgraph': { display: 'flex', alignItems: 'center', gap: '6px', padding: '4px 6px 4px 10px', borderBottom: '1px solid var(--vg-node-divider)' },
     '& .vg-subgraph__arrow': { color: 'var(--c)', fontWeight: 700 },
@@ -364,6 +477,8 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       boxShadow: dark ? '0 2px 10px rgba(0,0,0,.35)' : '0 2px 10px rgba(120,100,0,.12)',
       color: dark ? '#e9e4c4' : '#3d3a22',
       fontSize: 12.5,
+      display: 'flex',
+      flexDirection: 'column',
     },
     '& .vg-comment::after': {
       content: '""',
@@ -376,10 +491,26 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       borderTopLeftRadius: '4px',
     },
     '& .vg-comment--selected': { borderColor: primary, boxShadow: `0 0 0 1.5px ${primary}` },
-    '& .vg-comment__text': { height: '100%', overflow: 'hidden', '& .vg-markdown code': { background: alpha(dark ? '#fff' : '#000', 0.08) } },
+    '& .vg-comment__text': { flex: '1 1 auto', minHeight: 0, overflow: 'hidden', '& .vg-markdown code': { background: alpha(dark ? '#fff' : '#000', 0.08) } },
     '& .vg-comment__text--empty': { fontStyle: 'italic', opacity: 0.6 },
-    '& .vg-comment__badge': { position: 'absolute', top: 6, right: 6 },
-    '& .vg-comment__editor': { width: '100%', height: '100%', margin: 0, minHeight: 0 },
+    '& .vg-comment__badge': { position: 'absolute', top: 6, right: 6, zIndex: 1, display: 'flex', alignItems: 'center', gap: '4px' },
+    '& .vg-comment__editor': { width: '100%', flex: '1 1 auto', height: 'auto', margin: 0, minHeight: 0 },
+    // *(M3)* a sticky with a screenshot: the image fills the note, the text is its caption
+    '& .vg-comment--image': { padding: '6px', gap: '5px' },
+    '& .vg-comment--image .vg-comment__caption': { flex: '0 1 auto', maxHeight: '38%', padding: '0 4px 2px', fontSize: 12 },
+    '& .vg-comment--image .vg-comment__editor': { flex: '0 0 64px' },
+    '& .vg-comment--image .vg-comment__badge .vg-attach': { background: mix(noteBg, 88), boxShadow: `0 0 0 1px ${mix(noteBorder, 70)}` },
+    '& .vg-sticky-image': {
+      position: 'relative',
+      flex: '1 1 auto',
+      minHeight: 32,
+      borderRadius: '4px',
+      overflow: 'hidden',
+      cursor: 'zoom-in',
+      '& img': { position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', display: 'block' },
+    },
+    '& .vg-comment__audio': { flex: 'none', display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' },
+    '& .vg-comment__audio .vg-audio': { borderColor: mix(noteBorder, 80), '--c': dark ? '#c9b458' : '#a08a1c', '--on-c': dark ? '#1f1f1f' : '#fff' },
     '& .vg-resize-line': { borderColor: `${primary} !important` },
     '& .vg-resize-handle': { width: '8px !important', height: '8px !important', borderRadius: '2px', background: `${primary} !important`, border: `1px solid ${nodeBg} !important` },
 
@@ -430,6 +561,7 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       '& .vg-pulse': { animation: 'none', outline: `3px solid ${primary}` },
       '& .vg-port--fresh .react-flow__handle.vg-handle': { animation: 'none', boxShadow: `0 0 0 3px ${alpha(primary, 0.5)}` },
       '& .react-flow__handle.vg-handle': { transition: 'none' },
+      '& .vg-audio__eq i': { animation: 'none', transform: 'scaleY(.7)' },
     },
   };
 }

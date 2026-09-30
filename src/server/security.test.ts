@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
-import { BODY_LIMIT_BYTES, checkRequest, checkUpgrade, isAllowedHost, isAllowedOrigin, isUnixSocketRequest, jsonBody, securityGuard, type SecurityOptions } from './security';
+import { BODY_LIMIT_BYTES, checkRequest, checkUpgrade, isAllowedHost, isAllowedOrigin, isAssetUpload, isUnixSocketRequest, jsonBody, securityGuard, uploadContentTypeProblem, type SecurityOptions } from './security';
 
 function opts(extra: Partial<SecurityOptions> = {}): SecurityOptions {
   return { host: '127.0.0.1', port: () => 4747, ...extra };
@@ -16,6 +16,12 @@ function makeApp(o: SecurityOptions) {
   app.use(jsonBody());
   app.all('/echo', (req, res) => {
     res.json({ body: req.body ?? null });
+  });
+  // stands in for the asset upload route: reports what reached it (the raw body stays unread by jsonBody)
+  app.put('/api/assets', async (req, res) => {
+    const parts: Buffer[] = [];
+    for await (const c of req) parts.push(c as Buffer);
+    res.json({ parsed: req.body !== undefined, bytes: Buffer.concat(parts).length });
   });
   app.use((err: { status?: number; type?: string; message: string }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     res.status(err.status ?? 500).json({ error: err.message, type: err.type });
@@ -314,5 +320,59 @@ describe('checkUpgrade (WebSocket)', () => {
   it('refuses foreign origins and hosts', () => {
     expect(checkUpgrade(req({ host: '127.0.0.1:4747', origin: 'https://evil.example' }), o)?.status).toBe(403);
     expect(checkUpgrade(req({ host: 'evil.example:4747' }), o)?.status).toBe(403);
+  });
+});
+
+
+describe('the attachment upload exception (PUT /api/assets, spec §12)', () => {
+  it('isAssetUpload matches PUT /api/assets the way the router does', () => {
+    for (const p of ['/api/assets', '/api/assets/', '/API/Assets', '/api/assets//']) expect(isAssetUpload({ method: 'PUT', path: p }), p).toBe(true);
+    expect(isAssetUpload({ method: 'PUT', url: '/api/assets?name=x.png' })).toBe(true);
+    for (const [m, p] of [['POST', '/api/assets'], ['PUT', '/api/assets/x'], ['PUT', '/api/assetsx'], ['PUT', '/api/graph'], ['PUT', '/assets'], ['DELETE', '/api/assets']])
+      expect(isAssetUpload({ method: m, path: p }), `${m} ${p}`).toBe(false);
+  });
+
+  it('uploadContentTypeProblem refuses CORS-safelisted, missing and malformed types only', () => {
+    for (const ok of ['application/octet-stream', 'image/png', 'audio/webm;codecs=opus', 'application/json', 'text/csv; charset=utf-8', 'model/gltf-binary', 'Image/SVG+XML']) expect(uploadContentTypeProblem(ok), ok).toBeNull();
+    for (const bad of [undefined, '', ' ', 'text/plain', 'TEXT/PLAIN; charset=utf-8', 'multipart/form-data; boundary=x', 'application/x-www-form-urlencoded', 'garbage', '*/*', 'image/*', 'a/b/c'])
+      expect(uploadContentTypeProblem(bad), String(bad)).not.toBeNull();
+  });
+
+  describe('over TCP', () => {
+    let server: http.Server;
+    let port = 0;
+    beforeAll(async () => {
+      server = http.createServer(makeApp({ host: '127.0.0.1', port: () => port }));
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+      port = (server.address() as { port: number }).port;
+    });
+    afterAll(() => new Promise<void>((r) => server.close(() => r())));
+
+    it('raw bytes pass the guard and are NOT parsed as JSON (even as application/json, even > 10 MB)', async () => {
+      const oct = await request(server).put('/api/assets?name=x').set('content-type', 'application/octet-stream').send(Buffer.alloc(100, 1));
+      expect(oct.body).toEqual({ parsed: false, bytes: 100 });
+      const json = await request(server).put('/api/assets?name=x').set('content-type', 'application/json').send(' '.repeat(BODY_LIMIT_BYTES + 10)); // a string is sent verbatim
+      expect(json.status).toBe(200);
+      expect(json.body).toEqual({ parsed: false, bytes: BODY_LIMIT_BYTES + 10 });
+    });
+
+    it('safelisted / missing types → 415 with an upload hint', async () => {
+      for (const type of ['text/plain', 'multipart/form-data; boundary=x', 'application/x-www-form-urlencoded']) {
+        const res = await request(server).put('/api/assets').set('content-type', type).send('x');
+        expect(res.status, type).toBe(415);
+        expect(res.body.hint, type).toMatch(/application\/octet-stream/);
+      }
+      expect((await request(server).put('/api/assets')).status).toBe(415);
+    });
+
+    it('the Origin check still applies to uploads', async () => {
+      const res = await request(server).put('/api/assets').set('origin', 'https://evil.example').set('content-type', 'application/octet-stream').send('x');
+      expect(res.status).toBe(403);
+    });
+
+    it('other routes are unaffected: raw bytes → 415', async () => {
+      expect((await request(server).put('/echo').set('content-type', 'application/octet-stream').send('x')).status).toBe(415);
+      expect((await request(server).post('/api/assets').set('content-type', 'application/octet-stream').send('x')).status).toBe(415);
+    });
   });
 });

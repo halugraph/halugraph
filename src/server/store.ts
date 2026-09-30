@@ -25,21 +25,32 @@
  * concurrent creations of `dup` and `Dup` cannot both pass the check.
  *
  * `.vg` in a save is merged into the existing file: only the fields given change.
+ *
+ * Attachments (M3, spec §12): `assets` (AssetIndex) owns `assets/`. The context (`loadContext`) and
+ * `loadAll` carry the asset listing, so the validator checks attachments (missing-attachment,
+ * unused-asset). A save commits the assets the saved graphs reference together with them; uploads no
+ * graph on disk references stay untracked (`Git.commitAll({ leaveUntracked })`) — a graph that references
+ * a missing file is still saved (the validator's error shows). `cleanupAssets` deletes unreferenced files
+ * under the save lock (so a concurrent save cannot gain a reference to a file being deleted) and commits
+ * exactly the tracked removals.
  */
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { AllResponse, EntryInfo, GraphResponse, NodeResponse, SaveRequest, SaveResponse } from '../shared/api';
+import type { AllResponse, AssetCleanupResponse, AssetListResponse, EntryInfo, GraphResponse, NodeResponse, SaveRequest, SaveResponse } from '../shared/api';
+import { isAssetPath, looseAssetKey, referencedAssets, unusedAssets } from '../shared/attachments';
 import { defaultCategory, entityNameFromRelPath, isValidEntityName } from '../shared/names';
 import { SUBGRAPH_TYPE, type Diagnostic, type FileChange, type GraphDoc, type NodeTypeDef, type ProjectContext, type VgFile } from '../shared/types';
 import { compareStrings, getOwn } from '../shared/util';
 import { validateProject } from '../shared/validate';
 import { VIBEGRAPH_VERSION } from '../shared/version';
 import { parseGraphYaml, parseNodeTypeYaml, parseVgYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeVgYaml, type ParseResult } from '../shared/yaml';
+import { AssetIndex } from './assets';
 import { Mutex, atomicWrite, readTextIfExists, sha1, walkFiles } from './fsutil';
 import type { Git } from './git';
 import {
+  GRAPHS_DIR,
   StoreError,
   VG_FILE,
   assertEntityName,
@@ -216,10 +227,13 @@ export class ProjectStore extends EventEmitter {
    * where git ignores case (core.ignorecase on macOS / Windows).
    */
   private readonly removedSinceCommit = new Set<string>();
+  /** The project's `assets/` folder (attached files, spec §12). */
+  readonly assets: AssetIndex;
 
   constructor(root: string, opts: StoreOptions = {}) {
     super();
     this.root = path.resolve(root);
+    this.assets = new AssetIndex(this.root);
     this.clock = opts.clock ?? Date.now;
     this.echoWindowMs = opts.echoWindowMs ?? ECHO_WINDOW_MS;
   }
@@ -399,8 +413,8 @@ export class ProjectStore extends EventEmitter {
    * server diagnostics (ignored files, missing .vg). Never throws on content problems.
    */
   async loadContext(): Promise<{ ctx: ProjectContext; diagnostics: Diagnostic[] }> {
-    const [vg, graphs, nodes] = await Promise.all([this.loadVgTolerant(), this.loadKind('graph'), this.loadKind('node')]);
-    const ctx: ProjectContext = { graphs: {}, nodeTypes: {} };
+    const [vg, graphs, nodes, assets] = await Promise.all([this.loadVgTolerant(), this.loadKind('graph'), this.loadKind('node'), this.assets.record()]);
+    const ctx: ProjectContext = { graphs: {}, nodeTypes: {}, assets };
     for (const g of graphs.loaded) ctx.graphs[g.name] = g.value as GraphDoc;
     for (const n of nodes.loaded) ctx.nodeTypes[n.name] = n.value as NodeTypeDef;
     if (vg.exists) ctx.main = vg.vg.main;
@@ -416,8 +430,8 @@ export class ProjectStore extends EventEmitter {
 
   /** GET /api/all: `.vg` (defaults when missing) + every graph and node type with text and yaml diagnostics. */
   async loadAll(): Promise<AllResponse> {
-    const [vg, graphs, nodes] = await Promise.all([this.loadVgTolerant(), this.loadKind('graph'), this.loadKind('node')]);
-    const all: AllResponse = { vg: vg.vg, graphs: {}, nodes: {} };
+    const [vg, graphs, nodes, assets] = await Promise.all([this.loadVgTolerant(), this.loadKind('graph'), this.loadKind('node'), this.assets.list()]);
+    const all: AllResponse = { vg: vg.vg, assets, graphs: {}, nodes: {} };
     for (const g of graphs.loaded) all.graphs[g.name] = { file: g.file, text: g.text, graph: g.value as GraphDoc, diagnostics: g.diagnostics };
     for (const n of nodes.loaded) all.nodes[n.name] = { file: n.file, text: n.text, nodeType: n.value as NodeTypeDef, diagnostics: n.diagnostics };
     return all;
@@ -481,7 +495,12 @@ export class ProjectStore extends EventEmitter {
       let commit: string | null;
       try {
         const removed = [...this.removedSinceCommit];
-        commit = await git.commitAll(message, { removed });
+        // no upload lands in assets/ between listing the unreferenced files and `git add -A` (it would be
+        // committed although no graph references it): placements wait for the commit
+        commit = await this.assets.pausePlacements(async () => {
+          const leaveUntracked = (await this.assetReferences()).unreferenced;
+          return git.commitAll(message, { removed, leaveUntracked });
+        });
         for (const file of removed) this.removedSinceCommit.delete(file);
       } catch (err) {
         const hint = (await git.isIgnored())
@@ -493,6 +512,108 @@ export class ProjectStore extends EventEmitter {
       this.emit('saved', response, changes);
       return response;
     });
+  }
+
+  /** GET /api/assets: every file in `assets/` and where the graphs on disk reference it. */
+  async assetList(): Promise<AssetListResponse> {
+    const { assets, refs } = await this.assetReferences();
+    return { assets: assets.map((a) => ({ ...a, referencedBy: refs.get(a.file) ?? [] })) };
+  }
+
+  /**
+   * POST /api/assets/cleanup: delete unreferenced files from `assets/` — `files` (project-relative
+   * `assets/…` paths) or, when omitted, every file no graph on disk references. A listed file that a graph
+   * references → 409 (hint: where), an unknown one → 404, a malformed one → 400; nothing is deleted then.
+   * The removal of files git tracks is committed on its own (`Git.commitPaths`, message `Clean up unused
+   * attachments: <names>`) and emits `'saved'`; untracked ones need no commit. Runs under the save lock.
+   */
+  cleanupAssets(files: string[] | undefined, git: Git): Promise<AssetCleanupResponse> {
+    return this.saveLock.run(async () => {
+      const hint = 'Pass {"files": ["assets/<hash>-<name>", …]} or {} for every unused file (list them with GET /api/assets).';
+      if (files !== undefined && (!Array.isArray(files) || files.some((f) => typeof f !== 'string'))) throw new StoreError(400, '"files" must be a list of asset paths', hint);
+      for (const f of files ?? []) if (!isAssetPath(f)) throw new StoreError(400, `${JSON.stringify(f)} is not an attachment file`, hint);
+      const { assets, refs, mentioned, unreferenced } = await this.assetReferences();
+      const known = new Set(assets.map((a) => a.file));
+      const targets = files === undefined ? unreferenced : [...new Set(files)];
+      for (const f of targets) {
+        if (!known.has(f)) throw new StoreError(404, `${f} does not exist`, 'List the files with GET /api/assets — it may have been removed already.');
+        const where = refs.get(f);
+        if (where?.length) {
+          const uses = where.slice(0, 5).map((r) => `graph "${r.graph}", node "${r.node}" (attachment "${r.name}")`);
+          throw new StoreError(409, `${f} is still used`, `It is attached in ${uses.join('; ')}${where.length > 5 ? ` and ${where.length - 5} more` : ''}. Remove those attachments and save first, or leave the file out.`);
+        }
+        const files = mentioned.get(f);
+        if (files?.length) {
+          throw new StoreError(
+            409,
+            `${f} may still be used`,
+            `${listNames(files)} ${files.length > 1 ? 'mention' : 'mentions'} it, but ${files.length > 1 ? 'these graph files cannot be read' : 'that graph file cannot be read'} (YAML errors, or an ignored file name) — fix ${files.length > 1 ? 'them' : 'it'} first (see the Problems panel), or leave the file out.`,
+          );
+        }
+      }
+      if (!targets.length) return { removed: [], commit: null };
+      const tracked = await git.tracked(targets);
+      const removed = await this.assets.remove(targets);
+      const committed = removed.filter((f) => tracked.has(f));
+      let commit: string | null = null;
+      if (committed.length) {
+        const message = `Clean up unused attachments: ${listNames(committed.map((f) => path.posix.basename(f).replace(/^[0-9a-f]{16}-/, '')))}`;
+        try {
+          commit = await git.commitPaths(message, committed);
+        } catch (err) {
+          throw new StoreError(500, `the files were removed, but the git commit failed: ${(err as Error).message}`, 'Check the project with "git status" in a terminal; the next save commits the removal.');
+        }
+        if (commit) this.emit('saved', { commit, message, written: [], deleted: removed } satisfies SaveResponse, [] satisfies FileChange[]);
+      }
+      return { removed, commit };
+    });
+  }
+
+  /**
+   * The asset listing, where graphs on disk reference each file, and the unreferenced files (sorted).
+   * "Used" errs on the side of keeping a file (spec §12; AGENTS.md rule 30): a reference in another
+   * Unicode form or case counts (`refs` is keyed by the listed file, matched with `looseAssetKey`;
+   * `unreferenced` comes from the shared `unusedAssets`), because a normalization- / case-insensitive
+   * file system (macOS, Windows) opens the file through it. `mentioned`: files named (by their `<hash16>-` prefix) in graph files whose attachments cannot be
+   * read reliably — YAML errors, or ignored files (invalid name, duplicate `.yaml`) — by file. They are
+   * never counted as unreferenced: cleaning up (or leaving untracked) an upload such a graph attaches
+   * would lose it once the YAML is fixed.
+   */
+  private async assetReferences(): Promise<{
+    assets: Awaited<ReturnType<AssetIndex['list']>>;
+    refs: ReturnType<typeof referencedAssets>;
+    mentioned: Map<string, string[]>;
+    unreferenced: string[];
+  }> {
+    const [assets, graphs, files] = await Promise.all([this.assets.list(), this.loadKind('graph'), walkFiles(path.join(this.root, GRAPHS_DIR)).catch(() => [] as string[])]);
+    const docs: Record<string, GraphDoc> = {};
+    for (const g of graphs.loaded) docs[g.name] = g.value as GraphDoc;
+    const byKey = new Map<string, { graph: string; node: string; name: string }[]>();
+    for (const [file, where] of referencedAssets(docs)) {
+      const key = looseAssetKey(file);
+      byKey.set(key, [...(byKey.get(key) ?? []), ...where]);
+    }
+    const refs: ReturnType<typeof referencedAssets> = new Map();
+    for (const a of assets) {
+      const where = byKey.get(looseAssetKey(a.file));
+      if (where) refs.set(a.file, where);
+    }
+    const clean = new Set(graphs.loaded.filter((g) => !g.diagnostics.some((d) => d.severity === 'error')).map((g) => g.file));
+    const texts = new Map(graphs.loaded.filter((g) => !clean.has(g.file)).map((g) => [g.file, g.text] as const));
+    for (const rel of files) {
+      const file = `${GRAPHS_DIR}/${rel}`;
+      if (entityNameFromRelPath(rel) === null || clean.has(file) || texts.has(file)) continue;
+      const text = await readTextIfExists(path.join(this.root, file)).catch(() => null);
+      if (text !== null) texts.set(file, text);
+    }
+    const mentioned = new Map<string, string[]>();
+    for (const a of assets) {
+      const prefix = path.posix.basename(a.file).slice(0, 17); // "<hash16>-"
+      const where = [...texts].filter(([, text]) => text.includes(prefix)).map(([file]) => file);
+      if (where.length) mentioned.set(a.file, where.sort(compareStrings));
+    }
+    const unused = unusedAssets(docs, Object.fromEntries(assets.map((a) => [a.file, a])));
+    return { assets, refs, mentioned, unreferenced: unused.filter((f) => !refs.has(f) && !mentioned.has(f)) };
   }
 
   /** The StoreError for a graph that does not exist, with the existing graphs as hint. */

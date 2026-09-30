@@ -236,3 +236,49 @@ describe('isClipboardData', () => {
     expect(isClipboardData([])).toBe(false);
   });
 });
+
+describe('copy / paste carries attachments (by reference: the same asset files)', () => {
+  const ATT = [
+    { file: 'assets/3f9a2c1be07d44aa-layout.sketch.png', name: 'layout', role: 'reference' as const, mime: 'image/png', description: 'two knobs', extra: { strokes: 3 } },
+    { file: 'assets/0000000000000000-beat.wav', name: 'beat', role: 'embed' as const },
+  ];
+  const withAtt = () => {
+    const g = clone(fixture());
+    g.nodes[0].attachments = clone(ATT);
+    return deepFreeze(g);
+  };
+
+  it('copyNodes includes the attachments as fresh data', () => {
+    const g = withAtt();
+    const clip = copyNodes(g, ['slider1']);
+    expect(clip.nodes[0].attachments).toEqual(ATT);
+    expect(clip.nodes[0].attachments).not.toBe(g.nodes[0].attachments);
+    clip.nodes[0].attachments![0].name = 'changed';
+    expect(g.nodes[0].attachments![0].name).toBe('layout');
+  });
+
+  it('pasteNodes (duplicate) keeps them on the new node, pointing at the same files', () => {
+    const g = withAtt();
+    const { graph, ids } = pasteNodes(g, copyNodes(g, ['slider1', 'osc1']), { x: 50, y: 50 });
+    const pasted = graph.nodes.find((n) => n.id === ids[0])!;
+    expect(pasted.attachments).toEqual(ATT);
+    expect(graph.nodes.find((n) => n.id === ids[1])!.attachments).toBeUndefined();
+    expect(graph.nodes[0].attachments).toBe(g.nodes[0].attachments);
+  });
+
+  it('a pasted payload is untrusted: attachments are coerced (junk dropped, names derived, roles normalized)', () => {
+    const clip = { vibegraphClipboard: 1, nodes: [{ id: 'n1', type: 't', attachments: ['assets/3f9a2c1be07d44aa-a.png', { file: 'x', role: 'weird' }, { name: 'no file' }, 7] }] } as unknown as ClipboardData;
+    const { graph, ids } = pasteNodes(fixture(), clip, { x: 0, y: 0 });
+    expect(graph.nodes.find((n) => n.id === ids[0])!.attachments).toEqual([
+      { file: 'assets/3f9a2c1be07d44aa-a.png', name: 'a.png', role: 'reference' },
+      { file: 'x', name: 'x', role: 'reference' },
+      { file: '7', name: '7', role: 'reference' },
+    ]);
+  });
+
+  it('survives the YAML clipboard form (serialize → parse)', () => {
+    const clip = copyNodes(withAtt(), ['slider1']);
+    const text = serializeGraphYaml({ description: '', nodes: clip.nodes });
+    expect(parseGraphYaml(text).value.nodes[0].attachments).toEqual(ATT);
+  });
+});

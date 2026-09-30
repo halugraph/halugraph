@@ -1,6 +1,7 @@
 /**
  * Inspector for one selected node: header, id / label, the action editor (the main thing artists
- * write), type-specific fields (freeform definition, subgraph target, graph port name), the ports
+ * write), its attachments (sketches, screenshots, sounds — Ctrl+V anywhere in here attaches pasted
+ * images / files), type-specific fields (freeform definition, subgraph target, graph port name), the ports
  * editors, the node type summary and "Ask the agent".
  *
  * Local state (drafts, the question for the agent, focus requests) belongs to one node: it is reset
@@ -26,6 +27,7 @@ import {
 import { nodeTypeColor } from '../../editors/graph/colors';
 import { useStore } from '../../state/store';
 import { ActionEditor } from './ActionEditor';
+import { AttachmentsSection, useAttachmentPaste } from './AttachmentsSection';
 import { AskAgent } from './AskAgent';
 import { CommitField, LiveField } from './fields';
 import { focusAfterDelete, focusInput, useFieldFocus } from './focus';
@@ -101,6 +103,7 @@ export function NodeInspector({ graph, nodeId }: { graph: string; nodeId: string
   const labelRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   useFieldFocus('id', () => focusInput(idRef.current, 'select'), node !== undefined);
   useFieldFocus('label', () => focusInput(labelRef.current, 'select'), node !== undefined);
+  const onPaste = useAttachmentPaste(graph, nodeId);
 
   if (!doc || !node) return null;
 
@@ -138,7 +141,7 @@ export function NodeInspector({ graph, nodeId }: { graph: string; nodeId: string
   const color = nodeTypeColor(node.type, def);
 
   return (
-    <Box data-testid="node-inspector" data-node={node.id}>
+    <Box data-testid="node-inspector" data-node={node.id} onPaste={onPaste}>
       <NodeHeader graph={graph} node={node} def={def} problems={problems} onDelete={remove} />
       <Box sx={{ px: 1.5, pb: 0.5 }}>
         <CommitField
@@ -169,6 +172,7 @@ export function NodeInspector({ graph, nodeId }: { graph: string; nodeId: string
         onChange={(text) => update({ action: text }, `action:${node.id}`)}
       />
       <Fragment key={session}>
+        <AttachmentsSection graph={graph} node={node} def={def} />
         {node.type === FREEFORM_TYPE && <FreeformFields graph={graph} node={node} />}
         {node.type === SUBGRAPH_TYPE && <SubgraphFields graph={graph} node={node} />}
         {isGraphPort && <GraphPortField graph={graph} doc={doc} node={node} />}

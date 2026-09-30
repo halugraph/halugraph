@@ -89,6 +89,8 @@ export default function node_slider1(ctx: NodeContext<Outputs>): NodeInstance<In
 | `ctx.onFrame(fn)` | `fn(timeMs, dtSeconds, frame)` every animation frame, stopped on dispose; a throwing callback is reported with the node id and keeps running |
 | `ctx.onDispose(fn)` | cleanup callback |
 | `ctx.error(err)` | report a runtime problem (console + visible banner in the page) |
+| `ctx.attachment(name)` | URL (relative to the app base) of the node's embedded file `name` — see [Attachments](#attachments-embedded-files); throws for an unknown name |
+| `ctx.attachments` | the node's embedded files (`readonly NodeAttachment[]`: `{ name, url, mime, role }`), frozen, in graph order; `[]` when none |
 
 Input handlers receive `(value, info)` with `info: DeliveryInfo = { from, port, slot, event }`: source
 node id and output port, `slot` = index of the wire among the wires into this input (fan-in order, in
@@ -194,7 +196,8 @@ immediately.
 | `Bang` | the type of `BANG` |
 | `DeliveryInfo` | `{ from, port, slot, event }` |
 | `EmitOptions` | `{ replay?: boolean }` |
-| `NodeMeta` | the meta object of `g.add` |
+| `NodeMeta` | the meta object of `g.add` (`type`, `action`, `graph`, `attachments`, anything else) |
+| `NodeAttachment` | one embedded file of a node: `{ name, url, mime, role: 'embed' }` (`ctx.attachments`, `meta.attachments`) |
 | `FrameCallback` | `(timeMs, dtSeconds, frame) => void` |
 | `Listen`, `ListenOptions`, `EventFor<T, K>` | the typed signature of `ctx.listen`, its options, and the event type target `T` delivers for event `K` (read from its `on<K>` property; `Event` for custom events) |
 | `Graph`, `GraphFactory`, `GraphDeps`, `GraphOptions`, `GraphInterface`, `GraphOutputListener` | graphs and graph factories (`({ app }: GraphDeps) => Graph`) |
@@ -206,7 +209,7 @@ immediately.
 `BANG`, `isBang(v)` (a type guard), `toNumber(v, fallback)`, `clamp(v, min, max)`, `lerp(a, b, t)`,
 `mapRange(v, inMin, inMax, outMin, outMax, clamp?)`, `mtof(note)`, `h`, `svg`. `VG_RUNTIME_VERSION`
 is the runtime's version (the API only grows, so node modules reused from older TypeScript compiles
-keep working; 2.0.0 is the first TypeScript version).
+keep working; 2.0.0 is the first TypeScript version, 2.1.0 added `ctx.attachment` / `ctx.attachments`).
 
 Naming in generated code (`process/compile.md` §4.3): node factories are `node_<id>`, graph factories
 `graph_<name>`, with every character outside `A–Z a–z 0–9 _` replaced by `_`. TypeScript conventions
@@ -234,9 +237,74 @@ light/dark switch keeps working.
 
 ---
 
+## Attachments (embedded files)
+
+A node in the graph can carry **attachments** (`attachments` in the resolved graph). Only the ones with
+`role: embed` are shipped with the app — a sample for `media/audio`, the picture for `media/image`, the
+CSV for `data/csv`, a texture for `graphics/shader`. (`reference` attachments — sketches, screenshots,
+example sounds — guide the compiler and are never copied into the app.)
+
+1. The compiler copies each embedded file from the compile snapshot to
+   `app/public/assets/<nodeId>/<file name>` (`process/compile.md` Step 7). Vite copies `public/` as it
+   is, so the build has it at `assets/<nodeId>/<file name>` next to `index.html`.
+2. The node's `g.add` meta lists them — `url` relative, no leading `/`:
+
+```ts
+// src/graphs/examples/sketch-to-app.ts (excerpt) — node chime carries one embedded sound
+import { createGraph, type Graph, type GraphDeps } from '../../vg-runtime.ts';
+import node_chime from '../../nodes/examples/sketch-to-app/chime.ts';
+
+export default function graph_examples_sketch_to_app({ app }: GraphDeps): Graph {
+  const g = createGraph({ app, name: 'examples/sketch-to-app' });
+  g.add('chime', node_chime, {
+    type: 'media/audio',
+    action: 'Plays the attached chime',
+    attachments: [{ name: 'chime', url: 'assets/chime/7d2e3c5b90a1f4e6-chime.wav', mime: 'audio/wav', role: 'embed' }],
+  });
+  return g;
+}
+```
+
+3. The module reads the URL by the attachment's name:
+
+```ts
+// src/nodes/examples/sketch-to-app/chime.ts — plays the node's embedded sound
+import { type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+
+type Inputs = { play: unknown };
+type Outputs = { playing: boolean };
+
+export default function node_chime(ctx: NodeContext<Outputs>): NodeInstance<Inputs> {
+  const audio = new Audio(ctx.attachment('chime'));   // 'assets/chime/7d2e3c5b90a1f4e6-chime.wav'
+  audio.preload = 'auto';
+  ctx.listen(audio, 'play', () => ctx.emit('playing', true));
+  ctx.listen(audio, 'ended', () => ctx.emit('playing', false));
+  ctx.emit('playing', false);
+  return {
+    inputs: {
+      async play() {
+        await ctx.app.requireUserGesture({ text: 'Click to start the sound' });
+        audio.currentTime = 0;
+        await audio.play();
+      },
+    },
+    dispose: () => audio.pause(),
+  };
+}
+```
+
+`ctx.attachment(name)` matches the name ignoring case; an unknown name throws an error that names the
+node and the attachments it has (reported in the page with the node id). A relative URL resolves
+against the page, so it works under `/preview/<id>/` and `/preview/latest/`. Malformed meta entries
+(no name or url, a duplicate name, a `reference` role, an absolute `/…` URL) are reported in the page,
+never thrown. `fetch(ctx.attachment('rows'))` reads a text or JSON file; `img.src = …`, `new Audio(…)`
+and `video.src = …` load media. A Worker or AudioWorklet resolves relative URLs against its own script,
+so pass it `new URL(ctx.attachment('chime'), document.baseURI).href`.
+
 ## Assets
 
 Import files placed under `src/assets/` (`import sampleUrl from './assets/kick.wav'` — typed by
 `vite-env.d.ts`) — Vite bundles and fingerprints them and the URL stays relative. A `public/` folder
-also works (copied as-is to the build root; reference with `new URL('./file.ext', document.baseURI)`),
-but it is not needed for most apps. Never load files from CDNs or absolute `/…` paths.
+also works (copied as-is to the build root; reference with `new URL('./file.ext', document.baseURI)`);
+`public/assets/` is reserved for embedded attachments (above) — the seeded-compile clean-up deletes
+anything else there. Never load files from CDNs or absolute `/…` paths.

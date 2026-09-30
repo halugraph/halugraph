@@ -1,0 +1,96 @@
+description: Attachments — a hand-drawn layout sketch guides the page, a built-in chime plays on every tap
+nodes:
+  - id: about
+    type: comment
+    action: |
+      Sketch to app — nodes can carry files (Inspector → Attachments).
+
+      The App holds a hand-drawn layout sketch as a *reference*: the compiler looks at it and builds the page to match; it is never shipped. The chime holds a sound as an *embed*: it is copied into the app and played on every tap. Select the App and choose "Edit sketch" to change the design, or drop your own sound on the chime.
+    position: { x: 40, y: 40 }
+    size: { width: 560, height: 170 }
+    inputs: []
+    outputs: []
+  - id: bell
+    type: ui/button
+    action: The big round bell button from the sketch — a bell icon instead of text, a soft glow for a moment when tapped
+    position: { x: 40, y: 240 }
+    inputs:
+      - name: label
+        connection: ""
+      - name: enabled
+        connection: ""
+    outputs:
+      - name: element
+        connection: app.content
+      - name: clicked
+        connection: chime.play
+      - name: pressed
+        connection: ""
+  - id: chime
+    type: media/audio
+    action: Plays the attached chime from the start on every tap (a quick second tap restarts it)
+    position: { x: 420, y: 240 }
+    inputs:
+      - name: source
+        connection: ""
+      - name: play
+        connection: bell.clicked
+      - name: loop
+        connection: ""
+      - name: rate
+        connection: ""
+    outputs:
+      - name: signal
+        connection:
+          - dac.left
+          - dac.right
+      - name: playing
+        connection: status.text
+    attachments:
+      - file: assets/4c6c216fde7979a9-chime.wav
+        name: chime
+        role: embed
+        mime: audio/wav
+        description: A soft bell chime, 0.8 seconds, that fades out by itself
+  - id: status
+    type: ui/label
+    action: Small, muted line under the button — “Ringing…” while the chime plays, otherwise “Tap the bell”
+    position: { x: 800, y: 240 }
+    inputs:
+      - name: text
+        connection: chime.playing
+    outputs:
+      - name: element
+        connection: app.content
+  - id: dac
+    type: audio/dac
+    action: Plays the chime on both speakers at a gentle volume
+    position: { x: 800, y: 480 }
+    inputs:
+      - name: left
+        connection: chime.signal
+      - name: right
+        connection: chime.signal
+      - name: volume
+        connection: ""
+    outputs: []
+  - id: app
+    type: output
+    action: "“Tap the bell” — a calm, dark one-screen toy laid out like the attached sketch: the title on top, the big round bell button in the middle, the status line under it. Works on phones."
+    position: { x: 1180, y: 240 }
+    inputs:
+      - name: content
+        connection:
+          - bell.element
+          - status.element
+      - name: title
+        connection: ""
+      - name: style
+        connection: ""
+    outputs: []
+    attachments:
+      - file: assets/73e5787d6f709f9a-tap-the-bell.sketch.png
+        name: layout sketch
+        role: reference
+        mime: image/png
+        description: "The layout: the title “Tap the bell” on top, a big round red button with a bell icon in the middle that glows when it rings, the status line “Ringing…” under it; a dark, calm page"

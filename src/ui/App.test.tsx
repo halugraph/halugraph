@@ -6,7 +6,8 @@ import { __resetCommandsForTests } from './commands/registry';
 import { useStore } from './state/store';
 import { resetUiForTests, useUi } from './state/ui';
 import { getDockApi, resetWorkbenchForTests } from './state/workbench';
-import { makeDialog, makeGraph, makeServerState, makeVg } from './test/fixtures';
+import { makeDialog, makeGraph, makeNode, makeServerState, makeVg } from './test/fixtures';
+import { emitUiEvent } from './state/events';
 import { api } from './api/client';
 import { resetDialogHistoryForTests, useDialogHistory } from './panels/agent/dialogHistory';
 
@@ -96,6 +97,20 @@ describe('bootstrap', () => {
       resetDialogHistoryForTests();
       getDialog.mockRestore();
     }
+  });
+
+  it('mounts the global attachment overlays: the sketch pad opens from an openSketch event anywhere', async () => {
+    const doc = makeGraph([makeNode('player', 'media/audio', { label: 'Player' })]);
+    useStore.setState({
+      ready: true,
+      wsConnected: true,
+      vg: makeVg(),
+      server: makeServerState(),
+      graphs: { main: { name: 'main', doc, base: doc, dirty: false, diagnostics: [], conflict: false, onDisk: true, past: [], future: [], lastEdit: null } },
+    });
+    render(<App />);
+    act(() => emitUiEvent('openSketch', { graph: 'main', nodeId: 'player' }));
+    expect(await screen.findByRole('dialog', { name: 'New sketch' }, { timeout: 5000 })).toBeInTheDocument();
   });
 
   it('warns before unload only with unsaved changes', () => {

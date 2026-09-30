@@ -1180,3 +1180,63 @@ describe('non-finite positions are never stored', () => {
     expect(createNode('t', undefined, { position: { x: 1, y: -Infinity } }).position).toBeUndefined();
   });
 });
+
+// ---------------------------------------------------------------------------
+// attachments (M3, spec §12) are carried by every op
+// ---------------------------------------------------------------------------
+
+describe('attachments survive every graph op', () => {
+  const ATT = [
+    { file: 'assets/3f9a2c1be07d44aa-layout.sketch.png', name: 'layout', role: 'reference' as const, mime: 'image/png', description: 'two knobs' },
+    { file: 'assets/0000000000000000-beat.wav', name: 'beat', role: 'embed' as const, extra: { bpm: 120 } },
+  ];
+
+  function withAttachments(): GraphDoc {
+    const g = clone(fixture());
+    for (const n of g.nodes) n.attachments = clone(ATT).map((a) => ({ ...a, name: `${a.name} of ${n.id}` }));
+    return deepFreeze(g);
+  }
+
+  it('keeps each surviving node\'s attachments (the same array, shared) through structural ops', () => {
+    const g = withAttachments();
+    const e = getEdges(g)[0];
+    const ops: [string, () => GraphDoc][] = [
+      ['addNode', () => addNode(g, mkNode('x', 't'))],
+      ['removeNodes', () => removeNodes(g, ['osc1'])],
+      ['updateNode', () => updateNode(g, 'osc1', { action: 'x' })],
+      ['moveNodes', () => moveNodes(g, { osc1: { x: 9, y: 9 } })],
+      ['connect', () => connect(g, { node: 'osc1', index: 0 }, { node: 'out1', index: 1 })],
+      ['disconnect', () => disconnect(g, { node: 'osc1', index: 0 }, { node: 'dac1', index: 0 })],
+      ['removeEdges', () => removeEdges(g, [e.id])],
+      ['disconnectPort', () => disconnectPort(g, { node: 'osc1', side: 'output', index: 0 })],
+      ['moveConnections', () => moveConnections(g, { node: 'osc1', side: 'output', index: 0 }, { node: 'slider1', side: 'output', index: 0 })],
+      ['reconnectEdge', () => reconnectEdge(g, e, { node: 'out1', side: 'input', index: 1 })],
+      ['addPort', () => addPort(g, 'osc1', 'input', 'x', 0)],
+      ['removePort', () => removePort(g, 'osc1', 'input', 0)],
+      ['renamePort', () => renamePort(g, 'osc1', 'input', 0, 'f')],
+      ['movePort', () => movePort(g, 'osc1', 'input', 0, 1)],
+      ['syncSubgraphPorts', () => syncSubgraphPorts(g, 'osc1', { inputs: [], outputs: [] })],
+      ['renameTypeReferences', () => renameTypeReferences(g, 'output', 'app')],
+    ];
+    for (const [name, op] of ops) {
+      const next = op();
+      expect(next, name).not.toBe(g);
+      for (const n of next.nodes) {
+        const before = g.nodes.find((m) => m.id === n.id);
+        if (before) expect(n.attachments, `${name}: ${n.id}`).toBe(before.attachments);
+      }
+    }
+  });
+
+  it('renameNode keeps the attachments on the renamed node', () => {
+    const g = withAttachments();
+    const next = renameNode(g, 'osc1', 'osc9');
+    expect(findNode(next, 'osc9')!.attachments).toBe(findNode(g, 'osc1')!.attachments);
+  });
+
+  it('updateNode can replace or remove the list (undefined removes the field)', () => {
+    const g = withAttachments();
+    expect('attachments' in findNode(updateNode(g, 'osc1', { attachments: undefined }), 'osc1')!).toBe(false);
+    expect(findNode(updateNode(g, 'osc1', { attachments: [ATT[0]] }), 'osc1')!.attachments).toEqual([ATT[0]]);
+  });
+});

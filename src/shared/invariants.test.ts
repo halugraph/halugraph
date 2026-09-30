@@ -36,7 +36,8 @@ import {
   updateNode,
 } from './graph';
 import { addDescribedPort, addWiredPort, editPort, generatedPortSpec, setPortDescription, type NewPortWire } from './customPorts';
-import type { GraphDoc, GraphInterface, NodeTypeDef, PortRef, Side } from './types';
+import { addAttachments, moveAttachment, removeAttachment, updateAttachment } from './attachments';
+import type { Attachment, GraphDoc, GraphInterface, NodeTypeDef, PortRef, Side } from './types';
 import { parseGraphYaml, serializeGraphYaml } from './yaml';
 import { deepEqual } from './util';
 import { validateGraph } from './validate';
@@ -58,6 +59,34 @@ const PORT_NAMES = ['', '', 'a', 'b', 'value', 'x.y', '#abc', '#1', ' padded ', 
 const ID_POOL = ['a', 'b', 'osc9', 'renamed', 'n_1', 'z-z', '1bad', '', 'has.dot', 'ghost', 'zz_ghost', '__proto__'];
 const TEXTS = ['', 'do it', 'multi\nline\n', 'yes', '#x', ' lead', '日本 🎉'];
 const DANGLING = ['ghost.a', 'ghost.#1', 'zz_ghost.value', 'ghost.in', 'ghost.out'];
+/** Attachment names (case variants, padding, unicode, an unknown one) and files for the attachment ops. */
+const ATT_NAMES = ['layout', 'Layout', ' beat ', 'beat.wav', 'Beat.WAV', '日本', '', 'nope', '__proto__', 'caf\u00e9', 'CAFE\u0301', 'two\nlines', 'tab\there', '\u2028'];
+const ATT_FILES = ['assets/3f9a2c1be07d44aa-layout.sketch.png', 'assets/0000000000000000-beat.wav', 'not/an/asset.png'];
+
+function randomAttachment(rng: Rng): Attachment {
+  const a: Attachment = { file: rng.pick(ATT_FILES), name: rng.pick(ATT_NAMES), role: rng.pick(['reference', 'embed'] as const) };
+  if (rng.chance(0.5)) a.mime = rng.pick(['image/png', 'audio/wav']);
+  if (rng.chance(0.3)) a.description = rng.pick(TEXTS);
+  return a;
+}
+
+/** A node id to edit attachments on: usually one that has some, sometimes any / an unknown one. */
+function attachmentTarget(rng: Rng, g: GraphDoc): string {
+  const holders = g.nodes.filter((n) => n.attachments?.length);
+  if (holders.length && rng.chance(0.8)) return rng.pick(holders).id;
+  return rng.pick([...g.nodes.map((n) => n.id), 'nope']);
+}
+
+/** An attachment name on `id` (any case), or a random one. */
+function attachmentName(rng: Rng, g: GraphDoc, id: string): string {
+  const names = g.nodes.find((n) => n.id === id)?.attachments?.map((a) => a.name) ?? [];
+  if (names.length && rng.chance(0.8)) {
+    const name = rng.pick(names);
+    return rng.chance(0.2) ? name.toUpperCase() : name;
+  }
+  return rng.pick(ATT_NAMES);
+}
+
 /** Port parts of dangling links seeded against EXISTING nodes (ports with these names / indices may appear later). */
 const FUTURE_PORTS = ['b', 'value', 'x.y', '#abc', 'ü', '#3', '#5', 'a'];
 
@@ -280,6 +309,25 @@ function randomOp(rng: Rng, extracted: { child: GraphDoc; maxDangling: number }[
       },
     },
     { name: 'renameGraphReferences', run: (x) => renameGraphReferences(x, 'lib/voice', rng.pick(['lib/voice2', 'lib/voice'])) },
+    // attachments (spec §12)
+    {
+      name: 'addAttachments',
+      run: (x) => addAttachments(x, rng.pick([...x.nodes.map((n) => n.id), 'nope']), Array.from({ length: rng.int(3) }, () => randomAttachment(rng))),
+    },
+    {
+      name: 'updateAttachment',
+      run: (x) => {
+        const id = attachmentTarget(rng, x);
+        const patch: Partial<Attachment> = {};
+        if (rng.chance(0.4)) patch.name = rng.pick(ATT_NAMES);
+        if (rng.chance(0.4)) patch.role = rng.pick(['reference', 'embed'] as const);
+        if (rng.chance(0.3)) patch.description = rng.pick([...TEXTS, undefined as unknown as string]);
+        if (rng.chance(0.2)) patch.file = rng.pick(ATT_FILES);
+        return updateAttachment(x, id, attachmentName(rng, x, id), patch);
+      },
+    },
+    { name: 'removeAttachment', run: (x) => { const id = attachmentTarget(rng, x); return removeAttachment(x, id, attachmentName(rng, x, id)); } },
+    { name: 'moveAttachment', run: (x) => { const id = attachmentTarget(rng, x); return moveAttachment(x, id, attachmentName(rng, x, id), rng.int(4) - 1); } },
   ];
   return rng.pick(ops);
 }
@@ -317,8 +365,26 @@ function startGraph(rng: Rng): GraphDoc {
 /** Links the validator reports as unresolvable (one diagnostic per link occurrence). */
 const UNRESOLVED_CODES = ['malformed-link', 'dangling-link', 'wrong-direction'];
 
+/**
+ * Attachment lists are never empty; names are one trimmed line, non-empty and unique per node the way the app
+ * runtime's ctx.attachment matches them (trimmed, NFC, case-insensitive).
+ */
+function attachmentProblems(g: GraphDoc): string[] {
+  const problems: string[] = [];
+  for (const n of g.nodes) {
+    if (!('attachments' in n)) continue;
+    if (!n.attachments?.length) problems.push(`${n.id}: empty attachments list`);
+    const keys = (n.attachments ?? []).map((a) => a.name.trim().normalize('NFC').toLowerCase());
+    if (new Set(keys).size !== keys.length) problems.push(`${n.id}: duplicate attachment names ${JSON.stringify(keys)}`);
+    // eslint-disable-next-line no-control-regex
+    for (const a of n.attachments ?? []) if (a.name !== a.name.trim() || a.name === '' || /[\u0000-\u001f\u007f\u0085\u2028\u2029]/.test(a.name) || a.file === '') problems.push(`${n.id}: bad attachment ${JSON.stringify(a)}`);
+  }
+  return problems;
+}
+
 function check(g: GraphDoc, context: string, maxDangling: number): void {
   expect(invariantProblems(g), context).toEqual([]);
+  expect(attachmentProblems(g), context).toEqual([]);
   const dangling = danglingLinks(g);
   expect(dangling.length, `${context}: new dangling links ${JSON.stringify(dangling)}`).toBeLessThanOrEqual(maxDangling);
   // every op leaves the graph canonical: normalizing it again changes nothing
@@ -365,7 +431,7 @@ describe('graph op invariants (seeded random sequences)', () => {
       if (name === 'normalizeGraph') expect(s.changed, 'ops must leave graphs normalized').toBe(0);
       else expect(s.changed, `${name} never changed anything`).toBeGreaterThan(0);
     }
-    expect(stats.size).toBe(27);
+    expect(stats.size).toBe(31);
   });
 });
 
@@ -383,6 +449,9 @@ describe('robustness on hand-edited, non-canonical graphs', () => {
         type: rng.pick(['t', 'subgraph', 'graph-input', 'graph-output', 'output', '']),
         action: '',
         ...(rng.chance(0.5) ? { graph: rng.pick(['g', 'main']) } : {}),
+        ...(rng.chance(0.4)
+          ? { attachments: Array.from({ length: rng.int(4) }, () => ({ file: rng.pick(['assets/0000000000000000-a.png', '../../etc/passwd', '', ' x ']), name: rng.pick(NAMES), role: rng.pick(['embed', 'reference'] as const) })) }
+          : {}),
         inputs: ports(),
         outputs: ports(),
       })),
@@ -426,6 +495,10 @@ describe('robustness on hand-edited, non-canonical graphs', () => {
             return addWiredPort(g, rng.pick(IDS), side, spec ?? { name: 'x' }, wire);
           },
         ],
+        ['addAttachments', () => addAttachments(g, rng.pick(IDS), [{ file: rng.pick(['assets/0000000000000000-a.png', '', '../x']), name: rng.pick(NAMES), role: 'embed' }])],
+        ['updateAttachment', () => updateAttachment(g, rng.pick(IDS), rng.pick(NAMES), { name: rng.pick(NAMES), role: rng.pick(['embed', 'x'] as 'embed'[]), description: rng.pick(NAMES) })],
+        ['removeAttachment', () => removeAttachment(g, rng.pick(IDS), rng.pick(NAMES))],
+        ['moveAttachment', () => moveAttachment(g, rng.pick(IDS), rng.pick(NAMES), rng.int(4) - 1)],
         ['graphInterface', () => graphInterface(g)],
         ['validateGraph', () => validateGraph(g, 'main', { graphs: { main: g, g }, nodeTypes: DEFS, main: 'main' })],
         ['serialize/parse', () => parseGraphYaml(serializeGraphYaml(g))],

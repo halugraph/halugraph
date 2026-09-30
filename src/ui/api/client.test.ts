@@ -1,4 +1,4 @@
-import { ApiRequestError, createApiClient, type FetchLike } from './client';
+import { ApiRequestError, createApiClient, uploadContentType, type FetchLike } from './client';
 
 interface Call {
   url: string;
@@ -159,7 +159,18 @@ describe('api client — URLs, methods, bodies', () => {
       body: { action: 'Yes', text: 'ok' },
     },
     { name: 'shutdown', call: (a) => a.shutdown(), method: 'POST', url: '/api/shutdown', body: {} },
+    { name: 'listAssets', call: (a) => a.listAssets(), method: 'GET', url: '/api/assets' },
+    { name: 'cleanupAssets', call: (a) => a.cleanupAssets(), method: 'POST', url: '/api/assets/cleanup', body: {} },
+    {
+      name: 'cleanupAssets files',
+      call: (a) => a.cleanupAssets({ files: ['assets/0123456789abcdef-a.png'] }),
+      method: 'POST',
+      url: '/api/assets/cleanup',
+      body: { files: ['assets/0123456789abcdef-a.png'] },
+    },
   ];
+  /** Methods with their own describe block (raw-bytes upload, URL builder). */
+  const SEPARATELY_TESTED = ['uploadAsset', 'assetFileUrl'];
 
   it.each(cases)('$name → $method $url', async ({ call, method, url, body }) => {
     const { calls, fetchImpl } = mockFetch();
@@ -182,6 +193,7 @@ describe('api client — URLs, methods, bodies', () => {
     const api = createApiClient({ fetch: mockFetch().fetchImpl });
     const methods = Object.keys(api).filter((k) => typeof (api as unknown as Record<string, unknown>)[k] === 'function');
     const covered = new Set(cases.map((c) => c.name.split(' ')[0]));
+    for (const m of SEPARATELY_TESTED) covered.add(m);
     for (const m of methods) expect(covered, `client method ${m} has no test case`).toContain(m);
   });
 });
@@ -317,5 +329,207 @@ describe('api client — responses', () => {
     const api = createApiClient({ fetch: fetchImpl });
     const results = await Promise.allSettled([api.listGraphs(), api.getAll(), api.listNodes()]);
     expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
+  });
+});
+
+describe('api client — assets (M3)', () => {
+  const info = { file: 'assets/0123456789abcdef-kick.wav', size: 3, mime: 'audio/wav', sha256: 'ab'.repeat(32), existed: false };
+
+  /** A fetch mock that keeps the raw body (uploads send a Blob, not JSON). */
+  function rawFetch(response: { status?: number; body?: unknown } = { body: info }) {
+    const calls: { url: string; method: string; headers: Record<string, string>; body: unknown }[] = [];
+    const fetchImpl: FetchLike = async (input, init) => {
+      const headers: Record<string, string> = {};
+      new Headers(init?.headers).forEach((v, k) => (headers[k] = v));
+      calls.push({ url: String(input), method: init?.method ?? 'GET', headers, body: init?.body });
+      return new Response(JSON.stringify(response.body ?? {}), { status: response.status ?? 200 });
+    };
+    return { calls, fetchImpl };
+  }
+
+  it('PUTs the raw bytes with the name in the query and answers the asset facts', async () => {
+    const { calls, fetchImpl } = rawFetch();
+    const blob = new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/wav' });
+    const res = await createApiClient({ fetch: fetchImpl }).uploadAsset(blob, 'kick drum ✨.wav');
+    expect(res).toEqual(info);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe('PUT');
+    expect(calls[0].url).toBe('/api/assets?name=kick%20drum%20%E2%9C%A8.wav');
+    expect(calls[0].body).toBe(blob);
+    expect(calls[0].headers['content-type']).toBe('audio/wav');
+    expect(calls[0].headers['accept']).toBe('application/json');
+  });
+
+  it.each([
+    ['', 'application/octet-stream'],
+    ['text/plain', 'application/octet-stream'],
+    ['text/plain;charset=utf-8', 'application/octet-stream'],
+    ['TEXT/PLAIN', 'application/octet-stream'],
+    ['multipart/form-data', 'application/octet-stream'],
+    ['application/x-www-form-urlencoded', 'application/octet-stream'],
+    ['image/png', 'image/png'],
+    ['image/svg+xml', 'image/svg+xml'],
+    ['text/csv', 'text/csv'],
+    ['application/vnd.ms-excel', 'application/vnd.ms-excel'],
+    ['garbage', 'application/octet-stream'],
+    ['a/b\nX-Evil: 1', 'application/octet-stream'],
+  ])('content type for a blob of type %j → %s (never CORS-safelisted)', async (type, expected) => {
+    const { calls, fetchImpl } = rawFetch();
+    await createApiClient({ fetch: fetchImpl }).uploadAsset(new Blob(['x'], { type: 'text/plain' }).slice(0, 1, type), 'x');
+    expect(calls[0].headers['content-type']).toBe(expected);
+  });
+
+  it('uploadContentType is exported for the rule', () => {
+    expect(uploadContentType('text/plain')).toBe('application/octet-stream');
+    expect(uploadContentType('audio/webm;codecs=opus')).toBe('audio/webm;codecs=opus');
+  });
+
+  it('throws ApiRequestError with the server error (413 too big)', async () => {
+    const { fetchImpl } = rawFetch({ status: 413, body: { error: 'file too large (60 MB > 50 MB)', hint: 'start with --max-attachment-mb' } });
+    const e = (await createApiClient({ fetch: fetchImpl })
+      .uploadAsset(new Blob(['x']), 'big.bin')
+      .catch((x: unknown) => x)) as ApiRequestError;
+    expect(e).toBeInstanceOf(ApiRequestError);
+    expect(e.status).toBe(413);
+    expect(e.hint).toMatch(/max-attachment-mb/);
+  });
+
+  it('network failures become status 0 errors', async () => {
+    const fetchImpl: FetchLike = async () => {
+      throw new TypeError('Failed to fetch');
+    };
+    const e = (await createApiClient({ fetch: fetchImpl })
+      .uploadAsset(new Blob(['x']), 'a.png')
+      .catch((x: unknown) => x)) as ApiRequestError;
+    expect(e.status).toBe(0);
+  });
+
+  it('assetFileUrl maps a project path to the serving URL (encoded, base prefixed)', () => {
+    const a = createApiClient({ fetch: rawFetch().fetchImpl });
+    expect(a.assetFileUrl('assets/0123456789abcdef-kick.wav')).toBe('/api/assets/0123456789abcdef-kick.wav');
+    expect(a.assetFileUrl('assets/0123456789abcdef-grüße #1?.png')).toBe('/api/assets/0123456789abcdef-gr%C3%BC%C3%9Fe%20%231%3F.png');
+    expect(a.assetFileUrl('0123456789abcdef-x.png')).toBe('/api/assets/0123456789abcdef-x.png');
+    const b = createApiClient({ fetch: rawFetch().fetchImpl, baseUrl: 'http://127.0.0.1:1/' });
+    expect(b.assetFileUrl('assets/x.png')).toBe('http://127.0.0.1:1/api/assets/x.png');
+  });
+
+  describe('upload progress (XMLHttpRequest)', () => {
+    class FakeXhr {
+      static last: FakeXhr | null = null;
+      method = '';
+      url = '';
+      headers: Record<string, string> = {};
+      body: unknown;
+      status = 0;
+      statusText = '';
+      responseText = '';
+      upload: { onprogress: ((e: { loaded: number; total: number; lengthComputable: boolean }) => void) | null } = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      aborted = false;
+      constructor() {
+        FakeXhr.last = this;
+      }
+      open(method: string, url: string) {
+        this.method = method;
+        this.url = url;
+      }
+      setRequestHeader(k: string, v: string) {
+        this.headers[k.toLowerCase()] = v;
+      }
+      send(body: unknown) {
+        this.body = body;
+      }
+      abort() {
+        this.aborted = true;
+        this.onabort?.();
+      }
+      respond(status: number, body: unknown) {
+        this.status = status;
+        this.responseText = JSON.stringify(body);
+        this.onload?.();
+      }
+    }
+
+    it('reports progress and resolves with the response', async () => {
+      const seen: [number, number][] = [];
+      const client = createApiClient({ fetch: rawFetch().fetchImpl, xhr: () => new FakeXhr() as unknown as XMLHttpRequest });
+      const blob = new Blob(['hello'], { type: 'image/png' });
+      const p = client.uploadAsset(blob, 'a b.png', { onProgress: (loaded, total) => seen.push([loaded, total]) });
+      const x = FakeXhr.last!;
+      expect(x.method).toBe('PUT');
+      expect(x.url).toBe('/api/assets?name=a%20b.png');
+      expect(x.headers['content-type']).toBe('image/png');
+      expect(x.headers['accept']).toBe('application/json');
+      expect(x.body).toBe(blob);
+      x.upload.onprogress?.({ loaded: 2, total: 5, lengthComputable: true });
+      x.upload.onprogress?.({ loaded: 5, total: 5, lengthComputable: true });
+      x.respond(200, info);
+      await expect(p).resolves.toEqual(info);
+      expect(seen).toEqual([
+        [2, 5],
+        [5, 5],
+      ]);
+    });
+
+    it('uses the blob size when the progress event has no total', async () => {
+      const seen: [number, number][] = [];
+      const client = createApiClient({ fetch: rawFetch().fetchImpl, xhr: () => new FakeXhr() as unknown as XMLHttpRequest });
+      const p = client.uploadAsset(new Blob(['hello']), 'a', { onProgress: (l, t) => seen.push([l, t]) });
+      FakeXhr.last!.upload.onprogress?.({ loaded: 3, total: 0, lengthComputable: false });
+      FakeXhr.last!.respond(200, info);
+      await p;
+      expect(seen).toEqual([[3, 5]]);
+    });
+
+    it('HTTP errors, network errors and aborts become ApiRequestErrors', async () => {
+      const client = createApiClient({ fetch: rawFetch().fetchImpl, xhr: () => new FakeXhr() as unknown as XMLHttpRequest });
+      const p1 = client.uploadAsset(new Blob(['x']), 'a', { onProgress: () => {} });
+      FakeXhr.last!.respond(415, { error: 'unsupported content type' });
+      const e1 = (await p1.catch((x: unknown) => x)) as ApiRequestError;
+      expect(e1).toBeInstanceOf(ApiRequestError);
+      expect(e1.status).toBe(415);
+      expect(e1.message).toBe('unsupported content type');
+
+      const p2 = client.uploadAsset(new Blob(['x']), 'a', { onProgress: () => {} });
+      FakeXhr.last!.onerror?.();
+      const e2 = (await p2.catch((x: unknown) => x)) as ApiRequestError;
+      expect(e2.status).toBe(0);
+      expect(e2.hint).toMatch(/vibegraph/);
+
+      const ctrl = new AbortController();
+      const p3 = client.uploadAsset(new Blob(['x']), 'a', { onProgress: () => {}, signal: ctrl.signal });
+      const x3 = FakeXhr.last!;
+      ctrl.abort();
+      const e3 = (await p3.catch((x: unknown) => x)) as ApiRequestError;
+      expect(x3.aborted).toBe(true);
+      expect(e3.aborted).toBe(true);
+
+      const p4 = client.uploadAsset(new Blob(['x']), 'a', { onProgress: () => {} });
+      FakeXhr.last!.status = 200;
+      FakeXhr.last!.responseText = '{nope';
+      FakeXhr.last!.onload?.();
+      await expect(p4).rejects.toBeInstanceOf(ApiRequestError);
+    });
+
+    it('an already aborted signal never sends', async () => {
+      const client = createApiClient({ fetch: rawFetch().fetchImpl, xhr: () => new FakeXhr() as unknown as XMLHttpRequest });
+      FakeXhr.last = null;
+      const ctrl = new AbortController();
+      ctrl.abort();
+      const e = (await client.uploadAsset(new Blob(['x']), 'a', { onProgress: () => {}, signal: ctrl.signal }).catch((x: unknown) => x)) as ApiRequestError;
+      expect(e.aborted).toBe(true);
+      expect(FakeXhr.last === null || (FakeXhr.last as FakeXhr).body === undefined).toBe(true);
+    });
+
+    it('without onProgress it uses fetch (no XHR)', async () => {
+      const { calls, fetchImpl } = rawFetch();
+      FakeXhr.last = null;
+      const client = createApiClient({ fetch: fetchImpl, xhr: () => new FakeXhr() as unknown as XMLHttpRequest });
+      await client.uploadAsset(new Blob(['x']), 'a');
+      expect(calls).toHaveLength(1);
+      expect(FakeXhr.last).toBeNull();
+    });
   });
 });

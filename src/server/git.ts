@@ -195,15 +195,27 @@ export class Git {
    * written) is committed as such where git runs with core.ignorecase (macOS / Windows): `git add -A`
    * alone would stage the deletion but skip foo.yml as "already tracked" (or keep the old spelling).
    * A removed path that exists again is simply re-added by `git add -A`.
+   *
+   * `leaveUntracked`: paths (relative to root, literal) that stay out of the commit when git does not
+   * track them yet — uploaded attachments no saved graph references (spec §12: "uploaded bytes are only
+   * committed when referenced at save"). They are staged by `git add -A` like everything else and then
+   * dropped from the index again (`git rm --cached`); a path git already tracked (committed earlier, or
+   * staged by the user) is left alone. Missing paths are fine.
    */
-  commitAll(message: string, opts: { removed?: readonly string[] } = {}): Promise<string | null> {
+  commitAll(message: string, opts: { removed?: readonly string[]; leaveUntracked?: readonly string[] } = {}): Promise<string | null> {
     const text = typeof message === 'string' && message.trim() ? message : DEFAULT_COMMIT_MESSAGE;
     const removed = [...new Set(opts.removed ?? [])].filter((p) => typeof p === 'string' && p !== '');
+    const untracked = [...new Set(opts.leaveUntracked ?? [])].filter((p) => typeof p === 'string' && p !== '');
     return lockFor(this.root).run(async () => {
       for (const chunk of chunks(removed)) {
         await this.withLockRetry(['--literal-pathspecs', 'rm', '--cached', '--quiet', '--ignore-unmatch', '--', ...chunk]);
       }
+      const known = untracked.length ? await this.trackedUnlocked(untracked) : new Set<string>();
       await this.withLockRetry(['add', '-A', '--', '.']);
+      const holdBack = untracked.filter((p) => !known.has(p));
+      for (const chunk of chunks(holdBack)) {
+        await this.withLockRetry(['--literal-pathspecs', 'rm', '--cached', '--quiet', '--ignore-unmatch', '--', ...chunk]);
+      }
       const staged = await this.run(['diff', '--cached', '--quiet', '--', '.'], { allow: [1] });
       if (staged.code === 0) return null;
       const identity = await this.identityArgs();
@@ -249,6 +261,31 @@ export class Git {
       if (!sha) throw new GitError('git commit succeeded but HEAD is missing', null, '', ['rev-parse', 'HEAD']);
       return sha;
     });
+  }
+
+  /**
+   * Which of `paths` (relative to root, literal) git tracks — in the index, i.e. committed or staged.
+   * Not a repository / missing folder → an empty set.
+   */
+  async tracked(paths: readonly string[]): Promise<Set<string>> {
+    const wanted = [...new Set(paths)].filter((p) => typeof p === 'string' && p !== '');
+    if (!wanted.length || !this.rootExists()) return new Set();
+    try {
+      return await this.trackedUnlocked(wanted);
+    } catch {
+      return new Set();
+    }
+  }
+
+  /** `git ls-files -z --cached` of `paths` (chunked); paths come back relative to root. */
+  private async trackedUnlocked(paths: readonly string[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    const wanted = new Set(paths);
+    for (const chunk of chunks(paths)) {
+      const r = await this.run(['--literal-pathspecs', 'ls-files', '-z', '--cached', '--', ...chunk], { readOnly: true });
+      for (const file of r.stdout.split('\0')) if (file && wanted.has(file)) out.add(file);
+    }
+    return out;
   }
 
   /**

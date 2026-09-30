@@ -3,11 +3,17 @@
  * pointer travel (a right-drag pans instead) or the keyboard context-menu key. Items that act on the
  * selection say how many nodes they affect.
  */
-import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react';
+import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { Divider, ListItemIcon, ListItemText, Menu, MenuItem, Typography } from '@mui/material';
 import AccountTreeOutlined from '@mui/icons-material/AccountTreeOutlined';
 import AddCircleOutline from '@mui/icons-material/AddCircleOutlineOutlined';
 import AddOutlined from '@mui/icons-material/AddOutlined';
+import AttachFileOutlined from '@mui/icons-material/AttachFileOutlined';
+import ChevronRight from '@mui/icons-material/ChevronRight';
+import DrawOutlined from '@mui/icons-material/DrawOutlined';
+import GestureOutlined from '@mui/icons-material/GestureOutlined';
+import MicNoneOutlined from '@mui/icons-material/MicNoneOutlined';
+import PhotoCameraOutlined from '@mui/icons-material/PhotoCameraOutlined';
 import BookmarkAddOutlined from '@mui/icons-material/BookmarkAddOutlined';
 import AutoFixHighOutlined from '@mui/icons-material/AutoFixHighOutlined';
 import ContentCopyOutlined from '@mui/icons-material/ContentCopyOutlined';
@@ -22,12 +28,15 @@ import RemoveCircleOutline from '@mui/icons-material/RemoveCircleOutlineOutlined
 import SelectAllOutlined from '@mui/icons-material/SelectAllOutlined';
 import SmartToyOutlined from '@mui/icons-material/SmartToyOutlined';
 import ViewQuiltOutlined from '@mui/icons-material/ViewQuiltOutlined';
-import { COMMENT_TYPE, SPECIAL_TYPES, SUBGRAPH_TYPE, acceptsCustomPorts, type PortRef, type Side } from '../../../shared';
+import { COMMENT_TYPE, SPECIAL_TYPES, SUBGRAPH_TYPE, acceptsCustomPorts, attachmentKind, type PortRef, type Side } from '../../../shared';
 import { customFlagsKey } from '../../state/customPorts';
 import { formatKeybinding } from '../../commands/registry';
 import { useStore } from '../../state/store';
+import { attachmentCommand, type AttachmentCommandKind } from './attachmentActions';
+import { attachmentDisplayName } from './attachmentsView';
 import { edgesOf, nodeIndex } from './convert';
 import { useEditorUi } from './editorContext';
+import { AttachmentKindIcon } from './nodes/Attachments';
 
 export type MenuTarget =
   | { kind: 'canvas' }
@@ -67,6 +76,12 @@ export interface MenuActions {
   editPort(port: PortRef): void;
   /** "Add to node type defaults". */
   promotePort(port: PortRef): void;
+  /** *(M3)* Run an attachment command (Attach file… / Sketch… / Record audio…) for this one node. */
+  runAttachmentCommand(commandId: string, nodeId: string): void;
+  /** *(M3)* Open an attachment in the viewer. */
+  openAttachment(nodeId: string, name: string): void;
+  /** *(M3)* "Draw over it…": the sketch pad with this picture attachment as the background of a new sketch. */
+  drawOver(nodeId: string, name: string): void;
 }
 
 interface Item {
@@ -74,8 +89,12 @@ interface Item {
   label: string;
   icon?: ReactNode;
   keys?: string;
+  /** Right-aligned secondary text (e.g. an attachment's role). */
+  caption?: string;
   disabled?: boolean;
   danger?: boolean;
+  /** Opens a submenu of these items instead of running (click, ArrowRight / Enter). */
+  submenu?: Item[];
   run(): void;
 }
 
@@ -89,6 +108,8 @@ function useMenuItems(graph: string, request: MenuRequest | null, actions: MenuA
   const hasType = useStore((s) => (request?.target.kind === 'node' && doc ? !!s.nodeTypes[nodeIndex(doc).get(request.target.nodeId)?.type ?? ''] : false));
   const customKey = useStore((s) => (request?.target.kind === 'port' ? customFlagsKey(s, graph, request.target.port.node) : ''));
   const typeKnown = useStore((s) => (request?.target.kind === 'port' && doc ? Object.hasOwn(s.nodeTypes, nodeIndex(doc).get(request.target.port.node)?.type ?? '') : false));
+  // (M3) which files exist: a picture whose file is missing cannot be drawn over
+  const assets = useStore((s) => (request?.target.kind === 'node' ? s.assets : null));
   const freshPort = useEditorUi((s) => s.freshPort);
   if (!request || !doc) return [];
   const t = request.target;
@@ -123,6 +144,49 @@ function useMenuItems(graph: string, request: MenuRequest | null, actions: MenuA
           { id: 'addOutput', label: 'Add output', icon: <AddOutlined />, run: () => actions.addPort(node.id, 'output') },
         );
       }
+      // attachments (M3, spec §12): the commands of the attachments UI, for THIS node; the viewer
+      const attach: Item[] = [];
+      const commandItem = (kind: AttachmentCommandKind, label: string, icon: ReactNode) => {
+        const cmd = attachmentCommand(kind);
+        if (cmd) attach.push({ id: kind, label, icon, run: () => actions.runAttachmentCommand(cmd.id, node.id) });
+      };
+      commandItem('attachFile', 'Attach file…', <AttachFileOutlined />);
+      commandItem('sketch', 'Sketch…', <GestureOutlined />);
+      commandItem('recordAudio', 'Record audio…', <MicNoneOutlined />);
+      commandItem('takePhoto', 'Take photo…', <PhotoCameraOutlined />);
+      const list = node.attachments ?? [];
+      if (list.length === 1) {
+        attach.push({ id: 'openAttachment', label: `Open “${attachmentDisplayName(list[0])}”`, icon: <AttachmentKindIcon attachment={list[0]} fontSize={17} />, run: () => actions.openAttachment(node.id, list[0].name) });
+      } else if (list.length > 1) {
+        attach.push({
+          id: 'openAttachment',
+          label: 'Open attachment',
+          icon: <AttachFileOutlined />,
+          run: () => {},
+          submenu: list.map((a, i) => ({
+            id: `open:${i}`,
+            label: attachmentDisplayName(a),
+            caption: a.role === 'embed' ? 'embed' : 'reference',
+            icon: <AttachmentKindIcon attachment={a} fontSize={17} />,
+            run: () => actions.openAttachment(node.id, a.name),
+          })),
+        });
+      }
+      // "Draw over it…": a picture (not a sketch — those are edited from the viewer / Inspector) opens as the
+      // background of a NEW sketch; the picture stays attached as it is
+      const pictures = list.filter((a) => attachmentKind({ mime: a.mime?.toLowerCase(), file: a.file }) === 'image' && (assets === null || Object.hasOwn(assets, a.file)));
+      if (pictures.length === 1) {
+        attach.push({ id: 'drawOver', label: `Draw over “${attachmentDisplayName(pictures[0])}”…`, icon: <DrawOutlined />, run: () => actions.drawOver(node.id, pictures[0].name) });
+      } else if (pictures.length > 1) {
+        attach.push({
+          id: 'drawOver',
+          label: 'Draw over a picture',
+          icon: <DrawOutlined />,
+          run: () => {},
+          submenu: pictures.map((a, i) => ({ id: `draw:${i}`, label: attachmentDisplayName(a), icon: <AttachmentKindIcon attachment={a} fontSize={17} />, run: () => actions.drawOver(node.id, a.name) })),
+        });
+      }
+      if (attach.length) items.push(DIVIDER, ...attach);
       items.push(
         DIVIDER,
         { id: 'duplicate', label: `Duplicate${plural}`, icon: <ContentCopyOutlined />, keys: 'Ctrl+D', run: actions.duplicate },
@@ -179,6 +243,79 @@ function menuTitle(graph: string, request: MenuRequest | null): string {
   }
 }
 
+function ItemContent({ item, trailing }: { item: Item; trailing?: ReactNode }) {
+  return (
+    <>
+      {item.icon && <ListItemIcon sx={{ '& svg': { fontSize: 17 } }}>{item.icon}</ListItemIcon>}
+      <ListItemText>{item.label}</ListItemText>
+      {(item.keys || item.caption) && (
+        <Typography variant="caption" sx={{ color: 'text.secondary', ml: 3 }}>
+          {item.keys ? formatKeybinding(item.keys) : item.caption}
+        </Typography>
+      )}
+      {trailing}
+    </>
+  );
+}
+
+/** An item that opens a submenu to its right (click, Enter, ArrowRight); Esc / ArrowLeft go back. */
+function SubmenuItem({ item, onCloseAll }: { item: Item; onCloseAll(): void }) {
+  const ref = useRef<HTMLLIElement>(null);
+  const [open, setOpen] = useState(false);
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(true);
+    }
+  };
+  return (
+    <>
+      <MenuItem ref={ref} onClick={() => setOpen(true)} onKeyDown={onKeyDown} aria-haspopup="menu" aria-expanded={open} data-menu-item={item.id} disabled={item.disabled}>
+        <ItemContent item={item} trailing={<ChevronRight sx={{ fontSize: 17, ml: 2, mr: -0.5, color: 'text.secondary' }} />} />
+      </MenuItem>
+      {open && (
+        <Menu
+          open
+          anchorEl={ref.current}
+          onClose={() => {
+            setOpen(false);
+            // back to the parent item (the submenu's FocusTrap restores it too, but after its exit transition)
+            requestAnimationFrame(() => ref.current?.focus());
+          }}
+          anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+          transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+          transitionDuration={{ enter: 80, exit: 40 }}
+          slotProps={{ list: { 'aria-label': item.label, dense: true } }}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              setOpen(false);
+              ref.current?.focus();
+            }
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {(item.submenu ?? []).map((sub) => (
+            <MenuItem
+              key={sub.id}
+              disabled={sub.disabled}
+              data-menu-item={sub.id}
+              onClick={() => {
+                setOpen(false);
+                onCloseAll();
+                sub.run();
+              }}
+            >
+              <ItemContent item={sub} />
+            </MenuItem>
+          ))}
+        </Menu>
+      )}
+    </>
+  );
+}
+
 /** The context menu of a canvas target (closed while `request` is null or has no items). */
 export function CanvasContextMenu({
   graph,
@@ -222,6 +359,8 @@ export function CanvasContextMenu({
       {items.map((item, i) =>
         item === DIVIDER ? (
           <Divider key={`d${i}`} sx={{ my: 0.5 }} />
+        ) : item.submenu ? (
+          <SubmenuItem key={item.id} item={item} onCloseAll={onClose} />
         ) : (
           <MenuItem
             key={item.id}
@@ -233,13 +372,7 @@ export function CanvasContextMenu({
             sx={item.danger ? { color: 'error.main', '& .MuiListItemIcon-root': { color: 'error.main' } } : undefined}
             data-menu-item={item.id}
           >
-            {item.icon && <ListItemIcon sx={{ '& svg': { fontSize: 17 } }}>{item.icon}</ListItemIcon>}
-            <ListItemText>{item.label}</ListItemText>
-            {item.keys && (
-              <Typography variant="caption" sx={{ color: 'text.secondary', ml: 3 }}>
-                {formatKeybinding(item.keys)}
-              </Typography>
-            )}
+            <ItemContent item={item} />
           </MenuItem>
         ),
       )}

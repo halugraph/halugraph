@@ -18,6 +18,7 @@ export const NODE_KEYS = [
   'size',
   'inputs',
   'outputs',
+  'attachments',
 ] as const;
 
 /** Optional free-text node fields (omitted when undefined). */
@@ -30,6 +31,12 @@ export const PORT_SPEC_KEYS = ['name', 'description'] as const;
 /** Optional one-line node type fields (omitted when undefined). */
 export const NODE_TYPE_HINTS = ['description', 'category', 'color', 'icon'] as const;
 
-export const NODE_TYPE_KEYS = [...NODE_TYPE_HINTS, ...CORE_FIELDS, 'inputs', 'outputs'] as const;
+export const NODE_TYPE_KEYS = [...NODE_TYPE_HINTS, ...CORE_FIELDS, 'inputs', 'outputs', 'attachments'] as const;
+
+/** Keys of one node attachment (graph files, `attachments` list items), in serialization order. */
+export const ATTACHMENT_KEYS = ['file', 'name', 'role', 'mime', 'description'] as const;
+
+/** Keys of a node type's attachment hint (`attachments` mapping), in serialization order. */
+export const ATTACHMENT_HINT_KEYS = ['accepts', 'role', 'hint'] as const;
 
 export const VG_KEYS = ['vibegraph', 'name', 'description', 'main', 'created'] as const;

@@ -80,9 +80,38 @@ The M2 panel, canvas and journey reviews added these classes:
 | covered controls | success toasts covered the Compiles row actions and the tutorial card | `notifications/toastPlacement.test.ts`, e2e `compiles.spec.ts` |
 | lost typing | Ctrl+S while typing in the Source view / a draft field saved the old text | `state/store.test.ts` (flushPendingEdits), `editors/graph/SourceView.test.tsx`, e2e `graph-editor.spec.ts` |
 
+The M3 attachments-UI review (Inspector section, viewer, capture, uploads, cleanup, Problems) added:
+
+| class | what went wrong | where the test lives |
+|---|---|---|
+| limits | a file over the upload limit was sent in full before the 413; now refused locally from `ProjectInfo.maxAttachmentBytes` (same message + hint) | `state/attachments.test.ts` › upload limit, e2e `attachments-flows.spec.ts` |
+| cancel | a slow upload could not be stopped; now ✕ on the Inspector's uploading row and Cancel on the progress card (AbortController, no error toast) | `state/attachments.test.ts` › cancelling, `attachments/parts.test.tsx`, e2e `attachments-flows.spec.ts` |
+| data loss | "Clean up unused attachments" deleted a file that an unsaved edit attached while its dialog was open, and files of uploads still running; now re-checked after confirming, and it waits for uploads | `attachments/actions.test.ts` |
+| one sound at a time | the viewer's `<audio>/<video>` and the recorder's take played over the canvas / Inspector player; a recording captured a playing attachment — `attachments/exclusiveMedia.ts` | `attachments/Viewer.test.tsx`, `capture/capture.test.tsx`, e2e `attachments-flows.spec.ts` |
+| focus | Alt+↑/↓ lost the focus (`CSS.escape` turns the U+0000 key separator into U+FFFD, so the selector never matched) — the next Ctrl+Z did nothing | `panels/inspector/AttachmentsSection.test.tsx`, e2e `attachments-flows.spec.ts` |
+| dead ends | a missing file said "attach it again" with no way to; the sandboxed PDF frame is blank in Chromium with the fallback hidden in the title bar; attachment problems had no action | Inspector / viewer tests, `panels/problems/Problems.test.tsx`, e2e `attachments-flows.spec.ts` |
+| layout | a pasted screenshot's sticky kept the default 260×140 (letterboxed); now sized from the image | `state/attachments.test.ts` › the sticky fits the picture |
+
+The M3 canvas, sketch pad, finish and journey reviews added (the sketch pad's own checklist and log:
+[`attachments/sketch/PROCESS.md`](attachments/sketch/PROCESS.md)):
+
+| class | what went wrong | where the test lives |
+|---|---|---|
+| keys inside a canvas | `Enter` / `Space` on a node's paperclip or audio row ran *edit action* / quick-add — the canvas owns those keys, so controls inside nodes must win | `editors/graph/GraphCanvas.attachments.test.tsx` › keyboard on node controls |
+| stale state | a screenshot pasted with several nodes selected pasted the nodes copied earlier (in-memory clipboard) | `GraphCanvas.attachments.test.tsx` › pasting files, e2e `graph-attachments.spec.ts` |
+| modal keys | the project's Ctrl+S / F5 ran behind the sketch pad from its portaled popups and its margin; swapping the loading Dialog for the editor Dialog sent focus behind the pad — **portaled popups of a modal editor need `MODAL_KEYSCOPE_PROPS` on their own root; never swap one Dialog for another** | `attachments/sketch/SketchPad.test.tsx` › key scope, e2e `sketch-keys.spec.ts` |
+| "prevented" ≠ "taken" | dockview cancels file drags over every dock panel without taking the files, so `defaultPrevented` cannot tell a drop target from dockview — targets **claim** drops (`claimFileDrop`), a window guard hints the rest | `attachments/fileDropGuard.test.ts`, e2e `attachments-finish.spec.ts` |
+| focus | opening the **already active** graph from code re-renders its dockview panel: focus falls to `<body>` and no activation event fires — use `onEditorOpened`; a dialog opened from a menu item (Edit sketch) has no opener to return focus to — hand the keyboard to the canvas after it changed the graph | `editors/graph/GraphEditor.focus.test.tsx`, `SketchPad.test.tsx` › the keyboard after the pad closes, e2e `attachments-finish.spec.ts`, `attachments-journey.spec.ts` |
+| untrusted files | a picture to draw over was parsed as a sketch (strict PNG CRC): a PNG browsers show failed to open, and saving replaced the picture | `attachments/sketch/session.test.ts` › openSketch, e2e `attachments-finish.spec.ts` |
+| UI vs server | Problems showed fresh uploads as `unused-asset` until their attach landed, and called a file unused that the saved graph (and Undo) still used — while Clean up rightly kept it; UI-side project checks must follow pending gestures and the saved graphs | `state/attachments.test.ts` › files uploaded by a running gesture are pending / unused-asset follows the graph files, e2e `attachments-finish.spec.ts`, `attachments-journey.spec.ts` |
+| one format | a 0.8 s sound read "0:00" in the Inspector and "0:01" on the canvas — one formatter (`attachments/duration.ts`) | `attachments/duration.test.ts`, e2e `attachments-finish.spec.ts` |
+| dead ends | a missing sound still had a ▶ on the canvas that could only fail | `editors/graph/nodes/Attachments.test.tsx` › inline audio, e2e `attachments-finish.spec.ts` |
+
 Questions to ask of every change: what if the server answers garbage or nothing? what if two of these
 run at once? what if the user does this on a German / Russian keyboard, in the light theme, with a
-screen reader, with only the keyboard? what happens to a promise nobody awaits?
+screen reader, with only the keyboard? what happens to a promise nobody awaits? *(M3)* where does the
+keyboard focus go when this closes? does a file dropped or pasted here reach the right node — and one
+dropped elsewhere never leave the app? does the UI agree with the server about which files are used?
 
 ## Definition of done (UI)
 

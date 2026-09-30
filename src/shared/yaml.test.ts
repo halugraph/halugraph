@@ -8,7 +8,7 @@ import {
   serializeNodeTypeYaml,
   serializeVgYaml,
 } from './yaml';
-import type { GraphDoc, GraphNode, NodeTypeDef, Port, VgFile } from './types';
+import type { Attachment, AttachmentHint, GraphDoc, GraphNode, NodeTypeDef, Port, VgFile } from './types';
 import { TRICKY_STRINGS, makeRng, type Rng } from './testHelpers';
 
 const SPEC_EXAMPLE = `description: Tiny synth with a frequency slider
@@ -724,6 +724,22 @@ function randomPorts(rng: Rng, ids: string[]): Port[] {
   });
 }
 
+/** Normalized attachments: trimmed non-empty files and names (any text otherwise), a known role. */
+function randomAttachments(rng: Rng): Attachment[] {
+  const files = ['assets/3f9a2c1be07d44aa-layout.sketch.png', 'assets/0000000000000000-x.wav', 'assets/ffffffffffffffff-日本.csv', 'not/an/asset', '../../etc/passwd', 'yes', '0x10'];
+  return Array.from({ length: 1 + rng.int(3) }, () => {
+    const a: Attachment = {
+      file: rng.pick(files),
+      name: rng.chance(0.3) ? rng.pick(['yes', 'layout sketch', '日本 🎉', 'Null', '#1', 'a: b', 'caf\u00e9', 'cafe\u0301', '0.5']) : `n${rng.int(5)}`,
+      role: rng.pick(['reference', 'embed'] as const),
+    };
+    if (rng.chance(0.5)) a.mime = rng.pick(['image/png', 'audio/webm;codecs=opus', 'text/csv', '', 'null']);
+    if (rng.chance(0.4)) a.description = randomText(rng);
+    if (rng.chance(0.2)) a.extra = { size: rng.int(1000), meta: randomExtra(rng) };
+    return a;
+  });
+}
+
 function randomGraph(rng: Rng): GraphDoc {
   const ids = Array.from({ length: rng.int(6) }, (_, i) => `n${i}`);
   const nodes: GraphNode[] = ids.map((id) => {
@@ -741,6 +757,7 @@ function randomGraph(rng: Rng): GraphDoc {
       if (rng.chance(0.2)) n[f] = randomText(rng);
     }
     if (rng.chance(0.2)) n.size = { width: rng.int(500), height: rng.int(500) };
+    if (rng.chance(0.3)) n.attachments = randomAttachments(rng);
     if (rng.chance(0.2)) n.extra = { custom: randomExtra(rng), [`more${rng.int(3)}`]: randomExtra(rng) };
     return n;
   });
@@ -920,6 +937,14 @@ describe('serializeNodeTypeYaml', () => {
         def.outputs = Array.from({ length: rng.int(4) }, () =>
           rng.chance(0.5) ? { name: randomText(rng), description: randomText(rng) } : { name: randomText(rng) },
         );
+      if (rng.chance(0.3)) {
+        const hint: AttachmentHint = {};
+        if (rng.chance(0.7)) hint.accepts = Array.from({ length: rng.int(3) }, () => rng.pick(['audio/*', 'image/png', 'text/csv, application/json', '*/*', 'yes']));
+        if (rng.chance(0.6)) hint.role = rng.pick(['reference', 'embed'] as const);
+        if (rng.chance(0.5)) hint.hint = randomText(rng);
+        if (rng.chance(0.2)) hint.extra = { max: rng.int(9), meta: randomExtra(rng) };
+        def.attachments = hint;
+      }
       if (rng.chance(0.3)) def.extra = { examples: randomExtra(rng) };
       const text = serializeNodeTypeYaml(def);
       const back = parseNodeTypeYaml(text);
@@ -1048,5 +1073,222 @@ describe('emptyGraph / emptyNodeType', () => {
     expect(emptyGraph('d').description).toBe('d');
     expect(emptyGraph().nodes).not.toBe(emptyGraph().nodes);
     expect(emptyNodeType()).toEqual({ function: '', approach: '', deliverables: '', preconditions: '' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Attachments (M3, spec §12)
+// ---------------------------------------------------------------------------
+
+describe('attachments in graph files', () => {
+  const H = '3f9a2c1be07d44aa';
+  const withAttachments = (lines: string) => `nodes:\n  - id: img\n    type: media/image\n    action: ""\n    attachments:\n${lines}`;
+
+  it('parses the spec example', () => {
+    const r = parseGraphYaml(
+      withAttachments(
+        `      - file: assets/${H}-layout-sketch.svg\n        name: layout sketch            # display name\n        role: reference\n        mime: image/svg+xml\n        description: Two big knobs on top, the waveform below, dark background.\n`,
+      ),
+    );
+    expect(r.diagnostics).toEqual([]);
+    expect(r.value.nodes[0].attachments).toEqual([
+      { file: `assets/${H}-layout-sketch.svg`, name: 'layout sketch', role: 'reference', mime: 'image/svg+xml', description: 'Two big knobs on top, the waveform below, dark background.' },
+    ]);
+  });
+
+  it('a bare string item is a reference named after the file (without the hash prefix)', () => {
+    const r = parseGraphYaml(withAttachments(`      - assets/${H}-shot.png\n      - " assets/${H}-shot.png "\n`));
+    expect(r.diagnostics).toEqual([]);
+    expect(r.value.nodes[0].attachments).toEqual([
+      { file: `assets/${H}-shot.png`, name: 'shot.png', role: 'reference' },
+      { file: `assets/${H}-shot.png`, name: 'shot 2.png', role: 'reference' },
+    ]);
+  });
+
+  it('missing role → reference; role is case-insensitive; an unknown role warns and reads as reference', () => {
+    const r = parseGraphYaml(withAttachments(`      - file: a\n      - file: b\n        role: Embed\n      - file: c\n        role: inline\n      - file: d\n        role: [x]\n`));
+    expect(r.value.nodes[0].attachments!.map((a) => a.role)).toEqual(['reference', 'embed', 'reference', 'reference']);
+    expect(codes(r)).toEqual(['yaml-invalid-attachment-role', 'yaml-invalid-attachment-role']);
+    expect(r.diagnostics[0]).toMatchObject({ severity: 'warning', node: 'img', line: 10, source: 'yaml' });
+  });
+
+  it('diagnostics about a kept attachment name it (Diagnostic.attachment; derived names too); dropped items have none', () => {
+    const r = parseGraphYaml(withAttachments(`      - file: assets/${H}-a.png\n        role: inline\n      - file: assets/${H}-b.png\n        name: Beat\n        mime: [x]\n      - name: orphan\n`));
+    expect(r.diagnostics.map((d) => [d.code, d.attachment])).toEqual([
+      ['yaml-invalid-attachment-role', 'a.png'],
+      ['yaml-invalid-field', 'Beat'],
+      ['yaml-invalid-attachment', undefined],
+    ]);
+  });
+
+  it('a missing / empty name is derived from the file and made unique; explicit names are trimmed and kept (even duplicates)', () => {
+    const r = parseGraphYaml(withAttachments(`      - file: assets/${H}-a.png\n        name: "  "\n      - file: assets/${H}-a.png\n      - file: x/y.png\n        name: " Same "\n      - file: z.png\n        name: same\n`));
+    expect(r.diagnostics).toEqual([]);
+    expect(r.value.nodes[0].attachments!.map((a) => a.name)).toEqual(['a.png', 'a 2.png', 'Same', 'same']);
+  });
+
+  it('names are read as one line (line breaks / control characters → a space), like the ops write them', () => {
+    const r = parseGraphYaml(withAttachments(`      - file: assets/${H}-a.png\n        name: |\n          two\n          lines\n      - file: assets/${H}-b.png\n        name: "tab\\there"\n`));
+    expect(r.diagnostics).toEqual([]);
+    expect(r.value.nodes[0].attachments!.map((a) => a.name)).toEqual(['two lines', 'tab here']);
+  });
+
+  it('a derived name never takes an explicit name of a later item (no duplicate the user did not write)', () => {
+    const r = parseGraphYaml(withAttachments(`      - assets/${H}-a.png\n      - file: assets/${H}-other.png\n        name: A.PNG\n      - file: assets/${H}-a.png\n`));
+    expect(r.value.nodes[0].attachments!.map((a) => a.name)).toEqual(['a 2.png', 'A.PNG', 'a 3.png']);
+  });
+
+  it('an item without a file is dropped (error); so are nulls, lists and empty strings', () => {
+    const r = parseGraphYaml(withAttachments(`      - name: orphan\n      - file: ""\n      - file: [a]\n      - ~\n      - [a, b]\n      - ""\n      - file: ok.png\n`));
+    expect(r.value.nodes[0].attachments).toEqual([{ file: 'ok.png', name: 'ok.png', role: 'reference' }]);
+    expect(codes(r)).toEqual([
+      'yaml-invalid-attachment', // name only
+      'yaml-invalid-attachment', // file: ""
+      'yaml-invalid-field', // file: [a] (reported once, as a field of the wrong shape)
+      'yaml-invalid-attachment', // ~
+      'yaml-invalid-attachment', // a list
+      'yaml-invalid-attachment', // ""
+    ]);
+    expect(r.diagnostics.map((d) => d.line)).toEqual([6, 7, 8, 9, 10, 11]);
+    expect(r.diagnostics.every((d) => d.severity === 'error' && d.node === 'img')).toBe(true);
+  });
+
+  it('attachments that are not a list → yaml-invalid-attachments (ignored)', () => {
+    for (const bad of ['{ file: a }', 'assets/x.png', '42']) {
+      const r = parseGraphYaml(`nodes:\n  - id: n\n    attachments: ${bad}\n`);
+      expect('attachments' in r.value.nodes[0], bad).toBe(false);
+      expect(codes(r), bad).toEqual(['yaml-invalid-attachments']);
+      expect(r.diagnostics[0]).toMatchObject({ severity: 'error', node: 'n', line: 3 });
+    }
+  });
+
+  it('null / ~ / "" / [] mean no attachments (field omitted, no diagnostics)', () => {
+    for (const empty of ['', '~', 'null', '""', '[]']) {
+      const r = parseGraphYaml(`nodes:\n  - id: n\n    attachments: ${empty}\n`);
+      expect(r.diagnostics, empty).toEqual([]);
+      expect('attachments' in r.value.nodes[0], empty).toBe(false);
+    }
+  });
+
+  it('keeps unknown attachment keys in extra; matches known keys case-insensitively; stringifies scalars', () => {
+    const r = parseGraphYaml(withAttachments(`      - File: assets/${H}-x.wav\n        NAME: beat\n        Role: embed\n        MIME: audio/wav\n        Description: 120\n        bpm: 120\n        tags: [a, b]\n`));
+    expect(r.diagnostics).toEqual([]);
+    expect(r.value.nodes[0].attachments).toEqual([
+      { file: `assets/${H}-x.wav`, name: 'beat', role: 'embed', mime: 'audio/wav', description: '120', extra: { bpm: 120, tags: ['a', 'b'] } },
+    ]);
+  });
+
+  it('writes attachments after outputs and before extra, with the documented key order; omitted when empty', () => {
+    const node: GraphNode = {
+      id: 'img',
+      type: 't',
+      action: '',
+      inputs: [],
+      outputs: [],
+      extra: { zeta: 1 },
+      attachments: [
+        { extra: { bpm: 120 }, description: 'multi\nline\n', mime: 'audio/wav', role: 'embed', name: 'yes', file: `assets/${H}-x.wav` },
+        { file: `assets/${H}-y.png`, name: 'why', role: 'reference' },
+      ],
+    };
+    expect(serializeGraphYaml({ description: '', nodes: [node] })).toBe(
+      [
+        'description: ""',
+        'nodes:',
+        '  - id: img',
+        '    type: t',
+        '    action: ""',
+        '    inputs: []',
+        '    outputs: []',
+        '    attachments:',
+        `      - file: assets/${H}-x.wav`,
+        '        name: "yes"',
+        '        role: embed',
+        '        mime: audio/wav',
+        '        description: |',
+        '          multi',
+        '          line',
+        '        bpm: 120',
+        `      - file: assets/${H}-y.png`,
+        '        name: why',
+        '        role: reference',
+        '    zeta: 1',
+        '',
+      ].join('\n'),
+    );
+    expect(serializeGraphYaml({ description: '', nodes: [{ ...node, attachments: [], extra: undefined }] })).not.toContain('attachments');
+  });
+
+  it('a case-variant "Attachments" kept in extra is not promoted after the field is removed', () => {
+    const r = parseGraphYaml(`nodes:\n  - id: n\n    attachments: [a.png]\n    Attachments: [b.png]\n`);
+    expect(codes(r)).toEqual(['yaml-duplicate-key']);
+    const node = { ...r.value.nodes[0] };
+    delete node.attachments;
+    const text = serializeGraphYaml({ description: '', nodes: [node] });
+    expect(text).toContain('attachments: null');
+    expect(parseGraphYaml(text).value.nodes[0]).toEqual(node);
+  });
+
+  it('seeded fuzz: random attachment blocks never throw and always yield well-formed attachments', () => {
+    const PIECES = ['- file: a.png\n', '- b.png\n', '- ~\n', '- name: x\n', '- file: c\n  role: Embed\n', '- file: d\n  role: nope\n', '- [1]\n', '- file: e\n  extra: {x: 1}\n', '- {file: f, name: " "}\n', '- file: g\n  name: G\n', '- file: g\n  name: g\n'];
+    for (let seed = 1; seed <= 150; seed++) {
+      const rng = makeRng(seed);
+      let block = '';
+      for (let i = rng.int(8); i > 0; i--) block += rng.pick(PIECES);
+      const text = `nodes:\n  - id: n\n    attachments:\n${block.replace(/^/gm, '      ')}`;
+      const r = parseGraphYaml(text);
+      for (const a of r.value.nodes[0]?.attachments ?? []) {
+        expect(a.file, `seed ${seed}\n${text}`).toBe(a.file.trim());
+        expect(a.file).not.toBe('');
+        expect(a.name).toBe(a.name.trim());
+        expect(a.name).not.toBe('');
+        expect(['reference', 'embed']).toContain(a.role);
+      }
+      expect(parseGraphYaml(serializeGraphYaml(r.value)).value, `seed ${seed}`).toEqual(r.value);
+    }
+  });
+});
+
+describe('attachment hints in node type files', () => {
+  it('parses a hint; `accepts` given as a string (comma-separated) or a list', () => {
+    const r = parseNodeTypeYaml('function: f\noutputs: [signal]\nattachments:\n  accepts: "audio/*, video/webm"\n  role: embed\n  hint: The sound to play\n  max: 3\n');
+    expect(r.diagnostics).toEqual([]);
+    expect(r.value.attachments).toEqual({ accepts: ['audio/*', 'video/webm'], role: 'embed', hint: 'The sound to play', extra: { max: 3 } });
+    const list = parseNodeTypeYaml('attachments:\n  Accepts:\n    - " text/csv "\n    - application/json\n    - ""\n  ROLE: Reference\n');
+    expect(list.diagnostics).toEqual([]);
+    expect(list.value.attachments).toEqual({ accepts: ['text/csv', 'application/json'], role: 'reference' });
+  });
+
+  it('null / missing → omitted; {} and "" are an empty hint / empty accepts', () => {
+    expect('attachments' in parseNodeTypeYaml('attachments: ~\n').value).toBe(false);
+    expect('attachments' in parseNodeTypeYaml('function: f\n').value).toBe(false);
+    expect(parseNodeTypeYaml('attachments: {}\n').value.attachments).toEqual({});
+    expect(parseNodeTypeYaml('attachments:\n  accepts: ""\n').value.attachments).toEqual({ accepts: [] });
+    expect(parseNodeTypeYaml('attachments:\n  accepts: ~\n').value.attachments).toEqual({});
+  });
+
+  it('reports malformed hints and keeps what it can', () => {
+    const notMap = parseNodeTypeYaml('attachments: [audio/*]\n', 'media/audio');
+    expect(codes(notMap)).toEqual(['yaml-invalid-attachment-hint']);
+    expect(notMap.diagnostics[0]).toMatchObject({ severity: 'error', nodeType: 'media/audio', line: 1 });
+    expect('attachments' in notMap.value).toBe(false);
+    const badAccepts = parseNodeTypeYaml('attachments:\n  accepts: {a: 1}\n  role: embed\n');
+    expect(codes(badAccepts)).toEqual(['yaml-invalid-attachment-hint']);
+    expect(badAccepts.value.attachments).toEqual({ role: 'embed' });
+    const badItem = parseNodeTypeYaml('attachments:\n  accepts: [audio/*, [x], {y: 1}]\n');
+    expect(codes(badItem)).toEqual(['yaml-invalid-attachment-hint', 'yaml-invalid-attachment-hint']);
+    expect(badItem.value.attachments).toEqual({ accepts: ['audio/*'] });
+    const badRole = parseNodeTypeYaml('attachments:\n  role: inline\n');
+    expect(codes(badRole)).toEqual(['yaml-invalid-attachment-role']);
+    expect(badRole.diagnostics[0].severity).toBe('warning');
+    expect(badRole.value.attachments).toEqual({});
+  });
+
+  it('writes the hint after outputs and before extra (accepts, role, hint, then extra)', () => {
+    const def: NodeTypeDef = { ...emptyNodeType(), function: 'f', outputs: [{ name: 'o' }], extra: { z: 1 }, attachments: { extra: { max: 3 }, hint: 'The sound', role: 'embed', accepts: ['audio/*'] } };
+    expect(serializeNodeTypeYaml(def)).toBe(
+      ['function: f', 'approach: ""', 'deliverables: ""', 'preconditions: ""', 'outputs:', '  - name: o', 'attachments:', '  accepts:', '    - audio/*', '  role: embed', '  hint: The sound', '  max: 3', 'z: 1', ''].join('\n'),
+    );
+    expect(parseNodeTypeYaml(serializeNodeTypeYaml({ ...emptyNodeType(), attachments: {} })).value).toEqual({ ...emptyNodeType(), attachments: {} });
   });
 });

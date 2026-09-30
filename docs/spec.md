@@ -4,11 +4,11 @@
 > TypeScript contracts live in `src/shared/types.ts` and `src/shared/api.ts`; this document is the prose
 > version and wins where the code comments are silent. If you must deviate, update this file in the same change.
 >
-> This revision records milestones **M1** (headless core + UI foundation) and **M2** (web UI, TypeScript
-> app template, separate preview origin) as implemented. Behaviour added on top of the original contract
-> is written into the section it belongs to (UI details marked *(M1)* / *(M2)*); the complete list of
-> diagnostic codes is in [Appendix A](#appendix-a--diagnostic-codes). §12 (node attachments, M3), §10 (Windows, M4),
-> §11 (terminal + agent launcher, M5) and §6.5 (MCP, M6) are still **planned**. Some tables are **parsed by tests**
+> This revision records milestones **M1** (headless core + UI foundation), **M2** (web UI, TypeScript
+> app template, separate preview origin) and **M3** (node attachments, §12) as implemented. Behaviour added
+> on top of the original contract is written into the section it belongs to (details marked *(M1)* /
+> *(M2)* / *(M3)*); the complete list of diagnostic codes is in [Appendix A](#appendix-a--diagnostic-codes).
+> §10 (Windows, M4), §11 (terminal + agent launcher, M5) and §6.5 (MCP, M6) are still **planned**. Some tables are **parsed by tests**
 > (§3.4, §4, §4.3, §6.1, §6.2 — see §9.1): keep their shape.
 
 ## 1. Vision
@@ -48,6 +48,8 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
   nodes/                      # node type definitions (*.yaml), nested folders allowed
     output.yaml freeform.yaml graph-input.yaml graph-output.yaml subgraph.yaml comment.yaml
     ui/… audio/… media/… graphics/… data/… math/… logic/… time/… text/… midi/… input/…
+  assets/                     # (M3) files attached to nodes, content-addressed <sha256[0:16]>-<name> (§12);
+    README.md                 #   seeded with the example's two files + a README for the artist (not an asset)
   agents/                     # the agent's workspace
     README.md                 # explains the folder
     memory.md                 # long-term memory the agent maintains
@@ -93,6 +95,10 @@ files keep their mode.
 * The seeded `.claude/settings.json` pre-approves what the procedures need (the client, npm / node / vite,
   read-only git, a few shell utilities, edits under `agents/`, `graphs/`, `nodes/`) and denies edits to
   compile snapshots (`agents/compiles/*/input/**`) and records (`agents/compiles/*/compile.json`).
+  *(M3)* It allows `Read(assets/**)` and denies `Edit` / `Write` on `assets/**` (attachments are added
+  through vibegraph only, §12).
+* *(M3)* Binary template files (the example's PNG and WAV in `assets/`) are copied verbatim — placeholder
+  substitution applies to the text extensions only.
 
 Project `.gitignore` must include: `node_modules/`, `util/*.sock`, `util/instance.json`, `agents/tmp/*`
 (but `!agents/tmp/README.md`), `agents/compiles/build/`, `agents/compiles/node_modules/`. When the folder
@@ -181,7 +187,7 @@ nodes:
 Node fields (see `GraphNode` in types.ts): `id`, `type`, `action` (user provided, may be empty), `inputs`,
 `outputs` (arrays of `{name, connection}`; name may be empty), plus vibegraph extensions: `position`,
 `label`, `graph` (subgraph target), `function/approach/deliverables/preconditions` (freeform only),
-`size`. Unknown keys are preserved at **graph, node and port level** (`GraphDoc.extra`, `GraphNode.extra`,
+`size`, and *(M3)* `attachments` (files attached to the node, §12). Unknown keys are preserved at **graph, node and port level** (`GraphDoc.extra`, `GraphNode.extra`,
 `Port.extra` — e.g. an agent's `type: number` on a port) and written back after the known keys.
 
 **Names.** Graph and node-type names are `/`-separated paths; each segment matches
@@ -220,10 +226,22 @@ add/rename, subgraph port sync) they become real wires: respelled canonically an
   one wins and the other is kept in `extra` with a `yaml-duplicate-key` warning.
 * YAML 1.1 merge keys (`<<: *base`) are not expanded (YAML 1.2): `yaml-merge-key` warning, kept as the
   unknown key `<<`. Aliases work; alias bombs / cycles are reported, never followed forever.
+* *(M3)* `attachments` (§12): missing / `null` / `""` / `[]` → omitted; another non-list →
+  `yaml-invalid-attachments` (ignored). An item is a mapping `{file, name, role, mime, description, …}` or a
+  bare string (the file; a reference). `file` is trimmed; `name` is read as one trimmed line (line breaks and
+  control characters become a space). A missing or empty name is derived from the file (its name without the
+  content-address prefix), made unique on the node against **every** explicit name of the list (also later
+  ones) with ` 2`, ` 3` … before the extension (`shot.png`, `shot 2.png`); explicit duplicate names are kept
+  for the validator (`duplicate-attachment-name`). A missing role is `reference`; roles are
+  case-insensitive; an unknown role → `reference` (`yaml-invalid-attachment-role`, warning). An item
+  without a file, a `null` or a list item is dropped (`yaml-invalid-attachment`). Unknown keys are kept in
+  the attachment's `extra`. YAML diagnostics about a kept item carry `Diagnostic.attachment` (its final name).
 
 **Writing** is deterministic: graph keys `description, nodes`; node keys `id, type, label, graph, action,
-function, approach, deliverables, preconditions, position, size, inputs, outputs`, then `extra`; port keys
-`name, connection, description`, then `extra`. `name` and `connection` are always written for every port
+function, approach, deliverables, preconditions, position, size, inputs, outputs, attachments` *(M3)*, then
+`extra`; port keys `name, connection, description`, then `extra`; *(M3)* attachment keys `file, name, role,
+mime, description`, then `extra` (`file`, `name` and `role` always written; an empty list is omitted;
+`attachments: null` only when a case variant such as `Attachments` is kept in `extra`). `name` and `connection` are always written for every port
 (`connection: ""` when empty, a plain string for one link, a list for several). Optional node fields are
 omitted when undefined; positions and sizes are rounded to integers (flow style `{ x: 80, y: 120 }`);
 multi-line text is a `|` block scalar (trailing newlines preserved exactly); no line folding. Strings a
@@ -268,9 +286,24 @@ outputs:
 
 Keys for the core four are matched case-insensitively on read (`Function:` works); written lowercase and
 **always** written (empty → `""`). Key order: `description, category, color, icon, function, approach,
-deliverables, preconditions, inputs, outputs`, then `extra`. Default ports are `PortSpec`s
+deliverables, preconditions, inputs, outputs, attachments` *(M3)*, then `extra`. Default ports are `PortSpec`s
 (`name`, `description`, plus unknown keys in `PortSpec.extra`, e.g. `default: 440`). `inputs` / `outputs`
 given as `null` / `~` / empty are **omitted** (no default ports); `""` means an empty list.
+
+*(M3)* `attachments` is the node type's **attachment hint** (§12), a mapping written `accepts, role, hint`,
+then `extra`:
+
+```yaml
+attachments:
+  accepts: [audio/mpeg, audio/wav, audio/ogg]   # MIME patterns an EMBED may have: exact, type/*, or */* (last)
+  role: embed                                   # default role of new attachments on this type
+  hint: The sound to play                       # helper text in the Inspector
+```
+
+`accepts` may be one comma-separated string (`"audio/*, video/webm"`) or a list (items trimmed, empties
+dropped); `attachments: null` → omitted. An unknown `role` is omitted (`yaml-invalid-attachment-role`). A
+non-mapping hint, or an `accepts` / item of the wrong shape → `yaml-invalid-attachment-hint` (that part is
+ignored).
 
 `category` defaults from the first folder: a two-letter folder is upper-cased (`ui` → `UI`, `3d` → `3D`),
 others are split on `-` / `_` and capitalized (`my-stuff` → `My Stuff`); a root-level type → `Core`.
@@ -323,6 +356,13 @@ Specific rules:
   `describeGeneratedPort`, and the ops `addDescribedPort`, `editPort`, `setPortDescription` and
   `addWiredPort` (add a port **and** wire it — a new wire, a re-assigned wire end or a bulk rewire — as one
   op; a no-op returns the input). They keep the invariants above (property-tested with the other ops).
+* *(M3)* Attachments (§12, `src/shared/attachments.ts`): `addAttachments`, `updateAttachment`,
+  `removeAttachment`, `moveAttachment` act on the first node with the id and find attachments by name (an
+  exact match first, then by the name key: trimmed, NFC, ignoring case). Names are one line, unique per node
+  by that key, never empty or `__proto__`; `addAttachments` makes them unique with ` 2`, ` 3` … before the
+  extension; a rename that clashes is a no-op; `description: ""` / `undefined` removes the field; the list
+  is omitted when empty. Every other op keeps a node's attachments (copy / paste / duplicate by reference,
+  extract moves them with the moved nodes). Property-tested with the other ops (31 op kinds).
 
 ## 4. Standard node library (seeded into `nodes/`)
 
@@ -437,6 +477,15 @@ The six the user named explicitly map to: DAC → `audio/dac`, Shader → `graph
 * `graphs/examples/audio-visualizer.yml` — media/audio → analyser → canvas → output; audio → dac.
 * `graphs/examples/lib/voice.yml` (graph-inputs `frequency`, `gate`; graph-output `signal`) used by
   `graphs/examples/poly-synth.yml` via two `subgraph` nodes.
+* *(M3)* `graphs/examples/sketch-to-app.yml` — attachments (§12): button → media/audio `chime` → dac, the
+  chime's `playing` → a status label, both elements → output. The output node carries a hand-drawn layout
+  sketch as a **reference** (`assets/<hash>-tap-the-bell.sketch.png`, a PNG with a `vibegraph-sketch`
+  iTXt chunk, so it opens in the sketch pad) and `chime` carries a sound as an **embed**
+  (`assets/<hash>-chime.wav`, 0.8 s). The seeded `assets/` holds exactly these two attachment files, generated
+  deterministically by `templates/example-assets.ts`, plus `assets/README.md` for the artist (what the
+  folder is, never rename or edit its files, attach through vibegraph, clean up unused ones, Git LFS). The
+  README is not an asset: only `<hash>-<name>` files are (`isAssetPath`), so it is never listed, served,
+  snapshotted, reported as unused or cleaned up.
 
 All seeded graphs must validate with **zero errors** (a test enforces it). Exactly one warning is expected
 and allowed: `unconnected-output-node` on main's `app` node — wiring it is step 7 of the tutorial (§7.8).
@@ -462,10 +511,16 @@ options: --port <n> (default 4747; auto-increments up to +20 when busy unless gi
          --poll / --no-poll (force watching files by polling on / off; default: auto, §5.5)
          --name, --description (used when initializing)   --ui-dir <dir> (serve a different UI build; tests)
          --allow-origin <origin> (repeatable; also accept requests from this origin, e.g. the Vite dev server)
+         --max-attachment-mb <n> (M3: largest file that can be attached to a node, in MB; default 50)
 env: VIBEGRAPH_HOME (default ~/.vibegraph), VIBEGRAPH_PORT (counts as an explicit port),
      VIBEGRAPH_PREVIEW_PORT (like --preview-port), VIBEGRAPH_POLL (1/true/yes/on or 0/false/no/off, any
-     case; empty = auto; anything else → usage error; --poll / --no-poll win), VIBEGRAPH_UI_DIR
+     case; empty = auto; anything else → usage error; --poll / --no-poll win), VIBEGRAPH_UI_DIR,
+     VIBEGRAPH_MAX_ATTACHMENT_MB (M3: like --max-attachment-mb; the flag wins; empty = not set)
 ```
+
+*(M3)* `--max-attachment-mb` / `VIBEGRAPH_MAX_ATTACHMENT_MB` take a number of megabytes above 0 and at most
+100000 (fractions allowed, e.g. `0.5`); anything else is a usage error (exit 1). The limit in bytes is
+`floor(n × 1 MiB)`, at least 1, and is published as `ProjectInfo.maxAttachmentBytes` (§12).
 
 *(M2)* Preview port: an explicit `--preview-port` / `VIBEGRAPH_PREVIEW_PORT` equal to the (non-zero) main
 port is a usage error; an explicit one that is busy is a startup error (exit 1, with a `--preview-port`
@@ -587,12 +642,25 @@ other's localStorage); different projects run on different ports.
   the UI from a preview or any other page).
 * WebSocket upgrades get the same Host / Origin checks (403) and exist only at `/ws` (else 404). Requests
   and upgrades from the preview origin fail the Origin check (another port) → 403.
-* Request bodies limited to 10 MB (→ 413). Unknown `/api/*` routes → 404 JSON (`{error, hint}`); other
+* *(M3)* **The one exception** is the attachment upload `PUT /api/assets` (§12; matched like the router:
+  any case, a trailing slash): its body is the raw file, with any well-formed content type that is **not**
+  CORS-safelisted (`application/octet-stream` or the file's own type, `application/json` included).
+  `text/plain`, `multipart/form-data`, `application/x-www-form-urlencoded`, a missing or malformed type →
+  415 with a hint. Such a request from another origin needs a preflight, which the server refuses like any
+  other (403, no CORS headers). The JSON parser skips it; the Host / Origin / Fetch Metadata checks apply
+  unchanged.
+* *(M3)* Served attachments (`GET /api/assets/<file>`) carry `X-Content-Type-Options: nosniff` and — for
+  everything except raster images, audio, video and fonts — `Content-Security-Policy: sandbox;
+  frame-ancestors 'self'`, so an SVG / HTML / PDF attachment never runs script on the UI origin (§12).
+* JSON request bodies are limited to 10 MB (→ 413). *(M3)* Attachment uploads are limited to
+  `--max-attachment-mb` (default 50 MB → 413, checked by `Content-Length` before reading and while
+  streaming; the refused body is drained for at most 10 s with `Connection: close`). Unknown `/api/*` routes → 404 JSON (`{error, hint}`); other
   unknown non-UI paths → 404 JSON.
 * Requests carrying header `x-vibegraph-client: agent` mark agent activity (presence `lastSeen`) once the
   agent introduced itself with `hello` or `wait` (§6.4).
 * Errors are `{error, hint?}` with the status of the failure (400 invalid input, 404 unknown entity, 409
-  wrong state / conflict, 413, 415, 500 internal or git failure).
+  wrong state / conflict, 413, 415, 500 internal or git failure; *(M3)* 507 disk full while storing an
+  attachment).
 
 ### 5.4 HTTP API
 
@@ -604,15 +672,19 @@ contract left open are given here.
 | Method & path | Who | Semantics → response |
 |---|---|---|
 | `GET /api/project` | any | ProjectInfo |
-| `GET /api/state` | UI | full ServerState (refreshes the cached HEAD first) |
-| `GET /api/all` | UI | vg + every graph + node type (parsed + text + diagnostics); `.vg` defaults when missing |
+| `GET /api/state` | UI | full ServerState (refreshes the cached HEAD first; *(M3)* with `assets`, re-listed first) |
+| `GET /api/all` | UI | vg + every graph + node type (parsed + text + diagnostics); `.vg` defaults when missing; *(M3)* `assets` |
 | `GET /api/graphs`, `GET /api/nodes` | any | `{graphs: EntryInfo[]}` / `{nodes: (EntryInfo & {category})[]}` (sorted by name) |
 | `GET/PUT/DELETE /api/graph?name=` | any | read → GraphResponse / write (no commit) → the fresh GraphResponse + `created`, `changed` (`PutGraphResponse`) / delete → `{deleted: files}` (404 when nothing was deleted). Writes and deletes broadcast `files` (§5.5) |
 | `GET/PUT/DELETE /api/node?name=` | any | same for node types (NodeResponse) |
 | `POST /api/save` | UI | delete listed, write graphs/nodes given, merge a (partial) `vg` into `.vg`, commit (§5.5) → SaveResponse. Default message `Save: <summary>` (e.g. `Save: graphs main, synth/voice; nodes ui/slider`). Nothing changed → `commit: null`. Broadcasts `saved`. |
 | `GET /api/history?limit=` | UI | `{commits}` — git log (default 50, at most 1000) |
 | `GET /api/validate[?graph=]` | any | `{diagnostics}` — yaml + server + validator diagnostics from disk; with `graph` narrowed to that graph's closure (§5.6); invalid graph name → 400, unknown → 404 |
-| `GET /api/resolved?name=[&compile=]` | agent | `resolveProjectGraph` from disk or from the compile's snapshot (404 when the graph or snapshot is missing) |
+| `GET /api/resolved?name=[&compile=]` | agent | `resolveProjectGraph` from disk or from the compile's snapshot (404 when the graph or snapshot is missing); *(M3)* attachments with file facts from `assets/` or the snapshot's `input/assets/`, invalid paths left out (§12) |
+| `PUT /api/assets?name=` | UI | *(M3, §12)* the raw file bytes (the §5.3 exception) → `AssetUploadResponse` `{file, sha256, size, mime, width?, height?, duration?, existed}`; the same bytes → the same file (`existed: true`). `name` missing / blank / repeated → 400, over 1024 characters → 400; over the limit → 413; a safelisted, missing or malformed content type → 415; disk full → 507. Broadcasts `state` |
+| `GET /api/assets` | UI, agent | *(M3)* `AssetListResponse` — every content-addressed file in `assets/`, sorted, with `referencedBy` (graph, node, attachment name) from the graphs on disk |
+| `GET` / `HEAD /api/assets/<file>` | UI, agent | *(M3)* the bytes of a listed file (a regular file directly in `assets/`; anything else, any traversal spelling, a symlink → 404; a malformed escape → 400): sniffed `Content-Type` (text / JSON with `charset=utf-8`), `nosniff`, `Content-Security-Policy: sandbox; frame-ancestors 'self'` except for raster images / audio / video / fonts (`frame-ancestors 'self'` only), `ETag: "<sha256>"`, `Cache-Control: private, max-age=31536000, immutable`, `Content-Disposition: inline` with the original name; Range (206 / 416), `If-None-Match` (304). Error answers are JSON with `Cache-Control: no-store` and none of the asset's headers |
+| `POST /api/assets/cleanup` | UI | *(M3)* `{files?}` → `AssetCleanupResponse {removed, commit}`; omitted = every unreferenced file. Non-list / non-asset path → 400; unknown → 404; referenced → 409 `<file> is still used` (hint: graph, node, attachment); mentioned by a graph file with errors / an ignored graph file → 409 `<file> may still be used` (hint: that file); nothing is deleted on an error. Tracked removals are committed alone (`Clean up unused attachments: <names>`) and broadcast as `saved` + `state` |
 | `POST /api/compile` | UI | request a compile (§5.6; `graph` missing, `null`, `""` or blank → the main graph) → `{compile}` at once — *(M2 addendum)* while the previous compile's app is being copied into it the record carries `preparingFrom`, and the agent's `compile` event follows when the copy has ended |
 | `GET /api/compiles` | any | `{compiles}` newest first |
 | `POST /api/compile/cancel` | UI | `{id}` → `{compile, cancelled}` (§5.6) |
@@ -650,7 +722,8 @@ waits while a save's git commit runs). The UI refuses the same names earlier (§
 *(M2)* Responses the contract left open are typed additively in `src/shared/api.ts` (`PutGraphResponse`,
 `PutNodeResponse`, `DeleteEntityResponse`, `CompileCancelResponse`, `CompileDeleteResponse`, `AgentMessageResponse`, `LogResponse`,
 `StatusDeleteResponse`, `DiagnosticsClearResponse`, `DiagnosticDismissResponse`, `DialogListResponse`,
-`ShutdownResponse`); `http.ts` checks its responses against them with `satisfies`.
+`ShutdownResponse`; *(M3)* `AssetUploadResponse`, `AssetListResponse`, `AssetCleanupRequest`,
+`AssetCleanupResponse`); `http.ts` / `assetRoutes.ts` check their responses against them with `satisfies`.
 
 Agent diagnostics (`POST /api/diagnostics {diagnostics: DiagnosticInput[]}`): all inputs are validated
 first (400, nothing added); defaults `code: agent-report`, `severity: error`; ids `agent:<12 hex>`; a port
@@ -660,7 +733,8 @@ not found — use `port.name`); at most 1000 kept.
 WebSocket `/ws` (server → UI only; client messages are ignored): every state change (statuses,
 diagnostics, dialogs, compiles, presence, notifications, log, queue size, head) broadcasts
 `{type:'state', state}` (coalesced: at most one broadcast per 50 ms, the state built at send time). New
-notifications additionally broadcast `{type:'notification'}`; compile record changes broadcast
+notifications additionally broadcast `{type:'notification'}`; *(M3)* `state.assets` carries the asset
+listing (re-read on upload, clean-up and external changes in `assets/`); compile record changes broadcast
 `{type:'compile'}`; saves broadcast `{type:'saved', commit, message}`; file changes broadcast
 `{type:'files', changes}` (§5.5); a new client receives `{type:'state'}` immediately on connect. A deleted
 compile disappears with the next `{type:'state'}` (there is no removal message). Clients that miss a
@@ -678,6 +752,9 @@ heartbeat ping (every 30 s) are dropped.
   **polled**, because native events never arrive for edits made on the other side. *(M2)* `--poll` /
   `--no-poll` / `VIBEGRAPH_POLL` force polling on or off (auto-detection reads `/proc/mounts`, Linux only);
   when polling, the CLI prints why (`vibegraph: watching files by polling (<why>)`).
+  *(M3)* Files directly in `assets/` (not dot / temp files, not sub-folders) are watched too. They produce
+  no `files` message: a change (debounced like the others) makes the server re-read the asset listing and
+  broadcast `state` when it changed.
 * **Echo suppression**: watcher events caused by the server's own writes are not broadcast. *(M2)* Every
   own write (or delete) of a path within the last 2 s counts (at most 16 per path), so a read that lands
   between two quick server writes (PUT → PUT → DELETE) is no phantom change. A suppressed echo is re-read
@@ -703,6 +780,16 @@ heartbeat ping (every 30 s) are dropped.
   disk, e.g. agent edits; message `Save`). The default message lists `graphs …; nodes …; deleted graphs …;
   deleted nodes …; project settings` (each list capped at 8 names, `(+N more)`). `written` / `deleted` list
   only real changes. A git failure → 500 after the files were written.
+* *(M3)* **Attachments in a save** (§12): the commit includes the `assets/` files the graphs on disk
+  reference (matched conservatively: another Unicode form or case counts; a file a graph file with YAML
+  errors or an ignored graph file mentions by its `<hash16>-` prefix counts too). Uploads that no graph on
+  disk references are left untracked (`Git.commitAll({leaveUntracked})`: staged by `git add -A`, then
+  dropped from the index again with `git rm --cached`; a file git already tracks is never dropped), so
+  tracked assets stay tracked until *Clean up unused attachments*; a tracked asset deleted from disk is
+  committed as deleted. A save pauses the placement of finished uploads while it lists the unreferenced
+  files and commits, so an upload that lands meanwhile is never committed by it. A graph that references a
+  missing file is still saved. Upload temp files live in `agents/tmp/` (git-ignored); those of servers that
+  no longer run are removed at start.
 * **Git** (`execFile`, never a shell; 60 s timeout per call): `git add -A -- .`, commit only when something
   is staged. The pathspec `-- .` limits `add` to the project folder always, and `commit` / `log` too when the
   project is **nested** in a larger repository (a nested project never commits what the user staged
@@ -726,13 +813,20 @@ heartbeat ping (every 30 s) are dropped.
    requests via an exclusive `mkdir`).
 3. Snapshot: copy `.vg`, `graphs/`, `nodes/` (without dotfiles / temp files) into
    `agents/compiles/<id>/input/` (the compile input, same timestamp as the other folders).
+   *(M3)* Then the attachment files referenced by the compiled graph and the graphs it calls go to
+   `input/assets/` (§12): content-addressed paths and regular files only (never through a symlink), each
+   once, cloned where the file system can and keeping their modification time (so the file-facts cache is
+   reused). `<paths.input>/<attachment file>` is then the file. A missing file is not copied and shows up
+   as `missing-attachment` in the event's diagnostics (the snapshot is validated against its own
+   `input/assets/`).
 4. Record `agents/compiles/<id>/compile.json` (CompileRecord, state `queued`, `commit` = HEAD sha or null).
 5. Validate the snapshot; queue a `compile` event (CompileEvent) with `paths`, diagnostics, `previous`
    *(M2 addendum: the succeeded compile of the same graph that finished last, else the succeeded compile
    of any graph that finished last — the build `/preview/latest/` serves; “last” means by `finishedAt`,
    ties → the build in `build/latest`, else the newer id)*, `seededFrom` (below) and `previewUrl`
    (`/preview/<id>/`, a path on the preview origin — resolve it with `new URL(previewUrl, project.previewBaseUrl)`), and explicit
-   `instructions` (§6.2), which give the absolute preview URLs on the preview origin.
+   `instructions` (§6.2), which give the absolute preview URLs on the preview origin (*(M3)* and, when the
+   graph has attachments, how to handle references and embeds).
    The diagnostics are **narrowed** to the compiled graph's closure: the graph, the graphs it calls through
    subgraph nodes (transitively), the node types they use, and project-level ones.
    *(M2 addendum)* When `agents/compiles/<previous>/app/` exists, that app is first copied into the new
@@ -896,6 +990,10 @@ must not be blank; `--timeout` must be finite and ≥ 0 and is capped at 3600 (t
 U+FFFD; `--version` prints the client version. The agent-facing reference is
 `templates/project/tools/doc/vibegraph-client.md` (seeded as `tools/doc/vibegraph-client.md`).
 
+*(M3)* The client gained no command for attachments: `graph NAME --resolved [--compile ID]` lists each
+node's `attachments` (role, mime, description, size, dimensions, duration; §12), and the agent reads the
+files themselves at `agents/compiles/<id>/input/<file>`. Uploading is a UI-only action.
+
 ### 6.2 Events delivered by `wait`
 
 `wait` blocks until an event is queued, then returns (and removes) the oldest one. Events are delivered
@@ -932,6 +1030,14 @@ pendingEvents}`, where the instructions summarize the loop and anything already 
 instructions' step 5 says the app is pre-seeded — do not copy the template, keep unchanged modules in
 place, rewrite the changed ones, delete stale ones with Step 7's command, re-copy the template files only
 when `VG_RUNTIME_VERSION` differs, write `plan.md` fresh — and step 6 says “Update the Vite app”.
+
+*(M3)* When the compiled graph (with the graphs it calls) has attachments, step 2 of the compile
+instructions adds: “The nodes carry N reference attachment(s) and M embedded attachment(s); their files are
+in `<paths.input>/assets/`”, then — with references — to open every reference image, sketch and PDF with the
+file viewer, treat it as part of that node's action (saying in the plan how it was read) and never copy a
+reference into the app, and — with embeds — to copy every embedded file to
+`<paths.app>/public/assets/<nodeId>/<file name>` and read its URL with `ctx.attachment('<name>')`
+(process/compile.md says how). Without attachments the text is unchanged.
 
 ### 6.3 Dialogs
 
@@ -972,6 +1078,8 @@ AgentBridge (the HTTP API and the python CLI client remain and stay the referenc
 * **Resources**: `vibegraph://project`, `vibegraph://graph/<name>`, `vibegraph://node/<name>`,
   `vibegraph://compile/<id>` with subscriptions (updates on file changes / compile record changes).
 * **Prompts**: `compile` and `review` (thin wrappers pointing at process/compile.md and process/review.md).
+* *(M3)* Node attachments (§12): `get_graph` (resolved) lists each node's attachments like the CLI does, and
+  image attachments will also be returned as MCP image content, so the agent sees them directly.
 * The agent still loops on the blocking `wait_for_event` tool (MCP servers cannot start agent turns);
   it returns a `timeout` event before typical client tool timeouts and sends progress notifications while blocked.
   Dialogs stay in the vibegraph UI (not MCP elicitation) because the artist watches the UI, not the terminal.
@@ -1164,6 +1272,28 @@ External file changes (`files` WS message): docs that are not dirty are reloaded
   type name), `application/x-vibegraph-graph` (a graph name) and
   `application/x-vibegraph-explorer-<graph|node>` (moves inside the Explorer).
 
+*(M3)* Store and event additions for attachments (§12, all additive):
+
+* `assets: Record<string, AssetInfo> | null` — the files in `assets/` keyed by project path, from
+  `/api/all`, every WS `state` that carries `assets` and uploads noted at once; `null` = not known (an older
+  server: no `missing-attachment` / `unused-asset`). The object is replaced only when its content changes.
+  `noteAssets(infos)` merges uploads, `forgetAssets(files)` drops cleaned-up files. Validation gets it as
+  `ProjectContext.assets`.
+* `beginAssetGesture() → end` and `isPendingAsset(file)`: files that appear in `assets` while an
+  upload-then-attach gesture runs are *pending* — never `unused-asset`, never offered for clean-up — until
+  its attach lands (ending the gesture re-validates). Validation also holds back `unused-asset` for files the
+  saved version (`base`) of an edited on-disk graph still references.
+* The attachment actions live in `state/attachments.ts`: `uploadAsset`, `attachFiles`, `replaceAttachmentFile`,
+  `createNodesForFiles`, `filesFromDataTransfer`, `dragHasFiles`, `assetUrl` (one gesture = one undo step;
+  `attachFiles` / `createNodesForFiles` notify and never reject).
+* Events: `openAttachment {graph, nodeId, name}` (the viewer), `openSketch {graph, nodeId, name?}` (the
+  sketch pad). `AttachmentsHost` (viewer, capture dialogs, upload progress, sketch pad host, file drop guard)
+  is mounted once in the shell.
+* `workbench.onEditorOpened(panelId, fn)`: `openGraph` / `openNodeType` / `openDocs` notify it also when the
+  editor is already the active tab (dockview re-renders it without an activation event, and the focus would
+  fall to `<body>`), so the graph editor takes the keyboard on open and re-open — unless the focus is in a
+  dialog, menu or picker, or in a text field elsewhere.
+
 ### 7.3 Graph editor (`graph:<name>` tabs)
 
 Canvas: @xyflow/react, controlled from the store (node components read their GraphNode from the store).
@@ -1191,20 +1321,26 @@ Mouse:
   follow the pointer) and drop on another port of the same side (input→input, output→output, any node)
   → `moveConnections`. Drop elsewhere / Esc → cancel.
 * Double-click empty canvas → Quick-add at pointer. Drag a type from the Library → create at drop point.
+* *(M3)* Drop files from the desktop on a node → attach them; on empty canvas → a matching node per file
+  (§12). Double-click a node's thumbnail → the attachment viewer.
 
 Keyboard (canvas focused): Delete/Backspace delete · Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo/redo ·
 Ctrl+C/X/V copy/cut/paste (clipboard also written as YAML text) · Ctrl+D duplicate · Ctrl+A select all ·
 Space or Tab → Quick-add · F2 rename node id · Ctrl+G extract selection to subgraph · F / Ctrl+0 fit view ·
 arrows nudge 10 px (Shift 50 px) · Enter focus action in Inspector · Esc clear selection/cancel.
 *(M2)* Also: Alt+arrows select the nearest node in that direction · arrows pan the view when nothing is
-selected · Menu key / Shift+F10 opens the context menu of the selected node.
+selected · Menu key / Shift+F10 opens the context menu of the selected node. *(M3)* Ctrl+V with a
+screenshot / files on the clipboard attaches them to the one selected node, or makes a comment sticky
+holding them when nothing is selected (with several selected: a hint, §12); Enter / Space on a focused
+control inside a node (paperclip badge, audio row, Open graph) press that control.
 
 Quick-add: popup with search (fuzzy over name, description, category) — Enter inserts, arrows navigate.
 
 Toolbar (top of editor): graph name + dirty dot, Undo/Redo, Fit, Add node, Source (YAML view/edit via
 CodeMirror, applied on blur/Ctrl+Enter with parse diagnostics), “Compile this graph” (enabled when it
 contains an `output` node). *(M2)* Also Tidy up, Snap to grid, MiniMap (both remembered per browser), a
-★ on the main graph and the graph's problem counts.
+★ on the main graph and the graph's problem counts. *(M3)* Also **Show attachment thumbnails**
+(remembered per browser, default on; palette `graph.toggleThumbnails`).
 
 **Custom ports** *(M2)*. Artists can invent inputs and outputs on any node instance, beyond the ports its
 node type defines.
@@ -1323,6 +1459,14 @@ with a `coalesce` key per gesture.
   compiling the main graph (§7.7).
 * Screen readers hear the selection, bulk-rewire results and new ports (a polite live region); the canvas root is `role="application"` with
   `tabIndex=0` (the Inspector's Esc returns focus there).
+* **Attachments** *(M3, details in §12 “UI → Canvas”)*: a paperclip badge with the count in the header;
+  the first image or sketch as a lazy thumbnail under the action (hover preview, double-click → viewer, a
+  calm placeholder for a missing file); inline audio play rows (one sound at a time across the app; a
+  dashed *missing* row for a missing file); a comment with an image is a sticky showing it; OS file drags
+  highlight the node (“Drop to attach to <label>”) or show “Drop to add a node for each file”
+  (`data-file-drop="node" | "canvas"` on the root); the node menu has Attach file… / Sketch… / Record
+  audio… / Take photo…, Open attachment and Draw over a picture. A move re-renders no node body; starting
+  audio re-renders only the playing node.
 
 ### 7.4 Inspector
 
@@ -1368,6 +1512,14 @@ description, interface summary, node count, “Set as main graph”.
   canvas. Section open / closed state is kept in `vibegraph.inspector.sections`.
 * Colours: type colours are checked before use (MUI colour maths throws on keywords, and a raw value could
   inject CSS) and made readable as text (WCAG AA). Canvas drags never re-render the Inspector.
+
+*(M3)* **Attachments** section in every single-node view, comments included (§12 “UI → Inspector”):
+rows with thumbnail / waveform / icon, inline rename, meta line, Reference / Embed toggle (Embed only where
+the node type accepts the file, unless already set), description, warnings (missing file with Replace…,
+over 10 MB), and a menu (Open, Edit sketch, Draw over it…, Replace file…, Move up / down — also Alt+↑/↓ —,
+Download, Remove); header buttons Add files… / Record audio / Take photo / Sketch…; drops on the section;
+Ctrl+V anywhere in the node's view attaches pasted images and files; the node type's hint as helper text;
+per-node upload rows with cancel.
 
 ### 7.5 Other panels
 
@@ -1423,6 +1575,9 @@ description, interface summary, node count, “Set as main graph”.
   `.vg` problems); Delete dismisses agent entries. **Ask agent to fix** sends the visible problems as a
   numbered list (with graph / node context when they share a graph), also without a connected agent (the
   message waits in the queue; a toast offers How to connect). Empty state “No problems — nice patching!”.
+  *(M3)* Attachment problems (Appendix A.1) have an **Open** button (the viewer, found by
+  `Diagnostic.attachment`, else `file`, else the id's `attachment<i>`); `unused-asset` has **Clean up…**
+  (`attachments.cleanup`). These row buttons follow the panel's mouse-only row-button convention.
 * **Agent**: two columns from 600 px wide (timeline | info, the info column on the right), stacked when
   narrow (info on top). Info: presence (ready /
   working / no agent), pending requests, the connect card (`components/AgentConnectCard`: copyable
@@ -1510,6 +1665,10 @@ dialogs and menus and below the tutorial card, but above the tutorial's dimming.
 also listed in the Agent panel (“Open questions” → Answer shows the dialog again, `useUi.unhideDialog`). An
 answer field without an agent-given placeholder shows “Type your answer…” and is named “Your answer”.
 
+*(M3)* Upload progress is not a toast (toasts cannot update in place): a card at the bottom left
+(`role="status"`, shown after 400 ms, with Cancel) plus per-node rows in the Inspector. The attachment
+viewer, the capture dialogs and the sketch pad are app dialogs mounted once (`AttachmentsHost`).
+
 ### 7.7 Commands & shortcuts (global)
 
 Command registry (`src/ui/commands/registry.ts`): `registerCommand({id, title, category, keys?, run,
@@ -1551,6 +1710,16 @@ Ctrl+` agent panel · Ctrl+Shift+M problems · Ctrl+/ keyboard shortcuts overlay
   `graph.fitView`, `graph.extract` (Ctrl+G).
 * Esc also stops the tutorial (hidden command `help.stopTutorial`, §7.8) — only while it runs and focus is
   not in a text field, a dialog / menu / list or an editor, so every other Esc keeps working.
+* *(M3)* Commands (§12): **File** gains *Clean up unused attachments…* (`attachments.cleanup`, after Save
+  with message…); category **Attachments** has *Attach file…* (`attachments.attachFile`), *Record audio…*
+  (`attachments.recordAudio`), *Take photo…* (`attachments.takePhoto`) and *Sketch…* (`attachments.sketch`),
+  enabled with exactly one selected node; the Graph group gains *Toggle attachment thumbnails*
+  (`graph.toggleThumbnails`). None has a default key.
+* *(M3)* **Modal key scopes**: inside an element with `data-keyscope="modal"` (`MODAL_KEYSCOPE_PROPS`,
+  `isInModalKeyScope` in `commands/keybindings.ts`) no global binding runs — a full-screen editor owns its
+  keyboard. The sketch pad puts it on its dialog root and on every popup it opens (menus, lists, prompts)
+  and also `preventDefault`s keys that match global commands, so F5 / Ctrl+S / Ctrl+P never reach the
+  project or the browser while it is open.
 * **Keyboard shortcuts** (Ctrl+/ or Help): a searchable dialog of every registry command with keys
   (canvas-scoped ones merged with the static canvas keys) plus groups for the mouse gestures, lists,
   dialogs and chat; keys render as `<kbd>` (⌘ on macOS); multi-word search by title, group or key
@@ -1607,6 +1776,7 @@ Folder conventions per compile `<id>`:
 
 ```
 agents/compiles/<id>/input/        snapshot (server) — READ ONLY
+agents/compiles/<id>/input/assets/ (M3) the attached files of the compiled graphs (reference + embed, §12)
 agents/compiles/<id>/compile.json  record (server) — do not edit
 agents/compiles/<id>/plan.md       agent: interpretation, node→module mapping, assumptions, questions
 agents/compiles/<id>/app/          agent: the Vite + TypeScript project (from process/templates/vite-app,
@@ -1618,6 +1788,7 @@ agents/compiles/<id>/app/          agent: the Vite + TypeScript project (from pr
     src/graphs/<graph>.ts          wiring for each graph (subgraphs are factories)
     src/nodes/<graph>/<nodeId>.ts  ONE MODULE PER GRAPH NODE — the "node source code"
     src/lib/…  src/assets/…        optional shared helpers (incl. *.d.ts for Web APIs TS lacks) / assets
+    public/assets/<nodeId>/<file>  (M3) the nodes' EMBED attachments, shipped as they are (Vite public/)
 agents/compiles/<id>/build.log     build output
 agents/compiles/build/<id>/        vite build output (index.html + assets) — `--base ./`
 agents/compiles/build/latest/      copied by the server on `compile done`
@@ -1629,7 +1800,9 @@ Steps: start → read snapshot (`graph NAME --resolved --compile ID`) → sanity
 or fail) → plan.md → incremental reuse (diff against `previous` input; *(M2 addendum)* with `seededFrom`
 the app is pre-seeded: keep reused modules in place, delete stale modules / wiring files with the
 documented command, re-copy the template files only when `VG_RUNTIME_VERSION` differs; without it copy the
-template and the unchanged node modules) → generate app (one TypeScript module per node, strict mode) → type-check (`tsc --noEmit` from the shared
+template and the unchanged node modules; *(M3)* a changed attachment has a new file name, so its node counts
+as changed) → generate app (one TypeScript module per node, strict mode; *(M3)* copy every embed attachment
+to `public/assets/<nodeId>/` with the documented `mkdir -p` / `cp` and list it in the node's `g.add` meta) → type-check (`tsc --noEmit` from the shared
 toolchain) → build with the shared toolchain → fix type/build errors → verify
 `build/<id>/index.html` → `compile done` → update `agents/memory.md` → status idle → wait.
 
@@ -1660,7 +1833,18 @@ JavaScript left):
   `AppServices` (alias `App`, incl. `audioContext()`), `Graph`, `GraphFactory`, `GraphDeps`; `ctx.bang` only
   accepts ports typed `Bang`, `h()` / `svg()` return the concrete element type and `ctx.listen` infers the
   event type, also on Web API targets (`EventFor<T, K>` reads it from the target's `on<event>` property:
-  `MIDIInput` `'midimessage'` → `MIDIMessageEvent`).
+  `MIDIInput` `'midimessage'` → `MIDIMessageEvent`). *(M3)* **2.1.0** (additive) adds `NodeAttachment`
+  `{name, url, mime, role: 'embed'}`, `NodeMeta.attachments`, `ctx.attachments` and `ctx.attachment(name)`
+  (a URL relative to the app base; throws for an unknown name; malformed meta is reported, never thrown).
+* *(M3)* **Attachments** (compile.md Steps 2, 6, 7, 11; details §12 “Agent”): the agent opens every
+  reference picture, sketch and PDF with its Read tool at `agents/compiles/<id>/input/<file>` and records
+  how it read each attachment in plan.md's *Attachments* table; sounds and videos go by description and
+  duration (`ask` when one is decisive and undescribed). Embeds are copied to
+  `app/public/assets/<nodeId>/<file name>` (the content-addressed name) and listed in the node's `g.add`
+  meta as `{name, url: 'assets/<nodeId>/<file name>', mime, role: 'embed'}`; references are never shipped.
+  In a seeded compile the wiring files are always rewritten (a replaced embed changes only its URL) and the
+  stale sweep also removes files under `public/assets/` no node embeds any more. Step 11 lists
+  `agents/compiles/build/<id>/assets/<nodeId>/` to check that every embed is in the build.
 * **Conventions** (compile.md §4.4): no `any`, `as any`, `@ts-ignore` or `@ts-nocheck`; null checks
   instead of `!`; `JSON.parse` / `response.json()` / `MessageEvent.data` assigned to `unknown` at once;
   `@types/<lib>` for libraries; Web APIs missing from TypeScript's DOM types are declared in
@@ -1687,7 +1871,10 @@ JavaScript left):
   drags → handle wiring → Inspector action → bulk rewire → undo / redo → Ctrl+S commit → F5 with a fake
   agent → Compiles and Preview on its own origin → agent question → Problems → node type edit → History)
   and `e2e/tutorial-real.spec.ts` (all 13 tutorial steps at 1600×1000 and 1280×760); every panel has its
-  own spec (`e2e/README.md` lists them).
+  own spec (`e2e/README.md` lists them). *(M3)* `e2e/attachments-journey.spec.ts` drives the attachments
+  journey the same way (paste a screenshot → sketch → drop a WAV → play → wire → save → compile with a fake
+  agent that ships the WAV → the Preview plays it → edit sketch, undo → clean up), plus
+  `examples/sketch-to-app`.
 
 ### 9.1 Tests that read this document
 
@@ -1832,125 +2019,411 @@ when no agent is connected):
   by the test; each stub runs the python client's `hello` + `wait`, and the Agent panel shows it connected.
 * A manual real-agent smoke test with both CLIs, recorded in PROCESS.md.
 
-## 12. Node attachments (planned — milestone M3, next)
+## 12. Node attachments *(M3 — implemented)*
 
 Artists often explain things faster with a picture or a sound than with words: a sketch of the layout, a
 screenshot of an app they like, a mood board, a recorded example of the sound they want. Other files are
 simply *content*: the sample a `media/audio` node should play, the picture a `media/image` node shows, the
 CSV behind `data/csv`. Any node instance can carry attachments of both kinds.
 
+Implemented in `src/shared/attachments.ts` (+ internal `attachmentRules.ts`), `src/server/assets.ts`,
+`assetSniff.ts`, `assetRoutes.ts`, `src/ui/attachments/` (viewer, capture, sketch pad), `src/ui/state/attachments.ts`,
+`src/ui/panels/inspector/AttachmentsSection.tsx`, `src/ui/editors/graph/nodes/Attachments.tsx` and the project
+template (`process/compile.md`, `vg-runtime.ts` 2.1.0). The deviations from the plan are listed at the end.
+
 **Roles.**
 
 * **reference**: guidance for the agent. Layout sketches, screenshots, mood boards, example sounds or
   videos, a spec PDF. These are never shipped in the app. The agent looks at them while compiling (Claude
-  Code's Read tool views images and PDFs).
-* **embed**: shipped inside the generated app as a static asset and handed to the node's module at runtime.
-  Examples: a built-in sample for `media/audio`, the picture for `media/image`, a video for `media/video`, the
-  file for `data/file` / `data/csv` / `data/json`, a texture for `graphics/shader`, a font.
-* The default role comes from the node type (below). Otherwise it is **reference**. The user can switch
-  the role per attachment.
+  Code's Read tool views PNG / JPEG / GIF / WebP and PDF; an SVG reaches it as XML text). References on a
+  `comment` are references for the whole graph.
+* **embed**: shipped inside the generated app as a static asset and handed to the node's module at runtime
+  (`ctx.attachment(name)`). Examples: a built-in sample for `media/audio`, the picture for `media/image`, a
+  video for `media/video`, the file for `data/file` / `data/csv` / `data/json`, a texture for
+  `graphics/shader`, a font or a 3D model for `data/file`.
+* The default role of a new attachment is `defaultAttachmentRole(nodeType, mime)`: **embed** when the node
+  type's hint has `role: embed` **and** its `accepts` matches the file's MIME type, else **reference**. The
+  user switches the role per attachment in the Inspector (Embed is disabled, with the reason, where the node
+  type does not accept the file — unless the attachment already is an embed).
 
 **Storage (files, not base64 in YAML).**
 
 * Attached files live in the project's `assets/` folder, content-addressed as
-  `assets/<sha256[0:16]>-<sanitized original name>`. They are immutable and deduplicated. Renaming or
-  copy/pasting nodes and graphs never moves a file, and git diffs of graph files stay readable.
-* Graph YAML gets an optional node key `attachments` (written after `outputs`, before `extra`):
+  `assets/<sha256[0:16]>-<sanitized original name>` (`assetFileName`). They are immutable and deduplicated:
+  the same bytes under the same name give the same file (`existed: true`); the same bytes under a name that
+  differs only in letter case reuse the existing file's spelling, so a clone on macOS / Windows has no case
+  collision. Renaming or copy/pasting nodes and graphs never moves a file, and git diffs of graph files stay
+  readable. The seeded `assets/README.md` (for the artist) is not an asset.
+* **Sanitized name** (`sanitizeAssetName`, idempotent): NFC; the last path segment only; letters, marks and
+  digits of any script, `.`, `_` and `-` are kept, everything else (emoji, `%`, `:`, spaces, RTL overrides,
+  zero-width characters, look-alike slashes and dots) becomes `-`; runs of `-` / `.` collapse and `.` / `-`
+  are trimmed; the extension (the last `.xyz`, 1–16 letters / digits) is lower-cased; a leading dot is a dot
+  file, not an extension (`.gitignore` → `gitignore`); `file` when nothing is left (`🎉.png` → `file.png`);
+  Windows device names (`CON`, `PRN`, `AUX`, `NUL`, `COM0–9`, `LPT0–9`, also before a dot) and `__proto__`
+  get a `_` prefix; at most 80 characters **and** 200 UTF-8 bytes, keeping the extension.
+* **Asset paths** (`isAssetPath`, strict — the agent and the server open these paths): `assets/` + 16
+  lower-case hex + `-` + a name of letters / marks / digits / `.` / `_` / `-` that does not start or end
+  with `.` / `-`, has no `..` and fits a file name (≤ 255 UTF-8 bytes). Traversal, backslashes, absolute
+  paths, sub-folders, NUL / control / format characters, spaces and `%` (percent-encoding is never decoded)
+  are rejected. Only such regular files directly in `assets/` are assets: the server's listing, serving,
+  snapshots, validation and clean-up ignore everything else there (README.md, dot files, temp files,
+  hand-named files, sub-folders, symlinks).
+* Graph YAML has an optional node key `attachments`, written after `outputs`, before `extra` (§3.2):
 
   ```yaml
       attachments:
-        - file: assets/3f9a2c1be07d44aa-layout-sketch.svg
-          name: layout sketch            # display name, unique per node; default: the original file name
+        - file: assets/73e5787d6f709f9a-tap-the-bell.sketch.png
+          name: layout sketch            # display name, unique per node; default: the file's original name
           role: reference                # reference | embed
-          mime: image/svg+xml
+          mime: image/png
           description: Two big knobs on top, the waveform below, dark background.
   ```
 
-  Reading normalizes it the way ports are normalized (§3.2), with coerce support, and unknown keys are kept.
-* Node types gain an optional `attachments` hint, for example on `media/audio`:
-  `{ accepts: ["audio/*"], role: embed, hint: "The sound to play" }`. The seeded types that get one are
-  `media/audio|image|video`, `data/file|csv|json`, `graphics/shader` (textures) and `output` (app-level mock-ups,
-  reference). A type hint only changes the default role and the drop target.
-* Size: a 50 MB default limit per file (`--max-attachment-mb`). Above 10 MB the UI warns that git history
-  grows, and the docs explain Git LFS.
-* Saving commits the referenced `assets/` files together with the graph. Unreferenced assets are reported
-  (info) and can be removed with "Clean up unused attachments" (a dialog listing them, then one commit).
+  Item keys `file, name, role, mime, description`, then `extra` (`file`, `name` and `role` always written;
+  the list is omitted when empty). Reading normalizes it like ports (§3.2, same rules in `coerce.ts`), and
+  unknown keys are kept in the attachment's `extra`.
+* **Names** are unique per node by the name key `nameKey` — trimmed, NFC, ignoring case — the same key the
+  app runtime's `ctx.attachment(name)` matches with; one line; never empty or `__proto__` (the ops refuse
+  it). A new attachment's default name is the original file name made unique with ` 2`, ` 3` … **before the
+  extension** (`shot.png`, `shot 2.png`; `suggestAttachmentName` also strips `assets/` and the hash prefix).
+* **Node type hint** (§3.3): an optional `attachments: {accepts, role, hint}` — `accepts` lists MIME patterns
+  (`audio/*`, `image/png`, or the catch-all `*/*` / `*`), `role` the default role, `hint` the helper text in
+  the Inspector. A hint only changes the default role, the drop target and the role-mismatch check. The
+  seeded hints:
 
-**Server & API.**
+  | node type | accepts | role | hint |
+  |---|---|---|---|
+  | `media/audio` | `audio/mpeg, audio/wav, audio/ogg, audio/webm, audio/flac, audio/aac, audio/mp4` (what HTML audio plays, as the server sniffs it) | embed | The sound to play |
+  | `media/image` | `image/*` | embed | The picture to show |
+  | `media/video` | `video/*` | embed | The video to play |
+  | `data/file` | `image/*, audio/*, audio/midi, video/*, font/*, model/*, */*` (`*/*` last: any file may be embedded) | embed | A built-in file, used until the user picks one |
+  | `data/csv` | `text/csv, text/tab-separated-values` | embed | The table (CSV or TSV) to read |
+  | `data/json` | `application/json` | embed | The JSON data to read |
+  | `graphics/shader` | `image/*` | embed | Textures (sampler uniforms) |
+  | `output` | — | reference | App mock-ups, sketches and screenshots of the look you want |
 
-* `PUT /api/assets?name=<original name>` with the raw bytes as the body answers `{file, sha256, size, mime}`.
-  Uploading the same bytes again returns the same `file`.
-  * This is the one exception to "mutating requests are JSON only" (§5.3). Its content type must be a
-    non-CORS-safelisted type (`application/octet-stream` or the file's own type); `text/plain`,
-    `multipart/form-data` and `application/x-www-form-urlencoded` get 415. Such requests always need a
-    preflight, which the server never answers with CORS, so cross-site pages still cannot upload. The Origin
-    and Host checks apply as usual.
-  * The MIME type is sniffed from magic bytes. The declared type is only a fallback.
-* `GET /api/assets/<file>` serves an asset to the UI. Responses carry `X-Content-Type-Options: nosniff`, and
-  SVG, HTML and PDF also carry `Content-Security-Policy: sandbox`, so an attachment can never run script on
-  the UI origin. The preview origin never serves `assets/` directly; embedded files reach the preview only
-  through the compiled build.
-* Compile snapshot (§5.6): the referenced files are copied to `input/assets/`. They are part of the
-  incremental-reuse diff: a changed attachment makes its node's module count as changed.
-* Validator codes (Appendix A): `missing-attachment` (error: the file does not exist),
-  `attachment-role-mismatch` (warning: e.g. an embed whose type the node type does not accept),
-  `unused-asset` (info, project level).
+  The seeded node texts (approach / preconditions) say how a module uses its embed (`ctx.attachment('<name>')`;
+  a wired input replaces it). A template test allows `*/*` only as the last item after explicit patterns,
+  and only on `data/file`.
+* **Size**: 50 MB per file by default (`--max-attachment-mb` / `VIBEGRAPH_MAX_ATTACHMENT_MB`, §5.1).
+  `ProjectInfo.maxAttachmentBytes` (= the limit × 1 MiB, rounded down, at least 1 byte) is in every
+  `ProjectInfo` (`GET /api/project`, `ServerState.project` over HTTP and WebSocket, the agent `hello`); the UI
+  refuses a bigger file before uploading, with the server's 413 wording and the `--max-attachment-mb` hint.
+  Above 10 MB the Inspector warns that the git history grows; `assets/README.md` explains Git LFS.
+* **Saving** (§5.5) commits the `assets/` files the graphs on disk reference together with them. Uploads
+  that no graph on disk references stay untracked; files already tracked stay tracked until they are cleaned
+  up. **"Referenced" errs on the side of keeping a file**: a reference in another Unicode form (NFD) or
+  letter case counts (`looseAssetKey`: NFC + lower case — a macOS / Windows file system opens the file
+  through it), and so does a file whose `<hash16>-` prefix appears in a graph file the server cannot read
+  reliably (YAML errors, an ignored file name, a duplicate `.yaml`) — such a file is committed, never left
+  untracked. A graph that references a missing file is still saved (the validator's `missing-attachment`
+  error shows).
+* **Clean up unused attachments** (File menu, `attachments.cleanup`) lists the unused files with their sizes,
+  asks, and removes them in one commit (`POST /api/assets/cleanup`, below). Unused files are reported as
+  `unused-asset` (info) in Problems, with a **Clean up…** action.
 
-**UI.**
+**Shared model** (`src/shared/attachments.ts`, pure like §3.5).
 
-* **Inspector → Attachments section**: thumbnails for images, SVG and video, a waveform for audio, and an
-  icon for anything else. Each has its name, role toggle, description and remove button. Add them by:
-  * the file picker;
-  * drag-and-drop from the desktop;
-  * pasting a screenshot with **Ctrl+V** while a node is selected and the canvas or Inspector has focus;
-  * **Record audio** (MediaRecorder, saved as WebM/Opus);
-  * **Take photo** (webcam);
-  * **Sketch…**, the built-in sketch pad: pen, marker, eraser, shapes, arrows, text, a colour palette,
-    undo/redo and a background image to trace over (e.g. a pasted screenshot). It saves a **PNG** named
-    `*.sketch.png`, so the agent sees a real picture: Claude Code's Read tool shows PNG/JPEG/GIF/WebP and
-    PDF, but an SVG would reach it as XML text. The editable strokes and the background go into an `iTXt`
-    chunk (keyword `vibegraph-sketch`, JSON), so "Edit sketch" reopens them.
-* **Canvas**:
-  * a node with attachments shows a paperclip badge with a count, and the first image or sketch as a small
-    thumbnail under the action (toggleable in the toolbar);
-  * hovering shows a preview, and audio attachments get an inline play button;
-  * dropping files on a node attaches them;
-  * dropping files on empty canvas creates a matching node: an image → `media/image`, audio →
-    `media/audio`, video → `media/video`, CSV/JSON → `data/csv` / `data/json`, anything else → a `comment`
-    holding it as a reference. The new node's attachment role is embed where the type accepts it;
-  * pasting an image with nothing selected creates a `comment` with it as a reference ("a sticky with a
-    screenshot").
-* **Viewer**: a lightbox for images and sketches (zoom, pan), a player for audio and video, and a preview
-  for text, CSV, JSON and PDF. Opens from the Inspector, the canvas badge and the Problems panel.
-* Copy/paste and duplicate carry the attachments along (by reference). Extract to subgraph keeps them on
-  the moved nodes. Undo covers adding, removing and editing attachments. Uploaded bytes stay in `assets/`
-  and are only committed when referenced at save.
+* Ops `addAttachments`, `updateAttachment`, `removeAttachment`, `moveAttachment` act on the first node with
+  the id, find attachments by name (an exact match first, then by `nameKey`), never mutate and return the
+  same reference on a no-op. `updateAttachment` changes name, role, description, mime or `file` (an edited
+  sketch); a rename that clashes makes the whole patch a no-op; `description: ""` / `undefined` removes the
+  field. The list is omitted when it becomes empty. Every other graph op keeps a node's attachments:
+  copy / paste / duplicate carry them by reference, extract to subgraph moves them with the moved nodes
+  (property-tested with the other ops). Undo covers adding, removing and editing attachments.
+* `attachmentKind({mime, file})` → `image` | `sketch` | `audio` | `video` | `text` | `pdf` | `other` (the
+  viewer / thumbnail kind): a `*.sketch.png` is a `sketch` when its MIME type is `image/png`, missing or
+  `application/octet-stream`; a missing or octet-stream MIME type falls back to the extension; MIDI
+  (`audio/midi`, `audio/x-midi`, `audio/mid`, `audio/sp-midi`, `.mid` / `.midi`) is `other` — no browser plays
+  it, so it gets no waveform and no play button.
+* `acceptsMime(hint, mime)` / `defaultAttachmentRole(def, mime)` (MIME essence, case-insensitive).
+* `nodeTypeForMime(mime, nodeTypes)` — the node created for a file dropped on empty canvas: among the
+  non-special types whose hint has role `embed` and accepts the MIME type, `media/*` first, then `data/*`, then
+  the rest; within a tier the **most specific** pattern wins (exact > `type/*`), then the name; a catch-all
+  (`*/*`, `*`) **never claims a drop**; `comment` when none. With the seeded hints: images → `media/image`,
+  audio HTML plays → `media/audio`, video → `media/video`, CSV / TSV → `data/csv`, JSON → `data/json`; MIDI,
+  AIFF, AMR / 3GPP and other audio, fonts and 3D models → `data/file`; anything else (PDF, markdown, plain
+  text, shaders, zip / Office documents, unknown `application/octet-stream`) → a `comment` holding the file
+  as a reference.
+* `referencedAssets(graphs)` lists only valid asset paths (a hand-edited `../../etc/passwd` is never handed
+  to the snapshot or the clean-up); `unusedAssets(graphs, assets)` is conservative (`looseAssetKey`).
+* The resolver (`resolveProjectGraph`, §6.1 `graph --resolved`) keeps only attachments whose `file` passes
+  `isAssetPath` (the others are reported as `invalid-attachment-path` and are simply absent), and adds
+  `size`, `width` / `height`, `duration` and — when the node's entry has none — `mime` from `ProjectContext.assets`.
+* Validator codes (Appendix A.1): `invalid-attachment-path`, `duplicate-attachment-name`,
+  `missing-attachment` (only when `ProjectContext.assets` is given), `attachment-role-mismatch` and
+  `unused-asset`; they carry `Diagnostic.attachment` (the name) and `file`, so Problems can open the
+  attachment. YAML codes (Appendix A.2): `yaml-invalid-attachments`, `yaml-invalid-attachment`,
+  `yaml-invalid-attachment-role`, `yaml-invalid-attachment-hint`.
+
+**Server & API** (`assets.ts`, `assetSniff.ts`, `assetRoutes.ts`, `store.ts`; routes in §5.4).
+
+* `PUT /api/assets?name=<original name>` with the raw bytes as the body answers `AssetUploadResponse`
+  `{file, sha256, size, mime, width?, height?, duration?, existed}`.
+  * This is the one exception to "mutating requests are JSON only" (§5.3): any well-formed, not
+    CORS-safelisted content type (`application/octet-stream` or the file's own type, `application/json`
+    included); `text/plain`, `multipart/form-data`, `application/x-www-form-urlencoded`, a missing or
+    malformed type → 415 with a hint. Such requests always need a preflight, which the server never answers
+    with CORS, so cross-site pages still cannot upload; Host / Origin / Fetch Metadata checks apply as usual.
+    The JSON body parser skips this request.
+  * The bytes are streamed into `agents/tmp/.vg-upload-<pid>-<hex>.tmp` (git-ignored, same file system as
+    `assets/`, so a save during an upload never commits a half-written file) while being hashed, then
+    renamed into place under a per-project lock (concurrent uploads of the same bytes make one file; short
+    writes are completed). Over the limit → 413 (checked by `Content-Length` before reading and again while
+    streaming; the rest of the body is drained for at most 10 s with `Connection: close`); a name missing,
+    blank or repeated → 400, longer than 1024 characters → 400 "too long"; a full disk (`ENOSPC` /
+    `EDQUOT` / `EFBIG`, also while creating the temp file) → 507 with a hint; a client that disconnects
+    leaves nothing behind. Temp files of servers that no longer run (dead pid) are removed at start.
+  * The MIME type is sniffed from magic bytes (`assetSniff.ts`, pure, never throws): PNG, JPEG (EXIF
+    orientation 5–8 swaps the reported size), GIF, WebP, BMP, TIFF, ICO, AVIF / HEIC, SVG (size from
+    width / height or the viewBox), HTML (always wins over SVG / XML, whatever the name or declared type),
+    XML, PDF, WOFF / WOFF2 / OTF / TTF, ZIP, GZIP, MIDI, WAV, AIFF, MP3, ADTS AAC, OGG (Vorbis / Opus →
+    `audio/ogg`, Theora → `video/ogg`), FLAC, WebM / Matroska (audio-only → `audio/webm`), MP4 / M4A / MOV /
+    3GP (audio-only → `audio/mp4`); then CSV / TSV / JSON / text / markdown / YAML / shaders by extension
+    when the bytes are UTF-8 without NUL; then the declared type; else `application/octet-stream`. Image
+    size is read for the image formats and SVG; duration for WAV, MP3, OGG, FLAC, WebM and MP4.
+* `GET /api/assets` → `AssetListResponse`: every asset, sorted, with `referencedBy` (graph, node,
+  attachment name) from the graphs on disk (loose match, as above).
+* `GET` / `HEAD /api/assets/<file>` serves an asset to the UI (and the agent). Only listed files — regular
+  files directly in `assets/` with a content-address name; the name is checked after decoding, so traversal
+  in any encoding (and a symlink) is a 404; a malformed percent-escape → 400. Headers: the sniffed
+  `Content-Type` (text and JSON with `charset=utf-8`), `X-Content-Type-Options: nosniff`,
+  `Content-Security-Policy: sandbox; frame-ancestors 'self'` for **everything except raster images, audio,
+  video and fonts** (which get `frame-ancestors 'self'` only) — so an SVG / HTML / XML / PDF / text / unknown
+  attachment can never run script on the UI origin —, `ETag: "<sha256>"`, `Cache-Control: private,
+  max-age=31536000, immutable`, `Content-Disposition: inline` with the original name; Range (206 / 416), HEAD
+  and `If-None-Match` (304). Error answers (416, a file removed mid-request) are plain JSON errors without
+  the asset's type, ETag or disposition, `Cache-Control: no-store`. The preview origin never serves
+  `assets/`; embedded files reach the preview only through the compiled build.
+* `POST /api/assets/cleanup {files?}` → `AssetCleanupResponse {removed, commit}`, under the save lock (a
+  concurrent save cannot gain a reference to a file being deleted). Omitted `files` = every unreferenced
+  file (files a graph file with errors mentions are skipped). A non-list or a non-asset path → 400; an unknown
+  file → 404; a file a graph on disk references → 409 `<file> is still used` (the hint names graph, node and
+  attachment); a file whose `<hash16>-` prefix appears in a graph file that cannot be read reliably → 409
+  `<file> may still be used` (the hint names that graph file); nothing is deleted then. The removal of files
+  git tracks is committed on its own (`Git.commitPaths`, message `Clean up unused attachments: <names>`,
+  broadcast as `saved`, HEAD refreshed); untracked removals give `commit: null`.
+* **Live state**: `ServerState.assets` and `AllResponse.assets` carry the listing; uploads, clean-ups and
+  external changes in `assets/` (the watcher, §5.5) re-read it and broadcast `state`. The file facts (sha256,
+  MIME, size, duration) are cached in memory by name + size + mtime.
+* **Validation and resolving on the server** (`GET /api/validate`, the compile event's diagnostics,
+  `GET /api/resolved`) pass the listing as `ProjectContext.assets` — for a compile, the snapshot's
+  `input/assets/` — so `missing-attachment` works and resolved attachments carry their file facts.
+* **Compile snapshot** (§5.6): the files referenced by the compiled graph and the graphs it calls are copied
+  to `input/assets/`, so `<paths.input>/<attachment file>` is the file. They take part in the incremental
+  reuse diff: a changed attachment has a new file name, so its node counts as changed.
+
+**UI** (`src/ui/attachments/README.md`, `sketch/README.md`, `editors/graph/README.md`).
+
+* **Inspector → Attachments** (every single-node view, comments included; `AttachmentsSection.tsx`). Each
+  row: a thumbnail (picture / sketch on white, first video frame, a mini waveform, or a kind icon; a click
+  opens the viewer — plays / pauses a sound; `Delete` / `Backspace` on it removes the attachment), the name (inline rename, unique per node by `nameKey`), a meta line
+  (type · duration or pixel size · size; its full text as a tooltip), the Reference / Embed toggle, a
+  description the agent reads (one typing burst = one undo step), warnings for a missing file (with an inline
+  **Replace…**) or a file over 10 MB, and a menu: Open, Edit sketch (sketches), **Draw over it…**
+  (pictures that are not sketches), Replace file… (keeps name, role and description), Move up / Move down
+  (also **Alt+↑ / Alt+↓** on the row, keeping the focus), Download, Remove (asks first for an embed). The
+  header buttons add files: **Add files…** (picker), **Record audio**, **Take photo**, **Sketch…**. Files can
+  also be dropped on the section, and **Ctrl+V** anywhere in the node's Inspector attaches pasted images /
+  files (a text paste into a field whose clipboard also carries text stays a text paste; a pasted
+  `image.png` is named `screenshot.png`). The node type's hint is the helper text (`<hint>. Embeds <accepts>.`).
+  Uploads to the node show inline progress rows with ✕ (cancel).
+* **Uploads** (`state/attachments.ts`): at most 3 at a time with byte progress (XHR); a card at the bottom
+  left after 400 ms with **Cancel**; a cancelled file is skipped without an error. A gesture (one picker /
+  drop / paste) is **one undo step**; the files that uploaded are attached, failures are reported in one
+  error toast. Uploaded files enter `store.assets` at once, so a new attachment never shows as missing.
+* **Capture**: **Record audio** (MediaRecorder, WebM / Opus, a live level meter, auto-stop after 5
+  minutes, review with name and description; starting a recording stops any playing sound) → an attachment
+  with the node type's default role (an embed on `media/audio`). **Take photo** (webcam preview, shutter,
+  retake, camera switch) → a JPEG (the node type's default role). Both explain permission errors and always release the device.
+* **Sketch pad** (`src/ui/attachments/sketch/`, opened by `openSketch {graph, nodeId, name?}`: the
+  Inspector's Sketch…, the palette, the node menu, the viewer). One pad at a time, in one dialog that is a
+  **modal key scope** (§7.7): the project's global keys never run behind it and are `preventDefault`ed (F5
+  cannot reload the page, Ctrl+S cannot open "Save page as"); **Ctrl+S / Ctrl+Enter** save the sketch; an
+  unsaved drawing asks before the page unloads.
+  * Tools (keys work on any keyboard layout — the typed Latin letter, else the physical key): Select `V`,
+    Pen `P` (stylus pressure, smoothed; touch stops drawing once a pen was used), Marker `M`, Eraser `E`
+    (*Whole strokes* or *Rub out*, which cuts pen / marker strokes on the stroke data), Line `L`, Arrow `A`,
+    Rectangle `R`, Ellipse `O` (Shift: 15° / square / circle, Alt: from the centre, optional soft fill), Text
+    `T`; `1`–`8` colours (+ any colour), `[` `]` width; Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y (the pad's own history,
+    one step per gesture), Delete, Ctrl+A; a colour click recolours the selection; Esc clears the selection,
+    then closes (never in the middle of a stroke). A stroke may start beside the paper.
+  * Paper: Landscape 1280×800 (default), Portrait, Square, Wide, Phone; white, dark or transparent.
+    **Background to trace**: Ctrl+V a screenshot, drop a picture on the paper, choose a file or one of the
+    node's pictures; opacity slider, fit the paper to the picture, remove it.
+  * **File format**: a **PNG** named `<name>.sketch.png` — the rendered picture, which the agent can view —
+    plus the editable document as JSON (`format: "vibegraph-sketch"`, `version: 1`: size, paper, an optional
+    background as a `data:image/…` URL ≤ 1600 px, strokes) in an `iTXt` chunk with keyword
+    `vibegraph-sketch`, right before `IEND`. Reading also inflates a compressed chunk (capped at 64 MB);
+    sketch data that cannot be read opens the picture as the background with a note. A crafted file can
+    never make the UI fetch anything (only `data:` backgrounds), and parsing always terminates.
+  * **Save**: a new sketch → attached as a reference (**Attach sketch**); **Edit sketch** reopens the
+    strokes and **Save changes** replaces the file (name, role, description kept). One graph undo step either
+    way; closing with changes asks *Keep this sketch?* (**Keep drawing** / **Discard** / **Attach sketch** or
+    **Save changes**). After Attach / Save changes the graph's
+    canvas gets the keyboard, so Ctrl+Z undoes the sketch at once (never out of a dialog or menu).
+  * **Draw over it…** (a picture that is not a `*.sketch.png`: the Inspector row menu, the viewer, the node
+    menu's *Draw over “<picture>”…*) opens a **new** sketch titled *Draw over picture*, named
+    `<picture> sketch` (unique), with the picture as the background at full opacity and the paper at its
+    size; Attach adds a new `*.sketch.png` and leaves the picture attached and unchanged. The picture's own
+    bytes are never parsed as PNG chunks (a PNG with a bad CRC that the browser shows still works). A
+    `*.sketch.png` without our chunk opens the same way but is edited in place.
+* **Viewer** (`openAttachment {graph, nodeId, name}`, mounted once in `AttachmentsHost`): a lightbox for
+  images and sketches (wheel zoom at the pointer, drag to pan, double-click fit ↔ 100 %, `+ - 0 1`), audio
+  with a waveform and player, video, PDF in a frame with **Open in new tab** / **Download** above it (the CSP
+  sandbox can leave the frame blank in Chromium), a CSV table, pretty JSON and text (first 1 MB), facts and
+  Download for anything else; **Edit sketch** / **Draw over it…**; a missing file offers **Replace file…**.
+  ←/→ walk the node's attachments; it follows renames and closes when its attachment goes; Esc returns the
+  focus. Opens from the Inspector, the canvas (badge, thumbnail, node menu) and Problems.
+* **One sound at a time** across the app: the canvas rows and the Inspector share one player
+  (`editors/graph/audioPlayback.ts`); the viewer's and the recorder's own media elements join it
+  (`useExclusiveMedia`). Durations read the same everywhere (`attachments/duration.ts`): `0.8 s` below one
+  second, else `0:05` / `1:02:03` (rounded), `—` when unknown.
+* **Canvas** (§7.3):
+  * a node with attachments shows a paperclip badge with the count in its header (tooltip: names and
+    roles; a click opens the only one, or a menu to pick one);
+  * the first image or sketch shows as a lazy thumbnail under the action (toggle **Show attachment
+    thumbnails** in the toolbar / `graph.toggleThumbnails`, remembered per browser, default on); hover →
+    a larger preview, double-click → the viewer, a missing file → "<name> is missing";
+  * audio attachments get inline play rows (at most 2, then "+N more audio"); a missing audio file shows a
+    dashed *missing* row that opens the viewer instead of a play button; MIDI gets no play button;
+  * a `comment` with an image or sketch shows it as the sticky's content, the text as its caption (whatever
+    the thumbnails toggle says);
+  * OS files dragged over a node highlight it ("Drop to attach to <label>") and a drop attaches them (one
+    undo step, the node selected); over empty canvas the frame says "Drop to add a node for each file" and a
+    drop creates one node per file at the drop point (`nodeTypeForMime`, a 4-column grid for several files;
+    the new attachment's role is embed where the type accepts it, else reference);
+  * **Ctrl+V** / the menu's Paste: vibegraph nodes on the clipboard paste as nodes; otherwise pasted files /
+    images go to the **one** selected node, or — nothing selected — become a `comment` sticky holding the
+    file as a reference at the pointer, sized to the picture (long side 320 px, never upscaled); with several
+    nodes selected a hint asks to select one (the in-memory node clipboard is not used then: it is older than
+    the files); a pasted screenshot is named `screenshot.png`;
+  * the node menu: Attach file… / Sketch… / Record audio… / Take photo… (for that node), Open “<name>” or an
+    Open attachment ▸ submenu, Draw over “<picture>”… or a Draw over a picture ▸ submenu;
+  * Enter / Space on a focused control inside a node (badge, audio row) press that control.
+* **File drop guard** (`attachments/fileDropGuard.ts`, window level): an OS file drag that no drop target
+  takes is cancelled, so the browser never navigates away to a dropped file; a drop outside the canvas and the
+  Inspector's attachments (dock panels, status bar …) shows the hint *Drop files on a node or on the canvas*
+  (not inside dialogs or code editors). Targets claim their drops (`claimFileDrop`), because dockview cancels
+  file drags over its panels without taking them.
+* **Problems**: attachment problems have an **Open** button (the viewer; the attachment is found by
+  `Diagnostic.attachment`, else `file`, else the id's `attachment<i>`), `unused-asset` a **Clean up…** button.
+  The UI validates with `ProjectContext.assets` = `store.assets`; it does **not** report as `unused-asset` a
+  file that appeared while one of its own upload-then-attach gestures runs (*pending*,
+  `store.beginAssetGesture` / `isPendingAsset`), nor a file the saved version of an edited graph still
+  references (until that graph is saved without it — the same rule as Clean up and the server; Undo can
+  bring the reference back).
+* **Clean up unused attachments…**: refused while uploads run; offers files the server lists as
+  unreferenced **and** `unusedAssets` of the open (also unsaved) graphs reports, minus pending files; after
+  the confirmation it checks the open graphs again and sends `POST /api/assets/cleanup` with that explicit
+  list; a 409 (`is still used` / `may still be used`) or 404 for one file leaves that file out and sends the
+  rest again, and the toast names the kept files with the server's hint. Undo can later bring back an
+  attachment whose file was cleaned up; it then shows as missing, with Replace….
+* **Commands** (§7.7): `attachments.attachFile` *Attach file…*, `attachments.recordAudio` *Record audio…*,
+  `attachments.takePhoto` *Take photo…*, `attachments.sketch` *Sketch…* (palette, category Attachments,
+  enabled with exactly one selected node), `attachments.cleanup` *Clean up unused attachments…* (File menu),
+  `graph.toggleThumbnails` *Toggle attachment thumbnails*.
+* UI events (`state/events.ts`): `openAttachment {graph, nodeId, name}`, `openSketch {graph, nodeId, name?}`.
 
 **Agent.**
 
-* Resolved graphs (§6.1 `graph --resolved`) list each node's attachments with their role, mime, description,
-  size, the path inside the compile snapshot, image dimensions and audio/video duration.
-* AGENTS.md and process/compile.md cover both roles:
-  * **reference**: open every image or sketch attachment and treat it as part of the node's action, and
-    say in plan.md how it was interpreted. The agent cannot hear audio, so it relies on the description and
-    the metadata, and asks the user (`ask`) when an audio reference is decisive and has no description.
-  * **embed**: copy the file to `app/public/assets/<node>/<name>` and read it through the typed runtime
-    API `ctx.attachment(name): string` (a URL relative to the app base). vg-runtime gains an
-    `attachments` table per node.
+* Resolved graphs (§6.1 `graph --resolved [--compile <id>]`) list each node's attachments with `file`,
+  `name`, `role`, `mime`, `description`, `size`, image `width` / `height` and audio / video `duration`; in a
+  compile the file is at `agents/compiles/<id>/input/<file>`. Paths that are not asset paths are left out.
+* The compile event's instructions (§6.2) mention attachments when the compiled graph has any: where the
+  files are, to open every reference image / sketch / PDF and never ship it, and to copy every embed to
+  `<paths.app>/public/assets/<nodeId>/<file name>` and read it with `ctx.attachment('<name>')`.
+* `process/compile.md` and `AGENTS.md` cover both roles (§8):
+  * **reference**: open every image, sketch and PDF with the Read tool and treat it as part of the node's
+    action; record in `plan.md` (an *Attachments* table) how it was read. The agent cannot hear audio, so it
+    relies on the description, duration and metadata, and asks the user (`ask`) when an audio reference is
+    decisive and has no description (else it reports `undescribed-attachment`, process/review.md).
+  * **embed**: copy the file with the documented `mkdir -p` / `cp` to
+    `app/public/assets/<nodeId>/<file name>` (the content-addressed name, hash included, so same-named nodes
+    never collide and a replaced file gets a new name) and list it in the node's `g.add` meta as
+    `{name, url: 'assets/<nodeId>/<file name>', mime, role: 'embed'}`; the module reads its URL with
+    `ctx.attachment(name)`. An embed whose file is missing from the snapshot is left out. The stale sweep of a
+    seeded compile also removes files under `public/assets/` that no node embeds any more.
+* vg-runtime **2.1.0** (additive): `NodeAttachment {name, url, mime, role: 'embed'}`,
+  `NodeMeta.attachments`, `ctx.attachments` (a frozen, validated copy) and `ctx.attachment(name): string`
+  (a URL relative to the app base; exact name first, then trimmed / NFC / ignoring case; an unknown name
+  throws an error naming the node and its attachments). Malformed meta (not a list, no name / url, duplicate
+  names, a reference, an absolute URL) is reported in the page, never thrown, and only own properties are
+  read. Workers and AudioWorklets get `new URL(ctx.attachment(name), document.baseURI).href`.
+* The seeded `.claude/settings.json` allows `Read(assets/**)` and denies `Edit` / `Write` on `assets/**`;
+  `process/node-authoring.md` says never to create files in `assets/` (ask the user to attach in the Inspector).
+* The seeded example `graphs/examples/sketch-to-app.yml` (§4.3) has a reference sketch and an embedded sound.
 * The MCP transport (M6) will return image attachments as MCP image content, so the agent sees them directly.
+
+**Deviations from the plan.**
+
+* Sketches are **PNG** (`*.sketch.png`, strokes in an `iTXt` chunk), not SVG: the agent's Read tool shows a
+  PNG as a picture but an SVG as XML text.
+* The plan named three validator codes; there are five (`invalid-attachment-path`, `duplicate-attachment-name`
+  added) and four YAML codes instead of one.
+* Names are unique by `nameKey` (trimmed, NFC, ignoring case — the runtime's key), not just ignoring case.
+  Default names are numbered **before** the extension (`shot 2.png`).
+* The drop target is the most specific embed hint (tiers `media/*`, `data/*`, rest; exact > `type/*`), and a
+  catch-all never claims a drop. The drop list gained: fonts and 3D models → `data/file`, audio HTML cannot
+  play (MIDI, AIFF, AMR) → `data/file`; plain text, zip / Office documents and unknown files stay comments
+  (`data/csv` no longer accepts `text/plain`, `data/file` no longer accepts zip / octet-stream but ends with
+  `*/*`, so any file may be *embedded* there without a warning).
+* The CSP sandbox covers every served type except raster images, audio, video and fonts (the plan: SVG, HTML
+  and PDF). Upload temp files live in `agents/tmp/`, not `util/`.
+* "Referenced" is conservative (Unicode form, case, graph files with errors: the 409 *may still be used*), and
+  the resolver omits invalid paths instead of passing them to the agent.
+* Additive contract fields beyond the M3 contract commit: `ProjectInfo.maxAttachmentBytes`,
+  `Diagnostic.attachment`. Store additions: `assets`, `noteAssets`, `forgetAssets`, `beginAssetGesture`,
+  `isPendingAsset` (§7.2).
+* Embeds are copied under their content-addressed file name (`public/assets/<nodeId>/<hash16>-<name>`), not
+  a re-sanitized short name.
+* The sketch pad is a modal key scope (`data-keyscope="modal"`, §7.7); "Draw over it…" makes a new sketch
+  instead of replacing the picture.
+* Reordering attachments is Move up / down and Alt+↑/↓ (no mouse drag); upload progress is a card plus
+  Inspector rows, not a toast.
+
+**Known gaps.**
+
+* A PDF in the viewer's frame under `CSP: sandbox` may stay blank in Chromium (Open in new tab / Download
+  are offered; not verified in a headed Chrome). MP3 durations without a Xing / VBRI header are estimates.
+  After a restart, a file whose MIME type came only from the declared type is listed as
+  `application/octet-stream` (the graph keeps the MIME recorded at upload).
+* The UI's `unused-asset` still lists a file that only a graph file with YAML errors mentions (the server
+  refuses to delete it; the UI validator has no graph texts). `isAssetPath` accepts a non-NFC path, so an
+  NFD reference to an NFC file is `missing-attachment` on Linux. No validator check for malformed `accepts`
+  patterns (`audio` without a slash matches nothing).
+* A clean-up in one tab racing an upload of the same bytes in another can leave an attachment whose file is
+  gone (shown as missing, with Replace…).
+* The sketch pad has no zoom / pan; text bounds are approximate. Headless Chromium sends no key events while
+  native media controls have focus (the viewer is closed with its Close button in tests).
+* The agent-side procedure (Read tool on references, `ask` for undescribed sounds) is documented and
+  doc-tested, and the example was compiled by hand with the documented commands, but not by an autonomous
+  Claude Code session.
 
 **Tests**:
 
-* shared: YAML round trip and coercion of `attachments`, validator codes, copy/paste/extract carrying
-  attachments, content-address names (unicode, long names, collisions);
-* server: the upload route (limits, 415 on safelisted types, sniffing, dedup, Origin/Host, CSP headers on
-  SVG/HTML), snapshot copying, the reuse diff, cleaning up unused assets;
-* UI unit: the sketch pad (strokes, undo, SVG round trip), the attachments section, paste handling,
-  canvas drops;
-* e2e: paste a screenshot into a node, draw a sketch, record audio (fake media stream), drop an image on
-  the canvas → a `media/image` node with an embed, save → `assets/` committed, compile → the snapshot has
-  them and the resolved graph lists them;
-* template: the runtime's `ctx.attachment` in the reference compile.
+* shared: `attachments.test.ts` (names — unicode, long names, device names, idempotence under 3000 seeds —,
+  paths, kinds, ops, `nodeTypeForMime`, `unusedAssets`), YAML / coerce round trips and a seeded reader ↔
+  coerce cross-check, validator codes, the invariants suite (31 op kinds incl. the attachment ops),
+  resolver facts and omissions;
+* server: `assets.test.ts`, `assetSniff.test.ts` (every format, every truncation, seeded fuzzing),
+  `assetRoutes.test.ts` (limits, 415 on safelisted types, headers, traversal spellings, Range, error
+  answers, disconnects), store (save commits referenced assets only, clean-up 409s, the save / upload race
+  with a deterministic barrier), watcher, snapshot copying, instructions, `server.test.ts` (`maxAttachmentBytes`
+  everywhere);
+* UI unit: the attachments section, viewer, capture (faked media devices), uploads / cancel / limit,
+  clean-up, the drop guard, canvas drops and paste, the sketch pad (strokes, undo, PNG / iTXt round trip,
+  malformed and compressed files, key scope);
+* e2e: `attachments.spec.ts`, `attachments-capture.spec.ts` (Chromium's fake media devices),
+  `attachments-flows.spec.ts`, `attachments-finish.spec.ts`, `attachments-journey.spec.ts` (paste a
+  screenshot, sketch, drop a WAV, play, wire, save → `assets/` committed, compile → the snapshot and the
+  resolved graph have them → the agent ships the WAV → the Preview plays it → edit sketch, undo, clean up),
+  `graph-attachments.spec.ts`, `server-assets.spec.ts` (security against real Chromium), `sketch.spec.ts`,
+  `sketch-keys.spec.ts`, `sketch-tools.spec.ts` (an independent PNG decoder);
+* template: `runtime.test.ts` (`ctx.attachment`, prototype safety), `compile-procedure.test.ts` (the real
+  example compiled with the documented commands: the embed ships byte for byte, the sketch never; a replaced
+  embed is swept), `example-assets.test.ts` (the seeded sketch parses with zero warnings and re-serializes
+  byte for byte), `seed.test.ts` (hints, drop mapping, zero attachment diagnostics).
 
 ## Appendix A — Diagnostic codes
 
@@ -1993,6 +2466,23 @@ Ids: `validator:<code>:<graph|nodeType>:<node>:<side><index>` (missing parts emp
 | `node-type-no-function` | warning | a node type has no `function` |
 | `node-type-duplicate-port` | error | a node type declares two default ports with the same name on one side |
 | `missing-main` | error | the `.vg` main graph does not exist (`file: .vg`) |
+| `invalid-attachment-path` | error | *(M3)* an attachment's `file` is not a content-addressed file directly in `assets/` (`isAssetPath`: e.g. `../x`, a sub-folder, `%`, spaces, control characters) — the attachment is ignored: never opened, left out of resolved graphs and snapshots |
+| `duplicate-attachment-name` | error | *(M3)* two attachments of a node share a name by the name key (trimmed, NFC, ignoring case — how `ctx.attachment(name)` matches); reported on each repeat |
+| `missing-attachment` | error | *(M3)* the project's `assets/` is known (`ProjectContext.assets`) and lacks the attachment's file |
+| `attachment-role-mismatch` | warning | *(M3)* an **embed** on a `comment` / `graph-input` / `graph-output` / `subgraph` node (never compiled into the app), or an embed whose MIME type (the attachment's, else the asset's) the node type's non-empty `attachments.accepts` does not match. References never warn; neither do embeds on types without `accepts`, on freeform / unknown types, or with an unknown MIME type (none, `application/octet-stream`, not `type/subtype`) |
+| `unused-asset` | info | *(M3)* a file in `assets/` that no graph references (project level: `file` set, no `attachment`; only when `ProjectContext.assets` is given). The UI holds it back while it is pending an attach or the saved version of an edited graph still references it (§12) |
+
+*(M3)* Attachment diagnostics set `node`, `file` (the attachment's file) and `attachment` (its name), and
+their ids end in `attachment<index>` instead of a port (`validator:<code>:<graph>:<node>:attachment<index>`);
+`unused-asset` has the id `validator:unused-asset:<file>::` and sorts with the other project-level info.
+Names and files are JSON-quoted in messages (a line break in hand-edited YAML cannot forge a message line).
+Messages: `Attachment "<name>" of node "<id>" points to "<file>", which is not a file in assets/ — it is
+ignored (never opened); attach the file again through vibegraph` · `Node "<id>" has two attachments named
+"<name>" (names are compared ignoring case) — ctx.attachment(name) must be unambiguous` · `Attachment
+"<name>" of node "<id>": the file <file> is missing from assets/` · `Attachment "<name>" (<mime>) is embedded
+in node "<id>", but <type> takes <accepts> — make it a reference, or use a node type that accepts it` /
+`… but <type> nodes are not compiled into the app, so it would never be shipped — make it a reference` ·
+`<file> is not attached to any node — "Clean up unused attachments" removes it`.
 
 `validateGraph(graph, name, ctx)` validates an unsaved in-memory version of one graph against the rest of
 the project. Budget: 50 graphs × 200 nodes in well under 300 ms.
@@ -2018,6 +2508,10 @@ Ids: `yaml:<code>:<graph|nodeType|file>:<line>:<column>` (+ `:<n>` on collision)
 | `yaml-unresolved-alias` | error | an alias names no anchor |
 | `yaml-cyclic-alias` | error | an alias refers to itself |
 | `yaml-too-complex` | error | alias expansion is too large (alias bomb) |
+| `yaml-invalid-attachments` | error | *(M3)* a node's `attachments` is not a list (ignored) |
+| `yaml-invalid-attachment` | error | *(M3)* an attachment item is not a file path or a mapping with `file` (dropped) |
+| `yaml-invalid-attachment-role` | warning | *(M3)* an attachment's (or a node type hint's) `role` is not `reference` / `embed` (read as `reference`; omitted in a hint) |
+| `yaml-invalid-attachment-hint` | error | *(M3)* a node type's `attachments` is not a mapping, or `accepts` / one of its items has the wrong shape (that part is ignored) |
 
 ### A.3 Server (`src/server/store.ts`, `src/server/http.ts`, source `server`)
 
@@ -2036,8 +2530,15 @@ or when the compile is deleted).
 | `read-error` | error | a file could not be read |
 | `seed-copy-failed` | warning | *(M2 addendum)* the previous compile's `app/` could not be copied into the new compile's `app/` (§5.6; the partial copy was removed; the agent builds from the template) |
 
+*(M3)* No new server diagnostic code: the attachment routes answer with HTTP errors instead (§5.4 — 400,
+404, 409 `<file> is still used` / `<file> may still be used`, 413, 415, 507), and a compile's missing
+attachment files reach its event as the validator's `missing-attachment` (the snapshot is validated against
+its own `input/assets/`).
+
 ### A.4 Agent (`POST /api/diagnostics`, source `agent`)
 
 Ids: `agent:<12 hex>`. The agent chooses the code (kebab-case, e.g. `bad-cutoff`); the default is
 `agent-report` with severity `error`. `port.index = -1` means the port was given by a name that could not
 be resolved. See `process/review.md` in the project template for how the agent reports review findings.
+*(M3)* Its list of codes includes `undescribed-attachment` (info: an audio / video reference that is
+decisive but has no description — the agent goes by the action).

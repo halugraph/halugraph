@@ -1,6 +1,7 @@
 import type { Diagnostic } from '../../../shared/types';
 import { makeGraph, makeNode } from '../../test/fixtures';
 import {
+  problemAttachment,
   DEFAULT_FILTERS,
   FILTERS_STORAGE_KEY,
   entityFromFile,
@@ -304,5 +305,44 @@ describe('filter persistence', () => {
     });
     expect(loadFilters()).toEqual(DEFAULT_FILTERS);
     expect(() => saveFilters(DEFAULT_FILTERS)).not.toThrow();
+  });
+});
+
+describe('problemAttachment (review M3)', () => {
+  const FILE = 'assets/0123456789abcdef-a.png';
+  const docs = {
+    main: {
+      description: '',
+      nodes: [
+        {
+          id: 'n',
+          type: 'ui/button',
+          action: '',
+          inputs: [],
+          outputs: [],
+          position: { x: 0, y: 0 },
+          attachments: [
+            { file: FILE, name: 'A', role: 'reference' as const },
+            { file: 'assets/0123456789abcdef-b.png', name: 'B', role: 'embed' as const },
+          ],
+        },
+      ],
+    },
+  };
+  const diag = (patch: Partial<Diagnostic>): Diagnostic => ({ id: 'validator:missing-attachment:main:n:attachment1', severity: 'error', code: 'missing-attachment', message: 'm', source: 'validator', graph: 'main', node: 'n', ...patch });
+
+  it('by Diagnostic.attachment (any case), else by file, else by the id suffix attachment<i>', () => {
+    expect(problemAttachment(diag({ attachment: 'a' }), docs)).toEqual({ graph: 'main', nodeId: 'n', name: 'A' });
+    expect(problemAttachment(diag({ file: FILE }), docs)).toEqual({ graph: 'main', nodeId: 'n', name: 'A' });
+    expect(problemAttachment(diag({}), docs)).toEqual({ graph: 'main', nodeId: 'n', name: 'B' });
+    expect(problemAttachment(diag({ code: 'attachment-role-mismatch', id: 'validator:attachment-role-mismatch:main:n:attachment0:2' }), docs)).toEqual({ graph: 'main', nodeId: 'n', name: 'A' });
+  });
+
+  it('null for other codes, unknown graphs / nodes / attachments, and inherited keys', () => {
+    expect(problemAttachment(diag({ code: 'dangling-link', attachment: 'A' }), docs)).toBeNull();
+    expect(problemAttachment(diag({ graph: 'nope', attachment: 'A' }), docs)).toBeNull();
+    expect(problemAttachment(diag({ graph: 'toString', attachment: 'A' }), docs)).toBeNull();
+    expect(problemAttachment(diag({ node: 'x', attachment: 'A' }), docs)).toBeNull();
+    expect(problemAttachment(diag({ attachment: 'C', file: 'assets/0123456789abcdef-c.png', id: 'validator:missing-attachment:main:n:attachment7' }), docs)).toBeNull();
   });
 });

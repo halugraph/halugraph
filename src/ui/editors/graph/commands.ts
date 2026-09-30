@@ -88,6 +88,12 @@ export function graphCommands(): Command[] {
     c({ id: 'graph.toggleSource', title: 'Toggle YAML source', when: hasEditor, run: withEditor((h) => h.toggleSource()) }),
     c({ id: 'graph.toggleMinimap', title: 'Toggle MiniMap', run: () => useGraphPrefs.getState().setMinimap(!useGraphPrefs.getState().minimap) }),
     c({ id: 'graph.toggleSnap', title: 'Toggle snap to grid', run: () => useGraphPrefs.getState().setSnap(!useGraphPrefs.getState().snap) }),
+    c({
+      id: 'graph.toggleThumbnails',
+      title: 'Toggle attachment thumbnails',
+      description: 'Show the first image or sketch attached to a node under its action',
+      run: () => useGraphPrefs.getState().setThumbnails(!useGraphPrefs.getState().thumbnails),
+    }),
   ];
 }
 

@@ -153,5 +153,9 @@ agent reuses the code of nodes you did not change, so later compiles are faster.
 * **Help → Tutorial** walks through the same steps interactively.
 * Open the examples in `graphs/examples/`: a synth, shader art, an image filter, a music visualizer
   and a two-voice synth built from a [subgraph](subgraphs.md).
+* Open [examples/sketch-to-app](graph:examples/sketch-to-app): its App carries a hand-drawn layout
+  sketch the agent builds the page from, and its chime node carries the sound the app plays. Show the
+  agent what you mean the same way — draw a sketch, paste a screenshot, record a sound: see
+  [Attachments](attachments.md).
 * Read [Concepts](concepts.md) to understand what you just did, and
   [Keyboard and mouse](keyboard-and-mouse.md) to patch faster.

@@ -11,10 +11,15 @@ import DescriptionOutlined from '@mui/icons-material/DescriptionOutlined';
 import ExpandMore from '@mui/icons-material/ExpandMore';
 import ExtensionOutlined from '@mui/icons-material/ExtensionOutlined';
 import SettingsSuggestOutlined from '@mui/icons-material/SettingsSuggestOutlined';
+import AttachFileIcon from '@mui/icons-material/AttachFile';
+import CleaningServicesOutlined from '@mui/icons-material/CleaningServicesOutlined';
 import type { Diagnostic, DiagnosticSource } from '../../../shared/types';
+import { runCommand } from '../../commands/registry';
 import { LevelIcon } from '../../notifications/LevelIcon';
+import { emitUiEvent } from '../../state/events';
+import { useStore } from '../../state/store';
 import { monoFont } from '../../theme';
-import { SOURCE_DESCRIPTION, SOURCE_LABEL, isDismissible, type GroupKind, type ProblemGroup } from './model';
+import { ATTACHMENT_CODES, SOURCE_DESCRIPTION, SOURCE_LABEL, isDismissible, problemAttachment, type GroupKind, type ProblemGroup } from './model';
 
 export const ROW_HEIGHT = 22;
 /** Width of the dismiss button, and of the empty slot in rows without one (keeps the chips aligned). */
@@ -194,6 +199,7 @@ export function ProblemRow({ id, problem: d, location, active, treeFocused, navi
           </ButtonBase>
         </Tooltip>
       )}
+      <AttachmentAction d={d} keepFocus={keepFocus} />
       <Tooltip describeChild title={`${SOURCE_DESCRIPTION[d.source]}${d.code ? ` · ${d.code}` : ''}`}>
         <Chip
           label={SOURCE_LABEL[d.source]}
@@ -219,4 +225,69 @@ export function ProblemRow({ id, problem: d, location, active, treeFocused, navi
       )}
     </Box>
   );
+}
+
+const actionSx = (t: Theme) => ({
+  flexShrink: 0,
+  gap: 0.375,
+  px: 0.625,
+  height: 16,
+  borderRadius: 0.5,
+  fontSize: 10.5,
+  color: 'text.secondary',
+  border: `1px solid ${t.palette.vg.border}`,
+  '&:hover': { color: 'text.primary', borderColor: t.palette.vg.widgetBorder },
+});
+
+/**
+ * *(M3, spec §12)* Attachment problems: "Open" shows the attachment in the viewer (a click on the row
+ * still reveals the node); `unused-asset` gets "Clean up…" ("Clean up unused attachments…").
+ */
+function AttachmentAction({ d, keepFocus }: { d: Diagnostic; keepFocus: (e: MouseEvent) => void }) {
+  const isAttachment = ATTACHMENT_CODES.includes(d.code ?? '');
+  // a primitive (the name) keeps the selector stable; non-attachment rows select a constant
+  const name = useStore((s) => (isAttachment ? (problemAttachment(d, docsOf(s.graphs, d.graph))?.name ?? null) : null));
+  if (d.code === 'unused-asset') {
+    return (
+      <Tooltip title="Remove the files no node uses (one commit)">
+        <ButtonBase
+          tabIndex={-1}
+          aria-label="Clean up unused attachments…"
+          onMouseDown={keepFocus}
+          onClick={(e) => {
+            e.stopPropagation();
+            void runCommand('attachments.cleanup');
+          }}
+          sx={actionSx}
+        >
+          <CleaningServicesOutlined sx={{ fontSize: 12 }} />
+          Clean up…
+        </ButtonBase>
+      </Tooltip>
+    );
+  }
+  if (!isAttachment || name === null || !d.graph || !d.node) return null;
+  const { graph, node } = d;
+  return (
+    <Tooltip title={`Open “${name}” in the viewer`}>
+      <ButtonBase
+        tabIndex={-1}
+        aria-label={`Open attachment ${name}`}
+        onMouseDown={keepFocus}
+        onClick={(e) => {
+          e.stopPropagation();
+          emitUiEvent('openAttachment', { graph, nodeId: node, name });
+        }}
+        sx={actionSx}
+      >
+        <AttachFileIcon sx={{ fontSize: 12, transform: 'rotate(45deg)' }} />
+        Open
+      </ButtonBase>
+    </Tooltip>
+  );
+}
+
+/** Just the one graph's doc (problemAttachment only looks at `graph`). */
+function docsOf(graphs: ReturnType<typeof useStore.getState>['graphs'], graph: string | undefined) {
+  return graph && Object.hasOwn(graphs, graph) ? { [graph]: graphs[graph].doc } : {};
 }

@@ -31,6 +31,8 @@ property testing, review checklist) next.
 | `graphClipboard.ts` | `copyNodes`, `pasteNodes`, `isClipboardData` |
 | `graphExtract.ts` | `extractSubgraph` |
 | `customPorts.ts` | custom (per-instance) ports, spec §7.3: `isCustomPort`, names / descriptions for new ports, the `+` handle ops |
+| `attachments.ts` | node attachments, spec §12: content-addressed asset names / paths, kinds, MIME matching, default roles, the attachment ops, `nodeTypeForMime`, referenced / unused assets |
+| `attachmentRules.ts` | internal: attachment normalization shared by the ops, `coerce.ts` and the YAML reader (roles, derived names) |
 | `graphDraft.ts` | internal: copy-on-write working copy that powers every op |
 | `subgraphs.ts` | internal: project call graph (reachability, users, cycles, dependencies) |
 | `validate.ts` | validator → `Diagnostic[]` |
@@ -70,7 +72,10 @@ as the YAML reader**:
 * a bare-string port becomes a named port, and `null` an unnamed one;
 * non-finite positions are dropped;
 * `extra` is kept only when it is a mapping, and its values are copied as JSON-like data, cut at
-  `MAX_EXTRA_DEPTH` levels and at cycles.
+  `MAX_EXTRA_DEPTH` levels and at cycles;
+* `attachments` are normalized like the reader does (below): a bare string is the file, names are derived,
+  roles normalized, items without a `file` dropped, an empty list omitted. A node type's `attachments` hint
+  takes `accepts` as a comma-separated string or a list.
 
 Other unknown properties are ignored, because they may be UI state that must not reach the files. The
 coercion never throws, returns fresh data, and is the identity on well-formed values. The serializers
@@ -93,9 +98,20 @@ Reading normalizes:
 * unknown keys are kept in `extra` at graph, node **and port** level and written back after known keys.
 * `position` / `size` given as `null`, `~`, empty or `""` are simply absent. Node-type `inputs` / `outputs`
   given as `null` are omitted (no default ports); `""` is an empty list.
+* `attachments` (node, spec §12): missing / `null` / `""` / `[]` → omitted. An item is a mapping
+  `{file, name, role, mime, description, …extra}` or a bare string (the file → a `reference`). `file` is
+  trimmed and `name` read as one trimmed line (line breaks / control characters → a space); a missing / empty
+  name is the file's name without the hash prefix, made unique on the node against every explicit name
+  (`shot.png`, `shot 2.png`); diagnostics about a kept item carry its name (`Diagnostic.attachment`); a missing role is `reference`; roles are case-insensitive; an unknown role
+  warns and reads as `reference`; an item without a file is dropped (error). Explicit duplicate names are kept
+  (the validator reports them).
+* `attachments` (node type hint): a mapping `{accepts, role, hint, …extra}`; `accepts` is a list or one
+  comma-separated string (`"audio/*, video/webm"`); `null` → omitted.
 
-Writing is deterministic: fixed key order (see the header of `yaml.ts`), `name` + `connection` always
-written for ports, one link as a plain string and several as a list, multi-line text as `|` block scalars
+Writing is deterministic: fixed key order (see the header of `yaml.ts`; `attachments` comes after
+`outputs` in both nodes and node types, attachment keys `file, name, role, mime, description`, hint keys
+`accepts, role, hint`, then `extra`), `name` + `connection` always written for ports, `file` + `name` +
+`role` always written for attachments (the list is omitted when empty), one link as a plain string and several as a list, multi-line text as `|` block scalars
 (trailing newlines preserved exactly), positions/sizes rounded to integers, no line folding. Strings a
 YAML 1.1 reader (e.g. PyYAML) could misread — `yes`, `on`, `y`, `null`, `0x10`, `1_000`, `12:30`,
 dates — are double-quoted. **Round-trip guarantee:** `parse(serialize(x))` deep-equals `x` (tested on
@@ -119,6 +135,10 @@ YAML diagnostic codes (source `yaml`, id `yaml:<code>:<graph|nodeType|file>:<lin
 | `yaml-duplicate-key` | warning | a known key appears twice with different case |
 | `yaml-merge-key` | warning | a YAML 1.1 merge key `<<: *anchor` (unsupported in YAML 1.2; kept as the unknown key `<<`) |
 | `yaml-unresolved-alias`, `yaml-cyclic-alias`, `yaml-too-complex` | error | alias problems / alias bombs |
+| `yaml-invalid-attachments` | error | a node's `attachments` is not a list (ignored) |
+| `yaml-invalid-attachment` | error | an attachment item is not a file string or a mapping with a `file` (dropped) |
+| `yaml-invalid-attachment-role` | warning | an attachment's (or a hint's) `role` is not `reference` / `embed` (read as `reference`; omitted in a hint) |
+| `yaml-invalid-attachment-hint` | error | a node type's `attachments` is not a mapping, or `accepts` / one of its items has the wrong shape (that part is ignored) |
 
 ## Graph operations (`graph.ts`)
 
@@ -126,8 +146,8 @@ Every op is **pure and immutable**: it returns a new `GraphDoc` sharing untouche
 its input, and returns the **same reference** when nothing changed (invalid request or no-op) — so the
 UI can cheaply detect no-ops and skip undo entries.
 
-Invariants every op maintains. They are checked after each of 2500 random ops (27 op kinds) in
-`invariants.test.ts`, and cross-checked against the validator:
+Invariants every op maintains. They are checked after each of 2500 random ops (31 op kinds, the four
+attachment ops included) in `invariants.test.ts`, and cross-checked against the validator:
 
 * links are **symmetric** — both ends list each other;
 * links are **canonical** — `normalizeGraph(result) === result`;
@@ -136,7 +156,11 @@ Invariants every op maintains. They are checked after each of 2500 random ops (2
   as soon as the node or port it names appears (`addNode`, `renameNode`, `addPort`, `renamePort`,
   `syncSubgraphPorts`, `pasteNodes`);
 * link order is preserved; re-targeted links keep their position (fan-in order into `output.content`
-  survives `moveConnections` / `reconnectEdge` / `extractSubgraph`); new links are appended.
+  survives `moveConnections` / `reconnectEdge` / `extractSubgraph`); new links are appended;
+* attachments travel with their node: every op keeps a surviving node's `attachments` (the same array);
+  `copyNodes` / `pasteNodes` (duplicate) carry them by reference (the same asset files), `extractSubgraph`
+  moves them with the moved nodes, `renameNode` keeps them; attachment lists are never empty and names stay
+  unique per node (case-insensitively).
 
 On messy hand-edited graphs (duplicate ids; one-sided, malformed or dangling links) no op throws or
 mutates its input. This is also property-tested.
@@ -156,6 +180,7 @@ mutates its input. This is also property-tested.
 | `renameTypeReferences`, `renameGraphReferences` | for node-type / graph renames |
 | `addDescribedPort`, `editPort`, `setPortDescription` | custom ports (`customPorts.ts`): add a port with name + description; rename + describe in one op; a live description field's raw text |
 | `addWiredPort(graph, node, side, spec, wire)` | the drop on `+`: add a port AND wire it in ONE op — `connect` (new wire), `reconnect` (a re-assigned wire end), `move` (bulk rewire); an invalid wire adds nothing (same reference) |
+| `addAttachments`, `updateAttachment`, `removeAttachment`, `moveAttachment` | attachments (`attachments.ts`, below): by node id (first node) and attachment name (case-insensitive, exact match first) |
 
 ## Custom ports (`customPorts.ts`)
 
@@ -179,32 +204,95 @@ comment / graph-input / graph-output ports are never custom and those types take
 Resolved graphs mark custom ports with `custom: true` (`ResolvedPort`, additive) and keep their
 descriptions — what the agent implements them from.
 
+## Attachments (`attachments.ts`, spec §12)
+
+Files attached to nodes live in `assets/`, content-addressed: `assets/<sha256[0:16]>-<sanitized name>`.
+
+* `sanitizeAssetName(name)` — NFC; the last path segment; letters / marks / digits of any script, `.`, `_`,
+  `-` are kept and everything else becomes `-` (spaces, emoji, `%`, `:`, RTL overrides, zero-width
+  characters, look-alike slashes and dots); runs of `-` / `.` collapse; `.` / `-` trimmed; the extension (the
+  last `.xyz`, 1–16 letters or digits; a leading dot is a dot file) is lower-cased; `file` when nothing is left
+  (`🎉.png` → `file.png`); Windows device names (`CON`, `nul.txt`, `COM1` …) and `__proto__` get a `_`
+  prefix; at most 80 characters **and** 200 UTF-8 bytes, keeping the extension. Idempotent (repeated to the
+  fixed point; property-tested).
+* `assetFileName(sha256, name)` — the path; throws a `RangeError` for something that is not a hex digest.
+* `isAssetPath(file)` — the strict check the validator, the resolver and `referencedAssets` use, because the
+  agent and the server open these paths: `assets/` + 16 lower-case hex + `-` + a name of letters / marks /
+  digits / `.` / `_` / `-`, not starting or ending with `.` / `-`, without `..`, ≤ 255 UTF-8 bytes. Traversal,
+  backslashes, absolute paths, subfolders, control / format characters, spaces and `%` (percent-encoding is
+  never decoded) are rejected.
+* `attachmentKind({mime, file})` — `image | sketch | audio | video | text | pdf | other` by MIME type (parameters
+  ignored; `application/octet-stream` counts as unknown) and else by extension; a PNG named `*.sketch.png`
+  is a `sketch`. MIDI (`audio/midi`, `audio/x-midi`, `.mid`) is `other`: a score the browser cannot play, so
+  it never gets a waveform or a play button.
+* `acceptsMime(hint, mime)` — `*/*` / `*`, `type/*` and exact patterns, case-insensitive, parameters ignored;
+  no hint / no accepts / no MIME type → false. `defaultAttachmentRole(def, mime)` → `embed` only when the
+  hint says `embed` **and** accepts the type.
+* `suggestAttachmentName(node, base)` — strips `assets/` and the hash prefix, one line, trimmed,
+  `attachment` when empty, made unique on the node with ` 2`, ` 3` … **before the extension** (`layout
+  2.png`); never `__proto__`. Names are compared the way the app runtime's `ctx.attachment` matches them:
+  trimmed, NFC, ignoring case (`café` = `cafe\u0301` = `CAFÉ`) — everywhere (ops, reader, validator). Naming a
+  batch of thousands of same-named files stays linear.
+* Ops — `addAttachments` (names made unique against the node and the batch; items without a `file` skipped;
+  the role normalized; the items are copied), `updateAttachment` (rename — a clash with another attachment,
+  in any case, makes the whole update a no-op —, role, `file`, `mime`, `description`, `extra`; `undefined`
+  removes an optional field and so does `description: ""`), `removeAttachment` (the field disappears with
+  the last one), `moveAttachment` (an index outside the list is a no-op). Same reference on every no-op.
+* `nodeTypeForMime(mime, types)` — for a file dropped on empty canvas: among non-special types whose hint
+  says `embed` and accepts the type, `media/*` first, then `data/*`, then the rest; within a tier the more
+  specific pattern wins (exact > `type/*`), then the name; `comment` when none. A catch-all pattern (`*/*`,
+  `*`) never claims a drop: a type can accept any embed (so the validator stays quiet) while "anything else"
+  still becomes a `comment` reference (spec §12).
+* `referencedAssets(graphs)` → `Map<file, {graph, node, name}[]>` in graph (sorted) / node order, **valid asset
+  paths only**; `unusedAssets(graphs, assets)` → the files nobody references, sorted — conservative, because
+  "Clean up unused attachments" deletes them: a file referenced in another Unicode form (NFD) or case counts
+  as used (macOS / Windows open it through that reference). `looseAssetKey(file)` (NFC + lower case) is that
+  comparison, exported for the server's cleanup / save (whose 409 and `referencedBy` match the same way).
+
 ## Validation (`validate.ts`)
 
 `validateProject(ctx)` returns every problem, sorted errors → warnings → info, then by graph / node type,
 then node. Ids are deterministic (`validator:<code>:<graph|nodeType>:<node>:<side><index>`, with `:2`, `:3`
-for repeats) so the UI can diff lists. `validateGraph(graph, name, ctx)` validates an unsaved in-memory
+for repeats) so the UI can diff lists; attachment diagnostics end in `attachment<index>` instead of a port
+and carry the attachment's name (`attachment`, for `openAttachment`) and `file`. Names and files in their
+messages are JSON-quoted, so a line break in hand-edited YAML cannot forge a message line.
+
+Attachment codes (spec §12): `invalid-attachment-path` (error: not an asset path — never opened; the
+resolver leaves it out), `duplicate-attachment-name` (error, same name key as `ctx.attachment`: trimmed, NFC,
+ignoring case; on each repeat), `missing-attachment` (error:
+`ctx.assets` is given and lacks the file), `attachment-role-mismatch` (warning: an **embed** on a comment /
+graph-input / graph-output / subgraph node, which is never compiled into the app, or an embed whose MIME
+type — the attachment's, else the asset's — the node type's non-empty `accepts` does not match; references,
+types without `accepts`, freeform / unknown types and unknown MIME types — none, `application/octet-stream`
+or not `type/subtype` — never warn), `unused-asset` (info,
+project level, only with `ctx.assets`; id `validator:unused-asset:<file>::`). `validateGraph(graph, name, ctx)` validates an unsaved in-memory
 version of one graph against the rest of the project. The full list of codes is in the header of
 `validate.ts`. Budget: 50 graphs × 200 nodes validate in well under 300 ms (≈ 80 ms measured).
 
 ## Resolution (`resolve.ts`)
 
 `resolveProjectGraph(name, ctx)` is what the agent compiles from: every node with its inlined node type
-`definition` (freeform nodes: built from the node's own fields; unknown types: `null`) and its custom
-ports marked `custom: true` (spec §7.3), edges, the
+`definition` (freeform nodes: built from the node's own fields; unknown types: `null`), its custom
+ports marked `custom: true` (spec §7.3), its `attachments` with the file facts `ctx.assets` knows (`size`,
+`width` / `height`, `duration`, and `mime` when the entry has none; only attachments whose file is an asset
+path — the agent never receives a path like `../../.ssh/id_rsa`, the diagnostics name it instead; omitted
+when none are left), edges, the
 interface, transitive subgraph `dependencies` (depth-first, unique) and each dependency resolved in
 `subgraphs`. Cycles are cut; unknown graphs throw `unknown graph: <name>`.
 
 ## Tests
 
 ```bash
-npx vitest run src/shared          # ~770 tests, ≈ 6 s
+npx vitest run src/shared          # ~1000 tests, ≈ 6 s
 ```
 
 There is one sibling `*.test.ts` per module, plus:
 
-* `invariants.test.ts` — seeded random op sequences, including a targeted op that revives dangling links,
-  plus the messy-graph robustness test;
+* `invariants.test.ts` — seeded random op sequences (graph, custom-port and attachment ops), including a
+  targeted op that revives dangling links, plus the messy-graph robustness test;
+* `attachments.test.ts` — asset names / paths (unicode, long names, reserved names, traversal tricks,
+  seeded property: shape, caps, idempotence), kinds, MIME matching, the ops (seeded: never mutate, same
+  reference on no-op, unique names);
 * `coerce.test.ts` — fuzzes the JSON boundary;
 * `index.test.ts` — the public API surface, no leaked internals, and a purity guard (no `node:*`, no DOM,
   only `yaml` as a dependency).

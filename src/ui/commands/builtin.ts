@@ -4,6 +4,7 @@
  */
 import { createNode, OUTPUT_TYPE, type GraphDoc } from '../../shared';
 import { VIBEGRAPH_VERSION } from '../../shared/version';
+import { attachmentTarget, cleanupUnusedAttachments, runForSelected } from '../attachments/actions';
 import { openShortcuts } from '../help/ShortcutsDialog';
 import { PANEL_IDS, PANEL_META, type PanelId } from '../layout/panelIds';
 import { newNameProblem } from '../state/newName';
@@ -232,6 +233,7 @@ async function messageAgent() {
 }
 
 const hasActiveGraph = () => useStore.getState().activeGraph !== null;
+const hasAttachmentTarget = () => attachmentTarget() !== null;
 const canUndo = () => {
   const s = useStore.getState();
   return s.activeGraph !== null && (s.graphs[s.activeGraph]?.past.length ?? 0) > 0;
@@ -314,6 +316,47 @@ export function builtinCommands(): Command[] {
       category: 'Agent',
       when: () => (useStore.getState().server?.diagnostics ?? []).some((d) => d.source === 'agent'),
       run: () => useStore.getState().clearAgentDiagnostics(),
+    },
+    // Attachments (M3, spec §12) — the node ones act on the one selected node
+    {
+      id: 'attachments.attachFile',
+      title: 'Attach file…',
+      category: 'Attachments',
+      description: 'Attach files to the selected node',
+      when: hasAttachmentTarget,
+      run: () => runForSelected('file'),
+    },
+    {
+      id: 'attachments.recordAudio',
+      title: 'Record audio…',
+      category: 'Attachments',
+      description: 'Record a sound and attach it to the selected node',
+      when: hasAttachmentTarget,
+      run: () => runForSelected('audio'),
+    },
+    {
+      id: 'attachments.takePhoto',
+      title: 'Take photo…',
+      category: 'Attachments',
+      description: 'Take a webcam photo and attach it to the selected node',
+      when: hasAttachmentTarget,
+      run: () => runForSelected('photo'),
+    },
+    {
+      id: 'attachments.sketch',
+      title: 'Sketch…',
+      category: 'Attachments',
+      description: 'Draw a sketch and attach it to the selected node',
+      when: hasAttachmentTarget,
+      run: () => runForSelected('sketch'),
+    },
+    {
+      id: 'attachments.cleanup',
+      title: 'Clean up unused attachments…',
+      category: 'File',
+      description: 'Remove files in assets/ that no node uses (one commit)',
+      when: () => useStore.getState().ready,
+      run: cleanupUnusedAttachments,
     },
     // Help
     { id: 'help.tutorial', title: 'Tutorial', category: 'Help', run: () => startTutorial() },

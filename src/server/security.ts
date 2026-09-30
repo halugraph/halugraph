@@ -4,6 +4,11 @@
  *
  *  - Mutating requests (POST/PUT/PATCH/DELETE) must be `Content-Type: application/json` → else 415.
  *    Browsers cannot send that cross-origin without a CORS preflight, which we never answer.
+ *    The one exception *(M3, spec §12)* is the attachment upload `PUT /api/assets` (`isAssetUpload`): raw
+ *    bytes with any well-formed content type that is NOT CORS-safelisted (`application/octet-stream` or the
+ *    file's own type) — such a request needs a preflight just the same. `text/plain`,
+ *    `multipart/form-data`, `application/x-www-form-urlencoded` (what a form or a no-preflight fetch can
+ *    send), a missing or malformed type → 415 (`uploadContentTypeProblem`).
  *  - An `Origin` header, when present, must be the server's own origin → else 403. Accepted: `http://`
  *    + localhost / 127.0.0.1 / [::1] / the configured host, on the server's port; an explicitly allowed
  *    origin (`--allow-origin`, the Vite dev server); or an origin equal to the request's Host header
@@ -155,6 +160,42 @@ export function checkRequest(req: Pick<IncomingMessage, 'headers' | 'socket'>, o
   return checkHostAndOrigin(req, opts);
 }
 
+/** Content types a cross-origin page may send without a CORS preflight (the Fetch standard's safelist). */
+const CORS_SAFELISTED = new Set(['text/plain', 'multipart/form-data', 'application/x-www-form-urlencoded']);
+const MIME_ESSENCE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/;
+
+/**
+ * The attachment upload (`PUT /api/assets`, spec §12), matched the way the router matches it (any case, a
+ * trailing slash) — the only mutating request that is not JSON.
+ */
+export function isAssetUpload(req: { method?: string; path?: string; url?: string }): boolean {
+  if (req.method !== 'PUT') return false;
+  const p = (req.path ?? (req.url ?? '').split('?')[0]).toLowerCase().replace(/\/+$/, '');
+  return p === '/api/assets';
+}
+
+/** Why a content type is not acceptable for an upload (see the module header), or null when it is. */
+export function uploadContentTypeProblem(contentType: string | undefined): string | null {
+  const essence = (contentType ?? '').split(';')[0].trim().toLowerCase();
+  if (!essence) return 'the upload has no Content-Type';
+  if (!MIME_ESSENCE.test(essence)) return `the upload's Content-Type ${JSON.stringify(contentType)} is not a media type`;
+  if (CORS_SAFELISTED.has(essence)) return `the upload's content type ${essence} is not accepted (a page of another site could send it without asking)`;
+  return null;
+}
+
+export const UPLOAD_CONTENT_TYPE_HINT =
+  'Send the raw file bytes with "Content-Type: application/octet-stream" (or the file\'s own type such as image/png or audio/webm) — never text/plain, multipart/form-data or application/x-www-form-urlencoded.';
+
+function contentTypeRejection(req: Pick<IncomingMessage, 'headers' | 'method'> & { path?: string; url?: string }): SecurityRejection | null {
+  if (!MUTATING.has(req.method ?? '')) return null;
+  if (isAssetUpload(req)) {
+    const problem = uploadContentTypeProblem(req.headers['content-type']);
+    return problem ? { status: 415, error: problem, hint: UPLOAD_CONTENT_TYPE_HINT } : null;
+  }
+  if (isJson(req.headers['content-type'])) return null;
+  return { status: 415, error: 'Content-Type must be application/json', hint: 'Send the request body as JSON with the header "Content-Type: application/json" (even when it is empty).' };
+}
+
 function isJson(contentType: string | undefined): boolean {
   return (contentType ?? '').split(';')[0].trim().toLowerCase() === 'application/json';
 }
@@ -182,18 +223,18 @@ export function checkFetchMetadata(req: Pick<IncomingMessage, 'headers'>): Secur
 export function securityGuard(opts: SecurityOptions): RequestHandler {
   return (req, res, next) => {
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    const rejection =
-      checkHostAndOrigin(req, opts) ??
-      checkFetchMetadata(req) ??
-      (MUTATING.has(req.method) && !isJson(req.headers['content-type'])
-        ? ({ status: 415, error: 'Content-Type must be application/json', hint: 'Send the request body as JSON with the header "Content-Type: application/json" (even when it is empty).' } as const)
-        : null);
+    const rejection = checkHostAndOrigin(req, opts) ?? checkFetchMetadata(req) ?? contentTypeRejection(req);
     if (!rejection) return next();
     res.status(rejection.status).json({ error: rejection.error, hint: rejection.hint });
   };
 }
 
-/** JSON body parser with the 10 MB limit (errors carry `type` / `status` for the error handler). */
+/**
+ * JSON body parser with the 10 MB limit (errors carry `type` / `status` for the error handler). The asset
+ * upload is skipped: its body is the file (streamed by its route, with its own limit), even when the
+ * file's own type is application/json.
+ */
 export function jsonBody(): RequestHandler {
-  return express.json({ limit: BODY_LIMIT_BYTES });
+  const parse = express.json({ limit: BODY_LIMIT_BYTES });
+  return (req, res, next) => (isAssetUpload(req) ? next() : parse(req, res, next));
 }

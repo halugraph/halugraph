@@ -52,6 +52,7 @@ Tests guard the budgets:
 |---|---|---|
 | `validateProject`, 50 graphs × 200 nodes | < 300 ms | ≈ 65 ms |
 | `pasteNodes`, 50 wired nodes into 2000 nodes / 5000 wires | < 150 ms | ≈ 8 ms |
+| `validateProject` with attachments: 50 graphs × 200 nodes × 2 attachments, 5000 assets | < 300 ms | ≈ 70 ms |
 
 Measure a budget with `cpuMs(fn, { runs })` from `testHelpers.ts`: a JIT warm-up, then the best of `runs`
 calls on this thread's CPU clock (`process.threadCpuUsage`, wall clock where the runtime lacks it). A single
@@ -83,6 +84,18 @@ These are the bug classes found in earlier reviews. Check each one when touching
   promoted to the field on the next load.
 - **Quadratic loops.** Look for "for each id → scan the whole graph".
 - **Assertions that cannot fail.** Every expectation must be able to fail. Check this with the mutation step.
+- **Asset paths and names (M3).** A new way to write an attachment `file` must stay inside `isAssetPath`; test
+  traversal (`..`, `\`, absolute, subfolders), control / format characters (NUL, RTL override, zero-width),
+  look-alike slashes / dots, `%`-encoding and over-long names. `sanitizeAssetName` must stay idempotent
+  (a cut can leave a short `.XYZ` tail that a second pass would read as an extension).
+- **Attachment names.** Unique per node by `nameKey` (trimmed, NFC, ignoring case — the app runtime's
+  `ctx.attachment` key; compare with it everywhere, never with a bare `toLowerCase`), one line, never empty,
+  never `__proto__`; a rename that clashes is a no-op, not a silent `… 2`. Name batches with one `counters`
+  map (thousands of same-named files must stay linear).
+- **Untrusted text in messages.** Attachment names and files come from hand-editable YAML and reach the agent
+  in diagnostics: JSON-quote them in messages.
+- **What reaches the agent.** The resolver hands the agent only asset paths; `unusedAssets` feeds a delete, so
+  it errs on the side of "used".
 
 ## Review log
 
@@ -110,3 +123,44 @@ These are the bug classes found in earlier reviews. Check each one when touching
 
   The seeded invariants test now covers 27 op kinds (the custom-port ops included), plus seeded property
   tests for generated names and drops.
+
+- **2026-09-30, node attachments (M3).** Test-first: `attachments.ts` (asset names / paths, kinds, MIME
+  matching, the four attachment ops), YAML + coercion of `attachments` (nodes) and the attachment hint (node
+  types), attachment validator codes, resolver file facts. The invariants test covers 31 op kinds and checks
+  attachment lists after every op. Mutation-checked (18 mutations, each killed): the `..` rule of
+  `isAssetPath`, Windows device names, the UTF-8 cap, the idempotence fix (a cut leaving a short `.XYZ` tail —
+  the first run survived, a targeted test was added), case-insensitive uniqueness, the rename clash,
+  `referencedAssets` filtering, `nodeTypeForMime` specificity, reading / writing / coercing attachments and
+  hints, `missing-attachment`, embeds on non-compiled nodes, MIME from `assets/`, the resolver's MIME fill,
+  empty lists omitted.
+
+- **2026-09-30, adversarial review of M3 (shared).** Found and fixed, each with a failing test first and
+  mutation-checked (13 mutations, each killed):
+  - Names were unique by `toLowerCase` only, while the app runtime's `ctx.attachment` matches trimmed + NFC +
+    lower case: `café` (NFC) and `cafe\u0301` (NFD) passed the validator but collided at runtime. `nameKey` is
+    now that key, used by the ops, the reader, coerce and the validator (which had its own `toLowerCase`).
+  - `Diagnostic.attachment` was not set: every attachment validator diagnostic (and every yaml diagnostic
+    about a kept attachment item) now names the attachment.
+  - The resolver handed the agent attachments with any `file` (`../../.ssh/id_rsa`); it now keeps asset paths
+    only (the `invalid-attachment-path` diagnostic names the rest). The message no longer says "the agent
+    opens these paths" (it read like an instruction) and JSON-quotes the file and name (a line break could
+    forge a second message line).
+  - `attachment-role-mismatch` warned on `application/octet-stream` (the server's "unknown") and on malformed
+    MIME strings: now treated as unknown.
+  - `nodeTypeForMime`: a catch-all accept (`*/*`) claimed every canvas drop, so node types could not accept
+    any embed without stealing drops (the seeded `data/file` omits `*/*` for that reason and then warns on an
+    embedded text file or PDF). A catch-all no longer claims a drop.
+  - The reader / coerce kept multi-line names and derived a name that a LATER explicit name also used (a
+    duplicate error the user never wrote); names are now one line and derived names avoid every explicit one.
+  - Naming was quadratic: 4000 same-named bare items took ~6 s to read (a hand-edited file); now ~70 ms.
+  - `sanitizeAssetName` was not idempotent when a cut left `-.x` before an extension-like tail (fuzz seed
+    16083, a Thai mark after `.png`); it now repeats to the fixed point.
+  - `unusedAssets` treated a file referenced in NFD / another case as unused (cleanup would delete a file
+    macOS / Windows open); it is now conservative.
+  - The validator threw on in-memory lists with holes (`null` items).
+  The invariants suite now uses NFC/NFD, multi-line and U+2028 names and checks names with the runtime key.
+
+- **2026-09-30, M3 finish (fix-platform).** `looseAssetKey` (the NFC + case comparison of `unusedAssets`) is
+  exported so the server's cleanup / save decide "used" exactly like `unusedAssets`. `attachmentKind`: MIDI is
+  `other` (the canvas showed a play button for a `.mid` that no browser plays; seen in the real UI after
+  `.mid` drops started creating `data/file`). Both test-first, the kind fix mutation-checked.

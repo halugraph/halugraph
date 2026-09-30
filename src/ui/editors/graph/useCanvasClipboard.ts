@@ -3,12 +3,22 @@
  * Ctrl/Cmd+C/X/V while the canvas has focus) read and write the system clipboard as YAML without a
  * permission prompt; the in-memory clipboard is the fallback (and what a paste of empty text uses).
  * Menus and the palette go through the async Clipboard API instead.
+ *
+ * *(M3, spec §12)* Files / images on the clipboard (a screenshot) that are not vibegraph nodes go to
+ * `pasteFiles` (attach to the one selected node, or a new sticky); it answers false when it does not take
+ * them (several nodes selected): then a hint explains what to select — the in-memory clipboard is NOT
+ * pasted, because files on the system clipboard mean it was overwritten after the last copy in vibegraph
+ * (its nodes are stale). Pasted files are named like the Inspector names them (`namePastedFile`:
+ * "image.png" → "screenshot.png").
  */
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import type { ClipboardData } from '../../../shared';
+import { namePastedFile } from '../../attachments/model';
 import { isTextInputTarget } from '../../commands/keybindings';
+import { filesFromDataTransfer } from '../../state/attachments';
 import { notify } from '../../state/ui';
 import { copySelection, deleteSelection } from './actions';
+import { clipboardImageFiles } from './attachmentActions';
 import { clipboardToText, getInternalClipboard, parseClipboardText, setInternalClipboard } from './clipboard';
 
 /** How long a Ctrl+X / Ctrl+V keydown waits for its ClipboardEvent before using the fallback. */
@@ -27,12 +37,22 @@ export interface CanvasClipboard {
   pasteViaApi(): Promise<void>;
 }
 
-/** Clipboard wiring of one canvas; `paste` places pasted data (pointer / offset). */
-export function useCanvasClipboard(graph: string, rootRef: RefObject<HTMLElement | null>, paste: (data: ClipboardData | null) => void): CanvasClipboard {
+/** Pasted files nobody took (several nodes selected): say what to select. */
+function hintFilePaste(): void {
+  notify('Select one node to attach the pasted file to it, or nothing to paste it as a sticky note.', 'info', { title: 'Paste' });
+}
+
+/** Pasted files the canvas takes (true) or not (false: several nodes selected — the caller shows a hint). */
+export type PasteFiles = (files: File[]) => boolean;
+
+/** Clipboard wiring of one canvas; `paste` places pasted data (pointer / offset); `pasteFiles` takes pasted files. */
+export function useCanvasClipboard(graph: string, rootRef: RefObject<HTMLElement | null>, paste: (data: ClipboardData | null) => void, pasteFiles?: PasteFiles): CanvasClipboard {
   const pasteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cutTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pasteRef = useRef(paste);
   pasteRef.current = paste;
+  const pasteFilesRef = useRef(pasteFiles);
+  pasteFilesRef.current = pasteFiles;
 
   useEffect(() => {
     const focused = () => {
@@ -62,8 +82,19 @@ export function useCanvasClipboard(graph: string, rootRef: RefObject<HTMLElement
       if (pasteTimer.current) clearTimeout(pasteTimer.current);
       pasteTimer.current = null;
       const text = e.clipboardData?.getData('text/plain') ?? '';
-      const data = parseClipboardText(text) ?? (text.trim() === '' ? getInternalClipboard() : null);
       e.preventDefault();
+      const nodes = parseClipboardText(text);
+      if (nodes) {
+        pasteRef.current(nodes);
+        return;
+      }
+      // a screenshot / files (and no vibegraph nodes): attach, or a sticky holding it
+      const files = filesFromDataTransfer(e.clipboardData).map(namePastedFile);
+      if (files.length) {
+        if (!pasteFilesRef.current?.(files)) hintFilePaste();
+        return;
+      }
+      const data = text.trim() === '' ? getInternalClipboard() : null;
       if (!data) {
         notify('The clipboard does not contain vibegraph nodes.', 'info', { title: 'Paste' });
         return;
@@ -127,6 +158,14 @@ export function useCanvasClipboard(graph: string, rootRef: RefObject<HTMLElement
       data = parseClipboardText(await navigator.clipboard?.readText());
     } catch {
       // permission denied / unsupported
+    }
+    if (!data && pasteFilesRef.current) {
+      const clip = navigator.clipboard;
+      const files = await clipboardImageFiles(clip?.read ? () => clip.read() : undefined);
+      if (files.length) {
+        if (!pasteFilesRef.current(files)) hintFilePaste();
+        return;
+      }
     }
     pasteRef.current(data ?? getInternalClipboard());
   }, []);

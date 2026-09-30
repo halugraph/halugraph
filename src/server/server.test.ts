@@ -2,6 +2,7 @@
  * startServer (spec §5.2–§5.4 composition): init, instance lock, TCP + unix socket, instance.json /
  * registry, WebSocket broadcasts, watcher, graceful close. Real temp projects, real git, ports 0 / free.
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
@@ -111,6 +112,50 @@ describe('startServer', () => {
     expect(viaSocket.status).toBe(200);
     expect(viaSocket.json.root).toBe(root);
     expect((fs.statSync(s.socket!).mode & 0o077)).toBe(0); // only the user may connect
+  });
+
+  it('(M3) ProjectInfo.maxAttachmentBytes is the upload limit (default 50 MB; --max-attachment-mb), and the route enforces the same number', async () => {
+    const plain = await start(await project('default limit'));
+    expect((await getJson(`${plain.url}api/project`)).maxAttachmentBytes).toBe(50 * 1024 * 1024);
+    const s = await start(await project('small limit'), { maxAttachmentMb: 0.001 });
+    const limit = (await getJson(`${s.url}api/project`)).maxAttachmentBytes;
+    expect(limit).toBe(Math.floor(0.001 * 1024 * 1024));
+    const put = (n: number) =>
+      fetch(`${s.url}api/assets?name=x.bin`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: Buffer.alloc(n, 7) });
+    expect((await put(limit)).status).toBe(200);
+    expect((await put(limit + 1)).status).toBe(413);
+  });
+
+  it('(M3) every ProjectInfo carries maxAttachmentBytes: GET /api/project, GET /api/state, the WebSocket state, the agent hello', async () => {
+    const s = await start(await project('limit everywhere'), { maxAttachmentMb: 3 });
+    const limit = 3 * 1024 * 1024;
+    expect((await getJson(`${s.url}api/project`)).maxAttachmentBytes).toBe(limit);
+    expect((await getJson(`${s.url}api/state`)).project.maxAttachmentBytes).toBe(limit);
+    expect(s.info().maxAttachmentBytes).toBe(limit);
+    const hello = await fetch(`${s.url}api/agent/hello`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-vibegraph-client': 'agent' }, body: JSON.stringify({ name: 'test' }) }).then((r) => r.json());
+    expect(hello.project.maxAttachmentBytes).toBe(limit);
+    const ws = new WebSocket(`${s.url.replace('http', 'ws')}ws`);
+    try {
+      const first = await new Promise<WsMessage>((resolve, reject) => {
+        ws.once('message', (d) => resolve(JSON.parse(String(d))));
+        ws.once('error', reject);
+      });
+      expect(first.type).toBe('state');
+      expect((first as Extract<WsMessage, { type: 'state' }>).state.project.maxAttachmentBytes).toBe(limit);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('(M3) start removes upload temp files a crashed server left in agents/tmp/', async () => {
+    const root = await project('stale uploads');
+    const first = await start(root);
+    await first.close();
+    const stale = path.join(root, 'agents', 'tmp', '.vg-upload-2147483646-00ff00ff00ff.tmp');
+    await fsp.writeFile(stale, 'half an upload');
+    await start(root);
+    expect(fs.existsSync(stale)).toBe(false);
+    expect(fs.existsSync(path.join(root, 'agents', 'tmp', 'README.md'))).toBe(true);
   });
 
   it('close() shuts down within 3 s, releases blocked waits with shutdown events and removes the runtime files', async () => {
@@ -545,6 +590,44 @@ describe('WebSocket broadcasts from the running server', () => {
     expect(res.status).toBe(200);
     const from = messages.length;
     await waitFor(() => messages.slice(from).some((m) => m.type === 'state' && !m.state.compiles.some((c) => c.id === compile.id)));
+  });
+
+  it('(M3) the state carries the asset listing from the first message on', () => {
+    const first = messages[0] as { state: { assets?: { file: string }[] } };
+    expect(Array.isArray(first.state.assets)).toBe(true);
+    expect(first.state.assets!.map((a) => a.file)).toEqual(s.store.assets.current().map((a) => a.file));
+  });
+
+  it('(M3) an upload broadcasts a state with the new asset; a duplicate upload broadcasts nothing new', async () => {
+    const data = Buffer.from('ws upload ✨ bytes');
+    const res = await fetch(`${s.url}api/assets?name=${encodeURIComponent('ws note.txt')}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: data });
+    expect(res.status).toBe(200);
+    const up = (await res.json()) as { file: string };
+    await waitFor(() => messages.some((m) => m.type === 'state' && (m.state.assets ?? []).some((a) => a.file === up.file)));
+  });
+
+  it('(M3) a file dropped into assets/ from outside (watcher) and its removal reach the state', async () => {
+    const data = Buffer.from('dropped in by hand');
+    const name = `${createHash('sha256').update(data).digest('hex').slice(0, 16)}-by-hand.txt`;
+    await fsp.writeFile(path.join(s.root, 'assets', name), data);
+    await waitFor(() => messages.some((m) => m.type === 'state' && (m.state.assets ?? []).some((a) => a.file === `assets/${name}` && a.mime === 'text/plain')));
+    await fsp.rm(path.join(s.root, 'assets', name));
+    const from = messages.length;
+    await waitFor(() => messages.slice(from).some((m) => m.type === 'state' && !(m.state.assets ?? []).some((a) => a.file === `assets/${name}`)));
+  });
+
+  it('(M3) a cleanup that commits broadcasts saved and a state without the files', async () => {
+    const data = Buffer.from('to be cleaned up');
+    const up = (await (await fetch(`${s.url}api/assets?name=gone.txt`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: data })).json()) as { file: string };
+    // commit it via a reference, then drop the reference
+    const g = { description: 'refs', nodes: [{ id: 'c', type: 'comment', action: '', inputs: [], outputs: [], attachments: [{ file: up.file, name: 'gone', role: 'reference' }] }] };
+    await post('api/save', { graphs: { 'ws/refs': g } });
+    await post('api/save', { deleted: { graphs: ['ws/refs'] } });
+    const cleaned = await post('api/assets/cleanup', { files: [up.file] });
+    expect(cleaned.removed).toEqual([up.file]);
+    expect(cleaned.commit).toMatch(/^[0-9a-f]{40}$/);
+    await waitFor(() => messages.some((m) => m.type === 'saved' && m.commit === cleaned.commit));
+    await waitFor(() => messages.some((m) => m.type === 'state' && m.state.head === cleaned.commit.slice(0, 7) && !(m.state.assets ?? []).some((a) => a.file === up.file)));
   });
 
   it('project settings edits refresh ProjectInfo.vg', async () => {

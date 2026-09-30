@@ -32,7 +32,8 @@ Preview.
 
 New to vibegraph? Help → Tutorial in the editor walks you through your first patch, and the graphs in
 `graphs/examples/` show finished patches (a synth, shader art, an image filter, a music visualizer, a
-two-voice synth built from a reusable subgraph).
+two-voice synth built from a reusable subgraph, and an app designed from a hand-drawn sketch with a
+built-in sound).
 
 ## Where things are
 
@@ -40,6 +41,7 @@ two-voice synth built from a reusable subgraph).
 |---|---|---|
 | `graphs/` | your graphs (YAML) — `main.yml` is the one compiled by default | you (in the editor) |
 | `nodes/` | node types: the Library. Each file describes what a node does, for the compiler | you — or the agent when you ask it |
+| `assets/` | files attached to nodes (sketches, screenshots, sounds, pictures, data) — named by their content | you (in the editor: Inspector → Attachments) |
 | `agents/` | the agent's workspace: memory, notes, every compile and its build | the agent |
 | `agents/compiles/build/` | built apps, one folder per compile, `latest/` = the newest | the agent + vibegraph |
 | `process/` | the procedures the agent follows (how to compile, review, write node types) | read it; change it to change how the agent works |
@@ -52,6 +54,10 @@ two-voice synth built from a reusable subgraph).
 
 - **Talk to the agent** from the Agent panel: ask questions ("why is my synth silent?"), ask for
   changes ("add a reverb after the filter"), or ask for new node types. It answers in the editor.
+- **Attach pictures and sounds to nodes** (Inspector → Attachments, or drop files on a node): a
+  sketch or screenshot of the look you want is a *reference* — the agent looks at it while compiling
+  but it is not part of the app; a sample, picture or data file can be *embedded* — it ships inside
+  the app (e.g. the sound a `media/audio` node plays). **Sketch…** opens a drawing pad.
 - **Problems** found while compiling (contradictions, missing wires, guesses the agent had to make)
   appear in the Problems panel — click one to jump to the node.
 - **Every compile is kept**: `agents/compiles/<timestamp>/` holds the exact graph that was compiled

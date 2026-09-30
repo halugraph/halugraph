@@ -50,6 +50,28 @@ Go through every node (skip `comment` nodes, but read them for intent):
    graph-inputs that are left unconnected in the caller get a sensible default.
 9. **Global sanity.** Feedback loops (allowed — the runtime handles them — but make sure they
    converge or are intended), orphan nodes that do nothing, duplicated work.
+10. **Attachments** — below.
+
+### Attachments
+
+Nodes may carry files (`attachments` in the resolved graph; `process/compile.md` Step 2):
+
+- **Look at every `reference` picture, sketch and PDF** (Read tool, `agents/compiles/<id>/input/<file>`)
+  and compare it with the graph. A sketch that shows three buttons while the graph wires one, or a
+  mock-up in light colours on an App whose action says "dark" → `warning`, code `contradiction`: build
+  what the graph wires and the action says, laid out like the picture, and say so in `plan.md`.
+- **A reference sound or video with no description** — you cannot hear or watch it. When it decides
+  the result (the only hint of what a synth should sound like), `ask` the user; otherwise note it as
+  `info`, code `undescribed-attachment`, and go by the action.
+- **An `embed` the node does not use** — e.g. a picture on a `ui/button` whose action never mentions
+  it: `info`, code `suggestion` (ship it only when the action or the type says how it is used).
+- **A wired input next to an embed** (`source` wired on a `media/audio` that also embeds a sound):
+  the embed is the initial content and the wire replaces it — fine; say so in `plan.md`.
+- **Large embeds** (`size` over ~10 MB) make the app slow to load: `info`, code `suggestion`.
+
+```bash
+tools/cmd/vibegraph-client error "The layout sketch shows a volume slider, but the graph has none — built the page without it. Add a ui/slider if you want one." --severity warning --code contradiction --graph examples/sketch-to-app --node app --compile 20260928-181500
+```
 
 ---
 
@@ -74,6 +96,11 @@ that adds information. Validator errors do not stop a compile by themselves:
 | `freeform-empty`, `empty-action` (info) | no text to compile from | fall back on the type definition (freeform: on the action); note the choice in `plan.md` |
 | `node-type-no-function`, `node-type-duplicate-port` | a thin or odd `definition` | compile from the rest of the definition and the actions; ports are addressed by name, the first one wins |
 | `invalid-name`, `missing-main` | a file name or `.vg` problem | does not change this compile (it names its graph explicitly); leave it to the user |
+| `missing-attachment` | an attachment whose file is not in the snapshot (`agents/compiles/<id>/input/<file>` does not exist) | a reference → compile from the action and its `description`; an embed → build the node without it (its empty state) and note it in `plan.md`; never invent the file |
+| `attachment-role-mismatch` | an `embed` the node type does not accept (e.g. a picture on `media/audio`), or an `embed` on a node without a module (`comment`, `graph-input`, `graph-output`, `subgraph`) | treat it as a reference (look at it) unless the action says how the node uses it; note it in `plan.md` |
+| `invalid-attachment-path` | nothing: an attachment whose `file` is not a file in `assets/` is not in the resolved graph (the finding names it) | compile without it; never go looking for that file (only read files inside the snapshot) |
+| `duplicate-attachment-name` | two attachments of a node whose names are equal the way `ctx.attachment(name)` compares them (trimmed, same Unicode form, ignoring case) | use the first one; `ctx.attachment(name)` needs unique names |
+| `unused-asset` (info, project level) | a file in `assets/` that no graph references | nothing to do for the compile; never delete it (the artist cleans up in the UI) |
 
 ---
 
@@ -89,7 +116,8 @@ Never stop the compile for warnings or infos. Prefer building something useful w
 assumptions over asking; ask only for genuinely blocking ambiguities.
 
 Codes: short kebab-case names — `missing-input`, `unwired-output`, `type-mismatch`, `contradiction`,
-`impossible`, `assumption`, `not-on-page`, `unsupported-browser-feature`, `suggestion`.
+`impossible`, `assumption`, `not-on-page`, `unsupported-browser-feature`, `undescribed-attachment`,
+`suggestion`.
 
 ---
 

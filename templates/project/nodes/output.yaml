@@ -18,6 +18,10 @@ approach: |
   - `style` accepts CSS text (inserted as a `<style>` element) or an object of theme variables set
     on `<html>`: `{ accent: '#ff0', bg: '#000' }` → `--vg-accent`, `--vg-bg` (the variables of
     style.css); keys starting with `--` are used as they are. Remove both in `dispose()`.
+  The reference attachments of this node (sketches, mock-ups, screenshots of apps the artist likes) are
+  the visual design brief: look at every one before writing the page and follow its layout,
+  proportions, colours and typography; the action and the attachment descriptions win where they
+  differ, and plan.md says how each picture was read. They are never shipped in the app.
   Layout comes from the action: default is a centred single column (`vg-output--centered` when there
   are few elements, a responsive `vg-grid` when there are many). Use the variables in style.css
   (`--vg-accent`, `--vg-bg`…) to theme instead of hard-coding colours all over the node modules.
@@ -43,3 +47,6 @@ inputs:
   - name: style
     description: CSS text, or theme variables such as { accent, bg } (→ --vg-accent, --vg-bg)
 outputs: []
+attachments:
+  role: reference
+  hint: App mock-ups, sketches and screenshots of the look you want

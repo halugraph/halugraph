@@ -6,9 +6,21 @@ describe('graph prefs', () => {
     resetGraphPrefsForTests();
   });
 
-  it('defaults: minimap on, snap off', () => {
+  it('defaults: minimap on, snap off, attachment thumbnails on', () => {
     expect(useGraphPrefs.getState().minimap).toBe(true);
     expect(useGraphPrefs.getState().snap).toBe(false);
+    expect(useGraphPrefs.getState().thumbnails).toBe(true);
+  });
+
+  it('persists the attachment thumbnails toggle (M3)', () => {
+    useGraphPrefs.getState().setThumbnails(false);
+    expect(localStorage.getItem(PREF_KEYS.thumbnails)).toBe('0');
+    expect(PREF_KEYS.thumbnails).toBe('vibegraph.graph.thumbnails');
+    resetGraphPrefsForTests();
+    expect(useGraphPrefs.getState().thumbnails).toBe(false);
+    useGraphPrefs.getState().setThumbnails(true);
+    resetGraphPrefsForTests();
+    expect(useGraphPrefs.getState().thumbnails).toBe(true);
   });
 
   it('persists toggles', () => {

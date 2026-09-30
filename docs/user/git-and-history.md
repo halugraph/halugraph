@@ -16,6 +16,10 @@ id (e.g. `a1b2c3d`), and so does the status bar.
 * Saving when nothing changed makes no commit ("nothing new to commit").
 * Files the agent changed on your request are committed with your next save, too — so you always
   decide what goes into the history.
+* [Attached files](attachments.md) (`assets/`) are committed with the graph that uses them. A file
+  you attached but never saved in a graph stays out of git; **File → Clean up unused attachments…**
+  removes files no graph uses in a commit of its own. Big files make the history grow — see
+  [Size, git and Git LFS](attachments.md#size-git-and-git-lfs).
 * **Compile** saves first, so every compile's commit is recorded in its `compile.json` (see
   [Compiling and preview](compiling-and-preview.md#where-everything-goes)).
 

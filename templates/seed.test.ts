@@ -15,6 +15,7 @@
  *  - the node library and the documented client commands match the tables in docs/spec.md (§3.4, §4,
  *    §4.3, §6.1) — parsed from the spec, not from a hand-written mirror.
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -42,7 +43,8 @@ import {
   validateNodeType,
   validateProject,
 } from '../src/shared/index';
-import { SPECIAL_TYPES, type Diagnostic, type GraphDoc, type NodeTypeDef, type ProjectContext, type VgFile } from '../src/shared/types';
+import { acceptsMime, assetFileName, defaultAttachmentRole, isAssetPath, nodeTypeForMime, referencedAssets, unusedAssets } from '../src/shared/attachments';
+import { SPECIAL_TYPES, type AssetInfo, type Diagnostic, type GraphDoc, type NodeTypeDef, type ProjectContext, type VgFile } from '../src/shared/types';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATE = path.join(HERE, 'project');
@@ -193,6 +195,29 @@ function loadEntities<T>(root: string, dir: 'graphs' | 'nodes', parse: (text: st
   return out;
 }
 
+/**
+ * The files in `assets/` with the facts the server computes (spec §12, AssetInfo): size, sha256, MIME from
+ * the magic bytes, pixel size of PNGs (IHDR), duration of PCM WAVs (data bytes / byte rate).
+ */
+function loadAssets(root: string): Record<string, AssetInfo> {
+  const out: Record<string, AssetInfo> = {};
+  for (const file of filesBelow(root, 'assets')) {
+    if (!isAssetPath(file)) continue; // like the server's listing: assets/README.md is not an attachment file
+    const bytes = fs.readFileSync(path.join(root, file));
+    const info: AssetInfo = { file, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), mime: 'application/octet-stream' };
+    if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+      info.mime = 'image/png';
+      info.width = bytes.readUInt32BE(16);
+      info.height = bytes.readUInt32BE(20);
+    } else if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WAVE') {
+      info.mime = 'audio/wav';
+      info.duration = bytes.readUInt32LE(40) / bytes.readUInt32LE(28);
+    }
+    out[file] = info;
+  }
+  return out;
+}
+
 function loadProject(root: string): SeededProject {
   const vgText = fs.readFileSync(path.join(root, '.vg'), 'utf8');
   const vgParsed = parseVgYaml(vgText);
@@ -202,6 +227,7 @@ function loadProject(root: string): SeededProject {
     graphs: Object.fromEntries(Object.entries(graphs).map(([k, v]) => [k, v.value])),
     nodeTypes: Object.fromEntries(Object.entries(nodes).map(([k, v]) => [k, v.value])),
     main: vgParsed.value.main,
+    assets: loadAssets(root),
   };
   return {
     root,
@@ -517,6 +543,102 @@ describe('instances carry the ports a fresh node of their type gets in the edito
       expect(node.inputs.map((p) => p.name), where).toEqual(fresh.inputs.map((p) => p.name));
       expect(node.outputs.map((p) => p.name), where).toEqual(fresh.outputs.map((p) => p.name));
     }
+  });
+});
+
+describe('attachments (spec §12): the seeded assets, hints and example, through the real src/shared', () => {
+  it('assets/ holds exactly the files the seeded graphs reference, content-addressed (no unused asset, no missing file)', () => {
+    const assets = project.ctx.assets!;
+    expect(Object.keys(assets).length).toBe(2);
+    const referenced = referencedAssets(project.ctx.graphs);
+    expect([...referenced.keys()].sort()).toEqual(Object.keys(assets).sort());
+    expect(unusedAssets(project.ctx.graphs, assets)).toEqual([]);
+    for (const a of Object.values(assets)) expect(a.file).toBe(assetFileName(a.sha256, a.file.replace(/^assets\/[0-9a-f]{16}-/, '')));
+    expect([...referenced.entries()].map(([file, where]) => [file.replace(/[0-9a-f]{16}-/, ''), where]).sort()).toEqual([
+      ['assets/chime.wav', [{ graph: 'examples/sketch-to-app', node: 'chime', name: 'chime' }]],
+      ['assets/tap-the-bell.sketch.png', [{ graph: 'examples/sketch-to-app', node: 'app', name: 'layout sketch' }]],
+    ]);
+  });
+
+  it('the declared MIME types match the files (what the server sniffs at upload)', () => {
+    for (const node of project.ctx.graphs['examples/sketch-to-app'].nodes) {
+      for (const a of node.attachments ?? []) expect(a.mime, `${node.id}/${a.name}`).toBe(project.ctx.assets![a.file].mime);
+    }
+  });
+
+  it('the resolved example lists each attachment with its role, description and file facts (what `graph --resolved` gives the agent)', () => {
+    const resolved = resolveProjectGraph('examples/sketch-to-app', project.ctx);
+    const byId = Object.fromEntries(resolved.nodes.map((n) => [n.id, n]));
+    expect(byId.chime.attachments).toEqual([
+      expect.objectContaining({ name: 'chime', role: 'embed', mime: 'audio/wav', size: expect.any(Number), duration: expect.closeTo(0.8, 3) }),
+    ]);
+    expect(byId.app.attachments).toEqual([
+      expect.objectContaining({ name: 'layout sketch', role: 'reference', mime: 'image/png', width: 1280, height: 800, size: expect.any(Number) }),
+    ]);
+    for (const a of [...byId.chime.attachments!, ...byId.app.attachments!]) expect(a.description?.length).toBeGreaterThan(30);
+  });
+
+  it('the seeded hints give the documented default roles: embed where the type accepts the file, else reference', () => {
+    const t = project.ctx.nodeTypes;
+    expect(defaultAttachmentRole(t['media/audio'], 'audio/wav')).toBe('embed');
+    expect(defaultAttachmentRole(t['media/audio'], 'image/png')).toBe('reference');
+    expect(defaultAttachmentRole(t['media/image'], 'image/svg+xml')).toBe('embed');
+    expect(defaultAttachmentRole(t['media/video'], 'video/mp4')).toBe('embed');
+    expect(defaultAttachmentRole(t['data/csv'], 'text/csv')).toBe('embed');
+    expect(defaultAttachmentRole(t['data/json'], 'application/json')).toBe('embed');
+    expect(defaultAttachmentRole(t['data/file'], 'font/woff2')).toBe('embed');
+    // data/file ships any file (`*/*`): a text, PDF or zip attached to it defaults to embed …
+    for (const m of ['text/plain', 'application/pdf', 'application/zip', 'text/markdown', 'audio/midi']) expect(defaultAttachmentRole(t['data/file'], m), m).toBe('embed');
+    // … while media/audio only embeds what HTML audio can play
+    expect(defaultAttachmentRole(t['media/audio'], 'audio/midi')).toBe('reference');
+    expect(defaultAttachmentRole(t['media/audio'], 'audio/webm;codecs=opus')).toBe('embed');
+    expect(defaultAttachmentRole(t['graphics/shader'], 'image/jpeg')).toBe('embed');
+    expect(defaultAttachmentRole(t.output, 'image/png')).toBe('reference');
+    expect(defaultAttachmentRole(t['ui/button'], 'image/png')).toBe('reference');
+    expect(acceptsMime(t['data/csv'].attachments, 'TEXT/CSV')).toBe(true);
+  });
+
+  it('embedding: data/file ships any file without a role warning; media/audio warns about a sound HTML audio cannot play', () => {
+    const embed = (id: string, type: string, mime: string) => ({ id, type, action: '', inputs: [], outputs: [], attachments: [{ file: `assets/0123456789abcdef-${id}.bin`, name: id, role: 'embed' as const, mime }] });
+    const g: GraphDoc = {
+      description: 'embeds',
+      nodes: [embed('notes', 'data/file', 'text/plain'), embed('manual', 'data/file', 'application/pdf'), embed('song', 'data/file', 'audio/midi'), embed('tune', 'media/audio', 'audio/midi'), embed('take', 'media/audio', 'audio/webm')],
+    };
+    const mismatches = validateGraph(g, 'embeds', project.ctx).filter((d) => d.code === 'attachment-role-mismatch');
+    expect(mismatches.map((d) => d.node)).toEqual(['tune']);
+    expect(mismatches[0].message).toContain('audio/midi');
+  });
+
+  it('dropping a file on empty canvas creates the type spec §12 names (nodeTypeForMime with the seeded hints)', () => {
+    const t = project.ctx.nodeTypes;
+    const cases: Array<[string, string]> = [
+      ['image/png', 'media/image'],
+      ['image/svg+xml', 'media/image'],
+      ['audio/wav', 'media/audio'],
+      ['audio/webm', 'media/audio'],
+      ['video/mp4', 'media/video'],
+      ['text/csv', 'data/csv'],
+      ['application/json', 'data/json'],
+      ['application/pdf', 'comment'],
+      ['text/markdown', 'comment'],
+      // "anything else → a comment holding it as a reference": plain text (notes, .glsl, .srt, .log — the
+      // server sniffs them as text/plain), Office documents (.docx/.xlsx/.pptx sniff as application/zip) and
+      // unknown binaries are references, never a CSV parser or a shipped data/file embed
+      ['text/plain', 'comment'],
+      ['application/zip', 'comment'],
+      ['application/octet-stream', 'comment'],
+      // content a built-in file node ships (a deliberate addition to the spec's list: fonts and 3D models
+      // have no media node, and as a reference they could never reach the app)
+      ['font/woff2', 'data/file'],
+      ['model/gltf-binary', 'data/file'],
+      // every sound HTML audio plays (what the server sniffs, what MediaRecorder records) → media/audio;
+      // MIDI, AIFF, 3GPP/AMR… are files a module must parse or convert → data/file (never a silent player)
+      ...['audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/webm', 'audio/flac', 'audio/aac', 'audio/mp4', 'audio/webm;codecs=opus'].map((m): [string, string] => [m, 'media/audio']),
+      ['audio/midi', 'data/file'],
+      ['audio/aiff', 'data/file'],
+      ['audio/3gpp', 'data/file'],
+    ];
+    for (const [mime, type] of cases) expect(nodeTypeForMime(mime, t), mime).toBe(type);
   });
 });
 

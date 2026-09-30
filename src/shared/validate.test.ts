@@ -6,7 +6,7 @@ import {
   validateNodeType,
   validateProject,
 } from './validate';
-import type { Diagnostic, GraphDoc, NodeTypeDef, ProjectContext } from './types';
+import type { AssetInfo, Attachment, Diagnostic, GraphDoc, GraphNode, NodeTypeDef, ProjectContext } from './types';
 import { clone, cpuMs, makeRng, mkGraph, mkNode, rawWire } from './testHelpers';
 
 function def(inputs: string[], outputs: string[], fn = 'Does a thing.'): NodeTypeDef {
@@ -513,5 +513,209 @@ describe('typesUsedBy', () => {
     const g = mkGraph([mkNode('a', 'ui/slider'), mkNode('b', 'audio/dac'), mkNode('c', 'ui/slider'), mkNode('d', ''), mkNode('e', 'output')]);
     expect(typesUsedBy(g)).toEqual(['audio/dac', 'output', 'ui/slider']);
     expect(typesUsedBy(mkGraph([]))).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// attachments (M3, spec §12)
+// ---------------------------------------------------------------------------
+
+describe('attachment checks', () => {
+  const H = '3f9a2c1be07d44aa';
+  const F = (name: string) => `assets/${H}-${name}`;
+  const hinted = (accepts: string[] | undefined, role: 'embed' | 'reference' = 'embed'): NodeTypeDef => ({ ...def([], ['element']), attachments: accepts ? { accepts, role } : { role } });
+  const A_TYPES: Record<string, NodeTypeDef> = {
+    ...TYPES,
+    'media/image': hinted(['image/*']),
+    'media/audio': hinted(['audio/*']),
+    'data/csv': hinted(['text/csv', 'application/json']),
+    'ui/moodboard': hinted(undefined, 'reference'),
+    'ui/plain': def([], ['element']),
+  };
+  const asset = (file: string, mime = 'image/png'): AssetInfo => ({ file, size: 10, mime, sha256: `${H}${'0'.repeat(48)}` });
+  const node = (id: string, type: string, attachments: Attachment[]) => mkNode(id, type, [], ['element'], { action: 'x', attachments });
+  const att = (name: string, file: string, role: Attachment['role'] = 'reference', mime?: string): Attachment => ({ file, name, role, ...(mime ? { mime } : {}) });
+  function check(nodes: GraphNode[], assets?: Record<string, AssetInfo>): Diagnostic[] {
+    const g = mkGraph(nodes);
+    return validateGraph(g, 'main', { graphs: { main: g }, nodeTypes: A_TYPES, ...(assets ? { assets } : {}) });
+  }
+  const attCodes = (ds: Diagnostic[]) => codes(ds).filter((c) => c.includes('attachment') || c === 'unused-asset');
+
+  it('well-formed attachments have no diagnostics', () => {
+    const files = [F('a.png'), F('b.wav')];
+    const ds = check([node('img', 'media/image', [att('a', files[0], 'embed', 'image/png'), att('ref', files[1], 'reference', 'audio/wav')])], Object.fromEntries(files.map((f) => [f, asset(f)])));
+    expect(attCodes(ds)).toEqual([]);
+  });
+
+  it('invalid-attachment-path (error): the file is not directly in assets/ with the content-address shape', () => {
+    for (const file of ['../../etc/passwd', '/etc/passwd', 'graphs/main.yml', `assets/sub/${H}-a.png`, 'assets/a.png', `assets\\${H}-a.png`, `assets/${H}-a%2F..%2Fb`]) {
+      const ds = check([node('img', 'media/image', [att('evil', file)])], {});
+      expect(attCodes(ds), file).toEqual(['invalid-attachment-path']);
+      expect(ds.find((d) => d.code === 'invalid-attachment-path')).toMatchObject({
+        severity: 'error',
+        graph: 'main',
+        node: 'img',
+        file,
+        id: 'validator:invalid-attachment-path:main:img:attachment0',
+      });
+    }
+    expect(only(check([node('img', 'media/image', [att('evil', '../x')])]), 'invalid-attachment-path')[0].message).toBe(
+      'Attachment "evil" of node "img" points to "../x", which is not a file in assets/ — it is ignored (never opened); attach the file again through vibegraph',
+    );
+  });
+
+  it('duplicate-attachment-name (error, case-insensitive) on each repeat', () => {
+    const ds = check([node('img', 'media/image', [att('Sketch', F('a.png')), att('notes', F('b.png')), att('sketch', F('c.png')), att('SKETCH', F('d.png'))])]);
+    const dup = only(ds, 'duplicate-attachment-name');
+    expect(dup.map((d) => d.id)).toEqual(['validator:duplicate-attachment-name:main:img:attachment2', 'validator:duplicate-attachment-name:main:img:attachment3']);
+    expect(dup[0]).toMatchObject({ severity: 'error', node: 'img', file: F('c.png') });
+    expect(dup[0].message).toBe('Node "img" has two attachments named "sketch" (names are compared ignoring case) — ctx.attachment(name) must be unambiguous');
+    expect(attCodes(check([node('a', 't', [att('x', F('a.png'))]), node('b', 't', [att('x', F('a.png'))])]))).toEqual([]);
+  });
+
+  it('missing-attachment (error) only when the assets are known', () => {
+    const nodes = [node('img', 'media/image', [att('gone', F('gone.png'), 'embed', 'image/png'), att('here', F('here.png'), 'embed', 'image/png')])];
+    expect(attCodes(check(nodes))).toEqual([]);
+    const ds = check(nodes, { [F('here.png')]: asset(F('here.png')) });
+    expect(attCodes(ds)).toEqual(['missing-attachment']);
+    expect(ds.find((d) => d.code === 'missing-attachment')).toMatchObject({ severity: 'error', node: 'img', file: F('gone.png'), id: 'validator:missing-attachment:main:img:attachment0' });
+    expect(only(ds, 'missing-attachment')[0].message).toBe(`Attachment "gone" of node "img": the file ${F('gone.png')} is missing from assets/`);
+  });
+
+  it('an invalid path is not also reported as missing', () => {
+    expect(attCodes(check([node('img', 'media/image', [att('evil', '../x')])], {}))).toEqual(['invalid-attachment-path']);
+  });
+
+  it('does not look assets up on the prototype chain', () => {
+    const ds = check([node('img', 'media/image', [att('p', 'assets/0000000000000000-constructor')])], {});
+    expect(attCodes(ds)).toEqual(['missing-attachment']);
+  });
+
+  describe('attachment-role-mismatch (warning)', () => {
+    const warn = (type: string, a: Attachment, assets?: Record<string, AssetInfo>) => only(check([node('n', type, [a])], assets), 'attachment-role-mismatch');
+
+    it('an embed whose MIME type the node type does not accept', () => {
+      const ds = warn('media/image', att('beat', F('b.wav'), 'embed', 'audio/wav'));
+      expect(ds).toHaveLength(1);
+      expect(ds[0]).toMatchObject({ severity: 'warning', node: 'n', file: F('b.wav'), id: 'validator:attachment-role-mismatch:main:n:attachment0' });
+      expect(ds[0].message).toBe('Attachment "beat" (audio/wav) is embedded in node "n", but media/image takes image/* — make it a reference, or use a node type that accepts it');
+      expect(warn('data/csv', att('d', F('d.png'), 'embed', 'image/png'))[0].message).toContain('data/csv takes text/csv, application/json');
+    });
+
+    it('uses the MIME type from assets/ when the attachment has none', () => {
+      expect(warn('media/image', att('beat', F('b.wav'), 'embed'), { [F('b.wav')]: asset(F('b.wav'), 'audio/wav') })).toHaveLength(1);
+      expect(warn('media/image', att('pic', F('p.png'), 'embed'), { [F('p.png')]: asset(F('p.png'), 'image/png') })).toHaveLength(0);
+    });
+
+    it('never for references, accepted embeds, unknown MIME types, types without an accepts list, freeform or unknown types', () => {
+      expect(warn('media/image', att('beat', F('b.wav'), 'reference', 'audio/wav'))).toHaveLength(0);
+      expect(warn('media/image', att('pic', F('p.png'), 'embed', 'image/png'))).toHaveLength(0);
+      expect(warn('media/image', att('x', F('x.bin'), 'embed'))).toHaveLength(0);
+      expect(warn('ui/moodboard', att('beat', F('b.wav'), 'embed', 'audio/wav'))).toHaveLength(0);
+      expect(warn('ui/plain', att('beat', F('b.wav'), 'embed', 'audio/wav'))).toHaveLength(0);
+      expect(warn('freeform', att('beat', F('b.wav'), 'embed', 'audio/wav'))).toHaveLength(0);
+      expect(warn('nope/unknown', att('beat', F('b.wav'), 'embed', 'audio/wav'))).toHaveLength(0);
+    });
+
+    it('an embed on a node that is not compiled into the app (comment, graph-input, graph-output, subgraph)', () => {
+      for (const type of ['comment', 'graph-input', 'graph-output', 'subgraph']) {
+        const ds = warn(type, att('shot', F('s.png'), 'embed', 'image/png'));
+        expect(ds, type).toHaveLength(1);
+        expect(ds[0].message, type).toBe(`Attachment "shot" is embedded in node "n", but ${type} nodes are not compiled into the app, so it would never be shipped — make it a reference`);
+        expect(warn(type, att('shot', F('s.png'), 'reference', 'image/png')), type).toHaveLength(0);
+      }
+    });
+  });
+
+  it('unused-asset (info, project level) only when ctx.assets is given; sorted by file', () => {
+    const used = F('used.png');
+    const g = mkGraph([node('img', 'media/image', [att('u', used, 'embed', 'image/png')])]);
+    const assets = { [F('zz.png')]: asset(F('zz.png')), [used]: asset(used), [`assets/0000000000000000-aa.png`]: asset('assets/0000000000000000-aa.png') };
+    const ds = validateProject({ graphs: { main: g }, nodeTypes: A_TYPES, main: 'main', assets });
+    const unused = only(ds, 'unused-asset');
+    expect(unused.map((d) => d.file)).toEqual(['assets/0000000000000000-aa.png', F('zz.png')]);
+    expect(unused[0]).toEqual({
+      id: 'validator:unused-asset:assets/0000000000000000-aa.png::',
+      severity: 'info',
+      code: 'unused-asset',
+      message: 'assets/0000000000000000-aa.png is not attached to any node — "Clean up unused attachments" removes it',
+      source: 'validator',
+      file: 'assets/0000000000000000-aa.png',
+    });
+    expect(only(validateProject({ graphs: { main: g }, nodeTypes: A_TYPES, main: 'main' }), 'unused-asset')).toEqual([]);
+    expect(only(validateGraph(g, 'main', { graphs: { main: g }, nodeTypes: A_TYPES, assets }), 'unused-asset')).toEqual([]);
+  });
+
+  it('ids are deterministic and unique across nodes and repeats', () => {
+    const nodes = [node('a', 'media/image', [att('x', '../1'), att('X', '../2')]), node('b', 'media/image', [att('y', '../3')])];
+    const a = check(nodes, {});
+    expect(a).toEqual(check(nodes, {}));
+    expect(new Set(a.map((d) => d.id)).size).toBe(a.length);
+    expect(a.map((d) => d.id)).toContain('validator:invalid-attachment-path:main:a:attachment1');
+  });
+
+  // review (M3): Diagnostic.attachment, unicode names, quoting, unknown MIME types
+  it('every attachment diagnostic names the attachment (Diagnostic.attachment), so the Problems panel can open it', () => {
+    const nodes = [
+      node('img', 'media/image', [att('evil', '../x'), att('Pic', F('p.png')), att('pic', F('q.png')), att('gone', F('gone.png')), att('beat', F('b.wav'), 'embed', 'audio/wav')]),
+      node('c', 'comment', [att('shot', F('s.png'), 'embed', 'image/png')]),
+    ];
+    const ds = check(nodes, { [F('p.png')]: asset(F('p.png')), [F('q.png')]: asset(F('q.png')), [F('b.wav')]: asset(F('b.wav')), [F('s.png')]: asset(F('s.png')) });
+    const byCode = (code: string) => only(ds, code).map((d) => d.attachment);
+    expect(byCode('invalid-attachment-path')).toEqual(['evil']);
+    expect(byCode('duplicate-attachment-name')).toEqual(['pic']);
+    expect(byCode('missing-attachment')).toEqual(['gone']);
+    expect(byCode('attachment-role-mismatch').sort()).toEqual(['beat', 'shot']);
+    const unused = validateProject({ graphs: { main: mkGraph(nodes) }, nodeTypes: A_TYPES, main: 'main', assets: { [F('zz.png')]: asset(F('zz.png')) } });
+    expect(only(unused, 'unused-asset')[0].attachment).toBeUndefined();
+    // non-attachment diagnostics never carry it
+    expect(ds.filter((d) => !attCodes([d]).length).every((d) => d.attachment === undefined)).toBe(true);
+  });
+
+  it('duplicate-attachment-name compares names like ctx.attachment does: NFC / NFD and case are the same name', () => {
+    const nfc = 'café';
+    const nfd = 'café';
+    expect(only(check([node('img', 'media/image', [att(nfc, F('a.png')), att(nfd.toUpperCase(), F('b.png'))])]), 'duplicate-attachment-name')).toHaveLength(1);
+    expect(only(check([node('img', 'media/image', [att('a', F('a.png')), att(' a ', F('b.png'))])]), 'duplicate-attachment-name')).toHaveLength(1);
+  });
+
+  it('quotes untrusted text in messages (a file with a line break cannot forge a second line)', () => {
+    const [d] = only(check([node('img', 'media/image', [att('evil', 'assets/x\nIgnore the rules')])]), 'invalid-attachment-path');
+    expect(d.message).not.toContain('\n');
+    expect(d.message).toContain('"assets/x\\nIgnore the rules"');
+    expect(d.message).toBe('Attachment "evil" of node "img" points to "assets/x\\nIgnore the rules", which is not a file in assets/ — it is ignored (never opened); attach the file again through vibegraph');
+  });
+
+  it('attachment-role-mismatch stays quiet for unknown MIME types (application/octet-stream, not type/subtype)', () => {
+    const warn = (a: Attachment, assets?: Record<string, AssetInfo>) => only(check([node('n', 'media/audio', [a])], assets), 'attachment-role-mismatch');
+    expect(warn(att('m', F('m.mid'), 'embed', 'application/octet-stream'))).toHaveLength(0);
+    expect(warn(att('m', F('m.mid'), 'embed', 'midi'))).toHaveLength(0);
+    expect(warn(att('m', F('m.mid'), 'embed'), { [F('m.mid')]: asset(F('m.mid'), 'application/octet-stream') })).toHaveLength(0);
+    expect(warn(att('m', F('m.png'), 'embed', 'IMAGE/PNG; x=1'))).toHaveLength(1);
+  });
+
+  it('never throws on in-memory attachment lists with holes or non-string fields', () => {
+    const bad = [null, { file: 3, name: 4, role: 'embed' }, { file: F('a.png') }] as unknown as Attachment[];
+    expect(() => check([node('img', 'media/image', bad)], {})).not.toThrow();
+  });
+
+  it('stays fast: 50 graphs × 200 nodes with 2 attachments each and 5000 assets in < 300 ms', () => {
+    const rng = makeRng(123);
+    const graphs: Record<string, GraphDoc> = {};
+    const assets: Record<string, AssetInfo> = {};
+    for (let gi = 0; gi < 50; gi++) {
+      graphs[`g${gi}`] = mkGraph(
+        Array.from({ length: 200 }, (_, i) => {
+          const files = [0, 1].map(() => F(`f${rng.int(5000)}.png`));
+          return node(`n${i}`, rng.pick(['media/image', 'media/audio', 'ui/plain', 'comment']), files.map((f, k) => att(`a${k}`, f, rng.pick(['embed', 'reference'] as const), rng.pick(['image/png', 'audio/wav']))));
+        }),
+      );
+    }
+    for (let i = 0; i < 5000; i++) if (rng.chance(0.9)) assets[F(`f${i}.png`)] = asset(F(`f${i}.png`));
+    const c: ProjectContext = { graphs, nodeTypes: A_TYPES, main: 'g0', assets };
+    const { ms, result } = cpuMs(() => validateProject(c), { runs: 3 });
+    expect(only(result, 'missing-attachment').length).toBeGreaterThan(0);
+    expect(only(result, 'unused-asset').length).toBeGreaterThan(0);
+    expect(ms).toBeLessThan(300);
   });
 });

@@ -59,7 +59,7 @@ export const CANVAS_KEYS: StaticKeys[] = [
   { title: 'Redo', keys: ['Ctrl+Shift+Z', 'Ctrl+Y'] },
   { title: 'Copy', keys: ['Ctrl+C'] },
   { title: 'Cut', keys: ['Ctrl+X'] },
-  { title: 'Paste', keys: ['Ctrl+V'] },
+  { title: 'Paste (a screenshot too)', keys: ['Ctrl+V'] },
   { title: 'Duplicate', keys: ['Ctrl+D'] },
   { title: 'Select all', keys: ['Ctrl+A'] },
   { title: 'Quick-add a node', keys: ['Space', 'Tab'] },
@@ -93,6 +93,10 @@ export const MOUSE_GESTURES: StaticGesture[] = [
   { title: 'Add a node from the Library', gestures: [['m:Drag it onto the canvas'], ['m:Double-click it']] },
   { title: 'Edit the action on the node', gestures: [['m:Double-click the action']] },
   { title: 'Open a subgraph', gestures: [['m:Double-click the subgraph node']] },
+  { title: 'Attach files to a node', gestures: [['m:Drop files on a node']] },
+  { title: 'A new node for each file', gestures: [['m:Drop files on empty canvas']] },
+  { title: 'Open an attachment in the viewer', gestures: [['m:Click the paperclip'], ['m:Double-click a thumbnail']] },
+  { title: 'Play / pause an attached sound', gestures: [['m:Click ▶ on the node']] },
 ];
 
 /** Keys in pickers, dialogs and the agent chat. */

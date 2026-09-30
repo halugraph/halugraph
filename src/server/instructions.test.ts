@@ -144,6 +144,38 @@ describe('compile instructions', () => {
   });
 });
 
+describe('compile instructions: attachments (M3, spec §12)', () => {
+  const withAttachments = (attachments: { reference: number; embed: number }) =>
+    compileInstructions({ compileId: ID, graph: 'main', paths: compilePaths(ID), diagnostics: [], previewUrl: `/preview/${ID}/` }, { url: 'http://127.0.0.1:4747/', attachments });
+
+  it('says nothing about attachments when the snapshot has none', () => {
+    expect(compileText()).not.toMatch(/attachment/i);
+    expect(withAttachments({ reference: 0, embed: 0 })).not.toMatch(/attachment/i);
+  });
+
+  it('references: where they are, open every image / sketch, never ship them', () => {
+    const text = withAttachments({ reference: 2, embed: 0 });
+    expect(text).toContain('2 reference attachments');
+    expect(text).toContain(`${compilePaths(ID).input}/assets/`);
+    expect(text).toMatch(/open every reference image/i);
+    expect(text).toMatch(/never copy.*reference/i);
+    expect(text).not.toContain('ctx.attachment');
+  });
+
+  it('embeds: copied to app/public/assets/<nodeId>/<file name>, read with ctx.attachment(name)', () => {
+    const text = withAttachments({ reference: 0, embed: 1 });
+    expect(text).toContain('1 embedded attachment');
+    expect(text).toContain(`${compilePaths(ID).app}/public/assets/<nodeId>/<file name>`);
+    expect(text).toContain("ctx.attachment('<name>')");
+    expect(text).toContain('process/compile.md');
+  });
+
+  it('both kinds', () => {
+    const text = withAttachments({ reference: 1, embed: 3 });
+    expect(text).toContain('1 reference attachment and 3 embedded attachments');
+  });
+});
+
 describe('formatDiagnostic', () => {
   it('shows severity, code, location and message', () => {
     const line = formatDiagnostic(diag(1, 'error', { graph: 'main', node: 'osc1', port: { side: 'input', index: 0, name: 'frequency' }, file: 'graphs/main.yml', line: 12 }));

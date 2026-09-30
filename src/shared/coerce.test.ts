@@ -16,6 +16,10 @@ const WELL_FORMED: GraphDoc = {
       inputs: [{ name: 'min', connection: [] }, { name: '', connection: ['osc1.#0'], description: 'lower bound', extra: { type: 'number' } }],
       outputs: [{ name: 'value', connection: ['osc1.frequency', 'dac1.left'] }],
       extra: { color: 'red', nested: { list: [1, 'two', null, true, { deep: [] }] } },
+      attachments: [
+        { file: 'assets/3f9a2c1be07d44aa-layout.sketch.png', name: 'layout', role: 'reference', mime: 'image/png', description: 'two knobs', extra: { strokes: 12 } },
+        { file: 'assets/0000000000000000-beat.wav', name: 'beat', role: 'embed' },
+      ],
     },
     { id: 'f1', type: 'freeform', action: '', function: 'f', approach: 'a', deliverables: 'd', preconditions: 'p', graph: 'x', inputs: [], outputs: [] },
   ],
@@ -31,6 +35,8 @@ describe('coerceGraphDoc', () => {
     expect(c.nodes[0]).not.toBe(g.nodes[0]);
     expect(c.nodes[0].inputs[1].extra).not.toBe(g.nodes[0].inputs[1].extra);
     expect(c.nodes[0].extra!.nested).not.toBe(g.nodes[0].extra!.nested);
+    expect(c.nodes[0].attachments).not.toBe(g.nodes[0].attachments);
+    expect(c.nodes[0].attachments![0].extra).not.toBe(g.nodes[0].attachments![0].extra);
   });
 
   it.each([null, undefined, 5, 'text', true, [], [1, 2]])('turns %j into an empty graph', (v) => {
@@ -121,6 +127,57 @@ describe('coerceGraphDoc', () => {
     expect(() => serializeGraphYaml(c)).not.toThrow();
   });
 
+  it('normalizes attachments like the YAML reader (bare strings, trimming, derived unique names, roles, junk dropped)', () => {
+    const H = '3f9a2c1be07d44aa';
+    const c = coerceGraphNode({
+      id: 'a',
+      type: 't',
+      attachments: [
+        `assets/${H}-shot.png`,
+        { file: ` assets/${H}-shot.png `, name: '  ' },
+        { file: 'x.wav', name: ' Beat ', role: ' EMBED ', mime: 5, description: null, extra: { bpm: 120, file: 'shadow' }, selected: true },
+        { file: 'y.wav', role: 'inline' },
+        { name: 'no file' },
+        { file: '' },
+        { file: ['a'] },
+        null,
+        42,
+        '',
+        ['nested'],
+      ],
+    })!;
+    expect(c.attachments).toEqual([
+      { file: `assets/${H}-shot.png`, name: 'shot.png', role: 'reference' },
+      { file: `assets/${H}-shot.png`, name: 'shot 2.png', role: 'reference' },
+      { file: 'x.wav', name: 'Beat', role: 'embed', mime: '5', extra: { bpm: 120 } },
+      { file: 'y.wav', name: 'y.wav', role: 'reference' },
+      { file: '42', name: '42', role: 'reference' },
+    ]);
+  });
+
+  it('omits attachments that are not a list or end up empty', () => {
+    for (const v of [undefined, null, 'assets/x', { file: 'a' }, [], [null, { name: 'x' }]]) {
+      expect('attachments' in coerceGraphNode({ id: 'a', type: 't', attachments: v })!, JSON.stringify(v)).toBe(false);
+    }
+  });
+
+  it('names are one line; a derived name never takes a later explicit name', () => {
+    const c = coerceGraphNode({ id: 'n', type: 't', attachments: ['assets/0000000000000000-a.png', { file: 'x', name: 'A.PNG' }, { file: 'y', name: 'two\nlines\t!' }] })!;
+    expect(c.attachments!.map((a) => a.name)).toEqual(['a 2.png', 'A.PNG', 'two lines !']);
+  });
+
+  it('agrees with the YAML reader on attachments (seeded)', () => {
+    const rng = makeRng(4242);
+    const ITEMS: unknown[] = ['a.png', ' b.png ', '', { file: 'c' }, { file: 'c', name: 'C' }, { file: 'x', name: 'a.png' }, { file: 'x', name: 'multi\nline' }, { file: 'd', role: 'Embed' }, { file: 'e', role: 'x' }, { name: 'z' }, { file: 'f', mime: 'image/png', description: 'd', k: 1 }];
+    for (let i = 0; i < 200; i++) {
+      const list = Array.from({ length: rng.int(6) }, () => rng.pick(ITEMS));
+      const node = { id: 'n', type: 't', action: '', inputs: [], outputs: [], attachments: list.map((x) => (typeof x === 'object' && x !== null && 'k' in x ? { ...(x as object), extra: { k: 1 } } : x)) };
+      const viaJson = coerceGraphNode(node)!;
+      const viaYaml = parseGraphYaml(`nodes:\n  - id: n\n    type: t\n    action: ""\n    attachments: ${JSON.stringify(list)}\n`).value.nodes[0];
+      expect(viaJson, JSON.stringify(list)).toEqual(viaYaml);
+    }
+  });
+
   it('skips node entries that are not mappings', () => {
     const c = coerceGraphDoc({ nodes: [null, 5, 'x', [], { id: 'ok', type: 't' }] });
     expect(c.nodes).toEqual([{ id: 'ok', type: 't', action: '', inputs: [], outputs: [] }]);
@@ -161,6 +218,7 @@ describe('coerceNodeTypeDef', () => {
     preconditions: 'p',
     inputs: [{ name: 'frequency', description: 'Hz' }, { name: '', extra: { default: 440 } }],
     outputs: [],
+    attachments: { accepts: ['audio/*', 'video/webm'], role: 'embed', hint: 'The sound to play', extra: { max: 1 } },
     extra: { examples: [1, 2] },
   };
 
@@ -187,6 +245,17 @@ describe('coerceNodeTypeDef', () => {
       outputs: [],
     });
     expect(coerceNodeTypeDef({ inputs: null }).inputs).toBeUndefined();
+  });
+
+  it('coerces the attachment hint like the reader: accepts as a comma-separated string or a list; unknown role omitted', () => {
+    const hint = (attachments: unknown) => coerceNodeTypeDef({ attachments }).attachments;
+    expect(hint({ accepts: 'audio/*, video/webm', role: 'EMBED', hint: 5 })).toEqual({ accepts: ['audio/*', 'video/webm'], role: 'embed', hint: '5' });
+    expect(hint({ accepts: [' text/csv ', '', null, ['x'], 'application/json'], role: 'inline' })).toEqual({ accepts: ['text/csv', 'application/json'] });
+    expect(hint({ accepts: { a: 1 } })).toEqual({});
+    expect(hint({})).toEqual({});
+    for (const v of [undefined, null, 'audio/*', ['audio/*'], 5]) expect(hint(v), JSON.stringify(v)).toBeUndefined();
+    const viaYaml = parseNodeTypeYaml('attachments:\n  accepts: "audio/*, video/webm"\n  role: EMBED\n  hint: 5\n').value.attachments;
+    expect(hint({ accepts: 'audio/*, video/webm', role: 'EMBED', hint: 5 })).toEqual(viaYaml);
   });
 });
 

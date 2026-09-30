@@ -5,6 +5,9 @@
  *   graph canvas handles them.
  * - While typing in a text field / textarea / contenteditable / CodeMirror only a few bindings work
  *   (save, save-as, compile via F5, command palette), so typing is never hijacked.
+ * - Inside a modal key scope (an element with `data-keyscope="modal"`, e.g. the sketch pad) NO global
+ *   binding runs: a full-screen editor owns its keyboard (its own Ctrl+Z, no project save or compile
+ *   behind its back).
  */
 import {
   IS_MAC,
@@ -24,6 +27,17 @@ export const INPUT_SAFE_BINDINGS = ['Ctrl+S', 'Ctrl+Shift+S', 'F5', 'Ctrl+Shift+
 const INPUT_SAFE: Keybinding[] = INPUT_SAFE_BINDINGS.map((b) => parseKeybinding(b)!);
 
 const NON_TEXT_INPUT_TYPES = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image', 'hidden']);
+
+/** Attribute value that makes an element (and its descendants) a modal key scope. */
+export const MODAL_KEYSCOPE_SELECTOR = '[data-keyscope="modal"]';
+
+/** Spread onto a modal editor's root element (JSX or MUI slotProps) to make it a modal key scope. */
+export const MODAL_KEYSCOPE_PROPS = { 'data-keyscope': 'modal' } as const;
+
+/** True when the event target sits inside a modal key scope. */
+export function isInModalKeyScope(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(MODAL_KEYSCOPE_SELECTOR) !== null;
+}
 
 /** True when the event target is somewhere the user types text. */
 export function isTextInputTarget(target: EventTarget | null): boolean {
@@ -67,7 +81,7 @@ export function installGlobalKeybindings(target: Window | HTMLElement = window, 
   const isMac = opts.isMac ?? IS_MAC;
   const onKeyDown = (event: Event) => {
     const e = event as KeyboardEvent; // registered for 'keydown' only
-    if (e.defaultPrevented || e.isComposing) return;
+    if (e.defaultPrevented || e.isComposing || isInModalKeyScope(e.target)) return;
     const cmd = findCommandForEvent(e, { isMac, inTextInput: isTextInputTarget(e.target) });
     if (!cmd || !isCommandEnabled(cmd)) return;
     e.preventDefault();

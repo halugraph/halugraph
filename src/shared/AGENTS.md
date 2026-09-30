@@ -35,6 +35,17 @@ loop, property-testing techniques and the review checklist are in [`PROCESS.md`]
     records with `getOwn` and build them with `defineKey`.
 11. **One pass per op.** Ops run on every UI gesture. Never scan the whole graph once per id; the budgets
     and their tests are listed in `PROCESS.md`.
+12. **Attachment files are paths someone opens** (spec §12). The agent reads them, the server copies them into
+    compile snapshots and serves them. Anything that hands an attachment's `file` to I/O goes through
+    `isAssetPath` first (`referencedAssets` does; the resolver leaves any other attachment out, so the agent
+    never receives such a path). Never loosen `isAssetPath` or `sanitizeAssetName` without adding the attack
+    to `attachments.test.ts`. Attachment names / files in diagnostic messages are JSON-quoted (hand-editable
+    text), and attachment diagnostics set `Diagnostic.attachment` (the name).
+13. **Attachments travel with their node.** Attachment lists are never stored empty (omit the field), names
+    are one trimmed line, non-empty and unique per node by `nameKey` (trimmed, NFC, ignoring case — the app
+    runtime's `ctx.attachment` key; never compare names with a bare `toLowerCase`). The normalization rules
+    live once, in `attachmentRules.ts`, and are shared by the ops, `coerce.ts`, the YAML reader and the
+    validator — change them there.
 
 ## How to add a graph operation
 
@@ -45,7 +56,7 @@ loop, property-testing techniques and the review checklist are in [`PROCESS.md`]
    - use `ensureLink` / `unlink` / `retarget` / `restructurePorts` / `settleLinks` instead of editing
      link strings by hand;
    - finish with `d.finish()`, which also gives you the same-reference no-op behaviour for free.
-3. Add the op to the random op list in `invariants.test.ts`. The test asserts that every op kind is
+3. Add the op to the random op list in `invariants.test.ts` (31 op kinds today; bump the count there). The test asserts that every op kind is
    exercised and really changes a graph at least once. If random sequences rarely reach your corner,
    add a targeted op (see `reviveDangling`). Run the mutation check from `PROCESS.md`.
 4. Export it from `graph.ts` (and it is then public via `index.ts`); add it to the list in `index.test.ts`.

@@ -11,15 +11,25 @@
  *  - Node keys are matched case-insensitively for the known fields (e.g. "Action", "Inputs"); when two spellings
  *    exist the exact lower-case one wins and the other is kept in `extra` (warning "yaml-duplicate-key").
  *  - `position` / `size` given as null / ~ / empty / "" are simply absent (no diagnostic).
+ *  - `attachments` (M3, spec §12): missing / null / "" / [] → omitted. Each item is a mapping
+ *    `{file, name, role, mime, description, ...extra}` or a bare string (the file). `file` is trimmed, `name`
+ *    is read as one trimmed line; a missing / empty name is derived from the file (its name without the
+ *    content-address prefix, made unique on the node — against every explicit name — with " 2", " 3" …); a missing role is `reference`, the role is case-insensitive,
+ *    an unknown role → `reference` (warning). An item without a file (or null / a list) is dropped (error).
  * Node type files: `function|approach|deliverables|preconditions` matched case-insensitively
  *  (e.g. "Function:"), missing → "". `inputs` / `outputs` given as null / ~ / empty are omitted
- *  (no default ports); "" means an empty list.
+ *  (no default ports); "" means an empty list. `attachments` (the hint) is a mapping `{accepts, role, hint}`;
+ *  `accepts` may be one string (comma-separated patterns) or a list; null / missing → omitted.
  *
  * Diagnostic codes (source "yaml"): yaml-syntax (error, from the YAML parser), yaml-warning, yaml-not-a-mapping,
  * yaml-invalid-nodes, yaml-invalid-node, yaml-invalid-ports, yaml-invalid-port, yaml-invalid-connection,
  * yaml-invalid-field (errors; the offending value is dropped), yaml-invalid-position (warning),
  * yaml-duplicate-key (warning), yaml-merge-key (warning: `<<: *anchor` is a plain key in YAML 1.2, kept in extra),
- * yaml-unresolved-alias, yaml-cyclic-alias, yaml-too-complex (errors).
+ * yaml-unresolved-alias, yaml-cyclic-alias, yaml-too-complex (errors),
+ * yaml-invalid-attachments (error: a node's `attachments` is not a list; ignored), yaml-invalid-attachment (error: an
+ * item is not a file string or a mapping with a `file`; dropped), yaml-invalid-attachment-role (warning: `role` is not
+ * reference / embed; read as reference, or omitted in a hint), yaml-invalid-attachment-hint (error: a node type's
+ * `attachments` is not a mapping, or `accepts` / one of its items has the wrong shape; that part is ignored).
  * Ids: `yaml:<code>:<graph|nodeType|file>:<line>:<column>` (+ `:<n>` on collision).
  *
  * Serialization is deterministic (stable key order) and round-trips: parse(serialize(x)) deep-equals x.
@@ -28,17 +38,23 @@
  * An omitted optional field whose case-variant is kept in `extra` (e.g. `Label` next to a removed `label`)
  * is written as an explicit `label: null`, so the variant is not promoted to the field on the next read.
  * Graph key order: description, nodes; node key order: id, type, label, graph, action, function, approach,
- * deliverables, preconditions, position, size, inputs, outputs, ...extra. Ports: name, connection, description, ...extra.
+ * deliverables, preconditions, position, size, inputs, outputs, attachments, ...extra. Ports: name, connection,
+ * description, ...extra. Attachments: file, name, role, mime, description, ...extra (file, name and role always
+ * written; the list is omitted when empty).
  * `name` and `connection` are ALWAYS written for every port (connection: "" when empty, a plain string
  * when exactly one link, a list when several). Optional node fields are omitted when undefined.
  * Multi-line strings are written as block scalars (|). Positions and sizes are rounded to integers.
  * Strings a YAML 1.1 reader could misread ("yes", "on", "0x10", timestamps …) are double-quoted.
- * Node type key order: description, category, color, icon, function, approach, deliverables, preconditions, inputs, outputs, ...extra
+ * Node type key order: description, category, color, icon, function, approach, deliverables, preconditions, inputs, outputs,
+ * attachments (accepts, role, hint, ...extra), ...extra
  * (the four core fields are always written, even when empty).
  */
 import { Scalar, type Node as YNode, type YAMLMap } from 'yaml';
+import { parseRole, settleReadNames, splitAccepts } from './attachmentRules';
 import { coerceGraphDoc, coerceNodeTypeDef, coerceVgFile } from './coerce';
 import {
+  ATTACHMENT_HINT_KEYS,
+  ATTACHMENT_KEYS,
   CORE_FIELDS,
   GRAPH_KEYS,
   NODE_KEYS,
@@ -49,7 +65,7 @@ import {
   PORT_SPEC_KEYS,
   VG_KEYS,
 } from './fields';
-import type { Diagnostic, GraphDoc, GraphNode, NodeTypeDef, Port, PortSpec, VgFile } from './types';
+import type { Attachment, AttachmentHint, AttachmentRole, Diagnostic, GraphDoc, GraphNode, NodeTypeDef, Port, PortSpec, VgFile } from './types';
 import { defineKey } from './util';
 import { YamlReader, isEmptyScalar, isMap, isNullScalar, isScalar, isSeq, type Fields, type ReadTarget } from './yamlRead';
 import { extraEntries, int, map, render, seq, str } from './yamlWrite';
@@ -196,6 +212,101 @@ function readPair(r: YamlReader, node: YNode | null, keys: [string, string], fie
   return undefined;
 }
 
+/** An attachment `role` (reference / embed, any case); anything else is reported and reads as undefined. */
+function readRole(r: YamlReader, node: YNode | null, nodeId?: string): AttachmentRole | undefined {
+  if (node === null || isNullScalar(node)) return undefined;
+  const role = isScalar(node) ? parseRole(r.text(node, 'role', nodeId)) : undefined;
+  if (!role) r.report('yaml-invalid-attachment-role', 'warning', 'An attachment "role" must be "reference" or "embed"; read as "reference"', node, nodeId);
+  return role;
+}
+
+/** A node's `attachments` list (spec §12); undefined when absent or empty. */
+function readAttachments(r: YamlReader, node: YNode | null, nodeId: string): Attachment[] | undefined {
+  if (node === null || isEmptyScalar(node)) return undefined;
+  if (!isSeq(node)) {
+    r.report('yaml-invalid-attachments', 'error', '"attachments" must be a list of files like "assets/<hash>-<name>" or mappings with "file"', node, nodeId);
+    return undefined;
+  }
+  const out: Attachment[] = [];
+  const missingFile = (at: YNode | null) =>
+    r.report('yaml-invalid-attachment', 'error', 'An attachment must be a file path or a mapping with "file"; dropped', at ?? node, nodeId);
+  const spans: [Attachment, number, number][] = []; // the reader diagnostics raised while reading each kept item
+  for (const item of node.items) {
+    const from = r.diagnostics.length;
+    const v = r.deref(item as YNode | null);
+    let a: Attachment | undefined;
+    if (v !== null && isScalar(v)) {
+      const file = r.text(v, 'file', nodeId)?.trim() ?? '';
+      if (file !== '') a = { file, name: '', role: 'reference' };
+      else missingFile(v);
+    } else if (v !== null && isMap(v)) {
+      const f = r.fields(v, ATTACHMENT_KEYS);
+      const fileNode = f.get('file');
+      const file = r.text(fileNode, 'file', nodeId)?.trim() ?? '';
+      if (file === '') {
+        if (fileNode === null || isScalar(fileNode)) missingFile(v); // a list / mapping was already reported as yaml-invalid-field
+        r.reportShadowed(f, nodeId);
+        continue;
+      }
+      const name = r.text(f.get('name'), 'name', nodeId) ?? '';
+      a = { file, name, role: readRole(r, f.get('role'), nodeId) ?? 'reference' };
+      const mime = r.text(f.get('mime'), 'mime', nodeId);
+      if (mime !== undefined) a.mime = mime;
+      const description = r.text(f.get('description'), 'description', nodeId);
+      if (description !== undefined) a.description = description;
+      const extra = collectExtra(r, f, nodeId);
+      if (extra) a.extra = extra;
+    } else {
+      missingFile(v ?? (item as YNode | null));
+    }
+    if (a) {
+      out.push(a);
+      spans.push([a, from, r.diagnostics.length]);
+    }
+  }
+  settleReadNames(out);
+  // name the attachment on its diagnostics (after settling: a derived name is final only now)
+  for (const [a, from, to] of spans) for (const d of r.diagnostics.slice(from, to)) d.attachment = a.name;
+  return out.length ? out : undefined;
+}
+
+/** A node type's attachment hint (spec §12); undefined when absent or not a mapping. */
+function readAttachmentHint(r: YamlReader, node: YNode | null): AttachmentHint | undefined {
+  if (node === null || isNullScalar(node)) return undefined;
+  if (!isMap(node)) {
+    r.report('yaml-invalid-attachment-hint', 'error', '"attachments" must be a mapping like { accepts: ["audio/*"], role: embed, hint: "…" }', node);
+    return undefined;
+  }
+  const f = r.fields(node, ATTACHMENT_HINT_KEYS);
+  const hint: AttachmentHint = {};
+  const accepts = f.get('accepts');
+  if (accepts !== null && !isNullScalar(accepts)) {
+    if (isScalar(accepts)) hint.accepts = splitAccepts(r.text(accepts, 'accepts') ?? '');
+    else if (isSeq(accepts)) {
+      hint.accepts = [];
+      for (const item of accepts.items) {
+        const v = r.deref(item as YNode | null);
+        if (v === null) continue;
+        if (!isScalar(v)) {
+          r.report('yaml-invalid-attachment-hint', 'error', 'An "accepts" item must be a MIME pattern like "audio/*"; ignored', v);
+          continue;
+        }
+        const pattern = r.text(v, 'accepts')?.trim() ?? '';
+        if (pattern !== '') hint.accepts.push(pattern);
+      }
+    } else {
+      r.report('yaml-invalid-attachment-hint', 'error', '"accepts" must be a MIME pattern or a list of them (e.g. ["audio/*"]); ignored', accepts);
+    }
+  }
+  const role = readRole(r, f.get('role'));
+  if (role) hint.role = role;
+  const text = r.text(f.get('hint'), 'hint');
+  if (text !== undefined) hint.hint = text;
+  const extra = collectExtra(r, f);
+  if (extra) hint.extra = extra;
+  return hint;
+}
+
 function readNode(r: YamlReader, m: YAMLMap): GraphNode {
   const f = r.fields(m, NODE_KEYS);
   const id = r.text(f.get('id'), 'id') ?? '';
@@ -214,6 +325,8 @@ function readNode(r: YamlReader, m: YAMLMap): GraphNode {
   if (pos) node.position = { x: pos[0], y: pos[1] };
   const size = readPair(r, f.get('size'), ['width', 'height'], 'size', id);
   if (size) node.size = { width: size[0], height: size[1] };
+  const attachments = readAttachments(r, f.get('attachments'), id);
+  if (attachments) node.attachments = attachments;
   const extra = collectExtra(r, f, id);
   if (extra) node.extra = extra;
   return node;
@@ -261,6 +374,8 @@ export function parseNodeTypeYaml(text: string, name?: string, file?: string): P
       const node = f.get(key); // null / ~ / empty → no default ports (omitted); "" → []
       if (node !== null && !isNullScalar(node)) def[key] = readPortSpecs(r, node, key);
     }
+    const hint = readAttachmentHint(r, f.get('attachments'));
+    if (hint) def.attachments = hint;
     const extra = collectExtra(r, f);
     if (extra) def.extra = extra;
   }
@@ -329,6 +444,26 @@ function portSpecNode(p: PortSpec): YNode {
   return map(entries([['name', str(p.name)], ['description', optionalText(p.description)]], p.extra, PORT_SPEC_KEYS));
 }
 
+function attachmentNode(a: Attachment): YNode {
+  return map(
+    entries(
+      [
+        ['file', str(a.file)],
+        ['name', str(a.name)],
+        ['role', str(a.role)],
+        ['mime', optionalText(a.mime)],
+        ['description', optionalText(a.description)],
+      ],
+      a.extra,
+      ATTACHMENT_KEYS,
+    ),
+  );
+}
+
+function attachmentHintNode(h: AttachmentHint): YNode {
+  return map(entries([['accepts', h.accepts && seq(h.accepts.map(str))], ['role', optionalText(h.role)], ['hint', optionalText(h.hint)]], h.extra, ATTACHMENT_HINT_KEYS));
+}
+
 function graphNodeNode(n: GraphNode): YNode {
   return map(
     entries(
@@ -343,6 +478,7 @@ function graphNodeNode(n: GraphNode): YNode {
         ['size', n.size && pairNode(n.size.width, n.size.height, ['width', 'height'])],
         ['inputs', seq(n.inputs.map(portNode))],
         ['outputs', seq(n.outputs.map(portNode))],
+        ['attachments', n.attachments?.length ? seq(n.attachments.map(attachmentNode)) : undefined],
       ],
       n.extra,
       NODE_KEYS,
@@ -367,6 +503,7 @@ export function serializeNodeTypeYaml(def: NodeTypeDef): string {
           ...CORE_FIELDS.map((k): [string, YNode] => [k, str(d[k])]),
           ['inputs', d.inputs && seq(d.inputs.map(portSpecNode))],
           ['outputs', d.outputs && seq(d.outputs.map(portSpecNode))],
+          ['attachments', d.attachments && attachmentHintNode(d.attachments)],
         ],
         d.extra,
         NODE_TYPE_KEYS,

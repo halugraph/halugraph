@@ -321,3 +321,28 @@ export function saveFilters(f: ProblemFilters): void {
     // storage unavailable
   }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Attachment problems (M3, spec §12)
+
+/** Validator codes about one attachment of a node — their rows get an "Open attachment" button. */
+export const ATTACHMENT_CODES: readonly string[] = ['missing-attachment', 'attachment-role-mismatch', 'duplicate-attachment-name', 'invalid-attachment-path'];
+
+/**
+ * The attachment a problem is about, for the viewer (`openAttachment`): by `Diagnostic.attachment` (its
+ * name), else by `file`, else by the validator id's `attachment<index>` suffix. null for other codes and
+ * when the node no longer has it.
+ */
+export function problemAttachment(d: Diagnostic, docs: Record<string, GraphDoc>): { graph: string; nodeId: string; name: string } | null {
+  if (!ATTACHMENT_CODES.includes(d.code ?? '') || !d.graph || !d.node || !Object.hasOwn(docs, d.graph)) return null;
+  const node = docs[d.graph].nodes.find((n) => n.id === d.node);
+  const list = node?.attachments ?? [];
+  if (!node || list.length === 0) return null;
+  const wanted = d.attachment?.toLowerCase();
+  const suffix = /:attachment(\d+)(?::\d+)?$/.exec(d.id);
+  const found =
+    (wanted !== undefined ? list.find((a) => a.name.toLowerCase() === wanted) : undefined) ??
+    (d.file ? list.find((a) => a.file === d.file) : undefined) ??
+    (suffix ? list[Number(suffix[1])] : undefined);
+  return found ? { graph: d.graph, nodeId: node.id, name: found.name } : null;
+}

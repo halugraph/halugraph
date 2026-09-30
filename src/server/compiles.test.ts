@@ -1196,3 +1196,122 @@ describe('seeded compile folders — races and guards (review)', () => {
     expect(await appFiles(s.root, compilePaths(prev).app)).toEqual(before);
   });
 });
+
+describe('snapshot of attachments (M3, spec §12 / §5.6)', () => {
+  const sha256 = async (b: Buffer) => (await import('node:crypto')).createHash('sha256').update(b).digest('hex');
+  async function asset(root: string, name: string, data: Buffer, mtime?: Date): Promise<string> {
+    const file = `assets/${(await sha256(data)).slice(0, 16)}-${name}`;
+    await fsp.mkdir(path.join(root, 'assets'), { recursive: true });
+    await fsp.writeFile(path.join(root, file), data);
+    if (mtime) await fsp.utimes(path.join(root, file), mtime, mtime);
+    return file;
+  }
+  const png = (w: number, h: number) => {
+    const b = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+    b.writeUInt32BE(13, 8);
+    b.write('IHDR', 12, 'latin1');
+    b.writeUInt32BE(w, 16);
+    b.writeUInt32BE(h, 20);
+    return b;
+  };
+  function attach(g: GraphDoc, nodeId: string, file: string, name: string, role: 'reference' | 'embed' = 'reference'): GraphDoc {
+    return { ...g, nodes: g.nodes.map((n) => (n.id === nodeId ? { ...n, attachments: [...(n.attachments ?? []), { file, name, role }] } : n)) };
+  }
+
+  it("copies exactly the assets referenced by the compiled graph's closure into input/assets/ (mtime kept)", async () => {
+    const s = await setup();
+    const past = new Date(2026, 0, 2, 3, 4, 5);
+    const a = await asset(s.root, 'layout.png', png(10, 20), past);
+    const b = await asset(s.root, 'voice.wav', Buffer.from('RIFF....WAVE'));
+    const c = await asset(s.root, 'other.csv', Buffer.from('x,y\n'));
+    const unused = await asset(s.root, 'unused.txt', Buffer.from('nobody'));
+    await put(s.root, 'graphs/main.yml', serializeGraphYaml(attach(MAIN, 'app', a, 'layout')));
+    await put(s.root, 'graphs/lib/voice.yml', serializeGraphYaml(attach(VOICE, 'q', b, 'sample', 'embed')));
+    await put(s.root, 'graphs/other.yml', serializeGraphYaml(attach(OTHER, 'z', c, 'data')));
+    const { record, paths, diagnostics } = await s.mgr.request('main', T0);
+    const inputAssets = path.join(s.root, paths.input, 'assets');
+    expect(fs.readdirSync(inputAssets).sort()).toEqual([path.basename(a), path.basename(b)].sort());
+    expect(fs.readFileSync(path.join(s.root, paths.input, a))).toEqual(png(10, 20));
+    expect(Math.round(fs.statSync(path.join(s.root, paths.input, a)).mtimeMs)).toBe(past.getTime());
+    expect(fs.existsSync(path.join(s.root, paths.input, unused))).toBe(false);
+    expect(diagnostics.filter((d) => d.code === 'missing-attachment')).toEqual([]);
+    expect((await s.mgr.request('main', T0)).attachments).toEqual({ reference: 1, embed: 1 }); // main + lib/voice, not other
+    // the snapshot context knows the facts (GET /api/resolved?compile=)
+    const ctx = await s.mgr.snapshotContext(record.id);
+    expect(Object.keys(ctx.assets ?? {}).sort()).toEqual([a, b].sort());
+    expect(ctx.assets?.[a]).toMatchObject({ mime: 'image/png', width: 10, height: 20 });
+  });
+
+  it('a referenced file missing from assets/ → missing-attachment in the compile diagnostics (the compile still starts)', async () => {
+    const s = await setup();
+    const ghost = 'assets/0123456789abcdef-ghost.png';
+    await put(s.root, 'graphs/main.yml', serializeGraphYaml(attach(MAIN, 'app', ghost, 'ghost')));
+    const { record, diagnostics, paths } = await s.mgr.request('main', T0);
+    expect(record.state).toBe('queued');
+    const missing = diagnostics.filter((d) => d.code === 'missing-attachment');
+    expect(missing).toHaveLength(1);
+    expect(missing[0]).toMatchObject({ severity: 'error', graph: 'main', node: 'app', file: ghost });
+    expect(fs.existsSync(path.join(s.root, paths.input, ghost))).toBe(false);
+  });
+
+  it('a symlink (or folder) posing as an asset is never followed into the snapshot', async () => {
+    const s = await setup();
+    const secret = path.join(await tmp('vg-secret-'), 'secret.txt');
+    fs.writeFileSync(secret, 'top secret');
+    fs.mkdirSync(path.join(s.root, 'assets'), { recursive: true });
+    const link = 'assets/0123456789abcdef-link.txt';
+    fs.symlinkSync(secret, path.join(s.root, link));
+    const dir = 'assets/0123456789abcdee-dir.png';
+    fs.mkdirSync(path.join(s.root, dir));
+    await put(s.root, 'graphs/main.yml', serializeGraphYaml(attach(attach(MAIN, 'app', link, 'link'), 'app', dir, 'dir')));
+    const { paths, diagnostics } = await s.mgr.request('main', T0);
+    expect(fs.existsSync(path.join(s.root, paths.input, 'assets')) ? fs.readdirSync(path.join(s.root, paths.input, 'assets')) : []).toEqual([]);
+    expect(diagnostics.filter((d) => d.code === 'missing-attachment').map((d) => d.file).sort()).toEqual([dir, link].sort());
+  });
+
+  it('invalid attachment paths (traversal) are never copied', async () => {
+    const s = await setup();
+    await put(s.root, 'graphs/main.yml', serializeGraphYaml(attach(attach(MAIN, 'app', '../.vg', 'x'), 'app', 'assets/../graphs/main.yml', 'y')));
+    const { paths, diagnostics } = await s.mgr.request('main', T0);
+    expect(fs.existsSync(path.join(s.root, paths.input, 'assets'))).toBe(false);
+    expect(diagnostics.filter((d) => d.code === 'invalid-attachment-path')).toHaveLength(2);
+  });
+
+  it('a project without attachments gets no input/assets folder', async () => {
+    const s = await setup();
+    const { paths, attachments } = await s.mgr.request('main', T0);
+    expect(fs.existsSync(path.join(s.root, paths.input, 'assets'))).toBe(false);
+    expect(attachments).toEqual({ reference: 0, embed: 0 });
+  });
+
+  it('the same file referenced many times is copied once; subgraph cycles terminate', async () => {
+    const s = await setup();
+    const a = await asset(s.root, 'a.png', png(1, 1));
+    const loopA: GraphDoc = { description: 'a', nodes: [{ id: 's', type: 'subgraph', graph: 'loop/b', action: '', inputs: [], outputs: [], attachments: [{ file: a, name: 'one', role: 'reference' }] }] };
+    const loopB: GraphDoc = { description: 'b', nodes: [{ id: 's', type: 'subgraph', graph: 'loop/a', action: '', inputs: [], outputs: [], attachments: [{ file: a, name: 'two', role: 'reference' }] }] };
+    await put(s.root, 'graphs/loop/a.yml', serializeGraphYaml(loopA));
+    await put(s.root, 'graphs/loop/b.yml', serializeGraphYaml(loopB));
+    const { paths } = await s.mgr.request('loop/a', T0);
+    expect(fs.readdirSync(path.join(s.root, paths.input, 'assets'))).toEqual([path.basename(a)]);
+  });
+});
+
+describe('snapshot of attachments: facts cache', () => {
+  it('the snapshot copy hits the facts cache of the original (no second read of big files)', async () => {
+    const s = await setup();
+    const data = Buffer.alloc(200_000, 3);
+    const hash = (await import('node:crypto')).createHash('sha256').update(data).digest('hex');
+    const file = `assets/${hash.slice(0, 16)}-big.bin`;
+    await put(s.root, file, '');
+    await fsp.writeFile(path.join(s.root, file), data);
+    await put(s.root, 'graphs/main.yml', serializeGraphYaml({ ...MAIN, nodes: MAIN.nodes.map((n) => (n.id === 'app' ? { ...n, attachments: [{ file, name: 'big', role: 'embed' as const }] } : n)) }));
+    await s.store.assets.list(); // facts of the original are cached
+    const { factsReadCount } = await import('./assets');
+    const before = factsReadCount();
+    const { record } = await s.mgr.request('main', T0);
+    const ctx = await s.mgr.snapshotContext(record.id);
+    expect(ctx.assets?.[file]?.sha256).toBe(hash);
+    expect(factsReadCount() - before).toBe(0);
+  });
+});

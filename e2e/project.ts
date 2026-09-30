@@ -242,7 +242,7 @@ export async function startProject(opts: StartProjectOptions): Promise<VgProject
     GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()),
     HOME: base,
   };
-  for (const k of ['VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_UI_DIR', 'GIT_DIR', 'GIT_WORK_TREE', 'BROWSER']) delete env[k];
+  for (const k of ['VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_MAX_ATTACHMENT_MB', 'VIBEGRAPH_UI_DIR', 'GIT_DIR', 'GIT_WORK_TREE', 'BROWSER']) delete env[k];
   let launched: Awaited<ReturnType<typeof launchServer>>;
   try {
     launched = await launchServer({

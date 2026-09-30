@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { VIBEGRAPH_VERSION } from '../shared/version';
+import { DEFAULT_MAX_ATTACHMENT_MB } from './assets';
 import { initProject, isProject } from './init';
 import { detectRunningInstance, instanceFile, listInstances } from './instance';
 import { shellQuote } from './instructions';
@@ -57,6 +58,8 @@ export interface CliOptions {
   description?: string;
   allowOrigins: string[];
   json: boolean;
+  /** --max-attachment-mb / VIBEGRAPH_MAX_ATTACHMENT_MB (undefined → 50 MB). */
+  maxAttachmentMb?: number;
 }
 
 /** Output sinks (tests capture them). */
@@ -97,6 +100,7 @@ Options:
   --description <d>     what you are building (used when initializing)
   --ui-dir <dir>        serve a different UI build (tests)
   --allow-origin <o>    also accept requests from this origin (e.g. http://localhost:5173 for the dev server)
+  --max-attachment-mb <n>  largest file that can be attached to a node, in MB (default ${DEFAULT_MAX_ATTACHMENT_MB})
 
 Environment:
   VIBEGRAPH_HOME        registry of running servers (default ~/.vibegraph)
@@ -104,6 +108,7 @@ Environment:
   VIBEGRAPH_PREVIEW_PORT  preview port (like --preview-port)
   VIBEGRAPH_POLL        1 / 0: force polling on / off (like --poll / --no-poll)
   VIBEGRAPH_UI_DIR      UI build folder (like --ui-dir)
+  VIBEGRAPH_MAX_ATTACHMENT_MB  attachment size limit (like --max-attachment-mb)
 
 Exit codes: 0 stopped normally · 1 usage or startup error · 3 already running for this project.`;
 
@@ -112,6 +117,18 @@ function parsePort(value: string, source: string): number {
   const port = Number(value);
   if (port > 65535) throw new UsageError(`${source} must be a port number between 0 and 65535 (got ${JSON.stringify(value)})`);
   return port;
+}
+
+/** Largest --max-attachment-mb accepted (100 GB — beyond any sensible attachment). */
+const MAX_ATTACHMENT_MB_LIMIT = 100_000;
+
+function parseMegabytes(value: string, source: string): number {
+  const v = value.trim();
+  const mb = Number(v);
+  if (!/^\d+(\.\d+)?$/.test(v) || !(mb > 0) || mb > MAX_ATTACHMENT_MB_LIMIT) {
+    throw new UsageError(`${source} must be a number of megabytes above 0 and at most ${MAX_ATTACHMENT_MB_LIMIT} (got ${JSON.stringify(value)})`);
+  }
+  return mb;
 }
 
 /** An on / off environment switch: 1 / true / yes / on or 0 / false / no / off (any case). */
@@ -139,6 +156,7 @@ function parseRaw(argv: string[]) {
         description: { type: 'string' },
         'ui-dir': { type: 'string' },
         'allow-origin': { type: 'string', multiple: true },
+        'max-attachment-mb': { type: 'string' },
         json: { type: 'boolean' },
         version: { type: 'boolean', short: 'v' },
         help: { type: 'boolean', short: 'h' },
@@ -184,6 +202,9 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env, i
   if (previewPort !== undefined && previewPort !== 0 && previewPort === port) {
     throw new UsageError(`the preview port must differ from the main port (both are ${port}) — previews need their own origin`);
   }
+  let maxAttachmentMb: number | undefined;
+  if (values['max-attachment-mb'] !== undefined) maxAttachmentMb = parseMegabytes(values['max-attachment-mb'], '--max-attachment-mb');
+  else if (env.VIBEGRAPH_MAX_ATTACHMENT_MB) maxAttachmentMb = parseMegabytes(env.VIBEGRAPH_MAX_ATTACHMENT_MB, 'VIBEGRAPH_MAX_ATTACHMENT_MB');
   let poll: boolean | undefined;
   if (values['no-poll']) poll = false;
   else if (values.poll) poll = true;
@@ -201,6 +222,7 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env, i
   };
   if (previewPort !== undefined) options.previewPort = previewPort;
   if (poll !== undefined) options.poll = poll;
+  if (maxAttachmentMb !== undefined) options.maxAttachmentMb = maxAttachmentMb;
   if (values['ui-dir'] !== undefined) options.uiDir = values['ui-dir'];
   if (values.name !== undefined) options.name = values.name;
   if (values.description !== undefined) options.description = values.description;
@@ -334,6 +356,7 @@ async function runStart(opts: CliOptions, io: CliIO): Promise<number> {
       name: opts.name,
       description: opts.description,
       allowOrigins: opts.allowOrigins,
+      maxAttachmentMb: opts.maxAttachmentMb,
       log: io.err,
     });
   } catch (err) {

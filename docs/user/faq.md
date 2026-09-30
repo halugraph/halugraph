@@ -38,6 +38,19 @@ Look at the **Problems** panel (warnings are its assumptions) and at `plan.md` o
 reading of your app, one line per node). Then make the action more precise ("the circle should be
 *small*, about 40 px, and pulse *slowly*, once per second") and compile again.
 
+## Can I show the agent a picture instead of describing it?
+
+Yes — attach it to a node. A layout sketch on the App, a screenshot of an app you like, a photo of a
+paper mock-up: the agent looks at every picture and PDF you attach and builds from it. Draw one right
+in vibegraph with **Sketch…**, or paste a screenshot with `Ctrl+V`. The agent cannot hear sounds, so
+describe the ones you attach. See [Attachments](attachments.md).
+
+## Can my app play my own samples or show my own pictures?
+
+Yes. Attach the file to the node that uses it — a sample to `media/audio`, a picture to `media/image`,
+a table to `data/csv` — as an **embed**, and it is shipped inside the app. Or drop the file on empty
+canvas: vibegraph makes the right node for it.
+
 ## Can I edit the generated code?
 
 You can — it is in `agents/compiles/<id>/app/`, one file per node. The next compile starts from a copy

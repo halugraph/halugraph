@@ -30,8 +30,9 @@ does the actual work; the **Preview** shows the result.
 ```
 
 1. **Save.** If anything is unsaved, vibegraph saves (and commits) first.
-2. **Snapshot.** It copies `.vg`, `graphs/` and `nodes/` into `agents/compiles/<id>/input/`. The
-   agent compiles exactly this snapshot, so you can keep patching while it works. The **id** is the
+2. **Snapshot.** It copies `.vg`, `graphs/` and `nodes/` into `agents/compiles/<id>/input/`, plus
+   the [attached files](attachments.md) the graph uses (`input/assets/`). The agent compiles exactly
+   this snapshot, so you can keep patching while it works. The **id** is the
    time you pressed Compile: `20260928-181500` (with `-2`, `-3` for several in the same second).
    The compile is recorded in `agents/compiles/<id>/compile.json`.
 3. **Prepare.** If an earlier compile succeeded, vibegraph copies its app — the code, the settings
@@ -64,7 +65,7 @@ needs an App node).
 agents/compiles/
   <id>/
     input/                    the snapshot the agent compiles — read-only
-      .vg  graphs/…  nodes/…
+      .vg  graphs/…  nodes/…  assets/… (the attached files the graph uses)
     compile.json              the record: graph, state, times, summary, git commit
     plan.md                   the agent's plan: reading, node → module map, assumptions, questions
     app/                      the generated app: a Vite + TypeScript project
@@ -75,6 +76,7 @@ agents/compiles/
       src/style.css                 the look (colours, fonts, layout)
       src/graphs/<graph>.ts         the wiring of each graph (subgraphs too)
       src/nodes/<graph>/<id>.ts     ONE MODULE PER NODE — the "source code" of that node
+      public/assets/<id>/…          the files embedded in node <id> (attachments), shipped as they are
     build.log                 what the build printed
   build/
     <id>/                     the built app of that compile (index.html + assets)
@@ -96,14 +98,30 @@ installed there too — never loaded from the internet at runtime.
 ## Incremental compiles
 
 Each compile reuses what it can from the previous successful one. A node's module is **reused** when nothing
-that matters changed: its type, action, ports and wires, and its node type's definition. Moving
-nodes around or renaming a label does not count. `plan.md` lists for every node whether it was
+that matters changed: its type, action, ports and wires, its attachments (a new file, name, role or
+description), and its node type's definition. Moving nodes around or renaming a label does not
+count. `plan.md` lists for every node whether it was
 *reused*, *regenerated* or *new* — so a small change to a big graph compiles quickly.
 
 Because the new compile starts from a copy of the previous app (see *Prepare* above), the agent only
 rewrites the nodes that changed and deletes the code of nodes you removed; the libraries it installed
 are already there, and the app keeps its look. When vibegraph's app template itself changed (after an
 update), the agent refreshes the template files too.
+
+## Attachments in a compile
+
+Files attached to the nodes ([Attachments](attachments.md)) travel with the compile:
+
+* The snapshot has every attached file the compiled graph (and the subgraphs it uses) refers to, in
+  `input/assets/` — later changes to your attachments never touch a running compile. A missing file is
+  reported as a problem.
+* **References** (sketches, screenshots, example sounds) are read by the agent and never shipped:
+  `plan.md` says how it understood each one.
+* **Embeds** are copied into the app, `app/public/assets/<node id>/`, and end up in the build next to
+  its code; the node's code loads them by name. The Preview plays or shows them like any other part of
+  the app, and a build copied elsewhere keeps them.
+* A replaced sound or an edited sketch is a new file, so that node is regenerated; its old file leaves
+  the app.
 
 ## The Compiles panel
 

@@ -2,6 +2,130 @@
 
 ## Unreleased
 
+### M3 — node attachments
+
+Any node can now carry files. **Reference** attachments show the agent what the artist means (a layout
+sketch, a screenshot of an app they like, a mood board, an example sound); **embedded** attachments ship
+inside the generated app (the sample a `media/audio` node plays, the picture of a `media/image` node, a CSV,
+a font). Spec §12 describes it as implemented, with the deviations from the plan; the contract changes are
+marked *(M3)* throughout `docs/spec.md`. Test status at the end of M3 (fresh runs): typecheck clean (repo + templates);
+vitest 205 files, 6327 passed + 1 skipped; python 244; Playwright 195/195 (33 spec files, `--workers=3`).
+
+**Shared model (`src/shared`)**
+- `attachments.ts` (+ internal `attachmentRules.ts`): content-addressed asset names
+  (`assets/<sha256[0:16]>-<name>`, `sanitizeAssetName` keeps any script, caps at 80 characters and 200
+  bytes, is idempotent), a strict `isAssetPath`, `attachmentKind` (sketches, MIDI as a plain file),
+  `acceptsMime` / `defaultAttachmentRole`, `suggestAttachmentName` (numbering before the extension:
+  `shot 2.png`), the ops `addAttachments` / `updateAttachment` / `removeAttachment` / `moveAttachment`,
+  `nodeTypeForMime` (the node a dropped file creates: most specific pattern, a catch-all never claims a
+  drop), `referencedAssets` / `unusedAssets` / `looseAssetKey`.
+- Graph YAML key `attachments` (after `outputs`; items `file, name, role, mime, description`) and the node
+  type hint `attachments: {accepts, role, hint}`, both round-trip and coerce like the reader. Names are
+  unique by the runtime's key (trimmed, NFC, ignoring case).
+- Validator codes `invalid-attachment-path`, `duplicate-attachment-name`, `missing-attachment`,
+  `attachment-role-mismatch`, `unused-asset`; YAML codes `yaml-invalid-attachments`,
+  `yaml-invalid-attachment`, `yaml-invalid-attachment-role`, `yaml-invalid-attachment-hint`. Attachment
+  diagnostics carry the new `Diagnostic.attachment` (the name).
+- Copy / paste, duplicate and extract to subgraph carry attachments; the invariants suite runs 31 op kinds.
+  The resolver lists attachments with size, dimensions and duration and leaves out invalid paths.
+
+**Server (`src/server`)**
+- `PUT /api/assets?name=` streams raw uploads (the one non-JSON mutation; CORS-safelisted content types →
+  415) into `agents/tmp/`, hashes and sniffs them (`assetSniff.ts`: images, SVG / HTML / XML, PDF, fonts,
+  archives, audio and video with pixel size and duration) and stores them content-addressed and
+  deduplicated. 50 MB limit per file (`--max-attachment-mb`, `VIBEGRAPH_MAX_ATTACHMENT_MB`,
+  `ProjectInfo.maxAttachmentBytes`) → 413; a full disk → 507; stale temp files of dead servers are swept.
+- `GET /api/assets` (with `referencedBy`), `GET|HEAD /api/assets/<file>` served inert: `nosniff`, a CSP
+  sandbox for everything except raster images, audio, video and fonts, ETag, immutable caching, Range.
+- `POST /api/assets/cleanup` removes unused files in one commit of exactly those paths; a used file → 409
+  `is still used`, one a broken graph file mentions → 409 `may still be used`.
+- Saves commit the attachment files the saved graphs reference and leave unreferenced uploads untracked;
+  compile snapshots copy the referenced files to `input/assets/`; the watcher follows `assets/`; the compile
+  instructions explain references and embeds; `ServerState.assets` / `AllResponse.assets` are live.
+
+**Web UI (`src/ui`)**
+- Inspector → **Attachments**: thumbnails, waveforms, rename, Reference / Embed, descriptions, reorder
+  (Alt+↑/↓), replace, download, remove; add by picker, drop, Ctrl+V, **Record audio**, **Take photo** and
+  **Sketch…**; upload progress with cancel; files over the limit refused before uploading; a warning above
+  10 MB.
+- **Sketch pad**: pen with stylus pressure and smoothing, marker, eraser (whole strokes or rub out), line,
+  arrow, rectangle, ellipse, text, select / move / recolour, 8 colours + any colour, undo / redo, five paper
+  sizes, white / dark / transparent paper, a background to trace (paste, drop, the node's pictures). Saved
+  as `<name>.sketch.png` — a PNG the agent can see — with the editable strokes in an iTXt chunk, so **Edit
+  sketch** reopens them; **Draw over it…** turns any picture into a new sketch. Keys work on any keyboard
+  layout; Ctrl+S / Ctrl+Enter save the sketch; the pad is a modal key scope (F5 / Ctrl+S never reach the
+  project or the browser); it stays smooth with thousands of strokes.
+- **Viewer**: zoomable lightbox, audio with waveform, video, PDF (with Open in new tab / Download), CSV
+  table, JSON, text; ←/→ through a node's attachments; Replace file… for a missing one.
+- **Canvas**: paperclip badge with a count, a thumbnail of the first image or sketch (toggle *Show
+  attachment thumbnails*), inline play buttons (one sound at a time across the app), comment stickies
+  showing their screenshot; drop files on a node to attach them or on empty canvas to create matching
+  nodes; Ctrl+V pastes a screenshot into the selected node or as a sticky; node menu items for attaching,
+  sketching, recording, photos, opening and drawing over attachments.
+- Problems: **Open** on attachment problems, **Clean up…** on unused files. File → **Clean up unused
+  attachments…**. A window-level guard keeps a file dropped outside every target from replacing the app.
+- Store: `assets`, `noteAssets`, `forgetAssets`, `beginAssetGesture`, `isPendingAsset`; events
+  `openAttachment`, `openSketch`; `workbench.onEditorOpened`; modal key scopes in the keybindings.
+
+**Project template & agent**
+- vg-runtime **2.1.0** (additive): `ctx.attachment(name)` / `ctx.attachments`, `NodeAttachment`, meta read
+  from own properties only.
+- `process/compile.md`: open every reference picture, sketch and PDF with the Read tool (and record it in
+  plan.md's Attachments table), ask about decisive undescribed sounds, copy embeds to
+  `app/public/assets/<nodeId>/`, sweep stale embeds, check them in the build; `review.md` rows for every
+  attachment code and `undescribed-attachment`.
+- Eight node types carry an attachment hint (media/audio|image|video, data/file|csv|json, graphics/shader
+  embed; output reference). `.claude/settings.json` keeps `assets/` read-only for the agent.
+- New example `graphs/examples/sketch-to-app.yml`: a hand-drawn layout sketch (reference) and a chime
+  (embed), generated deterministically by `templates/example-assets.ts`; `assets/README.md` explains the
+  folder to artists.
+
+**Tests**
+- New e2e specs: `attachments`, `attachments-capture` (fake media devices), `attachments-flows`,
+  `attachments-finish`, `attachments-journey` (the whole attachments journey with the real mouse and
+  keyboard, a fake agent shipping the WAV and the Preview playing it), `graph-attachments`,
+  `server-assets` (upload and serving security in real Chromium), `sketch`, `sketch-keys`, `sketch-tools`
+  (an independent PNG decoder, CDP pen pressure).
+- `templates/compile-procedure.test.ts` compiles the real example with the documented commands (the embed
+  ships byte for byte, the sketch never; a replaced embed is swept).
+
+**Notable fixes from reviews and integration**
+- Data loss: Clean up deleted files that a graph file with YAML errors attaches, files referenced in
+  another Unicode form or letter case, and files an unsaved edit attached again while the dialog was open;
+  a save could commit an upload that landed during it (now a deterministic barrier in the test too).
+- Security: the resolver passed `../../` attachment paths to the agent; hand-edited names could forge
+  message lines; vg-runtime read attachment meta through the prototype chain; asset error answers were
+  cacheable with the asset's type; a crafted sketch file hung the tab (a stroke id of 1e20) or threw
+  outside the PNG error type.
+- Drops: plain text and Office / zip files became CSV parsers or shipped embeds (now reference comments);
+  MIDI became an unplayable `media/audio` embed; fonts and 3D models go to `data/file`, which accepts any
+  file last (`*/*`) without claiming drops.
+- Sketch pad: global keys leaked from its popups and margin (Ctrl+S saved the project, F5 could reload the
+  page); focus slipped behind the pad while it opened; keys did nothing on non-Latin layouts; Esc
+  mid-stroke lost the stroke; "Draw over" replaced the picture instead of adding a sketch; focus fell to
+  `<body>` after saving (Ctrl+Z did nothing).
+- UI: a file dropped outside a target navigated away from the app (dockview cancels drags without taking
+  them); one-sound-at-a-time did not cover the viewer and the recorder; Problems flashed `unused-asset`
+  during uploads and contradicted Clean up during unsaved edits; Enter / Space on node buttons ran canvas
+  commands; pasting a screenshot with several nodes selected pasted stale nodes; opening an already-open
+  graph lost the keyboard; durations under a second read `0:00`; a missing sound still showed a play
+  button.
+- Server: a large streamed upload over the limit hung instead of answering 413; short writes and full
+  disks; stale upload temp files; `maxAttachmentBytes` was never sent.
+
+**Known gaps carried into M4+**
+- A PDF under the CSP sandbox may render blank in Chromium's frame (Open in new tab / Download offered;
+  headed Chrome not verified). MP3 durations without a Xing / VBRI header are estimates; a MIME type known
+  only from the declared type reads as `application/octet-stream` after a restart.
+- The UI's `unused-asset` still lists a file only a graph file with YAML errors mentions (the server
+  refuses to delete it). An NFD reference to an NFC file is `missing-attachment` on Linux. No validator
+  check for malformed `accepts` patterns (a proposed `node-type-invalid-accepts`).
+- A clean-up in one tab racing an upload of the same bytes in another can leave a missing attachment.
+- No mouse drag-to-reorder of attachments; no zoom / pan in the sketch pad; the Problems row buttons are
+  mouse-only.
+- The agent-side procedure (Read tool on references, `ask` for undescribed sounds) was run by hand with
+  the documented commands, not by an autonomous Claude Code session. Not verified on macOS / Windows.
+
 ### M2 — web UI
 
 The whole web UI is built on the M1 foundation: artists can patch, describe, save, compile and preview

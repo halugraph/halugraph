@@ -4,5 +4,5 @@
   "compilerOptions": {
     "allowImportingTsExtensions": true
   },
-  "include": ["*.test.ts", "project/process/templates/vite-app/src/**/*.ts"]
+  "include": ["*.test.ts", "example-assets.ts", "project/process/templates/vite-app/src/**/*.ts"]
 }

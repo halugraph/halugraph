@@ -14,6 +14,7 @@ import type { VgFlowNode } from '../convert';
 import { useEditorUi, useGraphEditor } from '../editorContext';
 import { handleId } from '../handles';
 import { useConnectedHandles, useGraphNode, useNodeProblems, useNodeTypeDef } from './hooks';
+import { AttachmentBadge } from './Attachments';
 import { PortHandle, ProblemsBadge, colorVars } from './parts';
 import { NodeBody, sameNodeProps } from './VgNode';
 
@@ -65,6 +66,7 @@ function IoBody({ graph, id, selected, side }: { graph: string; id: string; sele
   const connected = useConnectedHandles(graph, id);
   const editing = useEditorUi((s) => s.editingPort === id);
   const pulse = useEditorUi((s) => s.pulse === id);
+  const fileDrop = useEditorUi((s) => s.fileDrop === id);
   const { ui, focusCanvas } = useGraphEditor();
   if (!node) return null;
   // graph-input has one OUTPUT port (feeds the graph), graph-output one INPUT port.
@@ -82,7 +84,7 @@ function IoBody({ graph, id, selected, side }: { graph: string; id: string; sele
   const wired = connected.has(handleId(portSide, 0));
   return (
     <div
-      className={`vg-io vg-io--${side}${selected ? ' vg-io--selected' : ''}${pulse ? ' vg-pulse' : ''}`}
+      className={`vg-io vg-io--${side}${selected ? ' vg-io--selected' : ''}${pulse ? ' vg-pulse' : ''}${fileDrop ? ' vg-file-drop' : ''}`}
       style={colorVars(color)}
       data-node-id={id}
       title={side === 'input' ? 'Graph input — double-click to rename' : 'Graph output — double-click to rename'}
@@ -106,6 +108,7 @@ function IoBody({ graph, id, selected, side }: { graph: string; id: string; sele
       ) : (
         <span className={`vg-io__name${port.name.trim() ? '' : ' vg-io__name--empty'}`}>{port.name.trim() || node.label?.trim() || node.id}</span>
       )}
+      <AttachmentBadge graph={graph} nodeId={id} attachments={node.attachments} />
       <ProblemsBadge problems={problems} />
       {portSide === 'output' && <PortHandle side="output" index={0} connected={wired} name={port.name} />}
     </div>

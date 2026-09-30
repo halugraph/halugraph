@@ -3,7 +3,9 @@
  *
  * - Every endpoint of the contract has one method (the UI uses a subset; agent endpoints exist for
  *   tests, fake agents and tooling).
- * - Mutations (POST/PUT/DELETE) always send `Content-Type: application/json`.
+ * - Mutations (POST/PUT/DELETE) always send `Content-Type: application/json` — except the asset upload
+ *   `uploadAsset` *(M3)*: raw bytes with a non-CORS-safelisted content type ({@link uploadContentType}),
+ *   through XMLHttpRequest when the caller wants upload progress (fetch cannot report it).
  * - Failures throw {@link ApiRequestError} with the HTTP status (0 = network error) and the ApiError body.
  * - Endpoints whose response body the contract leaves unspecified resolve to `void`.
  */
@@ -13,6 +15,10 @@ import {
   type AgentMessageRequest,
   type AllResponse,
   type ApiError,
+  type AssetCleanupRequest,
+  type AssetCleanupResponse,
+  type AssetListResponse,
+  type AssetUploadResponse,
   type CompileDeleteResponse,
   type CompileDoneRequest,
   type CompileListResponse,
@@ -79,10 +85,38 @@ export interface ApiClientOptions {
   fetch?: FetchLike;
   /** Send the agent marker header (only for tests / tooling acting as an agent). */
   agent?: boolean;
+  /**
+   * XMLHttpRequest factory for uploads with progress. Default: the global XMLHttpRequest when no
+   * `fetch` was injected (tests that inject fetch get fetch-only uploads unless they pass this too).
+   */
+  xhr?: () => XMLHttpRequest;
 }
 
 export interface RequestOptions {
   signal?: AbortSignal;
+}
+
+/** Options of {@link ApiClient.uploadAsset}. */
+export interface UploadOptions extends RequestOptions {
+  /** Upload progress in bytes (`total` falls back to the blob size). Needs XMLHttpRequest. */
+  onProgress?: (loaded: number, total: number) => void;
+}
+
+/** CORS-safelisted request content types (a cross-site form could send these without a preflight). */
+const SAFELISTED_TYPES = new Set(['text/plain', 'multipart/form-data', 'application/x-www-form-urlencoded']);
+/** `type/subtype` + optional parameters, header-safe characters only. */
+const MIME_SHAPE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*(\s*;\s*[a-z0-9!#$&^_.+-]+=("[^"\\\r\n]*"|[a-z0-9!#$&^_.+-]+))*$/i;
+
+/**
+ * Content type of an upload (spec §12): the file's own type unless it is empty, malformed or
+ * CORS-safelisted (`text/plain`, `multipart/form-data`, `application/x-www-form-urlencoded` — the server
+ * answers 415 to those), else `application/octet-stream`. The server sniffs the real type anyway.
+ */
+export function uploadContentType(type: string): string {
+  const t = type.trim();
+  if (!MIME_SHAPE.test(t)) return 'application/octet-stream';
+  const essence = t.split(';')[0].trim().toLowerCase();
+  return SAFELISTED_TYPES.has(essence) ? 'application/octet-stream' : t;
 }
 
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -117,34 +151,20 @@ function toApiError(value: unknown, status: number, statusText: string): ApiErro
 export function createApiClient(options: ApiClientOptions = {}) {
   const base = (options.baseUrl ?? '').replace(/\/+$/, '');
   const doFetch: FetchLike = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+  const makeXhr: (() => XMLHttpRequest) | null =
+    options.xhr ?? (!options.fetch && typeof XMLHttpRequest !== 'undefined' ? () => new XMLHttpRequest() : null);
 
-  async function request<T>(method: Method, path: string, init: { query?: Query; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
-    const headers: Record<string, string> = { Accept: 'application/json' };
-    if (method !== 'GET') headers['Content-Type'] = 'application/json';
-    if (options.agent) headers[AGENT_CLIENT_HEADER] = AGENT_CLIENT_VALUE;
-    const url = `${base}${path}${buildQuery(init.query)}`;
-    const networkError = (e: unknown): ApiRequestError => {
-      if (isAbortError(e)) return new ApiRequestError(0, { error: 'request aborted' }, true);
-      const msg = e instanceof Error ? e.message : String(e);
-      return new ApiRequestError(0, {
-        error: `cannot reach the vibegraph server: ${msg}`,
-        hint: 'Is vibegraph still running? Start it again with: vibegraph <project folder>',
-      });
-    };
-    let res: Response;
-    let text: string;
-    try {
-      res = await doFetch(url, {
-        method,
-        headers,
-        body: init.body === undefined ? undefined : JSON.stringify(init.body),
-        signal: init.signal,
-      });
-      // Reading the body can fail too (connection dropped, abort mid-download).
-      text = await res.text();
-    } catch (e) {
-      throw networkError(e);
-    }
+  const networkError = (e: unknown): ApiRequestError => {
+    if (isAbortError(e)) return new ApiRequestError(0, { error: 'request aborted' }, true);
+    const msg = e instanceof Error ? e.message : String(e);
+    return new ApiRequestError(0, {
+      error: `cannot reach the vibegraph server: ${msg}`,
+      hint: 'Is vibegraph still running? Start it again with: vibegraph <project folder>',
+    });
+  };
+
+  /** Turn a finished response (status + body text) into the typed result or an ApiRequestError. */
+  function parseResponse<T>(path: string, status: number, ok: boolean, statusText: string, text: string): T {
     let parsed: unknown = undefined;
     let parseFailed = false;
     if (text.trim() !== '') {
@@ -154,9 +174,84 @@ export function createApiClient(options: ApiClientOptions = {}) {
         parseFailed = true;
       }
     }
-    if (!res.ok) throw new ApiRequestError(res.status, toApiError(parseFailed ? undefined : parsed, res.status, res.statusText));
-    if (parseFailed) throw new ApiRequestError(res.status, { error: `malformed JSON response from ${path}` });
+    if (!ok) throw new ApiRequestError(status, toApiError(parseFailed ? undefined : parsed, status, statusText));
+    if (parseFailed) throw new ApiRequestError(status, { error: `malformed JSON response from ${path}` });
     return parsed as T; // response bodies follow the typed contract in src/shared/api.ts
+  }
+
+  function baseHeaders(): Record<string, string> {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (options.agent) headers[AGENT_CLIENT_HEADER] = AGENT_CLIENT_VALUE;
+    return headers;
+  }
+
+  async function request<T>(
+    method: Method,
+    path: string,
+    init: { query?: Query; body?: unknown; raw?: { body: Blob; type: string }; signal?: AbortSignal } = {},
+  ): Promise<T> {
+    const headers = baseHeaders();
+    if (init.raw) headers['Content-Type'] = init.raw.type;
+    else if (method !== 'GET') headers['Content-Type'] = 'application/json';
+    const url = `${base}${path}${buildQuery(init.query)}`;
+    let res: Response;
+    let text: string;
+    try {
+      res = await doFetch(url, {
+        method,
+        headers,
+        body: init.raw ? init.raw.body : init.body === undefined ? undefined : JSON.stringify(init.body),
+        signal: init.signal,
+      });
+      // Reading the body can fail too (connection dropped, abort mid-download).
+      text = await res.text();
+    } catch (e) {
+      throw networkError(e);
+    }
+    return parseResponse<T>(path, res.status, res.ok, res.statusText, text);
+  }
+
+  /** PUT raw bytes through XMLHttpRequest (upload progress). */
+  function xhrUpload<T>(create: () => XMLHttpRequest, path: string, query: Query, blob: Blob, opts: UploadOptions): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const aborted = () => new ApiRequestError(0, { error: 'request aborted' }, true);
+      if (opts.signal?.aborted) {
+        reject(aborted());
+        return;
+      }
+      const xhr = create();
+      const onAbortSignal = () => xhr.abort();
+      const cleanup = () => opts.signal?.removeEventListener('abort', onAbortSignal);
+      xhr.open('PUT', `${base}${path}${buildQuery(query)}`);
+      const headers = { ...baseHeaders(), 'Content-Type': uploadContentType(blob.type) };
+      for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+      xhr.upload.onprogress = (e) => opts.onProgress?.(e.loaded, e.lengthComputable && e.total > 0 ? e.total : blob.size);
+      xhr.onload = () => {
+        cleanup();
+        try {
+          resolve(parseResponse<T>(path, xhr.status, xhr.status >= 200 && xhr.status < 300, xhr.statusText, xhr.responseText ?? ''));
+        } catch (e) {
+          reject(e);
+        }
+      };
+      xhr.onerror = () => {
+        cleanup();
+        reject(networkError(new Error('upload failed')));
+      };
+      xhr.onabort = () => {
+        cleanup();
+        reject(aborted());
+      };
+      opts.signal?.addEventListener('abort', onAbortSignal);
+      xhr.send(blob);
+    });
+  }
+
+  /** PUT /api/assets?name= — raw bytes; progress through XHR when asked for and available. */
+  function uploadAsset(blob: Blob, name: string, opts: UploadOptions = {}): Promise<AssetUploadResponse> {
+    const query = { name };
+    if (opts.onProgress && makeXhr) return xhrUpload<AssetUploadResponse>(makeXhr, '/api/assets', query, blob, opts);
+    return request<AssetUploadResponse>('PUT', '/api/assets', { query, raw: { body: blob, type: uploadContentType(blob.type) }, signal: opts.signal });
   }
 
   const get = <T>(path: string, query?: Query, signal?: AbortSignal) => request<T>('GET', path, { query, signal });
@@ -214,6 +309,12 @@ export function createApiClient(options: ApiClientOptions = {}) {
     answerDialog: (id: string, body: DialogAnswerRequest) => done(post(`/api/dialogs/${seg(id)}/answer`, body)),
     // ---- lifecycle
     shutdown: () => done(post('/api/shutdown', {})),
+    // ---- attachments / assets (M3, spec §12)
+    uploadAsset,
+    listAssets: () => get<AssetListResponse>('/api/assets'),
+    cleanupAssets: (body: AssetCleanupRequest = {}) => post<AssetCleanupResponse>('/api/assets/cleanup', body),
+    /** URL of an asset's bytes: `assets/<file>` (or a bare `<file>`) → `<base>/api/assets/<encoded file>`. */
+    assetFileUrl: (file: string) => `${base}/api/assets/${seg(file.startsWith('assets/') ? file.slice('assets/'.length) : file)}`,
   };
 }
 

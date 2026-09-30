@@ -2,7 +2,9 @@
  * CompileManager — the server side of the compile pipeline (spec §5.6).
  *
  * A compile is a folder `agents/compiles/<id>/` holding `input/` (a snapshot of `.vg`, `graphs/`,
- * `nodes/` taken at request time) and `compile.json` (the CompileRecord). The agent builds into
+ * `nodes/` taken at request time, plus `assets/` with the attachment files the compiled graph and the
+ * graphs it calls reference — same relative paths, so `<paths.input>/<attachment file>` works; spec §12)
+ * and `compile.json` (the CompileRecord). The agent builds into
  * `agents/compiles/build/<id>/`; on success the server replaces `build/latest/` with a copy.
  *
  * State machine (409 for anything not listed; unknown ids → 404):
@@ -47,13 +49,15 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { CompilePaths, CompileRecord, CompileState, Diagnostic, ProjectContext } from '../shared/types';
+import { isAssetPath } from '../shared/attachments';
+import { ASSETS_DIR, type CompilePaths, type CompileRecord, type CompileState, type Diagnostic, type ProjectContext } from '../shared/types';
+import { getOwn } from '../shared/util';
 import { validateProject } from '../shared/validate';
 import { Mutex, atomicWrite, copyDir, isTempFile, rmrf } from './fsutil';
 import { copySeed, type SeedCopyOptions } from './seedCopy';
 import type { Git } from './git';
 import { BUILDS_DIR, COMPILES_DIR, GRAPHS_DIR, LATEST_BUILD, NODES_DIR, StoreError, VG_FILE, assertEntityName, entityFile } from './paths';
-import { ProjectStore, diagnosticsForGraph } from './store';
+import { ProjectStore, diagnosticsForGraph, graphClosure } from './store';
 import { compareCompileIds, compileId, isCompileId } from './timestamp';
 
 export const INTERRUPTED_SUMMARY = 'interrupted (server restarted)';
@@ -73,6 +77,8 @@ export interface CompileRequestResult {
   paths: CompilePaths;
   /** Validator + yaml diagnostics of the snapshot, narrowed to the compiled graph (see diagnosticsForGraph). */
   diagnostics: Diagnostic[];
+  /** Attachments of the compiled graph and the graphs it calls, by role (spec §12; files in `input/assets/`). */
+  attachments: { reference: number; embed: number };
   /** The succeeded compile this one builds on (same graph first, see the module header). */
   previous?: string;
   /** Compile whose `app/` is being copied into this compile's `app/` (the record's `preparingFrom`). */
@@ -345,10 +351,11 @@ export class CompileManager extends EventEmitter {
     let id: string;
     let record: CompileRecord;
     let seeding: ReturnType<CompileManager['prepare']> | undefined;
+    let attachments = { reference: 0, embed: 0 };
     try {
       id = await this.allocate(now);
       try {
-        await this.snapshot(this.abs(compilePaths(id).input));
+        attachments = await this.snapshot(this.abs(compilePaths(id).input), name);
       } catch (err) {
         this.reserved.delete(id);
         await rmrf(this.abs(compilePaths(id).root));
@@ -391,7 +398,7 @@ export class CompileManager extends EventEmitter {
       if (seed !== undefined) await this.cancel(id).catch(() => undefined);
       throw err;
     }
-    const result: CompileRequestResult = { record: copy(this.records.get(id) ?? record), paths, diagnostics: all, preparing: seeding !== undefined || waitsForEarlier, ready };
+    const result: CompileRequestResult = { record: copy(this.records.get(id) ?? record), paths, diagnostics: all, attachments, preparing: seeding !== undefined || waitsForEarlier, ready };
     if (previous !== undefined) result.previous = previous;
     if (seed !== undefined) result.seed = seed;
     return result;
@@ -718,8 +725,11 @@ export class CompileManager extends EventEmitter {
     }
   }
 
-  /** Copy `.vg`, `graphs/`, `nodes/` (without dotfiles / temp files) into `input`. */
-  private async snapshot(input: string): Promise<void> {
+  /**
+   * Copy `.vg`, `graphs/`, `nodes/` (without dotfiles / temp files) into `input`, then the attachment
+   * files referenced by `graph` and the graphs it calls (read from the copied graphs) into `input/assets/`.
+   */
+  private async snapshot(input: string, graph: string): Promise<{ reference: number; embed: number }> {
     await fsp.mkdir(input, { recursive: true });
     const skipNoise = (rel: string) => !rel.split('/').some((s) => s.startsWith('.') || isTempFile(s));
     const vg = path.join(this.root, VG_FILE);
@@ -729,6 +739,38 @@ export class CompileManager extends EventEmitter {
       if (fs.existsSync(src)) await copyDir(src, path.join(input, dir), { filter: skipNoise });
       else await fsp.mkdir(path.join(input, dir), { recursive: true });
     }
+    return this.snapshotAssets(input, graph);
+  }
+
+  /**
+   * Attachment files of `graph`'s closure → `input/assets/` (spec §12): only content-addressed paths
+   * (`isAssetPath`), only regular files (a symlink or folder posing as an asset is never followed), each
+   * once, cloned where the file system can (`COPYFILE_FICLONE`) and with the source's mtime — so the asset
+   * facts cache knows them. Missing files are skipped: the snapshot's validation reports them
+   * (`missing-attachment`, it lists `input/assets/`). Returns the closure's attachments by role.
+   */
+  private async snapshotAssets(input: string, graph: string): Promise<{ reference: number; embed: number }> {
+    const { ctx } = await new ProjectStore(input).loadContext();
+    const files = new Set<string>();
+    const counts = { reference: 0, embed: 0 };
+    for (const g of graphClosure(ctx, graph)) {
+      for (const node of getOwn(ctx.graphs, g)?.nodes ?? []) {
+        for (const a of node.attachments ?? []) {
+          counts[a.role === 'embed' ? 'embed' : 'reference']++;
+          if (isAssetPath(a.file)) files.add(a.file);
+        }
+      }
+    }
+    for (const file of [...files].sort()) {
+      const src = path.join(this.root, ASSETS_DIR, path.posix.basename(file));
+      const st = await fsp.lstat(src).catch(() => null);
+      if (!st?.isFile()) continue;
+      const dst = path.join(input, ASSETS_DIR, path.posix.basename(file));
+      await fsp.mkdir(path.dirname(dst), { recursive: true });
+      await fsp.copyFile(src, dst, fs.constants.COPYFILE_FICLONE);
+      await fsp.utimes(dst, st.atimeMs / 1000, st.mtimeMs / 1000);
+    }
+    return counts;
   }
 
   /** Replace build/latest with a copy of build/<id>: copy to a temp folder, then swap by renames. */

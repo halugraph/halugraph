@@ -12,6 +12,9 @@ approach: |
   - `source` as a CanvasImageSource (HTMLCanvasElement from graphics/image-filter or a shader,
     ImageBitmap, video): draw it into the node's own display canvas each time it arrives (and each
     frame for videos) and emit that source unchanged on `image`.
+  - Embedded picture: a node that carries an `embed` attachment (an image) shows it while `source` is
+    unwired — load `ctx.attachment('<name>')` (a URL relative to the app) like a URL `source`. A wired
+    `source` replaces it.
   The display `element` is a `<figure>` with an `<img class="vg-media">` (or a `<canvas
   class="vg-media">` for drawable sources), `object-fit: contain`, max-width 100 %, with a subtle
   empty state ("No image yet") until something loads and a readable message when loading fails.
@@ -21,8 +24,9 @@ deliverables: |
     append or draw it freely).
   - `element`: the display figure, emitted once at creation.
 preconditions: |
-  - `source` must be wired (data/file `content`, a URL from data/value, an image from another node) or
-    the action must name a bundled image (error otherwise).
+  - `source` must be wired (data/file `content`, a URL from data/value, an image from another node), or
+    the node must carry an embedded image attachment, or the action must name a bundled image (error
+    otherwise).
   - Remote images without CORS headers display fine but taint canvases (filters/shaders then fail) —
     warn and prefer user-chosen files.
 inputs:
@@ -33,3 +37,8 @@ outputs:
     description: The loaded picture as a CanvasImageSource (for filters, canvas, shader)
   - name: element
     description: The display DOM element showing the image
+attachments:
+  accepts:
+    - image/*
+  role: embed
+  hint: The picture to show

@@ -386,27 +386,37 @@ export interface ShutdownResponse {
 /**
  * PUT /api/assets?name=<original file name> (UI) — body: the raw bytes (see the header comment for the
  * content type rule). Stores the file content-addressed in `assets/` (not committed until a saved graph
- * references it) and answers its facts. The same bytes and name → the same `file` (`existed: true`).
- * Over the size limit (default 50 MB, `--max-attachment-mb`) → 413. The MIME type is sniffed.
+ * references it) and answers its facts. The same bytes and name → the same `file` (`existed: true`); the same
+ * bytes under a name differing only in case → the existing file's spelling. `name` missing / blank / given
+ * twice / over 1024 characters → 400; over the size limit (`ProjectInfo.maxAttachmentBytes`, default 50 MB,
+ * `--max-attachment-mb`) → 413; a CORS-safelisted, missing or malformed content type → 415; disk full → 507.
+ * The MIME type is sniffed from the bytes (the declared type is only a fallback).
  */
 export interface AssetUploadResponse extends AssetInfo {
   /** true when this exact file was already in `assets/`. */
   existed: boolean;
 }
 
-/** GET /api/assets (UI, agent) — every file in `assets/` and where saved graphs reference it. */
+/**
+ * GET /api/assets (UI, agent) — every content-addressed file in `assets/` (sorted) and where the graphs on
+ * disk reference it (a reference in another Unicode form or case counts).
+ */
 export interface AssetListResponse {
   assets: (AssetInfo & { referencedBy: { graph: string; node: string; name: string }[] })[];
 }
 
 /**
- * GET /api/assets/<file name> — the bytes (`X-Content-Type-Options: nosniff`; SVG/HTML/PDF also
- * `Content-Security-Policy: sandbox`). Only files directly inside `assets/`; anything else → 404.
+ * GET|HEAD /api/assets/<file name> — the bytes: sniffed Content-Type, `X-Content-Type-Options: nosniff`,
+ * `Content-Security-Policy: sandbox; frame-ancestors 'self'` for everything except raster images, audio,
+ * video and fonts, `ETag: "<sha256>"`, immutable caching, Range support. Only listed files directly inside
+ * `assets/`; anything else (traversal in any encoding, symlinks) → 404. Error answers are JSON, `no-store`.
  */
 
 /**
  * POST /api/assets/cleanup {files?} (UI) — delete unreferenced files from `assets/` (all of them, or the
- * listed ones; a file that a saved graph references → 409) and commit the removal.
+ * listed ones) and commit the removal of tracked ones (alone). A listed file a graph on disk references →
+ * 409 "<file> is still used"; one a graph file with errors (or an ignored graph file) mentions → 409
+ * "<file> may still be used"; unknown → 404; not an asset path → 400. Nothing is deleted on an error.
  */
 export interface AssetCleanupRequest {
   files?: string[];

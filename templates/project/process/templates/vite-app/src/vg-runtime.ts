@@ -27,7 +27,7 @@
  */
 
 /** Runtime version. The API only grows (additive changes), so node modules from older compiles keep working. */
-export const VG_RUNTIME_VERSION = '2.0.0';
+export const VG_RUNTIME_VERSION = '2.1.0';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -85,6 +85,22 @@ export interface EmitOptions {
   replay?: boolean;
 }
 
+/**
+ * A file shipped with the app for one node: an **embed** attachment of the node in the graph (spec §12).
+ * The compiler copies it to `app/public/assets/<nodeId>/<file name>` and lists it in the node's
+ * `g.add` meta; the node reads its URL with `ctx.attachment(name)`.
+ */
+export interface NodeAttachment {
+  /** The attachment's name in the graph (unique per node, compared ignoring case). */
+  readonly name: string;
+  /** URL relative to the app base, e.g. `assets/player/9f2c4e1a0b3d5c7e-chime.wav` — never starting with `/`. */
+  readonly url: string;
+  /** MIME type from the graph (e.g. `audio/wav`); `""` when unknown. */
+  readonly mime: string;
+  /** Always `embed`: reference attachments guide the compiler and are never shipped. */
+  readonly role: 'embed';
+}
+
 /** Free-form node metadata given to `graph.add` (available as `ctx.meta`). */
 export interface NodeMeta {
   /** Node type name, e.g. `ui/slider`. */
@@ -93,6 +109,8 @@ export interface NodeMeta {
   action?: string;
   /** Target graph of a `subgraph` node. */
   graph?: string;
+  /** The node's embedded files (its `embed` attachments), read with `ctx.attachment(name)`. */
+  attachments?: readonly NodeAttachment[];
   /** Anything else the wiring wants to record (e.g. `label`). */
   [key: string]: unknown;
 }
@@ -159,6 +177,14 @@ export interface NodeContext<Out extends object = Ports> {
   readonly listen: Listen;
   /** Report a runtime problem (console + a visible banner in the page), naming this node. */
   error(err: unknown): void;
+  /** The node's embedded files (from `meta.attachments`), in graph order; frozen. Empty when it has none. */
+  readonly attachments: readonly NodeAttachment[];
+  /**
+   * The URL (relative to the app base) of the embedded attachment `name` — matched ignoring case and
+   * surrounding spaces. Use it with `new Audio(url)`, `img.src = url`, `fetch(url)`. Throws an error
+   * naming the node and its attachments when there is no such attachment.
+   */
+  attachment(name: string): string;
 }
 
 /**
@@ -1104,6 +1130,7 @@ export function createGraph(options: GraphOptions = {}): Graph {
   }
 
   function makeContext(id: string, meta: NodeMeta): NodeContext {
+    const attachments = readAttachments(id, meta, (e) => app.reportError(e, { graph: name, node: id, phase: 'create' }));
     const onDispose = (fn: () => void): void => {
       nodes.get(id)?.disposers.push(fn);
     };
@@ -1143,6 +1170,8 @@ export function createGraph(options: GraphOptions = {}): Graph {
       },
       listen: listen as Listen,
       error: (err) => app.reportError(err, { graph: name, node: id }),
+      attachments,
+      attachment: (attachmentName) => findAttachment(id, attachments, attachmentName),
     };
   }
 
@@ -1301,6 +1330,77 @@ export function createGraph(options: GraphOptions = {}): Graph {
     },
   };
   return graph;
+}
+
+/** Name key for attachment lookups: trimmed, Unicode-normalized, lower-case. */
+function attachmentKey(name: string): string {
+  return name.trim().normalize('NFC').toLowerCase();
+}
+
+/**
+ * Validates and freezes `meta.attachments` once per node. Problems are reported (never thrown) so one
+ * malformed entry cannot take the node down: a non-list, entries without a name / url, duplicate names
+ * (the first wins), reference attachments (never shipped — left out) and absolute URLs (kept, but they
+ * break under /preview/<id>/).
+ */
+function readAttachments(id: string, meta: NodeMeta, report: (error: Error) => void): readonly NodeAttachment[] {
+  const raw: unknown = ownField(meta, 'attachments');
+  if (raw === undefined || raw === null) return Object.freeze([]);
+  if (!Array.isArray(raw)) {
+    report(new Error(`attachments of node "${id}" must be a list of { name, url, mime, role } (g.add meta)`));
+    return Object.freeze([]);
+  }
+  const out: NodeAttachment[] = [];
+  const seen = new Set<string>();
+  raw.forEach((entry: unknown, index) => {
+    const record = entry !== null && typeof entry === 'object' ? entry : null;
+    const name = ownField(record, 'name');
+    const entryName = typeof name === 'string' ? name : '';
+    const rawUrl = ownField(record, 'url');
+    const url = typeof rawUrl === 'string' ? rawUrl : '';
+    if (!record || entryName.trim() === '' || url === '') {
+      report(new Error(`attachment #${index} of node "${id}" needs a name and a url (g.add meta)`));
+      return;
+    }
+    const role = ownField(record, 'role');
+    if (role !== undefined && role !== 'embed') {
+      report(new Error(`attachment "${entryName}" of node "${id}" is a ${String(role)} attachment — only embed attachments are shipped with the app`));
+      return;
+    }
+    const key = attachmentKey(entryName);
+    if (seen.has(key)) {
+      report(new Error(`duplicate attachment name "${entryName}" on node "${id}" (names are unique per node, ignoring case) — the first one is used`));
+      return;
+    }
+    seen.add(key);
+    if (url.startsWith('/') || url.startsWith('\\')) {
+      report(new Error(`the url of attachment "${entryName}" of node "${id}" must be relative (the app runs under /preview/<id>/): "${url}" — use "assets/${id}/<file>"`));
+    }
+    const mime = ownField(record, 'mime');
+    out.push(Object.freeze({ name: entryName, url, mime: typeof mime === 'string' ? mime : '', role: 'embed' as const }));
+  });
+  return Object.freeze(out);
+}
+
+/** An object's OWN field (never one inherited from a polluted `Object.prototype`); undefined otherwise. */
+function ownField(value: object | null, key: string): unknown {
+  return value !== null && Object.prototype.hasOwnProperty.call(value, key) ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+/** `ctx.attachment(name)`: exact name first, then ignoring case / spaces / Unicode normalization. */
+function findAttachment(id: string, attachments: readonly NodeAttachment[], name: string): string {
+  const wanted = String(name);
+  const exact = attachments.find((a) => a.name === wanted);
+  if (exact) return exact.url;
+  const key = attachmentKey(wanted);
+  const loose = attachments.find((a) => attachmentKey(a.name) === key);
+  if (loose) return loose.url;
+  if (attachments.length === 0) {
+    throw new Error(
+      `node "${id}" has no attachments, so ctx.attachment("${wanted}") has nothing to return — copy the embedded file to app/public/assets/${id}/ and list it in the node's g.add meta: attachments: [{ name, url, mime, role: 'embed' }]`,
+    );
+  }
+  throw new Error(`node "${id}" has no attachment "${wanted}" — its attachments: ${attachments.map((a) => `"${a.name}"`).join(', ')}`);
 }
 
 function isGraph(value: unknown): value is Graph {

@@ -5,6 +5,7 @@
 import { useEffect, useMemo } from 'react';
 import { Alert, Box, Button, CssBaseline, GlobalStyles, LinearProgress } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
+import { AttachmentsHost } from './attachments/AttachmentsHost';
 import { CommandPalette } from './commands/CommandPalette';
 import { QuickOpen } from './commands/QuickOpen';
 import { DialogHost } from './dialogs/DialogHost';
@@ -80,6 +81,7 @@ export function App() {
         <StatusBar />
       </Box>
       <DialogHost />
+      <AttachmentsHost />
       <Toasts />
       <CommandPalette />
       <QuickOpen />

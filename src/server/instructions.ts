@@ -21,6 +21,8 @@ export interface InstructionContext {
   url?: string;
   /** ProjectInfo.previewBaseUrl — previews have their own origin, e.g. `http://127.0.0.1:4748/preview/`. */
   previewBaseUrl?: string;
+  /** *(M3)* Attachments of the compiled graph's closure by role (compile instructions mention them when there are any). */
+  attachments?: { reference: number; embed: number };
 }
 
 const SEVERITY_ORDER: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
@@ -82,6 +84,22 @@ function countBySeverity(diagnostics: Diagnostic[]): string {
   return parts.join(', ');
 }
 
+/** The attachment paragraph of step 2 (spec §12; the full procedure is process/compile.md). None without attachments. */
+function attachmentLines(counts: InstructionContext['attachments'], paths: CompileEvent['paths']): string[] {
+  const reference = counts?.reference ?? 0;
+  const embed = counts?.embed ?? 0;
+  if (reference <= 0 && embed <= 0) return [];
+  const kinds = [reference > 0 ? plural(reference, 'reference attachment') : '', embed > 0 ? plural(embed, 'embedded attachment') : ''].filter(Boolean).join(' and ');
+  const lines = [`   The nodes carry ${kinds}; their files are in ${paths.input}/assets/ (an attachment's "file" is relative to ${paths.input}/).`];
+  if (reference > 0) {
+    lines.push(`   Open every reference image, sketch and PDF with your file viewer and treat it as part of that node's action (say in the plan how you read it); never copy a reference into the app.`);
+  }
+  if (embed > 0) {
+    lines.push(`   Copy every embedded file to ${paths.app}/public/assets/<nodeId>/<file name> and read its URL in the node's module with ctx.attachment('<name>') — process/compile.md says how.`);
+  }
+  return lines;
+}
+
 /** Instructions of a `compile` event. */
 export function compileInstructions(
   e: Pick<CompileEvent, 'compileId' | 'graph' | 'paths' | 'diagnostics' | 'previous' | 'seededFrom' | 'previewUrl'>,
@@ -97,6 +115,7 @@ export function compileInstructions(
     `   then: ${CLIENT} status agent "Compiling ${graph}" --state busy`,
     `2. Read the snapshot (read-only, do not edit it): ${CLIENT} graph ${graph} --resolved --compile ${id}`,
     `   The raw files are in ${paths.input}/ (.vg, graphs/, nodes/). Do not edit graphs/ or nodes/ during a compile.`,
+    ...attachmentLines(ctx.attachments, paths),
   ];
   if (e.diagnostics.length === 0) {
     lines.push(`3. The validator found no problems in the snapshot. Still review it per process/review.md.`);

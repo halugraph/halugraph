@@ -103,6 +103,15 @@ techniques that proved their worth here, and the review checklist.
   (`e2e-project.test.ts`) including the failure paths (early exit, start timeout → process killed, temp
   folder removed).
 
+* **Formats built by hand.** Sniffer fixtures (PNG, JPEG + EXIF, WebP, WAV, MP3 frames, OGG pages, EBML,
+  MP4 boxes…) are assembled byte by byte in the test (no binary fixtures in the repository); every one is
+  also cut at every length and mutated with seeded random bytes (`makeRng`, the seed in the failure).
+* **Streamed bodies past a limit.** Test the 413 with a *large streamed* body (25 MB in 64 KB chunks
+  against a 64 KB limit) through a raw `http.request`: a small body fits in the socket buffers and hides
+  a server that stops reading without answering (it did — `for await` over the request destroyed it).
+* **Vacuous spies.** `vi.spyOn(module, 'fn')` cannot see calls inside that module (ESM bindings): count
+  with an exported test counter instead (`factsReadCount()` in assets.ts) — and mutation-check the test.
+
 ## Mutation checks done so far
 
 Each of these was reverted temporarily and made at least one test fail:
@@ -163,9 +172,37 @@ Each of these was reverted temporarily and made at least one test fail:
 | leftover cleanup (trash, partial app) rethrows | compiles: 2 tests (load() and remove() with an unremovable folder) |
 | huge folder listed in one batch with an unbounded queue (the original per-entry design) | seedCopy: 20k-entry folder test (103 ms CPU in one turn vs. < 60; ~4 ms fixed) |
 
+| *(M3)* upload content type: safelisted types accepted | security: 2 tests; assetRoutes: 4 tests |
+| *(M3)* JSON parser not skipped for the upload | security: raw-bytes test; assetRoutes: JSON-typed uploads |
+| *(M3)* `leaveUntracked` ignored / applied to tracked files too | git: 5 tests + store: 3 / git: 1 + store: 2 |
+| *(M3)* snapshot copies no assets / follows symlinks | compiles: 3 tests / symlink test |
+| *(M3)* watcher `onAssets` or the listing's `'change'` not wired | server: dropped-file test / upload + dropped-file tests |
+| *(M3)* `open()` without the content-address check / facts of symlinks | assets + assetRoutes: README / symlink tests |
+| *(M3)* dedup trusts any existing file (no sha compare) / no place lock | assets: tampered-file test / concurrency tests |
+| *(M3)* cleanup ignores references | store + assetRoutes: 409 tests |
+| *(M3)* no `Content-Length` precheck / no drain / `for await` destroying the request | assetRoutes: limit test / large-streamed-413 test (both) |
+| *(M3)* mtime not floored in the facts cache key | compiles: snapshot cache-hit test |
+| *(M3)* SVG / HTML served without the CSP sandbox (header assertion removed) | e2e/server-assets.spec.ts: the script ran in the opened SVG |
+| *(M3)* JPEG EXIF swap / WebM audio-only detection disabled | assetSniff: orientation test / 2 WebM tests |
+| *(M3 review)* graph files with YAML errors / ignored names not scanned for mentions (cleanup + save) | store: "cannot be read … never deleted" / "YAML errors is committed" |
+| *(M3 review)* `ProjectInfo.maxAttachmentBytes` not filled | server: maxAttachmentBytes test |
+| *(M3 review)* the asset's success headers kept on a 416 / 404 | assetRoutes: "error answers … plain JSON" |
+| *(M3 review)* one `handle.write` per chunk (short writes) / ENOSPC not mapped to 507 | assets: short-writes / full-disk tests (via a patched `fsp.open`) |
+| *(M3 review)* 413 says "1.0 MB is larger than 1 MB" / overlong name reported as missing | assetRoutes: one-byte-over test / assets: names test |
+| *(M3 review)* no stale-upload sweep / sweep ignores live pids | assets: sweepStaleUploads / server: crashed-upload test |
+| *(M3 review)* save does not pause placements (an upload lands between listing and `git add -A`) | store: "an upload that lands while a save is committing" |
+| *(M3 review)* the CSP sandbox limited to html / xml types | e2e/server-assets.spec.ts: XHTML / XML / polyglot test (header check) |
+| *(M3 finish)* `maxAttachmentBytes` dropped from `info()` | server: "every ProjectInfo carries maxAttachmentBytes" (project, state, WebSocket, hello) |
+| *(M3 finish)* cleanup / save compare references exactly (not `unusedAssets` / `looseAssetKey`) | store: "another Unicode form (NFD) or case" (cleanup 409 / `{}` / referencedBy; save commits it) |
+| *(M3 finish)* ENOSPC while creating the upload temp file not mapped to 507 | assets: "creating the upload temp file (open / mkdir)" |
+| *(M3 finish)* save without `pausePlacements` | store: "an upload that lands while a save is committing" — now a barrier (`waitingPlacements`), red on every run |
+
 A mutation that **survived** and was acted on: removing the explicit `/preview/<id>` → `/preview/<id>/`
 redirect changed nothing — serve-static already redirects at the mount point — so the redundant code
-was deleted.
+was deleted. *(M3)* Removing the drain of a refused upload survived at first (Node dumps an unread body
+by itself once the response finished); a test with a 25 MB streamed body then showed the 413 was never
+answered at all — `for await` over the request destroyed it on the early exit. Fixed (iterate without
+destroy-on-return); the test now catches both mutations.
 
 Not covered by an automated test: the *default* `usePolling` wiring in `watchProject` (it needs a real
 9p / NFS mount); `pollingFilesystem` itself is unit-tested with a synthetic `/proc/mounts`, and the forced
@@ -204,6 +241,56 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
   layout, language, commands) — name the procedure, not details that the template owns.
 
 ## Review log
+
+- **2026-09-30, M3 finish (fix-platform).** `ProjectInfo.maxAttachmentBytes` is pinned in every place a
+  ProjectInfo leaves the server (GET /api/project, GET /api/state, the WebSocket state, the agent hello).
+  Cleanup, its 409 and a save's "leave untracked" now decide "used" with the shared `unusedAssets` /
+  `looseAssetKey` (NFC + case), so a file referenced as `…-cafe\u0301.png` or `…-photo.png` is never
+  deleted or held back on macOS / Windows (it was: an explicit cleanup removed it). ENOSPC / EDQUOT while
+  creating the upload temp file (mkdir / open) → 507 like the other full-disk paths. Timing audit of the
+  M3 tests: the save-vs-upload race test waited a 1 s wall-clock window (flaky under load, and vacuous
+  when the upload was slower than that) → a barrier: the test commits only once the upload is queued for
+  placement (`AssetIndex.waitingPlacements`, `Mutex.waiting`) or has landed, so it is red on every run
+  without the pause; the disconnect test waits for the upload's temp file instead of sleeping 100 ms; the
+  `assets/` watcher burst test uses the 150 ms debounce of the M2 burst test. Each fix test-first and
+  mutation-checked.
+
+- **2026-09-30, adversarial review of M3 attachments (server).** Found and fixed (failing test first,
+  each mutation-checked):
+  1. **Data loss: "Clean up unused attachments" deleted files a graph file with YAML errors attaches**
+     (its attachments are invisible to the parser; untracked uploads were gone for good once the YAML was
+     fixed). Graph files with error diagnostics and ignored graph files (invalid name, duplicate `.yaml`)
+     are now scanned for the `<hash16>-` prefix of each asset: such files are never cleaned up (409 naming
+     the graph file) and never held back as untracked on save.
+  2. **`ProjectInfo.maxAttachmentBytes` was never sent** → filled from `--max-attachment-mb` (default
+     50 MB, at least 1 byte); the same number drives the route. Verified in the real UI: a 3 MB file
+     with a 2 MB limit is refused with the limit in the message.
+  3. **Error answers of `GET /api/assets/<file>` carried the asset's headers** (a 416 went out as
+     `audio/wav; charset=utf-8` with `ETag` and `Cache-Control: immutable, max-age=1 year` — a cacheable
+     error) → type, validators and disposition are dropped, `Cache-Control: no-store`, JSON body.
+  4. **Short writes silently truncated uploads** (one `handle.write` per chunk; the stored file could be
+     shorter than the bytes hashed into its name) → write until the chunk is done. **A full disk** gave
+     "internal error … vibegraph bug" → 507 with a hint (ENOSPC / EDQUOT / EFBIG).
+  5. **A save could commit an upload no graph references** when the upload was renamed into `assets/`
+     between listing the unreferenced files and `git add -A` → the save pauses placements
+     (`AssetIndex.pausePlacements`) for that window; uploads keep streaming and land afterwards.
+  6. **Upload temp files of a crashed server stayed in `agents/tmp/` forever** → swept at start
+     (`sweepStaleUploads`: only `.vg-upload-<pid>-…` of dead pids).
+  7. Messages: a 413 one byte over said "the file (1.0 MB) is larger than … 1 MB" (now exact bytes when
+     the MB figures match); a 10 KB name was reported as "needs the original file name" (now "too long").
+  Checked and found sound (curl against a real server, Playwright in Chromium): the content-type rule
+  (charset parameters, upper case, comma lists, duplicated headers — Node keeps the first, and the guard
+  and the route read the same one —, empty), every PUT path spelling (`//`, `;x`, `%2f`, `/.`, trailing
+  slash, upper case: either the upload route with its rule or a 404/415 JSON route — never a bypass),
+  Origin / Fetch Metadata / preview origin, `name` injection (NUL, `../`, `..\\`, CR/LF, RTL override,
+  `CON`, lone surrogates, 10 KB, 1000 × `é`, emoji), limits exactly at / one over by Content-Length and
+  chunked, `Content-Encoding: gzip` stored as sent, GET traversal (`%2e%2e%2f`, double encoding,
+  backslashes, overlong UTF-8, `%00`, `;x`, case variants, README.md → 404; malformed escapes → 400),
+  Range (`0-0`, `-1`, suffix past the end, reversed, multi-range → 200, 20 overlapping ranges, `If-Range`,
+  `If-None-Match`, HEAD), a heavier seeded sniff fuzz (24 000 inputs with 26 magic prefixes, lengths up
+  to 200 KB and sizes up to 2^40: no throw, finite facts, < 2 ms each), XHTML / XML / declared text/html /
+  PNG-headed HTML polyglot framed and opened directly (new e2e test), the preview origin serving builds
+  only, the UI's cleanup dialog against a broken graph (the 409 hint is shown) in dark and light.
 
 - **2026-09-29, adversarial review of seeded compile folders + Delete compile.** Found and fixed (failing
   test first, each mutation-checked):

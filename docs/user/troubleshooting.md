@@ -137,6 +137,25 @@ Read the error notification (the agent's summary) and the **Problems** panel. Co
   support it.
 * Another app (a video call) may be using the camera or microphone.
 
+## Attachments
+
+* **A dropped file does nothing** — drop it on a node, on empty canvas or on the Inspector's
+  Attachments section; elsewhere vibegraph only says *Drop files on a node or on the canvas*.
+* **"… is larger than the attachment limit"** — 50 MB per file by default; start vibegraph with
+  `--max-attachment-mb 200` for bigger ones, or make the file smaller.
+* **A missing file** (*… is missing from assets/*) — click **Open** on the problem, then **Replace
+  file…**. After cloning a project that uses Git LFS, run `git lfs pull`.
+* **The PDF preview is blank** — use **Open in new tab** or **Download** right above it.
+* **A sound has no ▶ or does not play** — MIDI files cannot be played in a browser; convert other
+  formats to WAV or MP3.
+* **Record audio / Take photo fails** — allow the microphone or camera in the address bar and open
+  vibegraph on `localhost` / `127.0.0.1`.
+* **The project grows** — every version of an attached file stays in git; see
+  [Size, git and Git LFS](attachments.md#size-git-and-git-lfs) and
+  [Cleaning up unused files](attachments.md#cleaning-up-unused-files).
+
+More in [Attachments › Troubleshooting](attachments.md#troubleshooting).
+
 ## Shortcuts do nothing
 
 * `Ctrl+N` opens a browser window in Chrome/Edge — use **File → New graph**.
@@ -147,7 +166,7 @@ Read the error notification (the agent's summary) and the **Problems** panel. Co
 
 ## Files changed on disk but the editor does not update
 
-vibegraph watches `graphs/`, `nodes/` and `.vg`. On network drives and in virtual machines (WSL's
+vibegraph watches `graphs/`, `nodes/`, `assets/` and `.vg`. On network drives and in virtual machines (WSL's
 `/mnt/c`, shared folders) file events do not arrive, so vibegraph polls those folders instead — it
 detects this by itself on Linux (the startup output then says *watching files by polling*); force
 it with `vibegraph <folder> --poll` (or `VIBEGRAPH_POLL=1`), switch it off with `--no-poll`. Reloading the page always shows

@@ -19,10 +19,10 @@ agent replaces the compiler.
                                         │ git commit on save   │ agents/compiles/<ts>/…
 ```
 
-> **Status:** early development. Milestones M1 (headless core) and M2 (the web UI) are done: you can
-> patch, save, compile and preview entirely in the browser. Next: node attachments — sketches, screenshots,
-> audio (M3), Windows (M4), an integrated terminal with an agent launcher (M5), MCP transport (M6) — see [`PROCESS.md`](PROCESS.md) and
-> [`CHANGELOG.md`](CHANGELOG.md).
+> **Status:** early development. Milestones M1 (headless core), M2 (the web UI) and M3 (node attachments:
+> sketches, screenshots, sounds, files) are done: you can patch, sketch, attach, save, compile and preview
+> entirely in the browser. Next: Windows (M4), an integrated terminal with an agent launcher — Claude Code or
+> Codex — (M5) and an MCP transport (M6) — see [`PROCESS.md`](PROCESS.md) and [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What you can do
 
@@ -30,6 +30,14 @@ agent replaces the compiler.
   another with Shift- or right-drag, quick-add with a double-click, undo everything.
 * **Describe** each node in plain words in the Inspector — the action text is the source code. Invent your
   own inputs and outputs on any node with the **+** after its last port.
+* **Show, don't tell** with attachments on any node. A **reference** guides the agent — a layout sketch, a
+  screenshot of an app you like, a mood board, an example sound; an **embed** ships inside your app — the
+  sample a `media/audio` node plays, the picture a `media/image` node shows, a CSV, a font. Drop files on a
+  node, paste a screenshot with Ctrl+V (on empty canvas it becomes a sticky note), record a sound, take a
+  webcam photo, or draw in the built-in **sketch pad** (pen with stylus pressure, shapes, arrows, text, trace
+  over a screenshot — saved as a PNG the agent can look at, and still editable). Nodes show a paperclip, a
+  thumbnail and a play button; File → Clean up unused attachments tidies `assets/`. Try the
+  `examples/sketch-to-app` graph.
 * **Organize** graphs and node types in the Explorer; wrap a selection into a subgraph (Ctrl+G); edit or
   create node types in the node type editor.
 * **Save** (Ctrl+S) — every save is a git commit, listed in History.
@@ -68,7 +76,7 @@ vibegraph <folder>             # init if needed + start (one server per project;
 vibegraph init <folder>        # init only
 vibegraph list                 # running servers on this machine
 vibegraph stop <folder>        # stop the server of that project
-vibegraph --help               # all options (--port, --preview-port, --host, --no-open, --poll, --name, …)
+vibegraph --help               # all options (--port, --preview-port, --host, --no-open, --poll, --max-attachment-mb, …)
 ```
 
 ## What `vibegraph <folder>` creates
@@ -77,6 +85,7 @@ vibegraph --help               # all options (--port, --preview-port, --host, --
 .vg            project marker (YAML: version, name, description, main graph)
 graphs/        your graphs (YAML), folders allowed — main.yml + examples/
 nodes/         node type definitions (YAML), seeded with a standard library of 75 types
+assets/        files attached to nodes (sketches, screenshots, sounds …), content-addressed and immutable
 agents/        the agent's notes, memory, compiles and builds
 process/       compile.md & friends — the procedures the agent follows
 tools/         cmd/vibegraph-client (python3) + doc/vibegraph-client.md
@@ -95,7 +104,8 @@ never creates a nested one: saves are committed to that repository, limited to t
 
 * User guide (also inside the app: Help → Documentation): [start here](docs/user/index.md) ·
   [getting started](docs/user/getting-started.md) · [concepts](docs/user/concepts.md) ·
-  [the editor](docs/user/editor.md) · [keyboard & mouse](docs/user/keyboard-and-mouse.md) ·
+  [the editor](docs/user/editor.md) · [attachments & sketches](docs/user/attachments.md) ·
+  [keyboard & mouse](docs/user/keyboard-and-mouse.md) ·
   [the agent](docs/user/agent.md) · [compiling & preview](docs/user/compiling-and-preview.md) ·
   [node library](docs/user/node-library.md) · [subgraphs](docs/user/subgraphs.md) ·
   [file formats](docs/user/file-formats.md) · [git & history](docs/user/git-and-history.md) ·

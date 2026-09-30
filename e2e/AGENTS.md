@@ -39,3 +39,8 @@ Read [`README.md`](README.md) (running, the `vg` fixture, how to write tests) an
     / `page.keyboard` / `locator.dragTo` on the real canvas and panels; `window.__vibegraph` is for
     setup that is not under test and for assertions (the journeys use it for assertions only).
 13. **List new spec files** in the README's Files tables (what each covers) in the same change.
+14. **Files from the desktop are the one synthetic input.** Playwright cannot start an OS drag, so a file
+    drop is a `DragEvent` whose `DataTransfer` carries real `File`s, dispatched on the real target; the
+    upload, the attach and everything after it are real (server, `assets/`, git). Pastes use the real
+    clipboard and a real `Ctrl+V`; microphone and camera use Chromium's fake devices. Claims about sound
+    ("one at a time") are checked on the media elements, not on button labels (README › Writing tests).

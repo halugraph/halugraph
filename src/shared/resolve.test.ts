@@ -1,5 +1,5 @@
 import { resolveGraph, resolveProjectGraph } from './resolve';
-import type { GraphDoc, NodeTypeDef, ProjectContext } from './types';
+import type { AssetInfo, GraphDoc, NodeTypeDef, ProjectContext } from './types';
 import { mkGraph, mkNode, rawWire } from './testHelpers';
 
 const slider: NodeTypeDef = {
@@ -182,5 +182,90 @@ describe('custom ports in resolved graphs (spec §7.3)', () => {
     const before = JSON.stringify(p);
     resolveProjectGraph('main', p);
     expect(JSON.stringify(p)).toBe(before);
+  });
+});
+
+describe('attachments in resolved graphs (M3, spec §12)', () => {
+  const H = '3f9a2c1be07d44aa';
+  const F = (name: string) => `assets/${H}-${name}`;
+  const SHA = `${H}${'0'.repeat(48)}`;
+
+  function project(assets?: Record<string, AssetInfo>): ProjectContext {
+    const g = mkGraph([
+      mkNode('img', 'media/image', [], ['element'], {
+        action: 'Show the hero picture',
+        attachments: [
+          { file: F('hero.png'), name: 'hero', role: 'embed', description: 'the hero shot', extra: { alt: 'A hero' } },
+          { file: F('layout.sketch.png'), name: 'layout', role: 'reference', mime: 'image/png' },
+          { file: F('gone.wav'), name: 'gone', role: 'reference', mime: 'audio/wav' },
+        ],
+      }),
+      mkNode('plain', 'ui/slider', ['min'], ['value'], { action: 'x' }),
+    ]);
+    return { graphs: { main: g }, nodeTypes: { 'ui/slider': slider }, main: 'main', ...(assets ? { assets } : {}) };
+  }
+
+  it('lists each node\'s attachments with file facts (size, image size, duration) and fills a missing MIME type', () => {
+    const assets: Record<string, AssetInfo> = {
+      [F('hero.png')]: { file: F('hero.png'), size: 2048, mime: 'image/png', sha256: SHA, width: 640, height: 480 },
+      [F('layout.sketch.png')]: { file: F('layout.sketch.png'), size: 999, mime: 'image/png', sha256: SHA, width: 800, height: 600 },
+    };
+    const r = resolveGraph('main', project(assets));
+    expect(r.nodes[0].attachments).toEqual([
+      { file: F('hero.png'), name: 'hero', role: 'embed', mime: 'image/png', description: 'the hero shot', extra: { alt: 'A hero' }, size: 2048, width: 640, height: 480 },
+      { file: F('layout.sketch.png'), name: 'layout', role: 'reference', mime: 'image/png', size: 999, width: 800, height: 600 },
+      { file: F('gone.wav'), name: 'gone', role: 'reference', mime: 'audio/wav' },
+    ]);
+  });
+
+  it('audio / video durations are carried', () => {
+    const assets: Record<string, AssetInfo> = { [F('gone.wav')]: { file: F('gone.wav'), size: 10, mime: 'audio/wav', sha256: SHA, duration: 2.5 } };
+    expect(resolveGraph('main', project(assets)).nodes[0].attachments![2]).toMatchObject({ size: 10, duration: 2.5 });
+  });
+
+  it('without assets: the node\'s entries as they are', () => {
+    const c = project();
+    expect(resolveGraph('main', c).nodes[0].attachments).toEqual(c.graphs.main.nodes[0].attachments);
+  });
+
+  it('omitted on nodes without attachments', () => {
+    const r = resolveGraph('main', project({}));
+    expect('attachments' in r.nodes[1]).toBe(false);
+  });
+
+  it('never exposes asset facts for inherited keys', () => {
+    const c = project({});
+    c.graphs.main.nodes[0].attachments = [{ file: 'assets/0000000000000000-constructor', name: 'x', role: 'reference' }];
+    expect(resolveGraph('main', c).nodes[0].attachments).toEqual([{ file: 'assets/0000000000000000-constructor', name: 'x', role: 'reference' }]);
+  });
+
+  it('leaves out attachments whose file is not an asset path — the agent never gets a path it could be tricked into opening', () => {
+    const c = project({});
+    const evil = ['../../../.ssh/id_rsa', '/etc/passwd', 'constructor', `assets/${H}-a/../../x`, `assets\\${H}-a.png`];
+    c.graphs.main.nodes[0].attachments = [...evil.map((file, i) => ({ file, name: `e${i}`, role: 'reference' as const })), { file: F('ok.png'), name: 'ok', role: 'reference' }];
+    c.graphs.main.nodes[1].attachments = evil.map((file, i) => ({ file, name: `e${i}`, role: 'embed' as const }));
+    const r = resolveGraph('main', c);
+    expect(r.nodes[0].attachments).toEqual([{ file: F('ok.png'), name: 'ok', role: 'reference' }]);
+    expect('attachments' in r.nodes[1]).toBe(false);
+    // …and the diagnostics say which ones (by name)
+    expect(r.diagnostics.filter((d) => d.code === 'invalid-attachment-path').map((d) => `${d.node}/${d.attachment}`)).toEqual([
+      ...evil.map((_, i) => `img/e${i}`),
+      ...evil.map((_, i) => `plain/e${i}`),
+    ]);
+  });
+
+  it('is fresh data (mutating it does not touch the project)', () => {
+    const c = project({});
+    const r = resolveGraph('main', c);
+    r.nodes[0].attachments![0].name = 'changed';
+    (r.nodes[0].attachments![0].extra as Record<string, unknown>).alt = 'changed';
+    expect(c.graphs.main.nodes[0].attachments![0]).toMatchObject({ name: 'hero', extra: { alt: 'A hero' } });
+  });
+
+  it('subgraphs resolved through resolveProjectGraph carry theirs too', () => {
+    const c = project({});
+    c.graphs.lib = mkGraph([mkNode('snd', 'media/audio', [], [], { attachments: [{ file: F('beat.wav'), name: 'beat', role: 'embed' }] })]);
+    c.graphs.main.nodes.push(mkNode('call', 'subgraph', [], [], { graph: 'lib' }));
+    expect(resolveProjectGraph('main', c).subgraphs!.lib.nodes[0].attachments).toEqual([{ file: F('beat.wav'), name: 'beat', role: 'embed' }]);
   });
 });

@@ -127,6 +127,22 @@ clear description matters. If you keep adding the same port to a node type, the 
 making it a default of that type (or use **Add to node type defaults** yourself). See
 [Adding your own ports](editor.md#adding-your-own-ports).
 
+## Attachments
+
+Files you attach to nodes ([Attachments](attachments.md)) reach the agent with the graph: each with
+its name, role, type, size, picture size or duration and your description, and the file itself in the
+compile's snapshot.
+
+* **References** — it opens every picture, sketch and PDF with its Read tool and treats it as part of
+  the node's action: a sketch on the App is the layout it builds. Its `plan.md` has an *Attachments*
+  table saying how it read each one. It **cannot hear** sounds: it goes by your description, and asks
+  you when a sound decides something and has no description.
+* **Embeds** — it copies each file into the app and makes the node load it by its name, so a
+  `media/audio` node plays exactly your sample. References are never copied into the app.
+
+A picture with a sentence works best: *"the knobs should look like these"*, *"this is the order of the
+sections, top to bottom"*.
+
 ## Questions and dialogs
 
 When something is genuinely unclear ("Should the synth be polyphonic?"), the agent asks. A dialog
@@ -160,6 +176,7 @@ You can dismiss problems yourself, or clear all of the agent's problems at once.
 | path | owner | the agent… |
 |---|---|---|
 | `graphs/`, `nodes/` | you | edits them **only when you ask** in a message |
+| `assets/` | you (vibegraph adds the files you attach) | reads them; never changes, renames or deletes them |
 | `.vg`, `AGENTS.md`, `CLAUDE.md`, `.claude/` | you | reads them; changes them only when asked |
 | `agents/compiles/<id>/input/` | vibegraph | never touches it (the compile's snapshot) |
 | `agents/compiles/<id>/plan.md`, `app/`, `build.log` | the agent | writes them during a compile |

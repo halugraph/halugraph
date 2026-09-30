@@ -947,3 +947,283 @@ describe('save', () => {
     expect((await store.readGraph('main'))?.graph.description).toBe('x');
   });
 });
+
+// ---------------------------------------------------------------------------
+// attachments (M3, spec §12): assets in the context, saving, cleanup
+// ---------------------------------------------------------------------------
+
+describe('assets', () => {
+  async function* bytesOf(data: string | Buffer): AsyncGenerator<Uint8Array> {
+    yield Buffer.from(data);
+  }
+  async function upload(store: ProjectStore, name: string, data: string | Buffer) {
+    return store.assets.upload(name, bytesOf(data), { maxBytes: 1e6 });
+  }
+  function withAttachment(g: GraphDoc, file: string, name = 'ref', nodeId = 'app'): GraphDoc {
+    return { ...g, nodes: g.nodes.map((n) => (n.id === nodeId ? { ...n, attachments: [...(n.attachments ?? []), { file, name, role: 'reference' as const }] } : n)) };
+  }
+
+  it('loadContext and loadAll carry the assets (sorted, with facts)', async () => {
+    const { store } = await project();
+    const b = await upload(store, 'b.csv', 'x,y\n');
+    const a = await upload(store, 'a.txt', 'hello');
+    const { ctx } = await store.loadContext();
+    expect(Object.keys(ctx.assets ?? {}).sort()).toEqual([a.file, b.file].sort());
+    expect(ctx.assets?.[b.file]).toMatchObject({ mime: 'text/csv', size: 4 });
+    const all = await store.loadAll();
+    expect(all.assets?.map((x) => x.file)).toEqual([a.file, b.file].sort());
+  });
+
+  it('a project without assets/ has an empty asset record (so the validator checks attachments)', async () => {
+    const { store } = await project();
+    expect((await store.loadContext()).ctx.assets).toEqual({});
+    expect((await store.loadAll()).assets).toEqual([]);
+  });
+
+  it('assetList names where saved graphs reference each file', async () => {
+    const { store } = await project();
+    const used = await upload(store, 'used.png', 'u');
+    const unused = await upload(store, 'unused.png', 'n');
+    await store.writeGraph('main', withAttachment(withAttachment(OUTPUT_GRAPH, used.file, 'one'), used.file, 'two'));
+    await store.writeGraph('synth/voice', { description: 'v', nodes: [{ id: 'n1', type: 'comment', action: '', inputs: [], outputs: [], attachments: [{ file: used.file, name: 'x', role: 'reference' }] }] });
+    const list = await store.assetList();
+    expect(list.assets.find((x) => x.file === unused.file)?.referencedBy).toEqual([]);
+    expect(list.assets.find((x) => x.file === used.file)?.referencedBy).toEqual([
+      { graph: 'main', node: 'app', name: 'one' },
+      { graph: 'main', node: 'app', name: 'two' },
+      { graph: 'synth/voice', node: 'n1', name: 'x' },
+    ]);
+  });
+
+  describe('save', () => {
+    it('commits the referenced assets together with the graph; unreferenced uploads stay untracked', async () => {
+      const { root, store, git } = await repoProject();
+      const used = await upload(store, 'layout sketch.png', 'used bytes');
+      const unused = await upload(store, 'discarded.png', 'unused bytes');
+      const res = await store.save({ graphs: { main: withAttachment(OUTPUT_GRAPH, used.file) } }, git);
+      expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
+      const committed = rawGit(root, '-c', 'core.quotepath=false', 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort();
+      expect(committed).toEqual(['graphs/main.yml', used.file].sort());
+      expect(rawGit(root, 'status', '--porcelain', '--untracked-files=all').trim()).toBe(`?? ${unused.file}`);
+      // referencing it later commits it with that save
+      const res2 = await store.save({ graphs: { main: withAttachment(withAttachment(OUTPUT_GRAPH, used.file), unused.file, 'second') } }, git);
+      expect(rawGit(root, 'show', '--name-only', '--format=', res2.commit!).trim().split('\n').sort()).toEqual(['graphs/main.yml', unused.file].sort());
+      expect(rawGit(root, 'status', '--porcelain', '--untracked-files=all')).toBe('');
+    });
+
+    it('an empty save (commit pending changes) still leaves unreferenced uploads out', async () => {
+      const { root, store, git } = await repoProject();
+      const unused = await upload(store, 'x.png', 'x');
+      await put(root, 'graphs/agent.yml', serializeGraphYaml(graph('written by the agent')));
+      const res = await store.save({}, git);
+      expect(rawGit(root, 'show', '--name-only', '--format=', res.commit!).trim()).toBe('graphs/agent.yml');
+      expect(rawGit(root, 'status', '--porcelain', '--untracked-files=all').trim()).toBe(`?? ${unused.file}`);
+    });
+
+    it('a graph that no longer references a committed asset keeps it tracked (cleanup removes it)', async () => {
+      const { root, store, git } = await repoProject();
+      const a = await upload(store, 'a.png', 'a');
+      await store.save({ graphs: { main: withAttachment(OUTPUT_GRAPH, a.file) } }, git);
+      await store.save({ graphs: { main: OUTPUT_GRAPH } }, git);
+      expect(rawGit(root, 'ls-files', 'assets').trim()).toBe(a.file);
+      expect(rawGit(root, 'status', '--porcelain', '--untracked-files=all')).toBe('');
+    });
+
+    it('a referenced asset deleted from disk: the save still works (the validator reports the missing file)', async () => {
+      const { root, store, git } = await repoProject();
+      const a = await upload(store, 'a.png', 'a');
+      await store.save({ graphs: { main: withAttachment(OUTPUT_GRAPH, a.file) } }, git);
+      fs.rmSync(path.join(root, a.file));
+      const res = await store.save({ graphs: { main: withAttachment({ ...OUTPUT_GRAPH, description: 'changed' }, a.file) } }, git);
+      expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
+      // the deletion of the tracked file is committed too (git add -A), the graph keeps the reference
+      expect(rawGit(root, 'ls-files', 'assets').trim()).toBe('');
+      expect((await store.readGraph('main'))!.graph.nodes[0].attachments?.[0].file).toBe(a.file);
+      const diags = await store.validate('main');
+      expect(diags.some((d) => d.code === 'missing-attachment' && d.graph === 'main')).toBe(true);
+    });
+
+    it('a graph referencing a never-uploaded asset saves (missing-attachment error)', async () => {
+      const { store, git } = await repoProject();
+      const ghost = 'assets/0123456789abcdef-ghost.png';
+      const res = await store.save({ graphs: { main: withAttachment(OUTPUT_GRAPH, ghost) } }, git);
+      expect(res.written).toEqual(['graphs/main.yml']);
+      expect((await store.validate()).filter((d) => d.code === 'missing-attachment').map((d) => d.graph)).toEqual(['main']);
+    });
+
+    it('an upload that lands while a save is committing is never committed with it (unreferenced)', async () => {
+      // review M3: the unreferenced list was taken before `git add -A`; a file renamed into assets/ in
+      // between was staged and committed although no graph references it
+      const { root, store, git } = await repoProject();
+      await put(root, '.gitignore', 'agents/tmp/*\n'); // as in every project (upload temp files)
+      await git.commitAll('ignore rules');
+      const commitAll = git.commitAll.bind(git);
+      let late: Promise<{ file: string }> | undefined;
+      const spy = vi.spyOn(git, 'commitAll').mockImplementation(async (...args: Parameters<Git['commitAll']>) => {
+        let settled = false;
+        late = upload(store, 'late.png', 'arrived during the save');
+        late.then(() => (settled = true), () => (settled = true));
+        // barrier (no wall-clock window): the upload is fully streamed and queued for placement behind the
+        // save's pause — or, without the pause, it has already landed in assets/ — before git stages
+        while (store.assets.waitingPlacements === 0 && !settled) await new Promise((r) => setImmediate(r));
+        return commitAll(...args);
+      });
+      try {
+        const res = await store.save({ graphs: { fresh: OUTPUT_GRAPH } }, git);
+        const up = await late!;
+        expect(rawGit(root, 'show', '--name-only', '--format=', res.commit!).trim().split('\n')).toEqual(['graphs/fresh.yml']);
+        expect(rawGit(root, 'status', '--porcelain', '--untracked-files=all').trim()).toBe(`?? ${up.file}`);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('an upload mentioned only by a graph file with YAML errors is committed (never held back as unused)', async () => {
+      const { root, store, git } = await repoProject();
+      const a = await upload(store, 'a.png', 'a');
+      await put(root, 'graphs/broken.yml', `description: x\nnodes:\n  - id: a\n    action: "unterminated\n    attachments:\n      - file: ${a.file}\n`);
+      const res = await store.save({}, git);
+      expect(rawGit(root, 'show', '--name-only', '--format=', res.commit!).trim().split('\n').sort()).toEqual(['graphs/broken.yml', a.file].sort());
+    });
+
+    it('an upload referenced in another Unicode form or case is committed (never held back as unused)', async () => {
+      const { root, store, git } = await repoProject();
+      const a = await upload(store, 'Été.png', 'e');
+      const variant = a.file.normalize('NFD').replace('-Été.png', '-été.png');
+      expect(variant).not.toBe(a.file);
+      const res = await store.save({ graphs: { main: withAttachment(OUTPUT_GRAPH, variant) } }, git);
+      const committed = rawGit(root, '-c', 'core.quotepath=false', 'show', '--name-only', '--format=', res.commit!).trim().split('\n');
+      expect(committed.map((f) => f.normalize('NFC')).sort()).toEqual(['graphs/main.yml', a.file].sort());
+    });
+
+    it('assets referenced by graphs deleted in the same save are left untracked', async () => {
+      const { root, store, git } = await repoProject();
+      const a = await upload(store, 'a.png', 'a');
+      await store.writeGraph('scratch', withAttachment(OUTPUT_GRAPH, a.file));
+      await store.save({ deleted: { graphs: ['scratch'] } }, git);
+      expect(rawGit(root, 'ls-files', 'assets').trim()).toBe('');
+    });
+  });
+
+  describe('cleanupAssets', () => {
+    it('removes every unreferenced file; untracked ones need no commit', async () => {
+      const { root, store, git } = await repoProject();
+      const used = await upload(store, 'used.png', 'u');
+      const unused = await upload(store, 'unused.png', 'n');
+      await store.writeGraph('main', withAttachment(OUTPUT_GRAPH, used.file));
+      const saved = vi.fn();
+      store.on('saved', saved);
+      const res = await store.cleanupAssets(undefined, git);
+      expect(res).toEqual({ removed: [unused.file], commit: null });
+      expect(fs.existsSync(path.join(root, unused.file))).toBe(false);
+      expect(fs.existsSync(path.join(root, used.file))).toBe(true);
+      expect(store.assets.current().map((a) => a.file)).toEqual([used.file]);
+      expect(saved).not.toHaveBeenCalled();
+    });
+
+    it('tracked removals are committed in one commit of exactly those files; the rest stays pending', async () => {
+      const { root, store, git } = await repoProject();
+      const a = await upload(store, 'a.png', 'a');
+      const b = await upload(store, 'b.png', 'b');
+      await store.save({ graphs: { main: withAttachment(withAttachment(OUTPUT_GRAPH, a.file, 'a'), b.file, 'b') } }, git);
+      await store.writeGraph('main', OUTPUT_GRAPH); // unsaved on disk… but saved graphs = graphs on disk
+      await put(root, 'graphs/pending.yml', serializeGraphYaml(graph('pending edit')));
+      const saved = vi.fn();
+      store.on('saved', saved);
+      const res = await store.cleanupAssets(undefined, git);
+      expect(res.removed.sort()).toEqual([a.file, b.file].sort());
+      expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
+      expect(rawGit(root, 'log', '-1', '--format=%s', res.commit!).trim()).toBe('Clean up unused attachments: a.png, b.png');
+      expect(rawGit(root, 'show', '--name-status', '--format=', res.commit!).trim().split('\n').sort()).toEqual([`D\t${a.file}`, `D\t${b.file}`].sort());
+      const status = rawGit(root, 'status', '--porcelain', '--untracked-files=all').split('\n').filter(Boolean).sort();
+      expect(status).toEqual([' M graphs/main.yml', '?? graphs/pending.yml']);
+      expect(saved).toHaveBeenCalledTimes(1);
+      expect(saved.mock.calls[0][0]).toMatchObject({ commit: res.commit, deleted: res.removed });
+    });
+
+    it('only the listed files; a referenced one → 409 naming where it is used, nothing deleted', async () => {
+      const { root, store, git } = await repoProject();
+      const used = await upload(store, 'used.png', 'u');
+      const unused = await upload(store, 'unused.png', 'n');
+      const other = await upload(store, 'other.png', 'o');
+      await store.writeGraph('main', withAttachment(OUTPUT_GRAPH, used.file, 'my sketch'));
+      const err = await expectStoreError(store.cleanupAssets([unused.file, used.file], git), 409);
+      expect(err.message).toContain(used.file);
+      expect(err.hint).toMatch(/main/);
+      expect(err.hint).toMatch(/my sketch/);
+      for (const f of [used, unused, other]) expect(fs.existsSync(path.join(root, f.file))).toBe(true);
+      expect(await store.cleanupAssets([unused.file], git)).toEqual({ removed: [unused.file], commit: null });
+      expect(fs.existsSync(path.join(root, other.file))).toBe(true);
+    });
+
+    it('unknown files → 404, malformed ones → 400, a non-list → 400', async () => {
+      const { store, git } = await repoProject();
+      await expectStoreError(store.cleanupAssets(['assets/0123456789abcdef-nope.png'], git), 404);
+      for (const bad of ['../x', 'assets/../.vg', 'graphs/main.yml', '', 'assets/sub/0123456789abcdef-x.png']) await expectStoreError(store.cleanupAssets([bad], git), 400);
+      await expectStoreError(store.cleanupAssets('assets/x' as unknown as string[], git), 400);
+      await expectStoreError(store.cleanupAssets([42] as unknown as string[], git), 400);
+    });
+
+    it('a file mentioned by a graph file that cannot be read (YAML errors, ignored file name) is never deleted', async () => {
+      // review M3: such a graph's attachments are invisible to the parser — deleting an untracked upload it
+      // references would lose it for good once the user fixes the YAML
+      const { root, store, git } = await repoProject();
+      const broken = await upload(store, 'broken ref.png', 'b');
+      const ignored = await upload(store, 'ignored ref.png', 'i');
+      const unused = await upload(store, 'unused.png', 'n');
+      await put(root, 'graphs/broken.yml', `description: x\nnodes:\n  - id: a\n    type: comment\n    action: "unterminated\n    attachments:\n      - file: ${broken.file}\n        name: x\n`);
+      await put(root, 'graphs/My Synth.yml', `description: x\nnodes:\n  - id: a\n    type: comment\n    attachments:\n      - {file: "${ignored.file}", name: y}\n`);
+      for (const f of [broken, ignored]) {
+        const err = await expectStoreError(store.cleanupAssets([f.file], git), 409);
+        expect(err.message).toContain(f.file);
+        expect(err.hint).toMatch(f === broken ? /graphs\/broken\.yml/ : /graphs\/My Synth\.yml/);
+        expect(err.hint).toMatch(/cannot be read|errors|ignored/);
+      }
+      expect(await store.cleanupAssets(undefined, git)).toEqual({ removed: [unused.file], commit: null });
+      for (const f of [broken, ignored]) expect(fs.existsSync(path.join(root, f.file))).toBe(true);
+    });
+
+    it('a file referenced in another Unicode form (NFD) or case counts as used (unusedAssets: conservative) — 409, {} skips it, listed as referenced', async () => {
+      // a normalization- / case-insensitive file system (macOS, Windows) opens the file through such a
+      // reference: deleting it would break that graph after a clone there
+      const { root, store, git } = await repoProject();
+      const cafe = await upload(store, 'café.png', 'c'); // stored NFC
+      const photo = await upload(store, 'Photo.png', 'p');
+      const unused = await upload(store, 'unused.png', 'n');
+      const nfd = cafe.file.normalize('NFD');
+      const lower = photo.file.replace('-Photo.png', '-photo.png');
+      expect(nfd).not.toBe(cafe.file);
+      await store.writeGraph('main', withAttachment(withAttachment(OUTPUT_GRAPH, nfd, 'nfd ref'), lower, 'lower ref'));
+      for (const [f, name] of [[cafe.file, 'nfd ref'], [photo.file, 'lower ref']] as const) {
+        const err = await expectStoreError(store.cleanupAssets([f], git), 409);
+        expect(err.message).toContain(f);
+        expect(err.hint).toContain(name);
+      }
+      const list = await store.assetList();
+      expect(list.assets.find((a) => a.file === cafe.file)?.referencedBy).toEqual([{ graph: 'main', node: 'app', name: 'nfd ref' }]);
+      expect(list.assets.find((a) => a.file === photo.file)?.referencedBy).toEqual([{ graph: 'main', node: 'app', name: 'lower ref' }]);
+      expect(await store.cleanupAssets(undefined, git)).toEqual({ removed: [unused.file], commit: null });
+      for (const f of [cafe, photo]) expect(fs.existsSync(path.join(root, f.file))).toBe(true);
+    });
+
+    it('nothing to clean up → { removed: [], commit: null }', async () => {
+      const { store, git } = await repoProject();
+      expect(await store.cleanupAssets(undefined, git)).toEqual({ removed: [], commit: null });
+      expect(await store.cleanupAssets([], git)).toEqual({ removed: [], commit: null });
+    });
+
+    it('a save and a cleanup at the same time never delete a file the save references', async () => {
+      const { root, store, git } = await repoProject();
+      const a = await upload(store, 'a.png', 'a');
+      const [saved, cleaned] = await Promise.all([store.save({ graphs: { main: withAttachment(OUTPUT_GRAPH, a.file) } }, git), store.cleanupAssets(undefined, git).catch((e: unknown) => e)]);
+      expect(saved.commit).toBeTruthy();
+      // serialized: either the cleanup ran first (and removed the then-unreferenced file) or after (nothing to do)
+      if (Array.isArray((cleaned as { removed?: string[] }).removed) && (cleaned as { removed: string[] }).removed.length) {
+        expect(fs.existsSync(path.join(root, a.file))).toBe(false);
+      } else {
+        expect(fs.existsSync(path.join(root, a.file))).toBe(true);
+        expect(rawGit(root, 'ls-files', 'assets').trim()).toBe(a.file);
+      }
+    });
+  });
+});

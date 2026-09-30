@@ -23,7 +23,8 @@ provides `mkdir`, `cp`, `diff`, `tee`, `tail`, `grep` and `ls`).
 ## 1. Folder conventions
 
 ```
-agents/compiles/<id>/input/        snapshot of .vg, graphs/, nodes/ (made by vibegraph) — READ ONLY
+agents/compiles/<id>/input/        snapshot of .vg, graphs/, nodes/ and the attached files in assets/
+                                   (made by vibegraph) — READ ONLY
 agents/compiles/<id>/compile.json  compile record (vibegraph) — do not edit
 agents/compiles/<id>/plan.md       yours: interpretation, node → module map, assumptions, questions
 agents/compiles/<id>/app/          yours: the Vite + TypeScript project (from process/templates/vite-app,
@@ -37,6 +38,7 @@ agents/compiles/<id>/app/          yours: the Vite + TypeScript project (from pr
     src/nodes/<graph>/<nodeId>.ts  ONE MODULE PER GRAPH NODE — the "node source code"
     src/lib/…                      optional helpers shared by several node modules (.ts)
     src/assets/…                   optional bundled files (images, samples, fonts)
+    public/assets/<nodeId>/<file>  the nodes' embedded attachments (Step 7), shipped as they are
 agents/compiles/<id>/build.log     build output (tee'd by the build command)
 agents/compiles/build/<id>/        vite build output (index.html + assets/) — built with --base ./
 agents/compiles/build/latest/      copied by vibegraph on `compile done` — never touch
@@ -96,6 +98,22 @@ validator `diagnostics` and — under `subgraphs` — every transitive subgraph,
   custom port whose purpose neither its description nor the action explains → pick the most sensible
   reading, record it in `plan.md` and report it as `info` (Step 3). On a `subgraph` node, ports mirror
   the called graph's graph-input / graph-output nodes; they are only custom when the two drifted.
+- **Attachments** (`attachments` on a node) are files the artist attached to that node: each has a
+  `name`, a `role`, a `mime` type, usually a `description`, and facts (`size`; `width`/`height` of
+  pictures; `duration` in seconds of sounds and videos). `file` is project-relative
+  (`assets/<hash>-<name>`); in the snapshot it is `agents/compiles/<id>/input/<file>`.
+  - **`reference`** — guidance, part of the node's action; never shipped. **Open every image, sketch
+    (`*.sketch.png`) and PDF with your Read tool** (path `agents/compiles/<id>/input/<file>`) and treat
+    what you see as part of the action: layout, proportions, colours, labels, mood. A reference on
+    the `output` node is the design of the whole page. An SVG reaches you as XML text — read the
+    shapes, text and colours from it. You cannot hear audio or watch video: use the `description`
+    and the facts (`duration`); when such a reference decides the result and has no description,
+    `ask` the user what it should sound or look like (Step 3). Where a picture and the action
+    disagree, the action wins — say so in `plan.md`.
+  - **`embed`** — content the app ships and the node's module uses at run time (the sample of a
+    `media/audio`, the picture of a `media/image`, the CSV of a `data/csv`, a shader texture). Step 7
+    copies it into the app; the module reads its URL with `ctx.attachment('<name>')` (§4.1).
+  - Attachments on a `comment` are references for the whole graph — read them too.
 
 Also read:
 
@@ -116,7 +134,8 @@ tools/cmd/vibegraph-client compile progress <id> "Reviewing the graph" --progres
 ### Step 4 — Plan
 
 Write `agents/compiles/<id>/plan.md` (template in §3): your reading of the app, one line per node
-(module path + interpretation), assumptions, questions, reuse decisions. It is the artist-readable
+(module path + interpretation), how you read every reference attachment and where each embedded one
+goes, assumptions, questions, reuse decisions. It is the artist-readable
 record of what you built and why — keep it honest and short.
 
 ```bash
@@ -162,8 +181,10 @@ diff -r  agents/compiles/<prev>/input/graphs agents/compiles/<id>/input/graphs
 
 A node's module `agents/compiles/<prev>/app/src/nodes/<graph>/<nodeId>.ts` is **reusable** when all
 of these are unchanged: the node's `type`, `action`, freeform fields, its ports (names and
-descriptions — a custom port is specified by its description) and their connections (for the output node also the content order), and its type definition file in
-`input/nodes/` (`diff -r` above lists changed node types). Layout-only changes (`position`, `size`,
+descriptions — a custom port is specified by its description) and their connections (for the output node also the content order), its
+`attachments` (`file`, `name`, `role`, `description` — files are content-addressed, so a changed
+picture, sketch or sound has a new `file` path and the node counts as changed), and its type
+definition file in `input/nodes/` (`diff -r` above lists changed node types). Layout-only changes (`position`, `size`,
 `label`) do not matter. Also check `agents/compiles/<prev>/plan.md` — an assumption you made there
 that the user has since contradicted forces a rewrite. When `previous` compiled a different graph,
 only its subgraph modules can match. A previous compile with `.js` modules (made before apps were
@@ -206,17 +227,21 @@ over it** — that would throw away its title, styles and dependencies.
 
 1. Delete what this compile no longer has: the modules and wiring files of nodes that were removed and
    of graphs that are no longer part of this compile (e.g. the entry graph of a previous compile of
-   another graph). This command reads the resolved snapshot and deletes — and prints — every file
-   under `app/src/nodes/` and `app/src/graphs/` that no node or graph of this compile owns, then removes
-   the folders it left empty:
+   another graph), and embedded files no node embeds any more. This command reads the resolved
+   snapshot and deletes — and prints — every file under `app/src/nodes/`, `app/src/graphs/` and
+   `app/public/assets/` that no node or graph of this compile owns, then removes the folders it left
+   empty:
 
    ```bash
-   tools/cmd/vibegraph-client graph <graph> --resolved --compile <id> | node -e 'const fs=require("fs"),app=process.argv[1],g=JSON.parse(fs.readFileSync(0,"utf8")),keep=new Set();let n=0;for(const x of [g,...Object.values(g.subgraphs||{})]){keep.add("src/graphs/"+x.name+".ts");for(const v of x.nodes)if(!["comment","graph-input","graph-output","subgraph"].includes(v.type))keep.add("src/nodes/"+x.name+"/"+v.id+".ts")}const sweep=d=>{if(!fs.existsSync(app+"/"+d))return;for(const e of fs.readdirSync(app+"/"+d,{withFileTypes:true})){const f=d+"/"+e.name;if(e.isDirectory())sweep(f);else if(!keep.has(f)){fs.rmSync(app+"/"+f);n++;console.log("deleted "+app+"/"+f)}}if(d.split("/").length>2&&fs.readdirSync(app+"/"+d).length===0)fs.rmdirSync(app+"/"+d)};sweep("src/nodes");sweep("src/graphs");console.log(n+" stale file(s) deleted")' agents/compiles/<id>/app
+   tools/cmd/vibegraph-client graph <graph> --resolved --compile <id> | node -e 'const fs=require("fs"),app=process.argv[1],g=JSON.parse(fs.readFileSync(0,"utf8")),keep=new Set();let n=0;for(const x of [g,...Object.values(g.subgraphs||{})]){keep.add("src/graphs/"+x.name+".ts");for(const v of x.nodes)if(!["comment","graph-input","graph-output","subgraph"].includes(v.type)){keep.add("src/nodes/"+x.name+"/"+v.id+".ts");for(const a of v.attachments||[])if(a.role==="embed")keep.add("public/assets/"+v.id+"/"+a.file.split("/").pop())}}const sweep=d=>{if(!fs.existsSync(app+"/"+d))return;for(const e of fs.readdirSync(app+"/"+d,{withFileTypes:true})){const f=d+"/"+e.name;if(e.isDirectory())sweep(f);else if(!keep.has(f)){fs.rmSync(app+"/"+f);n++;console.log("deleted "+app+"/"+f)}}if(d.split("/").length>2&&fs.readdirSync(app+"/"+d).length===0)fs.rmdirSync(app+"/"+d)};sweep("src/nodes");sweep("src/graphs");sweep("public/assets");console.log(n+" stale file(s) deleted")' agents/compiles/<id>/app
    ```
 
    It keeps `src/nodes/<graph>/<nodeId>.ts` for every node except `comment`, `graph-input`,
-   `graph-output` and `subgraph` ones (they have no module, §4.1) and `src/graphs/<graph>.ts` for the
-   entry graph and every subgraph; old `.js` modules are deleted too. `src/lib/` and `src/assets/` are
+   `graph-output` and `subgraph` ones (they have no module, §4.1), `src/graphs/<graph>.ts` for the
+   entry graph and every subgraph, and `public/assets/<nodeId>/<file name>` for every `embed`
+   attachment of those nodes (a replaced sound or picture has a new file name, so the old file goes);
+   old `.js` modules are deleted too. `public/assets/` belongs to embedded attachments only — put
+   other files elsewhere. `src/lib/` and `src/assets/` are
    not touched: remove helpers that nothing imports any more yourself. If the command fails
    (`vibegraph-client` exits non-zero, or node prints a JSON error), nothing was deleted — fix the
    cause and run it again.
@@ -229,7 +254,7 @@ over it** — that would throw away its title, styles and dependencies.
 
    Two identical lines → the app is up to date: keep every file. Two different lines (or just one:
    the seeded app has no `src/vg-runtime.ts`) → copy the four template files again (`main.ts` is then
-   the template's: item 3 below adapts it):
+   the template's: item 4 below adapts it):
 
    ```bash
    cp process/templates/vite-app/tsconfig.json agents/compiles/<id>/app/
@@ -241,11 +266,27 @@ over it** — that would throw away its title, styles and dependencies.
 
 **Then, seeded or not:**
 
-3. Write one module per node that needs one (§4) — seeded: only the new and changed ones, the reused
-   modules stay as they are — then one wiring file per graph (entry + every subgraph), then update
+3. Copy the embedded attachments. For every `embed` attachment of every node that gets a module — also
+   the ones already there in a seeded app (copying the same content again is harmless) — run, with
+   `<nodeId>` the node's id and `<file>` the attachment's `file` (e.g. `assets/7d2e3c5b90a1f4e6-chime.wav`):
+
+   ```bash
+   mkdir -p agents/compiles/<id>/app/public/assets/<nodeId>
+   cp agents/compiles/<id>/input/<file> agents/compiles/<id>/app/public/assets/<nodeId>/
+   ```
+
+   The file keeps its name (`<file name>` = `<file>` without `assets/`; names are content-addressed and
+   contain no spaces or quotes, so no quoting is needed). Vite ships `public/` as it is: the build
+   has it at `assets/<nodeId>/<file name>`. The node's `g.add` meta lists it (§4.2) and its module reads
+   it with `ctx.attachment('<name>')` (§4.1). Never copy `reference` attachments into the app. An embed
+   whose file is not in the snapshot (`cp` fails; the event's `diagnostics` hold `missing-attachment`) is
+   left out of the meta: build the node without it, as `process/review.md` says.
+4. Write one module per node that needs one (§4) — seeded: only the new and changed ones, the reused
+   modules stay as they are — then one wiring file per graph (entry + every subgraph; seeded too, always
+   rewritten: it carries every wire and each node's meta, e.g. the new URL of a replaced embed), then update
    `src/main.ts` (the `entry` import and the app `name`) and `index.html`'s `<title>`.
-4. Style: extend `src/style.css` for this app's look (the output node's action is the design brief);
-   prefer the CSS variables at the top of the file.
+5. Style: extend `src/style.css` for this app's look (the output node's action is the design brief,
+   its reference attachments show it); prefer the CSS variables at the top of the file.
 
 Progress: `compile progress <id> "Generating node modules (4/9)" --progress 0.5` — update every few
 modules on large graphs.
@@ -348,6 +389,7 @@ and fail (Step 12).
 ```bash
 ls agents/compiles/build/<id>/index.html
 grep -oE '(src|href)="[^"]*"' agents/compiles/build/<id>/index.html
+ls agents/compiles/build/<id>/assets/<nodeId>/
 ```
 
 - The type check (Step 8) printed nothing, `agents/compiles/build/<id>/index.html` exists and the
@@ -357,6 +399,9 @@ grep -oE '(src|href)="[^"]*"' agents/compiles/build/<id>/index.html
 - Self-check against the plan: every node with behaviour has a module, every wire of the graph has a
   `g.connect(…)` line (`grep -c "g.connect(" agents/compiles/<id>/app/src/graphs/<graph>.ts`), every
   `output.content` wire is in the page.
+- Every embedded attachment is in the build: the `ls … /assets/<nodeId>/` above lists its file name
+  for each node with `embed` attachments (no reference attachment is there), and each is listed
+  in its node's `g.add` meta.
 
 ### Step 12 — Done
 
@@ -401,6 +446,12 @@ project description and the graph.>
 |---|---|---|---|---|
 | osc | audio/oscillator | src/nodes/examples/synth/osc.ts | saw, +5 cents detune, freq from mtof | reused |
 
+## Attachments
+| node | attachment | role | how I read / used it |
+|---|---|---|---|
+| app | layout sketch | reference | title on top, big round button centred, status line below; dark page (from the sketch's notes) |
+| chime | chime | embed | public/assets/chime/7d2e3c5b90a1f4e6-chime.wav, played with `ctx.attachment('chime')` |
+
 ## Assumptions
 - cutoff slider: logarithmic 100–8000 Hz (action says "logarithmic"; range from action)
 - …
@@ -434,6 +485,7 @@ compile of `graphs/examples/hello-button.yml` to imitate.
  * action          Sawtooth oscillator, slightly detuned (+5 cents) for a fat analog feel
  *
  * Ports: in frequency (Hz), type, detune · out signal (AudioNode)   (custom ports too, marked "custom")
+ * Attachments: …  (only when it has any: name, role — e.g. "chime (embed, audio/wav)")
  * Assumptions: …  (only when you made any)
  */
 import { toNumber, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
@@ -496,6 +548,13 @@ Rules:
   page, never fail silently.
 - Implement the **action** faithfully, informed by the node type definition (function / approach /
   deliverables / preconditions). The action wins when they differ; note the conflict in plan.md.
+- **Embedded attachments**: `ctx.attachment('<name>')` returns the URL of the node's embedded file
+  (relative to the app, e.g. `assets/chime/7d2e3c5b90a1f4e6-chime.wav`) — `new Audio(url)`,
+  `img.src = url`, `video.src = url`, `await (await fetch(url)).text()`. It throws for a name the
+  node's meta does not list; `ctx.attachments` lists them all (`name`, `url`, `mime`, `role`). An
+  embed is the node's built-in content: a wired input (e.g. `source`) replaces it, as the node type
+  says. The URL is relative to the page: hand a Worker or an AudioWorklet the absolute
+  `new URL(ctx.attachment('<name>'), document.baseURI).href` (their base is the script's folder).
 - Keep modules self-contained and readable: they are the "node source code" the artist may open.
 
 Which nodes get a module:
@@ -544,6 +603,10 @@ export default function graph_examples_synth({ app }: GraphDeps): Graph {
 
 - Add nodes in YAML order; connect every edge exactly once (links are stored on both ends in the
   YAML — do not wire them twice).
+- **A node with `embed` attachments lists them in its meta** (in the node's order), with the URL of
+  the copy Step 7 made — relative, never starting with `/`:
+  `g.add('chime', node_chime, { type: 'media/audio', action: '…', attachments: [{ name: 'chime', url: 'assets/chime/7d2e3c5b90a1f4e6-chime.wav', mime: 'audio/wav', role: 'embed' }] })`.
+  Reference attachments are not listed (they are not in the app).
 - **Subgraphs are factories.** In `src/graphs/examples/lib/voice.ts` add
   `g.add('frequency_in', graphInput('frequency'))`, `g.add('signal_out', graphOutput('signal'))`, etc.
   The caller imports it (`import graph_examples_lib_voice from './lib/voice.ts'`) and adds one
@@ -688,7 +751,8 @@ report it (review) and implement the most sensible conversion the action allows.
   (data/fetch). Never embed secrets.
 - **Works from a sub-path.** Served at `/preview/<id>/` and `/preview/latest/`: keep every URL relative
   (`--base ./` does this for bundled files); import assets from `src/` (`import url from
-  './assets/x.png'`) or use `new URL('./assets/x.png', import.meta.url)`; never write `"/assets/…"`.
+  './assets/x.png'`) or use `new URL('./assets/x.png', import.meta.url)`; embedded attachments come
+  from `ctx.attachment(name)` (already relative); never write `"/assets/…"`.
 - **Own origin, shared by every build.** Previews run on their own origin — the vibegraph host on
   another port (e.g. `http://127.0.0.1:4748/` next to the editor's `:4747`) — so an app cannot reach
   the vibegraph API or the editor's storage. All builds of this project share that preview origin and

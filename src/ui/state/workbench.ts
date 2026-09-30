@@ -38,6 +38,35 @@ function run(fn: (api: DockviewApi) => void) {
   else queue.push(fn);
 }
 
+/** Listeners for "this editor tab was opened / re-opened from code" (see onEditorOpened). */
+const openedListeners = new Map<string, Set<() => void>>();
+
+/**
+ * Run `fn` every time the editor tab `panelId` is opened from code (`openGraph` / `openNodeType` /
+ * `openDocs`, also when it is already open and active — dockview then re-renders it and the focus
+ * inside falls to <body> without an activation event). Editors use it to take the keyboard focus.
+ * Returns the unsubscribe function.
+ */
+export function onEditorOpened(panelId: string, fn: () => void): () => void {
+  let set = openedListeners.get(panelId);
+  if (!set) openedListeners.set(panelId, (set = new Set()));
+  set.add(fn);
+  return () => {
+    set.delete(fn);
+    if (set.size === 0 && openedListeners.get(panelId) === set) openedListeners.delete(panelId);
+  };
+}
+
+function notifyOpened(panelId: string): void {
+  for (const fn of [...(openedListeners.get(panelId) ?? [])]) {
+    try {
+      fn();
+    } catch (e) {
+      console.error('vibegraph: editor open listener failed', e);
+    }
+  }
+}
+
 /** Called by the Workbench component when dockview is ready (api) and on unmount (null). */
 export function attachDockApi(api: DockviewApi | null): void {
   dock = api;
@@ -102,10 +131,14 @@ export const workbench: Workbench = {
     run((api) => {
       openEditorIn(api, 'graph', name, lastEditorGroupId);
       noteActivePanel(api.getPanel(editorId('graph', name)));
+      notifyOpened(editorId('graph', name));
     });
   },
   openNodeType(name) {
-    run((api) => openEditorIn(api, 'node', name, lastEditorGroupId));
+    run((api) => {
+      openEditorIn(api, 'node', name, lastEditorGroupId);
+      notifyOpened(editorId('node', name));
+    });
   },
   openDocs(page = 'index') {
     run((api) => {
@@ -114,6 +147,7 @@ export const workbench: Workbench = {
       openEditorIn(api, 'docs', page, lastEditorGroupId);
       // An open tab may show another page by now (links inside it): bring it back to `page`.
       if (open) emitUiEvent('openDocs', { panelId: id, page });
+      notifyOpened(id);
     });
   },
   showPanel(id) {

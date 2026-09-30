@@ -23,16 +23,17 @@ Stack: React 19 · MUI 9 · dockview-react 8 (docking) · @xyflow/react 12 (grap
 |---|---|
 | `main.tsx` | entry: CSS imports (dockview, xyflow), `bootstrap()`, render `<App/>` |
 | `bootstrap.ts` | startup side effects: built-in commands, global keybindings, store `init()`, unsaved-changes guard, `window.__vibegraph` debug handle |
-| `App.tsx` | shell: theme + global styles, MenuBar, loading/error banner, Workbench, StatusBar, overlays (dialogs, toasts, palette, shortcuts, tutorial) |
+| `App.tsx` | shell: theme + global styles, MenuBar, loading/error banner, Workbench, StatusBar, overlays (dialogs, toasts, palette, shortcuts, tutorial, `AttachmentsHost`: viewer, capture dialogs, upload card, sketch pad, file drop guard) |
 | `theme.ts` | MUI theme (VS Code Dark/Light Modern tokens in `theme.palette.vg`; status colours text-grade in both themes, `theme.test.ts`), `monoFont`, dockview theme + CSS variables |
 | `api/client.ts` · `api/ws.ts` | typed REST client for every endpoint of `src/shared/api.ts` (`api`, `createApiClient`, `ApiRequestError`) · `/ws` client with typed dispatch and exponential-backoff reconnect |
 | **`state/`** | |
 | `state/store.ts` | **the** zustand store (spec §7.2): docs, dirty tracking, undo/redo (incl. multi-graph steps), save/compile, server state, validation — see [Store](#the-store) |
 | `state/history.ts` · `state/equal.ts` | pure undo/redo + 500 ms coalescing (`recordEdit`, `undoStep`, `redoStep`) · `deepEqual` |
 | `state/customPorts.ts` | custom-port actions shared by the canvas and the Inspector: `addCustomPort` (mirrors a subgraph node's new port into the called graph, one `updateGraphs` step), `editCustomPort`, `cancelNewPort`, `portNameProblem`, `promotePortToType` / `promoteProblem`, `customFlagsKey` / `declaredOf` |
-| `state/workbench.ts` | `workbench.openGraph / openNodeType / openDocs / showPanel / revealNode / resetLayout / closeEditor` (queued until dockview is ready), `takePendingReveal` |
+| `state/workbench.ts` | `workbench.openGraph / openNodeType / openDocs / showPanel / revealNode / resetLayout / closeEditor` (queued until dockview is ready), `takePendingReveal`, `onEditorOpened(panelId, fn)` (an editor opened / re-opened from code — also when it already was the active tab, where dockview fires no activation) |
+| `state/attachments.ts` | *(M3)* the attachment actions every area calls: `assetUrl`, `uploadAsset`, `attachFiles`, `replaceAttachmentFile`, `createNodesForFiles`, `filesFromDataTransfer`, `dragHasFiles` — one gesture = one undo step; see [`attachments/README.md`](attachments/README.md) |
 | `state/ui.ts` | local UI state: `notify()`, `showDialog()`, toasts, bell history, hidden ("Later") dialogs + `unhideDialog`, `toastAvoid`, theme mode, overlays |
-| `state/events.ts` | typed event bus: `revealNode`, `docRenamed`, `docRemoved`, `saved`, `compileRequested`, `addNode` (+ `requestAddNode` / `takePendingAddNode` / `scheduleAddFallback`), `focusInspector`, `openDocs` |
+| `state/events.ts` | typed event bus: `revealNode`, `docRenamed`, `docRemoved`, `saved`, `compileRequested`, `addNode` (+ `requestAddNode` / `takePendingAddNode` / `scheduleAddFallback`), `focusInspector`, `openDocs`, *(M3)* `openAttachment` (the viewer), `openSketch` (the sketch pad) |
 | `state/selectors.ts` | derived data: busy, statuses, problems, counts, presence (+ label), dialogs split, preview URLs (`previewBaseOf`, `latestPreviewUrl`, `resolvePreviewBase`) |
 | `state/dnd.ts` | drag-and-drop MIME types: `NODE_TYPE_MIME`, `GRAPH_MIME`, `explorerMime(kind)` |
 | `state/names.ts` · `state/newName.ts` | case-insensitive name collisions (`caseCollision`, `nameTakenProblem`, `collisionMessage`) · `newNameProblem(kind, name)` against the store |
@@ -43,12 +44,12 @@ Stack: React 19 · MUI 9 · dockview-react 8 (docking) · @xyflow/react 12 (grap
 | `dialogs/` | `DialogHost.tsx` (server + local dialogs, one at a time), `MarkdownDialog.tsx` |
 | `notifications/` | `Toasts.tsx`, `NotificationBell.tsx`, `LevelIcon.tsx`, `toastPlacement.ts` (which corner: `toastCorner`), `toastAvoidDom.ts` (`toastAvoidProps`, `collectToastAvoidRects`) |
 | **`components/`** | `Markdown`, `Picker` (quick-pick list + `HighlightedText`), `ErrorBoundary`, `Logo`, `time.ts` (`timeAgo`), `NodeTypeIcon.tsx` (icons + colours of node types: `NodeTypeIcon`, `nodeTypeIcon`, `nodeTypeColor`, `categoryColor`, `readableTint`, `safeCssColor`, `CATEGORY_COLORS`), `cssColor.ts` (`resolveCssColor`, `CSS_NAMED_COLORS`, `hashedHueColor`), `CopyButton.tsx` (`CopyButton`, `copyText`, `shellQuote`), `AgentConnectCard.tsx` (how to start Claude Code; `variant='compact'`) |
-| **`editors/graph/`** | the `graph:<name>` editor: `GraphEditor`, `GraphCanvas` (xyflow controlled from the store), `Toolbar`, `SourceView`, `QuickAdd`, `ContextMenu`, `GhostWires`, `nodes/` (`VgNode`, `CommentNode`, `IoNode`, `PortEditor`, `hooks`), `edges/VgEdge`, pure modules (`convert`, `handles`, `actions`, `layout`, `bulkRewire`, `clipboard`, `keymap`, `quickAddModel`, `problems`, `selectionRemap`, `colors`, `graphStyles`) — see [`editors/graph/README.md`](editors/graph/README.md) |
+| **`editors/graph/`** | the `graph:<name>` editor: `GraphEditor`, `GraphCanvas` (xyflow controlled from the store), `Toolbar`, `SourceView`, `QuickAdd`, `ContextMenu`, `GhostWires`, `nodes/` (`VgNode`, `CommentNode`, `IoNode`, `PortEditor`, `Attachments` — badge, thumbnail, audio rows, sticky image — `hooks`), `edges/VgEdge`, pure modules (`convert`, `handles`, `actions`, `layout`, `bulkRewire`, `clipboard`, `useCanvasClipboard`, `keymap`, `quickAddModel`, `problems`, `selectionRemap`, `colors`, `graphStyles`, *(M3)* `attachmentsView`, `attachmentActions`, `audioPlayback`) — see [`editors/graph/README.md`](editors/graph/README.md) |
 | **`editors/nodetype/`** | the `node:<name>` editor: `NodeTypeEditor` (form + YAML tab), `fields.tsx` (colour / icon / category), `MarkdownField`, `NodePreview`, `PortsEditor`, `Usages`, `YamlTab` (shows the file's own text when it is broken), `history.ts` (per-type undo), `codemirror.ts` (`cmTheme`, `highlightStyle`, `toCmDiagnostics`), `model.ts`, `nodeIcons.tsx`, `useFocusOnActivate.ts` (shared with the Docs panel) |
 | **`panels/`** | one file per panel (`Explorer`, `Library`, `Inspector`, `Problems`, `AgentPanel`, `PreviewPanel`, `CompilesPanel`, `HistoryPanel`, `WelcomePanel`, `DocsPanel`) plus a folder of parts per panel: |
 | `panels/explorer/` | `tree.ts` (pure: `buildTree`, `flattenTree`, `treeNav`, `typeAhead`, `checkName`, `planMove`, `planFolderRename`), `actions.ts` (create / rename / duplicate / delete with Undo, usages, set main, `lockedReason`), `ExplorerSection`, `ExplorerRow`, `InlineNameInput`, `ContextMenu` (also used by the Library), `prefs.ts`, `clipboard.ts`, `testing.ts` (test seeding) |
 | `panels/library/` | `model.ts` (`libraryEntries`, `groupByCategory`, `searchLibrary` ranking), `addNode.ts` (`addNodeToGraph`, `targetGraph`), `recent.ts` (Recent, max 8), `dragImage.ts`, `LibraryRows.tsx`, `prefs.ts` |
-| `panels/inspector/` | `model.ts` (pure: `inspectorView`, `checkNodeId`, `portWires`, `alignPositions`, `subgraphMismatch`, …), `focus.ts` (focus requests, `graphCanvasOf`, `focusAfterDelete`), `Section`, `fields.tsx` (`CommitField` / `LiveField`), `NodeHeader`, `ActionEditor`, `PortsEditor` (+ wire chips, defined / custom groups, descriptions), `TypeSummary`, `FreeformFields`, `SubgraphFields`, `GraphPortField`, `AskAgent`, `NodeInspector`, `MultiInspector`, `GraphInspector`, `EmptyInspector`, `ink.ts`, `problems.ts`, `testUtils.tsx` |
+| `panels/inspector/` | `model.ts` (pure: `inspectorView`, `checkNodeId`, `portWires`, `alignPositions`, `subgraphMismatch`, …), `focus.ts` (focus requests, `graphCanvasOf`, `focusAfterDelete`), *(M3)* `AttachmentsSection` (+ `useAttachmentPaste`: Ctrl+V anywhere in the node view), `Section`, `fields.tsx` (`CommitField` / `LiveField`), `NodeHeader`, `ActionEditor`, `PortsEditor` (+ wire chips, defined / custom groups, descriptions), `TypeSummary`, `FreeformFields`, `SubgraphFields`, `GraphPortField`, `AskAgent`, `NodeInspector`, `MultiInspector`, `GraphInspector`, `EmptyInspector`, `ink.ts`, `problems.ts`, `testUtils.tsx` |
 | `panels/problems/` | `model.ts` (filter, group, locations, targets, fix message), `rows.tsx` |
 | `panels/agent/` | `timeline.ts` (`buildTimeline`, `quickPrompts`), `dialogHistory.ts` (answered dialogs for the timeline), `AgentInfo` (presence, statuses, open questions), `AgentTimeline`, `Composer` (draft, quick prompts, context chip) |
 | `panels/compiles/` | `model.ts` (`compilePreviewUrl`, `latestServedCompile`, durations, filters, `compileFolder`; seeded compiles and deleting: `isPreparingCompile`, `deleteBlockReason`, `oldCompilesToDelete`, `parseKeepCount`, `KEEP_SUCCEEDED_DEFAULT`), `deleteCompiles.ts` (Delete compile / Delete old compiles… with their confirmations; `DELETE /api/compiles/<id>` through `api.deleteCompile`), `focus.ts` (bring a compile into view), `CompileStateChip` (+ `useNow`) |
@@ -56,6 +57,8 @@ Stack: React 19 · MUI 9 · dockview-react 8 (docking) · @xyflow/react 12 (grap
 | `panels/welcome/` | `model.ts` (`listExamples`, thumbnails), `InlineEdit`, `visuals.tsx` |
 | `panels/docs/` | `content.ts` (bundled `docs/user/*.md`), `pages.ts` (order, titles, anchors, link routing), `search.ts`, `nodeReference.ts` / `NodeReference.tsx` (generated Node reference), `DocMarkdown.tsx`; `content.test.ts` guards the pages |
 | `panels/history/` | `format.ts` (day groups, commit subject/body) |
+| **`attachments/`** | *(M3, spec §12)* the node attachments UI: `AttachmentsHost` (mounted once), `Viewer` + `ImageStage` + `TextPreview`, `capture/` (Record audio, Take photo), `actions.ts` (commands, Clean up unused attachments), `fileDropGuard.ts`, `AttachmentThumb`, `waveform`, `uploads` + `UploadProgress`, `exclusiveMedia` (one sound at a time), `duration`, `pickFiles`, `model` — see [`attachments/README.md`](attachments/README.md) |
+| `attachments/sketch/` | the built-in sketch pad: `SketchPadHost` (lazy), `SketchPad` (one dialog, modal key scope), `SketchStage`, `tools`, pure `model` / `editorState` / `history` / `input` / `render`, `png.ts` (PNG + iTXt `vibegraph-sketch`), `file.ts`, `session.ts` — see [`attachments/sketch/README.md`](attachments/sketch/README.md) and [`PROCESS.md`](attachments/sketch/PROCESS.md) |
 | `tutorial/` | the interactive tour (spec §7.8) — see [`tutorial/README.md`](tutorial/README.md) |
 | `help/` | `shortcuts.ts` (pure model: registry commands + static canvas keys / mouse gestures, platform formatting, search) + `ShortcutsDialog.tsx` (searchable, grouped, `<kbd>`, ⌘ on macOS, "Full reference" → docs) |
 | `test/` | vitest setup, fixtures (`makeFakeApi`, `makeFakeWs`, data factories), `mock-server.mjs` + `screenshots.mjs` (older mock-server screenshots; the real-server tool is `scripts/screenshots.mjs`) |
@@ -75,6 +78,8 @@ known disk version), `dirty`, `conflict`, `onDisk`, `diagnostics`, `file?`, `rew
 | `onBeforeSave(fn)` / `flushPendingEdits()` | editors with buffered text apply it before `save()` / `compile()` (use `useBeforeSave`) |
 | `resolveConflict(kind, name, 'reload' \| 'keep')`, `refreshHistory()`, `dispose()` | conflicts, History, tests |
 | `createGraph` / `renameGraph` / `createNodeType` / `renameNodeType` | return `false` for invalid names and for names that differ only in letter case from an existing name, a folder or a pending delete (and for case-only renames) |
+| `assets` · `noteAssets(infos)` · `forgetAssets(files)` | *(M3)* the files in `assets/` keyed by project path, from `/api/all`, WS `state` and uploads (noted at once, before the server's push); `null` = unknown (older server: no `missing-attachment` / `unused-asset`). The object keeps its identity while the content is unchanged |
+| `beginAssetGesture()` → `end()` · `isPendingAsset(file)` | *(M3)* an upload-then-attach gesture (`attachFiles`, `replaceAttachmentFile`, `createNodesForFiles`): files that appear in `assets` while one runs are *pending* — never `unused-asset`, never offered for clean-up — until it ends (which re-validates). Not reset by `setState(initial, true)`: tests end their gestures |
 
 ## How data flows
 
@@ -95,7 +100,10 @@ known disk version), `dirty`, `conflict`, `onDisk`, `diagnostics`, `file?`, `rew
 * **Save / Compile flush first**: `save()` and `compile()` run every `onBeforeSave` flusher, so text
   still being typed (graph Source view, Inspector draft fields, Welcome name, node type colour, the
   canvas port editor) is what gets saved.
-* `validation` = `validateProject(in-memory docs)` + YAML diagnostics, debounced 100 ms.
+* `validation` = `validateProject(in-memory docs, { assets })` + YAML diagnostics, debounced 100 ms.
+  *(M3)* `unused-asset` is held back for pending files (above) and for files the **saved** version
+  (`base`) of an edited, on-disk graph still references — the rule of Clean up and the server, so the
+  Problems panel never calls a file unused that Undo can still bring back.
 * External edits (the agent editing YAML): clean docs reload silently; dirty docs get `conflict: true`
   and a toast with **Reload / Keep mine**. Saving (or compiling, which saves first) while a doc is in
   conflict asks **Overwrite / Cancel** first, so the agent's version is never replaced silently.
@@ -123,7 +131,7 @@ Panel tabs close via middle-click / right-click menu and reopen from **View**.
 
 Browser storage keys: `vibegraph.layout.v1`, `vibegraph.theme`, `vibegraph.tutorial.v1`,
 `vibegraph.explorer.v1`, `vibegraph.library.v1`, `vibegraph.library.recent.v1`,
-`vibegraph.inspector.sections`, `vibegraph.graph.minimap`, `vibegraph.graph.snap`,
+`vibegraph.inspector.sections`, `vibegraph.graph.minimap`, `vibegraph.graph.snap`, `vibegraph.graph.thumbnails`,
 `vibegraph.preview.device`, `vibegraph.agent.draft`, `vibegraph.problems.filters.v1`.
 
 ## Commands & shortcuts
@@ -141,8 +149,12 @@ same registry. `Ctrl` means Cmd on macOS.
 | Ctrl+` · Ctrl+Shift+M | Agent panel · Problems panel |
 | Ctrl+/ | Keyboard shortcuts (searchable list of every shortcut and mouse gesture) |
 | Esc | Stop the tutorial (`help.stopTutorial`, hidden; only while it runs and focus is not in a text field, dialog / menu / list or an editor) |
+| — | *(M3)* `attachments.attachFile` / `recordAudio` / `takePhoto` / `sketch` (palette and node menu; the one selected node), `attachments.cleanup` (File → Clean up unused attachments…), `graph.toggleThumbnails` (canvas toolbar) — no keys |
 
 While typing in a text field / CodeMirror only Ctrl+S, Ctrl+Shift+S, F5, Ctrl+Shift+P and F1 work.
+Inside a **modal key scope** (`MODAL_KEYSCOPE_PROPS` from `commands/keybindings.ts` — the sketch pad
+and its popups) no global command runs at all; the pad handles its own keys (`padKey`) and
+`preventDefault`s the global ones so the browser's F5 / Ctrl+S / Ctrl+P never fire either.
 Canvas keys (Delete, Ctrl+Z, Ctrl+C, Alt+arrows, Menu / Shift+F10 …) belong to the focused graph
 editor (`editors/graph/keymap.ts`), not the global listener. `docs/user/keyboard-and-mouse.md` must
 list every key of both (`panels/docs/content.test.ts`); keep the static lists in `help/shortcuts.ts`

@@ -20,7 +20,8 @@ made, and asks when it cannot decide.
 ## Projects
 
 A **project** is a folder with a `.vg` file in it. It holds your graphs (`graphs/`), the node types
-(`nodes/`), the agent's workspace (`agents/`) and its manual (`AGENTS.md`). The folder is a git
+(`nodes/`), the files attached to nodes (`assets/`), the agent's workspace (`agents/`) and its manual
+(`AGENTS.md`). The folder is a git
 repository: every save is a commit. One vibegraph server runs per project; open it in the browser at
 the address it prints.
 
@@ -46,10 +47,19 @@ A **node** is one box on the canvas. It has:
 | **label** | an optional display title (the id is used otherwise) |
 | **action** | what this node should do, in your words — the main thing you write |
 | **inputs**, **outputs** | its ports, with their wires |
+| **attachments** | optional files: a sketch, a screenshot, a sound, a picture ([below](#attachments)) |
 
 The **action** is shown on the node's body and edited in the Inspector (or double-click the text on
 the node). An empty action is allowed — the node then does what its type does by default, and the
 Problems panel gently reminds you (an *info* item).
+
+### Attachments
+
+A node can carry files. A **reference** shows the agent what you mean — a layout sketch on the App, a
+screenshot of a knob you like, a recorded example of a sound; it is never shipped. An **embed** is part
+of the app — the sample a `media/audio` node plays, the picture of `media/image`. Add them in the
+Inspector, by dropping files on a node, by pasting a screenshot, by recording audio, taking a photo or
+drawing in the built-in sketch pad. See [Attachments](attachments.md).
 
 ### Writing good actions
 
@@ -61,6 +71,8 @@ Problems panel gently reminds you (an *info* item).
   [subgraph](subgraphs.md).
 * The **App** node's action describes the whole app: its mood, layout, colours, fonts, whether it
   fills the screen.
+* A picture says more than a paragraph: **attach a sketch** of the layout to the App, and describe
+  what it shows.
 
 ## Node types
 
