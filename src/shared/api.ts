@@ -513,6 +513,31 @@ export const TERMINAL_TOKEN_META = 'halugraph-terminal-token';
 /** Header carrying the terminal token on REST terminal routes. */
 export const TERMINAL_TOKEN_HEADER = 'x-halugraph-terminal-token';
 
+// ---------------------------------------------------------------------------
+// MCP transport (M6, spec §6.5)
+// ---------------------------------------------------------------------------
+//
+// The project's relay (tools/cmd/halugraph-mcp.mjs, started by the agent CLI as `node tools/cmd/halugraph-mcp.mjs`)
+// opens `GET /mcp` with `Connection: Upgrade` + `Upgrade: halugraph-mcp` on the agent socket / named pipe (TCP
+// fallback with the §5.3 Host / Origin checks). The server answers `101 Switching Protocols`; from then on the
+// connection carries MCP's stdio framing — one JSON-RPC 2.0 message per line (UTF-8, `\n`), both directions —
+// and the server is the MCP server for that connection. The relay never interprets the protocol.
+
+/** Path of the MCP upgrade endpoint. */
+export const MCP_PATH = '/mcp';
+/** Value of the `Upgrade` header the relay sends. */
+export const MCP_UPGRADE_PROTOCOL = 'halugraph-mcp';
+/** Request header the relay sets to `1` (so the server can tell relay generations apart later). */
+export const MCP_RELAY_HEADER = 'x-halugraph-relay';
+/**
+ * Request header with the relay's view of its environment, as JSON (only these keys, all optional):
+ * `{ "autoBackgroundMs": "<CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS>", "toolTimeoutSec": "<HALUGRAPH_MCP_TOOL_TIMEOUT_SEC>" }`.
+ * The server uses it with the client's `clientInfo.name` to cap `wait_for_event` below the client's own limits.
+ */
+export const MCP_ENV_HEADER = 'x-halugraph-mcp-env';
+/** MCP protocol versions the server negotiates (newest first); anything else is answered with the first. */
+export const MCP_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
+
 export type WsMessage =
   | { type: 'state'; state: ServerState }
   | { type: 'files'; changes: FileChange[] }

@@ -437,6 +437,11 @@ export interface AgentPresence {
   waiting: boolean;
   name?: string;
   lastSeen?: string;
+  /**
+   * *(M6)* How the agent talks to halugraph: `cli` (tools/cmd/halugraph-client over HTTP) or `mcp` (the MCP
+   * relay tools/cmd/halugraph-mcp.mjs). Absent until the agent's first hello / wait.
+   */
+  transport?: 'cli' | 'mcp';
 }
 
 export type StatusState = 'idle' | 'busy' | 'done' | 'error';
