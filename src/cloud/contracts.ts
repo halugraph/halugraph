@@ -15,7 +15,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
 import type { ActivityResponse, GitErrorCode, GitOperation, GitPullResult, GitRemoteInfo } from '../shared/api';
 import type { AdminAuditResponse, AuditEntry, CloudLimits, CloudOperation, CloudRole, CloudWorkspace, GithubReposResponse } from '../shared/cloudApi';
-import type { HostedInfo } from '../shared/types';
+import type { CloudUsage, HostedInfo } from '../shared/types';
 
 /** Milliseconds since the epoch; injected everywhere. */
 export interface Clock {
@@ -428,6 +428,10 @@ export interface WorkspaceManager {
   noteUserActivity(userId: number): void;
   /** Counted per user for the "open UI" display and limits. */
   noteWebSocket(userId: number, delta: 1 | -1): void;
+  /** The last statfs measurement of the user's volume (polled every 60 s while running), or null (spec §13.5). */
+  usage(userId: number): CloudUsage | null;
+  /** Sparse images only: the host is below `store.hostMinFreeGb` → uploads, compiles and new projects get 507 for everyone. */
+  hostLowOnDisk(): boolean;
   stop(userId: number, reason: string): Promise<void>;
   /** Re-attach to running workspaces after a gateway restart (wsd status). */
   reconcile(): Promise<void>;
