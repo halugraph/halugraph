@@ -32,11 +32,11 @@ async function put(root: string, rel: string, content: string): Promise<void> {
  * names the raw `fs.watch` events of the project around it (RAW_EVENTS), so a flake shows whether the OS
  * delivered the event (then chokidar / the watcher dropped it) or not (then the OS was late).
  */
-async function waitFor(predicate: () => boolean, what: string, timeoutMs = process.platform === 'win32' ? 25_000 : 8000): Promise<void> {
+async function waitFor(predicate: () => boolean, what: string, timeoutMs = process.platform === 'win32' ? 25_000 : 8000, detail?: () => string): Promise<void> {
   const start = Date.now();
   const raw = (): string => JSON.stringify(RAW_EVENTS.filter(([t]) => t >= start - 500).slice(-20).map(([t, n]) => [t - start, n]));
   while (!predicate()) {
-    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what} — raw fs.watch events [ms since the wait began, file]: ${raw()}`);
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}${detail ? ` — ${detail()}` : ''} — raw fs.watch events [ms since the wait began, file]: ${raw()}`);
     await new Promise((r) => setTimeout(r, 20));
   }
   if (Date.now() - start > 2000) console.warn(`watcher.test: slow wait for ${what}: ${Date.now() - start} ms — raw fs.watch events: ${raw()}`);
@@ -66,7 +66,8 @@ async function harness(debounceMs = 60): Promise<Harness> {
   await put(root, 'agents/notes/x.md', 'x');
   const store = new ProjectStore(root);
   const batches: FileChange[][] = [];
-  const watcher = watchProject(root, store, (changes) => batches.push(changes), { debounceMs });
+  const errors: string[] = []; // (diagnostics only: named when a barrier times out)
+  const watcher = watchProject(root, store, (changes) => batches.push(changes), { debounceMs, onError: (err) => void errors.push(err.message) });
   watchers.push(watcher);
   await watcher.ready;
   const raw = fs.watch(root, { recursive: true }, (_event, file) => void RAW_EVENTS.push([Date.now(), String(file)]));
@@ -81,7 +82,9 @@ async function harness(debounceMs = 60): Promise<Harness> {
   const barrier = async () => {
     const name = `zz-sentinel-${++sentinelCounter}`;
     await put(root, `graphs/${name}.yml`, `description: ${name}\n`);
-    await waitFor(() => has({ kind: 'graph', name, event: 'add' }), `sentinel ${name}`);
+    // a timeout names what the watcher did report for it (dropped, or seen as another event?) and its errors
+    const seen = () => `the watcher reported ${JSON.stringify(all().filter((c) => c.name === name))} for it; watcher errors: ${JSON.stringify(errors.slice(-5))}`;
+    await waitFor(() => has({ kind: 'graph', name, event: 'add' }), `sentinel ${name}`, undefined, seen);
   };
   return { root, store, batches, all, has, barrier, watcher };
 }

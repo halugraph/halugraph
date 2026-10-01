@@ -190,9 +190,18 @@ class DocTest(unittest.TestCase):
 
     def test_every_tool_has_a_doc(self):
         for name in os.listdir(os.path.join(TOOLS_DIR, 'cmd')):
-            tool = name[:-len('.cmd')] if name.endswith('.cmd') else name  # <name>.cmd = its cmd.exe launcher
+            if name.endswith('.cmd'):  # <name>.cmd = the cmd.exe launcher of tools/cmd/<name>
+                tool = name[:-len('.cmd')]
+                self.assertTrue(os.path.isfile(os.path.join(TOOLS_DIR, 'cmd', tool)), name)
+            else:  # tools/cmd/<name>[.ext] ↔ tools/doc/<name>.md (halugraph-mcp.mjs ↔ halugraph-mcp.md, tools/README.md)
+                tool = os.path.splitext(name)[0]
             self.assertTrue(os.path.isfile(os.path.join(TOOLS_DIR, 'doc', tool + '.md')), name)
-            self.assertTrue(os.path.isfile(os.path.join(TOOLS_DIR, 'cmd', tool)), name)
+
+    def test_every_doc_has_a_tool(self):
+        cmds = os.listdir(os.path.join(TOOLS_DIR, 'cmd'))
+        for doc in os.listdir(os.path.join(TOOLS_DIR, 'doc')):
+            name = doc[:-len('.md')]
+            self.assertTrue(any(c == name or os.path.splitext(c)[0] == name for c in cmds), doc)
 
     def test_tools_readme_explains_the_windows_launchers(self):
         with open(TOOLS_README, encoding='utf-8') as f:

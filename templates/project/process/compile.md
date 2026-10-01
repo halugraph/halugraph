@@ -18,6 +18,11 @@ The generated app is **TypeScript** (strict), built by Vite. Every command below
 **project root** in a POSIX shell (bash/zsh; on Windows, Git Bash — Claude Code's Bash tool, not its
 PowerShell tool — provides `mkdir`, `cp`, `diff`, `tee`, `tail`, `grep` and `ls`).
 
+**With halugraph's MCP tools** (AGENTS.md §13), a single `tools/cmd/halugraph-client <command>` step is
+its tool — `compile start <id>` → `compile_start {"id": "<id>"}`, `error … --compile <id>` →
+`report_error {…, "compile_id": "<id>"}`, `graph <graph> --resolved --compile <id>` → `get_graph`
+(table: `tools/doc/halugraph-mcp.md`). Commands that pipe the client into `node` stay as written.
+
 ---
 
 ## 1. Folder conventions
@@ -103,7 +108,8 @@ validator `diagnostics` and — under `subgraphs` — every transitive subgraph,
   pictures; `duration` in seconds of sounds and videos). `file` is project-relative
   (`assets/<hash>-<name>`); in the snapshot it is `agents/compiles/<id>/input/<file>`.
   - **`reference`** — guidance, part of the node's action; never shipped. **Open every image, sketch
-    (`*.sketch.png`) and PDF with your Read tool** (path `agents/compiles/<id>/input/<file>`) and treat
+    (`*.sketch.png`) and PDF with your Read tool** (path `agents/compiles/<id>/input/<file>`; with the MCP
+    tools, `get_attachment {"file": "<file>", "compile_id": "<id>"}` shows you a picture directly) and treat
     what you see as part of the action: layout, proportions, colours, labels, mood. A reference on
     the `output` node is the design of the whole page. An SVG reaches you as XML text — read the
     shapes, text and colours from it. You cannot hear audio or watch video: use the `description`

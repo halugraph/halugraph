@@ -8,13 +8,14 @@
  *  - `broadcast(msg)` sends `files` / `notification` / `saved` / `compile` messages immediately.
  *  - Heartbeat: every 30 s each client is pinged; one that did not answer the previous ping is dropped.
  *  - Upgrades are checked like HTTP requests (Host / Origin, see security.ts); other paths → 404, except
- *    `/ws/terminal/*`, which terminal/routes.ts answers (M5, spec §11).
+ *    `/ws/terminal/*`, which terminal/routes.ts answers (M5, spec §11), and *(M6)* `/mcp` (`MCP_PATH`),
+ *    which the MCP endpoint answers (mcp/endpoint.ts, spec §6.5).
  *  - Messages from clients are ignored.
  */
 import type http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { WsMessage } from '../shared/api';
+import { MCP_PATH, type WsMessage } from '../shared/api';
 import type { ServerState } from '../shared/types';
 import { checkUpgrade, type SecurityOptions } from './security';
 
@@ -73,6 +74,7 @@ export function attachWebSocket(server: http.Server, opts: WsHubOptions): WsHub 
   const onUpgrade = (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     const pathname = (req.url ?? '').split('?')[0];
     if (pathname.startsWith('/ws/terminal/')) return; // terminal sessions: answered by terminal/routes.ts (spec §11)
+    if (pathname === MCP_PATH) return; // the MCP endpoint: answered by mcp/endpoint.ts (spec §6.5)
     if (pathname !== WS_PATH) return reject(socket, 404, 'Not Found');
     if (closed) return reject(socket, 503, 'Service Unavailable');
     const rejection = checkUpgrade(req, security);

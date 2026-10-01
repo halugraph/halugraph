@@ -22,3 +22,14 @@ approval_policy = "on-request"
 
 [sandbox_workspace_write]
 network_access = false
+
+# halugraph's MCP server (.mcp.json is the same for Claude Code): the agent reaches halugraph through MCP tools
+# instead of the client (AGENTS.md §13). Codex starts it in the folder you started codex in, so start codex in
+# this project folder. It runs outside Codex's sandbox and talks only to halugraph on this computer.
+[mcp_servers.halugraph]
+command = "node"
+args = ["tools/cmd/halugraph-mcp.mjs"]
+startup_timeout_sec = 20
+tool_timeout_sec = 600                            # Codex's 300 s default would cut halugraph's 540 s wait_for_event
+default_tools_approval_mode = "approve"           # no approval question for each call (the tools only talk to halugraph)
+env = { HALUGRAPH_MCP_TOOL_TIMEOUT_SEC = "600" }  # tells halugraph the limit above, so a wait ends before it

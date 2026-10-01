@@ -10,9 +10,17 @@ Read [`README.md`](README.md) (running, the `hlg` fixture, how to write tests) a
 2. **Real pieces only.** Real server process from source, the real UI build from `global-setup.ts`, the
    project's real python client. Do not mock the API in e2e tests (that is what `src/ui` unit tests do).
 3. **The agent is scripted through the client.** Anything an agent does goes through `hlg.client([...])`;
-   UI behaviour is asserted in the page. `hlg.api` is only for setup that is not under test.
+   UI behaviour is asserted in the page. `hlg.api` is only for setup that is not under test. *(M6)* An agent
+   connected via MCP is the fake MCP agent (`startMcpAgent` from `fake-agents/mcp-agent-driver.ts`: the
+   official MCP client through the project's own relay, as Claude Code / Codex start it) — never a
+   hand-rolled MCP client in a spec, never a real agent. It records itself and its relay in the run's
+   leftover ledger (`HALUGRAPH_E2E_LEDGER` by default); give it the test's title as `label`, so a leak names
+   the test, and stop it (`stop()`) before the test ends.
 4. **Stable selectors.** `data-tour` hooks and accessible roles / text; no MUI / dockview class names.
-5. **No sleeps.** Web-first assertions (`toBeVisible`, `toHaveText`) and `expect.poll`.
+5. **No sleeps.** Web-first assertions (`toBeVisible`, `toHaveText`) and `expect.poll`. *(M6)* Polling
+   can miss what stands only a moment (a tutorial done text: 0.9 s) on a loaded machine — record it in
+   the page (`recordTexts`, `transient.ts`); a timing promise ("debounced") is checked against the
+   page's own timeline, never a fixed count that holds only on an idle machine (README › Writing tests).
 6. **Keep the fixture contract.** `project.ts` parses `halugraph: listening on <url>` — if the CLI output
    changes, change both (and spec §5.1) together. Changes to the fixture's API go into the README table.
    Harness logic lives in `project.ts` (no Playwright import) and is tested by
@@ -31,7 +39,9 @@ Read [`README.md`](README.md) (running, the `hlg` fixture, how to write tests) a
    that start servers use the same preload through `spawnNodeWatched` (`src/server/testSpawn.ts`).
    The leftover guard (`global-setup.ts` → `assertNoLeftovers`) fails the run when anything of a test's
    world outlives it (terminal children too) — never weaken it to get green; find what leaked (README
-   › "The leftover guard").
+   › "The leftover guard"). *(M6)* A process whose command line names no world (the MCP relay:
+   `node tools/cmd/halugraph-mcp.mjs`) is recorded by pid (`recordProcess`), or Windows never sees it.
+   Restart a server with `hlg.restart()`, never with a hand-built `launchServer` environment.
 10. **Private output folder when others run e2e too.** Playwright empties its output folder at the start
     of a run; runs sharing `test-results/` delete each other's traces mid-run. Pass
     `--output <private dir>` or set `PW_OUTPUT_DIR=<private dir>` (see README "Running").

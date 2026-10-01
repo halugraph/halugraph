@@ -2,6 +2,240 @@
 
 ## Unreleased
 
+### M6 — MCP transport
+
+Claude Code and Codex can now talk to halugraph through **MCP tools** instead of running the command-line
+client in their shell: every new project starts halugraph's MCP server for them (`.mcp.json`,
+`.codex/config.toml`), and the agent waits for compiles, asks the artist questions, reports problems and
+*looks at* reference pictures with tool calls. The client stays the reference and the fallback. The design
+came from experiments with the real Claude Code (2.1.286 Linux, 2.1.76 Windows) and Codex (0.159.3, both
+OSes) against mock models; three builders, three adversarial reviewers, two final fixes (the supersede rule,
+the relay's watchdog) and a whole-suite Windows / load verification built and checked it, test-first, on
+Linux and **real Windows 11**. Spec §6.5 describes it as implemented; §1, §2, §5.2–§5.4, §6.1–§6.4, §7, §9,
+§10, §11 and §12 carry *(M6)* notes. Test status at the end of M6 (fresh runs after the two final fixes, one
+suite after the other, same machine as M4 / M5; the opt-in real-CLI rows are from the docs check and the
+documentation steward, the same day):
+
+| | Linux | Windows |
+|---|---|---|
+| typecheck (repo + templates) | clean | clean |
+| vitest (node + ui) | 8175 passed, 43 skipped (259 files + 1 skipped) | 8166 passed, 51 skipped (259 files + 1 skipped) |
+| python client tests | 335 run, 15 skipped (Windows-only) | 335 run, 22 skipped (POSIX-only) |
+| build | ok — server bundle 2087 KB with no MCP package; 7 of 7 PTY packages (3.6 MB) | not run (the Linux-built bundle runs there, §11.5) |
+| Playwright (38 spec files) | 256 passed (6 workers, the config's default, 4.8 min) | 254 passed, 2 skipped (the Linux-only sound-server check; the POSIX-only SIGTERM case of `mcp-fake-agent.spec.ts`, whose counterpart is the end-of-stdin case; `--workers=2`, 16.2 min) |
+| opt-in real CLIs, no model (`templates/mcp-template.test.ts`) | 33 passed (Claude Code 2.1.286, Codex 0.159.3) | 32 passed, 1 skipped (the POSIX-only executable bit; Claude Code 2.1.76, Codex 0.159.3) |
+
+Linux was green on the first run (vitest run again after the two test-only changes below: the same
+counts). The first full Windows vitest run had two failures, while nothing else ran on the machine. One was
+a race in a new relay test — the busy runner saw the stand-in agent CLI's exit only after the relay's
+watchdog had already ended the relay, which closes the test's end of the relay's stdin; the test checked
+that end after the exit, so it failed although the relay did the right thing (reproduced on both OSes by
+delaying that check; the test now proves the cause from the relay's log). The other was the intermittent
+Windows failure of `src/server/watcher.test.ts` (a barrier's sentinel `add` not reported within 25 s
+although `fs.watch` saw the file — the steward's first run also timed out in that file; unchanged since
+M4; green alone and in the re-run); not reproduced, so its timeout now names what the watcher reported for
+the sentinel and the watcher's errors (Known gaps). The Windows counts above are the clean re-run. The Windows vitest suite has three more
+skips than before M6's final fixes: POSIX-only relay tests (a huge unread line, unread log lines, a stdin
+socket reset), each with its Windows counterpart. Every skip names its platform reason and has a
+counterpart on the other platform. No process was left behind (`ps`; `Win32_Process`, relays included;
+the e2e leftover guard).
+
+**New dependency (and why)**
+- `@modelcontextprotocol/client` 2.2.0 (exact, a **devDependency**; +3 packages: client, core, zod): the
+  official MCP client is the conformance driver of the tests — its zod schemas check every message, and
+  results are validated against each tool's `outputSchema`. It is never imported by product code: the
+  server's MCP core is hand-rolled (a few hundred lines; the SDK would have added 3–26 runtime packages and
+  460–770 KB to the bundle, and v2 was two months old) and the relay has no dependencies, so the shipped
+  bundle gained no package.
+
+**Server: the MCP endpoint and core (`src/server/mcp/`)**
+- `GET /mcp` with `Upgrade: halugraph-mcp` → `101`, then MCP's stdio framing (one JSON-RPC message per
+  line), on the agent socket / named pipe and on TCP — never on the preview origin. Only agents connect:
+  the §5.3 Host / Origin check plus a refusal of any `Origin` or `Sec-Fetch-*` header (403); 405 / 400 /
+  503 refusals; a plain `GET /mcp` gets an explanatory **426**. Bounded: 64 connections, an `initialize`
+  deadline of 60 s, 11 MB lines, batches of 256, 256 requests in flight, 1024 subscriptions, 64 MB of
+  unsent output.
+- A hand-rolled core: JSON-RPC 2.0 with batches and every error code, protocol versions `2025-11-25` down to
+  `2024-11-05` (never a 2026-era one; `server/discover` → -32601 so such a client falls back), progress
+  (only increasing, only with a token, only while open), cancellation, a closed connection = cancel of
+  everything, resources with subscriptions and change notifications, the prompts `compile` and `review`,
+  logging.
+- **25 tools**, 1:1 with the client's commands (`snake_case`, the options as arguments) plus
+  `get_attachment` — PNG / JPEG / GIF / WebP attachments up to 4 MB as MCP **image content**, so the agent
+  sees a reference sketch directly. Each tool calls the function its HTTP route calls (`createAgentOps` in
+  `http.ts`). Every result carries `structuredContent` plus its JSON text (Claude Code shows the model only
+  the former); refusals are `isError` results `{error, hint, status}`; `set_status` refuses the key
+  `compile`.
+- **Waits below each CLI's limit**: `wait_for_event` and the waiting dialog tools (`ask_user`,
+  `show_dialog`, `dialog_wait`) block at most 540 s for Claude Code with auto-background off, 100 s
+  otherwise, `min(540, tool_timeout_sec − 60)` for Codex (else 240 s), 50 s for other clients — from
+  `clientInfo.name` and the relay's `x-halugraph-mcp-env` header; progress every 15 s keeps Claude Code's
+  idle timer alive. A dialog call cut short returns `pending` and the answer arrives as an `answer` event.
+  A connection blocks in one call at a time: a new waiting call **supersedes** the call still blocked on its
+  connection (Codex gives up on calls without cancelling them), which answers its time-is-up result.
+- **Instructions in the agent's own terms**: events read over MCP name tool calls (`compile_start
+  {"id":"…"}`), never `tools/cmd/halugraph-client`; the compile text and `hello` say how process/*.md maps
+  onto the tools. The client's texts are unchanged byte for byte.
+- **Presence**: `AgentPresence.transport` (`cli` / `mcp`, from the last hello / wait). An MCP agent stays
+  connected while its pipe is open and **disconnects at once** when it quits (no 90 s of "ready" for an
+  agent that is gone); a `claude mcp list` health check never shows an agent; an agent that resumes
+  without `hello` is named after its client ("Claude Code", "Codex"). The server log says "Agent connected:
+  Claude Code (MCP)".
+- Shutdown answers blocked MCP waits with the `shutdown` event, lets in-flight answers out (≤ 1 s) and
+  closes the pipes inside the 3 s budget.
+
+**The relay and the project template (`templates/project`)**
+- `tools/cmd/halugraph-mcp.mjs`, a dependency-free Node module (Node ≥ 18) started by the CLI as `node
+  tools/cmd/halugraph-mcp.mjs` — no shell, no `.cmd`, the same on Linux, macOS and Windows. It finds its
+  project from its own location, trusts `util/instance.json` like the client, prefers the agent socket /
+  named pipe, and copies bytes both ways without interpreting them. While halugraph is not running it
+  answers the MCP handshake itself (so `claude mcp list` says *Connected* and the agent learns to ask the
+  user to start halugraph), looks for halugraph in the background, and when it appears replays the session
+  and sends `list_changed`, so the tools show up by themselves. Calls in flight when halugraph stops fail
+  with -32000 “halugraph is not running for this project — ask the user to start it”. It ends with its
+  agent CLI (also when that dies with the pipe still held open) and never piles anything up: back-pressure
+  both ways, capped lines, queue, subscriptions and logs, a stall timeout each way and a 1 GiB ceiling.
+- `.mcp.json`; `.claude/settings.json` enables that server, allows `mcp__halugraph` and turns Claude Code's
+  auto-background of long MCP calls off; `.codex/config.toml` gets `[mcp_servers.halugraph]` with
+  `tool_timeout_sec = 600` (Codex's default is 300 s, not the 60 s assumed in M5), auto-approval and the env
+  table that tells the relay that limit. All of it takes effect once the folder is trusted.
+- AGENTS.md §13 *MCP tools* (the loop over MCP, never two waits, what to do with "moved to the
+  background"), still under the 19000-byte budget; the new reference `tools/doc/halugraph-mcp.md`;
+  `process/compile.md` maps the commands onto the tools and uses `get_attachment` for reference pictures.
+
+**UI**
+- The Agent panel and Welcome say **Connected via MCP** / **Connected via the command-line client** (with
+  a plain-words tooltip); the status bar shows a tiny **MCP** tag and the sentence in its tooltip; the menu
+  bar's agent chip says it in its tooltip ("Claude Code is connected via MCP. It is waiting for work.").
+  Nothing shows while no agent is connected or for an older server.
+
+**Notable fixes** (found while building, reviewing and load-testing; each test-first and mutation-checked)
+- Two ways to **lose an agent event** over MCP — a cancel arriving while the result was on its way out, and
+  a socket destroyed just before the result was written — found by seeded race tests: a result that cannot
+  be delivered now puts its event back at the front of the queue (or turns a dialog answer into an `answer`
+  event).
+- A **dialog answer could arrive twice** (`ask_user` pending → the answer event taken → a cancelled
+  `dialog_wait` read queued it again): an answer is queued only when every live waiter it reached failed.
+- Error hints told MCP agents to run `tools/cmd/halugraph-client wait` (real Claude Code showed it to the
+  model, which would start a second wait loop over HTTP): hints over MCP name the tools.
+- A FIFO or a link to `/dev/zero` as `util/instance.json` **hung the relay** for good (no answer, no exit on
+  end of stdin, SIGINT or SIGTERM; 1.5 GB in 5 s) — and the python client the same way (5 GB in 5 s): both
+  read only a regular file of at most 1 MiB now.
+- **Reconnect storm**: against a halugraph that accepted and dropped each connection the relay reconnected
+  every 250 ms (24–30 connections in 6 s, each with three `list_changed`); the backoff now resets only after
+  a connection that lasted 5 s (5 connections in 6 s). A line from halugraph that is not JSON is dropped
+  instead of reaching the client's stdout.
+- **Codex's abandoned calls took the next event**: Codex drops a call at its `tool_timeout_sec` without a
+  cancel, and that call stayed the oldest waiter on the open pipe — the next event or dialog answer went
+  into a response nobody read, even after the agent called `wait_for_event` again (reproduced by the docs
+  check through the seeded relay, Linux and Windows). Now every `wait_for_event` and every waiting
+  `ask_user` / `show_dialog` / `dialog_wait` supersedes the call still blocked on its connection, whatever
+  its tool: the old call is withdrawn like a cancel (a held event back to the front of the queue, a held
+  answer becomes the `answer` event, once) and answers `timeout` / `pending` / the dialog still `open`; the
+  new call gets what comes next. Other connections and HTTP long-polls are untouched. 16 new tests (the
+  Codex scenario in-process and through the real relay, the dialog and cross-tool variants, a seeded race);
+  `bridge.noEvent()` is the superseded wait's answer.
+- **The relay defends itself.** Once, two relays orphaned under `/init` were seen growing (one at 13.8 GB,
+  99 % CPU) during a review run. The old relay reproduces every symptom with a `util/instance.json` linked
+  to `/dev/zero` (the bug fixed above; a probe of that review wrote one the same minute) — very likely the
+  cause, not proven for those two processes. A watchdog cannot help there (a blocked event loop runs no
+  timer), so the fix has three layers: the one file the relay reads is read with a fixed size (a source
+  guard forbids whole-file reads); a watchdog every 2 s ends the relay when the agent CLI that started it is
+  gone although stdin never ended (POSIX: a new parent; Windows: that pid no longer runs), when stdout takes
+  nothing for 2 minutes, or above 1 GiB, and drops a halugraph that takes nothing for 2 minutes; every
+  buffer is bounded (back-pressure both ways, 64 MB unsent, 64 MB lines from halugraph, 16 MB client lines
+  → -32600 “Message too large”, a 16 MB queue while connecting, 1024 remembered subscriptions, 1 MB of
+  unread log). Offline, a burst of calls costs one connection attempt, not one each; stdout EPIPE and stdin
+  errors end it cleanly. `HALUGRAPH_MCP_TEST_LIMITS` can only lower the limits, so the tests run in seconds.
+- **UI**: the Compile button could go back to “Queued…” while the agent was already compiling — on a busy
+  machine the answer to the compile request arrived after the live update; the live state now wins.
+- A launcher test **started the real Claude Code** (twice; it stopped at its trust question): its shell
+  used the user's `HOME`, whose `~/.bashrc` put the real `claude` before the fakes. Test shells now get an
+  empty temp `HOME`, and the test asks the shell where it finds the CLI before launching.
+
+**Tests and harness**
+- `src/server/mcp`: unit tests of every module, an in-memory session with seeded races ("answered or
+  queued, exactly once"; superseded calls), the real server driven by the official client over the agent
+  socket / named pipe (`integration.test.ts`), and the same behind the seeded relay started exactly as the
+  CLIs start it (`relay.test.ts`: Codex dropping calls without a cancel; every relay exits by itself and is
+  gone from `ps` / `Win32_Process`).
+- `templates/mcp-relay.test.ts` (the relay against a fake halugraph: byte-exact piping, offline start,
+  replay, trust rules, junk lines, the storm, exits, and its defences — a parent killed hard while another
+  process holds its pipes, clients and a halugraph that stop reading, every limit, no spinning) and `templates/mcp-template.test.ts` (the config
+  files against spec §6.5). Opt-in, with a scratch home and no model: real `claude mcp list`
+  (`HALUGRAPH_TEST_CLAUDE`) and `codex mcp get` / `codex debug prompt-input` (`HALUGRAPH_TEST_CODEX`);
+  `HALUGRAPH_TEST_RELAY_NODE` runs the relay suites on Node 18 (green on Linux).
+- e2e: `mcp-compile-loop.spec.ts` — the compile loop over MCP with a scripted fake agent on the official
+  client (`e2e/fake-agents/mcp-agent.mjs`, through the project's relay): *connected via MCP*, F5, a
+  reference picture as image content, a question answered in the UI, a problem in Problems, the Preview, a
+  server restart mid-wait, and the presence drop when the agent quits (0.1 s on Linux, 0.4–0.9 s on
+  Windows; an MCP e2e test now takes ~5 s on Linux and 8–16 s on Windows instead of ~100 s). `mcp-fake-agent.spec.ts` tests the fake
+  agent itself. The leftover guard records the agent's and the relay's pids, so Windows sees a leaked relay.
+- `hlg.restart()` restarts a test's server on the same project, world, environment and port; a failed UI
+  build in the global setup leaves no temp folders.
+- **Load-robust e2e**: five full Linux runs under a CPU burner (load 25–40) found a flake in each of the
+  first three; short-lived texts are now recorded in the page (`e2e/transient.ts`), debounce and
+  undo-burst checks follow the page's own timeline, the terminal paste test waits for the pasted line, and
+  a new e2e test pins the late compile answer by holding the real response.
+
+**Documentation**
+- Spec §6.5 rewritten as implemented (the relay, the endpoint and its guards, the protocol details, the
+  tools, the caps, events in the MCP dialect, presence, the template, the tests); the `/mcp` row in §5.4,
+  the upgrade guards in §5.3, presence and dialogs in §6.3 / §6.4, the UI in §7, the MCP tests in §9 /
+  §9.1, Windows in §10. `docs/architecture.md` has an MCP layer with its flows; the shared types' JSDoc
+  states the presence and header rules. `src/server/mcp/README.md` is the server-side reference.
+- User guide: the agent page (a new *Connected via MCP* section), getting started, terminal and agents (the
+  trust question that switches it on, Claude Code's own MCP question), troubleshooting (a new *MCP* part:
+  not connected via MCP, "moved to the background", Codex's time-out), the FAQ (*What is MCP?*), the
+  editor page, the glossary and the project tree explain the MCP connection and the "via MCP" line;
+  `src/ui/panels/docs/mcp.test.ts` reads the quoted words and numbers from the product.
+- Docs check (adversarial, against a live server driven through the seeded relay by the official client on
+  Linux and real Windows, the relay also on Node 18.20.8, plus `claude mcp list` / `codex mcp list` in
+  scratch homes): fixed the agent reference's Codex time-out row (it blamed an unloaded config and promised
+  the event stays queued — which led to the supersede fix above), the error-code and `get_attachment` details of §6.5, the claims
+  that every compile uses Python and that an MCP agent resumes by itself after halugraph restarts, and the
+  `Esc` promise (verified for Claude Code only).
+
+**Known gaps carried into M7+**
+- No run with a real model yet (M8): whether Claude Code and Codex keep the `wait_for_event` loop over MCP
+  and follow AGENTS.md §13's "moved to the background" rule is unverified.
+- Claude Code 2.1.76 (the Windows test machine's version) passes no `.claude/settings.json` environment to
+  the relay in `claude mcp list`, so it would get the 100 s cap; whether an interactive 2.1.76 session does,
+  and which Claude Code version first backgrounds MCP calls, are unknown (the cap could key on
+  `clientInfo.version`).
+- Inherent: a result the server already wrote is dropped by a client that cancels at that moment (the
+  HTTP long-poll has the same window); the caps keep Codex, which never cancels, out of it.
+- …but only while `.codex/config.toml`'s two numbers match. With `tool_timeout_sec` below the cap derived
+  from `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC`, Codex gives up on a wait halugraph still holds. Its next call
+  supersedes that one, but an event or answer that arrives between Codex giving up and that next call
+  still goes into the abandoned call and is lost (halugraph cannot see a time-out the client keeps to
+  itself): only equal numbers (600 / 600, as seeded) prevent it, and the agent's reference and the user
+  guide say so. Also inherent: when a held event, a newer event and a superseding call land in one
+  synchronous run, the two events are handed out in swapped order (each once).
+- Projects made before M6 are not upgraded: starting halugraph adds no files, so they keep the client;
+  `halugraph init` on one restores `.mcp.json`, the relay and its doc, but not the `.claude/settings.json` /
+  `.codex/config.toml` entries or AGENTS.md §13 (existing files are never changed). An upgrade path is open.
+- The relay's watchdog cannot run while its event loop is stuck in a system call (a file system hanging
+  on a network drive; a worker thread could watch it for ≈ 13 MB more per relay). On Windows Node writes
+  stdio pipes synchronously: a client that is alive but never reads holds the relay in that write (no
+  growth, no CPU) until it reads or its end of the pipe closes — for good if the CLI died while another
+  process keeps that end open. A dead parent's pid reused on Windows within the 2 s look goes unnoticed (end
+  of stdin still ends the relay). A CLI that started the relay through a launcher that exits at once would
+  see it end within 2 s (Claude Code and Codex start it directly).
+- The relay's fast path forwards a line whose start and closing `}` look right but whose middle is junk
+  (only a server writing garbage inside one message could do that). The relay and the client read
+  `util/instance.json` synchronously (a hung network file system would block them).
+- Node 18 was run on Linux only; macOS not at all.
+- Windows, not M6's code: in the final verification's first full vitest run, `src/server/watcher.test.ts`
+  saw no `add` for a new graph file within 25 s although `fs.watch` reported the file at once — so the
+  watcher either dropped the event or reported it as something else (the steward's first run had a 25 s
+  timeout in the same file). Not reproduced alone or in re-runs; the barrier's timeout now names what the
+  watcher reported and its errors, so the next occurrence says which.
+- The `/mcp` refusals (like `/ws` and the terminal routes) end the socket and destroy it at once; every
+  refusal body arrived in the tests (Windows pipe included), but waiting for `finish` would be sturdier.
+- Terminal: an Enter typed within milliseconds of the context menu's Paste reaches the shell before the
+  pasted text (the clipboard read is asynchronous).
+
 ### Project renamed to halugraph
 
 The product is now called **halugraph** (short form **hlg**). This is a clean break: there is no

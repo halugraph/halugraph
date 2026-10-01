@@ -5,12 +5,12 @@
 > version and wins where the code comments are silent. If you must deviate, update this file in the same change.
 >
 > This revision records milestones **M1** (headless core + UI foundation), **M2** (web UI, TypeScript
-> app template, separate preview origin), **M3** (node attachments, §12), **M4** (Windows support, §10)
-> and **M5** (integrated terminal & agent launcher, §11) as implemented. Behaviour added on top of the
-> original contract is written into the section it belongs to (details marked *(M1)* … *(M5)*); the
-> complete list of diagnostic codes is in [Appendix A](#appendix-a--diagnostic-codes).
-> §6.5 (MCP, M6) is in progress and §13 (cloud mode, M7) is still **planned**. Some tables are **parsed by tests**
-> (§3.4, §4, §4.3, §6.1, §6.2 — see §9.1): keep their shape.
+> app template, separate preview origin), **M3** (node attachments, §12), **M4** (Windows support, §10),
+> **M5** (integrated terminal & agent launcher, §11) and **M6** (the MCP transport, §6.5) as implemented.
+> Behaviour added on top of the original contract is written into the section it belongs to (details marked
+> *(M1)* … *(M6)*); the complete list of diagnostic codes is in [Appendix A](#appendix-a--diagnostic-codes).
+> §13 (cloud mode, M7) is still **planned**. Some tables and texts are **parsed by tests** (§3.4, §4, §4.3,
+> §6.1, §6.2, §6.5 — see §9.1): keep their shape.
 
 ## 1. Vision
 
@@ -27,6 +27,9 @@ Actors:
 * **Agent** — Claude Code started by the user in the project folder with “read AGENTS.md and strictly follow it”.
   It talks to the server exclusively through `tools/cmd/halugraph-client` (python ≥ 3.8) and edits files.
   *(M5)* It can also be Codex, and the UI's launcher can start either in a terminal tab of the app (§11).
+  *(M6)* Both can instead use halugraph's **MCP tools** — the same protocol, served through the project's
+  relay `tools/cmd/halugraph-mcp.mjs`, which the agent CLI starts from `.mcp.json` / `.codex/config.toml`
+  (§6.5); the client stays the fallback.
 
 Glossary: *graph* (a YAML file in `graphs/`), *node type* (a YAML file in `nodes/`), *node* (an instance of a
 type inside a graph), *port* (named input/output on a node), *wire/link* (connection between ports),
@@ -44,8 +47,10 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
   AGENTS.md                   # agent operating manual (the agent MUST follow it)
   CLAUDE.md                   # "@AGENTS.md" — so Claude Code loads the manual automatically
   README.md                   # what this project is, how to run halugraph + the agent
-  .claude/settings.json       # pre-approved permissions for the agent (client tool, npm, vite…)
-  .codex/config.toml          # (M5) Codex: workspace-write sandbox, on-request approvals, network off (§11.7)
+  .mcp.json                   # (M6) Claude Code: halugraph's MCP server = node tools/cmd/halugraph-mcp.mjs (§6.5)
+  .claude/settings.json       # pre-approved permissions for the agent (client tool, npm, vite…; (M6) the MCP server)
+  .codex/config.toml          # (M5) Codex: workspace-write sandbox, on-request approvals, network off (§11.7);
+                              #   (M6) [mcp_servers.halugraph] (§6.5)
   .codex/rules/halugraph.rules  # (M5) Codex: run tools/cmd/halugraph-client outside its sandbox (§11.7)
   graphs/                     # user graphs (*.yml), nested folders allowed
     main.yml                  # starter graph (Output node + a comment)
@@ -72,7 +77,9 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
     README.md                 # convention: tools/doc/<name>.md documents tools/cmd/<name>
     cmd/halugraph-client      # python ≥ 3.8, stdlib only, executable; its first lines are its own sh launcher
     cmd/halugraph-client.cmd  # (M4) the same client for cmd.exe / PowerShell (CRLF, §10)
+    cmd/halugraph-mcp.mjs     # (M6) the MCP relay (Node ≥ 18, no dependencies), started by the agent CLI (§6.5)
     doc/halugraph-client.md
+    doc/halugraph-mcp.md      # (M6) the agent's reference of the MCP tools
   util/
     README.md                 # runtime files: halugraph.sock (not on Windows), instance.json (git-ignored)
 ```
@@ -84,14 +91,15 @@ the policy says so, an initial commit `halugraph: initialize project`.
 
 Templates live in this repo under `templates/project/`. Path segments starting with `_` map to a leading
 dot (`_hlg` → `.hlg`, `_gitignore` → `.gitignore`, *(M4)* `_gitattributes` → `.gitattributes`, `_claude/` →
-`.claude/`, *(M5)* `_codex/` → `.codex/`; a segment that is exactly `_` is not mapped). Text files (`.md .yml .yaml .json _hlg _gitignore`,
-extension compared case-insensitively) get placeholder substitution: `{{PROJECT_NAME}}`,
-`{{PROJECT_DESCRIPTION}}`, `{{HALUGRAPH_VERSION}}`, `{{CREATED}}` (ISO date); values are inserted literally
-and unknown placeholders are left alone. Other files (`.js .css .html …`, `_gitattributes`) are copied
-verbatim. `tools/cmd/*` files (`halugraph-client` and *(M4)* `halugraph-client.cmd`, which keeps its CRLF
-line endings) are copied verbatim and chmod 755 (skipped on Windows, which has no permission bits); other
-files keep their mode. *(M4)* init commits `tools/cmd/*` as mode 100755 even where git does not trust the
-file system's executable bit (`core.fileMode=false`, the Windows default; `git update-index --chmod=+x`),
+`.claude/`, *(M5)* `_codex/` → `.codex/`, *(M6)* `_mcp.json` → `.mcp.json`; a segment that is exactly `_` is
+not mapped). Text files (`.md .yml .yaml .json _hlg _gitignore`, extension compared case-insensitively) get
+placeholder substitution: `{{PROJECT_NAME}}`, `{{PROJECT_DESCRIPTION}}`, `{{HALUGRAPH_VERSION}}`,
+`{{CREATED}}` (ISO date); values are inserted literally and unknown placeholders are left alone. Other files
+(`.js .mjs .css .html …`, `_gitattributes`) are copied verbatim. `tools/cmd/*` files (`halugraph-client`,
+*(M4)* `halugraph-client.cmd`, which keeps its CRLF line endings, and *(M6)* the MCP relay
+`halugraph-mcp.mjs`) are copied verbatim and chmod 755 (skipped on Windows, which has no permission bits);
+other files keep their mode. *(M4)* init commits `tools/cmd/*` as mode 100755 even where git does not trust
+the file system's executable bit (`core.fileMode=false`, the Windows default; `git update-index --chmod=+x`),
 so a project created on Windows has an executable client when cloned on Linux / macOS.
 
 * Files are created exclusively (concurrent inits are safe; an existing file is *skipped*). When a file
@@ -112,7 +120,9 @@ so a project created on Windows has an executable client when cloned on Linux / 
   `tools\cmd\halugraph-client.cmd *`, `.\tools\cmd\halugraph-client.cmd *`). PowerShell rules cover the
   client only; everything else is a Bash rule (the procedures run in the Bash tool, §10).
   *(M3)* It allows `Read(assets/**)` and denies `Edit` / `Write` on `assets/**` (attachments are added
-  through halugraph only, §12).
+  through halugraph only, §12). *(M6)* It also enables the project's MCP server (`"enabledMcpjsonServers":
+  ["halugraph"]`), allows its tools (`mcp__halugraph`) and sets `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` to
+  `"0"` (§6.5).
 * *(M3)* Binary template files (the example's PNG and WAV in `assets/`) are copied verbatim — placeholder
   substitution applies to the text extensions only.
 
@@ -708,7 +718,9 @@ when `--open` applies, opens the browser at the running instance).
 * Shutdown (SIGINT/SIGTERM/`POST /api/shutdown`): deliver `shutdown` events to blocked waiters, close the
   watcher, WebSocket and HTTP servers (API, unix socket and preview listener; busy connections forced after
   1.5 s), *(M5)* end every terminal's process tree (≤ ~2.2 s, in parallel; on Windows the orphan sweep is
-  awaited until 2.8 s after it began; §11.2), remove instance.json and socket
+  awaited until 2.8 s after it began; §11.2), *(M6)* end the MCP sessions (blocked `wait_for_event` calls
+  get the `shutdown` event like HTTP waiters; requests in flight get ≤ 1 s to answer, then each socket is
+  ended once flushed, destroyed after 1 s more; no new `/mcp` upgrades — §6.5), remove instance.json and socket
   (only while instance.json is still ours: same pid and url) and the registry entry. Must complete within
   3 s, and nothing may keep the process alive afterwards.
 
@@ -717,7 +729,9 @@ when `--open` applies, opens the browser at the running instance).
 The same Express app is served over TCP (browser, tests) **and** the agent socket — the unix socket
 (python client on Linux / macOS) or *(M4)* the Windows named pipe (Node-based consumers; the python client
 uses TCP on Windows, §6.1). A WebSocket server is attached to the TCP server at `/ws`; *(M5)* the
-terminal WebSocket `/ws/terminal/<id>` is attached to the TCP server only (§11.3).
+terminal WebSocket `/ws/terminal/<id>` is attached to the TCP server only (§11.3). *(M6)* The MCP endpoint
+— an HTTP upgrade at `/mcp` — is attached to the TCP server **and** the agent socket / pipe, never to the
+preview listener (§6.5).
 
 **Preview origin** *(M2)*. Generated apps (and every npm package they bundle) must not be able to call the
 API, so builds are served by a **third listener** of the same process (`src/server/preview.ts`) on the
@@ -756,6 +770,15 @@ other's localStorage); different projects run on different ports.
 * WebSocket upgrades get the same Host / Origin checks (403) and exist only at `/ws` and *(M5)*
   `/ws/terminal/<id>` (else 404). Requests and upgrades from the preview origin fail the Origin check
   (another port) → 403.
+* *(M6)* **The MCP upgrade** (`GET /mcp`, `Connection: Upgrade`, `Upgrade: halugraph-mcp`, §6.5) is for
+  agents only. It passes the same Host / Origin check (`checkUpgrade`, 403) and, on top, refuses **any**
+  request carrying an `Origin` header — even the UI's own — or any `Sec-Fetch-Site / Mode / Dest / User`
+  header (403), on TCP and on the agent socket alike (a browser cannot send a custom `Upgrade` anyway).
+  Not `GET` → 405, another `Upgrade` protocol → 400, shutting down or more than 64 connections → 503, each
+  refusal `{error, hint}` JSON with `Connection: close`. On the agent socket `/mcp` is the only upgrade
+  (anything else → 404); the preview listener has none (its 404 page). A connection that sends no
+  `initialize` within 60 s is closed; a line over 11 MB is refused (§6.5). A plain request to `/mcp`
+  without the upgrade gets 426 (§5.4).
 * *(M5)* **Terminals** (§11.4) are code execution by design and get more on top: on only for a loopback
   bind (or with `--allow-remote-terminal`), TCP only (404 on the agent socket / pipe), a per-start secret
   token (a `<meta name="halugraph-terminal-token">` in every UI page served over TCP, `Cache-Control:
@@ -840,8 +863,9 @@ contract left open are given here.
 | `DELETE /api/terminals/<id>` | UI | *(M5)* kill the session's whole process tree, then `{deleted: id}`; its WebSockets close with 1000; unknown → 404. Broadcasts `state` |
 | `GET /api/agents/available[?refresh=1]` | UI | *(M5, §11.6)* `{agents: AgentCliInfo[]}` — `claude` / `codex` on the server's PATH with version, `outdated`, `hint`; cached ~10 s (`refresh` = `1`, `true` or empty looks again); `Cache-Control: no-store`. TCP + token only: works while terminals are unavailable |
 | `POST /api/agents/launch` | UI | *(M5)* `{agent, cols, rows}` (`cols` and `rows` 1…1000 like a session, else 400) → `{terminal}`: an agent session typing `<cli> "Read AGENTS.md and strictly follow it."` into the default shell; CLI missing / outdated (re-checked without the cache) → 409 with the install / update command as hint; then the session's 409 / 503 |
+| `GET /mcp` (`Connection: Upgrade`, `Upgrade: halugraph-mcp`) | agent (the relay) | *(M6, §6.5)* the MCP endpoint on TCP and the agent socket / pipe, never the preview origin: `101 Switching Protocols` (`Upgrade: halugraph-mcp`), then MCP's stdio framing — one JSON-RPC message per line — both ways. Refusals (§5.3): 403 (Host / Origin, or any `Origin` / `Sec-Fetch-*` header), 405 (not GET), 400 (another protocol), 503 (shutting down, more than 64 connections), each `{error, hint}`. Without the upgrade (any method, after the §5.3 checks) → **426** Upgrade Required with `Upgrade: halugraph-mcp` and `{error, hint}` naming the relay |
 | `GET /preview/<id>/…` | browser | *preview origin* (§5.3): static files of `agents/compiles/build/<id>/`; `index.html` for directories; `/preview/<id>` redirects to the slash form; dotfiles hidden; `Cache-Control: no-cache`; traversal-safe; an HTML 404 page for an invalid id or a missing build / file. `latest` serves `build/<id>/` of the compile that succeeded **last** (by `finishedAt`, ties → the later id) directly, so it never 404s while `build/latest/` is being replaced; the `build/latest/` folder only when no such record or folder exists. *API origin*: `GET`/`HEAD /preview*` → 302 to the same path and query on the preview origin, keeping the host name the browser used (a UI opened as `localhost` or by a LAN address is not sent to 127.0.0.1); other methods → JSON 404 |
-| `GET /` and other non-API paths | browser | the UI (`dist/ui`, SPA fallback to index.html for one-segment paths **without** a file extension — a missing `/assets/x.js` stays 404; a deeper extensionless path such as `/a/b` → 302 `/` keeping the query, because the UI loads its assets relative to the page; `/api`, `/preview`, `/ws` never fall back). If no UI build is found, a small HTML page (status 200) saying “UI not built — run npm run build”, at any such path. *(M5)* Over TCP the page (`/`, `/index.html`, the fallback, the “UI not built” page) carries the terminal token as `<meta name="halugraph-terminal-token">` and `Cache-Control: no-cache, no-store` (§11.4); over the agent socket / pipe it never does |
+| `GET /` and other non-API paths | browser | the UI (`dist/ui`, SPA fallback to index.html for one-segment paths **without** a file extension — a missing `/assets/x.js` stays 404; a deeper extensionless path such as `/a/b` → 302 `/` keeping the query, because the UI loads its assets relative to the page; `/api`, `/preview`, `/ws` never fall back; *(M6)* `/mcp` answers 426, above). If no UI build is found, a small HTML page (status 200) saying “UI not built — run npm run build”, at any such path. *(M5)* Over TCP the page (`/`, `/index.html`, the fallback, the “UI not built” page) carries the terminal token as `<meta name="halugraph-terminal-token">` and `Cache-Control: no-cache, no-store` (§11.4); over the agent socket / pipe it never does |
 
 `PUT /api/graph` / `PUT /api/node` take `{graph}` / `{nodeType}` (an object, coerced and written
 canonically) or `{text}` (raw YAML written verbatim; text wins when both are sent). Raw text is rejected
@@ -1186,6 +1210,13 @@ it (each poll ≤ 300 s), so it uses `wait --timeout 280` (also on `ask` / `dial
 and keeps polling a running `wait` — the seeded AGENTS.md §12. Another tool should pass a `--timeout` a
 little below its own command limit. `hello --name` is what tells the server which agent is speaking (§6.2).
 
+*(M6)* The table is unchanged. The same commands are also offered as **MCP tools** (§6.5: `snake_case`, the
+options as arguments, plus `get_attachment`); the client stays the reference, the fallback when the tools
+are missing, and the tool of the shell pipelines in `process/`. `util/instance.json` is read only when it is
+a **regular file of at most 1 MiB** — a FIFO or a link to an endless device such as `/dev/zero` blocked the
+client forever (and grew it by gigabytes); anything else counts as no instance.json (exit 3). The MCP relay
+applies the same rule.
+
 ### 6.2 Events delivered by `wait`
 
 `wait` blocks until an event is queued, then returns (and removes) the oldest one. Events are delivered
@@ -1225,6 +1256,13 @@ for its agent, plus “Other tools: wait --timeout a little below your tool's ow
 `timeout` event's text follows the same name (an unknown agent: wait again “the same way as before”).
 The seeded AGENTS.md has Claude Code say `hello --name "Claude Code"` and Codex `hello --name Codex`.
 
+*(M6)* Over MCP the same events are read with `wait_for_event` / `list_events` (§6.5): the same fields, but
+`instructions` written in the **MCP dialect** — tool calls with their JSON arguments instead of
+`tools/cmd/halugraph-client …`, the compile text opening with the note that maps process/*.md onto the
+tools. The texts above are unchanged byte for byte. Delivery stays exactly once across both transports: an
+event that resolved into an MCP call cancelled or closed at that moment goes back to the front of the queue,
+and an HTTP long-poll and an MCP wait may wait at the same time (served FIFO).
+
 *(M2 addendum)* `compile` event fields: `compileId`, `graph`, `paths`, `diagnostics` (may include a
 `seed-copy-failed` warning), `previous?` (§5.6: the same graph first, finished last), `seededFrom?`
 (present when `paths.app` already holds a copy of that compile's app; always equal to `previous`) and
@@ -1251,6 +1289,12 @@ that dialog (POST wait or GET ?wait) it receives it; otherwise an `answer` event
 open until answered or cancelled. Cancelling (`DELETE`) releases blocked requests, queues nothing and is
 a no-op on closed dialogs. The last 200 closed dialogs stay readable via `GET /api/dialogs/:id`.
 
+*(M6)* Over MCP (`ask_user`, `show_dialog`, `dialog_wait`, §6.5) a blocking dialog call is capped below the
+client's own tool limit; cut short it returns `pending` / the dialog still `open`, and the answer arrives as
+an `answer` event. An answer handed to waiters that could not deliver it (an MCP call cancelled or closed on
+its way out) becomes an `answer` event **exactly once**: only when every live waiter it reached failed. A
+read of a dialog that was answered earlier (its `answer` event already queued or taken) is no delivery.
+
 ### 6.4 Presence
 
 `connected` = an agent request within the last 90 s **or** a wait in progress. `waiting` = at least one
@@ -1265,151 +1309,474 @@ re-evaluated every 10 s and on every agent request; changes broadcast (a request
 their position; `state` defaults to `busy`, `progress` clamped to 0..1); the newest 50 notifications and
 500 log entries are kept. Nothing of the bridge (queue, dialogs, statuses, log) survives a server restart.
 
-### 6.5 MCP transport *(M6 — in progress)*
+*(M6)* `AgentPresence.transport` says how the agent talks to halugraph: `cli` (the client over HTTP) or
+`mcp` (§6.5). Every `hello` and `wait` sets it — the last one wins; other requests never change it — and a
+change is broadcast like the other presence fields. Over MCP, tool calls are the agent requests (once
+greeted; `initialize`, lists and reads are not), and an MCP pipe whose agent greeted keeps the agent
+connected while it is open. A pipe that closes is no activity; when the **last** greeted pipe closes while
+the transport is still `mcp`, the agent is disconnected **at once** (until its next request), not after the
+90 s window — after a CLI `hello` / `wait` the 90 s rule applies.
+
+### 6.5 MCP transport *(M6 — implemented)*
 
 The agent protocol is also offered over the **Model Context Protocol**, as a second adapter over the same
-AgentBridge, store and compile manager. The HTTP API and the python CLI client stay as they are; they remain
-the reference and the fallback. The design below comes from experiments with real Claude Code (2.1.286
-Linux, 2.1.76 Windows) and Codex (0.159.3 Linux and Windows) against a mock model.
+AgentBridge, store, compile manager and agent operations (`createAgentOps` in `http.ts`: hello, the compile
+lifecycle with its status and notifications, resolved graphs, agent diagnostics) that the HTTP routes call —
+one implementation, two transports. The HTTP API and the python CLI client stay as they are; they remain the
+reference and the fallback. The design comes from experiments with real Claude Code (2.1.286 Linux, 2.1.76
+Windows) and Codex (0.159.3 Linux and Windows) against a mock model; no run with a real model yet (M8). The
+server side is described in full in `src/server/mcp/README.md`; the agent's reference is the seeded
+`tools/doc/halugraph-mcp.md`.
 
-**Transport.**
+```
+Claude Code / Codex ──stdio──▶ node tools/cmd/halugraph-mcp.mjs   (the project's relay: a byte pipe)
+                                  │ GET /mcp  Connection: Upgrade, Upgrade: halugraph-mcp
+                                  ▼ (agent socket / named pipe, else TCP to this machine)
+                 endpoint.ts ─101─▶ session.ts ─ framing.ts ─ protocol.ts ─ tools / resources / prompts
+                                                                             │
+                                          AgentBridge · ProjectStore · CompileManager · AgentOps
+```
 
-* **The relay** is `tools/cmd/halugraph-mcp.mjs`, a dependency-free Node ES module of about 150 lines,
-  seeded into every project. The agent CLI starts it as `node tools/cmd/halugraph-mcp.mjs`, with a relative
-  path. Neither Claude Code nor Codex sets a project-folder variable when it reads its config, and both start
-  the server in the folder the agent was started in (the launcher, §11, starts it at the project root). This
-  works without a shell on Linux, macOS and Windows; there is no `.cmd` wrapper.
-* The relay finds its project from its **own location** (`tools/cmd/../..` must contain `.hlg`), not from
-  the working folder. It trusts `util/instance.json` only when it names this project, exactly as the client
-  does (§6.1).
-* It connects to `GET /mcp` with `Upgrade: halugraph-mcp` (constants in `src/shared/api.ts`): first the agent
-  socket or named pipe, then the instance's `url` when that host is local. After `101` it copies bytes both
-  ways. The connection carries MCP's stdio framing: one JSON-RPC message per line.
+**Transport — the relay.**
+
+* **The relay** is `tools/cmd/halugraph-mcp.mjs`, a dependency-free Node ES module (Node ≥ 18; its suites also
+  pass on Node 18.20.8, on Linux), seeded into every project — about 930 lines with comments (the design
+  estimated ~150; the client's trust rules, byte-exact piping, back-pressure in both directions, the
+  watchdog and limits and the offline handshake are the rest). The agent CLI starts it as `node
+  tools/cmd/halugraph-mcp.mjs`, with a relative path: neither Claude Code nor Codex sets a project-folder
+  variable when it reads its config, and both start the server in the folder the agent was started in (the
+  launcher, §11, starts it at the project root). This works without a shell on Linux, macOS and Windows;
+  there is no `.cmd` wrapper (§10).
+* It finds its project from its **own location** (`tools/cmd/../..` must contain `.hlg` — first for the path
+  the CLI started, so a link stays a link, then for its real file), not from the working folder. It trusts
+  `util/instance.json` exactly as the client does (§6.1): only a **regular file of at most 1 MiB** whose
+  `root` names this project (the same spelling — ignoring letter case on Windows —, else the same real path
+  or file id) and whose halugraph process still runs; TCP only to an address of this machine (no DNS query
+  for any other name). A FIFO or a link to `/dev/zero` would block the relay's event loop for good — it
+  could then neither answer nor exit, and no watchdog could run —, so the file is opened without blocking,
+  checked on the open handle and read into a buffer of its size + 1: the read always ends (a source guard in
+  the relay tests forbids whole-file reads there).
+* It connects to `GET /mcp` with `Connection: Upgrade`, `Upgrade: halugraph-mcp`, `x-halugraph-relay: 1`
+  (its generation), `x-halugraph-mcp-env` (below; always sent, `{}` when neither variable is set, each value
+  cut to 64 characters and escaped to printable ASCII) and `x-halugraph-client: agent` — first on the agent
+  socket (POSIX: instance.json's `socket`, then `util/halugraph.sock`; Windows: the named pipe from
+  instance.json), then to the instance's `url` when that host is local. One 5 s timeout covers connect and
+  `101`; after a timeout or any HTTP answer it does not try TCP as well (only connection errors such as
+  `ENOENT` / `ECONNREFUSED` fall through). After `101` it copies bytes both ways, unchanged (never
+  re-encoded). The connection carries MCP's stdio framing: one JSON-RPC message per line. The wire constants
+  are those of `src/shared/api.ts` (`MCP_PATH`, `MCP_UPGRADE_PROTOCOL`, `MCP_RELAY_HEADER`, `MCP_ENV_HEADER`,
+  `MCP_PROTOCOL_VERSIONS`); the relay cannot import them, so a template test checks the copies are equal.
 * It never interprets the protocol. It only:
-  * answers the handshake itself while halugraph is not running (`initialize` with tools / resources /
-    prompts `listChanged`, instructions saying halugraph is not running, empty lists, -32601 for unknown
-    methods);
-  * after halugraph (re)appears, replays the handshake and the resource subscriptions with private ids and
-    sends `notifications/tools/list_changed` and its prompts / resources twins;
-  * fails requests in flight on a dropped connection with error -32000 ("halugraph is not running for this
-    project — ask the user to start it");
-  * exits on end of stdin, SIGINT or SIGTERM.
+  * tracks the ids of requests in flight (a cancelled one is dropped) and the handshake, log level and
+    resource subscriptions, for a replay;
+  * drops a line from halugraph that is not JSON (one stray byte on stdout breaks the client's framing; a
+    stray prefix even costs it the next message), logged once per connection;
+  * answers the handshake itself while halugraph is not running: `initialize` (the client's version when it
+    is listed, else `2025-11-25`; the same capabilities; `serverInfo {name: "halugraph", version:
+    "relay-1"}`; instructions saying halugraph is not running and to ask the user to start it, until then
+    AGENTS.md §9), empty `tools/list` / `prompts/list` / `resources/list` / `resources/templates/list`, `{}`
+    for `ping`, `logging/setLevel` and `resources/subscribe` / `unsubscribe`; halugraph's own methods
+    (`tools/*`, `resources/*`, `prompts/*`, `completion/*`) get -32000 (below, with `data.reason`), anything
+    else -32601 (also `server/discover`);
+  * looks for halugraph in the background (250 ms doubling to 5 s, re-reading instance.json). The delay
+    starts over only after a connection that lasted 5 s; after a short-lived one, client calls also wait out
+    the delay — a halugraph that accepts and drops each connection gets 5 connections in 6 s, not a storm;
+  * after halugraph (re)appears, replays `initialize`, `notifications/initialized`, the log level and the
+    subscriptions with private ids (`halugraph-relay:<n>`), swallows their answers and sends
+    `notifications/tools/list_changed` and its prompts / resources twins;
+  * fails halugraph's own requests in flight on a dropped connection with error -32000 ("halugraph is not
+    running for this project — ask the user to start it") plus `data.reason`; requests it can answer itself
+    (the handshake, the lists, subscribe, set-level) get its own answer instead — a drop during the
+    handshake would otherwise make Claude Code mark the server failed for the whole session;
+  * reports a refused upgrade (any status but `101` and `503`, or a `101` for another protocol) as -32000
+    “halugraph refused the MCP connection (HTTP N) — it may be older than this project's MCP relay. Use
+    tools/cmd/halugraph-client instead (AGENTS.md).”; a `503` counts as “not running” and is retried;
+  * exits on end of stdin, SIGINT or SIGTERM — also SIGHUP, Windows Ctrl+Break (SIGBREAK), a stdin error
+    and a closed stdout (EPIPE) — and when its watchdog finds the agent CLI gone (below), leaving no
+    connection open.
 
-  The relay is frozen in each project, while the server's MCP implementation can move on.
-* **The endpoint** is served on the agent socket / pipe and on TCP. TCP gets the §5.3 Host and Origin checks;
-  browsers cannot send a custom `Upgrade`. It is never served on the preview origin.
+  stdout carries JSON-RPC only; log lines go to stderr (`HALUGRAPH_MCP_DEBUG=1`: one per message, the first
+  `started for <root>`). The relay is frozen in each project while the server's MCP implementation moves
+  on: the server keeps negotiating every version of `MCP_PROTOCOL_VERSIONS` and uses `503` only for “retry
+  later” (shutting down, too many connections).
+* **It never piles anything up, and ends with its agent.** It runs for hours in every project and is never
+  updated there, so nothing in it may grow without bound, whatever the client or halugraph do (`LIMITS` in
+  the relay; `HALUGRAPH_MCP_TEST_LIMITS`, for halugraph's own tests, can only lower them):
+  * **back-pressure both ways**: while stdout is full it reads nothing more from halugraph (and, offline,
+    from stdin, whose answers it writes itself); while halugraph does not drain, it reads nothing more from
+    stdin. Every pause has its release;
+  * **a watchdog** looks every 2 s (an unref'd timer: it never keeps the relay alive by itself). The agent
+    CLI that started the relay is gone although stdin never ended (another process still holds the pipe;
+    POSIX: the relay got a new parent; Windows, where `process.ppid` keeps a dead parent's pid: that pid no
+    longer runs) → exit 0. stdout took nothing for 2 minutes → exit 1. The process uses more than 1 GiB →
+    exit 1. halugraph took nothing for 2 minutes (and it is not just waiting for a full stdout) → the
+    connection is dropped like a crash and halugraph looked for again;
+  * **bounded buffers**: more than 64 MB unsent → exit 1 (toward the client) or the connection dropped
+    (toward halugraph — the server's own limit for a client that does not read); a line from halugraph over
+    64 MB → the connection dropped, and nothing after it on that connection is forwarded; a client line over
+    16 MB is never held or forwarded: its request gets -32600 “Message too large: N bytes (the limit is …
+    bytes). …”, with the id found at the start or the end of the line (halugraph itself takes 11 MB, below);
+    client lines waiting for a connection attempt: 16 MB, then stdin is paused; subscriptions remembered
+    for the replay: 1024 (the server's limit); unread log lines on stderr: 1 MB, then they are dropped;
+  * offline, a burst of client messages costs one connection attempt, not one each (each attempt makes
+    synchronous file-system calls).
+
+  A dropped connection fails the calls in flight with -32000 and the reason in `data.reason`, as a crash
+  does; each limit hit is said on stderr. The one runaway relay seen during M6 (13.8 GB, 99 % CPU, orphaned)
+  matches the `/dev/zero` instance.json above, which a watchdog could not have stopped: a blocked event loop
+  runs no timer. **Not covered**: a relay whose event loop is stuck in a system call (a file system hanging
+  on a network drive; a worker thread could watch it for ≈ 13 MB more per relay). On Windows Node writes
+  stdio pipes synchronously, so a client that is alive but never reads holds the relay in that write — no
+  growth, no CPU — until it reads or its end of the pipe closes (EPIPE then ends the relay); if the CLI died
+  while another process keeps that end open, the relay waits there for good. A dead parent's pid reused on
+  Windows within the 2 s look goes unnoticed (end of stdin still ends the relay). An agent CLI that started
+  the relay through a launcher that exits at once would see it end within 2 s (Claude Code and Codex start
+  it directly).
+
+**Transport — the endpoint** (`src/server/mcp/endpoint.ts`).
+
+* `GET /mcp` with `Connection: Upgrade` + `Upgrade: halugraph-mcp` → `101 Switching Protocols` (`Upgrade:
+  halugraph-mcp`); the socket then belongs to a session (bytes that came with the request are read first).
+  Served on the agent socket / named pipe and on the main TCP listener — **never** on the preview listener
+  (an upgrade there is a plain request: its 404 page). On the agent socket every other upgrade path → 404;
+  on TCP `/ws` and `/ws/terminal/*` keep their own handlers.
+* **Only agents connect, never browsers.** Every upgrade passes `checkUpgrade` (§5.3: on TCP the Host must
+  name this machine, an Origin must be the UI's own → else 403); on top of that **any** `Origin` header —
+  even the UI's own — or any `Sec-Fetch-Site / Mode / Dest / User` header → 403, on TCP and on the agent
+  socket (a page cannot send `Upgrade: halugraph-mcp` anyway: belt and braces). Not `GET` → 405, another
+  `Upgrade` protocol → 400, shutting down → 503. Every refusal is `{error, hint}` JSON with `Connection:
+  close`. A plain request to `/mcp` without the upgrade (any method) gets **426 Upgrade Required** with
+  `Upgrade: halugraph-mcp` and a hint naming the relay, instead of the UI page.
+* **Bounded.** At most 64 connections at once (one per running agent CLI plus short health checks; more →
+  503, which the relay retries quietly); a connection that sends no `initialize` within 60 s is closed
+  (`ping` does not extend it; the relay sends `initialize` right after the `101`); a slow-loris upgrade is
+  ended by Node's `headersTimeout` (60 s; measured closed after ≈ 90 s); a session whose client stops
+  reading is dropped once 64 MB of output are pending. Tests tune these through `StartOptions.mcp`
+  (`progressIntervalMs`, `maxLineBytes`, `maxSessions`, `initTimeoutMs`).
+* **Shutdown** (`mcp.close()` right after `bridge.shutdown()`, §5.2): no new upgrades; each session lets
+  requests in flight answer — blocked waits already got the `shutdown` event — for at most 1 s, then ends its
+  socket once the output is flushed (destroyed after 1 s more): well inside the 3 s budget, and nothing keeps
+  the process alive.
 
 **Protocol (hand-rolled core in `src/server/mcp/`, no SDK at runtime).**
 
+* Framing: one JSON-RPC message per line, split on the byte `0x0A` and decoded as whole lines (upgraded
+  sockets never get `setEncoding`), `\r` tolerated, blank lines skipped. A line may have at most **11 MB**
+  (the HTTP 10 MB body limit plus the envelope): a longer one is discarded without being buffered and
+  answered once with -32600, carrying the request's id when it can be read from the line's start.
+* JSON-RPC 2.0: string / number ids echoed exactly; notifications never answered; batches answered with an
+  array (an empty batch, or one of more than 256 messages → one -32600, none of it runs); responses from the
+  client ignored (the server sends no requests).
+* Errors: -32700 parse error · -32600 invalid request (also: a known method other than `ping` before
+  `initialize` — an unknown one is -32601 even then —, a second `initialize`, a duplicate id in flight, more
+  than 256 requests in flight, a line over the limit) ·
+  -32601 unknown method · -32602 bad params or tool arguments (the message says what is wrong:
+  `Invalid arguments for notify: "level" must be one of: …`), an unknown tool / prompt, any cursor (no
+  pagination), a foreign resource URI, more than 1024 subscriptions on one connection (re-subscribing a URI
+  is free) · -32603 internal · -32002 resource not found (with `data.uri`; the official SDK 2.2.0 reports it
+  as `ResourceNotFoundError`).
 * Lifecycle: `initialize` negotiates `2025-11-25`, `2025-06-18`, `2025-03-26` or `2024-11-05` (it echoes
   the client's version when supported, else answers `2025-11-25`; never a 2026-era version), then
-  `notifications/initialized`, and `ping`. `server/discover` and other unknown methods → -32601.
+  `notifications/initialized`, and `ping`. Requests after `initialize` are served even before
+  `notifications/initialized`; a cancel of `initialize` is ignored. `server/discover` and other unknown
+  methods → -32601, so a 2026-era client falls back to `initialize` (tested with the SDK's auto mode).
 * Capabilities: `tools {listChanged}`, `resources {subscribe, listChanged}`, `prompts {listChanged}`,
-  `logging {}`. Plus the server `instructions`: a short version of the agent loop.
-* Tools: `tools/list` (with `inputSchema`, `outputSchema` and annotations: every tool is
-  `destructiveHint:false, openWorldHint:false`, and the read tools are `readOnlyHint:true`) and `tools/call`.
-  * **Every result carries `structuredContent`** (always an object; lists are wrapped) **plus a text copy of
-    it**. Claude Code shows the model only `structuredContent` when there is one, so everything the agent
-    must read (event `instructions` above all) is in it.
-  * Errors the agent should see are results with `isError:true` and a hint. Bad arguments → -32602.
-* `notifications/progress` (only increasing, only while the request is open and only when the call carried a
-  `progressToken`), `notifications/cancelled` (aborts the handler; nothing is sent afterwards), a closed
-  connection = a cancel of everything open on it.
-* Resources: `resources/list`, `resources/templates/list`, `resources/read` (-32002 when missing),
-  `resources/subscribe` / `unsubscribe` → `notifications/resources/updated` on file and compile changes,
-  `notifications/resources/list_changed` when graphs / node types / compiles appear or disappear.
-* Prompts: `prompts/list`, `prompts/get`. `logging/setLevel` + `notifications/message` (server log lines).
+  `logging {}`; `serverInfo {name: "halugraph", version, title}`. Plus the server `instructions` (under
+  1 KB): `hello` first, then the `wait_for_event` loop, never two waits, a `timeout` means call again, stop
+  only on `shutdown`, talk to the artist with `notify` / `ask_user` / `show_dialog` (they appear in the UI),
+  and the process note (below). Codex shows them as the description of its halugraph tool namespace.
+* Tools: `tools/list` (with a title, a strict `inputSchema` — `additionalProperties: false` —, a loose
+  `outputSchema` naming the stable top-level fields, a description under 1 KB that never names the client,
+  and annotations: every tool is `destructiveHint:false, openWorldHint:false`, the read tools are
+  `readOnlyHint:true`, and `hello`, `dialog_cancel`, `set_status`, `clear_status`, `clear_errors`
+  `idempotentHint:true`) and `tools/call` (arguments checked first).
+  * **Every result carries `structuredContent`** (always an object; lists are wrapped, e.g. `{graphs}`, like
+    the client's JSON) **plus a compact JSON text copy of it**. Claude Code shows the model only
+    `structuredContent` when there is one, so everything the agent must read (event `instructions` above
+    all) is in it.
+  * Errors the agent should see are results with `isError:true` whose `structuredContent` (and text) is
+    `{error, hint, status}` — `status` is what the HTTP route would answer (404, 409 …); an unexpected
+    exception is `{error: "internal error: …", hint}` and logged. **Hints speak MCP**: the shared services'
+    hints written for the client are rewritten onto the tools (`Run tools/cmd/halugraph-client wait` →
+    `Call wait_for_event`, `"compile list"` → `list_compiles`, the ask / dialog response → the `ask_user` /
+    `show_dialog` result), and a hint that still names the client gets a pointer to
+    `tools/doc/halugraph-mcp.md`: an MCP agent is never told to run the client (that would start a second
+    wait loop). Bad arguments → -32602.
+* `notifications/progress` (only increasing, only while the request is open and only when the call carried
+  a `progressToken`; `progress` = elapsed seconds in tenths, `total` = the call's limit in seconds, the
+  message names what is waited for), `notifications/cancelled` (aborts the handler; nothing is sent for that
+  request afterwards), a closed connection = a cancel of everything open on it.
+* **Nothing is lost, nothing is doubled.** A result that was computed but could not be delivered — the call
+  was cancelled or its connection closed after the handler finished, or the write failed — hands back what
+  it consumed: an agent event goes back to the front of the queue, a dialog answer becomes an `answer`
+  event (§6.3). The seeded race tests found both windows (a cancel arriving while a result was on its way
+  out; a socket destroyed just before the write) before the fix. Inherent and accepted: when the server has
+  already written a result and the client cancels at that moment, the client drops it (the HTTP long-poll
+  has the same window); the per-client caps below keep clients that never cancel (Codex) out of it.
+* Resources: `resources/list` (the project, every graph, node type, compile and attachment),
+  `resources/templates/list`, `resources/read` (-32002 when missing), `resources/subscribe` / `unsubscribe`
+  → `notifications/resources/updated` for every subscription whose *meaning* matches a change, whatever
+  spelling the client subscribed with (a graph or node type file — written through the API or edited
+  outside — updates it and every subscribed resolved graph; `.hlg` the project; a compile record change or
+  deletion that compile; an attachment appearing or disappearing that attachment and the resolved graphs);
+  `notifications/resources/list_changed` when graphs, node types, compiles or attachments appear or
+  disappear.
+* Prompts: `prompts/list`, `prompts/get` (an unknown prompt, a non-string or missing required argument →
+  -32602; an empty string counts as not given). `logging/setLevel` + `notifications/message`: the server's
+  own log lines (bridge log entries with source `server`) at or above the client's level, nothing before it
+  set one.
 
-**Tools** (1:1 with §6.1; `snake_case`; arguments are the client's options without dashes):
+**Tools** (1:1 with §6.1; `snake_case`; arguments are the client's options without dashes; no `ping` —
+waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md §9):
 
 | tool | does (like the client command) |
 |---|---|
-| `hello {name?}` | `hello` — project info + the loop instructions; marks the agent connected with `transport:"mcp"` |
+| `hello {name?}` | `hello` — project info + the loop instructions (in the MCP dialect, below); marks the agent connected with `transport:"mcp"`. Without a name the agent is named after its client (Presence, below) |
 | `wait_for_event {timeout_s?}` | `wait` — blocks for the next event (below) |
 | `list_events` | `events` |
-| `ask_user {question, title?, choices?, input?, timeout_s?}` | `ask` (answered / cancelled / pending) |
-| `show_dialog {title, markdown, actions?, input?, wait?, timeout_s?}` · `dialog_wait {id, timeout_s?}` · `dialog_cancel {id}` | `dialog`, `dialog-wait`, `dialog-cancel` |
+| `ask_user {question, title?, choices?, input?, timeout_s?}` | `ask` (answered / cancelled / pending); no choices → a text field and “Submit” (`input:false` → a single “OK”), choices → buttons (+ a text field with `input:true`); default title “Question from the agent”; blocks like `wait_for_event` |
+| `show_dialog {title, markdown, actions?, input?, wait?, timeout_s?}` · `dialog_wait {id, timeout_s?}` · `dialog_cancel {id}` | `dialog` (`wait:false` = `--no-wait`; otherwise it blocks), `dialog-wait`, `dialog-cancel` |
 | `notify {message, level?, title?}` | `notify` |
-| `set_status {key, text, state?, progress?}` · `clear_status {key}` | `status` |
-| `report_error {message, severity?, code?, graph?, node?, port?, side?, node_type?, file?, line?, compile_id?}` · `list_errors` · `clear_errors {compile_id?}` | `error`, `errors list`, `errors clear` |
+| `set_status {key, text, state?, progress?}` · `clear_status {key}` | `status`; the key `compile` is refused (`isError`, status 400, a hint to use `compile_progress` — the client only documents that rule) |
+| `report_error {message, severity?, code?, graph?, node?, port?, side?, node_type?, file?, line?, compile_id?}` · `list_errors` · `clear_errors {compile_id?}` | `error`, `errors list`, `errors clear` (`port: "#N"` = index N, a name is resolved from the graph on disk, as for HTTP) |
 | `log {text, level?}` | `log` |
-| `compile_start {id}` · `compile_progress {id, text, progress?}` · `compile_done {id, failed?, summary?}` · `list_compiles` | `compile …` |
+| `compile_start {id}` · `compile_progress {id, text, progress?}` · `compile_done {id, failed?, summary?}` · `list_compiles` | `compile …` (the `compile` status and the done notification as for HTTP) |
 | `project_info` · `list_graphs` · `list_nodes` | `info`, `graphs`, `nodes` |
-| `get_graph {name, resolved?, compile_id?}` · `get_node {name}` · `validate {graph?}` | `graph`, `node`, `validate` |
-| `get_attachment {file, compile_id?}` | *(MCP only)* an attachment (§12) as MCP **image content** when it is a PNG / JPEG / GIF / WebP image up to 4 MB, so the agent sees it directly; otherwise its facts and its path |
+| `get_graph {name, resolved?, compile_id?}` · `get_node {name}` · `validate {graph?}` | `graph` (`compile_id` implies resolved), `node`, `validate` |
+| `get_attachment {file, compile_id?}` | *(MCP only)* an attachment (§12) as MCP **image content** when it is a PNG / JPEG / GIF / WebP image (by its sniffed type) up to 4 MB, so the agent sees it directly; otherwise its facts and its project-relative path (`shown:false` with the reason). `file` is `assets/<hash16>-<name>` or the bare name; anything that is not an asset path is refused (400) without touching the disk. Only regular files the asset index lists are opened (a link or a folder posing as an asset → 404), without following a link, and the open handle decides: a listed file that has since been swapped for a folder, grown past 4 MB or vanished is described (`shown:false`, “the file changed while it was read”). With `compile_id`: the copy in that compile's snapshot (`agents/compiles/<id>/input/assets/`) |
 
 **`wait_for_event`** — the client limits decide how long it may block:
 
 * Claude Code ≥ 2.1.286 moves an MCP call that runs longer than 120 s to the background and later delivers
   the result as a "not user input" notification — wrong for `message` and `answer` events, which are the
-  artist speaking. The project template therefore sets `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` (below).
-  Codex cuts a tool call after `tool_timeout_sec` (default 300 s), sends no cancel, and does not send progress tokens.
+  artist speaking. The project template therefore sets `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` (below), and
+  AGENTS.md §13 says what to do if a call still comes back "moved to the background" (end the turn; treat the
+  task notification as the event). Codex cuts a tool call after `tool_timeout_sec` (default 300 s), sends no
+  cancel, and does not send progress tokens.
 * The relay reports `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` and `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` from its
-  environment in the `x-halugraph-mcp-env` header. With the `clientInfo.name` from `initialize`, the server
-  caps the wait (the default and the maximum of `timeout_s`):
+  environment in the `x-halugraph-mcp-env` header. With the `clientInfo.name` from `initialize` (any letter
+  case), the server caps the wait (the default and the maximum of `timeout_s`):
 
   | client | cap |
   |---|---|
   | `claude-code`, auto-background turned off (`0`) | 540 s |
   | `claude-code` otherwise | 100 s |
-  | `codex-mcp-client` | `min(540, toolTimeoutSec − 60)`, else 240 s |
+  | `codex-mcp-client` | `min(540, toolTimeoutSec − 60)` (a limit under 70 s: half of it, at least 1 s), else 240 s |
   | any other client | 50 s |
 
+  The header is untrusted input: at most 1 KB, a repeated header ignored, only the keys `autoBackgroundMs`
+  and `toolTimeoutSec`, each a number or a string of at most 64 characters (the relay cuts at 64, so they
+  agree); anything malformed counts as nothing reported.
+* **The dialog tools share the cap.** `ask_user`, `show_dialog` (unless `wait:false`) and `dialog_wait` block
+  at most the same limit with the same progress — an answer delivered into a call the client already gave up
+  would be lost. Cut short, `ask_user` returns `{status: "pending", dialogId}` and `show_dialog` /
+  `dialog_wait` return the dialog still `open`; the answer then arrives through `wait_for_event` as an
+  `answer` event.
 * No event in time → `{"type":"timeout"}` with instructions to call it again. Progress goes out every 15 s
   when the call has a `progressToken` (it keeps Claude Code's 30-minute idle timer alive). A cancelled call or
-  a closed connection cancels the waiter, and an event that resolved at that moment goes back to the front of
-  the queue (as for HTTP, §6.2). Server shutdown answers blocked waits with the `shutdown` event before the
-  pipes close. Time is measured with `performance.now()`.
+  a closed connection withdraws the waiter, and an event that resolved at that moment goes back to the front
+  of the queue (as for HTTP, §6.2). Server shutdown answers blocked waits with the `shutdown` event before
+  the pipes close. Time is measured with `performance.now()` (WSL2's `Date.now` drifts).
+* Known gap: Claude Code 2.1.76 (the Windows test machine's version) passes no `.claude/settings.json`
+  environment to the relay in `claude mcp list`, so it would get the 100 s cap; whether an interactive
+  2.1.76 session does is unverified, and so is the first version that backgrounds MCP calls.
+* **Superseded calls — a connection blocks in one call at a time.** Every `wait_for_event` (a `timeout_s: 0`
+  poll too: it takes the queued event) and every `ask_user` / `show_dialog` / `dialog_wait` that waits
+  supersedes the call still blocked on the **same connection**, whatever its tool. An agent makes its calls
+  one after another, so that call was given up: Codex drops a call at its `tool_timeout_sec` without
+  `notifications/cancelled`, and before this rule (found by the docs check, 2026-10-01, with a raw relay on
+  Linux and Windows) the abandoned call stayed the oldest live waiter and took the next event or dialog
+  answer, which the agent never saw. The old call is withdrawn exactly like a cancel — an event that
+  resolved into it at that moment goes back to the front of the queue, an answer that did becomes the
+  `answer` event (once, §6.3), its dialog stays open — and it answers its time-is-up result, never an
+  error: a `timeout` event (`shutdown` once halugraph stops) for `wait_for_event`, `{status: "pending",
+  dialogId, hint}` for `ask_user`, the dialog still `open` for `show_dialog` / `dialog_wait`. The new call
+  takes its place: the events and answers that come next reach it. Dialog calls that return at once
+  (`wait:false`, `timeout_s: 0`, a dialog already closed, an unknown id) and every other tool supersede
+  nothing; calls on other connections and HTTP long-polls are never touched (their waiters stay FIFO). The
+  rule is cross-tool on purpose: with "same kind" only, an abandoned `ask_user` followed by `wait_for_event`
+  would still lose the artist's answer. Its cost: of two waiting calls an agent really runs at once (two
+  read-only `dialog_wait`s in parallel), the older returns the dialog still `open` early — nothing is lost.
+  Inherent micro-window: when a held event, a newer event and the superseding call land in one synchronous
+  run, the newer event is handed out first — each still exactly once, only their order swapped (a cancel at
+  that moment has the same window).
+* Known gap (Codex): the cap is only as good as the limit the relay reports. When `.codex/config.toml`'s
+  `tool_timeout_sec` is below the cap derived from its `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` (the two numbers no
+  longer match), Codex gives up on a blocking call that halugraph still holds, without a cancel. Its next
+  call supersedes it (above), but an event or answer that arrives **between** Codex giving up and that next
+  call still goes into the abandoned call and is lost to the agent — halugraph cannot see a time-out the
+  client keeps to itself. Only matching limits prevent that: the seeded numbers (600 / 600) must stay equal,
+  and the agent's reference and the user docs say so.
+
+**Events in the agent's own terms.** Events read over MCP carry **MCP-dialect instructions**: the same steps
+as the client texts (§6.2), naming tool calls with their JSON arguments (`compile_start
+{"id":"20260928-181500"}`, `get_graph {"name":…,"resolved":true,"compile_id":…}`) and never
+`tools/cmd/halugraph-client`. The HTTP routes queue each event with both texts (`bridge.enqueue(event,
+{mcpInstructions})`); `answer`, `timeout` and `shutdown` events are written in both by the bridge; an MCP
+agent reads `bridge.inDialect(event, 'mcp')` (MCP texts are kept for the newest 1000 events; an older one
+falls back to its client text). The compile text and the `hello` answer also carry the **process note**:
+“You are connected over the halugraph MCP tools: where process/*.md or AGENTS.md name a
+tools/cmd/halugraph-client command, call the matching halugraph tool instead (tools/doc/halugraph-mcp.md
+lists them).” The client texts are byte-for-byte unchanged (checked against a dump of the M5 output). A test
+proves every tool an MCP text names exists and accepts the arguments shown. The server log reads “Agent
+connected: <name> (MCP)”.
 
 **Resources and prompts.**
 
 * Resources: `halugraph://project` (`project_info`), `halugraph://graph/{name}` (YAML),
   `halugraph://graph/{name}/resolved` (JSON), `halugraph://node/{name}` (YAML), `halugraph://compile/{id}`
-  (the record), `halugraph://attachment/{file}` (image blob or facts).
+  (the record), `halugraph://attachment/{file}` (a PNG / JPEG / GIF / WebP image up to 4 MB as a `blob` of
+  the checked bytes, else the facts as JSON). A name is one percent-encoded segment (`synth%2Fvoice`, what
+  RFC 6570 expands); the unencoded form works too (a last segment `resolved` then means the resolved graph).
+  `{file}` is the asset's file name (an `assets/` in front, encoded or not, is accepted). An invalid name or
+  path is a foreign URI (-32602), an unknown entity -32002.
 * Prompts: `compile {compile_id?}` and `review {graph?}`, thin wrappers that point at `process/compile.md`
-  and `process/review.md`.
+  and `process/review.md` with the matching tool calls (`/mcp__halugraph__compile` and
+  `/mcp__halugraph__review` in Claude Code).
 * Dialogs stay in the halugraph UI (no MCP elicitation), because the artist watches the UI, not the
   terminal.
 
-**Presence.** An MCP agent counts as connected (§6.4) after its `hello` or first `wait_for_event`, and while
-its pipe is open. `AgentPresence.transport` says `"mcp"`. A health check (`claude mcp list` opens the relay,
-asks `initialize` and `tools/list` and closes it after ~250 ms) never shows an agent as connected.
+**Presence** (§6.4).
+
+* `hello` and `wait_for_event` greet: `AgentPresence.transport` becomes `"mcp"` (an HTTP `hello` / `wait`
+  sets `"cli"`; the last one wins, other requests never change it), and the session takes a **presence
+  hold**: the agent counts as connected while its pipe is open, also between two waits.
+* Tool calls are agent activity (once greeted); `initialize`, lists and reads are not. A health check
+  (`claude mcp list` opens the relay, asks `initialize` and `tools/list` and closes it after ~250 ms) never
+  shows an agent as connected.
+* A closed pipe releases the hold and withdraws its waits **without** counting as activity. When the **last**
+  greeted pipe closes and the transport is still `mcp` (no CLI `hello` / `wait` came after it), the agent
+  quit: it is disconnected **at once**, not after the §6.4 90 s window (measured in the e2e: 0.1 s on Linux,
+  0.4–0.9 s on Windows). Its next request (a tool call, `hello`, `wait`) connects it again. After a CLI
+  `hello` / `wait` the 90 s window applies, as for any CLI agent.
+* Naming: `hello {name}` names the agent as over HTTP. `hello` without a name, and a `wait_for_event` while
+  the agent has no name yet (an agent resuming without `hello`, e.g. its relay reconnecting after a crash),
+  name it after its client (`clientInfo` from `initialize`): `claude-code` → “Claude Code”,
+  `codex-mcp-client` → “Codex”, otherwise `clientInfo.title`, otherwise `clientInfo.name` (at most 100
+  characters). A wait never renames an agent that has a name.
 
 **Project template.**
 
 * `.mcp.json`:
   `{"mcpServers":{"halugraph":{"type":"stdio","command":"node","args":["tools/cmd/halugraph-mcp.mjs"]}}}`. It has
-  no `${…}` (never expanded) and no `"timeout"` (in Claude Code it is a hard per-call cap).
+  no `${…}` (never expanded) and no `"timeout"` (in Claude Code it is a hard per-call cap). It is seeded from
+  `_mcp.json` (§2.1); the relay `tools/cmd/halugraph-mcp.mjs` is copied verbatim and made executable like the
+  rest of `tools/cmd/`.
 * `.claude/settings.json` gains:
   * `"enabledMcpjsonServers": ["halugraph"]`;
   * `"env": {"CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0"}`;
   * the permission `"mcp__halugraph"`.
 
   All three take effect only once the user trusted the folder (Claude's first-run question); then no further
-  MCP question follows.
+  MCP question follows. `claude mcp list` shows the server as “Pending approval” before that and
+  “Connected” after — also while halugraph is not running (the relay answers the handshake itself); checked
+  again with 2.1.286 on Linux in the docs check (and Pending from a subfolder of a trusted project). Claude
+  Code 2.1.76 (Windows) connects it in `mcp list` even before the folder is trusted.
+* **Older projects are not upgraded.** Starting halugraph never adds files to an existing project, so a
+  project made before M6 has no `.mcp.json` and its agent keeps using the client. `halugraph init` on it
+  restores the missing template files — `.mcp.json`, the relay and `tools/doc/halugraph-mcp.md` — but never
+  changes an existing `.claude/settings.json`, `.codex/config.toml` or `AGENTS.md` (§2.1: existing files are
+  skipped): Claude Code then asks its own “New MCP server found” question and its waits keep the 100 s cap,
+  Codex has no `[mcp_servers.halugraph]` at all, and AGENTS.md has no §13 (checked in the docs check). An
+  upgrade path is not specified yet.
 * `.codex/config.toml` gains `[mcp_servers.halugraph]` with:
   * `command = "node"`, `args = ["tools/cmd/halugraph-mcp.mjs"]`;
   * `startup_timeout_sec = 20`, `tool_timeout_sec = 600`;
   * `default_tools_approval_mode = "approve"`;
-  * `env = { HALUGRAPH_MCP_TOOL_TIMEOUT_SEC = "600" }`.
+  * `env = { HALUGRAPH_MCP_TOOL_TIMEOUT_SEC = "600" }` (Codex passes only a few system variables plus this
+    table to the relay).
 
   Codex runs MCP servers outside its sandbox, so the relay needs no rules exception (the CLI client still
   does).
-* `AGENTS.md`: when the halugraph MCP tools are present, the agent uses them instead of the client
-  (`hello`, then the `wait_for_event` loop, never two waits at once). The client commands stay the fallback.
-  Details live in `tools/doc/halugraph-mcp.md`.
+* `AGENTS.md` **§13 MCP tools** (appended, so §1–§12 keep their numbers; §1 points to it before any client
+  command): when the halugraph MCP tools are present (`mcp__halugraph__…` in Claude Code, the
+  `mcp__halugraph` tools in Codex), the agent uses them instead of the client (`hello`, then the
+  `wait_for_event` loop, never two waits at once, the "moved to the background" rule); shell pipelines in
+  `process/` keep the client, and the client stays the fallback. AGENTS.md stays under its 19000-byte budget
+  (18941 bytes). Details live in **`tools/doc/halugraph-mcp.md`**: one row per tool with its client command,
+  results and errors (`{error, hint, status}`), resources and prompts, the wait limits per agent (the dialog
+  tools included), how the relay finds halugraph, setup checks and troubleshooting.
+  `process/compile.md` maps the commands onto the tools and has the agent look at reference pictures with
+  `get_attachment`.
 
 **Tests.**
 
-* Unit tests of the core: every method, the version table, progress, the cancel / event race, ids,
-  oversized lines.
-* Integration tests: the real server in-process, the seeded relay spawned with `spawnNodeWatched`, driven by
+* Unit tests of the core (`src/server/mcp/*.test.ts`): framing (UTF-8 split at every byte, the byte limit,
+  linear time as a `cpuMs` budget), argument schemas, the caps table and the header as untrusted input,
+  every method and error code, the version table, batches, ids, progress, cancellation, resources,
+  prompts, logging, results and hints in MCP terms (with a source guard over the shared services' hints).
+* `session.test.ts` — an in-memory duplex with the real bridge, store and compiles: health check, presence
+  hold and the drop at once, naming, activity, the seeded cancel / event and close / event races
+  (“answered or queued, exactly once”), an HTTP long-poll and an MCP wait at once, dialog answers exactly
+  once, superseded calls (the Codex scenario — a call dropped without a cancel, then a new wait —, a value
+  held at that very moment, a poll, the dialog and cross-tool variants, calls that do not wait supersede
+  nothing, other connections and an HTTP long-poll untouched, a seeded race of new calls / events /
+  answers / cancels / close: exactly once, never into a superseded call), the caps, shutdown, the
+  `initialize` deadline, oversized lines, a stuck reader.
+* `integration.test.ts` — the real server in-process, driven over the agent socket (Windows: named pipe) by
   the official client `@modelcontextprotocol/client` (a pinned devDependency; its zod schemas are the
-  conformance check). They cover every tool, resources, subscriptions, prompts, image content, restart,
-  offline start, and the version fallback of an auto-negotiating client.
-* The same on real Windows (named pipe).
-* e2e: the compile loop driven over MCP by a scripted fake agent.
-* A real-model smoke test with Claude Code and Codex is M8.
+  conformance check, and results are validated against each tool's `outputSchema`): every tool, the seeded
+  sketch as image content, the caps through progress totals, cancel / close, resources and subscriptions on
+  real file edits, prompts, logging, the security rules (Host / Origin, browser-shaped upgrades on both
+  listeners, the preview listener, refusals, 426, the session limit), presence, the shutdown event within
+  3 s, restart, and the version fallback of an auto-negotiating client.
+* `relay.test.ts` — the same server behind the **seeded relay**, spawned the way the CLIs start it
+  (`spawnNodeWatched`, cwd = the project, the relative path): tools, an image, a subscription, the env header
+  → the 540 s cap, a health check, presence dropped when stdin ends, offline start, restart (the agent named
+  from `clientInfo`), Codex dropping calls without a cancel (a raw line client: the next `wait_for_event`
+  supersedes them; a message and a dialog answer each arrive once), and every relay exits by itself and is
+  gone from the OS process table (`ps` / `Win32_Process`). `server.test.ts`: a server child process with an MCP wait blocked shuts down, closes the
+  pipe and exits by itself.
+* `templates/mcp-relay.test.ts` — the relay's helpers as a library and the real relay process against a fake
+  halugraph (`templates/mcpRelayHarness.ts`): byte-exact piping, big lines, unicode, junk lines, offline
+  start, the replay with private ids, in-flight failures, the reconnect storm, refused upgrades, the trust
+  rules (a foreign root, a remote url, Windows letter case, a FIFO / `/dev/zero` / folder / oversized
+  instance.json), the exit paths; the wire constants equal `src/shared/api.ts`. Its defences: a source
+  guard against whole-file reads, the `LIMITS` defaults and that `HALUGRAPH_MCP_TEST_LIMITS` only lowers
+  them, `parentGone` for both platforms, and the real process with lowered limits — the agent CLI killed
+  hard while another process holds its pipes (the relay gone from `ps` / `Win32_Process` within seconds),
+  a client that stops reading, a halugraph that stops reading, unsent output over the cap both ways, an
+  endless line from halugraph, a client line over the limit (-32600, the id first or last), the bounded
+  queue while halugraph hangs, a burst offline, unread log lines, nothing forwarded after a dropped
+  connection, the memory ceiling, a stdin read error (POSIX: its socket reset), and no spinning (offline,
+  and against a halugraph that drops every connection).
+  `templates/mcp-template.test.ts` — the template's files against this section (it parses the `.mcp.json`
+  literal and the tool table above, and checks that `tools/doc/halugraph-mcp.md` lists exactly these tools,
+  resources and limits), a seeded project, and the seeded relay started as each CLI starts it. Opt-in, with
+  a scratch home and no model: `HALUGRAPH_TEST_CLAUDE=<claude>` runs `claude mcp list` (untrusted /
+  trusted, and with halugraph running: the settings' environment reaches the relay → the 540 s cap);
+  `HALUGRAPH_TEST_CODEX=<codex>` runs `codex mcp get halugraph --json` and `codex debug prompt-input` (the
+  tools listed through the relay). `HALUGRAPH_TEST_RELAY_NODE=<node>` runs the relay suites on another Node
+  (18.20.8: green on Linux).
+* e2e: `e2e/mcp-compile-loop.spec.ts` — the compile loop over MCP with a scripted fake agent
+  (`e2e/fake-agents/mcp-agent.mjs`: the official client's `StdioClientTransport` starting the project's
+  relay): connected *via MCP* in the UI → F5 → `wait_for_event` → `compile_start` / `compile_progress` →
+  `get_attachment` returns the uploaded reference picture as image content → `ask_user` answered in the UI
+  → `report_error` in Problems → build → `compile_done` → the Preview; the drop at once when the agent
+  quits; a server restart mid-wait (`shutdown` event, the relay reconnects, a message reaches the agent); an
+  agent on the python client shows *via the command-line client*. `e2e/mcp-fake-agent.spec.ts` tests the
+  fake agent against a stub server. The e2e leftover guard records the fake agent's and its relay's pids
+  (the relay's command line names no path, and Windows cannot read a process's environment).
+* Everything above runs on Linux and real Windows (named pipe, Windows Node, the Windows process table);
+  the opt-in CLI checks ran with Claude Code 2.1.286 / Codex 0.159.3 on Linux and Claude Code 2.1.76 /
+  Codex 0.159.3 on Windows.
+* Not automated yet: a real-model smoke test with Claude Code and Codex (M8) — whether the agents keep the
+  `wait_for_event` loop going and follow the "moved to the background" rule.
+
+M6 results (fresh runs at the end of the milestone, after the two final fixes — superseded calls and the
+relay's watchdog —, same machine as §10, one suite after the other; the opt-in rows are from the docs check
+and the documentation steward the same day). Linux was green at once; the first Windows vitest run had two
+failures — a race in the relay watchdog test's own check (fixed in the test) and the intermittent
+`watcher.test.ts` barrier on Windows (green in the re-run; its timeout now names what the watcher reported)
+— and the Windows numbers are the clean re-run (CHANGELOG):
+
+| suite | Linux | Windows |
+|---|---|---|
+| `npm run typecheck` (repo + templates) | clean | clean |
+| vitest (node + ui projects) | 8175 passed, 43 skipped (259 files + 1 skipped) | 8166 passed, 51 skipped (259 files + 1 skipped) |
+| python client tests (`npm run test:py`) | 335 run, 15 skipped | 335 run, 22 skipped |
+| Playwright (whole suite, 38 spec files) | 256 passed (6 workers, the config's default, 4.8 min) | 254 passed, 2 skipped (Linux-only sound-server check; POSIX-only SIGTERM case of `mcp-fake-agent.spec.ts`; `--workers=2`, 16.2 min) |
+| opt-in real CLIs (`templates/mcp-template.test.ts`) | 33 passed (again in the docs check) | 32 passed, 1 skipped (POSIX-only executable bit) |
 
 ## 7. Web UI
 
@@ -1481,6 +1848,19 @@ show while any status is `busy` or a compile is queued/running. They never block
   `halugraph.terminalShell.v1`; *(M5)* `halugraph.launcher.v1` (the launcher's choice per project root) and
   `halugraph.terminal.screenReader.v1`. localStorage is per origin
   (host:port), so a project opened on another port starts fresh.
+
+*(M6)* **How the agent is connected** (`AgentPresence.transport`, §6.4) is shown only while an agent is
+connected; an absent value (an older server) or one outside `mcp` / `cli` shows nothing and keeps the M5
+wording (`src/ui/panels/agent/transport.tsx`: `shownTransport`, `transportSentence`, `transportExplanation`,
+`<TransportNote/>`):
+
+* menu bar **agent chip**: the label is unchanged; its tooltip becomes the transport sentence plus the
+  state — “Claude Code is connected via MCP. It is waiting for work.” or “… It is working; new requests
+  wait in its queue.” (“via the command-line client” for `cli`) — and the chip carries `data-transport`;
+* status bar **agent item**: a tiny “MCP” tag after the presence for an MCP agent (none for the client) and
+  the tooltip “<name> is connected via MCP. [N events queued for the agent.] Click for the Agent panel.”;
+  the item carries `data-transport`;
+* Agent panel and Welcome: see §7.5.
 
 ### 7.2 UI store (zustand) — contract
 
@@ -1554,7 +1934,10 @@ External file changes (`files` WS message): docs that are not dirty are reloaded
   `history: false` keep the undo stack but clear redo; reloading a clean doc from disk is an undoable step.
   Renames move the doc with its undo history and are all-or-nothing.
 * `save()` always POSTs — `{}` when nothing is dirty — so pending changes on disk (e.g. agent edits) still
-  get committed; saves run one at a time. `compile()` saves first when dirty.
+  get committed; saves run one at a time. `compile()` saves first when dirty. *(M6)* The answer to
+  `POST /api/compile` only **adds** a compile the live stream (WebSocket `compile` / `state`) has not shown
+  yet: on a busy machine the agent's `compile start` can arrive first, and the late answer (the record as
+  created, `queued`) put the Compile button back to “Queued…” while the agent worked.
 * Loading: `GET /api/all` (shape-checked; a malformed answer shows the error banner with Retry), history
   and state; the WebSocket connects as soon as the docs are loaded, and after **any** connection gap
   (including a first connect that needed retries) the store resyncs everything from `/api/all`.
@@ -1939,6 +2322,12 @@ per-node upload rows with cancel.
   the **agent launcher** instead of the bare connect card (§11.6: Claude Code / Codex / Manual
   instructions — Manual is the connect card above); the presence card gets **Open its terminal** when the
   agent runs in a terminal tab. The panel's key is **Ctrl+Shift+Y** (was Ctrl+`).
+  *(M6)* The presence card of a connected agent has a subtle line **Connected via MCP** / **Connected via
+  the command-line client** (an icon, a dotted underline; focusable, `role="note"`, test id
+  `agent-transport` with `data-transport`) whose tooltip explains it in plain words (MCP: the tool
+  connection built into Claude Code and Codex, used directly; the client: `tools/cmd/halugraph-client` in
+  its terminal — “That works just the same”). Hidden in the panel's narrow-and-short layout; nothing without
+  a connected agent (§7.1).
 * **Preview**: build selector (**Latest build** = the build `/preview/latest/` serves: the succeeded compile
   that FINISHED last; or a specific succeeded compile), device menu (Responsive / Phone 390×844 / Tablet
   820×1180 / Desktop 1440×900, a scaled frame; switching keeps the running app), reload, open in new tab,
@@ -1972,8 +2361,8 @@ per-node upload rows with cancel.
 * **Welcome**: project name and description editable inline (saved into `.hlg` by the next save), quick
   actions (Open main graph, New app graph, Start tutorial, Documentation, Keyboard shortcuts), a
   three-step “How halugraph works”, an examples gallery with SVG thumbnails, the agent status or connect
-  card (*(M5)* the agent launcher; a connected agent's box has **Open its terminal**) and the five most
-  recent compiles.
+  card (*(M5)* the agent launcher; a connected agent's box has **Open its terminal**; *(M6)* and the
+  **Connected via …** line of the Agent panel) and the five most recent compiles.
 * **Node type editor** (`node:<name>`): header (icon tile, name, description, category and usage-count
   chips, Unsaved / New, undo / redo, a split “Add to <graph>” button, ⋯ Rename / Duplicate / Copy YAML /
   Discard / Delete — the built-in types cannot be deleted, case-only names are refused). **Definition**
@@ -2258,7 +2647,13 @@ JavaScript left):
   agent that ships the WAV → the Preview plays it → edit sketch, undo → clean up), plus
   `examples/sketch-to-app`. *(M5)* Terminals run against **real PTYs** on both OSes (every backend and
   shell, kill and orphan checks with `ps` / `Win32_Process`), and the launcher e2e drives the real server
-  with **fake agent CLIs** (`e2e/fake-agents/`, `startProject({fakeAgents})`) — §11.9.
+  with **fake agent CLIs** (`e2e/fake-agents/`, `startProject({fakeAgents})`) — §11.9. *(M6)* The MCP
+  transport is driven by the **official MCP client** (`@modelcontextprotocol/client`, a pinned
+  devDependency used only by tests; its schemas are the conformance check): in-process against the real
+  server, behind the seeded relay spawned the way the CLIs start it (`relay.test.ts`), against a fake
+  halugraph (`templates/mcp-relay.test.ts`, `templates/mcpRelayHarness.ts`), and end to end by a scripted
+  fake MCP agent (`e2e/fake-agents/mcp-agent.mjs`, `e2e/mcp-compile-loop.spec.ts`). Real `claude` / `codex`
+  checks without a model are opt-in (`HALUGRAPH_TEST_CLAUDE`, `HALUGRAPH_TEST_CODEX`) — §6.5 Tests.
 * *(M4)* **Every suite also runs on real Windows** (§10 Verification): `node scripts/win-test.mjs --key <k>
   [--shell bash] [--playwright] -- <command>` from WSL runs a command in a Windows-side checkout with
   Windows Node, Git for Windows and Python. `scripts/repo-hygiene.test.ts` (node project) keeps the
@@ -2277,6 +2672,12 @@ change to these tables needs the matching code / template change **in the same c
   whose ports must equal the seeded node file — so §4 holds no other table), §4.3 (the backticked
   `graphs/…yml` names are exactly the seeded graphs), §6.1 (every client command and flag used in the
   project template's docs is in the table) and §6.2 (the seeded `AGENTS.md` has a row per event type).
+* *(M6)* `templates/mcp-template.test.ts` — §6.5: the `.mcp.json` literal (the seeded file must equal it),
+  the tool table between `| tool | does` and **`wait_for_event`** (every tool and argument named there must
+  be the tools AGENTS.md names and exactly the rows of `tools/doc/halugraph-mcp.md`; the first column holds
+  only tool forms), and every backticked `halugraph://…` resource (listed in the doc).
+  `templates/mcp-relay.test.ts` — the relay's -32000 message appears in §6.5 word for word, in
+  `("…")`.
 
 ### 9.2 Conventions
 
@@ -2307,6 +2708,19 @@ change to these tables needs the matching code / template change **in the same c
   `execArgv`); preloads such as `e2e/parent-watch.mjs` act on the main thread only. Terminal children count
   as "spawned by the test": the e2e teardown's leftover guard (§11.9) fails the run when a server or any
   terminal child it started is still alive.
+* *(M6)* **A launch test never starts a real agent**: a test server that starts shells runs with `HOME` =
+  an empty temp world (the user's `~/.bashrc` put a real `claude` first on the PATH and an M6 run started
+  Claude Code), and `src/server/terminal/agents.test.ts` asks the session's own shell where it finds the
+  CLI (`shellFinds`) and refuses to launch unless it is the fake. The MCP fake agent and its relay are
+  recorded in the e2e ledger by pid (`recordProcess`; the relay's command line names no path), so the
+  leftover guard sees them on Windows too.
+* *(M6)* **Load-robust e2e timing**: a text that shows only a moment (a tutorial step's “done” flash) is
+  recorded in the page (`e2e/transient.ts` `recordTexts`, a MutationObserver), never polled; timing
+  promises (resize debounce, undo coalescing) are checked against the page's own timeline (the product's
+  constants, the page's timestamps), never a fixed count; a race between an HTTP answer and the WebSocket
+  is reproduced by holding the real answer (`page.route` + `route.fetch`). The flake hunt runs the full
+  suite under a CPU burner (load 25–40). `hlg.restart()` (`e2e/project.ts`) restarts a test's server on the
+  same project, world, environment and — when free — port.
 * *(M2)* **Nothing a test spawns outlives the runner**, even when the runner is SIGKILLed: e2e servers
   (`launchServer` in `e2e/project.ts`) and every test that starts a real server (`src/server/cli.test.ts`,
   `scripts.test.ts`, `client/tests/client-server.test.ts`, via the test-only `src/server/testSpawn.ts`)
@@ -2366,7 +2780,9 @@ socket is a unix socket on POSIX and the named pipe `\\.\pipe\halugraph-<sha1(ro
 (`rootKey` = the root lower-cased; details, access rules and the TCP-only fallback in §5.2), recorded as
 `socket` in instance.json and printed on the third startup line. The python client never uses it on Windows
 (CPython's AF_UNIX support there is unreliable): it talks TCP to instance.json's `url` (`127.0.0.1` by
-default) and skips a named-pipe `socket` (§6.1).
+default) and skips a named-pipe `socket` (§6.1). *(M6)* The MCP relay (Node) does use the named pipe —
+instance.json's `socket` when it is a pipe path, else TCP to a local `url` — and the server serves `/mcp` on
+it (§6.5).
 Every `ProjectInfo` carries `platform` (the server's `process.platform`), so the UI writes commands for
 the server's OS (§7.5). Ports: on Windows an answering port counts as busy (Windows would let halugraph
 shadow another program's wildcard listener) and excluded port ranges are skipped or explained (§5.1).
@@ -2398,7 +2814,11 @@ junctions → 404; §5.3).
   PowerShell resolves `tools/cmd/halugraph-client` to the `.cmd`, so `.claude/settings.json` pre-approves
   the client (and only the client) as `PowerShell(…)` rules too (§2.1). Measured cost of one client call
   through Git Bash on Windows: 0.6–1 s (the MSYS spawn plus the probe; `HALUGRAPH_PYTHON` saves ~0.4 s).
-* M6's MCP relay needs no `.cmd`: the agent CLIs start it as `node tools/cmd/halugraph-mcp.mjs` without a shell.
+* *(M6)* The MCP relay needs no `.cmd`: the agent CLIs start it as `node tools/cmd/halugraph-mcp.mjs`
+  without a shell (checked on Windows with Claude Code 2.1.76 and Codex 0.159.3). It compares instance.json's
+  `root` ignoring letter case, exits on Ctrl+Break (SIGBREAK) as on end of stdin, and `relay.test.ts`
+  checks every relay a test started is gone from `Win32_Process`. The e2e leftover guard records the relay's
+  pid, because its command line names no path and Windows does not expose a process's environment.
 
 **Commands for the user's shell** (`src/shared/shellCommands.ts`, pure, shared by the server and the UI):
 POSIX `cd '<root>' && claude`; Windows cmd.exe `cd /d "<root>" && claude` (`%` outside the quotes as
@@ -2876,7 +3296,8 @@ cannot start: not installed, needs an update, manual chosen, terminals off).
   else Claude Code. Terminals unavailable → only the manual card, with the server's reason.
 * **Start** calls `launchAgentTerminal(cli)` and keeps its explicit result. Phases: `opening` → `starting`
   (its tab runs; after **25 s** without a hello: "it may be asking you something, or it may have stopped
-  — look at its terminal tab" + Try again) → `connected` (the agent's `hello`, §6.4; forgotten 4 s later).
+  — look at its terminal tab" + Try again) → `connected` (the agent's `hello`, §6.4 — *(M6)* also its MCP
+  `hello` / first `wait_for_event`, §6.5; forgotten 4 s later).
   `exited` = its terminal ended first (exit code, Open its terminal, Try again); `failed` says why at once:
   `error` (the server refused — e.g. the cap — the CLIs are re-checked with `?refresh=1` and the install /
   update help shows in the failed card), `busy` (another terminal is still opening), `gone` (its tab closed
@@ -2898,10 +3319,10 @@ cannot start: not installed, needs an update, manual chosen, terminals off).
 ### 11.7 Codex compatibility
 
 Verified with `@openai/codex` 0.159.2 against a mock model (no account) and a real halugraph server, on
-Linux; Codex is not installed on the Windows test machine.
+Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.3 is, and ran there).
 
-* AGENTS.md is read natively (the first 32 KiB; the seeded AGENTS.md is 18654 bytes, kept under 19000 by
-  a test). Its §12 *Codex*: `hello --name Codex`; `wait --timeout 280` (also on `ask` / `dialog`, and
+* AGENTS.md is read natively (the first 32 KiB; the seeded AGENTS.md is 18654 bytes — *(M6)* 18941 with §13
+  MCP tools —, kept under 19000 by a test). Its §12 *Codex*: `hello --name Codex`; `wait --timeout 280` (also on `ask` / `dialog`, and
   `ping --wait 280`); when a command comes back as "Process running with session ID N", keep polling
   **that** session until it exits — never start a second `wait`; exit 2 "cannot reach halugraph from inside
   the Codex sandbox" means the folder is not trusted yet. AGENTS.md §1 / §2, compile.md Step 13, the
@@ -2928,8 +3349,10 @@ Linux; Codex is not installed on the Windows test machine.
   sandbox the exit codes are unchanged (§6.1).
 * Security trade-off (open): the allow rule trusts a file the sandboxed agent could edit
   (`tools/cmd/halugraph-client`); AGENTS.md forbids editing it, nothing technical prevents it.
-* When MCP lands (M6), `[mcp_servers.halugraph]` goes into `.codex/config.toml` with a raised
-  `tool_timeout_sec` (default 60 s).
+* *(M6)* `.codex/config.toml` has `[mcp_servers.halugraph]` (§6.5) with `tool_timeout_sec = 600` — Codex
+  0.159's default is **300 s**, not the 60 s this section assumed in M5 — and the relay learns that limit
+  through the env table, so a `wait_for_event` ends at 540 s, inside it. The MCP research ran Codex 0.159.3
+  on Linux and on Windows (against a mock model).
 * Claude Code: `claude "<prompt>"` starts an interactive session with the prompt as the first message; an
   untrusted folder shows its trust question first (above).
 
@@ -2992,7 +3415,9 @@ Linux; Codex is not installed on the Windows test machine.
 * **Leftover guard**: e2e servers are recorded in a ledger (`HALUGRAPH_E2E_LEDGER`: pid, temp world, test
   title); global teardown (`assertNoLeftovers`) finds anything still alive — by command line, on Linux by
   environment (terminal children), on Windows by an orphaned pseudo console of a recorded server — and
-  after a 10 s grace ends it and fails the run, naming each process and its test.
+  after a 10 s grace ends it and fails the run, naming each process and its test. *(M6)* Processes a test
+  starts itself (the fake MCP agent and its relay) are recorded too (`recordProcess`: pid + a piece of the
+  command line, so a reused pid is never mistaken for them); the pseudo-console rule applies to servers only.
 * Not automated: a real-agent smoke test with a real model (templates/PROCESS.md describes the manual one).
 
 M5 results (fresh runs at the end of the milestone, same machine as §10; the last docs check's runs, the
@@ -3341,7 +3766,10 @@ template (`process/compile.md`, `hlg-runtime.ts` 2.1.0). The deviations from the
 * The seeded `.claude/settings.json` allows `Read(assets/**)` and denies `Edit` / `Write` on `assets/**`;
   `process/node-authoring.md` says never to create files in `assets/` (ask the user to attach in the Inspector).
 * The seeded example `graphs/examples/sketch-to-app.yml` (§4.3) has a reference sketch and an embedded sound.
-* The MCP transport (M6) will return image attachments as MCP image content, so the agent sees them directly.
+* *(M6)* Over MCP, `get_attachment {file, compile_id?}` returns a PNG / JPEG / GIF / WebP attachment up to
+  4 MB as MCP **image content**, so the agent sees it directly, and `halugraph://attachment/{file}` as a
+  blob; anything else comes back as its facts and path (§6.5). `process/compile.md` has the agent look at
+  reference pictures with it when the tools are present.
 
 **Deviations from the plan.**
 

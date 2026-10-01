@@ -520,22 +520,32 @@ export const TERMINAL_TOKEN_HEADER = 'x-halugraph-terminal-token';
 // The project's relay (tools/cmd/halugraph-mcp.mjs, started by the agent CLI as `node tools/cmd/halugraph-mcp.mjs`)
 // opens `GET /mcp` with `Connection: Upgrade` + `Upgrade: halugraph-mcp` on the agent socket / named pipe (TCP
 // fallback with the §5.3 Host / Origin checks). The server answers `101 Switching Protocols`; from then on the
-// connection carries MCP's stdio framing — one JSON-RPC 2.0 message per line (UTF-8, `\n`), both directions —
-// and the server is the MCP server for that connection. The relay never interprets the protocol.
+// connection carries MCP's stdio framing — one JSON-RPC 2.0 message per line (UTF-8, `\n`, at most 11 MB), both
+// directions — and the server is the MCP server for that connection. The relay never interprets the protocol.
+// Only agents connect: an upgrade with any `Origin` or `Sec-Fetch-*` header → 403; a plain request to `/mcp`
+// without the upgrade → 426 (spec §5.3, §5.4, §6.5). The relay mirrors these constants (it cannot import this
+// file) and is frozen in every project: change none of them, and never drop a protocol version.
 
 /** Path of the MCP upgrade endpoint. */
 export const MCP_PATH = '/mcp';
 /** Value of the `Upgrade` header the relay sends. */
 export const MCP_UPGRADE_PROTOCOL = 'halugraph-mcp';
-/** Request header the relay sets to `1` (so the server can tell relay generations apart later). */
+/** Request header with the relay's generation (`1` since M6), so the server can tell relay generations apart. */
 export const MCP_RELAY_HEADER = 'x-halugraph-relay';
 /**
  * Request header with the relay's view of its environment, as JSON (only these keys, all optional):
  * `{ "autoBackgroundMs": "<CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS>", "toolTimeoutSec": "<HALUGRAPH_MCP_TOOL_TIMEOUT_SEC>" }`.
- * The server uses it with the client's `clientInfo.name` to cap `wait_for_event` below the client's own limits.
+ * The relay always sends it (`{}` when neither is set), each value cut to 64 characters, in printable ASCII. The
+ * server reads it as untrusted input (at most 1 KB, a number or a string of ≤ 64 characters per key, anything
+ * else = not reported) and, with the client's `clientInfo.name`, caps the blocking tools (`wait_for_event`,
+ * `ask_user`, `show_dialog`, `dialog_wait`) below the client's own limits (spec §6.5).
  */
 export const MCP_ENV_HEADER = 'x-halugraph-mcp-env';
-/** MCP protocol versions the server negotiates (newest first); anything else is answered with the first. */
+/**
+ * MCP protocol versions the server negotiates (newest first); anything else is answered with the first (never a
+ * 2026-era version: `server/discover` gets -32601, so such a client falls back to `initialize`). Seeded relays
+ * echo these offline, so a version is never removed (spec §6.5).
+ */
 export const MCP_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
 
 export type WsMessage =

@@ -8,6 +8,7 @@ import type { Page } from '@playwright/test';
 import { addNode, connect, createNode } from '../src/shared';
 import type { GraphDoc, NodeTypeDef } from '../src/shared/types';
 import { expect, test } from './fixtures';
+import { recordTexts } from './transient';
 
 // a fresh browser context as a first-time visitor sees it: the fixture must not pre-dismiss the invitation
 test.use({ tutorialInvitation: true });
@@ -155,8 +156,10 @@ test('the whole tutorial in a scratch graph, with real Ctrl+S and F5; the main g
   await expect(card(page).getByRole('button', { name: 'Next' })).toBeDisabled();
   await expect(card(page).getByTestId('tutorial-hint')).toHaveText('Do it to continue');
   await expect(card(page).getByRole('button', { name: 'Skip this step' })).toBeVisible();
+  // the done text stands for 0.9 s before the card moves on: recorded in the page (transient.ts), not polled
+  const doneTexts = await recordTexts(page, '[data-testid="tutorial-card"] [data-testid="tutorial-done"]');
   await editTutorial(page, (g, defs) => addNode(g, createNode('ui/button', defs['ui/button'], { id: 'button1', position: { x: 80, y: 80 } })));
-  await expect(card(page).getByTestId('tutorial-done')).toHaveText('Button added!');
+  await expect.poll(doneTexts).toContain('Button added!');
 
   // 4 — add a label (auto-advanced)
   await expectStep(page, 'add-label', 4);

@@ -76,6 +76,14 @@ techniques that proved their worth here, and the review checklist.
 * **Fake timers for the bridge.** `vi.useFakeTimers()` + `advanceTimersByTimeAsync` for wait / dialog
   timeouts and the 90 s / 10 s presence rules; `vi.getTimerCount()` proves `dispose()` leaves no timer.
   "Still pending" = `Promise.race([p, setImmediate-resolved 'pending'])`.
+* *(M6)* **MCP: drive the real thing, observe through the protocol.** The official client
+  (`@modelcontextprotocol/client`) over `UpgradeTransport` (mcp/testTransport.ts) or the seeded relay
+  (`relay.test.ts`); call `listTools()` first so every result is checked against its `outputSchema`.
+  Long caps are observed as the progress `total` of a call that is then cancelled. Races (an event vs. a
+  cancel / a closing pipe) run on seeded schedules against an in-memory duplex, feeding lines synchronously
+  (`session.connection.handleLine`) to get exact orderings, and assert one invariant: delivered exactly once
+  (answered, or back in the queue). The SDK reports our `-32002` as `ResourceNotFoundError` (with the 2026
+  code): assert the class and the raw wire code (`UpgradeTransport.received`).
 * **supertest on a listening server.** `http.createServer(createApp(ctx)).listen(0)` and
   `request(server)`, so the Host / Origin checks see the real port (`security.port` returns it).
 * **Connections we control.** Long-poll tests use a raw `http.request`, wait until `bridge.waiting === 1`,
@@ -288,6 +296,22 @@ Each of these was reverted temporarily and made at least one test fail:
 | *(M3 finish)* cleanup / save compare references exactly (not `unusedAssets` / `looseAssetKey`) | store: "another Unicode form (NFD) or case" (cleanup 409 / `{}` / referencedBy; save commits it) |
 | *(M3 finish)* ENOSPC while creating the upload temp file not mapped to 507 | assets: "creating the upload temp file (open / mkdir)" |
 | *(M3 finish)* save without `pausePlacements` | store: "an upload that lands while a save is committing" — now a barrier (`waitingPlacements`), red on every run |
+| *(M6 MCP review)* the last presence hold released without marking the MCP agent gone | bridge: 2 tests; mcp/session: "closing the last greeted pipe drops the agent at once"; mcp/integration: the health-check / hello presence test |
+| *(M6 MCP review)* `wait_for_event` without `name` / the bridge ignoring `WaitOptions.name` | mcp/session: "greets with wait_for_event and no hello"; bridge: "wait({ name }) names an unnamed agent" |
+| *(M6 MCP review)* `answerUndelivered` without the per-dialog delivery count | bridge: 2 tests; mcp/session: "a dialog_wait read is cancelled: no second answer event" (a real duplicate before the fix) |
+| *(M6 MCP review)* `mcpHint` without the `run … wait` rule | mcp/tools: the source guard over compiles / bridge / store / paths hints |
+| *(M6 MCP review)* the MCP requeue of an undelivered event dropped | mcp/session: the seeded HTTP long-poll + MCP wait test (the event lost when the MCP call was cancelled) |
+| *(M6 MCP review)* no browser-header refusal / no session limit / no `initialize` deadline | mcp/integration: the browser-shaped upgrade test / the maxSessions test; mcp/session: the `initTimeoutMs` test |
+| *(M6 MCP review)* no batch limit / no subscription limit | mcp/protocol: the `MAX_BATCH` / `MAX_SUBSCRIPTIONS` tests |
+| *(M6 MCP review)* LineDecoder concatenating per chunk (quadratic) | mcp/framing: 164 ms CPU against the 30 ms budget (2 MB in 2 KB chunks) |
+| *(M6 MCP review)* the relay test helper not ending stdin (relays force-killed) | mcp/relay: "every relay … exited by itself … gone from the OS process table" |
+| *(M6 supersede)* a new waiting call not superseding the session's blocked call (`claimBlocking` without the abort) | mcp/session: 10 tests (the Codex scenario, the dialog variants, the seeded race); mcp/relay: the Codex test through the seeded relay (red before the fix: "the reply to 3" never came) |
+| *(M6 supersede)* `awaitWaiter` handing a value that resolved into a superseded call to nobody (no `done` check) | mcp/tools: "a value resolved into a superseded call goes to `undelivered`"; mcp/session: "an event that resolved into the old call at that very moment", the seeded race |
+| *(M6 supersede)* a superseded `wait_for_event` / dialog call answering nothing (`{cancelled:true}`) instead of its time-is-up result | mcp/session: 5 tests (wait) / 4 tests (dialog) |
+| *(M6 supersede)* dialog calls that return at once (closed dialog, `timeout_s` 0) superseding too | mcp/session: "calls that do not wait supersede nothing" |
+| *(M6 supersede)* the held event / answer of a superseded call not requeued / not turned into an answer event | mcp/session: the "at that very moment" tests (event, answer) and the seeded race |
+| *(M6 supersede)* one supersede slot for all connections (module-level) | mcp/session: "other sessions (another agent) and HTTP long-polls are unaffected" |
+| *(M6 supersede)* `bridge.noEvent()` ignoring shutdown | bridge: "noEvent(): what a wait that ends without an event returns" |
 
 A mutation that **survived** and was acted on: removing the explicit `/preview/<id>` → `/preview/<id>/`
 redirect changed nothing — serve-static already redirects at the mount point — so the redundant code
@@ -341,6 +365,72 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
   layout, language, commands) — name the procedure, not details that the template owns.
 
 ## Review log
+
+- **2026-10-01, M6 verification (key `verify`) — diagnostics for an intermittent Windows watcher failure.**
+  The first full Windows vitest run failed `watcher.test.ts` › "suppresses the echoes of quick successive
+  own writes, delete + re-create included": a round's barrier (`zz-sentinel-4`) saw no `add` within 25 s
+  although the raw `fs.watch` saw the file within milliseconds (a 25 s timeout in this file also hit the M6
+  steward's first run, under load). Green alone and in the clean re-run; `watcher.ts` and the test are unchanged
+  since M4. Not reproduced, so not fixed: a barrier's timeout now also names what the watcher did report for
+  its sentinel (nothing, or another event — e.g. a transient read error turns an `add` into a `change`) and
+  the watcher's errors (the harness passes `onError` now), so the next occurrence says which. Test-only.
+
+- **2026-10-01, M6 final-review fix (key `supersede`) — Codex's abandoned calls took events.** Reproduced
+  by the docs check (`scratchpad/m6/docs-check/orphan.mjs`) and now in `relay.test.ts` through the seeded
+  relay (red before the fix): Codex gives up on a tool call at its `tool_timeout_sec` without
+  `notifications/cancelled`; the abandoned `wait_for_event` stayed the oldest live waiter on the still-open
+  pipe, so the next event went into a response Codex no longer read — lost, even after it called
+  `wait_for_event` again. Same for an abandoned `ask_user` / `show_dialog` / `dialog_wait` (the answer
+  lost). Fixed in `tools.ts`: **a connection blocks in one call at a time** — every `wait_for_event` and
+  every dialog call that waits supersedes the call still blocked on its connection (whatever its tool: an
+  abandoned `ask_user` followed by `wait_for_event` lost the answer just the same). The old call is
+  withdrawn like a cancel (an event / answer that resolved into it at that moment goes back to the front of
+  the queue / becomes an answer event) and answers its time-is-up result (`timeout` event, `pending`, the
+  dialog still `open`) — a client still listening reads a clean result, never an error. Other connections
+  and HTTP long-polls are untouched. Tests first (14 red, the relay test included), then the fix; 8
+  mutations (rows above) each turned a test red; the seeded race also ran 7500 extra rounds on 3 more
+  seeds in a scratch copy. Not fixable on the server (documented): an event that arrives after Codex gave
+  up but before its next call still goes into the abandoned call — only matching limits prevent that.
+
+- **2026-10-01, M6 whole-suite verification (key `win-e2e`) — a test that started the REAL Claude Code.**
+  The full Linux `npm test` failed in `terminal/agents.test.ts` › agentLauncher() in a real server: the
+  launched tab showed Claude Code's own trust prompt, not the fake. The block's server ran in-process with
+  the user's HOME, so the session's login shell read `~/.bash_profile` → `~/.bashrc`, which (since that
+  morning) prepends `~/.local/bin` — where the real `claude` lives — before the fakes. It stopped at the
+  trust question (nothing recorded in `~/.claude.json`), but a trusted folder would have started a real
+  agent. Fixed in the test (red before, every run on this machine): HOME is the test's own empty world (as
+  the e2e harness does), and the launch test first asks the session's shell, started the way a session
+  starts it (login, interactive, a session's environment: `resolveShell` + `terminalEnv`), where it finds
+  the program the launch line names (`claude`; Windows `claude.cmd`) — anything outside the fakes'
+  folder refuses the launch. Mutation-checked: without the HOME isolation the guard refuses in 0.3 s and
+  nothing starts. The e2e servers and `client/tests/fake-agents.test.ts` already run with HOME = the world.
+
+- **2026-10-01, M6 MCP transport adversarial review (key `review-server-mcp`) — security, event safety,
+  the e2e engineer's follow-ups.** Verified on Linux and real Windows (named pipe; `relay.test.ts` ran there
+  for the first time: 8/8), every fix test-first and mutation-checked (rows above). Found and fixed:
+  (1) **a duplicate answer event**: `ask_user` → pending → the answer event taken → a `dialog_wait` read of
+  the closed dialog cancelled by the user (Esc) queued the answer a second time (`answerUndelivered` treated
+  any read as the delivery); the bridge now counts the live waiters an answer was handed to
+  (`DialogRecord.deliveries`) and queues only when all of them failed. (2) **CLI hints in MCP results**:
+  StoreErrors of compiles.ts told an MCP agent to "run tools/cmd/halugraph-client wait" (seen in real Claude
+  Code) — a second wait loop over HTTP; `mcpHint` rewrites them, a source guard keeps it complete.
+  (3) **presence lingered 90 s** after an MCP agent quit (e2e measured 97–99 s): the last greeted pipe
+  closing while the transport is `mcp` now disconnects at once. (4) An agent resuming with
+  `wait_for_event` and no `hello` (the relay after a crash) stayed unnamed: named from `clientInfo`
+  (title, else name; the known CLIs by name). (5) Hardening: a browser-shaped `/mcp` upgrade (any Origin or
+  Sec-Fetch-*) → 403 on both listeners; at most 64 sessions (503, the relay retries); no `initialize`
+  within 60 s → dropped; batches > 256 and subscriptions > 1024 refused; resource blobs read through the
+  open-handle check (a folder swapped in was a -32603). (6) The framing performance test (timed out under
+  a full parallel run): 2 MB inputs built outside the measured function, a CPU budget only, a generous
+  wall limit. Checked without change: JSON bombs (V8 parses 5 M nested brackets in ~1.8 s — the same as
+  the HTTP API's JSON body parser — and nothing echoes request structure, so no `JSON.stringify` throws),
+  id collisions and the in-flight limit, a reader that never reads (64 MB), slowloris on the upgrade
+  (Node's `headersTimeout`, measured), HTTP + MCP waits at once (a seeded test: each event exactly once),
+  shutdown within budget. Real Claude Code 2.1.286 against a mock model (scratch HOME, never the user's)
+  accepted every tool's result, `isError` + `structuredContent` (the model reads `{error, hint, status}`),
+  and the image of `get_attachment`. Not fixed (inherent, documented): a result the server already wrote
+  when the client cancels is dropped by the client (the HTTP long-poll has the same window); two waiters
+  failing in reverse order requeue their events in reverse order.
 
 - **2026-09-30, M5 Windows e2e pass (key `win-e2e`).** The full Playwright suite on real Windows (Git Bash
   under ConPTY) was green, but the Win32_Process check afterwards found leftovers: a headless `conhost.exe`

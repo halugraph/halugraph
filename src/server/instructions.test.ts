@@ -10,7 +10,10 @@ import { startServer } from './server';
 import { removeTree } from './testSpawn';
 import {
   CLIENT,
+  MCP_PROCESS_NOTE,
   agentFamily,
+  mcpCall,
+  mcpServerInstructions,
   answerInstructions,
   cancelInstructions,
   compileInstructions,
@@ -383,4 +386,107 @@ describe('(M5) agent-aware instructions reach the agent (server wiring)', () => 
       await removeTree(base);
     }
   }, 30_000);
+});
+
+/** Every `tool {json}` / bare tool call named in an MCP text, with its parsed arguments. */
+function mcpCallsIn(text: string): { tool: string; args: Record<string, unknown> }[] {
+  return [...text.matchAll(/\b([a-z]+(?:_[a-z]+)*) (\{"[^{}\n]*\})/g)].map((m) => ({ tool: m[1], args: JSON.parse(m[2]) as Record<string, unknown> }));
+}
+
+describe('(M6) the mcp dialect: the same steps, named as MCP tool calls', () => {
+  const project: ProjectInfo = { root: '/home/artist/my synth', hlg: { name: 'Synth ✨' } as ProjectInfo['hlg'], version: '1.2.3', url: 'http://127.0.0.1:4747/', previewBaseUrl: 'http://127.0.0.1:4748/preview/', socket: null, pid: 1 };
+  const mcpText = (extra: Partial<Parameters<typeof compileInstructions>[0]> = {}, attachments?: { reference: number; embed: number }) =>
+    compileInstructions(
+      { compileId: ID, graph: 'synth/voice', paths: compilePaths(ID), diagnostics: [diag(1)], previewUrl: `/preview/${ID}/`, ...extra },
+      { url: 'http://127.0.0.1:4747/', root: '/r', attachments, dialect: 'mcp' },
+    );
+  const all = (): string[] => [
+    mcpText(),
+    mcpText({ previous: PREV }),
+    mcpText({ previous: PREV, seededFrom: PREV }, { reference: 2, embed: 1 }),
+    messageInstructions({ text: 'louder\nplease', context: { graph: 'main', nodes: ['a'] } }, { dialect: 'mcp', files: { graph: 'graphs/main.yml' } }),
+    answerInstructions({ dialogId: 'dlg-1', title: 'Q', action: 'Yes', text: 'ok' }, { dialect: 'mcp' }),
+    cancelInstructions(ID, { dialect: 'mcp' }),
+    timeoutInstructions('Claude Code', { dialect: 'mcp' }),
+    timeoutInstructions('Codex', { dialect: 'mcp' }),
+    shutdownInstructions({ root: '/r', dialect: 'mcp' }),
+    helloInstructions({ project, pendingEvents: 2, openDialogs: 1, agentName: 'Codex', dialect: 'mcp' }),
+    helloInstructions({ project, pendingEvents: 0, dialect: 'mcp' }),
+    mcpServerInstructions({ projectName: 'Synth ✨' }),
+  ];
+
+  it('mcpCall: the tool name and its JSON arguments (just the name without arguments)', () => {
+    expect(mcpCall('compile_start', { id: 'x"y' })).toBe('compile_start {"id":"x\\"y"}');
+    expect(mcpCall('wait_for_event')).toBe('wait_for_event');
+    expect(mcpCall('list_events', {})).toBe('list_events');
+  });
+
+  it('never names a client command (except the note that maps process/*.md onto the tools)', () => {
+    for (const text of all()) {
+      const rest = text.split(MCP_PROCESS_NOTE).join('');
+      expect(rest, text).not.toContain(CLIENT);
+      expect(rest).not.toMatch(/--(state|compile|summary|failed|timeout|progress|resolved)\b/);
+    }
+  });
+
+  it('the compile text: every step with the concrete id as JSON arguments, the note first, the same step numbers as the CLI text', () => {
+    const text = mcpText();
+    expect(text.split('\n')[1]).toBe(MCP_PROCESS_NOTE);
+    const calls = mcpCallsIn(text);
+    expect(calls).toContainEqual({ tool: 'compile_start', args: { id: ID } });
+    expect(calls).toContainEqual({ tool: 'set_status', args: { key: 'agent', text: 'Compiling synth/voice', state: 'busy' } });
+    expect(calls).toContainEqual({ tool: 'get_graph', args: { name: 'synth/voice', resolved: true, compile_id: ID } });
+    expect(calls).toContainEqual({ tool: 'report_error', args: { message: '<what is wrong>', compile_id: ID, graph: '<graph>', node: '<nodeId>' } });
+    expect(calls).toContainEqual({ tool: 'compile_progress', args: { id: ID, text: 'Generating modules', progress: 0.5 } });
+    expect(calls).toContainEqual({ tool: 'compile_done', args: { id: ID, summary: '<one line: what you built>' } });
+    expect(calls).toContainEqual({ tool: 'compile_done', args: { id: ID, failed: true, summary: '<why>' } });
+    expect(calls).toContainEqual({ tool: 'set_status', args: { key: 'agent', text: 'Ready', state: 'idle' } });
+    expect(text).toContain('call wait_for_event again');
+    expect(text).toContain(`If list_events shows a cancel event for ${ID}, stop immediately and do not call compile_done.`);
+    const steps = (t: string) => t.split('\n').filter((l) => /^\d+\. /.test(l)).map((l) => l.split('.')[0]);
+    expect(steps(text)).toEqual(steps(compileInstructions({ compileId: ID, graph: 'synth/voice', paths: compilePaths(ID), diagnostics: [diag(1)], previewUrl: `/preview/${ID}/` })));
+  });
+
+  it('references are looked at with get_attachment (PDFs with the file viewer); embeds are copied as before', () => {
+    const text = mcpText({}, { reference: 1, embed: 1 });
+    expect(mcpCallsIn(text)).toContainEqual({ tool: 'get_attachment', args: { file: '<its file>', compile_id: ID } });
+    expect(text).toContain('PDFs');
+    expect(text).toContain(`${compilePaths(ID).app}/public/assets/<nodeId>/<file name>`);
+  });
+
+  it('message / answer / cancel / timeout / shutdown / hello in the mcp dialect', () => {
+    const message = messageInstructions({ text: 'x' }, { dialect: 'mcp' });
+    expect(mcpCallsIn(message).map((c) => c.tool)).toEqual(['set_status', 'ask_user', 'notify', 'show_dialog', 'set_status']);
+    expect(message).toContain('check with validate.');
+    expect(message).toContain('(add "choices": ["<label>", …] for buttons)');
+    expect(answerInstructions({ dialogId: 'd', title: 't', action: 'a' }, { dialect: 'mcp' })).toContain('ask_user / show_dialog call had stopped waiting');
+    const cancel = cancelInstructions(ID, { dialect: 'mcp' });
+    expect(cancel).toContain('Do not call compile_done for it');
+    expect(cancel).toContain('via list_events');
+    // the server caps the wait per client: no agent-specific waiting rules
+    expect(timeoutInstructions('Codex', { dialect: 'mcp' })).toBe(timeoutInstructions('Claude Code', { dialect: 'mcp' }));
+    expect(timeoutInstructions(undefined, { dialect: 'mcp' })).toMatch(/^Nothing happened\. Call wait_for_event again right now/);
+    expect(shutdownInstructions({ dialect: 'mcp' })).toContain('do not call wait_for_event again');
+    const hello = helloInstructions({ project, pendingEvents: 1, openDialogs: 2, agentName: 'Codex', dialect: 'mcp' });
+    expect(hello).toContain('2. wait_for_event');
+    expect(hello).toContain('call wait_for_event now to get the oldest');
+    expect(hello).toContain('dialog_cancel {"id":"<id>"} withdraws one');
+    expect(hello).not.toContain('280');
+    expect(hello).not.toContain('600000');
+  });
+
+  it('the MCP server instructions: the loop in under 1 KB, naming hello and wait_for_event', () => {
+    const text = mcpServerInstructions({ projectName: 'Synth ✨' });
+    expect(Buffer.byteLength(text)).toBeLessThan(1024);
+    expect(text).toContain('"Synth ✨"');
+    expect(text).toMatch(/hello first.*wait_for_event/s);
+    expect(text).toContain('Never run two wait_for_event calls at once');
+  });
+
+  it('the cli dialect is the default and unchanged', () => {
+    const t = (d?: 'cli') => compileInstructions({ compileId: ID, graph: 'g', paths: compilePaths(ID), diagnostics: [], previewUrl: '/p/' }, { dialect: d });
+    expect(t('cli')).toBe(t());
+    expect(cancelInstructions(ID, { dialect: 'cli' })).toBe(cancelInstructions(ID));
+    expect(timeoutInstructions('Codex', { dialect: 'cli' })).toBe(timeoutInstructions('Codex'));
+  });
 });

@@ -15,6 +15,11 @@
  * else → 500 `{ error, hint }` (and logged). Validation lives in the core modules (store, compiles,
  * bridge) wherever possible; this file maps requests onto them and adds the cross-module behaviour:
  * compile events + the `compile` status + compile notifications (§5.6), long-poll plumbing (§6.2, §6.3).
+ *
+ * *(M6)* The agent operations with cross-module behaviour (hello, the compile lifecycle with its status and
+ * notifications, resolved graphs, agent diagnostics) live in `createAgentOps(ctx)`: the routes below and
+ * the MCP tools (mcp/tools.ts) call the same functions. Events are queued with their MCP text too
+ * (`bridge.enqueue(event, { mcpInstructions })`, instructions.ts dialect `mcp`).
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -22,6 +27,8 @@ import express, { type ErrorRequestHandler, type Express, type Request, type Req
 import {
   AGENT_CLIENT_HEADER,
   AGENT_CLIENT_VALUE,
+  MCP_PATH,
+  MCP_UPGRADE_PROTOCOL,
   type AgentMessageResponse,
   type CompileCancelResponse,
   type CompileDeleteResponse,
@@ -30,6 +37,7 @@ import {
   type DiagnosticsClearResponse,
   type DialogListResponse,
   type DialogRequest,
+  type HelloResponse,
   type LogResponse,
   type PutGraphResponse,
   type PutNodeResponse,
@@ -41,10 +49,10 @@ import {
 } from '../shared/api';
 import { isValidEntityName } from '../shared/names';
 import { resolveProjectGraph } from '../shared/resolve';
-import type { CompileEvent, CompileRecord, DiagnosticInput, GraphDoc, MessageEvent, ProjectContext, ProjectInfo } from '../shared/types';
+import type { CompileEvent, CompileRecord, Diagnostic, DiagnosticInput, GraphDoc, MessageEvent, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
 import { startAgentCommand } from '../shared/shellCommands';
 import { getOwn } from '../shared/util';
-import type { AgentBridge } from './bridge';
+import type { AgentBridge, AgentTransport } from './bridge';
 import { assetRouter } from './assetRoutes';
 import { type CompileManager, type CompilePreparation, SEED_COPY_FAILED, previewPath } from './compiles';
 import type { Git } from './git';
@@ -92,6 +100,101 @@ export interface AppContext {
    * served index.html and `ServerState.terminals`. Omitted → none of it (the routes answer 404).
    */
   terminals?: { access: TerminalAccess; plugins?: readonly TerminalRoutePlugin[] };
+  /** *(M6)* The agent operations shared with the MCP endpoint (created from this context when omitted). */
+  ops?: AgentOps;
+}
+
+// ---------------------------------------------------------------------------
+// agent operations (HTTP routes + MCP tools)
+// ---------------------------------------------------------------------------
+
+/** *(M6)* What the agent can do that spans several modules — one implementation for HTTP and MCP. */
+export interface AgentOps {
+  /** `hello`: presence (name, transport), a log line, and the answer with the loop in the transport's dialect. */
+  hello(name: string | undefined, transport: AgentTransport): HelloResponse;
+  /** Mirror the oldest active compile in the `compile` status (or remove it). */
+  syncCompileStatus(): void;
+  compileStart(id: string): Promise<CompileRecord>;
+  compileProgress(id: string, text: string, progress?: number): Promise<CompileRecord>;
+  /** Finish a compile (+ the success / failure notification when its state changed). */
+  compileDone(id: string, status: 'succeeded' | 'failed', summary?: string): Promise<CompileRecord>;
+  /** The graph resolved from the project, or from compile `compile`'s snapshot. */
+  resolvedGraph(name: string, compile?: string): Promise<ResolvedGraph>;
+  /** Agent diagnostics (port names resolved to indexes from the graphs on disk). */
+  reportDiagnostics(inputs: unknown): Promise<Diagnostic[]>;
+}
+
+export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compiles' | 'bridge' | 'info'>): AgentOps {
+  const { store, compiles, bridge } = ctx;
+  const syncCompileStatus = (): void => {
+    const active = compiles
+      .list()
+      .filter((r) => r.state === 'queued' || r.state === 'running')
+      .reverse();
+    const running = active.find((r) => r.state === 'running');
+    const preparing = active.find((r) => r.preparingFrom !== undefined);
+    if (running) {
+      bridge.setStatus({ key: COMPILE_STATUS_KEY, text: running.progress?.text || `Compiling ${running.graph}…`, state: 'busy', progress: running.progress?.value });
+    } else if (preparing) {
+      bridge.setStatus({ key: COMPILE_STATUS_KEY, text: preparingText(preparing), state: 'busy' });
+    } else if (active.length) {
+      bridge.setStatus({ key: COMPILE_STATUS_KEY, text: WAITING_FOR_AGENT, state: 'busy' });
+    } else {
+      bridge.removeStatus(COMPILE_STATUS_KEY);
+    }
+  };
+  return {
+    hello(name, transport) {
+      bridge.hello(name, transport);
+      bridge.log({ source: 'server', text: `Agent connected${name?.trim() ? `: ${name.trim()}` : ''}${transport === 'mcp' ? ' (MCP)' : ''}` });
+      const project = ctx.info();
+      const instructions = helloInstructions({
+        project,
+        pendingEvents: bridge.pendingEvents,
+        openDialogs: bridge.openDialogs().length,
+        agentName: bridge.presence().name,
+        dialect: transport === 'mcp' ? 'mcp' : 'cli',
+      });
+      return { project, instructions, pendingEvents: bridge.pendingEvents };
+    },
+    syncCompileStatus,
+    async compileStart(id) {
+      const record = await compiles.start(id);
+      syncCompileStatus();
+      return record;
+    },
+    async compileProgress(id, text, progress) {
+      const record = await compiles.progress(id, text, progress);
+      syncCompileStatus();
+      return record;
+    },
+    async compileDone(id, status, summary) {
+      const before = compiles.get(id);
+      const record = await compiles.done(id, status, summary);
+      if (before && (before.state !== record.state || before.finishedAt !== record.finishedAt)) announceDone(bridge, record);
+      syncCompileStatus();
+      return record;
+    },
+    async resolvedGraph(name, compile) {
+      assertEntityName('graph', name);
+      let pctx: ProjectContext;
+      if (compile !== undefined) {
+        pctx = await compiles.snapshotContext(compile);
+        if (!getOwn(pctx.graphs, name)) {
+          const known = Object.keys(pctx.graphs).sort();
+          throw new StoreError(404, `graph "${name}" is not in the snapshot of compile ${compile}`, known.length ? `Graphs in that snapshot: ${known.slice(0, 20).join(', ')}` : 'That snapshot has no graphs.');
+        }
+      } else {
+        pctx = (await store.loadContext()).ctx;
+        if (!getOwn(pctx.graphs, name)) throw await store.unknownGraph(name, 404);
+      }
+      return resolveProjectGraph(name, pctx);
+    },
+    async reportDiagnostics(inputs) {
+      await resolvePortIndexes(store, inputs);
+      return bridge.addDiagnostics(inputs as DiagnosticInput[], 'agent');
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -184,6 +287,14 @@ export function createApp(ctx: AppContext): Express {
     next();
   });
   app.use('/api', apiRouter(ctx, head));
+  // *(M6)* `/mcp` is an upgrade endpoint (mcp/endpoint.ts); a plain request gets told how to use it
+  app.all(MCP_PATH, (_req, res) => {
+    res.setHeader('Upgrade', MCP_UPGRADE_PROTOCOL);
+    res.status(426).json({
+      error: `${MCP_PATH} is the MCP endpoint: it needs "Connection: Upgrade" and "Upgrade: ${MCP_UPGRADE_PROTOCOL}"`,
+      hint: 'Agents connect through the project\'s relay: node tools/cmd/halugraph-mcp.mjs (configured in .mcp.json and .codex/config.toml).',
+    });
+  });
   app.use('/preview', previewRedirect(ctx));
   app.use(noFraming);
   for (const handler of uiHandlers(ctx.uiDir, ctx.terminals?.access.token)) app.use(handler);
@@ -200,6 +311,7 @@ export function createApp(ctx: AppContext): Express {
 
 function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   const { store, git, compiles, bridge } = ctx;
+  const ops = ctx.ops ?? createAgentOps(ctx);
   const api = express.Router();
 
   // ---- project & files ------------------------------------------------------
@@ -313,20 +425,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
 
   api.get('/resolved', async (req, res) => {
     const name = requiredQuery(req, 'name', NAME_HINT.graph);
-    const compile = queryParam(req, 'compile');
-    assertEntityName('graph', name);
-    let pctx: ProjectContext;
-    if (compile !== undefined) {
-      pctx = await compiles.snapshotContext(compile);
-      if (!getOwn(pctx.graphs, name)) {
-        const known = Object.keys(pctx.graphs).sort();
-        throw new StoreError(404, `graph "${name}" is not in the snapshot of compile ${compile}`, known.length ? `Graphs in that snapshot: ${known.slice(0, 20).join(', ')}` : 'That snapshot has no graphs.');
-      }
-    } else {
-      pctx = (await store.loadContext()).ctx;
-      if (!getOwn(pctx.graphs, name)) throw await store.unknownGraph(name, 404);
-    }
-    res.json(resolveProjectGraph(name, pctx));
+    res.json(await ops.resolvedGraph(name, queryParam(req, 'compile')));
   });
 
   // ---- attachments (§12) -------------------------------------------------------
@@ -336,23 +435,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   // ---- compile (§5.6) ---------------------------------------------------------
 
   /** Mirror the oldest active compile in the `compile` status (or remove it): running, else preparing, else queued. */
-  const syncCompileStatus = (): void => {
-    const active = compiles
-      .list()
-      .filter((r) => r.state === 'queued' || r.state === 'running')
-      .reverse();
-    const running = active.find((r) => r.state === 'running');
-    const preparing = active.find((r) => r.preparingFrom !== undefined);
-    if (running) {
-      bridge.setStatus({ key: COMPILE_STATUS_KEY, text: running.progress?.text || `Compiling ${running.graph}…`, state: 'busy', progress: running.progress?.value });
-    } else if (preparing) {
-      bridge.setStatus({ key: COMPILE_STATUS_KEY, text: preparingText(preparing), state: 'busy' });
-    } else if (active.length) {
-      bridge.setStatus({ key: COMPILE_STATUS_KEY, text: WAITING_FOR_AGENT, state: 'busy' });
-    } else {
-      bridge.removeStatus(COMPILE_STATUS_KEY);
-    }
-  };
+  const syncCompileStatus = ops.syncCompileStatus;
 
   api.post('/compile', async (req, res) => {
     const body = bodyOf(req);
@@ -385,7 +468,8 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
         ...(result.previous !== undefined ? { previous: result.previous } : {}),
         ...(prep.seededFrom !== undefined ? { seededFrom: prep.seededFrom } : {}),
       };
-      bridge.enqueue({ type: 'compile', ...fields, instructions: compileInstructions(fields, { url: info.url, previewBaseUrl: info.previewBaseUrl, root: ctx.root, attachments: result.attachments }) });
+      const textCtx = { url: info.url, previewBaseUrl: info.previewBaseUrl, root: ctx.root, attachments: result.attachments };
+      bridge.enqueue({ type: 'compile', ...fields, instructions: compileInstructions(fields, textCtx) }, { mcpInstructions: compileInstructions(fields, { ...textCtx, dialect: 'mcp' }) });
       syncCompileStatus();
     };
     bridge.log({ source: 'server', text: `Compile ${record.id} of ${record.graph} requested${result.seed !== undefined ? ` (preparing it from ${result.seed})` : ''}` });
@@ -426,7 +510,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     if (cancelled) {
       // the agent never saw this compile if its event is still queued: withdraw it
       bridge.removeEvents((e) => e.type === 'compile' && e.compileId === id);
-      bridge.enqueue({ type: 'cancel', compileId: id, instructions: cancelInstructions(id) });
+      bridge.enqueue({ type: 'cancel', compileId: id, instructions: cancelInstructions(id) }, { mcpInstructions: cancelInstructions(id, { dialect: 'mcp' }) });
       bridge.log({ source: 'server', text: `Compile ${id} cancelled by the user` });
       syncCompileStatus();
     }
@@ -435,9 +519,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
 
   api.post('/compile/start', async (req, res) => {
     const id = requiredString(bodyOf(req), 'id', ID_HINT);
-    const record = await compiles.start(id);
-    syncCompileStatus();
-    res.json({ compile: record });
+    res.json({ compile: await ops.compileStart(id) });
   });
 
   api.post('/compile/progress', async (req, res) => {
@@ -445,9 +527,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     const id = requiredString(body, 'id', ID_HINT);
     if (typeof body.text !== 'string') throw new StoreError(400, '"text" must be a string', 'Send {"id": "<id>", "text": "Generating modules", "progress": 0.5}.');
     const progress = body.progress === null ? undefined : (body.progress as number | undefined);
-    const record = await compiles.progress(id, body.text, progress);
-    syncCompileStatus();
-    res.json({ compile: record });
+    res.json({ compile: await ops.compileProgress(id, body.text, progress) });
   });
 
   api.post('/compile/done', async (req, res) => {
@@ -455,26 +535,14 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     const id = requiredString(body, 'id', ID_HINT);
     const status = requiredString(body, 'status', 'Send "status": "succeeded" or "failed".');
     const summary = optionalString(body, 'summary');
-    const before = compiles.get(id);
-    const record = await compiles.done(id, status as 'succeeded' | 'failed', summary);
-    if (before && (before.state !== record.state || before.finishedAt !== record.finishedAt)) announceDone(bridge, record);
-    syncCompileStatus();
-    res.json({ compile: record });
+    res.json({ compile: await ops.compileDone(id, status as 'succeeded' | 'failed', summary) });
   });
 
   // ---- agent bridge (§6) ------------------------------------------------------
 
   api.post('/agent/hello', (req, res) => {
     const body = bodyOf(req);
-    const name = optionalString(body, 'name');
-    bridge.hello(name);
-    bridge.log({ source: 'server', text: `Agent connected${name?.trim() ? `: ${name.trim()}` : ''}` });
-    const project = ctx.info();
-    res.json({
-      project,
-      instructions: helloInstructions({ project, pendingEvents: bridge.pendingEvents, openDialogs: bridge.openDialogs().length, agentName: bridge.presence().name }),
-      pendingEvents: bridge.pendingEvents,
-    });
+    res.json(ops.hello(optionalString(body, 'name'), 'cli'));
   });
 
   api.post('/agent/wait', async (req, res) => {
@@ -501,12 +569,16 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     const files: { graph?: string; nodeType?: string } = {};
     if (context?.graph && isValidEntityName(context.graph)) files.graph = entityFile(ctx.root, 'graph', context.graph).rel;
     if (context?.nodeType && isValidEntityName(context.nodeType)) files.nodeType = entityFile(ctx.root, 'node', context.nodeType).rel;
-    const event = bridge.enqueue({
-      type: 'message',
-      text,
-      ...(context ? { context } : {}),
-      instructions: messageInstructions({ text, context }, { files, root: ctx.root, url: ctx.info().url }),
-    }) as MessageEvent;
+    const textCtx = { files, root: ctx.root, url: ctx.info().url };
+    const event = bridge.enqueue(
+      {
+        type: 'message',
+        text,
+        ...(context ? { context } : {}),
+        instructions: messageInstructions({ text, context }, textCtx),
+      },
+      { mcpInstructions: messageInstructions({ text, context }, { ...textCtx, dialect: 'mcp' }) },
+    ) as MessageEvent;
     bridge.log({ source: 'user', text });
     res.json({ event } satisfies AgentMessageResponse);
   });
@@ -537,9 +609,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   });
 
   api.post('/diagnostics', async (req, res) => {
-    const inputs = bodyOf(req).diagnostics;
-    await resolvePortIndexes(store, inputs);
-    res.json({ diagnostics: bridge.addDiagnostics(inputs as DiagnosticInput[], 'agent') });
+    res.json({ diagnostics: await ops.reportDiagnostics(bodyOf(req).diagnostics) });
   });
 
   api.delete('/diagnostics', (req, res) => {
@@ -728,9 +798,9 @@ const noFraming: RequestHandler = (_req, res, next) => {
   next();
 };
 
-/** GET / HEAD of a path that belongs to the UI (not the API, previews or the WebSocket). */
+/** GET / HEAD of a path that belongs to the UI (not the API, previews, the WebSocket or *(M6)* the MCP endpoint). */
 function isUiPath(req: Request): boolean {
-  return (req.method === 'GET' || req.method === 'HEAD') && !/^\/(api|preview|ws)(\/|$)/.test(req.path);
+  return (req.method === 'GET' || req.method === 'HEAD') && !/^\/(api|preview|ws|mcp)(\/|$)/.test(req.path);
 }
 
 /**

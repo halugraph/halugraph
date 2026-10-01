@@ -336,19 +336,22 @@ const GRAPH_NAMES = TEMPLATE_GRAPHS.map((f) => entityNameFromRelPath(f.slice('gr
 const NODE_NAMES = TEMPLATE_NODES.map((f) => entityNameFromRelPath(f.slice('nodes/'.length))!).sort();
 
 describe('seeding like halugraph init (spec §2)', () => {
-  it('only _hlg, _gitignore, _gitattributes, _claude/ and _codex/ become dotfiles — no graph or node path starts with "_"', () => {
+  it('only _hlg, _gitignore, _gitattributes, _claude/, _codex/ and _mcp.json become dotfiles — no graph or node path starts with "_"', () => {
     const underscored = templateFiles().filter((f) => f.split('/').some((seg) => seg.startsWith('_')));
     const roots = new Set(underscored.map((f) => f.split('/')[0]));
-    expect([...roots].sort()).toEqual(['_claude', '_codex', '_gitattributes', '_gitignore', '_hlg']);
+    expect([...roots].sort()).toEqual(['_claude', '_codex', '_gitattributes', '_gitignore', '_hlg', '_mcp.json']);
+    expect(fs.existsSync(path.join(project.root, '.mcp.json'))).toBe(true);
     for (const f of underscored) expect(f.split('/').slice(1).some((seg) => seg.startsWith('_')), f).toBe(false);
   });
 
-  it('seeds .gitattributes and both client launchers byte for byte (the .cmd keeps its CRLF, spec §10)', () => {
+  it('seeds .gitattributes, both client launchers and the MCP relay byte for byte (the .cmd keeps its CRLF, spec §10)', () => {
     const same = (rel: string, seeded: string) =>
       expect(fs.readFileSync(path.join(project.root, seeded)).equals(fs.readFileSync(path.join(TEMPLATE, rel))), seeded).toBe(true);
     same('_gitattributes', '.gitattributes');
     same('tools/cmd/halugraph-client', 'tools/cmd/halugraph-client');
     same('tools/cmd/halugraph-client.cmd', 'tools/cmd/halugraph-client.cmd');
+    same('tools/cmd/halugraph-mcp.mjs', 'tools/cmd/halugraph-mcp.mjs'); // (M6) the MCP relay: LF, run by node
+    expect(fs.readFileSync(path.join(project.root, 'tools/cmd/halugraph-mcp.mjs'), 'latin1')).not.toContain('\r');
     const cmd = fs.readFileSync(path.join(project.root, 'tools/cmd/halugraph-client.cmd'), 'latin1');
     expect(cmd.replace(/\r\n/g, '')).not.toContain('\n');
     expect(fs.readFileSync(path.join(project.root, 'tools/cmd/halugraph-client'), 'latin1')).not.toContain('\r');

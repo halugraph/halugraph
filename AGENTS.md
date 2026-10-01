@@ -17,18 +17,20 @@ AGENTS.md from `templates/project/AGENTS.md`.)
 | path | what | read |
 |---|---|---|
 | `src/shared/` | isomorphic model: types, YAML io, links, graph ops, node attachments (`attachments.ts`: asset names / paths, ops, drop targets, unused assets), validation, resolution, JSON coercion (no Node/DOM deps) | [README](src/shared/README.md) · [AGENTS](src/shared/AGENTS.md) · [PROCESS](src/shared/PROCESS.md) |
-| `src/server/` | Node server + CLI: init, store, git, watcher, instances, agent bridge, compiles, security, HTTP API, WebSocket, the preview origin (`preview.ts`), attachment assets (`assets.ts`, `assetSniff.ts`, `assetRoutes.ts`), Windows / platform helpers (`platform.ts`, `staticGuard.ts`) | [README](src/server/README.md) · [AGENTS](src/server/AGENTS.md) · [PROCESS](src/server/PROCESS.md) |
+| `src/server/` | Node server + CLI: init, store, git, watcher, instances, agent bridge, compiles, security, HTTP API (incl. *(M6)* `createAgentOps`, the agent operations shared with MCP), WebSocket, the preview origin (`preview.ts`), attachment assets (`assets.ts`, `assetSniff.ts`, `assetRoutes.ts`), Windows / platform helpers (`platform.ts`, `staticGuard.ts`) | [README](src/server/README.md) · [AGENTS](src/server/AGENTS.md) · [PROCESS](src/server/PROCESS.md) |
+| `src/server/mcp/` | *(M6)* the MCP transport (spec §6.5): the `/mcp` upgrade endpoint (TCP + agent socket / pipe), sessions, line framing, the hand-rolled protocol core (no SDK at runtime), the 25 tools over the same bridge / store / compiles / `AgentOps` as the HTTP routes, resources, prompts, per-client wait caps; `testTransport.ts` for tests | [README](src/server/mcp/README.md) (rules: [server AGENTS](src/server/AGENTS.md) 37) |
 | `src/server/terminal/` | *(M5)* integrated terminals and the agent launcher: PTY backends (`@lydell/node-pty` → `node-pty` → python helper), shells, sessions (replay, flow control, typed launch command), process-tree kill per OS + the Windows orphan sweep, the POSIX reaper, token, on / off config, REST + `/ws/terminal/<id>` routes, `agents.ts` (detect `claude` / `codex`, the per-shell launch line) | [README](src/server/terminal/README.md) (rules: [server AGENTS](src/server/AGENTS.md) 35–36) |
-| `src/ui/` | React web UI (MUI, dockview-react, @xyflow/react, zustand, CodeMirror): graph editor, Inspector, panels, node type editor, docs, tutorial, attachments (`attachments/`: viewer, capture, upload progress, drop guard; `attachments/sketch/`: the sketch pad, own README / PROCESS) — built by Vite into `dist/ui` | [README](src/ui/README.md) · [AGENTS](src/ui/AGENTS.md) · [PROCESS](src/ui/PROCESS.md) · [attachments](src/ui/attachments/README.md) · [sketch pad](src/ui/attachments/sketch/README.md) |
+| `src/ui/` | React web UI (MUI, dockview-react, @xyflow/react, zustand, CodeMirror): graph editor, Inspector, panels, node type editor, docs, tutorial, attachments (`attachments/`: viewer, capture, upload progress, drop guard; `attachments/sketch/`: the sketch pad, own README / PROCESS), *(M6)* how the agent is connected (`panels/agent/transport.tsx`: via MCP / via the command-line client) — built by Vite into `dist/ui` | [README](src/ui/README.md) · [AGENTS](src/ui/AGENTS.md) · [PROCESS](src/ui/PROCESS.md) · [attachments](src/ui/attachments/README.md) · [sketch pad](src/ui/attachments/sketch/README.md) |
 | `src/ui/terminal/` | *(M5)* terminal tabs: the tab manager (`terminals.ts`, `openTerminal`, `launchAgentTerminal`), `TerminalView` (xterm.js 6, lazy chunk, modal key scope), connection (256 KiB input frames, reconnect, debounced resize), replay gate, keys, links, theme, token | [README](src/ui/terminal/README.md) · [PROCESS](src/ui/terminal/PROCESS.md) |
 | `src/ui/launcher/` | *(M5)* the agent launcher ("Start agent": Claude Code / Codex / Manual) in the Agent panel, Welcome, Preview, status bar and tutorial step 10 | [README](src/ui/launcher/README.md) |
 | `templates/project/` | files seeded into new projects (AGENTS.md, process/, tools/, nodes/, graphs/, assets/ …) — product content | [README](templates/README.md) · [AGENTS](templates/AGENTS.md) · [PROCESS](templates/PROCESS.md) |
 | `templates/project/tools/cmd/halugraph-client` | the agent client (python ≥ 3.8, stdlib only; its first lines are its own sh launcher) + `halugraph-client.cmd` (cmd.exe / PowerShell); its reference is `tools/doc/halugraph-client.md` | [client/tests/README](client/tests/README.md) |
-| `templates/*.test.ts`, `templates/tsconfig.json`, `templates/example-assets.ts` | template tests (never inside `project/`, which is copied verbatim); `example-assets.ts` regenerates the seeded example's `assets/` files deterministically (`npx tsx templates/example-assets.ts`) | [templates/README](templates/README.md) |
+| `templates/project/tools/cmd/halugraph-mcp.mjs` | *(M6)* the MCP relay (Node ≥ 18, no dependencies) the agent CLI starts from `.mcp.json` / `.codex/config.toml`: a byte pipe to `GET /mcp`, offline handshake, reconnect + replay; frozen in every project, so the server stays compatible with every relay; its reference is `tools/doc/halugraph-mcp.md`, the agent's loop AGENTS.md §13 | [templates/README](templates/README.md) · [templates/AGENTS](templates/AGENTS.md) |
+| `templates/*.test.ts`, `templates/tsconfig.json`, `templates/example-assets.ts` | template tests (never inside `project/`, which is copied verbatim; *(M6)* `mcp-relay.test.ts` + `mcpRelayHarness.ts`: the relay against a fake halugraph; `mcp-template.test.ts`: the MCP config files against spec §6.5, opt-in real CLIs); `example-assets.ts` regenerates the seeded example's `assets/` files deterministically (`npx tsx templates/example-assets.ts`) | [templates/README](templates/README.md) |
 | `client/tests/` | python unittest suite for the client + `client-server.test.ts` (real server) | [README](client/tests/README.md) |
 | `client/client.integration.test.ts` | every client command against an in-process server | — |
-| `e2e/` | Playwright end-to-end tests (real server + real UI build + python client as the fake agent); `parent-watch.mjs` stops servers whose runner died (main thread only); the leftover guard fails a run that leaves processes behind | [README](e2e/README.md) · [AGENTS](e2e/AGENTS.md) |
-| `e2e/fake-agents/` | *(M5)* fake `claude` / `codex` CLIs (Node + sh / `.cmd` wrappers) for the launcher tests: `startProject({ fakeAgents })` / `test.use({ fakeAgents })` | [README](e2e/fake-agents/README.md) |
+| `e2e/` | Playwright end-to-end tests (real server + real UI build + python client as the fake agent); `parent-watch.mjs` stops servers whose runner died (main thread only); the leftover guard fails a run that leaves processes behind (*(M6)* also processes recorded by pid: `recordProcess`); `project.ts` *(M6)* `hlg.restart()` (same project, world, env, port) and `prepareRun` (the global setup's folders); *(M6)* `transient.ts` (`recordTexts`: a text that shows only a moment, recorded in the page) | [README](e2e/README.md) · [AGENTS](e2e/AGENTS.md) |
+| `e2e/fake-agents/` | *(M5)* fake `claude` / `codex` CLIs (Node + sh / `.cmd` wrappers) for the launcher tests: `startProject({ fakeAgents })` / `test.use({ fakeAgents })`; *(M6)* `mcp-agent.mjs` + `mcp-agent-driver.ts` (`startMcpAgent`): a scripted agent on the official MCP client that runs the compile loop through the project's relay (`mcp-compile-loop.spec.ts`; tested by `mcp-fake-agent.spec.ts`) | [README](e2e/fake-agents/README.md) |
 | `docs/` | `spec.md`, `architecture.md`, user docs (`docs/user/*.md`, bundled into the UI) | — |
 | `bin/halugraph.js`, `bin/halugraph.cmd` | launcher: bundled `dist/server/cli.mjs`, else the sources through tsx; the `.cmd` runs it from cmd.exe / PowerShell | — |
 | `scripts/` | `build.mjs` (UI + server bundle; *(M5)* + the PTY packages for six platforms in `dist/server/node_modules/`, `--no-pty`), `dev.mjs` (dev mode; `viteTerminalToken.mjs` gives Vite's page the terminal token), `make-wip.mjs` (wip builds), `screenshots.mjs` (visual QA: every panel / state / tutorial step, dark + light, real server), `win-test.mjs` (run a command on real Windows from WSL), `test-py.mjs` (`npm run test:py`), `repo-hygiene.test.ts` (names, case collisions, line endings) | — |
@@ -52,6 +54,9 @@ npm run wip -- --notes <file.md> --title "<title>"   # wip/<timestamp>/ with a R
 node scripts/screenshots.mjs <outDir> [--theme dark|light|both] [--size 1600x1000,1280x800] [--only <regex>]
                                   # visual QA screenshots against a real server (builds the UI unless --ui-dir)
 npx vitest run scripts/repo-hygiene.test.ts   # repository hygiene (case collisions, Windows names, line endings)
+npx vitest run src/server/mcp templates/mcp-relay.test.ts templates/mcp-template.test.ts   # (M6) the MCP transport
+HALUGRAPH_TEST_CLAUDE=$(command -v claude) HALUGRAPH_TEST_CODEX=<codex> npx vitest run templates/mcp-template.test.ts
+                                  # opt-in: real claude / codex with a scratch home, no model (claude mcp list …)
 
 # REAL WINDOWS from WSL (spec §10): syncs the tree to %USERPROFILE%\halugraph-win-<key>, npm ci with Windows Node
 node scripts/win-test.mjs --key <key> -- npx vitest run src/server           # cmd.exe
@@ -120,7 +125,23 @@ Typecheck only your paths while others work in parallel:
   `Win32_Process` in the test, on both OSes. **Never start a PTY from a `node -e` script**: node-pty's
   Windows output worker inherits `execArgv` (`-e`, `--import`), so test servers run from script files and
   preloads act on the main thread only (`isMainThread`). Test the launcher with the fake CLIs
-  (`e2e/fake-agents/`), never by launching a real agent.
+  (`e2e/fake-agents/`), never by launching a real agent. *(M6)* A test server that starts shells runs with
+  `HOME` = an empty temp world (the user's `~/.bashrc` can put a real `claude` first — it did once), and a
+  launch test asks the session's shell where it finds the CLI before launching
+  (`src/server/terminal/agents.test.ts` `shellFinds`).
+* **MCP is a second adapter** *(M6, spec §6.5; [server AGENTS](src/server/AGENTS.md) 37)*. Every MCP tool calls
+  the function its HTTP route calls (`createAgentOps` for cross-module behaviour); agent-facing text lives in
+  `instructions.ts` in both dialects (the `cli` texts never change for MCP, the `mcp` texts never name the
+  client); an event or a dialog answer is never lost and never doubled. No MCP SDK at runtime
+  (`@modelcontextprotocol/client` is a test driver). The relay is frozen in every project: keep negotiating
+  every version of `MCP_PROTOCOL_VERSIONS`, keep the wire constants of `src/shared/api.ts` (the relay
+  mirrors them, a template test compares), and answer `/mcp` with 503 only for “retry later” (shutting down, too many connections) — a relay
+  reports any other refusal to the agent as “halugraph may be older than this relay”.
+* **Load-robust e2e** *(M6)*. A text that stands only a moment is recorded in the page
+  (`e2e/transient.ts` `recordTexts`), never polled; timing promises (debounce, undo bursts) are checked
+  against the page's own timeline, never a fixed count; a race between an HTTP answer and the WebSocket is
+  reproduced by holding the real answer (`page.route` + `route.fetch`). Hunt flakes with the full suite
+  under a CPU burner.
 * **Contracts are additive.** `types.ts` / `api.ts` only gain optional fields; new diagnostic codes go into
   the module header, the area README and spec Appendix A.
 * Mutation-check review fixes: temporarily undo the fix (copy the file to your scratch dir — never use git

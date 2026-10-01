@@ -1364,3 +1364,49 @@ describe('UI static serving', () => {
     expect((await h.api.get('/')).status).toBe(200);
   }, 60_000);
 });
+
+describe('(M6) the MCP side of the routes', () => {
+  let h: Harness;
+  beforeEach(async () => {
+    h = await setup();
+  });
+  const agent = (hh: Harness, url: string, body: unknown = {}) =>
+    hh.api.post(url).set('content-type', 'application/json').set('x-halugraph-client', 'agent').send(JSON.stringify(body));
+  const mcpText = (e: AgentEvent): string => h.bridge.inDialect(e, 'mcp').instructions;
+
+  it('hello and wait over HTTP set the transport "cli"', async () => {
+    await agent(h, '/api/agent/hello', { name: 'Claude Code' });
+    expect(h.bridge.presence().transport).toBe('cli');
+    h.bridge.hello('Claude Code', 'mcp');
+    await agent(h, '/api/agent/wait', { timeout: 0 });
+    expect(h.bridge.presence().transport).toBe('cli');
+  });
+
+  it('events queued by the routes carry their MCP text (message, compile, cancel); the CLI text is unchanged', async () => {
+    await post(h, '/api/agent/message', { text: 'make it pink', context: { graph: 'main' } });
+    const [message] = h.bridge.peek();
+    expect(message.instructions).toContain('tools/cmd/halugraph-client status agent');
+    expect(mcpText(message)).toContain('set_status {"key":"agent"');
+    expect(mcpText(message)).toContain('(graphs/main.yml)');
+    expect(mcpText(message)).not.toContain('tools/cmd/halugraph-client');
+    const compile = (await post(h, '/api/compile', { graph: 'main' })).body.compile;
+    await waitFor(() => h.bridge.peek().some((e) => e.type === 'compile'));
+    const event = h.bridge.peek().find((e) => e.type === 'compile')!;
+    expect(event.instructions).toContain(`tools/cmd/halugraph-client compile start ${compile.id}`);
+    expect(mcpText(event)).toContain(`compile_start {"id":"${compile.id}"}`);
+    await post(h, '/api/compile/cancel', { id: compile.id });
+    const cancel = h.bridge.peek().find((e) => e.type === 'cancel')!;
+    expect(mcpText(cancel)).toContain('Do not call compile_done');
+  });
+
+  it('a plain request to /mcp (no upgrade) → 426 with the Upgrade header and a hint; /mcp/x is no UI page', async () => {
+    const res = await h.api.get('/mcp');
+    expect(res.status).toBe(426);
+    expect(res.headers.upgrade).toBe('halugraph-mcp');
+    expect(res.body).toMatchObject({ error: expect.stringContaining('Upgrade'), hint: expect.stringContaining('tools/cmd/halugraph-mcp.mjs') });
+    expect((await h.api.post('/mcp').set('content-type', 'application/json').send('{}')).status).toBe(426);
+    const sub = await h.api.get('/mcp/x');
+    expect(sub.status).toBe(404);
+    expect(sub.type).toBe('application/json');
+  });
+});

@@ -42,7 +42,7 @@ import {
   type VersionOutput,
 } from './agents';
 import type { CreateSessionOptions } from './sessions';
-import { currentShellSystem, findGitBash, type ResolvedShell } from './shells';
+import { currentShellSystem, findGitBash, resolveShell, terminalEnv, type ResolvedShell } from './shells';
 
 const WIN = process.platform === 'win32';
 const tmpDirs: string[] = [];
@@ -795,12 +795,13 @@ async function fakeAgentCli(dir: string, agent: 'claude' | 'codex', version: str
 describe('agentLauncher() in a real server (real PTY, real shell, fake CLIs on PATH)', () => {
   const running: RunningServer[] = [];
   const sockets: WebSocket[] = [];
-  const savedPath = { PATH: process.env.PATH, Path: process.env.Path, home: process.env.HALUGRAPH_HOME };
+  const savedPath = { PATH: process.env.PATH, Path: process.env.Path, home: process.env.HALUGRAPH_HOME, HOME: process.env.HOME };
   let s: RunningServer;
   let token: string;
+  let base: string;
 
   beforeAll(async () => {
-    const base = await tmp('hlg-agents-srv-');
+    base = await tmp('hlg-agents-srv-');
     const fakes = path.join(base, 'fake agents ✨');
     await fakeAgentCli(fakes, 'claude', '2.1.285 (Claude Code)');
     await fakeAgentCli(fakes, 'codex', '0.1.2504251709');
@@ -808,6 +809,10 @@ describe('agentLauncher() in a real server (real PTY, real shell, fake CLIs on P
     const key = WIN ? Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'Path' : 'PATH';
     process.env[key] = `${fakes}${path.delimiter}${process.env[key] ?? ''}`;
     process.env.HALUGRAPH_HOME = path.join(base, 'hlghome');
+    // The shells must not read the user's profile: one that puts a real `claude` before the fakes (seen:
+    // ~/.bashrc prepending ~/.local/bin) made this test start the REAL Claude Code. Like the e2e harness,
+    // HOME is the test's own (empty) world — for the server and so for every shell it starts.
+    process.env.HOME = base;
     const cfg = path.join(base, 'gitconfig');
     await fsp.writeFile(cfg, '');
     const env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: base, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
@@ -822,7 +827,7 @@ describe('agentLauncher() in a real server (real PTY, real shell, fake CLIs on P
   afterAll(async () => {
     for (const ws of sockets) ws.terminate();
     await Promise.all(running.map((r) => r.close()));
-    for (const [k, v] of [['PATH', savedPath.PATH], ['Path', savedPath.Path], ['HALUGRAPH_HOME', savedPath.home]] as const) {
+    for (const [k, v] of [['PATH', savedPath.PATH], ['Path', savedPath.Path], ['HALUGRAPH_HOME', savedPath.home], ['HOME', savedPath.HOME]] as const) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
@@ -830,6 +835,25 @@ describe('agentLauncher() in a real server (real PTY, real shell, fake CLIs on P
 
   const call = (p: string, init: RequestInit = {}, withToken = true) =>
     fetch(new URL(p, s.url), { ...init, headers: { 'content-type': 'application/json', ...(withToken ? { [TERMINAL_TOKEN_HEADER]: token } : {}) } });
+
+  /**
+   * Where a session's shell finds `program`, asked the way a session starts it (login, interactive: its
+   * profile files run) with a session's environment. The launch test refuses to launch unless it is the
+   * fake — a test must never start a real agent (AGENTS.md).
+   */
+  function shellFinds(program: string): string {
+    const shell = resolveShell('default');
+    const env = terminalEnv(process.env, shell, { url: s.url, root: base });
+    const family = shellFamily(shell.kind);
+    const args =
+      family === 'powershell'
+        ? [...shell.args, '-NonInteractive', '-Command', `(Get-Command ${program} -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source`]
+        : family === 'cmd'
+          ? ['/d', '/c', `where ${program}`]
+          : [...shell.args, ...(shell.args.includes('-i') ? [] : ['-i']), '-c', `command -v ${program}`];
+    const r = spawnSync(shell.file, args, { env, cwd: base, encoding: 'utf8', timeout: 30_000, windowsHide: true });
+    return (r.stdout ?? '').trim().split(/\r?\n/).pop() ?? '';
+  }
 
   it('lists the CLIs only with the terminal token', async () => {
     expect((await call('api/agents/available', {}, false)).status).toBe(403);
@@ -842,6 +866,9 @@ describe('agentLauncher() in a real server (real PTY, real shell, fake CLIs on P
   });
 
   it('launching claude opens an agent tab whose shell runs the CLI with the prompt as ONE argument, and stays usable', async () => {
+    // Windows: the launch line names claude.cmd (PowerShell, or `cmd //c claude.cmd` from Git Bash: programWord)
+    const found = shellFinds(WIN ? 'claude.cmd' : 'claude');
+    expect(found, `the terminal's shell finds "${found}", not the fake: refusing to launch (a test never starts a real agent)`).toContain('fake agents');
     const res = await call('api/agents/launch', { method: 'POST', body: JSON.stringify({ agent: 'claude', cols: 100, rows: 30 }) });
     const body = (await res.json()) as { terminal: TerminalInfo };
     expect(res.status, JSON.stringify(body)).toBe(200);

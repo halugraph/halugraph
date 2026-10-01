@@ -127,3 +127,15 @@ the manager in `close()`. `ws.ts` leaves `/ws/terminal/*` upgrades to this modul
   raw mode reads it one key event at a time (~6 KB/s measured), so a big paste drains slowly there.
 * The python helper: SIGPIPE must be reset in the child (else `yes | head` prints "Broken pipe"); its pty
   input must be non-blocking (a 1 MB paste into a program that echoes it deadlocked otherwise).
+
+## Testing the launcher
+
+* Only with the fake CLIs (`e2e/fake-agents/`, or `fakeAgentCli` in `agents.test.ts`) — never a real agent.
+* *(M6)* A test server that starts shells runs with `HOME` = the test's own empty folder: a user's
+  `~/.bashrc` put `~/.local/bin` (with the real `claude`) before the fakes, and `agents.test.ts` once started
+  the REAL Claude Code (it stopped at its trust question; nothing was written). Before it launches, the
+  real-server test asks the session's shell — started the way a session starts it (`resolveShell` +
+  `terminalEnv`, login and interactive) — where it finds the CLI (`shellFinds`), and refuses unless it is the
+  fake. Server AGENTS.md rule 36.
+* The launch line does not change for MCP (M6): the CLI starts the project's relay itself from `.mcp.json` /
+  `.codex/config.toml` in the folder it was started in, which the launcher makes the project root.

@@ -1,4 +1,4 @@
-# e2e/fake-agents — fake `claude` / `codex` CLIs for launcher tests (M5, spec §11)
+# e2e/fake-agents — fake `claude` / `codex` CLIs for launcher tests (M5, spec §11) and a fake MCP agent (M6, spec §6.5)
 
 The agent launcher (**Start agent**) finds `claude` / `codex` on the halugraph server's PATH, reads their
 `--version`, and types `claude "Read AGENTS.md and strictly follow it."` into a terminal tab. These fakes
@@ -36,3 +36,51 @@ Node that runs the fake. Tested by `client/tests/fake-agents.test.ts` (Linux and
 
 **Windows note:** a terminal only works in a server whose `--import e2e/parent-watch.mjs` preload leaves
 worker threads alone — node-pty reads ConPTY output in a worker, which inherits `--import`.
+
+## The fake MCP agent *(M6, spec §6.5)*
+
+`mcp-agent.mjs` stands in for Claude Code / Codex **connected over MCP**. It does what they do: the
+**official** MCP client (`@modelcontextprotocol/client` + `StdioClientTransport`, a devDependency — its
+schemas check every answer, tool results against their `outputSchema` too) starts the project's relay as
+`node tools/cmd/halugraph-mcp.mjs` with a **relative** path in the project root (like the seeded
+`.mcp.json` and `.codex/config.toml`), and every message goes through that relay to the real server. It is
+not a CLI on the PATH and is never copied: it runs from here (its import resolves from the repository's
+`node_modules`).
+
+| file | what |
+|---|---|
+| `mcp-agent.mjs` | the agent (plain Node ESM): connect → `tools/list` → `hello` → a `wait_for_event` loop that compiles (`compile_start`, `compile_progress`, the resolved graph, `get_attachment` for reference pictures, `ask_user`, `report_error`, a tiny build, `compile_done`), answers messages with `notify`, resumes after a `shutdown` event (says `hello` again) / a relay "not running" error (retries the call) once the relay announces `tools/list_changed` |
+| `mcp-agent-driver.ts` | `startMcpAgent({ root, args?, env?, world?, ledger?, label? })` for specs: spawns it (`spawnNodeWatched`), records it and its relay in the leftover ledger, parses its JSON lines (`steps()`, `called(tool)`, `waitFor(match, { from?, timeoutMs?, what? })`), `closeStdin()`, `exited()`, `stop(ms?)` (stdin end, forced after `ms`) |
+
+**Scripting** — options on its command line (see the header of `mcp-agent.mjs` for all of them):
+
+```ts
+const agent = startMcpAgent({ root: hlg.root, args: [
+  '--ask', 'Which colour?', '--ask-title', 'Title colour', '--choice', 'Red', '--choice', 'Blue',  // ask during each compile
+  '--error', 'The knob has no label', '--error-node', 'app',                                        // report during each compile
+  '--attachments',                                                // look at every reference image of the compiled graph
+  // '--on-shutdown', 'exit'  '--max-events', '1'  '--client-name', 'claude-code'  '--relay-env', 'K=V'  '--wait-timeout', '5'
+] });
+const done = await agent.waitFor((s) => s.step === 'called' && s.tool === 'compile_done');
+agent.called('get_attachment')[0].images;   // [{ mimeType: 'image/png', bytes, sha256 }] — what it saw
+```
+
+**Output**: one JSON object per line on stdout — `started`, `relay` (its pid, as soon as it runs),
+`connected` (server info, negotiated version,
+capabilities, instructions), `tools`, `called` (tool, arguments, `structuredContent`, `isError`, `images`),
+`call-error` (code, message), `event`, `progress`, `list_changed`, `build`, `stopping` (reason), `exit`
+(code). The relay's stderr is passed through with a `relay: ` prefix (the driver keeps it for failure
+messages: `agent.describe()`).
+
+**Stopping** — it stops and closes its relay (the relay's stdin ends, so it exits and the server sees the
+pipe close) on the end of its stdin, SIGTERM / SIGINT, `--on-shutdown exit`, `--max-events`, or a fatal
+error (exit 1; a usage error exits 2). Its stdin is the lifeline: the driver runs it under
+`spawnNodeWatched`, so a dead test runner stops it too. The e2e leftover guard knows both by their pids:
+the driver records the agent at spawn and its relay from the `relay` step (`recordProcess`, with the
+test's `label`) — the relay's command line (`node tools/cmd/halugraph-mcp.mjs`) names no world, and
+Windows cannot read its environment (on Linux the driver also gives the agent `HOME=<world>`, which the
+relay inherits and the guard reads from /proc). On Windows the relay is also in the agent's kill-on-close
+job: it never outlives the agent.
+
+Tested by `e2e/mcp-fake-agent.spec.ts` against a stub MCP server (no halugraph, no browser) and used by
+`e2e/mcp-compile-loop.spec.ts` against the real server and relay.

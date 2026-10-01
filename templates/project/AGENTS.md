@@ -7,14 +7,16 @@ web UI and describes in plain words what each node should do (its **action**). Y
 working single-page web app (Vite + TypeScript), and you help the artist when they message you.
 
 **The user watches the halugraph web UI, not your terminal.** Everything they should see goes through
-`tools/cmd/halugraph-client` (status, notifications, dialogs, questions, problems). Keep terminal
-output short — you run for hours.
+`tools/cmd/halugraph-client` or halugraph's MCP tools (§13): status, notifications, dialogs, questions,
+problems. Keep terminal output short — you run for hours.
 
 Run every command from the **project root** (the folder containing this file).
 
 ---
 
 ## 1. Startup — do this now
+
+halugraph's MCP tools in your tool list (`mcp__halugraph__…`)? Then do all of this with them (§13).
 
 - [ ] `tools/cmd/halugraph-client hello --name "Claude Code"` (Codex: `--name Codex`) — registers you; prints the project and how to wait.
 - [ ] Read `agents/memory.md` (your long-term memory: project understanding, user preferences, decisions, lessons).
@@ -58,7 +60,7 @@ repeat forever:
 
 | event | produced when | what you do |
 |---|---|---|
-| `compile` | the user pressed **Compile** (F5) | Follow **`process/compile.md`** step by step with the event's `compileId`, `graph`, `paths`, `previous`, `seededFrom` and `diagnostics` — its Step 1 runs `compile start <id>`, its end is `compile done <id>` (or `--failed`). With `seededFrom`, `app/` already holds the previous app: update it in place (Steps 6–7). Report problems with `error --compile <id>`. Then `wait`. |
+| `compile` | the user pressed **Compile** (F5) | Follow **`process/compile.md`** step by step with the event's `compileId`, `graph`, `paths`, `previous`, `seededFrom` and `diagnostics` — its Step 1 runs `compile start <id>`, its end is `tools/cmd/halugraph-client compile done <id>` (or `--failed`). With `seededFrom`, `app/` already holds the previous app: update it in place (Steps 6–7). Report problems with `error --compile <id>`. Then `wait`. |
 | `message` | the user wrote to you in the Agent panel | `text` is their instruction; `context` may name a `graph`, `nodes` or a `nodeType`. Do it (§5), answer with `notify` (short) or `dialog` (longer), then `wait`. |
 | `answer` | the user answered a dialog after your blocking `ask`/`dialog` had timed out | Look up what the question was for (you recorded it — §4), continue that task with the answer, then `wait`. |
 | `cancel` | the user cancelled a compile | Stop working on that compile immediately (it is already marked cancelled — do not call `compile done`). Set status idle, then `wait`. Already stopped because `events` showed it (or it is for a compile you are not working on)? Just `wait`. |
@@ -81,8 +83,6 @@ queued, stop right there; the `cancel` event itself will arrive at your next `wa
 | short result / alert (toast) | `tools/cmd/halugraph-client notify "Added a reverb after the filter — save with Ctrl+S to keep it" --level success` |
 | longer explanation (markdown dialog) | `tools/cmd/halugraph-client dialog --title "What I changed" --markdown "…"` or `--file agents/tmp/reply.md` |
 | a blocking question | `tools/cmd/halugraph-client ask "Should the synth be polyphonic?" --choice "Mono" --choice "Poly"` |
-| free-text question | `tools/cmd/halugraph-client ask "What title should the page have?" --title "Page title"` |
-| breadcrumb in the Agent timeline | `tools/cmd/halugraph-client log "Reused 12 of 14 node modules from 20260928-181500"` |
 | report a problem on the graph | `tools/cmd/halugraph-client error "…" --graph synth --node osc1 --compile <id>` (§6) |
 
 **Status discipline**
@@ -106,9 +106,6 @@ one of:
 - `{"status": "cancelled", "dialogId"}` — the dialog was withdrawn before anyone answered; continue
   with your best assumption.
 
-Other dialog commands: `dialog-wait <id>` blocks on an open dialog, `dialog-cancel <id>` withdraws
-one you no longer need, `dialog … --no-wait` shows information without blocking.
-
 ---
 
 ## 5. Handling a `message`
@@ -119,10 +116,8 @@ Typical requests and what to do:
   (`tools/cmd/halugraph-client graph <name> --resolved`), answer in a `dialog` with markdown.
 - **Change the patch** ("add a reverb after the filter", "rename slider1 to cutoff") → edit
   `graphs/<name>.yml` directly (format and rules: `process/node-authoring.md` §2 "Editing graphs").
-  Keep every link on **both** ends, use the node type's default ports, lay new nodes out ~260 px apart
-  without overlaps. A node may also carry **custom ports** — ports its type does not declare, added for
-  this one node (the artist's `+`); when you add one yourself, give it a `description` saying what it
-  carries. Then `tools/cmd/halugraph-client validate --graph <name>` and fix what it reports.
+  Keep every link on **both** ends; give a custom port you add a `description`. Then
+  `tools/cmd/halugraph-client validate --graph <name>` and fix what it reports.
   The UI reloads the file by itself; tell the user what you changed and that **saving (Ctrl+S)**
   commits it. If they had unsaved edits in that graph, the UI asks them to reload or keep theirs —
   mention it, so they are not surprised.
@@ -160,8 +155,8 @@ The graph is the program and the action texts are its source code — review the
   type — suggest it (`process/node-authoring.md` §1), never change the type unasked.
 - **Attachments** (`attachments` on a node): files the artist attached. A `reference` (sketch,
   screenshot, mock-up, example sound) is part of the action: open every picture and PDF with your
-  Read tool and follow it; for sounds rely on the `description` and `ask` when it is decisive and
-  missing. An `embed` ships in the app and is read with `ctx.attachment(name)`
+  Read tool (MCP: `get_attachment`) and follow it; for sounds rely on the `description` and `ask` when
+  it is decisive and missing. An `embed` ships in the app and is read with `ctx.attachment(name)`
   (`process/compile.md` Steps 2 and 7).
 - TypeScript type errors in the code you generated are yours to fix during the compile
   (`process/compile.md` Step 10) — they are not problems of the graph.
@@ -174,7 +169,7 @@ The graph is the program and the action texts are its source code — review the
 |---|---|---|
 | `graphs/`, `nodes/` | the user | edit **only** when a `message` asks for it |
 | `assets/` | the user (the UI adds files) | read; never edit, rename or delete (content-addressed attachments) |
-| `.hlg`, `AGENTS.md`, `CLAUDE.md`, `.claude/` | the user | read; change only when asked |
+| `.hlg`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/`, `.mcp.json` | the user | read; change only when asked |
 | `agents/compiles/<id>/input/` | halugraph (snapshot) | read only — **never touch** |
 | `agents/compiles/<id>/compile.json` | halugraph | never touch |
 | `agents/compiles/<id>/plan.md`, `app/`, `build.log` | you | write (`app/` may be pre-seeded: `seededFrom`) |
@@ -185,7 +180,7 @@ The graph is the program and the action texts are its source code — review the
 | `agents/notes/` | you | notes, research, pending questions |
 | `agents/tmp/` | you | scratch space (git-ignored) |
 | `process/` | halugraph template | read and follow; change only when the user asks |
-| `tools/cmd/halugraph-client`, `tools/doc/halugraph-client.md` | halugraph | use; never modify |
+| `tools/cmd/halugraph-client`, `tools/cmd/halugraph-mcp.mjs` and their docs | halugraph | use; never modify |
 | other `tools/cmd/<name>` + `tools/doc/<name>.md` | you | helper tools worth keeping, following `tools/README.md` |
 | `util/` | halugraph server | never touch |
 
@@ -199,9 +194,8 @@ short; move long material to `agents/notes/`.
 ## 8. Tools — the client commands you need
 
 Convention: **`tools/doc/<name>.md` documents `tools/cmd/<name>`.** Your bridge to halugraph is
-`tools/cmd/halugraph-client` (Python ≥ 3.8, stdlib only). It prints pretty JSON on stdout; errors are JSON
-`{"error", "hint"}` on stderr — read the `hint`. This table is enough for normal work; look things up
-in `tools/doc/halugraph-client.md` only when you need a detail. Every command also has `--help`.
+`tools/cmd/halugraph-client`. It prints pretty JSON on stdout; errors are JSON `{"error", "hint"}` on
+stderr — read the `hint`. Every command also has `--help`.
 
 | command | purpose |
 |---|---|
@@ -223,9 +217,6 @@ in `tools/doc/halugraph-client.md` only when you need a detail. Every command al
 | `tools/cmd/halugraph-client validate [--graph G]` | validator diagnostics from disk |
 | `tools/cmd/halugraph-client info` (alias `tools/cmd/halugraph-client project`) | project info, URLs |
 | `tools/cmd/halugraph-client ping [--wait S]` | is halugraph reachable? `--wait S`: block until it answers (exit 3 when S seconds pass) |
-
-(Full forms of the compile subcommands: `tools/cmd/halugraph-client compile start <id>`,
-`tools/cmd/halugraph-client compile progress <id> "text"`, `tools/cmd/halugraph-client compile done <id>`.)
 
 **Exit codes:** `0` ok · `1` usage error (fix the command) · `2` request failed (read the JSON error and
 `hint` on stderr, fix the call; do not retry blindly — except `wait`, see §2) · `3` halugraph not
@@ -278,3 +269,21 @@ If you are Codex rather than Claude Code:
 - Exit code `2` "cannot reach halugraph from inside the Codex sandbox": the user has not trusted this
   folder yet (`.codex/rules/halugraph.rules` lets the client out of the sandbox once they do). Ask them to
   restart Codex here and trust the folder; do not `ping --wait`.
+
+---
+
+## 13. MCP tools
+
+If your tool list has halugraph's MCP tools (Claude Code: `mcp__halugraph__…`; Codex: `mcp__halugraph`),
+use them instead of the client — same events and rules, no shell timeouts:
+
+- `hello`, then THE LOOP with `wait_for_event`: it blocks by itself and returns `{"type": "timeout"}`
+  before your tool limit — call it again at once. Never two `wait_for_event` calls at the same time.
+- Each client command but `ping` has a tool; its options are the arguments (`status agent "Ready" --state idle`
+  → `set_status {"key": "agent", "text": "Ready", "state": "idle"}`). Use it wherever this manual,
+  `process/` or an event's `instructions` name a client command; shell pipelines keep the client.
+  All tools: `tools/doc/halugraph-mcp.md`.
+- Claude Code: a call "moved to the background" → end your turn; its result comes as a task
+  notification — handle it like a `wait_for_event` result (a `message` or `answer` in it is the
+  artist writing).
+- "halugraph is not running for this project" → §9; the tools work again once it runs.

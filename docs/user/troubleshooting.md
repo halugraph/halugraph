@@ -16,30 +16,113 @@ for the launcher's own problems (terminal not available, *Not installed*, Codex'
 1. Is the agent running **in the project folder**? `pwd` in its terminal must print the folder
    that contains `.hlg` and `AGENTS.md`. (**Start agent** always starts it there.)
 2. Did you tell it **"Read AGENTS.md and strictly follow it."**? Without that it is just a chat.
-3. Is halugraph running for **this** project? The agent's first command (`tools/cmd/halugraph-client
-   hello`) fails with *halugraph not running* otherwise — start `halugraph <folder>` and tell the
-   agent to try again.
-4. Is Python installed? The client needs Python 3.8 or newer (`python3 --version`; on Windows
-   `python --version`). Without one the agent reports exit code 127 — see
+3. Is halugraph running for **this** project? Otherwise the agent says *halugraph is not running*
+   (its first `tools/cmd/halugraph-client hello` fails, or its halugraph MCP tools say so) — start
+   `halugraph <folder>`. The agent waits for it a while (several minutes) and notices by itself once
+   halugraph runs — with MCP its halugraph tools appear too; if it gave up in the meantime, tell it to try
+   again.
+4. Is Python installed? The command-line client needs Python 3.8 or newer (`python3 --version`; on
+   Windows `python --version`). Without one the agent reports exit code 127 — see
    [The agent says Python is missing](#the-agent-says-python-is-missing).
 5. Did the agent ask for permission in its terminal? `.claude/settings.json` (Claude Code) and
-   `.codex/rules/` (Codex, once you trusted the folder) pre-approve the client, but if you changed them
-   the agent may be waiting for you to allow a command.
+   `.codex/config.toml` / `.codex/rules/` (Codex, once you trusted the folder) pre-approve halugraph's
+   MCP tools and the client, but if you changed them the agent may be waiting for you to allow a
+   command or a tool.
 6. On Windows: does Claude Code have Git Bash? It runs halugraph's commands with it — see
    [The agent runs its commands in PowerShell](#the-agent-runs-its-commands-in-powershell).
 
-The agent counts as connected once it said hello — while it is waiting for work, and for 90 seconds
-after its last request. A long step (a big `npm install`) can make the chip say *connected* instead
-of *waiting* — that is fine. Client commands you run yourself in a terminal (`ping`, `graphs`) do not
-count as an agent.
+The agent counts as connected once it said hello — connected via MCP, as long as it runs (it
+disappears at once when it quits); on the command-line client, while it is waiting for work and for 90
+seconds after its last request. A long step (a big `npm install`) can make the chip say *connected*
+instead of *waiting* — that is fine. Client commands you run yourself in a terminal (`ping`, `graphs`),
+and `claude mcp list`, do not count as an agent.
 
 ## The agent stopped responding
 
 * Look at its terminal (**Open its terminal** in the Agent panel): did the session end, hit a limit,
   or wait for a permission prompt?
+* Pressed `Esc` in its terminal? That interrupts the agent, also while it waits for halugraph. In Claude
+  Code nothing is lost (the event goes back to the queue): type *continue* in its terminal.
 * Start it again (**Start agent**, or `claude` / `codex` and the same sentence). Nothing is lost —
   events wait in the queue, and the agent's memory is in `agents/memory.md`.
 * If it forgot what it was doing, tell it: *"Re-read AGENTS.md and continue."*
+
+## MCP: the agent's direct connection
+
+Claude Code and Codex reach halugraph through its MCP tools — the Agent panel then says *Connected via
+MCP* ([what that means](agent.md#connected-via-mcp)). These are the MCP-specific surprises.
+
+### The agent is not connected via MCP
+
+The Agent panel says *Connected via the command-line client*. That is not an error: the agent works the
+same way. To get the direct connection back, find the reason:
+
+* **A project from an older halugraph.** Projects made before halugraph had MCP have no `.mcp.json`
+  and no `tools/cmd/halugraph-mcp.mjs`, so the agent uses the command-line client. Nothing to do.
+* **The agent started outside the project folder.** The agents start halugraph's MCP server only when
+  they start in the project folder itself — the one with `.hlg`, not a folder inside it. **Start
+  agent** always starts them there; in a terminal of your own, `cd` to the project folder first.
+* **The agent started before halugraph ran.** Its halugraph tools appear only once halugraph runs, so
+  it may have connected through the command-line client for this session. Quit it and start it again.
+* **The folder's settings are not in effect.** Check in a terminal in the project folder (**View → New
+  terminal**):
+
+  ```
+  claude mcp list
+  codex mcp list
+  ```
+
+  For Claude Code, `halugraph: node tools/cmd/halugraph-mcp.mjs - ✔ Connected` is right (it says
+  *Connected* even while halugraph is not running). `⏸ Pending approval` means it has not loaded the
+  project's settings: the folder is not trusted yet — start Claude Code in the project folder and answer
+  **Yes, I trust this folder**. For Codex, the list must have a `halugraph` row; *No MCP servers
+  configured yet* means the folder is not trusted (then Codex cannot reach halugraph at all — see
+  [Codex cannot reach halugraph](terminal-and-agents.md#codex-cannot-reach-halugraph)).
+* **You answered *Continue without using this MCP server*** when Claude Code asked about it. Undo that
+  choice with `claude mcp reset-project-choices` in the project folder, then start Claude Code again.
+* **The agent cannot find `node`.** halugraph's MCP server runs with Node.js; the agent's terminal must
+  know `node` (`node --version`). The terminals halugraph opens normally do.
+
+After a fix, quit the agent and press **Start agent** again: the agent looks for its MCP servers when
+it starts.
+
+### Claude Code says a call was "moved to the background"
+
+Claude Code moves a tool call to the background when it runs for more than two minutes, or at once
+when you type into its terminal while the call runs. halugraph's waits are longer than that, so every
+project turns this off in `.claude/settings.json`:
+
+```
+"env": {
+  "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0"
+}
+```
+
+If the agent's terminal still shows a halugraph call *moved to the background*, that setting is not in
+effect (it was removed, or the folder's settings are not loaded). Nothing is lost: halugraph then keeps
+its waits short, and `AGENTS.md` tells the agent to end its turn and handle the result when it arrives
+(a message of yours in it is still you). If the agent sits idle afterwards, type *continue* in its
+terminal. To fix it for good, put the line back under `"env"` in `.claude/settings.json` and start the
+agent again. To talk to the agent while it waits, use the Agent panel rather than its terminal; `Esc` in
+its terminal interrupts the wait (then type *continue*).
+
+### Codex says "timed out awaiting tools/call"
+
+Codex gives up on a tool call after `tool_timeout_sec` seconds, and halugraph ends each wait a minute
+before the limit it is told (`HALUGRAPH_MCP_TOOL_TIMEOUT_SEC`; at most nine minutes). The project's `.codex/config.toml` sets
+both to the same number, in its `[mcp_servers.halugraph]` part:
+
+```
+tool_timeout_sec = 600
+env = { HALUGRAPH_MCP_TOOL_TIMEOUT_SEC = "600" }
+```
+
+If Codex's terminal shows *timed out awaiting tools/call* for a halugraph tool, the two numbers no
+longer match (one was changed). Make them equal again, or put both back to 600, and start Codex again.
+The agent's instructions tell it to wait again at once, and everything from that next wait on reaches
+it. Only a compile or a message that arrived in the moment between Codex giving up and its next wait may
+not have reached the agent: when a compile stays at *Waiting for agent…*, cancel it and compile again;
+send a message again.
 
 ## The agent says Python is missing
 

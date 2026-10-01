@@ -2,6 +2,7 @@
  * Graph editor keyboard + clipboard + extract + source view (spec §7.3), end to end.
  */
 import type { Locator, Page } from '@playwright/test';
+import { COALESCE_WINDOW_MS } from '../src/ui/state/history';
 import { expect, test, type HlgProject } from './fixtures';
 
 const GRAPH = `description: keys
@@ -135,11 +136,27 @@ test('Ctrl+X cuts, Ctrl+D duplicates, Ctrl+A selects all, Escape clears', async 
 test('arrows nudge the selection (Shift = 50 px), one undo step per burst', async ({ page, hlg }) => {
   const canvas = await openGraph(page, hlg);
   await clickNode(page, canvas, 'app');
+  // A burst = nudges at most COALESCE_WINDOW_MS (500 ms) apart. The three presses come much faster on an
+  // idle machine; with every core busy they were once further apart and made two steps — so the steps
+  // are checked against the times the store itself gave the edits (recorded in the page, assertions only).
+  await page.evaluate(() => {
+    const w = window as unknown as { __hlgEdits: (number | null)[] };
+    w.__hlgEdits = [];
+    window.__halugraph!.store.subscribe((s, prev) => {
+      // every change of the graph: the time the store gave it (null = an edit that never merges)
+      if (s.graphs.keys?.doc !== prev.graphs.keys?.doc) w.__hlgEdits.push(s.graphs.keys?.lastEdit?.at ?? null);
+    });
+  });
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('Shift+ArrowDown');
   await expect.poll(async () => (await nodes(page)).find((n) => n.id === 'app')!.position).toEqual({ x: 380, y: 350 });
-  expect(await page.evaluate(() => window.__halugraph!.store.getState().graphs.keys.past.length)).toBe(1);
+  const recorded = await page.evaluate(() => (window as unknown as { __hlgEdits: (number | null)[] }).__hlgEdits);
+  expect(recorded, 'three edits, each one a nudge that can merge with the next').toEqual([expect.any(Number), expect.any(Number), expect.any(Number)]);
+  const edits = recorded as number[];
+  const pauses = edits.slice(1).filter((at, i) => at - edits[i] > COALESCE_WINDOW_MS).length;
+  test.info().annotations.push({ type: 'nudges', description: `edits ${edits.slice(1).map((at, i) => at - edits[i]).join(' / ')} ms apart` });
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().graphs.keys.past.length)).toBe(1 + pauses);
 });
 
 test('Space opens quick-add at the pointer; F fits the view', async ({ page, hlg }) => {

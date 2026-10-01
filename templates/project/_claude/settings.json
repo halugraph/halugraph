@@ -1,6 +1,11 @@
 {
+  "enabledMcpjsonServers": ["halugraph"],
+  "env": {
+    "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0"
+  },
   "permissions": {
     "allow": [
+      "mcp__halugraph",
       "Bash(tools/cmd/halugraph-client *)",
       "Bash(./tools/cmd/halugraph-client *)",
       "Bash(python3 tools/cmd/halugraph-client *)",

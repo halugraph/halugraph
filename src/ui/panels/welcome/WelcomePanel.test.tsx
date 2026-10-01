@@ -295,6 +295,24 @@ describe('WelcomePanel — agent & compiles', () => {
     expect(showPanel).toHaveBeenCalledWith('agent');
   });
 
+  it.each([
+    ['mcp', 'Connected via MCP'],
+    ['cli', 'Connected via the command-line client'],
+  ] as const)('(M6) the agent box says how the agent is connected: %s', (transport, text) => {
+    useStore.setState({ server: makeServerState({ agent: { connected: true, waiting: true, name: 'Claude Code', transport } }) });
+    renderPanel();
+    const note = within(screen.getByTestId('welcome-agent')).getByTestId('agent-transport');
+    expect(note).toHaveAttribute('data-transport', transport);
+    expect(note).toHaveTextContent(text);
+  });
+
+  it('(M6) no transport line from an older server (no transport field)', () => {
+    useStore.setState({ server: makeServerState({ agent: { connected: true, waiting: false, name: 'Claude Code' } }) });
+    renderPanel();
+    expect(screen.getByTestId('welcome-agent')).toHaveTextContent('Claude Code is working');
+    expect(screen.queryByTestId('agent-transport')).toBeNull();
+  });
+
   it('agent said hello but is not waiting → working, requests queue', () => {
     useStore.setState({ server: makeServerState({ agent: { connected: true, waiting: false, name: 'Claude' } }) });
     renderPanel();

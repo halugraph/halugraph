@@ -97,6 +97,69 @@ describe('StatusBar', () => {
     expect(item).toHaveTextContent(text);
   });
 
+  describe('(M6) how the agent is connected', () => {
+    const hoverTip = async (el: HTMLElement) => {
+      await userEvent.hover(el);
+      return screen.findByRole('tooltip', {}, { timeout: 2000 });
+    };
+
+    it('MCP: a tiny "MCP" tag after the presence label; the tooltip says it in words', async () => {
+      useStore.setState({ server: makeServerState({ agent: { connected: true, waiting: true, name: 'Claude Code', transport: 'mcp' } }) });
+      renderBar();
+      const item = screen.getByTestId('status-agent');
+      expect(item).toHaveAttribute('data-transport', 'mcp');
+      expect(item).toHaveTextContent('Claude Code waiting');
+      expect(within(item).getByTestId('status-agent-transport')).toHaveTextContent(/^MCP$/);
+      // the item stays a button named by what it shows — the tag is part of it, not a second control
+      expect(within(item).queryByRole('button')).toBeNull();
+      const tip = await hoverTip(item);
+      expect(tip).toHaveTextContent('Claude Code is connected via MCP.');
+      expect(tip).toHaveTextContent('Agent panel');
+    });
+
+    it('command-line client: no visible tag (it is the classic way), the tooltip still says it', async () => {
+      useStore.setState({ server: makeServerState({ agent: { connected: true, waiting: false, name: 'Codex', transport: 'cli' } }) });
+      renderBar();
+      const item = screen.getByTestId('status-agent');
+      expect(item).toHaveAttribute('data-transport', 'cli');
+      expect(item).toHaveTextContent(/^●Codex connected$/);
+      expect(screen.queryByTestId('status-agent-transport')).toBeNull();
+      const tip = await hoverTip(item);
+      expect(tip).toHaveTextContent('Codex is connected via the command-line client.');
+    });
+
+    it('queued events and the transport share the tooltip', async () => {
+      useStore.setState({ server: makeServerState({ pendingEvents: 2, agent: { connected: true, waiting: false, name: 'Claude Code', transport: 'mcp' } }) });
+      renderBar();
+      const tip = await hoverTip(screen.getByTestId('status-agent'));
+      expect(tip).toHaveTextContent('Claude Code is connected via MCP. 2 events queued for the agent.');
+    });
+
+    it.each([
+      ['no agent (a dropped MCP agent keeps its transport on the server)', { connected: false, waiting: false, name: 'Claude Code', transport: 'mcp' as const }],
+      ['an older server without the field', { connected: true, waiting: true, name: 'Claude Code' }],
+    ])('nothing about the transport for %s', async (_label, agent) => {
+      useStore.setState({ server: makeServerState({ agent }) });
+      renderBar();
+      const item = screen.getByTestId('status-agent');
+      expect(item).not.toHaveAttribute('data-transport');
+      expect(screen.queryByTestId('status-agent-transport')).toBeNull();
+      const tip = await hoverTip(item);
+      expect(tip).not.toHaveTextContent(/via/);
+      expect(tip).toHaveTextContent('Agent panel');
+    });
+
+    it('the tag stays readable on the busy (accent) bar: it inherits the bar text colour', () => {
+      useStore.setState({
+        server: makeServerState({ statuses: [makeStatus('compile', { text: 'Compiling…' })], agent: { connected: true, waiting: false, name: 'Claude Code', transport: 'mcp' } }),
+      });
+      renderBar();
+      expect(bar()).toHaveAttribute('data-busy', 'true');
+      const tag = screen.getByTestId('status-agent-transport');
+      expect(getComputedStyle(tag).color).toBe(getComputedStyle(screen.getByTestId('status-agent')).color);
+    });
+  });
+
   it('counts problems from validation + server diagnostics and opens Problems on click', async () => {
     const user = userEvent.setup();
     const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});

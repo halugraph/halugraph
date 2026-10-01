@@ -3,7 +3,8 @@
  * store.setHlg), quick actions, a three-step "how halugraph works" explainer, the examples gallery,
  * the agent's status (with how to connect) and the most recent compiles.
  * *(M5)* Without an agent (or while a launch is in progress) the Agent section is the agent launcher
- * (`src/ui/launcher/`); a connected agent's box links to its terminal tab.
+ * (`src/ui/launcher/`); a connected agent's box links to its terminal tab. *(M6)* The box says, subtly, how
+ * the agent is connected ("via MCP" / "via the command-line client", `agent/transport.tsx`).
  */
 import { useEffect, useMemo, type ReactNode } from 'react';
 import { Box, Button, ButtonBase, Chip, Typography } from '@mui/material';
@@ -33,6 +34,7 @@ import { workbench } from '../state/workbench';
 import { monoFont } from '../theme';
 import { startTutorial } from '../tutorial';
 import { ensureDialogTracking } from './agent/dialogHistory';
+import { TransportNote } from './agent/transport';
 import { CompileStateChip, useNow } from './compiles/CompileStateChip';
 import { showCompile } from './compiles/focus';
 import { showBuildInPreview } from './preview/previewState';
@@ -188,6 +190,7 @@ function AgentBox() {
         <Typography variant="body2" sx={{ color: 'text.secondary' }}>
           {kind === 'waiting' ? 'Press F5 to compile, or send it a message.' : 'Your requests wait in its queue.'}
         </Typography>
+        <TransportNote agent={agent} />
       </Box>
       <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', flexShrink: 0 }}>
         <Button size="small" aria-label="Open the Agent panel" onClick={() => workbench.showPanel('agent')} endIcon={<ChevronRight />}>

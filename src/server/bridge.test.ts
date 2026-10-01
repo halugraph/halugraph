@@ -683,3 +683,293 @@ describe('typing of queued events', () => {
     expect(ev).toMatchObject({ type: 'compile', compileId: '20260928-120000', graph: 'main' });
   });
 });
+
+describe('(M6) presence over MCP: transport, the open pipe, a cancel that is no activity', () => {
+  it('transport: absent until the first hello / wait, then the transport of the last one (touch keeps it)', () => {
+    const b = make();
+    expect(b.presence().transport).toBeUndefined();
+    b.touch();
+    expect(b.presence().transport).toBeUndefined();
+    b.hello('Claude Code');
+    expect(b.presence().transport).toBe('cli');
+    b.hello('Claude Code', 'mcp');
+    expect(b.presence().transport).toBe('mcp');
+    b.touch();
+    expect(b.presence().transport).toBe('mcp');
+    void b.wait(0);
+    expect(b.presence().transport).toBe('cli');
+    void b.wait(0, { transport: 'mcp' });
+    expect(b.presence().transport).toBe('mcp');
+  });
+
+  it('wait({ name }) names an unnamed agent (an MCP client resuming without hello); a known name is kept; blanks are ignored', async () => {
+    const b = make();
+    void b.wait(0, { transport: 'mcp', name: '  ' });
+    expect(b.presence().name).toBeUndefined();
+    const onChange = vi.fn();
+    b.on('change', onChange);
+    void b.wait(0, { transport: 'mcp', name: ' Claude Code ' });
+    expect(b.presence().name).toBe('Claude Code');
+    expect(onChange).toHaveBeenCalled();
+    void b.wait(0, { transport: 'mcp', name: 'Other' });
+    expect(b.presence().name).toBe('Claude Code');
+    const c = make();
+    c.enqueue(message('queued'));
+    expect((await c.wait(0, { name: 'Codex' }).promise).type).toBe('message'); // named on the "event at once" path too
+    expect(c.presence().name).toBe('Codex');
+  });
+
+  it('a change of transport is broadcast', () => {
+    const b = make();
+    b.hello('A');
+    const onChange = vi.fn();
+    b.on('change', onChange);
+    b.touch(); // nothing new
+    expect(onChange).not.toHaveBeenCalled();
+    b.hello(undefined, 'mcp');
+    expect(onChange).toHaveBeenCalled();
+  });
+
+  it('a presence hold (an MCP pipe that greeted) keeps the agent connected past 90 s; releasing falls back to the 90 s rule', async () => {
+    vi.useFakeTimers();
+    const b = make();
+    b.hello('A', 'mcp');
+    const release = b.holdPresence();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(b.presence()).toMatchObject({ connected: true, waiting: false, transport: 'mcp' });
+    const onChange = vi.fn();
+    b.on('change', onChange);
+    release();
+    release(); // idempotent
+    expect(b.presence().connected).toBe(false); // the last request is long ago: gone at once
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('two holds: connected until both are released; the last release drops an MCP agent at once, even right after activity', async () => {
+    vi.useFakeTimers();
+    const b = make();
+    b.hello('A', 'mcp');
+    const r1 = b.holdPresence();
+    const r2 = b.holdPresence();
+    await vi.advanceTimersByTimeAsync(200_000);
+    r1();
+    expect(b.presence().connected).toBe(true);
+    b.touch(); // a tool call a moment before the pipe closed
+    const onChange = vi.fn();
+    b.on('change', onChange);
+    r2();
+    // the agent's last pipe closed: it is gone — no 90 s of "ready" for an agent that quit (spec §6.5)
+    expect(b.presence()).toMatchObject({ connected: false, waiting: false, name: 'A', transport: 'mcp' });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30_000); // the 10 s timer does not bring it back
+    expect(b.presence().connected).toBe(false);
+  });
+
+  it('after that drop the agent\'s next request connects it again (touch, hello, wait)', () => {
+    for (const next of [(b: AgentBridge) => b.touch(), (b: AgentBridge) => b.hello(undefined, 'mcp'), (b: AgentBridge) => void b.wait(0, { transport: 'mcp' })]) {
+      const b = make();
+      b.hello('A', 'mcp');
+      b.holdPresence()();
+      expect(b.presence().connected).toBe(false);
+      next(b);
+      expect(b.presence().connected, String(next)).toBe(true);
+    }
+  });
+
+  it('a CLI hello or wait after the MCP greeting: the release falls back to the 90 s window (that agent talks over HTTP)', async () => {
+    vi.useFakeTimers();
+    for (const cli of [(b: AgentBridge) => b.hello('A'), (b: AgentBridge) => void b.wait(0)]) {
+      const b = make();
+      b.hello('A', 'mcp');
+      const release = b.holdPresence();
+      cli(b);
+      release();
+      expect(b.presence()).toMatchObject({ connected: true, transport: 'cli' });
+      await vi.advanceTimersByTimeAsync(91_000);
+      expect(b.presence().connected).toBe(false);
+    }
+  });
+
+  it('a CLI wait still blocked when the last MCP pipe closes keeps the agent connected (it is waiting); its end is activity', async () => {
+    vi.useFakeTimers();
+    const b = make();
+    const cliWait = b.wait(60_000); // started before the MCP greeting
+    b.hello('A', 'mcp');
+    b.holdPresence()();
+    expect(b.presence()).toMatchObject({ connected: true, waiting: true });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await cliWait.promise).type).toBe('timeout');
+    expect(b.presence()).toMatchObject({ connected: true, waiting: false });
+  });
+
+  it('a hold re-evaluated by the 10 s timer: dropping only after the release', async () => {
+    vi.useFakeTimers();
+    const b = make();
+    b.hello('A', 'mcp');
+    const release = b.holdPresence();
+    const onChange = vi.fn();
+    b.on('change', onChange);
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(onChange).not.toHaveBeenCalled();
+    release();
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancel({ activity: false }) withdraws a wait without counting as agent activity (the pipe closed)', async () => {
+    vi.useFakeTimers();
+    const b = make();
+    const w = b.wait(600_000, { transport: 'mcp' });
+    await vi.advanceTimersByTimeAsync(200_000);
+    w.cancel({ activity: false });
+    expect(b.presence()).toMatchObject({ connected: false, waiting: false });
+    const w2 = b.wait(600_000);
+    await vi.advanceTimersByTimeAsync(200_000);
+    w2.cancel();
+    expect(b.presence().connected).toBe(true); // a plain cancel is activity, as before
+  });
+});
+
+describe('(M6) event texts per dialect', () => {
+  it('enqueue with an mcp text: inDialect gives a copy with it; the cli text stays the event\'s own', async () => {
+    const b = make();
+    const e = b.enqueue(message('x'), { mcpInstructions: 'mcp: do x' });
+    expect(e.instructions).toBe('do x');
+    expect(b.inDialect(e, 'mcp').instructions).toBe('mcp: do x');
+    expect(b.inDialect(e, 'cli').instructions).toBe('do x');
+    expect(b.inDialect(e, 'mcp')).not.toBe(e);
+    const got = await b.wait(0).promise;
+    expect(got.instructions).toBe('do x');
+    expect(b.inDialect(got, 'mcp').instructions).toBe('mcp: do x');
+  });
+
+  it('an event without an mcp text keeps its cli text; peek is unchanged', () => {
+    const b = make();
+    const e = b.enqueue(message('y'));
+    expect(b.inDialect(e, 'mcp').instructions).toBe('do y');
+    expect(b.peek()[0].instructions).toBe('do y');
+  });
+
+  it('timeout and shutdown events are written for the dialect; answer events get both texts', async () => {
+    const b = make({ root: '/home/a b' });
+    b.hello('Codex');
+    const timeout = await b.wait(0).promise;
+    expect(timeout.instructions).toContain('tools/cmd/halugraph-client wait --timeout 280');
+    expect(b.inDialect(timeout, 'mcp').instructions).toMatch(/^Nothing happened\. Call wait_for_event again/);
+    const d = b.createDialog({ title: 'Q', markdown: '' });
+    b.answerDialog(d.id, 'OK', 'fine');
+    const answer = b.peek()[0];
+    expect(answer.instructions).toContain('tools/cmd/halugraph-client');
+    expect(b.inDialect(answer, 'mcp').instructions).toContain('wait_for_event');
+    expect(b.inDialect(answer, 'mcp').instructions).not.toContain('tools/cmd/halugraph-client');
+    b.shutdown();
+    const shutdown = await b.wait(10).promise;
+    expect(b.inDialect(shutdown, 'mcp').instructions).toContain('do not call wait_for_event again');
+    expect(b.inDialect(shutdown, 'mcp').instructions).toContain("'/home/a b'");
+  });
+
+  it('noEvent(): what a wait that ends without an event returns — a fresh timeout event (shutdown once shut down) — touching neither the queue nor the presence', async () => {
+    const b = make();
+    b.hello('Codex');
+    b.enqueue(message('stays'));
+    const presence = b.presence();
+    const changes: unknown[] = [];
+    b.on('change', () => changes.push(1));
+    const a = b.noEvent();
+    const c = b.noEvent();
+    expect(a).toMatchObject({ type: 'timeout', id: expect.stringMatching(/^ev-/), createdAt: expect.any(String) });
+    expect(a.id).not.toBe(c.id);
+    expect(b.peek()).toEqual([expect.objectContaining({ text: 'stays' })]);
+    expect(b.presence()).toEqual(presence);
+    expect(changes).toEqual([]);
+    b.removeEvents(() => true);
+    const real = await b.wait(0).promise; // what a wait that found nothing returns
+    expect(real.type).toBe('timeout');
+    expect(a.instructions).toBe(real.instructions);
+    expect(b.inDialect(a, 'mcp').instructions).toMatch(/^Nothing happened\. Call wait_for_event again/);
+    b.shutdown();
+    expect(b.noEvent().type).toBe('shutdown');
+    expect(b.inDialect(b.noEvent(), 'mcp').instructions).toContain('do not call wait_for_event again');
+  });
+
+  it('a requeued event keeps its mcp text; removed events forget it', async () => {
+    const b = make();
+    const e = b.enqueue(message('z'), { mcpInstructions: 'mcp z' });
+    const got = await b.wait(0).promise;
+    b.requeue(got);
+    expect(b.inDialect(b.peek()[0], 'mcp').instructions).toBe('mcp z');
+    b.removeEvents((x) => x.id === e.id);
+    expect(b.inDialect(e, 'mcp').instructions).toBe('do z');
+  });
+
+  it('the mcp texts kept are bounded (oldest forgotten first)', () => {
+    const b = make();
+    const first = b.enqueue(message('0'), { mcpInstructions: 'mcp 0' });
+    for (let i = 1; i <= 1000; i++) b.enqueue(message(String(i)), { mcpInstructions: `mcp ${i}` });
+    expect(b.inDialect(first, 'mcp').instructions).toBe('do 0');
+    expect(b.inDialect(b.peek()[1000], 'mcp').instructions).toBe('mcp 1000');
+  });
+});
+
+describe('(M6) log entries are announced', () => {
+  it("'log' carries a copy of each new entry", () => {
+    const b = make();
+    const seen: unknown[] = [];
+    b.on('log', (e) => seen.push(e));
+    const entry = b.log({ text: 'hello', source: 'server' });
+    expect(seen).toEqual([entry]);
+    (seen[0] as { text: string }).text = 'changed';
+    expect(b.getState().log[0].text).toBe('hello');
+  });
+});
+
+describe('(M6) an answer that could not be delivered becomes an answer event — exactly once', () => {
+  it('a read of a dialog that was already answered (its answer event queued or taken) is no delivery: its failure queues nothing', async () => {
+    const b = make();
+    const d = b.createDialog({ title: 'Q', markdown: '' });
+    b.answerDialog(d.id, 'OK'); // nobody waits: the answer event is queued
+    expect((await b.wait(0).promise).type).toBe('answer'); // … and the agent took it
+    const read = b.waitDialog(d.id, 5000); // a later dialog_wait sees the closed dialog at once
+    expect((await read.promise).state).toBe('answered');
+    expect(b.answerUndelivered(d.id)).toBe(false); // that read's call was cancelled: the answer was delivered already
+    expect(b.pendingEvents).toBe(0);
+    const e = b.createDialog({ title: 'Q2', markdown: '' });
+    b.answerDialog(e.id, 'OK'); // queued, not yet taken
+    expect(b.answerUndelivered(e.id)).toBe(false);
+    expect(b.peek().filter((x) => x.type === 'answer' && x.dialogId === e.id)).toHaveLength(1);
+  });
+
+  it('two waiters got the answer: one failing delivery queues nothing (the other delivered it); both failing queue one event', async () => {
+    const b = make();
+    const d = b.createDialog({ title: 'Q', markdown: '' });
+    const w1 = b.waitDialog(d.id, 5000);
+    const w2 = b.waitDialog(d.id, 5000);
+    b.answerDialog(d.id, 'OK', 'x');
+    await Promise.all([w1.promise, w2.promise]);
+    expect(b.answerUndelivered(d.id)).toBe(false);
+    expect(b.pendingEvents).toBe(0);
+    expect(b.answerUndelivered(d.id)).toBe(true);
+    expect(b.answerUndelivered(d.id)).toBe(false);
+    expect(b.peek()).toEqual([expect.objectContaining({ type: 'answer', dialogId: d.id, text: 'x' })]);
+  });
+});
+
+describe('(M6) an answer that could not be delivered becomes an answer event', () => {
+  it('answerUndelivered queues the answer event (both dialects) once; nothing for open or cancelled dialogs', async () => {
+    const b = make();
+    const d = b.createDialog({ title: 'Q', markdown: '', input: {} });
+    expect(b.answerUndelivered(d.id)).toBe(false); // still open
+    const w = b.waitDialog(d.id, 5000);
+    b.answerDialog(d.id, 'OK', 'blue'); // a live waiter got it: no event
+    expect((await w.promise).state).toBe('answered');
+    expect(b.pendingEvents).toBe(0);
+    expect(b.answerUndelivered(d.id)).toBe(true); // … but that waiter's call could not deliver it
+    expect(b.answerUndelivered(d.id)).toBe(false); // once
+    const [event] = b.peek();
+    expect(event).toMatchObject({ type: 'answer', dialogId: d.id, action: 'OK', text: 'blue' });
+    expect(b.inDialect(event, 'mcp').instructions).toContain('wait_for_event');
+    const c = b.createDialog({ title: 'C', markdown: '' });
+    b.cancelDialog(c.id);
+    expect(b.answerUndelivered(c.id)).toBe(false);
+    expect(b.answerUndelivered('dlg-unknown')).toBe(false);
+  });
+});

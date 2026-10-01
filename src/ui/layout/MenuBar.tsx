@@ -1,6 +1,9 @@
 /**
  * Top menu bar (spec §7.1): logo · project name · File Edit View Run Help menus (from the command
  * registry) · Save / Compile buttons · agent chip · theme toggle · notification bell.
+ * *(M6, spec §6.5)* The agent chip's tooltip says how the agent is connected — "Claude Code is connected via
+ * MCP." (`agentChipTip`, the status bar's sentence from `panels/agent/transport.tsx`); its label stays the
+ * presence.
  *
  * Menus are non-modal poppers so hovering another menu button switches menus (native menubar feel);
  * ←/→ move between menus, Esc closes.
@@ -29,10 +32,12 @@ import DarkModeOutlined from '@mui/icons-material/DarkModeOutlined';
 import LightModeOutlined from '@mui/icons-material/LightModeOutlined';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import SaveOutlined from '@mui/icons-material/SaveOutlined';
+import type { AgentPresence } from '../../shared/types';
 import { DIVIDER, MENUS } from '../commands/menus';
 import { commandKeys, formatKeybinding, isCommandEnabled, runCommand, useCommands, type Command } from '../commands/registry';
 import { Logo } from '../components/Logo';
 import { NotificationBell } from '../notifications/NotificationBell';
+import { shownTransport, transportSentence } from '../panels/agent/transport';
 import { currentCompile, presenceLabel, presenceOf } from '../state/selectors';
 import { useStore } from '../state/store';
 import { useUi } from '../state/ui';
@@ -193,20 +198,29 @@ function CompileButton() {
   );
 }
 
+/**
+ * The agent chip's tooltip: the presence, and *(M6)* how the agent is connected when the server says so
+ * ("Claude Code is connected via MCP. It is waiting for work."). An older server (no transport) or a value
+ * outside the contract keeps the M5 wording.
+ */
+export function agentChipTip(agent: AgentPresence | null | undefined): string {
+  const kind = presenceOf(agent);
+  if (kind === 'none') return 'No agent connected — open the Agent panel to see how to start one';
+  const transport = shownTransport(agent);
+  if (!transport) return kind === 'waiting' ? 'The agent is connected and waiting for work' : 'The agent is connected (working)';
+  return `${transportSentence(transport, agent?.name)} ${kind === 'waiting' ? 'It is waiting for work.' : 'It is working; new requests wait in its queue.'}`;
+}
+
 function AgentChip() {
   const agent = useStore((s) => s.server?.agent);
   const kind = presenceOf(agent);
   const color = kind === 'waiting' ? 'success.main' : kind === 'connected' ? 'info.main' : 'text.disabled';
-  const tip =
-    kind === 'waiting'
-      ? 'The agent is connected and waiting for work'
-      : kind === 'connected'
-        ? 'The agent is connected (working)'
-        : 'No agent connected — open the Agent panel to see how to start one';
+  const transport = shownTransport(agent);
   return (
-    <Tooltip title={tip}>
+    <Tooltip title={agentChipTip(agent)}>
       <Chip
         data-testid="agent-chip"
+        data-transport={transport ?? undefined}
         variant="outlined"
         onClick={() => workbench.showPanel('agent')}
         icon={kind === 'none' ? <RadioButtonUnchecked sx={{ fontSize: '10px !important' }} /> : <Circle sx={{ fontSize: '10px !important' }} />}

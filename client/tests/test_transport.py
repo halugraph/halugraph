@@ -2,6 +2,9 @@
 mapping (exit codes 2/3/130), headers and socket timeouts."""
 import json
 import os
+import subprocess
+import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -38,6 +41,53 @@ class InstanceFileTest(unittest.TestCase):
     def test_valid(self):
         data = self.p.write_instance(port=1234)
         self.assertEqual(hlg.read_instance(self.p.root), data)
+
+    # A broken or hostile instance.json must never stall the client: a FIFO blocks a plain read forever, a link
+    # to /dev/zero never ends it (GBs of memory in seconds). Only a regular file of a sane size is read.
+
+    @unittest.skipIf(IS_WINDOWS, 'POSIX only: Windows has no FIFOs in the file system; the counterparts are '
+                                 'test_folder_is_not_read / test_oversized_is_not_read, which run everywhere')
+    def test_fifo_is_not_read(self):
+        os.mkfifo(self.p.instance_path)
+
+        def unblock():  # a reader stuck in open() returns once a writer opened and closed the FIFO
+            try:
+                os.close(os.open(self.p.instance_path, os.O_WRONLY | os.O_NONBLOCK))
+            except OSError:
+                pass
+        self.addCleanup(unblock)
+        result = []
+        reader = threading.Thread(target=lambda: result.append(hlg.read_instance(self.p.root)), daemon=True)
+        reader.start()
+        reader.join(3)
+        self.assertFalse(reader.is_alive(), 'read_instance blocked on a FIFO')
+        self.assertEqual(result, [None])
+
+    @unittest.skipIf(IS_WINDOWS, 'POSIX only: no /dev/zero on Windows; the counterparts are '
+                                 'test_folder_is_not_read / test_oversized_is_not_read, which run everywhere')
+    def test_link_to_an_endless_device_is_not_read(self):
+        os.symlink('/dev/zero', self.p.instance_path)
+        # in a child with 1 GiB of address space and a time limit: a client that does read it fails fast there
+        code = ('import resource, sys; resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30)); '
+                'sys.path.insert(0, sys.argv[1]); from hlgclient_support import load_client; '
+                'print(repr(load_client().read_instance(sys.argv[2])))')
+        here = os.path.dirname(os.path.abspath(__file__))
+        try:
+            out = subprocess.run([sys.executable, '-c', code, here, self.p.root], stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, timeout=20)
+        except subprocess.TimeoutExpired:
+            self.fail('read_instance did not return within 20 s on a link to /dev/zero')
+        self.assertEqual((out.returncode, out.stdout.decode().strip()), (0, 'None'), out.stderr.decode()[-500:])
+
+    def test_folder_is_not_read(self):
+        os.mkdir(self.p.instance_path)
+        self.assertIsNone(hlg.read_instance(self.p.root))
+
+    def test_oversized_is_not_read(self):
+        data = self.p.write_instance(port=1234)
+        with open(self.p.instance_path, 'w') as f:
+            json.dump(dict(data, pad='x' * (2 * 1024 * 1024)), f)  # valid JSON, far larger than halugraph writes
+        self.assertTrue(hlg.read_instance(self.p.root) is None, 'a 2 MiB instance.json was read')
 
     def test_socket_candidates_prefer_instance_socket_then_default(self):
         inst = {'socket': '/tmp/halugraph-abc.sock'}

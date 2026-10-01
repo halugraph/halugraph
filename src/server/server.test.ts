@@ -346,6 +346,57 @@ process.stdout.write('closed\\n');`;
     expect(Date.now() - closedAt, 'the process lingered after close()').toBeLessThan(3000);
   }, 30_000);
 
+  it('(M6) with an MCP session blocked in wait_for_event: close() answers it with the shutdown event, ends the pipe, and the process exits on its own', async () => {
+    const root = await project();
+    const serverModule = pathToFileURL(fileURLToPath(new URL('./server.ts', import.meta.url))).href;
+    const script = `import http from 'node:http';
+const { startServer } = await import(${JSON.stringify(serverModule)});
+const s = await startServer({ root: process.env.HLG_TEST_ROOT, port: 0, uiDir: null, terminal: { enabled: false } });
+const target = s.socket ? { socketPath: s.socket } : { host: '127.0.0.1', port: Number(new URL(s.url).port) };
+const socket = await new Promise((resolve, reject) => {
+  const req = http.request({ ...target, path: '/mcp', headers: { host: 'localhost', connection: 'Upgrade', upgrade: 'halugraph-mcp' } });
+  req.on('upgrade', (_res, sock) => resolve(sock));
+  req.on('response', (res) => reject(new Error('HTTP ' + res.statusCode)));
+  req.on('error', reject);
+  req.end();
+});
+let lines = '';
+let ended = false;
+socket.on('data', (d) => (lines += d.toString()));
+socket.on('close', () => (ended = true));
+socket.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', clientInfo: { name: 'claude-code' } } }) + '\\n');
+socket.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'wait_for_event', arguments: { timeout_s: 60 } } }) + '\\n');
+for (let i = 0; i < 400 && s.bridge.waiting === 0; i++) await new Promise((r) => setTimeout(r, 10));
+const t0 = Date.now();
+await s.close();
+const took = Date.now() - t0;
+for (let i = 0; i < 200 && !ended; i++) await new Promise((r) => setTimeout(r, 10));
+const shutdown = lines.split('\\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.id === 2);
+process.stdout.write('closed ' + took + ' ' + (shutdown?.result?.structuredContent?.type ?? 'none') + ' ' + ended + '\\n');`;
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+      cwd: REPO,
+      env: { ...env, HLG_TEST_ROOT: root },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    let closedAt = 0;
+    child.stdout!.on('data', (d: Buffer) => {
+      out += d.toString();
+      if (!closedAt && out.includes('closed')) closedAt = Date.now();
+    });
+    child.stderr!.on('data', (d: Buffer) => (out += d.toString()));
+    const killer = setTimeout(() => child.kill('SIGKILL'), 25_000);
+    const code = await new Promise<number | null>((r) => child.on('exit', (c) => r(c)));
+    clearTimeout(killer);
+    expect(code, out).toBe(0);
+    const m = /closed (\d+) (\S+) (\S+)/.exec(out);
+    expect(m, out).not.toBeNull();
+    expect(Number(m![1]), 'close() took too long').toBeLessThan(3000);
+    expect(m![2], 'the blocked wait_for_event got the shutdown event').toBe('shutdown');
+    expect(m![3], 'the pipe was closed').toBe('true');
+    expect(Date.now() - closedAt, 'the process lingered after close()').toBeLessThan(3000);
+  }, 30_000);
+
   it.each(WIN ? ['@lydell/node-pty'] : ['@lydell/node-pty', 'python-pty'])('(M5) with a running terminal (%s): close() ends it and the process still exits on its own right away', async (backend) => {
     const root = await project();
     const serverModule = pathToFileURL(fileURLToPath(new URL('./server.ts', import.meta.url))).href;

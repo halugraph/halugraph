@@ -14,11 +14,10 @@
  * Runs on Linux (the user's $SHELL) and real Windows (Git Bash). Programs that Git Bash does not ship
  * (htop) are not used; vim and less come with Git for Windows.
  */
-import { dirname, join } from 'node:path';
 import type { Page, WebSocket as PwWebSocket } from '@playwright/test';
 import type { TerminalInfo } from '../src/shared/types';
+import { RESIZE_DEBOUNCE_MS } from '../src/ui/terminal/connection';
 import { expect, test } from './fixtures';
-import { launchServer, requestStop, waitForExit } from './project';
 
 const SLOW = { timeout: 30_000 };
 const WIN = process.platform === 'win32';
@@ -99,6 +98,49 @@ function recordFrames(page: Page) {
     ws.on('close', () => closed.push(ws.url()));
   });
   return { sent, closed, resizes: () => sent.text.filter((t) => t.includes('"resize"')).map((t) => JSON.parse(t) as { cols: number; rows: number }) };
+}
+
+/** One size change of a terminal as the page handled it: its frame's start and the time after the terminal's refit. */
+interface Refit {
+  frame: number;
+  after: number;
+}
+type RefitWindow = Window & { __hlgRefits: Refit[] };
+
+/**
+ * Record when terminal `id` handles a size change, in the page's own clock. TerminalView refits in the
+ * animation frame after its ResizeObserver fires and calls the connection's `resize` there, which restarts
+ * the debounce timer. This observer is created later on the same element, so its frame callback runs right
+ * after the terminal's refit in the same frame: `frame` ≤ the refit's `resize` call ≤ `after`.
+ */
+async function recordRefits(page: Page, id: string) {
+  await page.evaluate((sid) => {
+    const host = document.querySelector(`[data-terminal-id="${sid}"]`)!;
+    const w = window as unknown as RefitWindow;
+    w.__hlgRefits = [];
+    let pending = false;
+    let first = true;
+    new ResizeObserver(() => {
+      if (first) return void (first = false); // the observer's initial notification: no size change
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame((frame) => {
+        pending = false;
+        w.__hlgRefits.push({ frame, after: performance.now() });
+      });
+    }).observe(host);
+  }, id);
+}
+
+/**
+ * How many resize messages a `debounceMs` debounce may send for these refits: one per pause in which the
+ * timer could have fired before the next refit restarted it (the next refit's `resize` call — at most its
+ * `after` — came ≥ debounceMs after this one's — at least its `frame`), plus the last refit's message.
+ */
+function debouncedSendsAllowed(refits: Refit[], debounceMs: number): number {
+  let pauses = 0;
+  for (let i = 0; i + 1 < refits.length; i++) if (refits[i + 1].after - refits[i].frame >= debounceMs) pauses++;
+  return pauses + 1;
 }
 
 test('fast typing: every character arrives in order', async ({ page, hlg }) => {
@@ -194,6 +236,7 @@ test('dragging the dock splitter: resizes are debounced, the shell ends with the
     return Math.max(...ys);
   }, hostBox.y);
   expect(sashY).toBeGreaterThan(100);
+  await recordRefits(page, id);
   const x = hostBox.x + hostBox.width / 2;
   await page.mouse.move(x, sashY);
   await page.mouse.down();
@@ -201,15 +244,19 @@ test('dragging the dock splitter: resizes are debounced, the shell ends with the
   await page.mouse.move(x, sashY - 150, { steps: 3 });
   await page.mouse.up();
   const server = async () => (await sessions(page)).find((s) => s.id === id)!;
-  const shown = () => page.evaluate((sid) => {
-    const rows = document.querySelectorAll(`[data-terminal-id="${sid}"] .xterm-rows > div`).length;
-    return rows;
-  }, id);
-  await expect.poll(async () => (await server()).rows, SLOW).toBe(await shown());
+  const shown = () => page.evaluate((sid) => document.querySelectorAll(`[data-terminal-id="${sid}"] .xterm-rows > div`).length, id);
+  // both read on every poll: the page's last refit may still be on its way when the drag ends
+  await expect.poll(async () => (await server()).rows === (await shown()), SLOW).toBe(true);
   const storm = frames.resizes().length - before;
-  test.info().annotations.push({ type: 'resize', description: `${storm} resize messages for a 40-step drag` });
+  const refits = await page.evaluate(() => (window as unknown as RefitWindow).__hlgRefits);
+  const allowed = debouncedSendsAllowed(refits, RESIZE_DEBOUNCE_MS);
+  test.info().annotations.push({ type: 'resize', description: `${storm} resize messages for ${refits.length} size changes of a 40-step drag (the debounce allows ${allowed})` });
+  expect(refits.length, 'the drag resized the terminal again and again').toBeGreaterThanOrEqual(10);
   expect(storm).toBeGreaterThan(0);
-  expect(storm).toBeLessThan(15);
+  // debounced: at most one message per pause of ≥ RESIZE_DEBOUNCE_MS between the page's size changes,
+  // plus the last one — counted from the page's own timeline, so a loaded machine (frames far apart: each
+  // pause may send) cannot fail it, and a missing debounce (a message per size change) always does
+  expect(storm).toBeLessThanOrEqual(allowed);
   // the first key after the storm arrives. Windows: Git Bash under ConPTY sometimes loses the first key
   // typed after a resize (a known ConPTY / MSYS2 issue — measured: lost when typed 1 s after the resize, not
   // at 0 / 0.3 / 3 s); the client only makes it rarer (debounce, no equal sizes). There a sacrificial
@@ -315,6 +362,9 @@ test('copy: a selection is copied with Ctrl+Shift+C; the menu pastes it back', a
   await page.evaluate(() => navigator.clipboard.writeText('echo pasted-$((8*8))'));
   await page.locator(`[data-terminal-id="${id}"]`).click({ button: 'right' });
   await page.getByRole('menuitem', { name: /^Paste/ }).click();
+  // the menu reads the clipboard asynchronously: Enter goes once the pasted line shows, as a user waits for
+  // it (under load an Enter pressed at once reached the shell first — an empty line, the paste after it)
+  await expect(screenOf(page, id)).toContainText('echo pasted-$((8*8))', SLOW);
   await page.keyboard.press('Enter');
   await expect(screenOf(page, id)).toContainText('pasted-64', SLOW);
 });
@@ -412,28 +462,19 @@ test('the server restarts while the page stays open: the tab ends, Restart works
   test.setTimeout(120_000);
   await ready(page, hlg.url);
   const id = await openTerminal(page);
-  const port = new URL(hlg.url).port;
   const pidBefore = await page.evaluate(() => window.__halugraph!.store.getState().server!.project.pid);
   await page.locator('[data-tour="welcome"]').click({ position: { x: 5, y: 5 } });
-  await hlg.stop();
-  // the same project, the same port, the same world (startProject's layout: <base>/e2e project ✨, <base>/home)
-  const base = dirname(hlg.root);
-  const env: NodeJS.ProcessEnv = { ...process.env, HALUGRAPH_HOME: join(base, 'home'), GIT_CONFIG_GLOBAL: join(base, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', HOME: base };
-  for (const k of ['HALUGRAPH_PORT', 'HALUGRAPH_PREVIEW_PORT', 'HALUGRAPH_NO_TERMINAL', 'HALUGRAPH_UI_DIR']) delete env[k];
-  const again = await launchServer({ args: ['--import', 'tsx', join(process.cwd(), 'src', 'server', 'cli.ts'), hlg.root, '--port', port, '--no-open', '--ui-dir', process.env.HALUGRAPH_E2E_UI_DIR!], env, removeOnOrphan: base, label: 'terminal-real-use.spec.ts › the restarted server' });
-  try {
-    await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().server?.project.pid), { timeout: 30_000 }).not.toBe(pidBefore);
-    await expect(page.getByTestId('terminal-state')).toHaveText(/Ended/, SLOW);
-    await page.getByRole('button', { name: 'Restart' }).click();
-    const next = await newestId(page);
-    expect(next).not.toBe(id);
-    await expect(page.locator(`[data-terminal-id="${next}"] textarea`)).toBeFocused(SLOW);
-    await run(page, next, 'echo fresh-token-$((9*9))', 'fresh-token-81');
-    await expect(page.getByText(/terminal token/)).toHaveCount(0);
-  } finally {
-    requestStop(again.child, again.url);
-    await waitForExit(again.child, 10_000);
-  }
+  // a new server on the same project, world and port (the open page must find it again: samePort); the
+  // fixture stops it and removes the world
+  await hlg.restart({ samePort: true });
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().server?.project.pid), { timeout: 30_000 }).not.toBe(pidBefore);
+  await expect(page.getByTestId('terminal-state')).toHaveText(/Ended/, SLOW);
+  await page.getByRole('button', { name: 'Restart' }).click();
+  const next = await newestId(page);
+  expect(next).not.toBe(id);
+  await expect(page.locator(`[data-terminal-id="${next}"] textarea`)).toBeFocused(SLOW);
+  await run(page, next, 'echo fresh-token-$((9*9))', 'fresh-token-81');
+  await expect(page.getByText(/terminal token/)).toHaveCount(0);
 });
 
 test('a11y: screen reader mode exposes the output as text; Ctrl+` leaves the terminal to a focusable element', async ({ page, hlg }) => {

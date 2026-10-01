@@ -7,9 +7,9 @@ AI agent, patch a first graph, save, compile and try the result.
 
 | | why | check with |
 |---|---|---|
-| **Node.js 22** or newer | runs halugraph and builds your apps | `node --version` |
+| **Node.js 22** or newer | runs halugraph, builds your apps and runs the agent's MCP connection to halugraph | `node --version` |
 | **git** | every save is a git commit | `git --version` |
-| **Python 3.8** or newer | the agent talks to halugraph through a small python tool | `python3 --version` (Windows: `python --version`) |
+| **Python 3.8** or newer | the agent's command-line tool for halugraph is a small Python program — the way in when MCP is not available, and one step of every compile that updates an earlier app | `python3 --version` (Windows: `python --version`) |
 | **Claude Code** or **Codex** | the AI agent that compiles your graphs (halugraph shows how to install it) | `claude --version` or `codex --version` |
 | a modern browser | Chrome or Edge recommended (Web MIDI, camera, microphone); Firefox and Safari work for most apps | |
 
@@ -89,7 +89,9 @@ in the status bar).
 
 `AGENTS.md` is the agent's operating manual — halugraph put it into your project. The agent
 introduces itself to halugraph and then *waits for work*. In the browser the agent chip in the menu
-bar turns green, and the **Agent** panel shows it as connected. From now on you don't need to watch
+bar turns green, and the **Agent** panel shows it as connected — *Connected via MCP*: trusting the
+folder also let Claude Code or Codex use halugraph's tools directly, with nothing for you to set up
+([Connected via MCP](agent.md#connected-via-mcp)). From now on you don't need to watch
 its terminal: everything it has to say appears in halugraph (status bar, notifications, questions,
 the Problems panel). See [The AI agent](agent.md) for the details, and
 [Terminal and agent launcher](terminal-and-agents.md) for the terminal and the launcher.

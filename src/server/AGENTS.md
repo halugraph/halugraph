@@ -177,6 +177,27 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
     start shells prove it with `pidAlive` / `pidsWithCommandLine` (ps / Win32_Process) and clean up in
     `afterEach` (a failed assertion must not leave a shell or a python helper behind). Real-PTY tests run
     for every backend and every shell of the platform (`testTerminal.ts` dialects) — on real Windows too.
+    *(M6)* A test that launches an agent through a real shell runs its server with HOME = an empty temp
+    world (the shell's login / profile files are the user's otherwise: `~/.bashrc` putting `~/.local/bin`
+    first started the REAL Claude Code) and asks the session's shell where it finds the CLI before the
+    launch (`agents.test.ts` `shellFinds`) — a test never starts a real agent.
+
+37. **MCP is a second adapter, never a second implementation (M6, spec §6.5).** Every MCP tool calls the
+    function the HTTP route of its command calls; behaviour that spans modules lives in `AgentOps`
+    (http.ts `createAgentOps`), used by both. Agent-facing prose stays in instructions.ts, in both dialects
+    (`cli` texts never change for MCP; `mcp` texts never name the client — the note mapping process/*.md is
+    the one exception). Every result carries `structuredContent` (an object) + its JSON text; errors the
+    agent should read are `isError` results with a hint, bad arguments -32602. A blocking tool is capped
+    below the client's own limit (waitCaps.ts), sends progress only with a token, ends at once on a cancel
+    or a closed pipe, and puts back what it consumed when its result cannot be delivered (`awaitWaiter`'s
+    `undelivered`, `ctx.onDropped`) — an event or a dialog answer is never lost and never duplicated (an
+    answer is put back only when every waiter it reached failed: `bridge.answerUndelivered`). Error hints
+    reach an MCP agent in MCP terms (`mcpHint`; never send it to the client — that starts a second loop).
+    `/mcp` upgrades go through `checkUpgrade` plus the browser refusal (any Origin / Sec-Fetch-* → 403),
+    attach to the main TCP server and the agent socket only (never the preview listener), stay bounded
+    (sessions, the `initialize` deadline, batch / subscription / in-flight / pending-output limits) and end
+    within the §5.2 budget (`mcp.close()` after `bridge.shutdown()`). No MCP SDK at runtime
+    (`@modelcontextprotocol/client` is a test driver).
 
 ## How to…
 
@@ -237,6 +258,15 @@ lines go **after** the four documented ones and `previews on <url>`). Environmen
 `latest` resolution, "only previews" checks), the redirect in `http.ts`, the listener in `server.ts`.
 Prove security properties in a real browser too (`e2e/server-preview.spec.ts`: a page on the preview
 origin must not be able to read or write the API or open `/ws`).
+
+**…touch the MCP transport (M6).** Read [`mcp/README.md`](mcp/README.md). Protocol rules in
+`protocol.test.ts` (in memory, every error code), session behaviour in `session.test.ts` (an in-memory
+duplex with the real bridge: races on seeded schedules — assert "answered or queued, exactly once"), then the
+real server with the official client in `integration.test.ts` (results are validated against each tool's
+`outputSchema` once `listTools()` ran) and behind the seeded relay in `relay.test.ts`. Observe a wait cap
+through the progress `total` (start the server with `mcp: { progressIntervalMs }`) and cancel the call —
+never wait 540 s. Then real Windows (named pipe):
+`node scripts/win-test.mjs --key <k> -- npx vitest run --project node src/server/mcp`.
 
 **…touch terminals (M5).** Pure parts first (stream.ts, shells.ts with an injected system, killTree.ts
 parsers, token.ts) — exhaustive and seeded. Sessions with the fake backend for timing rules (fake timers:

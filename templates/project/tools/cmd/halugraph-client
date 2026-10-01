@@ -72,6 +72,7 @@ import re
 import shlex
 import signal
 import socket
+import stat
 import sys
 import textwrap
 import threading
@@ -92,6 +93,7 @@ DEFAULT_TIMEOUT = 30      # socket timeout (s) for ordinary requests
 DEFAULT_WAIT = 540        # default long-poll (s) for wait / ask / dialog / dialog-wait
 MAX_WAIT = 3600           # the server clamps long-polls to this; so does the client (keeps timeouts sane)
 MAX_BODY = 10 * 1024 * 1024  # the server rejects larger request bodies (413)
+MAX_INSTANCE_BYTES = 1024 * 1024  # util/instance.json: halugraph writes a few hundred bytes
 TIMEOUT_MARGIN = 30       # long-poll socket timeout = requested seconds + this margin
 POLL_FIRST = 0.2          # ping --wait: first pause between attempts (s); doubles up to POLL_MAX
 POLL_MAX = 1.0
@@ -283,9 +285,16 @@ def _getcwd():
 
 
 def read_instance(root):
-    """Return the parsed ``util/instance.json`` of ``root`` or None (missing / unreadable / not an object)."""
+    """Return the parsed ``util/instance.json`` of ``root`` or None (missing / unreadable / not an object).
+
+    Only a regular file of a sane size is read: a FIFO would block the read forever and a link to an endless
+    device (``/dev/zero``) would never end it."""
+    path = os.path.join(root, 'util', 'instance.json')
     try:
-        with open(os.path.join(root, 'util', 'instance.json'), encoding='utf-8') as f:
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_INSTANCE_BYTES:
+            return None
+        with open(path, encoding='utf-8') as f:
             data = json.load(f)
     except (OSError, ValueError):
         return None

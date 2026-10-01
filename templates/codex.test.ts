@@ -86,7 +86,8 @@ describe('.codex/config.toml', () => {
     expect(tables[''].sandbox_mode).toBe('"workspace-write"');
     expect(tables[''].approval_policy).toBe('"on-request"');
     expect(tables.sandbox_workspace_write).toEqual({ network_access: 'false' });
-    expect(Object.keys(tables).sort()).toEqual(['', 'sandbox_workspace_write']);
+    // (M6) plus halugraph's MCP server — its keys and values are checked in mcp-template.test.ts
+    expect(Object.keys(tables).sort()).toEqual(['', 'mcp_servers.halugraph', 'sandbox_workspace_write']);
     expect(text).not.toMatch(/danger-full-access|approval_policy\s*=\s*"never"/);
   });
 

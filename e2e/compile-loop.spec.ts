@@ -60,6 +60,56 @@ test('Compile in the UI → fake agent builds → success toast → preview serv
   await expect(preview.locator('h1')).toHaveText('Hello from build ✨');
 });
 
+test('a late answer to Compile never takes a running compile back to "Queued…" (the live update came first)', async ({ page, hlg }) => {
+  // The answer to POST /api/compile and the live updates travel on different connections. Under load the
+  // agent's `compile start` reached the page first and the answer — the record as created, queued — then
+  // took the button back to "Queued…" while the agent worked (seen: the test above, every core busy).
+  // Here the real server's answer is held until the live update is shown (a slow network, no mock).
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  await page.route('**/api/compile', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const response = await route.fetch(); // the server queues the compile now
+    await held;
+    await route.fulfill({ response });
+  });
+  // when the page has handled the answer: a task queued once the app read its body runs after the app's
+  // own continuation (microtasks) — the store has merged it by then
+  await page.addInitScript(() => {
+    const w = window as unknown as { __hlgCompileAnswers: number };
+    w.__hlgCompileAnswers = 0;
+    const fetch0 = window.fetch.bind(window);
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await fetch0(input, init);
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+      if (url.pathname === '/api/compile' && (init?.method ?? 'GET') === 'POST') {
+        const text = res.text.bind(res);
+        res.text = () => {
+          const body = text();
+          void body.then(() => setTimeout(() => w.__hlgCompileAnswers++, 0));
+          return body;
+        };
+      }
+      return res;
+    };
+  });
+  await page.goto(hlg.url);
+  const compileButton = page.locator('[data-tour="compile-button"]');
+  expect((await hlg.client(['hello', '--name', 'Fake agent ✨'])).code).toBe(0);
+  const waiting = hlg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
+  await compileButton.click();
+  const got = await waiting;
+  expect(got.json).toMatchObject({ type: 'compile', graph: 'main' });
+  expect((await hlg.client(['compile', 'start', got.json.compileId])).code).toBe(0);
+  await expect(compileButton).toHaveText(/Compiling/);
+
+  release();
+  await page.waitForFunction(() => (window as unknown as { __hlgCompileAnswers: number }).__hlgCompileAnswers === 1);
+  await expect(compileButton).toHaveText(/Compiling/);
+  const { compiles } = (await page.evaluate(() => window.__halugraph!.store.getState().server)) as { compiles: { id: string; state: string }[] };
+  expect(compiles.find((c) => c.id === got.json.compileId)?.state).toBe('running');
+});
+
 test('Cancelling from the UI side reaches the waiting agent as a cancel event', async ({ page, hlg }) => {
   await page.goto(hlg.url);
   await expect(page.locator('[data-tour="menubar"]')).toBeVisible();

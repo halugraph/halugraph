@@ -44,7 +44,10 @@ node scripts/win-test.mjs --key <your key> --playwright -- npx playwright test -
 
 The **whole suite** runs there (M4: 196 passed, 1 skipped — the Linux-only sound-server check in
 `harness.spec.ts` — in about 11 minutes with 2 workers; green in consecutive runs. M5: 229 passed, 1
-skipped (the same), about 17 minutes; the terminal specs run in Git Bash under ConPTY). The fake agent is the
+skipped (the same), about 17 minutes; the terminal specs run in Git Bash under ConPTY. M6: 254 passed, 2
+skipped — the same, and the POSIX-only SIGTERM case of `mcp-fake-agent.spec.ts`, whose counterpart is its
+stdin-end case — in 16–22 minutes; green in eight runs in a row, three of them while the Linux side kept
+every core busy). The fake agent is the
 real python client, which uses TCP on Windows. No spec needs a Windows exception: paths are joined with
 `node:path`, git prints LF on both, and the connect-card test asserts the Windows shells there. What
 differs, all inside `project.ts` / `src/server/testSpawn.ts`: servers are stopped with
@@ -134,6 +137,15 @@ startTimeoutMs?, extraPath?, env?, fakeAgents?, ledger?, label? })` is exported 
 second project, a custom name, extra CLI options (`--no-terminal`), *(M5)* folders first on the server's
 PATH (and so on its terminals' PATH), extra environment variables or the fake agent CLIs.
 
+**Restarting a server *(M6)***: `await hlg.restart()` stops the server (when it still runs) and starts a
+new one on the same project, world, arguments and environment (fake agents, `extraPath`, `env` included)
+— on the same port and preview port when they are free, so an open page and an agent's relay find it
+again by themselves; a port another program took meanwhile gets a new one (`{ url, samePort: false }`;
+`restart({ samePort: true })` refuses instead, for a test whose page must stay on its URL). `url`,
+`previewBaseUrl`, `api`, `stop`, `dispose` and `output` follow the new server (`output()` keeps what the
+earlier ones printed), the ledger records it as `<label> (restart N)`, and the fixture's teardown stops
+it. Calls run one after the other. Never rebuild `startProject`'s environment by hand for a restart.
+
 **Nothing leaks, even when a start fails**: `launchServer` kills a process that did not print
 `listening on <url>` within 30 s, and `startProject` removes its temp folder when the start failed
 (before, a hung start left a server running after the Playwright worker was gone). **Nor when the
@@ -152,13 +164,21 @@ on Linux also one whose environment points into it (the server gives `HOME=<worl
 starts, so a terminal's shell and its jobs are caught); on Windows also a pseudo console (`conhost.exe` /
 `OpenConsole.exe`) of a recorded server that is gone — a leaked terminal child keeps it alive. It found
 the Git Bash orphans of M5 (a suspended `git.exe` from the prompt, see src/server/terminal/README.md »
-Kill), which a green suite had hidden.
+Kill), which a green suite had hidden. *(M6)* Processes nothing of that names are recorded by pid:
+`recordProcess(ledger, { pid, base, label, command })` — a leftover while that pid still runs a command
+line containing `command` (a reused pid running something else is not ours). The fake MCP agent's driver
+records the agent and, from the agent's `relay` step, its relay: `node tools/cmd/halugraph-mcp.mjs` (a
+relative path, as `.mcp.json` says) names no world, and Windows cannot read its environment — before this,
+a leaked relay there was invisible (`e2e-project.test.ts` proves both on real Windows).
 
 `project.ts` holds the helpers without importing Playwright, so vitest tests them
 (`src/server/e2e-project.test.ts` — vitest does not collect from `e2e/`, and Playwright would pick up a
 `*.test.ts` here): `startProject`, `launchServer({ args, env?, cwd?, startTimeoutMs?, removeOnOrphan?, ledger?, label? })`,
 `runClient(root, args)`, `makeApi(url)`, `waitForExit(child, ms)`, `requestStop(child, url, platform?)`,
-`readLedger(file)`, `findLeftovers(entries, platform?)`, `assertNoLeftovers(ledger, { graceMs? })`.
+`readLedger(file)`, `recordProcess(ledger, entry)`, `findLeftovers(entries, platform?)`,
+`assertNoLeftovers(ledger, { graceMs? })`, `portInUse(output)` (which port a restart found taken),
+*(M6)* `prepareRun({ build, env?, tmpRoot?, leftovers? })` (the global setup: ledger + UI build folders, the
+teardown; a failed build removes both).
 The process handling (`spawnNodeWatched`, `forceKill`, `pythonCommand`) is shared with the vitest suites
 (`src/server/testSpawn.ts`).
 
@@ -208,6 +228,29 @@ The process handling (`spawnNodeWatched`, `forceKill`, `pythonCommand`) is share
   main-thread CPU instead: CDP `Performance.enable` + `Performance.getMetrics` → `ThreadTime`, per input
   event or per step (`sketch-tools.spec.ts`: ~5–8 ms per event idle, ~9 ms with every core busy, budget
   16 ms; a whole-paper repaint per move measures ~70 ms).
+* *(M6)* **A text the app shows only for a moment is recorded, not polled.** A tutorial step's done text
+  ("Button added!") stands 0.9 s before the card moves on; a web-first assertion polls for it, and under
+  load it came and went between two polls (`tutorial-real` failed 1 in 10 runs with every core busy, the
+  card already on the next step). `recordTexts(page, selector)` (`transient.ts`) notes every text the
+  element shows from then on, in the page (a MutationObserver, before the paint): start it before the
+  action, then `await expect.poll(recorded).toContain('Button added!')`. Proof: with the flash cut to
+  30 ms the polled assertion failed every run, the recorded one passed.
+* *(M6)* **Timing promises are checked against the page's own timeline.** "Resizes are debounced" was
+  checked as "fewer than 15 messages for a 40-step drag" — true only while the drag's frames come faster
+  than the 100 ms debounce; with every core busy the frames were far apart, each pause may legitimately
+  send, and it failed with 15 and 22 (2 of 6 runs). `terminal-real-use.spec.ts` now records the page's
+  refits (frame start, time after the refit) and allows one message per pause of ≥ `RESIZE_DEBOUNCE_MS`
+  plus the last: idle 1–2 allowed and sent, loaded 8–24 allowed and 1–6 sent; without the debounce 77–80
+  sent against ≤ 6–11 allowed (red). The same for "one undo step per burst" of arrow-key nudges
+  (`graph-keyboard.spec.ts`): a burst is nudges ≤ `COALESCE_WINDOW_MS` apart, so the expected steps come
+  from the times the store gave the edits (`lastEdit.at`, recorded by a store subscription) — idle the
+  presses are 50–300 ms apart (one step); one loaded run had them further apart (two steps, red before).
+* *(M6)* **A race between two connections is reproduced, not waited out.** An HTTP answer and the live
+  updates (WebSocket) arrive in either order. To pin the slow order, hold the real answer:
+  `page.route(url, async (r) => { const res = await r.fetch(); await held; await r.fulfill({ response: res }); })`
+  (the server handles the request at once; nothing is mocked), and learn when the page handled it from a
+  task queued after the app read the body (`compile-loop.spec.ts` › a late answer: the answer to Compile
+  took a running compile back to *Queued…* — seen only with every core busy, red every run this way).
 * **Sound**: the inline players are `new Audio()` elements outside the DOM, and their *Pause* label flips
   before the sound starts. To prove "one sound at a time", record every `HTMLMediaElement.prototype.play`
   in an init script and require the element to reach `playing` and then be paused (`recordMedia` in
@@ -220,11 +263,12 @@ Harness:
 
 | file | what |
 |---|---|
-| `global-setup.ts` | UI build once per run → `HALUGRAPH_E2E_UI_DIR`, removed afterwards; the leftover ledger (`HALUGRAPH_E2E_LEDGER`) and the end-of-run leftover check |
+| `global-setup.ts` | UI build once per run → `HALUGRAPH_E2E_UI_DIR`, removed afterwards; the leftover ledger (`HALUGRAPH_E2E_LEDGER`) and the end-of-run leftover check (*(M6)* `prepareRun` in `project.ts`: a failed build leaves no folder behind) |
 | `fixtures.ts` | `test` with the `hlg` fixture and the `tutorialInvitation` option, `expect`, `startProject()` (Playwright wiring only) |
-| `project.ts` | the harness: `startProject`, `launchServer`, `runClient`, `makeApi`, `dismissTutorialInvitation`, `uiLoadProblem`, `BROWSER_ARGS`, the leftover guard (`readLedger`, `findLeftovers`, `assertNoLeftovers`) (plain Node, unit-tested in `src/server/e2e-project.test.ts`) |
+| `project.ts` | the harness: `startProject` (*(M6)* + `hlg.restart()`), `launchServer`, `runClient`, `makeApi`, `dismissTutorialInvitation`, `uiLoadProblem`, `BROWSER_ARGS`, the leftover guard (`readLedger`, `recordProcess`, `findLeftovers`, `assertNoLeftovers`), *(M6)* the global setup's folders (`prepareRun`) (plain Node, unit-tested in `src/server/e2e-project.test.ts`) |
 | `parent-watch.mjs` | preload of every server `launchServer` starts: it stops (and removes `removeOnOrphan`) when the launching process dies, even by SIGKILL. *(M5)* Only the **main thread** watches (`isMainThread`): worker threads inherit `--import`, and node-pty reads ConPTY output in a worker on Windows — a watching worker exited and left every Windows terminal blank |
-| `fake-agents/` | *(M5)* fake `claude` / `codex` CLIs (`fake-agent.mjs` + sh and `.cmd` wrappers) for the `fakeAgents` option — see [`fake-agents/README.md`](fake-agents/README.md); tested by `client/tests/fake-agents.test.ts` |
+| `fake-agents/` | *(M5)* fake `claude` / `codex` CLIs (`fake-agent.mjs` + sh and `.cmd` wrappers) for the `fakeAgents` option — see [`fake-agents/README.md`](fake-agents/README.md); tested by `client/tests/fake-agents.test.ts`. *(M6)* `mcp-agent.mjs` + `mcp-agent-driver.ts` (`startMcpAgent`): a scripted agent that talks MCP through the project's relay with the official MCP client; tested by `mcp-fake-agent.spec.ts` |
+| `transient.ts` | *(M6)* `recordTexts(page, selector)`: every text an element shows from now on, recorded in the page — for messages that stand only a moment (a tutorial step's done text: 0.9 s), which polling can miss under load (Writing tests) |
 | `harness.spec.ts` | the fixture in a real browser: no invitation by default, the key only on the UI origin, stored progress kept across reloads and pages, `tutorialInvitation: true` shows it; media starts at once with a sound server that never answers (the fake sound output of `BROWSER_ARGS`; Linux) |
 
 Server, agent loop and security:
@@ -232,7 +276,9 @@ Server, agent loop and security:
 | file | what |
 |---|---|
 | `smoke.spec.ts` | UI loads (project name, menu bar, status bar); python `notify` → toast; API + preview placeholder |
-| `compile-loop.spec.ts` | spec §9 in the browser: Compile button → fake agent (`wait` → `compile start` / `progress` → writes the build → `compile done`) → button label, status bar, success toast → `/preview/latest/` and `/preview/<id>` (redirect) serve the build; a cancel reaches the waiting agent; the next compile is seeded (spec §5.6: its `app/` holds the previous app incl. `node_modules`, without `dist/`, before the agent gets the event, which says `seededFrom`) |
+| `compile-loop.spec.ts` | spec §9 in the browser: Compile button → fake agent (`wait` → `compile start` / `progress` → writes the build → `compile done`) → button label, status bar, success toast → `/preview/latest/` and `/preview/<id>` (redirect) serve the build; *(M6)* a late answer to Compile (the real answer held until the agent's `compile start` showed) never takes the button back to *Queued…*; a cancel reaches the waiting agent; the next compile is seeded (spec §5.6: its `app/` holds the previous app incl. `node_modules`, without `dist/`, before the agent gets the event, which says `seededFrom`) |
+| `mcp-compile-loop.spec.ts` | *(M6)* the compile loop over **MCP** (spec §6.5): the fake MCP agent (`fake-agents/mcp-agent.mjs`, the official MCP client) starts the project's relay → Agent panel / Welcome / status bar say *connected via MCP* → F5 → `wait_for_event` gets the compile → `compile_start` / `compile_progress` (status bar) → `get_attachment` returns the uploaded reference picture as MCP image content → `ask_user` answered in the UI returns to the agent → `report_error` in Problems → build → `compile_done` → toast, Preview shows the build with the answer; closing the agent's stdin drops the presence at once. A server restart mid-session (stop + start on the same project and port): the blocked wait ends with `shutdown`, the relay reconnects (`tools/list_changed`), the UI shows it via MCP again and a message typed in the Agent panel reaches it. An agent on the python client shows *via the command-line client* |
+| `mcp-fake-agent.spec.ts` | *(M6)* the fake MCP agent itself against a stub MCP server (no server, no browser): the call sequence of a compile (each reference picture once, ask / report / build / done), escaped answers, cancelled / pending answers, messages, resuming after `shutdown` or a relay -32000 once `tools/list_changed` arrives, other errors fatal, a relay that dies, no relay (exit 1), stopping on stdin end (cancels the blocked wait, ends the relay) and SIGTERM (POSIX), usage errors (exit 2) |
 | `server-preview.spec.ts` | security of the preview origin: it differs from the UI origin; an iframe in the UI page loads the build (relative module script included); from a preview page, `fetch` / CORS POST (stopped at its preflight) / no-cors POST / no-cors GET / `<img>` / WebSocket to the API are refused by the server (403, statuses read over CDP) and change nothing; a preview page cannot frame the UI (clickjacking); old UI-origin links redirect; the preview origin has no API, only builds, an index and 404 pages that link back (to the UI too) |
 
 Editors (spec §7.3, §7.4):
@@ -281,7 +327,7 @@ Terminal and agent launcher *(M5; real server PTYs — Linux: the user's shell, 
 | file | what |
 |---|---|
 | `terminal.spec.ts` | the integrated terminal: Ctrl+` opens one in the project folder and runs commands; resize follows the dock; a reload reattaches (replay, no query answers typed into the shell); exit → Restart; closing a running one asks first; Ctrl+` / Ctrl+Shift+`; F5 / Ctrl+S / Ctrl+P go to the shell; Find; `--no-terminal` (the reason + manual instructions); dark / light themes and ANSI colours; links (project path → its graph, URL → new tab); Ctrl+W protection |
-| `terminal-real-use.spec.ts` | the terminal in real use: fast typing (checksum), a 2 MiB paste in ≤ 256 KiB frames (300 KiB on Windows: ConPTY takes pastes at ~7 KB/s), vim and less, mouse reporting, a splitter-drag resize storm (debounced), a reload during heavy output, two browser tabs on one session, Ctrl+C / Ctrl+D / Ctrl+Z (never an editor undo), copy / menu paste, no leaks after 50 terminals (sockets, observers, listeners, heap), a server restart with the page open (the stale token is refreshed; Restart works), screen reader mode |
+| `terminal-real-use.spec.ts` | the terminal in real use: fast typing (checksum), a 2 MiB paste in ≤ 256 KiB frames (300 KiB on Windows: ConPTY takes pastes at ~7 KB/s), vim and less, mouse reporting, a splitter-drag resize storm (debounced: at most one message per pause of ≥ 100 ms in the page's own refit timeline, plus the last), a reload during heavy output, two browser tabs on one session, Ctrl+C / Ctrl+D / Ctrl+Z (never an editor undo), copy / menu paste, no leaks after 50 terminals (sockets, observers, listeners, heap), a server restart with the page open (the stale token is refreshed; Restart works), screen reader mode |
 | `launcher.spec.ts` | the agent launcher: `--no-terminal` → only Manual, with the reason; the CLIs the server really found; with fake `claude` / `codex` on the PATH (`fakeAgents`): Start → a terminal tab runs the CLI with the prompt → hello → connected (Agent panel, status bar, the Preview's empty state); a refused launch (the 8-terminal cap) fails at once and says why; *Check again* bypasses the cache; an outdated Codex shows the update command; no CLI → install hints + manual card |
 
 Journeys (the whole thing with the real mouse and keyboard; `window.__halugraph` only for assertions):

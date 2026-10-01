@@ -1,6 +1,7 @@
 /**
- * Agent panel side column: presence (connected / waiting / none, name, last seen, queued requests),
- * how to connect, the agent's statuses with progress, and questions postponed with "Later".
+ * Agent panel side column: presence (connected / waiting / none, name, last seen, queued requests,
+ * *(M6)* how it is connected — via MCP or the command-line client, `transport.tsx`), how to connect, the
+ * agent's statuses with progress, and questions postponed with "Later".
  */
 import { Box, Button, CircularProgress, LinearProgress, Tooltip, Typography } from '@mui/material';
 import { alpha } from '@mui/material/styles';
@@ -14,6 +15,7 @@ import { AgentTerminalButton } from '../../launcher/AgentLauncher';
 import { presenceOf } from '../../state/selectors';
 import { useUi } from '../../state/ui';
 import { monoFont } from '../../theme';
+import { TransportNote, shownTransport } from './transport';
 
 function SectionTitle({ children, id }: { children: string; id?: string }) {
   return (
@@ -36,8 +38,9 @@ export function PresenceCard({ agent, pendingEvents, now, onToggleHelp, helpOpen
         : 'Busy with a request; new ones wait in the queue.';
   const color = kind === 'waiting' ? 'success.main' : kind === 'connected' ? 'info.main' : 'text.disabled';
   const seen = agent?.lastSeen ? timeAgo(agent.lastSeen, now) : '';
+  const transport = shownTransport(agent);
   return (
-    <Box data-testid="agent-presence" data-presence={kind} sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+    <Box data-testid="agent-presence" data-presence={kind} data-transport={transport ?? undefined} sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
       <Box sx={{ position: 'relative', width: 10, height: 10, mt: 0.5, flexShrink: 0 }}>
         <Box sx={{ position: 'absolute', inset: 0, borderRadius: '50%', bgcolor: color }} />
         {kind === 'waiting' && (
@@ -65,6 +68,7 @@ export function PresenceCard({ agent, pendingEvents, now, onToggleHelp, helpOpen
           {sub}
           {seen && kind !== 'none' && ` Last seen ${seen}.`}
         </Typography>
+        <TransportNote agent={agent} className="presence-transport" />
         {pendingEvents > 0 && (
           <Tooltip title="Compiles, messages and answers the agent picks up with its next `wait`">
             <Box

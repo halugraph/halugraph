@@ -8,7 +8,8 @@ import { notify, resetUiForTests, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
 import { makeCompile, makeGraph, makeServerState, makeHlg } from '../test/fixtures';
 import { createAppTheme } from '../theme';
-import { MenuBar } from './MenuBar';
+import type { AgentPresence } from '../../shared/types';
+import { MenuBar, agentChipTip } from './MenuBar';
 
 const initial = useStore.getState();
 let unregister: () => void;
@@ -161,6 +162,39 @@ describe('MenuBar', () => {
     expect(screen.getByTestId('agent-chip')).toHaveTextContent('claude connected');
     await user.click(screen.getByTestId('agent-chip'));
     expect(showPanel).toHaveBeenCalledWith('agent');
+  });
+
+  // *(M6, spec §6.5)* the chip's tooltip says how the agent is connected — the same sentence as the status
+  // bar's agent item (panels/agent/transport.tsx); the chip's label stays as it was
+  it.each<[string, AgentPresence | undefined, string]>([
+    ['no agent', undefined, 'No agent connected — open the Agent panel to see how to start one'],
+    ['waiting over MCP', { connected: true, waiting: true, name: 'Claude Code', transport: 'mcp' }, 'Claude Code is connected via MCP. It is waiting for work.'],
+    ['working over MCP', { connected: true, waiting: false, name: 'Codex', transport: 'mcp' }, 'Codex is connected via MCP. It is working; new requests wait in its queue.'],
+    ['waiting over the client, unnamed', { connected: true, waiting: true, transport: 'cli' }, 'The agent is connected via the command-line client. It is waiting for work.'],
+    ['working over the client, blank name', { connected: true, waiting: false, name: '  ', transport: 'cli' }, 'The agent is connected via the command-line client. It is working; new requests wait in its queue.'],
+    // a dropped agent keeps its last transport on the server: no word about it
+    ['a dropped MCP agent', { connected: false, waiting: false, name: 'Claude Code', transport: 'mcp' }, 'No agent connected — open the Agent panel to see how to start one'],
+    // an older server (no transport) or a value outside the contract: the M5 wording
+    ['waiting, transport unknown', { connected: true, waiting: true, name: 'Claude Code' }, 'The agent is connected and waiting for work'],
+    ['working, transport unknown', { connected: true, waiting: false }, 'The agent is connected (working)'],
+    ['a transport outside the contract', JSON.parse('{"connected":true,"waiting":true,"transport":"http"}') as AgentPresence, 'The agent is connected and waiting for work'],
+  ])('agent chip tooltip: %s', (_label, agent, tip) => {
+    expect(agentChipTip(agent)).toBe(tip);
+  });
+
+  it('agent chip: hovering it shows how the agent is connected; the label stays the presence', async () => {
+    const user = userEvent.setup();
+    useStore.setState({ server: makeServerState({ agent: { connected: true, waiting: true, name: 'Claude Code', transport: 'mcp' } }) });
+    renderBar();
+    const chip = screen.getByTestId('agent-chip');
+    expect(chip).toHaveTextContent(/^Claude Code waiting$/);
+    expect(chip).toHaveAttribute('data-transport', 'mcp');
+    await user.hover(chip);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Claude Code is connected via MCP. It is waiting for work.');
+    // the agent left: the chip forgets the transport (the server keeps the last one)
+    act(() => useStore.setState({ server: makeServerState({ agent: { connected: false, waiting: false, name: 'Claude Code', transport: 'mcp' } }) }));
+    expect(chip).toHaveTextContent('No agent');
+    expect(chip).not.toHaveAttribute('data-transport');
   });
 
   it('has a notification bell with the unread count and a theme toggle', async () => {

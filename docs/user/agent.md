@@ -10,8 +10,8 @@ graphs and node types when you ask, and tells you when something does not add up
   your browser                 halugraph (server)                  terminal: claude
  ┌────────────┐   Compile   ┌─────────────────────┐   wait    ┌─────────────────────────┐
  │ the editor │ ──────────▶ │ event queue         │ ◀──────── │ follows AGENTS.md       │
- │            │ ◀────────── │ statuses, dialogs,  │ ────────▶ │ tools/cmd/              │
- └────────────┘  live state │ problems, previews  │  event    │   halugraph-client …    │
+ │            │ ◀────────── │ statuses, dialogs,  │ ────────▶ │ halugraph's MCP tools   │
+ └────────────┘  live state │ problems, previews  │  event    │ (or halugraph-client)   │
                             └─────────────────────┘           └─────────────────────────┘
 ```
 
@@ -25,17 +25,19 @@ graphs and node types when you ask, and tells you when something does not add up
    it — on Windows for the shell you pick: PowerShell, Command Prompt or Git Bash; see
    [Getting started › Windows](getting-started.md#connect-claude-code-on-windows).
 2. `AGENTS.md` is the agent's operating manual, created with your project. It tells the agent how
-   to talk to halugraph — only through the small command-line tool `tools/cmd/halugraph-client` —
-   and what it may touch.
+   to talk to halugraph — through **halugraph's MCP tools**, which Claude Code and Codex find in their
+   tool list by themselves ([Connected via MCP](#connected-via-mcp)), or else through the small
+   command-line tool `tools/cmd/halugraph-client` — and what it may touch.
 3. The agent says hello with its name, reads its memory (`agents/memory.md`), sets its status to
-   *Ready* and starts **the wait loop**. Codex introduces itself with
+   *Ready* and starts **the wait loop**. On the command-line tool, Codex introduces itself with
    `tools/cmd/halugraph-client hello --name Codex` (`AGENTS.md` tells it to); the name tells halugraph
-   how to explain the waiting to this agent.
+   how to explain the waiting to this agent. Over MCP halugraph knows the agent from its connection.
 
-**On Windows** Claude Code runs the same commands in **Git Bash** — its *Bash tool*, which
+**On Windows** Claude Code runs the procedures' commands in **Git Bash** — its *Bash tool*, which
 needs Git for Windows. `AGENTS.md` tells it to use that tool rather than its PowerShell tool, where
-the procedures' commands break. Each call of `tools/cmd/halugraph-client` takes 0.6 to 1 second there
+those commands break. Each call of `tools/cmd/halugraph-client` takes 0.6 to 1 second there
 (Git Bash and Python starting up); setting `HALUGRAPH_PYTHON` to your `python.exe` saves a little.
+Over MCP the agent's calls to halugraph skip that start-up.
 To run the tool yourself, use `tools/cmd/halugraph-client ping` in Git Bash and
 `tools\cmd\halugraph-client.cmd ping` in Command Prompt or PowerShell (in the project folder). If you
 read its output into Windows PowerShell 5.1 (`… | ConvertFrom-Json`), run
@@ -47,14 +49,15 @@ garbled.
 The agent spends its time waiting for the next **event**:
 
 ```
- ┌─▶ halugraph-client wait ──▶ an event arrives ──▶ handle it ──▶ status "Ready" ─┐
+ ┌─▶ wait for an event ──▶ an event arrives ──▶ handle it ──▶ status "Ready" ─────┐
  └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-A `wait` blocks for up to nine minutes; if nothing happened it returns a *timeout* and the agent
-simply waits again. (Codex waits in shorter steps, under five minutes each, because of how it runs
-commands — you don't notice the difference.) It never stops on its own — only when halugraph shuts down (or you tell it to stop
-in its terminal).
+A wait (`wait_for_event` over MCP, `halugraph-client wait` on the command-line tool) blocks for up to
+nine minutes; if nothing happened it returns a *timeout* and the agent simply waits again. (Codex on
+the command-line tool waits in shorter steps, under five minutes each, because of how it runs
+commands — you don't notice the difference.) It never stops on its own — only when halugraph shuts
+down (or you tell it to stop in its terminal).
 
 | event | when | what the agent does |
 |---|---|---|
@@ -76,15 +79,58 @@ The **agent chip** in the menu bar and the dot at the left of the status bar tel
 |---|---|
 | ● **waiting** (green) — *Claude Code is ready* (or *Codex is ready*) in the Agent panel | connected and idle — ready for work |
 | ● **connected** (blue) — *Claude Code is working* | connected and working on something (see its status) |
-| ○ **no agent** | no agent has talked to halugraph in the last 90 seconds |
+| ○ **no agent** | no agent is connected (see below) |
 
 Only an agent that introduced itself counts: its first `hello` (or, after a restart of halugraph, its
-first `wait`). Running `halugraph-client ping` or `graphs` yourself in a terminal does not make an
-agent appear.
+first wait). How long it stays shown depends on how it is connected: an agent connected via MCP counts
+as long as it runs and disappears at once when it quits; an agent on the command-line tool counts for
+90 seconds after its last request. Running `halugraph-client ping` or `graphs` yourself in a terminal,
+or `claude mcp list`, does not make an agent appear.
+
+Hover the chip for a sentence such as *Claude Code is connected via MCP. It is waiting for work.* —
+how the agent is connected is described [below](#connected-via-mcp).
 
 With no agent, halugraph still works: you can patch, save and even press Compile — the compile waits
 in the queue until an agent connects. The Agent panel then shows the **Start the compiler agent** card,
 and the status bar has **Start agent**.
+
+## Connected via MCP
+
+**MCP** — the *Model Context Protocol* — is the standard way for AI agents such as Claude Code and Codex
+to use the tools of another program. halugraph offers its tools to the agent that way: wait for your
+compiles and messages, ask you a question, show a status or a notification, report a problem, read a
+graph — and look at the pictures you attached to a node directly, as pictures.
+
+There is nothing to set up. Every new project carries what the agents need:
+
+* `tools/cmd/halugraph-mcp.mjs` — halugraph's small MCP server for this project; the agent starts it
+  itself (with Node.js, which halugraph needs anyway);
+* `.mcp.json` and `.claude/settings.json` — tell Claude Code to start it, allow its tools, and keep
+  halugraph's long waits in the foreground;
+* `.codex/config.toml` — the same for Codex (its MCP server runs outside Codex's sandbox: it only
+  talks to halugraph on this computer).
+
+Claude Code and Codex read these settings once you **trusted the project folder** — the one question
+they ask the first time ([The first time: trust the folder](terminal-and-agents.md#the-first-time-trust-the-folder)).
+From then on the agent picks up halugraph's tools by itself every time it starts in the project
+folder; **Start agent** always starts it there.
+
+**What you see.** While the agent is connected, the Agent panel and the Welcome page say
+*Connected via MCP* under its name (hover it for what that means), the status bar shows a small
+**MCP** tag after the agent, and the agent chip's tooltip reads *Claude Code is connected via MCP. It
+is waiting for work.* In the agent's terminal you see calls of halugraph's tools, such as
+`wait_for_event`, instead of `tools/cmd/halugraph-client` commands. When you quit the agent, it
+disappears from halugraph at once.
+
+**Without MCP** the agent uses the command-line tool `tools/cmd/halugraph-client` instead — the way
+every agent connected before — and the Agent panel says *Connected via the command-line client*. It
+works the same: same events, same questions, same compiles; MCP is only the more direct way to the same
+tools. That happens in a project made with an older halugraph (it has no `.mcp.json`), when the agent
+was started outside the project folder or before halugraph ran, when you told Claude Code not to use
+halugraph's MCP server, and with an agent other than Claude Code or Codex. The command-line tool is a Python
+program, and one step of every compile that updates an earlier app still uses it, so keep Python installed
+either way. Expected MCP and got the command-line client? See
+[Troubleshooting › The agent is not connected via MCP](troubleshooting.md#the-agent-is-not-connected-via-mcp).
 
 ## Statuses and progress
 
@@ -128,6 +174,11 @@ until you send it. Other ways to start a conversation:
 * **Ask agent to fix** in the Problems panel sends the problems you see (after filtering) — even
   with no agent connected: the request waits in the queue until one connects.
 
+Write to the agent here rather than in its terminal: while it waits for halugraph, what you type into
+its terminal reaches it only when that wait ends — up to nine minutes later. (Pressing `Esc` there
+interrupts the wait — in Claude Code nothing is lost — but then the agent stops until you tell it to
+continue.)
+
 Things you can ask:
 
 * **questions** — "why is my synth silent?", "what does the envelope's gate do?"
@@ -157,7 +208,8 @@ Files you attach to nodes ([Attachments](attachments.md)) reach the agent with t
 its name, role, type, size, picture size or duration and your description, and the file itself in the
 compile's snapshot.
 
-* **References** — it opens every picture, sketch and PDF with its Read tool and treats it as part of
+* **References** — it looks at every picture and sketch (connected via MCP, halugraph hands them to it
+  as pictures; otherwise it opens them with its Read tool), opens every PDF, and treats each as part of
   the node's action: a sketch on the App is the layout it builds. Its `plan.md` has an *Attachments*
   table saying how it read each one. It **cannot hear** sounds: it goes by your description, and asks
   you when a sound decides something and has no description.
@@ -201,23 +253,23 @@ You can dismiss problems yourself, or clear all of the agent's problems at once.
 |---|---|---|
 | `graphs/`, `nodes/` | you | edits them **only when you ask** in a message |
 | `assets/` | you (halugraph adds the files you attach) | reads them; never changes, renames or deletes them |
-| `.hlg`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/` | you | reads them; changes them only when asked |
+| `.hlg`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/`, `.mcp.json` | you | reads them; changes them only when asked |
 | `agents/compiles/<id>/input/` | halugraph | never touches it (the compile's snapshot) |
 | `agents/compiles/<id>/plan.md`, `app/`, `build.log` | the agent | writes them during a compile |
 | `agents/compiles/build/<id>/` | the agent's build | written by the build |
 | `agents/compiles/build/latest/` | halugraph | never touches it |
 | `agents/memory.md`, `agents/notes/`, `agents/tmp/` | the agent | its memory, notes and scratch space |
 | `process/` | you | follows it — change it to change how the agent works |
-| `tools/cmd/halugraph-client` | halugraph | uses it, never changes it |
+| `tools/cmd/halugraph-client`, `tools/cmd/halugraph-mcp.mjs` | halugraph | uses them, never changes them |
 | `util/` | halugraph | never touches it |
 
-The agent **never runs git commits**: saving is yours. `.claude/settings.json` pre-approves the
-commands Claude Code needs (the halugraph client, npm, node, reading files), so it can work without
-asking your permission for every step in its terminal. For Codex, `.codex/config.toml` keeps it in its
-sandbox (it may change files in the project; its commands have no network) and `.codex/rules/` lets
-the halugraph client out of the sandbox; anything else that needs more, Codex asks you first. Codex
-reads both only after you trusted the folder
-([more](terminal-and-agents.md#the-first-time-trust-the-folder)).
+The agent **never runs git commits**: saving is yours. `.claude/settings.json` pre-approves what
+Claude Code needs (halugraph's MCP tools, the halugraph client, npm, node, reading files), so it can
+work without asking your permission for every step in its terminal. For Codex, `.codex/config.toml`
+keeps it in its sandbox (it may change files in the project; its commands have no network), lets it
+use halugraph's MCP tools without asking, and `.codex/rules/` lets the halugraph client out of the
+sandbox; anything else that needs more, Codex asks you first. Both read their settings only after you
+trusted the folder ([more](terminal-and-agents.md#the-first-time-trust-the-folder)).
 
 ## Memory
 
@@ -249,6 +301,7 @@ running agent to re-read `AGENTS.md` afterwards.
 * If halugraph stops, an agent running in one of **its** terminals stops too: the terminals end with
   halugraph. Start halugraph again and press **Start agent**. An agent in a terminal window of your own
   tells you in its terminal and retries for a couple of minutes; start halugraph again and tell it to
-  continue.
+  continue. (Connected via MCP, its connection comes back by itself once halugraph runs; the agent still
+  waits for you to tell it to continue.)
 
 Trouble connecting? See [Troubleshooting](troubleshooting.md#the-agent-does-not-connect).

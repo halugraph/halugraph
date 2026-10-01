@@ -163,6 +163,26 @@ describe('attachWebSocket', () => {
     await ok.opened;
   });
 
+  it('(M6) leaves /mcp upgrades to the MCP endpoint (never answers them itself)', async () => {
+    const h = await setup();
+    let mcp = 0;
+    // stands in for mcp/endpoint.ts: whoever answers /mcp, it is not the hub
+    h.server.on('upgrade', (req, socket) => {
+      if ((req.url ?? '').split('?')[0] !== '/mcp') return;
+      mcp++;
+      socket.end('HTTP/1.1 418 Teapot\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    });
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: h.port, path: '/mcp', headers: { connection: 'Upgrade', upgrade: 'halugraph-mcp' } });
+      req.on('response', (res) => (res.resume(), resolve(res.statusCode ?? 0)));
+      req.on('upgrade', () => reject(new Error('upgraded')));
+      req.on('error', reject);
+      req.end();
+    });
+    expect(status).toBe(418);
+    expect(mcp).toBe(1);
+  });
+
   it('plain HTTP requests still reach the server', async () => {
     const h = await setup();
     const res = await fetch(`http://127.0.0.1:${h.port}/ws`);

@@ -53,6 +53,11 @@ function markdownFiles(): string[] {
   return out.sort();
 }
 
+/** The markdown the agent reads that may quote client command lines: `markdownFiles()` plus (M6) the MCP reference. */
+function agentDocs(): string[] {
+  return markdownFiles().concat(['tools/doc/halugraph-mcp.md']);
+}
+
 /** Minimal shell-like splitting (double/single quotes, no escapes needed in our docs). */
 function splitArgs(line: string): string[] {
   const args: string[] = [];
@@ -65,7 +70,7 @@ function splitArgs(line: string): string[] {
 function documentedCommands(): Array<{ file: string; line: string }> {
   const seen = new Set<string>();
   const out: Array<{ file: string; line: string }> = [];
-  for (const file of markdownFiles()) {
+  for (const file of agentDocs()) {
     const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
     for (const m of text.matchAll(/tools\/cmd\/halugraph-client\s+([^\n`]*)/g)) {
       let line = m[1].split(/\s+\|\s+|\s+&&\s+|\s{2,}#/)[0].trim();
@@ -131,7 +136,7 @@ function shellCommandLines(): Array<{ file: string; line: string }> {
   const values: Record<string, string> = { ...SUBSTITUTIONS, '<file>': 'notes', '<file name>': 'notes.md' };
   const seen = new Set<string>();
   const out: Array<{ file: string; line: string }> = [];
-  for (const file of markdownFiles()) {
+  for (const file of agentDocs()) {
     const text = fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/\\\n\s*/g, ' ');
     for (const m of text.matchAll(/(?:^|[\s`(])tools\/cmd\/halugraph-client\s+([^\n`]*)/g)) {
       let line = m[1].split(/\s+\|\s+|\s+&&\s+/)[0].trim();
@@ -216,7 +221,7 @@ describe('tools/doc/halugraph-client.md examples match what halugraph really pri
 
   it('`ping --wait` is documented as the way to wait for halugraph (no sleep loops anywhere in the agent docs)', () => {
     expect(section('### `ping`')).toContain('tools/cmd/halugraph-client ping [--wait S]');
-    for (const f of markdownFiles().concat(['tools/doc/halugraph-client.md', 'tools/README.md'])) {
+    for (const f of agentDocs().concat(['tools/doc/halugraph-client.md', 'tools/README.md'])) {
       const text = fs.readFileSync(path.join(ROOT, f), 'utf8');
       expect(text, f).not.toMatch(/\bsleep \d+/);
     }

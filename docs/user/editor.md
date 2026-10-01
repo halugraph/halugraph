@@ -37,8 +37,10 @@ remembered in the browser.
 * **Help** — the tutorial, this documentation, keyboard shortcuts, about.
 
 On the right: **Save** (with a dot when something is unsaved), **Compile** (spins while a compile
-runs), the **agent chip** (green when the agent is connected — click it for the Agent panel), the
-**theme** toggle and the **bell** with every notification you received.
+runs), the **agent chip** (green when the agent is connected — click it for the Agent panel; hover it
+to see how it is connected: *Claude Code is connected via MCP. It is waiting for work.* —
+[more](agent.md#connected-via-mcp)), the **theme** toggle and the **bell** with every notification you
+received.
 
 ## Explorer
 
@@ -207,8 +209,9 @@ when no agent is connected: the request waits in its queue.
 
 The agent's side of the conversation:
 
-* **who is there** — *No agent connected*, *… is working* or *… is ready*, when it was last seen, and
-  *N requests waiting* while your compiles and messages queue up;
+* **who is there** — *No agent connected*, *… is working* or *… is ready*, when it was last seen, how
+  it is connected (*Connected via MCP* or *Connected via the command-line client* — hover it for what
+  that means), and *N requests waiting* while your compiles and messages queue up;
 * its **status lines** with progress bars;
 * **Open questions** — the ones you postponed with *Later*; **Answer** brings one back;
 * the **timeline** — its log, its notifications, your messages and the questions you answered;
@@ -268,8 +271,8 @@ your project's node types — including your own.
 
 ## Status bar
 
-From left to right: the agent (● connected / waiting; with no agent, **Start agent** — a menu that
-starts Claude Code or Codex in a terminal tab), the busy indicator with the current status and
+From left to right: the agent (● connected / waiting, with a small **MCP** tag when it is connected via
+MCP; with no agent, **Start agent** — a menu that starts Claude Code or Codex in a terminal tab), the busy indicator with the current status and
 progress, open questions (click to answer the ones you postponed), problem counts (click for the
 Problems panel), the current git commit, and the preview URL. A thin progress line at its top shows
 whenever something is working — it never blocks you.

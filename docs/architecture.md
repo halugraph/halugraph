@@ -3,10 +3,11 @@
 How the pieces of halugraph fit together. The binding contracts are in [`spec.md`](spec.md); each area has
 its own `README.md` (what it does), `AGENTS.md` (rules for changing it) and `PROCESS.md` (how work on it is
 done) — linked from the repository map in [`../AGENTS.md`](../AGENTS.md). This page describes the state
-after milestone M5 (M2: web UI, TypeScript app template, separate preview origin, seeded compile folders;
+after milestone M6 (M2: web UI, TypeScript app template, separate preview origin, seeded compile folders;
 M3: node attachments — content-addressed `assets/`, uploads, the sketch pad, snapshots of attached files;
 M4: Windows support — see [Platform layer](#platform-layer-m4); M5: terminal tabs and the agent launcher —
-see [Terminal layer](#terminal-layer-m5)).
+see [Terminal layer](#terminal-layer-m5); M6: the agent protocol over MCP — see
+[MCP layer](#mcp-layer-m6)).
 
 ```
         ┌─────────────────────────────────── browser ──────────────────────────────────────────────┐
@@ -33,15 +34,22 @@ see [Terminal layer](#terminal-layer-m5)).
 │   ├─ WebSocket hub: state on connect, coalesced state broadcasts (≤ 1 / 50 ms), relays                │
 │   ├─ terminal/ (M5, TCP only + token): TerminalManager → PTY sessions (login shell / Git Bash) in the │
 │   │            root, replay, kill trees; agent launcher (detect claude / codex, type the prompt)      │
+│   ├─ mcp/ (M6, TCP + agent socket; never the preview): GET /mcp upgrade → session → MCP core → tools, │
+│   │       resources, prompts — over the same AgentBridge / store / compiles / AgentOps as /api       │
 │   └─ / (dist/ui, SPA; the page carries the terminal token) · /preview/* → 302 to the preview origin   │
 │ preview listener :4748 (TCP, preview.ts): /preview/<id>/ and /preview/latest/ (agents/compiles/build) │
 │ instance.json + $HALUGRAPH_HOME registry · start lock in the temp dir · graceful close                │
-└───────────────────────────────────────────────▲───────────────────────────────────────────────────────┘
-                                                │ HTTP over the unix socket, or TCP to this machine (always on Windows)
-                             tools/cmd/halugraph-client (python ≥ 3.8, stdlib only; sh launcher / .cmd)
-                                                ▲
-                Claude Code or Codex agent (follows AGENTS.md, process/compile.md) — in a terminal tab
-                of the UI (a PTY of the server) or in the user's own terminal
+└──────────────▲───────────────────────────────────────────────▲────────────────────────────────────────┘
+               │ HTTP /api: the agent socket (unix             │ (M6) GET /mcp, Upgrade: halugraph-mcp,
+               │ socket), else TCP (TCP on Windows)            │ then MCP's stdio framing (JSON-RPC
+               │                                               │ lines): agent socket / pipe, else TCP
+ tools/cmd/halugraph-client                      tools/cmd/halugraph-mcp.mjs (M6: the project's relay —
+ (python ≥ 3.8; sh launcher / .cmd)              Node ≥ 18, no dependencies, a byte pipe)
+               ▲ Bash tool                                     ▲ stdio, started from .mcp.json /
+               │                                               │ .codex/config.toml
+                Claude Code or Codex agent (follows AGENTS.md, process/compile.md; the MCP tools when
+                present, else the client) — in a terminal tab of the UI (a PTY of the server) or in the
+                user's own terminal
                                                 │ writes
                   agents/compiles/<id>/app (TypeScript) → tsc → vite build → agents/compiles/build/<id>
 ```
@@ -87,20 +95,21 @@ Two layers. Details: [`src/server/README.md`](../src/server/README.md).
 | core | `instance.ts` | `util/instance.json` (incl. `previewPort`), socket path rule (`chooseSocketPath`: unix socket, *(M4)* Windows named pipe), `sameRoot` (case-insensitive on Windows), local-only liveness probe (`isLocalUrl`), `$HALUGRAPH_HOME` registry |
 | core | `timestamp.ts`, `compiles.ts` | compile ids; `CompileManager` (snapshot incl. the referenced attachment files in `input/assets/`, records, lifecycle, `build/latest`, `latestBuild()`, `previousFor()`, seeded app folders — preparing / cancel / `close()`, `remove()`) |
 | core | `seedCopy.ts` | `copySeed`: the previous compile's `app/` → the new compile's `app/` (copy-on-write clone, symlinks as symlinks — *(M4)* without the Windows symlink privilege: file links copied, folder links as junctions, dangling ones skipped, reported in `unlinked` —, exclusions, a bounded worker pool, abortable) |
-| server | `bridge.ts` | `AgentBridge`: event queue + waiters, presence (counts only after hello / wait), statuses, notifications, log, agent diagnostics, dialogs |
-| server | `instructions.ts` | the `instructions` text of every event and of `hello` (compile: type-check, then build; a seeded app is updated in place; references vs embeds when the graph has attachments) |
-| server | `security.ts` | Host / Origin / Fetch Metadata / content-type guard (the raw `PUT /api/assets` upload is the one non-JSON mutation: no CORS-safelisted type), CORP header, 10 MB JSON parser (skipped for the upload), WebSocket upgrade check; *(M5)* `isTcpRequest` (fails closed), `isLoopbackHost` |
+| server | `bridge.ts` | `AgentBridge`: event queue + waiters, presence (counts only after hello / wait), statuses, notifications, log, agent diagnostics, dialogs; *(M6)* `AgentPresence.transport` (`cli` / `mcp`, set by every hello / wait), presence holds of open MCP pipes (`holdPresence`; the last one closing drops an MCP agent at once), waits withdrawn without activity (`cancel({activity:false})`), event texts per dialect (`enqueue(e, {mcpInstructions})`, `inDialect`), `answerUndelivered` (an answer that reached no one becomes an `answer` event exactly once), a `'log'` event |
+| server | `instructions.ts` | the `instructions` text of every event and of `hello` (compile: type-check, then build; a seeded app is updated in place; references vs embeds when the graph has attachments); *(M6)* two dialects — `cli` (unchanged) and `mcp` (tool calls with JSON arguments, `MCP_PROCESS_NOTE`) — and `mcpServerInstructions` |
+| server | `security.ts` | Host / Origin / Fetch Metadata / content-type guard (the raw `PUT /api/assets` upload is the one non-JSON mutation: no CORS-safelisted type), CORP header, 10 MB JSON parser (skipped for the upload), upgrade check (`checkUpgrade`: `/ws`, *(M5)* `/ws/terminal/*`, *(M6)* `/mcp`); *(M5)* `isTcpRequest` (fails closed), `isLoopbackHost` |
 | server | `assetRoutes.ts` | *(M3)* `/api/assets`: `PUT` (streamed upload, 413 / 415 / 507, the refused body drained), `GET` (listing), `GET|HEAD /<file>` (inert serving: nosniff, CSP sandbox for anything but media / fonts, ETag, immutable caching, Range), `POST /cleanup` |
 | server | `state.ts` | `HeadTracker` (cached HEAD sha), `buildServerState` |
-| server | `http.ts` | `createApp`: every `/api/*` route (*(M5)* incl. the terminal routes), `/preview/*` → 302 to the preview origin, the UI with SPA fallback (deep paths → 302 `/`) and `frame-ancestors 'self'`; *(M5)* the terminal token injected into every UI page served over TCP (`no-store`) |
+| server | `http.ts` | `createApp`: every `/api/*` route (*(M5)* incl. the terminal routes), `/preview/*` → 302 to the preview origin, the UI with SPA fallback (deep paths → 302 `/`) and `frame-ancestors 'self'`; *(M5)* the terminal token injected into every UI page served over TCP (`no-store`); *(M6)* `createAgentOps` — hello, the compile lifecycle with its status and notifications, resolved graphs, agent diagnostics: one implementation for the routes and the MCP tools —, events queued with their MCP text, a plain `/mcp` request → 426 |
 | server | `preview.ts` | `createPreviewApp`: the preview listener — builds, `latest`, the build index, 404 / 405 pages |
 | server | `staticGuard.ts` | *(M4)* `isCanonicalRequest`: a static file (preview builds, the UI) is served only under its real name — no 8.3 short names, streams, trailing dots, device names or junctions on Windows |
 | server | `platform.ts` | *(M4)* platform differences of transport and process: `rootKey`, `pipePath` / `isPipePath`, `stopSignals`, `userShell` / `userShellQuote` / `agentStartLine` (built on `src/shared/shellCommands.ts`), `reservedPort` / `deniedPortProblem` (Windows excluded port ranges) |
 | server | `html.ts` | small self-contained HTML pages (UI not built, preview index and 404s), dark and light; *(M5)* `injectMeta` |
-| server | `ws.ts` | `attachWebSocket`: `/ws` hub (leaves `/ws/terminal/*` upgrades to `terminal/routes.ts`) |
-| server | `server.ts` | `startServer`: composition root — lock, init, instance detection, stale upload sweep, API + socket + preview listeners (*(M4)* `claimTcp`: an answering port is busy on Windows; excluded ranges skipped; the agent socket or named pipe), wiring (`ProjectInfo.maxAttachmentBytes`, `platform`, *(M5)* `terminal`; `prepareTerminals`, the `TerminalManager` with the reaper, the token, the terminal WebSocket on the TCP server only, session changes → state broadcasts), watcher, `close()` |
+| server | `ws.ts` | `attachWebSocket`: `/ws` hub (leaves `/ws/terminal/*` upgrades to `terminal/routes.ts` and *(M6)* `/mcp` to `mcp/endpoint.ts`) |
+| server | `server.ts` | `startServer`: composition root — lock, init, instance detection, stale upload sweep, API + socket + preview listeners (*(M4)* `claimTcp`: an answering port is busy on Windows; excluded ranges skipped; the agent socket or named pipe), wiring (`ProjectInfo.maxAttachmentBytes`, `platform`, *(M5)* `terminal`; `prepareTerminals`, the `TerminalManager` with the reaper, the token, the terminal WebSocket on the TCP server only, session changes → state broadcasts; *(M6)* `createAgentOps` once for both transports, the MCP hub on the TCP server and the agent socket, file / compile / asset / `.hlg` changes and server log lines → MCP notifications, `StartOptions.mcp` limits for tests), watcher, `close()` (*(M6)* `mcp.close()` after `bridge.shutdown()`) |
 | server | `cli.ts`, `open.ts` | the `halugraph` command line (signal handlers before the first line; *(M4)* `stopSignals`, the per-shell start line; *(M5)* `--no-terminal`, `--allow-remote-terminal`, `HALUGRAPH_NO_TERMINAL`, `terminalLines` on stderr), opening the browser (*(M4)* `$BROWSER` `;` lists on Windows, `%` escaped for cmd.exe) |
 | terminal | `terminal/` | *(M5)* integrated terminals and the agent launcher (spec §11; [README](../src/server/terminal/README.md)): `backend.ts` (PTY backend loader: `@lydell/node-pty` → `node-pty` → `pyhelper.ts` → unavailable; input back-pressure hooks), `shells.ts` (which shell, its environment), `stream.ts` (UTF-8 framing, OSC titles, replay ring buffer), `sessions.ts` (`TerminalManager`: sessions, replay, flow control, typed `initialCommand`, caps, kill), `killTree.ts` (process trees per OS, the Windows orphan sweep), `reaper.ts` (POSIX: ends the trees when the server is killed hard), `token.ts`, `config.ts` (on / off at startup), `routes.ts` (REST + `/ws/terminal/<id>`, the guard, `TerminalRoutePlugin`), `agents.ts` (CLI detection, the per-shell launch line, `agentLauncher()`) |
+| mcp | `mcp/` | *(M6)* the MCP transport (spec §6.5; [README](../src/server/mcp/README.md)): `endpoint.ts` (`createMcpHub`: the `/mcp` upgrade on TCP and the agent socket, refusals, at most 64 sessions, resource change notifications, log forwarding, `close()`), `session.ts` (`McpSession`: socket ↔ framing ↔ core, the presence hold, the `initialize` deadline, the 64 MB output bound, shutdown), `framing.ts` (`LineDecoder`: lines split on `0x0A`, the 11 MB limit), `protocol.ts` (`createMcpConnection`: the hand-rolled JSON-RPC / MCP core — lifecycle, version negotiation, tools, progress, cancellation, `onDropped`, resources, prompts, logging), `schema.ts` (argument checks → -32602), `tools.ts` (the 25 tools, `awaitWaiter`, result helpers, `mcpHint`, `agentNameFor`), `resources.ts`, `prompts.ts`, `waitCaps.ts` (the per-client caps, the env header), `testTransport.ts` (tests: an SDK `Transport` over the upgrade) |
 | tests | `testSpawn.ts` | test-only `spawnNodeWatched`: a spawned server stops when the test runner dies (parent-watch); *(M4)* Windows: detached by default, `signalChild` sends a real Ctrl+C / Ctrl+Break, `forceKill` = `taskkill /T /F`, `removeTree` (≤ 10 s), `pythonCommand` |
 | tests | `testSocket.ts`, `testWindows.ts` | *(M4)* test-only: a socket address per platform (a unique named pipe on Windows); 8.3 short names of real files (`shortNameOf`) for the static-guard tests |
 
@@ -128,7 +137,7 @@ panels and editors: [`src/ui/AGENTS.md`](../src/ui/AGENTS.md).
 | `main.tsx`, `bootstrap.ts`, `App.tsx` | entry, startup side effects (commands, keybindings, `store.init()`, dialog tracking, unsaved-changes guard, `window.__halugraph`), shell |
 | `theme.ts` | MUI themes (VS Code Dark / Light Modern tokens, text-grade status colours), dockview theme variables |
 | `api/client.ts`, `api/ws.ts` | typed REST client (`ApiRequestError`; *(M3)* `uploadAsset` with progress / abort over XHR and a non-safelisted content type, `listAssets`, `cleanupAssets`, `assetFileUrl`; *(M5)* `listTerminals` / `createTerminal` / `deleteTerminal` / `agentsAvailable` / `launchAgent` with the token header — a 403 re-reads the token from the server's page and retries once), `/ws` client with backoff reconnect |
-| `state/store.ts`, `history.ts`, `equal.ts`, `guards.ts` | the zustand store (spec §7.2: per-graph undo, multi-graph steps `updateGraphs`, `extractGraph`, `markForRewrite`, beforeSave flush), undo helpers, deep equality, response shape checks |
+| `state/store.ts`, `history.ts`, `equal.ts`, `guards.ts` | the zustand store (spec §7.2: per-graph undo, multi-graph steps `updateGraphs`, `extractGraph`, `markForRewrite`, beforeSave flush; *(M6)* the compile request's answer only adds a compile the live stream has not shown — `addRequestedCompile`), undo helpers, deep equality, response shape checks |
 | `state/workbench.ts`, `events.ts`, `selectors.ts`, `ui.ts` | workbench API, typed UI event bus (`addNode`, `revealNode`, `focusInspector`, `openDocs` …), derived data (preview URLs, presence, problems), local UI state (toasts, toast avoidance, dialogs, theme) |
 | `state/customPorts.ts`, `dnd.ts`, `names.ts`, `newName.ts`, `useBeforeSave.ts` | custom-port actions shared by canvas and Inspector (subgraph mirror), drag-and-drop MIME types, case-insensitive name checks (*(M4)* and `portableNameProblem`: names Windows cannot store), the beforeSave hook |
 | `state/terminalShell.ts` | *(M4)* the server's OS family and the remembered Windows shell (PowerShell / Command Prompt / Git Bash) for every copyable terminal command (`useTerminalShell`) |
@@ -139,7 +148,7 @@ panels and editors: [`src/ui/AGENTS.md`](../src/ui/AGENTS.md).
 | `commands/` | command registry + keybinding matching, built-in commands (incl. `compileGraph`), menus, the global key listener, command palette, quick open, fuzzy search |
 | `editors/graph/` | the graph editor: `GraphEditor`, `GraphCanvas` (xyflow controlled from the store), toolbar, quick-add, context menus, bulk rewire, clipboard, Source view, node / edge components, `+` handles and `PortEditor`, pure modules (convert, layout, handles, keymap, selectionRemap, colors …); *(M3)* `nodes/Attachments.tsx` (badge, thumbnail, inline audio, sticky image), `attachmentsView.ts`, `attachmentActions.ts` (file drops and paste), `audioPlayback.ts` (the app-wide player) — [README](../src/ui/editors/graph/README.md) |
 | `editors/nodetype/` | the node type editor: form, CodeMirror markdown fields, ports, usages, YAML tab, per-type undo |
-| `panels/` | Explorer, Library, Inspector (+ `inspector/`, incl. *(M3)* `AttachmentsSection.tsx`), Problems (*(M3)* Open / Clean up… on attachment problems), Agent, Preview, Compiles, History, Welcome, Docs (+ one folder of pure models and parts each) |
+| `panels/` | Explorer, Library, Inspector (+ `inspector/`, incl. *(M3)* `AttachmentsSection.tsx`), Problems (*(M3)* Open / Clean up… on attachment problems), Agent, Preview, Compiles, History, Welcome, Docs (+ one folder of pure models and parts each); *(M6)* `agent/transport.tsx` — how the agent is connected (`shownTransport`, `transportSentence`, `transportExplanation`, `<TransportNote/>`), used by the Agent panel, Welcome, the status bar and the menu bar's agent chip |
 | `terminal/` | *(M5)* terminal tabs ([README](../src/ui/terminal/README.md)): `terminals.ts` (the tab manager — `ServerState.terminals` → `terminal:<id>` tabs, Ended after a restart, close / restart, `openTerminal`, `launchAgentTerminal`, screen reader mode), `TerminalView.tsx` (xterm + addons, modal key scope, find, menu, status strip), `TerminalPanel.tsx`, `connection.ts` (WebSocket, reconnect, 256 KiB input frames, debounced resize), `replayGate.ts`, `keys.ts`, `links.ts`, `theme.ts`, `token.ts`, `loadXterm.ts` / `xtermBundle.ts` (the lazy chunk) |
 | `launcher/` | *(M5)* the agent launcher ([README](../src/ui/launcher/README.md)): `model.ts` (pure: statuses, install commands, remembered choice, `launchPhase`, `quickStartBlocker`), `state.ts` (`useLauncher`, `startAgent`, `quickStartAgent`), `AgentLauncher.tsx` — in the Agent panel, Welcome, Preview's empty state, the status bar and tutorial step 10 |
 | `components/` | shared components: `NodeTypeIcon` (icons + colours for every type), `AgentConnectCard` (*(M4)* per-shell commands with a shell chooser on a Windows server; *(M5)* `embedded` = the launcher's Manual option), `CopyButton`, `cssColor`, `Markdown`, `Picker`, `ErrorBoundary`, `Logo` |
@@ -153,14 +162,15 @@ User documentation lives in `docs/user/*.md` (an index and 14 pages, *(M5)* `ter
 
 | path | role |
 |---|---|
-| `templates/project/` | seeded into every project: agent manual (*(M5)* §12 Codex), `process/*.md`, 75 node types (8 with an attachment hint), 9 graphs, `assets/` (the example's sketch PNG and WAV + a README for artists), the Vite + TypeScript app template (`process/templates/vite-app`, typed `hlg-runtime.ts` 2.1.0 with `ctx.attachment`), `.claude/settings.json`, *(M5)* `.codex/config.toml` + `.codex/rules/halugraph.rules` ([`templates/README.md`](../templates/README.md)) |
+| `templates/project/` | seeded into every project: agent manual (*(M5)* §12 Codex, *(M6)* §13 MCP tools), `process/*.md`, 75 node types (8 with an attachment hint), 9 graphs, `assets/` (the example's sketch PNG and WAV + a README for artists), the Vite + TypeScript app template (`process/templates/vite-app`, typed `hlg-runtime.ts` 2.1.0 with `ctx.attachment`), `.claude/settings.json`, *(M5)* `.codex/config.toml` + `.codex/rules/halugraph.rules`, *(M6)* `.mcp.json` (from `_mcp.json`) ([`templates/README.md`](../templates/README.md)) |
 | `templates/example-assets.ts` | *(M3)* deterministic generator of the seeded example's `assets/` files (a sketch-pad PNG with its iTXt chunk, a WAV) — `npx tsx templates/example-assets.ts` |
 | `templates/project/tools/cmd/halugraph-client` | the agent client (python ≥ 3.8, stdlib only); *(M4)* its first lines are its own sh launcher (finds a working python, converts Git Bash paths), `halugraph-client.cmd` next to it for cmd.exe / PowerShell; reference doc `tools/doc/halugraph-client.md` |
+| `templates/project/tools/cmd/halugraph-mcp.mjs` | *(M6)* the MCP relay (Node ≥ 18, no dependencies): finds its project from its own location, trusts `util/instance.json` like the client, upgrades `GET /mcp` on the agent socket / pipe (else local TCP) and copies the bytes both ways; answers the handshake itself while halugraph is down, reconnects with backoff, replays the session and sends `list_changed`; reference doc `tools/doc/halugraph-mcp.md` (spec §6.5) |
 | `templates/testPlatform.ts` | *(M4)* test helpers for the template tests on both OSes: Git Bash via `git --exec-path`, a command-verbatim `sh()`, `findPython()`, junctions, a `copyDir` that avoids `fs.cpSync` |
-| `templates/*.test.ts` | template tests (seeding like init, validation against `src/shared`, spec tables, runtime, a real tsc + vite build, the compile procedure's commands and error tables — run through Git Bash on Windows; *(M4)* opt-in `toolchain-install.test.ts`: a real `npm install` of the agent toolchain) |
+| `templates/*.test.ts` | template tests (seeding like init, validation against `src/shared`, spec tables, runtime, a real tsc + vite build, the compile procedure's commands and error tables — run through Git Bash on Windows; *(M4)* opt-in `toolchain-install.test.ts`: a real `npm install` of the agent toolchain; *(M6)* `mcp-relay.test.ts` — the relay against a fake halugraph (`mcpRelayHarness.ts`) — and `mcp-template.test.ts` — the MCP config files against spec §6.5, opt-in real `claude` / `codex` without a model) |
 | `client/tests/` | python unittest suite of the client (*(M4)* `test_launcher.py`: the sh / `.cmd` launchers with fake and real interpreters, real Git Bash / cmd.exe / PowerShell on Windows; `test_platform.py`) + `client-server.test.ts` (vitest, real server) ([`client/tests/README.md`](../client/tests/README.md)) |
 | `client/client.integration.test.ts` | every client command against an in-process server, incl. a scripted fake-agent compile loop |
-| `e2e/` | Playwright: `global-setup.ts` (UI build once per run; *(M5)* the leftover guard at teardown), `fixtures.ts` (`hlg` fixture, tutorial invitation dismissed, *(M5)* `fakeAgents`), `project.ts` (harness, unit-tested in `src/server/e2e-project.test.ts`), `parent-watch.mjs` (servers stop when their runner dies; main thread only), *(M5)* `fake-agents/` (fake `claude` / `codex` CLIs), one spec per panel plus `journey.spec.ts` / `tutorial-real.spec.ts` / *(M5)* `terminal.spec.ts`, `terminal-real-use.spec.ts`, `launcher.spec.ts` ([`e2e/README.md`](../e2e/README.md)) |
+| `e2e/` | Playwright: `global-setup.ts` (UI build once per run; *(M5)* the leftover guard at teardown; *(M6)* `prepareRun`: a failed build leaves no temp folders), `fixtures.ts` (`hlg` fixture, tutorial invitation dismissed, *(M5)* `fakeAgents`), `project.ts` (harness, unit-tested in `src/server/e2e-project.test.ts`; *(M6)* `hlg.restart()`, `recordProcess`), `parent-watch.mjs` (servers stop when their runner dies; main thread only), *(M5)* `fake-agents/` (fake `claude` / `codex` CLIs; *(M6)* `mcp-agent.mjs` + `mcp-agent-driver.ts`: a scripted MCP agent on the official client, through the project's relay), *(M6)* `transient.ts` (`recordTexts`: short-lived texts recorded in the page), one spec per panel plus `journey.spec.ts` / `tutorial-real.spec.ts` / *(M5)* `terminal.spec.ts`, `terminal-real-use.spec.ts`, `launcher.spec.ts` / *(M6)* `mcp-compile-loop.spec.ts`, `mcp-fake-agent.spec.ts` ([`e2e/README.md`](../e2e/README.md)) |
 
 ## Platform layer (M4)
 
@@ -173,6 +183,7 @@ everything else calls them. Binding details: [spec §10](spec.md#10-platform-sup
 | agent socket | unix socket `util/halugraph.sock` (or the tmp socket), 0600 | named pipe `\\.\pipe\halugraph-<sha1(lower-cased root)[0:12]>`; nothing stale to delete | `platform.ts` `pipePath`, `instance.ts` `chooseSocketPath`, `server.ts` `listenSocket` |
 | python client transport | the unix socket, else TCP | TCP only (a pipe `socket` is skipped); requests in a worker thread so Ctrl+C / Ctrl+Break interrupt `wait` | `tools/cmd/halugraph-client` |
 | launching the client | `tools/cmd/halugraph-client` (its sh part picks python3 / python / py -3) | the same file in Git Bash (paths converted with `cygpath`, MSYS argument conversion off), `halugraph-client.cmd` in cmd.exe / PowerShell | template `tools/cmd/` |
+| *(M6)* the MCP relay | `node tools/cmd/halugraph-mcp.mjs` (no shell) over the unix socket, else TCP | the same command, no `.cmd`; over the **named pipe** (unlike the python client), else TCP; instance.json's root compared ignoring case; exits on Ctrl+Break too | template `tools/cmd/halugraph-mcp.mjs` |
 | launching halugraph | `node bin/halugraph.js` (shebang) | `bin\halugraph.cmd` | `bin/` |
 | ports | EADDRINUSE → next port | also “something answers” → busy (no shadowing of wildcard listeners); excluded ranges (EACCES) skipped | `server.ts` `claimTcp`, `platform.ts` `reservedPort` |
 | stopping | SIGINT / SIGTERM / SIGHUP | SIGINT (Ctrl+C) / SIGBREAK / SIGHUP (console closed); other processes use `POST /api/shutdown` | `platform.ts` `stopSignals`, `cli.ts` |
@@ -250,6 +261,65 @@ guarded several times. Binding details: [spec §11](spec.md#11-integrated-termin
   registered trees when its stdin pipe closes; on Windows the pseudo consoles die with the server.
 * **Dev mode** (`npm run dev`): Vite serves `index.html`; `scripts/viteTerminalToken.mjs` copies the
   backend's token tag into it (cached per backend pid).
+
+## MCP layer (M6)
+
+The agent protocol of §6 is also served over the Model Context Protocol, so Claude Code and Codex see
+halugraph's operations as their own tools. It is a **second adapter, not a second implementation**: every
+tool calls the function the HTTP route of its client command calls. Binding details:
+[spec §6.5](spec.md#65-mcp-transport-m6--implemented); the server side in full:
+[`src/server/mcp/README.md`](../src/server/mcp/README.md).
+
+```
+ agent CLI (Claude Code / Codex)        project folder                halugraph server (one process)
+ ┌───────────────────────────┐   stdio  ┌──────────────────────┐      ┌───────────────────────────────────────────┐
+ │ MCP client                │ ───────▶ │ tools/cmd/           │ GET  │ endpoint.ts: /mcp on TCP + agent socket   │
+ │  .mcp.json / .codex/      │ ◀─────── │  halugraph-mcp.mjs   │ /mcp │  checkUpgrade + no Origin / Sec-Fetch-*,  │
+ │  config.toml: `node tools/│ JSON-RPC │  (the relay: a byte  │ ───▶ │  ≤ 64 sessions → 101                      │
+ │  cmd/halugraph-mcp.mjs`   │  lines   │  pipe; offline hand- │ 101  │ session.ts: framing (11 MB lines) ↔       │
+ └───────────────────────────┘          │  shake, reconnect,   │ ◀─── │  protocol.ts (JSON-RPC, lifecycle, tools, │
+                                        │  replay, -32000)     │      │  progress, cancel, resources, prompts)    │
+                                        └──────────────────────┘      │ tools.ts / resources.ts / prompts.ts      │
+                                          util/instance.json ─▶ which │   └▶ AgentBridge · ProjectStore ·          │
+                                          socket / url to use         │      CompileManager · AgentOps (http.ts)  │
+                                                                      └───────────────────────────────────────────┘
+```
+
+* **The relay** is seeded into every project and frozen there, so the server's MCP implementation can move
+  on: it never interprets the protocol beyond request ids, the handshake and subscriptions (for a replay).
+  The server keeps negotiating every version of `MCP_PROTOCOL_VERSIONS` and uses 503 only for “retry
+  later” (shutting down, 64 connections open): the relay retries a 503 and reports any other refusal as
+  "halugraph may be older".
+* **Connect**: the CLI starts the relay in the folder the agent was started in → the relay finds its
+  project from its own path → reads `util/instance.json` (a small regular file naming this project, a live
+  pid) → `GET /mcp` + `Upgrade: halugraph-mcp` on the agent socket / named pipe, else local TCP, with
+  `x-halugraph-mcp-env` (the CLI's timeout settings) → `endpoint.ts` checks and answers `101` → an
+  `McpSession` owns the socket → the client's `initialize` negotiates the version; its `clientInfo.name`
+  and the env header fix the cap of blocking calls (`waitCaps.ts`).
+* **Greet and wait**: `hello` → `AgentOps.hello(name, 'mcp')` (presence, transport `mcp`, the log line,
+  instructions in the MCP dialect) and the session takes a presence hold → `wait_for_event` →
+  `bridge.wait(ms, {alive, transport: 'mcp', name})` → `awaitWaiter`: progress every 15 s, the cap, a
+  cancel or a closed pipe withdraws the waiter → the event is returned as `bridge.inDialect(event, 'mcp')`
+  in `structuredContent` (+ its text). A result that cannot be delivered runs `ctx.onDropped`: the event
+  goes back to the front of the queue — the same queue the HTTP long-poll uses, so both transports may wait
+  at once.
+* **Questions**: `ask_user` → `createDialog` + a dialog waiter (capped like a wait) → the UI answers → the
+  waiter gets it; cut short → `pending`, the answer becomes an `answer` event. An answer whose waiters all
+  failed to deliver it is queued once (`bridge.answerUndelivered`).
+* **Changes**: store / watcher file changes, compile records, the asset listing, `.hlg` → `McpHub` →
+  `notifications/resources/updated` for subscriptions matching by meaning, `list_changed` when things
+  appear or disappear; server log lines → `notifications/message`.
+* **Quit, restart, shutdown**: the CLI closes the relay's stdin → the relay exits → the session ends
+  (everything in flight cancelled, the hold released; the last hold of an MCP agent → disconnected at
+  once). Server shutdown → `bridge.shutdown()` answers blocked waits with `shutdown` → `mcp.close()` lets
+  in-flight answers out (≤ 1 s) and ends the sockets (≤ 1 s more) → the relay fails what is still in flight
+  with -32000, answers the handshake itself and retries (250 ms … 5 s) → the server starts again → the relay
+  replays the session with private ids and sends the three `list_changed` → the agent says `hello` again
+  (or just waits: it is then named after its client).
+* **Tests**: the official `@modelcontextprotocol/client` (a devDependency, never imported by product code)
+  drives the server in-process (`integration.test.ts`), through the seeded relay (`relay.test.ts`), the relay
+  against a fake halugraph (`templates/mcp-relay.test.ts`) and the whole loop in the browser
+  (`e2e/mcp-compile-loop.spec.ts` with `e2e/fake-agents/mcp-agent.mjs`).
 
 ## Key flows
 
@@ -339,7 +409,13 @@ guarded several times. Binding details: [spec §11](spec.md#11-integrated-termin
 * **Agent wait**: `POST /api/agent/wait` → the oldest queued event at once, else a FIFO waiter until an
   event, the timeout or shutdown. A waiter whose connection closed is dropped (the event stays queued);
   an event resolved into a just-died connection is requeued at the front. The first `hello` or `wait`
-  makes the agent's requests count as presence.
+  makes the agent's requests count as presence. *(M6)* `wait_for_event` over MCP joins the same FIFO
+  (MCP layer above); the transport of the last `hello` / `wait` is `AgentPresence.transport`. On one MCP
+  connection a new waiting call (`wait_for_event`, or a waiting `ask_user` / `show_dialog` / `dialog_wait`)
+  supersedes the call still blocked there: that call answers its time-is-up result and gives back what it
+  held, so a call a client abandoned without a cancel (Codex) never takes the next event (spec §6.5
+  "Superseded calls"). The relay in the project bounds its own buffers and ends with its agent (a 2 s
+  watchdog: parent gone, a stalled stdout or halugraph, memory over 1 GiB).
 * **Questions**: `ask` → `POST /api/dialogs {wait}` → open dialog in `ServerState.dialogs` → the UI shows it
   (or the user postpones it with Later / Esc; the Agent panel lists it) → `POST /api/dialogs/:id/answer` →
   a blocked request gets the answered dialog (`ask` prints `answered`); without one an `answer` event is
@@ -356,7 +432,8 @@ guarded several times. Binding details: [spec §11](spec.md#11-integrated-termin
   another origin). The app's requests to the API fail the Origin check (CORS) or the Fetch Metadata check
   (no-cors), its WebSocket upgrades fail the Origin check, and the UI cannot be framed by it
   (`frame-ancestors 'self'`). Old `<url>preview/…` links get a 302 to the preview origin on the same host name.
-* **Shutdown**: signal or `POST /api/shutdown` → blocked waits get `shutdown` → watcher, WebSocket, running
-  seed copies (aborted; only in-flight file operations are awaited), *(M5)* every terminal's process tree
-  (≤ ~2.2 s, in parallel) and the three HTTP servers closed → `instance.json`, socket and registry entry removed (only while still ours)
+* **Shutdown**: signal or `POST /api/shutdown` → blocked waits get `shutdown` (HTTP and *(M6)* MCP) →
+  watcher, WebSocket, running seed copies (aborted; only in-flight file operations are awaited), *(M5)*
+  every terminal's process tree (≤ ~2.2 s, in parallel), *(M6)* the MCP sessions (in-flight answers ≤ 1 s,
+  then the sockets end) and the three HTTP servers closed → `instance.json`, socket and registry entry removed (only while still ours)
   → exit 0.

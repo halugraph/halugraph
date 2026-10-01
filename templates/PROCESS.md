@@ -14,6 +14,10 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
    - a new/changed shell command in `process/compile.md` → the `CMD` table in `compile-procedure.test.ts`
      (run through Git Bash on Windows; the `/`-argument guard covers it automatically);
    - the launchers (`tools/cmd/halugraph-client` sh part, `halugraph-client.cmd`) → `client/tests/test_launcher.py`;
+   - *(M6)* the MCP relay `tools/cmd/halugraph-mcp.mjs` → `mcp-relay.test.ts` (a pure helper: through the library
+     import; behaviour: the spawned relay against `FakeHalugraph` in `mcpRelayHarness.ts`); `_mcp.json`, the MCP
+     keys of `_claude/settings.json` / `_codex/config.toml`, AGENTS.md §13, `tools/doc/halugraph-mcp.md` →
+     `mcp-template.test.ts`;
    - `.gitattributes` → the `check-attr` / `autocrlf` tests in `templates.test.ts`;
    - structure/content rules (files, node types, graphs, doc consistency) → `templates.test.ts`;
    - anything the real `src/shared` or the spec tables decide (YAML diagnostics, validator findings,
@@ -31,6 +35,10 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
    # on real Windows (WSL interop, spec §10) — when commands, the client or file handling changed:
    node scripts/win-test.mjs --key tpl -- npx vitest run --project node templates/
    node scripts/win-test.mjs --key tpl -- npm run test:py
+   # (M6) the MCP template with the real agent CLIs (no model, scratch HOME / CODEX_HOME; never your own ~/.claude*):
+   HALUGRAPH_TEST_CLAUDE=$(command -v claude) HALUGRAPH_TEST_CODEX=<path to a current codex> npx vitest run templates/mcp-template.test.ts
+   # (M6) the relay on the oldest Node it supports (a Node 18 binary in a scratch folder: `npm pack node-linux-x64@18`):
+   HALUGRAPH_TEST_RELAY_NODE=<scratch>/package/bin/node npx vitest run templates/mcp-relay.test.ts templates/mcp-template.test.ts
    # when agents/compiles/package.json changed (needs the network; also run it through win-test):
    HALUGRAPH_TEST_NPM_INSTALL=1 npx vitest run templates/toolchain-install.test.ts
    ```
@@ -93,7 +101,119 @@ says `sandbox: workspace-write` (config.toml loaded), `hello` and `notify` succe
 header says `sandbox: read-only` and the client is blocked. `templates/codex.test.ts` runs
 `codex execpolicy check` on the rules when `HALUGRAPH_TEST_CODEX=<path to codex>` is set.
 
+## Manual MCP check (M6)
+
+`mcp-template.test.ts` runs the real CLIs when asked to (above). By hand, in a seeded project (`halugraph init
+/tmp/hlg-mcp`), with a scratch `HOME` that holds a `.claude.json` of `{"hasCompletedOnboarding": true,
+"projects": {"/tmp/hlg-mcp": {"hasTrustDialogAccepted": true}}}`: `claude mcp list` says `✔ Connected` (also
+while halugraph is not running: the relay answers the health check), `⏸ Pending approval` without the trust
+entry; `codex mcp list` with a scratch `CODEX_HOME` whose `config.toml` trusts the folder lists `halugraph`.
+A real model run (Claude Code and Codex keeping the `wait_for_event` loop for hours) is M8.
+
 ## Review log
+
+- **2026-10-01, M6 verification (key `verify`; Linux + real Windows) — a flake in the watchdog test, fixed in
+  the test.** The first full Windows vitest run failed `mcp-relay.test.ts` › "the agent CLI is killed hard
+  and its pipes stay open …" at `expect(r.stdinOpen()).toBe(true)`, checked after `await r.exitWithin(5000)`:
+  the busy runner saw the stand-in CLI's exit only after the relay's watchdog (it looks every 2 s) had
+  already ended the relay — and the relay's exit closes the test's end of the stdin connection. Reproduced
+  on Linux and on real Windows by delaying that check 2.5 s (the same "expected false to be true"). The
+  relay is right; the test now checks the precondition before the kill (the test holds its end open and
+  never closes it) and proves the cause from the relay's own log, which names only the first reason:
+  `stopping (the agent CLI is gone)`, never `stopping (end of stdin | stdin closed | stdin error)`. Green
+  with the 2.5 s delay on both OSes and 3 × on Linux without it; mutation-checked (scratch copies, restored,
+  `cmp`): the watchdog's parent check disabled → red (the relay never exits); the test's end of stdin closed
+  at the kill (a CLI death that closes the pipe) → red (the log names the end of stdin). No product change.
+
+- **2026-10-01, M6 final-review fix (key `watchdog`; Linux + real Windows) — a relay never outlives its agent
+  and never piles anything up.** The server review once found two orphaned relays (parent `/init`, fds 0 and 1
+  sockets), one at 99% CPU and 13.8 GB RSS and growing. Cause, very likely but not proven for those two
+  processes: the relay-template review's `instance.json` probe of the same minute — a relay blocked in
+  `readFileSync` of a `/dev/zero` link (fixed by that review). The pre-fix relay reproduces every symptom
+  (scratch `m6/watchdog/repro`): parent SIGKILLed, it runs on under `/init` at 101% CPU, 1.1 → 3.6 GB in 4 s,
+  fds 0 / 1 `socket:[…]`, deaf to end of stdin and SIGTERM. A watchdog inside the relay could not have
+  stopped that (a blocked event loop runs no timer), so the fix has three layers. (1) The one file read has a
+  fixed size (`readSmallFile`: open without blocking, fstat the handle, read into a buffer of size + 1 — also
+  closes the stat → read race); a source guard forbids whole-file reads. (2) A watchdog (unref'd, every 2 s):
+  the agent CLI gone although stdin never ended (`parentGone`: POSIX — re-parented; Windows — the parent pid
+  no longer runs, Windows never re-parents) → exit 0; stdout taking nothing for 2 min (counted in looks, so a
+  Ctrl+Z is no stall) → exit 1; halugraph taking nothing for 2 min → the connection dropped, calls in flight
+  fail with that reason; memory over 1 GiB → exit 1. (3) Bounded buffers (`LIMITS`): stdout full → halugraph
+  (offline: stdin) not read until it drains; halugraph full → stdin not read; over 64 MB unsent → exit /
+  dropped; lines capped both ways and never held beyond the cap (from halugraph over 64 MB → dropped, nothing
+  after it forwarded; from the client over 16 MB → `-32600` for the id peeked from its first or last bytes);
+  client lines waiting for a connection attempt (16 MB → stdin held); subscriptions kept for the replay
+  (1024, halugraph's limit); log lines nobody reads (1 MB). Also found: offline, every client message started
+  its own connection attempt (synchronous stats, one per message) — a burst now costs one
+  (`failedAttempts`). Audited for a 99% CPU loop: reconnects (backoff), the refused upgrade's body (ends with
+  the connect timeout), both splitters (no re-emitting), the pump (only fast failures stay in microtasks, now
+  one per burst). Tests first: 14 of the first 16 new tests red on the old relay (the CPU and stdin-error
+  ones guard existing behaviour); 7 more after the fix for paths those missed. `HALUGRAPH_MCP_TEST_LIMITS`
+  (can only lower) makes each rule testable in seconds; `viaCli` starts the relay from a stand-in CLI that
+  hands it a stdin this test holds (Node destroys a child's own stdin pipe when the child exits, so killing a
+  plain parent always gave the relay EOF and never exercised the watchdog); `floodStdin` counts what the relay
+  really took (a stream's `writableLength` clears a write batch all at once). 20 mutations each turned a test
+  red (undo → red → restore → `diff`; two were green at first — the offline-answers hold and the
+  after-drop guard — and got sharper tests); the watchdog mutation also on real Windows. Windows: Node writes
+  stdio pipes synchronously there, so a client that does not read makes the relay wait in the write
+  (nothing piles up; it ends with EPIPE when the client goes) — the stall / cap tests have Windows branches
+  or named POSIX-only counterparts. Real CLIs still start and reach the relay (`mcp-template.test.ts` opt-in:
+  Linux 33/33 with Claude Code 2.1.286 + Codex 0.159.3, Windows 32 + the POSIX-only skip). Docs:
+  `tools/doc/halugraph-mcp.md` (the watchdog and limits, `-32600` "Message too large", a row for a relay that
+  ended, and the Codex time-out row and loop section now describe the server's supersede: the next waiting
+  call takes over from the abandoned one). Not covered: a main thread blocked in a hung network filesystem
+  call cannot run the watchdog (a worker thread could, for ~13 MB per relay — not done); a Windows pid reused
+  within the 2 s poll hides the parent's death (end of stdin still ends the relay).
+
+- **2026-10-01, M6 relay + template adversarial review (key `review-relay-template`; Linux + real Windows).**
+  Attacked the relay with hostile `instance.json` files, broken servers and storms (scratch probes, then
+  tests). Found and fixed, each test-first and mutation-checked (undo → red → restore → `cmp`):
+  (1) a FIFO as `util/instance.json`, or a link to `/dev/zero`, blocked the relay's event loop in
+  `readFileSync` — no answer to `initialize`, and no exit on end of stdin, SIGINT **or SIGTERM** (a zombie per
+  agent session; `/dev/zero` grew it to 1.5 GB in 5 s). `readInstance` now stats first: a regular file of at
+  most 1 MiB. The python client had the same hang (`read_instance`: 5 GB in 5 s) — same rule, same tests in
+  `client/tests/test_transport.py`. (2) Reconnect storm: a halugraph that accepts the upgrade and drops the
+  connection got a reconnect every 250 ms forever (24 in 6 s), each with three `list_changed` (the client
+  re-lists) and two stderr lines; the backoff now starts over only after a session that lasted 5 s
+  (`STABLE_MS`), and client calls are held off for the backoff too (5 connections in 6 s). (3) A server line
+  that is not JSON went to stdout, and a stray prefix glued to the next line cost the client that message;
+  such lines are now dropped (logged once per connection) — the fast path also requires the closing `}`.
+  Checked and fine: garbage / 1xx / 101-without-`Upgrade` / header overflow before the 101 (refusal or
+  connection error, handshake answered offline), a server dying mid-line (per-connection splitter; new test),
+  socket path = regular file / folder / FIFO / symlink loop / NUL / 300 chars, `root` = symlink loop / NUL,
+  `https:` / userinfo / remote-via-`@` urls, calls before `initialize` (new test). Node 18.20.8 (scratch
+  `npm pack node-linux-x64@18`): the whole relay + template suites with the relay on it
+  (`HALUGRAPH_TEST_RELAY_NODE`) — green. Docs: `tools/doc/halugraph-mcp.md` now says the waiting dialog tools
+  share the wait limit (`ask_user` → `pending`, `show_dialog` / `dialog_wait` → still `open`, the answer as an
+  `answer` event), that `get_attachment` with `compile_id` reads the snapshot, and that refusals are
+  `isError` with `{"error", "hint", "status"}` (tested against the server's `errorResult`). Real CLIs, now
+  end to end with a fake halugraph running (scratch HOME / CODEX_HOME, the user's own config untouched):
+  Claude Code's `mcp list` starts the seeded relay, which reaches halugraph with `{"autoBackgroundMs":"0"}`
+  from `.claude/settings.json`; Codex's `debug prompt-input` starts it with `{"toolTimeoutSec":"600"}` from
+  the `env` table — both give the server's 540 s cap (`waitCaps.ts`). Claude Code 2.1.76 (Windows) reaches
+  halugraph over the named pipe too, but its `mcp list` stops after `initialize` + `initialized` and hands the
+  relay no settings env (`{}` → the server's 100 s cap; harmless there: 2.1.76 has no auto-background); the
+  test asserts per version.
+
+- **2026-10-01, M6 MCP relay + template (key `relay-template`; Linux + real Windows).** The relay
+  `tools/cmd/halugraph-mcp.mjs` started from the research prototype (`relay-pipe2.mjs`) and gained what the
+  prototype lacked: the client's trust rules (another project's instance.json, a stale pid, a remote url —
+  never resolving foreign names, Windows roots ignoring letter case, links), byte-exact piping on Buffers (no
+  re-encoding; CR kept; the response id read from the front of a line, a full parse only otherwise), server
+  requests told apart from responses, cancelled ids dropped from the in-flight set, in-flight handshake requests
+  answered offline instead of failed, the log level replayed, backpressure both ways, one connect timeout (no
+  TCP retry after a hang), refusals named as such ("an older halugraph"), and exit on a closed stdout.
+  Found while testing: (1) the `spawnNodeWatched` preload resumes stdin before the relay's module runs, so
+  early lines were lost — the relay refs its stdin and logs `started for …` in debug mode, the harness writes
+  only after it; (2) upgraded server sockets are half-open after the relay's FIN (`allowHalfOpen`), so a server
+  must end its side on `end` (the fake does; so does `src/server/mcp/session.ts`). Mutation-checked: 11
+  mutations of the relay (replay answers leaking, cancel not dropping an id, no root / host / pid checks, TCP
+  after a hang, no stdin ref, in-flight initialize failed, no list_changed, root from the cwd, CR stripped) —
+  each turns its test red; restored byte-identical. Real CLIs (no model, scratch HOME / CODEX_HOME): Claude
+  Code 2.1.286 (Linux) `claude mcp list` → Pending untrusted, Connected trusted; 2.1.76 (Windows) → Connected;
+  Codex 0.159.3 (Linux and Windows) `codex mcp get halugraph --json` loads the block (a bogus approval mode fails
+  the whole config, so the value is validated). Against today's server without `/mcp` (HTTP 200 from the UI
+  fallback) the relay answers the handshake and names the refusal.
 
 - **2026-09-30, M5 agents-pack adversarial review (key `review-agents-pack`; Linux + real Windows).**
   Codex template: `codex execpolicy check` with the real codex-cli 0.159.2 (research copy,

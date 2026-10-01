@@ -104,6 +104,42 @@ describe('AgentPanel — presence', () => {
   });
 
   it.each([
+    [{ connected: true, waiting: true, name: 'Claude Code', transport: 'mcp' as const }, 'mcp', 'Connected via MCP'],
+    [{ connected: true, waiting: false, name: 'Claude Code', transport: 'mcp' as const }, 'mcp', 'Connected via MCP'],
+    [{ connected: true, waiting: true, name: 'Codex', transport: 'cli' as const }, 'cli', 'Connected via the command-line client'],
+  ])('(M6) shows how the agent is connected: %j', (agent, transport, text) => {
+    setServer({ agent });
+    renderPanel();
+    const p = screen.getByTestId('agent-presence');
+    const note = within(p).getByTestId('agent-transport');
+    expect(note).toHaveAttribute('data-transport', transport);
+    expect(note).toHaveTextContent(text);
+    expect(p).toHaveAttribute('data-transport', transport);
+  });
+
+  it('(M6) no transport line without an agent, for a dropped agent, or from an older server', () => {
+    setServer({ agent: { connected: false, waiting: false, name: 'Claude Code', transport: 'mcp' } });
+    const { unmount } = renderPanel();
+    expect(screen.queryByTestId('agent-transport')).toBeNull();
+    expect(screen.getByTestId('agent-presence')).not.toHaveAttribute('data-transport');
+    unmount();
+    setServer({ agent: { connected: true, waiting: true, name: 'Claude Code' } });
+    renderPanel('light');
+    expect(screen.queryByTestId('agent-transport')).toBeNull();
+    expect(screen.getByTestId('agent-presence')).toHaveTextContent('Claude Code is ready');
+  });
+
+  it('(M6) follows the presence live: MCP → dropped → back over the client', () => {
+    setServer({ agent: { connected: true, waiting: true, name: 'Claude Code', transport: 'mcp' } });
+    renderPanel();
+    expect(screen.getByTestId('agent-transport')).toHaveAttribute('data-transport', 'mcp');
+    act(() => setServer({ agent: { connected: false, waiting: false, name: 'Claude Code', transport: 'mcp' } }));
+    expect(screen.queryByTestId('agent-transport')).toBeNull();
+    act(() => setServer({ agent: { connected: true, waiting: false, name: 'Claude Code', transport: 'cli' } }));
+    expect(screen.getByTestId('agent-transport')).toHaveTextContent('Connected via the command-line client');
+  });
+
+  it.each([
     [0, null],
     [1, '1 request waiting for the agent'],
     [2, '2 requests waiting for the agent'],

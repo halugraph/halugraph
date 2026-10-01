@@ -5,6 +5,12 @@
  *
  * Pure string builders — no I/O. Commands are written relative to the project root (the agent's cwd).
  *
+ * (M6) Two dialects (`Dialect`, the builders' `dialect` option, default `cli`): `cli` names the python
+ * client's commands (`tools/cmd/halugraph-client compile start <id>`), `mcp` names the halugraph MCP tools
+ * with their JSON arguments (`compile_start {"id":"<id>"}`, spec §6.5) — the same steps, the same order, so
+ * an agent connected over MCP never leaves its tools for the client. The `mcp` texts do not depend on the
+ * agent's name: the server caps `wait_for_event` below each client's own limit (mcp/waitCaps.ts).
+ *
  * (M5) The texts that say HOW to wait are agent-aware (`agentFamily`, from the name the agent gave to
  * `hello` — AGENTS.md §1 has Claude Code say `--name "Claude Code"`, §12 has Codex say `--name Codex`):
  * Claude Code waits with its Bash tool timeout at 600000 ms; Codex waits with `wait --timeout 280` and keeps
@@ -20,8 +26,13 @@ export const CLIENT = 'tools/cmd/halugraph-client';
 /** Default maximum number of diagnostics listed in a compile instruction. */
 export const MAX_LISTED_DIAGNOSTICS = 30;
 
+/** Which command vocabulary a text uses (see the module header). */
+export type Dialect = 'cli' | 'mcp';
+
 /** Optional context shared by the builders. */
 export interface InstructionContext {
+  /** *(M6)* `cli` (default): the client's commands; `mcp`: the MCP tools. */
+  dialect?: Dialect;
   /** Absolute project root (for "restart with: halugraph <root>"). */
   root?: string;
   /** Base URL of the UI, e.g. `http://127.0.0.1:4747/` (makes preview URLs absolute when no previewBaseUrl). */
@@ -48,6 +59,79 @@ const CLAUDE_WAIT = `${CLIENT} wait   (Bash tool timeout 600000 ms)`;
 /** Codex's way to wait (AGENTS.md §12). */
 const CODEX_WAIT = `${CLIENT} wait --timeout 280`;
 const CODEX_POLL = `when it comes back as "Process running with session ID N", keep polling that session until it exits — never start a second wait (AGENTS.md §12)`;
+
+/** One MCP tool call as written in a text: `name {"json":"arguments"}` (just the name without arguments). */
+export function mcpCall(tool: string, args?: Record<string, unknown>): string {
+  return args && Object.keys(args).length ? `${tool} ${JSON.stringify(args)}` : tool;
+}
+
+/** The commands the texts name, per dialect (CLI forms exactly as before M6). */
+interface Vocabulary {
+  compileStart(id: string): string;
+  status(text: string, state: 'busy' | 'idle'): string;
+  resolvedGraph(graph: string, id: string): string;
+  ask(question: string): string;
+  /** How to add buttons to `ask` (a parenthesized hint). */
+  askChoices: string;
+  reportError(id: string): string;
+  compileProgress(id: string): string;
+  compileDone(id: string): string;
+  compileFailed(id: string): string;
+  wait: string;
+  events: string;
+  validate: string;
+  notify: string;
+  dialog: string;
+  dialogCancel: string;
+  /** "call `compile done`" in prose. */
+  compileDoneName: string;
+}
+
+const CLI_WORDS: Vocabulary = {
+  compileStart: (id) => `${CLIENT} compile start ${id}`,
+  status: (text, state) => `${CLIENT} status agent "${text}" --state ${state}`,
+  resolvedGraph: (graph, id) => `${CLIENT} graph ${graph} --resolved --compile ${id}`,
+  ask: (question) => `${CLIENT} ask "${question}"`,
+  askChoices: '(add --choice <label> for buttons)',
+  reportError: (id) => `${CLIENT} error "<what is wrong>" --compile ${id} --graph <graph> --node <nodeId>`,
+  compileProgress: (id) => `${CLIENT} compile progress ${id} "Generating modules" --progress 0.5`,
+  compileDone: (id) => `${CLIENT} compile done ${id} --summary "<one line: what you built>"`,
+  compileFailed: (id) => `${CLIENT} compile done ${id} --failed --summary "<why>"`,
+  wait: `${CLIENT} wait`,
+  events: `${CLIENT} events`,
+  validate: `${CLIENT} validate`,
+  notify: `${CLIENT} notify "<answer>"`,
+  dialog: `${CLIENT} dialog --title "<title>" --markdown "<details>"`,
+  dialogCancel: `${CLIENT} dialog-cancel <id>`,
+  compileDoneName: 'compile done',
+};
+
+const MCP_WORDS: Vocabulary = {
+  compileStart: (id) => mcpCall('compile_start', { id }),
+  status: (text, state) => mcpCall('set_status', { key: 'agent', text, state }),
+  resolvedGraph: (graph, id) => mcpCall('get_graph', { name: graph, resolved: true, compile_id: id }),
+  ask: (question) => mcpCall('ask_user', { question }),
+  askChoices: '(add "choices": ["<label>", …] for buttons)',
+  reportError: (id) => mcpCall('report_error', { message: '<what is wrong>', compile_id: id, graph: '<graph>', node: '<nodeId>' }),
+  compileProgress: (id) => mcpCall('compile_progress', { id, text: 'Generating modules', progress: 0.5 }),
+  compileDone: (id) => mcpCall('compile_done', { id, summary: '<one line: what you built>' }),
+  compileFailed: (id) => mcpCall('compile_done', { id, failed: true, summary: '<why>' }),
+  wait: 'wait_for_event',
+  events: 'list_events',
+  validate: 'validate',
+  notify: mcpCall('notify', { message: '<answer>' }),
+  dialog: mcpCall('show_dialog', { title: '<title>', markdown: '<details>' }),
+  dialogCancel: mcpCall('dialog_cancel', { id: '<id>' }),
+  compileDoneName: 'compile_done',
+};
+
+function words(dialect: Dialect | undefined): Vocabulary {
+  return dialect === 'mcp' ? MCP_WORDS : CLI_WORDS;
+}
+
+/** The note that opens every `mcp` compile text: process/*.md speak the client's language. */
+export const MCP_PROCESS_NOTE =
+  'You are connected over the halugraph MCP tools: where process/*.md or AGENTS.md name a tools/cmd/halugraph-client command, call the matching halugraph tool instead (tools/doc/halugraph-mcp.md lists them).';
 
 const SEVERITY_ORDER: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
 
@@ -109,14 +193,18 @@ function countBySeverity(diagnostics: Diagnostic[]): string {
 }
 
 /** The attachment paragraph of step 2 (spec §12; the full procedure is process/compile.md). None without attachments. */
-function attachmentLines(counts: InstructionContext['attachments'], paths: CompileEvent['paths']): string[] {
+function attachmentLines(counts: InstructionContext['attachments'], paths: CompileEvent['paths'], id: string, dialect: Dialect | undefined): string[] {
   const reference = counts?.reference ?? 0;
   const embed = counts?.embed ?? 0;
   if (reference <= 0 && embed <= 0) return [];
   const kinds = [reference > 0 ? plural(reference, 'reference attachment') : '', embed > 0 ? plural(embed, 'embedded attachment') : ''].filter(Boolean).join(' and ');
   const lines = [`   The nodes carry ${kinds}; their files are in ${paths.input}/assets/ (an attachment's "file" is relative to ${paths.input}/).`];
   if (reference > 0) {
-    lines.push(`   Open every reference image, sketch and PDF with your file viewer and treat it as part of that node's action (say in the plan how you read it); never copy a reference into the app.`);
+    lines.push(
+      dialect === 'mcp'
+        ? `   Look at every reference image and sketch with ${mcpCall('get_attachment', { file: '<its file>', compile_id: id })} (PDFs and other files: open them with your file viewer) and treat it as part of that node's action (say in the plan how you read it); never copy a reference into the app.`
+        : `   Open every reference image, sketch and PDF with your file viewer and treat it as part of that node's action (say in the plan how you read it); never copy a reference into the app.`,
+    );
   }
   if (embed > 0) {
     lines.push(`   Copy every embedded file to ${paths.app}/public/assets/<nodeId>/<file name> and read its URL in the node's module with ctx.attachment('<name>') — process/compile.md says how.`);
@@ -130,16 +218,18 @@ export function compileInstructions(
   ctx: InstructionContext = {},
 ): string {
   const { compileId: id, graph, paths } = e;
+  const w = words(ctx.dialect);
   const previewBase = ctx.previewBaseUrl || ctx.url;
   const preview = absoluteUrl(e.previewUrl, previewBase);
   const latest = absoluteUrl(`/preview/latest/`, previewBase);
   const lines: string[] = [
     `The user asked you to compile graph "${graph}" (compile ${id}). Follow process/compile.md step by step; the essentials:`,
-    `1. Start now: ${CLIENT} compile start ${id}`,
-    `   then: ${CLIENT} status agent "Compiling ${graph}" --state busy`,
-    `2. Read the snapshot (read-only, do not edit it): ${CLIENT} graph ${graph} --resolved --compile ${id}`,
+    ...(ctx.dialect === 'mcp' ? [MCP_PROCESS_NOTE] : []),
+    `1. Start now: ${w.compileStart(id)}`,
+    `   then: ${w.status(`Compiling ${graph}`, 'busy')}`,
+    `2. Read the snapshot (read-only, do not edit it): ${w.resolvedGraph(graph, id)}`,
     `   The raw files are in ${paths.input}/ (.hlg, graphs/, nodes/). Do not edit graphs/ or nodes/ during a compile.`,
-    ...attachmentLines(ctx.attachments, paths),
+    ...attachmentLines(ctx.attachments, paths, id, ctx.dialect),
   ];
   if (e.diagnostics.length === 0) {
     lines.push(`3. The validator found no problems in the snapshot. Still review it per process/review.md.`);
@@ -147,13 +237,10 @@ export function compileInstructions(
     lines.push(
       `3. The validator found ${countBySeverity(e.diagnostics)} in the snapshot (the full list is this event's "diagnostics" field):`,
       ...formatDiagnosticList(e.diagnostics),
-      `   Review the graph per process/review.md. Fatal problems: ask the user (${CLIENT} ask "…") or fail the compile.`,
+      `   Review the graph per process/review.md. Fatal problems: ask the user (${w.ask('…')}) or fail the compile.`,
     );
   }
-  lines.push(
-    `   Report every problem you find with: ${CLIENT} error "<what is wrong>" --compile ${id} --graph <graph> --node <nodeId>`,
-    `4. Write your interpretation and plan to ${paths.plan}.`,
-  );
+  lines.push(`   Report every problem you find with: ${w.reportError(id)}`, `4. Write your interpretation and plan to ${paths.plan}.`);
   if (e.seededFrom) {
     const prev = compilePaths(e.seededFrom);
     lines.push(
@@ -171,14 +258,14 @@ export function compileInstructions(
     e.seededFrom
       ? `6. Update the Vite app in ${paths.app}/ (already seeded — no template copy): one module per node, src/nodes/<graph>/<nodeId> (file names, language and checks exactly as process/compile.md describes).`
       : `6. Generate the Vite app in ${paths.app}/ from process/templates/vite-app: one module per node, src/nodes/<graph>/<nodeId> (file names, language and checks exactly as process/compile.md describes).`,
-    `   Report progress as you go: ${CLIENT} compile progress ${id} "Generating modules" --progress 0.5`,
+    `   Report progress as you go: ${w.compileProgress(id)}`,
     `7. Type-check it first (Vite does not): node agents/compiles/node_modules/typescript/bin/tsc --noEmit -p ${paths.app} — fix every error until it prints nothing.`,
     `   Then build it with the shared toolchain in agents/compiles/ into ${paths.build}/ (vite build --base ./), writing the output to ${paths.log}. Fix type and build errors.`,
-    `8. Check that ${paths.build}/index.html exists, then finish: ${CLIENT} compile done ${id} --summary "<one line: what you built>"`,
-    `   If you cannot produce a working build: ${CLIENT} compile done ${id} --failed --summary "<why>"`,
+    `8. Check that ${paths.build}/index.html exists, then finish: ${w.compileDone(id)}`,
+    `   If you cannot produce a working build: ${w.compileFailed(id)}`,
     `9. The build will be served at ${preview} (and as the latest build at ${latest}); halugraph copies it to ${paths.latest}/ itself.`,
-    `10. Update agents/memory.md, run ${CLIENT} status agent "Ready" --state idle, then call ${CLIENT} wait again.`,
-    `If ${CLIENT} events shows a cancel event for ${id}, stop immediately and do not call compile done.`,
+    `10. Update agents/memory.md, run ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
+    `If ${w.events} shows a cancel event for ${id}, stop immediately and do not call ${w.compileDoneName}.`,
   );
   return lines.join('\n');
 }
@@ -188,6 +275,7 @@ export function messageInstructions(
   e: Pick<MessageEvent, 'text' | 'context'>,
   ctx: InstructionContext & { files?: { graph?: string; nodeType?: string } } = {},
 ): string {
+  const w = words(ctx.dialect);
   const context: string[] = [];
   if (e.context?.graph) context.push(`graph "${e.context.graph}"${ctx.files?.graph ? ` (${ctx.files.graph})` : ''}`);
   if (e.context?.nodes?.length) context.push(`nodes ${e.context.nodes.join(', ')}`);
@@ -198,37 +286,41 @@ export function messageInstructions(
     ...e.text.split(/\r?\n/).map((l) => `> ${l}`),
     '',
     `Do what it asks (AGENTS.md §5):`,
-    `1. ${CLIENT} status agent "<what you are doing>" --state busy`,
-    `2. If it asks you to change graphs or node types, edit their YAML files (graphs/<name>.yml, nodes/<name>.yaml) directly — the UI reloads them. Keep connections symmetric on both ends, then check with ${CLIENT} validate.`,
-    `3. If something is unclear, ask: ${CLIENT} ask "<question>" (add --choice <label> for buttons).`,
-    `4. Reply briefly with ${CLIENT} notify "<answer>", or with ${CLIENT} dialog --title "<title>" --markdown "<details>" for longer answers.`,
-    `5. ${CLIENT} status agent "Ready" --state idle, then call ${CLIENT} wait again.`,
+    `1. ${w.status('<what you are doing>', 'busy')}`,
+    `2. If it asks you to change graphs or node types, edit their YAML files (graphs/<name>.yml, nodes/<name>.yaml) directly — the UI reloads them. Keep connections symmetric on both ends, then check with ${w.validate}.`,
+    `3. If something is unclear, ask: ${w.ask('<question>')} ${w.askChoices}.`,
+    `4. Reply briefly with ${w.notify}, or with ${w.dialog} for longer answers.`,
+    `5. ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
   ];
   return lines.join('\n');
 }
 
 /** Instructions of an `answer` event (a dialog answered after the agent's blocking call returned). */
-export function answerInstructions(e: Pick<AnswerEvent, 'dialogId' | 'title' | 'action' | 'text'>): string {
+export function answerInstructions(e: Pick<AnswerEvent, 'dialogId' | 'title' | 'action' | 'text'>, ctx: Pick<InstructionContext, 'dialect'> = {}): string {
+  const w = words(ctx.dialect);
   const text = e.text !== undefined && e.text !== '' ? ` and wrote: "${e.text}"` : '';
+  const call = ctx.dialect === 'mcp' ? 'ask_user / show_dialog' : 'ask / dialog';
   return [
-    `The user answered your dialog "${e.title}" (id ${e.dialogId}) after your ask / dialog call had stopped waiting: they chose "${e.action}"${text}.`,
+    `The user answered your dialog "${e.title}" (id ${e.dialogId}) after your ${call} call had stopped waiting: they chose "${e.action}"${text}.`,
     `Continue the task that needed this answer (look up what the question was for in your notes / agents/memory.md).`,
-    `When that task is done: ${CLIENT} status agent "Ready" --state idle, then call ${CLIENT} wait again.`,
+    `When that task is done: ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
   ].join('\n');
 }
 
 /** Instructions of a `cancel` event. */
-export function cancelInstructions(compileId: string): string {
+export function cancelInstructions(compileId: string, ctx: Pick<InstructionContext, 'dialect'> = {}): string {
+  const w = words(ctx.dialect);
   return [
-    `The user cancelled compile ${compileId}. Stop working on it now. Do not call compile done for it — it is already marked cancelled. Leave its folders as they are.`,
-    `Then: ${CLIENT} status agent "Ready" --state idle, and call ${CLIENT} wait again.`,
-    `If you had already stopped (you saw this cancel via events) or were not working on ${compileId}, just call ${CLIENT} wait again.`,
+    `The user cancelled compile ${compileId}. Stop working on it now. Do not call ${w.compileDoneName} for it — it is already marked cancelled. Leave its folders as they are.`,
+    `Then: ${w.status('Ready', 'idle')}, and call ${w.wait} again.`,
+    `If you had already stopped (you saw this cancel via ${ctx.dialect === 'mcp' ? 'list_events' : 'events'}) or were not working on ${compileId}, just call ${w.wait} again.`,
   ].join('\n');
 }
 
 /** Instructions of a `timeout` event, for the agent that introduced itself as `agentName` (see the module header). */
-export function timeoutInstructions(agentName?: string): string {
+export function timeoutInstructions(agentName?: string, ctx: Pick<InstructionContext, 'dialect'> = {}): string {
   const tail = 'Do not change your status and do not log anything.';
+  if (ctx.dialect === 'mcp') return `Nothing happened. Call wait_for_event again right now (it returns before your tool limit runs out). ${tail}`;
   switch (agentFamily(agentName)) {
     case 'claude':
       return `Nothing happened. Call ${CLIENT} wait again right now (Bash tool timeout 600000 ms). ${tail}`;
@@ -243,13 +335,16 @@ export function timeoutInstructions(agentName?: string): string {
 export function shutdownInstructions(ctx: InstructionContext = {}): string {
   const restart = ctx.root ? `halugraph ${shellQuote(ctx.root)}` : 'halugraph <project folder>';
   return [
-    `halugraph is shutting down (the user stopped the server). Stop your event loop: do not call wait again.`,
+    `halugraph is shutting down (the user stopped the server). Stop your event loop: do not call ${ctx.dialect === 'mcp' ? 'wait_for_event' : 'wait'} again.`,
     `Tell the user in the terminal that halugraph stopped, and that when they restart it (${restart}) they should ask you to "Read AGENTS.md and strictly follow it." again.`,
   ].join('\n');
 }
 
 /** How to wait, as step 2 of the hello loop (see the module header). */
-function helloWaitLines(family: AgentFamily): string[] {
+function helloWaitLines(family: AgentFamily, dialect: Dialect | undefined): string[] {
+  if (dialect === 'mcp') {
+    return [`2. wait_for_event — it blocks until something happens and returns a "timeout" event before your tool limit runs out; never run two at the same time.`];
+  }
   switch (family) {
     case 'claude':
       return [`2. ${CLAUDE_WAIT}`];
@@ -267,24 +362,42 @@ function helloWaitLines(family: AgentFamily): string[] {
  * The `instructions` of the hello response: the loop (waiting the way `agentName`'s agent waits — see the
  * module header), plus anything already pending.
  */
-export function helloInstructions(p: { project: ProjectInfo; pendingEvents: number; openDialogs?: number; agentName?: string }): string {
+export function helloInstructions(p: { project: ProjectInfo; pendingEvents: number; openDialogs?: number; agentName?: string; dialect?: Dialect }): string {
   const { project } = p;
+  const w = words(p.dialect);
+  const mcp = p.dialect === 'mcp';
   const lines = [
     `Connected to halugraph ${project.version} for project "${project.hlg.name}" (${project.root}); the user's UI is at ${project.url}.`,
-    `You are this project's compiler. Run the loop from AGENTS.md §2 and never leave it unless a shutdown event arrives:`,
-    `1. ${CLIENT} status agent "Ready" --state idle`,
-    ...helloWaitLines(agentFamily(p.agentName)),
+    mcp
+      ? `You are this project's compiler. Run the loop from AGENTS.md §2 with the halugraph tools and never leave it unless a shutdown event arrives:`
+      : `You are this project's compiler. Run the loop from AGENTS.md §2 and never leave it unless a shutdown event arrives:`,
+    `1. ${w.status('Ready', 'idle')}`,
+    ...helloWaitLines(agentFamily(p.agentName), p.dialect),
     `3. Handle the event by following its "instructions" field, then go back to 2.`,
   ];
   if (p.pendingEvents > 0) {
-    lines.push(`There ${p.pendingEvents === 1 ? 'is 1 event' : `are ${p.pendingEvents} events`} waiting for you — call wait now to get the oldest.`);
+    lines.push(`There ${p.pendingEvents === 1 ? 'is 1 event' : `are ${p.pendingEvents} events`} waiting for you — call ${mcp ? 'wait_for_event' : 'wait'} now to get the oldest.`);
   } else {
     lines.push(`There are no events waiting yet.`);
   }
   if (p.openDialogs && p.openDialogs > 0) {
     lines.push(
-      `${p.openDialogs === 1 ? 'There is 1 open dialog' : `There are ${p.openDialogs} open dialogs`} from an earlier session; their answers will arrive via wait as answer events (${CLIENT} dialog-cancel <id> withdraws one you no longer need).`,
+      `${p.openDialogs === 1 ? 'There is 1 open dialog' : `There are ${p.openDialogs} open dialogs`} from an earlier session; their answers will arrive via ${mcp ? 'wait_for_event' : 'wait'} as answer events (${w.dialogCancel} withdraws one you no longer need).`,
     );
   }
+  if (mcp) lines.push(MCP_PROCESS_NOTE);
   return lines.join('\n');
+}
+
+/**
+ * *(M6)* The MCP server `instructions` (initialize, spec §6.5): a short version of the agent loop. Codex
+ * shows it as the description of its halugraph tool namespace, Claude Code with the server's tools.
+ */
+export function mcpServerInstructions(p: { projectName: string }): string {
+  return [
+    `halugraph connects you to the artist's node-graph project "${p.projectName}": you are its compiler, the artist works in the halugraph UI.`,
+    `Call hello first, then loop: wait_for_event → do what the event's "instructions" say → wait_for_event again. Never run two wait_for_event calls at once; a "timeout" event means: call it again right away; stop only on a "shutdown" event.`,
+    `Talk to the artist with notify, ask_user and show_dialog (they appear in the halugraph UI, not in the terminal).`,
+    MCP_PROCESS_NOTE,
+  ].join('\n');
 }

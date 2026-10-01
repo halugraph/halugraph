@@ -86,9 +86,10 @@ class CompatTest(unittest.TestCase):
         self.assertIn("if __name__ == '__main__':", SOURCE)
 
     def test_single_file_no_py_extension(self):
-        # the client is one python file (its first lines are its own sh launcher) plus the cmd.exe launcher
+        # the client is one python file (its first lines are its own sh launcher) plus the cmd.exe launcher;
+        # (M6) next to them only the MCP relay, which is node, not python (templates/mcp-relay.test.ts)
         self.assertFalse(SCRIPT.endswith('.py'))
-        self.assertEqual(sorted(os.listdir(os.path.join(TOOLS_DIR, 'cmd'))), ['halugraph-client', 'halugraph-client.cmd'])
+        self.assertEqual(sorted(os.listdir(os.path.join(TOOLS_DIR, 'cmd'))), ['halugraph-client', 'halugraph-client.cmd', 'halugraph-mcp.mjs'])
 
 
 if __name__ == '__main__':

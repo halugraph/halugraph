@@ -1,0 +1,467 @@
+/**
+ * A scripted fake agent that talks MCP (M6, spec §6.5 "Tests": "e2e: the compile loop driven over MCP by a
+ * scripted fake agent"). It stands in for Claude Code / Codex the way they really connect: the OFFICIAL MCP
+ * client (`@modelcontextprotocol/client` + `StdioClientTransport`, a devDependency) starts the project's
+ * relay as `node tools/cmd/halugraph-mcp.mjs` in the project root — a relative path, like the seeded
+ * `.mcp.json` / `.codex/config.toml` — and every message goes through the relay to the halugraph server.
+ * The client's schemas check every answer (tool results against their `outputSchema` too).
+ *
+ *   node e2e/fake-agents/mcp-agent.mjs --root <project> [options]      (stdin must stay open: see "Stops")
+ *
+ * What it does (like an agent following AGENTS.md):
+ *   connect → `tools/list` → `hello {name}` → loop on `wait_for_event`:
+ *   - `compile`: `compile_start`, `compile_progress` ("Generating modules ✨", 0.5), `get_graph` (resolved,
+ *     from the compile snapshot); with `--attachments` every reference image of the compiled graph through
+ *     `get_attachment` (MCP image content); with `--ask` an `ask_user` question; with `--error` a
+ *     `report_error` on `--error-node`; then it writes a tiny build (`<paths.build>/index.html`: the
+ *     heading `Hello over MCP ✨`, the answer and what it saw in the pictures) and calls `compile_done`.
+ *   - `message`: `notify "fake MCP agent got: <text>"`.
+ *   - `answer` / `cancel`: noted. `timeout`: wait again.
+ *   - `shutdown`: `--on-shutdown resume` (default) waits until the relay announces halugraph is back
+ *     (`notifications/tools/list_changed`; the client re-lists the tools), says `hello` again (like an agent
+ *     the artist asked to start over) and waits again; `exit` stops.
+ *   A call that fails because halugraph is not running (the relay's -32000) is retried the same way.
+ *
+ * Options (argv; the environment variable in brackets is the fallback):
+ *   --root DIR             the project root; the relay runs there [HLG_MCP_AGENT_ROOT; default: cwd]
+ *   --name NAME            the `hello` name [HLG_MCP_AGENT_NAME; default "Fake MCP agent ✨"]
+ *   --client-name NAME     `clientInfo.name` in `initialize` (the server caps waits by it; "claude-code",
+ *                          "codex-mcp-client" emulate those) [default "halugraph-e2e-fake-agent"]
+ *   --relay PATH           the relay, relative to the root [default "tools/cmd/halugraph-mcp.mjs"]
+ *   --relay-env K=V        extra environment for the relay (repeatable; e.g. CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0)
+ *   --wait-timeout S       `timeout_s` of every `wait_for_event` [default: the server's default]
+ *   --ask QUESTION         ask this during every compile (`ask_user`); `--ask-title T`, `--choice C` (repeatable)
+ *   --error MESSAGE        report this problem during every compile (`report_error`); `--error-node ID`
+ *                          (default "app"), `--error-severity error|warning|info` (default "error")
+ *   --attachments          look at every reference image of the compiled graph (`get_attachment`)
+ *   --on-shutdown resume|exit   what a `shutdown` event does [default resume]
+ *   --max-events N         stop after handling N events (timeouts not counted) [default: never]
+ *   --log FILE             also append the JSON lines to FILE [HLG_MCP_AGENT_LOG]
+ *
+ * Output: one JSON object per line on stdout, `{"t": <seconds since start>, "step": "...", …}` — `started`,
+ * `relay` (its pid, as soon as it runs: the driver records it for the e2e leftover guard),
+ * `connected` (server info, negotiated version, capabilities, instructions), `tools` (names), `hello`,
+ * `event`, `called` (every tool call: tool, arguments, `structuredContent`, `isError`, and for images
+ * `images: [{mimeType, bytes, sha256}]`), `call-error` (a JSON-RPC error: code, message), `progress`,
+ * `list_changed`, `build` (the file written), `stopping` (reason) and `exit` (code). The relay's stderr is
+ * passed through to stderr with a `relay: ` prefix. Specs parse the lines (`mcp-agent-driver.ts`).
+ *
+ * Stops — and closes the relay (its stdin ends, so it exits; the server sees the pipe close) — on: end of
+ * its own stdin (the test closed it, or the test runner died: run it with `spawnNodeWatched`, whose
+ * parent-watch preload turns that into SIGTERM), SIGTERM, SIGINT, `--on-shutdown exit`, `--max-events`, or a
+ * fatal error. Exit codes: 0 stopped, 1 fatal (could not connect, unexpected failure), 2 usage error.
+ *
+ * Plain JavaScript (Node ≥ 20, ESM); its only import outside Node is the MCP client, resolved from the
+ * repository's node_modules — run it from where it is, never copied elsewhere.
+ */
+import { createHash } from 'node:crypto';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+
+const T0 = performance.now();
+const DEFAULT_NAME = 'Fake MCP agent ✨';
+const DEFAULT_CLIENT = 'halugraph-e2e-fake-agent';
+const DEFAULT_RELAY = 'tools/cmd/halugraph-mcp.mjs';
+/** The relay's error for "halugraph is not running for this project" (spec §6.5). */
+const NOT_RUNNING = -32000;
+/** Longest blocking call we expect (a wait / an ask) + slack; the client's own default is only 60 s. */
+const LONG_CALL_MS = 3_700_000;
+
+// ---------------------------------------------------------------------------------------------------------
+// options
+// ---------------------------------------------------------------------------------------------------------
+
+function usage(message) {
+  process.stderr.write(`mcp-agent: ${message}\n`);
+  process.exit(2);
+}
+
+/** argv → options (exported shape documented in the header). */
+function parseArgs(argv, env) {
+  const o = {
+    root: env.HLG_MCP_AGENT_ROOT || process.cwd(),
+    name: env.HLG_MCP_AGENT_NAME || DEFAULT_NAME,
+    clientName: DEFAULT_CLIENT,
+    relay: DEFAULT_RELAY,
+    relayEnv: {},
+    waitTimeout: undefined,
+    ask: undefined,
+    askTitle: undefined,
+    choices: [],
+    error: undefined,
+    errorNode: 'app',
+    errorSeverity: 'error',
+    attachments: false,
+    onShutdown: 'resume',
+    maxEvents: Infinity,
+    log: env.HLG_MCP_AGENT_LOG || undefined,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    const value = () => {
+      if (i + 1 >= argv.length) usage(`${flag} needs a value`);
+      return argv[++i];
+    };
+    const number = (min) => {
+      const raw = value();
+      const n = Number(raw);
+      if (raw.trim() === '' || !Number.isFinite(n) || n < min) usage(`${flag} must be a number ≥ ${min}, got "${raw}"`);
+      return n;
+    };
+    switch (flag) {
+      case '--root':
+        o.root = value();
+        break;
+      case '--name':
+        o.name = value();
+        break;
+      case '--client-name':
+        o.clientName = value();
+        break;
+      case '--relay':
+        o.relay = value();
+        break;
+      case '--relay-env': {
+        const kv = value();
+        const at = kv.indexOf('=');
+        if (at <= 0) usage(`--relay-env wants K=V, got "${kv}"`);
+        o.relayEnv[kv.slice(0, at)] = kv.slice(at + 1);
+        break;
+      }
+      case '--wait-timeout':
+        o.waitTimeout = number(0);
+        break;
+      case '--ask':
+        o.ask = value();
+        break;
+      case '--ask-title':
+        o.askTitle = value();
+        break;
+      case '--choice':
+        o.choices.push(value());
+        break;
+      case '--error':
+        o.error = value();
+        break;
+      case '--error-node':
+        o.errorNode = value();
+        break;
+      case '--error-severity':
+        o.errorSeverity = value();
+        if (!['error', 'warning', 'info'].includes(o.errorSeverity)) usage(`--error-severity must be error, warning or info, got "${o.errorSeverity}"`);
+        break;
+      case '--attachments':
+        o.attachments = true;
+        break;
+      case '--on-shutdown':
+        o.onShutdown = value();
+        if (o.onShutdown !== 'resume' && o.onShutdown !== 'exit') usage(`--on-shutdown must be resume or exit, got "${o.onShutdown}"`);
+        break;
+      case '--max-events':
+        o.maxEvents = number(1);
+        break;
+      case '--log':
+        o.log = value();
+        break;
+      default:
+        usage(`unknown option "${flag}"`);
+    }
+  }
+  if (!o.name.trim()) usage('--name must not be blank');
+  if (!o.ask && (o.askTitle !== undefined || o.choices.length)) usage('--ask-title / --choice need --ask');
+  o.root = resolve(o.root);
+  return o;
+}
+
+const opts = parseArgs(process.argv.slice(2), process.env);
+
+// ---------------------------------------------------------------------------------------------------------
+// output
+// ---------------------------------------------------------------------------------------------------------
+
+/** One JSON line on stdout (and in --log). */
+function out(step, fields = {}) {
+  const line = `${JSON.stringify({ t: Math.round(performance.now() - T0) / 1000, step, ...fields })}\n`;
+  try {
+    process.stdout.write(line);
+  } catch {
+    // nobody reads our stdout any more (the test is gone)
+  }
+  if (opts.log) {
+    try {
+      appendFileSync(opts.log, line);
+    } catch {
+      // best effort
+    }
+  }
+}
+process.stdout.on('error', () => {}); // EPIPE once the reader is gone: keep stopping gracefully
+
+// ---------------------------------------------------------------------------------------------------------
+// stopping
+// ---------------------------------------------------------------------------------------------------------
+
+let stopping = null;
+/** Aborts every call in flight (the client then sends notifications/cancelled). */
+const abort = new AbortController();
+let client = null;
+let listChangedWaiters = [];
+
+/** Stop once: abort the calls in flight, close the client (ends the relay's stdin), exit with `code`. */
+function stop(reason, code = 0) {
+  if (stopping) return stopping;
+  out('stopping', { reason });
+  abort.abort(new Error(`stopping: ${reason}`));
+  for (const w of listChangedWaiters) w(false);
+  listChangedWaiters = [];
+  stopping = (async () => {
+    try {
+      await client?.close();
+    } catch (err) {
+      out('close-error', { message: String(err?.message ?? err) });
+    }
+    out('exit', { code });
+    process.exitCode = code;
+    // the relay is closed; nothing else may keep us alive (a stuck timer would look like a leak)
+    setTimeout(() => process.exit(code), 200).unref();
+  })();
+  return stopping;
+}
+
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGBREAK', 'SIGHUP']) {
+  try {
+    process.on(signal, () => void stop(signal));
+  } catch {
+    // not supported on this platform
+  }
+}
+process.stdin.on('end', () => void stop('stdin ended'));
+process.stdin.on('close', () => void stop('stdin closed'));
+process.stdin.on('error', () => void stop('stdin failed'));
+process.stdin.resume();
+
+// ---------------------------------------------------------------------------------------------------------
+// MCP
+// ---------------------------------------------------------------------------------------------------------
+
+/** Resolves true on the next `notifications/tools/list_changed` (false when stopping). */
+function nextListChanged() {
+  return new Promise((r) => listChangedWaiters.push(r));
+}
+
+function errorInfo(err) {
+  return { code: typeof err?.code === 'number' ? err.code : undefined, message: String(err?.message ?? err) };
+}
+
+function imagesOf(result) {
+  return (result?.content ?? [])
+    .filter((c) => c?.type === 'image')
+    .map((c) => {
+      const bytes = Buffer.from(String(c.data ?? ''), 'base64');
+      return { mimeType: c.mimeType, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+    });
+}
+
+/**
+ * Call a tool and log it. Returns the result (with `structuredContent`); a JSON-RPC error is logged as
+ * `call-error` and rethrown — except when halugraph is not running (the relay's -32000): then it waits for
+ * the relay's list_changed (halugraph is back) and calls again.
+ */
+async function call(name, args = {}) {
+  for (;;) {
+    if (stopping) throw new Error('stopping');
+    try {
+      const result = await client.callTool(
+        { name, arguments: args },
+        {
+          signal: abort.signal,
+          timeout: LONG_CALL_MS,
+          resetTimeoutOnProgress: true,
+          onprogress: (p) => out('progress', { tool: name, progress: p.progress, ...(p.total !== undefined ? { total: p.total } : {}), ...(p.message ? { message: p.message } : {}) }),
+        },
+      );
+      const images = imagesOf(result);
+      out('called', { tool: name, arguments: args, isError: !!result.isError, structuredContent: result.structuredContent ?? null, ...(images.length ? { images } : {}) });
+      return result;
+    } catch (err) {
+      if (stopping) throw err;
+      const info = errorInfo(err);
+      out('call-error', { tool: name, ...info });
+      if (info.code !== NOT_RUNNING) throw err;
+      if (!(await nextListChanged())) throw err;
+    }
+  }
+}
+
+/** structuredContent of a tool result, or {} (the server always sends one; be lenient in a fake). */
+function sc(result) {
+  const s = result?.structuredContent;
+  return s && typeof s === 'object' ? s : {};
+}
+
+/** Reference images of a resolved graph (and its subgraphs), first seen first. */
+function referenceImages(graph) {
+  const seen = new Set();
+  const found = [];
+  const visit = (g) => {
+    for (const n of g?.nodes ?? []) {
+      for (const a of n?.attachments ?? []) {
+        if (a?.role !== 'reference' || typeof a.file !== 'string' || !/^image\//.test(String(a.mime ?? ''))) continue;
+        if (seen.has(a.file)) continue;
+        seen.add(a.file);
+        found.push({ node: n.id, ...a });
+      }
+    }
+    for (const sub of Object.values(g?.subgraphs ?? {})) visit(sub);
+  };
+  visit(graph);
+  return found;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+async function handleCompile(event) {
+  const id = event.compileId;
+  await call('compile_start', { id });
+  await call('compile_progress', { id, text: 'Generating modules ✨', progress: 0.5 });
+  const graph = sc(await call('get_graph', { name: event.graph, resolved: true, compile_id: id }));
+  const resolvedGraph = graph.nodes ? graph : (graph.graph ?? {});
+
+  const seen = [];
+  if (opts.attachments) {
+    for (const a of referenceImages(resolvedGraph)) {
+      const r = await call('get_attachment', { file: a.file, compile_id: id });
+      for (const img of imagesOf(r)) seen.push(`${a.name}: ${img.mimeType}, ${img.bytes} bytes`);
+    }
+  }
+
+  let answer = null;
+  if (opts.ask) {
+    const r = sc(await call('ask_user', { question: opts.ask, ...(opts.askTitle ? { title: opts.askTitle } : {}), ...(opts.choices.length ? { choices: opts.choices } : {}) }));
+    answer = r.status === 'answered' ? (r.action ?? r.text ?? '') : `(${r.status ?? 'no answer'})`;
+  }
+
+  if (opts.error) {
+    await call('report_error', { message: opts.error, severity: opts.errorSeverity, graph: event.graph, node: opts.errorNode, compile_id: id });
+  }
+
+  const build = join(opts.root, String(event.paths?.build ?? `agents/compiles/build/${id}`));
+  mkdirSync(build, { recursive: true });
+  const html = [
+    '<!doctype html><meta charset="utf-8"><title>built over MCP</title>',
+    '<h1>Hello over MCP ✨</h1>',
+    `<p id="compile">${escapeHtml(id)}</p>`,
+    answer !== null ? `<p id="answer">${escapeHtml(answer)}</p>` : '',
+    seen.length ? `<ul id="references">${seen.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul>` : '',
+  ].join('');
+  writeFileSync(join(build, 'index.html'), html);
+  out('build', { compileId: id, file: join(build, 'index.html') });
+
+  await call('compile_done', { id, summary: answer !== null ? `built over MCP — ${answer}` : 'built over MCP' });
+}
+
+async function main() {
+  out('started', { root: opts.root, relay: opts.relay, pid: process.pid });
+  const transport = new StdioClientTransport({
+    // `node <relay>` with a relative path in the project root — exactly what .mcp.json / config.toml say
+    command: process.execPath,
+    args: [opts.relay],
+    cwd: opts.root,
+    env: { ...opts.relayEnv },
+    stderr: 'pipe',
+  });
+  // tell the harness the relay's pid as soon as it runs (the e2e leftover guard records it: its command
+  // line, `node tools/cmd/halugraph-mcp.mjs`, names no path it could recognise)
+  const startRelay = transport.start.bind(transport);
+  transport.start = async () => {
+    await startRelay();
+    out('relay', { pid: transport.pid });
+  };
+  transport.stderr?.on('data', (d) => {
+    for (const line of String(d).split(/\r?\n/)) if (line) process.stderr.write(`relay: ${line}\n`);
+  });
+  client = new Client(
+    { name: opts.clientName, version: '0.0.0-e2e' },
+    {
+      listChanged: {
+        tools: {
+          onChanged: (error, tools) => {
+            out('list_changed', error ? { error: String(error?.message ?? error) } : { tools: (tools ?? []).map((t) => t.name) });
+            const waiters = listChangedWaiters;
+            listChangedWaiters = [];
+            for (const w of waiters) w(true);
+          },
+        },
+      },
+    },
+  );
+  try {
+    await client.connect(transport, { signal: abort.signal, timeout: 30_000 });
+  } catch (err) {
+    out('connect-error', errorInfo(err));
+    await stop('could not connect', 1);
+    return;
+  }
+  // the relay never ends the connection by itself (it answers offline): a close is its exit
+  client.onclose = () => {
+    if (!stopping) void stop('the relay closed the connection', 1);
+  };
+  out('connected', {
+    relayPid: transport.pid,
+    server: client.getServerVersion() ?? null,
+    protocolVersion: client.getNegotiatedProtocolVersion?.() ?? null,
+    capabilities: client.getServerCapabilities() ?? null,
+    instructions: client.getInstructions?.() ?? null,
+  });
+  out('tools', { names: (await client.listTools({}, { signal: abort.signal })).tools.map((t) => t.name) });
+
+  await call('hello', { name: opts.name });
+
+  let handled = 0;
+  while (!stopping) {
+    // "not running" is retried inside call() (once the relay announces halugraph again); anything else is fatal
+    let event = sc(await call('wait_for_event', opts.waitTimeout !== undefined ? { timeout_s: opts.waitTimeout } : {}));
+    if (event.event && typeof event.event === 'object' && !event.type) event = event.event;
+    out('event', { event });
+    switch (event.type) {
+      case 'timeout':
+        continue;
+      case 'compile':
+        await handleCompile(event);
+        break;
+      case 'message':
+        await call('notify', { message: `fake MCP agent got: ${event.text}`, level: 'success' });
+        break;
+      case 'shutdown':
+        if (opts.onShutdown === 'exit') {
+          await stop('halugraph stopped (shutdown event)');
+          return;
+        }
+        // halugraph stopped. Its instructions say: stop, and start over when the artist restarted it — so
+        // once the relay says halugraph is back (tools/list_changed after its replayed handshake) it
+        // greets again, as an agent asked to "Read AGENTS.md and strictly follow it." again would
+        if (!(await nextListChanged())) return;
+        await call('hello', { name: opts.name });
+        continue;
+      default:
+        // answer / cancel: nothing to do in a fake
+        break;
+    }
+    handled++;
+    if (handled >= opts.maxEvents) {
+      await stop(`handled ${handled} event(s)`);
+      return;
+    }
+  }
+}
+
+main().catch(async (err) => {
+  if (stopping) return;
+  out('fatal', errorInfo(err));
+  await stop('fatal error', 1);
+});

@@ -14,16 +14,17 @@ agent replaces the compiler.
 ```
  ┌────────────┐   wires + actions    ┌───────────────┐   events (wait)    ┌──────────────┐
  │  you, in   │ ───────────────────▶ │   halugraph   │ ◀────────────────▶ │  Claude Code │
- │  the web UI│ ◀─── preview, errors,│    server     │  halugraph-client  │  (compiler)  │
- └────────────┘      dialogs, status └───────────────┘                    └──────────────┘
+ │  the web UI│ ◀─── preview, errors,│    server     │  MCP tools, or the │  or Codex    │
+ └────────────┘      dialogs, status └───────────────┘  halugraph-client  │  (compiler)  │
+                                                                          └──────────────┘
                                         │ git commit on save   │ agents/compiles/<ts>/…
 ```
 
 > **Status:** early development. Milestones M1 (headless core), M2 (the web UI), M3 (node attachments:
-> sketches, screenshots, sounds, files), M4 (Windows support) and M5 (an integrated terminal with an agent
-> launcher for Claude Code or Codex) are done: you can patch, sketch, attach, save, start the agent,
-> compile and preview entirely in the browser, on Linux or Windows. Next: an MCP transport (M6), then a multi-user cloud mode (M7) — see
-> [`PROCESS.md`](PROCESS.md) and [`CHANGELOG.md`](CHANGELOG.md).
+> sketches, screenshots, sounds, files), M4 (Windows support), M5 (an integrated terminal with an agent
+> launcher for Claude Code or Codex) and M6 (halugraph as MCP tools for the agent) are done: you can patch,
+> sketch, attach, save, start the agent, compile and preview entirely in the browser, on Linux or Windows.
+> Next: a multi-user cloud mode (M7) — see [`PROCESS.md`](PROCESS.md) and [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What you can do
 
@@ -50,6 +51,12 @@ agent replaces the compiler.
   (your login shell; Git Bash or PowerShell on Windows) that survive a page reload, follow the theme and
   have find, links and copy / paste. Inside a terminal every key goes to the shell. They are on only when
   halugraph listens on this machine (`--no-terminal` turns them off).
+* **The agent uses halugraph's own tools.** Every new project comes with an MCP server (`.mcp.json`, and
+  the same in `.codex/config.toml`): once you trust the folder, Claude Code and Codex call halugraph
+  directly — waiting for your compiles, asking you questions in the UI, *looking* at your reference
+  sketches and screenshots. The Agent panel, Welcome and the status bar say whether it is connected
+  *via MCP* or *via the command-line client* (`tools/cmd/halugraph-client`, which keeps working as the
+  fallback).
 * **Compile** (F5) — the agent, running in the project folder, turns the graph into a Vite + TypeScript
   app; follow it in the status bar, Compiles and Agent panels, answer its questions in the UI, and see
   its findings in Problems. Each compile starts from a copy of the previous app (libraries included), so
@@ -69,7 +76,8 @@ node bin/halugraph.js ~/art/my-first-app        # initializes the folder and ope
 In the UI, pick **Claude Code** or **Codex** on the Welcome page (or in the Agent panel) and press **Start Claude
 Code** / **Start Codex** (or use **Start agent** in the status bar): a terminal tab opens and runs the agent with *Read AGENTS.md and strictly follow it.* The first time, it asks
 whether you trust the folder — select **Yes, I trust this folder** with the arrow keys before `Enter` (Codex: *1.
-Trust and continue*). Prefer your own terminal? The same works by hand:
+Trust and continue*) — that also switches on halugraph's MCP tools for the agent. Prefer your own terminal? The
+same works by hand:
 
 ```bash
 cd ~/art/my-first-app && claude          # or: codex
@@ -134,12 +142,14 @@ nodes/         node type definitions (YAML), seeded with a standard library of 7
 assets/        files attached to nodes (sketches, screenshots, sounds …), content-addressed and immutable
 agents/        the agent's notes, memory, compiles and builds
 process/       compile.md & friends — the procedures the agent follows
-tools/         cmd/halugraph-client (python ≥ 3.8; + a .cmd for cmd.exe / PowerShell) + doc/halugraph-client.md
+tools/         cmd/halugraph-client (python ≥ 3.8; + a .cmd for cmd.exe / PowerShell), cmd/halugraph-mcp.mjs
+               (halugraph's MCP server for the agent, Node) + doc/ for both
 util/          runtime files (unix socket, instance info)
 AGENTS.md      the agent's operating manual   (CLAUDE.md points Claude Code at it; Codex reads it natively)
 README.md      what the project is, for people opening the folder
-.claude/       pre-approved permissions for the agent
-.codex/        Codex settings: sandbox + a rule that lets the agent client reach halugraph
+.mcp.json      tells Claude Code to start halugraph's MCP server (tools/cmd/halugraph-mcp.mjs)
+.claude/       pre-approved permissions for the agent (incl. halugraph's MCP tools)
+.codex/        Codex settings: sandbox, a rule that lets the agent client reach halugraph, the MCP server
 .gitignore     keeps node_modules, builds and runtime files out of git
 .gitattributes keeps text files LF (also on Windows) and attachments binary
 ```

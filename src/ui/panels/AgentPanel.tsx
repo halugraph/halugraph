@@ -6,6 +6,8 @@
  * *(M5, spec §11)* Without an agent the info column shows the agent launcher (`src/ui/launcher/`: start
  * Claude Code / Codex in a terminal tab, or the manual instructions); a launch stays visible until a moment
  * after its agent said hello. The presence card links to the agent's terminal tab when there is one.
+ * *(M6)* It also says, subtly, how the agent is connected — "via MCP" or "via the command-line client"
+ * (`AgentPresence.transport`, `agent/transport.tsx`), with a plain-words tooltip.
  *
  * Wide: conversation on the left, info column on the right. Narrow: info on top, conversation below.
  */
@@ -115,7 +117,7 @@ export function AgentPanel() {
         // narrow and short (e.g. a small window): keep the conversation visible — info shrinks to its essentials
         '@container (max-width: 599.98px) and (max-height: 360px)': {
           '& .agent-info': { maxHeight: showCard ? '50%' : '34%', py: 0.75 },
-          '& .presence-sub': { display: 'none' },
+          '& .presence-sub, & .presence-transport': { display: 'none' },
         },
         '@container (min-width: 600px)': {
           '& .agent-layout': { flexDirection: 'row-reverse' },

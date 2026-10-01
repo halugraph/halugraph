@@ -17,9 +17,20 @@
  * progress. Only an agent that introduced itself counts: requests before the first `hello` or `wait` of
  * this server run (a user's stray `ping` / `list`) are ignored. Re-evaluated on every agent request
  * (`touch`) and by an unref'd 10 s timer.
+ * *(M6, spec §6.5)* `transport` = how the last `hello` / `wait` arrived (`cli`: HTTP, `mcp`: the MCP
+ * endpoint). An MCP session that greeted holds the presence (`holdPresence()`): connected while its pipe
+ * is open. A wait withdrawn because its pipe closed (`cancel({ activity: false })`) is no activity. When the
+ * last greeted pipe closes and the transport is still `mcp` (no CLI hello / wait came after it), the agent
+ * is gone: disconnected at once, not after the 90 s window — until its next request (`touch`, `hello`,
+ * `wait`, the end of a wait) connects it again.
+ *
+ * *(M6)* Event texts per dialect: `enqueue(event, { mcpInstructions })` keeps the instructions written for
+ * MCP agents next to the event (bounded, by event id); `inDialect(event, 'mcp')` returns the event as an
+ * MCP agent reads it (timeout / shutdown events are written on the fly, answer events get both texts).
  *
  * Events: `'change'` (no payload) on every state change — the server coalesces these into WebSocket
- * state broadcasts; `'notification'` (NotificationEntry) for each new notification.
+ * state broadcasts; `'notification'` (NotificationEntry) for each new notification; *(M6)* `'log'`
+ * (LogEntry) for each new log entry (the MCP sessions forward them as `notifications/message`).
  */
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
@@ -42,7 +53,7 @@ import type {
   StatusEntry,
   StatusState,
 } from '../shared/types';
-import { answerInstructions, shutdownInstructions, timeoutInstructions } from './instructions';
+import { answerInstructions, shutdownInstructions, timeoutInstructions, type Dialect } from './instructions';
 import { StoreError } from './paths';
 
 export const PRESENCE_WINDOW_MS = 90_000;
@@ -54,6 +65,11 @@ export const MAX_DIAGNOSTICS = 1000;
 export const MAX_CLOSED_DIALOGS = 200;
 /** A touch() that changes nothing else is broadcast at most this often (lastSeen freshness). */
 const LAST_SEEN_BROADCAST_MS = 10_000;
+/** *(M6)* MCP texts of events kept at most (the oldest are forgotten first; such an event falls back to its CLI text). */
+export const MAX_DIALECT_TEXTS = 1000;
+
+/** *(M6)* How the agent talks to halugraph (AgentPresence.transport). */
+export type AgentTransport = NonNullable<AgentPresence['transport']>;
 
 const STATUS_STATES: readonly StatusState[] = ['idle', 'busy', 'done', 'error'];
 const NOTIFICATION_LEVELS: readonly NotificationLevel[] = ['info', 'success', 'warning', 'error'];
@@ -75,15 +91,29 @@ export interface BridgeOptions {
   presenceIntervalMs?: number;
 }
 
-/** A pending long-poll. `cancel()` withdraws it (connection closed); a no-op once it settled. */
+/**
+ * A pending long-poll. `cancel()` withdraws it (connection closed); a no-op once it settled. Its promise
+ * never settles after a cancel. *(M6)* `activity: false` — the pipe closed: the end of this wait is not
+ * agent activity (presence falls back to the last real request).
+ */
 export interface Waiter<T> {
   promise: Promise<T>;
-  cancel(): void;
+  cancel(opts?: { activity?: boolean }): void;
 }
 
 export interface WaitOptions {
   /** Consulted at delivery time: false → the waiter is dropped and the value goes elsewhere. */
   alive?: () => boolean;
+  /** *(M6)* The transport the wait came over (presence; default `cli`). */
+  transport?: AgentTransport;
+  /** *(M6)* The agent's name when it has none yet (an MCP client that waits without a hello: its clientInfo). */
+  name?: string;
+}
+
+/** *(M6)* Options of `enqueue`. */
+export interface EnqueueOptions {
+  /** The event's instructions written for MCP agents (instructions.ts dialect `mcp`). */
+  mcpInstructions?: string;
 }
 
 interface PendingWaiter<T> {
@@ -96,6 +126,11 @@ interface PendingWaiter<T> {
 interface DialogRecord {
   entry: DialogEntry;
   waiters: PendingWaiter<DialogEntry>[];
+  /**
+   * *(M6)* Live waiters the answer was handed to that have not reported a failed delivery
+   * (`answerUndelivered`). 0: the answer went into an `answer` event, or every such waiter failed.
+   */
+  deliveries: number;
 }
 
 function copy<T>(value: T): T {
@@ -154,9 +189,16 @@ export class AgentBridge extends EventEmitter {
   private diagnosticList: Diagnostic[] = [];
   private readonly dialogs = new Map<string, DialogRecord>();
   private agentName?: string;
+  private transport?: AgentTransport;
+  /** Open MCP pipes whose agent greeted (each keeps the agent connected). */
+  private holds = 0;
+  /** Event id → its MCP text (insertion order = age). */
+  private readonly mcpTexts = new Map<string, string>();
   private lastSeenMs?: number;
   /** A hello or a wait happened in this server run (before that, agent requests are not presence). */
   private greeted = false;
+  /** *(M6)* The last greeted MCP pipe closed: the 90 s window does not count until the agent's next request. */
+  private gone = false;
   private lastBroadcastPresence = '';
   private lastSeenBroadcastMs = 0;
   private readonly presenceTimer: NodeJS.Timeout;
@@ -181,8 +223,9 @@ export class AgentBridge extends EventEmitter {
   // -------------------------------------------------------------------------
 
   /** Queue an event (or hand it to the oldest live waiter). Returns the stored event. */
-  enqueue(event: NewAgentEvent): AgentEvent {
+  enqueue(event: NewAgentEvent, opts: EnqueueOptions = {}): AgentEvent {
     const full = { ...copy(event), id: newId('ev'), createdAt: nowIso() } as AgentEvent;
+    if (typeof opts.mcpInstructions === 'string') this.rememberMcpText(full.id, opts.mcpInstructions);
     this.queue.push(full);
     this.dispatch();
     this.changed();
@@ -202,8 +245,34 @@ export class AgentBridge extends EventEmitter {
     for (let i = this.queue.length - 1; i >= 0; i--) {
       if (predicate(this.queue[i])) removed.unshift(...this.queue.splice(i, 1));
     }
+    for (const e of removed) this.mcpTexts.delete(e.id);
     if (removed.length) this.changed();
     return removed;
+  }
+
+  /**
+   * *(M6)* The event as an agent of `dialect` reads it (a copy): `mcp` → the MCP text given to `enqueue`
+   * (timeout / shutdown events: written now), else the event's own (CLI) text.
+   */
+  inDialect(event: AgentEvent, dialect: Dialect): AgentEvent {
+    const out = copy(event);
+    if (dialect !== 'mcp') return out;
+    if (event.type === 'timeout') out.instructions = timeoutInstructions(this.agentName, { dialect });
+    else if (event.type === 'shutdown') out.instructions = shutdownInstructions({ root: this.root, dialect });
+    else {
+      const text = this.mcpTexts.get(event.id);
+      if (text !== undefined) out.instructions = text;
+    }
+    return out;
+  }
+
+  /**
+   * *(M6)* What a wait that ends without an event returns: a fresh `timeout` event (`shutdown` once the
+   * bridge shut down). Takes nothing from the queue and changes no presence — the answer of an MCP call
+   * superseded by a newer call on its connection (spec §6.5).
+   */
+  noEvent(): AgentEvent {
+    return this.systemEvent(this.isClosed ? 'shutdown' : 'timeout');
   }
 
   /** Queued events, oldest first (copies; nothing is consumed). */
@@ -228,7 +297,10 @@ export class AgentBridge extends EventEmitter {
     if (this.isClosed) return settled(this.systemEvent('shutdown'));
     // waiting for events is the agent loop: it counts like a hello (an agent resuming after a restart)
     this.greeted = true;
+    this.transport = opts.transport ?? 'cli';
+    if (this.agentName === undefined && typeof opts.name === 'string' && opts.name.trim()) this.agentName = opts.name.trim();
     this.lastSeenMs = Date.now();
+    this.gone = false;
     const next = this.queue.shift();
     if (next) {
       this.presenceMaybeChanged(true);
@@ -247,9 +319,9 @@ export class AgentBridge extends EventEmitter {
     this.presenceMaybeChanged(true);
     return {
       promise,
-      cancel: () => {
+      cancel: (cancelOpts) => {
         if (waiter.done) return;
-        this.removeWaiter(waiter);
+        this.removeWaiter(waiter, cancelOpts?.activity !== false);
       },
     };
   }
@@ -258,11 +330,16 @@ export class AgentBridge extends EventEmitter {
   // presence
   // -------------------------------------------------------------------------
 
-  /** `hello`: mark the agent connected and remember its name (blank names keep the previous one). */
-  hello(name?: string): void {
+  /**
+   * `hello`: mark the agent connected and remember its name (blank names keep the previous one) and
+   * *(M6)* the transport it came over (default `cli`).
+   */
+  hello(name?: string, transport: AgentTransport = 'cli'): void {
     if (typeof name === 'string' && name.trim()) this.agentName = name.trim();
+    this.transport = transport;
     this.greeted = true;
     this.lastSeenMs = Date.now();
+    this.gone = false;
     this.presenceMaybeChanged(true);
   }
 
@@ -270,15 +347,35 @@ export class AgentBridge extends EventEmitter {
   touch(): void {
     if (!this.greeted) return;
     this.lastSeenMs = Date.now();
+    this.gone = false;
     this.presenceMaybeChanged(false);
+  }
+
+  /**
+   * *(M6)* An MCP pipe whose agent greeted: the agent counts as connected while it is open (spec §6.5).
+   * Returns the release (idempotent). Releasing the last hold while the transport is `mcp` disconnects the
+   * agent at once (its pipe closed: it quit); after a CLI hello / wait the 90 s rule applies instead.
+   */
+  holdPresence(): () => void {
+    this.holds++;
+    this.presenceMaybeChanged(false);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.holds--;
+      if (this.holds === 0 && this.transport === 'mcp') this.gone = true;
+      this.presenceMaybeChanged(false);
+    };
   }
 
   presence(): AgentPresence {
     const waiting = this.waiters.length > 0;
-    const recent = this.lastSeenMs !== undefined && Date.now() - this.lastSeenMs <= this.presenceWindowMs;
-    const p: AgentPresence = { connected: waiting || recent, waiting };
+    const recent = !this.gone && this.lastSeenMs !== undefined && Date.now() - this.lastSeenMs <= this.presenceWindowMs;
+    const p: AgentPresence = { connected: waiting || recent || this.holds > 0, waiting };
     if (this.agentName !== undefined) p.name = this.agentName;
     if (this.lastSeenMs !== undefined) p.lastSeen = new Date(this.lastSeenMs).toISOString();
+    if (this.transport !== undefined) p.transport = this.transport;
     return p;
   }
 
@@ -347,6 +444,7 @@ export class AgentBridge extends EventEmitter {
     const entry: LogEntry = { id: newId('log'), level: oneOf(input.level, LOG_LEVELS, 'level', 'info'), text, source, createdAt: nowIso() };
     this.logEntries.push(entry);
     if (this.logEntries.length > MAX_LOG) this.logEntries.splice(0, this.logEntries.length - MAX_LOG);
+    this.emit('log', copy(entry));
     this.changed();
     return copy(entry);
   }
@@ -413,7 +511,7 @@ export class AgentBridge extends EventEmitter {
       createdAt: nowIso(),
       state: 'open',
     };
-    this.dialogs.set(entry.id, { entry, waiters: [] });
+    this.dialogs.set(entry.id, { entry, waiters: [], deliveries: 0 });
     this.changed();
     return copy(entry);
   }
@@ -472,20 +570,29 @@ export class AgentBridge extends EventEmitter {
     entry.answer = { action, answeredAt: nowIso() };
     if (typeof text === 'string') entry.answer.text = text;
     const live = this.releaseDialogWaiters(record);
-    if (live === 0) {
-      const event: Omit<AnswerEvent, 'id' | 'createdAt'> = {
-        type: 'answer',
-        dialogId: id,
-        title: entry.title,
-        action,
-        instructions: answerInstructions({ dialogId: id, title: entry.title, action, text: entry.answer.text }),
-      };
-      if (entry.answer.text !== undefined) event.text = entry.answer.text;
-      this.enqueue(event);
-    }
+    record.deliveries = live;
+    if (live === 0) this.queueAnswer(entry, action, entry.answer.text);
     this.pruneClosedDialogs();
     this.changed();
     return copy(entry);
+  }
+
+  /**
+   * *(M6)* The answer of dialog `id` reached a waiter that could not deliver it (an MCP call cancelled or
+   * closed on its way out): when no other waiter that got the answer is left, queue the `answer` event
+   * the agent would have got without a waiter. Exactly once: nothing when the answer already went into an
+   * event (a read of a dialog answered earlier is no delivery), nothing while another waiter delivered it,
+   * nothing for a dialog that is not answered. Returns whether an event was queued.
+   */
+  answerUndelivered(id: string): boolean {
+    const record = this.dialogs.get(id);
+    const answer = record?.entry.state === 'answered' ? record.entry.answer : undefined;
+    if (!record || !answer || record.deliveries <= 0) return false;
+    record.deliveries--;
+    if (record.deliveries > 0) return false;
+    if (this.queue.some((e) => e.type === 'answer' && e.dialogId === id)) return false;
+    this.queueAnswer(record.entry, answer.action, answer.text);
+    return true;
   }
 
   /** Cancel an open dialog (waiters get it, nothing is queued). A closed dialog is returned unchanged. */
@@ -564,14 +671,31 @@ export class AgentBridge extends EventEmitter {
     waiter.resolve(event);
   }
 
-  private removeWaiter(waiter: PendingWaiter<AgentEvent>): void {
+  private removeWaiter(waiter: PendingWaiter<AgentEvent>, activity = true): void {
     waiter.done = true;
     if (waiter.timer) clearTimeout(waiter.timer);
     const i = this.waiters.indexOf(waiter);
     if (i >= 0) this.waiters.splice(i, 1);
     // the end of a wait is agent activity: no connected→disconnected flicker between two waits
-    this.lastSeenMs = Date.now();
+    // (*(M6)* except a wait whose MCP pipe closed: that agent is gone)
+    if (activity) {
+      this.lastSeenMs = Date.now();
+      this.gone = false;
+    }
     this.presenceMaybeChanged(true);
+  }
+
+  /** Queue the `answer` event of an answered dialog (both dialects). */
+  private queueAnswer(entry: DialogEntry, action: string, text: string | undefined): void {
+    const fields = { dialogId: entry.id, title: entry.title, action, text };
+    const event: Omit<AnswerEvent, 'id' | 'createdAt'> = { type: 'answer', dialogId: entry.id, title: entry.title, action, instructions: answerInstructions(fields) };
+    if (text !== undefined) event.text = text;
+    this.enqueue(event, { mcpInstructions: answerInstructions(fields, { dialect: 'mcp' }) });
+  }
+
+  private rememberMcpText(id: string, text: string): void {
+    this.mcpTexts.set(id, text);
+    while (this.mcpTexts.size > MAX_DIALECT_TEXTS) this.mcpTexts.delete(this.mcpTexts.keys().next().value as string);
   }
 
   private releaseDialogWaiters(record: DialogRecord): number {
@@ -665,7 +789,7 @@ export class AgentBridge extends EventEmitter {
 
   private presenceKey(): string {
     const p = this.presence();
-    return `${p.connected}|${p.waiting}|${p.name ?? ''}`;
+    return `${p.connected}|${p.waiting}|${p.name ?? ''}|${p.transport ?? ''}`;
   }
 
   /** Emit change when presence flags changed (or `force`), or lastSeen has not been broadcast for a while. */

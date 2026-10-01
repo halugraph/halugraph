@@ -619,6 +619,17 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         return { server: { ...s.server, compiles } };
       });
 
+    /**
+     * The answer to `POST /api/compile` is the record as it was created. The live stream (WebSocket) is
+     * another connection and can be faster: when it already showed this compile, its record is at least as
+     * new — keep it. (Merging the answer took a running compile back to "Queued…" while the agent worked.)
+     */
+    const addRequestedCompile = (rec: CompileRecord) =>
+      set((s) => {
+        if (!s.server || s.server.compiles.some((c) => c.id === rec.id)) return s;
+        return { server: { ...s.server, compiles: [rec, ...s.server.compiles] } };
+      });
+
     const connect = () => {
       if (ws) return;
       try {
@@ -982,7 +993,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         get().flushPendingEdits();
         if (get().isDirty()) await get().save();
         const res = await api.compile(graph ? { graph } : {});
-        mergeCompile(res.compile);
+        addRequestedCompile(res.compile);
         emitUiEvent('compileRequested', { id: res.compile.id, graph: res.compile.graph });
         return res.compile;
       },

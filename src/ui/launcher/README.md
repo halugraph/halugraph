@@ -51,11 +51,18 @@ terminal window, no commands to copy.
   `timeout` = no answer in 20 s) says why in plain words. An agent that was already connected cannot say
   hello again: that launch ends at `started`. The agent CLI exiting while its login shell stays (e.g. *No,
   exit* at Claude's trust question) is not visible to the UI: that is what the 25 s hint is for.
+  *(M6)* An agent that connects **via MCP** (spec §6.5) reaches `connected` the same way: its `hello` or
+  first `wait_for_event` tool call greets it (the relay's own handshake and `claude mcp list` health checks
+  do not). The launch line is unchanged — the CLI starts the project's relay itself from `.mcp.json` /
+  `.codex/config.toml` because the launcher starts it at the project root.
 * **Trust dialogs** (one time, answered in the terminal tab): Claude Code — *Accessing workspace … Quick
   safety check* — choose **Yes, I trust this folder** *with the arrow keys* (Claude Code 2.1.x lists *No,
   exit* first and focused: Enter alone closes it; checked in 2.1.285 on Linux and 2.1.76 on Windows); Codex
   asks *Trust this folder?* (**1. Trust and continue** — this loads the project's `.codex/` settings). The
   note under Start, in the progress and in tutorial step 10 says so, and that it is safe: it is their project.
+  *(M6)* The same answer turns MCP on (the project settings approve the `halugraph` server; no second
+  question in Claude Code 2.1.286 on Linux — whether every version skips Claude's *New MCP server found in
+  this project* question is unverified, so `docs/user/terminal-and-agents.md` names the answer to give).
 * **Already connected**: a warning (a second agent would compete for the same work) and *Start another …*.
   A running agent terminal without a connected agent (e.g. after a page reload) is offered with **Open its
   terminal** before starting another; the one-click paths (status bar, **Do it for me**) show that tab

@@ -11,6 +11,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { expect, test, type HlgProject } from './fixtures';
+import { recordTexts } from './transient';
 
 test.use({ tutorialInvitation: true });
 
@@ -20,6 +21,8 @@ const LABEL_ACTION = 'Show how many times the button was clicked';
 type Pt = { x: number; y: number };
 
 const card = (page: Page) => page.getByTestId('tutorial-card');
+/** The card's "done" text (a step whose requirement is met, until the card moves on). */
+const DONE = '[data-testid="tutorial-card"] [data-testid="tutorial-done"]';
 const canvas = (page: Page) => page.locator('[data-tour="graph:tutorial"] [data-testid="graph-canvas"]');
 const nodeEl = (page: Page, id: string) => canvas(page).locator(`.react-flow__node[data-id="${id}"]`);
 const library = (page: Page) => page.locator('[data-tour="library"]');
@@ -142,8 +145,10 @@ for (const screen of SCREENS) test(`the whole tutorial with the real Library, ca
   await search.click();
   await page.keyboard.type('button');
   await expect(library(page).locator('[data-type="ui/button"]').first()).toBeVisible();
+  // the done text stands for 0.9 s before the card moves on: recorded in the page (transient.ts), not polled
+  const doneTexts = await recordTexts(page, DONE);
   await page.keyboard.press('Enter');
-  await expect(card(page).getByTestId('tutorial-done')).toHaveText('Button added!');
+  await expect.poll(doneTexts).toContain('Button added!');
 
   // 4 — the Label: drag it from the Library onto the canvas (native HTML5 drag and drop)
   await expectStep(page, 'add-label', 4);

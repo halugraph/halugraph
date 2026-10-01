@@ -20,9 +20,12 @@ my-project/
   assets/                files attached to nodes: <fingerprint>-<name> (sketches, screenshots, sounds …)
   agents/                the agent's workspace: memory.md, notes/, tmp/, compiles/
   process/               how the agent works: compile.md, review.md, node-authoring.md, templates/
-  tools/                 the agent's command-line client (cmd/; halugraph-client.cmd for Windows) and its documentation (doc/)
+  tools/                 the agent's way to halugraph: its MCP server and command-line client (cmd/; halugraph-client.cmd
+                         for Windows) and their documentation (doc/)
   util/                  files of the running server (socket, instance.json) — not in git
-  .gitignore  .gitattributes  .claude/settings.json
+  .mcp.json              the MCP server Claude Code starts for this project: halugraph's (Codex: .codex/config.toml)
+  .claude/  .codex/      settings for Claude Code and Codex: allowed commands and tools, Codex's sandbox
+  .gitignore  .gitattributes
 ```
 
 ## Names

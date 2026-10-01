@@ -19,6 +19,11 @@
  * `HALUGRAPH_AGENT_PATH` (detection only, src/server/terminal/agents.ts) at them, so a CLI left out
  * (`claude: false`) counts as missing even when a real one is installed. `extraPath` / `env` are the
  * general form (folders prepended to PATH, extra variables).
+ *
+ * *(M6)* `restart()` stops the server and starts it again on the same project, world, arguments and
+ * environment — on the same port and preview port when they are free (an open page reconnects by itself),
+ * else on others; the handle (`url`, `previewBaseUrl`, `api`, `stop`, `dispose`, `output`) follows the new
+ * server, and the leftover ledger records it.
  */
 import type { ChildProcess } from 'node:child_process';
 import { spawn, spawnSync } from 'node:child_process';
@@ -70,8 +75,27 @@ export interface HlgProject {
   output(): string;
   /** Stop the server (SIGTERM; Windows: POST /api/shutdown) and resolve with its exit code. Idempotent. */
   stop(): Promise<number | null>;
+  /**
+   * *(M6)* Stop the server (when it still runs) and start a new one on the same project, world, arguments
+   * and environment — the same port and preview port when they are free, else others (`samePort: true`
+   * refuses a new main port instead: an open page could not follow). `url`, `previewBaseUrl`, `api`,
+   * `stop`, `dispose` and `output` follow the new server. Calls run one after the other.
+   */
+  restart(opts?: RestartOptions): Promise<RestartResult>;
   /** *(M5)* The fake agent CLIs of this server (with `fakeAgents`), else undefined. */
   fakeAgents?: FakeAgents;
+}
+
+export interface RestartOptions {
+  /** Fail when the main port is taken meanwhile (default false: then any free port). */
+  samePort?: boolean;
+}
+
+export interface RestartResult {
+  /** The new server's base URL (`hlg.url`). */
+  url: string;
+  /** false when the old port was taken meanwhile and the server listens on another one (`url` changed). */
+  samePort: boolean;
 }
 
 /** What `fakeAgents` installs: per CLI the `--version` answer, or false = not installed. */
@@ -381,6 +405,34 @@ export interface StartProjectOptions {
   label?: string;
 }
 
+/** A port a restart could not have again: `halugraph: error: [preview ]port N is already in use …` (cli.ts). */
+export function portInUse(output: string): { which: 'port' | 'preview port'; port: number } | null {
+  const m = /halugraph: error: (preview port|port) (\d+) is already in use/.exec(output);
+  return m ? { which: m[1] as 'port' | 'preview port', port: Number(m[2]) } : null;
+}
+
+/** One server process of a project handle: stopped once (idempotent), however often `stop` is called. */
+interface Running {
+  child: ChildProcess;
+  url: string;
+  output: () => string;
+  stop(): Promise<number | null>;
+}
+
+function running(launched: Awaited<ReturnType<typeof launchServer>>): Running {
+  let exitCode: Promise<number | null> | null = null;
+  return {
+    ...launched,
+    stop() {
+      if (!exitCode) {
+        exitCode = waitForExit(launched.child, STOP_TIMEOUT_MS);
+        requestStop(launched.child, launched.url);
+      }
+      return exitCode;
+    },
+  };
+}
+
 /** Start a server for a fresh temp project; resolves once "listening on <url>" was printed. */
 export async function startProject(opts: StartProjectOptions): Promise<HlgProject & { dispose(): Promise<void> }> {
   const base = realpathSync(mkdtempSync(join(opts.tmpRoot ?? tmpdir(), 'hlg-e2e-')));
@@ -404,53 +456,96 @@ export async function startProject(opts: StartProjectOptions): Promise<HlgProjec
     Object.assign(env, installed.env);
     fakeAgents = installed.agents;
   }
-  let launched: Awaited<ReturnType<typeof launchServer>>;
-  try {
-    launched = await launchServer({
-      args: ['--import', 'tsx', CLI, root, '--port', '0', '--no-open', '--ui-dir', opts.uiDir, '--name', name, ...(opts.extraArgs ?? [])],
+  // the restart's port arguments come last: they win over a --port / --preview-port in extraArgs
+  const launch = (ports: string[], label: string | undefined) =>
+    launchServer({
+      args: ['--import', 'tsx', CLI, root, '--port', '0', '--no-open', '--ui-dir', opts.uiDir, '--name', name, ...(opts.extraArgs ?? []), ...ports],
       env,
       startTimeoutMs: opts.startTimeoutMs,
       removeOnOrphan: base,
       ledger: opts.ledger,
-      label: opts.label,
+      label,
     });
+  let server: Running;
+  try {
+    server = running(await launch([], opts.label));
   } catch (err) {
     removeWorld(base);
     throw err;
   }
-  const { child, url } = launched;
-  let exitCode: Promise<number | null> | null = null;
-  const stop = () => {
-    if (!exitCode) {
-      exitCode = waitForExit(child, STOP_TIMEOUT_MS);
-      requestStop(child, url);
-    }
-    return exitCode;
-  };
-  const api = makeApi(url);
+  const api = makeApi(server.url);
   let previewBaseUrl: string;
   try {
     previewBaseUrl = String((await api.get('/api/project')).previewBaseUrl);
   } catch (err) {
-    await stop();
+    await server.stop();
     removeWorld(base);
     throw err;
   }
-  return {
-    url,
-    previewBaseUrl,
+  /** What the servers before the current one printed (output() keeps it across restarts). */
+  let earlierOutput = '';
+  let restarts = 0;
+  let queue: Promise<unknown> = Promise.resolve();
+
+  const restartNow = async (o: RestartOptions): Promise<RestartResult> => {
+    await server.stop();
+    earlierOutput += server.output();
+    const port = String(new URL(server.url).port);
+    const previewPort = String(new URL(previewBaseUrl).port);
+    const label = opts.label ? `${opts.label} (restart ${++restarts})` : undefined;
+    // the same ports; a preview port taken meanwhile → another one; a main port taken → another one too
+    // (unless samePort). Each failed try is a server that never listened: launchServer already reaped it.
+    const tries: string[][] = [['--port', port, '--preview-port', previewPort], ['--port', port, '--preview-port', '0'], ['--port', '0', '--preview-port', '0']];
+    let launched: Awaited<ReturnType<typeof launchServer>> | null = null;
+    for (let i = 0; !launched; ) {
+      try {
+        launched = await launch(tries[i], label);
+      } catch (err) {
+        const message = (err as Error).message;
+        const busy = portInUse(message);
+        if (busy?.which === 'preview port' && i === 0) i = 1;
+        else if (busy?.which === 'port' && i < 2 && !o.samePort) i = 2;
+        else if (busy?.which === 'port' && o.samePort) throw new Error(`restart: port ${port} was taken meanwhile by another program (samePort: an open page could not follow)\n${message}`);
+        else throw err;
+      }
+    }
+    server = running(launched);
+    previewBaseUrl = String((await makeApi(server.url).get('/api/project')).previewBaseUrl);
+    return { url: server.url, samePort: String(new URL(server.url).port) === port };
+  };
+
+  const handle: HlgProject & { dispose(): Promise<void> } = {
+    get url() {
+      return server.url;
+    },
+    get previewBaseUrl() {
+      return previewBaseUrl;
+    },
     root,
     name,
     client: (args, o) => runClient(root, args, o),
-    api,
-    output: launched.output,
-    stop,
+    // follows the current server (a restart may move it to another port)
+    api: {
+      get: (p) => makeApi(server.url).get(p),
+      post: (p, b) => makeApi(server.url).post(p, b),
+      put: (p, b) => makeApi(server.url).put(p, b),
+      delete: (p) => makeApi(server.url).delete(p),
+    },
+    output: () => earlierOutput + server.output(),
+    stop: () => server.stop(),
+    restart(o: RestartOptions = {}) {
+      const next = queue.then(() => restartNow(o));
+      queue = next.catch(() => undefined);
+      return next;
+    },
     fakeAgents,
     async dispose() {
-      await stop();
+      await queue;
+      await server.stop();
       removeWorld(base);
     },
   };
+  return handle;
 }
 
 /**
@@ -478,11 +573,18 @@ function removeWorld(dir: string): void {
 // The leftover guard (global-setup.ts): nothing an e2e run starts may outlive it (e2e/AGENTS.md rule 9)
 // ---------------------------------------------------------------------------------------------------------
 
-/** One launched server: its pid, its temp world and what started it. */
+/**
+ * One launched server: its pid, its temp world and what started it. *(M6)* Or, with `command`, another
+ * process a test started (`recordProcess`): a leftover while that pid runs a command line containing
+ * `command` — for processes nothing else names, like the MCP relay (`node tools/cmd/halugraph-mcp.mjs`,
+ * a relative path; Windows cannot read its environment).
+ */
 export interface LedgerEntry {
   pid: number;
   base: string;
   label?: string;
+  /** *(M6)* A recorded process: a fragment of its command line (a reused pid running something else is not ours). */
+  command?: string;
 }
 
 /** A process that outlived its test. */
@@ -502,6 +604,17 @@ function recordServer(ledger: string | undefined, pid: number | undefined, base:
   appendFileSync(ledger, `${JSON.stringify(entry)}\n`); // one small write per line: safe across workers
 }
 
+/**
+ * *(M6)* Record a process a test started that the guard could not recognise otherwise (its command line
+ * names no world; on Windows its environment cannot be read): the fake MCP agent and its relay
+ * (fake-agents/mcp-agent-driver.ts). `command` is a fragment of its command line. No ledger → nothing.
+ */
+export function recordProcess(ledger: string | undefined, entry: LedgerEntry & { command: string }): void {
+  if (!ledger || !Number.isInteger(entry.pid) || entry.pid <= 0 || !entry.base || !entry.command) return;
+  const line: LedgerEntry = { pid: entry.pid, base: entry.base, ...(entry.label ? { label: entry.label } : {}), command: entry.command };
+  appendFileSync(ledger, `${JSON.stringify(line)}\n`);
+}
+
 /** The ledger's entries (garbage lines skipped; a missing file is empty). */
 export function readLedger(file: string): LedgerEntry[] {
   let text: string;
@@ -514,7 +627,9 @@ export function readLedger(file: string): LedgerEntry[] {
   for (const line of text.split('\n')) {
     try {
       const e = JSON.parse(line) as Partial<LedgerEntry>;
-      if (Number.isInteger(e.pid) && typeof e.base === 'string' && e.base) out.push({ pid: e.pid!, base: e.base, ...(typeof e.label === 'string' ? { label: e.label } : {}) });
+      if (Number.isInteger(e.pid) && typeof e.base === 'string' && e.base) {
+        out.push({ pid: e.pid!, base: e.base, ...(typeof e.label === 'string' ? { label: e.label } : {}), ...(typeof e.command === 'string' && e.command ? { command: e.command } : {}) });
+      }
     } catch {
       // not a ledger line
     }
@@ -531,6 +646,13 @@ function namesWorld(text: string, base: string, platform: NodeJS.Platform): bool
     if (next === undefined || next === '/' || next === '\\' || next === '"' || next === "'" || next === ' ' || next === '\0' || next === ';' || next === ':') return true;
   }
   return false;
+}
+
+/** A recorded process's command line still runs `command` (Windows: any letter case and slash direction). */
+function commandRuns(commandLine: string, command: string, platform: NodeJS.Platform): boolean {
+  if (platform !== 'win32') return commandLine.includes(command);
+  const norm = (t: string) => t.toLowerCase().replace(/\\/g, '/');
+  return norm(commandLine).includes(norm(command));
 }
 
 interface ProcRow {
@@ -589,6 +711,8 @@ function windowsRows(): ProcRow[] {
  * names the world; Linux also: an environment variable points into it (the server gives HOME=<world> to
  * everything it starts, terminals included); Windows also: a pseudo console (conhost / OpenConsole) whose
  * parent is a recorded server that is gone (or is itself left over) — what a leaked terminal child holds.
+ * *(M6)* And every recorded process (`recordProcess`, an entry with `command`) whose pid still runs that
+ * command — the MCP relay, which nothing else names on Windows.
  */
 export function findLeftovers(entries: readonly LedgerEntry[], platform: NodeJS.Platform = process.platform): Leftover[] {
   if (!entries.length) return [];
@@ -606,8 +730,15 @@ export function findLeftovers(entries: readonly LedgerEntry[], platform: NodeJS.
       }
     }
   }
+  for (const e of entries) {
+    if (!e.command || out.has(e.pid)) continue;
+    const r = byPid.get(e.pid);
+    if (!r || !commandRuns(r.commandLine, e.command, platform)) continue; // gone, or the pid now runs something else
+    out.set(r.pid, { pid: r.pid, name: r.name, why: `recorded ${e.command} process of ${e.base}`, commandLine: r.commandLine, ...(e.label ? { label: e.label } : {}) });
+  }
   if (platform === 'win32') {
-    const servers = new Map(entries.map((e) => [e.pid, e]));
+    // servers only: a recorded process's own console host (the relay's, spawned windowsHide) ends with it
+    const servers = new Map(entries.filter((e) => !e.command).map((e) => [e.pid, e]));
     for (const r of rows) {
       const e = servers.get(r.ppid);
       if (!e || !/^(conhost|OpenConsole)\.exe$/i.test(r.name)) continue;
@@ -617,6 +748,58 @@ export function findLeftovers(entries: readonly LedgerEntry[], platform: NodeJS.
     }
   }
   return [...out.values()].sort((a, b) => a.pid - b.pid);
+}
+
+export interface PrepareRunOptions {
+  /** Build the UI into `outDir` (global-setup.ts: `vite build`); it must leave an index.html there. */
+  build: (outDir: string) => void;
+  /** Where the workers read HALUGRAPH_E2E_LEDGER / HALUGRAPH_E2E_UI_DIR (default process.env). */
+  env?: NodeJS.ProcessEnv;
+  /** Folder for the run's temp folders (default os.tmpdir()). */
+  tmpRoot?: string;
+  /** The end-of-run check of the ledger (default `assertNoLeftovers`). */
+  leftovers?: (ledger: string) => Promise<void>;
+}
+
+/**
+ * The global setup (global-setup.ts) as plain, tested Node: a temp folder for the leftover ledger
+ * (`HALUGRAPH_E2E_LEDGER`) and one UI build per run into a temp folder (`HALUGRAPH_E2E_UI_DIR`) — or the
+ * build already there (`HALUGRAPH_E2E_UI_DIR` with an index.html: reused and kept). Returns the teardown:
+ * the leftover check, then both temp folders removed. A build that fails (or leaves no index.html) removes
+ * both before the error goes up — before, each failed build left two folders in the temp folder.
+ */
+export async function prepareRun(opts: PrepareRunOptions): Promise<() => Promise<void>> {
+  const env = opts.env ?? process.env;
+  const root = opts.tmpRoot ?? tmpdir();
+  const ledgerDir = mkdtempSync(join(root, 'hlg-e2e-ledger-'));
+  const ledger = join(ledgerDir, 'servers.jsonl');
+  const checkLeftovers = async () => {
+    try {
+      await (opts.leftovers ?? ((l: string) => assertNoLeftovers(l)))(ledger);
+    } finally {
+      removeTreeSync(ledgerDir);
+    }
+  };
+  const given = env.HALUGRAPH_E2E_UI_DIR;
+  if (given && existsSync(join(given, 'index.html'))) {
+    env.HALUGRAPH_E2E_LEDGER = ledger;
+    return checkLeftovers;
+  }
+  const dir = mkdtempSync(join(root, 'hlg-e2e-ui-'));
+  try {
+    opts.build(dir);
+    if (!existsSync(join(dir, 'index.html'))) throw new Error(`e2e global setup: the UI build in ${dir} has no index.html`);
+  } catch (err) {
+    removeTreeSync(dir);
+    removeTreeSync(ledgerDir);
+    throw err;
+  }
+  env.HALUGRAPH_E2E_LEDGER = ledger;
+  env.HALUGRAPH_E2E_UI_DIR = dir;
+  return async () => {
+    removeTreeSync(dir); // Windows: handles close late (bounded retries)
+    await checkLeftovers();
+  };
 }
 
 /**

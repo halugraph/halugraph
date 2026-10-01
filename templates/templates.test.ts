@@ -384,6 +384,9 @@ describe('template file tree (spec §2)', () => {
     '_claude/settings.json',
     '_codex/config.toml',
     '_codex/rules/halugraph.rules',
+    '_mcp.json',
+    'tools/cmd/halugraph-mcp.mjs',
+    'tools/doc/halugraph-mcp.md',
     'graphs/main.yml',
     'graphs/examples/hello-button.yml',
     'graphs/examples/synth.yml',
@@ -686,7 +689,8 @@ describe('.claude/settings.json', () => {
     const settings = loadSettings();
     expect(Array.isArray(settings.permissions.allow)).toBe(true);
     for (const rule of [...settings.permissions.allow, ...(settings.permissions.deny ?? [])]) {
-      expect(rule, rule).toMatch(/^(Bash|PowerShell|Read|Edit|Write|Glob|Grep)(\([^()]+\))?$/);
+      // (M6) plus the one MCP rule: every tool of the project's own halugraph server (mcp-template.test.ts)
+      expect(rule, rule).toMatch(/^(Bash|PowerShell|Read|Edit|Write|Glob|Grep)(\([^()]+\))?$|^mcp__halugraph$/);
       expect(rule, `${rule} uses the deprecated ":*" syntax`).not.toMatch(/:\*\)$/);
     }
     expect(new Set(settings.permissions.allow).size).toBe(settings.permissions.allow.length);

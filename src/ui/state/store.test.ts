@@ -624,6 +624,47 @@ describe('compile', () => {
     expect(ev).toHaveBeenCalledWith({ id: '20260928-120000', graph: 'main' });
     off();
   });
+
+  // The POST's answer and the live updates travel on different connections: on a loaded machine the agent's
+  // `compile start` reached the page first, then the answer (the record as created: queued) took the button
+  // back to "Queued…" while the agent worked (e2e compile-loop, under load). The live stream is never older.
+  for (const [what, live] of [
+    ['running (compile start came first)', makeCompile('c9', { state: 'running', startedAt: T0 })],
+    ['running with progress', makeCompile('c9', { state: 'running', startedAt: T0, progress: { text: 'Generating', value: 0.5 } })],
+    ['succeeded (the whole compile came first)', makeCompile('c9', { state: 'succeeded', startedAt: T0, finishedAt: T0, previewUrl: '/preview/c9/' })],
+    ['queued, prepared (preparingFrom removed)', makeCompile('c9')],
+  ] as const) {
+    it(`an answer that arrives after the live update of its compile does not take it back: ${what}`, async () => {
+      let answer!: () => void;
+      const created = makeCompile('c9', { preparingFrom: 'old' });
+      const { store, ws } = await ready({ api: { compile: () => new Promise((r) => (answer = () => r({ compile: created }))) } });
+      ws.emit({ type: 'state', state: makeServerState({ compiles: [makeCompile('old', { state: 'succeeded' })] }) });
+      const requested = store.getState().compile();
+      await flushPromises();
+      ws.emit({ type: 'compile', compile: live });
+      answer();
+      expect(await requested).toEqual(created);
+      expect(store.getState().server!.compiles).toEqual([live, makeCompile('old', { state: 'succeeded' })]);
+    });
+  }
+
+  it('the answer still adds a compile the live stream has not shown yet (and a state snapshot that has it wins)', async () => {
+    let answer!: () => void;
+    const { store, ws } = await ready({ api: { compile: () => new Promise((r) => (answer = () => r({ compile: makeCompile('c9') }))) } });
+    ws.emit({ type: 'state', state: makeServerState({ compiles: [] }) });
+    const first = store.getState().compile();
+    await flushPromises();
+    answer();
+    await first;
+    expect(store.getState().server!.compiles.map((c) => [c.id, c.state])).toEqual([['c9', 'queued']]);
+    // a snapshot (resync, reconnect) that already has the compile further along is not undone by a late answer
+    const second = store.getState().compile();
+    await flushPromises();
+    ws.emit({ type: 'state', state: makeServerState({ compiles: [makeCompile('c9', { state: 'failed', finishedAt: T0 })] }) });
+    answer();
+    await second;
+    expect(store.getState().server!.compiles.map((c) => [c.id, c.state])).toEqual([['c9', 'failed']]);
+  });
 });
 
 describe('agent & dialogs', () => {

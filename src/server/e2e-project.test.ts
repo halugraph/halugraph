@@ -6,12 +6,14 @@
  * testMatch would pick up a *.test.ts there).
  */
 import fs from 'node:fs';
+import net from 'node:net';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BROWSER_ARGS, TUTORIAL_STORAGE_KEY, assertNoLeftovers, dismissTutorialInvitation, findLeftovers, launchServer, readLedger, requestStop, startProject, uiLoadProblem, waitForExit } from '../../e2e/project';
+import { BROWSER_ARGS, TUTORIAL_STORAGE_KEY, assertNoLeftovers, dismissTutorialInvitation, findLeftovers, launchServer, prepareRun, readLedger, recordProcess, requestStop, startProject, uiLoadProblem, waitForExit, type LedgerEntry } from '../../e2e/project';
+import { startMcpAgent, type McpAgent } from '../../e2e/fake-agents/mcp-agent-driver';
 import { forceKill, pythonCommand, removeTree } from './testSpawn';
 
 const WIN = process.platform === 'win32';
@@ -167,6 +169,121 @@ describe('startProject', () => {
       if (!disposed) await hlg.dispose();
     }
   }, 60_000);
+});
+
+/** A listener that holds `port` on 127.0.0.1 (another program took it meanwhile). */
+async function holdPort(port: number): Promise<net.Server> {
+  const holder = net.createServer();
+  await new Promise<void>((resolve, reject) => {
+    holder.once('error', reject);
+    holder.listen(port, '127.0.0.1', () => resolve());
+  });
+  return holder;
+}
+
+const portOf = (url: string) => Number(new URL(url).port);
+
+describe('HlgProject.restart (M6): the same project, world, environment and port, a new server process', () => {
+  async function harnessWorld() {
+    const tmpRoot = await tmp('hlg-e2e-restart-');
+    const ui = path.join(tmpRoot, 'ui');
+    await fsp.mkdir(ui);
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><title>halugraph test ui</title>');
+    return { tmpRoot, ui, ledger: path.join(tmpRoot, 'servers.jsonl') };
+  }
+
+  it('keeps root, world, port, preview port, arguments and environment; the handle follows the new server; dispose stops it and removes everything', async () => {
+    const { tmpRoot, ui, ledger } = await harnessWorld();
+    // an argument and an environment variable the restarted server must get again (both show in /api/project)
+    const hlg = await startProject({ uiDir: ui, tmpRoot, ledger, label: 'harness restart ✨', extraArgs: ['--max-attachment-mb', '3'], env: { HALUGRAPH_NO_TERMINAL: '1' } });
+    let disposed = false;
+    try {
+      const before = { url: hlg.url, previewBaseUrl: hlg.previewBaseUrl, project: await hlg.api.get('/api/project') };
+      expect(before.project).toMatchObject({ root: hlg.root, maxAttachmentBytes: 3 * 1024 * 1024, terminal: { available: false } });
+      const instance = path.join(hlg.root, 'util', 'instance.json');
+      expect(JSON.parse(await fsp.readFile(instance, 'utf8')).pid).toBe(before.project.pid);
+
+      const result = await hlg.restart();
+      expect(result).toEqual({ url: before.url, samePort: true });
+      expect(pidAlive(before.project.pid), 'the old server stopped').toBe(false);
+      expect(hlg.url).toBe(before.url);
+      expect(hlg.previewBaseUrl).toBe(before.previewBaseUrl);
+      const after = await hlg.api.get('/api/project');
+      expect(after.pid).not.toBe(before.project.pid);
+      expect(after).toMatchObject({ root: hlg.root, previewBaseUrl: before.previewBaseUrl, maxAttachmentBytes: 3 * 1024 * 1024, terminal: { available: false } });
+      // the same HALUGRAPH_HOME and project: the new instance is registered over the old one
+      expect(JSON.parse(await fsp.readFile(instance, 'utf8')).pid).toBe(after.pid);
+      expect(hlg.output().match(/listening on http/g)).toHaveLength(2);
+      // the leftover ledger knows the new server too (same world, its own label)
+      expect(readLedger(ledger)).toEqual([
+        { pid: before.project.pid, base: path.dirname(hlg.root), label: 'harness restart ✨' },
+        { pid: after.pid, base: path.dirname(hlg.root), label: 'harness restart ✨ (restart 1)' },
+      ]);
+      // stop() + restart() works too, and stop() stays idempotent for the current server
+      expect(await hlg.stop()).toBe(0);
+      expect(await hlg.stop()).toBe(0);
+      expect(await hlg.restart()).toEqual({ url: before.url, samePort: true });
+      const third = await hlg.api.get('/api/project');
+      expect(third.pid).not.toBe(after.pid);
+      expect(readLedger(ledger).at(-1)?.label).toBe('harness restart ✨ (restart 2)');
+
+      await hlg.dispose();
+      disposed = true;
+      expect(pidAlive(third.pid), 'dispose stopped the restarted server').toBe(false);
+      await expect(fetch(before.url)).rejects.toThrow();
+      expect(fs.readdirSync(tmpRoot).sort()).toEqual(['servers.jsonl', 'ui']);
+    } finally {
+      if (!disposed) await hlg.dispose();
+    }
+  }, 120_000);
+
+  it('a port another program took meanwhile: a new preview port / main port (the handle follows); samePort: true refuses instead', async () => {
+    const { tmpRoot, ui } = await harnessWorld();
+    const hlg = await startProject({ uiDir: ui, tmpRoot });
+    const held: net.Server[] = [];
+    try {
+      const port = portOf(hlg.url);
+      const previewPort = portOf(hlg.previewBaseUrl);
+      // the preview port is taken: the main port stays (the open page reconnects), the previews move
+      await hlg.stop();
+      held.push(await holdPort(previewPort));
+      expect(await hlg.restart()).toEqual({ url: `http://127.0.0.1:${port}/`, samePort: true });
+      expect(portOf(hlg.previewBaseUrl)).not.toBe(previewPort);
+      expect(hlg.previewBaseUrl).toBe((await hlg.api.get('/api/project')).previewBaseUrl);
+
+      // the main port is taken: samePort refuses with the reason; by default another port
+      await hlg.stop();
+      held.push(await holdPort(port));
+      const refused = await hlg.restart({ samePort: true }).catch((e: Error) => e);
+      expect(refused).toBeInstanceOf(Error);
+      expect((refused as Error).message).toMatch(new RegExp(`port ${port} .*taken`));
+      const moved = await hlg.restart();
+      expect(moved.samePort).toBe(false);
+      expect(portOf(moved.url)).not.toBe(port);
+      expect(hlg.url).toBe(moved.url);
+      expect((await hlg.api.get('/api/project')).root).toBe(hlg.root);
+    } finally {
+      await hlg.dispose();
+      await Promise.all(held.map((h) => new Promise((r) => h.close(r))));
+    }
+    expect(fs.readdirSync(tmpRoot)).toEqual(['ui']);
+  }, 120_000);
+
+  it('a restart while the server still runs stops it first; restarts never overlap', async () => {
+    const { tmpRoot, ui } = await harnessWorld();
+    const hlg = await startProject({ uiDir: ui, tmpRoot });
+    try {
+      const first = (await hlg.api.get('/api/project')).pid;
+      // two at once: they run one after the other (two different servers, never two at the same time)
+      const [a, b] = await Promise.all([hlg.restart(), hlg.restart()]);
+      expect(a.samePort && b.samePort).toBe(true);
+      expect(pidAlive(first)).toBe(false);
+      expect(hlg.output().match(/listening on http/g)).toHaveLength(3);
+      expect((await hlg.api.get('/api/project')).pid).not.toBe(first);
+    } finally {
+      await hlg.dispose();
+    }
+  }, 120_000);
 });
 
 const PROJECT_TS = pathToFileURL(fileURLToPath(new URL('../../e2e/project.ts', import.meta.url))).href;
@@ -350,6 +467,75 @@ describe('the leftover guard (global-setup.ts teardown): nothing an e2e run star
     await assertNoLeftovers(ledger, { graceMs: 10_000 });
   }, 90_000);
 
+  // *(M6)* the MCP relay runs as `node tools/cmd/halugraph-mcp.mjs` in the project (a relative path, like
+  // .mcp.json says): its command line names no world, and Windows cannot read its environment — so the
+  // fake agent's driver records its pid (with the command, against pid reuse) and the guard checks those
+  it('findLeftovers: a process recorded by pid and command (the MCP relay: its command line names no path) is found while it runs that command — never a pid that now runs something else', async () => {
+    const dir = await tmp('hlg-e2e-left-');
+    const world = path.join(dir, 'hlg-e2e-relay');
+    const project = path.join(dir, 'elsewhere ✨');
+    await fsp.mkdir(path.join(project, 'tools', 'cmd'), { recursive: true });
+    await fsp.writeFile(path.join(project, 'tools', 'cmd', 'halugraph-mcp.mjs'), 'setInterval(() => {}, 1000);\n');
+    const ledger = path.join(dir, 'servers.jsonl');
+    const server: LedgerEntry = { pid: 999_999_999, base: world, label: 'spec › the server' };
+    const relay = spawn(process.execPath, ['tools/cmd/halugraph-mcp.mjs'], { cwd: project, stdio: 'ignore', windowsHide: true });
+    try {
+      await waitFor(() => pidAlive(relay.pid!));
+      // nothing about it names the world: without a record the guard cannot see it
+      expect(findLeftovers([server]).map((l) => l.pid)).not.toContain(relay.pid);
+      // recorded (the ledger keeps the command): found, with the record's label
+      recordProcess(ledger, { pid: relay.pid!, base: world, label: 'spec › its MCP relay', command: 'halugraph-mcp.mjs' });
+      const entries = readLedger(ledger);
+      expect(entries).toEqual([{ pid: relay.pid, base: world, label: 'spec › its MCP relay', command: 'halugraph-mcp.mjs' }]);
+      let found: ReturnType<typeof findLeftovers> = [];
+      await waitFor(() => (found = findLeftovers([server, ...entries])).length > 0, 20_000).catch(() => undefined);
+      expect(found.map((l) => l.pid)).toEqual([relay.pid]);
+      expect(found[0]).toMatchObject({ label: 'spec › its MCP relay' });
+      expect(found[0].why).toMatch(/recorded/);
+      expect(found[0].commandLine).toContain('halugraph-mcp.mjs');
+      // the pid now runs something else (reused): not ours
+      expect(findLeftovers([server, { pid: relay.pid!, base: world, command: 'some-other-tool.mjs' }])).toEqual([]);
+      forceKill(relay);
+      await waitFor(() => !pidAlive(relay.pid!), 10_000);
+      expect(findLeftovers([server, ...entries])).toEqual([]);
+    } finally {
+      forceKill(relay);
+    }
+  }, 60_000);
+
+  it('a real server with the fake MCP agent: the agent and its relay are found (the relay by its record — on Windows nothing else names it); after they stop nothing is', async () => {
+    const tmpRoot = await tmp('hlg-e2e-harness-');
+    const ledger = path.join(tmpRoot, 'servers.jsonl');
+    const ui = path.join(tmpRoot, 'ui');
+    await fsp.mkdir(ui);
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><title>halugraph test ui</title>');
+    const hlg = await startProject({ uiDir: ui, tmpRoot, ledger, label: 'harness mcp test' });
+    let agent: McpAgent | null = null;
+    try {
+      agent = startMcpAgent({ root: hlg.root, ledger, label: 'harness mcp test' });
+      const relayPid = Number((await agent.waitFor((s) => s.step === 'relay', { what: 'the relay pid' })).pid);
+      await agent.waitFor((s) => s.step === 'called' && s.tool === 'hello', { what: 'hello' });
+      expect(relayPid).toBeGreaterThan(0);
+      const entries = readLedger(ledger);
+      expect(entries.filter((e) => e.command).map((e) => [e.pid, e.label, e.command])).toEqual([
+        [agent.child.pid, 'harness mcp test › fake MCP agent', 'mcp-agent.mjs'],
+        [relayPid, 'harness mcp test › fake MCP agent › its MCP relay', 'halugraph-mcp.mjs'],
+      ]);
+      const found = findLeftovers(entries);
+      expect(found.map((l) => l.pid)).toEqual(expect.arrayContaining([entries[0].pid, agent.child.pid, relayPid]));
+      // Linux also sees the relay's HOME=<world>; Windows only has the record
+      const withoutRecords = findLeftovers(entries.filter((e) => !e.command)).map((l) => l.pid);
+      if (WIN) expect(withoutRecords, 'Windows: only the record names the relay').not.toContain(relayPid);
+      else expect(withoutRecords, 'Linux: its environment (HOME=<world>) names it too').toContain(relayPid);
+      expect(await agent.stop()).toBe(0);
+      await waitFor(() => !pidAlive(relayPid), 10_000);
+    } finally {
+      await agent?.stop();
+      await hlg.dispose();
+    }
+    await assertNoLeftovers(ledger, { graceMs: 10_000 });
+  }, 90_000);
+
   it('assertNoLeftovers: gives stragglers the grace period, then ends what is left and throws naming it and its test', async () => {
     const dir = await tmp('hlg-e2e-left-');
     const ledger = path.join(dir, 'servers.jsonl');
@@ -374,6 +560,56 @@ describe('the leftover guard (global-setup.ts teardown): nothing an e2e run star
     // a run without a ledger has nothing to check
     await assertNoLeftovers(path.join(dir, 'none.jsonl'), { graceMs: 0 });
   }, 60_000);
+});
+
+describe('prepareRun (global-setup.ts): the run\'s ledger and UI build folders, and their teardown', () => {
+  const good = (out: string) => fs.writeFileSync(path.join(out, 'index.html'), '<!doctype html>');
+  const noLeftovers = async () => undefined;
+
+  it('builds the UI into a fresh folder, tells the workers both folders; the teardown checks the ledger and removes both', async () => {
+    const root = await tmp('hlg-e2e-run-');
+    const env: NodeJS.ProcessEnv = {};
+    const checked: string[] = [];
+    const teardown = await prepareRun({ build: good, env, tmpRoot: root, leftovers: async (l) => void checked.push(l) });
+    expect(fs.existsSync(path.join(env.HALUGRAPH_E2E_UI_DIR!, 'index.html'))).toBe(true);
+    expect(path.dirname(env.HALUGRAPH_E2E_LEDGER!)).not.toBe(env.HALUGRAPH_E2E_UI_DIR);
+    expect(fs.readdirSync(root).sort()).toEqual([path.basename(path.dirname(env.HALUGRAPH_E2E_LEDGER!)), path.basename(env.HALUGRAPH_E2E_UI_DIR!)].sort());
+    await teardown();
+    expect(checked).toEqual([env.HALUGRAPH_E2E_LEDGER]);
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
+  it('reuses a given UI build (HALUGRAPH_E2E_UI_DIR with an index.html): no build, and the teardown keeps it', async () => {
+    const root = await tmp('hlg-e2e-run-');
+    const given = await tmp('hlg-e2e-given-');
+    good(given);
+    const env: NodeJS.ProcessEnv = { HALUGRAPH_E2E_UI_DIR: given };
+    let built = 0;
+    const teardown = await prepareRun({ build: () => void built++, env, tmpRoot: root, leftovers: noLeftovers });
+    expect(built).toBe(0);
+    expect(env.HALUGRAPH_E2E_UI_DIR).toBe(given);
+    await teardown();
+    expect(fs.existsSync(path.join(given, 'index.html'))).toBe(true);
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
+  // seen: a UI that did not build left an empty hlg-e2e-ledger-* and hlg-e2e-ui-* in the temp folder per run
+  for (const [what, build, message] of [
+    ['a build that fails', () => {
+      throw new Error('vite: build failed ✨');
+    }, 'vite: build failed ✨'],
+    ['a build that writes no index.html', () => undefined, 'has no index.html'],
+  ] as const) {
+    it(`${what}: the error goes up and neither folder is left behind`, async () => {
+      const root = await tmp('hlg-e2e-run-');
+      const env: NodeJS.ProcessEnv = {};
+      const err = await prepareRun({ build, env, tmpRoot: root, leftovers: noLeftovers }).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain(message);
+      expect(fs.readdirSync(root)).toEqual([]);
+      expect(env.HALUGRAPH_E2E_UI_DIR).toBeUndefined();
+    });
+  }
 });
 
 describe('dismissTutorialInvitation (the fixture\'s browser init script)', () => {

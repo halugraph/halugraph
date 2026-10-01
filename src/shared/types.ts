@@ -431,7 +431,11 @@ export interface ShutdownEvent extends AgentEventBase {
 export type AgentEvent = CompileEvent | MessageEvent | AnswerEvent | CancelEvent | TimeoutEvent | ShutdownEvent;
 
 export interface AgentPresence {
-  /** An agent is currently waiting, or made a request (<= 90 s ago) after its hello / first wait (spec §6.4). */
+  /**
+   * An agent is currently waiting, or made a request (<= 90 s ago) after its hello / first wait (spec §6.4).
+   * *(M6)* Also while an MCP pipe whose agent greeted (hello / wait_for_event) is open; when the last such pipe
+   * closes and `transport` is still `mcp`, the agent is disconnected at once, until its next request (§6.5).
+   */
   connected: boolean;
   /** An agent is currently blocked in `wait`. */
   waiting: boolean;
@@ -439,7 +443,9 @@ export interface AgentPresence {
   lastSeen?: string;
   /**
    * *(M6)* How the agent talks to halugraph: `cli` (tools/cmd/halugraph-client over HTTP) or `mcp` (the MCP
-   * relay tools/cmd/halugraph-mcp.mjs). Absent until the agent's first hello / wait.
+   * relay tools/cmd/halugraph-mcp.mjs). Set by every hello / wait — the last one wins; other requests never
+   * change it. Absent until the agent's first hello / wait; kept after the agent drops (the UI shows it only
+   * while `connected`). Spec §6.4 / §6.5.
    */
   transport?: 'cli' | 'mcp';
 }

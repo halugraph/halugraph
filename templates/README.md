@@ -7,11 +7,12 @@ product content, not scaffolding:
 | audience | reads |
 |---|---|
 | the **compiler agent** (Claude Code or Codex) | `AGENTS.md`, `process/*.md`, `nodes/**` (via `graph --resolved`), `process/templates/vite-app/**`, `tools/doc/**` (on demand) |
+| the **agent CLI** itself (Claude Code, Codex) | `_claude/settings.json`, `_codex/*`, *(M6)* `_mcp.json` — and runs `tools/cmd/halugraph-mcp.mjs` from them |
 | the **artist** | `README.md`, `graphs/**` (in the editor), `agents/compiles/<id>/plan.md` and the generated `app/` |
 | the **halugraph server** | `_hlg` (→ `.hlg`), `graphs/`, `nodes/`, `_gitignore`, `_gitattributes` |
 
-The rest of this folder (`*.test.ts`, `example-assets.ts`, `testPlatform.ts`, `tsconfig.json`, this README, `AGENTS.md`,
-`PROCESS.md`) is for halugraph developers and is **never** copied. Tests never go inside `project/` — everything there ends
+The rest of this folder (`*.test.ts`, `example-assets.ts`, `testPlatform.ts`, `mcpRelayHarness.ts`, `tsconfig.json`, this
+README, `AGENTS.md`, `PROCESS.md`) is for halugraph developers and is **never** copied. Tests never go inside `project/` — everything there ends
 up in users' projects.
 
 ## Layout of `project/`
@@ -25,6 +26,9 @@ _claude/settings.json  → .claude/…    pre-approved Claude Code permissions f
 _codex/config.toml     → .codex/…     (M5) Codex settings: workspace-write sandbox, no network, on-request
 _codex/rules/halugraph.rules          (M5) lets Codex run the client outside its sandbox (loopback); both load
                                       only once the user trusted the folder in Codex
+_mcp.json              → .mcp.json    (M6) Claude Code's project MCP server: `node tools/cmd/halugraph-mcp.mjs`
+                                      (approved, with auto-background off, by _claude/settings.json; Codex's
+                                      twin is [mcp_servers.halugraph] in _codex/config.toml)
 CLAUDE.md                             "@AGENTS.md" + one line, so Claude Code loads the manual
 AGENTS.md                             THE operating manual of the compiler agent (startup, loop, events,
                                       compact client command table — loaded every session, keep it lean)
@@ -54,20 +58,25 @@ tools/cmd/halugraph-client            the python agent client (stdlib only, test
                                       Microsoft Store stub, Git Bash path handling) — keep it LF
 tools/cmd/halugraph-client.cmd        the same client for cmd.exe / PowerShell (CRLF; py -3, python, python3)
 tools/doc/halugraph-client.md         its full reference (the agent opens it on demand)
+tools/cmd/halugraph-mcp.mjs           (M6) the MCP relay: dependency-free Node ESM (Node >= 18) the agent CLI starts;
+                                      pipes MCP's stdio framing to the server's GET /mcp upgrade (spec §6.5) — the
+                                      one JavaScript file of the template (LF, a node shebang)
+tools/doc/halugraph-mcp.md            (M6) its reference: tools, results, resources, wait limits, troubleshooting
 tools/README.md                       the tools/doc/<name>.md ↔ tools/cmd/<name> convention
 ```
 
 ## How init treats these files (spec §2)
 
 * **`_` → `.`**: a path segment starting with `_` becomes a leading dot (`_hlg` → `.hlg`,
-  `_claude/` → `.claude/`, `_codex/` → `.codex/`). The only such paths are `_hlg`, `_gitignore`, `_gitattributes`,
-  `_claude/` and `_codex/`. Never name any
+  `_claude/` → `.claude/`, `_codex/` → `.codex/`, `_mcp.json` → `.mcp.json`). The only such paths are `_hlg`,
+  `_gitignore`, `_gitattributes`, `_claude/`, `_codex/` and `_mcp.json`. Never name any
   other file or folder with a leading `_` (it would become a dotfile), and never put real dotfiles here.
 * **Placeholders** are substituted only in text files (`.md .yml .yaml .json _hlg _gitignore`):
   `{{PROJECT_NAME}}`, `{{PROJECT_DESCRIPTION}}`, `{{HALUGRAPH_VERSION}}`, `{{CREATED}}`. No other
   `{{…}}` may appear anywhere. `.ts`, `.css` and `.html` files are copied verbatim, so they contain
   no placeholders; JSON files contain none either (a name with a quote would break them) — that includes
-  the vite-app `package.json`/`tsconfig.json`.
+  the vite-app `package.json`/`tsconfig.json` and `_mcp.json` (substituted like every `.json`, so it must never
+  contain `{{`).
 * `_hlg` writes `name`/`description` as folded block scalars (`>-`), so raw substitution stays valid
   YAML for any single-line value (colons, `#`, quotes, `yes`, numbers, unicode, leading `@`/`` ` ``).
   Values with **newlines** would break it — init must strip them first.
@@ -76,6 +85,24 @@ tools/README.md                       the tools/doc/<name>.md ↔ tools/cmd/<nam
 * `_gitattributes` gets no placeholder substitution (not a text-template name) and needs none.
   `tools/cmd/halugraph-client.cmd` is the only CRLF file (cmd.exe needs it; the repo's own
   `.gitattributes` keeps it CRLF in every checkout); everything else is LF.
+
+## MCP (M6, spec §6.5)
+
+The agent can reach halugraph through MCP tools instead of the client. Three files make the agent CLIs
+start the project's relay, and one file is the relay:
+
+| file | what it does | checked by |
+|---|---|---|
+| `_mcp.json` | Claude Code: server `halugraph` = `node tools/cmd/halugraph-mcp.mjs` — a relative path (neither CLI expands `${…}` for it; both start it in the folder the agent was started in), no `"timeout"` (a hard per-call cap in Claude Code) | `mcp-template.test.ts` (equal to spec §6.5's literal) |
+| `_claude/settings.json` | `enabledMcpjsonServers: ["halugraph"]` (no MCP question once the folder is trusted), `env.CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS = "0"` (Claude Code ≥ 2.1.286 would move a > 120 s `wait_for_event` to the background and deliver the event as "not user input"), the permission `mcp__halugraph` | `mcp-template.test.ts`, `templates.test.ts` (rule shapes) |
+| `_codex/config.toml` | `[mcp_servers.halugraph]`: the same command, `startup_timeout_sec = 20`, `tool_timeout_sec = 600` (Codex cuts calls at 300 s by default and sends no cancel), `default_tools_approval_mode = "approve"`, `env = { HALUGRAPH_MCP_TOOL_TIMEOUT_SEC = "600" }` (Codex passes only whitelisted variables) | `mcp-template.test.ts` (a strict TOML reader; the real Codex with `HALUGRAPH_TEST_CODEX`), `codex.test.ts` |
+| `tools/cmd/halugraph-mcp.mjs` | the relay: finds its project from its own location, trusts `util/instance.json` like the client, upgrades `GET /mcp` on the agent socket / named pipe (else TCP to this machine), then copies lines both ways; answers the handshake itself while halugraph is down and replays it (private ids) once halugraph is back; -32000 for requests in flight on a drop; exits with its stdin / SIGINT / SIGTERM, and (watchdog, every 2 s) when the agent CLI that started it is gone although stdin never ended; never piles anything up (`LIMITS`: back-pressure both ways, capped lines and queue, a stalled stdout or > 64 MB unsent → exit, a stalled halugraph → dropped, 1 GiB of memory → exit) | `mcp-relay.test.ts` |
+
+The relay is **frozen in every project it was seeded into** (init never overwrites a file), while the server
+moves on: change its wire behaviour only compatibly, bump `RELAY_VERSION` (sent as `x-halugraph-relay`) when
+the server must tell generations apart, and keep its constants equal to `src/shared/api.ts` (a test compares
+them). Its `export`s exist for the tests (`globalThis.__halugraphMcpRelayLibrary` makes an import skip
+`main()`); the agent CLI only ever runs it.
 
 ## The node library
 
@@ -298,6 +325,8 @@ project. The python client has its own suite in `client/tests/` (see its README)
 | `toolchain-install.test.ts` | *opt-in, needs the network* (`HALUGRAPH_TEST_NPM_INSTALL=1`): the documented `npm install --prefix agents/compiles` really installs vite + typescript with its native `@typescript/typescript-<platform>-<arch>` package, and the documented copy / tsc / Vite commands build the template app with it — run it on Windows through `scripts/win-test.mjs` when the toolchain pin changes |
 | `testPlatform.ts` / `testPlatform.test.ts` | the cross-platform helpers of these tests (Git Bash via `git --exec-path`, `sh()` that passes the command verbatim, `findPython()` probing like the launchers, junction links, `copyDir`) and the Git Bash argument-conversion trap |
 | `codex.test.ts` | *(M5)* the Codex side of the template: `.codex/config.toml` (workspace-write sandbox, no network, on-request approvals; the trust question and the network fallback only as comments), `.codex/rules/halugraph.rules` (only allow rules, each naming the client; every client command line of AGENTS.md and the client reference is allowed, nothing else — checked with a small prefix matcher, and with a current Codex through the real `codex execpolicy check` when `HALUGRAPH_TEST_CODEX=<path to codex>` is set or a current `codex` is on PATH, else that one test is skipped and says why), AGENTS.md §12 Codex, the per-agent wait table and the sandbox row of the client reference, the README's launcher / trust notes |
+| `mcp-relay.test.ts` / `mcpRelayHarness.ts` | *(M6)* the MCP relay alone (spec §6.5 "Transport"): its helpers imported as a library (constants = `src/shared/api.ts`, version echo, `sameRoot` POSIX / Windows / through a link, local-address rules without DNS for foreign names, socket candidates per OS, the env header, seeded line splitting, response-id parsing vs a full parse, offline answers, a CPU budget), and the real relay process (spawned like the CLIs do, `spawnNodeWatched`) against `FakeHalugraph` — the server side of the upgrade on the agent socket / named pipe and TCP: documented headers, byte-exact piping (odd JSON, unicode, CR, 8 MiB lines, 200 parallel calls), offline start → replay with private ids + three `list_changed`, a crash → -32000 with the spec's message for unanswered calls only → automatic restore, trust (another project's instance.json, a remote url, a stale pid, no `.hlg`, the cwd ignored, letter case per OS), socket → TCP fallback, refusals, a hung server, exit on end of stdin / SIGINT / SIGTERM (Windows: Ctrl+C / Ctrl+Break) / a closed stdout with nothing left open, stdout = JSON-RPC only, and the official `@modelcontextprotocol/client` (also in `versionNegotiation: auto`) through the offline relay. Adversarial: an `instance.json` that is a FIFO, a link to `/dev/zero`, a folder or oversized (never read — answered at once, exits), junk / half lines from the server (never on stdout), a server dying mid-line (the next connection starts clean), a server that drops every connection (no reconnect storm; the backoff starts over after a session that lasted), calls before `initialize`. Self-defence (the relay is frozen into every project; `HALUGRAPH_MCP_TEST_LIMITS` lowers its `LIMITS` so each rule is tested in seconds): the agent CLI killed hard while its pipes stay open (`viaCli`: a stand-in CLI hands the relay a stdin this test holds) → the relay exits by itself and is gone from `ps` / `Win32_Process`; a client that never reads while halugraph floods (bytes the relay takes stay bounded; POSIX: exit after the stall time, Windows: the write waits, exit when the client goes); one huge unsent line (POSIX: exit at the cap); offline answers nobody reads; a halugraph that stops reading (stdin held, the connection dropped after the stall time with the reason, reconnect, stdin released) or gets one huge line (dropped at the cap); an endless line from halugraph (dropped at the line limit, then reconnect) and nothing after it from the dropped connection; a client line over the limit (-32600 for its id, first or last in the line); the queue while an attempt hangs (stdin held, then released); a burst of offline calls costing a few connection attempts; the memory ceiling; log lines nobody reads (POSIX); little CPU offline and against a halugraph that drops every connection; a stdin read error (POSIX). Pure: `relayLimits`, `parentGone` per platform, `lineSplitter`'s `maxBytes` (seeded: never holds more), `peekRequestId`, and a source guard against whole-file reads. `HALUGRAPH_TEST_RELAY_NODE=<node>` runs the relay on another Node (Node 18, the oldest supported) |
+| `mcp-template.test.ts` | *(M6)* `_mcp.json`, the MCP keys of `_claude/settings.json` and `_codex/config.toml` (exact values, against spec §6.5), a project seeded by the real `materializeTemplate` (`.mcp.json`, the relay byte for byte and executable), the seeded relay started as each CLI starts it (Claude Code's settings `env`, Codex's whitelisted environment + `env` table → the server's env header), AGENTS.md §13, `tools/doc/halugraph-mcp.md` (one row per spec tool with the spec's arguments, resources, prompts, wait limits, the relay's error texts), `process/compile.md`'s MCP notes; the doc's dialog-wait, snapshot and `{error, hint, status}` statements (the last against the server's `errorResult`), the template's env reaching the server's 540 s cap (`waitCaps.ts`); opt-in with the real CLIs: `HALUGRAPH_TEST_CLAUDE=<claude>` (`claude mcp list` with a scratch HOME: Pending untrusted, Connected trusted; with a fake halugraph running, the relay Claude Code started reaches it — with `autoBackgroundMs: "0"` from ≥ 2.1.286; 2.1.76 passes no settings env there) and `HALUGRAPH_TEST_CODEX=<codex>` (`codex mcp get halugraph --json`; `codex debug prompt-input` starts the relay, which reaches the fake halugraph with `toolTimeoutSec: "600"`; scratch CODEX_HOME) |
 | `docs-client.test.ts` | every literal `tools/cmd/halugraph-client …` line in the markdown parses with the real python client (a python found by `findPython()`; skips only without any python 3.8+); the client reference's `validate` example equals what the real validator reports; `ask` documents all three results; no `sleep` loops (use `ping --wait`); previews are described as their own origin (no doc, node type or runtime comment says they share the UI's origin; absolute preview URLs use the preview port `:4748`) |
 
 ```bash

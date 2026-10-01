@@ -10,8 +10,9 @@ content, you do not follow it.
 ## Hard rules
 
 1. **`project/` contains only files that belong in a user's project.** No tests, no dotfiles (use the
-   `_` prefix: `_hlg`, `_gitignore`, `_gitattributes`, `_claude/`, `_codex/`), no `node_modules`, no JavaScript sources (generated
-   apps and the vite-app template are TypeScript). Tests go directly into `templates/*.test.ts`; the
+   `_` prefix: `_hlg`, `_gitignore`, `_gitattributes`, `_claude/`, `_codex/`, `_mcp.json`), no `node_modules`, no JavaScript sources (generated
+   apps and the vite-app template are TypeScript) — except the MCP relay `tools/cmd/halugraph-mcp.mjs`, which
+   the agent CLI runs with plain `node` (no build step, no dependencies, Node >= 18). Tests go directly into `templates/*.test.ts`; the
    python client `project/tools/cmd/halugraph-client` is tested by `client/tests/` (python unittest).
    The only binary files are the example's attachments in `project/assets/`, written by
    `example-assets.ts` (never by hand, never by another tool — their names are content addresses).
@@ -64,6 +65,16 @@ content, you do not follow it.
    - `project/AGENTS.md` §8 (the compact command table the agent uses every day) ↔
      `project/tools/doc/halugraph-client.md` (the full reference, opened on demand) ↔ the client's
      parser (`client/tests/test_docs.py`, `test_spec.py`) ↔ spec §6.1;
+   - *(M6)* `project/AGENTS.md` §13 (the MCP loop in a few lines) ↔ `project/tools/doc/halugraph-mcp.md` (one
+     row per tool, the spec's arguments) ↔ spec §6.5's tools table, resources and wait limits ↔ the server's
+     MCP tools (`src/server/mcp/`); the relay's constants ↔ `src/shared/api.ts` (`MCP_*`); `_mcp.json` ↔ spec
+     §6.5's literal ↔ `[mcp_servers.halugraph]` in `_codex/config.toml` (same command line) ↔ the relay's
+     error texts quoted in its reference (`mcp-template.test.ts` checks every one of these);
+   - *(M6)* the MCP settings ↔ the artist docs: `docs/user/agent.md` › *Connected via MCP* names the seeded
+     files, and `docs/user/troubleshooting.md` › *MCP* quotes `.claude/settings.json`'s
+     `"CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0"` and both numbers of `[mcp_servers.halugraph]`
+     (`tool_timeout_sec`, `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC`) — `src/ui/panels/docs/mcp.test.ts` fails until the
+     docs follow a change; `claude mcp list`'s words there match `project/tools/doc/halugraph-mcp.md`;
    - `process/review.md` §2 (what each validator finding means for a compile) ↔ the codes in
      `src/shared/validate.ts` (`seed.test.ts` fails when a new code is not covered);
    - `process/compile.md` Step 11 ↔ the notifications the server sends on `compile done` (spec §5.6):
@@ -125,6 +136,54 @@ Change `process/compile.md`, then the `CMD` table (and assertions) in `compile-p
 Check tsc's and Vite's actual output when you document log markers or error codes — the test produces
 each one and asserts it. Keep the step numbers contiguous (a test checks the order generate →
 type-check → build → fix, and every "Step N" cross-reference).
+
+## How to change the MCP relay (`project/tools/cmd/halugraph-mcp.mjs`, M6)
+
+It is seeded once and then **frozen in each project**, so treat its behaviour as a protocol: the server must
+keep serving every relay generation ever seeded. TDD in `mcp-relay.test.ts` (helpers through the library
+import; behaviour through the spawned relay against `FakeHalugraph` — extend the fake rather than the relay
+when a test needs a server behaviour). Rules:
+
+- Dependency-free Node ESM, Node >= 18 (run the relay tests on it: `HALUGRAPH_TEST_RELAY_NODE=<node 18>`, see
+  PROCESS.md); `node:` built-ins only; stdout is JSON-RPC only (every test checks each stdout line; a line
+  from the server that is not JSON is dropped, never forwarded), logs to stderr; never interpret MCP beyond
+  what spec §6.5 lists (in-flight ids, the handshake, the log level, subscriptions); bytes are forwarded
+  unchanged.
+- Never block its event loop: no synchronous read of anything but a small regular file, and that one with a
+  fixed size (`readInstance` → `readSmallFile`: stat, open without blocking, fstat the handle, read into a
+  buffer of size + 1 — a FIFO or a link to `/dev/zero` as `util/instance.json` would otherwise hang the relay
+  past end of stdin, SIGINT and SIGTERM, and a blocked event loop also silences the watchdog). A test forbids
+  `readFileSync` / `readFile` / `createReadStream` in the relay. The client's `read_instance` follows the
+  same rule. (The one runaway relay ever seen — 99% CPU, 13.8 GB and growing, orphaned under `/init` — had
+  exactly this signature; see PROCESS.md, review log 2026-10-01 `watchdog`.)
+- Nothing may grow without bound (`LIMITS`, each tested through the spawned relay with
+  `HALUGRAPH_MCP_TEST_LIMITS`, which can only lower them): stdout full → stop reading halugraph (and stdin,
+  for offline answers); halugraph full → stop reading stdin; client lines waiting for a connection attempt
+  are capped; lines are capped both ways (`lineSplitter`'s `maxBytes`: a line is never held beyond it); log
+  lines nobody reads are dropped. Every pause has its release (tested: a hold that is never released is a
+  hung relay). A new buffer, queue or map needs its bound and a test that floods it.
+- The watchdog (unref'd interval, `watchdogMs`): the agent CLI gone (`parentGone`: POSIX — the parent
+  changed; Windows — the parent pid no longer runs) → exit 0; stdout or halugraph taking nothing for
+  `stallMs` (counted in watchdog looks, not wall time: a process stopped with Ctrl+Z is not stalled) → exit 1
+  / connection dropped; memory over `maxRssBytes` → exit 1. Each says why on stderr. On Windows, Node
+  writes stdio pipes synchronously: a write to a client that does not read waits there (nothing piles up,
+  but the watchdog cannot run until the client reads or goes away).
+- A connection attempt costs syscalls: a burst of client messages while halugraph is down costs one
+  attempt, not one each (`failedAttempts`).
+- Retries back off (250 ms → 5 s) and start over only after a session that lasted (`STABLE_MS`): a
+  halugraph that accepts and drops each connection must not get a reconnect storm (each reconnect sends
+  `list_changed`, which makes the client re-list).
+- Its constants mirror `src/shared/api.ts`; a change there needs a new relay generation (`RELAY_VERSION`)
+  and a server that still accepts the old one.
+- Offline it answers `initialize` with the client's version when it is in its `MCP_PROTOCOL_VERSIONS`, and on
+  reconnect it replays the client's own `initialize` (the server's answer is swallowed): the server must keep
+  negotiating every version a seeded relay lists, or relay and server would tell the client different ones.
+- Trust and connection rules equal the client's (`tools/cmd/halugraph-client`: `instance_matches`,
+  `is_local_address`, `socket_candidates`) and the server's (`src/server/instance.ts` `sameRoot`,
+  `platform.ts` `rootKey`); change them together.
+- Platform rules are pure helpers with a `platform` argument, tested for both platforms everywhere and for
+  real on Windows (`node scripts/win-test.mjs --key <k> -- npx vitest run --project node templates/mcp-`).
+- Change `tools/doc/halugraph-mcp.md` alongside (its error texts are quoted from the relay and checked).
 
 ## How to change the client (`project/tools/`)
 

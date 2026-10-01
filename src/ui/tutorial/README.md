@@ -56,6 +56,9 @@ The overlay is **non-blocking**: a dimming SVG mask with rounded cutouts around 
   never a click that seems to do nothing). The text explains the one-time trust question (it is their
   project, so yes; the exact words are in the launcher). When the server cannot open terminals (`ProjectInfo.terminal.available` false) the
   step shows the manual commands with Copy command / Copy prompt (and the Windows shell links) as before.
+  *(M6)* The step advances on `server.agent.connected`, so an agent connecting via MCP (spec §6.5) completes
+  it like one on the command-line client; the step text does not mention the transport (the Agent panel
+  it points at does: *Connected via MCP*).
 
 ## Contracts it relies on
 

@@ -177,6 +177,13 @@ per folder. It is your own project, so the answer is yes:
 * **Codex** asks *Trust this folder?*. Choose **1. Trust and continue**. This also turns on halugraph's
   settings for Codex (the files in the project's `.codex/` folder).
 
+Trusting the folder also connects the agent to halugraph **via MCP**: the project's settings
+(`.mcp.json`, `.claude/settings.json`, `.codex/config.toml`) start halugraph's MCP server and allow its
+tools, so no further question follows ([Connected via MCP](agent.md#connected-via-mcp)). Should Claude
+Code still ask *New MCP server found in this project: halugraph*, choose **Use this MCP server**. (*Use
+this and all future MCP servers in this project* works too, but also allows servers someone adds later;
+*Continue without using this MCP server* makes the agent use the command-line client instead.)
+
 Picked **No, exit** by mistake? Claude Code closes, and its tab shows a shell prompt again. halugraph cannot
 tell from outside that it closed, so after 25 seconds the card says it may have stopped and offers
 **Try again** (or press `↑` and `Enter` in that tab: the start command is in the shell's history). Codex
@@ -185,18 +192,19 @@ keeps running when you say no, but cannot reach halugraph (see
 
 ## Claude Code or Codex?
 
-Both compile your graphs the same way: they follow the same `AGENTS.md`, use the same small tool to talk
-to halugraph, and report in the same panels. Use the one you have an account for. halugraph has been
-developed and tested mostly with Claude Code; Codex support is new.
+Both compile your graphs the same way: they follow the same `AGENTS.md`, use the same halugraph tools
+(via MCP, or the command-line client), and report in the same panels. Use the one you have an account
+for. halugraph has been developed and tested mostly with Claude Code; Codex support is new.
 
 What you notice:
 
 * **Claude Code** asks before commands its settings do not allow (`.claude/settings.json` in your
   project allows everything a compile needs). Answer in its tab.
 * **Codex** works in its *sandbox*. It can change files in your project folder, but its commands
-  cannot use the network. halugraph's tool is allowed out of the sandbox (by `.codex/rules/` in your
-  project, once you trusted the folder). Anything else that needs more, such as installing packages
-  with npm, Codex asks you first in its tab.
+  cannot use the network. halugraph's MCP server runs outside the sandbox anyway (it only talks to
+  halugraph on this computer), and the command-line client is allowed out of it (by `.codex/rules/` in
+  your project, once you trusted the folder). Anything else that needs more, such as installing
+  packages with npm, Codex asks you first in its tab.
 
 If you cannot trust the folder in Codex, start it yourself with the network open for every command.
 This is less safe, so it is not the default:
@@ -250,6 +258,8 @@ says it may be asking you something. Press **Open its terminal** and look:
 * **An error, or a shell prompt** — the agent stopped. Read the last lines, then **Try again**.
 
 For everything else, see [Troubleshooting › The agent does not connect](troubleshooting.md#the-agent-does-not-connect).
+Connected, but *via the command-line client* where you expected MCP? See
+[Troubleshooting › The agent is not connected via MCP](troubleshooting.md#the-agent-is-not-connected-via-mcp).
 
 ### Codex cannot reach halugraph
 

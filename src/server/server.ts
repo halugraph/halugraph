@@ -17,15 +17,20 @@
  *   4b. terminals (M5, spec §11): `prepareTerminals` (off with --no-terminal or a non-loopback host without
  *      --allow-remote-terminal, else the PTY backend loader), a TerminalManager, a per-launch token; the
  *      `/ws/terminal/<id>` upgrade handler on the main TCP server only
+ *   4c. *(M6, spec §6.5)* the MCP endpoint (`/mcp` upgrades, mcp/endpoint.ts) on the main TCP server and
+ *      the agent socket / named pipe — never the preview listener — over the same AgentOps as the HTTP
+ *      routes
  *   5. wire broadcasts: bridge → state / notification, compiles → compile + state (a deleted compile →
  *      state), store → files /
  *      saved (+ HEAD refresh), watcher → files (+ `.hlg` refresh), HEAD → state, the asset listing
  *      (uploads, cleanups; the watcher's `assets/` events → a re-read) → state (`ServerState.assets`),
- *      terminal sessions → state (`ServerState.terminals`)
+ *      terminal sessions → state (`ServerState.terminals`); *(M6)* the same file / compile / asset / `.hlg`
+ *      changes → MCP resource notifications, server log lines → MCP `notifications/message`
  *   6. start the watcher, then write `util/instance.json` + the registry entry (after listening — the
  *      liveness probe of a second start needs a server that answers)
  *
- * `close()` (idempotent, < 3 s): shutdown events to blocked waiters, stop the watcher, the WebSocket
+ * `close()` (idempotent, < 3 s): shutdown events to blocked waiters (HTTP and *(M6)* MCP — the MCP sessions
+ * answer what is in flight, then their sockets end, ≤ 2 s), stop the watcher, the WebSocket
  * hub, every terminal's process tree (≤ ~2.2 s) and running seed copies (`CompileManager.close()`), close all three servers (idle connections at once, busy ones forced after 1.5 s), remove
  * instance.json / socket / registry entry. SIGINT / SIGTERM handling lives in cli.ts.
  */
@@ -36,16 +41,17 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { SaveResponse } from '../shared/api';
-import type { CompileRecord, FileChange, NotificationEntry, ProjectInfo, HlgFile } from '../shared/types';
+import type { AssetInfo, CompileRecord, FileChange, LogEntry, NotificationEntry, ProjectInfo, HlgFile } from '../shared/types';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_MAX_ATTACHMENT_BYTES } from './assets';
 import { AgentBridge } from './bridge';
 import { CompileManager } from './compiles';
 import { sha1 } from './fsutil';
 import { Git, type GitOptions } from './git';
-import { createApp } from './http';
+import { createAgentOps, createApp } from './http';
 import { initProject, isProject, type InitResult } from './init';
 import { chooseSocketPath, detectRunningInstance, readInstance, register, removeInstance, unregister, writeInstance, type InstanceInfo } from './instance';
+import { createMcpHub, type McpHub } from './mcp/endpoint';
 import { openBrowser } from './open';
 import { canonicalRoot, findUiDir, isStoreError } from './paths';
 import { deniedPortProblem, isPipePath, reservedPort, rootKey } from './platform';
@@ -116,6 +122,11 @@ export interface StartOptions {
   terminalPlugins?: readonly TerminalRoutePlugin[];
   /** *(M5)* Most concurrently running terminals (default 8). */
   maxTerminals?: number;
+  /**
+   * *(M6)* MCP endpoint tuning (tests): progress interval of blocking tools (default 15 s), line limit,
+   * connections at once (default 64), the `initialize` deadline of a new connection (default 60 s).
+   */
+  mcp?: { progressIntervalMs?: number; maxLineBytes?: number; maxSessions?: number; initTimeoutMs?: number };
 }
 
 export interface RunningServer {
@@ -141,6 +152,8 @@ export interface RunningServer {
   bridge: AgentBridge;
   store: ProjectStore;
   compiles: CompileManager;
+  /** *(M6)* The MCP endpoint (its open sessions). */
+  mcp: McpHub;
   /** Resolves once the server has fully stopped (close() or POST /api/shutdown). */
   closed: Promise<void>;
   close(): Promise<void>;
@@ -502,7 +515,10 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
 
   let requestShutdown: () => void = () => undefined;
   const uiDir = opts.uiDir === null ? null : findUiDir(opts.uiDir ?? undefined);
+  // one implementation of the agent operations for the HTTP routes and the MCP tools
+  const ops = createAgentOps({ root, store, compiles, bridge, info });
   const app = createApp({
+    ops,
     root,
     store,
     git,
@@ -532,6 +548,10 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   const hub: WsHub = attachWebSocket(tcp, { getState: () => ({ ...buildServerState({ info: info(), bridge, compiles, head: head.get(), assets: store.assets.current() }), terminals: terminals.list() }), security });
   // terminal sessions: only on the main TCP server — never the agent socket, never the preview origin
   const terminalWs: TerminalWs = attachTerminalWebSocket(tcp, { access: terminalAccess, security });
+  // the MCP endpoint (spec §6.5): the agent socket / named pipe and TCP — never the preview origin
+  const mcp: McpHub = createMcpHub({ services: { root, info, bridge, store, compiles, ops }, security, ...opts.mcp });
+  mcp.attach(tcp, 'tcp');
+  mcp.attach(unix, 'socket');
   let watcher: ProjectWatcher | null = null;
 
   /** Stop everything started so far (used by close() and by a failed start). */
@@ -545,7 +565,15 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     bridge.shutdown(); // blocked waits answer with shutdown events before the servers close
     // seed copies stop between files (a partial app/ is cleaned up by the next start, §5.6)
     // terminals: every process tree ends (≤ ~2.2 s, in parallel with the rest)
-    await Promise.all([watcher?.close().catch(() => undefined), hub.close(), terminalWs.close(), terminals.close().catch(() => undefined), compiles.close().catch(() => undefined)]);
+    // MCP sessions: in-flight answers (the shutdown events above) go out, then the pipes close (≤ 2 s)
+    await Promise.all([
+      watcher?.close().catch(() => undefined),
+      hub.close(),
+      terminalWs.close(),
+      terminals.close().catch(() => undefined),
+      compiles.close().catch(() => undefined),
+      mcp.close().catch(() => undefined),
+    ]);
     await Promise.all([closeHttpServer(tcp), closeHttpServer(unix), closeHttpServer(preview)]);
     clearTimeout(force);
     bridge.dispose();
@@ -564,22 +592,32 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
         .then((next) => {
           hlg = next;
           hub.scheduleState();
+          mcp.projectChanged();
         })
         .catch(() => undefined);
     };
     const onFiles = (changes: FileChange[]): void => {
       hub.broadcast({ type: 'files', changes });
+      mcp.filesChanged(changes);
       if (changes.some((c) => c.kind === 'project')) refreshHlg();
     };
     bridge.on('change', () => hub.scheduleState());
     bridge.on('notification', (notification: NotificationEntry) => hub.broadcast({ type: 'notification', notification }));
+    bridge.on('log', (entry: LogEntry) => mcp.log(entry));
     compiles.on('change', (compile: CompileRecord) => {
       hub.broadcast({ type: 'compile', compile });
       hub.scheduleState();
+      mcp.compileChanged(compile);
     });
-    compiles.on('removed', () => hub.scheduleState()); // a deleted compile disappears with the next state
+    compiles.on('removed', (id: string) => {
+      hub.scheduleState(); // a deleted compile disappears with the next state
+      mcp.compileRemoved(id);
+    });
     head.on('change', () => hub.scheduleState());
-    store.assets.on('change', () => hub.scheduleState()); // uploads, cleanups, external changes (watcher)
+    store.assets.on('change', (listing: AssetInfo[]) => {
+      hub.scheduleState(); // uploads, cleanups, external changes (watcher)
+      mcp.assetsChanged(listing);
+    });
     terminals.on('change', () => hub.scheduleState()); // sessions opened / exited / closed, titles, sizes
     store.on('files', onFiles);
     store.on('saved', (res: SaveResponse) => {
@@ -632,5 +670,5 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
 
   if (opts.open) openBrowser(url);
 
-  return { root, url, previewBaseUrl, socket, polling, info, initialized, uiDir, terminals, remoteTerminals: prepared.remote, bridge, store, compiles, closed, close };
+  return { root, url, previewBaseUrl, socket, polling, info, initialized, uiDir, terminals, remoteTerminals: prepared.remote, bridge, store, compiles, mcp, closed, close };
 }

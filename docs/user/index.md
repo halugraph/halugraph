@@ -58,6 +58,7 @@ right on your nodes.
 | **compile** | one agent run that turns a graph into an app build |
 | **preview** | the built app, served by halugraph so you can try it |
 | **terminal** | a command window inside halugraph, in your project folder; the agent runs in one |
+| **MCP** | the standard way AI agents use another program's tools; Claude Code and Codex reach halugraph's tools through it ([more](agent.md#connected-via-mcp)) |
 
 ## Getting help inside the app
 

@@ -26,6 +26,8 @@
  *    also in browsers without Fetch Metadata).
  *  - JSON bodies are limited to 10 MB (→ 413 from the parser).
  *  - No CORS headers are ever sent.
+ *  - Upgrades (`/ws`, `/ws/terminal/*`, *(M6)* the MCP endpoint `/mcp`, spec §6.5) go through
+ *    `checkUpgrade`: the same Host / Origin rules (a browser cannot send `Upgrade: halugraph-mcp` anyway).
  */
 import type { IncomingMessage } from 'node:http';
 import net from 'node:net';

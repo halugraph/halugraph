@@ -7,6 +7,10 @@
  * state from `GET /api/agents/available`; a ready one starts in a terminal tab — or shows its tab when it
  * already runs there —, a missing or outdated one opens the Agent panel's launcher on it) and Manual instructions…; while a launch runs it shows its
  * progress and a click shows the agent's terminal. Terminals unavailable → "Connect agent" (Agent panel).
+ *
+ * *(M6, spec §6.5)* The agent item says how the agent is connected (`AgentPresence.transport`): a tiny
+ * "MCP" tag for an agent connected via MCP (the command-line client, the classic way, gets none) and, for
+ * both, a sentence in its tooltip ("Claude Code is connected via MCP.") — `panels/agent/transport.tsx`.
  */
 import { useId, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import { Box, ButtonBase, CircularProgress, Divider, LinearProgress, ListItemIcon, ListItemText, ListSubheader, Menu, MenuItem, Tooltip } from '@mui/material';
@@ -22,10 +26,11 @@ import MenuBookOutlined from '@mui/icons-material/MenuBookOutlined';
 import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded';
 import QuestionAnswerOutlined from '@mui/icons-material/QuestionAnswerOutlined';
 import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
-import type { AgentCli, StatusEntry } from '../../shared/types';
+import type { AgentCli, AgentPresence, StatusEntry } from '../../shared/types';
 import { AGENT_LABEL, agentTerminals, cliStatus, launchPhase, terminalsOf } from '../launcher/model';
 import { chooseLauncherOption, openAgentTerminal, startAgent, useAgentsAvailable, useLauncher, useLauncherChoice } from '../launcher/state';
 import { useNow } from '../panels/compiles/CompileStateChip';
+import { shownTransport, transportSentence } from '../panels/agent/transport';
 import { allProblems, isBusy, latestPreviewUrl, presenceLabel, presenceOf, problemCounts, splitDialogs, visibleStatuses } from '../state/selectors';
 import { useStore } from '../state/store';
 import { useUi } from '../state/ui';
@@ -50,9 +55,11 @@ interface ItemProps {
   /** A menu button: its aria-haspopup / aria-expanded / aria-controls. */
   menu?: { open: boolean; id: string };
   fontWeight?: number;
+  /** Extra `data-*` attributes (undefined values are left out). */
+  data?: Record<`data-${string}`, string | undefined>;
 }
 
-function Item({ children, tooltip, onClick, href, testId, ariaLabel, color, menu, fontWeight }: ItemProps) {
+function Item({ children, tooltip, onClick, href, testId, ariaLabel, color, menu, fontWeight, data }: ItemProps) {
   const sx = {
     display: 'inline-flex',
     alignItems: 'center',
@@ -77,13 +84,14 @@ function Item({ children, tooltip, onClick, href, testId, ariaLabel, color, menu
         {...(href ? { href, target: '_blank', rel: 'noopener noreferrer' } : { onClick })}
         data-testid={testId}
         aria-label={ariaLabel}
+        {...data}
         {...(menu ? { 'aria-haspopup': 'menu' as const, 'aria-expanded': menu.open, 'aria-controls': menu.open ? menu.id : undefined } : {})}
         sx={sx}
       >
         {children}
       </ButtonBase>
     ) : (
-      <Box component="span" data-testid={testId} aria-label={ariaLabel} sx={sx}>
+      <Box component="span" data-testid={testId} aria-label={ariaLabel} {...data} sx={sx}>
         {children}
       </Box>
     );
@@ -113,6 +121,43 @@ function StatusItem({ status }: { status: StatusEntry }) {
         </>
       )}
     </Item>
+  );
+}
+
+/**
+ * The agent item's tooltip: how the agent is connected (M6) and what is queued for it; "Agent panel"
+ * when there is nothing to say.
+ */
+export function agentItemTooltip(agent: AgentPresence | null | undefined, pending: number): string {
+  const transport = shownTransport(agent);
+  const queued = pending > 0 ? `${pending} event${pending === 1 ? '' : 's'} queued for the agent` : '';
+  if (!transport) return queued || 'Agent panel';
+  return `${transportSentence(transport, agent?.name)}${queued ? ` ${queued}.` : ''} Click for the Agent panel.`;
+}
+
+/** The tiny "MCP" tag after the presence label: the bar's own text colour (also on the busy accent bar). */
+function TransportTag() {
+  return (
+    <Box
+      component="span"
+      data-testid="status-agent-transport"
+      sx={{
+        ml: 0.25,
+        px: 0.375,
+        height: 13,
+        display: 'inline-flex',
+        alignItems: 'center',
+        fontSize: 9.5,
+        fontWeight: 600,
+        letterSpacing: '0.04em',
+        lineHeight: 1,
+        borderRadius: 0.5,
+        border: '1px solid currentColor',
+        opacity: 0.72,
+      }}
+    >
+      MCP
+    </Box>
   );
 }
 
@@ -263,6 +308,7 @@ export function StatusBar() {
   const hiddenCount = splitDialogs(server, hiddenIds).hidden.length;
   const statuses = visibleStatuses(server);
   const presence = presenceOf(server?.agent);
+  const transport = shownTransport(server?.agent);
   const preview = latestPreviewUrl(server);
   const pending = server?.pendingEvents ?? 0;
   const launching = useLauncher((s) => s.pending !== null);
@@ -307,7 +353,8 @@ export function StatusBar() {
       <Item
         testId="status-agent"
         onClick={() => workbench.showPanel('agent')}
-        tooltip={pending ? `${pending} event${pending === 1 ? '' : 's'} queued for the agent` : 'Agent panel'}
+        tooltip={agentItemTooltip(server?.agent, pending)}
+        data={{ 'data-transport': transport ?? undefined }}
       >
         <Box
           component="span"
@@ -317,6 +364,7 @@ export function StatusBar() {
           {presence === 'none' ? '○' : '●'}
         </Box>
         {presenceLabel(server?.agent)}
+        {transport === 'mcp' && <TransportTag />}
       </Item>
       {server && (presence === 'none' || launching) && <StartAgentItem busy={busy} />}
 

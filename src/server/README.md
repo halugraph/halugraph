@@ -11,7 +11,10 @@ and knows which servers are running on this machine. Two layers:
   `html`, `ws`, `server`, `cli`, `open`) — the agent protocol, the HTTP / WebSocket API, the preview
   origin, composition and the command line;
 * *(M5)* **terminals** (`terminal/`) — PTY sessions in the project root for the web UI's terminal panel and
-  the agent launcher, behind a per-launch token (see [`terminal/README.md`](terminal/README.md)).
+  the agent launcher, behind a per-launch token (see [`terminal/README.md`](terminal/README.md));
+* *(M6)* **MCP** (`mcp/`) — the agent protocol over the Model Context Protocol: `GET /mcp` upgrades from the
+  project's relay, a hand-rolled MCP core, the tools / resources / prompts over the same bridge, store and
+  compile manager (see [`mcp/README.md`](mcp/README.md)).
 
 The shipping pieces around it live outside this folder: `bin/halugraph.js`, `scripts/build.mjs`,
 `scripts/dev.mjs` (tested here in `scripts.test.ts`) and the Playwright fixtures in `e2e/`.
@@ -39,16 +42,17 @@ testing techniques, review checklist) next. The binding contract is [`docs/spec.
 | `timestamp.ts` | compile ids `YYYYMMDD-HHMMSS[-n]` | §5.6 |
 | `compiles.ts` | `CompileManager` — snapshot, records, lifecycle, `build/latest`, `latestBuild()`, seeded app folders (`previousFor`, preparing, `close()`), `remove()` | §5.6, §8 |
 | `seedCopy.ts` | `copySeed(src, dst, opts)` — the previous compile's `app/` → the new one (copy-on-write clone, symlinks as symlinks, exclusions, bounded concurrency, abortable) | §5.6 |
-| `bridge.ts` | `AgentBridge` — event queue + long-poll waiters, presence, statuses, notifications, log, agent diagnostics, dialogs | §6 |
-| `instructions.ts` | the imperative `instructions` text of every agent event (+ the hello text) | §6.2 |
+| `bridge.ts` | `AgentBridge` — event queue + long-poll waiters, presence, statuses, notifications, log, agent diagnostics, dialogs; *(M6)* `AgentPresence.transport`, presence holds (`holdPresence`), `cancel({ activity: false })`, per-dialect event texts (`enqueue(e, { mcpInstructions })`, `inDialect`), `answerUndelivered`, the `'log'` event | §6, §6.5 |
+| `instructions.ts` | the imperative `instructions` text of every agent event (+ the hello text); *(M6)* two dialects: `cli` (the client's commands, unchanged) and `mcp` (the MCP tools with JSON arguments, `mcpCall`), `mcpServerInstructions`, `MCP_PROCESS_NOTE` | §6.2, §6.5 |
 | `security.ts` | Host / Origin / Fetch Metadata / JSON-content-type guard (+ CORP header), 10 MB JSON parser, WebSocket upgrade check, `checkRequest`; *(M5)* `isTcpRequest` (fails closed), `isLoopbackHost` | §5.3, §11 |
 | `state.ts` | `HeadTracker` (cached short HEAD sha), `buildServerState` | §5.4 |
-| `http.ts` | `createApp(ctx)` — every `/api/*` route, `/preview/*` → 302 to the preview origin, the UI (SPA fallback, deep paths → `/`, "UI not built"); *(M5)* `ctx.terminals`: the terminal routes (terminal/routes.ts), the terminal token as a meta tag in the served page, `ServerState.terminals` | §5.4, §5.6, §11 |
+| `http.ts` | `createApp(ctx)` — every `/api/*` route, `/preview/*` → 302 to the preview origin, the UI (SPA fallback, deep paths → `/`, "UI not built"); *(M5)* `ctx.terminals`: the terminal routes (terminal/routes.ts), the terminal token as a meta tag in the served page, `ServerState.terminals`; *(M6)* `createAgentOps(ctx)` — hello, the compile lifecycle (+ `compile` status, done notifications), resolved graphs, agent diagnostics: one implementation for the routes and the MCP tools; events queued with their MCP text; a plain `GET /mcp` → 426 | §5.4, §5.6, §6.5, §11 |
 | `assetRoutes.ts` | `assetRouter(ctx)` — `PUT /api/assets` (raw upload), `GET /api/assets[/<file>]` (list; serve with nosniff / CSP sandbox / ETag / Range), `POST /api/assets/cleanup` | §12 |
 | `preview.ts` | `createPreviewApp(ctx)` — the preview listener: `/preview/<id>/` + `latest` (read from `build/<id>/` directly), an index of builds; no API / UI / WebSocket | §5.3, §5.4 |
 | `html.ts` | `escapeHtml`, `htmlPage` — the small self-contained pages (UI not built, preview 404, build index); *(M5)* `injectMeta` | — |
-| `ws.ts` | `attachWebSocket` — `/ws`: state on connect, coalesced state broadcasts, relays, heartbeat; leaves `/ws/terminal/*` to terminal/routes.ts | §5.4 |
-| `server.ts` | `startServer(opts)` — init, instance lock, TCP + preview listener + agent socket (unix socket / Windows named pipe), wiring, watcher (polling), *(M5)* terminals (`terminal`, `terminalPlugins`, `maxTerminals`), graceful `close()` | §5.2–§5.5, §10, §11 |
+| `ws.ts` | `attachWebSocket` — `/ws`: state on connect, coalesced state broadcasts, relays, heartbeat; leaves `/ws/terminal/*` to terminal/routes.ts and *(M6)* `/mcp` to mcp/endpoint.ts | §5.4 |
+| `server.ts` | `startServer(opts)` — init, instance lock, TCP + preview listener + agent socket (unix socket / Windows named pipe), wiring, watcher (polling), *(M5)* terminals (`terminal`, `terminalPlugins`, `maxTerminals`), *(M6)* the MCP endpoint on TCP + the agent socket (`mcp` tuning, `RunningServer.mcp`), graceful `close()` | §5.2–§5.5, §6.5, §10, §11 |
+| `mcp/` | *(M6)* the MCP transport: framing, the hand-rolled protocol core, the tools / resources / prompts, wait caps, sessions, the `/mcp` endpoint — see [`mcp/README.md`](mcp/README.md) | §6.5 |
 | `cli.ts` | `halugraph` commands, output lines, exit codes, signal policy (`main`, `run`, `parseCli`, `createSignalHandler`); *(M5)* `--no-terminal`, `--allow-remote-terminal`, `HALUGRAPH_NO_TERMINAL`, `terminalLines` | §5.1, §11 |
 | `terminal/` | *(M5)* PTY backend loader (`@lydell/node-pty` → `node-pty` → python helper), shells, sessions (replay, titles, flow control both ways, kill of the whole tree — also after a hard kill: `reaper.ts`), token, routes + WebSocket, the agent launcher — see [`terminal/README.md`](terminal/README.md) | §11 |
 | `open.ts` | open the browser (`$BROWSER`, macOS, Windows, WSL, xdg-open) | §5.1 |
@@ -90,6 +94,8 @@ await withStartLock(root, async () => {                 // <tmp>/halugraph-<sha1
 | `HeadTracker` | `'change'` | state |
 | `AssetIndex` (`store.assets`) | `'change'` (upload, cleanup, the watcher's `assets/` events → `refresh()`) | state (`ServerState.assets`) |
 | `TerminalManager` *(M5)* | `'change'` (session opened / exited / deleted, title, size) | state (`ServerState.terminals`) |
+| store `'files'` + watcher, `.hlg` refresh, `CompileManager` `'change'` / `'removed'`, `AssetIndex` `'change'` *(M6)* | the same events | MCP `notifications/resources/updated` (subscribed resources) and `…/list_changed` (`mcp.filesChanged`, `projectChanged`, `compileChanged`, `compileRemoved`, `assetsChanged`) |
+| `AgentBridge` `'log'` *(M6)* | a new log entry (source `server`) | MCP `notifications/message` (`mcp.log`) |
 
 HTTP handlers map `StoreError` to `{ error: err.message, hint: err.hint }` with `err.status`
 (`isStoreError(e)` also recognises errors from a duplicated module instance in a bundle).
@@ -604,13 +610,14 @@ persists across restarts. Events: `'change'` (no payload, every state change) an
 | area | API | behaviour |
 |---|---|---|
 | queue | `enqueue(e)` / `peek()` / `removeEvents(pred)` / `requeue(e)` / `pendingEvents` | FIFO; `enqueue` assigns `id` + `createdAt` and hands the event to the oldest **live** waiter; `requeue` puts an undelivered event back at the front |
-| waits | `wait(ms, { alive? })` → `{ promise, cancel }` | oldest queued event at once; else blocks → event or `timeout` event; `ms <= 0` → immediate timeout; waiters served FIFO; `cancel()` (connection closed) drops the waiter — the event stays queued; `alive()` is consulted at delivery time (dead waiters are skipped); after `shutdown()` → a `shutdown` event at once |
-| presence | `hello(name?)`, `touch()`, `presence()` | connected = request within 90 s **or** a wait in progress, where `touch()` counts only after the first `hello()` / `wait()` of the run (a stray `ping` is not an agent); waiting = a wait in progress; the end of a wait counts as activity (no flicker between two waits); re-evaluated by an unref'd 10 s timer (cleared by `dispose()`); a `touch()` that changes nothing but `lastSeen` emits `'change'` at most every 10 s |
+| waits | `wait(ms, { alive?, transport?, name? })` → `{ promise, cancel }` | oldest queued event at once; else blocks → event or `timeout` event; `ms <= 0` → immediate timeout; waiters served FIFO (an HTTP and an MCP wait at once: each event reaches exactly one); `cancel()` (connection closed) drops the waiter — the event stays queued; `alive()` is consulted at delivery time (dead waiters are skipped); after `shutdown()` → a `shutdown` event at once; *(M6)* `transport` sets the presence transport, `name` names a still unnamed agent (an MCP client waiting without hello) |
+| no event | *(M6)* `noEvent()` → a fresh `timeout` event (`shutdown` after `shutdown()`) | takes nothing from the queue and changes no presence; the answer of an MCP call superseded by a newer waiting call on its connection |
+| presence | `hello(name?, transport?)`, `touch()`, `presence()`, *(M6)* `holdPresence()` | connected = request within 90 s **or** a wait in progress **or** *(M6)* an open MCP pipe that greeted (a hold), where `touch()` counts only after the first `hello()` / `wait()` of the run (a stray `ping` is not an agent); waiting = a wait in progress; the end of a wait counts as activity (no flicker between two waits); *(M6)* releasing the last hold while the transport is `mcp` disconnects at once (the agent quit) until its next request; re-evaluated by an unref'd 10 s timer (cleared by `dispose()`); a `touch()` that changes nothing but `lastSeen` emits `'change'` at most every 10 s |
 | statuses | `setStatus(req)` / `removeStatus(key)` / `status(key)` | upsert by key (keeps its position), state default `busy`, progress clamped to 0..1 |
 | notifications | `notify({ message, level?, title?, source? })` | newest 50 kept (newest last); emits `'notification'` |
 | log | `log({ text, level?, source? })` | newest 500 kept (oldest first); sources `agent` / `server` / `user` |
 | diagnostics | `addDiagnostics(inputs, source)` / `diagnostics()` / `clearDiagnostics(compileId?)` / `dismissDiagnostic(id)` | validated atomically (nothing added on a 400); ids `agent:<hex>`; default code `agent-report`, severity `error`; a port without index gets `index: -1` (the HTTP layer resolves names first); capped at 1000 |
-| dialogs | `createDialog(req)` / `dialog(id)` / `openDialogs()` / `waitDialog(id, ms, { alive? })` / `answerDialog(id, action, text?)` / `cancelDialog(id)` | actions default `["OK"]` (deduplicated), `input` spec validated, `markdown` defaults to `""`; answer: 404 unknown, 409 not open, 400 action not offered; live dialog waiters receive the answered dialog, **without a live waiter an `answer` event is queued**; cancel releases waiters, queues nothing, is a no-op on closed dialogs; the last 200 closed dialogs stay readable |
+| dialogs | `createDialog(req)` / `dialog(id)` / `openDialogs()` / `waitDialog(id, ms, { alive? })` / `answerDialog(id, action, text?)` / `cancelDialog(id)` | actions default `["OK"]` (deduplicated), `input` spec validated, `markdown` defaults to `""`; answer: 404 unknown, 409 not open, 400 action not offered; live dialog waiters receive the answered dialog, **without a live waiter an `answer` event is queued**; *(M6)* `answerUndelivered(id)`: when every live waiter the answer reached reports a failed delivery, the `answer` event is queued after all — exactly once (a read of a dialog answered earlier is no delivery); cancel releases waiters, queues nothing, is a no-op on closed dialogs; the last 200 closed dialogs stay readable |
 | lifecycle | `getState()`, `shutdown()`, `dispose()` | `getState()` = the bridge part of ServerState (copies) |
 
 ## Event instructions (`instructions.ts`)
