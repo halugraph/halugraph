@@ -4,6 +4,9 @@
  * build new arrays should be wrapped with `useShallow` or computed with useMemo.
  */
 import type { AgentPresence, CompileRecord, Diagnostic, DialogEntry, ServerState, StatusEntry } from '../../shared/types';
+import { safeHttpUrl } from './safeUrl';
+
+export { safeHttpUrl };
 
 /** Statuses the agent/server marked busy. */
 export function busyStatuses(server: ServerState | null): StatusEntry[] {
@@ -97,9 +100,14 @@ export function resolvePreviewBase(previewBaseUrl: string, pageHost: string = pa
   return url.href;
 }
 
-/** The resolved preview base of `server` (see resolvePreviewBase), or null without a server state. */
+/**
+ * The resolved preview base of `server` (see resolvePreviewBase), or null without a server state. *(M7)* Null too
+ * when it is not an http(s) URL: in the cloud it comes from the (untrusted) workspace and ends up in iframes and
+ * links on the main origin (`safeHttpUrl`).
+ */
 export function previewBaseOf(server: ServerState | null, pageHost?: string): string | null {
-  return server ? resolvePreviewBase(server.project.previewBaseUrl, pageHost) : null;
+  if (!server || typeof server.project.previewBaseUrl !== 'string') return null;
+  return safeHttpUrl(resolvePreviewBase(server.project.previewBaseUrl, pageHost));
 }
 
 /** Full URL of the latest build preview (`<previewBaseUrl>latest/`, resolved for this browser). */

@@ -1,0 +1,91 @@
+/**
+ * *(M7)* The cloud and push parts of the user documentation quote the product word for word:
+ * `docs/user/cloud.md` (halugraph.com) and `git-and-history.md` › Push. The sentences, button labels and limits
+ * below come from the modules that show them; reword one there and this test fails until the docs follow.
+ *
+ * Test-only (reads the repository with node:fs).
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { newBranchName, usageLevel } from '../../../shared/cloudNames';
+import { HOSTED_NETWORK_HINT } from '../../api/client';
+import { OUTDATED_TEXT } from '../../cloud/CloudBanner';
+import { SESSION_END_TEXT } from '../../cloud/session';
+import { hostedTerminalStep } from '../../components/AgentConnectCard';
+import { aheadItem, pushResultText, remoteUrlProblem, uncommittedNote } from '../../git/model';
+import { makeGitRemoteInfo } from '../../test/fixtures';
+import { PAGE_ORDER } from './pages';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
+const read = (page: string) => fs.readFileSync(path.join(REPO, 'docs/user', `${page}.md`), 'utf8');
+/** Markdown without emphasis and line breaks, so a quote may wrap and be bold or italic. */
+const flat = (md: string) => md.replace(/\*\*|(?<![`\w])\*(?!\*)|(?<!\w)_(?!\w)/g, '').replace(/\s*\n\s*/g, ' ');
+
+describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
+  const doc = flat(read('cloud'));
+
+  it('is a page of the docs panel', () => {
+    expect(PAGE_ORDER).toContain('cloud');
+  });
+
+  it('the session dialogs', () => {
+    expect(doc).toContain(SESSION_END_TEXT['signed-out'].title);
+    expect(doc).toContain(SESSION_END_TEXT['access-removed'].title);
+    expect(doc).toContain(SESSION_END_TEXT['workspace-stopped'].title);
+    expect(doc).toContain('Sign in again');
+  });
+
+  it('the update offer, the lost connection and the connect card', () => {
+    expect(doc).toContain(OUTDATED_TEXT);
+    expect(doc).toContain(HOSTED_NETWORK_HINT);
+    expect(doc).toContain(hostedTerminalStep());
+    expect(doc).toContain('File → Restart workspace…');
+    expect(doc).toContain('File → Dashboard');
+  });
+
+  it('the usage levels (spec §13.5)', () => {
+    expect(usageLevel(0.79)).toBe('ok');
+    expect(usageLevel(0.8)).toBe('warn');
+    expect(usageLevel(0.95)).toBe('critical');
+    expect(usageLevel(0.98)).toBe('full');
+    for (const pct of ['80 %', '95 %', '98 %']) expect(doc).toContain(pct);
+  });
+
+  it('push in the cloud', () => {
+    expect(doc).toContain('Authorize on GitHub');
+    expect(doc).toContain('Only select repositories');
+    expect(doc).toContain('codex login --device-auth');
+    expect(doc).toContain('halugraph.com keeps no backups — Push is your backup.');
+  });
+});
+
+describe('docs/user/git-and-history.md › Push quotes the push flow', () => {
+  const doc = flat(read('git-and-history'));
+
+  it('the dialogs and their buttons', () => {
+    for (const label of ['Where should Push send this project?', 'Add and push', 'Save and push', 'Push saved commits', 'Pull and merge', 'Push as a new branch']) {
+      expect(doc).toContain(label);
+    }
+  });
+
+  it('the uncommitted files, the result, ↑N and the History mark', () => {
+    expect(doc).toContain(uncommittedNote(3)!);
+    const result = pushResultText({ pushed: true, remote: 'origin', branch: 'main', from: 'a1b2c3d9', to: 'e4f5a6b9' }, makeGitRemoteInfo());
+    expect(doc).toContain(result);
+    expect(doc).toContain(aheadItem(makeGitRemoteInfo({ ahead: 2 }))!.text);
+    expect(doc).toContain('PUSHED');
+  });
+
+  it('the new branch name has the documented shape', () => {
+    expect(newBranchName(new Date(Date.UTC(2026, 9, 1, 14, 30)))).toBe('halugraph/20261001-1430');
+    expect(doc).toContain('halugraph/20261001-1430');
+  });
+
+  it('the refused remote addresses', () => {
+    expect(remoteUrlProblem('ext::x')).not.toBeNull();
+    expect(remoteUrlProblem('fd::3')).not.toBeNull();
+    expect(remoteUrlProblem('-x')).not.toBeNull();
+    for (const q of ['`ext::…`', '`fd::…`', 'starting with `-`']) expect(doc).toContain(q);
+  });
+});

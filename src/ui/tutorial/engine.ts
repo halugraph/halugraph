@@ -7,9 +7,11 @@
  * the reducer directly.
  *
  * Progress is persisted in localStorage `halugraph.tutorial.v1` as `done`, `dismissed` or the id of
- * the current step, so a reload resumes where the user was.
+ * the current step, so a reload resumes where the user was. *(M7)* Per user in the cloud (`scopedKey`,
+ * spec §13.6).
  */
 import type { AppStore, Store } from '../state/store';
+import { scopedKey } from '../state/storageScope';
 import type { Workbench } from '../state/workbench';
 
 export const PROGRESS_KEY = 'halugraph.tutorial.v1';
@@ -155,7 +157,7 @@ export function parseProgress(raw: string | null): Progress {
 export function readProgress(storage: StorageLike | null = defaultStorage()): Progress {
   if (!storage) return { kind: 'none' };
   try {
-    return parseProgress(storage.getItem(PROGRESS_KEY));
+    return parseProgress(storage.getItem(scopedKey(PROGRESS_KEY)));
   } catch {
     return { kind: 'none' };
   }
@@ -165,7 +167,7 @@ export function readProgress(storage: StorageLike | null = defaultStorage()): Pr
 export function writeProgress(value: string, storage: StorageLike | null = defaultStorage()): boolean {
   if (!storage) return false;
   try {
-    storage.setItem(PROGRESS_KEY, value);
+    storage.setItem(scopedKey(PROGRESS_KEY), value);
     return true;
   } catch {
     return false;

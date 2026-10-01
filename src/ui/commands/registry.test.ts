@@ -4,6 +4,8 @@ import {
   formatKeybinding,
   getCommand,
   getCommands,
+  isCommandEnabled,
+  isCommandVisible,
   isMacPlatform,
   matchKeybinding,
   parseKeybinding,
@@ -249,5 +251,29 @@ describe('registry', () => {
     expect(result.current.map((c) => c.id)).toEqual(['n']);
     act(() => unregisterCommand('n'));
     expect(result.current).toHaveLength(0);
+  });
+});
+
+describe('visible (M7: commands of one mode only)', () => {
+  beforeEach(() => __resetCommandsForTests());
+  it('an invisible command is disabled and never runs; a throwing predicate means invisible', async () => {
+    const run = vi.fn();
+    let shown = false;
+    registerCommand({ id: 'v', title: 'V', category: 'C', run, visible: () => shown });
+    expect(isCommandVisible(getCommand('v')!)).toBe(false);
+    expect(isCommandEnabled(getCommand('v')!)).toBe(false);
+    expect(await runCommand('v')).toBe(false);
+    shown = true;
+    expect(await runCommand('v')).toBe(true);
+    registerCommand({
+      id: 'w',
+      title: 'W',
+      category: 'C',
+      run,
+      visible: () => {
+        throw new Error('x');
+      },
+    });
+    expect(isCommandVisible(getCommand('w')!)).toBe(false);
   });
 });

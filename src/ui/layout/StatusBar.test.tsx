@@ -372,3 +372,62 @@ describe('StatusBar — Start agent (M5)', () => {
     expect(screen.getByTestId('status-start-agent')).toBeInTheDocument();
   });
 });
+
+describe('StatusBar — push and the cloud (M7, spec §13.6, §13.8)', () => {
+  // dynamic imports keep the module graph of the older tests unchanged
+  const mods = async () => ({
+    git: await import('../git/state'),
+    session: await import('../cloud/session'),
+    registry: await import('../commands/registry'),
+    fx: await import('../test/fixtures'),
+  });
+  afterEach(async () => {
+    const { git, session, registry } = await mods();
+    git.resetGitForTests();
+    session.resetCloudSessionForTests();
+    registry.__resetCommandsForTests();
+  });
+
+  it('↑N shows saved commits not pushed yet; a click pushes', async () => {
+    const { git, registry, fx } = await mods();
+    const push = vi.fn();
+    registry.registerCommand({ id: 'git.push', title: 'Push', category: 'Git', run: push });
+    git.useGit.setState({ info: fx.makeGitRemoteInfo({ ahead: 3 }) });
+    renderBar();
+    const item = screen.getByTestId('status-git');
+    expect(item).toHaveTextContent('↑3');
+    expect(item).toHaveAccessibleName('3 saved commits are not pushed to origin/main yet — click to push');
+    await userEvent.setup().click(item);
+    expect(push).toHaveBeenCalled();
+  });
+
+  it('nothing to push: no item; a running push shows itself', async () => {
+    const { git, fx } = await mods();
+    git.useGit.setState({ info: fx.makeGitRemoteInfo({ ahead: 0 }) });
+    renderBar();
+    expect(screen.queryByTestId('status-git')).toBeNull();
+    act(() => git.useGit.setState({ running: fx.makeGitOperation({ kind: 'pull' }) }));
+    expect(screen.getByTestId('status-git')).toHaveTextContent('Pulling…');
+  });
+
+  it('a session that ended replaces "Reconnecting…" and brings its dialog back', async () => {
+    const { session } = await mods();
+    useStore.setState({ wsConnected: false });
+    renderBar();
+    expect(within(bar()).getByText('Reconnecting…')).toBeInTheDocument();
+    act(() => session.reportSessionEnd('signed-out'));
+    act(() => session.setSessionDialogHidden(true));
+    expect(within(bar()).queryByText('Reconnecting…')).toBeNull();
+    const item = screen.getByTestId('status-session');
+    expect(item).toHaveTextContent('Signed out');
+    await userEvent.setup().click(item);
+    expect(session.useCloudSession.getState().dialogHidden).toBe(false);
+  });
+
+  it('hosted wording for a lost connection', async () => {
+    const { fx } = await mods();
+    useStore.setState({ ready: false, loadError: 'cannot reach the halugraph server: Failed to fetch', server: makeServerState({ project: makeProject({ hosted: fx.makeHosted() }) }) });
+    renderBar();
+    expect(within(bar()).getByText('Cannot reach your workspace')).toBeInTheDocument();
+  });
+});

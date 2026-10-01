@@ -1,0 +1,20 @@
+# halugraph workspaces at host shutdown (spec §13.4, §13.9): ordered after docker and wsd, so it is stopped BEFORE
+# them — every workspace stops (SIGTERM, 10 s, SIGKILL) and its image is unmounted before wsd and dockerd go.
+# Starting it does nothing (workspaces start on demand, from the gateway).
+[Unit]
+Description=halugraph workspaces (stopped at shutdown before wsd and Docker)
+Documentation=file:///opt/halugraph/current/deploy/ornio/README.md
+After=docker.service halugraph-wsd.service
+Wants=halugraph-wsd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=halugraph
+Group=halugraph
+ExecStart=/bin/true
+ExecStop=/usr/bin/node /opt/halugraph/current/bin/halugraph-cloud.js workspaces stop-all --timeout 30 --config /etc/halugraph/cloud.yaml
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

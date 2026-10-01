@@ -2,7 +2,8 @@
  * History panel (spec §7.5): the project's git log (every Save is a commit). Refreshes on mount,
  * after every save (`saved` event), when the server's HEAD moves to a commit it does not list, and on
  * demand. Commits are grouped by day (a heading + a list per day) on a timeline: subject (full message
- * on hover), short sha (click = copy the full id), author, relative time.
+ * on hover), short sha (click = copy the full id), author, relative time. *(M7, spec §13.8)* The commit of the
+ * last push carries a PUSHED mark (`GitRemoteInfo.lastPush`, `git/state.ts`).
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Box, CircularProgress, IconButton, Tooltip, Typography } from '@mui/material';
@@ -19,6 +20,8 @@ import { notify } from '../state/ui';
 import { monoFont } from '../theme';
 import { copyToClipboard } from './explorer/clipboard';
 import { authorHue, commitKind, dayLabel, groupByDay, initials, splitMessage } from './history/format';
+import { useGit } from '../git/state';
+import { pushTarget } from '../git/model';
 
 /** Relative times are re-rendered this often. */
 const TICK_MS = 30_000;
@@ -32,7 +35,13 @@ function isHead(c: CommitInfo, head: string | null): boolean {
   return !!head && (c.sha === head || c.short === head || c.sha.startsWith(head));
 }
 
-function CommitRow({ commit, head, now, last }: { commit: CommitInfo; head: boolean; now: number; last: boolean }) {
+/** *(M7)* The PUSHED mark's accessible name: where and when. */
+function pushedLabel(where: string, at: string, now: number): string {
+  const t = Date.parse(at);
+  return `Last pushed to ${where}${Number.isNaN(t) ? '' : `, ${timeAgo(at, now)}`}`;
+}
+
+function CommitRow({ commit, head, now, last, pushed }: { commit: CommitInfo; head: boolean; now: number; last: boolean; pushed: string | null }) {
   const [subject, body] = splitMessage(commit.message);
   const Icon = KIND_ICON[commitKind(commit.message)];
   const date = Date.parse(commit.date);
@@ -109,6 +118,18 @@ function CommitRow({ commit, head, now, last }: { commit: CommitInfo; head: bool
               HEAD
             </Box>
           )}
+          {pushed && (
+            <Tooltip title={pushed}>
+              <Box
+                component="span"
+                data-testid="history-pushed"
+                aria-label={pushed}
+                sx={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.05em', color: 'success.main', flexShrink: 0 }}
+              >
+                PUSHED
+              </Box>
+            </Tooltip>
+          )}
           <Box
             component="span"
             aria-hidden
@@ -181,6 +202,8 @@ export function HistoryPanel() {
   }, []);
 
   const days = useMemo(() => groupByDay(history), [history]);
+  const gitInfo = useGit((s) => s.info);
+  const lastPush = gitInfo?.lastPush;
   const baseId = useId();
 
   return (
@@ -252,7 +275,14 @@ export function HistoryPanel() {
                 </Typography>
                 <Box role="list" aria-labelledby={headingId}>
                   {day.commits.map((c, i) => (
-                    <CommitRow key={c.sha} commit={c} head={isHead(c, head)} now={now} last={i === day.commits.length - 1} />
+                    <CommitRow
+                      key={c.sha}
+                      commit={c}
+                      head={isHead(c, head)}
+                      now={now}
+                      last={i === day.commits.length - 1}
+                      pushed={lastPush && lastPush.to === c.sha ? pushedLabel(gitInfo?.github ? `${pushTarget(gitInfo) ?? 'GitHub'} (${lastPush.branch})` : `${lastPush.remote}/${lastPush.branch}`, lastPush.at, now) : null}
+                    />
                   ))}
                 </Box>
               </Box>

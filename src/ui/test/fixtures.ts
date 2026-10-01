@@ -2,7 +2,8 @@
  * Test fixtures for UI tests: data factories, a fake API client (every method a vi.fn) and a fake
  * WebSocket connection that tests can drive.
  */
-import type { AllResponse, WsMessage } from '../../shared/api';
+import type { AllResponse, GitOperation, GitRemoteInfo, WsMessage } from '../../shared/api';
+import type { CloudMeResponse } from '../../shared/cloudApi';
 import type {
   CompileRecord,
   DialogEntry,
@@ -13,6 +14,7 @@ import type {
   ServerState,
   StatusEntry,
   HlgFile,
+  HostedInfo,
 } from '../../shared/types';
 import { createApiClient, type ApiClient } from '../api/client';
 import type { WsConnection, WsMessageOf, WsType } from '../api/ws';
@@ -32,6 +34,62 @@ export function makeProject(patch: Partial<ProjectInfo> = {}): ProjectInfo {
     previewBaseUrl: 'http://127.0.0.1:4747/preview/',
     socket: null,
     pid: 123,
+    ...patch,
+  };
+}
+
+/** *(M7)* `ProjectInfo.hosted` of a project behind the cloud gateway (spec §13.1). */
+export function makeHosted(patch: Partial<HostedInfo> = {}): HostedInfo {
+  return {
+    publicUrl: 'https://halugraph.com/skmp/my-synth/',
+    basePath: '/skmp/my-synth',
+    storageScope: '1234567.p1',
+    login: 'skmp',
+    project: 'my-synth',
+    dashboardUrl: 'https://halugraph.com/skmp/',
+    signInUrl: 'https://halugraph.com/_/auth/login?return=%2Fskmp%2Fmy-synth%2F',
+    version: '0.7.0',
+    ...patch,
+  };
+}
+
+/** *(M7)* `GET /api/git/remote` of a local project with an `origin` remote, 2 commits ahead (spec §13.8). */
+export function makeGitRemoteInfo(patch: Partial<GitRemoteInfo> = {}): GitRemoteInfo {
+  return {
+    branch: 'main',
+    head: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+    repoRoot: '/tmp/my project',
+    nested: false,
+    remote: 'origin',
+    url: 'git@github.com:you/my-project.git',
+    upstream: 'origin/main',
+    ahead: 2,
+    behind: 0,
+    uncommitted: 0,
+    ...patch,
+  };
+}
+
+/** *(M7)* A git operation (running unless patched). */
+export function makeGitOperation(patch: Partial<GitOperation> = {}): GitOperation {
+  return { id: 'op1', kind: 'push', state: 'running', startedAt: T0, ...patch };
+}
+
+/** *(M7)* `GET /_/api/me` of a user with a running, current workspace and 10 % of the disk used. */
+export function makeCloudMe(patch: Partial<CloudMeResponse> = {}): CloudMeResponse {
+  return {
+    user: {
+      id: 1234567,
+      login: 'skmp',
+      role: 'user',
+      limits: { quotaBytes: 50 * 2 ** 30, cpus: 4, memoryBytes: 6 * 2 ** 30, pids: 2048, maxProjects: 20, maxRunningProjects: 4, maxAttachmentBytes: 50 * 2 ** 20 },
+    },
+    workspace: { status: 'running', since: T0, version: '0.7.0' },
+    usage: { usedBytes: 5 * 2 ** 30, quotaBytes: 50 * 2 ** 30, ratio: 0.1, level: 'ok', measuredAt: T0 },
+    projects: [],
+    githubAuthorized: true,
+    githubInstallUrl: 'https://github.com/apps/halugraph/installations/new',
+    notices: [],
     ...patch,
   };
 }

@@ -33,6 +33,7 @@ import type {
 } from '../../shared/types';
 import { api as defaultApi, ApiRequestError, type ApiClient } from '../api/client';
 import { connectWs as defaultConnectWs, type WsConnection } from '../api/ws';
+import { endSessionFromCloseCode, onSessionEnded } from '../cloud/session';
 import { deepEqual } from './equal';
 import { emitUiEvent } from './events';
 import { caseCollision } from './names';
@@ -190,7 +191,8 @@ export interface Store {
 
 export interface StoreDeps {
   api: ApiClient;
-  connectWs: (opts: { onReconnect?: () => void }) => WsConnection | null;
+  /** *(M7)* `onGatewayClose`: the cloud gateway closed the socket for good (4401 / 4403 / 4503). */
+  connectWs: (opts: { onReconnect?: () => void; onGatewayClose?: (code: number) => void }) => WsConnection | null;
   notify: (message: string, level?: 'info' | 'success' | 'warning' | 'error', opts?: NotifyOptions) => string;
   validate: (ctx: ProjectContext) => Diagnostic[];
   now: () => number;
@@ -317,6 +319,8 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
 
   let ws: WsConnection | null = null;
   let wsUnsubs: Array<() => void> = [];
+  /** *(M7)* Stop listening for the end of the cloud session (set while a socket is open). */
+  let offSessionEnd: (() => void) | null = null;
   let initPromise: Promise<void> | null = null;
   let validationTimer: ReturnType<typeof setTimeout> | null = null;
   let saveChain: Promise<unknown> = Promise.resolve();
@@ -633,7 +637,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
     const connect = () => {
       if (ws) return;
       try {
-        ws = deps.connectWs({ onReconnect: () => void resync() });
+        ws = deps.connectWs({ onReconnect: () => void resync(), onGatewayClose: (code) => void endSessionFromCloseCode(code) });
       } catch (e) {
         // No WebSocket (very old browser / blocked): the UI works, just without live updates.
         console.warn('halugraph: live updates unavailable', e);
@@ -642,6 +646,12 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       if (!ws) return;
       wsUnsubs = [ws.onMessage(onWsMessage), ws.onStatus((connected) => set({ wsConnected: connected }))];
       set({ wsConnected: ws.connected });
+      // *(M7)* signed out / access removed / workspace stopped (a 401 anywhere, a close code on any socket):
+      // the reconnect loop stops for good — SessionDialog says why
+      const mine = ws;
+      offSessionEnd = onSessionEnded(() => {
+        if (ws === mine) mine.close();
+      });
     };
 
     const load = async () => {
@@ -711,6 +721,8 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       dispose() {
         for (const u of wsUnsubs) u();
         wsUnsubs = [];
+        offSessionEnd?.();
+        offSessionEnd = null;
         ws?.close();
         ws = null;
         if (validationTimer) clearTimeout(validationTimer);

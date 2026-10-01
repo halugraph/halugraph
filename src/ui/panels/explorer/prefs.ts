@@ -1,8 +1,10 @@
 /**
  * Explorer view state remembered per browser (localStorage `halugraph.explorer.v1`): which folders
  * are expanded in each tree and which sections are collapsed. Reading tolerates garbage; storage
- * errors (private mode, quota) are ignored.
+ * errors (private mode, quota) are ignored. *(M7)* Per project in the cloud (`scopedKey`, spec §13.6).
  */
+import { scopedKey } from '../../state/storageScope';
+
 export type SectionKind = 'graph' | 'node';
 
 export interface ExplorerPrefs {
@@ -33,7 +35,7 @@ export function loadExplorerPrefs(): ExplorerPrefs {
   const out = defaultExplorerPrefs();
   let raw: string | null = null;
   try {
-    raw = localStorage.getItem(EXPLORER_PREFS_KEY);
+    raw = localStorage.getItem(scopedKey(EXPLORER_PREFS_KEY));
   } catch {
     return out;
   }
@@ -55,7 +57,7 @@ export function loadExplorerPrefs(): ExplorerPrefs {
 /** Persist the prefs (best effort). */
 export function saveExplorerPrefs(prefs: ExplorerPrefs): void {
   try {
-    localStorage.setItem(EXPLORER_PREFS_KEY, JSON.stringify(prefs));
+    localStorage.setItem(scopedKey(EXPLORER_PREFS_KEY), JSON.stringify(prefs));
   } catch {
     // storage unavailable: the view just isn't remembered
   }

@@ -1,0 +1,14 @@
+# halugraph-ws.slice (spec §13.4): every workspace container and job container (docker --cgroup-parent
+# halugraph-ws.slice) lives here, so the host's other services keep about 7 GB and 2 cores whatever the
+# workspaces do. Values for ornio (12 cores, 29 GB shared with the GPU).
+[Unit]
+Description=halugraph workspaces and jobs
+Documentation=file:///opt/halugraph/current/deploy/ornio/README.md
+Before=slices.target
+
+[Slice]
+MemoryMax=22G
+MemoryHigh=20G
+CPUQuota=1000%
+TasksMax=16384
+IOWeight=50

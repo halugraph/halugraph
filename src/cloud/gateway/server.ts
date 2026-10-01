@@ -1,0 +1,935 @@
+/**
+ * The cloud gateway (spec §13.1–§13.3, §13.6, §13.7, §13.9): the unprivileged, internet-facing process. It never runs
+ * user code; it reaches a workspace only over TCP to the address wsd returned, with the per-start workspace key.
+ *
+ * `startGateway` listens first (systemd socket fd 3, a unix socket or TCP; request headers ≤ 64 KiB), resolves a
+ * development `public_url` / `preview_port` of port 0, builds the missing `GatewayDeps` from their factories, copies the
+ * UI build (uiStatic.ts) and only then accepts requests (503 before). Every request goes through one pipeline:
+ *
+ *   1. Host: the public host; `www.` + it → 301; `<16 × [a-z2-7]>.<preview_domain>` → previewHost.ts; else 421 with
+ *      `Connection: close`.
+ *   2. `parseCloudPath` (400 / 404 / 301) and the request checks of §13.3 (`checkPublicRequest`: OPTIONS 405,
+ *      Service-Worker 403, exact Origin and JSON for mutating methods except `PUT …/api/assets`, Fetch Metadata);
+ *      Origin / Fetch Metadata refusals are audited at most once a minute per session (or IP).
+ *   3. The session (identity's cookie + `deps.sessions`), its user and the ACL decision — every request.
+ *   4. Owner-only access to `/<login>/…`, decided before any workspace is contacted: another user (admins included)
+ *      gets the same 404 page for every path; signed out: pages 302 to `/_/auth/login?return=`, API 401 JSON,
+ *      upgrades 401.
+ *   5. Routes: gateway-owned paths under `/_` (health, `/_/ui/<version>/…`, `/_/dash/…`, `/_/admin/`, the route
+ *      modules), the dashboard at `/<login>/`, and the project scope `/<login>/<slug>/…`: the modules' project routes
+ *      (`api/git/…`), the UI page (§13.6 steps 1–3), `preview…` → 302 to the preview host, `api/shutdown` and `mcp`
+ *      → 404, and the proxy (proxy.ts; WebSockets ws.ts) for `api/…`, `ws`, `ws/terminal/<id>`.
+ *   6. The 507 gate (the user's volume `full`, or the host low on disk) for `PUT …/api/assets` and `POST …/api/compile`
+ *      (the services gate their own routes); upload size on Content-Length; Sec-Fetch-Dest refusals.
+ *   7. User activity (§13.4): a proxied request other than GET / HEAD, a client data frame on a terminal socket, a
+ *      load of the project page; `noteWebSocket` counts proxied sockets.
+ *
+ * WebSockets are closed with 4401 when their session ends (logout, expiry, admin), 4403 when it is revoked, 4503 when
+ * the workspace stops (`onStatus` of the default manager, else the upstream's close); every socket re-checks its session
+ * every 60 s. `close()` takes ≤ 3 s and never stops a workspace.
+ */
+import { randomBytes } from 'node:crypto';
+import fsp from 'node:fs/promises';
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import type { Socket } from 'node:net';
+import path from 'node:path';
+import type { Duplex } from 'node:stream';
+import { WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING } from '../../shared/api';
+import { WORKSPACE_KEY_HEADER } from '../../shared/cloudApi';
+import { normalizeLogin, parseCloudPath, previewHostId, type CloudPath } from '../../shared/cloudNames';
+import { readCookie, sessionCookieName } from '../auth/cookies';
+import { CloudConfigError, cloudConfigProblem, DEFAULT_CONFIG_PATH, loadCloudConfig, loadGatewaySecrets, resolveListenPort } from '../config';
+import {
+  WorkspaceUnavailable,
+  type Clock,
+  type CloudConfig,
+  type GatewayDeps,
+  type GatewayModule,
+  type GatewayRoute,
+  type GatewaySecrets,
+  type ProjectRecord,
+  type SessionRecord,
+  type UserProfile,
+} from '../contracts';
+import { appRoot } from '../entry';
+import { clientIp as clientIpFn } from './clientIp';
+import { inlineScriptHashes, pageCsp, uiPageHeaders } from './csp';
+import { accessRemovedPage, errorPage, landingPage, notFoundPage, sendPage, workspaceUnavailablePage, type Page } from './pages';
+import { checkPublicRequest, classifyProjectPath, forwardRequestHeaders, isMutating, proxiedResponse, proxyPathProblem, refusedFetchDest, routeSegments, type ProjectPathKind } from './policy';
+import { handlePreviewRequest } from './previewHost';
+import { bodyLimitProblem, proxyHttp, UpstreamPool, type ProxyLimits } from './proxy';
+import { HttpError, MAX_JSON_BODY_BYTES, readJsonBody, sendError, sendHttpError, sendJson } from './respond';
+import { RouteTable } from './router';
+import { createStaticFiles, installUiBuilds, rewriteRelativeUrls, type StaticFiles, type UiBuilds } from './uiStatic';
+import { proxyWebSocket, rejectUpgrade, type ProxiedSocket, type WsLimits } from './ws';
+import type { WorkspaceManagerExt } from './workspaces';
+
+/** Request headers the gateway accepts (cookies tossed by a same-site preview cannot lock a user out, §13.3). */
+export const MAX_REQUEST_HEADER_BYTES = 64 * 1024;
+/** Open proxied WebSockets per session (spec §13.3). */
+export const MAX_WEBSOCKETS_PER_SESSION = 32;
+/** A project server's terminal token as the gateway accepts it (spec §13.6). */
+export const TERMINAL_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const MB = 1024 * 1024;
+const GIB = 1024 * 1024 * 1024;
+
+const systemClock: Clock = { now: () => Date.now() };
+
+export interface GatewayLimits {
+  proxy?: Partial<ProxyLimits>;
+  ws?: Partial<WsLimits>;
+  maxWebSocketsPerSession?: number;
+  maxUpstreamSockets?: number;
+  /** `close()`: how long open requests get before their connections are cut (default 2 s; the whole close ≤ 3 s). */
+  shutdownGraceMs?: number;
+}
+
+export interface StartGatewayOptions {
+  config: CloudConfig;
+  secrets: GatewaySecrets;
+  clock?: Clock;
+  /** Injected dependencies; the missing ones are built from their factories. */
+  deps?: Partial<GatewayDeps>;
+  /** Route modules (default: auth, the dashboard API, git, admin). */
+  modules?: GatewayModule[];
+  /** The project UI build (default `<app>/dist/ui`; null: none — project pages answer 503). */
+  uiDir?: string | null;
+  /** The dashboard build (default `<app>/dist/dashboard`; null: none). */
+  dashboardDir?: string | null;
+  log?: (line: string) => void;
+  limits?: GatewayLimits;
+}
+
+export interface GatewayHandle {
+  /** The public URL (development: with the real port). */
+  url: string;
+  /** The TCP port (0 for a unix or systemd socket). */
+  port: number;
+  config: CloudConfig;
+  deps: GatewayDeps;
+  /** Close a user's proxied WebSockets with `code` → how many. */
+  closeWebSockets(userId: number, code: number): number;
+  /** Open proxied WebSockets (of one user, or all). */
+  webSocketCount(userId?: number): number;
+  close(): Promise<void>;
+}
+
+async function defaultModules(): Promise<GatewayModule[]> {
+  const [{ authRoutes }, { apiRoutes }, { gitRoutes }, { adminRoutes }] = await Promise.all([
+    import('../auth/routes'),
+    import('./apiRoutes'),
+    import('./gitRoutes'),
+    import('./adminRoutes'),
+  ]);
+  return [authRoutes, apiRoutes, gitRoutes, adminRoutes];
+}
+
+interface BuiltDeps {
+  deps: GatewayDeps;
+  /** Closed by the gateway (it created them). */
+  closers: (() => unknown)[];
+  aclInjected: boolean;
+}
+
+async function buildDeps(config: CloudConfig, secrets: GatewaySecrets, clock: Clock, log: (line: string) => void, given: Partial<GatewayDeps>): Promise<BuiltDeps> {
+  const closers: (() => unknown)[] = [];
+  const acl =
+    given.acl ??
+    (await (async () => {
+      const { createAclSource } = await import('../auth/acl');
+      const a = createAclSource({ path: config.aclPath, config, clock, log });
+      await a.reload();
+      closers.push(() => a.close());
+      return a;
+    })());
+  const users = given.users ?? (await import('../auth/users')).createUserStore({ dataDir: config.dataDir, clock });
+  const sessions = given.sessions ?? (await import('../auth/sessions')).createSessionStore({ dataDir: config.dataDir, clock, config, log });
+  const tokens = given.tokens ?? (await import('../auth/tokens')).createTokenVault(clock);
+  const github = given.github ?? (await import('../auth/github')).createGithubUserApi({ config, secrets });
+  const audit = given.audit ?? (await import('../auth/audit')).createAuditLog({ dataDir: config.dataDir, key: secrets.sessionKey, clock, log });
+  const rate = given.rate ?? (await import('../auth/rateLimit')).createRateLimiter(clock);
+  const wsd =
+    given.wsd ??
+    (await (async () => {
+      const w =
+        config.backend === 'process'
+          ? (await import('../wsd/local')).createLocalWsd({ config, clock, log })
+          : (await import('../wsd/client')).createWsdClient(config.docker.wsdSocket);
+      closers.push(() => w.close());
+      return w;
+    })());
+  const operations = given.operations ?? (await import('./operations')).createOperationStore(clock);
+  const workspaces =
+    given.workspaces ??
+    (await (async () => {
+      const m = (await import('./workspaces')).createWorkspaceManager({ config, clock, wsd, users, audit, log, acl, operations });
+      closers.push(() => m.close());
+      return m;
+    })());
+  return {
+    deps: { config, secrets, clock, acl, users, sessions, tokens, github, audit, rate, wsd, workspaces, operations, log },
+    closers,
+    aclInjected: given.acl !== undefined,
+  };
+}
+
+/** Listen on the configured socket. */
+async function listen(server: http.Server, config: CloudConfig): Promise<void> {
+  const l = config.listen;
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    const done = () => {
+      server.removeListener('error', reject);
+      resolve();
+    };
+    if (l.kind === 'systemd') {
+      const fds = Number(process.env.LISTEN_FDS ?? '0');
+      if (process.env.LISTEN_PID !== String(process.pid) || !(fds >= 1)) {
+        reject(new CloudConfigError('listen: systemd, but no socket was passed (LISTEN_PID / LISTEN_FDS); start halugraph-gateway.socket'));
+        return;
+      }
+      delete process.env.LISTEN_FDS;
+      delete process.env.LISTEN_PID;
+      delete process.env.LISTEN_FDNAMES;
+      server.listen({ fd: 3 }, done);
+    } else if (l.kind === 'unix') {
+      void (async () => {
+        try {
+          const st = await fsp.lstat(l.path);
+          // only ever remove a stale socket, never another kind of file
+          if (st.isSocket()) await fsp.unlink(l.path);
+        } catch {
+          // nothing there
+        }
+        server.listen(l.path, done);
+      })();
+    } else {
+      server.listen(l.port, l.host, done);
+    }
+  });
+}
+
+interface Who {
+  cookie: string;
+  session: SessionRecord;
+  user: UserProfile;
+  allowed: boolean;
+  role: 'admin' | 'user' | null;
+}
+
+interface WsEntry {
+  userId: number;
+  sessionId: string;
+  handle: ProxiedSocket;
+}
+
+/** Start the gateway (see the module header). */
+export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandle> {
+  const configProblem = cloudConfigProblem(o.config);
+  if (configProblem) throw new CloudConfigError(configProblem);
+  const clock = o.clock ?? o.deps?.clock ?? systemClock;
+  const log = o.log ?? o.deps?.log ?? ((line: string) => console.log(line));
+  const limits = o.limits ?? {};
+  const maxWsPerSession = limits.maxWebSocketsPerSession ?? MAX_WEBSOCKETS_PER_SESSION;
+  let closing = false;
+  const sockets = new Set<Duplex>();
+  let handler: (req: IncomingMessage, res: ServerResponse) => void = (_req, res) => sendError(res, 503, 'halugraph is starting', undefined, undefined, { 'retry-after': '2' });
+  let upgradeHandler: (req: IncomingMessage, socket: Duplex, head: Buffer) => void = (_req, socket) => rejectUpgrade(socket, 503, { error: 'halugraph is starting' });
+
+  const server = http.createServer({ maxHeaderSize: MAX_REQUEST_HEADER_BYTES, requestTimeout: 15 * 60_000, headersTimeout: 60_000, keepAliveTimeout: 65_000 }, (req, res) => handler(req, res));
+  server.on('upgrade', (req, socket, head) => upgradeHandler(req, socket, head));
+  server.on('connection', (s: Socket) => {
+    sockets.add(s);
+    s.on('close', () => sockets.delete(s));
+  });
+
+  await listen(server, o.config);
+  const addr = server.address();
+  const listenerIsUnix = typeof addr === 'string' || addr === null;
+  const port = addr !== null && typeof addr === 'object' ? addr.port : 0;
+  const config = port ? resolveListenPort(o.config, port) : o.config;
+  const publicUrl = config.publicUrl;
+  const publicHost = new URL(publicUrl).host.toLowerCase();
+  const pageCtx = { publicUrl };
+
+  // a failure from here on closes the listener and whatever was created (no timer may keep the process alive)
+  const undo: (() => unknown)[] = [
+    () => {
+      server.close();
+      for (const s of sockets) s.destroy();
+    },
+  ];
+  const failStart = async (e: unknown): Promise<never> => {
+    for (const u of undo.reverse()) await Promise.resolve().then(u).catch(() => {});
+    throw e;
+  };
+  const built = await buildDeps(config, o.secrets, clock, log, { ...o.deps, config, clock, log }).catch(failStart);
+  undo.push(...built.closers);
+  const deps = built.deps;
+  const wx = deps.workspaces as Partial<WorkspaceManagerExt>;
+
+  // the UI and dashboard builds
+  const uiDir = o.uiDir === undefined ? path.join(appRoot(), 'dist', 'ui') : o.uiDir;
+  let ui: UiBuilds | null = null;
+  if (uiDir !== null) {
+    try {
+      ui = await installUiBuilds({ uiDir, dataDir: config.dataDir, version: config.version, clock, log });
+    } catch (e) {
+      if (o.uiDir !== undefined) await failStart(e);
+      log(`gateway: no UI build (${(e as Error).message}); project pages answer 503`);
+    }
+  }
+  const dashDir = o.dashboardDir === undefined ? path.join(appRoot(), 'dist', 'dashboard') : o.dashboardDir;
+  const dashFiles: StaticFiles | null = dashDir === null ? null : createStaticFiles(dashDir);
+  let dashTemplate: Promise<{ html: string; hashes: string[] } | null> | null = null;
+  const dashboardPage = () => {
+    if (dashDir === null) return Promise.resolve(null);
+    if (!dashTemplate) {
+      dashTemplate = fsp
+        .readFile(path.join(dashDir, 'index.html'), 'utf8')
+        .then((raw) => {
+          const html = rewriteRelativeUrls(raw, '/_/dash/');
+          return { html, hashes: inlineScriptHashes(html) };
+        })
+        .catch(() => {
+          dashTemplate = null;
+          return null;
+        });
+    }
+    return dashTemplate;
+  };
+
+  const modules = o.modules ?? (await defaultModules().catch(failStart));
+  let routes: RouteTable;
+  try {
+    routes = new RouteTable(modules.flatMap((m) => m(deps)));
+  } catch (e) {
+    return failStart(e);
+  }
+  const pool = new UpstreamPool({ maxSockets: limits.maxUpstreamSockets });
+
+  // ------------------------------------------------------------------ WebSocket registry and close hooks
+  const wsByUser = new Map<number, Set<WsEntry>>();
+  const wsCountBySession = new Map<string, number>();
+  const closeWhere = (pred: (e: WsEntry) => boolean, code: number) => {
+    let n = 0;
+    for (const set of wsByUser.values())
+      for (const e of set)
+        if (pred(e) && !e.handle.closed) {
+          e.handle.close(code, '');
+          n++;
+        }
+    return n;
+  };
+  const unsubscribers: (() => void)[] = [];
+  unsubscribers.push(
+    deps.sessions.onEnded((record, reason) => {
+      closeWhere((e) => e.sessionId === record.publicId, reason === 'revoked' ? WS_CLOSE_ACCESS_REMOVED : WS_CLOSE_SIGNED_OUT);
+    }),
+  );
+  if (typeof wx.onStatus === 'function') {
+    unsubscribers.push(
+      wx.onStatus((userId, w) => {
+        if (w.status === 'stopping' || w.status === 'stopped' || w.status === 'failed') {
+          closeWhere((e) => e.userId === userId, WS_CLOSE_WORKSPACE_STOPPING);
+          pool.drop(userId);
+        }
+      }),
+    );
+  }
+  let stopRevocation: (() => void) | null = null;
+  if (!built.aclInjected) {
+    const { startRevocation } = await import('../auth/revoke').catch(failStart);
+    stopRevocation = startRevocation(deps);
+  }
+  try {
+    await deps.workspaces.reconcile();
+  } catch (e) {
+    log(`gateway: re-attaching to running workspaces failed: ${(e as Error).message}`);
+  }
+
+  // ------------------------------------------------------------------ helpers
+  const noteActivity = (userId: number) => deps.workspaces.noteUserActivity(userId);
+  const auditedAt = new Map<string, number>();
+  const auditRefusal = (who: Who | null, ip: string, requestId: string, target: string, reason: string) => {
+    const key = who ? `s:${who.session.publicId}` : `ip:${ip}`;
+    const now = clock.now();
+    if ((auditedAt.get(key) ?? -Infinity) > now - 60_000) return;
+    auditedAt.set(key, now);
+    if (auditedAt.size > 10_000) auditedAt.clear();
+    deps.audit
+      .write({ event: 'request-refused', actor: who ? { id: who.user.id, login: who.user.login } : null, ip, requestId, target, result: 'refused', reason })
+      .catch((e: Error) => log(`gateway: audit failed: ${e.message}`));
+  };
+
+  const resolveWho = async (req: IncomingMessage): Promise<Who | null> => {
+    const cookie = readCookie(req, sessionCookieName(config));
+    if (!cookie) return null;
+    const session = await deps.sessions.get(cookie);
+    if (!session) return null;
+    const user = await deps.users.get(session.userId);
+    if (!user) return null;
+    const d = deps.acl.decide({ id: user.id, login: user.login });
+    return { cookie, session, user, allowed: d.allowed, role: d.allowed ? d.role : null };
+  };
+
+  const signInLocation = (rawUrl: string) => `/_/auth/login?return=${encodeURIComponent(rawUrl)}`;
+  const redirect = (res: ServerResponse, status: 301 | 302, location: string) => {
+    res.writeHead(status, { location, 'cache-control': 'no-store', 'content-length': '0', 'x-content-type-options': 'nosniff' });
+    res.end();
+  };
+  const isHead = (req: IncomingMessage) => req.method === 'HEAD';
+  const notFound = (req: IncomingMessage, res: ServerResponse, ip: string, who: Who | null, json: boolean) => {
+    if (!who) {
+      const r = deps.rate.take('not-found', ip);
+      if (!r.ok) {
+        if (json) sendError(res, 429, 'too many requests', undefined, 'cloud-rate-limited', { 'retry-after': String(r.retryAfterSec) });
+        else sendPage(res, errorPage(pageCtx, 429, 'Too many requests', 'Slow down a little.', { 'retry-after': String(r.retryAfterSec) }), isHead(req));
+        return;
+      }
+    }
+    if (json) sendError(res, 404, 'not found');
+    else sendPage(res, notFoundPage(pageCtx), isHead(req));
+  };
+  const answer = (req: IncomingMessage, res: ServerResponse, json: boolean, status: number, title: string, message: string, headers: Record<string, string> = {}) => {
+    if (json) sendError(res, status, message, undefined, undefined, headers);
+    else sendPage(res, errorPage(pageCtx, status, title, message, headers), isHead(req));
+  };
+  const signedOut = (req: IncomingMessage, res: ServerResponse, json: boolean) => {
+    if (!json && (req.method === 'GET' || req.method === 'HEAD')) redirect(res, 302, signInLocation(req.url ?? '/'));
+    else sendError(res, 401, 'signed out', `Sign in again: ${publicUrl}/_/auth/login`);
+  };
+  const unavailableJson = (res: ServerResponse, e: WorkspaceUnavailable) => {
+    const retry = e.retryAfterSec ?? (e.reason === 'starting' ? 2 : e.reason === 'busy' ? 15 : undefined);
+    const headers: Record<string, string> = retry ? { 'retry-after': String(retry) } : {};
+    const status = e.reason === 'full' || e.reason === 'store-full' ? 507 : e.reason === 'too-many-projects' || e.reason === 'running-elsewhere' ? 409 : 503;
+    const message = e.reason === 'starting' ? 'your workspace is starting' : e.message;
+    sendError(res, status, message, undefined, e.reason, headers);
+  };
+  const dashboardUrl = (login: string) => `/${login}/`;
+  const findProject = (user: UserProfile, slug: string): ProjectRecord | null => Object.values(user.projects).find((p) => p.slug === slug) ?? null;
+  const previewOrigin = (previewId: string) => {
+    const u = new URL(publicUrl);
+    return `${u.protocol}//${previewId}.${config.previewDomain}${config.previewPort ? `:${config.previewPort}` : ''}`;
+  };
+
+  /** The 507 gate of §13.5 (null when the request may go on). */
+  const fullProblem = (userId: number): { error: string; hint?: string } | null => {
+    const usage = deps.workspaces.usage(userId);
+    if (usage && usage.level === 'full') {
+      const gb = (b: number) => Math.round((b / GIB) * 10) / 10;
+      return {
+        error: `your workspace is full (${gb(usage.usedBytes)} of ${gb(usage.quotaBytes)} GB)`,
+        hint: 'Delete old compiles (Compiles panel) or projects (dashboard), or empty the trash.',
+      };
+    }
+    if (deps.workspaces.hostLowOnDisk()) return { error: 'halugraph is low on disk space; uploads and compiles are paused', hint: 'The administrator has been told. Saving still works.' };
+    return null;
+  };
+
+  // ------------------------------------------------------------------ route modules
+  const invoke = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    route: GatewayRoute,
+    params: Record<string, string>,
+    ctx: { requestId: string; ip: string; who: Who | null; json: boolean; project?: ProjectRecord },
+  ) => {
+    const { who } = ctx;
+    if (route.auth !== 'none') {
+      if (!who) return signedOut(req, res, ctx.json);
+      if (!who.allowed) return answer(req, res, true, 403, 'Your access was removed', 'your access was removed');
+      if (route.auth === 'admin' && who.role !== 'admin') return notFound(req, res, ctx.ip, who, ctx.json);
+    }
+    if (who && ctx.json) {
+      const r = deps.rate.take('api', who.session.publicId);
+      if (!r.ok) return sendError(res, 429, 'too many requests', undefined, 'cloud-rate-limited', { 'retry-after': String(r.retryAfterSec) });
+    }
+    const mode = route.body ?? (isMutating(req.method) ? 'json' : 'none');
+    let body: unknown;
+    if (mode === 'json' && isMutating(req.method)) body = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+    await route.handle({
+      req,
+      res,
+      url: new URL(req.url ?? '/', publicUrl),
+      requestId: ctx.requestId,
+      clientIp: ctx.ip,
+      session: who?.session ?? null,
+      user: who?.user ?? null,
+      body,
+      params,
+      project: ctx.project,
+    });
+  };
+
+  // ------------------------------------------------------------------ pages
+  const sendUiPage = async (req: IncomingMessage, res: ServerResponse, who: Who, project: ProjectRecord) => {
+    let target;
+    try {
+      target = await deps.workspaces.ensureProject(who.user, project);
+    } catch (e) {
+      if (e instanceof WorkspaceUnavailable) return sendPage(res, workspaceUnavailablePage(pageCtx, e, dashboardUrl(normalizeLogin(who.user.login) ?? who.user.login)), isHead(req));
+      throw e;
+    }
+    if (!TERMINAL_TOKEN_RE.test(target.terminalToken)) {
+      log(`gateway: user ${who.user.id}: the workspace sent an invalid terminal token`);
+      return sendPage(res, errorPage(pageCtx, 502, 'Your workspace sent an invalid answer', 'Reload the page; if this stays, restart your workspace from the dashboard.'), isHead(req));
+    }
+    noteActivity(who.user.id);
+    if (!ui) return sendPage(res, errorPage(pageCtx, 503, 'The halugraph UI is not installed', 'The administrator has to build it (npm run build).'), isHead(req));
+    const page = await ui.page(target.version, { terminalToken: target.terminalToken, storageScope: `${who.user.id}.${project.id}` });
+    const csp = pageCsp({ ...config, scriptPath: `/_/ui/`, scriptHashes: page.scriptHashes });
+    res.writeHead(200, { ...uiPageHeaders(config, csp), 'content-type': 'text/html; charset=utf-8', 'content-length': String(Buffer.byteLength(page.html)) });
+    res.end(isHead(req) ? undefined : page.html);
+  };
+
+  const sendDashboard = async (req: IncomingMessage, res: ServerResponse) => {
+    const t = await dashboardPage();
+    if (!t) return sendPage(res, errorPage(pageCtx, 503, 'The dashboard is not installed', 'The administrator has to build it (npm run build).'), isHead(req));
+    const csp = pageCsp({ ...config, scriptPath: '/_/dash/', scriptHashes: t.hashes });
+    res.writeHead(200, { ...uiPageHeaders(config, csp), 'content-type': 'text/html; charset=utf-8', 'content-length': String(Buffer.byteLength(t.html)) });
+    res.end(isHead(req) ? undefined : t.html);
+  };
+
+  // ------------------------------------------------------------------ the gateway scope (/_/…)
+  const handleGatewayScope = async (req: IncomingMessage, res: ServerResponse, rest: string, ctx: { requestId: string; ip: string; who: Who | null }) => {
+    const method = req.method ?? 'GET';
+    const json = rest === '/api' || rest.startsWith('/api/');
+    if ((rest === '/health' || rest === '/health/') && (method === 'GET' || method === 'HEAD')) return sendJson(res, 200, { ok: true, version: config.version });
+    if (rest.startsWith('/ui/')) {
+      if (ui && (await ui.serve(req, res, rest.slice(3)))) return;
+      return notFound(req, res, ctx.ip, ctx.who, false);
+    }
+    if (rest.startsWith('/dash/')) {
+      if (dashFiles && (await dashFiles.serve(req, res, rest.slice(5)))) return;
+      return notFound(req, res, ctx.ip, ctx.who, false);
+    }
+    if (rest === '/admin' || rest === '/admin/' || rest.startsWith('/admin/')) {
+      const last = rest.split('/').pop() ?? '';
+      if ((method !== 'GET' && method !== 'HEAD') || last.includes('.')) return notFound(req, res, ctx.ip, ctx.who, false);
+      if (!ctx.who) return signedOut(req, res, false);
+      if (!ctx.who.allowed || ctx.who.role !== 'admin') return notFound(req, res, ctx.ip, ctx.who, false);
+      if (rest === '/admin') return redirect(res, 301, '/_/admin/');
+      return sendDashboard(req, res);
+    }
+    const m = routes.match('gateway', method, rest);
+    if (m && 'route' in m) return invoke(req, res, m.route, m.params, { ...ctx, json });
+    if (m && 'allowed' in m) return sendError(res, 405, `${method} is not supported here`, undefined, undefined, { allow: m.allowed.join(', ') });
+    return notFound(req, res, ctx.ip, ctx.who, json);
+  };
+
+  // ------------------------------------------------------------------ the project scope (/<login>/<slug>/…)
+  const handleProject = async (req: IncomingMessage, res: ServerResponse, p: { login: string; slug: string; rest: string; query: string }, ctx: { requestId: string; ip: string; who: Who | null }) => {
+    const method = req.method ?? 'GET';
+    const problem = proxyPathProblem(p.rest);
+    const kind: ProjectPathKind = problem ? 'api' : classifyProjectPath(method, p.rest);
+    const json = kind !== 'page' && kind !== 'not-found' && kind !== 'preview';
+    const { who } = ctx;
+    // access first: nothing below contacts a workspace for anyone but the owner
+    if (!who) return signedOut(req, res, json);
+    if (!who.allowed) return json ? sendError(res, 403, 'your access was removed') : sendPage(res, accessRemovedPage(pageCtx), isHead(req));
+    if (normalizeLogin(who.user.login) !== p.login) return sendPage(res, notFoundPage(pageCtx), isHead(req));
+    const project = findProject(who.user, p.slug);
+    if (!project) return sendPage(res, notFoundPage(pageCtx), isHead(req));
+    if (problem) return sendError(res, 400, problem);
+
+    const m = routes.match('project', method, p.rest);
+    if (m && 'route' in m) return invoke(req, res, m.route, m.params, { ...ctx, json: true, project });
+    if (m && 'allowed' in m) return sendError(res, 405, `${method} is not supported here`, undefined, undefined, { allow: m.allowed.join(', ') });
+    switch (kind) {
+      case 'git':
+      case 'blocked':
+        return sendError(res, 404, 'not found');
+      case 'not-found':
+        return sendPage(res, notFoundPage(pageCtx), isHead(req));
+      case 'preview':
+        return redirect(res, 302, `${previewOrigin(project.previewId)}${p.rest}${p.query}`);
+      case 'page':
+        if (method !== 'GET' && method !== 'HEAD') return sendError(res, 405, `${method} is not supported here`, undefined, undefined, { allow: 'GET, HEAD' });
+        return sendUiPage(req, res, who, project);
+      case 'ws':
+      case 'terminal':
+        return sendError(res, 426, 'this is a WebSocket endpoint', undefined, undefined, { upgrade: 'websocket' });
+      default:
+        break;
+    }
+    // api, asset, asset-upload → the workspace
+    if (refusedFetchDest(req.headers)) return sendError(res, 403, 'this cannot be loaded as a script, style or worker');
+    const limited = deps.rate.take('api', who.session.publicId);
+    if (!limited.ok) return sendError(res, 429, 'too many requests', undefined, 'cloud-rate-limited', { 'retry-after': String(limited.retryAfterSec) });
+    const segs = routeSegments(p.rest);
+    const isCompile = method === 'POST' && segs.length === 2 && segs[0] === 'api' && segs[1] === 'compile';
+    if (kind === 'asset-upload' || isCompile) {
+      const full = fullProblem(who.user.id);
+      if (full) return sendError(res, 507, full.error, full.hint, 'full');
+    }
+    const tooBig = bodyLimitProblem(req, kind === 'asset-upload' ? Math.floor(config.limits.maxAttachmentMb * MB) : MAX_JSON_BODY_BYTES);
+    if (tooBig) return sendError(res, tooBig.status, tooBig.error, tooBig.hint);
+    let target;
+    try {
+      target = await deps.workspaces.ensureProject(who.user, project);
+    } catch (e) {
+      if (e instanceof WorkspaceUnavailable) return unavailableJson(res, e);
+      throw e;
+    }
+    if (isMutating(method)) noteActivity(who.user.id);
+    await proxyHttp({
+      req,
+      res,
+      host: target.host,
+      port: target.port,
+      path: `${target.pathPrefix}${p.rest}${p.query}`,
+      headers: { ...forwardRequestHeaders(req.headers, { upgrade: false }), host: publicHost, [WORKSPACE_KEY_HEADER]: target.key },
+      agent: pool.agentFor(who.user.id),
+      limits: limits.proxy,
+      judge: (up) => proxiedResponse({ status: up.statusCode ?? 502, headers: up.headers, kind: kind === 'asset' ? 'asset' : 'api', method, publicUrl }),
+      fail: (status, error) => sendError(res, status, error),
+      log,
+    });
+  };
+
+  // ------------------------------------------------------------------ the request pipeline
+  type HostKind = { kind: 'public' } | { kind: 'www' } | { kind: 'preview'; id: string } | { kind: 'other' };
+  const hostKind = (raw: string | undefined): HostKind => {
+    const h = (raw ?? '').trim().toLowerCase();
+    if (h === publicHost) return { kind: 'public' };
+    if (h === `www.${publicHost}`) return { kind: 'www' };
+    const id = previewHostId(h, config.previewDomain);
+    if (id) {
+      const colon = h.lastIndexOf(':');
+      const port = colon >= 0 && !h.endsWith(']') ? h.slice(colon + 1) : '';
+      if (port === (config.previewPort ? String(config.previewPort) : '')) return { kind: 'preview', id };
+    }
+    return { kind: 'other' };
+  };
+
+  const factsFor = (parsed: CloudPath, method: string): { isApi: boolean; isPage: boolean; isAssetUpload: boolean } => {
+    switch (parsed.kind) {
+      case 'gateway': {
+        const api = parsed.rest === '/api' || parsed.rest.startsWith('/api/');
+        return { isApi: api, isPage: !api, isAssetUpload: false };
+      }
+      case 'project': {
+        const k = proxyPathProblem(parsed.rest) ? 'api' : classifyProjectPath(method, parsed.rest);
+        const api = k === 'api' || k === 'asset' || k === 'asset-upload' || k === 'git' || k === 'blocked';
+        return { isApi: api, isPage: k === 'page' || k === 'preview' || k === 'not-found', isAssetUpload: k === 'asset-upload' };
+      }
+      default:
+        return { isApi: false, isPage: true, isAssetUpload: false };
+    }
+  };
+
+  const handlePublic = async (req: IncomingMessage, res: ServerResponse, requestId: string, ip: string) => {
+    const raw = req.url ?? '';
+    const method = req.method ?? 'GET';
+    if (!raw.startsWith('/')) return sendError(res, 400, 'bad request');
+    const q = raw.indexOf('?');
+    const rawPath = q < 0 ? raw : raw.slice(0, q);
+    const query = q < 0 ? '' : raw.slice(q);
+    const parsed = parseCloudPath(rawPath);
+    const facts = factsFor(parsed, method);
+    const refusal = checkPublicRequest({ method, headers: req.headers, publicOrigin: publicUrl, upgrade: false, ...facts });
+    if (refusal) {
+      if (refusal.audit) auditRefusal(await resolveWho(req).catch(() => null), ip, requestId, rawPath.slice(0, 200), refusal.audit);
+      return answer(req, res, facts.isApi || isMutating(method), refusal.status, 'Not allowed', refusal.error, refusal.status === 405 ? { allow: 'GET, HEAD, POST, PUT, DELETE' } : {});
+    }
+    if (parsed.kind === 'bad-request') return answer(req, res, facts.isApi, 400, 'Bad request', parsed.reason);
+    if (parsed.kind === 'redirect') return redirect(res, 301, parsed.location + query);
+    const who = await resolveWho(req);
+    const ctx = { requestId, ip, who };
+    switch (parsed.kind) {
+      case 'not-found':
+        return notFound(req, res, ip, who, false);
+      case 'root':
+        if (method !== 'GET' && method !== 'HEAD') return sendError(res, 405, `${method} is not supported here`, undefined, undefined, { allow: 'GET, HEAD' });
+        if (who && who.allowed) return redirect(res, 302, dashboardUrl(normalizeLogin(who.user.login) ?? who.user.login));
+        return sendPage(res, landingPage(pageCtx), isHead(req));
+      case 'gateway':
+        return handleGatewayScope(req, res, parsed.rest, ctx);
+      case 'dashboard':
+        if (method !== 'GET' && method !== 'HEAD') return sendError(res, 405, `${method} is not supported here`, undefined, undefined, { allow: 'GET, HEAD' });
+        if (!who) return signedOut(req, res, false);
+        if (!who.allowed) return sendPage(res, accessRemovedPage(pageCtx), isHead(req));
+        if (normalizeLogin(who.user.login) !== parsed.login) return sendPage(res, notFoundPage(pageCtx), isHead(req));
+        return sendDashboard(req, res);
+      case 'project':
+        return handleProject(req, res, { login: parsed.login, slug: parsed.slug, rest: parsed.rest, query }, ctx);
+    }
+  };
+
+  const handleError = (res: ServerResponse, e: unknown) => {
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    if (e instanceof HttpError) return sendHttpError(res, e);
+    if (e instanceof WorkspaceUnavailable) return unavailableJson(res, e);
+    log(`gateway: internal error: ${(e as Error)?.stack ?? String(e)}`);
+    sendError(res, 500, 'internal error');
+  };
+
+  handler = (req, res) => {
+    if (closing) {
+      res.setHeader('connection', 'close');
+      sendError(res, 503, 'halugraph is restarting', undefined, undefined, { 'retry-after': '2' });
+      return;
+    }
+    const requestId = randomBytes(8).toString('hex');
+    const ip = clientIpOf(req);
+    const host = hostKind(req.headers.host);
+    let work: Promise<void>;
+    if (host.kind === 'public') {
+      if (publicUrl.startsWith('https:')) res.setHeader('strict-transport-security', 'max-age=31536000; includeSubDomains');
+      work = handlePublic(req, res, requestId, ip);
+    } else if (host.kind === 'preview') {
+      work = handlePreviewRequest(req, res, host.id, ip, { config, users: deps.users, workspaces: deps.workspaces, rate: deps.rate, pool, upstreamHost: publicHost, limits: limits.proxy, log });
+    } else if (host.kind === 'www') {
+      const raw = req.url ?? '/';
+      redirect(res, 301, `${publicUrl}${raw.startsWith('/') ? raw : '/'}`);
+      return;
+    } else {
+      res.writeHead(421, { 'content-type': 'text/plain; charset=utf-8', connection: 'close', 'content-length': '20', 'cache-control': 'no-store' });
+      res.end('misdirected request\n');
+      return;
+    }
+    work.catch((e) => handleError(res, e));
+  };
+
+  const clientIpOf = (req: IncomingMessage) => clientIpFn(req, listenerIsUnix);
+
+  // ------------------------------------------------------------------ WebSocket upgrades
+  const handleUpgradeRequest = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+    const host = hostKind(req.headers.host);
+    if (host.kind === 'other') return rejectUpgrade(socket, 421, { error: 'misdirected request' });
+    if (host.kind !== 'public') return rejectUpgrade(socket, 404, { error: 'not found' });
+    if (String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket' || req.method !== 'GET') return rejectUpgrade(socket, 400, { error: 'only WebSocket upgrades' });
+    const raw = req.url ?? '';
+    if (!raw.startsWith('/')) return rejectUpgrade(socket, 400, { error: 'bad request' });
+    const q = raw.indexOf('?');
+    const rawPath = q < 0 ? raw : raw.slice(0, q);
+    const query = q < 0 ? '' : raw.slice(q);
+    const parsed = parseCloudPath(rawPath);
+    const ip = clientIpOf(req);
+    const requestId = randomBytes(8).toString('hex');
+    const refusal = checkPublicRequest({ method: 'GET', headers: req.headers, publicOrigin: publicUrl, upgrade: true, isApi: false, isPage: false, isAssetUpload: false });
+    if (refusal) {
+      if (refusal.audit) auditRefusal(await resolveWho(req).catch(() => null), ip, requestId, rawPath.slice(0, 200), refusal.audit);
+      return rejectUpgrade(socket, refusal.status, { error: refusal.error });
+    }
+    if (parsed.kind !== 'project') return rejectUpgrade(socket, 404, { error: 'not found' });
+    const who = await resolveWho(req);
+    if (!who) return rejectUpgrade(socket, 401, { error: 'signed out' });
+    if (!who.allowed) return rejectUpgrade(socket, 403, { error: 'your access was removed' });
+    if (normalizeLogin(who.user.login) !== parsed.login) return rejectUpgrade(socket, 404, { error: 'not found' });
+    const project = findProject(who.user, parsed.slug);
+    if (!project) return rejectUpgrade(socket, 404, { error: 'not found' });
+    if (proxyPathProblem(parsed.rest) || /[^\x21-\x7e]/.test(query)) return rejectUpgrade(socket, 400, { error: 'bad request' });
+    const kind = classifyProjectPath('GET', parsed.rest);
+    if (kind !== 'ws' && kind !== 'terminal') return rejectUpgrade(socket, 404, { error: 'not found' });
+    const sid = who.session.publicId;
+    const rate = deps.rate.take('ws', sid);
+    if (!rate.ok) return rejectUpgrade(socket, 429, { error: 'too many connections' }, { 'Retry-After': String(rate.retryAfterSec) });
+    if ((wsCountBySession.get(sid) ?? 0) >= maxWsPerSession) return rejectUpgrade(socket, 429, { error: `at most ${maxWsPerSession} connections per session` });
+    let target;
+    try {
+      target = await deps.workspaces.ensureProject(who.user, project);
+    } catch (e) {
+      if (e instanceof WorkspaceUnavailable) {
+        const retry = e.retryAfterSec ?? (e.reason === 'starting' ? 2 : 15);
+        return rejectUpgrade(socket, 503, { error: e.reason === 'starting' ? 'your workspace is starting' : e.message, code: e.reason }, { 'Retry-After': String(retry) });
+      }
+      throw e;
+    }
+    if (socket.destroyed || closing) return;
+    // counted from here (the handshake holds a slot too)
+    wsCountBySession.set(sid, (wsCountBySession.get(sid) ?? 0) + 1);
+    const userId = who.user.id;
+    let entry: WsEntry | null = null;
+    const cookie = who.cookie;
+    await proxyWebSocket({
+      req,
+      socket,
+      head,
+      host: target.host,
+      port: target.port,
+      path: `${target.pathPrefix}${parsed.rest}${query}`,
+      headers: { ...forwardRequestHeaders(req.headers, { upgrade: true }), host: publicHost, [WORKSPACE_KEY_HEADER]: target.key },
+      limits: limits.ws,
+      onClientData: kind === 'terminal' ? () => noteActivity(userId) : undefined,
+      recheck: async () => {
+        const s = await deps.sessions.get(cookie);
+        if (!s) return WS_CLOSE_SIGNED_OUT;
+        const u = await deps.users.get(s.userId);
+        if (!u || !deps.acl.decide({ id: u.id, login: u.login }).allowed) return WS_CLOSE_ACCESS_REMOVED;
+        return null;
+      },
+      upstreamClosed: () => {
+        const st = deps.workspaces.status(userId).status;
+        return st === 'running' ? null : WS_CLOSE_WORKSPACE_STOPPING;
+      },
+      onOpen: (handle) => {
+        entry = { userId, sessionId: sid, handle };
+        let set = wsByUser.get(userId);
+        if (!set) {
+          set = new Set();
+          wsByUser.set(userId, set);
+        }
+        set.add(entry);
+        deps.workspaces.noteWebSocket(userId, 1);
+        if (closing) handle.close(1001, '');
+      },
+      onEnd: () => {
+        const n = (wsCountBySession.get(sid) ?? 1) - 1;
+        if (n <= 0) wsCountBySession.delete(sid);
+        else wsCountBySession.set(sid, n);
+        if (entry) {
+          const set = wsByUser.get(userId);
+          set?.delete(entry);
+          if (set && set.size === 0) wsByUser.delete(userId);
+          deps.workspaces.noteWebSocket(userId, -1);
+        }
+      },
+      log,
+    });
+  };
+
+  upgradeHandler = (req, socket, head) => {
+    if (closing) return rejectUpgrade(socket, 503, { error: 'halugraph is restarting' });
+    handleUpgradeRequest(req, socket, head).catch((e) => {
+      log(`gateway: upgrade failed: ${(e as Error)?.message ?? String(e)}`);
+      rejectUpgrade(socket, 500, { error: 'internal error' });
+    });
+  };
+
+  let closed: Promise<void> | null = null;
+  const close = () => (closed ??= shutdown());
+  const shutdown = async () => {
+    closing = true;
+    const grace = limits.shutdownGraceMs ?? 2_000;
+    closeWhere(() => true, 1001);
+    const listenerClosed = new Promise<void>((r) => server.close(() => r()));
+    server.closeIdleConnections();
+    await waitAtMost(listenerClosed, grace);
+    server.closeAllConnections();
+    for (const s of sockets) s.destroy();
+    pool.close();
+    for (const u of unsubscribers) u();
+    stopRevocation?.();
+    await waitAtMost(Promise.allSettled(built.closers.map((c) => Promise.resolve().then(c))), Math.max(100, 2_900 - grace));
+  };
+
+  return {
+    url: publicUrl,
+    port,
+    config,
+    deps,
+    closeWebSockets: (userId, code) => closeWhere((e) => e.userId === userId, code),
+    webSocketCount: (userId) => {
+      if (userId !== undefined) return wsByUser.get(userId)?.size ?? 0;
+      let n = 0;
+      for (const s of wsByUser.values()) n += s.size;
+      return n;
+    },
+    close,
+  };
+}
+
+/** Wait for `p`, but at most `ms` (an unref'd timer: never keeps the process alive). */
+function waitAtMost(p: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, ms);
+    t.unref();
+    p.then(
+      () => {
+        clearTimeout(t);
+        resolve();
+      },
+      () => {
+        clearTimeout(t);
+        resolve();
+      },
+    );
+  });
+}
+
+function usage(): string {
+  return [
+    'usage: halugraph-cloud gateway [--config <cloud.yaml>] [--ui-dir <dir>] [--dashboard-dir <dir>]',
+    '',
+    'The cloud gateway (spec §13.1): login, dashboard, the UI files, routing and the proxy to the workspaces.',
+    `  --config <file>        cloud.yaml (default ${DEFAULT_CONFIG_PATH})`,
+    '  --ui-dir <dir>         the project UI build (default <app>/dist/ui)',
+    '  --dashboard-dir <dir>  the dashboard build (default <app>/dist/dashboard)',
+    'Secrets come from $CREDENTIALS_DIRECTORY (systemd LoadCredential=), never from the configuration.',
+  ].join('\n');
+}
+
+export interface RunGatewayIo {
+  env?: NodeJS.ProcessEnv;
+  stdout?: (line: string) => void;
+  stderr?: (line: string) => void;
+  /** Resolves when the process is asked to stop (default: SIGTERM / SIGINT). */
+  stopSignal?: Promise<void>;
+}
+
+/** `halugraph-cloud gateway …` → the exit code. */
+export async function runGateway(argv: string[], io: RunGatewayIo = {}): Promise<number> {
+  const out = io.stdout ?? ((l: string) => console.log(l));
+  const err = io.stderr ?? ((l: string) => console.error(l));
+  const env = io.env ?? process.env;
+  let configPath = DEFAULT_CONFIG_PATH;
+  let uiDir: string | undefined;
+  let dashboardDir: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const value = () => {
+      const v = argv[++i];
+      if (v === undefined || v.startsWith('--')) throw new CloudConfigError(`${a} needs a value`);
+      return v;
+    };
+    try {
+      if (a === '--help' || a === '-h') {
+        out(usage());
+        return 0;
+      } else if (a === '--config') configPath = value();
+      else if (a.startsWith('--config=')) configPath = a.slice('--config='.length);
+      else if (a === '--ui-dir') uiDir = value();
+      else if (a === '--dashboard-dir') dashboardDir = value();
+      else {
+        err(`halugraph-cloud gateway: unknown option ${JSON.stringify(a)}`);
+        err(usage());
+        return 2;
+      }
+    } catch (e) {
+      err(`halugraph-cloud gateway: ${(e as Error).message}`);
+      return 2;
+    }
+  }
+  let handle: GatewayHandle;
+  try {
+    const config = await loadCloudConfig(configPath);
+    const secrets = await loadGatewaySecrets(config, env);
+    // the dev secrets never reach a child process
+    delete env.HALUGRAPH_DEV_GITHUB_CLIENT_SECRET;
+    delete env.HALUGRAPH_DEV_SESSION_KEY;
+    handle = await startGateway({ config, secrets, uiDir, dashboardDir, log: out });
+    const where = config.listen.kind === 'tcp' ? `${config.listen.host}:${handle.port}` : config.listen.kind === 'unix' ? `unix:${config.listen.path}` : 'the systemd socket';
+    out(`halugraph-cloud gateway ${config.version} listening on ${where} — ${handle.url}`);
+  } catch (e) {
+    err(`halugraph-cloud gateway: ${(e as Error).message}`);
+    return 1;
+  }
+  const stop =
+    io.stopSignal ??
+    new Promise<void>((resolve) => {
+      process.once('SIGTERM', () => resolve());
+      process.once('SIGINT', () => resolve());
+    });
+  await stop;
+  out('halugraph-cloud gateway: stopping (workspaces keep running)');
+  await handle.close();
+  return 0;
+}

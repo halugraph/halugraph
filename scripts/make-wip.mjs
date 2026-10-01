@@ -4,7 +4,8 @@
 //   wip/<YYYYMMDD-HHMMSS>/README.md    what this build contains + how to try it (from --notes)
 //   wip/<YYYYMMDD-HHMMSS>/halugraph/   bin/ (halugraph.js + the Windows launcher halugraph.cmd), dist/ (bundled
 //                                      server + UI + (M5) the terminal's PTY packages for all six platforms in
-//                                      dist/server/node_modules), templates/, docs/
+//                                      dist/server/node_modules; (M7) dist/server/cloud.mjs + dist/dashboard,
+//                                      the cloud mode), templates/, docs/, (M7) deploy/
 //
 // Usage: npm run wip -- --notes path/to/notes.md [--skip-build] [--title "M1 headless core"]
 // The bundled server needs no node_modules: `node wip/<ts>/halugraph/bin/halugraph.js <project>`
@@ -50,7 +51,7 @@ function git(...args) {
 if (!values['skip-build']) {
   execFileSync(process.execPath, [join(repo, 'scripts/build.mjs')], { cwd: repo, stdio: 'inherit' });
 }
-for (const required of ['dist/server/cli.mjs', 'dist/ui/index.html']) {
+for (const required of ['dist/server/cli.mjs', 'dist/server/cloud.mjs', 'dist/ui/index.html', 'dist/dashboard/index.html']) {
   if (!existsSync(join(repo, required))) {
     console.error(`make-wip: missing ${required} — run npm run build first`);
     process.exit(1);
@@ -71,8 +72,9 @@ mkdirSync(app, { recursive: true });
 
 // fs.promises.cp, never cpSync: on Windows (Node 22.20) cpSync silently copies nothing into a folder
 // whose path has non-ASCII characters, and ends the process (exit 9) for such a source
-// only the two build outputs from dist/ (never a stray file left there by a test or an old build)
-for (const dir of ['bin', 'dist/server', 'dist/ui', 'templates', 'docs']) {
+// only the build outputs from dist/ (never a stray file left there by a test or an old build); (M7) the cloud
+// dashboard and the deployment files (deploy/: the workspace image, the ornio runbook)
+for (const dir of ['bin', 'dist/server', 'dist/ui', 'dist/dashboard', 'templates', 'docs', 'deploy']) {
   await cp(join(repo, dir), join(app, dir), {
     recursive: true,
     // test files never ship; the project template must stay exactly as seeded
@@ -89,6 +91,8 @@ writeFileSync(
   ) + '\n',
 );
 await copyFile(join(repo, 'README.md'), join(app, 'README.md'));
+// (M7) version + commit of this build (release.sh reads it)
+if (existsSync(join(repo, 'dist', 'build-info.json'))) await copyFile(join(repo, 'dist', 'build-info.json'), join(app, 'dist', 'build-info.json'));
 
 const notes = values.notes ? readFileSync(resolve(values.notes), 'utf8').trim() : '_No notes given._';
 const sha = git('rev-parse', '--short', 'HEAD');

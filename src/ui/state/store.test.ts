@@ -16,6 +16,8 @@ import {
 } from '../test/fixtures';
 import { onUiEvent } from './events';
 import { createAppStore, type StoreDeps } from './store';
+import { WS_CLOSE_ACCESS_REMOVED } from '../../shared/api';
+import { reportSessionEnd, resetCloudSessionForTests, useCloudSession } from '../cloud/session';
 
 const setDesc = (d: string) => (g: GraphDoc): GraphDoc => ({ ...g, description: d });
 
@@ -26,8 +28,10 @@ function setup(opts: { api?: Parameters<typeof makeFakeApi>[0]; validate?: Store
   const validate = vi.fn(opts.validate ?? ((): Diagnostic[] => []));
   let now = 10_000;
   let onReconnect: (() => void) | undefined;
-  const connectWs = vi.fn((o: { onReconnect?: () => void }) => {
+  let onGatewayClose: ((code: number) => void) | undefined;
+  const connectWs = vi.fn((o: { onReconnect?: () => void; onGatewayClose?: (code: number) => void }) => {
     onReconnect = o.onReconnect;
+    onGatewayClose = o.onGatewayClose;
     return ws.conn;
   });
   const store = createAppStore({ api, connectWs, notify, validate, now: () => now, validationDelay: 100 });
@@ -42,6 +46,7 @@ function setup(opts: { api?: Parameters<typeof makeFakeApi>[0]; validate?: Store
       now += ms;
     },
     reconnect: () => onReconnect?.(),
+    gatewayClose: (code: number) => onGatewayClose?.(code),
   };
 }
 
@@ -1445,5 +1450,30 @@ describe('assets (M3, spec §12): ServerState.assets / AllResponse.assets → st
     const { store } = setup({ api: { getAll: async () => all } });
     await store.getState().init();
     expect(Object.keys(store.getState().assets!)).toEqual(['assets/0123456789abcdef-ok.png']);
+  });
+});
+
+describe('cloud session (M7, spec §13.6 item 3)', () => {
+  beforeEach(() => resetCloudSessionForTests());
+  afterEach(() => resetCloudSessionForTests());
+
+  it('a gateway close code on the UI socket ends the session with its reason', async () => {
+    const t = await ready();
+    t.gatewayClose(WS_CLOSE_ACCESS_REMOVED);
+    expect(useCloudSession.getState().ended).toBe('access-removed');
+  });
+
+  it('when the session ends (e.g. a 401 elsewhere), the UI socket is closed for good', async () => {
+    const t = await ready();
+    expect(t.ws.closed).toBe(false);
+    reportSessionEnd('signed-out');
+    expect(t.ws.closed).toBe(true);
+  });
+
+  it('a store disposed before the end does not touch its old socket', async () => {
+    const t = await ready();
+    t.store.getState().dispose();
+    expect(t.ws.closed).toBe(true);
+    expect(() => reportSessionEnd('signed-out')).not.toThrow();
   });
 });

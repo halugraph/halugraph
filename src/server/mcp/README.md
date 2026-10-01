@@ -183,6 +183,9 @@ agent maps them onto the tools (tools/doc/halugraph-mcp.md lists the mapping).
 * `hello` and `wait_for_event` greet: `bridge.hello(name, 'mcp')` / `bridge.wait(…, {transport:'mcp'})` set
   `AgentPresence.transport` (the HTTP routes set `cli`), and the session takes a **presence hold**
   (`bridge.holdPresence()`): the agent counts as connected while the pipe is open.
+* *(M7)* For the cloud's idle rule (spec §13.4, `GET /api/activity`) a `tools/call` also notes
+  `McpServices.agentActivity` (activity.ts) — except `hello`, `wait_for_event` and `list_events` (an agent that
+  only waits is idle); protocol requests (`ping`, lists, reads) never do.
 * Tool calls are agent activity (`bridge.touch()`); `initialize`, lists and reads are not. A health check
   (`claude mcp list`: initialize, tools/list, close after ~250 ms) therefore never shows an agent.
 * A closed pipe releases the hold and withdraws its waits **without** counting as activity

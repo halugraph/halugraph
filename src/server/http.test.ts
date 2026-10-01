@@ -8,7 +8,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
-import type { AgentEvent, CompileEvent, MessageEvent, ProjectInfo } from '../shared/types';
+import type { ActivityResponse } from '../shared/api';
+import type { AgentEvent, CompileEvent, HostedInfo, MessageEvent, ProjectInfo } from '../shared/types';
+import { AgentActivity } from './activity';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { AgentBridge } from './bridge';
 import { CompileManager, SEED_COPY_FAILED, compilePaths } from './compiles';
@@ -69,7 +71,7 @@ afterAll(async () => {
   await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
 });
 
-async function setup(opts: { uiDir?: string | null; samePreviewOrigin?: boolean; host?: string; seedCopy?: SeedCopyHooks } = {}): Promise<Harness> {
+async function setup(opts: { uiDir?: string | null; samePreviewOrigin?: boolean; host?: string; seedCopy?: SeedCopyHooks; extra?: Partial<AppContext>; hosted?: { info: HostedInfo; previewBaseUrl: string } } = {}): Promise<Harness> {
   const base = await tmp('hlg http ü-');
   const root = path.join(base, 'my project ✨');
   await initProject(root, { name: 'Test Project ✨', git: { env } });
@@ -87,12 +89,13 @@ async function setup(opts: { uiDir?: string | null; samePreviewOrigin?: boolean;
     hlg: { halugraph: HALUGRAPH_VERSION, name: 'Test Project ✨', description: '', main: 'main' },
     version: HALUGRAPH_VERSION,
     url: `http://127.0.0.1:${port}/`,
-    previewBaseUrl: `http://127.0.0.1:${opts.samePreviewOrigin ? port : previewPort}/preview/`,
+    previewBaseUrl: opts.hosted ? opts.hosted.previewBaseUrl : `http://127.0.0.1:${opts.samePreviewOrigin ? port : previewPort}/preview/`,
     socket: null,
     pid: process.pid,
+    ...(opts.hosted ? { hosted: opts.hosted.info } : {}),
   });
   const onShutdown = vi.fn();
-  const ctx: AppContext = { root, store, git, compiles, bridge, info, uiDir: opts.uiDir ?? null, onShutdown, head, security: { host: opts.host ?? '127.0.0.1', port: () => port } };
+  const ctx: AppContext = { root, store, git, compiles, bridge, info, uiDir: opts.uiDir ?? null, onShutdown, head, security: { host: opts.host ?? '127.0.0.1', port: () => port }, ...opts.extra };
   const server = http.createServer(createApp(ctx));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   port = (server.address() as { port: number }).port;
@@ -1408,5 +1411,118 @@ describe('(M6) the MCP side of the routes', () => {
     const sub = await h.api.get('/mcp/x');
     expect(sub.status).toBe(404);
     expect(sub.type).toBe('application/json');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// *(M7)* activity, error codes, disk full, hosted previews
+// ---------------------------------------------------------------------------
+
+describe('(M7) GET /api/activity and agent activity', () => {
+  it('reports agent activity (not hello / wait / events / project), the compile and the UI clients; cheap, no-store', async () => {
+    let now = Date.UTC(2026, 9, 1, 11, 0, 0);
+    const agent = new AgentActivity(() => now);
+    let clients = 0;
+    const h = await setup({ extra: { activity: { agent, uiClients: () => clients } } });
+    const read = async () => {
+      const res = await h.api.get('/api/activity');
+      expect(res.status).toBe(200);
+      expect(res.headers['cache-control']).toBe('no-store');
+      return res.body as ActivityResponse;
+    };
+    expect(await read()).toEqual({ lastIoAt: null, lastAgentActivityAt: null, compileActive: false, uiClients: 0 });
+    const A = { 'x-halugraph-client': 'agent' };
+    await post(h, '/api/agent/hello', { name: 'Claude Code' }).set(A);
+    await h.api.get('/api/project').set(A);
+    await h.api.get('/api/agent/events').set(A);
+    await post(h, '/api/agent/wait', { timeout: 0 }).set(A);
+    expect((await read()).lastAgentActivityAt).toBeNull();
+    // the UI's requests are never agent activity
+    now += 1000;
+    await h.api.get('/api/graphs');
+    expect((await read()).lastAgentActivityAt).toBeNull();
+    now += 1000;
+    await h.api.get('/api/graphs').set(A);
+    expect((await read()).lastAgentActivityAt).toBe('2026-10-01T11:00:02.000Z');
+    clients = 2;
+    await post(h, '/api/compile', {});
+    expect(await read()).toMatchObject({ compileActive: true, uiClients: 2 });
+  });
+
+  it('without a context of its own: still answers (no activity, no clients)', async () => {
+    const h = await setup();
+    expect((await h.api.get('/api/activity')).body).toEqual({ lastIoAt: null, lastAgentActivityAt: null, compileActive: false, uiClients: 0 });
+  });
+});
+
+describe('(M7) errors: code and 507 for a full disk', () => {
+  it('a StoreError code reaches the JSON answer (the git routes’ GitErrorCode)', async () => {
+    const h = await setup();
+    const res = await post(h, '/api/git/push', {});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('no-remote');
+    expect(res.body.hint).toBeTruthy();
+  });
+
+  it('ENOSPC / EDQUOT that no module mapped (a compile snapshot) → 507 with the disk-full hint', async () => {
+    const h = await setup();
+    for (const code of ['ENOSPC', 'EDQUOT']) {
+      const spy = vi.spyOn(h.compiles, 'request').mockRejectedValueOnce(Object.assign(new Error(`${code}: no space left on device, copyfile 'graphs/main.yml'`), { code }));
+      const res = await post(h, '/api/compile', {});
+      spy.mockRestore();
+      expect(res.status, code).toBe(507);
+      expect(res.body.error).toMatch(/the disk is full/);
+      expect(res.body.hint).toMatch(/^the disk is full/);
+    }
+    // other environment errors stay 500
+    const spy = vi.spyOn(h.compiles, 'request').mockRejectedValueOnce(Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => undefined);
+    expect((await post(h, '/api/compile', {})).status).toBe(500);
+    spy.mockRestore();
+  });
+
+  it('a graph write that hits a full disk → 507 naming the file', async () => {
+    const h = await setup();
+    const target = path.join(h.root, 'graphs', 'main.yml');
+    const realRename = fsp.rename.bind(fsp);
+    const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (String(to) === target) throw Object.assign(new Error('ENOSPC: no space left on device, rename'), { code: 'ENOSPC' });
+      return realRename(from, to);
+    });
+    try {
+      const res = await put(h, '/api/graph?name=main', { text: 'description: full\nnodes: []\n' });
+      expect(res.status).toBe(507);
+      expect(res.body).toMatchObject({ error: 'cannot write graphs/main.yml: the disk is full (ENOSPC)' });
+      expect(res.body.hint).toMatch(/^the disk is full/);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('(M7) hosted mode: /preview on the API origin goes to the public preview origin', () => {
+  const hosted: HostedInfo = {
+    publicUrl: 'https://halugraph.example/ada/my-synth/',
+    basePath: '/ada/my-synth',
+    storageScope: '7.p3',
+    login: 'ada',
+    project: 'my-synth',
+    dashboardUrl: 'https://halugraph.example/ada/',
+    signInUrl: 'https://halugraph.example/_/auth/login?return=%2Fada%2Fmy-synth%2F',
+    version: HALUGRAPH_VERSION,
+  };
+
+  it('302 to https://<id>.<preview_domain> with the same path and query', async () => {
+    const h = await setup({ hosted: { info: hosted, previewBaseUrl: 'https://abcdefghijklmnop.hlgpv.example/preview/' } });
+    const res = await h.api.get('/preview/latest/index.html?x=1');
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe('https://abcdefghijklmnop.hlgpv.example/preview/latest/index.html?x=1');
+  });
+
+  it('compile events name the public preview URL', async () => {
+    const h = await setup({ hosted: { info: hosted, previewBaseUrl: 'https://abcdefghijklmnop.hlgpv.example/preview/' } });
+    await post(h, '/api/compile', {});
+    const events = (await h.api.get('/api/agent/events')).body.events as CompileEvent[];
+    expect(events[0].instructions).toContain('https://abcdefghijklmnop.hlgpv.example/preview/');
   });
 });

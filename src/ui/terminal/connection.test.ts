@@ -1,4 +1,6 @@
 import { makeRng } from '../../shared/testHelpers';
+import { WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING } from '../../shared/api';
+import { reportSessionEnd, resetCloudSessionForTests, useCloudSession } from '../cloud/session';
 import { connectTerminal, inputFrames, isValidSize, MAX_INPUT_FRAME, MAX_QUEUED_INPUT, parseControlMessage, type TerminalLinkState, type TerminalWebSocketLike } from './connection';
 
 class FakeSocket implements TerminalWebSocketLike {
@@ -26,9 +28,9 @@ class FakeSocket implements TerminalWebSocketLike {
     this.readyState = 1;
     this.onopen?.(undefined as never);
   }
-  drop() {
+  drop(code?: number) {
     this.readyState = 3;
-    this.onclose?.(undefined as never);
+    this.onclose?.((code === undefined ? undefined : { code }) as never);
   }
   text(msg: unknown) {
     this.onmessage?.({ data: typeof msg === 'string' ? msg : JSON.stringify(msg) });
@@ -449,5 +451,59 @@ describe('parseControlMessage', () => {
     expect(parseControlMessage('{"type":"exit"}')).toEqual({ type: 'exit', code: null, signal: null });
     expect(parseControlMessage('{"type":"title","title":""}')).toEqual({ type: 'title', title: '' });
     expect(parseControlMessage('{"type":"resize","cols":1,"rows":2}')).toEqual({ type: 'resize', cols: 1, rows: 2 });
+  });
+});
+
+describe('the cloud gateway (M7, spec §13.6 item 3)', () => {
+  beforeEach(() => {
+    FakeSocket.all = [];
+    resetCloudSessionForTests();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    resetCloudSessionForTests();
+  });
+
+  it.each([WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING])('close %i ends the session and stops reconnecting', (code) => {
+    const states: TerminalLinkState[] = [];
+    connectTerminal({ id: 't1', WebSocketImpl: FakeSocket, url: () => 'ws://h/ws/terminal/t1' }, { onState: (st) => states.push(st) });
+    last().open();
+    last().drop(code);
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(states[states.length - 1]).toBe('closed');
+    expect(useCloudSession.getState().ended).toBe(code === WS_CLOSE_SIGNED_OUT ? 'signed-out' : 'workspace-stopped');
+  });
+
+  it('a session that ended elsewhere (a 401) closes open terminal sockets and stops their retries', () => {
+    const states: TerminalLinkState[] = [];
+    const a = connectTerminal({ id: 'a', WebSocketImpl: FakeSocket, url: () => 'ws://h/a' }, { onState: (st) => states.push(st) });
+    const first = last();
+    first.open();
+    const b = connectTerminal({ id: 'b', WebSocketImpl: FakeSocket, url: () => 'ws://h/b' });
+    last().drop(); // b is waiting to retry
+    reportSessionEnd('signed-out');
+    expect(first.closed).toBe(true);
+    expect(a.state).toBe('closed');
+    expect(b.state).toBe('closed');
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.all).toHaveLength(2);
+  });
+
+  it('a socket opened after the session ended never connects', () => {
+    reportSessionEnd('access-removed');
+    const sock = connectTerminal({ id: 'c', WebSocketImpl: FakeSocket, url: () => 'ws://h/c' });
+    expect(FakeSocket.all).toHaveLength(0);
+    expect(sock.state).toBe('closed');
+  });
+
+  it('an ordinary drop still reconnects', () => {
+    const sock = connectTerminal({ id: 'd', WebSocketImpl: FakeSocket, url: () => 'ws://h/d', backoff: { initial: 100, max: 1000, factor: 2 } });
+    last().open();
+    last().drop(1006);
+    vi.advanceTimersByTime(150);
+    expect(FakeSocket.all).toHaveLength(2);
+    sock.close();
   });
 });

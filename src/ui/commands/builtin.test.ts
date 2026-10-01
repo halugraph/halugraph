@@ -455,6 +455,18 @@ describe('builtin commands', () => {
     await p;
   });
 
+  it('(M7) about shows the public address of a project on halugraph.com, not the server inside the workspace', async () => {
+    const { makeHosted, makeProject } = await import('../test/fixtures');
+    useStore.setState({ hlg: makeHlg(), server: makeServerState({ project: makeProject({ url: 'http://127.0.0.1:41234/', hosted: makeHosted() }) }) });
+    const p = runCommand('help.about');
+    await vi.waitFor(() => expect(useUi.getState().localDialogs).toHaveLength(1));
+    const md = useUi.getState().localDialogs[0].markdown;
+    expect(md).toContain('| Address | https://halugraph.com/skmp/my-synth/ |');
+    expect(md).not.toContain('127.0.0.1');
+    await answerNextDialog('OK');
+    await p;
+  });
+
   it('about shows a dialog with the project info', async () => {
     useStore.setState({ hlg: makeHlg({ name: 'Grüße ✨' }), server: makeServerState() });
     const p = runCommand('help.about');
@@ -475,5 +487,59 @@ describe('helpers', () => {
     expect(normalizeEntityInput('/a/b/')).toBe('a/b');
     expect(normalizeEntityInput('a\\b.YAML')).toBe('a/b');
     expect(normalizeEntityInput('   ')).toBe('');
+  });
+});
+
+describe('push, pull and the cloud commands (M7, spec §13.6, §13.8)', () => {
+  // imported here: the git and cloud state are only touched by these tests
+  const load = async () => ({
+    git: await import('../git/state'),
+    fixtures: await import('../test/fixtures'),
+    menus: await import('./menus'),
+  });
+
+  it('git.push and git.pull exist, have no default keys and need git, a repository and a commit', async () => {
+    const { git, fixtures } = await load();
+    git.resetGitForTests();
+    expect(getCommand('git.push')).toMatchObject({ title: 'Push', category: 'Git' });
+    expect(getCommand('git.pull')).toMatchObject({ title: 'Pull and merge', category: 'Git' });
+    expect(getCommand('git.push')!.keys).toBeUndefined();
+    expect(getCommand('git.pull')!.keys).toBeUndefined();
+    expect(isCommandEnabled(getCommand('git.push')!)).toBe(true); // not known yet: a click explains
+    git.useGit.setState({ info: null, error: { code: 'no-git', status: 409, message: 'git is not installed' } });
+    expect(isCommandEnabled(getCommand('git.push')!)).toBe(false);
+    expect(isCommandEnabled(getCommand('git.pull')!)).toBe(false);
+    git.useGit.setState({ info: fixtures.makeGitRemoteInfo({ repoRoot: null, head: null }), error: null });
+    expect(isCommandEnabled(getCommand('git.push')!)).toBe(false);
+    git.useGit.setState({ info: fixtures.makeGitRemoteInfo(), error: null, running: fixtures.makeGitOperation() });
+    expect(isCommandEnabled(getCommand('git.push')!)).toBe(false);
+    git.useGit.setState({ running: null });
+    expect(isCommandEnabled(getCommand('git.push')!)).toBe(true);
+    git.resetGitForTests();
+  });
+
+  it('File menu: Push after Save; Dashboard and Restart workspace only in the cloud, without a dangling divider locally', async () => {
+    const { fixtures, menus } = await load();
+    const file = MENUS.find((m) => m.id === 'file')!;
+    expect(file.items.indexOf('git.push')).toBe(file.items.indexOf('file.saveWithMessage') + 1);
+    const byId = new Map(getCommands().map((c) => [c.id, c]));
+    const local = menus.shownMenuItems(file.items, byId);
+    expect(local).not.toContain('cloud.dashboard');
+    expect(local).not.toContain('cloud.restartWorkspace');
+    expect(local[local.length - 1]).toBe('attachments.cleanup');
+    expect(isCommandEnabled(getCommand('cloud.dashboard')!)).toBe(false);
+    useStore.setState({ server: fixtures.makeServerState({ project: fixtures.makeProject({ hosted: fixtures.makeHosted() }) }) });
+    const cloud = menus.shownMenuItems(file.items, byId);
+    expect(cloud.slice(-3)).toEqual([DIVIDER, 'cloud.dashboard', 'cloud.restartWorkspace']);
+    expect(isCommandEnabled(getCommand('cloud.dashboard')!)).toBe(true);
+    expect(getCommand('cloud.dashboard')!.title).toBe('Dashboard');
+  });
+
+  it('shownMenuItems collapses dividers around hidden items', async () => {
+    const { menus } = await load();
+    const cmd = (id: string, visible = true) => [id, { id, title: id, category: 'x', run: () => {}, visible: () => visible }] as const;
+    const byId = new Map([cmd('a'), cmd('b', false), cmd('c'), cmd('d', false)]);
+    expect(menus.shownMenuItems([DIVIDER, 'b', DIVIDER, 'a', DIVIDER, DIVIDER, 'b', DIVIDER, 'c', DIVIDER, 'd', 'zz'], byId)).toEqual(['a', DIVIDER, 'c']);
+    expect(menus.shownMenuItems(['b', DIVIDER, 'd'], byId)).toEqual([]);
   });
 });

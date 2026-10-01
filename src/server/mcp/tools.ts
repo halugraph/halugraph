@@ -33,6 +33,7 @@ import { performance } from 'node:perf_hooks';
 import { attachmentKind, isAssetPath } from '../../shared/attachments';
 import { ASSETS_DIR, type AgentEvent, type AssetInfo, type DiagnosticInput, type DialogEntry, type ProjectInfo, type StatusState } from '../../shared/types';
 import { AssetIndex, formatMb } from '../assets';
+import type { AgentActivity } from '../activity';
 import type { AgentBridge, Waiter } from '../bridge';
 import { compilePaths, type CompileManager } from '../compiles';
 import { COMPILE_STATUS_KEY, type AgentOps } from '../http';
@@ -62,6 +63,8 @@ export interface McpServices {
   ops: AgentOps;
   /** Internal errors (a halugraph bug) are reported here (default: console.error). */
   logError?(message: string, err: unknown): void;
+  /** *(M7)* The agent's activity for the cloud's idle rule (`GET /api/activity`, spec §13.4): session.ts notes tool calls. */
+  agentActivity?: AgentActivity;
 }
 
 /** What the tools need from their connection (session.ts). */

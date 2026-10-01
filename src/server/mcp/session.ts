@@ -20,6 +20,7 @@
  */
 import type { Duplex } from 'node:stream';
 import { HALUGRAPH_VERSION } from '../../shared/version';
+import { isAgentActivityTool } from '../activity';
 import { mcpServerInstructions } from '../instructions';
 import { LineDecoder, MAX_LINE_BYTES, encodeLine } from './framing';
 import { halugraphPrompts } from './prompts';
@@ -95,8 +96,11 @@ export class McpSession {
       tools,
       resources: halugraphResources(opts.services),
       prompts: halugraphPrompts(opts.services),
-      onRequest: (method) => {
-        if (method === 'tools/call') opts.services.bridge.touch();
+      onRequest: (method, params) => {
+        if (method !== 'tools/call') return;
+        opts.services.bridge.touch();
+        // *(M7)* the cloud's idle rule: every tool but hello / wait_for_event / list_events (spec §13.4)
+        if (isAgentActivityTool(params.name)) opts.services.agentActivity?.note();
       },
       toolError: (err) => toolErrorResult(err, opts.services.logError),
       maxLineBytes,

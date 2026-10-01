@@ -1,0 +1,140 @@
+import type { CloudUsage } from '../../shared/types';
+import { ApiRequestError } from '../api/client';
+import { makeCloudMe, T0 } from '../test/fixtures';
+import { resetUiForTests, useUi } from '../state/ui';
+import { reportSessionEnd, resetCloudSessionForTests } from './session';
+import { formatGb, isCloudMe, ME_POLL_MS, refreshMe, resetCloudMeForTests, startMePolling, usageNotice, useCloudMe } from './usage';
+import type { CloudClient } from './client';
+
+const GB = 2 ** 30;
+const usage = (ratio: number, level?: CloudUsage['level']): CloudUsage => ({
+  usedBytes: Math.round(ratio * 50 * GB),
+  quotaBytes: 50 * GB,
+  ratio,
+  level: level ?? (ratio >= 0.98 ? 'full' : ratio >= 0.95 ? 'critical' : ratio >= 0.8 ? 'warn' : 'ok'),
+  measuredAt: T0,
+});
+
+function fakeClient(me: () => Promise<unknown>): CloudClient {
+  return { me: vi.fn(me), restartWorkspace: vi.fn(), operation: vi.fn() } as unknown as CloudClient;
+}
+
+beforeEach(() => {
+  resetCloudMeForTests();
+  resetCloudSessionForTests();
+  resetUiForTests();
+});
+
+describe('usageNotice (spec §13.5: < 80 % nothing, warn, critical, full)', () => {
+  it('says nothing below 80 % or without a measurement', () => {
+    expect(usageNotice(null)).toBeNull();
+    expect(usageNotice(usage(0.1))).toBeNull();
+    expect(usageNotice(usage(0.799))).toBeNull();
+  });
+  it('warns at 80 %', () => {
+    expect(usageNotice(usage(0.84))).toEqual({ level: 'warn', text: 'Your workspace is 84 % full (42 of 50 GB).' });
+  });
+  it('is critical at 95 % with what to delete', () => {
+    const n = usageNotice(usage(0.96))!;
+    expect(n.level).toBe('critical');
+    expect(n.text).toBe('Your workspace is almost full: 96 % (48 of 50 GB). Delete old compiles (Compiles panel) or projects (dashboard), or empty the trash.');
+  });
+  it('is full at 98 %: uploads, compiles and pulls are refused', () => {
+    const n = usageNotice(usage(0.99))!;
+    expect(n.level).toBe('full');
+    expect(n.text).toMatch(/^Your workspace is full \(49.5 of 50 GB\): uploads, compiles and pulls are refused\./);
+  });
+  it('trusts the ratio over a level that contradicts it, and survives garbage', () => {
+    expect(usageNotice({ ...usage(0.9), level: 'ok' })?.level).toBe('warn');
+    expect(usageNotice({ ...usage(0.5), level: 'full' })).toBeNull();
+    expect(usageNotice({ ...usage(0.5), ratio: Number.NaN })).toBeNull();
+    expect(usageNotice({ usedBytes: 'x', quotaBytes: 1, ratio: 0.99 } as unknown as CloudUsage)?.level).toBe('full');
+  });
+  it('counts inodes too (the higher ratio): a nearly full inode table warns', () => {
+    expect(usageNotice({ ...usage(0.1), inodesUsed: 90, inodesTotal: 100, ratio: 0.9 })?.text).toBe('Your workspace is 90 % full (5 of 50 GB).');
+  });
+  it('formatGb', () => {
+    expect(formatGb(0)).toBe('0');
+    expect(formatGb(4.25 * GB)).toBe('4.3');
+    expect(formatGb(42 * GB)).toBe('42');
+    expect(formatGb(49.5 * GB)).toBe('49.5');
+    expect(formatGb(-1)).toBe('0');
+  });
+});
+
+describe('refreshMe', () => {
+  it('stores the answer', async () => {
+    const me = makeCloudMe();
+    await refreshMe(fakeClient(async () => me));
+    expect(useCloudMe.getState().me).toBe(me);
+    expect(useCloudMe.getState().error).toBeNull();
+  });
+  it('keeps the last good answer on failure and records the error', async () => {
+    const me = makeCloudMe();
+    await refreshMe(fakeClient(async () => me));
+    await refreshMe(
+      fakeClient(async () => {
+        throw new ApiRequestError(0, { error: 'down' });
+      }),
+    );
+    expect(useCloudMe.getState().me).toBe(me);
+    expect(useCloudMe.getState().error).toBe('down');
+  });
+  it('refuses a malformed answer', async () => {
+    await refreshMe(fakeClient(async () => ({ user: 1 })));
+    expect(useCloudMe.getState().me).toBeNull();
+    expect(isCloudMe(makeCloudMe())).toBe(true);
+    expect(isCloudMe({ ...makeCloudMe(), workspace: null })).toBe(false);
+  });
+  it('a critical or full disk shows a toast at the first load only; warn shows none', async () => {
+    await refreshMe(fakeClient(async () => makeCloudMe({ usage: usage(0.85) })));
+    expect(useUi.getState().toasts).toHaveLength(0);
+    resetCloudMeForTests();
+    await refreshMe(fakeClient(async () => makeCloudMe({ usage: usage(0.97) })));
+    await refreshMe(fakeClient(async () => makeCloudMe({ usage: usage(0.97) })));
+    expect(useUi.getState().toasts).toHaveLength(1);
+    expect(useUi.getState().toasts[0]).toMatchObject({ level: 'warning', title: 'Workspace almost full' });
+  });
+  it('does nothing once the session ended', async () => {
+    reportSessionEnd('signed-out');
+    const client = fakeClient(async () => makeCloudMe());
+    await refreshMe(client);
+    expect(client.me).not.toHaveBeenCalled();
+  });
+});
+
+describe('startMePolling', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('asks at once, then every ME_POLL_MS; stops when told or when the session ends', async () => {
+    const client = fakeClient(async () => makeCloudMe());
+    const stop = startMePolling(client);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.me).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(ME_POLL_MS);
+    expect(client.me).toHaveBeenCalledTimes(2);
+    reportSessionEnd('workspace-stopped');
+    await vi.advanceTimersByTimeAsync(ME_POLL_MS * 3);
+    expect(client.me).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
+  it('never starts after the session ended', async () => {
+    reportSessionEnd('signed-out');
+    const client = fakeClient(async () => makeCloudMe());
+    const stop = startMePolling(client);
+    await vi.advanceTimersByTimeAsync(ME_POLL_MS * 2);
+    expect(client.me).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('stop() ends the loop', async () => {
+    const client = fakeClient(async () => makeCloudMe());
+    const stop = startMePolling(client);
+    await vi.advanceTimersByTimeAsync(0);
+    stop();
+    await vi.advanceTimersByTimeAsync(ME_POLL_MS * 3);
+    expect(client.me).toHaveBeenCalledTimes(1);
+  });
+});

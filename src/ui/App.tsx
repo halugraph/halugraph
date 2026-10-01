@@ -6,6 +6,10 @@ import { useEffect, useMemo } from 'react';
 import { Alert, Box, Button, CssBaseline, GlobalStyles, LinearProgress } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
 import { AttachmentsHost } from './attachments/AttachmentsHost';
+import { CloudBanner } from './cloud/CloudBanner';
+import { useHosted } from './cloud/hosted';
+import { SessionDialog } from './cloud/SessionDialog';
+import { useCloudSession } from './cloud/session';
 import { CommandPalette } from './commands/CommandPalette';
 import { QuickOpen } from './commands/QuickOpen';
 import { DialogHost } from './dialogs/DialogHost';
@@ -15,6 +19,7 @@ import { StatusBar } from './layout/StatusBar';
 import { Workbench } from './layout/Workbench';
 import { Toasts } from './notifications/Toasts';
 import { useStore } from './state/store';
+import { isHostedPage } from './api/client';
 import { useUi } from './state/ui';
 import { createAppTheme, dockviewGlobalStyles } from './theme';
 import { TutorialOverlay } from './tutorial';
@@ -33,11 +38,20 @@ function useDocumentTitle() {
   }, [name, dirty]);
 }
 
+/** *(M7)* What to do when the project cannot be loaded: start halugraph again (local) or reload (cloud). */
+export function loadErrorAdvice(hosted: boolean): string {
+  return hosted ? 'Lost the connection to your workspace — reload the page.' : 'Is halugraph still running?';
+}
+
 /** Loading indicator / "server unreachable" banner above the workbench. */
 function ConnectionBanner() {
   const ready = useStore((s) => s.ready);
   const loadError = useStore((s) => s.loadError);
-  if (ready) return null;
+  const hosted = useHosted() !== null;
+  // *(M7)* a cloud page carries the storage-scope meta before the project loads (spec §13.6)
+  const hostedPage = hosted || isHostedPage();
+  const ended = useCloudSession((s) => s.ended);
+  if (ready || ended) return null;
   if (!loadError) return <LinearProgress aria-label="Loading project" sx={{ flexShrink: 0 }} />;
   return (
     <Alert
@@ -50,7 +64,7 @@ function ConnectionBanner() {
         </Button>
       }
     >
-      Cannot load the project: {loadError}. Is halugraph still running?
+      Cannot load the project: {loadError}. {loadErrorAdvice(hostedPage)}
     </Alert>
   );
 }
@@ -75,12 +89,14 @@ export function App() {
       >
         <MenuBar />
         <ConnectionBanner />
+        <CloudBanner />
         <Box component="main" sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
           <Workbench />
         </Box>
         <StatusBar />
       </Box>
       <DialogHost />
+      <SessionDialog />
       <AttachmentsHost />
       <Toasts />
       <CommandPalette />

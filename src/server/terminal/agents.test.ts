@@ -23,8 +23,11 @@ import {
   AgentDetector,
   CLAUDE_INSTALL_HINT,
   CODEX_INSTALL_HINT,
+  CODEX_DEVICE_AUTH_HINT,
+  CODEX_HOSTED_SANDBOX_ARGS,
   CODEX_OUTDATED_HINT,
   agentLauncher,
+  codexAuthFile,
   agentLaunchCommand,
   detectAgent,
   envValue,
@@ -897,5 +900,86 @@ describe('agentLauncher() in a real server (real PTY, real shell, fake CLIs on P
     expect(res.status).toBe(409);
     expect(((await res.json()) as { hint: string }).hint).toContain('npm i -g @openai/codex@latest');
     expect(((await (await call('api/terminals')).json()) as { terminals: TerminalInfo[] }).terminals.length).toBe(before);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// *(M7)* hosted mode (spec §13.1, §13.4): Codex without its own sandbox; the device-auth hint
+// ---------------------------------------------------------------------------
+
+describe('(M7) hosted mode — Codex', () => {
+  it('the launch line gains --sandbox danger-full-access before the prompt, in every shell family', () => {
+    expect(CODEX_HOSTED_SANDBOX_ARGS).toEqual(['--sandbox', 'danger-full-access']);
+    expect(agentLaunchCommand('codex', 'bash', '/usr/bin/codex', 'linux', undefined, CODEX_HOSTED_SANDBOX_ARGS)).toBe(`codex --sandbox danger-full-access ${PROMPT_DQ}`);
+    expect(agentLaunchCommand('codex', 'zsh', '/usr/bin/codex', 'linux', undefined, CODEX_HOSTED_SANDBOX_ARGS)).toBe(`codex --sandbox danger-full-access ${PROMPT_DQ}`);
+    expect(agentLaunchCommand('codex', 'powershell', 'C:\\npm\\codex.cmd', 'win32', () => false, CODEX_HOSTED_SANDBOX_ARGS)).toBe(`codex.cmd --sandbox danger-full-access ${PROMPT_DQ}`);
+    expect(agentLaunchCommand('codex', 'gitbash', 'C:\\npm\\codex.cmd', 'win32', () => false, CODEX_HOSTED_SANDBOX_ARGS)).toBe(`cmd //c codex.cmd --sandbox danger-full-access ${PROMPT_DQ}`);
+    expect(agentLaunchCommand('codex', 'cmd', 'C:\\npm\\codex.exe', 'win32', () => false, CODEX_HOSTED_SANDBOX_ARGS)).toBe(`codex --sandbox danger-full-access ${PROMPT_DQ}`);
+    // without extra arguments: unchanged
+    expect(agentLaunchCommand('codex', 'bash', '/usr/bin/codex', 'linux')).toBe(`codex ${PROMPT_DQ}`);
+  });
+
+  it.skipIf(WIN)('(POSIX; the Windows forms are covered by the quoting tests above) the line reaches a real sh as three arguments', async () => {
+    const dir = path.join(await tmp(), 'bin ✨');
+    await file(path.join(dir, 'codex'), '#!/bin/sh\nprintf \'argc=%s [%s] [%s] [%s]\\n\' "$#" "$1" "$2" "$3"\n');
+    const line = agentLaunchCommand('codex', 'sh', path.join(dir, 'codex'), 'linux', undefined, CODEX_HOSTED_SANDBOX_ARGS);
+    const out = spawnSync('/bin/sh', ['-c', line], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+    expect(out.stdout).toBe(`argc=3 [--sandbox] [danger-full-access] [${AGENT_PROMPT}]\n`);
+  });
+
+  it('codexAuthFile: $CODEX_HOME/auth.json, else ~/.codex/auth.json (USERPROFILE on Windows); null without a home', () => {
+    expect(codexAuthFile({ HOME: '/home/artist' }, 'linux')).toBe(path.posix.join('/home/artist', '.codex', 'auth.json'));
+    expect(codexAuthFile({ HOME: '/home/artist', CODEX_HOME: '/data/codex ✨' }, 'linux')).toBe(path.posix.join('/data/codex ✨', 'auth.json'));
+    expect(codexAuthFile({ USERPROFILE: 'C:\\Users\\Ada Lovelace' }, 'win32')).toBe(path.win32.join('C:\\Users\\Ada Lovelace', '.codex', 'auth.json'));
+    expect(codexAuthFile({}, 'linux')).toBeNull();
+    expect(codexAuthFile({ HOME: '' }, 'linux')).toBeNull();
+  });
+
+  it('detectAgent with the login check: the device-auth hint while auth.json is missing; gone once it exists; never for claude or a missing / outdated codex', async () => {
+    const dir = await tmp('hlg agents hosted ✨ ');
+    const home = path.join(dir, 'home');
+    await fsp.mkdir(home);
+    await bin(dir, 'claude');
+    await bin(dir, 'codex');
+    const env = { PATH: dir, HOME: home, USERPROFILE: home };
+    const { probe } = probeFor({ claude: { output: '2.1.285 (Claude Code)' }, codex: { output: 'codex-cli 0.159.2' } });
+    const codex = await detectAgent('codex', { env, probe, codexLoginHint: true });
+    expect(codex).toMatchObject({ found: true, version: '0.159.2', hint: CODEX_DEVICE_AUTH_HINT });
+    expect(codex.outdated).toBeUndefined();
+    expect(CODEX_DEVICE_AUTH_HINT).toContain('codex login --device-auth');
+    expect((await detectAgent('claude', { env, probe, codexLoginHint: true })).hint).toBeUndefined();
+    expect((await detectAgent('codex', { env, probe })).hint).toBeUndefined(); // local mode: no check
+    await fsp.mkdir(path.join(home, '.codex'));
+    await fsp.writeFile(path.join(home, '.codex', 'auth.json'), '{}');
+    expect((await detectAgent('codex', { env, probe, codexLoginHint: true })).hint).toBeUndefined();
+    await fsp.rm(path.join(home, '.codex'), { recursive: true });
+    const outdated = await detectAgent('codex', { env, probe: probeFor({ codex: { output: '0.1.2504251709' } }).probe, codexLoginHint: true });
+    expect(outdated.hint).toBe(CODEX_OUTDATED_HINT);
+    expect((await detectAgent('codex', { env: { PATH: '', HOME: home }, codexLoginHint: true })).hint).toBe(CODEX_INSTALL_HINT);
+  });
+
+  it('registerAgentRoutes with codexArgs: codex gets them, claude does not', async () => {
+    const dir = await tmp();
+    await bin(dir, 'claude');
+    await bin(dir, 'codex');
+    const { probe } = probeFor({ claude: { output: '2.1.285 (Claude Code)' }, codex: { output: 'codex-cli 0.159.2' } });
+    const typed: string[] = [];
+    const a = express();
+    a.use(express.json());
+    a.use(
+      '/api/agents',
+      registerAgentRoutes(express.Router(), {
+        detector: new AgentDetector({ env: { PATH: dir }, probe }),
+        platform: 'linux',
+        codexArgs: CODEX_HOSTED_SANDBOX_ARGS,
+        createSession: async (o) => {
+          typed.push(typeof o.initialCommand === 'function' ? o.initialCommand({ kind: 'bash', file: '/bin/bash', args: [], title: 'bash' }) : (o.initialCommand ?? ''));
+          return { id: 't1', title: o.title ?? '', kind: 'agent', agent: o.agent, shell: 'bash', cols: o.cols, rows: o.rows, running: true, createdAt: '2026-10-01T00:00:00.000Z' };
+        },
+      }),
+    );
+    expect((await request(a).post('/api/agents/launch').send({ agent: 'codex', cols: 80, rows: 24 })).status).toBe(200);
+    expect((await request(a).post('/api/agents/launch').send({ agent: 'claude', cols: 80, rows: 24 })).status).toBe(200);
+    expect(typed).toEqual([`codex --sandbox danger-full-access ${PROMPT_DQ}`, `claude ${PROMPT_DQ}`]);
   });
 });

@@ -46,13 +46,31 @@ export const SOCKET_FILE = 'util/halugraph.sock';
 export class StoreError extends Error {
   readonly status: number;
   readonly hint?: string;
+  /** *(M7)* Machine-readable reason (`ApiError.code`, e.g. a `GitErrorCode`). */
+  readonly code?: string;
 
-  constructor(status: number, message: string, hint?: string) {
+  constructor(status: number, message: string, hint?: string, code?: string) {
     super(message);
     this.name = 'StoreError';
     this.status = status;
     if (hint !== undefined) this.hint = hint;
+    if (code !== undefined) this.code = code;
   }
+}
+
+/** *(M7)* The hint of every 507 for a full disk (spec §5.3, §13.5). */
+export const DISK_FULL_HINT = 'the disk is full — free some space (delete old compiles in the Compiles panel, unused attachments, or files and projects you no longer need), then try again.';
+
+/**
+ * *(M7)* A write failed because the disk (or the user's quota) is full: `ENOSPC` / `EDQUOT` as the error code, or
+ * in the message / stderr of a failed git command ("No space left on device", "Disk quota exceeded").
+ */
+export function isDiskFullError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const e = err as { code?: unknown; stderr?: unknown; message?: unknown };
+  if (e.code === 'ENOSPC' || e.code === 'EDQUOT') return true;
+  const text = `${typeof e.stderr === 'string' ? e.stderr : ''}\n${typeof e.message === 'string' ? e.message : ''}`;
+  return /no space left on device|disk quota exceeded|\bENOSPC\b|\bEDQUOT\b/i.test(text);
 }
 
 /** Type guard for StoreError (also works across duplicated module instances in bundles). */

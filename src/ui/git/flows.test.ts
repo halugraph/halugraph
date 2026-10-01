@@ -1,0 +1,395 @@
+import type { GitOperation, GitRemoteInfo } from '../../shared/api';
+import { ApiRequestError } from '../api/client';
+import { reportSessionEnd, resetCloudSessionForTests } from '../cloud/session';
+import { __resetCommandsForTests, registerCommand } from '../commands/registry';
+import { useStore } from '../state/store';
+import { resetUiForTests, useUi, type ToastEntry } from '../state/ui';
+import { makeFakeApi, makeGitOperation, makeGitRemoteInfo, makeGraph, makeHosted, makeProject, makeServerState } from '../test/fixtures';
+import { pullFlow, pushFlow, resetNestedWarningForTests } from './flows';
+import { resetGitForTests, setGitDepsForTests, useGit } from './state';
+
+const initial = useStore.getState();
+
+const pushed = (patch: Partial<GitOperation> = {}) =>
+  makeGitOperation({ state: 'done', result: { pushed: true, remote: 'origin', branch: 'main', from: 'aaaaaaa1', to: 'bbbbbbb2' }, ...patch });
+
+/** Fake API: `gitPush` starts an operation, `gitOperation` answers the queued states. */
+function setup(opts: { info?: GitRemoteInfo; push?: () => Promise<unknown>; pull?: () => Promise<unknown>; polls?: GitOperation[]; setRemote?: (b: { url: string }) => Promise<unknown> } = {}) {
+  const info = opts.info ?? makeGitRemoteInfo();
+  const polls = [...(opts.polls ?? [pushed()])];
+  const api = makeFakeApi({
+    gitRemote: async () => info,
+    gitPush: opts.push ?? (async () => makeGitOperation()),
+    gitPull: opts.pull ?? (async () => makeGitOperation({ kind: 'pull' })),
+    gitOperation: async () => (polls.length > 1 ? polls.shift() : polls[0]),
+    setGitRemote: opts.setRemote ?? (async (b: { url: string }) => makeGitRemoteInfo({ url: b.url })),
+  });
+  const openUrl = vi.fn();
+  setGitDepsForTests({ api, sleep: async () => {}, openUrl });
+  useGit.setState({ info });
+  return { api, openUrl };
+}
+
+const toasts = (): ToastEntry[] => useUi.getState().toasts;
+const lastToast = () => toasts()[toasts().length - 1];
+
+async function dialog() {
+  await vi.waitFor(() => expect(useUi.getState().localDialogs.length).toBeGreaterThan(0));
+  return useUi.getState().localDialogs[0];
+}
+async function answer(action: string, text?: string) {
+  const d = await dialog();
+  useUi.getState().resolveLocalDialog(d.id, text === undefined ? { action } : { action, text });
+  return d;
+}
+
+function makeDirty() {
+  const g = makeGraph();
+  useStore.setState({ graphs: { main: { name: 'main', doc: g, base: g, dirty: true, diagnostics: [], conflict: false, onDisk: true, past: [], future: [], lastEdit: null } } });
+}
+
+beforeEach(() => {
+  useStore.setState(initial, true);
+  resetUiForTests();
+  resetGitForTests();
+  resetCloudSessionForTests();
+  resetNestedWarningForTests();
+  __resetCommandsForTests();
+});
+
+describe('Push — local mode', () => {
+  it('pushes the saved commits, shows progress, then the result, and reads the info again', async () => {
+    const { api } = setup({ polls: [makeGitOperation({ progress: 'Uploading 1.2 MB…' }), pushed()] });
+    await pushFlow();
+    expect(api.gitPush).toHaveBeenCalledWith({});
+    const t = lastToast();
+    expect(t).toMatchObject({ level: 'success', title: 'Push', message: 'Pushed main to origin (aaaaaaa → bbbbbbb).' });
+    expect(t.progress).toBeFalsy();
+    expect(api.gitRemote).toHaveBeenCalled();
+    expect(useGit.getState().running).toBeNull();
+  });
+
+  it('names uncommitted files in the result', async () => {
+    setup({ info: makeGitRemoteInfo({ uncommitted: 3 }) });
+    await pushFlow();
+    expect(lastToast().message).toBe('Pushed main to origin (aaaaaaa → bbbbbbb).\n3 changed files are not committed and are not pushed.');
+  });
+
+  it('with unsaved edits asks: Cancel does nothing', async () => {
+    const { api } = setup({ info: makeGitRemoteInfo({ uncommitted: 2 }) });
+    makeDirty();
+    const p = pushFlow();
+    const d = await answer('Cancel');
+    await p;
+    expect(d.title).toBe('Push');
+    expect(d.actions).toEqual(['Cancel', 'Push saved commits', 'Save and push']);
+    expect(d.markdown).toContain('You have unsaved changes');
+    expect(d.markdown).toContain('2 changed files are not committed and are not pushed.');
+    expect(api.gitPush).not.toHaveBeenCalled();
+  });
+
+  it('"Push saved commits" pushes without saving', async () => {
+    const { api } = setup();
+    makeDirty();
+    const save = vi.fn();
+    registerCommand({ id: 'file.save', title: 'Save', category: 'File', run: save });
+    const p = pushFlow();
+    await answer('Push saved commits');
+    await p;
+    expect(save).not.toHaveBeenCalled();
+    expect(api.gitPush).toHaveBeenCalled();
+  });
+
+  it('"Save and push" saves first (the Save command, with its own checks)', async () => {
+    const { api } = setup();
+    makeDirty();
+    const save = vi.fn(async () => useStore.setState({ graphs: {} }));
+    registerCommand({ id: 'file.save', title: 'Save', category: 'File', run: save });
+    const p = pushFlow();
+    await answer('Save and push');
+    await p;
+    expect(save).toHaveBeenCalled();
+    expect(api.gitPush).toHaveBeenCalled();
+  });
+
+  it('a save that did not happen (cancelled overwrite, failure) stops the push', async () => {
+    const { api } = setup();
+    makeDirty();
+    registerCommand({ id: 'file.save', title: 'Save', category: 'File', run: async () => {} });
+    const p = pushFlow();
+    await answer('Save and push');
+    await p;
+    expect(api.gitPush).not.toHaveBeenCalled();
+  });
+
+  it('a nested project warns once that the whole enclosing repository is pushed', async () => {
+    const { api } = setup({ info: makeGitRemoteInfo({ nested: true, repoRoot: '/home/ada/studio' }) });
+    let p = pushFlow();
+    const d = await answer('Push');
+    await p;
+    expect(d.markdown).toContain('inside a bigger git repository (`/home/ada/studio`)');
+    expect(api.gitPush).toHaveBeenCalledTimes(1);
+    await pushFlow();
+    expect(useUi.getState().localDialogs).toHaveLength(0);
+    expect(api.gitPush).toHaveBeenCalledTimes(2);
+    resetNestedWarningForTests();
+    p = pushFlow();
+    await answer('Cancel');
+    await p;
+    expect(api.gitPush).toHaveBeenCalledTimes(2);
+  });
+
+  it('without a remote asks for its address, adds it and pushes', async () => {
+    const { api } = setup({ info: makeGitRemoteInfo({ remote: null, url: null, upstream: null, ahead: null }) });
+    const p = pushFlow();
+    const d = await answer('Add and push', '  git@github.com:you/x.git  ');
+    await p;
+    expect(d.title).toBe('Where should Push send this project?');
+    expect(d.input).toMatchObject({ placeholder: 'https://github.com/you/my-project.git' });
+    expect(api.setGitRemote).toHaveBeenCalledWith({ url: 'git@github.com:you/x.git' });
+    expect(api.gitPush).toHaveBeenCalled();
+  });
+
+  it('a remote address the server would refuse is refused here, with nothing sent', async () => {
+    const { api } = setup({ info: makeGitRemoteInfo({ remote: null, url: null, upstream: null, ahead: null }) });
+    const p = pushFlow();
+    await answer('Add and push', 'ext::sh -c x');
+    await p;
+    expect(api.setGitRemote).not.toHaveBeenCalled();
+    expect(lastToast()).toMatchObject({ level: 'error', title: 'Push' });
+  });
+
+  it('an http:// remote works with a warning', async () => {
+    setup({ info: makeGitRemoteInfo({ remote: null, url: null, upstream: null, ahead: null }) });
+    const p = pushFlow();
+    await answer('Add and push', 'http://git.local/x.git');
+    await p;
+    expect(toasts().some((t) => t.level === 'warning' && /unencrypted/.test(t.message))).toBe(true);
+  });
+
+  it('a refused remote address shows the server reason', async () => {
+    const { api } = setup({
+      info: makeGitRemoteInfo({ remote: null, url: null, upstream: null, ahead: null }),
+      setRemote: async () => {
+        throw new ApiRequestError(400, { error: 'this URL is not accepted', hint: 'use https://' });
+      },
+    });
+    const p = pushFlow();
+    await answer('Add and push', 'https://x/y.git');
+    await p;
+    expect(api.gitPush).not.toHaveBeenCalled();
+    expect(lastToast().message).toBe('this URL is not accepted\nuse https://');
+  });
+
+  it('a 409 no-remote from the server (stale info) asks for the address too', async () => {
+    let first = true;
+    const { api } = setup({
+      push: async () => {
+        if (first) {
+          first = false;
+          throw new ApiRequestError(409, { error: 'no remote', code: 'no-remote' });
+        }
+        return makeGitOperation();
+      },
+    });
+    const p = pushFlow();
+    await answer('Add and push', 'https://x/y.git');
+    await p;
+    expect(api.setGitRemote).toHaveBeenCalled();
+    expect(api.gitPush).toHaveBeenCalledTimes(2);
+  });
+
+  it('a rejected push offers Pull and merge and Push as a new branch', async () => {
+    const { api } = setup({ polls: [makeGitOperation({ state: 'failed', error: { code: 'rejected', message: 'the remote has commits you do not have', hint: 'pull first' } })] });
+    await pushFlow();
+    const t = lastToast();
+    expect(t.title).toBe('Push rejected');
+    expect(t.actions?.map((a) => a.label)).toEqual(['Pull and merge', 'Push as a new branch']);
+    useGit.setState({ running: null });
+    t.actions![1].run();
+    await vi.waitFor(() => expect(api.gitPush).toHaveBeenCalledWith({ asNewBranch: true }));
+  });
+
+  it('Pull and merge from a rejected push pulls, then offers to push again', async () => {
+    const { api } = setup({
+      polls: [makeGitOperation({ state: 'failed', error: { code: 'rejected', message: 'rejected' } })],
+    });
+    await pushFlow();
+    setGitDepsForTests({
+      api: { ...api, gitOperation: vi.fn(async () => makeGitOperation({ kind: 'pull', state: 'done', result: { merged: true, fastForward: false, head: 'cccccccc' } })) },
+    });
+    lastToast().actions![0].run();
+    await vi.waitFor(() => expect(lastToast().title).toBe('Pull'));
+    await vi.waitFor(() => expect(lastToast().progress).toBeFalsy());
+    expect(lastToast().message).toBe('Pulled and merged (merge commit ccccccc).\nPush again to send it.');
+    expect(lastToast().actions?.map((a) => a.label)).toEqual(['Push']);
+  });
+
+  it('a credential failure says so with the server hint', async () => {
+    setup({ polls: [makeGitOperation({ state: 'failed', error: { code: 'auth-failed', message: 'git could not sign in to github.com', hint: 'Check your credential manager or SSH key.' } })] });
+    await pushFlow();
+    expect(lastToast()).toMatchObject({ level: 'error', title: 'Push failed', message: 'git could not sign in to github.com\nCheck your credential manager or SSH key.' });
+  });
+
+  it('nothing to push is a friendly note, not an error', async () => {
+    setup({
+      push: async () => {
+        throw new ApiRequestError(409, { error: 'nothing to push', code: 'nothing-to-push' });
+      },
+    });
+    await pushFlow();
+    expect(lastToast()).toMatchObject({ level: 'info', message: 'Nothing to push: origin/main already has your saved commits.' });
+  });
+
+  it('one operation at a time', async () => {
+    const { api } = setup();
+    useGit.setState({ running: makeGitOperation({ kind: 'pull' }) });
+    await pushFlow();
+    expect(api.gitPush).not.toHaveBeenCalled();
+    expect(lastToast().message).toBe('A pull is still running — wait for it to finish.');
+  });
+
+  it('git missing: says why and sends nothing', async () => {
+    const { api } = setup();
+    useGit.setState({ info: null, error: { code: 'no-git', status: 409, message: 'git is not installed on this computer' } });
+    api.gitRemote.mockImplementation(async () => {
+      throw new ApiRequestError(409, { error: 'git is not installed on this computer', code: 'no-git' });
+    });
+    await pushFlow();
+    expect(api.gitPush).not.toHaveBeenCalled();
+    expect(lastToast()).toMatchObject({ level: 'warning', message: 'git is not installed on this computer' });
+  });
+
+  it('a session that ends while pushing closes the progress quietly', async () => {
+    let n = 0;
+    setup({ polls: [makeGitOperation()] });
+    setGitDepsForTests({
+      sleep: async () => {
+        if (++n === 2) reportSessionEnd('signed-out');
+      },
+    });
+    await pushFlow();
+    expect(toasts().some((t) => t.progress)).toBe(false);
+  });
+});
+
+describe('Push — cloud mode', () => {
+  const cloudInfo = (github: Partial<NonNullable<GitRemoteInfo['github']>> = {}) =>
+    makeGitRemoteInfo({
+      remote: 'github',
+      url: 'https://github.com/skmp/my-synth',
+      upstream: 'github/main',
+      github: {
+        target: { owner: 'skmp', repo: 'my-synth', htmlUrl: 'https://github.com/skmp/my-synth' },
+        authorized: true,
+        authorizeUrl: 'https://github.com/login/oauth/authorize?client_id=Iv23x',
+        targetUrl: `${window.location.origin}/skmp/#target-my-synth`,
+        ...github,
+      },
+    });
+
+  beforeEach(() =>
+    useStore.setState({ server: makeServerState({ project: makeProject({ hosted: makeHosted({ dashboardUrl: `${window.location.origin}/skmp/` }) }) }) }),
+  );
+
+  it('pushes to the GitHub target', async () => {
+    const { api } = setup({ info: cloudInfo(), polls: [makeGitOperation({ state: 'done', result: { pushed: true, remote: 'github', branch: 'main', from: 'a1', to: 'b2' } })] });
+    await pushFlow();
+    expect(api.gitPush).toHaveBeenCalled();
+    expect(lastToast().message).toBe('Pushed main to skmp/my-synth (a1 → b2).');
+  });
+
+  it('offers the pushed branch on GitHub — only for an http(s) page', async () => {
+    const done = (url: string) => makeGitOperation({ state: 'done', result: { pushed: true, remote: 'github', branch: 'main', from: 'a1', to: 'b2', url } });
+    const { openUrl } = setup({ info: cloudInfo(), polls: [done('https://github.com/skmp/my-synth/tree/main')] });
+    await pushFlow();
+    expect(lastToast().actions?.map((a) => a.label)).toEqual(['Open on GitHub']);
+    lastToast().actions![0].run();
+    expect(openUrl).toHaveBeenCalledWith('https://github.com/skmp/my-synth/tree/main');
+    setup({ info: cloudInfo(), polls: [done('javascript:alert(document.cookie)')] });
+    await pushFlow();
+    expect(lastToast().actions ?? []).toEqual([]);
+  });
+
+  it('without a target opens the dashboard’s target picker', async () => {
+    const { api, openUrl } = setup({ info: cloudInfo({ target: null }) });
+    await pushFlow();
+    expect(openUrl).toHaveBeenCalledWith(`${window.location.origin}/skmp/#target-my-synth`);
+    expect(api.gitPush).not.toHaveBeenCalled();
+    expect(lastToast().actions?.map((a) => a.label)).toEqual(['Open the dashboard']);
+  });
+
+  it('a target page on another origin is never opened (the info passes through the workspace)', async () => {
+    const { openUrl } = setup({ info: cloudInfo({ target: null, targetUrl: 'javascript:alert(1)' }) });
+    await pushFlow();
+    expect(openUrl).toHaveBeenCalledTimes(1);
+    expect(openUrl.mock.calls[0][0]).toBe(`${window.location.origin}/skmp/`);
+  });
+
+  it('without a usable GitHub authorization links the authorization page', async () => {
+    const { api, openUrl } = setup({ info: cloudInfo({ authorized: false }) });
+    await pushFlow();
+    expect(api.gitPush).not.toHaveBeenCalled();
+    const t = lastToast();
+    expect(t.title).toBe('Push');
+    expect(t.actions?.map((a) => a.label)).toEqual(['Authorize on GitHub']);
+    t.actions![0].run();
+    expect(openUrl).toHaveBeenCalledWith('https://github.com/login/oauth/authorize?client_id=Iv23x');
+  });
+
+  it('auth-required from the server (the token expired meanwhile) links the authorization page too', async () => {
+    const { openUrl } = setup({ info: cloudInfo(), polls: [makeGitOperation({ state: 'failed', error: { code: 'auth-required', message: 'authorize halugraph on GitHub again' } })] });
+    await pushFlow();
+    lastToast().actions![0].run();
+    expect(openUrl).toHaveBeenCalledWith('https://github.com/login/oauth/authorize?client_id=Iv23x');
+  });
+
+  it('a non-http authorization URL is not offered', async () => {
+    const { openUrl } = setup({ info: cloudInfo({ authorized: false, authorizeUrl: 'javascript:alert(1)' }) });
+    await pushFlow();
+    expect(lastToast().actions ?? []).toEqual([]);
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+});
+
+describe('Pull', () => {
+  it('asks to save unsaved edits first (pull needs a clean tree)', async () => {
+    const { api } = setup();
+    makeDirty();
+    const p = pullFlow();
+    const d = await answer('Cancel');
+    await p;
+    expect(d.actions).toEqual(['Cancel', 'Save and pull']);
+    expect(api.gitPull).not.toHaveBeenCalled();
+  });
+
+  it('pulls and reports, then refreshes the history', async () => {
+    const refreshHistory = vi.fn(async () => {});
+    useStore.setState({ refreshHistory });
+    const { api } = setup({ polls: [makeGitOperation({ kind: 'pull', state: 'done', result: { merged: true, fastForward: true, head: 'ddddddddd' } })] });
+    await pullFlow();
+    expect(api.gitPull).toHaveBeenCalledWith({});
+    expect(lastToast()).toMatchObject({ level: 'success', title: 'Pull', message: 'Pulled the new commits (now at ddddddd).' });
+    expect(refreshHistory).toHaveBeenCalled();
+  });
+
+  it('a merge conflict says the files were left as they were', async () => {
+    setup({ polls: [makeGitOperation({ kind: 'pull', state: 'failed', error: { code: 'merge-conflict', message: 'the merge has conflicts in graphs/main.yml', hint: 'Resolve it in a terminal' } })] });
+    await pullFlow();
+    expect(lastToast()).toMatchObject({
+      level: 'error',
+      title: 'Pull stopped',
+      message: 'the merge has conflicts in graphs/main.yml\nThe merge was undone — your files are as they were.\nResolve it in a terminal',
+    });
+  });
+
+  it('dirty on disk (files changed outside halugraph) shows the server words', async () => {
+    setup({
+      pull: async () => {
+        throw new ApiRequestError(409, { error: 'the working tree has uncommitted changes', hint: 'commit or discard them first', code: 'dirty' });
+      },
+    });
+    await pullFlow();
+    expect(lastToast()).toMatchObject({ level: 'error', message: 'the working tree has uncommitted changes\ncommit or discard them first' });
+  });
+});

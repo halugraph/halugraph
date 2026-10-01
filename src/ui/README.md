@@ -10,12 +10,12 @@ Stack: React 19 · MUI 9 · dockview-react 8 (docking) · @xyflow/react 12 (grap
 addons, lazy-loaded on the first terminal).
 
 ```
-┌ MenuBar: logo · project · File Edit View Run Help ········· [Save●] [▶ Compile] [● Agent] [☀] [🔔] ┐
+┌ MenuBar: logo · project · File Edit View Run Help ·· [Save●] [Push] [▶ Compile] [● Agent] [☀] [🔔] ┐
 ├ Workbench (dockview) ─────────────────────────────────────────────────────────────────────────────┤
 │ Explorer | Library │ editors: Welcome, graph:<name>, node:<name>, docs:<page> │ Inspector          │
 │                    │──────────────────────────────────────────────────────────│────────────────────│
 │                    │ Problems | Agent | Compiles | History | terminal:<id>    │ Preview            │
-├ StatusBar: ● agent · ⟳ status 42% ······················ 2 questions · ⛔ 1 ⚠ 2 · a1b2c3d · preview ┤
+├ StatusBar: ● agent · ⟳ status 42% ··················· 2 questions · ⛔ 1 ⚠ 2 · a1b2c3d ↑2 · preview ┤
 ```
 
 ## Folder map
@@ -26,7 +26,8 @@ addons, lazy-loaded on the first terminal).
 | `bootstrap.ts` | startup side effects: built-in commands, global keybindings, store `init()`, unsaved-changes guard, `window.__halugraph` debug handle |
 | `App.tsx` | shell: theme + global styles, MenuBar, loading/error banner, Workbench, StatusBar, overlays (dialogs, toasts, palette, shortcuts, tutorial, `AttachmentsHost`: viewer, capture dialogs, upload card, sketch pad, file drop guard) |
 | `theme.ts` | MUI theme (VS Code Dark/Light Modern tokens in `theme.palette.hlg`; status colours text-grade in both themes, `theme.test.ts`), `monoFont`, dockview theme + CSS variables |
-| `api/client.ts` · `api/ws.ts` | typed REST client for every endpoint of `src/shared/api.ts` (`api`, `createApiClient`, `ApiRequestError`; *(M5)* the terminal routes send the page's terminal token and refresh it once on a 403 — `terminalToken` / `refreshTerminalToken` options) · `/ws` client with typed dispatch and exponential-backoff reconnect |
+| `api/client.ts` · `api/ws.ts` | typed REST client for every endpoint of `src/shared/api.ts` (`api`, `createApiClient`, `ApiRequestError`; *(M5)* the terminal routes send the page's terminal token and refresh it once on a 403 — `terminalToken` / `refreshTerminalToken` options; *(M7)* the base path by default, `ApiError.code` kept, a 401 → `onUnauthorized`, the hosted network hint, the push routes `gitRemote` / `setGitRemote` / `gitPush` / `gitPull` / `gitOperation`, `isHostedPage`) · `/ws` client with typed dispatch and exponential-backoff reconnect (*(M7)* under the base path; the gateway's close codes 4401 / 4403 / 4503 end the loop: `onGatewayClose`) |
+| `api/base.ts` | *(M7, spec §13.6 item 1)* `appBase(loc)` (the page's directory: `''` locally, `/<login>/<slug>` in the cloud), `appUrl`, `wsOrigin`, `fallbackPreviewBase`, `API_PREFIX` / `WS_PATH` / `PREVIEW_PATH`. `api/paths.test.ts` fails on a `/api`, `/ws` or `/preview` literal anywhere else (except `api/client.ts`) |
 | **`state/`** | |
 | `state/store.ts` | **the** zustand store (spec §7.2): docs, dirty tracking, undo/redo (incl. multi-graph steps), save/compile, server state, validation — see [Store](#the-store) |
 | `state/history.ts` · `state/equal.ts` | pure undo/redo + 500 ms coalescing (`recordEdit`, `undoStep`, `redoStep`) · `deepEqual` |
@@ -41,6 +42,8 @@ addons, lazy-loaded on the first terminal).
 | `state/useBeforeSave.ts` | `useBeforeSave(flush, active)` — apply an editor's buffered text before Save / Compile |
 | `state/terminalShell.ts` | *(M4)* which shell copyable commands are written for: `useTerminalShell()` (OS family of the server from `ProjectInfo.platform`, the chosen shell, the choices, `setShell`), `currentTerminalShell()`, the remembered Windows shell (`useTerminalShellPref`, localStorage `halugraph.terminalShell.v1`, default PowerShell) |
 | `state/guards.ts` | runtime shape checks for server responses the store cannot survive malformed (`isAllResponse`) |
+| `state/storageScope.ts` | *(M7, spec §13.6 item 2)* browser storage scopes: `scopedKey(key)` (project keys `<key>@<userId>.<projectId>`, user keys `<key>@<userId>`, unchanged locally), `STORAGE_KEY_SCOPES` (the decision for every key; `state/storageKeys.test.ts` lists every key in `src/ui` and requires one), `touchStorageScope` (30 project scopes, LRU, index `halugraph.scopes.v1`) |
+| `state/safeUrl.ts` | *(M7)* `safeHttpUrl(url)`: only http(s) URLs from the server reach an `href`, a frame or `window.open` (in the cloud they come from the untrusted workspace; preview URLs go through it in `selectors.ts` / `compiles/model.ts`) |
 | **`layout/`** | `Workbench.tsx` (dockview; memoized; Preview rendered `always`; *(M5)* installs the terminal tab manager), `panels.tsx` (component registry), `panelIds.ts` (*(M5)* `terminalPanelId`, `parseTerminalPanelId`, `isTerminalPanelId`), `panelIcons.ts`, `placement.ts` (default layout / zones; *(M5)* `terminalPanelOptions`, `terminalPosition`, `onDefaultLayoutBuilt`), `persistence.ts` (localStorage; saved layouts may hold terminal tabs), `tabs.tsx` (editor / panel tab renderers), `MenuBar.tsx` (*(M6)* the agent chip's tooltip says how the agent is connected: `agentChipTip`, `data-transport`), `StatusBar.tsx` (*(M5)* **Start agent** while no agent is connected; *(M6)* a tiny **MCP** tag `status-agent-transport` and the transport sentence in the agent item's tooltip, `data-transport`) |
 | **`commands/`** | `registry.ts` (commands + keybinding parse/match/format), `builtin.ts` (all global commands, `compileGraph`, `newAppGraph`, `conflictedDocs`), `menus.ts`, `keybindings.ts` (the one global listener), `CommandPalette.tsx`, `QuickOpen.tsx`, `fuzzy.ts` |
 | `dialogs/` | `DialogHost.tsx` (server + local dialogs, one at a time), `MarkdownDialog.tsx` |
@@ -62,10 +65,12 @@ addons, lazy-loaded on the first terminal).
 | **`attachments/`** | *(M3, spec §12)* the node attachments UI: `AttachmentsHost` (mounted once), `Viewer` + `ImageStage` + `TextPreview`, `capture/` (Record audio, Take photo), `actions.ts` (commands, Clean up unused attachments), `fileDropGuard.ts`, `AttachmentThumb`, `waveform`, `uploads` + `UploadProgress`, `exclusiveMedia` (one sound at a time), `duration`, `pickFiles`, `model` — see [`attachments/README.md`](attachments/README.md) |
 | `attachments/sketch/` | the built-in sketch pad: `SketchPadHost` (lazy), `SketchPad` (one dialog, modal key scope), `SketchStage`, `tools`, pure `model` / `editorState` / `history` / `input` / `render`, `png.ts` (PNG + iTXt `halugraph-sketch`), `file.ts`, `session.ts` — see [`attachments/sketch/README.md`](attachments/sketch/README.md) and [`PROCESS.md`](attachments/sketch/PROCESS.md) |
 | **`terminal/`** | *(M5, spec §11)* the integrated terminal: the tab manager (`terminals.ts`: `ServerState.terminals` → `terminal:<id>` tabs, new / launch / show / toggle / close / restart, screen reader mode), `TerminalView` (xterm + addons, modal key scope, replay gate, find, links, right-click menu, status strip), `TerminalPanel`, `connection.ts` (the `/ws/terminal/<id>` socket: binary I/O, control frames, reconnect, ≤ 256 KiB input frames, debounced resize), `keys.ts`, `links.ts`, `theme.ts`, `token.ts`, the lazy `loadXterm` / `xtermBundle` — see [`terminal/README.md`](terminal/README.md) and [`PROCESS.md`](terminal/PROCESS.md) |
+| **`cloud/`** | *(M7, spec §13.6)* the UI behind the cloud gateway, inert locally: `session.ts` (signed out / access removed / workspace stopped; every loop stops), `hosted.ts` (`useHosted`, same-origin links), `client.ts` (`/_/api/me`, restart, operations), `usage.ts` (banner levels, polling), `restart.ts`, `CloudBanner`, `SessionDialog`, `install.ts` — see [`cloud/README.md`](cloud/README.md) |
+| **`git/`** | *(M7, spec §13.8)* Push and pull: `model.ts` (pure words and checks), `state.ts` (`useGit`, refresh, operation polling, `installGitTracking`), `flows.ts` (`pushFlow`, `pullFlow`), `PushButton` — see [`git/README.md`](git/README.md) |
 | **`launcher/`** | *(M5, spec §11)* the agent launcher: `<AgentLauncher/>` (Claude Code / Codex / Manual, install help, launch progress, trust notes), `state.ts` (`useLauncher`, `startAgent`, `quickStartAgent`, `refreshAgents`), pure `model.ts` (`launchPhase`, `installCommand`, `quickStartBlocker`, the remembered choice) — see [`launcher/README.md`](launcher/README.md) |
 | `tutorial/` | the interactive tour (spec §7.8) — see [`tutorial/README.md`](tutorial/README.md) |
 | `help/` | `shortcuts.ts` (pure model: registry commands + static canvas keys / mouse gestures, platform formatting, search) + `ShortcutsDialog.tsx` (searchable, grouped, `<kbd>`, ⌘ on macOS, "Full reference" → docs) |
-| `test/` | vitest setup, fixtures (`makeFakeApi`, `makeFakeWs`, data factories), `mock-server.mjs` + `screenshots.mjs` (older mock-server screenshots; the real-server tool is `scripts/screenshots.mjs`) |
+| `test/` | vitest setup, fixtures (`makeFakeApi`, `makeFakeWs`, data factories; *(M7)* `makeHosted`, `makeGitRemoteInfo`, `makeGitOperation`, `makeCloudMe`), `sourceLiterals.ts` (*(M7)* the UI's modules and their string literals, parsed with Vite's parser — for the guards that read the source), `mock-server.mjs` + `screenshots.mjs` (older mock-server screenshots; the real-server tool is `scripts/screenshots.mjs`) |
 
 ## The store
 
@@ -141,7 +146,9 @@ Browser storage keys: `halugraph.layout.v1`, `halugraph.theme`, `halugraph.tutor
 `halugraph.inspector.sections`, `halugraph.graph.minimap`, `halugraph.graph.snap`, `halugraph.graph.thumbnails`,
 `halugraph.preview.device`, `halugraph.agent.draft`, `halugraph.problems.filters.v1`, *(M4)*
 `halugraph.terminalShell.v1`, *(M5)* `halugraph.launcher.v1` (the agent choice per project root) and
-`halugraph.terminal.screenReader.v1`.
+`halugraph.terminal.screenReader.v1`; *(M7)* `halugraph.scopes.v1` (the project scopes seen, cloud only). In the
+cloud the layout, Explorer, Library recent and Agent draft keys are per project and the tutorial and launcher
+keys per user (`scopedKey`, `state/storageScope.ts`); a new key needs a decision in `STORAGE_KEY_SCOPES`.
 
 ## Commands & shortcuts
 
@@ -161,6 +168,7 @@ same registry. `Ctrl` means Cmd on macOS.
 | Ctrl+/ | Keyboard shortcuts (searchable list of every shortcut and mouse gesture) |
 | Esc | Stop the tutorial (`help.stopTutorial`, hidden; only while it runs and focus is not in a text field, dialog / menu / list or an editor) |
 | — | *(M3)* `attachments.attachFile` / `recordAudio` / `takePhoto` / `sketch` (palette and node menu; the one selected node), `attachments.cleanup` (File → Clean up unused attachments…), `graph.toggleThumbnails` (canvas toolbar) — no keys |
+| — | *(M7)* `git.push` (toolbar **Push**, File → Push, the status bar `↑N`) and `git.pull` (*Pull and merge*, palette); cloud only (`Command.visible`): `cloud.dashboard` (File → Dashboard), `cloud.restartWorkspace` — no keys |
 
 While typing in a text field / CodeMirror only Ctrl+S, Ctrl+Shift+S, F5, Ctrl+Shift+P and F1 work.
 Inside a **modal key scope** (`MODAL_KEYSCOPE_PROPS` from `commands/keybindings.ts` — the sketch pad

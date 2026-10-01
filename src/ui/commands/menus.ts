@@ -1,5 +1,6 @@
 /** Menu bar structure: command ids per menu ('-' = divider). Titles/keys come from the registry. */
 import { PANEL_IDS } from '../layout/panelIds';
+import { isCommandVisible, type Command } from './registry';
 
 export const DIVIDER = '-';
 
@@ -13,7 +14,24 @@ export const MENUS: MenuDef[] = [
   {
     id: 'file',
     label: 'File',
-    items: ['file.newGraph', 'file.newAppGraph', 'file.newNodeType', DIVIDER, 'file.quickOpen', 'file.openMain', DIVIDER, 'file.save', 'file.saveWithMessage', DIVIDER, 'attachments.cleanup'],
+    items: [
+      'file.newGraph',
+      'file.newAppGraph',
+      'file.newNodeType',
+      DIVIDER,
+      'file.quickOpen',
+      'file.openMain',
+      DIVIDER,
+      'file.save',
+      'file.saveWithMessage',
+      'git.push',
+      DIVIDER,
+      'attachments.cleanup',
+      // (M7) cloud only: invisible locally (Command.visible), their divider goes with them
+      DIVIDER,
+      'cloud.dashboard',
+      'cloud.restartWorkspace',
+    ],
   },
   { id: 'edit', label: 'Edit', items: ['edit.undo', 'edit.redo', DIVIDER, 'edit.commandPalette'] },
   {
@@ -28,3 +46,21 @@ export const MENUS: MenuDef[] = [
   },
   { id: 'help', label: 'Help', items: ['help.tutorial', 'help.docs', 'help.shortcuts', DIVIDER, 'help.about'] },
 ];
+
+/**
+ * *(M7)* The items of a menu as shown: unknown and invisible commands (`Command.visible`, e.g. cloud-only ones
+ * locally) left out, and no divider at the start, at the end or next to another.
+ */
+export function shownMenuItems(items: readonly string[], byId: ReadonlyMap<string, Command>): string[] {
+  const out: string[] = [];
+  for (const id of items) {
+    if (id === DIVIDER) {
+      if (out.length > 0 && out[out.length - 1] !== DIVIDER) out.push(DIVIDER);
+      continue;
+    }
+    const cmd = byId.get(id);
+    if (cmd && isCommandVisible(cmd)) out.push(id);
+  }
+  while (out[out.length - 1] === DIVIDER) out.pop();
+  return out;
+}

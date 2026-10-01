@@ -1,0 +1,56 @@
+# halugraph cloud dashboard (`src/dashboard`)
+
+The pages of cloud mode that are not a project (spec §13.2, §13.3): the user's **dashboard** at `/<login>/` and
+the **admin page** at `/_/admin/`. A separate Vite entry (`vite.dashboard.config.ts`, base `/_/dash/`) built into
+`dist/dashboard` by `scripts/build.mjs`; the gateway serves the files at `/_/dash/…` (immutable) and `index.html`
+for both pages, under its CSP: scripts only from `/_/dash/`, **no inline script** (App.test.tsx and
+scripts/build.test.ts check the source and the build). React 19 + MUI with the project UI's theme
+(`src/ui/theme.ts`, dark and light; the choice shares the UI's `halugraph.theme` key).
+
+The dashboard talks only to the gateway API `/_/api/…` (`CLOUD_ROUTES`, `src/shared/cloudApi.ts`) with JSON; the
+browser sends `Origin` itself, the identity is the session cookie. It never reaches a workspace directly.
+
+## What the pages do
+
+| page | contents |
+|---|---|
+| `/<login>/` | projects (open, create, **New project from GitHub**, rename, stop, preview link with copy and rotate, push target, move to the trash with the typed confirmation); running operations with their progress; storage (usage bar with the levels of §13.5, trash, Empty trash); the workspace (status, version, stop, restart, the "halugraph was updated" banner); sessions (IP, country, browser; end one, **Sign out everywhere**); what the operator can see and "no backups — Push is your backup"; Sign out |
+| `/<login>/?target=<slug>` | the same with the push target picker of `<slug>` open — where Push sends a project without a target (`GitRemoteInfo.github.targetUrl` should point here) and where the GitHub re-authorization comes back to |
+| `/_/admin/` | host (disk, memory, load, running workspaces, storage allocated vs budget), the ACL as loaded (valid / the error), users (role, in the ACL, workspace, usage, projects, last sign-in; **Stop** and **End sessions**), the audit log with paging. No link into anyone's dashboard or projects |
+
+Errors: a **401** sends the browser to `/_/auth/login?return=<this page>` (once, however many calls fail); a
+**429** says when to try again (`Retry-After`); every other refusal shows the gateway's `error` and `hint`.
+GitHub lists need the session's in-memory user token: without it (`githubAuthorized: false`, or a 409
+`auth-required`) the dialogs offer **Authorize with GitHub** (a new sign-in that comes back to the picker).
+Long actions (create, import, restart) answer 202 with an operation the page polls (`operations.ts`).
+
+## Files
+
+| file | what |
+|---|---|
+| `index.html`, `main.tsx` | the page (no inline script; a stylesheet paints the background) and the entry |
+| `App.tsx` | picks the page from the location (`route.ts`) inside the theme, environment and toasts |
+| `route.ts` | `routeOf(pathname)`, `targetFromSearch`, `signInUrl` (only same-site return paths), `authorizeUrl`, `newRepoUrl` — pure |
+| `api.ts` | `createCloudApi({fetch, onSignedOut})`: one method per `CLOUD_ROUTES` entry, `CloudApiError` (status, hint, code, Retry-After, signedOut), `routeRequest` |
+| `operations.ts` | `pollOperation` (rides out transient failures, honours Retry-After, 404 → "no longer known", abortable) |
+| `env.tsx` | `DashEnv` (api, navigate, location, clock, clipboard, intervals): `createEnv` / `browserEnv`, injected so tests need no browser |
+| `format.ts` | bytes (GB = GiB), usage summary, relative times, workspace status words, `slugFromRepo` / `uniqueSlug` — pure |
+| `themeMode.tsx`, `toast.tsx`, `components.tsx` | theme provider and toggle; one Snackbar; header, sections, usage bar, confirmation dialog |
+| `DashboardPage.tsx`, `ProjectsCard.tsx`, `ProjectDialogs.tsx`, `GithubDialogs.tsx`, `AccountCards.tsx` | the dashboard |
+| `AdminPage.tsx` | the admin page |
+| `test/fakeCloud.ts` | an in-memory gateway (every `CloudApi` method a `vi.fn`, `failNext`, operations that finish after N polls) and fixtures |
+
+## Test
+
+```bash
+npx vitest run src/dashboard                       # jsdom: pages against the fake gateway, the API client, pure helpers
+npx vitest run scripts/build.test.ts               # the real Vite build: one module script from /_/dash/, no inline script
+node scripts/screenshots-cloud.mjs <private dir>   # dark + light pictures under the gateway's real CSP (fails on a violation)
+npm run build:dashboard                            # dist/dashboard only
+npm run dev:cloud                                  # the real thing: halugraph-cloud dev (fake GitHub, alice = admin, bob)
+```
+
+Rules: no inline scripts or event-handler attributes in `index.html`; no resource from another origin (fonts,
+avatars — the CSP's `img-src` is `'self' data: blob:`, so users get an initial, not their GitHub avatar); every
+API call goes through `api.ts`; external links get `rel="noopener noreferrer"`; the admin page never links into a
+user. UI changes get a visual check in dark and light (`scripts/screenshots-cloud.mjs`, then look at the images).

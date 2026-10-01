@@ -109,6 +109,8 @@ export function statusText(o: { exit: ExitInfo | null; running: boolean | undefi
   if (o.loading) return 'Starting…';
   if (o.link === 'reconnecting') return 'Reconnecting…';
   if (o.link === 'connecting') return 'Connecting…';
+  // *(M7)* closed for good without an exit: the cloud session ended (the dialog says why)
+  if (o.link === 'closed') return 'Disconnected';
   return 'Running';
 }
 

@@ -1,10 +1,12 @@
 /**
  * Workbench layout persistence in localStorage (`halugraph.layout.v1`). Anything unreadable,
  * structurally invalid or referencing unknown components falls back to the default layout.
+ * *(M7)* The key is per project in the cloud (`scopedKey`, spec §13.6 item 2).
  */
 import type { DockviewApi, SerializedDockview } from 'dockview-react';
 import { KNOWN_COMPONENTS, TERMINAL_COMPONENT, isPanelId, isTerminalPanelId, parseEditorId } from './panelIds';
 import { buildDefaultLayout } from './placement';
+import { scopedKey } from '../state/storageScope';
 
 export const LAYOUT_STORAGE_KEY = 'halugraph.layout.v1';
 
@@ -35,7 +37,7 @@ export function isValidLayout(value: unknown): value is SerializedDockview {
 export function readLayout(): SerializedDockview | null {
   let raw: string | null;
   try {
-    raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
+    raw = localStorage.getItem(scopedKey(LAYOUT_STORAGE_KEY));
   } catch {
     return null;
   }
@@ -50,7 +52,7 @@ export function readLayout(): SerializedDockview | null {
 
 export function writeLayout(layout: SerializedDockview): void {
   try {
-    localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(layout));
+    localStorage.setItem(scopedKey(LAYOUT_STORAGE_KEY), JSON.stringify(layout));
   } catch {
     // storage full / unavailable: the layout just isn't remembered
   }
@@ -58,7 +60,7 @@ export function writeLayout(layout: SerializedDockview): void {
 
 export function clearLayout(): void {
   try {
-    localStorage.removeItem(LAYOUT_STORAGE_KEY);
+    localStorage.removeItem(scopedKey(LAYOUT_STORAGE_KEY));
   } catch {
     // ignore
   }

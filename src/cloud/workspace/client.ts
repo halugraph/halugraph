@@ -1,0 +1,336 @@
+/**
+ * The gateway's typed client of a workspace's supervisor (`SupervisorClient`, src/cloud/contracts.ts; spec
+ * §13.1). Every request carries the workspace key. Everything the supervisor answers is untrusted (spec §13
+ * invariant 1): answers are size-limited (JSON ≤ 1 MiB, headers ≤ 16 KiB, bundles ≤ 2 GiB), must be JSON where
+ * JSON is expected, and are shape-checked (protocol.ts `as…`); a violation is a `SupervisorError` with status
+ * 502. Requests time out (30 s; create 60 s; start 120 s; pull / import 20 min); a timeout is status 504, a
+ * connection failure 502 with code `unreachable`. Refusals of the supervisor are `SupervisorError`s with its
+ * status, message, hint and code (and `running` / `pid` for the 409s of a start).
+ */
+import http from 'node:http';
+import { Transform, type Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { isValidBranchName, isValidSlug } from '../../shared/cloudNames';
+import type { GitPullResult, GitRemoteInfo } from '../../shared/api';
+import type { SupervisorActivity, SupervisorClient, SupervisorProject, SupervisorStartOptions } from '../contracts';
+import {
+  BUNDLE_CONTENT_TYPE,
+  MAX_BUNDLE_BYTES,
+  WORKSPACE_KEY_HEADER,
+  asGitPullResult,
+  asGitRemoteInfo,
+  asSupervisorActivity,
+  asSupervisorProject,
+  asSupervisorUsage,
+  isSha,
+  parseTrashEntryName,
+  type SupervisorUsage,
+} from './protocol';
+
+export class SupervisorError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code?: string,
+    readonly hint?: string,
+    /** too-many-projects: the running slugs. */
+    readonly running?: string[],
+    /** running-elsewhere: the pid of the server started from a terminal. */
+    readonly pid?: number,
+  ) {
+    super(message);
+    this.name = 'SupervisorError';
+  }
+}
+
+export interface SupervisorClientOptions {
+  host: string;
+  port: number;
+  key: string;
+  /** Default timeout of a JSON request (30 s). */
+  timeoutMs?: number;
+  /** Largest JSON answer (1 MiB). */
+  maxJsonBytes?: number;
+  /** Largest bundle answer (2 GiB). */
+  maxBundleBytes?: number;
+}
+
+const MAX_HEADER_BYTES = 16 * 1024;
+
+const invalid = (what: string): SupervisorError => new SupervisorError(502, `the workspace sent an invalid answer (${what})`, 'invalid-answer');
+
+function errorFrom(status: number, body: unknown): SupervisorError {
+  const b = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
+  const text = (v: unknown, max: number): string | undefined => (typeof v === 'string' ? v.slice(0, max) : undefined);
+  const running = Array.isArray(b.running) && b.running.length <= 64 && b.running.every((s) => typeof s === 'string' && isValidSlug(s)) ? (b.running as string[]) : undefined;
+  const pid = typeof b.pid === 'number' && Number.isInteger(b.pid) && b.pid > 0 ? b.pid : undefined;
+  const code = text(b.code, 64);
+  return new SupervisorError(status, text(b.error, 1000) ?? `the workspace answered ${status}`, code && /^[a-z-]+$/.test(code) ? code : undefined, text(b.hint, 1000), running, pid);
+}
+
+function checkSlug(slug: string): void {
+  if (!isValidSlug(slug)) throw new SupervisorError(400, 'invalid project name', 'bad-request');
+}
+
+function checkBranchName(branch: string): void {
+  if (!isValidBranchName(branch)) throw new SupervisorError(400, 'invalid branch name', 'bad-request');
+}
+
+/** A pass-through that fails once more than `max` bytes went through. */
+function byteLimit(max: number): Transform {
+  let n = 0;
+  return new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      n += chunk.length;
+      if (n > max) cb(new SupervisorError(502, `the workspace sent more than ${max} bytes`, 'too-large'));
+      else cb(null, chunk);
+    },
+  });
+}
+
+interface RequestOptions {
+  json?: unknown;
+  body?: Readable;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export function createSupervisorClient(o: SupervisorClientOptions): SupervisorClient {
+  const timeoutMs = o.timeoutMs ?? 30_000;
+  const maxJson = o.maxJsonBytes ?? 1024 * 1024;
+  const maxBundle = o.maxBundleBytes ?? MAX_BUNDLE_BYTES;
+
+  /** Send a request; resolves with the response once its headers arrived (the body is not read yet). */
+  const send = (method: string, path: string, r: RequestOptions): Promise<{ res: http.IncomingMessage; req: http.ClientRequest; clear: () => void }> =>
+    new Promise((resolve, reject) => {
+      const headers: Record<string, string> = { [WORKSPACE_KEY_HEADER]: o.key, accept: 'application/json' };
+      let payload: Buffer | undefined;
+      if (r.json !== undefined) {
+        payload = Buffer.from(JSON.stringify(r.json));
+        headers['content-type'] = 'application/json';
+        headers['content-length'] = String(payload.length);
+      } else if (r.body) headers['content-type'] = BUNDLE_CONTENT_TYPE;
+      else if (method !== 'GET') {
+        headers['content-type'] = 'application/json';
+        headers['content-length'] = '0';
+      }
+      const req = http.request({ host: o.host, port: o.port, method, path, headers, agent: false, maxHeaderSize: MAX_HEADER_BYTES });
+      let settled = false;
+      const fail = (err: SupervisorError): void => {
+        clear();
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+        req.destroy();
+        r.body?.destroy();
+      };
+      const timer = setTimeout(() => fail(new SupervisorError(504, `the workspace did not answer within ${Math.round((r.timeoutMs ?? timeoutMs) / 1000)} s`, 'timeout')), r.timeoutMs ?? timeoutMs);
+      timer.unref();
+      const onAbort = (): void => fail(new SupervisorError(499, 'the request was cancelled', 'aborted'));
+      const clear = (): void => {
+        clearTimeout(timer);
+        r.signal?.removeEventListener('abort', onAbort);
+      };
+      if (r.signal?.aborted) return onAbort();
+      r.signal?.addEventListener('abort', onAbort, { once: true });
+      req.on('response', (res) => {
+        if (settled) return void res.destroy();
+        settled = true;
+        if (r.body) {
+          r.body.unpipe(req);
+          if (!r.body.readableEnded) r.body.destroy();
+        }
+        resolve({ res, req, clear });
+      });
+      req.on('error', (err) => fail(err instanceof SupervisorError ? err : new SupervisorError(502, `the workspace cannot be reached: ${err.message}`, 'unreachable')));
+      if (r.body) {
+        r.body.on('error', () => req.destroy());
+        r.body.pipe(req);
+      } else req.end(payload);
+    });
+
+  /** Read a JSON answer (≤ maxJson); non-2xx → SupervisorError. */
+  const readJson = async (method: string, path: string, r: RequestOptions = {}): Promise<{ status: number; json: unknown }> => {
+    const { res, req, clear } = await send(method, path, r);
+    try {
+      const declared = Number(res.headers['content-length']);
+      if (Number.isFinite(declared) && declared > maxJson) throw invalid('too large');
+      const chunks: Buffer[] = [];
+      let size = 0;
+      await new Promise<void>((resolve, reject) => {
+        res.on('data', (c: Buffer) => {
+          size += c.length;
+          if (size > maxJson) {
+            reject(invalid('too large'));
+            req.destroy();
+            return;
+          }
+          chunks.push(c);
+        });
+        res.on('end', () => resolve());
+        res.on('error', (err) => reject(err instanceof SupervisorError ? err : new SupervisorError(502, `the workspace connection failed: ${err.message}`, 'unreachable')));
+        res.on('aborted', () => reject(new SupervisorError(502, 'the workspace closed the connection', 'unreachable')));
+        req.on('error', (err) => reject(err instanceof SupervisorError ? err : new SupervisorError(502, err.message, 'unreachable')));
+      });
+      if (!/^application\/json\b/i.test(String(res.headers['content-type'] ?? ''))) throw invalid(`status ${res.statusCode}, not JSON`);
+      let json: unknown;
+      try {
+        json = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        throw invalid('bad JSON');
+      }
+      const status = res.statusCode ?? 0;
+      if (status < 200 || status >= 300) throw errorFrom(status, json);
+      return { status, json };
+    } finally {
+      clear();
+    }
+  };
+
+  const project = (v: unknown, slug: string): SupervisorProject => {
+    const p = asSupervisorProject(v);
+    if (!p || p.slug !== slug) throw invalid('project');
+    return p;
+  };
+  const p = (slug: string, rest = ''): string => `/control/projects/${encodeURIComponent(slug)}${rest}`;
+
+  return {
+    async projects() {
+      const { json } = await readJson('GET', '/control/projects');
+      const list = (json as { projects?: unknown })?.projects;
+      if (!Array.isArray(list) || list.length > 10_000) throw invalid('projects');
+      return list.map((v) => {
+        const one = asSupervisorProject(v);
+        if (!one) throw invalid('project');
+        return one;
+      });
+    },
+    async project(slug) {
+      checkSlug(slug);
+      try {
+        return project((await readJson('GET', p(slug))).json, slug);
+      } catch (err) {
+        if (err instanceof SupervisorError && err.status === 404) return null;
+        throw err;
+      }
+    },
+    async create(r) {
+      checkSlug(r.slug);
+      return project((await readJson('POST', '/control/projects', { json: r, timeoutMs: Math.max(timeoutMs, 60_000) })).json, r.slug);
+    },
+    async importBundle(r, bundle) {
+      checkSlug(r.slug);
+      checkBranchName(r.branch);
+      const q = new URLSearchParams({ slug: r.slug, branch: r.branch });
+      return project((await readJson('POST', `/control/projects/import?${q}`, { body: bundle, timeoutMs: 20 * 60_000 })).json, r.slug);
+    },
+    async rename(slug, to) {
+      checkSlug(slug);
+      checkSlug(to);
+      return project((await readJson('POST', p(slug, '/rename'), { json: { to } })).json, to);
+    },
+    async trash(slug) {
+      checkSlug(slug);
+      const { json } = await readJson('POST', p(slug, '/trash'));
+      const trashedAs = (json as { trashedAs?: unknown })?.trashedAs;
+      if (typeof trashedAs !== 'string' || parseTrashEntryName(trashedAs)?.slug !== slug) throw invalid('trash');
+      return { trashedAs };
+    },
+    async start(slug, opts: SupervisorStartOptions) {
+      checkSlug(slug);
+      const r = project((await readJson('POST', p(slug, '/start'), { json: opts, timeoutMs: Math.max(timeoutMs, 120_000) })).json, slug);
+      if (!r.running || r.port === undefined || r.previewPort === undefined || r.terminalToken === undefined) throw invalid('start');
+      return r;
+    },
+    async stop(slug) {
+      checkSlug(slug);
+      await readJson('POST', p(slug, '/stop'));
+    },
+    async git(slug): Promise<GitRemoteInfo> {
+      checkSlug(slug);
+      const info = asGitRemoteInfo((await readJson('GET', p(slug, '/git'))).json);
+      if (!info) throw invalid('git');
+      return info;
+    },
+    async bundle(slug, branch, signal) {
+      checkSlug(slug);
+      checkBranchName(branch);
+      const { res, clear } = await send('POST', p(slug, '/bundle'), { json: { branch }, signal, timeoutMs: Math.max(timeoutMs, 120_000) });
+      clear();
+      const status = res.statusCode ?? 0;
+      if (status !== 200 || String(res.headers['content-type'] ?? '') !== BUNDLE_CONTENT_TYPE) {
+        if (status >= 400 && status < 600 && /^application\/json\b/i.test(String(res.headers['content-type'] ?? ''))) {
+          // a refusal: a small JSON error (read with the JSON limit)
+          const chunks: Buffer[] = [];
+          throw errorFrom(status, await new Promise<unknown>((resolve) => {
+            let size = 0;
+            res.resume();
+            res.on('data', (c: Buffer) => {
+              size += c.length;
+              if (size <= maxJson) chunks.push(c);
+            });
+            res.on('end', () => {
+              try {
+                resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+              } catch {
+                resolve(null);
+              }
+            });
+            res.on('close', () => resolve(null));
+          }));
+        }
+        res.destroy();
+        throw invalid(`bundle status ${status}`);
+      }
+      const declared = Number(res.headers['content-length']);
+      if (Number.isFinite(declared) && declared > maxBundle) {
+        res.destroy();
+        throw invalid('bundle too large');
+      }
+      const limited = byteLimit(maxBundle);
+      const onAbort = (): void => {
+        limited.destroy(new SupervisorError(499, 'the request was cancelled', 'aborted'));
+        res.destroy();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      res.on('aborted', () => limited.destroy(new SupervisorError(502, 'the workspace aborted the bundle', 'unreachable')));
+      pipeline(res, limited)
+        .catch((err: unknown) => {
+          if (!limited.destroyed) limited.destroy(err instanceof Error ? err : new Error(String(err)));
+        })
+        .finally(() => signal?.removeEventListener('abort', onAbort));
+      return limited;
+    },
+    async pull(slug, branch, bundle, signal): Promise<GitPullResult> {
+      checkSlug(slug);
+      checkBranchName(branch);
+      const q = new URLSearchParams({ branch });
+      const result = asGitPullResult((await readJson('POST', p(slug, `/pull?${q}`), { body: bundle, signal, timeoutMs: 20 * 60_000 })).json);
+      if (!result) throw invalid('pull');
+      return result;
+    },
+    async setTracking(slug, branch, sha) {
+      checkSlug(slug);
+      checkBranchName(branch);
+      if (!isSha(sha)) throw new SupervisorError(400, 'invalid commit sha', 'bad-request');
+      await readJson('POST', p(slug, '/tracking'), { json: { branch, sha } });
+    },
+    async activity(): Promise<SupervisorActivity> {
+      const a = asSupervisorActivity((await readJson('GET', '/control/activity')).json);
+      if (!a) throw invalid('activity');
+      return a;
+    },
+    async usage(): Promise<SupervisorUsage> {
+      const u = asSupervisorUsage((await readJson('GET', '/control/usage', { timeoutMs: Math.max(timeoutMs, 120_000) })).json);
+      if (!u) throw invalid('usage');
+      return u;
+    },
+    async emptyTrash() {
+      await readJson('POST', '/control/trash/empty', { timeoutMs: Math.max(timeoutMs, 120_000) });
+    },
+    async shutdown() {
+      await readJson('POST', '/control/shutdown');
+    },
+  };
+}

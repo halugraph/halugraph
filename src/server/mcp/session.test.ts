@@ -14,6 +14,7 @@ import { Duplex } from 'node:stream';
 import { MCP_PROTOCOL_VERSIONS } from '../../shared/api';
 import type { AgentEvent } from '../../shared/types';
 import { makeRng } from '../../shared/testHelpers';
+import { AgentActivity } from '../activity';
 import { AgentBridge } from '../bridge';
 import { CompileManager } from '../compiles';
 import { Git } from '../git';
@@ -217,6 +218,29 @@ describe('presence', () => {
     expect(svc.bridge.presence().lastSeen).toBe(before);
     await p.request('tools/call', toolCall('project_info'));
     expect(svc.bridge.presence().lastSeen).not.toBe(before);
+    p.socket.destroy();
+  });
+
+  it('(M7) the cloud idle rule: tool calls note agent activity except hello / wait_for_event / list_events; protocol requests never', async () => {
+    let now = Date.UTC(2026, 9, 1, 8, 0, 0);
+    const svc = await services();
+    const activity = new AgentActivity(() => now);
+    svc.agentActivity = activity;
+    const p = pipe(svc);
+    await p.init();
+    await p.request('ping');
+    await p.request('tools/list');
+    await p.request('resources/read', { uri: 'halugraph://project' });
+    await p.request('tools/call', toolCall('hello'));
+    await p.request('tools/call', toolCall('list_events'));
+    await p.request('tools/call', toolCall('wait_for_event', { timeout_s: 0 }));
+    expect(activity.lastAt()).toBeNull();
+    now += 1000;
+    await p.request('tools/call', toolCall('project_info'));
+    expect(activity.lastAt()).toBe('2026-10-01T08:00:01.000Z');
+    now += 1000;
+    await p.request('tools/call', toolCall('no_such_tool'));
+    expect(activity.lastAt()).toBe('2026-10-01T08:00:02.000Z'); // still a call by the agent
     p.socket.destroy();
   });
 

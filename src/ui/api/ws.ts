@@ -1,8 +1,13 @@
 /**
  * WebSocket client for `/ws` (server → UI messages, see WsMessage in src/shared/api.ts).
  * Reconnects forever with exponential backoff; malformed or unknown messages are ignored.
+ *
+ * *(M7, spec §13.6)* The socket lives under the page's base path (`appBase`). Behind the cloud gateway a close
+ * with 4401 (signed out), 4403 (access removed) or 4503 (workspace stopping) ends the loop for good: reconnecting
+ * cannot help, and the caller (`onGatewayClose`) tells the user why.
  */
-import type { WsMessage } from '../../shared/api';
+import { WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING, type WsMessage } from '../../shared/api';
+import { WS_PATH, appBase, wsOrigin, type LocationLike } from './base';
 
 /** The subset of the browser WebSocket we use (lets tests inject a fake). */
 export interface WebSocketLike {
@@ -41,6 +46,10 @@ export interface WsOptions {
    * when the very first attempt connects.
    */
   onReconnect?: () => void;
+  /**
+   * *(M7)* The gateway closed the socket with 4401 / 4403 / 4503: no more reconnects; called once with the code.
+   */
+  onGatewayClose?: (code: number) => void;
 }
 
 export interface WsConnection {
@@ -61,9 +70,23 @@ export function backoffDelay(attempt: number, o: BackoffOptions): number {
   return Math.min(o.max, o.initial * Math.pow(o.factor, a));
 }
 
-/** `ws://host/ws` for http pages, `wss://host/ws` for https pages. */
-export function defaultWsUrl(loc: { protocol: string; host: string } = window.location): string {
-  return `${loc.protocol === 'https:' ? 'wss' : 'ws'}://${loc.host}/ws`;
+/** `ws://host<base>/ws` for http pages, `wss://host<base>/ws` for https pages (base: `appBase`, '' locally). */
+export function defaultWsUrl(loc: LocationLike = window.location): string {
+  return `${wsOrigin(loc)}${appBase(loc)}${WS_PATH}`;
+}
+
+/** The close codes of the cloud gateway (spec §13.6): reconnecting cannot help after these. */
+const GATEWAY_CLOSE_CODES: ReadonlySet<number> = new Set([WS_CLOSE_SIGNED_OUT, WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_WORKSPACE_STOPPING]);
+
+/** Whether `code` is one of the gateway's close codes (4401, 4403, 4503). */
+export function isGatewayCloseCode(code: number | null): boolean {
+  return code !== null && GATEWAY_CLOSE_CODES.has(code);
+}
+
+/** The `code` of a close event, or null (fakes and old browsers may send none). */
+export function closeCodeOf(ev: unknown): number | null {
+  const code = typeof ev === 'object' && ev !== null ? (ev as { code?: unknown }).code : undefined;
+  return typeof code === 'number' && Number.isFinite(code) ? code : null;
 }
 
 function parseMessage(data: unknown): WsMessage | null {
@@ -154,9 +177,17 @@ export function connectWs(options: WsOptions = {}): WsConnection {
     s.onerror = () => {
       // A close event always follows an error; reconnect is handled there.
     };
-    s.onclose = () => {
+    s.onclose = (ev: unknown) => {
       if (socket !== s) return;
       socket = null;
+      const code = closeCodeOf(ev);
+      if (isGatewayCloseCode(code)) {
+        // signed out / access removed / workspace stopping: a reconnect cannot help — stop for good
+        stopped = true;
+        setConnected(false);
+        if (options.onGatewayClose && code !== null) safeCall(options.onGatewayClose, code);
+        return;
+      }
       setConnected(false);
       scheduleReconnect();
     };

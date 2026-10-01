@@ -1,0 +1,347 @@
+/**
+ * The project UI's files, served by the gateway from its own install (spec §13.6) — the workspace never serves HTML,
+ * JS or CSS on the public host.
+ *
+ *   - `installUiBuilds`: at start, copy this gateway's `dist/ui` into `data_dir/ui/<version>/` (atomically, replaced
+ *     when its content changed under the same version) and keep the newest 5 versions (`versions.json`, by install
+ *     time from the Clock), so a workspace still running an older version gets its own build;
+ *   - `page(version, metas)`: that version's index.html with its relative asset URLs rewritten to
+ *     `/_/ui/<version>/…`, plus the terminal-token and storage-scope metas (HTML-escaped), and the sha256 hashes of its
+ *     inline scripts for the CSP. An unknown version falls back to the current one;
+ *   - `createStaticFiles(root)`: `/_/ui/<version>/…` and `/_/dash/…` files — regular files only (no symlinks, no dot
+ *     files, never an `.html` file: pages are served only with their CSP), `Cache-Control: public, max-age=31536000,
+ *     immutable`.
+ * Never `fs.cp` (repo rule: it loses non-ASCII paths on Windows); the copy is a plain walk.
+ */
+import { createHash, randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
+import { STORAGE_SCOPE_META, TERMINAL_TOKEN_META } from '../../shared/api';
+import { escapeHtml } from '../../server/html';
+import type { Clock } from '../contracts';
+import { inlineScriptHashes } from './csp';
+
+/** How many UI versions `data_dir/ui/` keeps. */
+export const KEEP_UI_VERSIONS = 5;
+export const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
+
+const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/;
+
+/** A version usable as a folder and URL segment. */
+export function isValidVersion(v: string): boolean {
+  return VERSION_RE.test(v) && v !== '.' && v !== '..' && !v.includes('..');
+}
+
+const TAG_RE = /<[A-Za-z][^<>]*>/g;
+const ATTR_RE = /(\s(?:src|href)\s*=\s*)("([^"]*)"|'([^']*)'|([^\s"'>]+))/gi;
+const RAW_TEXT_RE = /(<(script|style)\b[^>]*>)([\s\S]*?)(<\/\2\s*>)/gi;
+
+function isRelativeUrl(u: string): boolean {
+  if (u === '' || u.startsWith('/') || u.startsWith('#') || u.startsWith('?')) return false;
+  return !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(u);
+}
+
+/** Rewrite the relative `src` / `href` attributes of tags to `base` (ends with "/"); script and style bodies stay. */
+export function rewriteRelativeUrls(html: string, base: string): string {
+  const rewriteTags = (text: string) =>
+    text.replace(TAG_RE, (tag) =>
+      tag.replace(ATTR_RE, (m, lead: string, _all: string, dq?: string, sq?: string, bare?: string) => {
+        const value = dq ?? sq ?? bare ?? '';
+        if (!isRelativeUrl(value)) return m;
+        const next = base + value.replace(/^(\.\/)+/, '');
+        if (dq !== undefined) return `${lead}"${next}"`;
+        if (sq !== undefined) return `${lead}'${next}'`;
+        return `${lead}${next}`;
+      }),
+    );
+  let out = '';
+  let last = 0;
+  for (const m of html.matchAll(RAW_TEXT_RE)) {
+    out += rewriteTags(html.slice(last, m.index) + m[1]) + m[3] + m[4];
+    last = m.index! + m[0].length;
+  }
+  return out + rewriteTags(html.slice(last));
+}
+
+/** Put `<meta name content>` tags (escaped) right after `<head>`. */
+export function injectMetas(html: string, metas: readonly (readonly [string, string])[]): string {
+  const tags = metas.map(([name, content]) => `<meta name="${escapeHtml(name)}" content="${escapeHtml(content)}">`).join('');
+  const head = /<head(?:\s[^>]*)?>/i.exec(html);
+  if (head) return html.slice(0, head.index + head[0].length) + tags + html.slice(head.index + head[0].length);
+  return tags + html;
+}
+
+interface Manifest {
+  versions: { version: string; installedAt: number; fingerprint: string }[];
+}
+
+async function readManifest(file: string): Promise<Manifest> {
+  try {
+    const m = JSON.parse(await fsp.readFile(file, 'utf8')) as Manifest;
+    if (!Array.isArray(m.versions)) return { versions: [] };
+    return { versions: m.versions.filter((v) => v && typeof v.version === 'string' && isValidVersion(v.version) && typeof v.installedAt === 'number') };
+  } catch {
+    return { versions: [] };
+  }
+}
+
+/** Regular files below `dir` (relative POSIX paths, sorted by code unit); symlinks and other types are skipped. */
+async function listFiles(dir: string, rel = ''): Promise<string[]> {
+  const out: string[] = [];
+  const entries = await fsp.readdir(path.join(dir, rel), { withFileTypes: true });
+  for (const e of entries) {
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...(await listFiles(dir, r)));
+    else if (e.isFile()) out.push(r);
+  }
+  return out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+async function fingerprint(dir: string, files: string[]): Promise<string> {
+  const h = createHash('sha256');
+  for (const f of files) {
+    h.update(f).update('\0');
+    h.update(await fsp.readFile(path.join(dir, f)));
+    h.update('\0');
+  }
+  return h.digest('hex');
+}
+
+async function copyFiles(from: string, to: string, files: string[]): Promise<void> {
+  for (const f of files) {
+    const dest = path.join(to, ...f.split('/'));
+    await fsp.mkdir(path.dirname(dest), { recursive: true });
+    await fsp.copyFile(path.join(from, ...f.split('/')), dest);
+  }
+}
+
+export interface UiPage {
+  html: string;
+  /** `'sha256-…'` of each inline script, for the CSP. */
+  scriptHashes: string[];
+  /** The version actually served (the requested one, or the current one when it is not installed). */
+  version: string;
+}
+
+export interface UiBuilds {
+  readonly current: string;
+  has(version: string): boolean;
+  page(version: string, metas: { terminalToken: string; storageScope: string }): Promise<UiPage>;
+  /** Serve `/_/ui<rest>`: `rest` = "/<version>/<file>". false when there is no such file. */
+  serve(req: IncomingMessage, res: ServerResponse, rest: string): Promise<boolean>;
+}
+
+export interface InstallUiOptions {
+  /** This gateway's dist/ui. */
+  uiDir: string;
+  dataDir: string;
+  version: string;
+  clock: Clock;
+  keep?: number;
+  log?: (line: string) => void;
+}
+
+/** Copy dist/ui into data_dir/ui/<version>/ and prune old versions (spec §13.6). */
+export async function installUiBuilds(o: InstallUiOptions): Promise<UiBuilds> {
+  if (!isValidVersion(o.version)) throw new Error(`invalid halugraph version ${JSON.stringify(o.version)}`);
+  try {
+    await fsp.access(path.join(o.uiDir, 'index.html'));
+  } catch {
+    throw new Error(`the UI is not built: ${path.join(o.uiDir, 'index.html')} is missing (run "npm run build")`);
+  }
+  const root = path.join(o.dataDir, 'ui');
+  await fsp.mkdir(root, { recursive: true, mode: 0o755 });
+  const manifestFile = path.join(root, 'versions.json');
+  const manifest = await readManifest(manifestFile);
+  const files = await listFiles(o.uiDir);
+  const fp = await fingerprint(o.uiDir, files);
+  const target = path.join(root, o.version);
+  const known = manifest.versions.find((v) => v.version === o.version);
+  let present = false;
+  try {
+    present = (await fsp.stat(path.join(target, 'index.html'))).isFile();
+  } catch {
+    present = false;
+  }
+  if (!present || known?.fingerprint !== fp) {
+    const tmp = path.join(root, `.tmp-${randomBytes(6).toString('hex')}`);
+    await copyFiles(o.uiDir, tmp, files);
+    const old = path.join(root, `.old-${randomBytes(6).toString('hex')}`);
+    let moved = false;
+    try {
+      await fsp.rename(target, old);
+      moved = true;
+    } catch {
+      moved = false;
+    }
+    await fsp.rename(tmp, target);
+    if (moved) await fsp.rm(old, { recursive: true, force: true });
+    o.log?.(`ui: installed version ${o.version} into ${target}`);
+  }
+  const others = manifest.versions.filter((v) => v.version !== o.version);
+  const ordered = [...others, { version: o.version, installedAt: known && present && known.fingerprint === fp ? known.installedAt : o.clock.now(), fingerprint: fp }].sort((a, b) => b.installedAt - a.installedAt);
+  const keep = Math.max(1, o.keep ?? KEEP_UI_VERSIONS);
+  const installed: typeof ordered = [];
+  for (const v of ordered) {
+    if (v.version === o.version) continue;
+    try {
+      if ((await fsp.lstat(path.join(root, v.version, 'index.html'))).isFile()) installed.push(v);
+    } catch {
+      // listed but gone: forget it
+    }
+  }
+  const kept = [ordered.find((v) => v.version === o.version)!, ...installed].slice(0, keep);
+  const keptNames = new Set(kept.map((v) => v.version));
+  for (const entry of await fsp.readdir(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    if (keptNames.has(entry.name)) continue;
+    await fsp.rm(path.join(root, entry.name), { recursive: true, force: true });
+  }
+  const tmpManifest = `${manifestFile}.${randomBytes(4).toString('hex')}.tmp`;
+  await fsp.writeFile(tmpManifest, JSON.stringify({ versions: kept }, null, 2));
+  await fsp.rename(tmpManifest, manifestFile);
+
+  const templates = new Map<string, Promise<{ html: string; scriptHashes: string[] }>>();
+  const statics = new Map<string, StaticFiles>();
+  const template = (v: string) => {
+    let t = templates.get(v);
+    if (!t) {
+      t = fsp.readFile(path.join(root, v, 'index.html'), 'utf8').then((raw) => {
+        const html = rewriteRelativeUrls(raw, `/_/ui/${v}/`);
+        return { html, scriptHashes: inlineScriptHashes(html) };
+      });
+      t.catch(() => templates.delete(v));
+      templates.set(v, t);
+    }
+    return t;
+  };
+  return {
+    current: o.version,
+    has: (v) => isValidVersion(v) && keptNames.has(v),
+    async page(version, metas) {
+      const v = isValidVersion(version) && keptNames.has(version) ? version : o.version;
+      const t = await template(v);
+      return {
+        html: injectMetas(t.html, [
+          [TERMINAL_TOKEN_META, metas.terminalToken],
+          [STORAGE_SCOPE_META, metas.storageScope],
+        ]),
+        scriptHashes: t.scriptHashes,
+        version: v,
+      };
+    },
+    async serve(req, res, rest) {
+      const m = /^\/([^/]+)(\/.*)$/.exec(rest);
+      if (!m || !isValidVersion(m[1]) || !keptNames.has(m[1])) return false;
+      let files = statics.get(m[1]);
+      if (!files) {
+        files = createStaticFiles(path.join(root, m[1]));
+        statics.set(m[1], files);
+      }
+      return files.serve(req, res, m[2]);
+    },
+  };
+}
+
+const TYPES: Record<string, string> = {
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.wasm': 'application/wasm',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+};
+
+export interface StaticFiles {
+  /** Serve `<root><rest>` (`rest` raw, starting with "/"); false when there is no such file (the caller answers 404). */
+  serve(req: IncomingMessage, res: ServerResponse, rest: string): Promise<boolean>;
+}
+
+/** Decode a raw path below a static root into safe segments, or null. */
+function safeSegments(rest: string): string[] | null {
+  if (!rest.startsWith('/')) return null;
+  const raw = rest.slice(1).split('/');
+  const out: string[] = [];
+  for (const r of raw) {
+    let s: string;
+    try {
+      s = decodeURIComponent(r);
+    } catch {
+      return null;
+    }
+    if (s === '' || s === '.' || s === '..' || s.startsWith('.') || /[/\\\u0000-\u001f\u007f]/.test(s)) return null;
+    out.push(s);
+  }
+  return out.length > 0 ? out : null;
+}
+
+/** Static files below `root` (see the module header). */
+export function createStaticFiles(root: string): StaticFiles {
+  return {
+    async serve(req, res, rest) {
+      const segs = safeSegments(rest);
+      if (!segs) return false;
+      const ext = path.extname(segs[segs.length - 1]).toLowerCase();
+      if (ext === '.html' || ext === '.htm') return false;
+      const file = path.join(root, ...segs);
+      let st: fs.Stats;
+      try {
+        // every component must be a real directory / file (lstat: a symlink is never followed)
+        let p = root;
+        for (let i = 0; i < segs.length; i++) {
+          p = path.join(p, segs[i]);
+          const s = await fsp.lstat(p);
+          if (i < segs.length - 1 ? !s.isDirectory() : !s.isFile()) return false;
+        }
+        st = await fsp.lstat(file);
+      } catch {
+        return false;
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { allow: 'GET, HEAD', 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ error: `${req.method} is not supported here` }));
+        return true;
+      }
+      res.writeHead(200, {
+        'content-type': TYPES[ext] ?? 'application/octet-stream',
+        'content-length': String(st.size),
+        'cache-control': IMMUTABLE_CACHE,
+        'x-content-type-options': 'nosniff',
+        'cross-origin-resource-policy': 'same-origin',
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+        return true;
+      }
+      await new Promise<void>((resolve) => {
+        const stream = fs.createReadStream(file);
+        stream.on('error', () => {
+          res.destroy();
+          resolve();
+        });
+        res.on('close', () => {
+          stream.destroy();
+          resolve();
+        });
+        stream.pipe(res);
+      });
+      return true;
+    },
+  };
+}

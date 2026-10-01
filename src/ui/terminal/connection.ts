@@ -13,9 +13,13 @@
  * - Resizes are debounced (`RESIZE_DEBOUNCE_MS`) and a size equal to the last one the server knows is
  *   never sent — on Windows, Git Bash under ConPTY can lose the first key typed after a resize.
  * - No xterm here: the view (TerminalView) owns the renderer and the replay gate (replayGate.ts).
+ * - *(M7, spec §13.6)* Behind the cloud gateway a close with 4401 / 4403 / 4503 ends the cloud session
+ *   (`cloud/session.ts`) and this socket for good; when the session ends any other way (a 401), every
+ *   terminal socket closes and stops retrying.
  */
 import type { TerminalControlMessage } from '../../shared/api';
-import { backoffDelay, DEFAULT_BACKOFF, type BackoffOptions } from '../api/ws';
+import { backoffDelay, closeCodeOf, DEFAULT_BACKOFF, type BackoffOptions } from '../api/ws';
+import { endSessionFromCloseCode, onSessionEnded } from '../cloud/session';
 import { readTerminalToken, terminalSocketUrl } from './token';
 
 /** Debounce of resize messages (ms). */
@@ -215,7 +219,10 @@ export function connectTerminal(options: TerminalSocketOptions, handlers: Termin
     }, delay);
   };
 
+  let offSessionEnd: (() => void) | null = null;
   const stop = () => {
+    offSessionEnd?.();
+    offSessionEnd = null;
     setState('closed');
     if (retryTimer !== null) clearTimeout(retryTimer);
     if (resizeTimer !== null) clearTimeout(resizeTimer);
@@ -271,14 +278,20 @@ export function connectTerminal(options: TerminalSocketOptions, handlers: Termin
     s.onerror = () => {
       // a close event follows
     };
-    s.onclose = () => {
+    s.onclose = (ev: unknown) => {
       if (socket !== s) return;
       socket = null;
+      // the cloud gateway: signed out / access removed / workspace stopping — no retry can help
+      if (endSessionFromCloseCode(closeCodeOf(ev))) {
+        stop();
+        return;
+      }
       scheduleRetry();
     };
   }
 
   call(handlers.onState, state);
+  offSessionEnd = onSessionEnded(() => stop());
   open();
 
   return {

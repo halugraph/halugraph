@@ -43,14 +43,21 @@ import { AgentLauncher } from '../launcher/AgentLauncher';
 import { useLauncher } from '../launcher/state';
 import { CopyButton } from '../components/CopyButton';
 import { currentCompile } from '../state/selectors';
+import { useHosted } from '../cloud/hosted';
 import { useStore } from '../state/store';
 import { monoFont } from '../theme';
 import { latestBuildStamp, latestServedCompile, progressPercent, succeededCompiles } from './compiles/model';
 import { DEVICE_IDS, DEVICES, fitScale, previewTarget, type DeviceId, type Size } from './preview/model';
 import { usePreviewUi } from './preview/previewState';
 
-/** Permissions the generated apps may ask for (spec §7.5). No sandbox: the app is the user's own. */
+/** Permissions the generated apps may ask for (spec §7.5). No sandbox locally: the app is the user's own. */
 export const PREVIEW_ALLOW = 'autoplay; microphone; camera; midi; fullscreen; clipboard-read; clipboard-write';
+/**
+ * *(M7, spec §13.6 item 4)* The frame's sandbox in the cloud: everything an app needs, but no top navigation —
+ * a generated app cannot navigate the halugraph tab away (to a look-alike sign-in page, say).
+ */
+export const HOSTED_PREVIEW_SANDBOX =
+  'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-pointer-lock allow-presentation';
 
 const EMPTY: CompileRecord[] = [];
 const FRAME_PADDING = 16;
@@ -206,6 +213,7 @@ export function PreviewPanel() {
   const setBuild = usePreviewUi((s) => s.setBuild);
   const setDevice = usePreviewUi((s) => s.setDevice);
   const reload = usePreviewUi((s) => s.reload);
+  const hosted = useHosted() !== null;
 
   const succeeded = useMemo(() => succeededCompiles(compiles), [compiles]);
   const stamp = useMemo(() => latestBuildStamp(compiles), [compiles]);
@@ -421,6 +429,7 @@ export function PreviewPanel() {
                   title="App preview"
                   src={target.url}
                   allow={PREVIEW_ALLOW}
+                  {...(hosted ? { sandbox: HOSTED_PREVIEW_SANDBOX } : {})}
                   onLoad={() => setLoadedKey(frameKey)}
                   style={
                     size

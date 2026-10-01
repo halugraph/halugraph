@@ -6,6 +6,9 @@
  * quoted for it (`src/shared/shellCommands.ts`). The clipboard helpers live in components/CopyButton.tsx.
  * *(M5)* `embedded` drops the frame and the title (Copy both moves to the footer): the agent launcher (`src/ui/launcher/`) shows it as its
  * "Manual instructions" option, under its own title.
+ * *(M7, spec §13.6 item 3)* In the cloud (`ProjectInfo.hosted`) there is no terminal of your own to open: the card
+ * says "Run this in a terminal tab (Ctrl+Shift+`)" with the one POSIX line (`cd … && claude`) and a button that
+ * opens a terminal tab.
  */
 import { useId, type ReactNode } from 'react';
 import { Box, Button, IconButton, ToggleButton, ToggleButtonGroup, Tooltip, Typography, type SxProps, type Theme } from '@mui/material';
@@ -14,12 +17,20 @@ import ContentCopy from '@mui/icons-material/ContentCopy';
 import MenuBookOutlined from '@mui/icons-material/MenuBookOutlined';
 import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
 import { useStore } from '../state/store';
+import { useHosted } from '../cloud/hosted';
+import { formatKeybinding } from '../commands/registry';
+import { emitUiEvent } from '../state/events';
 import { useTerminalShell } from '../state/terminalShell';
 import { notify } from '../state/ui';
 import { workbench } from '../state/workbench';
 import { monoFont } from '../theme';
 import { CopyButton, copyText } from './CopyButton';
-import { SHELL_INFO, andThen, cdCommand, type TerminalShell } from '../../shared/shellCommands';
+import { SHELL_INFO, andThen, cdCommand, startAgentCommand, type TerminalShell } from '../../shared/shellCommands';
+
+/** *(M7)* The connect step in the cloud (spec §13.6 item 3); the key is `terminal.new`. */
+export function hostedTerminalStep(): string {
+  return `Run this in a terminal tab (${formatKeybinding('Ctrl+Shift+`')})`;
+}
 
 /** The sentence the user tells Claude Code (spec §1). */
 export const AGENT_INSTRUCTION = 'Read AGENTS.md and strictly follow it.';
@@ -125,12 +136,16 @@ export function AgentConnectCard({ root, variant = 'full', embedded = false, sx 
   const storeRoot = useStore((s) => s.server?.project.root);
   const titleId = useId();
   const folder = root ?? storeRoot;
-  const { shell, shells, setShell } = useTerminalShell();
+  const hosted = useHosted() !== null;
+  const terminalShell = useTerminalShell();
+  // in the cloud the workspace is Linux and the terminal tab runs bash: always the POSIX line
+  const { shell, shells, setShell } = hosted ? { shell: 'posix' as const, shells: ['posix' as const], setShell: terminalShell.setShell } : terminalShell;
   const cd = folder ? cdCommand(shell, folder) : placeholderCd(shell);
   const prompt = SHELL_INFO[shell].prompt;
   const full = variant === 'full';
+  const hostedLine = startAgentCommand('posix', folder ?? null);
   const copyBoth = async () => {
-    const ok = await copyText(andThen(shell, cd, 'claude'));
+    const ok = await copyText(hosted ? hostedLine : andThen(shell, cd, 'claude'));
     if (ok) notify('Commands copied — paste them into a terminal', 'success');
     else notify('Could not copy — select the text and press Ctrl+C instead.', 'error', { title: 'Clipboard unavailable' });
   };
@@ -216,6 +231,32 @@ export function AgentConnectCard({ root, variant = 'full', embedded = false, sx 
         </ToggleButtonGroup>
       )}
 
+      {hosted ? (
+        <Box component="ol" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>
+          <Step n={1} title={hostedTerminalStep()}>
+            <CopyLine text={hostedLine} label="the command" prompt={prompt} testId="agent-connect-cd" />
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.5, flexWrap: 'wrap' }}>
+              <Button size="small" variant="outlined" startIcon={<TerminalOutlined sx={{ fontSize: '15px !important' }} />} onClick={() => emitUiEvent('openTerminal', {})} sx={{ minHeight: 24, py: 0 }}>
+                Open a terminal tab
+              </Button>
+              <Typography data-testid="agent-connect-codex" variant="caption" component="span" sx={{ color: 'text.secondary', lineHeight: 1.4 }}>
+                Using Codex? Run{' '}
+                <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
+                  codex
+                </Box>{' '}
+                instead of{' '}
+                <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
+                  claude
+                </Box>
+                .
+              </Typography>
+            </Box>
+          </Step>
+          <Step n={2} title="Tell it">
+            <CopyLine text={AGENT_INSTRUCTION} label="the instruction" />
+          </Step>
+        </Box>
+      ) : (
       <Box component="ol" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 1 }}>
         <Step n={1} title={shell === 'posix' ? 'Open a terminal in the project folder' : `Open ${SHELL_INFO[shell].name} in the project folder`}>
           <CopyLine text={cd} label="the cd command" prompt={prompt} testId="agent-connect-cd" />
@@ -239,6 +280,7 @@ export function AgentConnectCard({ root, variant = 'full', embedded = false, sx 
           <CopyLine text={AGENT_INSTRUCTION} label="the instruction" />
         </Step>
       </Box>
+      )}
 
       {full && (
         <Typography variant="body2" sx={{ color: 'text.secondary', lineHeight: 1.5 }}>

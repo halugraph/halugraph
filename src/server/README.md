@@ -14,7 +14,10 @@ and knows which servers are running on this machine. Two layers:
   the agent launcher, behind a per-launch token (see [`terminal/README.md`](terminal/README.md));
 * *(M6)* **MCP** (`mcp/`) — the agent protocol over the Model Context Protocol: `GET /mcp` upgrades from the
   project's relay, a hand-rolled MCP core, the tools / resources / prompts over the same bridge, store and
-  compile manager (see [`mcp/README.md`](mcp/README.md)).
+  compile manager (see [`mcp/README.md`](mcp/README.md));
+* *(M7)* **push / pull and the cloud's needs** (`gitRemote`, `gitRoutes`, `activity`) — `/api/git/*` with the
+  user's own credentials, `GET /api/activity` for the idle rule, and **hosted mode** (`StartOptions.hosted`):
+  the same server as a project server inside a cloud workspace (spec §13.1).
 
 The shipping pieces around it live outside this folder: `bin/halugraph.js`, `scripts/build.mjs`,
 `scripts/dev.mjs` (tested here in `scripts.test.ts`) and the Playwright fixtures in `e2e/`.
@@ -47,7 +50,10 @@ testing techniques, review checklist) next. The binding contract is [`docs/spec.
 | `security.ts` | Host / Origin / Fetch Metadata / JSON-content-type guard (+ CORP header), 10 MB JSON parser, WebSocket upgrade check, `checkRequest`; *(M5)* `isTcpRequest` (fails closed), `isLoopbackHost` | §5.3, §11 |
 | `state.ts` | `HeadTracker` (cached short HEAD sha), `buildServerState` | §5.4 |
 | `http.ts` | `createApp(ctx)` — every `/api/*` route, `/preview/*` → 302 to the preview origin, the UI (SPA fallback, deep paths → `/`, "UI not built"); *(M5)* `ctx.terminals`: the terminal routes (terminal/routes.ts), the terminal token as a meta tag in the served page, `ServerState.terminals`; *(M6)* `createAgentOps(ctx)` — hello, the compile lifecycle (+ `compile` status, done notifications), resolved graphs, agent diagnostics: one implementation for the routes and the MCP tools; events queued with their MCP text; a plain `GET /mcp` → 426 | §5.4, §5.6, §6.5, §11 |
-| `assetRoutes.ts` | `assetRouter(ctx)` — `PUT /api/assets` (raw upload), `GET /api/assets[/<file>]` (list; serve with nosniff / CSP sandbox / ETag / Range), `POST /api/assets/cleanup` | §12 |
+| `assetRoutes.ts` | `assetRouter(ctx)` — `PUT /api/assets` (raw upload), `GET /api/assets[/<file>]` (list; serve with nosniff / CSP sandbox / ETag / Range), `POST /api/assets/cleanup`; *(M7)* `servedType` never answers with a scripting type | §12 |
+| `gitRemote.ts` | *(M7)* the pure rules of push / pull + the runner: `checkRemoteUrl` (accepted / refused remote URLs per platform), `stripCredentials` / `redactCredentials`, `chooseRemote`, `isValidRemoteName`, parsing (`parsePushPorcelain`, `parseAheadBehind`, `countStatusEntries`, `lastProgressLine`), `classifyGitFailure` (→ `auth-failed` / `full` / `failed` + hint), `remoteGitEnv` (no prompts, BatchMode ssh), `runGit` (timeout / `kill()` end the whole process tree) | §13.8 |
+| `gitRoutes.ts` | *(M7)* `GitRemoteService` (GitRemoteInfo, add a remote, push, pull — under the save lock, clean tree, conflict → abort —, hosted bundle pulls through an fsck quarantine, operations kept 1 h, one at a time, `close()`) and `gitRouter` (`/api/git/*`); `isLoopbackPeer`, `githubBranchUrl` | §5.4, §13.8 |
+| `activity.ts` | *(M7)* `AgentActivity` (the last agent request that is not hello / ping / wait / list_events / wait_for_event), `isAgentActivityRequest`, `isAgentActivityTool` — for `GET /api/activity` | §5.4, §13.4 |
 | `preview.ts` | `createPreviewApp(ctx)` — the preview listener: `/preview/<id>/` + `latest` (read from `build/<id>/` directly), an index of builds; no API / UI / WebSocket | §5.3, §5.4 |
 | `html.ts` | `escapeHtml`, `htmlPage` — the small self-contained pages (UI not built, preview 404, build index); *(M5)* `injectMeta` | — |
 | `ws.ts` | `attachWebSocket` — `/ws`: state on connect, coalesced state broadcasts, relays, heartbeat; leaves `/ws/terminal/*` to terminal/routes.ts and *(M6)* `/mcp` to mcp/endpoint.ts | §5.4 |
@@ -65,7 +71,7 @@ and `scripts/dev.mjs`; `e2e-project.test.ts` covers the Playwright harness helpe
 
 ## How the pieces fit
 
-`startServer({ root, port, host, explicitPort, previewPort, poll, uiDir, open, name, description, allowOrigins, socket, git, seedCopy, maxAttachmentMb, log, terminal, terminalPlugins, maxTerminals })`
+`startServer({ root, port, host, explicitPort, previewPort, poll, uiDir, open, name, description, allowOrigins, socket, git, seedCopy, maxAttachmentMb, log, terminal, terminalPlugins, maxTerminals, mcp, hosted })`
 (`server.ts`) is the composition root; `cli.ts` only parses arguments, prints and handles signals.
 
 ```ts
@@ -192,7 +198,9 @@ HTTP handlers map `StoreError` to `{ error: err.message, hint: err.hint }` with 
   POSIX — no write permission: a store write / delete of a graph, node type or `.hlg` → StoreError
   (`fileAccessProblem`): EBUSY, and on Windows EPERM / EACCES → **409** "cannot write graphs/x.yml: another
   program is holding the file (EBUSY)" + a hint to close it; POSIX EACCES / EPERM → 500 "permission
-  denied"; EROFS → 500. Never "internal error … halugraph bug" *(M4 review)*.
+  denied"; EROFS → 500. Never "internal error … halugraph bug" *(M4 review)*. *(M7)* ENOSPC / EDQUOT → **507**
+  "cannot write graphs/x.yml: the disk is full (ENOSPC)" with `DISK_FULL_HINT` (paths.ts; also a save's commit,
+  see Store, and anything else through http.ts's error handler).
 * **Never `fs.cp` / `fs.cpSync` for trees.** Node 22.20 on Windows: `cpSync(…, { recursive: true })` copies
   *nothing* (no error) into a destination with non-ASCII characters, and a non-ASCII *source* ends the
   process (exit 9, no exception). `copyDir` (readdir + copyFile) is used instead; a test scans the server
@@ -307,7 +315,8 @@ paths over 260 characters) and `-c core.quotepath=false`. The project's `.gitatt
 | `cleanupAssets(files?, git)` | see "Attachments" |
 | `validate(graph?)` | yaml + server + `validateProject` diagnostics; with `graph`, narrowed by `diagnosticsForGraph`; invalid graph name → 400, unknown graph → 404 (hint lists the graphs) |
 | `unknownGraph(name, 400 \| 404)` | the StoreError for a missing graph (hint lists existing graphs); also used by `CompileManager.request` |
-| `save(req, git)` | see below |
+| `save(req, git)` | see below; *(M7)* a commit that fails for a full disk (`isDiskFullError`) → 507 "files were saved, but the git commit failed: the disk is full" |
+| `withSaveLock(fn)` | *(M7)* run `fn` under the save lock (gitRoutes.ts: a pull's merge — saves, PUT / DELETE and the asset cleanup wait) |
 | `recordOwnWrite(abs, content \| null)` / `isOwnWrite(abs, content \| null)` | echo bookkeeping: the content (sha1; `null` = deleted) matches **any** own write of that path within the window (≤ 16 kept per path) |
 | `isWriting(abs)` / `ownWriteVersion(abs)` | an own write / delete of that path is recorded but not done (the file still shows the previous state) / a counter that moves with every own write of the path; the watcher's re-check waits while one is in flight and reads again when one was recorded during its read |
 | `isLatestOwnWrite(abs, content \| null)` | the content is the server's **last** write of that path (within twice the window): the state the server left there — the watcher's re-check uses it, so an external revert to an earlier version is still reported |
@@ -703,6 +712,11 @@ in the routes):
 | `GET /api/assets/<file>` | bytes | *(M3)* nosniff, CSP sandbox (non-media), ETag, Range, HEAD |
 | `POST /api/assets/cleanup` | `AssetCleanupResponse` | *(M3)* `{ removed, commit }`; 400 / 404 / 409 |
 | `GET /api/state` | `ServerState` | *(M3)* also `assets` (the listing, re-read per request) |
+| `GET /api/activity` | `ActivityResponse` | *(M7)* `{ lastIoAt, lastAgentActivityAt, compileActive, uiClients }`, `no-store` (see "Activity") |
+| `GET /api/git/remote` | `GitRemoteInfo` | *(M7)* see "Push and pull" |
+| `POST /api/git/remote` | `GitRemoteInfo` | *(M7)* `{url, name?}`; 400 refused URL / name, 409 exists / `no-git` / hosted `no-target` |
+| `POST /api/git/push`, `POST /api/git/pull` | `GitOperation` (202) | *(M7)* refusals 409 with `code` (`GitErrorCode`) |
+| `GET /api/git/operations/<id>` | `GitOperation` | *(M7)* kept 1 h after the end; 404 unknown |
 
 Cross-module behaviour:
 
@@ -745,8 +759,59 @@ Cross-module behaviour:
   **without** a file extension (a missing `/assets/x.js` stays 404). **Deep paths** (`/a/b`, `/a/`) →
   302 to `/` (query kept): the UI has no routes and loads `./assets/…` relative to the page, so a deep
   path would show a blank page. `/api`, `/preview`, `/ws` never fall back.
-* **Errors**: StoreError → status + `{error, hint}`; parser errors → 400 / 413 / 415; other 4xx
-  http-errors keep their status; anything else → 500 (logged).
+* **Errors**: StoreError → status + `{error, hint, code?}` (*(M7)* `code`: a `GitErrorCode`); parser errors →
+  400 / 413 / 415; other 4xx http-errors keep their status; *(M7)* ENOSPC / EDQUOT (`isDiskFullError`, also in a
+  git message) that no module mapped → 507 `the disk is full: …` with `DISK_FULL_HINT`; anything else → 500
+  (logged).
+* *(M7)* **Hosted previews**: with `ProjectInfo.hosted`, GET / HEAD `/preview…` → 302 to the origin of the
+  public `previewBaseUrl` (`https://<preview-id>.<preview_domain>`), same path and query.
+
+### Activity (`activity.ts`, `GET /api/activity`; spec §13.4)
+
+The cloud supervisor reads it every 60 s for the idle rule. `lastIoAt` = `TerminalManager.lastIoAt()` (≤ 10 s
+stale, see terminal/README.md); `lastAgentActivityAt` = `AgentActivity` — noted by the agent middleware for a
+request with `x-halugraph-client: agent` unless it is `POST /api/agent/hello`, `POST /api/agent/wait`,
+`GET /api/agent/events` or `GET` / `HEAD /api/project` (ping, info), and by `mcp/session.ts` for a
+`tools/call` unless the tool is `hello`, `wait_for_event` or `list_events` (protocol requests never count);
+`compileActive` = a queued or running compile; `uiClients` = `WsHub.clientCount`. Cheap, `no-store`, never a
+broadcast. `createApp` without `ctx.activity` keeps a tracker of its own (0 UI clients).
+
+### Push and pull (`gitRemote.ts`, `gitRoutes.ts`; spec §5.4, §13.8)
+
+`GitRemoteService({ root, store, git?, hosted?, now?, timeoutMs?, onChange?, log? })` — server.ts creates one
+(`RunningServer.gitRemote`, closed by `close()`), `createApp` makes its own when `ctx.gitRemote` is omitted.
+
+* **Info**: `rev-parse --show-toplevel` (→ `repoRoot`, `nested` when it is not the project root),
+  `symbolic-ref HEAD` (→ branch; detached → null), `remote`, `for-each-ref %(upstream:remotename)
+  %(upstream)` → the remote (`chooseRemote`) and the tracking ref (the configured upstream, else
+  `refs/remotes/<remote>/<branch>`), `rev-list --left-right --count HEAD...<ref>`, `status --porcelain=v1 -z
+  --untracked-files=all` (whole repository), `remote get-url` → `stripCredentials`. Read-only calls run with
+  `GIT_OPTIONAL_LOCKS=0`. Hosted: no remote + `refs/remotes/github/<branch>` → the pseudo remote `github`.
+* **Refusals before the 202** (StoreError 409 with `code`): `no-git`, `detached-head`, `nothing-to-push`, `no-remote`,
+  `no-target` (hosted without a git remote of its own), `busy` (the slot is taken synchronously before the first
+  await, so two requests can never both start), `dirty` (pull: `--untracked-files=no` — unreferenced uploads stay
+  untracked by design and must not block a pull).
+* **Push**: `git push --porcelain --progress [-u] <remote> HEAD:refs/heads/<branch>` (`-u` only without an
+  upstream and never for `asNewBranch` → `newBranchName(clock)`); never `+` / `--force`. Porcelain `!` →
+  `rejected` (remote side: "refused the push"), `=` → `pushed: false`, `*` → `from: null`; abbreviated shas
+  resolved with `rev-parse`. GitHub remotes get `result.url` (`githubBranchUrl`). `lastPush` is kept in memory.
+* **Pull**: under `store.withSaveLock` (saves, PUT / DELETE wait), the clean-tree check again, then
+  `git [-c user.*] pull --no-rebase --no-edit <remote> refs/heads/<branch>` (identity fallback from
+  `Git.identityArgs`). Afterwards: `MERGE_HEAD` → `merge --abort` → `merge-conflict`; "would be overwritten" →
+  `dirty`; else `classifyGitFailure`. `fastForward` = the new HEAD is the fetched commit.
+* **Hosted bundle pull** (`{bundle, branch}`; hosted + `isLoopbackPeer` — TCP and a loopback IP, failing closed):
+  git ≤ 2.47 does **not** fsck a fetch from a bundle file (measured: git 2.43 fetched a commit with a bad date),
+  so `fetchBundle` unbundles into a quarantine repository (`<git dir>/halugraph-bundle-<hex>.git`, removed
+  afterwards) and the project fetches from there with `fetch.fsckObjects` / `transfer.fsckObjects` (a real
+  pack transfer, index-pack `--strict`) into `refs/remotes/github/<b>`; then `merge --no-edit` with the rules
+  above. A bundle with prerequisites (a thin bundle) fails in the quarantine — the cloud's jobs make full ones.
+* **Processes**: `runGit` — `remoteGitEnv` (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
+  `GIT_SSH_COMMAND="ssh -o BatchMode=yes"` unless `core.sshCommand` / `GIT_SSH_COMMAND` / `GIT_SSH`), POSIX in
+  its own process group, 10 min timeout → `timeout`; the tree (members collected first) gets SIGTERM — git
+  removes its `index.lock` — then SIGKILL after 1 s; Windows `taskkill /T /F`. Messages and progress lines go
+  through `redactCredentials`.
+* **Operations**: ids are 16 random base64url characters; a finished one is readable for `OPERATION_KEEP_MS`
+  (1 h, injected clock); `close()` kills the running git and waits for the background work.
 
 ## Previews — their own origin (`preview.ts`)
 
@@ -793,7 +858,10 @@ Clients that do not answer a ping before the next heartbeat are terminated. Clie
 ## Composition and shutdown (`server.ts`)
 
 `startServer(opts)` → `RunningServer { root, url, previewBaseUrl, socket, polling, info(), initialized,
-uiDir, bridge, store, compiles, closed, close() }` (`polling`: why the watcher polls, or null). Errors:
+uiDir, terminals, remoteTerminals, bridge, store, compiles, mcp, port, previewPort, terminalToken, gitRemote,
+closed, close() }` (`polling`: why the watcher polls, or null; *(M7)* `port` / `previewPort` / `terminalToken`
+for the cloud's project-server runner, which hands them to the supervisor — the token is never logged or put
+in an API answer). Errors:
 `AlreadyRunningError { root, url, pid }` (CLI exit 3), `StartupError { message, hint }` (git missing,
 root is a file, port / preview port busy / not allowed / bad host; CLI exit 1).
 
@@ -823,6 +891,16 @@ root is a file, port / preview port busy / not allowed / bad host; CLI exit 1).
   (the listening address is a string on both). `socket: false` disables it.
 * **`ProjectInfo.platform`** *(M4)* = `process.platform`, in every ProjectInfo (GET /api/project, the state,
   the WebSocket state, the hello answer).
+* **Hosted mode** *(M7, spec §13.1)*: `hosted: { info: HostedInfo, previewBaseUrl, codexSandbox }` (checked at
+  start: an http(s) preview URL, `none` / `native` — else StartupError). `ProjectInfo.hosted` = `info`;
+  `ProjectInfo.previewBaseUrl` = the public preview URL (compile events and agent texts resolve against it;
+  `RunningServer.previewBaseUrl` stays the local listener the supervisor proxies to); the preview listener's
+  404 / index pages link to `info.publicUrl`; the launcher gets `codexArgs` = `CODEX_HOSTED_SANDBOX_ARGS` for
+  `none` and `codexLoginHint`; the git service gets `hosted` (bundle pulls, the `github` pseudo remote, no
+  `POST /api/git/remote`). `url`, instance.json, the agent socket, terminals and MCP are unchanged.
+* **Activity and push / pull** *(M7)*: one `AgentActivity` (HTTP middleware + MCP sessions), `uiClients` from
+  the WebSocket hub, one `GitRemoteService` (`onChange` → HEAD refresh, `log` → the bridge's log); `close()`
+  also runs `gitRemote.close()` (a running git's tree ends within the budget).
 * **instance.json + registry** are written after listening and after the watcher is ready (bounded
   10 s). A failure after listening tears everything down again.
 * **close()** (idempotent; `POST /api/shutdown` calls it too; `closed` resolves afterwards):
@@ -928,7 +1006,9 @@ on Windows).
 ## Tests
 
 ```bash
-npx vitest run src/server        # ≈ 1150 tests, ≈ 60 s (real temp dirs, git, chokidar, servers, processes)
+npx vitest run src/server        # ≈ 2200 tests, ≈ 45 s (real temp dirs, git, chokidar, servers, processes)
+npx vitest run src/server/gitRemote.test.ts src/server/gitRoutes.test.ts   # (M7) push / pull against bare repos
+node scripts/win-test.mjs --key <k> -- npx vitest run --project node src/server/gitRemote.test.ts src/server/gitRoutes.test.ts   # (M7) the same on real Windows
 npx vitest run client            # python client ↔ real server (client.integration.test.ts + client/tests)
 node scripts/win-test.mjs --key <k> -- npx vitest run --project node src/server client   # the same on real Windows (M4)
 npx tsc --noEmit -p tsconfig.json --noUnusedLocals --noUnusedParameters 2>&1 | grep src/server   # empty

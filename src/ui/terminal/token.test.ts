@@ -59,6 +59,13 @@ describe('terminalSocketUrl', () => {
     expect(terminalSocketUrl('t3', 'abc', { protocol: 'https:', host: 'example.test' })).toBe('wss://example.test/ws/terminal/t3?token=abc');
   });
 
+  it('(M7) lives under the page base path in the cloud: /<login>/<slug>/ws/terminal/<id>', () => {
+    expect(terminalSocketUrl('t3', 'abc', { protocol: 'https:', host: 'halugraph.com', pathname: '/skmp/my-synth/' })).toBe(
+      'wss://halugraph.com/skmp/my-synth/ws/terminal/t3?token=abc',
+    );
+    expect(terminalSocketUrl('t3', null, { protocol: 'http:', host: 'hlg.localhost:4000', pathname: '/u/p/' })).toBe('ws://hlg.localhost:4000/u/p/ws/terminal/t3');
+  });
+
   it('percent-encodes the id and the token', () => {
     expect(terminalSocketUrl('a/b c', 'x+y&z=1', { protocol: 'http:', host: 'h' })).toBe('ws://h/ws/terminal/a%2Fb%20c?token=x%2By%26z%3D1');
   });

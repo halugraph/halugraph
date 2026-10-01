@@ -7,6 +7,7 @@
  * the page again (`tokenFromHtml`) and puts the fresh token into this document (`setTerminalToken`).
  */
 import { TERMINAL_TOKEN_META } from '../../shared/api';
+import { WS_PATH, appBase, wsOrigin, type LocationLike } from '../api/base';
 
 /** The token from the page's `<meta>` tag; null when there is none (a saved page, an old server, tests). */
 export function readTerminalToken(doc: Document | undefined = typeof document === 'undefined' ? undefined : document): string | null {
@@ -16,9 +17,12 @@ export function readTerminalToken(doc: Document | undefined = typeof document ==
   return value === '' ? null : value;
 }
 
-/** `ws(s)://<host>/ws/terminal/<id>?token=<token>` (no token query without a token). */
-export function terminalSocketUrl(id: string, token: string | null, loc: { protocol: string; host: string } = window.location): string {
-  const base = `${loc.protocol === 'https:' ? 'wss' : 'ws'}://${loc.host}/ws/terminal/${encodeURIComponent(id)}`;
+/**
+ * `ws(s)://<host><base>/ws/terminal/<id>?token=<token>` (no token query without a token); *(M7)* `<base>` is the
+ * page's base path (`appBase`: '' locally, `/<login>/<slug>` behind the cloud gateway).
+ */
+export function terminalSocketUrl(id: string, token: string | null, loc: LocationLike = window.location): string {
+  const base = `${wsOrigin(loc)}${appBase(loc)}${WS_PATH}/terminal/${encodeURIComponent(id)}`;
   return token ? `${base}?token=${encodeURIComponent(token)}` : base;
 }
 

@@ -1,0 +1,375 @@
+import type { IncomingHttpHeaders } from 'node:http';
+import { ASSET_CSP_PASSIVE, ASSET_CSP_SANDBOX } from './csp';
+import {
+  checkPublicRequest,
+  classifyProjectPath,
+  forwardRequestHeaders,
+  filterResponseHeaders,
+  isScriptingType,
+  proxiedResponse,
+  previewResponseHeaders,
+  proxyPathProblem,
+  refusedFetchDest,
+  type RequestFacts,
+} from './policy';
+
+const ORIGIN = 'https://halugraph.com';
+
+describe('forwardRequestHeaders (spec §13.6 request allowlist)', () => {
+  const all: IncomingHttpHeaders = {
+    'content-type': 'application/json',
+    'content-length': '12',
+    accept: '*/*',
+    'accept-language': 'el',
+    range: 'bytes=0-1',
+    'if-none-match': '"x"',
+    'if-modified-since': 'Tue',
+    origin: ORIGIN,
+    'sec-fetch-site': 'same-origin',
+    'sec-fetch-mode': 'cors',
+    'sec-fetch-dest': 'empty',
+    'x-halugraph-terminal-token': 't',
+    cookie: '__Host-halugraph=secret',
+    authorization: 'Bearer x',
+    'cf-connecting-ip': '1.2.3.4',
+    'cf-ipcountry': 'GR',
+    forwarded: 'for=1.2.3.4',
+    'x-forwarded-for': '1.2.3.4',
+    'x-forwarded-host': 'evil',
+    'x-halugraph-client-ip': '1.2.3.4',
+    'x-halugraph-client': 'cli',
+    'x-halugraph-workspace-key': 'forged',
+    host: 'halugraph.com',
+    connection: 'upgrade',
+    upgrade: 'websocket',
+    'sec-websocket-key': 'k',
+    'sec-websocket-version': '13',
+    'sec-websocket-protocol': 'p',
+    'sec-websocket-extensions': 'permessage-deflate',
+    'transfer-encoding': 'chunked',
+    'accept-encoding': 'gzip',
+    'user-agent': 'UA',
+    referer: 'https://halugraph.com/x/',
+  };
+  it('keeps only the allowlist; drops cookies, credentials, Cloudflare and forwarding headers', () => {
+    expect(forwardRequestHeaders(all, { upgrade: false })).toEqual({
+      'content-type': 'application/json',
+      'content-length': '12',
+      accept: '*/*',
+      'accept-language': 'el',
+      range: 'bytes=0-1',
+      'if-none-match': '"x"',
+      'if-modified-since': 'Tue',
+      origin: ORIGIN,
+      'sec-fetch-site': 'same-origin',
+      'sec-fetch-mode': 'cors',
+      'sec-fetch-dest': 'empty',
+      'x-halugraph-terminal-token': 't',
+    });
+  });
+  it('upgrades also keep Connection, Upgrade and Sec-WebSocket-Key / Version / Protocol (not Extensions)', () => {
+    const h = forwardRequestHeaders(all, { upgrade: true });
+    expect(h).toMatchObject({ connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': 'k', 'sec-websocket-version': '13', 'sec-websocket-protocol': 'p' });
+    expect(h['sec-websocket-extensions']).toBeUndefined();
+    expect(h.cookie).toBeUndefined();
+  });
+  it('previews get no terminal token', () => {
+    expect(forwardRequestHeaders(all, { upgrade: false, preview: true })['x-halugraph-terminal-token']).toBeUndefined();
+  });
+});
+
+describe('refusedFetchDest', () => {
+  it.each(['script', 'style', 'worker', 'sharedworker', 'serviceworker', 'audioworklet', 'paintworklet', 'SCRIPT'])('%s → refused', (d) => {
+    expect(refusedFetchDest({ 'sec-fetch-dest': d })).toBe(true);
+  });
+  it.each(['empty', 'image', 'audio', 'video', 'document', 'iframe', 'websocket', undefined])('%s → allowed', (d) => {
+    expect(refusedFetchDest(d === undefined ? {} : { 'sec-fetch-dest': d })).toBe(false);
+  });
+});
+
+describe('filterResponseHeaders (spec §13.6 response allowlist)', () => {
+  const hostile: IncomingHttpHeaders = {
+    'content-type': 'application/json',
+    'content-length': '2',
+    'content-encoding': 'gzip',
+    'content-range': 'bytes 0-1/2',
+    'accept-ranges': 'bytes',
+    etag: '"e"',
+    'last-modified': 'Tue',
+    'cache-control': 'private',
+    'content-disposition': 'inline',
+    vary: 'Accept',
+    allow: 'GET',
+    'retry-after': '2',
+    'x-halugraph-build': 'b1',
+    'x-halugraph-workspace-key': 'k',
+    'set-cookie': ['__Host-halugraph=evil; Path=/'],
+    location: 'https://evil.example/',
+    'clear-site-data': '"*"',
+    refresh: '0; url=https://evil.example',
+    link: '<https://evil.example>; rel=preload',
+    'service-worker-allowed': '/',
+    'access-control-allow-origin': '*',
+    'content-security-policy': "default-src *",
+    'strict-transport-security': 'max-age=0',
+    'x-frame-options': 'ALLOWALL',
+    upgrade: 'websocket',
+    connection: 'upgrade',
+    'sec-websocket-accept': 'acc',
+    'sec-websocket-protocol': 'p',
+    'sec-websocket-extensions': 'permessage-deflate',
+  };
+  it('keeps only the allowlist', () => {
+    expect(filterResponseHeaders(hostile, { upgrade: false })).toEqual({
+      'content-type': 'application/json',
+      'content-length': '2',
+      'content-encoding': 'gzip',
+      'content-range': 'bytes 0-1/2',
+      'accept-ranges': 'bytes',
+      etag: '"e"',
+      'last-modified': 'Tue',
+      'cache-control': 'private',
+      'content-disposition': 'inline',
+      vary: 'Accept',
+      allow: 'GET',
+      'retry-after': '2',
+      'x-halugraph-build': 'b1',
+    });
+  });
+  it('101 also keeps Upgrade, Connection, Sec-WebSocket-Accept / Protocol', () => {
+    const h = filterResponseHeaders(hostile, { upgrade: true });
+    expect(h).toMatchObject({ upgrade: 'websocket', connection: 'upgrade', 'sec-websocket-accept': 'acc', 'sec-websocket-protocol': 'p' });
+    expect(h['sec-websocket-extensions']).toBeUndefined();
+    expect(h['set-cookie']).toBeUndefined();
+  });
+});
+
+describe('isScriptingType', () => {
+  it.each([
+    'text/javascript',
+    'application/javascript',
+    'application/x-javascript',
+    'text/ecmascript',
+    'application/ecmascript',
+    'text/jscript',
+    'text/livescript',
+    'text/javascript1.5',
+    'application/wasm',
+    'TEXT/JavaScript; charset=utf-8',
+    'text/javascript;goal=module',
+  ])('%s is scripting', (t) => expect(isScriptingType(t)).toBe(true));
+  it.each(['application/json', 'text/plain', 'image/png', 'text/html', 'application/octet-stream', ''])('%s is not', (t) => expect(isScriptingType(t)).toBe(false));
+});
+
+describe('proxiedResponse (untrusted answers, spec §13.6)', () => {
+  const base = { method: 'GET', publicUrl: ORIGIN };
+  it('an API answer must be JSON; adds the forced headers and no-store when the upstream sent none', () => {
+    const v = proxiedResponse({ ...base, status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'set-cookie': ['a=b'] }, kind: 'api' });
+    expect(v).toEqual({
+      ok: true,
+      status: 200,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+        'cross-origin-resource-policy': 'same-origin',
+        'referrer-policy': 'same-origin',
+        'cache-control': 'no-store',
+        'strict-transport-security': 'max-age=31536000; includeSubDomains',
+      },
+    });
+    const kept = proxiedResponse({ ...base, status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'private, max-age=5' }, kind: 'api' });
+    expect(kept.ok && kept.headers['cache-control']).toBe('private, max-age=5');
+  });
+  it.each([
+    [200, { 'content-type': 'text/html' }],
+    [200, {}],
+    [404, { 'content-type': 'text/html; charset=utf-8' }],
+    [500, { 'content-type': 'text/plain' }],
+  ])('an API answer %s %j that is not JSON → invalid', (status, headers) => {
+    expect(proxiedResponse({ ...base, status, headers, kind: 'api' }).ok).toBe(false);
+  });
+  it('bodiless API answers need no type (204, 304, HEAD, empty)', () => {
+    expect(proxiedResponse({ ...base, status: 204, headers: {}, kind: 'api' }).ok).toBe(true);
+    expect(proxiedResponse({ ...base, status: 304, headers: { etag: '"x"' }, kind: 'api' }).ok).toBe(true);
+    expect(proxiedResponse({ ...base, method: 'HEAD', status: 200, headers: {}, kind: 'api' }).ok).toBe(true);
+    expect(proxiedResponse({ ...base, status: 200, headers: { 'content-length': '0' }, kind: 'api' }).ok).toBe(true);
+  });
+  it.each([300, 301, 302, 303, 307, 308, 399])('any 3xx (%s) → invalid, whatever the kind', (status) => {
+    expect(proxiedResponse({ ...base, status, headers: { location: '/x', 'content-type': 'application/json' }, kind: 'api' }).ok).toBe(false);
+    expect(proxiedResponse({ ...base, status, headers: { location: '/x' }, kind: 'asset' }).ok).toBe(false);
+  });
+  it('an out-of-range status → invalid', () => {
+    expect(proxiedResponse({ ...base, status: 101, headers: {}, kind: 'api' }).ok).toBe(false);
+    expect(proxiedResponse({ ...base, status: 600, headers: {}, kind: 'api' }).ok).toBe(false);
+  });
+  it('assets: a scripting type becomes octet-stream; CSP by type; the upstream CSP is replaced', () => {
+    const js = proxiedResponse({ ...base, status: 200, headers: { 'content-type': 'text/javascript', 'content-security-policy': 'default-src *' }, kind: 'asset' });
+    expect(js.ok && js.headers['content-type']).toBe('application/octet-stream');
+    expect(js.ok && js.headers['content-security-policy']).toBe(ASSET_CSP_SANDBOX);
+    const png = proxiedResponse({ ...base, status: 200, headers: { 'content-type': 'image/png' }, kind: 'asset' });
+    expect(png.ok && png.headers['content-security-policy']).toBe(ASSET_CSP_PASSIVE);
+    const svg = proxiedResponse({ ...base, status: 200, headers: { 'content-type': 'image/svg+xml' }, kind: 'asset' });
+    expect(svg.ok && svg.headers['content-security-policy']).toBe(ASSET_CSP_SANDBOX);
+    const html = proxiedResponse({ ...base, status: 200, headers: { 'content-type': 'text/html' }, kind: 'asset' });
+    expect(html.ok && html.headers['content-security-policy']).toBe(ASSET_CSP_SANDBOX);
+    const none = proxiedResponse({ ...base, status: 200, headers: {}, kind: 'asset' });
+    expect(none.ok && none.headers['content-security-policy']).toBe(ASSET_CSP_SANDBOX);
+  });
+  it('no HSTS over http', () => {
+    const v = proxiedResponse({ ...base, publicUrl: 'http://hlg.localhost:1', status: 200, headers: { 'content-type': 'application/json' }, kind: 'api' });
+    expect(v.ok && v.headers['strict-transport-security']).toBeUndefined();
+  });
+});
+
+describe('previewResponseHeaders (spec §13.7)', () => {
+  it('keeps the build\'s own headers except Set-Cookie and Service-Worker-Allowed; adds the preview headers', () => {
+    const h = previewResponseHeaders(
+      {
+        'content-type': 'text/html',
+        'set-cookie': ['a=b'],
+        'service-worker-allowed': '/',
+        'content-security-policy': "script-src 'self'",
+        'cache-control': 'max-age=100',
+        'x-custom': 'kept',
+        connection: 'keep-alive',
+        'transfer-encoding': 'chunked',
+        'keep-alive': 'timeout=5',
+      },
+      ORIGIN,
+    );
+    expect(h).toEqual({
+      'content-type': 'text/html',
+      'x-custom': 'kept',
+      'content-security-policy': ["script-src 'self'", `frame-ancestors ${ORIGIN}`],
+      'referrer-policy': 'no-referrer',
+      'x-robots-tag': 'noindex, nofollow',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    });
+  });
+});
+
+describe('proxyPathProblem (no way out of /p/<slug>/ or /pv/<slug>/)', () => {
+  it.each([
+    '/api/../../control/projects',
+    '/api/%2e%2e/control',
+    '/api/%2E./x',
+    '/api/./x',
+    '/api/.%2e/x',
+    '/api/a%2fb',
+    '/api/a%5Cb',
+    '/api/a\\b',
+    '/api/a%00',
+    '/api//x',
+    '//control',
+    '/api/a\u0001',
+    '/api/ü',
+    '/api/a b',
+    'api/x',
+  ])('%j → refused', (p) => {
+    expect(proxyPathProblem(p)).not.toBeNull();
+  });
+  it.each(['/', '/api/state', '/api/assets/abc-file.png', '/api/agent/status/a%20b', '/preview/abc/', '/api/x/'])('%j → fine', (p) => {
+    expect(proxyPathProblem(p)).toBeNull();
+  });
+});
+
+describe('classifyProjectPath (spec §13.2, §13.6)', () => {
+  it.each([
+    ['GET', '/', 'page'],
+    ['GET', '/graphs/main', 'page'],
+    ['GET', '/main.js', 'not-found'],
+    ['GET', '/favicon.ico', 'not-found'],
+    ['GET', '/api/state', 'api'],
+    ['POST', '/api/save', 'api'],
+    ['GET', '/api', 'api'],
+    ['POST', '/api/shutdown', 'blocked'],
+    ['POST', '/API/Shutdown', 'blocked'],
+    ['POST', '/api/shutdown/', 'blocked'],
+    ['POST', '/%61pi/shutdown', 'blocked'],
+    ['POST', '/api/%73hutdown', 'blocked'],
+    ['GET', '/mcp', 'blocked'],
+    ['POST', '/MCP/', 'blocked'],
+    ['GET', '/mcp/x', 'blocked'],
+    ['POST', '/api/git/push', 'git'],
+    ['POST', '/Api/Git/push', 'git'],
+    ['GET', '/api/git', 'git'],
+    ['PUT', '/api/assets', 'asset-upload'],
+    ['PUT', '/API/assets/', 'asset-upload'],
+    ['GET', '/api/assets', 'api'],
+    ['GET', '/api/assets/abc-x.svg', 'asset'],
+    ['HEAD', '/api/Assets/abc-x.svg', 'asset'],
+    ['DELETE', '/api/assets/abc-x.svg', 'api'],
+    ['GET', '/api/assets/a/b', 'api'],
+    ['GET', '/preview/abc/', 'preview'],
+    ['GET', '/preview', 'preview'],
+    ['GET', '/Preview/latest/', 'preview'],
+    ['GET', '/ws', 'ws'],
+    ['GET', '/WS/', 'ws'],
+    ['GET', '/ws/terminal/abc123', 'terminal'],
+    ['GET', '/ws/terminal', 'not-found'],
+    ['GET', '/ws/other', 'not-found'],
+    ['GET', '/ws/terminal/a/b', 'not-found'],
+  ])('%s %s → %s', (method, rest, kind) => {
+    expect(classifyProjectPath(method, rest)).toBe(kind);
+  });
+});
+
+describe('checkPublicRequest (spec §13.3)', () => {
+  const facts = (over: Partial<RequestFacts> & { headers?: IncomingHttpHeaders }): RequestFacts => ({
+    method: 'GET',
+    headers: {},
+    publicOrigin: ORIGIN,
+    isAssetUpload: false,
+    isApi: false,
+    isPage: false,
+    upgrade: false,
+    ...over,
+  });
+  it('OPTIONS → 405, Service-Worker: script → 403', () => {
+    expect(checkPublicRequest(facts({ method: 'OPTIONS' }))?.status).toBe(405);
+    expect(checkPublicRequest(facts({ headers: { 'service-worker': 'script' } }))?.status).toBe(403);
+  });
+  it('mutating methods need the exact Origin — a missing one too', () => {
+    const json = { 'content-type': 'application/json' };
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      expect(checkPublicRequest(facts({ method, headers: json }))?.status).toBe(403);
+      expect(checkPublicRequest(facts({ method, headers: { ...json, origin: 'https://evil.example' } }))?.status).toBe(403);
+      expect(checkPublicRequest(facts({ method, headers: { ...json, origin: 'https://halugraph.com.evil.example' } }))?.status).toBe(403);
+      expect(checkPublicRequest(facts({ method, headers: { ...json, origin: 'null' } }))?.status).toBe(403);
+      expect(checkPublicRequest(facts({ method, headers: { ...json, origin: 'https://abcdefghijklmnop.halugraph-preview.com' } }))?.status).toBe(403);
+      expect(checkPublicRequest(facts({ method, headers: { ...json, origin: ORIGIN } }))).toBeNull();
+    }
+  });
+  it('mutating methods need JSON, except the raw upload PUT …/api/assets (with a non-safelisted type)', () => {
+    const o = { origin: ORIGIN };
+    for (const t of [undefined, 'text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data; boundary=x', 'application/jsonx']) {
+      expect(checkPublicRequest(facts({ method: 'POST', headers: { ...o, ...(t ? { 'content-type': t } : {}) } }))?.status).toBe(415);
+    }
+    expect(checkPublicRequest(facts({ method: 'POST', headers: { ...o, 'content-type': 'Application/JSON; charset=utf-8' } }))).toBeNull();
+    expect(checkPublicRequest(facts({ method: 'PUT', isAssetUpload: true, headers: { ...o, 'content-type': 'image/png' } }))).toBeNull();
+    expect(checkPublicRequest(facts({ method: 'PUT', isAssetUpload: true, headers: { ...o, 'content-type': 'text/plain' } }))?.status).toBe(415);
+    expect(checkPublicRequest(facts({ method: 'PUT', isAssetUpload: true, headers: o }))?.status).toBe(415);
+  });
+  it('upgrades need the exact Origin', () => {
+    expect(checkPublicRequest(facts({ upgrade: true }))?.status).toBe(403);
+    expect(checkPublicRequest(facts({ upgrade: true, headers: { origin: 'https://evil.example' } }))?.status).toBe(403);
+    expect(checkPublicRequest(facts({ upgrade: true, headers: { origin: ORIGIN } }))).toBeNull();
+  });
+  it('Sec-Fetch-Site other than same-origin: only a top-level navigation to a page', () => {
+    const nav = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+    for (const site of ['cross-site', 'same-site', 'none']) {
+      expect(checkPublicRequest(facts({ isPage: true, headers: { ...nav, 'sec-fetch-site': site } }))).toBeNull();
+      expect(checkPublicRequest(facts({ isApi: true, headers: { ...nav, 'sec-fetch-site': site } }))?.status).toBe(403);
+      expect(checkPublicRequest(facts({ isPage: true, headers: { 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image', 'sec-fetch-site': site } }))?.status).toBe(403);
+      expect(checkPublicRequest(facts({ isPage: true, headers: { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'iframe', 'sec-fetch-site': site } }))?.status).toBe(403);
+      expect(checkPublicRequest(facts({ isApi: true, headers: { 'sec-fetch-mode': 'cors', 'sec-fetch-site': site } }))?.status).toBe(403);
+    }
+    expect(checkPublicRequest(facts({ isApi: true, headers: { 'sec-fetch-site': 'same-origin' } }))).toBeNull();
+    expect(checkPublicRequest(facts({ isApi: true }))).toBeNull();
+  });
+  it('a cross-site POST navigation (a form) is still refused', () => {
+    const r = checkPublicRequest(facts({ method: 'POST', isPage: true, headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', origin: 'https://evil.example', 'content-type': 'application/x-www-form-urlencoded' } }));
+    expect(r?.status).toBe(403);
+  });
+});

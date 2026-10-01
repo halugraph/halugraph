@@ -726,6 +726,113 @@ const SCENES = [
       }
     },
   },
+  // ---- (M7) push, local mode (last: the commits it adds would show as ↑N in every later scene)
+  {
+    name: 'push',
+    async run(s) {
+      const remoteDir = mkdtempSync(join(tmpdir(), 'hlg-shots-remote-'));
+      const bare = join(remoteDir, 'neon garden ✨.git');
+      const git = (args, cwd) =>
+        execFileSync('git', ['-c', 'user.name=A Friend', '-c', 'user.email=friend@example.invalid', '-c', 'init.defaultBranch=main', ...args], {
+          cwd,
+          stdio: 'pipe',
+          env: { ...process.env, GIT_CONFIG_GLOBAL: join(remoteDir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' },
+        });
+      writeFileSync(join(remoteDir, 'gitconfig'), '');
+      try {
+        git(['init', '--bare', '-q', bare], remoteDir);
+        await s.open();
+        await s.page.waitForFunction(() => window.__halugraph.git.getState().info !== null, null, { timeout: 10_000 });
+        const push = s.page.getByTestId('push-button');
+        await s.shot('button');
+        // no remote yet: Push asks for one
+        await push.click();
+        const ask = s.page.getByRole('dialog', { name: 'Where should Push send this project?' });
+        await ask.waitFor();
+        await ask.getByRole('textbox').fill(bare);
+        await s.settle(200);
+        await s.shot('no-remote');
+        await ask.getByRole('button', { name: 'Add and push' }).click();
+        await s.page.getByText(/^Pushed /).first().waitFor({ timeout: 30_000 });
+        await s.settle(300);
+        await s.shot('pushed');
+        // a save after the push: ↑1 in the status bar, PUSHED on the pushed commit in History
+        await s.api.put('/api/graph?name=sketches/after-push', { text: IDEAS_GRAPH });
+        await s.api.post('/api/save', { message: 'More ideas after the push' });
+        await s.page.getByTestId('status-git').waitFor({ timeout: 10_000 });
+        await s.hlg((h) => h.ui.getState().toasts.forEach((t) => h.ui.getState().dismissToast(t.id)));
+        await s.showPanel('history');
+        await s.settle(600);
+        await s.shot('ahead');
+        await s.panelShot('history', 'pushed-mark');
+        // someone pushed from another computer meanwhile: the push is rejected (never forced)
+        const other = join(remoteDir, 'other');
+        git(['clone', '-q', bare, other], remoteDir);
+        writeFileSync(join(other, 'FRIEND.md'), 'hello from another computer\n');
+        git(['add', 'FRIEND.md'], other);
+        git(['commit', '-q', '-m', 'A friend was here'], other);
+        git(['push', '-q', 'origin', 'HEAD'], other);
+        await push.click();
+        await s.page.getByText('Push rejected').waitFor({ timeout: 30_000 });
+        await s.settle(300);
+        await s.shot('rejected');
+        // unsaved edits: save first, or push what is saved
+        await s.hlg((h) => h.store.getState().updateGraph('main', (g) => ({ ...g, description: `${g.description} (edited)` })));
+        await push.click();
+        const unsaved = s.page.getByRole('dialog', { name: 'Push' });
+        await unsaved.waitFor();
+        await s.settle(200);
+        await s.shot('unsaved');
+        await unsaved.getByRole('button', { name: 'Cancel' }).click();
+      } finally {
+        rmSync(remoteDir, { recursive: true, force: true });
+      }
+    },
+  },
+  // ---- (M7) the cloud states, staged through the debug handle (no gateway here)
+  {
+    name: 'cloud-states',
+    async run(s) {
+      await s.open();
+      await s.showPanel('agent');
+      await s.hlg((h) => {
+        const st = h.store.getState();
+        const o = location.origin;
+        const hosted = {
+          publicUrl: `${o}/skmp/neon-garden/`,
+          basePath: '/skmp/neon-garden',
+          storageScope: '1.p',
+          login: 'skmp',
+          project: 'neon-garden',
+          dashboardUrl: `${o}/skmp/`,
+          signInUrl: `${o}/_/auth/login?return=%2Fskmp%2Fneon-garden%2F`,
+          version: '0.7.0',
+        };
+        h.store.setState({ server: { ...st.server, project: { ...st.server.project, root: '/home/artist/projects/neon-garden', hosted } } });
+        const GB = 2 ** 30;
+        h.cloudMe.setState({
+          me: {
+            user: { id: 1, login: 'skmp', role: 'user', limits: { quotaBytes: 50 * GB, cpus: 4, memoryBytes: 6 * GB, pids: 2048, maxProjects: 20, maxRunningProjects: 4, maxAttachmentBytes: 50 * 2 ** 20 } },
+            workspace: { status: 'running', since: new Date().toISOString(), version: '0.6.9', outdated: true },
+            usage: { usedBytes: 48.2 * GB, quotaBytes: 50 * GB, ratio: 0.964, level: 'critical', measuredAt: new Date().toISOString() },
+            projects: [],
+            githubAuthorized: true,
+            githubInstallUrl: 'https://github.com/apps/halugraph/installations/new',
+            notices: [],
+          },
+          error: null,
+        });
+      });
+      await s.settle(400);
+      await s.shot('banners');
+      await s.hlg((h) => h.cloudSession.setState({ ended: 'signed-out', dialogHidden: false }));
+      await s.settle(400);
+      await s.shot('signed-out');
+      await s.hlg((h) => h.cloudSession.setState({ ended: 'workspace-stopped', dialogHidden: true }));
+      await s.settle(300);
+      await s.shot('stopped-statusbar');
+    },
+  },
 ];
 
 // -------------------------------------------------------------------------------------------- runner

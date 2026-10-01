@@ -18,11 +18,11 @@ execution by design, so everything here is guarded several times (see "Security"
 | `token.ts` | `createTerminalToken` (32 random bytes, base64url), `tokenMatches` (constant time) |
 | `config.ts` | `prepareTerminals(host, { enabled, allowRemote, load, lookup })` — on / off at startup (`TERMINAL_OFF_REASON`); a loopback host NAME must also resolve to loopback addresses only |
 | `routes.ts` | `terminalApi(access, plugins)` (`/api/terminals*`, plugins at `/api/agents`), `terminalGuard`, `attachTerminalWebSocket` (`/ws/terminal/<id>?token=`), `TerminalRoutePlugin` |
-| `agents.ts` | the agent launcher (`agentLauncher()` — a `TerminalRoutePlugin`: `GET /api/agents/available`, `POST /api/agents/launch`) — see its header |
+| `agents.ts` | the agent launcher (`agentLauncher()` — a `TerminalRoutePlugin`: `GET /api/agents/available`, `POST /api/agents/launch`) — see its header; *(M7)* hosted mode: `agentLauncher({ codexArgs: CODEX_HOSTED_SANDBOX_ARGS, codexLoginHint: true })` — the Codex line `codex --sandbox danger-full-access "…"` (`agentLaunchCommand(…, args)`, quoted per shell like the prompt) and `CODEX_DEVICE_AUTH_HINT` while `codexAuthFile(env)` (`$CODEX_HOME/auth.json`, else `~/.codex/auth.json`) is missing |
 | `testTerminal.ts` | test-only: `Recorder` (a recording client), per-shell command `Dialect`s (sh / bash, cmd, PowerShell, Git Bash), `pidsWithCommandLine` (ps / Win32_Process), `waitFor`, `stripAnsi` |
 
 Wiring (outside this folder): `server.ts` calls `prepareTerminals`, creates the `TerminalManager` and the
-token, passes `{ access, plugins: [agentLauncher()] }` to `createApp` (http.ts: the routes, the token in the
+token, passes `{ access, plugins: [agentLauncher()] }` (*(M7)* hosted: with the Codex options above) to `createApp` (http.ts: the routes, the token in the
 served index.html and in the "UI not built" page, `ServerState.terminals` in `GET /api/state`), attaches
 `attachTerminalWebSocket` to the main TCP server only, turns `'change'` into state broadcasts and closes
 the manager in `close()`. `ws.ts` leaves `/ws/terminal/*` upgrades to this module. `cli.ts` has
@@ -53,6 +53,11 @@ the manager in `close()`. `ws.ts` leaves `/ws/terminal/*` upgrades to this modul
   for a client sending 1 MiB frames in a loop; before: +240 MB for 200 MiB, and a busy CPU). A paused
   socket is not dropped by the heartbeat (it cannot read pongs then), and closing it resumes it first
   (else the close handshake waits 30 s).
+* *(M7)* **`lastIoAt`**: input (`input()` with bytes) and output stamp `TerminalInfo.lastIoAt` at most every
+  `IO_STAMP_MS` (10 s) — at most 10 s stale, and no per-chunk work beyond a clock read; the manager keeps the
+  newest stamp of every session (also deleted ones): `TerminalManager.lastIoAt()` → `GET /api/activity` (the
+  cloud's idle rule, spec §13.4). A stamp never emits `'change'`: it rides along with the next state broadcast.
+  Clock: `TerminalManagerOptions.now` (tests).
 * **Exit**: `running: false`, `exitCode`, `{type:'exit', code, signal}`; the session stays listed (its tab
   shows the exit) until deleted — at most 16 exited ones are kept.
 * **Kill** (`delete`, `close`): POSIX — collect the tree (session, process group, descendants; before the

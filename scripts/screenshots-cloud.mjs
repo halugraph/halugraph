@@ -1,0 +1,503 @@
+#!/usr/bin/env node
+/**
+ * Visual QA of the cloud dashboard and admin page (src/dashboard, spec §13.2): screenshots in dark and light,
+ * against a mocked gateway API, under the gateway's real Content-Security-Policy.
+ *
+ *   node scripts/screenshots-cloud.mjs <outDir> [--theme dark|light|both] [--size 1440x900,390x844]
+ *                                              [--dash-dir <built dashboard>] [--only <regex>]
+ *
+ * Output: `<outDir>/<theme>-<W>x<H>/<nn>-<scene>.png` and `<outDir>/index.md` (a list of every file).
+ *
+ * How it works:
+ * - The dashboard is built fresh with Vite into a temp folder (vite.dashboard.config.ts), unless `--dash-dir`
+ *   names a build (e.g. dist/dashboard after `npm run build`).
+ * - A small mock gateway (node:http, 127.0.0.1, an ephemeral port) serves the build at /_/dash/, the page at
+ *   /alice/ and /_/admin/ with the headers of src/cloud/gateway/csp.ts (`pageCsp` + `uiPageHeaders`), and
+ *   answers /_/api/* from an in-memory fixture (mutations change it, so dialogs and operations behave).
+ *   Pages are opened as http://hlg.localhost:<port>/… (Chromium resolves *.localhost to loopback).
+ * - Every scene gets a fresh browser context (theme preset in localStorage) and a fresh fixture variant. A CSP
+ *   violation, a console error or a page error fails the run (exit 1) — the dashboard must work under the
+ *   gateway's policy.
+ *
+ * Requirements: `npx playwright install chromium`. Never contacts GitHub or any other host.
+ */
+import http from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, extname, join, normalize, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { register } from 'tsx/esm/api';
+import { chromium } from '@playwright/test';
+
+register();
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const { pageCsp, uiPageHeaders } = await import(join(REPO, 'src', 'cloud', 'gateway', 'csp.ts'));
+
+const USAGE = `usage: node scripts/screenshots-cloud.mjs <outDir> [--theme dark|light|both] [--size 1440x900,390x844]
+                                         [--dash-dir <built dashboard>] [--only <regex>]`;
+
+function fail(message) {
+  console.error(`screenshots-cloud: ${message}\n${USAGE}`);
+  process.exit(1);
+}
+
+function parseArgs(argv) {
+  const o = { outDir: null, themes: ['dark', 'light'], sizes: ['1440x900', '390x844'], dashDir: null, only: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const val = () => {
+      const v = argv[++i];
+      if (v === undefined) fail(`${a} needs a value`);
+      return v;
+    };
+    if (a === '--help' || a === '-h') {
+      console.log(USAGE);
+      process.exit(0);
+    } else if (a === '--theme') {
+      const t = val();
+      if (!['dark', 'light', 'both'].includes(t)) fail(`--theme must be dark, light or both (got ${t})`);
+      o.themes = t === 'both' ? ['dark', 'light'] : [t];
+    } else if (a === '--size') {
+      o.sizes = val().split(',').map((s) => s.trim()).filter(Boolean);
+      for (const s of o.sizes) if (!/^\d{3,5}x\d{3,5}$/.test(s)) fail(`--size wants WxH[,WxH…] (got ${s})`);
+    } else if (a === '--dash-dir') o.dashDir = resolve(val());
+    else if (a === '--only') o.only = new RegExp(val(), 'i');
+    else if (a.startsWith('--')) fail(`unknown option ${a}`);
+    else if (!o.outDir) o.outDir = resolve(a);
+    else fail(`unexpected argument ${a}`);
+  }
+  if (!o.outDir) fail('missing <outDir>');
+  return o;
+}
+
+// ------------------------------------------------------------------------------------------- fixtures
+
+const GB = 1024 ** 3;
+const MB = 1024 ** 2;
+const NOW = Date.now();
+const iso = (msAgo) => new Date(NOW - msAgo).toISOString();
+const level = (r) => (r >= 0.98 ? 'full' : r >= 0.95 ? 'critical' : r >= 0.8 ? 'warn' : 'ok');
+const usage = (ratio, quotaGb = 50) => ({ usedBytes: Math.round(ratio * quotaGb * GB), quotaBytes: quotaGb * GB, ratio, level: level(ratio), measuredAt: iso(60_000) });
+
+function project(slug, extra = {}) {
+  return {
+    id: `p-${slug}`,
+    slug,
+    name: slug,
+    createdAt: iso(86_400_000 * 9),
+    url: `/alice/${slug}/`,
+    previewBaseUrl: `https://k7q2mxe4d5b3fh6a.halugraph-preview.com/preview/`,
+    running: false,
+    sizeBytes: 140 * MB,
+    compilesBytes: 38 * MB,
+    ...extra,
+  };
+}
+
+function fixture(variant) {
+  const me = {
+    user: {
+      id: 1001,
+      login: 'alice',
+      name: 'Alice Moreau',
+      role: 'admin',
+      limits: { quotaBytes: 50 * GB, cpus: 4, memoryBytes: 6 * GB, pids: 2048, maxProjects: 20, maxRunningProjects: 4, maxAttachmentBytes: 50 * MB },
+    },
+    workspace: { status: 'running', since: iso(42 * 60_000), version: '0.1.0' },
+    usage: usage(0.31),
+    projects: [
+      project('neon-synth', { name: 'Neon synth ✨', running: true, sizeBytes: 612 * MB, compilesBytes: 220 * MB, target: { owner: 'alice', repo: 'neon-synth', htmlUrl: 'https://github.com/alice/neon-synth' } }),
+      project('drum-machine', { name: 'Drum machine', running: true, sizeBytes: 2.4 * GB, compilesBytes: 1.1 * GB, target: { owner: 'alice', repo: 'drum-machine', htmlUrl: 'https://github.com/alice/drum-machine' } }),
+      project('ideas-board', { name: 'Ideas board', sizeBytes: 48 * MB, compilesBytes: 0 }),
+      project('a-very-long-project-name-for-layout-tests', { sizeBytes: 9 * MB, compilesBytes: 2 * MB }),
+    ],
+    trashBytes: 320 * MB,
+    githubAuthorized: true,
+    githubInstallUrl: 'https://github.com/apps/halugraph/installations/new',
+    notices: [],
+  };
+  const sessions = [
+    { id: 's1', createdAt: iso(3_600_000 * 5), lastUsedAt: iso(20_000), expiresAt: iso(-3 * 86_400_000), ip: '203.0.113.7', country: 'GR', userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/140.0 Safari/537.36', current: true },
+    { id: 's2', createdAt: iso(86_400_000 * 2), lastUsedAt: iso(3_600_000 * 7), expiresAt: iso(-2 * 86_400_000), ip: '198.51.100.4', country: 'DE', userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1', current: false },
+  ];
+  const repos = [
+    { id: 501, installationId: 77, owner: 'alice', repo: 'neon-synth', private: true, htmlUrl: 'https://github.com/alice/neon-synth' },
+    { id: 502, installationId: 77, owner: 'alice', repo: 'drum-machine', private: true, htmlUrl: 'https://github.com/alice/drum-machine' },
+    { id: 503, installationId: 78, owner: 'alice-studio', repo: 'Ideas_Board', private: false, htmlUrl: 'https://github.com/alice-studio/Ideas_Board' },
+  ];
+  const overview = {
+    users: [
+      { id: 1001, login: 'alice', role: 'admin', inAcl: true, workspace: me.workspace, usage: usage(0.31), projects: 4, lastLoginAt: iso(3_600_000 * 5) },
+      { id: 1002, login: 'bob', role: 'user', inAcl: true, workspace: { status: 'stopped', since: iso(3_600_000 * 3), reason: 'idle' }, usage: usage(0.86), projects: 11, lastLoginAt: iso(86_400_000) },
+      { id: 1003, login: 'carol-sound', role: 'user', inAcl: true, workspace: { status: 'starting', since: iso(5_000) }, usage: usage(0.04, 100), projects: 1, lastLoginAt: iso(60_000) },
+      { id: 1004, login: 'dave', role: 'user', inAcl: false, workspace: { status: 'stopped', since: iso(86_400_000 * 3), reason: 'acl' }, usage: usage(0.5), projects: 3, lastLoginAt: iso(86_400_000 * 6) },
+    ],
+    acl: { ok: true, path: '/etc/halugraph/acl.yaml', loadedAt: iso(3_600_000), sha256: '9f2c4e1ab07d3e55c0c8a1f4e2b7d9c6a3e5f1b2c4d6e8f0a1b3c5d7e9f1a2b4', users: 3 },
+    host: { diskFreeBytes: 812 * GB, memAvailableBytes: 17.4 * GB, loadAvg: [2.14, 1.62, 1.1], runningWorkspaces: 2, allocatedBytes: 200 * GB, budgetBytes: 600 * GB },
+  };
+  const events = ['login.succeeded', 'workspace.started', 'project.created', 'push', 'preview.rotated', 'workspace.stopped', 'login.refused', 'session.ended'];
+  const audit = Array.from({ length: 23 }, (_, i) => ({
+    ts: iso(i * 7 * 60_000),
+    event: events[i % events.length],
+    actor: i % 7 === 6 ? null : { id: 1001 + (i % 3), login: ['alice', 'bob', 'carol-sound'][i % 3] },
+    ip: `203.0.113.${(i * 13) % 250}`,
+    target: i % 2 ? ['neon-synth', 'drum-machine', 'bob'][i % 3] : undefined,
+    result: events[i % events.length] === 'login.refused' ? 'refused' : 'ok',
+    reason: events[i % events.length] === 'login.refused' ? 'cloud-acl-denied' : events[i % events.length] === 'workspace.stopped' ? 'idle' : undefined,
+    prev: 'f'.repeat(64),
+  }));
+  if (variant === 'warn') {
+    me.usage = usage(0.87);
+    me.workspace = { status: 'running', since: iso(3_600_000 * 2), version: '0.0.9', outdated: true };
+    me.notices = ['Maintenance on Sunday 06:00–06:30 UTC: workspaces restart once.'];
+  }
+  if (variant === 'full') {
+    me.usage = usage(0.99);
+    me.workspace = { status: 'stopped', since: iso(3_600_000), reason: 'idle' };
+  }
+  if (variant === 'empty') {
+    me.projects = [];
+    me.usage = null;
+    me.trashBytes = 0;
+    me.user.role = 'user';
+    me.workspace = { status: 'stopped', since: iso(60_000) };
+  }
+  if (variant === 'unauthorized') me.githubAuthorized = false;
+  if (variant === 'acl-invalid') {
+    overview.acl = { ok: false, error: 'line 7:5: unknown key "quota" (did you mean quota_gb?)', path: '/etc/halugraph/acl.yaml', loadedAt: iso(30_000), sha256: 'c0ffee'.padEnd(64, '0'), users: 0 };
+  }
+  return { me, sessions, repos, overview, audit, ops: new Map(), opCounter: 0 };
+}
+
+// ------------------------------------------------------------------------------------------- mock gateway
+
+const MIME = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.html': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
+
+function startMock(dashDir) {
+  let state = fixture('default');
+  let port = 0;
+  const json = (res, status, body) => {
+    const text = JSON.stringify(body);
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    res.end(text);
+  };
+  const readBody = (req) =>
+    new Promise((r) => {
+      let b = '';
+      req.on('data', (d) => (b += d));
+      req.on('end', () => {
+        try {
+          r(b ? JSON.parse(b) : {});
+        } catch {
+          r({});
+        }
+      });
+    });
+  const page = (res) => {
+    const publicUrl = `http://hlg.localhost:${port}`;
+    const csp = pageCsp({ publicUrl, previewDomain: 'hlgpv.localhost', previewPort: port, scriptPath: '/_/dash/', scriptHashes: [] });
+    res.writeHead(200, { ...uiPageHeaders({ publicUrl }, csp), 'content-type': 'text/html; charset=utf-8' });
+    res.end(readFileSync(join(dashDir, 'index.html')));
+  };
+  const api = async (req, res, path) => {
+    const s = state;
+    const method = req.method;
+    const body = ['POST', 'PUT', 'DELETE'].includes(method) ? await readBody(req) : null;
+    if (body !== null && req.headers['content-type'] !== 'application/json') return json(res, 415, { error: 'JSON only' });
+    let m;
+    if (method === 'GET' && path === '/_/api/me') return json(res, 200, s.me);
+    if (method === 'GET' && path === '/_/api/sessions') return json(res, 200, { sessions: s.sessions });
+    if (method === 'GET' && path === '/_/api/github/repos') return s.me.githubAuthorized ? json(res, 200, { repos: s.repos }) : json(res, 409, { error: 'halugraph needs your GitHub authorization again', code: 'auth-required' });
+    if (method === 'GET' && path === '/_/api/admin/overview') return json(res, 200, s.overview);
+    if (method === 'GET' && path === '/_/api/admin/audit') {
+      const before = Number(new URL(req.url, 'http://x').searchParams.get('before') ?? 0);
+      const next = before + 10;
+      return json(res, 200, { entries: s.audit.slice(before, next), ...(next < s.audit.length ? { next: String(next) } : {}) });
+    }
+    if (method === 'POST' && path === '/_/api/projects') {
+      const op = { id: `op${++s.opCounter}`, kind: body.fromRepoId ? 'import' : 'create', state: 'running', startedAt: new Date().toISOString(), progress: 'Starting your workspace…' };
+      s.ops.set(op.id, { op, slug: body.slug, polls: 0 });
+      return json(res, 202, { operation: op });
+    }
+    if (method === 'GET' && (m = /^\/_\/api\/operations\/([^/]+)$/.exec(path))) {
+      const e = s.ops.get(m[1]);
+      if (!e) return json(res, 404, { error: 'no such operation' });
+      e.polls++;
+      if (e.polls < 4) return json(res, 200, { operation: { ...e.op, progress: e.polls < 2 ? 'Starting your workspace…' : 'Creating the project…' } });
+      const p = project(e.slug);
+      if (!s.me.projects.some((x) => x.slug === e.slug)) s.me.projects.push(p);
+      return json(res, 200, { operation: { ...e.op, state: 'done', project: p } });
+    }
+    if ((m = /^\/_\/api\/projects\/([^/]+)\/(rename|trash|stop|preview\/rotate|target)$/.exec(path))) {
+      const p = s.me.projects.find((x) => x.slug === m[1]);
+      if (!p) return json(res, 404, { error: 'no such project' });
+      if (m[2] === 'stop') p.running = false;
+      if (m[2] === 'rename') p.slug = body.to;
+      if (m[2] === 'trash') s.me.projects = s.me.projects.filter((x) => x !== p);
+      if (m[2] === 'preview/rotate') p.previewBaseUrl = 'https://r3w2n7m4q6p5x2ay.halugraph-preview.com/preview/';
+      if (m[2] === 'target') {
+        const r = s.repos.find((x) => x.id === body.repoId);
+        if (r) p.target = { owner: r.owner, repo: r.repo, htmlUrl: r.htmlUrl };
+        else delete p.target;
+      }
+      return json(res, 200, { project: p });
+    }
+    if (method === 'POST' && path === '/_/api/logout') return json(res, 200, { ok: true });
+    if (method === 'POST') return json(res, 200, { ok: true });
+    if (method === 'DELETE') return json(res, 200, { ok: true });
+    return json(res, 404, { error: 'not found' });
+  };
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const path = url.pathname;
+    try {
+      if (path.startsWith('/__mock/reset')) {
+        state = fixture(url.searchParams.get('variant') ?? 'default');
+        return json(res, 200, { ok: true });
+      }
+      if (path.startsWith('/_/api/')) return await api(req, res, path);
+      if (path.startsWith('/_/dash/')) {
+        const rel = normalize(decodeURIComponent(path.slice('/_/dash/'.length)));
+        const file = join(dashDir, rel);
+        if (!file.startsWith(dashDir + sep) || !existsSync(file) || !statSync(file).isFile()) {
+          res.writeHead(404);
+          return res.end();
+        }
+        res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream', 'cache-control': 'public, max-age=31536000, immutable' });
+        return res.end(readFileSync(file));
+      }
+      if (path === '/alice/' || path === '/_/admin/') return page(res);
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('not found');
+    } catch (e) {
+      json(res, 500, { error: String(e) });
+    }
+  });
+  return new Promise((r) =>
+    server.listen(0, '127.0.0.1', () => {
+      port = server.address().port;
+      r({ port, close: () => new Promise((c) => server.close(c)) });
+    }),
+  );
+}
+
+// ------------------------------------------------------------------------------------------- scenes
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Each scene: [name, variant, path, action(page) → screenshots]. */
+const SCENES = [
+  ['dashboard', 'default', '/alice/', async (p, shot) => shot({ fullPage: true })],
+  ['dashboard-warn-outdated', 'warn', '/alice/', async (p, shot) => shot({ fullPage: true })],
+  ['dashboard-full-stopped', 'full', '/alice/', async (p, shot) => shot({ fullPage: true })],
+  ['dashboard-empty', 'empty', '/alice/', async (p, shot) => shot({ fullPage: true })],
+  [
+    'new-project',
+    'default',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByRole('button', { name: 'New project', exact: true }).click();
+      const dlg = p.getByRole('dialog', { name: 'New project' });
+      await dlg.getByRole('textbox', { name: 'Project name' }).fill('Bad Name');
+      await shot();
+      await dlg.getByRole('textbox', { name: 'Project name' }).fill('granular-pad');
+      await dlg.getByRole('textbox', { name: 'Title (optional)' }).fill('Granular pad');
+      await dlg.getByRole('button', { name: 'Create' }).click();
+      await p.getByTestId('running-op').waitFor();
+      await shot({ suffix: 'progress' });
+      await p.getByTestId('toast').waitFor({ timeout: 15_000 });
+      await shot({ suffix: 'done' });
+    },
+  ],
+  [
+    'import',
+    'default',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByRole('button', { name: 'New project from GitHub' }).click();
+      const dlg = p.getByRole('dialog', { name: 'New project from GitHub' });
+      await dlg.getByRole('radio', { name: /Ideas_Board/ }).click();
+      await shot();
+    },
+  ],
+  [
+    'push-target',
+    'default',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByTestId('project-row').filter({ hasText: 'Ideas board' }).getByRole('button', { name: 'Connect a repository' }).click().catch(async () => {
+        // narrow layouts hide the target column: use the menu
+        await p.getByRole('button', { name: 'More actions for ideas-board' }).click();
+        await p.getByRole('menuitem', { name: 'Push target…' }).click();
+      });
+      const dlg = p.getByRole('dialog', { name: 'Push target of ideas-board' });
+      await dlg.getByRole('radio').first().waitFor();
+      await shot();
+    },
+  ],
+  [
+    'push-target-authorize',
+    'unauthorized',
+    '/alice/?target=ideas-board',
+    async (p, shot) => {
+      await p.getByRole('dialog', { name: 'Push target of ideas-board' }).waitFor();
+      await shot();
+    },
+  ],
+  [
+    'push-target-bound',
+    'default',
+    '/alice/?target=neon-synth',
+    async (p, shot) => {
+      await p.getByRole('dialog', { name: 'Push target of neon-synth' }).waitFor();
+      await shot();
+    },
+  ],
+  [
+    'preview-link',
+    'default',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByRole('button', { name: 'Preview link of neon-synth' }).click();
+      await p.getByRole('dialog', { name: 'Preview link of neon-synth' }).waitFor();
+      await shot();
+      await p.getByRole('button', { name: 'Rotate link…' }).click();
+      await p.getByRole('dialog', { name: 'Rotate the preview link?' }).waitFor();
+      await shot({ suffix: 'rotate' });
+    },
+  ],
+  [
+    'project-menu-and-trash',
+    'default',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByRole('button', { name: 'More actions for drum-machine' }).click();
+      await p.getByRole('menuitem', { name: 'Rename…' }).waitFor();
+      await shot({ suffix: 'menu' });
+      await p.getByRole('menuitem', { name: 'Move to trash…' }).click();
+      const dlg = p.getByRole('dialog', { name: 'Move drum-machine to the trash' });
+      await dlg.getByRole('textbox').fill('drum-mach');
+      await shot({ suffix: 'trash' });
+    },
+  ],
+  [
+    'sign-out-everywhere',
+    'default',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByRole('button', { name: 'Sign out everywhere' }).click();
+      await p.getByRole('dialog', { name: 'Sign out everywhere?' }).waitFor();
+      await shot();
+    },
+  ],
+  [
+    'admin',
+    'default',
+    '/_/admin/',
+    async (p, shot) => {
+      await p.getByTestId('admin-user').first().waitFor();
+      await p.getByTestId('audit-row').first().waitFor();
+      await shot({ fullPage: true });
+      await p.getByRole('button', { name: 'Load older' }).click();
+      await p.waitForFunction(() => document.querySelectorAll('[data-testid="audit-row"]').length > 10);
+      await shot({ fullPage: true, suffix: 'older' });
+    },
+  ],
+  [
+    'admin-acl-invalid',
+    'acl-invalid',
+    '/_/admin/',
+    async (p, shot) => {
+      await p.getByTestId('acl').waitFor();
+      await shot();
+    },
+  ],
+  [
+    'admin-stop-confirm',
+    'default',
+    '/_/admin/',
+    async (p, shot) => {
+      await p.getByRole('button', { name: 'Stop workspace of alice' }).click();
+      await p.getByRole('dialog').waitFor();
+      await shot();
+    },
+  ],
+];
+
+async function main() {
+  const o = parseArgs(process.argv.slice(2));
+  let tempBuild = null;
+  let dashDir = o.dashDir;
+  if (!dashDir) {
+    tempBuild = mkdtempSync(join(tmpdir(), 'hlg-dash-shots-'));
+    const { build } = await import('vite');
+    await build({ configFile: join(REPO, 'vite.dashboard.config.ts'), logLevel: 'warn', build: { outDir: join(tempBuild, 'dashboard'), emptyOutDir: true } });
+    dashDir = join(tempBuild, 'dashboard');
+  }
+  if (!existsSync(join(dashDir, 'index.html'))) fail(`no dashboard build in ${dashDir}`);
+  dashDir = resolve(dashDir);
+  const mock = await startMock(dashDir);
+  const browser = await chromium.launch();
+  const problems = [];
+  const files = [];
+  let failed = 0;
+  try {
+    for (const theme of o.themes) {
+      for (const size of o.sizes) {
+        const [width, height] = size.split('x').map(Number);
+        const dir = join(o.outDir, `${theme}-${size}`);
+        mkdirSync(dir, { recursive: true });
+        let n = 0;
+        for (const [name, variant, path, act] of SCENES) {
+          n++;
+          if (o.only && !o.only.test(name)) continue;
+          await fetch(`http://127.0.0.1:${mock.port}/__mock/reset?variant=${variant}`);
+          const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
+          await context.addInitScript((t) => {
+            try {
+              localStorage.setItem('halugraph.theme', t);
+            } catch {
+              // storage unavailable
+            }
+            document.addEventListener('securitypolicyviolation', (e) => console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`));
+          }, theme);
+          const page = await context.newPage();
+          page.on('console', (m) => {
+            if (m.type() === 'error') problems.push(`${theme}-${size} ${name}: console: ${m.text()}`);
+          });
+          page.on('pageerror', (e) => problems.push(`${theme}-${size} ${name}: page error: ${e.message}`));
+          const shot = async (opts = {}) => {
+            await sleep(250); // transitions settle
+            const file = join(dir, `${String(n).padStart(2, '0')}-${name}${opts.suffix ? `-${opts.suffix}` : ''}.png`);
+            await page.screenshot({ path: file, fullPage: opts.fullPage ?? false });
+            files.push(file);
+          };
+          try {
+            await page.goto(`http://hlg.localhost:${mock.port}${path}`, { waitUntil: 'networkidle' });
+            if (path.startsWith('/alice/')) await page.getByTestId('workspace').waitFor({ timeout: 15_000 }); // by test id: an open dialog hides the rest from ARIA
+            await act(page, shot);
+            console.log(`screenshots-cloud: ${theme}-${size} ${name} ✓`);
+          } catch (e) {
+            failed++;
+            console.error(`screenshots-cloud: ${theme}-${size} ${name} failed: ${e.message.split('\n')[0]}`);
+          } finally {
+            await context.close();
+          }
+        }
+      }
+    }
+  } finally {
+    await browser.close();
+    await mock.close();
+    if (tempBuild) rmSync(tempBuild, { recursive: true, force: true });
+  }
+  writeFileSync(join(o.outDir, 'index.md'), `# halugraph cloud dashboard screenshots\n\n${files.map((f) => `- ${relative(o.outDir, f)}`).join('\n')}\n`);
+  for (const p of problems) console.error(`screenshots-cloud: ${p}`);
+  console.log(`screenshots-cloud: ${files.length} pictures in ${o.outDir}${failed ? `, ${failed} scene(s) failed` : ''}${problems.length ? `, ${problems.length} problem(s)` : ''}`);
+  process.exit(failed || problems.length ? 1 : 0);
+}
+
+main().catch((e) => {
+  console.error(`screenshots-cloud: ${e?.stack ?? e}`);
+  process.exit(1);
+});

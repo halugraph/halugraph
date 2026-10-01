@@ -29,6 +29,14 @@
  *   6. start the watcher, then write `util/instance.json` + the registry entry (after listening — the
  *      liveness probe of a second start needs a server that answers)
  *
+ * *(M7)* Push / pull (`GitRemoteService`, gitRoutes.ts; stopped by `close()`), `GET /api/activity` (agent activity
+ * from HTTP and MCP, terminal I/O, compiles, `/ws` clients) and **hosted mode** (`StartOptions.hosted`, spec
+ * §13.1): `ProjectInfo.hosted`, the public `previewBaseUrl` (compile events and agent texts resolve against
+ * it; the API origin's `/preview` redirect goes there), the preview 404 / index pages link to
+ * `hosted.publicUrl`, bundle pulls from a loopback peer, and the Codex launch line with
+ * `--sandbox danger-full-access` unless `codexSandbox: 'native'` (plus the device-auth hint while Codex has no
+ * login). Everything else — `url`, instance.json, the agent socket, terminals, MCP — stays as locally.
+ *
  * `close()` (idempotent, < 3 s): shutdown events to blocked waiters (HTTP and *(M6)* MCP — the MCP sessions
  * answer what is in flight, then their sockets end, ≤ 2 s), stop the watcher, the WebSocket
  * hub, every terminal's process tree (≤ ~2.2 s) and running seed copies (`CompileManager.close()`), close all three servers (idle connections at once, busy ones forced after 1.5 s), remove
@@ -41,13 +49,15 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { SaveResponse } from '../shared/api';
-import type { AssetInfo, CompileRecord, FileChange, LogEntry, NotificationEntry, ProjectInfo, HlgFile } from '../shared/types';
+import type { AssetInfo, CompileRecord, FileChange, HostedInfo, LogEntry, NotificationEntry, ProjectInfo, HlgFile } from '../shared/types';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_MAX_ATTACHMENT_BYTES } from './assets';
+import { AgentActivity } from './activity';
 import { AgentBridge } from './bridge';
 import { CompileManager } from './compiles';
 import { sha1 } from './fsutil';
 import { Git, type GitOptions } from './git';
+import { GitRemoteService } from './gitRoutes';
 import { createAgentOps, createApp } from './http';
 import { initProject, isProject, type InitResult } from './init';
 import { chooseSocketPath, detectRunningInstance, readInstance, register, removeInstance, unregister, writeInstance, type InstanceInfo } from './instance';
@@ -61,7 +71,7 @@ import type { SeedCopyOptions } from './seedCopy';
 import { HeadTracker, buildServerState } from './state';
 import { ProjectStore } from './store';
 import { pollingFilesystem, watchProject, type ProjectWatcher } from './watcher';
-import { agentLauncher } from './terminal/agents';
+import { CODEX_HOSTED_SANDBOX_ARGS, agentLauncher } from './terminal/agents';
 import { prepareTerminals, type TerminalConfig } from './terminal/config';
 import { attachTerminalWebSocket, type TerminalAccess, type TerminalRoutePlugin, type TerminalWs } from './terminal/routes';
 import { TerminalManager } from './terminal/sessions';
@@ -77,6 +87,16 @@ const FORCE_CLOSE_MS = 1500;
 /** Waiting for another start of the same project gives up (and breaks its lock) after this long. */
 const START_LOCK_TIMEOUT_MS = 20_000;
 const WATCHER_READY_TIMEOUT_MS = 10_000;
+
+/** *(M7, spec §13.1)* What a project server inside a cloud workspace knows about its place in the cloud. */
+export interface HostedStartOptions {
+  /** Published as `ProjectInfo.hosted`. */
+  info: HostedInfo;
+  /** The project's public preview URL, e.g. "https://<preview-id>.<preview_domain>/preview/" (`ProjectInfo.previewBaseUrl`). */
+  previewBaseUrl: string;
+  /** `none`: the Codex launch line adds `--sandbox danger-full-access` (the container is the sandbox, §13.4). */
+  codexSandbox: 'none' | 'native';
+}
 
 export interface StartOptions {
   /** Project folder (created and initialized when it has no `.hlg`). */
@@ -127,6 +147,8 @@ export interface StartOptions {
    * connections at once (default 64), the `initialize` deadline of a new connection (default 60 s).
    */
   mcp?: { progressIntervalMs?: number; maxLineBytes?: number; maxSessions?: number; initTimeoutMs?: number };
+  /** *(M7)* Hosted mode (a project server in a cloud workspace, spec §13.1); omitted = local mode. */
+  hosted?: HostedStartOptions;
 }
 
 export interface RunningServer {
@@ -154,6 +176,16 @@ export interface RunningServer {
   compiles: CompileManager;
   /** *(M6)* The MCP endpoint (its open sessions). */
   mcp: McpHub;
+  /** *(M7)* The TCP port of `url` and of the preview listener (the cloud supervisor proxies to both). */
+  port: number;
+  previewPort: number;
+  /**
+   * *(M7)* The terminal token of this start (spec §11.4) — for the in-process caller only (the cloud's project-server
+   * runner hands it to the supervisor, which gives it to the gateway's page). Never in an API answer or a log line.
+   */
+  terminalToken: string;
+  /** *(M7)* Push / pull (spec §13.8). */
+  gitRemote: GitRemoteService;
   /** Resolves once the server has fully stopped (close() or POST /api/shutdown). */
   closed: Promise<void>;
   close(): Promise<void>;
@@ -460,6 +492,23 @@ function closeHttpServer(server: http.Server): Promise<void> {
   });
 }
 
+/** *(M7)* Hosted options from the supervisor's spec file: an http(s) preview URL and a known Codex sandbox mode. */
+function checkHosted(h: HostedStartOptions): void {
+  let preview: URL | null = null;
+  try {
+    preview = new URL(h.previewBaseUrl);
+  } catch {
+    preview = null;
+  }
+  if (!preview || (preview.protocol !== 'https:' && preview.protocol !== 'http:')) {
+    throw new StartupError(`hosted: previewBaseUrl ${JSON.stringify(h.previewBaseUrl)} is not an http(s) URL`, 'The cloud supervisor passes the project\'s preview URL, e.g. https://<preview-id>.<preview_domain>/preview/.');
+  }
+  if (h.codexSandbox !== 'none' && h.codexSandbox !== 'native') {
+    throw new StartupError(`hosted: codexSandbox must be "none" or "native" (got ${JSON.stringify(h.codexSandbox)})`, 'Set docker.codex_sandbox in cloud.yaml to none or native.');
+  }
+  if (!h.info || typeof h.info.publicUrl !== 'string') throw new StartupError('hosted: info.publicUrl is missing', 'The cloud supervisor passes the HostedInfo of the project.');
+}
+
 /** Start the halugraph server for a project. See the module header for the steps. */
 export async function startServer(opts: StartOptions): Promise<RunningServer> {
   const log = opts.log ?? (() => undefined);
@@ -471,6 +520,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   }
   const st = await fsp.stat(root).catch(() => null);
   if (st && !st.isDirectory()) throw new StartupError(`${root} is not a folder`, 'Give halugraph a folder path (it is created when missing).');
+  if (opts.hosted) checkHosted(opts.hosted);
 
   return withStartLock(root, async () => {
     let initialized: InitResult | null = null;
@@ -510,13 +560,40 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   const prepared = await prepareTerminals(host, opts.terminal);
   const terminals = new TerminalManager({ root, url: () => url, backend: prepared.backend, availability: prepared.availability, maxSessions: opts.maxTerminals, reaper: true });
   const terminalAccess: TerminalAccess = { manager: terminals, token: createTerminalToken() };
-  const info = (): ProjectInfo => ({ root, hlg, version: HALUGRAPH_VERSION, url, previewBaseUrl, socket, maxAttachmentBytes, pid: process.pid, platform: process.platform, terminal: terminals.availability });
+  const hosted = opts.hosted;
+  const info = (): ProjectInfo => ({
+    root,
+    hlg,
+    version: HALUGRAPH_VERSION,
+    url,
+    // *(M7)* hosted: the project's public preview origin (compile events and agent texts resolve against it)
+    previewBaseUrl: hosted ? hosted.previewBaseUrl : previewBaseUrl,
+    socket,
+    maxAttachmentBytes,
+    pid: process.pid,
+    platform: process.platform,
+    terminal: terminals.availability,
+    ...(hosted ? { hosted: { ...hosted.info } } : {}),
+  });
   const security: SecurityOptions = { host, port: () => port, allowOrigins: opts.allowOrigins ?? [] };
 
   let requestShutdown: () => void = () => undefined;
   const uiDir = opts.uiDir === null ? null : findUiDir(opts.uiDir ?? undefined);
   // one implementation of the agent operations for the HTTP routes and the MCP tools
   const ops = createAgentOps({ root, store, compiles, bridge, info });
+  // *(M7)* push / pull (spec §13.8) and the activity the cloud supervisor reads (§13.4)
+  const gitRemote = new GitRemoteService({
+    root,
+    store,
+    git: opts.git,
+    hosted: hosted?.info,
+    onChange: () => void head.refresh(),
+    log: (text, level) => bridge.log({ source: 'server', level, text }),
+  });
+  const agentActivity = new AgentActivity();
+  let hubRef: WsHub | null = null;
+  // *(M7)* hosted: Codex without its own sandbox unless `native`, and the device-auth hint (spec §13.4)
+  const launcher = hosted ? agentLauncher({ codexArgs: hosted.codexSandbox === 'none' ? CODEX_HOSTED_SANDBOX_ARGS : [], codexLoginHint: true }) : agentLauncher();
   const app = createApp({
     ops,
     root,
@@ -530,7 +607,9 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     head,
     security,
     maxAttachmentBytes,
-    terminals: { access: terminalAccess, plugins: opts.terminalPlugins ?? [agentLauncher()] },
+    terminals: { access: terminalAccess, plugins: opts.terminalPlugins ?? [launcher] },
+    gitRemote,
+    activity: { agent: agentActivity, uiClients: () => hubRef?.clientCount ?? 0 },
   });
 
   const tcp = http.createServer(app);
@@ -541,15 +620,17 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
       compiles,
       security: { host, port: () => previewPort },
       projectName: () => hlg.name,
-      uiUrl: () => url,
+      // *(M7)* hosted: the project's public page (the 404 page and the index link there)
+      uiUrl: () => (hosted ? hosted.info.publicUrl : url),
     }),
   );
   for (const s of [tcp, unix, preview]) s.on('clientError', (_err, sock) => sock.destroy());
   const hub: WsHub = attachWebSocket(tcp, { getState: () => ({ ...buildServerState({ info: info(), bridge, compiles, head: head.get(), assets: store.assets.current() }), terminals: terminals.list() }), security });
+  hubRef = hub;
   // terminal sessions: only on the main TCP server — never the agent socket, never the preview origin
   const terminalWs: TerminalWs = attachTerminalWebSocket(tcp, { access: terminalAccess, security });
   // the MCP endpoint (spec §6.5): the agent socket / named pipe and TCP — never the preview origin
-  const mcp: McpHub = createMcpHub({ services: { root, info, bridge, store, compiles, ops }, security, ...opts.mcp });
+  const mcp: McpHub = createMcpHub({ services: { root, info, bridge, store, compiles, ops, agentActivity }, security, ...opts.mcp });
   mcp.attach(tcp, 'tcp');
   mcp.attach(unix, 'socket');
   let watcher: ProjectWatcher | null = null;
@@ -573,6 +654,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
       terminals.close().catch(() => undefined),
       compiles.close().catch(() => undefined),
       mcp.close().catch(() => undefined),
+      gitRemote.close().catch(() => undefined), // *(M7)* a running push / pull: its git process tree ends
     ]);
     await Promise.all([closeHttpServer(tcp), closeHttpServer(unix), closeHttpServer(preview)]);
     clearTimeout(force);
@@ -670,5 +752,26 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
 
   if (opts.open) openBrowser(url);
 
-  return { root, url, previewBaseUrl, socket, polling, info, initialized, uiDir, terminals, remoteTerminals: prepared.remote, bridge, store, compiles, mcp, closed, close };
+  return {
+    root,
+    url,
+    previewBaseUrl,
+    socket,
+    polling,
+    info,
+    initialized,
+    uiDir,
+    terminals,
+    remoteTerminals: prepared.remote,
+    bridge,
+    store,
+    compiles,
+    mcp,
+    port: port!,
+    previewPort: previewPort!,
+    terminalToken: terminalAccess.token,
+    gitRemote,
+    closed,
+    close,
+  };
 }

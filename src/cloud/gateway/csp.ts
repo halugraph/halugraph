@@ -1,0 +1,121 @@
+/**
+ * Content security policies of the gateway (spec §13.6, §13.7):
+ *   - `pageCsp`: the project UI page and the dashboard — scripts only from the gateway's own files
+ *     (`<public_url>/_/ui/` or `/_/dash/`) plus the sha256 of each inline script of that index.html;
+ *   - `plainPageHeaders`: the server-rendered pages (landing, starting, busy, 404 …), which run no script at all;
+ *   - `assetCsp`: proxied attachments — passive media may display, everything else is sandboxed;
+ *   - `previewFrameAncestors`: only the UI's Preview panel may frame a preview.
+ * HSTS only over https (development runs on plain http).
+ */
+import { createHash } from 'node:crypto';
+
+export interface CspOrigins {
+  publicUrl: string;
+  previewDomain: string;
+  previewPort: number | null;
+}
+
+const SCRIPT_RE = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>/gi;
+const SRC_ATTR_RE = /(?:^|\s)src\s*=/i;
+
+/** `'sha256-…'` of every inline `<script>` (no `src` attribute), in document order. */
+export function inlineScriptHashes(html: string): string[] {
+  const out: string[] = [];
+  for (const m of html.matchAll(SCRIPT_RE)) {
+    const attrs = m[1].replace(/"[^"]*"|'[^']*'/g, '""');
+    if (SRC_ATTR_RE.test(attrs)) continue;
+    out.push(`'sha256-${createHash('sha256').update(m[2], 'utf8').digest('base64')}'`);
+  }
+  return out;
+}
+
+/** `wss://host` for an https public URL, `ws://host` for http. */
+export function wsOrigin(publicUrl: string): string {
+  const u = new URL(publicUrl);
+  return `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}`;
+}
+
+/** `https://*.<preview_domain>` (+ `:port` in development). */
+export function previewSourcePattern(o: CspOrigins): string {
+  const scheme = new URL(o.publicUrl).protocol;
+  return `${scheme}//*.${o.previewDomain}${o.previewPort ? `:${o.previewPort}` : ''}`;
+}
+
+/** The policy of the UI page (`scriptPath` "/_/ui/") and of the dashboard ("/_/dash/"). */
+export function pageCsp(o: CspOrigins & { scriptPath: string; scriptHashes: readonly string[] }): string {
+  const scriptSrc = [`${o.publicUrl}${o.scriptPath}`, ...o.scriptHashes].join(' ');
+  return [
+    "default-src 'none'",
+    `script-src ${scriptSrc}`,
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    `connect-src 'self' ${wsOrigin(o.publicUrl)}`,
+    "worker-src 'self' blob:",
+    `frame-src ${previewSourcePattern(o)}`,
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'self'",
+    "object-src 'none'",
+    "manifest-src 'none'",
+  ].join('; ');
+}
+
+export function hstsHeaders(publicUrl: string): Record<string, string> {
+  return publicUrl.startsWith('https:') ? { 'strict-transport-security': 'max-age=31536000; includeSubDomains' } : {};
+}
+
+/** Headers of the UI page and the dashboard (spec §13.6). */
+export function uiPageHeaders(o: Pick<CspOrigins, 'publicUrl'>, csp: string): Record<string, string> {
+  return {
+    'content-security-policy': csp,
+    ...hstsHeaders(o.publicUrl),
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'same-origin',
+    'cross-origin-opener-policy': 'same-origin',
+    'cross-origin-resource-policy': 'same-origin',
+    'x-frame-options': 'SAMEORIGIN',
+    'cache-control': 'no-store',
+  };
+}
+
+/** The gateway's own server-rendered pages: inline styles, no script, never framed. */
+export const PLAIN_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+export function plainPageHeaders(o: Pick<CspOrigins, 'publicUrl'>): Record<string, string> {
+  return {
+    'content-security-policy': PLAIN_PAGE_CSP,
+    ...hstsHeaders(o.publicUrl),
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'same-origin',
+    'cross-origin-opener-policy': 'same-origin',
+    'cross-origin-resource-policy': 'same-origin',
+    'x-frame-options': 'DENY',
+    'cache-control': 'no-store',
+  };
+}
+
+/** The essence of a Content-Type ("image/png"), lower case; "" when absent or malformed. */
+export function mimeEssence(contentType: string | undefined): string {
+  const e = (contentType ?? '').split(';')[0].trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(e) ? e : '';
+}
+
+/** Raster images (not SVG), audio, video and fonts display without running anything. */
+export function isPassiveMedia(contentType: string | undefined): boolean {
+  const e = mimeEssence(contentType);
+  if (e === '' || e.startsWith('image/svg')) return false;
+  return /^(image|audio|video|font)\//.test(e);
+}
+
+export const ASSET_CSP_PASSIVE = "default-src 'none'; img-src 'self'; media-src 'self'; frame-ancestors 'self'";
+export const ASSET_CSP_SANDBOX = "sandbox; default-src 'none'; frame-ancestors 'self'";
+
+export function assetCsp(contentType: string | undefined): string {
+  return isPassiveMedia(contentType) ? ASSET_CSP_PASSIVE : ASSET_CSP_SANDBOX;
+}
+
+export function previewFrameAncestors(publicUrl: string): string {
+  return `frame-ancestors ${publicUrl}`;
+}

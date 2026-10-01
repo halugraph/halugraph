@@ -1,0 +1,447 @@
+/**
+ * The process backend's wsd (spec §13.1, §13.5, §13.8): real supervisors as children (through a launcher that
+ * runs `runSupervisor` from the sources), a fake GitHub App and a fake job. Linux / macOS only: cloud mode is
+ * Linux-only (spec §13); `cloudPlatformProblem` is tested on every OS.
+ */
+
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pidAlive } from '../../server/terminal/killTree';
+import { removeTree, spawnNodeWatched } from '../../server/testSpawn';
+import type { CloudConfig, EnsureWorkspaceRequest, JobRequest } from '../contracts';
+import { readJsonLine } from '../workspace/children';
+import { WORKSPACE_KEY_HEADER } from '../workspace/protocol';
+import type { CommandFor } from '../workspace/runner';
+import { childEnv, createLocalWsd, type LocalWsd } from './local';
+
+const POSIX = process.platform !== 'win32';
+const LINUX = process.platform === 'linux';
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const TSX_API = pathToFileURL(path.join(REPO, 'node_modules', 'tsx', 'dist', 'esm', 'api', 'index.mjs')).href;
+const SUPERVISOR_TS = pathToFileURL(path.join(REPO, 'src', 'cloud', 'workspace', 'supervisor.ts')).href;
+const LOCAL_TS = pathToFileURL(path.join(REPO, 'src', 'cloud', 'wsd', 'local.ts')).href;
+
+let dir: string;
+let now: number;
+let wsd: LocalWsd | null = null;
+
+function config(over: Partial<CloudConfig> = {}): CloudConfig {
+  const limits = { quotaGb: 1, cpus: 1, memoryGb: 1, pids: 64, tmpGb: 1, maxProjects: 5, maxRunningProjects: 2, maxAttachmentMb: 10 };
+  return {
+    publicUrl: 'http://hlg.localhost:1',
+    previewDomain: 'hlgpv.localhost',
+    previewSameSite: false,
+    previewPort: 1,
+    listen: { kind: 'tcp', host: '127.0.0.1', port: 0 },
+    dataDir: path.join(dir, 'data dir ä'),
+    aclPath: path.join(dir, 'acl.yaml'),
+    insecureDev: true,
+    github: { appId: 1, appSlug: 'halugraph', clientId: 'Iv1', apiUrl: 'http://127.0.0.1:9', webUrl: 'http://127.0.0.1:9', gitUrl: 'http://127.0.0.1:9' },
+    backend: 'process',
+    docker: { runtime: 'runc', subnetPool: '10.213.0.0/16', dns: [], slice: 'x.slice', uidBase: 2000000, codexSandbox: 'none', wsdSocket: '/nonexistent' },
+    store: { images: '/nonexistent', mounts: '/nonexistent', preallocate: true, budgetGb: 10, overcommit: 1, hostMinFreeGb: 0 },
+    firewall: { extraBlocked: [] },
+    limits,
+    limitsMax: { quotaGb: 2, cpus: 2, memoryGb: 2, pids: 128, maxProjects: 10, maxRunningProjects: 4 },
+    capacity: { maxRunningWorkspaces: 4, maxCommittedMemoryGb: 8, minMemAvailableGb: 0, maxConcurrentJobs: 2 },
+    idle: { stopAfterMin: 30, unattendedMaxH: 8 },
+    sessions: { idleHours: 72, absoluteDays: 14, perUser: 20 },
+    version: '0.1.0-test',
+    ...over,
+  };
+}
+
+function ensureReq(user = 7, login = 'artist'): EnsureWorkspaceRequest {
+  return {
+    user,
+    seq: user,
+    login,
+    name: 'An Artist',
+    limits: { quotaBytes: 1024 ** 3, cpus: 1, memoryBytes: 1024 ** 3, pids: 64, maxProjects: 5, maxRunningProjects: 2, maxAttachmentBytes: 10 * 1024 * 1024, tmpBytes: 1024 ** 3 },
+    version: '0.1.0-test',
+  };
+}
+
+/** Launchers written at runtime: the supervisor from the sources, a scriptable fake job. */
+async function commands(): Promise<CommandFor> {
+  const launcher = path.join(dir, 'launch-supervisor.mjs');
+  await fsp.writeFile(launcher, `import { register } from ${JSON.stringify(TSX_API)};\nregister();\nconst m = await import(${JSON.stringify(SUPERVISOR_TS)});\nprocess.exitCode = await m.runSupervisor(process.argv.slice(3));\n`);
+  const job = path.join(dir, 'fake-job.mjs');
+  await fsp.writeFile(
+    job,
+    `import fs from 'node:fs';
+const workDir = process.argv[process.argv.indexOf('--work-dir') + 1];
+const record = (o) => fs.appendFileSync(${JSON.stringify(path.join(dir, 'job-record.jsonl'))}, JSON.stringify(o) + '\\n');
+let buf = Buffer.alloc(0);
+let req = null;
+process.stdin.on('data', (d) => {
+  buf = Buffer.concat([buf, d]);
+  if (!req) { const nl = buf.indexOf(10); if (nl < 0) return; req = JSON.parse(buf.subarray(0, nl).toString()); buf = buf.subarray(nl + 1); }
+});
+process.stdin.on('end', () => {
+  record({ req, input: buf.toString('base64'), argv: process.argv.slice(2), env: process.env, workDir, workDirExists: fs.existsSync(workDir) });
+  if (req.repo.endsWith('/hang')) { setInterval(() => {}, 1000); return; }
+  if (req.kind === 'push') { process.stdout.write(JSON.stringify({ ok: true, old: null, new: 'c'.repeat(40) }) + '\\n'); return; }
+  const bundle = Buffer.from('# v2 git bundle\\npulled bytes for ' + req.branch);
+  process.stdout.write(JSON.stringify({ ok: true, new: 'd'.repeat(40), branch: req.branch || 'main', bundleBytes: bundle.length }) + '\\n');
+  process.stdout.write(bundle);
+});
+`,
+  );
+  return (sub) => {
+    if (sub[0] === 'workspace') return { command: process.execPath, args: [launcher, ...sub], env: {} };
+    if (sub[0] === 'job') return { command: process.execPath, args: [job, ...sub], env: {} };
+    throw new Error(`unexpected subcommand ${sub[0]}`);
+  };
+}
+
+function fakeApp() {
+  const calls: string[] = [];
+  return {
+    calls,
+    revoked: [] as string[],
+    /** A slow GitHub: revoking takes this long. */
+    revokeDelayMs: 0,
+    async verifyUserCanPush(userToken: string, userId: number, installationId: number, repoId: number) {
+      calls.push(`verify ${userId} ${installationId} ${repoId}`);
+      if (userToken !== 'user-token-ok') return { ok: false as const, code: 'auth-required' as const, message: 'the GitHub authorization expired' };
+      return { ok: true as const, fullName: repoId === 66 ? 'owner/hang' : 'owner/repo', private: true };
+    },
+    async installationToken(installationId: number, repoId: number) {
+      calls.push(`token ${installationId} ${repoId}`);
+      return { token: 'ghs_installationTOKEN123', expiresAt: '2026-10-01T13:00:00Z' };
+    },
+    async revoke(token: string) {
+      if (this.revokeDelayMs) await new Promise((r) => setTimeout(r, this.revokeDelayMs));
+      this.revoked.push(token);
+    },
+  };
+}
+
+function get(port: number, urlPath: string, key: string | null): Promise<{ status: number; json: unknown }> {
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string> = {};
+    if (key) headers[WORKSPACE_KEY_HEADER] = key;
+    http
+      .get({ host: '127.0.0.1', port, path: urlPath, headers, agent: false }, (res) => {
+        const c: Buffer[] = [];
+        res.on('data', (d: Buffer) => c.push(d));
+        res.on('end', () => {
+          let json: unknown = null;
+          try {
+            json = JSON.parse(Buffer.concat(c).toString());
+          } catch {
+            // not JSON
+          }
+          resolve({ status: res.statusCode ?? 0, json });
+        });
+      })
+      .on('error', reject);
+  });
+}
+
+/** Pids of processes whose command line mentions `needle` or whose working folder is inside it (Linux /proc). */
+function pidsMentioning(needle: string): number[] {
+  if (!LINUX) return [];
+  const out: number[] = [];
+  for (const name of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
+    try {
+      const cmd = fs.readFileSync(`/proc/${name}/cmdline`, 'utf8');
+      let cwd = '';
+      try {
+        cwd = fs.readlinkSync(`/proc/${name}/cwd`);
+      } catch {
+        // not ours
+      }
+      if (cmd.includes(needle) || cwd.startsWith(needle)) out.push(Number(name));
+    } catch {
+      // gone
+    }
+  }
+  return out;
+}
+
+async function waitFor(check: () => boolean, ms = 10_000): Promise<boolean> {
+  for (let t = 0; t < ms; t += 50) {
+    if (check()) return true;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return check();
+}
+
+function jobRecords(): { req: Record<string, unknown>; input: string; argv: string[]; env: Record<string, string>; workDir: string; workDirExists: boolean }[] {
+  const f = path.join(dir, 'job-record.jsonl');
+  if (!fs.existsSync(f)) return [];
+  return fs.readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+}
+
+async function collect(s: Readable): Promise<Buffer> {
+  const c: Buffer[] = [];
+  for await (const d of s) c.push(d as Buffer);
+  return Buffer.concat(c);
+}
+
+beforeEach(async () => {
+  dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg local wsd-'));
+  now = Date.UTC(2026, 9, 1, 12, 0, 0);
+});
+afterEach(async () => {
+  await wsd?.shutdown();
+  wsd = null;
+  for (const pid of pidsMentioning(dir)) process.kill(pid, 'SIGKILL');
+  await removeTree(dir);
+});
+
+async function make(over: Partial<Parameters<typeof createLocalWsd>[0]> = {}): Promise<LocalWsd & { app: ReturnType<typeof fakeApp> }> {
+  const app = fakeApp();
+  wsd = createLocalWsd({
+    config: config(),
+    clock: { now: () => now },
+    log: () => undefined,
+    githubApp: app,
+    command: await commands(),
+    env: { ...process.env, HALUGRAPH_DEV_SESSION_KEY: 'secret-session-key', HALUGRAPH_DEV_GITHUB_APP_KEY: 'secret-pem', GITHUB_TOKEN: 'secret-gh' },
+    stopTimeoutMs: 5000,
+    ...over,
+  });
+  return Object.assign(wsd, { app });
+}
+
+describe('childEnv', () => {
+  it('keeps only allow-listed variables plus the given ones', () => {
+    expect(childEnv({ PATH: '/bin', LANG: 'C.UTF-8', HALUGRAPH_DEV_SESSION_KEY: 's', GITHUB_TOKEN: 't', AWS_SECRET_ACCESS_KEY: 'a' }, { HOME: '/h' })).toEqual({ PATH: '/bin', LANG: 'C.UTF-8', HOME: '/h' });
+  });
+});
+
+describe.skipIf(!POSIX)('createLocalWsd (cloud mode is Linux-only, spec §13)', () => {
+  it('ensureWorkspace starts a supervisor with a fresh 0600 key; concurrent calls share it; it answers only with the key', async () => {
+    const w = await make();
+    const [a, b] = await Promise.all([w.ensureWorkspace(ensureReq()), w.ensureWorkspace(ensureReq())]);
+    expect(a).toEqual(b);
+    expect(a).toMatchObject({ host: '127.0.0.1', version: '0.1.0-test', startedAt: '2026-10-01T12:00:00.000Z' });
+    expect(a.key).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const keyFile = path.join(dir, 'data dir ä', 'run', '7', 'workspace.key');
+    expect(fs.readFileSync(keyFile, 'utf8').trim()).toBe(a.key);
+    expect(fs.statSync(keyFile).mode & 0o777).toBe(0o600);
+    expect((await get(a.port, '/control/projects', a.key)).json).toEqual({ projects: [] });
+    expect((await get(a.port, '/control/projects', null)).status).toBe(403);
+    expect((await get(a.port, '/control/projects', 'x'.repeat(43))).status).toBe(403);
+    expect(await w.status()).toEqual([{ user: 7, seq: 7, endpoint: a }]);
+    // the home is a plain-dir volume, seeded on the first start
+    const home = path.join(dir, 'data dir ä', 'homes', '7');
+    expect(fs.readFileSync(path.join(home, '.gitconfig'), 'utf8')).toContain('7+artist@users.noreply.github.com');
+    expect(fs.existsSync(path.join(home, 'projects'))).toBe(true);
+    expect(fs.existsSync(path.join(home, '.bashrc'))).toBe(false); // --no-skel: nothing of the host's /etc/skel
+  });
+
+  it.skipIf(!LINUX)('Linux: no secret of the gateway reaches the supervisor’s environment or argv; the key is never in its environment', async () => {
+    const w = await make();
+    const e = await w.ensureWorkspace(ensureReq());
+    const [pid] = pidsMentioning(path.join(dir, 'data dir ä', 'run', '7', 'workspace.key'));
+    expect(pid).toBeGreaterThan(0);
+    const environ = fs.readFileSync(`/proc/${pid}/environ`, 'utf8');
+    const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+    for (const secret of ['secret-session-key', 'secret-pem', 'secret-gh', e.key]) {
+      expect(environ).not.toContain(secret);
+      expect(cmdline).not.toContain(secret);
+    }
+    expect(environ).toContain(`HOME=${path.join(dir, 'data dir ä', 'homes', '7')}`);
+  });
+
+  it('stopWorkspace ends the supervisor and removes its key; the next start has a new key', async () => {
+    const w = await make();
+    const first = await w.ensureWorkspace(ensureReq());
+    const keyFile = path.join(dir, 'data dir ä', 'run', '7', 'workspace.key');
+    const pids = pidsMentioning(keyFile);
+    await w.stopWorkspace(7, 'test');
+    expect(await w.status()).toEqual([]);
+    expect(fs.existsSync(keyFile)).toBe(false);
+    expect(pids.filter(pidAlive)).toEqual([]);
+    await expect(get(first.port, '/control/projects', first.key)).rejects.toThrow();
+    const second = await w.ensureWorkspace(ensureReq());
+    expect(second.key).not.toBe(first.key);
+    await w.stopWorkspace(7, 'test');
+    await w.stopWorkspace(7, 'again'); // idempotent
+  });
+
+  it('two users get two homes, two keys and two ports; stopAll ends both', async () => {
+    const w = await make();
+    const [a, b] = await Promise.all([w.ensureWorkspace(ensureReq(7, 'artist')), w.ensureWorkspace(ensureReq(8, 'other'))]);
+    expect(a.port).not.toBe(b.port);
+    expect(a.key).not.toBe(b.key);
+    expect((await get(a.port, '/control/projects', b.key)).status).toBe(403);
+    expect((await w.status()).map((r) => r.user).sort()).toEqual([7, 8]);
+    await w.stopAll('shutdown');
+    expect(await w.status()).toEqual([]);
+  });
+
+  it('refuses invalid requests', async () => {
+    const w = await make();
+    await expect(w.ensureWorkspace({ ...ensureReq(), login: '../evil' })).rejects.toThrow(/invalid/);
+    await expect(w.ensureWorkspace({ ...ensureReq(), user: 0 })).rejects.toThrow(/invalid/);
+    await expect(w.ensureWorkspace({ ...ensureReq(), limits: { ...ensureReq().limits, maxRunningProjects: 0 } })).rejects.toThrow(/limits/);
+    await expect(w.ensureWorkspace({ ...ensureReq(), limits: { ...ensureReq().limits, maxRunningProjects: 1.5 } })).rejects.toThrow(/limits/);
+    expect(await w.status()).toEqual([]);
+  });
+
+  it('a supervisor that never gets ready is killed and reported', async () => {
+    const hang = path.join(dir, 'hang.mjs');
+    await fsp.writeFile(hang, 'setInterval(() => {}, 1000);');
+    const w = await make({ command: () => ({ command: process.execPath, args: [hang, 'workspace'], env: {} }), readyTimeoutMs: 300 });
+    await expect(w.ensureWorkspace(ensureReq())).rejects.toThrow(/did not start/);
+    expect(await w.status()).toEqual([]);
+    expect(await waitFor(() => pidsMentioning(hang).length === 0)).toBe(true);
+  });
+
+  it('usage walks the home (null before it exists), at most every 10 minutes', async () => {
+    const w = await make();
+    expect(await w.usage(7)).toBeNull();
+    await w.ensureWorkspace(ensureReq());
+    const u = await w.usage(7);
+    expect(u).toMatchObject({ bytesTotal: 1024 ** 3, inodesTotal: 1024 ** 3 / 8192 });
+    expect(u!.bytesUsed).toBeGreaterThan(0);
+    expect(u!.inodesUsed).toBeGreaterThan(1);
+    await fsp.writeFile(path.join(dir, 'data dir ä', 'homes', '7', 'big'), Buffer.alloc(512 * 1024, 1));
+    expect((await w.usage(7))!.bytesUsed).toBe(u!.bytesUsed);
+    now += 10 * 60_000 + 1;
+    expect((await w.usage(7))!.bytesUsed).toBeGreaterThanOrEqual(u!.bytesUsed + 512 * 1024);
+    await w.grow(7, 100); // a no-op
+    expect(await w.firewallCheck()).toEqual({ ok: true, missing: [] });
+    expect(await w.ping()).toEqual({ version: '0.1.0-test' });
+  });
+
+  describe('jobs (spec §13.8)', () => {
+    const job = (over: Partial<JobRequest> = {}): JobRequest => ({ user: 7, seq: 7, kind: 'push', installationId: 5, repoId: 6, fullName: 'owner/repo', branch: 'main', userToken: 'user-token-ok', ...over });
+
+    it('push: verified, the installation token only on stdin, the bundle after it; revoked and cleaned up', async () => {
+      const w = await make();
+      const r = await w.job(job(), Readable.from([Buffer.from('BUNDLE-BYTES')]));
+      expect(r.outcome).toEqual({ ok: true, old: null, new: 'c'.repeat(40) });
+      expect(w.app.calls).toEqual(['verify 7 5 6', 'token 5 6']);
+      const [rec] = jobRecords();
+      expect(rec.req).toEqual({ token: 'ghs_installationTOKEN123', gitUrl: 'http://127.0.0.1:9', repo: 'owner/repo', branch: 'main', kind: 'push', insecureHttp: true });
+      expect(Buffer.from(rec.input, 'base64').toString()).toBe('BUNDLE-BYTES');
+      expect(rec.argv).toEqual(['job', '--work-dir', rec.workDir]);
+      expect(rec.workDirExists).toBe(true);
+      expect(JSON.stringify(rec.env)).not.toContain('ghs_installationTOKEN123');
+      for (const secret of ['secret-session-key', 'secret-pem', 'secret-gh']) expect(JSON.stringify(rec.env)).not.toContain(secret);
+      expect(await waitFor(() => w.app.revoked.length === 1)).toBe(true);
+      expect(w.app.revoked).toEqual(['ghs_installationTOKEN123']);
+      expect(await waitFor(() => !fs.existsSync(rec.workDir))).toBe(true);
+    });
+    it('pull / import: the bundle comes back as a stream; import may name no branch', async () => {
+      const w = await make();
+      const pull = await w.job(job({ kind: 'pull', branch: 'feature/ä' }), null);
+      expect(pull.outcome).toMatchObject({ ok: true, new: 'd'.repeat(40) });
+      expect((await collect(pull.bundle!)).toString()).toBe('# v2 git bundle\npulled bytes for feature/ä');
+      expect(await waitFor(() => w.app.revoked.length === 1)).toBe(true); // the job is over (one job per user at a time)
+      const imp = await w.job(job({ kind: 'import', branch: '' }), null);
+      expect(imp.outcome).toMatchObject({ ok: true, branch: 'main' });
+      expect((await collect(imp.bundle!)).toString()).toContain('pulled bytes for');
+      expect(await waitFor(() => w.app.revoked.length === 2)).toBe(true);
+    });
+    it('a failed verification never starts a job or mints a token', async () => {
+      const w = await make();
+      const r = await w.job(job({ userToken: 'stale' }), Readable.from([Buffer.from('x')]));
+      expect(r.outcome).toEqual({ ok: false, code: 'auth-required', error: 'the GitHub authorization expired' });
+      expect(w.app.calls).toEqual(['verify 7 5 6']);
+      expect(jobRecords()).toEqual([]);
+    });
+    it('refuses bad requests and a second job of the same user (busy)', async () => {
+      const w = await make();
+      for (const bad of [job({ branch: '-f' }), job({ branch: 'x:y' }), job({ kind: 'push', branch: '' }), job({ user: 0 }), job({ kind: 'nope' as 'push' })]) {
+        expect((await w.job(bad, Readable.from([]))).outcome.ok).toBe(false);
+      }
+      expect((await w.job(job(), null)).outcome).toMatchObject({ ok: false, code: 'failed' });
+      const first = w.job(job({ kind: 'pull', repoId: 66 }), null); // hangs until killed
+      await waitFor(() => jobRecords().length === 1);
+      expect((await w.job(job({ kind: 'pull' }), null)).outcome).toMatchObject({ ok: false, code: 'busy' });
+      expect(w.app.calls.filter((c) => c.startsWith('verify'))).toHaveLength(1);
+      void first;
+    });
+    it('an abort signal kills a running job', async () => {
+      const w = await make();
+      const ac = new AbortController();
+      const p = w.job(job({ kind: 'pull', repoId: 66 }), null, ac.signal);
+      await waitFor(() => jobRecords().length === 1);
+      ac.abort();
+      expect((await p).outcome).toMatchObject({ ok: false });
+      expect(await waitFor(() => pidsMentioning('fake-job.mjs').length === 0)).toBe(true);
+    });
+  });
+
+  it('shutdown stops every workspace and job; nothing is left running', async () => {
+    const w = await make();
+    w.app.revokeDelayMs = 500;
+    await w.ensureWorkspace(ensureReq(7));
+    await w.ensureWorkspace(ensureReq(8, 'other'));
+    void w.job({ user: 9, seq: 9, kind: 'pull', installationId: 1, repoId: 66, fullName: 'owner/hang', branch: 'main', userToken: 'user-token-ok' }, null);
+    await waitFor(() => jobRecords().length === 1);
+    const [rec] = jobRecords();
+    expect(fs.existsSync(rec.workDir)).toBe(true);
+    await w.shutdown();
+    // the job's folder (outside `dir`) and its token are cleaned up before shutdown() resolves
+    expect(fs.existsSync(rec.workDir)).toBe(false);
+    expect(w.app.revoked).toEqual(['ghs_installationTOKEN123']);
+    if (LINUX) expect(await waitFor(() => pidsMentioning(dir).length === 0)).toBe(true);
+    await expect(w.ensureWorkspace(ensureReq())).rejects.toThrow(/shutting down/);
+  });
+
+  const CLI = path.join(REPO, 'src', 'cloud', 'cli.ts');
+  it.skipIf(!fs.existsSync(CLI))('through the real launcher (cloudCommand → bin/halugraph-cloud.js → src/cloud/cli.ts): a workspace, a real project server, stop (skipped only while the gateway area’s cli.ts is missing)', async () => {
+    const { createSupervisorClient } = await import('../workspace/client');
+    const w = await make({ command: undefined });
+    const e = await w.ensureWorkspace(ensureReq());
+    const c = createSupervisorClient({ host: e.host, port: e.port, key: e.key });
+    await c.create({ slug: 'via-cli', name: 'Via CLI' });
+    const started = await c.start('via-cli', {
+      hosted: { publicUrl: 'http://hlg.localhost:1/artist/via-cli/', basePath: '/artist/via-cli', storageScope: '7.abcdefabcdef', login: 'artist', project: 'via-cli', dashboardUrl: 'http://hlg.localhost:1/artist/', signInUrl: 'http://hlg.localhost:1/_/auth/login', version: '0.1.0-test' },
+      previewBaseUrl: 'http://abcdefghijklmnop.hlgpv.localhost:1/preview/',
+      publicOrigin: 'http://hlg.localhost:1',
+      maxAttachmentMb: 10,
+      codexSandbox: 'none',
+    });
+    expect(started).toMatchObject({ slug: 'via-cli', running: true });
+    expect((await c.activity()).projects.map((p) => p.slug)).toEqual(['via-cli']);
+    await w.stopWorkspace(7, 'test');
+    if (LINUX) expect(await waitFor(() => pidsMentioning(dir).length === 0, 15_000)).toBe(true);
+  }, 120_000);
+
+  it('the supervisor ends when the gateway process dies (its stdin pipe)', async () => {
+    const commandsFile = path.join(dir, 'gateway.mjs');
+    await commands(); // writes launch-supervisor.mjs
+    await fsp.writeFile(
+      commandsFile,
+      `import { register } from ${JSON.stringify(TSX_API)};
+register();
+const { createLocalWsd } = await import(${JSON.stringify(LOCAL_TS)});
+const launcher = ${JSON.stringify(path.join(dir, 'launch-supervisor.mjs'))};
+const cfg = JSON.parse(process.argv[2]);
+const wsd = createLocalWsd({ config: cfg, clock: { now: () => Date.now() }, log: () => {}, command: (sub) => ({ command: process.execPath, args: [launcher, ...sub], env: {} }) });
+const e = await wsd.ensureWorkspace(JSON.parse(process.argv[3]));
+console.log(JSON.stringify({ port: e.port }));
+setInterval(() => {}, 1000);
+`,
+    );
+    const gateway = spawnNodeWatched([commandsFile, JSON.stringify(config()), JSON.stringify(ensureReq())], { cwd: dir });
+    try {
+      const { value } = await readJsonLine(gateway.stdout!, { timeoutMs: 60_000 });
+      expect(value.port).toBeGreaterThan(0);
+      const keyFile = path.join(dir, 'data dir ä', 'run', '7', 'workspace.key');
+      const supervisors = pidsMentioning(keyFile);
+      if (LINUX) expect(supervisors.length).toBeGreaterThan(0);
+      gateway.kill('SIGKILL');
+      expect(await waitFor(() => supervisors.every((p) => !pidAlive(p)), 15_000)).toBe(true);
+    } finally {
+      gateway.kill('SIGKILL');
+    }
+  });
+});
+
+

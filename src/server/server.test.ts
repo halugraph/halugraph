@@ -951,3 +951,202 @@ describe('WebSocket broadcasts from the running server', () => {
     await waitFor(async () => (await getJson(`${s.url}api/project`)).hlg.main === 'examples/synth');
   });
 });
+
+// ---------------------------------------------------------------------------
+// *(M7)* hosted mode (spec §13.1), activity (§13.4), push / pull wiring (§13.8)
+// ---------------------------------------------------------------------------
+
+/** A PTY that prints a prompt at once and records what is typed (no real shell). */
+class PromptPty {
+  pid = 0;
+  written: string[] = [];
+  private data: ((d: Buffer) => void)[] = [];
+  private exit: ((e: { exitCode: number | null; signal: string | null }) => void)[] = [];
+  constructor() {
+    setTimeout(() => this.emit('$ '), 5);
+  }
+  onData(cb: (d: Buffer) => void) {
+    this.data.push(cb);
+  }
+  onExit(cb: (e: { exitCode: number | null; signal: string | null }) => void) {
+    this.exit.push(cb);
+  }
+  write(d: Buffer | string) {
+    this.written.push(d.toString());
+  }
+  emit(text: string) {
+    for (const cb of this.data) cb(Buffer.from(text));
+  }
+  resize() {}
+  kill() {
+    queueMicrotask(() => {
+      for (const cb of this.exit.splice(0)) cb({ exitCode: null, signal: 'SIGHUP' });
+    });
+  }
+  pause() {}
+  resume() {}
+}
+
+describe('(M7) hosted mode', () => {
+  const HOSTED = {
+    publicUrl: 'https://halugraph.example/ada/my-synth/',
+    basePath: '/ada/my-synth',
+    storageScope: '12.p7',
+    login: 'ada',
+    project: 'my-synth',
+    dashboardUrl: 'https://halugraph.example/ada/',
+    signInUrl: 'https://halugraph.example/_/auth/login?return=%2Fada%2Fmy-synth%2F',
+    version: HALUGRAPH_VERSION,
+  };
+  const PREVIEW = 'https://abcdefghijklmnop.hlgpv.example/preview/';
+  const ptys: PromptPty[] = [];
+  const fakeTerminals = {
+    load: async () => ({
+      backend: {
+        name: 'fake',
+        spawn: () => {
+          const p = new PromptPty();
+          ptys.push(p);
+          return p;
+        },
+      },
+      availability: { available: true, backend: 'fake' },
+    }),
+  };
+  let saved: { agentPath?: string; codexHome?: string };
+  let codexHome: string;
+  beforeAll(async () => {
+    // a fake `codex` (current version) found through the detection-only PATH; its login folder is empty
+    const dir = await tmp('hlg srv agents ✨ ');
+    if (process.platform === 'win32') await fsp.writeFile(path.join(dir, 'codex.cmd'), '@echo codex-cli 0.159.2\r\n');
+    else await fsp.writeFile(path.join(dir, 'codex'), '#!/bin/sh\necho codex-cli 0.159.2\n', { mode: 0o755 });
+    codexHome = path.join(dir, 'codex home');
+    await fsp.mkdir(codexHome);
+    saved = { agentPath: process.env.HALUGRAPH_AGENT_PATH, codexHome: process.env.CODEX_HOME };
+    process.env.HALUGRAPH_AGENT_PATH = dir;
+    process.env.CODEX_HOME = codexHome;
+  });
+  afterAll(() => {
+    for (const [k, v] of [['HALUGRAPH_AGENT_PATH', saved.agentPath], ['CODEX_HOME', saved.codexHome]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  it('publishes ProjectInfo.hosted and the public previewBaseUrl; url, instance.json and the local listeners stay as locally', async () => {
+    const s = await start(await project(), { hosted: { info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'none' } });
+    const info = await getJson(`${s.url}api/project`);
+    expect(info.hosted).toEqual(HOSTED);
+    expect(info.previewBaseUrl).toBe(PREVIEW);
+    expect(info.url).toBe(s.url);
+    expect(s.url).toBe(`http://127.0.0.1:${s.port}/`);
+    expect(s.previewBaseUrl).toBe(`http://127.0.0.1:${s.previewPort}/preview/`); // the local preview listener
+    expect(s.terminalToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect((await readInstance(s.root))!.url).toBe(s.url);
+    // the preview 404 page links to the project's public page
+    const page = await (await fetch(`${s.previewBaseUrl}no-such-build/`)).text();
+    expect(page).toContain(HOSTED.publicUrl);
+    expect(page).not.toContain(s.url);
+    // the API origin sends /preview to the public preview origin
+    const r = await fetch(`${s.url}preview/latest/`, { redirect: 'manual' });
+    expect(r.status).toBe(302);
+    expect(r.headers.get('location')).toBe('https://abcdefghijklmnop.hlgpv.example/preview/latest/');
+    // local mode: no hosted field
+    const local = await start(await project());
+    expect((await getJson(`${local.url}api/project`)).hosted).toBeUndefined();
+  });
+
+  it('codex_sandbox none: the Codex line gains --sandbox danger-full-access; its card names codex login --device-auth while ~/.codex/auth.json is missing', async () => {
+    const s = await start(await project(), { hosted: { info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'none' }, terminal: fakeTerminals });
+    const headers = { 'content-type': 'application/json', 'x-halugraph-terminal-token': s.terminalToken };
+    const available = await (await fetch(`${s.url}api/agents/available?refresh=1`, { headers })).json();
+    const codex = available.agents.find((a: { id: string }) => a.id === 'codex');
+    expect(codex).toMatchObject({ found: true, version: '0.159.2' });
+    expect(codex.hint).toContain('codex login --device-auth');
+    const before = ptys.length;
+    const res = await fetch(`${s.url}api/agents/launch`, { method: 'POST', headers, body: JSON.stringify({ agent: 'codex', cols: 80, rows: 24 }) });
+    expect(res.status).toBe(200);
+    await waitFor(() => ptys.length > before && ptys[ptys.length - 1].written.length > 0);
+    const typed = ptys[ptys.length - 1].written.join('');
+    expect(typed).toContain('--sandbox danger-full-access');
+    expect(typed).toContain('Read AGENTS.md and strictly follow it.');
+    // logged in → no hint
+    await fsp.writeFile(path.join(codexHome, 'auth.json'), '{}');
+    const after = await (await fetch(`${s.url}api/agents/available?refresh=1`, { headers })).json();
+    expect(after.agents.find((a: { id: string }) => a.id === 'codex').hint).toBeUndefined();
+    await fsp.rm(path.join(codexHome, 'auth.json'));
+  });
+
+  it('codex_sandbox native, and local mode: the plain Codex line; no login hint locally', async () => {
+    for (const extra of [{ hosted: { info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'native' as const } }, {}]) {
+      const s = await start(await project(), { ...extra, terminal: fakeTerminals });
+      const headers = { 'content-type': 'application/json', 'x-halugraph-terminal-token': s.terminalToken };
+      const before = ptys.length;
+      expect((await fetch(`${s.url}api/agents/launch`, { method: 'POST', headers, body: JSON.stringify({ agent: 'codex', cols: 80, rows: 24 }) })).status).toBe(200);
+      await waitFor(() => ptys.length > before && ptys[ptys.length - 1].written.length > 0);
+      expect(ptys[ptys.length - 1].written.join('')).not.toContain('--sandbox');
+      if (!('hosted' in extra)) {
+        const available = await (await fetch(`${s.url}api/agents/available?refresh=1`, { headers })).json();
+        expect(available.agents.find((a: { id: string }) => a.id === 'codex').hint).toBeUndefined();
+      }
+    }
+  });
+
+  it('a malformed hosted option is a StartupError', async () => {
+    await expect(start(await project(), { hosted: { info: HOSTED, previewBaseUrl: 'javascript:alert(1)', codexSandbox: 'none' } })).rejects.toBeInstanceOf(StartupError);
+    await expect(start(await project(), { hosted: { info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'maybe' as never } })).rejects.toBeInstanceOf(StartupError);
+  });
+});
+
+describe('(M7) GET /api/activity on a running server', () => {
+  it('terminal I/O, agent requests over TCP and the agent socket, MCP-independent; UI clients = open /ws', async () => {
+    const ptysHere: PromptPty[] = [];
+    const s = await start(await project(), {
+      terminal: {
+        load: async () => ({
+          backend: {
+            name: 'fake',
+            spawn: () => {
+              const p = new PromptPty();
+              ptysHere.push(p);
+              return p;
+            },
+          },
+          availability: { available: true, backend: 'fake' },
+        }),
+      },
+    });
+    const activity = async () => getJson(`${s.url}api/activity`);
+    expect(await activity()).toEqual({ lastIoAt: null, lastAgentActivityAt: null, compileActive: false, uiClients: 0 });
+    const ws = new WebSocket(`${s.url.replace('http', 'ws')}ws`);
+    await new Promise((r) => ws.once('message', r));
+    expect((await activity()).uiClients).toBe(1);
+    const headers = { 'content-type': 'application/json', 'x-halugraph-terminal-token': s.terminalToken };
+    expect((await fetch(`${s.url}api/terminals`, { method: 'POST', headers, body: JSON.stringify({ cols: 80, rows: 24 }) })).status).toBe(200);
+    await waitFor(async () => (await activity()).lastIoAt !== null);
+    expect(Date.parse((await activity()).lastIoAt)).toBeGreaterThan(Date.now() - 60_000);
+    await fetch(`${s.url}api/agent/hello`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-halugraph-client': 'agent' }, body: '{}' });
+    expect((await activity()).lastAgentActivityAt).toBeNull();
+    if (s.socket && !isPipePath(s.socket)) await socketGet(s.socket, '/api/graphs');
+    else await fetch(`${s.url}api/graphs`, { headers: { 'x-halugraph-client': 'agent' } });
+    expect((await activity()).lastAgentActivityAt).not.toBeNull();
+    ws.close();
+    await waitFor(async () => (await activity()).uiClients === 0);
+  });
+
+  it('close() stops a running push (its git process tree) within the shutdown budget', async () => {
+    const dir = await tmp('hlg srv push hang ✨ ');
+    const script = path.join(dir, 'hang ssh.mjs');
+    await fsp.writeFile(script, 'setInterval(() => {}, 1000);\n');
+    const sshEnv = { ...env, GIT_SSH_COMMAND: `'${process.execPath.replace(/\\/g, '/')}' '${script.replace(/\\/g, '/')}'` };
+    const s = await startServer({ root: await project(), port: 0, uiDir: null, git: { env: sshEnv } });
+    const post = (p: string, body: unknown) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    expect((await post('api/git/remote', { url: 'ssh://example.invalid/x.git' })).status).toBe(200);
+    const op = await (await post('api/git/push', {})).json();
+    expect(op.state).toBe('running');
+    await new Promise((r) => setTimeout(r, 300));
+    const started = Date.now();
+    await s.close();
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+});

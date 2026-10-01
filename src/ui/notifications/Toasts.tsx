@@ -1,6 +1,7 @@
 /**
  * Toast stack (bottom-right, above the status bar). Non-error toasts auto-hide after 6 s (paused
- * while hovered); errors stay until dismissed. At most MAX_VISIBLE_TOASTS are shown.
+ * while hovered); errors stay until dismissed. At most MAX_VISIBLE_TOASTS are shown. *(M7)* A progress toast
+ * (`notify(…, { progress: true })`) shows a spinner and stays until `updateToast` turns it into its result.
  *
  * Stacking: below dialogs / menus (modal z-index) and below the tutorial card, above the tutorial's
  * dimming. While the tutorial's card or spotlight sits in the bottom-right corner (`useUi.toastAvoid`)
@@ -9,7 +10,7 @@
  * (every TOAST_REMEASURE_MS and on scroll / resize: panels switch and lists scroll under the stack).
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Box, Button, IconButton, Typography } from '@mui/material';
+import { Box, Button, CircularProgress, IconButton, Typography } from '@mui/material';
 import { alpha, keyframes } from '@mui/material/styles';
 import CloseIcon from '@mui/icons-material/Close';
 import { useUi, type ToastEntry } from '../state/ui';
@@ -37,12 +38,12 @@ function Toast({ toast }: { toast: ToastEntry }) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (toast.level === 'error' || hovered) return;
+    if (toast.level === 'error' || toast.progress || hovered) return;
     timer.current = setTimeout(() => dismiss(toast.id), TOAST_AUTO_HIDE_MS);
     return () => {
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [toast.id, toast.level, hovered, dismiss]);
+  }, [toast.id, toast.level, toast.progress, hovered, dismiss]);
 
   return (
     <Box
@@ -69,7 +70,11 @@ function Toast({ toast }: { toast: ToastEntry }) {
         '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
       })}
     >
-      <LevelIcon level={toast.level} sx={{ mt: '1px', fontSize: 18 }} />
+      {toast.progress ? (
+        <CircularProgress size={16} thickness={5} aria-label="In progress" sx={{ mt: '2px', flexShrink: 0, color: 'info.main' }} />
+      ) : (
+        <LevelIcon level={toast.level} sx={{ mt: '1px', fontSize: 18 }} />
+      )}
       <Box sx={{ flex: 1, minWidth: 0 }}>
         {toast.title && (
           <Typography variant="subtitle2" sx={{ fontSize: 13, lineHeight: 1.4 }}>

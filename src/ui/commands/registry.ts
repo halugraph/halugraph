@@ -23,6 +23,11 @@ export interface Command {
   run: () => unknown;
   /** Enablement predicate; a disabled command is greyed out in menus and not run. */
   when?: () => boolean;
+  /**
+   * *(M7)* Whether the command exists in this mode at all (e.g. cloud-only: File → Dashboard). An invisible command
+   * is left out of menus and the palette, its keys do nothing and it is not run. Default: visible.
+   */
+  visible?: () => boolean;
   /** Hide from the command palette (still runnable). */
   hidden?: boolean;
   /** Optional longer description for the palette. */
@@ -225,8 +230,19 @@ export function getCommands(): Command[] {
   return snapshot;
 }
 
-/** Evaluate a command's `when` predicate safely (a throwing predicate means disabled). */
+/** *(M7)* Evaluate a command's `visible` predicate safely (a throwing predicate means invisible). */
+export function isCommandVisible(cmd: Command): boolean {
+  if (!cmd.visible) return true;
+  try {
+    return cmd.visible();
+  } catch {
+    return false;
+  }
+}
+
+/** Evaluate a command's `when` predicate safely (a throwing predicate means disabled); invisible = disabled. */
 export function isCommandEnabled(cmd: Command): boolean {
+  if (!isCommandVisible(cmd)) return false;
   if (!cmd.when) return true;
   try {
     return cmd.when();

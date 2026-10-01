@@ -1,0 +1,645 @@
+/**
+ * The supervisor's control API, key check and proxy (spec §13.1) against fake project servers
+ * (testFakes.ts); supervisor.real.test.ts runs real project servers. Linux / macOS only: cloud mode is
+ * Linux-only (spec §13); the platform rule itself (`cloudPlatformProblem`) is tested on every OS.
+ */
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { pidAlive } from '../../server/terminal/killTree';
+import { removeTree } from '../../server/testSpawn';
+import type { Clock } from '../contracts';
+import { WORKSPACE_KEY_HEADER } from './protocol';
+import { parseSupervisorArgs, readKeyFile, startSupervisor, type RunningSupervisor, type SupervisorOptions } from './supervisor';
+import { FAKE_TOKEN, writeFakeProjectServer } from './testFakes';
+
+const POSIX = process.platform !== 'win32';
+const KEY = 'k'.repeat(43);
+let dir: string;
+let home: string;
+let now: number;
+const clock: Clock = { now: () => now };
+let sup: RunningSupervisor | null = null;
+const logs: string[] = [];
+
+function env(): NodeJS.ProcessEnv {
+  return { ...process.env, HOME: home, HALUGRAPH_HOME: path.join(dir, 'hlg-home'), GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+}
+
+async function start(extra: Partial<SupervisorOptions> = {}): Promise<RunningSupervisor> {
+  sup = await startSupervisor({
+    home,
+    host: '127.0.0.1',
+    port: 0,
+    key: KEY,
+    clock,
+    log: (l) => logs.push(l),
+    identity: { id: 42, login: 'artist', name: 'An Artist' },
+    env: env(),
+    command: await writeFakeProjectServer(dir),
+    stopGraceMs: 1500,
+    pollMs: 20,
+    ...extra,
+  });
+  return sup;
+}
+
+interface Answer {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: Buffer;
+  json: any; // eslint-disable-line @typescript-eslint/no-explicit-any
+}
+
+function call(method: string, urlPath: string, o: { key?: string | null; json?: unknown; body?: Buffer | string; headers?: Record<string, string> } = {}): Promise<Answer> {
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string> = { ...(o.headers ?? {}) };
+    if (o.key !== null) headers[WORKSPACE_KEY_HEADER] = o.key ?? KEY;
+    let payload: Buffer | undefined;
+    if (o.json !== undefined) {
+      payload = Buffer.from(JSON.stringify(o.json));
+      headers['content-type'] = 'application/json';
+    } else if (o.body !== undefined) payload = Buffer.from(o.body);
+    if (payload) headers['content-length'] = String(payload.length);
+    const req = http.request({ host: '127.0.0.1', port: sup!.port, method, path: urlPath, headers, agent: false }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => {
+        const body = Buffer.concat(chunks);
+        let json: unknown = null;
+        try {
+          json = JSON.parse(body.toString('utf8'));
+        } catch {
+          // not JSON
+        }
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, body, json });
+      });
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
+
+const START = (slug: string) => ({
+  hosted: {
+    publicUrl: `http://hlg.localhost:8080/artist/${slug}/`,
+    basePath: `/artist/${slug}`,
+    storageScope: `42.${'a'.repeat(12)}`,
+    login: 'artist',
+    project: slug,
+    dashboardUrl: 'http://hlg.localhost:8080/artist/',
+    signInUrl: 'http://hlg.localhost:8080/_/auth/login',
+    version: '0.1.0',
+  },
+  previewBaseUrl: 'http://abcdefghijklmnop.hlgpv.localhost:8080/preview/',
+  publicOrigin: 'http://hlg.localhost:8080',
+  maxAttachmentMb: 50,
+  codexSandbox: 'none',
+});
+
+async function fakeProject(slug: string, markers: string[] = []): Promise<string> {
+  const root = path.join(home, 'projects', slug);
+  await fsp.mkdir(root, { recursive: true });
+  await fsp.writeFile(path.join(root, '.hlg'), `name: ${slug} name\n`);
+  for (const m of markers) await fsp.writeFile(path.join(root, m), '');
+  return root;
+}
+
+function rawRequest(text: string): Promise<{ data: string; closed: boolean }> {
+  return new Promise((resolve) => {
+    const s = net.connect(sup!.port, '127.0.0.1');
+    let data = '';
+    const timer = setTimeout(() => {
+      s.destroy();
+      resolve({ data, closed: false });
+    }, 3000);
+    s.on('data', (d) => (data += d.toString('latin1')));
+    s.on('close', () => {
+      clearTimeout(timer);
+      resolve({ data, closed: true });
+    });
+    s.on('error', () => undefined);
+    s.write(text);
+  });
+}
+
+beforeEach(async () => {
+  dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg sv é-'));
+  home = path.join(dir, 'home');
+  now = Date.UTC(2026, 9, 1, 12, 0, 0);
+  logs.length = 0;
+});
+afterEach(async () => {
+  await sup?.close();
+  sup = null;
+  await removeTree(dir);
+});
+
+describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () => {
+  describe('the workspace key (spec §13.1)', () => {
+    it('refuses a missing or wrong key with 403 and closes the connection; the right key passes', async () => {
+      await start();
+      for (const key of [null, '', 'x', KEY.slice(1), `${KEY}x`, KEY.toUpperCase()]) {
+        const r = await call('GET', '/control/projects', { key });
+        expect(r.status, String(key)).toBe(403);
+        expect(r.headers.connection).toBe('close');
+      }
+      expect((await call('GET', '/control/projects')).status).toBe(200);
+      // keep-alive is not honoured for a refused request: the server closes the socket
+      const raw = await rawRequest('GET /control/projects HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n');
+      expect(raw.data).toMatch(/^HTTP\/1\.1 403/);
+      expect(raw.closed).toBe(true);
+    });
+    it('also guards the proxy, upgrades and unknown paths', async () => {
+      await start();
+      await fakeProject('p1');
+      expect((await call('POST', '/control/projects/p1/start', { json: START('p1') })).status).toBe(200);
+      expect((await call('GET', '/p/p1/anything', { key: null })).status).toBe(403);
+      expect((await call('GET', '/pv/p1/preview/', { key: 'nope' })).status).toBe(403);
+      expect((await call('GET', '/nothing', { key: null })).status).toBe(403);
+      const up = await rawRequest('GET /p/p1/ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+      expect(up.data).toMatch(/^HTTP\/1\.1 403/);
+      expect(up.closed).toBe(true);
+      expect(fs.existsSync(path.join(home, 'projects', 'p1', 'fake-upgrade.json'))).toBe(false);
+    });
+    it('a duplicated key header does not pass', async () => {
+      await start();
+      const raw = await rawRequest(`GET /control/projects HTTP/1.1\r\nHost: x\r\n${WORKSPACE_KEY_HEADER}: ${KEY}\r\n${WORKSPACE_KEY_HEADER}: ${KEY}\r\n\r\n`);
+      expect(raw.data).toMatch(/^HTTP\/1\.1 403/);
+    });
+    it('the key comes from a key file only, never from the environment', async () => {
+      const f = path.join(dir, 'workspace.key');
+      await fsp.writeFile(f, `${KEY}\n`, { mode: 0o600 });
+      expect(await readKeyFile(f)).toBe(KEY);
+      await fsp.writeFile(f, 'short');
+      await expect(readKeyFile(f)).rejects.toThrow(/valid workspace key/);
+      await expect(readKeyFile(dir)).rejects.toThrow();
+      const args = parseSupervisorArgs(['--listen', '127.0.0.1:0'], { HALUGRAPH_WORKSPACE_KEY: KEY } as NodeJS.ProcessEnv);
+      expect(typeof args === 'object' && args.keyFile).toBe('/run/halugraph/workspace.key');
+    });
+  });
+
+  describe('flags', () => {
+    it('parses every flag and refuses unknown ones', () => {
+      const a = parseSupervisorArgs(['--listen', '127.0.0.1:0', '--key-file', '/k', '--home', '/h', '--max-running-projects', '2', '--user-id', '7', '--login', 'Abc', '--name', 'N', '--no-skel', '--exit-with-stdin'], {});
+      expect(a).toEqual({ listen: { host: '127.0.0.1', port: 0 }, keyFile: '/k', home: path.resolve('/h'), maxRunningProjects: 2, identity: { id: 7, login: 'abc', name: 'N' }, skelDir: null, exitWithStdin: true });
+      expect(parseSupervisorArgs([], { HOME: '/x', HALUGRAPH_USER_ID: '9', HALUGRAPH_USER_LOGIN: 'z' })).toMatchObject({ listen: { host: '0.0.0.0', port: 7070 }, identity: { id: 9, login: 'z' }, home: path.resolve('/x') });
+      expect(parseSupervisorArgs(['--bogus'], {})).toMatch(/unknown argument/);
+      expect(parseSupervisorArgs(['--listen'], {})).toMatch(/needs a value/);
+      expect(parseSupervisorArgs(['--listen', 'nope'], {})).toMatch(/--listen/);
+      expect(parseSupervisorArgs(['--max-running-projects', '0'], {})).toMatch(/max-running/);
+      expect(parseSupervisorArgs(['--user-id', 'x', '--login', 'a'], {})).toMatch(/user-id/);
+    });
+  });
+
+  describe('first start (spec §13.4)', () => {
+    it('seeds ~/.gitconfig and ~/projects', async () => {
+      await start();
+      const cfg = path.join(home, '.gitconfig');
+      expect(execFileSync('git', ['config', '--file', cfg, 'user.email'], { encoding: 'utf8' }).trim()).toBe('42+artist@users.noreply.github.com');
+      expect(execFileSync('git', ['config', '--file', cfg, 'user.name'], { encoding: 'utf8' }).trim()).toBe('An Artist');
+      expect(fs.statSync(path.join(home, 'projects')).isDirectory()).toBe(true);
+    });
+  });
+
+  describe('projects', () => {
+    it('lists, creates, renames and trashes; a project made in a terminal appears', async () => {
+      await start();
+      await fakeProject('from-terminal');
+      expect((await call('GET', '/control/projects')).json).toEqual({ projects: [{ slug: 'from-terminal', name: 'from-terminal name', running: false }] });
+      const created = await call('POST', '/control/projects', { json: { slug: 'my-synth', name: 'My Synth', description: 'd' } });
+      expect(created.status).toBe(200);
+      expect(created.json).toEqual({ slug: 'my-synth', name: 'My Synth', running: false });
+      expect((await call('POST', '/control/projects', { json: { slug: 'my-synth' } })).json).toMatchObject({ code: 'exists' });
+      expect((await call('POST', '/control/projects', { json: { slug: '../x' } })).status).toBe(400);
+      expect((await call('POST', '/control/projects', { json: { slug: 'ok', name: 5 } })).status).toBe(400);
+      expect((await call('GET', '/control/projects/my-synth')).json).toMatchObject({ slug: 'my-synth', running: false });
+      expect((await call('GET', '/control/projects/missing')).status).toBe(404);
+      expect((await call('GET', '/control/projects/..%2f..')).status).toBe(404);
+      const renamed = await call('POST', '/control/projects/my-synth/rename', { json: { to: 'synth-2' } });
+      expect(renamed.json).toEqual({ slug: 'synth-2', name: 'My Synth', running: false });
+      expect((await call('POST', '/control/projects/synth-2/rename', { json: { to: 'from-terminal' } })).json).toMatchObject({ code: 'exists' });
+      const trashed = await call('POST', '/control/projects/synth-2/trash');
+      expect(trashed.json).toEqual({ trashedAs: 'synth-2-20261001T120000Z' });
+      expect((await call('GET', '/control/projects')).json.projects.map((p: { slug: string }) => p.slug)).toEqual(['from-terminal']);
+      expect((await call('POST', '/control/trash/empty')).status).toBe(200);
+      expect(fs.readdirSync(path.join(home, '.halugraph-trash'))).toEqual([]);
+      // GET on the import path is the project "import" (there is none); a wrong method is 405
+      expect((await call('GET', '/control/projects/import')).status).toBe(404);
+      expect((await call('DELETE', '/control/projects')).status).toBe(405);
+    });
+    it('renaming or trashing stops the project server first', async () => {
+      await start();
+      const root = await fakeProject('p1');
+      expect((await call('POST', '/control/projects/p1/start', { json: START('p1') })).status).toBe(200);
+      const pid = Number(fs.readFileSync(path.join(root, 'fake-pid'), 'utf8'));
+      expect((await call('POST', '/control/projects/p1/rename', { json: { to: 'p2' } })).json).toEqual({ slug: 'p2', name: 'p1 name', running: false });
+      expect(pidAlive(pid)).toBe(false);
+      expect((await call('POST', '/control/projects/p2/start', { json: START('p2') })).status).toBe(200);
+      const pid2 = Number(fs.readFileSync(path.join(home, 'projects', 'p2', 'fake-pid'), 'utf8'));
+      expect((await call('POST', '/control/projects/p2/trash')).status).toBe(200);
+      expect(pidAlive(pid2)).toBe(false);
+    });
+  });
+
+  describe('project servers', () => {
+    it('start → the ready info; start again → the same; stop → gone; the spec carries the hosted options', async () => {
+      await start();
+      const root = await fakeProject('p1');
+      const r = await call('POST', '/control/projects/p1/start', { json: START('p1') });
+      expect(r.status).toBe(200);
+      expect(r.json).toMatchObject({ slug: 'p1', name: 'p1 name', running: true, terminalToken: FAKE_TOKEN, startedAt: '2026-10-01T12:00:00.000Z' });
+      expect(r.json.port).toBeGreaterThan(0);
+      expect(r.json.previewPort).toBeGreaterThan(0);
+      const spec = JSON.parse(fs.readFileSync(path.join(root, 'fake-spec.json'), 'utf8'));
+      expect(spec).toMatchObject({ root: fs.realpathSync(root), publicOrigin: 'http://hlg.localhost:8080', maxAttachmentMb: 50, codexSandbox: 'none', hosted: START('p1').hosted, previewBaseUrl: START('p1').previewBaseUrl });
+      expect(spec.env).toEqual({ HOME: home, HALUGRAPH_USER_LOGIN: null }); // HOME is the workspace home
+      expect(spec.argv).toEqual(['project-server', expect.stringMatching(/spec\.json$/), '--exit-with-stdin']);
+      // the spec file is gone once the server is ready
+      expect(fs.existsSync(spec.argv[1])).toBe(false);
+      const again = await call('POST', '/control/projects/p1/start', { json: START('p1') });
+      expect(again.json.port).toBe(r.json.port);
+      expect((await call('GET', '/control/projects/p1')).json).toMatchObject({ running: true, port: r.json.port });
+      const pid = Number(fs.readFileSync(path.join(root, 'fake-pid'), 'utf8'));
+      expect((await call('POST', '/control/projects/p1/stop')).status).toBe(200);
+      expect(pidAlive(pid)).toBe(false);
+      expect((await call('GET', '/control/projects/p1')).json).toEqual({ slug: 'p1', name: 'p1 name', running: false });
+      expect((await call('POST', '/control/projects/p1/stop')).status).toBe(200); // idempotent
+    });
+    it('refuses bad start options and unknown projects', async () => {
+      await start();
+      await fakeProject('p1');
+      expect((await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), maxAttachmentMb: 500 } })).status).toBe(400);
+      expect((await call('POST', '/control/projects/p1/start', { json: START('other') })).status).toBe(400);
+      expect((await call('POST', '/control/projects/nope/start', { json: START('nope') })).status).toBe(404);
+      expect((await call('POST', '/control/projects/p1/start', { body: 'not json', headers: { 'content-type': 'application/json' } })).status).toBe(400);
+    });
+    it('at most max_running_projects run: 409 too-many-projects naming the running ones', async () => {
+      await start({ maxRunningProjects: 1 });
+      await fakeProject('a1');
+      await fakeProject('b1');
+      expect((await call('POST', '/control/projects/a1/start', { json: START('a1') })).status).toBe(200);
+      const r = await call('POST', '/control/projects/b1/start', { json: START('b1') });
+      expect(r.status).toBe(409);
+      expect(r.json).toMatchObject({ code: 'too-many-projects', running: ['a1'] });
+      // the start request may raise it (the gateway's per-user limit)
+      expect((await call('POST', '/control/projects/b1/start', { json: { ...START('b1'), maxRunningProjects: 2 } })).status).toBe(200);
+    });
+    it('concurrent starts never exceed the limit', async () => {
+      await start({ maxRunningProjects: 2 });
+      for (const s of ['c1', 'c2', 'c3', 'c4']) await fakeProject(s);
+      const all = await Promise.all(['c1', 'c2', 'c3', 'c4'].map((s) => call('POST', `/control/projects/${s}/start`, { json: START(s) })));
+      expect(all.filter((r) => r.status === 200)).toHaveLength(2);
+      expect(all.filter((r) => r.status === 409)).toHaveLength(2);
+    });
+    it('409 when the project runs from a terminal (its instance.json answers), naming the pid', async () => {
+      await start();
+      const root = await fakeProject('busy');
+      const real = fs.realpathSync(root);
+      const probe = http.createServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ root: real }));
+      });
+      await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
+      try {
+        const port = (probe.address() as net.AddressInfo).port;
+        await fsp.mkdir(path.join(root, 'util'));
+        await fsp.writeFile(path.join(root, 'util', 'instance.json'), JSON.stringify({ pid: process.pid, root: real, url: `http://127.0.0.1:${port}/`, host: '127.0.0.1', port }));
+        const r = await call('POST', '/control/projects/busy/start', { json: START('busy') });
+        expect(r.status).toBe(409);
+        expect(r.json).toMatchObject({ code: 'running-elsewhere', pid: process.pid });
+        expect(r.json.error).toBe(`already running from a terminal (pid ${process.pid}) — stop it with \`halugraph stop ~/projects/busy\``);
+        expect((await call('POST', '/control/projects/busy/rename', { json: { to: 'x2' } })).json).toMatchObject({ code: 'running-elsewhere' });
+        expect((await call('POST', '/control/projects/busy/trash')).json).toMatchObject({ code: 'running-elsewhere' });
+      } finally {
+        probe.close();
+      }
+    });
+    it('409 when the child itself reports a server already running (exit code 3)', async () => {
+      await start();
+      await fakeProject('dup', ['fake-already-running']);
+      const r = await call('POST', '/control/projects/dup/start', { json: START('dup') });
+      expect(r.status).toBe(409);
+      expect(r.json).toMatchObject({ code: 'running-elsewhere', pid: 4242 });
+    });
+    it('a project server that never gets ready is killed and reported (500)', async () => {
+      await start({ readyTimeoutMs: 500 });
+      const root = await fakeProject('stuck', ['fake-no-ready']);
+      const r = await call('POST', '/control/projects/stuck/start', { json: START('stuck') });
+      expect(r.status).toBe(500);
+      expect(r.json).toMatchObject({ code: 'start-failed' });
+      const pid = Number(fs.readFileSync(path.join(root, 'fake-pid'), 'utf8'));
+      for (let i = 0; i < 40 && pidAlive(pid); i++) await new Promise((res) => setTimeout(res, 50));
+      expect(pidAlive(pid)).toBe(false);
+      expect((await call('GET', '/control/projects/stuck')).json.running).toBe(false);
+    });
+    it('stop kills the whole tree when the server ignores the shutdown (grandchildren too)', async () => {
+      await start({ stopGraceMs: 300 });
+      const root = await fakeProject('tree', ['fake-grandchild', 'fake-ignore-shutdown']);
+      expect((await call('POST', '/control/projects/tree/start', { json: START('tree') })).status).toBe(200);
+      const pid = Number(fs.readFileSync(path.join(root, 'fake-pid'), 'utf8'));
+      const grand = Number(fs.readFileSync(path.join(root, 'fake-grandchild.pid'), 'utf8'));
+      expect(pidAlive(grand)).toBe(true);
+      expect((await call('POST', '/control/projects/tree/stop')).status).toBe(200);
+      for (let i = 0; i < 40 && (pidAlive(pid) || pidAlive(grand)); i++) await new Promise((res) => setTimeout(res, 50));
+      expect([pidAlive(pid), pidAlive(grand)]).toEqual([false, false]);
+    });
+  });
+
+  describe('the proxy (spec §13.1)', () => {
+    it('/p/<slug>/… reaches the project server with Host 127.0.0.1:<port>, without the key; /pv/ the preview listener', async () => {
+      await start();
+      await fakeProject('p1');
+      const { json: started } = await call('POST', '/control/projects/p1/start', { json: START('p1') });
+      const r = await call('GET', '/p/p1/api/x%2Fy?q=1&r=%C3%A4', { headers: { origin: 'http://hlg.localhost:8080', 'x-extra': 'v', connection: 'x-hop', 'x-hop': 'gone' } });
+      expect(r.status).toBe(200);
+      expect(r.json.url).toBe('/api/x%2Fy?q=1&r=%C3%A4');
+      expect(r.json.headers.host).toBe(`127.0.0.1:${started.port}`);
+      expect(r.json.headers.origin).toBe('http://hlg.localhost:8080');
+      expect(r.json.headers['x-extra']).toBe('v');
+      expect(r.json.headers[WORKSPACE_KEY_HEADER]).toBeUndefined();
+      expect(r.json.headers['x-hop']).toBeUndefined();
+      expect((await call('GET', '/p/p1')).json.url).toBe('/');
+      expect((await call('GET', '/p/p1?x=1')).json.url).toBe('/?x=1');
+      const pv = await call('GET', '/pv/p1/preview/abc/index.html');
+      expect(pv.body.toString()).toBe(`preview /preview/abc/index.html 127.0.0.1:${started.previewPort}`);
+      expect((await call('GET', '/p/nope/x')).status).toBe(503);
+      expect((await call('GET', '/p/BAD/x')).status).toBe(404);
+    });
+    it('streams a 20 MB upload without buffering it', async () => {
+      await start();
+      await fakeProject('p1');
+      await call('POST', '/control/projects/p1/start', { json: START('p1') });
+      const size = 20 * 1024 * 1024;
+      const answer = await new Promise<{ bytes: number }>((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port: sup!.port, method: 'POST', path: '/p/p1/upload', headers: { [WORKSPACE_KEY_HEADER]: KEY, 'content-type': 'application/octet-stream' } }, (res) => {
+          const c: Buffer[] = [];
+          res.on('data', (d: Buffer) => c.push(d));
+          res.on('end', () => resolve(JSON.parse(Buffer.concat(c).toString())));
+        });
+        req.on('error', reject);
+        const chunk = Buffer.alloc(1024 * 1024, 0x61);
+        let sent = 0;
+        const pump = (): void => {
+          while (sent < size) {
+            sent += chunk.length;
+            if (!req.write(chunk)) return void req.once('drain', pump);
+          }
+          req.end();
+        };
+        pump();
+      });
+      expect(answer.bytes).toBe(size);
+    });
+    it('an aborted client aborts the upstream request', async () => {
+      await start();
+      const root = await fakeProject('p1');
+      await call('POST', '/control/projects/p1/start', { json: START('p1') });
+      const req = http.request({ host: '127.0.0.1', port: sup!.port, path: '/p/p1/slow', headers: { [WORKSPACE_KEY_HEADER]: KEY } });
+      req.on('error', () => undefined);
+      req.end();
+      for (let i = 0; i < 100 && !fs.existsSync(path.join(root, 'fake-slow-started')); i++) await new Promise((r) => setTimeout(r, 20));
+      req.destroy();
+      for (let i = 0; i < 100 && !fs.existsSync(path.join(root, 'fake-slow-aborted')); i++) await new Promise((r) => setTimeout(r, 20));
+      expect(fs.existsSync(path.join(root, 'fake-slow-aborted'))).toBe(true);
+    });
+    it('pipes a WebSocket upgrade byte for byte (2 MiB each way)', async () => {
+      await start();
+      const root = await fakeProject('p1');
+      await call('POST', '/control/projects/p1/start', { json: START('p1') });
+      const s = net.connect(sup!.port, '127.0.0.1');
+      const payload = Buffer.alloc(2 * 1024 * 1024);
+      for (let i = 0; i < payload.length; i++) payload[i] = (i * 7) & 0xff;
+      let got = Buffer.alloc(0);
+      let headerEnd = -1;
+      const done = new Promise<void>((resolve) => {
+        s.on('data', (d: Buffer) => {
+          got = Buffer.concat([got, d]);
+          if (headerEnd < 0) headerEnd = got.indexOf('\r\n\r\n');
+          if (headerEnd >= 0 && got.length - headerEnd - 4 >= payload.length) resolve();
+        });
+      });
+      s.write(`GET /p/p1/ws?x=1 HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: abc\r\n${WORKSPACE_KEY_HEADER}: ${KEY}\r\n\r\n`);
+      s.write(payload);
+      await done;
+      s.destroy();
+      const head = got.subarray(0, headerEnd).toString('latin1');
+      expect(head).toMatch(/^HTTP\/1\.1 101/);
+      expect(head).toMatch(/X-Fake: yes/);
+      expect(got.subarray(headerEnd + 4, headerEnd + 4 + payload.length).equals(payload)).toBe(true);
+      const up = JSON.parse(fs.readFileSync(path.join(root, 'fake-upgrade.json'), 'utf8'));
+      expect(up.url).toBe('/ws?x=1');
+      expect(up.headers[WORKSPACE_KEY_HEADER]).toBeUndefined();
+      expect(up.headers.host).toMatch(/^127\.0\.0\.1:\d+$/);
+    });
+    it('refuses upgrades to previews and to stopped projects', async () => {
+      await start();
+      await fakeProject('p1');
+      const stopped = await rawRequest(`GET /p/p1/ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n${WORKSPACE_KEY_HEADER}: ${KEY}\r\n\r\n`);
+      expect(stopped.data).toMatch(/^HTTP\/1\.1 503/);
+      await call('POST', '/control/projects/p1/start', { json: START('p1') });
+      const pv = await rawRequest(`GET /pv/p1/x HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n${WORKSPACE_KEY_HEADER}: ${KEY}\r\n\r\n`);
+      expect(pv.data).toMatch(/^HTTP\/1\.1 404/);
+    });
+  });
+
+  describe('activity (spec §13.4)', () => {
+    it('aggregates the running project servers and its own actions; compiles count as now', async () => {
+      await start();
+      const a = await fakeProject('a1');
+      const b = await fakeProject('b1');
+      expect((await call('GET', '/control/activity')).json).toEqual({ lastActivityAt: null, projects: [] });
+      await fsp.writeFile(path.join(a, 'fake-activity.json'), JSON.stringify({ lastIoAt: '2026-10-01T10:00:00.000Z', lastAgentActivityAt: '2026-10-01T11:00:00.000Z', compileActive: false, uiClients: 1 }));
+      await fsp.writeFile(path.join(b, 'fake-activity.json'), JSON.stringify({ lastIoAt: '2026-10-01T11:30:00.000Z', lastAgentActivityAt: null, compileActive: false, uiClients: 0 }));
+      await call('POST', '/control/projects/a1/start', { json: START('a1') });
+      await call('POST', '/control/projects/b1/start', { json: START('b1') });
+      const r = await call('GET', '/control/activity');
+      expect(r.json.lastActivityAt).toBe('2026-10-01T11:30:00.000Z');
+      expect(r.json.projects.map((p: { slug: string }) => p.slug).sort()).toEqual(['a1', 'b1']);
+      await fsp.writeFile(path.join(a, 'fake-activity.json'), JSON.stringify({ lastIoAt: null, lastAgentActivityAt: null, compileActive: true, uiClients: 0 }));
+      expect((await call('GET', '/control/activity')).json.lastActivityAt).toBe('2026-10-01T12:00:00.000Z');
+      // an invalid answer is left out, never trusted
+      await fsp.writeFile(path.join(a, 'fake-activity.json'), JSON.stringify({ lastIoAt: '2999-01-01', compileActive: 'yes' }));
+      expect((await call('GET', '/control/activity')).json.projects.map((p: { slug: string }) => p.slug)).toEqual(['b1']);
+      now += 60_000;
+      await call('POST', '/control/projects', { json: { slug: 'fresh' } });
+      expect((await call('GET', '/control/activity')).json.lastActivityAt).toBe('2026-10-01T12:01:00.000Z');
+    });
+  });
+
+  describe('git routes (spec §13.8)', () => {
+    it('git → the project server’s GitRemoteInfo (shape-checked); 409 when not running', async () => {
+      await start();
+      await fakeProject('p1');
+      expect((await call('GET', '/control/projects/p1/git')).json).toMatchObject({ code: 'not-running' });
+      await call('POST', '/control/projects/p1/start', { json: START('p1') });
+      expect((await call('GET', '/control/projects/p1/git')).json).toMatchObject({ branch: 'main', uncommitted: 1 });
+    });
+    it('pull saves the bundle to a private temp file, calls POST /api/git/pull {bundle, branch} and waits for the operation', async () => {
+      await start();
+      const root = await fakeProject('p1');
+      await call('POST', '/control/projects/p1/start', { json: START('p1') });
+      const bytes = Buffer.from('# v2 git bundle\nfake bytes ä');
+      const r = await call('POST', '/control/projects/p1/pull?branch=feature/x', { body: bytes, headers: { 'content-type': 'application/x-git-bundle' } });
+      expect(r.status).toBe(200);
+      expect(r.json).toEqual({ merged: true, fastForward: true, head: 'b'.repeat(40) });
+      const seen = JSON.parse(fs.readFileSync(path.join(root, 'fake-pull.json'), 'utf8'));
+      expect(seen.body.branch).toBe('feature/x');
+      expect(Buffer.from(seen.copy, 'base64').equals(bytes)).toBe(true);
+      expect(seen.contentType).toBe('application/json');
+      expect(seen.remote).toMatch(/127\.0\.0\.1/);
+      expect(path.isAbsolute(seen.body.bundle)).toBe(true);
+      expect(fs.existsSync(seen.body.bundle)).toBe(false); // removed afterwards
+      // a failed operation → 409 with its code
+      await fsp.writeFile(path.join(root, 'fake-pull-result.json'), JSON.stringify({ id: 'op-1', kind: 'pull', state: 'failed', startedAt: '2026-10-01T00:00:00.000Z', error: { code: 'dirty', message: 'commit first', hint: 'save' } }));
+      expect((await call('POST', '/control/projects/p1/pull?branch=main', { body: bytes }))).toMatchObject({ status: 409, json: { code: 'dirty', error: 'commit first', hint: 'save' } });
+      expect((await call('POST', '/control/projects/p1/pull?branch=-f', { body: bytes })).status).toBe(400);
+      expect((await call('POST', '/control/projects/p1/pull?branch=main', { body: '' })).status).toBe(400);
+    });
+    it('pull refuses a body over the bundle limit with 413 (declared or streamed); nothing reaches the project server', async () => {
+      await start({ maxBundleBytes: 1000 });
+      const root = await fakeProject('p1');
+      await call('POST', '/control/projects/p1/start', { json: START('p1') });
+      expect((await call('POST', '/control/projects/p1/pull?branch=main', { body: Buffer.alloc(5000) })).status).toBe(413);
+      // chunked: no Content-Length, the limit is enforced while streaming
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port: sup!.port, method: 'POST', path: '/control/projects/p1/pull?branch=main', headers: { [WORKSPACE_KEY_HEADER]: KEY, 'transfer-encoding': 'chunked' } }, (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on('error', reject);
+        for (let i = 0; i < 10; i++) req.write(Buffer.alloc(500));
+        req.end();
+      });
+      expect(status).toBe(413);
+      expect(fs.existsSync(path.join(root, 'fake-pull.json'))).toBe(false);
+    });
+  });
+
+  describe('bundles, import and tracking (spec §13.8)', () => {
+    const gitIn = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, env: env(), encoding: 'utf8' }).trim();
+
+    it('bundle streams `git bundle create - refs/heads/<branch>`; import clones it into a new project', async () => {
+      await start();
+      expect((await call('POST', '/control/projects', { json: { slug: 'orig', name: 'Orig' } })).status).toBe(200);
+      const root = path.join(home, 'projects', 'orig');
+      const branch = gitIn(root, 'rev-parse', '--abbrev-ref', 'HEAD');
+      const head = gitIn(root, 'rev-parse', 'HEAD');
+      const b = await call('POST', '/control/projects/orig/bundle', { json: { branch } });
+      expect(b.status).toBe(200);
+      expect(b.headers['content-type']).toBe('application/x-git-bundle');
+      const file = path.join(dir, 'b.bundle');
+      await fsp.writeFile(file, b.body);
+      expect(execFileSync('git', ['bundle', 'list-heads', file], { env: env(), encoding: 'utf8' })).toContain(`${head} refs/heads/${branch}`);
+
+      const imp = await call('POST', `/control/projects/import?slug=copy&branch=${encodeURIComponent(branch)}`, { body: b.body, headers: { 'content-type': 'application/x-git-bundle' } });
+      expect(imp.status).toBe(200);
+      expect(imp.json).toEqual({ slug: 'copy', name: 'Orig', running: false });
+      const copy = path.join(home, 'projects', 'copy');
+      expect(gitIn(copy, 'remote')).toBe('');
+      expect(gitIn(copy, 'rev-parse', `refs/remotes/github/${branch}`)).toBe(head);
+      // the same name again → 409, nothing changes
+      expect((await call('POST', `/control/projects/import?slug=copy&branch=${branch}`, { body: b.body })).json).toMatchObject({ code: 'exists' });
+      expect(fs.readdirSync(path.join(home, 'projects')).sort()).toEqual(['copy', 'orig']);
+    });
+    it('bundle refuses invalid and unknown branches and unknown projects', async () => {
+      await start();
+      await call('POST', '/control/projects', { json: { slug: 'orig' } });
+      for (const bad of ['-f', '+main', 'x:main', '', 'a..b']) expect((await call('POST', '/control/projects/orig/bundle', { json: { branch: bad } })).status, bad).toBe(400);
+      expect((await call('POST', '/control/projects/orig/bundle', { json: { branch: 'nope' } })).status).toBe(404);
+      expect((await call('POST', '/control/projects/none/bundle', { json: { branch: 'main' } })).status).toBe(404);
+    });
+    it('a bundle over the limit is aborted, never sent whole', async () => {
+      await start({ maxBundleBytes: 200 });
+      await call('POST', '/control/projects', { json: { slug: 'orig' } });
+      const branch = gitIn(path.join(home, 'projects', 'orig'), 'rev-parse', '--abbrev-ref', 'HEAD');
+      const r = await call('POST', '/control/projects/orig/bundle', { json: { branch } }).catch((e: Error) => e);
+      if (r instanceof Error) expect(r.message).toMatch(/aborted|socket hang up|ECONNRESET/);
+      else expect(r.body.length).toBeLessThanOrEqual(64 * 1024);
+      if (!(r instanceof Error)) expect(() => execFileSync('git', ['bundle', 'verify', '-'], { input: r.body, env: env(), cwd: dir, stdio: ['pipe', 'ignore', 'ignore'] })).toThrow();
+    });
+    it('import refuses a repository without a .hlg and leaves nothing behind', async () => {
+      await start();
+      const src = path.join(dir, 'plain repo');
+      await fsp.mkdir(src);
+      gitIn(src, 'init', '--quiet', '--initial-branch=main');
+      await fsp.writeFile(path.join(src, 'README.md'), 'no project');
+      gitIn(src, 'add', '-A');
+      gitIn(src, 'commit', '--quiet', '-m', 'x');
+      const file = path.join(dir, 'plain.bundle');
+      execFileSync('git', ['bundle', 'create', file, 'refs/heads/main'], { cwd: src, env: env(), stdio: 'ignore' });
+      const r = await call('POST', '/control/projects/import?slug=plain&branch=main', { body: fs.readFileSync(file) });
+      expect(r.status).toBe(409);
+      expect(r.json).toMatchObject({ code: 'not-a-project' });
+      expect(fs.readdirSync(path.join(home, 'projects'))).toEqual([]);
+      expect(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('hlg-sv-') && fs.existsSync(path.join(os.tmpdir(), n, 'in.bundle'))).length).toBe(0);
+      // a valid project bundle under an invalid or escaping name is refused before anything is written
+      await call('POST', '/control/projects', { json: { slug: 'good' } });
+      const goodBundle = (await call('POST', '/control/projects/good/bundle', { json: { branch: 'main' } })).body;
+      const homeBefore = fs.readdirSync(home).sort();
+      for (const bad of ['BAD', '../escape', '..', 'con', 'a/b']) {
+        expect((await call('POST', `/control/projects/import?slug=${encodeURIComponent(bad)}&branch=main`, { body: goodBundle })).status, bad).toBe(400);
+      }
+      expect(fs.readdirSync(home).sort()).toEqual(homeBefore);
+      expect(fs.readdirSync(path.join(home, 'projects'))).toEqual(['good']);
+      await call('POST', '/control/projects/good/trash');
+      await call('POST', '/control/trash/empty');
+      expect((await call('POST', '/control/projects/import?slug=ok&branch=-x', { body: 'x' })).status).toBe(400);
+      expect((await call('POST', '/control/projects/import?slug=ok&branch=main', { body: 'garbage' })).status).toBe(400);
+      expect(fs.readdirSync(path.join(home, 'projects'))).toEqual([]);
+    });
+    it('tracking sets refs/remotes/github/<branch>', async () => {
+      await start();
+      await call('POST', '/control/projects', { json: { slug: 'orig' } });
+      const root = path.join(home, 'projects', 'orig');
+      const head = gitIn(root, 'rev-parse', 'HEAD');
+      expect((await call('POST', '/control/projects/orig/tracking', { json: { branch: 'main', sha: head } })).status).toBe(200);
+      expect(gitIn(root, 'rev-parse', 'refs/remotes/github/main')).toBe(head);
+      expect((await call('POST', '/control/projects/orig/tracking', { json: { branch: 'main', sha: 'HEAD' } })).status).toBe(400);
+      expect((await call('POST', '/control/projects/orig/tracking', { json: { branch: '+main', sha: head } })).status).toBe(400);
+      expect((await call('POST', '/control/projects/orig/tracking', { json: { branch: 'main', sha: 'f'.repeat(40) } })).status).toBe(409);
+    });
+  });
+
+  describe('usage (display only)', () => {
+    it('walks each project (compiles apart) and the trash, at most every 10 minutes', async () => {
+      await start();
+      const root = await fakeProject('p1');
+      await fsp.mkdir(path.join(root, 'agents', 'compiles', 'c1'), { recursive: true });
+      await fsp.writeFile(path.join(root, 'agents', 'compiles', 'c1', 'big'), Buffer.alloc(300 * 1024, 1));
+      await fsp.writeFile(path.join(root, 'file'), Buffer.alloc(100 * 1024, 1));
+      const u = (await call('GET', '/control/usage')).json;
+      expect(u.measuredAt).toBe('2026-10-01T12:00:00.000Z');
+      expect(u.projects).toHaveLength(1);
+      expect(u.projects[0].compilesBytes).toBeGreaterThanOrEqual(300 * 1024);
+      expect(u.projects[0].bytes).toBeGreaterThanOrEqual(400 * 1024);
+      expect(u.trashBytes).toBe(0);
+      await fsp.writeFile(path.join(root, 'more'), Buffer.alloc(500 * 1024, 1));
+      now += 60_000;
+      expect((await call('GET', '/control/usage')).json.projects[0].bytes).toBe(u.projects[0].bytes); // cached
+      now += 10 * 60_000;
+      expect((await call('GET', '/control/usage')).json.projects[0].bytes).toBeGreaterThan(u.projects[0].bytes);
+    });
+  });
+
+  describe('shutdown', () => {
+    it('POST /control/shutdown answers, stops every project server and closes', async () => {
+      let shut = false;
+      await start({ onShutdown: () => (shut = true) });
+      const a = await fakeProject('a1');
+      const b = await fakeProject('b1');
+      await call('POST', '/control/projects/a1/start', { json: START('a1') });
+      await call('POST', '/control/projects/b1/start', { json: START('b1') });
+      const pids = [a, b].map((r) => Number(fs.readFileSync(path.join(r, 'fake-pid'), 'utf8')));
+      expect((await call('POST', '/control/shutdown')).status).toBe(200);
+      await sup!.closed;
+      expect(shut).toBe(true);
+      expect(pids.filter(pidAlive)).toEqual([]);
+    });
+  });
+});

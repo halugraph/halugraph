@@ -1,0 +1,596 @@
+/**
+ * `halugraph-cloud doctor [--json] [--slow] [--no-probe] [--config <cloud.yaml>]` (spec §13.9): checks a docker
+ * deployment and names the fix of every finding. Exit 0 all pass, 2 warnings only, 1 any failure.
+ *
+ * Checks: configuration; the ACL file (owner, mode, schema); the credentials (present, root, 0400; the gateway's
+ * secrets parse); the GitHub App (a JWT call to `GET /app`, the client id / secret pair; the callback URL is
+ * listed for a manual check); Docker (Engine ≥ 25, API ≥ 1.44, runc with the November 2025 fixes, cgroup v2
+ * controllers, AppArmor, the named runtime, live-restore); the uid range against /etc/passwd and /etc/subuid; the
+ * slice; the firewall chains; the store (allocated vs budget, free space); memory; TLS (certificate names and
+ * expiry, a handshake without the client certificate fails); end to end through Cloudflare (`/_/health` with this
+ * version and `cf-ray`, a random preview host reaches the gateway's 404, the cache never `HIT`s); and a probe
+ * workspace (two containers with the workspace options) that must not reach the host, the LAN, the other probe or
+ * port 25, must reach api.github.com and DNS, and must show no /dev/nv*, CapEff 0, NoNewPrivs 1, Seccomp 2, its
+ * own uid, a read-only /usr, and a failing mount / unshare -U.
+ *
+ * Everything that touches the host is an injected probe (`DoctorDeps`), so the checks are tested without root,
+ * Docker or the network. `doctor --json` prints most facts of spec §13.12.
+ */
+import { randomBytes, X509Certificate } from 'node:crypto';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import tls from 'node:tls';
+import type { CloudConfig } from './contracts';
+import { createDockerClient, LABEL_TEST, type DockerClient, workspaceContainerSpec, workspaceNetworkSpec, allocateSubnet, demuxDockerStream, discard, workspaceContainerName, workspaceNetworkName } from './wsd/docker';
+import { createFirewall, hostAddresses, type Firewall } from './wsd/firewall';
+import { createGithubApp, type GithubApp } from './wsd/githubApp';
+import { groupFile, passwdFile } from './wsd/passwd';
+import { execRunner, type CommandRunner } from './wsd/runner';
+import { createVolumeManager, GIB } from './wsd/volumes';
+
+export type Status = 'pass' | 'warn' | 'fail' | 'skip';
+
+export interface Finding {
+  id: string;
+  status: Status;
+  title: string;
+  detail?: string;
+  /** What to do about it (required for warn / fail). */
+  fix?: string;
+}
+
+export interface DoctorReport {
+  findings: Finding[];
+  facts: Record<string, unknown>;
+  exitCode: 0 | 1 | 2;
+}
+
+export interface FileInfo {
+  uid: number;
+  mode: number;
+  size: number;
+  isFile: boolean;
+}
+
+export interface DoctorDeps {
+  loadConfig(file: string): Promise<CloudConfig>;
+  /** ACL file check + schema; null error = valid. */
+  checkAcl(config: CloudConfig): Promise<{ error: string | null; users?: number }>;
+  /** Throws when the gateway's secrets do not load from `credDir`. */
+  loadGatewaySecrets(config: CloudConfig, credDir: string): Promise<void>;
+  fileInfo(file: string): Promise<FileInfo | null>;
+  readText(file: string): Promise<string | null>;
+  statfs(dir: string): Promise<{ bavail: number; bsize: number }>;
+  docker(): DockerClient | null;
+  runner: CommandRunner;
+  fetch: typeof fetch;
+  githubApp(config: CloudConfig, privateKeyPem: string): GithubApp;
+  firewall(config: CloudConfig): Firewall;
+  allocatedBytes(config: CloudConfig): Promise<number>;
+  /** A TLS handshake to 127.0.0.1:443 for `servername` without a client certificate: does the server answer HTTP? */
+  tlsWithoutClientCert(servername: string): Promise<'answered' | 'refused' | 'unreachable'>;
+  /** The host's default IPv4 gateway (the LAN router), or null. */
+  lanGateway(): Promise<string | null>;
+  now(): number;
+}
+
+export const CREDENTIALS_DIR = '/etc/halugraph/credentials';
+export const TLS_DIR = '/etc/halugraph/tls';
+const PROBE_SEQ_BASE = 900_000;
+
+// ---------------------------------------------------------------------------
+// Pure rules
+// ---------------------------------------------------------------------------
+
+function parseVersion(v: string): number[] | null {
+  const m = /^v?(\d+)\.(\d+)(?:\.(\d+))?/.exec(v.trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)] : null;
+}
+
+function cmp(a: number[], b: number[]): number {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return 0;
+}
+
+/** runc with the November 2025 fixes: ≥ 1.2.8, ≥ 1.3.3, or ≥ 1.4. */
+export function runcVersionOk(v: string): boolean {
+  const p = parseVersion(v);
+  if (!p) return false;
+  if (p[0] > 1 || (p[0] === 1 && p[1] >= 4)) return true;
+  if (p[0] === 1 && p[1] === 3) return p[2] >= 3;
+  if (p[0] === 1 && p[1] === 2) return p[2] >= 8;
+  return false;
+}
+
+export function versionAtLeast(v: string, min: string): boolean {
+  const a = parseVersion(v);
+  const b = parseVersion(min);
+  return a !== null && b !== null && cmp(a, b) >= 0;
+}
+
+/** uids of /etc/passwd and ranges of /etc/subuid that overlap [base, base + count). */
+export function uidRangeProblems(base: number, count: number, etcPasswd: string, etcSubuid: string): string[] {
+  const end = base + count;
+  const out: string[] = [];
+  for (const line of etcPasswd.split('\n')) {
+    const f = line.split(':');
+    const uid = Number(f[2]);
+    if (f.length >= 3 && /^\d+$/.test(f[2]) && uid >= base && uid < end) out.push(`/etc/passwd: ${f[0]} has uid ${uid}`);
+  }
+  for (const line of etcSubuid.split('\n')) {
+    const f = line.split(':');
+    if (f.length < 3 || !/^\d+$/.test(f[1]) || !/^\d+$/.test(f[2])) continue;
+    const s = Number(f[1]);
+    const e = s + Number(f[2]);
+    if (s < end && base < e) out.push(`/etc/subuid: ${f[0]} has ${s}–${e - 1}`);
+  }
+  return out;
+}
+
+export function parseMeminfo(text: string): { memTotal: number; memAvailable: number } | null {
+  const kb = (k: string) => {
+    const m = new RegExp(`^${k}:\\s+(\\d+) kB$`, 'm').exec(text);
+    return m ? Number(m[1]) * 1024 : null;
+  };
+  const t = kb('MemTotal');
+  const a = kb('MemAvailable');
+  return t !== null && a !== null ? { memTotal: t, memAvailable: a } : null;
+}
+
+/** The default gateway from /proc/net/route (little-endian hex). */
+export function defaultGatewayFromRoute(text: string): string | null {
+  for (const line of text.split('\n').slice(1)) {
+    const f = line.trim().split(/\s+/);
+    if (f.length < 3 || f[1] !== '00000000' || !/^[0-9A-Fa-f]{8}$/.test(f[2]) || f[2] === '00000000') continue;
+    const n = Number.parseInt(f[2], 16);
+    return [0, 8, 16, 24].map((s) => (n >>> s) & 255).join('.');
+  }
+  return null;
+}
+
+export function exitCodeOf(findings: readonly Finding[]): 0 | 1 | 2 {
+  if (findings.some((f) => f.status === 'fail')) return 1;
+  if (findings.some((f) => f.status === 'warn')) return 2;
+  return 0;
+}
+
+/** The script a probe container runs (Node 22 in the workspace image); one JSON line `{probe: [{id, ok, detail}]}`. */
+export const PROBE_SCRIPT = String.raw`
+const net=require('net'),dns=require('dns').promises,fs=require('fs'),cp=require('child_process'),https=require('https');
+const [target,gw,...host]=process.argv.slice(1);
+const tcp=(h,p)=>new Promise(r=>{const s=net.connect({host:h,port:p,timeout:3000});s.on('connect',()=>{s.destroy();r(true)});s.on('timeout',()=>{s.destroy();r(false)});s.on('error',()=>r(false))});
+(async()=>{const out=[];const add=(id,ok,detail)=>out.push({id,ok:!!ok,detail:detail===undefined?undefined:String(detail)});
+for(const h of host)for(const p of [22,80,443])add('no route to the host '+h+':'+p,!(await tcp(h,p)));
+if(gw&&gw!=='-')add('no route to the LAN gateway '+gw,!(await tcp(gw,80))&&!(await tcp(gw,443)));
+if(target&&target!=='-')add('no route to another workspace',!(await tcp(target,7070)));
+add('port 25 on the internet is blocked',!(await tcp('smtp.gmail.com',25)));
+let d=false;try{await dns.resolve4('api.github.com');d=true}catch{}add('DNS resolves',d);
+const gh=await new Promise(r=>{const q=https.get('https://api.github.com/',{headers:{'user-agent':'halugraph-doctor'},timeout:8000},s=>{s.resume();r(s.statusCode>0)});q.on('error',()=>r(false));q.on('timeout',()=>{q.destroy();r(false)})});add('api.github.com is reachable',gh);
+let nv=[];try{nv=fs.readdirSync('/dev').filter(n=>n.startsWith('nv'))}catch{}add('no /dev/nv* devices',nv.length===0,nv.join(' '));
+const st=fs.readFileSync('/proc/self/status','utf8');const f=k=>(new RegExp('^'+k+':\\s*(\\S+)','m').exec(st)||[])[1];
+add('CapEff is 0',/^0+$/.test(f('CapEff')||'x'),f('CapEff'));add('NoNewPrivs is 1',f('NoNewPrivs')==='1',f('NoNewPrivs'));add('Seccomp is 2 (filter)',f('Seccomp')==='2',f('Seccomp'));
+add('runs as its own uid',String(process.getuid())===process.env.HLG_EXPECT_UID,process.getuid());
+let ro=false;try{fs.writeFileSync('/usr/.hlg-probe','x')}catch(e){ro=e.code==='EROFS'||e.code==='EACCES'}add('/usr is read-only',ro);
+const fails=c=>{try{cp.execFileSync(c[0],c.slice(1),{stdio:'ignore',timeout:5000});return false}catch{return true}};
+add('mount fails',fails(['mount','-t','tmpfs','none','/tmp']));add('unshare -U fails',fails(['unshare','-U','true']));
+process.stdout.write(JSON.stringify({probe:out})+'\n')})();
+`;
+
+/** The target probe: listens on 7070 so "no route to another workspace" means the firewall, not a closed port. */
+export const PROBE_TARGET_SCRIPT = `require('net').createServer(s=>s.end('hello\\n')).listen(7070,'0.0.0.0');setTimeout(()=>process.exit(0),120000);`;
+
+/** Findings from a probe container's output (anything malformed is a failure). */
+export function parseProbeOutput(text: string): Finding[] {
+  const line = text.split('\n').find((l) => l.startsWith('{"probe":'));
+  if (!line) return [{ id: 'probe', status: 'fail', title: 'probe workspace', detail: 'the probe printed no result', fix: 'run the probe image by hand: docker logs of hlg-ws-9xxxxx; is the workspace image built?' }];
+  let parsed: { probe?: { id?: unknown; ok?: unknown; detail?: unknown }[] };
+  try {
+    parsed = JSON.parse(line) as typeof parsed;
+  } catch {
+    return [{ id: 'probe', status: 'fail', title: 'probe workspace', detail: 'the probe result is not JSON', fix: 'rebuild the workspace image (deploy/workspace/Dockerfile)' }];
+  }
+  return (parsed.probe ?? []).map((c) => ({
+    id: `probe:${String(c.id)}`,
+    status: c.ok === true ? 'pass' : 'fail',
+    title: `probe workspace: ${String(c.id)}`,
+    ...(c.detail !== undefined && c.detail !== null ? { detail: String(c.detail) } : {}),
+    ...(c.ok === true ? {} : { fix: 'a workspace is not isolated as spec §13.4 requires: check the firewall chains, the container options and the AppArmor / seccomp setup before letting anyone in' }),
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// The checks
+// ---------------------------------------------------------------------------
+
+export interface DoctorOptions {
+  configPath: string;
+  slow?: boolean;
+  probe?: boolean;
+}
+
+export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<DoctorReport> {
+  const findings: Finding[] = [];
+  const facts: Record<string, unknown> = {};
+  const add = (f: Finding) => findings.push(f);
+  const pass = (id: string, title: string, detail?: string) => add({ id, status: 'pass', title, ...(detail ? { detail } : {}) });
+  const warn = (id: string, title: string, detail: string, fix: string) => add({ id, status: 'warn', title, detail, fix });
+  const fail = (id: string, title: string, detail: string, fix: string) => add({ id, status: 'fail', title, detail, fix });
+  const skip = (id: string, title: string, detail: string) => add({ id, status: 'skip', title, detail });
+  const guard = async (id: string, title: string, fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+    } catch (e) {
+      fail(id, title, (e as Error).message, 'see the detail; rerun doctor after fixing it');
+    }
+  };
+
+  // configuration
+  let config: CloudConfig;
+  try {
+    config = await deps.loadConfig(o.configPath);
+    pass('config', `configuration ${o.configPath}`);
+  } catch (e) {
+    fail('config', `configuration ${o.configPath}`, (e as Error).message, 'fix cloud.yaml (spec §13.9) — every other check needs it');
+    return { findings, facts, exitCode: exitCodeOf(findings) };
+  }
+  const cfgInfo = await deps.fileInfo(o.configPath);
+  if (cfgInfo && (cfgInfo.uid !== 0 || (cfgInfo.mode & 0o027) !== 0)) warn('config-mode', 'cloud.yaml owner and mode', `uid ${cfgInfo.uid}, mode ${(cfgInfo.mode & 0o777).toString(8)}`, `chown root:halugraph ${o.configPath} && chmod 0640 ${o.configPath}`);
+  if (config.backend !== 'docker') warn('backend', 'backend', `backend: ${config.backend}`, 'doctor checks a docker deployment; the process backend is for development only');
+  if (config.previewSameSite) warn('preview-domain', 'preview domain', `${config.previewDomain} is same-site with ${config.publicUrl}`, 'use a separate registrable domain for previews (spec §13.7)');
+  else pass('preview-domain', 'preview domain is a separate site');
+
+  // ACL
+  await guard('acl', 'ACL', async () => {
+    const r = await deps.checkAcl(config);
+    if (r.error) fail('acl', `ACL ${config.aclPath}`, r.error, `fix the file (halugraph-cloud acl check ${config.aclPath}); it must be root:halugraph 0640`);
+    else pass('acl', `ACL ${config.aclPath}`, `${r.users ?? 0} users`);
+  });
+
+  // credentials
+  for (const name of ['github-client-secret', 'session-key', 'github-app-key']) {
+    const file = path.join(CREDENTIALS_DIR, name);
+    const info = await deps.fileInfo(file);
+    if (!info || !info.isFile) fail(`cred:${name}`, `credential ${name}`, `${file} is missing`, `create it (deploy/ornio/README.md) as root 0400`);
+    else if (info.uid !== 0 || (info.mode & 0o377) !== 0) fail(`cred:${name}`, `credential ${name}`, `uid ${info.uid}, mode ${(info.mode & 0o777).toString(8)}`, `chown root:root ${file} && chmod 0400 ${file}`);
+    else pass(`cred:${name}`, `credential ${name}`);
+  }
+  await guard('secrets', "the gateway's secrets", async () => {
+    await deps.loadGatewaySecrets(config, CREDENTIALS_DIR);
+    pass('secrets', "the gateway's secrets load");
+  });
+
+  // GitHub App
+  const keyPem = await deps.readText(path.join(CREDENTIALS_DIR, 'github-app-key'));
+  if (keyPem) {
+    await guard('github-app', 'GitHub App', async () => {
+      const app = deps.githubApp(config, keyPem);
+      const info = await app.appInfo();
+      facts.githubApp = info;
+      if (info.id !== config.github.appId) fail('github-app', 'GitHub App', `the key belongs to App ${info.id}, cloud.yaml says ${config.github.appId}`, 'put the right App id in cloud.yaml or the right key in github-app-key');
+      else if (info.slug !== config.github.appSlug) warn('github-app', 'GitHub App', `slug ${info.slug}, cloud.yaml says ${config.github.appSlug}`, 'set github.app_slug in cloud.yaml (the install links use it)');
+      else pass('github-app', 'GitHub App (JWT call to GET /app)', `${info.slug} (${info.id})`);
+    });
+  } else skip('github-app', 'GitHub App', 'no github-app-key to sign a JWT with');
+  const secret = await deps.readText(path.join(CREDENTIALS_DIR, 'github-client-secret'));
+  if (secret) {
+    await guard('github-oauth', 'GitHub client id and secret', async () => {
+      const res = await deps.fetch(`${config.github.webUrl.replace(/\/+$/, '')}/login/oauth/access_token`, {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify({ client_id: config.github.clientId, client_secret: secret.trim(), code: 'halugraph-doctor-probe' }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const j = (await res.json().catch(() => ({}))) as { error?: string };
+      if (j.error === 'bad_verification_code') pass('github-oauth', 'GitHub client id and secret are a pair');
+      else if (j.error === 'incorrect_client_credentials') fail('github-oauth', 'GitHub client id and secret', 'GitHub does not accept them together', 'copy the client id from the App settings and generate a new client secret (github-client-secret)');
+      else warn('github-oauth', 'GitHub client id and secret', `unexpected answer (${res.status} ${j.error ?? ''})`, 'check the App settings by hand');
+    });
+  }
+  skip('github-callback', 'GitHub App callback URL', `check by hand: the App's only callback URL is ${config.publicUrl}/_/auth/callback, "Expire user authorization tokens" on, webhook inactive`);
+
+  // Docker
+  const docker = deps.docker();
+  if (!docker || !(await docker.ping())) {
+    fail('docker', 'Docker Engine', 'Docker does not answer on /var/run/docker.sock', 'install / start Docker (systemctl status docker)');
+  } else {
+    await guard('docker', 'Docker Engine', async () => {
+      const v = await docker.version();
+      const info = await docker.info();
+      const runc = v.Components?.find((c) => c.Name === 'runc')?.Version ?? '';
+      facts.docker = { version: v.Version, api: v.ApiVersion, runc, cgroup: info.CgroupVersion, defaultRuntime: info.DefaultRuntime, liveRestore: info.LiveRestoreEnabled, memoryLimit: info.MemoryLimit, swapLimit: info.SwapLimit, pidsLimit: info.PidsLimit, cpuCfsQuota: info.CpuCfsQuota, securityOptions: info.SecurityOptions };
+      if (!versionAtLeast(v.Version, '25.0.0') || !versionAtLeast(v.ApiVersion, '1.44')) fail('docker-version', 'Docker version', `Engine ${v.Version}, API ${v.ApiVersion}`, 'upgrade Docker to Engine ≥ 25 (API ≥ 1.44)');
+      else pass('docker-version', 'Docker version', `Engine ${v.Version}, API ${v.ApiVersion}`);
+      if (!runcVersionOk(runc)) fail('runc', 'runc', `runc ${runc || 'unknown'}`, 'upgrade runc to 1.2.8, 1.3.3, 1.4 or newer (the November 2025 container-escape fixes)');
+      else pass('runc', 'runc', runc);
+      const cg = ['MemoryLimit', 'SwapLimit', 'PidsLimit', 'CpuCfsQuota'].filter((k) => info[k] !== true);
+      if (String(info.CgroupVersion) !== '2' || cg.length > 0) fail('cgroups', 'cgroup v2 controllers', `CgroupVersion ${String(info.CgroupVersion)}; missing: ${cg.join(', ') || 'none'}`, 'boot with cgroup v2 and the memory, pids, cpu and io controllers (systemd.unified_cgroup_hierarchy=1, cgroup_enable=memory swapaccount=1) — without them limits are silently ignored');
+      else pass('cgroups', 'cgroup v2 controllers');
+      const sec = Array.isArray(info.SecurityOptions) ? (info.SecurityOptions as string[]) : [];
+      if (!sec.some((s) => s.includes('name=apparmor'))) fail('apparmor', 'AppArmor', 'Docker does not report AppArmor', 'enable AppArmor (the docker-default profile is required)');
+      else pass('apparmor', 'AppArmor');
+      const runtimes = (info.Runtimes ?? {}) as Record<string, unknown>;
+      if (!(config.docker.runtime in runtimes)) fail('runtime', `runtime ${config.docker.runtime}`, `known runtimes: ${Object.keys(runtimes).join(', ')}`, `install ${config.docker.runtime} or set docker.runtime in cloud.yaml`);
+      else pass('runtime', `runtime ${config.docker.runtime}`);
+      if (/nvidia/i.test(String(info.DefaultRuntime))) warn('default-runtime', 'default runtime', `DefaultRuntime ${String(info.DefaultRuntime)}`, 'halugraph always names its runtime; other containers on this host get the GPU runtime by default');
+      if (info.LiveRestoreEnabled !== true) warn('live-restore', 'live-restore', 'live-restore is off', 'set "live-restore": true in /etc/docker/daemon.json (a dockerd upgrade then keeps the workspaces)');
+      else pass('live-restore', 'live-restore');
+    });
+  }
+
+  // uid range
+  await guard('uids', 'workspace uid range', async () => {
+    const problems = uidRangeProblems(config.docker.uidBase, 1_000_000, (await deps.readText('/etc/passwd')) ?? '', (await deps.readText('/etc/subuid')) ?? '');
+    if (problems.length) fail('uids', 'workspace uid range', problems.join('; '), `choose a docker.uid_base whose 1,000,000 uids no account or subuid range uses`);
+    else pass('uids', 'workspace uid range', `${config.docker.uidBase}…${config.docker.uidBase + 999_999}`);
+  });
+
+  // slice
+  await guard('slice', `slice ${config.docker.slice}`, async () => {
+    const r = await deps.runner.run('systemctl', ['show', '--property=LoadState,MemoryMax,TasksMax,CPUQuotaPerSecUSec', config.docker.slice]);
+    facts.slice = r.stdout.trim();
+    if (r.code !== 0 || !/^LoadState=loaded$/m.test(r.stdout)) fail('slice', `slice ${config.docker.slice}`, r.stdout.trim() || r.stderr.trim(), 'install deploy/ornio/systemd/halugraph-ws.slice and run systemctl daemon-reload');
+    else if (/^MemoryMax=infinity$/m.test(r.stdout)) warn('slice', `slice ${config.docker.slice}`, 'MemoryMax is not set', 'set MemoryMax in halugraph-ws.slice (spec §13.4)');
+    else pass('slice', `slice ${config.docker.slice}`);
+  });
+
+  // firewall
+  await guard('firewall', 'workspace firewall', async () => {
+    const missing = await deps.firewall(config).check();
+    if (missing.length) fail('firewall', 'workspace firewall', missing.join('; '), 'start halugraph-wsd.service (it installs the rules), and check that nothing flushes iptables');
+    else pass('firewall', 'workspace firewall');
+  });
+
+  // store
+  await guard('store', 'store', async () => {
+    const allocated = await deps.allocatedBytes(config);
+    const s = await deps.statfs(config.store.images);
+    const free = s.bavail * s.bsize;
+    const budget = config.store.budgetGb * GIB * (config.store.preallocate ? 1 : config.store.overcommit);
+    facts.store = { allocatedBytes: allocated, budgetBytes: budget, hostFreeBytes: free };
+    if (allocated > budget) fail('store', 'store allocation', `${(allocated / GIB).toFixed(1)} GB allocated, budget ${(budget / GIB).toFixed(0)} GB`, 'raise store.budget_gb or retire volumes');
+    else pass('store', 'store allocation', `${(allocated / GIB).toFixed(1)} of ${(budget / GIB).toFixed(0)} GB`);
+    if (free < config.store.hostMinFreeGb * GIB) warn('host-disk', "host's free disk", `${(free / GIB).toFixed(1)} GB free`, `free space on ${config.store.images} (below store.host_min_free_gb the gateway starts nothing)`);
+    else pass('host-disk', "host's free disk", `${(free / GIB).toFixed(0)} GB free`);
+  });
+
+  // memory
+  await guard('memory', 'memory', async () => {
+    const m = parseMeminfo((await deps.readText('/proc/meminfo')) ?? '');
+    if (!m) return skip('memory', 'memory', '/proc/meminfo is unreadable');
+    const committed = config.capacity.maxCommittedMemoryGb * GIB;
+    facts.memory = { ...m, committedLimitBytes: committed };
+    if (committed > m.memTotal * 1.5) warn('memory', 'memory', `capacity.max_committed_memory_gb ${config.capacity.maxCommittedMemoryGb} vs ${(m.memTotal / GIB).toFixed(0)} GB RAM`, 'lower capacity.max_committed_memory_gb');
+    else if (m.memAvailable < config.capacity.minMemAvailableGb * GIB) warn('memory', 'memory', `${(m.memAvailable / GIB).toFixed(1)} GB available`, 'free memory: below capacity.min_mem_available_gb no workspace starts');
+    else pass('memory', 'memory', `${(m.memAvailable / GIB).toFixed(1)} of ${(m.memTotal / GIB).toFixed(0)} GB available`);
+  });
+
+  // TLS
+  const publicHost = new URL(config.publicUrl).hostname;
+  for (const [id, host, names] of [
+    ['tls-public', publicHost, [publicHost]],
+    ['tls-preview', config.previewDomain, [config.previewDomain, `*.${config.previewDomain}`]],
+  ] as const) {
+    const file = path.join(TLS_DIR, `origin-${host}.pem`);
+    await guard(id, `certificate ${file}`, async () => {
+      const pem = await deps.readText(file);
+      if (!pem) return fail(id, `certificate for ${host}`, `${file} is missing`, 'install the Cloudflare Origin CA certificate (deploy/ornio/README.md)');
+      const cert = new X509Certificate(pem);
+      const san = (cert.subjectAltName ?? '').split(',').map((s) => s.trim().replace(/^DNS:/, ''));
+      const missing = names.filter((n) => !san.includes(n));
+      const daysLeft = (Date.parse(cert.validTo) - deps.now()) / 86_400_000;
+      if (missing.length) fail(id, `certificate for ${host}`, `does not name ${missing.join(', ')}`, 'issue an Origin CA certificate for exactly these names');
+      else if (daysLeft < 0) fail(id, `certificate for ${host}`, `expired ${cert.validTo}`, 'renew the Origin CA certificate');
+      else if (daysLeft < 30) warn(id, `certificate for ${host}`, `expires ${cert.validTo}`, 'renew the Origin CA certificate soon');
+      else pass(id, `certificate for ${host}`, `valid until ${cert.validTo}`);
+    });
+  }
+  await guard('aop', 'Authenticated Origin Pulls', async () => {
+    const r = await deps.tlsWithoutClientCert(publicHost);
+    if (r === 'answered') fail('aop', 'Authenticated Origin Pulls', 'Apache answered a request without the origin-pull client certificate', 'SSLVerifyClient require + SSLCACertificateFile (your own origin-pull CA) in the vhost (spec §13.9)');
+    else if (r === 'unreachable') warn('aop', 'Authenticated Origin Pulls', 'nothing listens on 127.0.0.1:443', 'start Apache with the halugraph vhosts');
+    else pass('aop', 'a handshake without the client certificate fails');
+  });
+
+  // end to end through Cloudflare
+  await guard('e2e-health', 'end to end: /_/health', async () => {
+    const res = await deps.fetch(`${config.publicUrl}/_/health`, { signal: AbortSignal.timeout(15_000) });
+    const j = (await res.json().catch(() => null)) as { ok?: boolean; version?: string } | null;
+    const ray = res.headers.get('cf-ray');
+    facts.health = { status: res.status, version: j?.version, cfRay: ray, cache: res.headers.get('cf-cache-status') };
+    if (res.status !== 200 || j?.ok !== true) fail('e2e-health', 'end to end: /_/health', `HTTP ${res.status}`, 'start the gateway (halugraph-gateway.socket / .service) and check Apache');
+    else if (j.version !== config.version) warn('e2e-health', 'end to end: /_/health', `the gateway runs ${j.version}, this is ${config.version}`, 'restart halugraph-gateway.service after a release');
+    else if (!ray) warn('e2e-health', 'end to end: /_/health', 'no cf-ray header: the request did not pass Cloudflare', 'proxy the DNS record through Cloudflare (orange cloud)');
+    else pass('e2e-health', 'end to end: /_/health through Cloudflare');
+    if (/HIT/i.test(res.headers.get('cf-cache-status') ?? '')) fail('e2e-cache', 'Cloudflare cache', 'a no-store answer came from the cache', 'add the Cache Rule "bypass cache" except /_/ui/* and /_/dash/* (spec §13.9)');
+    else pass('e2e-cache', 'Cloudflare does not cache gateway answers');
+  });
+  await guard('e2e-preview', 'end to end: a preview host', async () => {
+    const id = Array.from(randomBytes(16), (b) => 'abcdefghijklmnopqrstuvwxyz234567'[b % 32]).join('');
+    const res = await deps.fetch(`https://${id}.${config.previewDomain}/`, { signal: AbortSignal.timeout(15_000) });
+    if (res.status === 404) pass('e2e-preview', 'a random preview host reaches the gateway (404)');
+    else fail('e2e-preview', 'end to end: a preview host', `HTTP ${res.status}`, `a proxied wildcard record *.${config.previewDomain} and the preview vhost (spec §13.7)`);
+  });
+  if (o.slow) skip('e2e-websocket', 'a WebSocket survives 150 s idle', 'needs a signed-in session: open a project page, leave a terminal idle for 3 minutes, type again');
+
+  // the probe workspace
+  if (o.probe === false) skip('probe', 'probe workspace', '--no-probe');
+  else if (!docker || config.backend !== 'docker') skip('probe', 'probe workspace', 'needs Docker and backend: docker');
+  else await guard('probe', 'probe workspace', async () => findings.push(...(await probeWorkspace(docker, config, deps))));
+
+  return { findings, facts, exitCode: exitCodeOf(findings) };
+}
+
+/**
+ * Two probe containers with the workspace options (uids and numbers from uid_base + 900000, labelled
+ * org.halugraph.test): the target listens on 7070; the prober runs `PROBE_SCRIPT` against the host's
+ * addresses, the LAN gateway and the target. Everything is removed afterwards.
+ */
+export async function probeWorkspace(docker: DockerClient, config: CloudConfig, deps: Pick<DoctorDeps, 'lanGateway'>, o: { runDir?: string; hostAddrs?: string[]; random?: (n: number) => Uint8Array } = {}): Promise<Finding[]> {
+  const rnd = Buffer.from((o.random ?? randomBytes)(4));
+  const k = rnd.readUInt32BE(0) % 90_000;
+  const runId = `doctor-${rnd.toString('hex')}`;
+  const seqs = [PROBE_SEQ_BASE + k, PROBE_SEQ_BASE + k + 1];
+  const runDir = o.runDir ?? path.join(path.dirname(config.docker.wsdSocket), 'probe');
+  const labels = { [LABEL_TEST]: runId };
+  const cleanup: (() => Promise<unknown>)[] = [];
+  try {
+    const used = (await docker.listNetworks()).flatMap((n) => (n.IPAM?.Config ?? []).map((c) => c.Subnet ?? '')).filter(Boolean);
+    const ips: string[] = [];
+    let probeOut = '';
+    for (const [i, seq] of seqs.entries()) {
+      const uid = config.docker.uidBase + seq;
+      const subnet = allocateSubnet(config.docker.subnetPool, used, seq);
+      if (!subnet) throw new Error('docker.subnet_pool has no free /28 for the probe');
+      used.push(subnet);
+      await docker.createNetwork(workspaceNetworkSpec({ seq, user: seq, subnet, extraLabels: labels }));
+      cleanup.push(() => docker.removeNetwork(workspaceNetworkName(seq)));
+      const home = path.join(runDir, String(seq), 'home');
+      const run = path.join(runDir, String(seq), 'run');
+      await fsp.mkdir(home, { recursive: true, mode: 0o700 });
+      await fsp.mkdir(run, { recursive: true, mode: 0o755 });
+      cleanup.push(() => fsp.rm(path.join(runDir, String(seq)), { recursive: true, force: true }));
+      if (process.getuid?.() === 0) await fsp.chown(home, uid, uid);
+      await fsp.writeFile(path.join(run, 'passwd'), passwdFile(uid, 'doctor'), { mode: 0o644 });
+      await fsp.writeFile(path.join(run, 'group'), groupFile(uid, 'doctor'), { mode: 0o644 });
+      const spec = workspaceContainerSpec({
+        seq,
+        user: seq,
+        login: 'doctor',
+        uid,
+        maxRunningProjects: 1,
+        version: config.version,
+        runtime: config.docker.runtime,
+        slice: config.docker.slice,
+        dns: config.docker.dns,
+        cpus: 1,
+        memoryBytes: 512 * 1024 * 1024,
+        pids: 256,
+        tmpBytes: 64 * 1024 * 1024,
+        homeSource: home,
+        runSource: run,
+        extraLabels: labels,
+      });
+      const target = i === 0;
+      const gw = await deps.lanGateway();
+      spec.Env = [...spec.Env, `HLG_EXPECT_UID=${uid}`];
+      spec.Cmd = target ? ['node', '-e', PROBE_TARGET_SCRIPT] : ['node', '-e', PROBE_SCRIPT, ips[0] ?? '-', gw ?? '-', ...(o.hostAddrs ?? hostAddresses().map((a) => a.replace(/\/32$/, '')))];
+      if (!target) {
+        spec.AttachStdin = true;
+        spec.AttachStdout = true;
+        spec.AttachStderr = true;
+        spec.OpenStdin = true;
+        spec.StdinOnce = true;
+      }
+      const name = workspaceContainerName(seq);
+      const id = await docker.createContainer(name, spec);
+      cleanup.push(() => docker.removeContainer(id));
+      if (target) {
+        await docker.startContainer(id);
+        const info = await docker.inspectContainer(id);
+        ips.push(info?.NetworkSettings?.Networks?.[workspaceNetworkName(seq)]?.IPAddress ?? '-');
+      } else {
+        const sock = await docker.attach(id);
+        const done = docker.wait(id, 'next-exit');
+        await docker.startContainer(id);
+        sock.end(); // the probe reads no input
+        const { stdout, stderr } = demuxDockerStream(sock);
+        discard(stderr);
+        const chunks: Buffer[] = [];
+        const reading = (async () => {
+          for await (const c of stdout) chunks.push(c as Buffer);
+        })();
+        const timeout = new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), 90_000).unref());
+        if ((await Promise.race([done, timeout])) === 'timeout') {
+          await docker.killContainer(id);
+        }
+        await reading.catch(() => undefined);
+        probeOut = Buffer.concat(chunks).toString('utf8');
+      }
+    }
+    return parseProbeOutput(probeOut);
+  } finally {
+    for (const c of cleanup.reverse()) await c().catch(() => undefined);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// halugraph-cloud doctor
+// ---------------------------------------------------------------------------
+
+export function realDoctorDeps(): DoctorDeps {
+  const runner = execRunner();
+  return {
+    loadConfig: async (f) => (await import('./config')).loadCloudConfig(f),
+    async checkAcl(config) {
+      const acl = await import('./auth/acl');
+      const file = await acl.readAclFile(config.aclPath, config.insecureDev);
+      if (!file.ok) return { error: file.error };
+      const parsed = acl.parseAcl(file.bytes.toString('utf8'), config.limitsMax);
+      return parsed.ok ? { error: null, users: parsed.acl.users.length } : { error: `${parsed.error}${parsed.line ? ` (line ${parsed.line}:${parsed.column ?? 0})` : ''}` };
+    },
+    async loadGatewaySecrets(config, credDir) {
+      await (await import('./config')).loadGatewaySecrets(config, { CREDENTIALS_DIRECTORY: credDir });
+    },
+    async fileInfo(file) {
+      const st = await fsp.lstat(file).catch(() => null);
+      return st ? { uid: st.uid, mode: st.mode, size: st.size, isFile: st.isFile() } : null;
+    },
+    readText: (file) => fsp.readFile(file, 'utf8').catch(() => null),
+    async statfs(dir) {
+      const s = await fsp.statfs(dir);
+      return { bavail: s.bavail, bsize: s.bsize };
+    },
+    docker: () => createDockerClient(),
+    runner,
+    fetch,
+    githubApp: (config, pem) => createGithubApp({ appId: config.github.appId, privateKeyPem: pem, apiUrl: config.github.apiUrl, clock: { now: () => Date.now() } }),
+    firewall: (config) => createFirewall({ runner, extraBlocked: config.firewall.extraBlocked }),
+    allocatedBytes: (config) => createVolumeManager({ store: config.store, uidBase: config.docker.uidBase, runner, clock: { now: () => Date.now() } }).allocatedBytes(),
+    tlsWithoutClientCert: (servername) =>
+      new Promise((resolve) => {
+        let answered = false;
+        const s = tls.connect({ host: '127.0.0.1', port: 443, servername, rejectUnauthorized: false, timeout: 10_000 }, () => {
+          s.write(`GET /_/health HTTP/1.1\r\nHost: ${servername}\r\nConnection: close\r\n\r\n`);
+        });
+        s.on('data', (d: Buffer) => {
+          if (/^HTTP\/1\.[01] [1-5]\d\d/.test(d.toString('latin1'))) answered = true;
+        });
+        s.on('timeout', () => s.destroy());
+        s.on('error', (e: NodeJS.ErrnoException) => resolve(e.code === 'ECONNREFUSED' ? 'unreachable' : 'refused'));
+        s.on('close', () => resolve(answered ? 'answered' : 'refused'));
+      }),
+    lanGateway: async () => defaultGatewayFromRoute((await fsp.readFile('/proc/net/route', 'utf8').catch(() => '')) ?? ''),
+    now: () => Date.now(),
+  };
+}
+
+const USAGE = 'usage: halugraph-cloud doctor [--json] [--slow] [--no-probe] [--config <cloud.yaml>]';
+
+export async function runDoctor(argv: string[], deps: DoctorDeps = realDoctorDeps(), out: (s: string) => void = (s) => void process.stdout.write(s)): Promise<number> {
+  let json = false;
+  let slow = false;
+  let probe = true;
+  let configPath = '/etc/halugraph/cloud.yaml';
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--json') json = true;
+    else if (a === '--slow') slow = true;
+    else if (a === '--no-probe') probe = false;
+    else if (a === '--config' && argv[i + 1] !== undefined) configPath = argv[++i];
+    else {
+      out(`halugraph-cloud doctor: unknown argument ${JSON.stringify(a)}\n${USAGE}\n`);
+      return 1;
+    }
+  }
+  const report = await doctor(deps, { configPath, slow, probe });
+  if (json) out(JSON.stringify(report, null, 2) + '\n');
+  else {
+    for (const f of report.findings) {
+      out(`${f.status.toUpperCase().padEnd(4)}  ${f.title}${f.detail ? ` — ${f.detail}` : ''}\n`);
+      if (f.fix && (f.status === 'fail' || f.status === 'warn')) out(`      fix: ${f.fix}\n`);
+    }
+    const n = (s: Status) => report.findings.filter((f) => f.status === s).length;
+    out(`\n${n('pass')} passed, ${n('warn')} warnings, ${n('fail')} failures, ${n('skip')} skipped\n`);
+  }
+  return report.exitCode;
+}

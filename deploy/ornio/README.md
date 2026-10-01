@@ -1,0 +1,364 @@
+# halugraph on ornio — operator runbook
+
+How halugraph's cloud mode (spec §13) is installed and run on **ornio** (`ornio.nilware.io`: Ubuntu 24.04 aarch64,
+Jetson kernel 6.8-tegra, Docker, Apache with other vhosts on 80/443), reached as `https://halugraph.com` through
+Cloudflare, previews on `https://<id>.halugraph-preview.com`.
+
+**Nothing is run on the host without its owner's approval of those exact commands.** Every block below that
+needs root (or changes anything) is marked **Needs the host owner's approval.** Send the owner the block, run it
+only after a yes, and paste the output back. The preflight is read-only. The owner also creates the GitHub App,
+the DNS records, the Origin CA certificates and the Authenticated Origin Pulls certificate (steps 2 and 8).
+
+| file | installed as | what |
+|---|---|---|
+| `cloud.yaml` | `/etc/halugraph/cloud.yaml` (root:halugraph 0640) | the configuration — exactly the block of spec §13.9; `app_id`, `app_slug` and `client_id` are filled in at install |
+| `acl.yaml` | `/etc/halugraph/acl.yaml` (root:halugraph 0640) | who may sign in — the example of spec §13.3; replace with the real users |
+| `apache/halugraph.conf` | `/etc/apache2/sites-available/halugraph.conf` | the vhost of `halugraph.com` — exactly the block of spec §13.9 |
+| `apache/halugraph-preview.conf` | `/etc/apache2/sites-available/halugraph-preview.conf` | the preview vhost: the same with `preview.halugraph-preview.com`, `*.halugraph-preview.com` and its own certificate |
+| `systemd/halugraph-gateway.socket` | `/etc/systemd/system/` | `/run/halugraph/gateway.sock` (halugraph:www-data 0660): Apache → gateway |
+| `systemd/halugraph-gateway.service` | `/etc/systemd/system/` | the gateway: user `halugraph` (not in the docker group), hardened, credentials `github-client-secret`, `session-key` |
+| `systemd/halugraph-wsd.service` | `/etc/systemd/system/` | wsd: root, no network listener, credential `github-app-key`, no mount-namespace options |
+| `systemd/halugraph-workspaces.service` | `/etc/systemd/system/` | at shutdown stops every workspace before wsd and Docker |
+| `systemd/halugraph-ws.slice` | `/etc/systemd/system/` | the cgroup of every workspace and job: `MemoryMax=22G`, `MemoryHigh=20G`, `CPUQuota=1000%`, `TasksMax=16384`, `IOWeight=50` |
+| `release.sh` | run from the copied build | installs a release: copy, image build, smoke container, switch, restart, health check; `--rollback` |
+
+`scripts/deploy-blocks.test.ts` (in the repository) checks that `cloud.yaml`, `acl.yaml` and the Apache vhost equal
+the spec's blocks, the units carry the spec's values, every root block here is marked, and `release.sh` works
+against stubs.
+
+Conventions: the build is copied to `~/halugraph-build` on the host (step 5); every other path is the spec's
+(§13.9 "Files on the host").
+
+---
+
+## 0. Preflight (read-only)
+
+Answers the questions of spec §13.12 before anything is installed. Record the answers in §13.12's table.
+
+As your own user (nothing needs root, nothing changes):
+
+```sh
+uname -a; cat /etc/os-release | head -4; nproc; free -g
+df -h / /var/lib /srv /opt
+findmnt -no SOURCE,FSTYPE,OPTIONS /
+id; getent group docker
+cat /etc/subuid /etc/subgid
+getent passwd | awk -F: '$3 >= 2000000 && $3 < 3000000 { print }'      # must print nothing (uid range, spec §13.4)
+getent passwd halugraph || echo 'no user halugraph yet'
+command -v node && node --version                                      # /usr/bin/node must be Node >= 22
+git --version; e2fsck -V 2>&1 | head -1; losetup --version; iptables --version
+apache2 -v; apache2ctl -M 2>/dev/null | grep -E 'ssl|proxy|headers'
+ls /etc/apache2/sites-enabled/
+cat /sys/fs/cgroup/cgroup.controllers                                  # needs memory pids cpu io
+systemctl is-active docker apache2
+systemctl --type=service --state=running --no-pager | grep -E 'docker|containerd|apache|nvidia'
+ip -4 -br addr; ip -4 route
+curl -fsS https://api.ipify.org; echo                                  # the public address: behind NAT when it is not on an interface
+ss -ltn | sort -u
+```
+
+As root, still read-only. **Needs the host owner's approval.**
+
+```sh
+sudo docker version --format 'server {{.Server.Version}} api {{.Server.APIVersion}}'
+sudo docker info --format 'CgroupVersion={{.CgroupVersion}} CgroupDriver={{.CgroupDriver}} MemoryLimit={{.MemoryLimit}} SwapLimit={{.SwapLimit}} PidsLimit={{.PidsLimit}} CPUCfsQuota={{.CPUCfsQuota}} DefaultRuntime={{.DefaultRuntime}} LiveRestore={{.LiveRestoreEnabled}}'
+sudo docker info --format '{{json .Runtimes}} {{json .SecurityOptions}}'
+sudo docker ps --format '{{.Names}}  {{.Image}}  {{.Status}}'
+sudo docker network ls
+sudo cat /etc/docker/daemon.json
+sudo runc --version
+sudo aa-status --enabled && echo 'AppArmor enabled'
+sudo iptables -S DOCKER-USER
+sudo ip6tables -S FORWARD
+sudo apache2ctl -S
+sudo losetup -l
+```
+
+Expected (spec §13.4): Engine ≥ 25 (API ≥ 1.44); runc ≥ 1.2.8, 1.3.3 or 1.4; `CgroupVersion=2`, `CgroupDriver=systemd`,
+MemoryLimit / SwapLimit / PidsLimit / CPUCfsQuota all `true` (otherwise limits are silently ignored — stop here);
+AppArmor enabled; `runc` in the runtimes (on Jetson the default is often `nvidia` — halugraph always names `runc`);
+nothing in `/etc/passwd` or `/etc/subuid` between 2000000 and 2999999; Apache 2.4.58 with ssl, proxy, proxy_http,
+headers available. Write down the other containers (a `live-restore` change affects them) and whether the host is
+behind NAT (then its public address goes into `firewall.extra_blocked`).
+
+---
+
+## 1. Packages and the `halugraph` system user
+
+**Needs the host owner's approval.** Node 22 from NodeSource (signed repository; Ubuntu's own `nodejs` is too
+old), the tools wsd runs, and the system user. `halugraph` is **not** added to the `docker` group.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl gnupg e2fsprogs util-linux iptables git
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
+echo 'deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main' | sudo tee /etc/apt/sources.list.d/nodesource.list
+sudo apt-get update
+sudo apt-get install -y nodejs
+sudo useradd --system --user-group --home-dir /var/lib/halugraph --no-create-home --shell /usr/sbin/nologin halugraph
+id halugraph
+```
+
+`id halugraph` must not list `docker`.
+
+---
+
+## 2. The GitHub App (the owner, on github.com)
+
+One App does login and push (spec §13.3). On <https://github.com/settings/apps/new>:
+
+| setting | value |
+|---|---|
+| GitHub App name | `halugraph` (its URL slug becomes `app_slug`) |
+| Homepage URL | `https://halugraph.com` |
+| Callback URL | `https://halugraph.com/_/auth/callback` — exactly one |
+| Expire user authorization tokens | **on** |
+| Request user authorization (OAuth) during installation | **off** |
+| Enable Device Flow | **off** |
+| Webhook → Active | **off** |
+| Repository permissions | **Contents: Read and write**, Metadata: Read-only; nothing else |
+| Organization / account permissions | none |
+| Where can this GitHub App be installed? | **Any account** |
+
+After "Create GitHub App": note the **App ID** (`app_id`), the **Client ID** (`client_id`, `Iv23…`) and the slug
+from the App's URL (`app_slug`). Then "Generate a new client secret" (copy it once — it is the
+`github-client-secret` credential) and "Generate a private key" (a `.pem` download — the `github-app-key`
+credential). Rotation later: create the new secret / key first, install it (step 4), restart the unit, then
+delete the old one on GitHub.
+
+---
+
+## 3. Folders
+
+**Needs the host owner's approval.** Owners and modes of spec §13.9.
+
+```sh
+sudo install -d -m 0755 -o root -g root /etc/halugraph
+sudo install -d -m 0700 -o root -g root /etc/halugraph/credentials /etc/halugraph/tls
+sudo install -d -m 0700 -o halugraph -g halugraph /var/lib/halugraph
+sudo install -d -m 0700 -o halugraph -g halugraph /var/lib/halugraph/gateway /var/lib/halugraph/users /var/lib/halugraph/ui
+sudo install -d -m 0700 -o root -g root /var/lib/halugraph-store /var/lib/halugraph-store/images /var/lib/halugraph-store/retired
+sudo install -d -m 0711 -o root -g root /srv/halugraph /srv/halugraph/mnt
+sudo install -d -m 0755 -o root -g root /opt/halugraph /opt/halugraph/releases
+```
+
+---
+
+## 4. Credentials
+
+**Needs the host owner's approval.** Secrets are systemd credentials (`LoadCredential=`), never in `cloud.yaml`,
+never in an environment variable, never logged. The client secret is pasted on stdin (type it, then Enter and
+Ctrl+D); the session key is 32 random bytes; the App key is the downloaded PEM, deleted afterwards.
+
+```sh
+sudo sh -c 'umask 077; cat > /etc/halugraph/credentials/github-client-secret'
+sudo sh -c 'umask 077; head -c 32 /dev/urandom > /etc/halugraph/credentials/session-key'
+sudo install -m 0400 -o root -g root ~/Downloads/halugraph.*.private-key.pem /etc/halugraph/credentials/github-app-key
+shred -u ~/Downloads/halugraph.*.private-key.pem
+sudo chmod 0400 /etc/halugraph/credentials/github-client-secret /etc/halugraph/credentials/session-key
+sudo ls -l /etc/halugraph/credentials
+```
+
+The session key also keys the audit chain (spec §13.10): replacing it starts a new chain (`audit verify` reports
+the break at the replacement).
+
+---
+
+## 5. The build
+
+On the development machine (no root): build and copy `bin dist deploy templates package.json` to the host.
+
+```sh
+npm ci && npm run build
+cat dist/build-info.json                      # the release name is <version>-<commit>
+rsync -a --delete bin dist deploy templates package.json ornio.nilware.io:halugraph-build/
+```
+
+The workspace image is built from `deploy/workspace/Dockerfile` on the host by `release.sh` (step 7) — natively
+for arm64, never pulled from a registry.
+
+---
+
+## 6. Configuration, units and the `halugraph-cloud` command
+
+**Needs the host owner's approval.** Install the configuration (then fill in `app_id`, `app_slug`, `client_id`
+from step 2 and the real users), the units (enabled, not started yet), and a `halugraph-cloud` command for the
+operator.
+
+```sh
+sudo install -m 0640 -o root -g halugraph ~/halugraph-build/deploy/ornio/cloud.yaml /etc/halugraph/cloud.yaml
+sudo install -m 0640 -o root -g halugraph ~/halugraph-build/deploy/ornio/acl.yaml /etc/halugraph/acl.yaml
+sudoedit /etc/halugraph/cloud.yaml
+sudoedit /etc/halugraph/acl.yaml
+sudo install -m 0644 -o root -g root ~/halugraph-build/deploy/ornio/systemd/halugraph-ws.slice ~/halugraph-build/deploy/ornio/systemd/halugraph-gateway.socket ~/halugraph-build/deploy/ornio/systemd/halugraph-gateway.service ~/halugraph-build/deploy/ornio/systemd/halugraph-wsd.service ~/halugraph-build/deploy/ornio/systemd/halugraph-workspaces.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable halugraph-gateway.socket halugraph-gateway.service halugraph-wsd.service halugraph-workspaces.service
+sudo ln -sfn /opt/halugraph/current/bin/halugraph-cloud.js /usr/local/bin/halugraph-cloud
+```
+
+The admin's numeric GitHub id for `acl.yaml` (no login needed): `curl -fsS https://api.github.com/users/<login>`
+(the `"id"` field). When the host is behind NAT, put its public address into `firewall.extra_blocked` in
+`cloud.yaml`.
+
+**Docker `live-restore`** (recommended: a dockerd upgrade then does not stop every workspace; spec §13.4). It
+changes how dockerd treats **every** container on the host, so check the other containers from the preflight
+first. **Needs the host owner's approval.** Add `"live-restore": true` to the existing JSON object (create
+`{ "live-restore": true }` when the file does not exist), validate, and reload (no restart; containers keep
+running):
+
+```sh
+sudoedit /etc/docker/daemon.json
+sudo dockerd --validate --config-file /etc/docker/daemon.json
+sudo systemctl reload docker
+sudo docker info --format 'LiveRestore={{.LiveRestoreEnabled}}'
+```
+
+---
+
+## 7. The first release (and every later one)
+
+**Needs the host owner's approval.** `release.sh` checks the build, copies it to
+`/opt/halugraph/releases/<version>-<sha7>/`, builds `halugraph-workspace:<version>` natively (the first time
+5–10 minutes), runs a smoke container, switches `/opt/halugraph/current`, (re)starts wsd and the gateway and
+checks `/_/health`. Nothing is deleted.
+
+```sh
+sudo sh ~/halugraph-build/deploy/ornio/release.sh ~/halugraph-build
+sudo systemctl start halugraph-workspaces.service
+```
+
+Later releases are the same first line. Running workspaces keep their image until their next start (the UI offers
+"Restart workspace"); `halugraph-cloud workspaces stop --outdated --grace 10m` moves them after a banner.
+
+**Rollback** (the previous release and its image are still there). **Needs the host owner's approval.**
+
+```sh
+ls /opt/halugraph/releases
+sudo sh /opt/halugraph/current/deploy/ornio/release.sh --rollback <version>-<sha7>
+```
+
+---
+
+## 8. Cloudflare, DNS and certificates (the owner, in the Cloudflare dashboard)
+
+Both zones (`halugraph.com` and `halugraph-preview.com`, spec §13.7, §13.9):
+
+* **DNS** (proxied, orange cloud): `halugraph.com` A (and AAAA if the host has IPv6) → ornio's public address;
+  `www` CNAME → `halugraph.com`; in the preview zone a wildcard `*` A → the same address (Universal SSL covers one
+  level, which is all previews use).
+* **SSL/TLS**: encryption mode **Full (strict)**; Edge Certificates → Minimum TLS **1.2**, **Always Use HTTPS** on.
+* **Origin CA certificates** (SSL/TLS → Origin Server → Create certificate): one for `halugraph.com,
+  www.halugraph.com`, one for `halugraph-preview.com, *.halugraph-preview.com`; save each PEM and key for step 9.
+* **Authenticated Origin Pulls with an uploaded certificate** (zone level, both zones) — never Cloudflare's shared
+  certificate, which any Cloudflare customer can present. On a trusted machine (not the host), make the origin-pull
+  CA and a client certificate:
+
+  ```sh
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj '/CN=halugraph origin-pull CA' -keyout aop-ca.key -out aop-ca.pem
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj '/CN=cloudflare origin pull for halugraph' -keyout aop-client.key -out aop-client.csr
+  openssl x509 -req -in aop-client.csr -CA aop-ca.pem -CAkey aop-ca.key -CAcreateserial -days 825 -out aop-client.pem
+  ```
+
+  Upload `aop-client.pem` + `aop-client.key` to each zone (`POST /zones/<zone id>/origin_tls_client_auth` with
+  `{"certificate": …, "private_key": …}`) and enable it (`PUT /zones/<zone id>/origin_tls_client_auth/settings`
+  `{"enabled": true}`), then turn on SSL/TLS → Origin Server → Authenticated Origin Pulls. Only `aop-ca.pem` goes to
+  the host; keep `aop-ca.key` offline. Apache's `SSLVerifyClient require` + `SSLVerifyDepth 1` then refuse every
+  TLS connection that is not Cloudflare's, so `CF-Connecting-IP` can be trusted.
+* **Network**: WebSockets **on**.
+* **Off** (they rewrite HTML or break the CSP):
+  Rocket Loader, Email Obfuscation, Server-Side Excludes, Early Hints, Speed Brain, Always Online, Bot Fight Mode.
+* **Cache Rules**: one rule "bypass cache" in `halugraph.com` for
+  `not (http.host eq "halugraph.com" and (starts_with(http.request.uri.path, "/_/ui/") or starts_with(http.request.uri.path, "/_/dash/")))`,
+  and one in the preview zone for everything (`true`). The gateway marks only `/_/ui/…` and `/_/dash/…` cacheable.
+* Limits that shape halugraph: the free plan's 100 MB request body (`max_attachment_mb` ≤ 95) and 100 s response
+  time (the gateway answers within 95 s).
+
+---
+
+## 9. Apache
+
+**Needs the host owner's approval.** The two vhosts (spec §13.9), with the Origin CA certificates and the
+origin-pull CA from step 8 in `/etc/halugraph/tls/` (`origin-halugraph.com.pem` / `.key`,
+`origin-halugraph-preview.com.pem` / `.key`, `aop-ca.pem`; keys root 0600). `configtest` must pass before the
+reload; the other vhosts are not touched.
+
+```sh
+sudo install -m 0644 -o root -g root /path/to/origin-halugraph.com.pem /path/to/origin-halugraph-preview.com.pem /path/to/aop-ca.pem /etc/halugraph/tls/
+sudo install -m 0600 -o root -g root /path/to/origin-halugraph.com.key /path/to/origin-halugraph-preview.com.key /etc/halugraph/tls/
+sudo a2enmod ssl proxy proxy_http headers
+sudo install -m 0644 -o root -g root ~/halugraph-build/deploy/ornio/apache/halugraph.conf ~/halugraph-build/deploy/ornio/apache/halugraph-preview.conf /etc/apache2/sites-available/
+sudo a2ensite halugraph halugraph-preview
+sudo apache2ctl configtest
+sudo systemctl reload apache2
+```
+
+`ProxyPass … upgrade=websocket` needs no `proxy_wstunnel` on 2.4.58. `www-data` reaches the gateway through
+`/run/halugraph/gateway.sock` (group www-data, 0660); other vhosts' code can too, which is acceptable because the
+gateway takes identity from the session cookie alone.
+
+---
+
+## 10. Verify
+
+Read-only checks first (your own user):
+
+```sh
+systemctl status halugraph-gateway.socket halugraph-gateway.service halugraph-wsd.service halugraph-workspaces.service --no-pager
+journalctl -u halugraph-gateway -u halugraph-wsd -n 50 --no-pager
+curl -fsS https://halugraph.com/_/health; echo
+curl -sI https://halugraph.com/_/health | grep -iE '^(HTTP|cf-ray|cache-control)'
+curl -sI https://halugraph.com/_/api/me | grep -iE '^(HTTP|cf-cache-status)'               # 401, never HIT
+curl -sI https://abcdefghijklmnop.halugraph-preview.com/preview/ | grep -iE '^(HTTP|cf-ray)'  # the gateway's 404 page
+curl -sv --connect-timeout 5 --resolve halugraph.com:443:<the host's public address> https://halugraph.com/_/health 2>&1 | grep -iE 'alert|certificate required|HTTP/'   # direct to the origin: the handshake fails
+```
+
+Then, as root. **Needs the host owner's approval.**
+
+```sh
+sudo halugraph-cloud acl check
+sudo halugraph-cloud doctor
+sudo halugraph-cloud doctor --slow
+sudo iptables -S HLG-IN; sudo iptables -S HLG-FWD
+sudo docker ps --filter label=org.halugraph.workspace --format '{{.Names}} {{.Status}} {{.Image}}'
+```
+
+`doctor` exits 0 (all pass) or 2 (warnings only); every finding names its fix. Its probe workspace must fail to
+reach the host's addresses, the LAN gateway, another probe and port 25, must reach `https://api.github.com`, and
+must show no `/dev/nv*`, `CapEff: 0`, `NoNewPrivs: 1`, `Seccomp: 2`, its own uid and a read-only `/usr`.
+
+**Manual checklist** (spec §13.11), in a browser:
+
+- [ ] Sign in with GitHub as the admin; the dashboard shows "halugraph.com keeps no backups — Push is your backup".
+- [ ] `/_/admin/` shows the host, the ACL as loaded (valid, its SHA-256) and the audit log.
+- [ ] A user who is not in the ACL is refused; an edit of `acl.yaml` takes effect at the next sign-in, without a
+      restart; removing a signed-in user ends their session and stops their workspace within 15 s.
+- [ ] Create a project, open it, edit and save; open a terminal tab.
+- [ ] Claude Code signs in inside the workspace (its sign-in URL, the code pasted back) and Codex with
+      `codex login --device-auth`.
+- [ ] A compile runs; its preview opens on `https://<id>.halugraph-preview.com/preview/…` and on a phone; rotating the
+      preview link makes the old one 404.
+- [ ] Connect a real **private** repository (create, install the app on it only, pick it); Push; the commit is on
+      GitHub; Pull and merge after an edit on GitHub; "New project from GitHub" imports it.
+- [ ] Leave the project idle for `idle.stop_after_min`: the workspace stops; opening the project starts it again.
+- [ ] `sudo systemctl restart halugraph-gateway halugraph-wsd` keeps workspaces and terminals running.
+
+---
+
+## Operating
+
+| task | command (root ones need the host owner's approval) |
+|---|---|
+| who is running | `sudo halugraph-cloud workspaces list` |
+| stop one user's workspace | `sudo halugraph-cloud workspaces stop <login>` |
+| revoke a user now | edit `acl.yaml`, or `sudo halugraph-cloud users revoke <login>` |
+| a renamed and reclaimed login | `sudo halugraph-cloud users rebind <login>` |
+| retire a user (image to `retired/`) | `sudo halugraph-cloud users retire <login>` |
+| grow a quota | raise `quota_gb` in `acl.yaml` (within `limits_max`); applies at the next workspace start |
+| shrink an image | `sudo halugraph-cloud volume shrink <login> <gb>` (workspace stopped, data fits with 10 % to spare) |
+| check an image | `sudo halugraph-cloud volume check <login>` |
+| audit chain | `sudo halugraph-cloud audit verify` |
+| logs | `journalctl -u halugraph-gateway -u halugraph-wsd` (the audit log also in `/var/lib/halugraph/gateway/audit/`) |
+| stop halugraph entirely | `sudo systemctl stop halugraph-gateway.socket halugraph-gateway.service` then `sudo systemctl stop halugraph-workspaces.service halugraph-wsd.service` |
+
+**Backups are not part of M7.** Push is every user's backup; the dashboard says so.

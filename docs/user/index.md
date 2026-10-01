@@ -37,7 +37,8 @@ right on your nodes.
 | browse the built-in nodes or make your own | [The node library](node-library.md) · [Node reference](docs:node-reference) |
 | reuse a patch inside another one | [Subgraphs](subgraphs.md) |
 | read or edit the files by hand | [File formats](file-formats.md) |
-| go back to an earlier version | [Git and history](git-and-history.md) |
+| go back to an earlier version, or push your project to GitHub | [Git and history](git-and-history.md) |
+| use halugraph in the browser on halugraph.com | [halugraph.com](cloud.md) |
 | fix something that does not work | [Troubleshooting](troubleshooting.md) · [FAQ](faq.md) |
 
 > **New here?** Choose **Help → Tutorial** in the menu bar. It walks you through your first patch —

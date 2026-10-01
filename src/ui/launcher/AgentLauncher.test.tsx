@@ -453,3 +453,31 @@ describe('AgentTerminalButton', () => {
     expect(container).toBeEmptyDOMElement();
   });
 });
+
+describe('AgentLauncher — a ready CLI that needs a sign-in (M7, spec §11.7 hosted mode)', () => {
+  const HINT = 'Sign in to Codex first: run `codex login --device-auth` in a terminal tab (enable device code login in ChatGPT’s settings).';
+
+  it('shows the server hint above the Start button, with a way to a terminal tab', async () => {
+    serve([cli('claude'), cli('codex', { hint: HINT })]);
+    setServer();
+    const user = userEvent.setup();
+    renderLauncher('light');
+    await user.click(await screen.findByRole('radio', { name: /Codex/ }));
+    const note = await screen.findByTestId('launcher-sign-in');
+    expect(note).toHaveTextContent('Sign in to Codex first: run codex login --device-auth in a terminal tab');
+    expect(within(note).getByText('codex login --device-auth').tagName).toBe('CODE');
+    expect(screen.getByRole('button', { name: 'Start Codex' })).toBeEnabled();
+    const { seen, off } = captureOpenTerminal();
+    await user.click(within(note).getByRole('button', { name: 'Open a terminal' }));
+    expect(seen).toEqual([{}]);
+    off();
+  });
+
+  it('no hint, no note (local mode)', async () => {
+    serve([cli('claude'), cli('codex')]);
+    setServer();
+    renderLauncher();
+    await screen.findByRole('button', { name: /Start Claude Code/ });
+    expect(screen.queryByTestId('launcher-sign-in')).toBeNull();
+  });
+});

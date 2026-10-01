@@ -1,0 +1,374 @@
+/**
+ * Pure rules of local push / pull (spec §13.8 "Local mode"): accepted and refused remote URLs, credential
+ * stripping, the remote choice, `git push --porcelain` / `status --porcelain -z` / `rev-list --count` parsing,
+ * failure classification, the environment git runs with — plus the runner (`runGit`): its timeout kills the
+ * whole process tree.
+ */
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { makeRng } from '../shared/testHelpers';
+import {
+  checkRemoteUrl,
+  chooseRemote,
+  classifyGitFailure,
+  countStatusEntries,
+  isValidRemoteName,
+  lastProgressLine,
+  parseAheadBehind,
+  parsePushPorcelain,
+  redactCredentials,
+  remoteGitEnv,
+  runGit,
+  stripCredentials,
+} from './gitRemote';
+import { pidAlive } from './terminal/killTree';
+import { removeTree } from './testSpawn';
+
+const tmpDirs: string[] = [];
+afterAll(async () => {
+  await Promise.all(tmpDirs.map((d) => removeTree(d)));
+});
+async function tmp(prefix: string): Promise<string> {
+  const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+describe('checkRemoteUrl — accepted forms', () => {
+  it.each([
+    ['https://github.com/ada/synth.git', 'https'],
+    ['HTTPS://github.com/ada/synth.git', 'https'],
+    ['https://user:token@example.com/x.git', 'https'],
+    ['https://[::1]:8443/x.git', 'https'],
+    ['https://例え.jp/リポ.git', 'https'],
+    ['http://intranet.local/x.git', 'http'],
+    ['ssh://git@github.com/ada/synth.git', 'ssh'],
+    ['ssh://git@github.com:2222/ada/synth.git', 'ssh'],
+    ['git@github.com:ada/synth.git', 'scp'],
+    ['ada.lovelace@[::1]:repos/x.git', 'scp'],
+    ['file:///srv/git/x.git', 'file'],
+    ['file:///tmp/a folder with spaces/✨.git', 'file'],
+  ] as const)('%s → %s', (url, kind) => {
+    const r = checkRemoteUrl(url, 'linux');
+    expect(r).toMatchObject({ ok: true, kind });
+  });
+
+  it('http gets a warning, https none', () => {
+    expect(checkRemoteUrl('http://x.example/r.git', 'linux')).toMatchObject({ ok: true, warning: expect.stringMatching(/unencrypted/) });
+    expect(checkRemoteUrl('https://x.example/r.git', 'linux')).not.toHaveProperty('warning');
+  });
+
+  it('absolute paths by platform', () => {
+    expect(checkRemoteUrl('/srv/git/x.git', 'linux')).toMatchObject({ ok: true, kind: 'path' });
+    expect(checkRemoteUrl('/tmp/my folder ✨/x.git', 'darwin')).toMatchObject({ ok: true, kind: 'path' });
+    expect(checkRemoteUrl('C:\\Users\\Ada\\My Repos\\x.git', 'win32')).toMatchObject({ ok: true, kind: 'path' });
+    expect(checkRemoteUrl('c:/repos/x.git', 'win32')).toMatchObject({ ok: true, kind: 'path' });
+    expect(checkRemoteUrl('\\\\server\\share\\x.git', 'win32')).toMatchObject({ ok: true, kind: 'path' });
+    // a drive path on POSIX would be read by git as the scp host "C"
+    expect(checkRemoteUrl('C:\\repos\\x.git', 'linux')).toMatchObject({ ok: false });
+    expect(checkRemoteUrl('c:/repos/x.git', 'linux')).toMatchObject({ ok: false });
+  });
+
+  it('surrounding whitespace (a pasted line) is trimmed', () => {
+    expect(checkRemoteUrl('  https://github.com/ada/x.git\n', 'linux')).toMatchObject({ ok: true, url: 'https://github.com/ada/x.git' });
+  });
+});
+
+describe('checkRemoteUrl — refused forms', () => {
+  it.each([
+    ['', /required/],
+    ['   ', /required/],
+    ['ext::sh -c touch% /tmp/pwned', /remote helper|transport/i],
+    ['fd::17', /remote helper|transport/i],
+    ['EXT::sh', /remote helper|transport/i],
+    ['testgit::/x', /remote helper|transport/i],
+    ['-uhelp', /must not start with "-"/],
+    ['--upload-pack=touch /tmp/x', /must not start with "-"/],
+    ['-x@host:path', /must not start with "-"/],
+    ['https://github.com/a\u0000b', /control/],
+    ['https://github.com/a\nb', /control/],
+    ['https://github.com/a\u007fb', /control/],
+    ['git://github.com/ada/x.git', /https/],
+    ['ftp://example.com/x.git', /https/],
+    ['relative/path.git', /https/],
+    ['../up.git', /https/],
+    ['github.com:ada/x.git', /https/],
+    ['git@-oProxyCommand=touch:x', /host/],
+    ['ssh://-oProxyCommand=touch%20x/y', /host/],
+    ['ssh://-oProxyCommand=x@host/y', /user/],
+    ['https://', /host/],
+    ['ssh://', /host/],
+    ['file://', /path/],
+    ['git@host:', /path/],
+  ] as const)('%j', (url, why) => {
+    const r = checkRemoteUrl(url, 'linux');
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.problem).toMatch(why);
+  });
+
+  it('a refused URL is never repeated in the message (it may carry a password)', () => {
+    for (const url of ['ada:s3cret@host', 'ftp://ada:s3cret@host/x', 'relative/ada:s3cret']) {
+      const r = checkRemoteUrl(url, 'linux');
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.problem, url).not.toContain('s3cret');
+    }
+  });
+
+  it('non-strings are refused', () => {
+    expect(checkRemoteUrl(42 as unknown as string, 'linux').ok).toBe(false);
+    expect(checkRemoteUrl(undefined as unknown as string, 'linux').ok).toBe(false);
+  });
+
+  it('seeded fuzz: a refused URL never starts with "-" or holds "::" before a slash, and nothing throws', () => {
+    const rng = makeRng(0x7e57);
+    const alphabet = ['-', ':', '/', '\\', '@', 'a', 'Z', '0', '.', ' ', '%', '\u0000', '\n', '✨', 'ext', 'fd', 'https', 'ssh', 'file', '[', ']'];
+    for (let i = 0; i < 3000; i++) {
+      let s = '';
+      const n = rng.int(12);
+      for (let j = 0; j < n; j++) s += rng.pick(alphabet);
+      let r: ReturnType<typeof checkRemoteUrl>;
+      try {
+        r = checkRemoteUrl(s, rng.chance(0.5) ? 'linux' : 'win32');
+      } catch (err) {
+        throw new Error(`seed 0x7e57, case ${i} ${JSON.stringify(s)} threw: ${(err as Error).message}`);
+      }
+      if (r.ok) {
+        expect(r.url.startsWith('-'), `seed 0x7e57 case ${i}: ${JSON.stringify(s)}`).toBe(false);
+        expect(/^[A-Za-z][A-Za-z0-9+.-]*::/.test(r.url), `seed 0x7e57 case ${i}: ${JSON.stringify(s)}`).toBe(false);
+        expect(/[\u0000-\u001f\u007f]/.test(r.url), `seed 0x7e57 case ${i}: ${JSON.stringify(s)}`).toBe(false);
+      }
+    }
+  });
+});
+
+describe('stripCredentials / redactCredentials', () => {
+  it.each([
+    ['https://user:secret@github.com/a/b.git', 'https://github.com/a/b.git'],
+    ['https://ghp_TOKEN@github.com/a/b.git', 'https://github.com/a/b.git'],
+    ['http://a%40b:p%3Ass@host:8080/x', 'http://host:8080/x'],
+    ['https://u:p@w@host/x', 'https://host/x'],
+    ['ssh://git:pw@host/x.git', 'ssh://git@host/x.git'],
+    ['ssh://git@host/x.git', 'ssh://git@host/x.git'],
+    ['git@github.com:a/b.git', 'git@github.com:a/b.git'],
+    ['/srv/git/x.git', '/srv/git/x.git'],
+    ['file:///srv/x.git', 'file:///srv/x.git'],
+    ['https://github.com/a/b.git', 'https://github.com/a/b.git'],
+    ['https://host/path@with/at', 'https://host/path@with/at'],
+  ])('%s → %s', (input, out) => {
+    expect(stripCredentials(input)).toBe(out);
+  });
+
+  it('redacts credentials anywhere in a message', () => {
+    const text = "fatal: unable to access 'https://ada:s3cr3t@example.com/x.git/': The requested URL returned error: 403\nalso http://tok@h/y";
+    const red = redactCredentials(text);
+    expect(red).not.toMatch(/s3cr3t|tok@/);
+    expect(red).toContain('https://example.com/x.git/');
+    expect(red).toContain('http://h/y');
+  });
+});
+
+describe('chooseRemote / isValidRemoteName', () => {
+  it('upstream remote, else origin, else none', () => {
+    expect(chooseRemote('upstream', ['origin', 'upstream'])).toBe('upstream');
+    expect(chooseRemote(null, ['backup', 'origin'])).toBe('origin');
+    expect(chooseRemote(null, ['backup'])).toBe(null);
+    expect(chooseRemote(null, [])).toBe(null);
+    // a branch tracking a local branch ("." remote) is not a remote
+    expect(chooseRemote('.', ['origin'])).toBe('origin');
+    // a configured upstream remote that no longer exists
+    expect(chooseRemote('gone', ['origin'])).toBe('origin');
+  });
+
+  it('remote names', () => {
+    for (const ok of ['origin', 'my-fork', 'team/ada', 'ü-remote']) expect(isValidRemoteName(ok), ok).toBe(true);
+    for (const bad of ['', '-x', '--force', 'a b', 'a:b', 'a..b', '.hidden', 'x.lock', 'a\u0000', '+x']) expect(isValidRemoteName(bad), bad).toBe(false);
+  });
+});
+
+describe('parsePushPorcelain', () => {
+  it('fast-forward, new branch, up to date, rejected, remote rejected', () => {
+    const out = [
+      'To /tmp/remote.git',
+      ' \tHEAD:refs/heads/main\t1234567..89abcde',
+      '*\tHEAD:refs/heads/new\t[new branch]',
+      '=\tHEAD:refs/heads/same\t[up to date]',
+      '!\tHEAD:refs/heads/behind\t[rejected] (non-fast-forward)',
+      '!\tHEAD:refs/heads/hook\t[remote rejected] (pre-receive hook declined)',
+      'Done',
+      '',
+    ].join('\n');
+    expect(parsePushPorcelain(out)).toEqual([
+      { flag: ' ', from: 'HEAD', to: 'refs/heads/main', summary: '1234567..89abcde', old: '1234567', new: '89abcde' },
+      { flag: '*', from: 'HEAD', to: 'refs/heads/new', summary: '[new branch]' },
+      { flag: '=', from: 'HEAD', to: 'refs/heads/same', summary: '[up to date]' },
+      { flag: '!', from: 'HEAD', to: 'refs/heads/behind', summary: '[rejected]', reason: 'non-fast-forward' },
+      { flag: '!', from: 'HEAD', to: 'refs/heads/hook', summary: '[remote rejected]', reason: 'pre-receive hook declined' },
+    ]);
+  });
+
+  it('CRLF, garbage and empty input', () => {
+    expect(parsePushPorcelain('')).toEqual([]);
+    expect(parsePushPorcelain('garbage\nTo x\r\n \tHEAD:refs/heads/ü\t0000000..1111111\r\nDone\r\n')).toEqual([
+      { flag: ' ', from: 'HEAD', to: 'refs/heads/ü', summary: '0000000..1111111', old: '0000000', new: '1111111' },
+    ]);
+    expect(parsePushPorcelain('?\tHEAD:x\ty\n')).toEqual([]);
+  });
+});
+
+describe('parseAheadBehind / countStatusEntries', () => {
+  it('rev-list --left-right --count', () => {
+    expect(parseAheadBehind('2\t5\n')).toEqual({ ahead: 2, behind: 5 });
+    expect(parseAheadBehind('0\t0')).toEqual({ ahead: 0, behind: 0 });
+    expect(parseAheadBehind('')).toBeNull();
+    expect(parseAheadBehind('x\ty')).toBeNull();
+    expect(parseAheadBehind('1 2')).toEqual({ ahead: 1, behind: 2 });
+  });
+
+  it('status --porcelain -z: renames and copies carry a second path', () => {
+    expect(countStatusEntries('')).toBe(0);
+    expect(countStatusEntries(' M graphs/main.yml\0?? assets/x.png\0')).toBe(2);
+    expect(countStatusEntries('R  new name.yml\0old name.yml\0 M ✨.yml\0')).toBe(2);
+    expect(countStatusEntries('C  copy.yml\0orig.yml\0')).toBe(1);
+    expect(countStatusEntries(' R b\0a\0')).toBe(1);
+    expect(countStatusEntries('A  a\0')).toBe(1);
+  });
+});
+
+describe('classifyGitFailure', () => {
+  it.each([
+    ['fatal: Authentication failed for \'https://github.com/a/b.git/\'', 'auth-failed'],
+    ['fatal: could not read Username for \'https://github.com\': terminal prompts disabled', 'auth-failed'],
+    ['git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.', 'auth-failed'],
+    ['remote: Permission to a/b.git denied to ada.\nfatal: unable to access', 'auth-failed'],
+    ['fatal: unable to access \'https://x/\': The requested URL returned error: 403', 'auth-failed'],
+    ['Host key verification failed.\nfatal: Could not read from remote repository.', 'auth-failed'],
+    ['error: unable to write file: No space left on device', 'full'],
+    ['fatal: write error: Disk quota exceeded', 'full'],
+    ['ERROR: Repository not found.', 'failed'],
+    ["fatal: unable to access 'https://nope.invalid/': Could not resolve host: nope.invalid", 'failed'],
+    ['something else', 'failed'],
+    ['', 'failed'],
+  ] as const)('%j → %s', (stderr, code) => {
+    const r = classifyGitFailure(stderr);
+    expect(r.code).toBe(code);
+    expect(r.hint.length).toBeGreaterThan(10);
+  });
+
+  it('auth hints name the credential manager and SSH keys; the remote is named', () => {
+    const r = classifyGitFailure('fatal: Authentication failed', 'origin');
+    expect(r.hint).toMatch(/credential/i);
+    expect(r.hint).toMatch(/SSH/);
+    expect(r.hint).toContain('origin');
+  });
+});
+
+describe('remoteGitEnv', () => {
+  const base = { PATH: '/usr/bin', HOME: '/home/ada', GIT_DIR: '/elsewhere/.git', GIT_WORK_TREE: '/x', GIT_INDEX_FILE: '/y' };
+
+  it('never prompts; BatchMode ssh unless the user chose an ssh command', () => {
+    const env = remoteGitEnv(base, { sshCommandConfigured: false });
+    expect(env).toMatchObject({ GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes', PATH: '/usr/bin' });
+    expect(env.GIT_DIR).toBeUndefined();
+    expect(env.GIT_WORK_TREE).toBeUndefined();
+    expect(env.GIT_INDEX_FILE).toBeUndefined();
+    expect(base.GIT_DIR).toBe('/elsewhere/.git'); // not mutated
+  });
+
+  it('core.sshCommand, GIT_SSH_COMMAND or GIT_SSH win', () => {
+    expect(remoteGitEnv(base, { sshCommandConfigured: true }).GIT_SSH_COMMAND).toBeUndefined();
+    expect(remoteGitEnv({ ...base, GIT_SSH_COMMAND: 'ssh -i k' }, { sshCommandConfigured: false }).GIT_SSH_COMMAND).toBe('ssh -i k');
+    expect(remoteGitEnv({ ...base, GIT_SSH: '/usr/bin/plink' }, { sshCommandConfigured: false }).GIT_SSH_COMMAND).toBeUndefined();
+  });
+
+  it('Windows: variable names are case-insensitive', () => {
+    const env = remoteGitEnv({ Path: 'C:\\x', Git_Ssh: 'C:\\plink.exe', gcm_interactive: 'always', git_terminal_prompt: '1' }, { sshCommandConfigured: false, platform: 'win32' });
+    expect(env.GIT_SSH_COMMAND).toBeUndefined();
+    expect(Object.entries(env).filter(([k]) => k.toLowerCase() === 'gcm_interactive')).toEqual([['GCM_INTERACTIVE', 'never']]);
+    expect(Object.entries(env).filter(([k]) => k.toLowerCase() === 'git_terminal_prompt')).toEqual([['GIT_TERMINAL_PROMPT', '0']]);
+  });
+});
+
+describe('lastProgressLine', () => {
+  it('the last non-empty \\r / \\n segment, control characters and credentials removed, bounded', () => {
+    expect(lastProgressLine('Counting objects: 1\rCounting objects: 100% (3/3), done.\nWriting objects:  50% (1/2)\r')).toBe('Writing objects:  50% (1/2)');
+    expect(lastProgressLine('')).toBeNull();
+    expect(lastProgressLine('\r\n\r')).toBeNull();
+    expect(lastProgressLine('To https://ada:pw@h/x\n')).toBe('To https://h/x');
+    expect(lastProgressLine('\u001b[31mred\u001b[0m\n')).toBe('red');
+    expect(lastProgressLine('x'.repeat(1000))!.length).toBeLessThanOrEqual(200);
+  });
+});
+
+describe('runGit', () => {
+  it('runs git with arguments verbatim (unicode, spaces) and returns stdout / stderr', async () => {
+    const dir = await tmp('hlg rungit ✨ ');
+    const r = await runGit(['init', '--quiet', path.join(dir, 'a repo ü')], { cwd: dir, env: process.env });
+    expect(r.code).toBe(0);
+    expect(fs.existsSync(path.join(dir, 'a repo ü', '.git'))).toBe(true);
+    const bad = await runGit(['definitely-not-a-command'], { cwd: dir, env: process.env });
+    expect(bad.code).not.toBe(0);
+    expect(bad.stderr).toMatch(/not a git command/);
+    expect(bad.timedOut).toBe(false);
+  });
+
+  it('a missing binary is an error, never a throw', async () => {
+    const r = await runGit(['--version'], { cwd: os.tmpdir(), env: process.env, binary: path.join(os.tmpdir(), 'no such git ✨') });
+    expect(r.code).toBeNull();
+    expect(r.error).toBeTruthy();
+  });
+
+  it('progress lines arrive while it runs', async () => {
+    const lines: string[] = [];
+    const dir = await tmp('hlg-rungit-progress-');
+    await runGit(['definitely-not-a-command'], { cwd: dir, env: process.env, onProgress: (l) => lines.push(l) });
+    expect(lines.join('\n')).toMatch(/not a git command/);
+  });
+
+  // the tree: git → the ssh command (a node script) → a sleeping grandchild; all must die at the timeout
+  it('a timeout kills the whole process tree (git, the ssh command and its child)', async () => {
+    const dir = await tmp('hlg rungit hang ✨ ');
+    const pidFile = path.join(dir, 'pids.txt');
+    const script = path.join(dir, 'fake ssh.mjs');
+    await fsp.writeFile(
+      script,
+      `import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+fs.writeFileSync(${JSON.stringify(pidFile)}, process.pid + ' ' + child.pid);
+setInterval(() => {}, 1000);
+`,
+    );
+    const repo = path.join(dir, 'repo');
+    expect(spawnSync('git', ['init', '--quiet', repo]).status).toBe(0);
+    const sshCommand = `'${process.execPath.replace(/\\/g, '/')}' '${script.replace(/\\/g, '/')}'`;
+    const started = Date.now();
+    const r = await runGit(['ls-remote', 'ssh://example.invalid/x.git'], { cwd: repo, env: { ...process.env, GIT_SSH_COMMAND: sshCommand }, timeoutMs: 2500 });
+    expect(r.timedOut).toBe(true);
+    expect(Date.now() - started).toBeLessThan(15_000);
+    const pids = (await fsp.readFile(pidFile, 'utf8')).trim().split(' ').map(Number);
+    expect(pids).toHaveLength(2);
+    const deadline = Date.now() + 5000;
+    while (pids.some(pidAlive) && Date.now() < deadline) await new Promise((res) => setTimeout(res, 50));
+    expect(pids.filter(pidAlive)).toEqual([]);
+  }, 30_000);
+
+  it('kill() ends a running git at once (shutdown)', async () => {
+    const dir = await tmp('hlg-rungit-kill-');
+    const script = path.join(dir, 'hang.mjs');
+    await fsp.writeFile(script, 'setInterval(() => {}, 1000);\n');
+    const repo = path.join(dir, 'repo');
+    expect(spawnSync('git', ['init', '--quiet', repo]).status).toBe(0);
+    const run = runGit(['ls-remote', 'ssh://example.invalid/x.git'], {
+      cwd: repo,
+      env: { ...process.env, GIT_SSH_COMMAND: `'${process.execPath.replace(/\\/g, '/')}' '${script.replace(/\\/g, '/')}'` },
+      timeoutMs: 60_000,
+    });
+    await new Promise((res) => setTimeout(res, 500));
+    run.kill();
+    const r = await run;
+    expect(r.killed).toBe(true);
+  }, 30_000);
+});

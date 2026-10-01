@@ -22,6 +22,8 @@
  *
  * `isPassiveType` says which types the server may serve without `Content-Security-Policy: sandbox`:
  * raster images, audio, video and fonts. Everything else (SVG, HTML, XML, PDF, text, unknown) gets it.
+ * *(M7)* A declared scripting type (`isScriptingType`: JavaScript, ECMAScript, JScript, WebAssembly) is never
+ * taken over — the file becomes `application/octet-stream`, also in local mode (spec §12).
  */
 
 /** How many bytes of the file's start the sniffer wants. */
@@ -774,13 +776,26 @@ export function isUtf8Text(b: Uint8Array, truncated: boolean): boolean {
 
 const TOKEN = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/;
 
-/** A declared Content-Type as a bare lower-case `type/subtype`, or null (missing, malformed, wildcard, octet-stream). */
+const SCRIPTING = /^(?:[a-z0-9!#$&^_.+-]+\/(?:x-)?(?:javascript|ecmascript)|text\/jscript|application\/wasm)$/;
+
+/**
+ * *(M7, spec §12)* A type a browser would run as script or WebAssembly (`*\/javascript`, `*\/ecmascript`, their
+ * `x-` forms, `text/jscript`, `application/wasm`): never stored from a declared type, never served as such.
+ */
+export function isScriptingType(mime: string): boolean {
+  return SCRIPTING.test(mime.split(';')[0].trim().toLowerCase());
+}
+
+/**
+ * A declared Content-Type as a bare lower-case `type/subtype`, or null (missing, malformed, wildcard, octet-stream,
+ * *(M7)* a scripting type — `isScriptingType`).
+ */
 export function declaredType(value: string | undefined): string | null {
   if (typeof value !== 'string') return null;
   const bare = value.split(';')[0].trim().toLowerCase();
   const parts = bare.split('/');
   if (parts.length !== 2 || !TOKEN.test(parts[0]) || !TOKEN.test(parts[1])) return null;
-  if (bare === OCTET) return null;
+  if (bare === OCTET || isScriptingType(bare)) return null;
   return bare;
 }
 

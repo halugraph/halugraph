@@ -837,6 +837,26 @@ describe('seeded compile folders — the copy', () => {
     expect(fs.existsSync(path.join(s.root, r.paths.app))).toBe(false);
   });
 
+  it('(M7) a copy that runs out of disk space (ENOSPC / EDQUOT) says the disk is full', async () => {
+    for (const code of ['ENOSPC', 'EDQUOT']) {
+      let n = 0;
+      const s = await seedSetup({
+        concurrency: 1,
+        beforeEntry: () => {
+          if (++n === 3) throw Object.assign(new Error(`${code}: no space left on device, copyfile`), { code });
+        },
+      });
+      await s.succeed('main', APP);
+      n = 0;
+      const r = await s.mgr.request('main', s.tick());
+      const prep = await r.ready;
+      expect(prep.outcome).toBe('ready');
+      expect(prep.seedError, code).toMatch(/^the disk is full/);
+      expect(prep.seedError, code).toContain(code);
+      expect(fs.existsSync(path.join(s.root, r.paths.app))).toBe(false);
+    }
+  });
+
   it('a failed copy removes the partial app/ and the compile goes on unseeded (seedError)', async () => {
     let n = 0;
     const s = await seedSetup({

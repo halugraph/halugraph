@@ -1,0 +1,481 @@
+/**
+ * cloud.yaml (spec §13.9): snake_case in the file, `CloudConfig` in code.
+ *
+ * `parseCloudConfig(text, o)` is pure: strict YAML (unique keys, a bounded alias expansion), unknown keys refused with
+ * the key's path (`limits.quota_gbb`), the defaults of §13.9, and the cross-field rules:
+ *   - `limits.max_attachment_mb` ≤ 95 (Cloudflare refuses bodies over 100 MB) and every limit within `limits_max`;
+ *   - `backend: process` needs `insecure_dev: true`, a loopback TCP listen and a `github.api_url` other than
+ *     api.github.com (only the fake GitHub, §13.11);
+ *   - an `http:` public_url (or GitHub URL) needs `insecure_dev`;
+ *   - `listen` is `systemd`, `unix:<absolute path>` or `<host>:<port>`;
+ *   - a `preview_domain` on the public host's site needs `preview_same_site: true` (§13.7);
+ *   - port 0 (`public_url: http://hlg.localhost:0`, `preview_port: 0`) only with `insecure_dev` and a TCP listen on
+ *     port 0: `resolveListenPort` fills in the real port once the gateway listens (tests, `halugraph-cloud dev`).
+ *
+ * `loadGatewaySecrets` reads the systemd credentials (`$CREDENTIALS_DIRECTORY/github-client-secret`, `session-key`);
+ * the `HALUGRAPH_DEV_*` variables only with `insecure_dev`. Secrets are never echoed in errors.
+ */
+import fs from 'node:fs/promises';
+import net from 'node:net';
+import path from 'node:path';
+import { parseDocument } from 'yaml';
+import { previewHostId } from '../shared/cloudNames';
+import { HALUGRAPH_VERSION } from '../shared/version';
+import type { CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig } from './contracts';
+
+export class CloudConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CloudConfigError';
+  }
+}
+
+/** Largest cloud.yaml read (it holds no data, only settings). */
+export const MAX_CONFIG_BYTES = 256 * 1024;
+/** Cloudflare's free plan refuses request bodies over 100 MB (spec §13.6). */
+export const MAX_ATTACHMENT_MB = 95;
+export const DEFAULT_CONFIG_PATH = '/etc/halugraph/cloud.yaml';
+
+type Obj = Record<string, unknown>;
+
+function fail(message: string): never {
+  throw new CloudConfigError(message);
+}
+
+function isObj(v: unknown): v is Obj {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** A mapping with only `allowed` keys (unknown keys are named with their path). */
+function section(parent: Obj, key: string, where: string, allowed: readonly string[]): Obj {
+  const v = parent[key];
+  if (v === undefined || v === null) return {};
+  if (!isObj(v)) fail(`"${where}" must be a mapping (key: value)`);
+  for (const k of Object.keys(v)) if (!allowed.includes(k)) fail(`unknown key "${where}.${k}"`);
+  return v;
+}
+
+function bool(o: Obj, key: string, where: string, def: boolean): boolean {
+  const v = o[key];
+  if (v === undefined || v === null) return def;
+  if (typeof v !== 'boolean') fail(`"${where}" must be true or false`);
+  return v;
+}
+
+function num(o: Obj, key: string, where: string, def: number | undefined, rule: { min: number; max: number; int?: boolean; minExclusive?: boolean }): number {
+  const v = o[key];
+  if (v === undefined || v === null) {
+    if (def === undefined) fail(`"${where}" is required`);
+    return def;
+  }
+  if (typeof v !== 'number' || !Number.isFinite(v)) fail(`"${where}" must be a number`);
+  if (rule.int && !Number.isInteger(v)) fail(`"${where}" must be a whole number`);
+  if (rule.minExclusive ? v <= rule.min : v < rule.min) fail(`"${where}" must be ${rule.minExclusive ? 'more than' : 'at least'} ${rule.min}`);
+  if (v > rule.max) fail(`"${where}" must be at most ${rule.max}`);
+  return v;
+}
+
+function hasControl(s: string): boolean {
+  return /[\u0000-\u001f\u007f]/.test(s);
+}
+
+function str(o: Obj, key: string, where: string, def?: string): string {
+  const v = o[key];
+  if (v === undefined || v === null) {
+    if (def === undefined) fail(`"${where}" is required`);
+    return def;
+  }
+  if (typeof v !== 'string' || v === '') fail(`"${where}" must be a non-empty text`);
+  if (hasControl(v)) fail(`"${where}" contains a control character`);
+  return v;
+}
+
+function absPath(o: Obj, key: string, where: string, def: string): string {
+  const v = str(o, key, where, def);
+  if (!v.startsWith('/')) fail(`"${where}" must be an absolute path (starting with /)`);
+  return v;
+}
+
+function oneOf<T extends string>(o: Obj, key: string, where: string, def: T, values: readonly T[]): T {
+  const v = str(o, key, where, def);
+  if (!(values as readonly string[]).includes(v)) fail(`"${where}" must be one of ${values.join(', ')}`);
+  return v as T;
+}
+
+function ipv4Cidr(s: string): { ip: string; prefix: number } | null {
+  const m = /^([0-9.]+)\/(\d{1,2})$/.exec(s);
+  if (!m || net.isIPv4(m[1]) === false) return null;
+  const prefix = Number(m[2]);
+  return prefix <= 32 ? { ip: m[1], prefix } : null;
+}
+
+/** An http(s) URL without credentials, query or fragment; returned without a trailing slash. */
+function httpUrl(raw: string, where: string, opts: { pathAllowed: boolean; insecureDev: boolean }): string {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    fail(`"${where}" is not a URL`);
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') fail(`"${where}" must be an https URL`);
+  if (u.protocol === 'http:' && !opts.insecureDev) fail(`"${where}" is plain http, which needs insecure_dev: true (development only)`);
+  if (u.username || u.password) fail(`"${where}" must not contain credentials`);
+  if (u.search || u.hash || raw.includes('?') || raw.includes('#')) fail(`"${where}" must not have a query or fragment`);
+  if (!opts.pathAllowed && u.pathname !== '/') fail(`"${where}" must not have a path`);
+  return `${u.protocol}//${u.host}${u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '')}`;
+}
+
+function parseListen(raw: string): ListenConfig {
+  if (raw === 'systemd') return { kind: 'systemd' };
+  if (raw.startsWith('unix:')) {
+    const p = raw.slice(5);
+    if (!p.startsWith('/')) fail('"listen" unix:<path> needs an absolute path');
+    return { kind: 'unix', path: p };
+  }
+  const m = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):(\d{1,5})$/.exec(raw);
+  if (!m) fail('"listen" must be systemd, unix:<path> or <host>:<port>');
+  const port = Number(m[2]);
+  if (port > 65535) fail('"listen" has a port above 65535');
+  const host = m[1].startsWith('[') ? m[1].slice(1, -1) : m[1];
+  if (m[1].startsWith('[') && !net.isIPv6(host)) fail('"listen" has an invalid IPv6 address');
+  return { kind: 'tcp', host, port };
+}
+
+export function isLoopbackHost(host: string): boolean {
+  if (host === 'localhost' || host === '::1') return true;
+  return net.isIPv4(host) && host.startsWith('127.');
+}
+
+const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** The host's site, conservatively: its last two labels (an IP: itself). Same site ⇔ equal. */
+function siteOf(host: string): string {
+  if (net.isIP(host)) return host;
+  const labels = host.split('.');
+  return labels.slice(-2).join('.');
+}
+
+/**
+ * Whether a preview host `<id>.<previewDomain>` is on the same site as `publicHost` (spec §13.7). Without the Public
+ * Suffix List the registrable domain is approximated by the last two labels, which errs on "same site" (e.g. two
+ * domains under co.uk) — the safe direction: it only asks for `preview_same_site: true`.
+ */
+export function sameSite(publicHost: string, previewDomain: string): boolean {
+  return siteOf(publicHost.toLowerCase()) === siteOf(`${'a'.repeat(16)}.${previewDomain.toLowerCase()}`);
+}
+
+const TOP_KEYS = [
+  'public_url',
+  'preview_domain',
+  'preview_same_site',
+  'preview_port',
+  'listen',
+  'data_dir',
+  'acl',
+  'insecure_dev',
+  'github',
+  'backend',
+  'docker',
+  'store',
+  'firewall',
+  'limits',
+  'limits_max',
+  'capacity',
+  'idle',
+  'sessions',
+] as const;
+
+export interface ParseConfigOptions {
+  /** The halugraph version of this gateway (default: the bundle's). */
+  version?: string;
+}
+
+/** Parse and validate cloud.yaml; throws CloudConfigError with the reason. */
+export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): CloudConfig {
+  const doc = parseDocument(text, { uniqueKeys: true, prettyErrors: true, strict: true });
+  if (doc.errors.length > 0) fail(`invalid YAML: ${doc.errors[0].message.split('\n')[0]}`);
+  let root: unknown;
+  try {
+    root = doc.toJS({ maxAliasCount: 100 });
+  } catch (e) {
+    fail(`invalid YAML: ${(e as Error).message.split('\n')[0]}`);
+  }
+  if (root === null || root === undefined) root = {};
+  if (!isObj(root)) fail('cloud.yaml must be a mapping (key: value)');
+  for (const k of Object.keys(root)) if (!(TOP_KEYS as readonly string[]).includes(k)) fail(`unknown key "${k}"`);
+
+  const insecureDev = bool(root, 'insecure_dev', 'insecure_dev', false);
+  const publicUrl = httpUrl(str(root, 'public_url', 'public_url'), 'public_url', { pathAllowed: false, insecureDev });
+  const publicHost = new URL(publicUrl).hostname;
+  const publicPort = new URL(publicUrl).port;
+
+  const previewRaw = str(root, 'preview_domain', 'preview_domain').toLowerCase().replace(/\.$/, '');
+  if (!previewRaw.split('.').every((l) => LABEL_RE.test(l)) || previewRaw.length > 200) fail('"preview_domain" must be a domain name (letters, digits, hyphens and dots; no port)');
+  const previewSameSite = bool(root, 'preview_same_site', 'preview_same_site', false);
+  if (sameSite(publicHost, previewRaw) && !previewSameSite) {
+    fail(`"preview_domain" ${previewRaw} is on the same site as ${publicHost}; use a separate registrable domain, or set preview_same_site: true (spec §13.7)`);
+  }
+  if (previewHostId(publicHost, previewRaw) !== null) fail('"public_url" must not look like a preview host');
+  const previewPortRaw = root.preview_port;
+  let previewPort: number | null = null;
+  if (previewPortRaw !== undefined && previewPortRaw !== null) previewPort = num(root, 'preview_port', 'preview_port', undefined, { min: 0, max: 65535, int: true });
+
+  const listen = parseListen(str(root, 'listen', 'listen', 'systemd'));
+
+  const gh = section(root, 'github', 'github', ['app_id', 'app_slug', 'client_id', 'api_url', 'web_url', 'git_url']);
+  const appSlug = str(gh, 'app_slug', 'github.app_slug');
+  if (!/^[a-z0-9][a-z0-9-]{0,99}$/.test(appSlug)) fail('"github.app_slug" must be the App\'s URL name (lower-case letters, digits, hyphens)');
+  const clientId = str(gh, 'client_id', 'github.client_id');
+  if (!/^[A-Za-z0-9._-]{1,200}$/.test(clientId)) fail('"github.client_id" must be the App\'s client id (no spaces)');
+  const github = {
+    appId: num(gh, 'app_id', 'github.app_id', undefined, { min: 1, max: Number.MAX_SAFE_INTEGER, int: true }),
+    appSlug,
+    clientId,
+    apiUrl: httpUrl(str(gh, 'api_url', 'github.api_url', 'https://api.github.com'), 'github.api_url', { pathAllowed: true, insecureDev }),
+    webUrl: httpUrl(str(gh, 'web_url', 'github.web_url', 'https://github.com'), 'github.web_url', { pathAllowed: true, insecureDev }),
+    gitUrl: httpUrl(str(gh, 'git_url', 'github.git_url', 'https://github.com'), 'github.git_url', { pathAllowed: true, insecureDev }),
+  };
+
+  const backend = oneOf(root, 'backend', 'backend', 'docker', ['docker', 'process'] as const);
+  if (backend === 'process') {
+    if (!insecureDev) fail('"backend: process" (no isolation) needs insecure_dev: true — development and tests only');
+    if (listen.kind !== 'tcp' || !isLoopbackHost(listen.host)) fail('"backend: process" needs a loopback listen (127.0.0.1:<port>)');
+    if (new URL(github.apiUrl).hostname === 'api.github.com') fail('"backend: process" refuses github.api_url api.github.com (only the fake GitHub, spec §13.11)');
+  }
+  const portZero = listen.kind === 'tcp' && listen.port === 0;
+  if (publicPort === '0' && !(insecureDev && portZero)) fail('"public_url" with port 0 needs insecure_dev: true and listen <host>:0');
+  if (previewPort === 0 && !(insecureDev && portZero)) fail('"preview_port: 0" needs insecure_dev: true and listen <host>:0');
+
+  const d = section(root, 'docker', 'docker', ['runtime', 'subnet_pool', 'dns', 'slice', 'uid_base', 'codex_sandbox', 'wsd_socket']);
+  const subnetPool = str(d, 'subnet_pool', 'docker.subnet_pool', '10.213.0.0/16');
+  const cidr = ipv4Cidr(subnetPool);
+  if (!cidr || cidr.prefix > 28) fail('"docker.subnet_pool" must be an IPv4 CIDR of /28 or larger (e.g. 10.213.0.0/16)');
+  const dnsRaw = d.dns ?? ['1.1.1.1', '9.9.9.9'];
+  if (!Array.isArray(dnsRaw) || dnsRaw.length === 0 || !dnsRaw.every((x) => typeof x === 'string' && net.isIPv4(x))) fail('"docker.dns" must be a list of IPv4 addresses');
+  const slice = str(d, 'slice', 'docker.slice', 'halugraph-ws.slice');
+  if (!/^[A-Za-z0-9_.-]+\.slice$/.test(slice)) fail('"docker.slice" must be a systemd slice name ending in .slice');
+  const docker = {
+    runtime: oneOf(d, 'runtime', 'docker.runtime', 'runc', ['runc', 'runsc'] as const),
+    subnetPool,
+    dns: dnsRaw as string[],
+    slice,
+    uidBase: num(d, 'uid_base', 'docker.uid_base', 2000000, { min: 65536, max: 4_000_000_000, int: true }),
+    codexSandbox: oneOf(d, 'codex_sandbox', 'docker.codex_sandbox', 'none', ['none', 'native'] as const),
+    wsdSocket: absPath(d, 'wsd_socket', 'docker.wsd_socket', '/run/halugraph-wsd/wsd.sock'),
+  };
+
+  const s = section(root, 'store', 'store', ['images', 'mounts', 'preallocate', 'budget_gb', 'overcommit', 'host_min_free_gb']);
+  const store = {
+    images: absPath(s, 'images', 'store.images', '/var/lib/halugraph-store/images'),
+    mounts: absPath(s, 'mounts', 'store.mounts', '/srv/halugraph/mnt'),
+    preallocate: bool(s, 'preallocate', 'store.preallocate', true),
+    budgetGb: num(s, 'budget_gb', 'store.budget_gb', 600, { min: 1, max: 1_000_000, int: true }),
+    overcommit: num(s, 'overcommit', 'store.overcommit', 2, { min: 1, max: 100 }),
+    hostMinFreeGb: num(s, 'host_min_free_gb', 'store.host_min_free_gb', 100, { min: 0, max: 1_000_000 }),
+  };
+
+  const f = section(root, 'firewall', 'firewall', ['extra_blocked']);
+  const extra = f.extra_blocked ?? [];
+  if (!Array.isArray(extra) || !extra.every((x) => typeof x === 'string' && (net.isIPv4(x) || ipv4Cidr(x) !== null))) {
+    fail('"firewall.extra_blocked" must be a list of IPv4 addresses or CIDRs');
+  }
+
+  const LIMIT_KEYS = ['quota_gb', 'cpus', 'memory_gb', 'pids', 'tmp_gb', 'max_projects', 'max_running_projects', 'max_attachment_mb'] as const;
+  const l = section(root, 'limits', 'limits', LIMIT_KEYS);
+  const limits: LimitsConfig = {
+    quotaGb: num(l, 'quota_gb', 'limits.quota_gb', 50, { min: 1, max: 100_000, int: true }),
+    cpus: num(l, 'cpus', 'limits.cpus', 4, { min: 0, max: 1024, minExclusive: true }),
+    memoryGb: num(l, 'memory_gb', 'limits.memory_gb', 6, { min: 0, max: 4096, minExclusive: true }),
+    pids: num(l, 'pids', 'limits.pids', 2048, { min: 64, max: 4_194_304, int: true }),
+    tmpGb: num(l, 'tmp_gb', 'limits.tmp_gb', 2, { min: 0, max: 4096, minExclusive: true }),
+    maxProjects: num(l, 'max_projects', 'limits.max_projects', 20, { min: 1, max: 100_000, int: true }),
+    maxRunningProjects: num(l, 'max_running_projects', 'limits.max_running_projects', 4, { min: 1, max: 1000, int: true }),
+    maxAttachmentMb: num(l, 'max_attachment_mb', 'limits.max_attachment_mb', 50, { min: 0, max: MAX_ATTACHMENT_MB, minExclusive: true }),
+  };
+  const lm = section(root, 'limits_max', 'limits_max', ['quota_gb', 'cpus', 'memory_gb', 'pids', 'max_projects', 'max_running_projects']);
+  const limitsMax = {
+    quotaGb: num(lm, 'quota_gb', 'limits_max.quota_gb', 200, { min: 1, max: 100_000, int: true }),
+    cpus: num(lm, 'cpus', 'limits_max.cpus', 8, { min: 0, max: 1024, minExclusive: true }),
+    memoryGb: num(lm, 'memory_gb', 'limits_max.memory_gb', 12, { min: 0, max: 4096, minExclusive: true }),
+    pids: num(lm, 'pids', 'limits_max.pids', 8192, { min: 64, max: 4_194_304, int: true }),
+    maxProjects: num(lm, 'max_projects', 'limits_max.max_projects', 100, { min: 1, max: 100_000, int: true }),
+    maxRunningProjects: num(lm, 'max_running_projects', 'limits_max.max_running_projects', 8, { min: 1, max: 1000, int: true }),
+  };
+  const snake: Record<keyof typeof limitsMax, string> = {
+    quotaGb: 'quota_gb',
+    cpus: 'cpus',
+    memoryGb: 'memory_gb',
+    pids: 'pids',
+    maxProjects: 'max_projects',
+    maxRunningProjects: 'max_running_projects',
+  };
+  for (const k of Object.keys(limitsMax) as (keyof typeof limitsMax)[]) {
+    if (limits[k] > limitsMax[k]) fail(`"limits.${snake[k]}" (${limits[k]}) is above limits_max.${snake[k]} (${limitsMax[k]})`);
+  }
+
+  const c = section(root, 'capacity', 'capacity', ['max_running_workspaces', 'max_committed_memory_gb', 'min_mem_available_gb', 'max_concurrent_jobs']);
+  const capacity = {
+    maxRunningWorkspaces: num(c, 'max_running_workspaces', 'capacity.max_running_workspaces', 6, { min: 1, max: 10_000, int: true }),
+    maxCommittedMemoryGb: num(c, 'max_committed_memory_gb', 'capacity.max_committed_memory_gb', 36, { min: 0, max: 1_000_000, minExclusive: true }),
+    minMemAvailableGb: num(c, 'min_mem_available_gb', 'capacity.min_mem_available_gb', 3, { min: 0, max: 1_000_000 }),
+    maxConcurrentJobs: num(c, 'max_concurrent_jobs', 'capacity.max_concurrent_jobs', 2, { min: 1, max: 1000, int: true }),
+  };
+  const i = section(root, 'idle', 'idle', ['stop_after_min', 'unattended_max_h']);
+  const idle = {
+    stopAfterMin: num(i, 'stop_after_min', 'idle.stop_after_min', 30, { min: 0, max: 100_000, minExclusive: true }),
+    unattendedMaxH: num(i, 'unattended_max_h', 'idle.unattended_max_h', 8, { min: 0, max: 100_000, minExclusive: true }),
+  };
+  const se = section(root, 'sessions', 'sessions', ['idle_hours', 'absolute_days', 'per_user']);
+  const sessions = {
+    idleHours: num(se, 'idle_hours', 'sessions.idle_hours', 72, { min: 0, max: 100_000, minExclusive: true }),
+    absoluteDays: num(se, 'absolute_days', 'sessions.absolute_days', 14, { min: 0, max: 100_000, minExclusive: true }),
+    perUser: num(se, 'per_user', 'sessions.per_user', 20, { min: 1, max: 10_000, int: true }),
+  };
+
+  const config: CloudConfig = {
+    publicUrl,
+    previewDomain: previewRaw,
+    previewSameSite,
+    previewPort,
+    listen,
+    dataDir: absPath(root, 'data_dir', 'data_dir', '/var/lib/halugraph'),
+    aclPath: absPath(root, 'acl', 'acl', '/etc/halugraph/acl.yaml'),
+    insecureDev,
+    github,
+    backend,
+    docker,
+    store,
+    firewall: { extraBlocked: extra as string[] },
+    limits,
+    limitsMax,
+    capacity,
+    idle,
+    sessions,
+    version: o.version ?? HALUGRAPH_VERSION,
+  };
+  const problem = cloudConfigProblem(config);
+  if (problem) fail(problem);
+  return config;
+}
+
+const LIMIT_NAMES: Record<keyof CloudConfig['limitsMax'], string> = {
+  quotaGb: 'quota_gb',
+  cpus: 'cpus',
+  memoryGb: 'memory_gb',
+  pids: 'pids',
+  maxProjects: 'max_projects',
+  maxRunningProjects: 'max_running_projects',
+};
+
+/**
+ * The cross-field rules of §13.1 / §13.9 on a `CloudConfig` however it was made (a parsed file passes them;
+ * `startGateway` re-checks a configuration built in code before it listens). null when fine.
+ */
+export function cloudConfigProblem(c: CloudConfig): string | null {
+  if (!(c.limits.maxAttachmentMb > 0) || c.limits.maxAttachmentMb > MAX_ATTACHMENT_MB) return `"limits.max_attachment_mb" must be at most ${MAX_ATTACHMENT_MB}`;
+  for (const k of Object.keys(LIMIT_NAMES) as (keyof CloudConfig['limitsMax'])[]) {
+    if (c.limits[k] > c.limitsMax[k]) return `"limits.${LIMIT_NAMES[k]}" (${c.limits[k]}) is above limits_max.${LIMIT_NAMES[k]} (${c.limitsMax[k]})`;
+  }
+  let pub: URL;
+  try {
+    pub = new URL(c.publicUrl);
+  } catch {
+    return '"public_url" is not a URL';
+  }
+  if (c.backend === 'process') {
+    if (!c.insecureDev) return '"backend: process" (no isolation) needs insecure_dev: true — development and tests only';
+    if (c.listen.kind !== 'tcp' || !isLoopbackHost(c.listen.host)) return '"backend: process" needs a loopback listen (127.0.0.1:<port>)';
+    let api: URL;
+    try {
+      api = new URL(c.github.apiUrl);
+    } catch {
+      return '"github.api_url" is not a URL';
+    }
+    if (api.hostname === 'api.github.com') return '"backend: process" refuses github.api_url api.github.com (only the fake GitHub, spec §13.11)';
+  }
+  if (pub.protocol !== 'https:' && !(pub.protocol === 'http:' && c.insecureDev)) return '"public_url" is plain http, which needs insecure_dev: true (development only)';
+  return null;
+}
+
+/** Read cloud.yaml; errors name the file. */
+export async function loadCloudConfig(file: string, o: ParseConfigOptions = {}): Promise<CloudConfig> {
+  let text: string;
+  try {
+    const st = await fs.stat(file);
+    if (!st.isFile()) fail(`${file} is not a file`);
+    if (st.size > MAX_CONFIG_BYTES) fail(`${file} is too large (at most ${MAX_CONFIG_BYTES} bytes)`);
+    text = await fs.readFile(file, 'utf8');
+  } catch (e) {
+    if (e instanceof CloudConfigError) throw e;
+    fail(`cannot read ${file}: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
+  }
+  try {
+    return parseCloudConfig(text, o);
+  } catch (e) {
+    if (e instanceof CloudConfigError) fail(`${file}: ${e.message}`);
+    throw e;
+  }
+}
+
+/**
+ * Development and tests: `public_url` / `preview_port` that say port 0 get the port the gateway actually listens on.
+ * Anything else is returned unchanged.
+ */
+export function resolveListenPort(config: CloudConfig, port: number): CloudConfig {
+  const u = new URL(config.publicUrl);
+  const fixUrl = u.port === '0';
+  if (!fixUrl && config.previewPort !== 0) return config;
+  if (fixUrl) u.port = String(port);
+  return {
+    ...config,
+    publicUrl: fixUrl ? `${u.protocol}//${u.host}` : config.publicUrl,
+    previewPort: config.previewPort === 0 ? port : config.previewPort,
+  };
+}
+
+/** 32 raw bytes, or base64 / base64url / hex of 32 bytes (a trailing newline is ignored). */
+function decodeKey(raw: Buffer, what: string): Uint8Array {
+  if (raw.length === 32) return new Uint8Array(raw);
+  const text = raw.toString('latin1').trim();
+  if (/^[0-9a-fA-F]{64}$/.test(text)) return new Uint8Array(Buffer.from(text, 'hex'));
+  if (/^[A-Za-z0-9+/_-]{43}={0,1}$/.test(text)) {
+    const b = Buffer.from(text.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    if (b.length === 32) return new Uint8Array(b);
+  }
+  fail(`${what} must be 32 bytes (raw, base64 or hex)`);
+}
+
+async function readCredential(dir: string, name: string): Promise<Buffer> {
+  try {
+    return await fs.readFile(path.join(dir, name));
+  } catch (e) {
+    fail(`the credential ${name} is missing in $CREDENTIALS_DIRECTORY (${(e as NodeJS.ErrnoException).code ?? 'unreadable'}); see LoadCredential= in halugraph-gateway.service`);
+  }
+}
+
+/**
+ * The gateway's secrets (spec §13.9): systemd credentials, or (insecure_dev only) `HALUGRAPH_DEV_GITHUB_CLIENT_SECRET`
+ * and `HALUGRAPH_DEV_SESSION_KEY`.
+ */
+export async function loadGatewaySecrets(config: CloudConfig, env: Record<string, string | undefined>): Promise<GatewaySecrets> {
+  const devSecret = env.HALUGRAPH_DEV_GITHUB_CLIENT_SECRET;
+  const devKey = env.HALUGRAPH_DEV_SESSION_KEY;
+  const credDir = env.CREDENTIALS_DIRECTORY;
+  if (credDir) {
+    const secret = (await readCredential(credDir, 'github-client-secret')).toString('utf8').trim();
+    if (secret === '' || hasControl(secret)) fail('the credential github-client-secret is empty or contains control characters');
+    const key = decodeKey(await readCredential(credDir, 'session-key'), 'the credential session-key');
+    return { githubClientSecret: secret, sessionKey: key };
+  }
+  if (devSecret !== undefined || devKey !== undefined) {
+    if (!config.insecureDev) fail('HALUGRAPH_DEV_* secrets are set, but they are read only with insecure_dev: true (use systemd credentials)');
+    if (!devSecret) fail('HALUGRAPH_DEV_GITHUB_CLIENT_SECRET is missing');
+    if (!devKey) fail('HALUGRAPH_DEV_SESSION_KEY is missing');
+    return { githubClientSecret: devSecret, sessionKey: decodeKey(Buffer.from(devKey, 'latin1'), 'HALUGRAPH_DEV_SESSION_KEY') };
+  }
+  fail(
+    config.insecureDev
+      ? 'no secrets: set CREDENTIALS_DIRECTORY (systemd) or HALUGRAPH_DEV_GITHUB_CLIENT_SECRET and HALUGRAPH_DEV_SESSION_KEY'
+      : 'no secrets: CREDENTIALS_DIRECTORY is not set (run the gateway from halugraph-gateway.service with LoadCredential=)',
+  );
+}

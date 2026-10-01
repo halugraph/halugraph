@@ -5,6 +5,7 @@
  * from `ServerState.terminals` + the agent presence, so every placement shows the same progress).
  */
 import type { AgentCli, AgentCliInfo, AgentPresence, TerminalAvailability, TerminalInfo } from '../../shared/types';
+import { scopedKey } from '../state/storageScope';
 
 /** What the launcher can start: an agent CLI in a terminal tab, or the manual instructions. */
 export type LauncherChoice = AgentCli | 'manual';
@@ -140,7 +141,7 @@ const isChoice = (v: unknown): v is LauncherChoice => v === 'claude' || v === 'c
 function readEntries(storage: StorageLike | null): [string, LauncherChoice][] {
   if (!storage) return [];
   try {
-    const parsed: unknown = JSON.parse(storage.getItem(LAUNCHER_KEY) ?? 'null');
+    const parsed: unknown = JSON.parse(storage.getItem(scopedKey(LAUNCHER_KEY)) ?? 'null');
     const projects = typeof parsed === 'object' && parsed !== null ? (parsed as { projects?: unknown }).projects : undefined;
     if (!Array.isArray(projects)) return [];
     return (projects as unknown[]).filter(
@@ -162,7 +163,7 @@ export function saveChoice(root: string | undefined, choice: LauncherChoice, sto
   const entries = readEntries(storage).filter(([r]) => r !== root);
   entries.push([root, choice]);
   try {
-    storage.setItem(LAUNCHER_KEY, JSON.stringify({ projects: entries.slice(-CHOICE_LIMIT) }));
+    storage.setItem(scopedKey(LAUNCHER_KEY), JSON.stringify({ projects: entries.slice(-CHOICE_LIMIT) }));
   } catch {
     // storage full or blocked: the choice just isn't remembered
   }

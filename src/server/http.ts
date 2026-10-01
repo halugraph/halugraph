@@ -29,6 +29,7 @@ import {
   AGENT_CLIENT_VALUE,
   MCP_PATH,
   MCP_UPGRADE_PROTOCOL,
+  type ActivityResponse,
   type AgentMessageResponse,
   type CompileCancelResponse,
   type CompileDeleteResponse,
@@ -52,13 +53,15 @@ import { resolveProjectGraph } from '../shared/resolve';
 import type { CompileEvent, CompileRecord, Diagnostic, DiagnosticInput, GraphDoc, MessageEvent, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
 import { startAgentCommand } from '../shared/shellCommands';
 import { getOwn } from '../shared/util';
+import { AgentActivity, isAgentActivityRequest } from './activity';
 import type { AgentBridge, AgentTransport } from './bridge';
 import { assetRouter } from './assetRoutes';
 import { type CompileManager, type CompilePreparation, SEED_COPY_FAILED, previewPath } from './compiles';
 import type { Git } from './git';
+import { GitRemoteService, gitRouter } from './gitRoutes';
 import { htmlPage, injectMeta } from './html';
 import { cancelInstructions, compileInstructions, helloInstructions, messageInstructions } from './instructions';
-import { StoreError, assertEntityName, entityFile, isStoreError } from './paths';
+import { DISK_FULL_HINT, StoreError, assertEntityName, entityFile, isDiskFullError, isStoreError } from './paths';
 import { AGENT_PROMPT, userShell } from './platform';
 import { BODY_LIMIT_BYTES, isTcpRequest, isUnixSocketRequest, jsonBody, parseHostHeader, securityGuard, type SecurityOptions } from './security';
 import { HeadTracker, buildServerState } from './state';
@@ -102,6 +105,16 @@ export interface AppContext {
   terminals?: { access: TerminalAccess; plugins?: readonly TerminalRoutePlugin[] };
   /** *(M6)* The agent operations shared with the MCP endpoint (created from this context when omitted). */
   ops?: AgentOps;
+  /**
+   * *(M7, spec §13.8)* Push / pull (`/api/git/*`). Omitted → one is created from this context (server.ts passes its
+   * own, so shutdown can stop a running git).
+   */
+  gitRemote?: GitRemoteService;
+  /**
+   * *(M7, spec §13.4)* `GET /api/activity`: the agent's activity (noted here for HTTP, by mcp/session.ts for MCP)
+   * and the open `/ws` connections. Omitted → a tracker of its own and 0 UI clients.
+   */
+  activity?: { agent: AgentActivity; uiClients: () => number };
 }
 
 // ---------------------------------------------------------------------------
@@ -282,11 +295,16 @@ export function createApp(ctx: AppContext): Express {
   app.disable('x-powered-by');
   app.use(securityGuard(security));
   app.use(jsonBody());
+  const activity = ctx.activity ?? { agent: new AgentActivity(), uiClients: () => 0 };
   app.use((req, _res, next) => {
-    if (req.get(AGENT_CLIENT_HEADER) === AGENT_CLIENT_VALUE) ctx.bridge.touch();
+    if (req.get(AGENT_CLIENT_HEADER) === AGENT_CLIENT_VALUE) {
+      ctx.bridge.touch();
+      // *(M7)* the cloud's idle rule: everything but hello / ping / wait / events (spec §13.4)
+      if (isAgentActivityRequest(req.method, req.path)) activity.agent.note();
+    }
     next();
   });
-  app.use('/api', apiRouter(ctx, head));
+  app.use('/api', apiRouter({ ...ctx, activity }, head));
   // *(M6)* `/mcp` is an upgrade endpoint (mcp/endpoint.ts); a plain request gets told how to use it
   app.all(MCP_PATH, (_req, res) => {
     res.setHeader('Upgrade', MCP_UPGRADE_PROTOCOL);
@@ -662,6 +680,20 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     res.json({ dialog: bridge.answerDialog(String(req.params.id), action, optionalString(body, 'text')) });
   });
 
+  // ---- activity (M7, §13.4) and push / pull (M7, §13.8) ----------------------------
+
+  api.get('/activity', (_req, res) => {
+    const body: ActivityResponse = {
+      lastIoAt: ctx.terminals?.access.manager.lastIoAt() ?? null,
+      lastAgentActivityAt: ctx.activity?.agent.lastAt() ?? null,
+      compileActive: compiles.list().some((r) => r.state === 'queued' || r.state === 'running'),
+      uiClients: ctx.activity?.uiClients() ?? 0,
+    };
+    res.set('Cache-Control', 'no-store').json(body);
+  });
+
+  api.use('/git', gitRouter(ctx.gitRemote ?? new GitRemoteService({ root: ctx.root, store, hosted: ctx.info().hosted, onChange: () => void head.refresh() })));
+
   // ---- lifecycle ----------------------------------------------------------------
 
   api.post('/shutdown', (_req, res) => {
@@ -765,6 +797,16 @@ function previewOriginFor(req: Request, previewBaseUrl: string): string | null {
   return target;
 }
 
+/** *(M7)* The origin of a hosted project's public preview URL (https / http only), or null. */
+function hostedPreviewOrigin(previewBaseUrl: string): string | null {
+  try {
+    const u = new URL(previewBaseUrl);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.origin : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Previews are served by their own listener (preview.ts) on another port = another origin, so a
  * generated app cannot call this API. Old links (`<url>preview/latest/`) keep working: GET / HEAD
@@ -774,7 +816,9 @@ function previewOriginFor(req: Request, previewBaseUrl: string): string | null {
 function previewRedirect(ctx: AppContext): RequestHandler {
   return (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
-    const origin = previewOriginFor(req, ctx.info().previewBaseUrl);
+    const info = ctx.info();
+    // *(M7)* hosted: the project's public preview origin (spec §13.7)
+    const origin = info.hosted ? hostedPreviewOrigin(info.previewBaseUrl) : previewOriginFor(req, info.previewBaseUrl);
     res.setHeader('Cache-Control', 'no-cache');
     if (!origin) {
       res.status(404).type('html').send(htmlPage('No preview server', '<p>This halugraph server has no separate preview origin configured.</p>'));
@@ -872,7 +916,15 @@ function uiHandlers(uiDir: string | null, token?: string): RequestHandler[] {
 const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
   if (res.headersSent) return next(err);
   if (isStoreError(err)) {
-    res.status(err.status).json(err.hint ? { error: err.message, hint: err.hint } : { error: err.message });
+    const body: { error: string; hint?: string; code?: string } = { error: err.message };
+    if (err.hint) body.hint = err.hint;
+    if (typeof err.code === 'string') body.code = err.code;
+    res.status(err.status).json(body);
+    return;
+  }
+  // *(M7)* ENOSPC / EDQUOT on any write that no module mapped itself (a compile snapshot …) → 507 (spec §5.3)
+  if (isDiskFullError(err)) {
+    res.status(507).json({ error: `the disk is full: ${(err as Error).message ?? String(err)}`, hint: DISK_FULL_HINT });
     return;
   }
   const e = err as { type?: string; status?: number; statusCode?: number; message?: string };

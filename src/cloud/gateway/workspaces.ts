@@ -1,0 +1,1164 @@
+/**
+ * The workspace manager (spec §13.4, §13.5, §13.6): which users' workspaces run, starting them on demand through
+ * `wsd` (admission first), the supervisor client of each, the project records (reconciled with the supervisor's
+ * list), the project servers (the running-projects limit and its least-recently-used choice), the idle loop, usage
+ * polling and the host's disk check, and re-attaching to running workspaces after a gateway restart.
+ *
+ * Everything a supervisor answers is untrusted (spec §13 invariant 1): slugs are checked with `isValidSlug`, the
+ * terminal token with `^[A-Za-z0-9_-]{43}$`, times are clamped, lists are bounded. A workspace's lies can only
+ * affect its own user.
+ *
+ * `close()` never stops workspaces: they are not the gateway's children (spec §13.4 lifecycle). With the process
+ * backend the local wsd ends its children with the gateway — that is the local wsd's business.
+ *
+ * Audit events: workspace-started (duration), workspace-stopped (reason), workspace-refused (code, at most one per
+ * user per minute), workspace-failed, usage-threshold.
+ */
+import { randomBytes } from 'node:crypto';
+import { isValidSlug } from '../../shared/cloudNames';
+import type { CloudLimits, CloudOperation, CloudWorkspace, WorkspaceStatus } from '../../shared/cloudApi';
+import type { CloudUsage, HostedInfo } from '../../shared/types';
+import {
+  WorkspaceUnavailable,
+  type AclSource,
+  type AuditLog,
+  type Clock,
+  type CloudConfig,
+  type OperationStore,
+  type ProjectRecord,
+  type ProjectTarget,
+  type SupervisorClient,
+  type SupervisorStartOptions,
+  type UserProfile,
+  type UserStore,
+  type WorkspaceEndpoint,
+  type WorkspaceManager,
+  type WsdApi,
+  type WsdStatusRow,
+} from '../contracts';
+import { createSupervisorClient } from '../workspace/client';
+import { BUSY_RETRY_SEC, decideAdmission } from './admission';
+import { chooseProjectToStop, idleDecision, projectActivityFromSupervisor, untrustedTime, workspaceActivityAt, type ProjectActivity } from './idle';
+import { createOperationStore } from './operations';
+import { createHostProbe, toCloudUsage, type HostProbe } from './usage';
+
+const GIB = 1024 ** 3;
+const MIB = 1024 * 1024;
+
+/** The project server's terminal token as the gateway accepts it (spec §13.6). */
+export const TERMINAL_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+/** Most projects of one supervisor list the gateway looks at. */
+const MAX_LISTED_PROJECTS = 1000;
+/** A cached project server is re-checked with the supervisor after this long. */
+const PROJECT_VERIFY_MS = 5_000;
+/** A failed volume check is not retried for this long (e2fsck is expensive). */
+const VOLUME_CHECK_RETRY_MS = 5 * 60_000;
+/** A refused start is audited at most once per user per minute. */
+const REFUSAL_AUDIT_MS = 60_000;
+
+// ---------------------------------------------------------------------------
+// pure helpers
+// ---------------------------------------------------------------------------
+
+const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
+
+/** 16 characters of lower-case RFC 4648 base32 from 10 random bytes (80 bits; spec §13.7). */
+export function newPreviewId(bytes: Uint8Array = randomBytes(10)): string {
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (const b of bytes) {
+    value = ((value << 8) | b) & 0xffff;
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += BASE32[(value << (5 - bits)) & 31];
+  return out;
+}
+
+/** A stable project id: 12 lower-case hex characters. */
+export function newProjectId(bytes: Uint8Array = randomBytes(6)): string {
+  return Buffer.from(bytes).toString('hex');
+}
+
+/** cloud.yaml `limits` as `CloudLimits` (used when no ACL decision is available). */
+export function limitsFromConfig(config: CloudConfig): CloudLimits {
+  return {
+    quotaBytes: config.limits.quotaGb * GIB,
+    cpus: config.limits.cpus,
+    memoryBytes: config.limits.memoryGb * GIB,
+    pids: config.limits.pids,
+    maxProjects: config.limits.maxProjects,
+    maxRunningProjects: config.limits.maxRunningProjects,
+    maxAttachmentBytes: config.limits.maxAttachmentMb * MIB,
+  };
+}
+
+function trimSlash(u: string): string {
+  return u.replace(/\/+$/, '');
+}
+
+/** The project's public preview base, `<scheme>://<previewId>.<previewDomain>[:previewPort]/preview/` (spec §13.7). */
+export function previewBaseUrlFor(config: CloudConfig, previewId: string): string {
+  const scheme = new URL(config.publicUrl).protocol;
+  const port = config.previewPort ? `:${config.previewPort}` : '';
+  return `${scheme}//${previewId}.${config.previewDomain}${port}/preview/`;
+}
+
+/** The project UI's public URL, "https://halugraph.com/<login>/<slug>/". */
+export function projectUrlFor(config: CloudConfig, login: string, slug: string): string {
+  return `${trimSlash(config.publicUrl)}/${login}/${slug}/`;
+}
+
+/** `/_/auth/login?return=<path>` for a path on the public host. */
+export function signInPath(returnPath: string): string {
+  return `/_/auth/login?return=${encodeURIComponent(returnPath)}`;
+}
+
+export function hostedInfoFor(config: CloudConfig, user: Pick<UserProfile, 'id' | 'login'>, project: Pick<ProjectRecord, 'id' | 'slug'>, version: string): HostedInfo {
+  const base = trimSlash(config.publicUrl);
+  const basePath = `/${user.login}/${project.slug}`;
+  return {
+    publicUrl: `${base}${basePath}/`,
+    basePath,
+    storageScope: `${user.id}.${project.id}`,
+    login: user.login,
+    project: project.slug,
+    dashboardUrl: `${base}/${user.login}/`,
+    signInUrl: `${base}${signInPath(`${basePath}/`)}`,
+    version,
+  };
+}
+
+export function startOptionsFor(
+  config: CloudConfig,
+  user: Pick<UserProfile, 'id' | 'login'>,
+  project: Pick<ProjectRecord, 'id' | 'slug' | 'previewId'>,
+  version: string,
+  limits: CloudLimits,
+): SupervisorStartOptions & { maxRunningProjects: number } {
+  return {
+    hosted: hostedInfoFor(config, user, project, version),
+    previewBaseUrl: previewBaseUrlFor(config, project.previewId),
+    publicOrigin: new URL(config.publicUrl).origin,
+    maxAttachmentMb: Math.min(95, Math.max(1, Math.floor(limits.maxAttachmentBytes / MIB))),
+    codexSandbox: config.docker.codexSandbox,
+    // the supervisor enforces the same per-user limit (requested contract field, see README)
+    maxRunningProjects: Math.min(64, Math.max(1, limits.maxRunningProjects)),
+  };
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** A project of a supervisor answer, checked (untrusted), or null. */
+export interface ListedProject {
+  slug: string;
+  name?: string;
+  running: boolean;
+  terminalToken?: string;
+}
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+
+export function parseListedProject(v: unknown): ListedProject | null {
+  if (!isRecord(v) || typeof v.slug !== 'string' || !isValidSlug(v.slug)) return null;
+  const out: ListedProject = { slug: v.slug, running: v.running === true };
+  if (typeof v.name === 'string') {
+    const name = v.name.replace(CONTROL_RE, ' ').trim().slice(0, 200);
+    if (name !== '') out.name = name;
+  }
+  if (out.running && typeof v.terminalToken === 'string' && TERMINAL_TOKEN_RE.test(v.terminalToken)) out.terminalToken = v.terminalToken;
+  return out;
+}
+
+/** A supervisor's project list (untrusted) → checked, unique, at most 1000; null when it is not a list. */
+export function parseProjectList(v: unknown): ListedProject[] | null {
+  if (!Array.isArray(v)) return null;
+  const seen = new Set<string>();
+  const out: ListedProject[] = [];
+  for (const item of v.slice(0, MAX_LISTED_PROJECTS)) {
+    const p = parseListedProject(item);
+    if (!p || seen.has(p.slug)) continue;
+    seen.add(p.slug);
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * Records ↔ the supervisor's list: records whose folder is gone are dropped (with their push target — a new
+ * project with the same name must not inherit it), new folders get a record (12-hex id, new preview id).
+ * Returns the same object when nothing changed.
+ */
+export function reconcileRecords(p: UserProfile, slugs: readonly string[], now: number, ids = { project: newProjectId, preview: newPreviewId }): UserProfile {
+  const wanted = new Set(slugs);
+  const kept: Record<string, ProjectRecord> = {};
+  const have = new Set<string>();
+  let changed = false;
+  for (const [id, r] of Object.entries(p.projects)) {
+    if (wanted.has(r.slug) && !have.has(r.slug)) {
+      kept[id] = r;
+      have.add(r.slug);
+    } else changed = true;
+  }
+  for (const slug of slugs) {
+    if (have.has(slug)) continue;
+    let id = ids.project();
+    while (kept[id]) id = ids.project();
+    kept[id] = { id, slug, previewId: ids.preview(), createdAt: new Date(now).toISOString() };
+    have.add(slug);
+    changed = true;
+  }
+  return changed ? { ...p, projects: kept } : p;
+}
+
+export function recordBySlug(p: UserProfile, slug: string): ProjectRecord | null {
+  for (const r of Object.values(p.projects)) if (r.slug === slug) return r;
+  return null;
+}
+
+/** HTTP status and machine code of an error from a client (supervisor / wsd), when it carries them. */
+export function failureOf(e: unknown): { status?: number; code?: string; message: string; running?: string[] } {
+  const o = (isRecord(e) ? e : {}) as { status?: unknown; statusCode?: unknown; code?: unknown; running?: unknown };
+  const status = typeof o.status === 'number' ? o.status : typeof o.statusCode === 'number' ? o.statusCode : undefined;
+  const code = typeof o.code === 'string' ? o.code : undefined;
+  const message = e instanceof Error ? e.message : String(e);
+  const running = Array.isArray(o.running) && o.running.length <= 64 && o.running.every((x) => typeof x === 'string' && isValidSlug(x)) ? (o.running as string[]) : undefined;
+  return { status, code, message, ...(running ? { running } : {}) };
+}
+
+// ---------------------------------------------------------------------------
+// the manager
+// ---------------------------------------------------------------------------
+
+export interface WorkspaceManagerOptions {
+  config: CloudConfig;
+  clock: Clock;
+  wsd: WsdApi;
+  users: UserStore;
+  audit: AuditLog;
+  log: (line: string) => void;
+  /** Effective limits and access per user (the last valid ACL); default: cloud.yaml `limits` for everyone. */
+  acl?: Pick<AclSource, 'decide'>;
+  /** Where start / restart operations live (the gateway's `deps.operations`); default: a private store. */
+  operations?: OperationStore;
+  supervisorClient?: (endpoint: WorkspaceEndpoint) => SupervisorClient;
+  hostProbe?: HostProbe;
+  /** The idle / usage / reconcile loop (default 60 s; 0 = no timer, tests call `tick()`). */
+  pollIntervalMs?: number;
+  /** How long `ensureProject` waits for a project server to start before answering "starting" (default 20 s). */
+  projectStartWaitMs?: number;
+  /** How long a start waits for the supervisor to answer (default 60 s) and how often it asks (250 ms). */
+  readyTimeoutMs?: number;
+  readyPollMs?: number;
+}
+
+/** What the services' routes use beyond the `WorkspaceManager` contract. */
+export interface WorkspaceManagerExt extends WorkspaceManager {
+  /** Start when needed and wait (bounded) until the workspace runs → its supervisor. Throws WorkspaceUnavailable. */
+  ready(user: UserProfile, timeoutMs?: number): Promise<SupervisorClient>;
+  /** Stop, then start again (spec §13.6 "Restart workspace") as an operation of the manager's store. */
+  restart(user: UserProfile): CloudOperation;
+  /** The same as a promise (the caller keeps the operation); WorkspaceUnavailable busy within 10 s of a start. */
+  restartNow(user: UserProfile, onProgress?: (line: string) => void): Promise<void>;
+  /** Stop the project server, if it runs, and start it again with fresh options (preview rotation). */
+  restartProject(user: UserProfile, project: ProjectRecord): Promise<void>;
+  /** Stop one project server. */
+  stopProject(userId: number, slug: string): Promise<void>;
+  /**
+   * Re-read the supervisor's project list and reconcile the records → the updated profile and the checked list
+   * (the profile unchanged and `listed` null when the workspace is not running or does not answer).
+   */
+  refreshProjects(user: UserProfile): Promise<ProjectsView>;
+  /**
+   * Runs `fn` under the user's project lock (create / import / rename / trash vs reconciliation, so a project list
+   * read before a rename is never applied after it). `sync` lists and reconciles inside the lock.
+   */
+  withProjects<T>(userId: number, fn: (sync: () => Promise<ProjectsView | null>) => Promise<T>): Promise<T>;
+  /** The effective limits of a user (ACL). */
+  limitsFor(user: UserProfile): CloudLimits;
+  /** Host numbers for the admin page. */
+  hostStats(): Promise<{ memAvailableBytes: number | null; diskFreeBytes: number | null; loadAvg: number[] }>;
+  runningCount(): number;
+  /** Status changes (the proxy closes WebSockets with 4503 when a workspace stops). */
+  onStatus(cb: (userId: number, ws: CloudWorkspace) => void): () => void;
+  /** One round of the 60 s loop (tests). */
+  tick(): Promise<void>;
+}
+
+export interface ProjectsView {
+  profile: UserProfile;
+  listed: ListedProject[] | null;
+}
+
+/** The services' view of `deps.workspaces` (the default manager implements all of it). */
+export function workspacesExt(m: WorkspaceManager): WorkspaceManagerExt {
+  const x = m as Partial<WorkspaceManagerExt>;
+  if (typeof x.ready !== 'function' || typeof x.withProjects !== 'function' || typeof x.limitsFor !== 'function') {
+    throw new Error('the gateway was built with a workspace manager that lacks the services extension (createWorkspaceManager)');
+  }
+  return m as WorkspaceManagerExt;
+}
+
+interface ProjectRun {
+  slug: string;
+  terminalToken: string;
+  lastUsedAt: number;
+  verifiedAt: number;
+}
+
+interface WsState {
+  userId: number;
+  status: WorkspaceStatus;
+  since: number;
+  reason?: string;
+  endpoint: WorkspaceEndpoint | null;
+  client: SupervisorClient | null;
+  memoryBytes: number;
+  startedAt: number;
+  lastStartAt: number | null;
+  lastUserActivityAt: number | null;
+  lastWorkspaceActivityAt: number | null;
+  running: Map<string, ProjectRun>;
+  projectStarts: Map<string, Promise<ProjectRun>>;
+  activity: Map<string, ProjectActivity>;
+  startPromise: Promise<void> | null;
+  startOpId: string | null;
+  abort: AbortController | null;
+  stopPromise: Promise<void> | null;
+  usage: CloudUsage | null;
+  lastRefusalAuditAt: number;
+  failCode?: string;
+  failMessage?: string;
+  webSockets: number;
+}
+
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('aborted'));
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new Error('aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function validEndpoint(e: unknown): e is WorkspaceEndpoint {
+  if (!isRecord(e)) return false;
+  return (
+    typeof e.host === 'string' &&
+    e.host !== '' &&
+    typeof e.port === 'number' &&
+    Number.isInteger(e.port) &&
+    e.port > 0 &&
+    e.port < 65536 &&
+    typeof e.key === 'string' &&
+    e.key !== '' &&
+    typeof e.version === 'string' &&
+    typeof e.startedAt === 'string'
+  );
+}
+
+const REFUSAL_OF_CODE: Record<string, WorkspaceUnavailable['reason']> = {
+  'cloud-volume-check-failed': 'volume-check-failed',
+  'cloud-store-full': 'store-full',
+  'cloud-capacity': 'busy',
+};
+
+const MESSAGE_OF_CODE: Record<string, string> = {
+  'cloud-volume-check-failed': 'Your workspace needs a check by the administrator',
+  'cloud-store-full': 'halugraph.com is full — the administrator has been told',
+  'cloud-firewall-missing': 'halugraph cannot start workspaces right now — the administrator has been told',
+  'cloud-capacity': 'halugraph is busy',
+};
+
+export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceManagerExt {
+  const { config, clock, wsd, users, audit } = o;
+  const log = o.log;
+  const operations = o.operations ?? createOperationStore(clock);
+  const makeClient = o.supervisorClient ?? ((e: WorkspaceEndpoint) => createSupervisorClient({ host: e.host, port: e.port, key: e.key }));
+  const probe = o.hostProbe ?? createHostProbe({ diskPaths: [config.store.images, config.dataDir] });
+  const pollMs = o.pollIntervalMs ?? 60_000;
+  const projectWaitMs = o.projectStartWaitMs ?? 20_000;
+  const readyTimeoutMs = o.readyTimeoutMs ?? 60_000;
+  const readyPollMs = o.readyPollMs ?? 250;
+
+  const states = new Map<number, WsState>();
+  const listeners = new Set<(userId: number, ws: CloudWorkspace) => void>();
+  const locks = new Map<number, Promise<unknown>>();
+  let startsInFlight = 0;
+  let probed: { memAvailableBytes: number | null; diskFreeBytes: number | null; at: number } = { memAvailableBytes: null, diskFreeBytes: null, at: -Infinity };
+  let closed = false;
+  let ticking: Promise<void> | null = null;
+
+  const now = () => clock.now();
+  const iso = (t: number) => new Date(t).toISOString();
+
+  function state(userId: number): WsState {
+    let s = states.get(userId);
+    if (!s) {
+      s = {
+        userId,
+        status: 'stopped',
+        since: now(),
+        endpoint: null,
+        client: null,
+        memoryBytes: 0,
+        startedAt: 0,
+        lastStartAt: null,
+        lastUserActivityAt: null,
+        lastWorkspaceActivityAt: null,
+        running: new Map(),
+        projectStarts: new Map(),
+        activity: new Map(),
+        startPromise: null,
+        startOpId: null,
+        abort: null,
+        stopPromise: null,
+        usage: null,
+        lastRefusalAuditAt: -Infinity,
+        webSockets: 0,
+      };
+      states.set(userId, s);
+    }
+    return s;
+  }
+
+  function snapshot(s: WsState): CloudWorkspace {
+    const ws: CloudWorkspace = { status: s.status, since: iso(s.since) };
+    if (s.endpoint && (s.status === 'running' || s.status === 'stopping')) {
+      ws.version = s.endpoint.version;
+      if (s.endpoint.version !== config.version) ws.outdated = true;
+    }
+    if (s.reason !== undefined && s.status !== 'running' && s.status !== 'starting') ws.reason = s.reason;
+    return ws;
+  }
+
+  function setStatus(s: WsState, status: WorkspaceStatus, reason?: string) {
+    s.status = status;
+    s.since = now();
+    s.reason = reason;
+    const snap = snapshot(s);
+    for (const cb of listeners) {
+      try {
+        cb(s.userId, snap);
+      } catch (e) {
+        log(`workspaces: a status listener failed: ${(e as Error).message}`);
+      }
+    }
+  }
+
+  async function writeAudit(entry: Parameters<AuditLog['write']>[0]) {
+    try {
+      await audit.write(entry);
+    } catch (e) {
+      log(`workspaces: the audit log could not be written (${entry.event}): ${(e as Error).message}`);
+    }
+  }
+
+  function actorOf(user: Pick<UserProfile, 'id' | 'login'>) {
+    return { id: user.id, login: user.login };
+  }
+
+  function limitsFor(user: UserProfile): CloudLimits {
+    if (!o.acl) return limitsFromConfig(config);
+    const d = o.acl.decide({ id: user.id, login: user.login, name: user.name, avatarUrl: user.avatarUrl });
+    if (!d.allowed) throw new WorkspaceUnavailable('failed', 'your access was removed');
+    return d.limits;
+  }
+
+  async function refreshProbes(maxAgeMs: number) {
+    if (now() - probed.at < maxAgeMs) return;
+    const [mem, disk] = await Promise.all([probe.memAvailableBytes().catch(() => null), probe.diskFreeBytes().catch(() => null)]);
+    probed = { memAvailableBytes: mem, diskFreeBytes: disk, at: now() };
+  }
+
+  async function lock<T>(userId: number, fn: () => Promise<T>): Promise<T> {
+    const prev = locks.get(userId) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    locks.set(userId, settled);
+    try {
+      return await run;
+    } finally {
+      if (locks.get(userId) === settled) locks.delete(userId);
+    }
+  }
+
+  /** List and reconcile; the caller holds the user's project lock. Null when the workspace does not run. */
+  async function syncLocked(userId: number): Promise<ProjectsView | null> {
+    const s = states.get(userId);
+    if (!s || s.status !== 'running' || !s.client) return null;
+    const client = s.client;
+    const list = parseProjectList(await client.projects());
+    if (list === null) throw new Error('the workspace sent an invalid project list');
+    if (s.client !== client) return null;
+    const t = now();
+    for (const p of list) {
+      const run = s.running.get(p.slug);
+      if (p.running && p.terminalToken) {
+        if (run) {
+          run.terminalToken = p.terminalToken;
+          run.verifiedAt = t;
+        } else s.running.set(p.slug, { slug: p.slug, terminalToken: p.terminalToken, lastUsedAt: t, verifiedAt: t });
+      } else s.running.delete(p.slug);
+    }
+    const listedSlugs = new Set(list.map((p) => p.slug));
+    for (const slug of [...s.running.keys()]) if (!listedSlugs.has(slug)) s.running.delete(slug);
+    const current = await users.get(userId);
+    if (!current) return null;
+    const slugs = list.map((p) => p.slug);
+    const profile = reconcileRecords(current, slugs, t) === current ? current : await users.update(userId, (p) => reconcileRecords(p, slugs, t));
+    return { profile, listed: list };
+  }
+
+  /** Reconcile the records and the running map with the supervisor's list (under the project lock). */
+  function syncProjects(s: WsState): Promise<ProjectsView | null> {
+    return lock(s.userId, () => syncLocked(s.userId));
+  }
+
+  function withProjects<T>(userId: number, fn: (sync: () => Promise<ProjectsView | null>) => Promise<T>): Promise<T> {
+    return lock(userId, () => fn(() => syncLocked(userId)));
+  }
+
+  function refusalFor(code: string | undefined, message: string): WorkspaceUnavailable {
+    const reason = (code && REFUSAL_OF_CODE[code]) || 'failed';
+    return new WorkspaceUnavailable(reason, (code && MESSAGE_OF_CODE[code]) || message, reason === 'busy' ? BUSY_RETRY_SEC : undefined);
+  }
+
+  type Begin = { ok: true; opId: string } | { ok: false; refusal: WorkspaceUnavailable; code: string };
+
+  /** Admission + the start (synchronous part); the work continues in `s.startPromise`. */
+  function beginStart(user: UserProfile, kind: CloudOperation['kind']): Begin {
+    const s = state(user.id);
+    if (s.status === 'starting' && s.startOpId) return { ok: true, opId: s.startOpId };
+    let limits: CloudLimits;
+    try {
+      limits = limitsFor(user);
+    } catch (e) {
+      return { ok: false, refusal: e as WorkspaceUnavailable, code: 'cloud-acl-denied' };
+    }
+    const active = [...states.values()]
+      .filter((w) => w.userId !== user.id && (w.status === 'running' || w.status === 'starting' || w.status === 'stopping'))
+      .map((w) => ({ userId: w.userId, memoryBytes: w.memoryBytes }));
+    const d = decideAdmission(
+      {
+        now: now(),
+        active,
+        startsInFlight,
+        lastStartAt: s.lastStartAt,
+        memoryBytes: limits.memoryBytes,
+        memAvailableBytes: probed.memAvailableBytes,
+        diskFreeBytes: probed.diskFreeBytes,
+      },
+      {
+        maxRunningWorkspaces: config.capacity.maxRunningWorkspaces,
+        maxCommittedMemoryGb: config.capacity.maxCommittedMemoryGb,
+        minMemAvailableGb: config.capacity.minMemAvailableGb,
+        hostMinFreeGb: config.store.hostMinFreeGb,
+      },
+    );
+    if (!d.ok) {
+      if (d.reason !== 'user-rate' && now() - s.lastRefusalAuditAt >= REFUSAL_AUDIT_MS) {
+        s.lastRefusalAuditAt = now();
+        void writeAudit({ event: 'workspace-refused', actor: actorOf(user), target: user.login, result: 'refused', reason: `${d.code}: ${d.reason}` });
+      }
+      const refusal =
+        d.code === 'cloud-store-full'
+          ? new WorkspaceUnavailable('store-full', d.message, d.retryAfterSec)
+          : new WorkspaceUnavailable('busy', d.message, d.retryAfterSec);
+      return { ok: false, refusal, code: d.code };
+    }
+
+    const op = operations.create<CloudOperation>({ kind, progress: 'Starting your workspace…' }, user.id);
+    const t0 = now();
+    startsInFlight++;
+    s.lastStartAt = t0;
+    s.memoryBytes = limits.memoryBytes;
+    s.startOpId = op.id;
+    s.abort = new AbortController();
+    s.failCode = undefined;
+    s.failMessage = undefined;
+    setStatus(s, 'starting');
+    const signal = s.abort.signal;
+    s.startPromise = (async () => {
+      let endpoint: WorkspaceEndpoint | null = null;
+      try {
+        const answer = await wsd.ensureWorkspace(
+          {
+            user: user.id,
+            seq: user.seq,
+            login: user.login,
+            ...(user.name !== undefined ? { name: user.name } : {}),
+            limits: { ...limits, tmpBytes: config.limits.tmpGb * GIB },
+            version: config.version,
+          },
+          signal,
+        );
+        if (!validEndpoint(answer)) throw new Error('wsd sent an invalid workspace address');
+        endpoint = answer;
+        const client = makeClient(endpoint);
+        await waitReady(client, signal);
+        if (signal.aborted) throw new Error('aborted');
+        s.endpoint = endpoint;
+        s.client = client;
+        s.startedAt = now();
+        s.lastUserActivityAt = now();
+        s.lastWorkspaceActivityAt = null;
+        s.running.clear();
+        s.activity.clear();
+        setStatus(s, 'running');
+        try {
+          await syncProjects(s);
+        } catch (e) {
+          log(`workspaces: the project list of ${user.login} could not be read: ${(e as Error).message}`);
+        }
+        await writeAudit({ event: 'workspace-started', actor: actorOf(user), target: user.login, result: 'ok', reason: `${now() - t0} ms` });
+        operations.update(op.id, { state: 'done', progress: 'Your workspace is running' });
+        void pollUsage(s, user.id);
+      } catch (e) {
+        const f = failureOf(e);
+        const aborted = signal.aborted;
+        if (!aborted && endpoint) {
+          // the container may run without a usable supervisor: never leave it behind
+          await wsd.stopWorkspace(user.id, 'failed').catch(() => undefined);
+        }
+        s.endpoint = null;
+        s.client = null;
+        const code = f.code && f.code.startsWith('cloud-') ? f.code : 'failed';
+        s.failCode = code;
+        s.failMessage = MESSAGE_OF_CODE[code] ?? 'your workspace could not be started';
+        if (aborted) {
+          if (s.status === 'starting') setStatus(s, 'stopped', 'stopped while starting');
+          operations.update(op.id, { state: 'failed', error: { code: 'stopped', message: 'the workspace was stopped while it was starting' } });
+        } else {
+          log(`workspaces: the workspace of ${user.login} could not be started: ${f.message}`);
+          await writeAudit({ event: 'workspace-failed', actor: actorOf(user), target: user.login, result: 'failed', reason: code });
+          setStatus(s, 'failed', code === 'cloud-volume-check-failed' ? 'volume-check-failed' : code);
+          operations.update(op.id, { state: 'failed', error: { code, message: s.failMessage } });
+        }
+      } finally {
+        startsInFlight--;
+        s.startPromise = null;
+        s.abort = null;
+      }
+    })();
+    return { ok: true, opId: op.id };
+  }
+
+  async function waitReady(client: SupervisorClient, signal: AbortSignal) {
+    const deadline = now() + readyTimeoutMs;
+    let last: unknown;
+    let tries = 0;
+    for (;;) {
+      if (signal.aborted) throw new Error('aborted');
+      try {
+        await client.projects();
+        return;
+      } catch (e) {
+        last = e;
+      }
+      tries++;
+      // the manual clock of a test may not move: bound the attempts as well
+      if (now() >= deadline || tries * readyPollMs >= readyTimeoutMs) {
+        throw new Error(`the workspace did not answer: ${failureOf(last).message}`);
+      }
+      await delay(readyPollMs, signal);
+    }
+  }
+
+  function start(user: UserProfile): CloudOperation {
+    const s = state(user.id);
+    if (s.status === 'running') {
+      const op = operations.create<CloudOperation>({ kind: 'start' }, user.id);
+      operations.update(op.id, { state: 'done', progress: 'Your workspace is running' });
+      return operations.get(op.id, user.id) as CloudOperation;
+    }
+    const b = beginStart(user, 'start');
+    if (b.ok) return operations.get(b.opId, user.id) as CloudOperation;
+    const op = operations.create<CloudOperation>({ kind: 'start' }, user.id);
+    operations.update(op.id, { state: 'failed', error: { code: b.code, message: b.refusal.message } });
+    return operations.get(op.id, user.id) as CloudOperation;
+  }
+
+  /** Throws the WorkspaceUnavailable a page / API call gets while the workspace is not running (starting it when allowed). */
+  async function demandRunning(user: UserProfile): Promise<never> {
+    const s = state(user.id);
+    if (s.status === 'starting' || s.status === 'stopping') {
+      throw new WorkspaceUnavailable('starting', 'your workspace is starting', 2);
+    }
+    if (s.status === 'failed' && s.failCode === 'cloud-volume-check-failed' && now() - s.since < VOLUME_CHECK_RETRY_MS) {
+      throw refusalFor(s.failCode, s.failMessage ?? '');
+    }
+    await refreshProbes(5_000);
+    const st = state(user.id);
+    if (st.status === 'running') throw new WorkspaceUnavailable('starting', 'your workspace is starting', 2);
+    if (st.status === 'starting') throw new WorkspaceUnavailable('starting', 'your workspace is starting', 2);
+    const b = beginStart(user, 'start');
+    if (!b.ok) {
+      if (st.status === 'failed' && b.refusal.reason === 'busy' && st.failCode) {
+        throw new WorkspaceUnavailable(REFUSAL_OF_CODE[st.failCode] ?? 'failed', st.failMessage ?? 'your workspace could not be started', b.refusal.retryAfterSec);
+      }
+      throw b.refusal;
+    }
+    throw new WorkspaceUnavailable('starting', 'your workspace is starting', 2);
+  }
+
+  function targetOf(s: WsState, run: ProjectRun): ProjectTarget {
+    const e = s.endpoint!;
+    return {
+      host: e.host,
+      port: e.port,
+      key: e.key,
+      pathPrefix: `/p/${run.slug}`,
+      previewPathPrefix: `/pv/${run.slug}`,
+      terminalToken: run.terminalToken,
+      version: e.version,
+    };
+  }
+
+  async function startProjectServer(s: WsState, client: SupervisorClient, user: UserProfile, project: ProjectRecord): Promise<ProjectRun> {
+    const limits = limitsFor(user);
+    if (s.running.size >= limits.maxRunningProjects && !s.running.has(project.slug)) {
+      let activity: Map<string, ProjectActivity> = s.activity;
+      try {
+        activity = projectActivityFromSupervisor(await client.activity(), now());
+        s.activity = activity;
+      } catch {
+        // keep the last poll's numbers
+      }
+      const t = now();
+      const victim = chooseProjectToStop(
+        [...s.running.values()]
+          .filter((r) => r.slug !== project.slug)
+          .map((r) => ({ slug: r.slug, lastUsedAt: r.lastUsedAt, ...(activity.get(r.slug) ?? { uiClients: 0, compileActive: false, lastIoAt: null }) })),
+        t,
+      );
+      if (victim === null) {
+        throw new WorkspaceUnavailable(
+          'too-many-projects',
+          `${limits.maxRunningProjects} projects are running — stop one to open ${project.slug}`,
+          undefined,
+          [...s.running.keys()].sort(),
+        );
+      }
+      await client.stop(victim);
+      s.running.delete(victim);
+    }
+    let answer: unknown;
+    try {
+      answer = await client.start(project.slug, startOptionsFor(config, user, project, s.endpoint?.version ?? config.version, limits));
+    } catch (e) {
+      const f = failureOf(e);
+      if (f.status === 409) {
+        if (f.code === 'too-many-projects') {
+          throw new WorkspaceUnavailable('too-many-projects', f.message.slice(0, 300), undefined, f.running ?? [...s.running.keys()].sort());
+        }
+        throw new WorkspaceUnavailable('running-elsewhere', f.message.slice(0, 300) || 'this project is already running from a terminal');
+      }
+      if (f.status === 404) throw new WorkspaceUnavailable('failed', `the project folder ~/projects/${project.slug} is missing`);
+      throw new WorkspaceUnavailable('failed', 'your workspace did not start the project', 5);
+    }
+    const p = parseListedProject(answer);
+    if (!p || p.slug !== project.slug || !p.running || !p.terminalToken) {
+      throw new WorkspaceUnavailable('failed', 'the workspace sent an invalid answer', 5);
+    }
+    const run: ProjectRun = { slug: p.slug, terminalToken: p.terminalToken, lastUsedAt: now(), verifiedAt: now() };
+    if (s.client === client) s.running.set(p.slug, run);
+    return run;
+  }
+
+  async function ensureProject(user: UserProfile, project: ProjectRecord): Promise<ProjectTarget> {
+    const s = state(user.id);
+    if (s.status !== 'running' || !s.client || !s.endpoint) return demandRunning(user);
+    const client = s.client;
+    const t = now();
+    const cached = s.running.get(project.slug);
+    if (cached && t - cached.verifiedAt < PROJECT_VERIFY_MS) {
+      cached.lastUsedAt = t;
+      return targetOf(s, cached);
+    }
+    if (cached) {
+      let answer: unknown;
+      try {
+        answer = await client.project(project.slug);
+      } catch {
+        void checkAlive(s);
+        throw new WorkspaceUnavailable('failed', 'your workspace does not answer', 5);
+      }
+      const p = parseListedProject(answer);
+      if (p && p.slug === project.slug && p.running && p.terminalToken) {
+        cached.terminalToken = p.terminalToken;
+        cached.verifiedAt = now();
+        cached.lastUsedAt = now();
+        return targetOf(s, cached);
+      }
+      s.running.delete(project.slug);
+    }
+    let pending = s.projectStarts.get(project.slug);
+    if (!pending) {
+      pending = startProjectServer(s, client, user, project).finally(() => s.projectStarts.delete(project.slug));
+      s.projectStarts.set(project.slug, pending);
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), projectWaitMs);
+    });
+    try {
+      const r = await Promise.race([pending, timeout]);
+      if (r === 'timeout') throw new WorkspaceUnavailable('starting', 'your project is starting', 2);
+      if (s.status !== 'running' || s.client !== client) throw new WorkspaceUnavailable('starting', 'your workspace is starting', 2);
+      r.lastUsedAt = now();
+      return targetOf(s, r);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function peekProject(userId: number, slug: string): ProjectTarget | null {
+    const s = states.get(userId);
+    if (!s || s.status !== 'running' || !s.endpoint) return null;
+    const run = s.running.get(slug);
+    return run ? targetOf(s, run) : null;
+  }
+
+  async function stop(userId: number, reason: string): Promise<void> {
+    const s = state(userId);
+    if (s.stopPromise) return s.stopPromise;
+    const wasRunning = s.status === 'running' || s.status === 'starting';
+    s.stopPromise = (async () => {
+      try {
+        if (s.abort) s.abort.abort();
+        if (s.startPromise) await s.startPromise.catch(() => undefined);
+        setStatus(s, 'stopping', reason);
+        try {
+          await wsd.stopWorkspace(userId, reason);
+        } catch (e) {
+          log(`workspaces: stopping the workspace of user ${userId} failed: ${(e as Error).message}`);
+          s.client = null;
+          s.endpoint = null;
+          s.running.clear();
+          setStatus(s, 'failed', 'stop-failed');
+          return;
+        }
+        s.client = null;
+        s.endpoint = null;
+        s.running.clear();
+        s.activity.clear();
+        s.webSockets = 0;
+        if (wasRunning) {
+          // recorded before anyone can see the new status
+          const p = await users.get(userId).catch(() => null);
+          await writeAudit({ event: 'workspace-stopped', actor: p ? actorOf(p) : null, target: p?.login ?? String(userId), result: 'ok', reason });
+        }
+        setStatus(s, 'stopped', reason);
+      } finally {
+        s.stopPromise = null;
+      }
+    })();
+    return s.stopPromise;
+  }
+
+  /** The workspace looks dead (a proxied call failed): ask wsd and mark it stopped when wsd does not list it. */
+  async function checkAlive(s: WsState) {
+    try {
+      const rows = await wsd.status();
+      if (!rows.some((r) => r.user === s.userId) && s.status === 'running') {
+        s.client = null;
+        s.endpoint = null;
+        s.running.clear();
+        setStatus(s, 'stopped', 'gone');
+      }
+    } catch {
+      // the next tick tries again
+    }
+  }
+
+  async function pollUsage(s: WsState, userId: number) {
+    try {
+      const v = await wsd.usage(userId);
+      if (v === null) return;
+      const p = await users.get(userId);
+      const quota = p ? (() => {
+        try {
+          return limitsFor(p).quotaBytes;
+        } catch {
+          return config.limits.quotaGb * GIB;
+        }
+      })() : config.limits.quotaGb * GIB;
+      const u = toCloudUsage(v, quota, now());
+      if (!u) return;
+      const before = s.usage?.level ?? 'ok';
+      s.usage = u;
+      const rank = { ok: 0, warn: 1, critical: 2, full: 3 } as const;
+      if (rank[u.level] > rank[before] && p) {
+        void writeAudit({ event: 'usage-threshold', actor: actorOf(p), target: p.login, result: 'ok', reason: `${u.level} (${Math.round(u.ratio * 100)} %)` });
+      }
+    } catch (e) {
+      log(`workspaces: usage of user ${userId} could not be read: ${(e as Error).message}`);
+    }
+  }
+
+  async function attach(row: WsdStatusRow) {
+    if (!isRecord(row) || typeof row.user !== 'number' || !validEndpoint(row.endpoint)) return;
+    const s = state(row.user);
+    if ((s.status === 'running' && s.endpoint?.key === row.endpoint.key) || s.status === 'starting' || s.status === 'stopping') return;
+    const p = await users.get(row.user);
+    if (!p) {
+      log(`workspaces: wsd runs a workspace for unknown user ${row.user}; leaving it alone`);
+      return;
+    }
+    let memory = config.limits.memoryGb * GIB;
+    try {
+      memory = limitsFor(p).memoryBytes;
+    } catch {
+      // revoked users are stopped by the revocation loop
+    }
+    const client = makeClient(row.endpoint);
+    s.endpoint = row.endpoint;
+    s.client = client;
+    s.memoryBytes = memory;
+    const started = untrustedTime(row.endpoint.startedAt, now());
+    s.startedAt = started ?? now();
+    // a restarted gateway does not know the last user activity: count from now (spec §13.4 idle)
+    s.lastUserActivityAt = now();
+    s.lastWorkspaceActivityAt = null;
+    s.running.clear();
+    setStatus(s, 'running');
+    try {
+      await syncProjects(s);
+    } catch (e) {
+      log(`workspaces: the project list of ${p.login} could not be read: ${(e as Error).message}`);
+    }
+  }
+
+  async function reconcile(): Promise<void> {
+    const rows = await wsd.status();
+    const seen = new Set<number>();
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (isRecord(row) && typeof row.user === 'number') seen.add(row.user);
+      try {
+        await attach(row);
+      } catch (e) {
+        log(`workspaces: re-attaching a workspace failed: ${(e as Error).message}`);
+      }
+    }
+    for (const s of states.values()) {
+      if (s.status === 'running' && !seen.has(s.userId)) {
+        s.client = null;
+        s.endpoint = null;
+        s.running.clear();
+        setStatus(s, 'stopped', 'gone');
+      }
+    }
+  }
+
+  async function tickOnce() {
+    await refreshProbes(0);
+    try {
+      await reconcile();
+    } catch (e) {
+      log(`workspaces: wsd status failed: ${(e as Error).message}`);
+    }
+    for (const s of [...states.values()]) {
+      if (closed) return;
+      if (s.status !== 'running' || !s.client) continue;
+      const client = s.client;
+      try {
+        const answer = await client.activity();
+        const t = now();
+        const at = workspaceActivityAt(answer, t);
+        if (at !== null && (s.lastWorkspaceActivityAt === null || at > s.lastWorkspaceActivityAt)) s.lastWorkspaceActivityAt = at;
+        s.activity = projectActivityFromSupervisor(answer, t);
+      } catch (e) {
+        log(`workspaces: activity of user ${s.userId} could not be read: ${(e as Error).message}`);
+      }
+      try {
+        await syncProjects(s);
+      } catch {
+        // keep the last list
+      }
+      await pollUsage(s, s.userId);
+      const decision = idleDecision({
+        now: now(),
+        startedAt: s.startedAt,
+        lastUserActivityAt: s.lastUserActivityAt,
+        lastWorkspaceActivityAt: s.lastWorkspaceActivityAt,
+        stopAfterMin: config.idle.stopAfterMin,
+        unattendedMaxH: config.idle.unattendedMaxH,
+      });
+      if (decision !== null && s.status === 'running') await stop(s.userId, decision);
+    }
+  }
+
+  function tick(): Promise<void> {
+    if (!ticking) {
+      ticking = tickOnce()
+        .catch((e) => log(`workspaces: the idle loop failed: ${(e as Error).message}`))
+        .finally(() => {
+          ticking = null;
+        });
+    }
+    return ticking;
+  }
+
+  const timer = pollMs > 0 ? setInterval(() => void tick(), pollMs) : null;
+  timer?.unref();
+  void refreshProbes(0);
+
+  async function ready(user: UserProfile, timeoutMs = 60_000): Promise<SupervisorClient> {
+    const s = state(user.id);
+    if (s.status === 'running' && s.client) return s.client;
+    if (s.status !== 'starting') {
+      if (s.stopPromise) await s.stopPromise;
+      await refreshProbes(5_000);
+      if (state(user.id).status !== 'starting' && state(user.id).status !== 'running') {
+        const b = beginStart(user, 'start');
+        if (!b.ok) throw b.refusal;
+      }
+    }
+    const pending = state(user.id).startPromise;
+    if (pending) {
+      let timer2: NodeJS.Timeout | undefined;
+      const timeout = new Promise<'timeout'>((resolve) => {
+        timer2 = setTimeout(() => resolve('timeout'), timeoutMs);
+      });
+      try {
+        if ((await Promise.race([pending.then(() => 'done' as const), timeout])) === 'timeout') {
+          throw new WorkspaceUnavailable('starting', 'your workspace is starting', 2);
+        }
+      } finally {
+        clearTimeout(timer2);
+      }
+    }
+    const after = state(user.id);
+    if (after.status === 'running' && after.client) return after.client;
+    if (after.status === 'failed') throw refusalFor(after.failCode, after.failMessage ?? 'your workspace could not be started');
+    throw new WorkspaceUnavailable('starting', 'your workspace is starting', 2);
+  }
+
+  /** Stop, then start and wait; `onProgress` gets the steps. Refused within 10 s of the last start (busy). */
+  function restartNow(user: UserProfile, onProgress: (line: string) => void = () => {}): Promise<void> {
+    const s = state(user.id);
+    if (s.lastStartAt !== null && now() - s.lastStartAt < 10_000) {
+      const wait = Math.max(1, Math.ceil((10_000 - (now() - s.lastStartAt)) / 1000));
+      return Promise.reject(new WorkspaceUnavailable('busy', 'your workspace was started a moment ago — try again in a few seconds', wait));
+    }
+    return (async () => {
+      onProgress('Stopping your workspace…');
+      await stop(user.id, 'restart');
+      onProgress('Starting your workspace…');
+      await ready(user, 10 * 60_000);
+    })();
+  }
+
+  function restart(user: UserProfile): CloudOperation {
+    const op = operations.create<CloudOperation>({ kind: 'restart', progress: 'Stopping your workspace…' }, user.id);
+    restartNow(user, (line) => operations.update(op.id, { progress: line })).then(
+      () => operations.update(op.id, { state: 'done', progress: 'Your workspace is running' }),
+      (e: unknown) =>
+        operations.update(op.id, {
+          state: 'failed',
+          error: { code: e instanceof WorkspaceUnavailable ? e.reason : 'failed', message: e instanceof WorkspaceUnavailable ? e.message : 'your workspace could not be restarted' },
+        }),
+    );
+    return operations.get(op.id, user.id) as CloudOperation;
+  }
+
+  async function stopProject(userId: number, slug: string) {
+    const s = states.get(userId);
+    if (!s || s.status !== 'running' || !s.client) return;
+    await s.client.stop(slug);
+    s.running.delete(slug);
+  }
+
+  async function restartProject(user: UserProfile, project: ProjectRecord) {
+    const s = states.get(user.id);
+    if (!s || s.status !== 'running' || !s.client) return;
+    const wasRunning = s.running.has(project.slug);
+    let reallyRunning = wasRunning;
+    if (!wasRunning) {
+      try {
+        reallyRunning = parseListedProject(await s.client.project(project.slug))?.running === true;
+      } catch {
+        reallyRunning = false;
+      }
+    }
+    if (!reallyRunning) return;
+    await stopProject(user.id, project.slug);
+    await ensureProject(user, project).catch((e) => {
+      if (!(e instanceof WorkspaceUnavailable) || e.reason !== 'starting') throw e;
+    });
+  }
+
+  async function refreshProjects(user: UserProfile): Promise<ProjectsView> {
+    try {
+      return (await withProjects(user.id, (sync) => sync())) ?? { profile: user, listed: null };
+    } catch (e) {
+      log(`workspaces: the project list of ${user.login} could not be read: ${(e as Error).message}`);
+      return { profile: (await users.get(user.id)) ?? user, listed: null };
+    }
+  }
+
+
+  return {
+    status: (userId) => snapshot(state(userId)),
+    start,
+    ensureProject,
+    peekProject,
+    supervisor: (userId) => {
+      const s = states.get(userId);
+      return s && s.status === 'running' ? s.client : null;
+    },
+    noteUserActivity(userId) {
+      const s = states.get(userId);
+      if (s) s.lastUserActivityAt = now();
+    },
+    noteWebSocket(userId, delta) {
+      const s = state(userId);
+      s.webSockets = Math.max(0, s.webSockets + delta);
+    },
+    usage: (userId) => states.get(userId)?.usage ?? null,
+    hostLowOnDisk: () =>
+      !config.store.preallocate && probed.diskFreeBytes !== null && probed.diskFreeBytes < config.store.hostMinFreeGb * GIB,
+    stop,
+    reconcile,
+    async close() {
+      closed = true;
+      if (timer) clearInterval(timer);
+      listeners.clear();
+    },
+    ready,
+    restart,
+    restartNow,
+    restartProject,
+    stopProject,
+    refreshProjects,
+    withProjects,
+    limitsFor,
+    async hostStats() {
+      await refreshProbes(5_000);
+      return { memAvailableBytes: probed.memAvailableBytes, diskFreeBytes: probed.diskFreeBytes, loadAvg: probe.loadAvg() };
+    },
+    runningCount: () => [...states.values()].filter((s) => s.status === 'running').length,
+    onStatus(cb) {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    tick,
+  };
+}

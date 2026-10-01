@@ -1,6 +1,7 @@
 /**
  * Top menu bar (spec §7.1): logo · project name · File Edit View Run Help menus (from the command
- * registry) · Save / Compile buttons · agent chip · theme toggle · notification bell.
+ * registry) · Save / *(M7)* Push / Compile buttons · agent chip · theme toggle · notification bell. Menus leave
+ * out commands of the other mode (`Command.visible`: File → Dashboard only in the cloud).
  * *(M6, spec §6.5)* The agent chip's tooltip says how the agent is connected — "Claude Code is connected via
  * MCP." (`agentChipTip`, the status bar's sentence from `panels/agent/transport.tsx`); its label stays the
  * presence.
@@ -33,10 +34,11 @@ import LightModeOutlined from '@mui/icons-material/LightModeOutlined';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import SaveOutlined from '@mui/icons-material/SaveOutlined';
 import type { AgentPresence } from '../../shared/types';
-import { DIVIDER, MENUS } from '../commands/menus';
+import { DIVIDER, MENUS, shownMenuItems } from '../commands/menus';
 import { commandKeys, formatKeybinding, isCommandEnabled, runCommand, useCommands, type Command } from '../commands/registry';
 import { Logo } from '../components/Logo';
 import { NotificationBell } from '../notifications/NotificationBell';
+import { PushButton } from '../git/PushButton';
 import { shownTransport, transportSentence } from '../panels/agent/transport';
 import { currentCompile, presenceLabel, presenceOf } from '../state/selectors';
 import { useStore } from '../state/store';
@@ -140,7 +142,7 @@ function Menus() {
                 })}
               >
                 <MenuList autoFocusItem dense onKeyDown={(e) => onListKey(e, idx)} sx={{ py: 0.5 }}>
-                  {m.items.map((id, i) => {
+                  {shownMenuItems(m.items, byId).map((id, i) => {
                     if (id === DIVIDER) return <Divider key={`d${i}`} sx={{ my: 0.5 }} />;
                     const cmd = byId.get(id);
                     return cmd ? <MenuEntry key={id} cmd={cmd} onRun={run} /> : null;
@@ -287,6 +289,7 @@ export function MenuBar() {
       <Menus />
       <Box sx={{ flex: 1 }} />
       <SaveButton />
+      <PushButton />
       <CompileButton />
       <AgentChip />
       <ThemeToggle />

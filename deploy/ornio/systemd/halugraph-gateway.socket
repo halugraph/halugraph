@@ -1,0 +1,16 @@
+# halugraph cloud gateway socket (spec §13.1, §13.9): Apache (www-data) → the gateway.
+# Install: /etc/systemd/system/halugraph-gateway.socket (deploy/ornio/README.md, step "Units").
+[Unit]
+Description=halugraph cloud gateway socket (Apache to the gateway)
+Documentation=file:///opt/halugraph/current/deploy/ornio/README.md
+
+[Socket]
+ListenStream=/run/halugraph/gateway.sock
+SocketUser=halugraph
+SocketGroup=www-data
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

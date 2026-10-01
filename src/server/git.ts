@@ -36,7 +36,7 @@ export const FALLBACK_EMAIL = 'halugraph@localhost';
 export const DEFAULT_COMMIT_MESSAGE = 'halugraph: save';
 
 /** Environment variables that would redirect git away from `cwd` (set e.g. inside git hooks). */
-const REDIRECTING_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE'];
+export const REDIRECTING_ENV: readonly string[] = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE'];
 const LOCK_RETRIES = 40;
 const LOCK_RETRY_MS = 100;
 /** Config every invocation gets (see the module header). */
@@ -382,8 +382,9 @@ export class Git {
   /**
    * `-c user.name=…` / `-c user.email=…` for the parts of the identity git cannot find in its config
    * (an `EMAIL` environment variable also counts as a configured address, as it does for git itself).
+   * *(M7)* Also used by the pull's merge commit (gitRoutes.ts).
    */
-  private async identityArgs(): Promise<string[]> {
+  async identityArgs(): Promise<string[]> {
     // one git process for both (a process start costs ~10× more on Windows); the last value wins, as in git
     const r = await this.run(['config', '-z', '--get-regexp', '^user\\.(name|email)$'], { allow: [1] });
     const values = new Map<string, string>();

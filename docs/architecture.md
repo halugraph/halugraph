@@ -7,7 +7,8 @@ after milestone M6 (M2: web UI, TypeScript app template, separate preview origin
 M3: node attachments — content-addressed `assets/`, uploads, the sketch pad, snapshots of attached files;
 M4: Windows support — see [Platform layer](#platform-layer-m4); M5: terminal tabs and the agent launcher —
 see [Terminal layer](#terminal-layer-m5); M6: the agent protocol over MCP — see
-[MCP layer](#mcp-layer-m6)).
+[MCP layer](#mcp-layer-m6); M7: cloud mode, many users on one host behind a gateway — see
+[Cloud mode](#cloud-mode-m7)).
 
 ```
         ┌─────────────────────────────────── browser ──────────────────────────────────────────────┐
@@ -320,6 +321,97 @@ tool calls the function the HTTP route of its client command calls. Binding deta
   drives the server in-process (`integration.test.ts`), through the seeded relay (`relay.test.ts`), the relay
   against a fake halugraph (`templates/mcp-relay.test.ts`) and the whole loop in the browser
   (`e2e/mcp-compile-loop.spec.ts` with `e2e/fake-agents/mcp-agent.mjs`).
+
+## Cloud mode (M7)
+
+The same product for many invited artists on one internet host (spec §13): they sign in with GitHub and each
+gets an isolated **workspace** (a Docker container with their own disk image) that runs the unchanged §5 server
+per project. Local mode is untouched; cloud mode is a second binary, `halugraph-cloud` (`bin/halugraph-cloud.js`
+→ `src/cloud/cli.ts`, bundled as `dist/server/cloud.mjs`). The first deployment is ornio
+([`deploy/ornio/README.md`](../deploy/ornio/README.md), the operator runbook).
+
+```
+ browser ── https ──▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (strict), Authenticated Origin Pulls)
+                         │ https + the operator's origin-pull client certificate
+                         ▼
+                      Apache (vhosts; sets X-Halugraph-Client-IP from CF-Connecting-IP)
+                         │ HTTP + WebSocket over unix:/run/halugraph/gateway.sock
+ ════════════ trust boundary 1: the internet ═══════════▼═══════════════════════════════════════════════════
+  gateway  (src/cloud/gateway, src/cloud/auth; user halugraph, NOT in the docker group, never runs user code)
+    request checks (exact Origin, JSON, Fetch Metadata, no CORS) · login + ACL + sessions · rate limits ·
+    dashboard (src/dashboard) and the UI's files · routing (/<login>/<slug>/…) · response policy · previews ·
+    operations · audit log
+        │ one JSON line per verb over /run/halugraph-wsd/wsd.sock          │ HTTP + WebSocket to <ip>:7070,
+        ▼ (fixed verbs, ids it issued)                                       │ x-halugraph-workspace-key
+ ═══ trust boundary 2: privilege ═══                                          │
+  wsd  (src/cloud/wsd; root, no network listener)                            │
+    Docker Engine API · loop images (fallocate, mkfs, e2fsck, losetup,       │
+    mount) · statfs · iptables · the GitHub App key · push / pull jobs       │
+        │ creates / stops                                                    │
+        ▼                                                                    ▼
+ ═══ trust boundary 3: user code (every workspace is hostile) ═══════════════════════════════════════════
+  workspace container hlg-ws-<n>: own uid, own /28 network, own 50 GiB ext4 image at /home/artist,
+  read-only root, no capabilities, cgroup limits under halugraph-ws.slice
+    supervisor (src/cloud/workspace; :7070) ── /p/<slug>/* ──▶ project server (the §5 server, hosted mode)
+                                            ── /pv/<slug>/* ─▶ its preview listener
+    terminals, agents (claude / codex), git, npm, compiles, the MCP relay — all inside
+  job container hlg-job-<n>-<k>: one push / pull / import; no volume; the token on stdin; removed afterwards
+```
+
+**Components.**
+
+| component | where | runs as | does |
+|---|---|---|---|
+| gateway | `src/cloud/gateway/*`, `src/cloud/auth/*`, `src/cloud/config.ts` | `halugraph` (systemd socket from Apache) | everything web-facing; asks wsd for anything privileged, reaches a workspace only over TCP with its key |
+| dashboard | `src/dashboard` → `dist/dashboard` | the browser | `/<login>/` and `/_/admin/`; talks only to `/_/api/…` (`CLOUD_ROUTES`) |
+| wsd | `src/cloud/wsd/*`, `src/cloud/job/*` | root | the only privileged component; fixed verbs (`ensure_workspace`, `stop_workspace`, `usage`, `job`, `firewall_check` …); never connects to a workspace, never `docker exec` |
+| supervisor | `src/cloud/workspace/*` | the user, inside the container | project lifecycle (create, rename, trash, start ≤ `max_running_projects`), proxies `/p/` and `/pv/`, activity, bundles |
+| project server | `src/server` with `StartOptions.hosted` | the user, inside the container | the §5 server unchanged, plus `ProjectInfo.hosted`, the public preview URL, a bundle as pull source |
+| job | `src/cloud/job/job.ts` | nobody (65534) in a fresh container | one `git fetch` / `git push` with an installation token for one repository |
+| process backend | `src/cloud/wsd/local.ts`, `src/cloud/testing/*` | the developer | no Docker, no root: the supervisor and jobs are child processes; `halugraph-cloud dev` and every test |
+
+**Trust boundaries.** (1) Everything from the internet is checked by the gateway before routing: identity
+comes from the session cookie alone (`__Host-` cookies, 72 h idle / 14 days absolute), access to `/<login>/…`
+is decided before any workspace is contacted, and only the owner may open it (admins included get 404). (2) The
+gateway holds no host privilege: Docker, loop devices, the firewall and the GitHub App key are behind wsd's
+socket, and wsd checks a push itself (the user token's owner and push permission) before minting a token, so a
+compromised gateway cannot push for anyone without a live session. (3) Everything a workspace sends is
+untrusted: no privileged process opens a path inside a user's volume or runs git on a user's repository; the
+gateway drops every response header outside an allowlist, turns any 3xx into 502, and serves the UI's HTML,
+JS and CSS from its own install (`/_/ui/<version>/`) — never from a workspace. No secret enters a workspace that
+is not the user's own; the kernel bounds every resource (cgroups, one fixed-size filesystem, the `HLG-*`
+iptables chains).
+
+**The request path** (`GET /skmp/my-synth/api/graphs`): Cloudflare → Apache (client IP header) → gateway: host
+check (`halugraph.com`, else a preview host, else 421) → `parseCloudPath` (strict first two segments) → request
+checks → session → owner check → rate limit → workspace manager: running? (else start it through wsd with
+admission — capacity, memory, disk — and answer "Starting your workspace…" / 503 `Retry-After: 2`) → project
+server running? (else start it through the supervisor) → proxy to `<ip>:7070/p/my-synth/api/graphs` with the
+workspace key and an allowlist of request headers, body streamed with size limits → the response policy
+(allowlisted headers, JSON only for `api/…`, `nosniff`, `no-store`) → the browser. The project page itself
+(`GET /skmp/my-synth/`) is the gateway's own `index.html` of the workspace's version with the terminal token and
+the storage scope injected, under the strict CSP; WebSockets are upgraded after the same checks and piped
+frame for frame (pings every 30 s, closes 4401 / 4403 / 4503). Previews (`https://<id>.<preview_domain>/…`) are
+GET / HEAD only, never start anything, and keep the app's own headers except cookies and service workers.
+
+**The job path** (Push): the UI's `POST /skmp/my-synth/api/git/push` is served by the gateway itself
+(`gitRoutes.ts`): it needs the session's in-memory GitHub user token (else `auth-required`, one-click
+re-authorization) and the project's target → asks the supervisor for the branch (validated) and a
+`git bundle` of it (streamed, ≤ 2 GiB) → `wsd job {kind: push, …, userToken}` + the bundle → wsd verifies the
+user token against GitHub, mints an installation token for that one repository (≤ 1 h), runs a job container
+with the token and the bundle on stdin → the job fetches the bundle into a fresh bare repository
+(`transfer.fsckObjects`) and pushes with no hooks, no user config, no credential helper → one JSON result line
+→ wsd revokes the token and audits → the gateway records `refs/remotes/github/<branch>` in the workspace. Pull
+and import run the same job the other way (a bundle out of the job, into the supervisor, merged by the project
+server under its save lock). User-controlled git metadata never reaches a process that holds a token.
+
+**Development and tests.** `halugraph-cloud dev` (`src/cloud/dev.ts`, `npm run dev:cloud`) starts the fake
+GitHub (`src/cloud/testing/fakeGithub.ts`, with smart HTTP) and a gateway with the process backend on
+`http://hlg.localhost:<port>/`, previews on `http://<id>.hlgpv.localhost:<port>` (another site, like production),
+users alice (admin) and bob. The gateway, supervisor and wsd tests run against fakes of each other's side
+(`src/cloud/contracts.ts`); a fake Docker Engine records wsd's requests; e2e specs in `e2e/cloud/` drive real
+browsers through the harness. What needs Docker, loop devices or the real network runs only on ornio, opt-in
+(spec §13.11).
 
 ## Key flows
 

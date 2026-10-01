@@ -9,6 +9,7 @@ import {
   latestPreviewUrl,
   previewBaseOf,
   resolvePreviewBase,
+  safeHttpUrl,
   presenceLabel,
   presenceOf,
   problemCounts,
@@ -139,5 +140,27 @@ describe('currentCompile', () => {
     expect(currentCompile(makeServerState({ compiles: [newest, makeCompile('c3')] }))).toBe(newest);
     expect(currentCompile(makeServerState({ compiles: [makeCompile('c0', { state: 'failed' })] }))).toBeNull();
     expect(currentCompile(null)).toBeNull();
+  });
+});
+
+describe('preview URLs are http(s) only (M7: in the cloud they come from the workspace, which is untrusted)', () => {
+  const evil = ['javascript:alert(1)//', ' JavaScript:alert(1)//', 'jav\tascript:alert(1)//', 'data:text/html,<script>alert(1)</script>/', 'vbscript:x/', 'blob:https://a/b/', 'file:///etc/'];
+  it.each(evil)('previewBaseOf / latestPreviewUrl refuse %j', (url) => {
+    const server = makeServerState({ project: makeProject({ previewBaseUrl: url }) });
+    expect(previewBaseOf(server, 'halugraph.com')).toBeNull();
+    expect(latestPreviewUrl(server, 'halugraph.com')).toBeNull();
+  });
+  it('keeps http and https preview origins (the hosted preview domain, a local port)', () => {
+    const hosted = makeServerState({ project: makeProject({ previewBaseUrl: 'https://abcdefghijklmnop.halugraph-preview.com/preview/' }) });
+    expect(latestPreviewUrl(hosted, 'halugraph.com')).toBe('https://abcdefghijklmnop.halugraph-preview.com/preview/latest/');
+    const local = makeServerState({ project: makeProject({ previewBaseUrl: 'http://127.0.0.1:4748/preview/' }) });
+    expect(latestPreviewUrl(local, '127.0.0.1')).toBe('http://127.0.0.1:4748/preview/latest/');
+  });
+  it('safeHttpUrl: relative URLs resolve against the page; anything not http(s) is null', () => {
+    expect(safeHttpUrl('/u/p/preview/')).toBe('/u/p/preview/');
+    expect(safeHttpUrl('https://x.test/a')).toBe('https://x.test/a');
+    expect(safeHttpUrl('//x.test/a')).toBe('//x.test/a');
+    for (const u of evil) expect(safeHttpUrl(u), u).toBeNull();
+    expect(safeHttpUrl('http://[bad')).toBeNull();
   });
 });

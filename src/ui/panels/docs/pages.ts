@@ -23,6 +23,7 @@ export const PAGE_ORDER: readonly string[] = [
   'subgraphs',
   'file-formats',
   'git-and-history',
+  'cloud',
   'troubleshooting',
   'faq',
 ];

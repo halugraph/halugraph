@@ -4,7 +4,13 @@
  */
 import { createNode, OUTPUT_TYPE, type GraphDoc } from '../../shared';
 import { HALUGRAPH_VERSION } from '../../shared/version';
+import { fallbackPreviewBase } from '../api/base';
 import { attachmentTarget, cleanupUnusedAttachments, runForSelected } from '../attachments/actions';
+import { currentHosted, dashboardHref } from '../cloud/hosted';
+import { restartWorkspace } from '../cloud/restart';
+import { pullFlow, pushFlow } from '../git/flows';
+import { pushBlocker } from '../git/model';
+import { useGit } from '../git/state';
 import { openShortcuts } from '../help/ShortcutsDialog';
 import { PANEL_IDS, PANEL_META, type PanelId } from '../layout/panelIds';
 import { newNameProblem } from '../state/newName';
@@ -184,7 +190,7 @@ async function cancelCompile() {
 }
 
 function openPreview() {
-  const url = latestPreviewUrl(useStore.getState().server) ?? '/preview/latest/';
+  const url = latestPreviewUrl(useStore.getState().server) ?? `${fallbackPreviewBase()}latest/`;
   window.open(url, '_blank', 'noopener');
 }
 
@@ -211,7 +217,8 @@ async function about() {
     `|---|---|`,
     `| Project | ${mdCell(s.hlg?.name || '—')} |`,
     `| Folder | ${project?.root ? mdCodeCell(project.root) : '—'} |`,
-    `| Server | ${mdCell(project?.url ?? '—')} |`,
+    // (M7) in the cloud the server's own URL is inside the workspace: show the project's public address
+    currentHosted() ? `| Address | ${mdCell(currentHosted()!.publicUrl)} |` : `| Server | ${mdCell(project?.url ?? '—')} |`,
     `| Main graph | ${s.hlg?.main ? mdCodeCell(s.hlg.main) : '—'} |`,
   ];
   await showDialog({ title: 'About halugraph', markdown: lines.join('\n'), actions: ['OK'] });
@@ -234,6 +241,13 @@ async function messageAgent() {
 }
 
 const hasActiveGraph = () => useStore.getState().activeGraph !== null;
+/** *(M7)* Push / pull can work here: git, a repository, a commit — and nothing running (spec §13.8). */
+const canUseGit = () => {
+  const g = useGit.getState();
+  return g.running === null && pushBlocker(g.info, g.error) === null;
+};
+/** *(M7)* The page runs behind the cloud gateway (`ProjectInfo.hosted`). */
+const isHosted = () => currentHosted() !== null;
 const hasAttachmentTarget = () => attachmentTarget() !== null;
 const canUndo = () => {
   const s = useStore.getState();
@@ -274,6 +288,40 @@ export function builtinCommands(): Command[] {
     },
     { id: 'file.save', title: 'Save', category: 'File', keys: 'Ctrl+S', run: () => save() },
     { id: 'file.saveWithMessage', title: 'Save with message…', category: 'File', keys: 'Ctrl+Shift+S', run: saveWithMessage },
+    // Git (M7, spec §13.8) — no default keys
+    {
+      id: 'git.push',
+      title: 'Push',
+      category: 'Git',
+      description: 'Send your saved commits to the git remote (in the cloud: your GitHub repository)',
+      when: canUseGit,
+      run: () => pushFlow(),
+    },
+    {
+      id: 'git.pull',
+      title: 'Pull and merge',
+      category: 'Git',
+      description: 'Merge the commits of the remote into this project',
+      when: canUseGit,
+      run: () => pullFlow(),
+    },
+    // Cloud (M7, spec §13.6) — only behind the gateway
+    {
+      id: 'cloud.dashboard',
+      title: 'Dashboard',
+      category: 'File',
+      description: 'Your projects, usage and push targets on halugraph.com',
+      visible: isHosted,
+      run: () => window.location.assign(dashboardHref(currentHosted())),
+    },
+    {
+      id: 'cloud.restartWorkspace',
+      title: 'Restart workspace…',
+      category: 'File',
+      description: 'Stop and start your workspace (after a halugraph update)',
+      visible: isHosted,
+      run: () => restartWorkspace(),
+    },
     // Edit
     {
       id: 'edit.undo',

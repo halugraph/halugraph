@@ -11,12 +11,18 @@
  * *(M6, spec §6.5)* The agent item says how the agent is connected (`AgentPresence.transport`): a tiny
  * "MCP" tag for an agent connected via MCP (the command-line client, the classic way, gets none) and, for
  * both, a sentence in its tooltip ("Claude Code is connected via MCP.") — `panels/agent/transport.tsx`.
+ *
+ * *(M7, spec §13.6, §13.8)* `↑N` next to the git head: saved commits not pushed yet (click = Push), and the push /
+ * pull running now. In the cloud: the connection items speak of "your workspace", and once the session ended
+ * (signed out, access removed, workspace stopped) one item says so — click shows the dialog again.
  */
 import { useId, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import { Box, ButtonBase, CircularProgress, Divider, LinearProgress, ListItemIcon, ListItemText, ListSubheader, Menu, MenuItem, Tooltip } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import CheckCircleOutlined from '@mui/icons-material/CheckCircleOutlined';
 import CloudOff from '@mui/icons-material/CloudOff';
+import CloudUploadOutlined from '@mui/icons-material/CloudUploadOutlined';
+import LockOutlined from '@mui/icons-material/LockOutlined';
 import CommitOutlined from '@mui/icons-material/CommitOutlined';
 import ErrorOutlined from '@mui/icons-material/ErrorOutlined';
 import OpenInNew from '@mui/icons-material/OpenInNew';
@@ -30,6 +36,11 @@ import type { AgentCli, AgentPresence, StatusEntry } from '../../shared/types';
 import { AGENT_LABEL, agentTerminals, cliStatus, launchPhase, terminalsOf } from '../launcher/model';
 import { chooseLauncherOption, openAgentTerminal, startAgent, useAgentsAvailable, useLauncher, useLauncherChoice } from '../launcher/state';
 import { useNow } from '../panels/compiles/CompileStateChip';
+import { useHosted } from '../cloud/hosted';
+import { SESSION_END_TEXT, setSessionDialogHidden, useCloudSession } from '../cloud/session';
+import { runCommand } from '../commands/registry';
+import { aheadItem } from '../git/model';
+import { useGit } from '../git/state';
 import { shownTransport, transportSentence } from '../panels/agent/transport';
 import { allProblems, isBusy, latestPreviewUrl, presenceLabel, presenceOf, problemCounts, splitDialogs, visibleStatuses } from '../state/selectors';
 import { useStore } from '../state/store';
@@ -293,6 +304,29 @@ function StartAgentItem({ busy }: { busy: boolean }) {
   );
 }
 
+/** *(M7)* `↑N` (click = Push) or the push / pull running now. */
+function GitItem({ busy }: { busy: boolean }) {
+  const info = useGit((s) => s.info);
+  const running = useGit((s) => s.running);
+  if (running) {
+    const word = running.kind === 'pull' ? 'Pulling…' : running.kind === 'import' ? 'Importing…' : 'Pushing…';
+    return (
+      <Item testId="status-git" tooltip={running.progress ?? word} data={{ 'data-state': 'running' }}>
+        <CircularProgress size={11} thickness={5} color="inherit" />
+        {word}
+      </Item>
+    );
+  }
+  const ahead = aheadItem(info);
+  if (!ahead) return null;
+  return (
+    <Item testId="status-git" tooltip={ahead.tooltip} ariaLabel={ahead.tooltip} onClick={() => void runCommand('git.push')} color={busy ? undefined : 'info.main'} data={{ 'data-state': 'ahead' }}>
+      <CloudUploadOutlined />
+      {ahead.text}
+    </Item>
+  );
+}
+
 export function StatusBar() {
   const server = useStore((s) => s.server);
   const validation = useStore((s) => s.validation);
@@ -312,6 +346,8 @@ export function StatusBar() {
   const preview = latestPreviewUrl(server);
   const pending = server?.pendingEvents ?? 0;
   const launching = useLauncher((s) => s.pending !== null);
+  const hosted = useHosted();
+  const ended = useCloudSession((st) => st.ended);
 
   return (
     <Box
@@ -368,14 +404,20 @@ export function StatusBar() {
       </Item>
       {server && (presence === 'none' || launching) && <StartAgentItem busy={busy} />}
 
-      {loadError && (
-        <Item color={busy ? undefined : 'error.main'} tooltip={loadError}>
-          <CloudOff />
-          Cannot reach the halugraph server
+      {ended && (
+        <Item testId="status-session" color={busy ? undefined : 'error.main'} tooltip={SESSION_END_TEXT[ended].title} onClick={() => setSessionDialogHidden(false)} data={{ 'data-ended': ended }}>
+          <LockOutlined />
+          {SESSION_END_TEXT[ended].short}
         </Item>
       )}
-      {ready && !wsConnected && !loadError && (
-        <Item tooltip="Live updates are paused until the connection is back">
+      {loadError && !ended && (
+        <Item color={busy ? undefined : 'error.main'} tooltip={loadError}>
+          <CloudOff />
+          {hosted ? 'Cannot reach your workspace' : 'Cannot reach the halugraph server'}
+        </Item>
+      )}
+      {ready && !wsConnected && !loadError && !ended && (
+        <Item tooltip={hosted ? 'Lost the connection to your workspace — live updates are paused until it is back' : 'Live updates are paused until the connection is back'}>
           <CloudOff />
           Reconnecting…
         </Item>
@@ -419,6 +461,7 @@ export function StatusBar() {
           {server.head}
         </Item>
       )}
+      <GitItem busy={busy} />
 
       {preview && (
         <Item href={preview} tooltip={`Open the latest build: ${preview}`} ariaLabel="Open preview in a new tab" testId="status-preview">

@@ -1,0 +1,187 @@
+/**
+ * The dashboard's client of the gateway API (`/_/api/…`, `CLOUD_ROUTES` in src/shared/cloudApi.ts; spec §13.2,
+ * §13.3). Every request is same-origin with the session cookie; the browser sends `Origin` itself. Mutating
+ * requests are JSON (the gateway refuses anything else), even when they have nothing to say (`{}`).
+ *
+ * Errors are `CloudApiError` (status, the gateway's `error` / `hint` / `code`, `Retry-After`). A 401 means the
+ * session ended: `onSignedOut` runs (the app sends the browser to the sign-in) and the call rejects with
+ * `signedOut: true`.
+ */
+import type { ApiError } from '../shared/api';
+import type {
+  AdminAuditResponse,
+  AdminOverviewResponse,
+  CloudMeResponse,
+  CloudOperation,
+  CloudProject,
+  CloudProjectCreateRequest,
+  CloudSessionsResponse,
+  GithubReposResponse,
+} from '../shared/cloudApi';
+import { CLOUD_ROUTES } from '../shared/cloudApi';
+
+export type CloudRouteKey = keyof typeof CLOUD_ROUTES;
+
+export class CloudApiError extends Error {
+  constructor(
+    /** HTTP status; 0 when the gateway could not be reached. */
+    readonly status: number,
+    message: string,
+    readonly hint?: string,
+    readonly code?: string,
+    /** From `Retry-After` (429, 503). */
+    readonly retryAfterSec?: number,
+    /** true for a 401: the session ended (the app is already on its way to the sign-in). */
+    readonly signedOut = false,
+  ) {
+    super(message);
+    this.name = 'CloudApiError';
+  }
+}
+
+/** The method and path of a route, with `<slug>` / `<id>` filled in (URL-encoded). */
+export function routeRequest(key: CloudRouteKey, params: Record<string, string | number> = {}): { method: string; path: string } {
+  const [method, template] = CLOUD_ROUTES[key].split(' ');
+  const path = template.replace(/<([a-z]+)>/g, (_m, name: string) => {
+    const v = params[name];
+    if (v === undefined || v === '') throw new Error(`${key}: missing parameter ${name}`);
+    return encodeURIComponent(String(v));
+  });
+  return { method, path };
+}
+
+export interface CloudApi {
+  me(): Promise<CloudMeResponse>;
+  logout(): Promise<void>;
+  sessions(): Promise<CloudSessionsResponse>;
+  endSession(id: string): Promise<void>;
+  endAllSessions(): Promise<void>;
+  /** 202: the create / import operation. */
+  createProject(r: CloudProjectCreateRequest): Promise<CloudOperation>;
+  renameProject(slug: string, to: string): Promise<CloudProject | null>;
+  trashProject(slug: string, confirm: string): Promise<void>;
+  stopProject(slug: string): Promise<void>;
+  rotatePreview(slug: string): Promise<CloudProject | null>;
+  setTarget(slug: string, repoId: number | null): Promise<CloudProject | null>;
+  emptyTrash(): Promise<void>;
+  stopWorkspace(): Promise<void>;
+  /** The restart operation, when the gateway answers with one. */
+  restartWorkspace(): Promise<CloudOperation | null>;
+  operation(id: string): Promise<CloudOperation>;
+  githubRepos(): Promise<GithubReposResponse['repos']>;
+  adminOverview(): Promise<AdminOverviewResponse>;
+  adminAudit(before?: string): Promise<AdminAuditResponse>;
+  adminStopWorkspace(userId: number): Promise<void>;
+  adminEndSessions(userId: number): Promise<void>;
+}
+
+export interface CloudApiOptions {
+  fetch?: typeof fetch;
+  /** Called on every 401 (the session ended). */
+  onSignedOut?: () => void;
+}
+
+const MUTATING = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
+
+function retryAfter(res: Response): number | undefined {
+  const raw = res.headers.get('retry-after');
+  if (raw === null) return undefined;
+  const n = Number(raw.trim());
+  return Number.isFinite(n) && n >= 0 ? Math.ceil(n) : undefined;
+}
+
+function isJson(res: Response): boolean {
+  return /^application\/json\b/i.test(res.headers.get('content-type') ?? '');
+}
+
+function operationOf(body: unknown): CloudOperation | null {
+  const op = (body as { operation?: unknown } | null)?.operation;
+  return op && typeof op === 'object' ? (op as CloudOperation) : null;
+}
+
+function projectOf(body: unknown): CloudProject | null {
+  const p = (body as { project?: unknown } | null)?.project;
+  return p && typeof p === 'object' ? (p as CloudProject) : null;
+}
+
+export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
+  const doFetch = o.fetch ?? ((input, init) => fetch(input, init));
+
+  async function call(key: CloudRouteKey, params: Record<string, string | number> = {}, body?: unknown, query?: Record<string, string | undefined>): Promise<unknown> {
+    const { method, path } = routeRequest(key, params);
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(query ?? {})) if (v !== undefined) q.set(k, v);
+    const qs = q.toString();
+    const url = qs !== '' ? `${path}?${qs}` : path;
+    const headers: Record<string, string> = { accept: 'application/json' };
+    const init: RequestInit = { method, headers, credentials: 'same-origin', cache: 'no-store' };
+    if (MUTATING.has(method)) {
+      headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(body ?? {});
+    }
+    let res: Response;
+    try {
+      res = await doFetch(url, init);
+    } catch {
+      throw new CloudApiError(0, 'Could not reach halugraph — check your connection and try again.');
+    }
+    const parsed: unknown = isJson(res) ? await res.json().catch(() => undefined) : undefined;
+    if (res.ok) {
+      if (parsed === undefined && res.status !== 204) throw new CloudApiError(res.status, `halugraph sent an unexpected answer (${res.status})`);
+      return parsed;
+    }
+    const err = (parsed ?? {}) as Partial<ApiError>;
+    const after = retryAfter(res);
+    if (res.status === 401) {
+      o.onSignedOut?.();
+      throw new CloudApiError(401, err.error ?? 'You are signed out.', err.hint, err.code, after, true);
+    }
+    if (res.status === 429) {
+      const wait = after ?? 10;
+      throw new CloudApiError(429, `Too many requests — try again in ${wait} s.`, err.hint, err.code ?? 'cloud-rate-limited', wait);
+    }
+    const message = typeof err.error === 'string' && err.error !== '' ? err.error : `halugraph answered ${res.status}`;
+    throw new CloudApiError(res.status, message, typeof err.hint === 'string' ? err.hint : undefined, typeof err.code === 'string' ? err.code : undefined, after);
+  }
+
+  const done = async (p: Promise<unknown>) => {
+    await p;
+  };
+
+  return {
+    async me() {
+      const body = (await call('me')) as Partial<CloudMeResponse> | undefined;
+      if (!body || typeof body.user !== 'object' || body.user === null || !Array.isArray(body.projects)) {
+        throw new CloudApiError(200, 'halugraph sent an unexpected answer (no user or projects)');
+      }
+      return body as CloudMeResponse;
+    },
+    logout: () => done(call('logout')),
+    sessions: async () => (await call('sessions')) as CloudSessionsResponse,
+    endSession: (id) => done(call('endSession', { id })),
+    endAllSessions: () => done(call('endAllSessions')),
+    async createProject(r) {
+      const op = operationOf(await call('createProject', {}, r));
+      if (!op) throw new CloudApiError(202, 'halugraph sent an unexpected answer (no operation)');
+      return op;
+    },
+    renameProject: async (slug, to) => projectOf(await call('renameProject', { slug }, { to })),
+    trashProject: (slug, confirm) => done(call('trashProject', { slug }, { confirm })),
+    stopProject: (slug) => done(call('stopProject', { slug })),
+    rotatePreview: async (slug) => projectOf(await call('rotatePreview', { slug })),
+    setTarget: async (slug, repoId) => projectOf(await call('setTarget', { slug }, { repoId })),
+    emptyTrash: () => done(call('emptyTrash')),
+    stopWorkspace: () => done(call('stopWorkspace')),
+    restartWorkspace: async () => operationOf(await call('restartWorkspace')),
+    async operation(id) {
+      const op = operationOf(await call('operation', { id }));
+      if (!op) throw new CloudApiError(200, 'halugraph sent an unexpected answer (no operation)');
+      return op;
+    },
+    githubRepos: async () => ((await call('githubRepos')) as GithubReposResponse).repos ?? [],
+    adminOverview: async () => (await call('adminOverview')) as AdminOverviewResponse,
+    adminAudit: async (before) => (await call('adminAudit', {}, undefined, { before })) as AdminAuditResponse,
+    adminStopWorkspace: (id) => done(call('adminStopWorkspace', { id })),
+    adminEndSessions: (id) => done(call('adminEndSessions', { id })),
+  };
+}

@@ -187,3 +187,35 @@ describe('HistoryPanel', () => {
     expect(screen.getByText('Unknown date')).toBeInTheDocument();
   });
 });
+
+describe('the last pushed commit (M7, spec §13.8)', () => {
+  const git = () => import('../../git/state');
+  afterEach(async () => (await git()).resetGitForTests());
+
+  it('marks the commit of the last push, with where and when in its tooltip', async () => {
+    const { useGit } = await git();
+    const { makeGitRemoteInfo } = await import('../../test/fixtures');
+    const commits = [commit(1), commit(2), commit(3)];
+    useStore.setState({ history: commits });
+    useGit.setState({
+      info: makeGitRemoteInfo({ lastPush: { pushed: true, remote: 'origin', branch: 'main', from: null, to: commits[1].sha, at: new Date().toISOString() } }),
+    });
+    renderPanel('light');
+    const marks = screen.getAllByTestId('history-pushed');
+    expect(marks).toHaveLength(1);
+    expect(marks[0].closest('[data-sha]')).toHaveAttribute('data-sha', commits[1].sha);
+    expect(marks[0]).toHaveTextContent('PUSHED');
+    expect(marks[0]).toHaveAccessibleName(/^Last pushed to origin\/main/);
+  });
+
+  it('no mark without a push, or when the pushed commit is not listed', async () => {
+    const { useGit } = await git();
+    const { makeGitRemoteInfo } = await import('../../test/fixtures');
+    useStore.setState({ history: [commit(1)] });
+    useGit.setState({ info: makeGitRemoteInfo() });
+    renderPanel();
+    expect(screen.queryByTestId('history-pushed')).toBeNull();
+    act(() => useGit.setState({ info: makeGitRemoteInfo({ lastPush: { pushed: true, remote: 'origin', branch: 'main', from: null, to: 'f'.repeat(40), at: 'x' } }) }));
+    expect(screen.queryByTestId('history-pushed')).toBeNull();
+  });
+});

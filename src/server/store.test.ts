@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { FileChange, GraphDoc, NodeTypeDef, SaveResponse, HlgFile } from '../shared';
 import { parseGraphYaml, parseNodeTypeYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeHlgYaml } from '../shared/yaml';
-import { Git } from './git';
+import { Git, GitError } from './git';
+import { DISK_FULL_HINT, isDiskFullError } from './paths';
 import { initProject } from './init';
 import { ProjectStore, StoreError, caseCollision, diagnosticsForGraph, fileAccessProblem, isStoreError, saveMessage } from './store';
 
@@ -606,6 +607,10 @@ describe('files another program holds or protects → a StoreError naming the fi
     ['EACCES', 'linux', 500, /permission/],
     ['EPERM', 'darwin', 500, /permission/],
     ['EROFS', 'linux', 500, /read-only/],
+    // *(M7)* a full disk / quota (spec §5.3, §13.5)
+    ['ENOSPC', 'linux', 507, /the disk is full/],
+    ['EDQUOT', 'linux', 507, /the disk is full/],
+    ['ENOSPC', 'win32', 507, /the disk is full/],
   ] as const)('fileAccessProblem(%s, %s) → %i', (code, platform, status, text) => {
     const p = fileAccessProblem(code, 'graphs/a b/main.yml', 'write', platform);
     expect(p?.status).toBe(status);
@@ -615,7 +620,7 @@ describe('files another program holds or protects → a StoreError naming the fi
     expect(fileAccessProblem(code, 'graphs/x.yml', 'delete', platform)?.message).toMatch(/^cannot delete graphs\/x\.yml/);
   });
 
-  it.each(['ENOENT', 'ENOSPC', 'EISDIR', undefined])('fileAccessProblem(%s) → null (other errors keep their own handling)', (code) => {
+  it.each(['ENOENT', 'EISDIR', 'EFBIG', undefined])('fileAccessProblem(%s) → null (other errors keep their own handling)', (code) => {
     expect(fileAccessProblem(code, 'graphs/x.yml', 'write', 'win32')).toBeNull();
   });
 
@@ -639,6 +644,54 @@ describe('files another program holds or protects → a StoreError naming the fi
     }
     expect(await fsp.readFile(target, 'utf8')).toBe(before);
     expect((await fsp.readdir(path.join(root, 'graphs'))).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('(M7) a write that fails with ENOSPC → 507 "the disk is full" naming the file; a save too; nothing half-written', async () => {
+    const { store, root } = await project();
+    const target = path.join(root, 'graphs', 'main.yml');
+    const before = await fsp.readFile(target, 'utf8');
+    const realRename = fsp.rename.bind(fsp);
+    const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (String(to) === target) throw Object.assign(new Error('ENOSPC: no space left on device, rename'), { code: 'ENOSPC' });
+      return realRename(from, to);
+    });
+    try {
+      const err = await expectStoreError(store.writeGraph('main', graph('new')), 507);
+      expect(err.message).toBe('cannot write graphs/main.yml: the disk is full (ENOSPC)');
+      expect(err.hint).toBe(DISK_FULL_HINT);
+      expect(err.hint).toMatch(/^the disk is full/);
+      await expectStoreError(store.save({ graphs: { main: graph('newer') } }, new Git(root, { env })), 507);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await fsp.readFile(target, 'utf8')).toBe(before);
+  });
+
+  it('(M7) a save whose git commit runs out of space (EDQUOT / "No space left on device") → 507 with the disk-full hint', async () => {
+    const { store, root } = await project();
+    for (const failure of [
+      new GitError('git commit failed (exit 128): fatal: unable to write new index file', 128, 'error: unable to write file .git/objects/ab/cd: No space left on device\nfatal: unable to write new index file', ['commit']),
+      Object.assign(new Error('EDQUOT: disk quota exceeded, write'), { code: 'EDQUOT' }),
+    ]) {
+      const git = new Git(root, { env });
+      vi.spyOn(git, 'commitAll').mockRejectedValue(failure);
+      const err = await expectStoreError(store.save({ graphs: { [`g${Math.random().toString(16).slice(2, 6)}`]: graph('x') } }, git), 507);
+      expect(err.message).toMatch(/the disk is full/);
+      expect(err.hint).toBe(DISK_FULL_HINT);
+    }
+    // any other commit failure stays a 500
+    const git = new Git(root, { env });
+    vi.spyOn(git, 'commitAll').mockRejectedValue(new GitError('git commit failed (exit 1): hook declined', 1, 'hook declined', ['commit']));
+    await expectStoreError(store.save({ graphs: { other: graph('x') } }, git), 500);
+  });
+
+  it('(M7) isDiskFullError: codes and git texts; nothing else', () => {
+    expect(isDiskFullError(Object.assign(new Error('x'), { code: 'ENOSPC' }))).toBe(true);
+    expect(isDiskFullError(Object.assign(new Error('x'), { code: 'EDQUOT' }))).toBe(true);
+    expect(isDiskFullError(new GitError('failed', 128, 'fatal: write error: No space left on device', []))).toBe(true);
+    expect(isDiskFullError(new Error('Disk quota exceeded'))).toBe(true);
+    expect(isDiskFullError(new Error('ENOSPC: no space left on device, copyfile'))).toBe(true);
+    for (const v of [new Error('EBUSY'), Object.assign(new Error('x'), { code: 'EACCES' }), null, undefined, 'ENOSPC', 42, {}]) expect(isDiskFullError(v)).toBe(false);
   });
 
   it('a delete that keeps failing with EBUSY → 409 "cannot delete …"', async () => {

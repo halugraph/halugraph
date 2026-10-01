@@ -9,6 +9,7 @@ import {
   SNIFF_HEAD_BYTES,
   SNIFF_TAIL_BYTES,
   declaredType,
+  isScriptingType,
   extensionType,
   isPassiveType,
   isUtf8Text,
@@ -534,6 +535,15 @@ describe('declared type fallback', () => {
     for (const declared of [undefined, '', 'application/octet-stream', 'nonsense', 'a/b/c', 'text/ plain', '*/*', 'image/*', 'x'.repeat(200) + '/y']) {
       expect(sniffAsset(input(Uint8Array.from([1, 2, 3, 4]), { declared })).mime, String(declared)).toBe('application/octet-stream');
     }
+  });
+
+  it('(M7) a declared scripting type is never used: */javascript, */ecmascript, text/jscript, application/wasm → octet-stream', () => {
+    for (const declared of ['text/javascript', 'application/javascript', 'Application/JavaScript; charset=utf-8', 'application/x-javascript', 'text/ecmascript', 'application/ecmascript', 'text/jscript', 'application/wasm', 'text/x-ecmascript', 'application/x-ecmascript']) {
+      expect(declaredType(declared), declared).toBeNull();
+      expect(sniffAsset(input(Uint8Array.from([0x61, 0x6c, 0x65, 0x72, 0x74]), { name: 'x.js', declared })).mime, declared).toBe('application/octet-stream');
+    }
+    for (const t of ['text/javascript', 'application/x-javascript', 'text/ecmascript', 'text/jscript', 'application/wasm', 'TEXT/JAVASCRIPT; charset=utf-8', ' application/wasm ']) expect(isScriptingType(t), t).toBe(true);
+    for (const t of ['application/json', 'text/plain', 'text/html', 'application/javascript-like', 'image/png', 'application/wasm2', 'text/jscript.encode']) expect(isScriptingType(t), t).toBe(false);
   });
 
   it('declaredType normalizes', () => {

@@ -34,7 +34,8 @@
  *
  * Diagnostic code (source `server`, reported by http.ts into the Problems panel and the compile event):
  *   seed-copy-failed  warning  the previous compile's app could not be copied into the new compile's app/
- *                              (the partial copy was removed; the agent builds from the template)
+ *                              (the partial copy was removed; the agent builds from the template); *(M7)* a
+ *                              full disk / quota reads "the disk is full (…)"
  *
  * `remove(id)` deletes a finished compile (its folder and its build) — 409 for queued / running /
  * finishing compiles, the latest build, a compile being copied as a seed or chosen as `previous` by a
@@ -56,7 +57,7 @@ import { validateProject } from '../shared/validate';
 import { Mutex, atomicWrite, copyDir, isTempFile, renameRetrying, rmrf } from './fsutil';
 import { copySeed, type SeedCopyOptions } from './seedCopy';
 import type { Git } from './git';
-import { BUILDS_DIR, COMPILES_DIR, GRAPHS_DIR, LATEST_BUILD, NODES_DIR, StoreError, HLG_FILE, assertEntityName, entityFile } from './paths';
+import { BUILDS_DIR, COMPILES_DIR, GRAPHS_DIR, LATEST_BUILD, NODES_DIR, StoreError, HLG_FILE, assertEntityName, entityFile, isDiskFullError } from './paths';
 import { ProjectStore, diagnosticsForGraph, graphClosure } from './store';
 import { compareCompileIds, compileId, isCompileId } from './timestamp';
 
@@ -642,7 +643,9 @@ export class CompileManager extends EventEmitter {
       } catch (err) {
         if (!abort.signal.aborted) {
           await rmrf(app).catch(() => undefined);
-          return { kind: 'failed' as const, error: err instanceof Error ? err.message : String(err) };
+          const message = err instanceof Error ? err.message : String(err);
+          // *(M7)* a full disk / quota is named as such (spec §5.3; the copy runs after the 200, so no 507)
+          return { kind: 'failed' as const, error: isDiskFullError(err) ? `the disk is full (${message})` : message };
         }
       }
       // aborted (possibly right after the copy finished)

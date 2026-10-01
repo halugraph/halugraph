@@ -1,0 +1,34 @@
+# halugraph wsd (spec §13.1, §13.9): the only privileged component — root, no network listener, a fixed set of
+# verbs on /run/halugraph-wsd/wsd.sock (directory 0750 root:halugraph, socket 0660; wsd creates both). It talks to
+# Docker through the Engine API, runs fallocate / mkfs.ext4 / e2fsck / losetup / mount / umount / resize2fs /
+# iptables with fixed argv, holds the GitHub App key and runs push / pull jobs.
+#
+# NO mount-namespace options (ProtectSystem, ProtectHome, PrivateTmp, PrivateDevices, PrivateMounts,
+# ReadWritePaths, ProtectKernel*, ProtectControlGroups …): the loop mounts under /srv/halugraph/mnt must be
+# visible to dockerd. Restarting wsd never stops workspaces; its runtime folder (/run/halugraph-wsd/ws/<n>, bind-
+# mounted into running workspaces) is wsd's own, not a systemd RuntimeDirectory, so a restart keeps it.
+[Unit]
+Description=halugraph workspace daemon (wsd)
+Documentation=file:///opt/halugraph/current/deploy/ornio/README.md
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/node /opt/halugraph/current/bin/halugraph-cloud.js wsd --config /etc/halugraph/cloud.yaml
+LoadCredential=github-app-key:/etc/halugraph/credentials/github-app-key
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+NoNewPrivileges=yes
+UMask=0077
+# AF_NETLINK: iptables; AF_INET*: the GitHub API (installation tokens) and Docker's network setup
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+SystemCallArchitectures=native
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

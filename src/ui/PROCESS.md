@@ -222,3 +222,14 @@ connection) — and does the UI then keep the newer state? does the e2e still ho
 
 All UI tests green in a parallel run (Linux **and** real Windows, M4) · typecheck clean for `src/ui` · Vite build OK · screenshots
 reviewed in both themes · keyboard reachable · no blocking modal without "Later"/Esc · docs updated.
+
+The M7 UI build (cloud mode and Push, spec §13.6, §13.8; jsdom tests + screenshots of the local push states and
+of the staged cloud states, dark and light) added these classes and their guards:
+
+| class | what could go wrong | where the test lives |
+|---|---|---|
+| *(M7)* base path | a hand-built `/api/…` / `/ws` / `/preview/…` URL ignores `/<login>/<slug>/` behind the gateway | `api/paths.test.ts` (parses every module), `api/base.test.ts`, `api/ws.test.ts`, `terminal/token.test.ts`, `api/client.test.ts` › cloud mode |
+| *(M7)* one origin, many users | a layout or draft of one project (or user) shows up in another | `state/storageScope.test.ts` (scopes, the 30-scope cap, seeded random visits), `state/storageKeys.test.ts` (every key decided; every access of a project / user key through `scopedKey` — mutation-checked) |
+| *(M7)* untrusted workspace data | a `javascript:` preview URL, sign-in or dashboard link, GitHub authorization URL or pushed-branch page would run script on the main origin | `state/selectors.test.ts` › http(s) only, `panels/compiles/model.test.ts`, `cloud/hosted.test.ts`, `cloud/components.test.tsx`, `git/flows.test.ts` (all mutation-checked) |
+| *(M7)* loops after the session ended | reconnect loops and polling hammer a gateway that answers 401 / closes 4401 | `cloud/session.test.ts`, `api/ws.test.ts`, `terminal/connection.test.ts`, `state/store.test.ts` › cloud session, `cloud/usage.test.ts`, `git/state.test.ts` |
+| *(M7)* a restart's own stop | "Restart workspace" closes the sockets with 4503 — not "your workspace stopped" | `cloud/restart.test.ts` |

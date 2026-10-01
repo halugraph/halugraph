@@ -199,6 +199,26 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
     within the §5.2 budget (`mcp.close()` after `bridge.shutdown()`). No MCP SDK at runtime
     (`@modelcontextprotocol/client` is a test driver).
 
+38. **Push and pull never prompt, never force, never leak (M7, spec §13.8).** git for a remote runs only through
+    `runGit` with `remoteGitEnv` (no terminal or credential-manager prompts; BatchMode ssh unless the user chose
+    an ssh command) and a timeout that ends the whole tree (SIGTERM first, so git removes its lock files). A
+    remote URL passes `checkRemoteUrl` (no `ext::` / `fd::` / `<transport>::`, no leading `-`, no `-` host or
+    user, no control characters) before git sees it; a refspec is built only from a branch git itself reported
+    or one passing `isValidBranchName` — never `+`, never `--force`. URLs leave the server only through
+    `stripCredentials`, messages and progress only through `redactCredentials`. A pull merges under the
+    store's save lock with a clean tree (tracked changes only) and leaves the tree as it was on a conflict
+    (`merge --abort`). Objects from a bundle are checked by fsck **through a quarantine repository** — git ≤ 2.47
+    ignores `fetch.fsckObjects` for a bundle file (measured on 2.43). Bundle pulls exist only in hosted mode,
+    from a loopback TCP peer (`isLoopbackPeer`, failing closed). One git operation per project at a time:
+    take the slot before the first await.
+39. **Hosted mode changes only what spec §13.1 lists (M7).** `StartOptions.hosted` publishes
+    `ProjectInfo.hosted` and the public `previewBaseUrl`, links the preview pages to `publicUrl`, enables
+    bundle pulls and the Codex sandbox flag / login hint — `url`, instance.json, the agent socket, the terminal
+    token rules and MCP stay exactly as locally. `RunningServer.terminalToken` is for the in-process caller only:
+    never log it, never put it in an API answer. A disk that is full answers 507 with "the disk is full …"
+    (`isDiskFullError`, `DISK_FULL_HINT`), never a 500 "internal error"; activity (`GET /api/activity`) is
+    cheap and never schedules a broadcast — and neither does a terminal's `lastIoAt` stamp.
+
 ## How to…
 
 **…touch attachments.** Sniffing (`assetSniff.ts`): build the format byte by byte in
@@ -258,6 +278,13 @@ lines go **after** the four documented ones and `previews on <url>`). Environmen
 `latest` resolution, "only previews" checks), the redirect in `http.ts`, the listener in `server.ts`.
 Prove security properties in a real browser too (`e2e/server-preview.spec.ts`: a page on the preview
 origin must not be able to read or write the API or open `/ws`).
+
+**…touch push / pull (M7).** Pure rules first in `gitRemote.test.ts` (URL tables per platform, seeded fuzz,
+parsing, env with Windows variable names); behaviour against real bare repositories in temp folders with a
+space and Unicode in every path in `gitRoutes.test.ts` (a second clone moves the remote; a hanging
+`GIT_SSH_COMMAND` node script with a child proves the tree kill — assert the pids are gone). A real 401
+server proves "never prompts". Mutation-check every refusal. Then real Windows:
+`node scripts/win-test.mjs --key <k> -- npx vitest run --project node src/server/gitRemote.test.ts src/server/gitRoutes.test.ts`.
 
 **…touch the MCP transport (M6).** Read [`mcp/README.md`](mcp/README.md). Protocol rules in
 `protocol.test.ts` (in memory, every error code), session behaviour in `session.test.ts` (an in-memory

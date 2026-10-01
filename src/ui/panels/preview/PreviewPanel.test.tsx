@@ -114,6 +114,27 @@ describe('PreviewPanel — with a build', () => {
     expect(screen.getByRole('textbox', { name: 'Preview URL' })).toHaveValue('http://127.0.0.1:4747/preview/latest/');
   });
 
+  it('(M7) in the cloud the frame is sandboxed: the generated app cannot navigate the halugraph tab away', async () => {
+    const { makeHosted } = await import('../../test/fixtures');
+    useStore.setState({
+      server: makeServerState({ project: makeProject({ previewBaseUrl: 'https://abcdefghijklmnop.halugraph-preview.com/preview/', hosted: makeHosted() }), compiles: [ok('c1')] }),
+    });
+    renderPanel();
+    const f = frame()!;
+    expect(f.getAttribute('src')).toBe('https://abcdefghijklmnop.halugraph-preview.com/preview/latest/');
+    expect(f.getAttribute('sandbox')).toBe(
+      'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-pointer-lock allow-presentation',
+    );
+    expect(f.getAttribute('sandbox')).not.toMatch(/allow-top-navigation/);
+    expect(f.getAttribute('allow')).toBe('autoplay; microphone; camera; midi; fullscreen; clipboard-read; clipboard-write');
+  });
+
+  it('(M7) a preview base that is not http(s) shows no frame at all', () => {
+    useStore.setState({ server: makeServerState({ project: makeProject({ previewBaseUrl: 'javascript:alert(1)//' }), compiles: [ok('c1')] }) });
+    renderPanel();
+    expect(frame()).toBeNull();
+  });
+
   it('copies the URL and opens it in a new tab', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null);
     setServer({ compiles: [ok('c1')] });

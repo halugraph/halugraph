@@ -29,6 +29,7 @@ import type { SvgIconComponent } from '@mui/icons-material';
 import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
 import { AgentConnectCard } from '../components/AgentConnectCard';
 import { CopyButton } from '../components/CopyButton';
+import { Markdown } from '../components/Markdown';
 import { useNow } from '../panels/compiles/CompileStateChip';
 import { emitUiEvent } from '../state/events';
 import { useStore } from '../state/store';
@@ -614,6 +615,18 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
               <Box>
                 <Button size="small" variant="outlined" startIcon={<TerminalOutlined />} onClick={() => openAgentTerminal(runningHere.id)}>
                   Open its terminal
+                </Button>
+              </Box>
+            </Note>
+          )}
+
+          {selectedCli && selectedStatus === 'ready' && infoOf(selectedCli)?.hint?.trim() && (
+            // (M7, spec §11.7) hosted mode: a found, current CLI without a login — e.g. `codex login --device-auth`
+            <Note tone="info" icon={<InfoOutlined />} testId="launcher-sign-in">
+              <Markdown>{infoOf(selectedCli)!.hint!.trim()}</Markdown>
+              <Box>
+                <Button size="small" variant="outlined" startIcon={<TerminalOutlined />} onClick={() => emitUiEvent('openTerminal', {})}>
+                  Open a terminal
                 </Button>
               </Box>
             </Note>

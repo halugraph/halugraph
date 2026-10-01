@@ -53,7 +53,14 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
 | fuzzy search | `fuzzyFilter(items, query, getText)` / `fuzzyMatch` from `commands/fuzzy.ts` (+ `HighlightedText` from `components/Picker.tsx`); a `Picker` runs `onPick` after it closed, so don't close it yourself |
 | markdown | `<Markdown>{text}</Markdown>` from `components/Markdown.tsx` (GFM, safe links, no raw HTML); docs pages use `panels/docs/DocMarkdown.tsx` (anchors, keycaps, copyable code) |
 | CodeMirror editors | `cmTheme(theme, { variant: 'prose' \| 'code' })` + `highlightStyle(dark)` from `editors/nodetype/codemirror.ts` (cached: every `EditorView.theme()` mounts new CSS). Keep the `onChange` passed to `@uiw/react-codemirror` stable (a ref wrapper) — a new identity reconfigures the whole editor |
-| REST not covered by the store | `api` from `api/client.ts` (typed, throws `ApiRequestError`) — prefer store actions |
+| REST not covered by the store | `api` from `api/client.ts` (typed, throws `ApiRequestError`; *(M7)* its `code` is the server's machine-readable reason, e.g. a `GitErrorCode`) — prefer store actions |
+| *(M7)* any URL of the project server | `appBase()` / `appUrl(path)` / `wsOrigin()` / `fallbackPreviewBase()` and `API_PREFIX` / `WS_PATH` / `PREVIEW_PATH` from `api/base.ts` — never a literal `/api…`, `/ws…` or `/preview…` (in the cloud the UI lives under `/<login>/<slug>/`; `api/paths.test.ts` fails on one outside `api/client.ts` and `api/base.ts`). No `<base>` element |
+| *(M7)* browser storage | read and write a project or user key only as `localStorage.getItem(scopedKey(KEY))` (`state/storageScope.ts`); a NEW key needs a decision in `STORAGE_KEY_SCOPES` (project / user / browser) and, when not per browser, in spec §13.6 — `state/storageKeys.test.ts` lists every key in `src/ui` |
+| *(M7)* cloud mode | `useHosted()` / `currentHosted()` / `hostedOf(project)` (`cloud/hosted.ts`; null locally) for wording; links out of the page via `signInHref` / `dashboardHref` / `sameOriginHref`. A new loop that talks to the server (polling, a socket) must stop when the session ends: check `sessionEnded()` before each try and subscribe with `onSessionEnded` (`cloud/session.ts`) |
+| *(M7)* a URL from the server in an `href`, an iframe `src` or `window.open` | `safeHttpUrl(url)` (`state/safeUrl.ts`; preview URLs already go through it in `previewBaseOf` / `compilePreviewUrl`) — in the cloud the project server is the user's untrusted workspace and the UI runs on the main origin |
+| *(M7)* a toast that shows work in progress | `const id = notify(text, 'info', { progress: true })`, then `updateToast(id, { message })` per step and `updateToast(id, { progress: false, level, message, actions })` for the result (`state/ui.ts`) |
+| *(M7)* push / pull | `pushFlow()` / `pullFlow()` (`git/flows.ts`, or `runCommand('git.push' \| 'git.pull')`), the state `useGit` (`git/state.ts`: `info`, `error`, `running`), the words in `git/model.ts` — never call `api.gitPush` yourself |
+| *(M7)* a command of one mode only | `visible: () => boolean` on the command (`commands/registry.ts`): invisible = out of menus (their dividers collapse, `shownMenuItems`), the palette and the keys |
 | *(M3)* attach / upload files | `attachFiles(graph, nodeId, files, opts?)`, `createNodesForFiles(graph, files, position, { asReference? })`, `replaceAttachmentFile(…)`, `uploadAsset(blob, name)`, `assetUrl(file)`, `filesFromDataTransfer`, `dragHasFiles` from `state/attachments.ts` — one gesture = one undo step; `attachFiles` / `createNodesForFiles` notify and never reject, `uploadAsset` / `replaceAttachmentFile` reject; the size limit (`ProjectInfo.maxAttachmentBytes`), cancelling and the big-file warning are built in. Never upload or attach by hand |
 | *(M3)* asset facts, pending uploads | `store.assets[file]` (`null` = unknown); `store.beginAssetGesture()` / `isPendingAsset(file)` — wrap any new upload-then-attach flow in a gesture, or the fresh file flashes as `unused-asset` |
 | *(M3)* attachment paths and names | `isAssetPath`, `referencedAssets`, `unusedAssets` (NFC / case conservative), `looseAssetKey`, `suggestAttachmentName` (numbering before the extension), `attachmentKind`, `defaultAttachmentRole`, `acceptsMime`, `nodeTypeForMime` from `src/shared` — check `isAssetPath` before handing an attachment's `file` to any request; decide "unused" only with `unusedAssets` |
@@ -102,8 +109,12 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
   `welcome-agent`, `data-transport`), `status-agent` (`data-transport`) with the tag
   `status-agent-transport` (text `MCP`, only for `mcp`), `agent-chip` (`data-transport`). No agent
   connected → no `data-transport` attribute and no `agent-transport` element anywhere.
-* `window.__halugraph = { store, ui, workbench, runCommand, notify }` (set by `bootstrap()`) — e2e
-  tests and humans drive the UI from it; not a public API for projects.
+* *(M7)* **Push and cloud test ids** (e2e `local-push`, `e2e/cloud/*`): `push-button` (also
+  `data-tour="push-button"`), `status-git` (`data-state` = `ahead` / `running`), `history-pushed`,
+  `status-session` (`data-ended`), `session-dialog` (`data-ended`), `cloud-usage-banner` (`data-level`),
+  `cloud-outdated-banner`, `launcher-sign-in` (the launcher's sign-in hint for a ready CLI).
+* `window.__halugraph = { store, ui, workbench, runCommand, notify }` (set by `bootstrap()`; *(M7)* also `git`,
+  `cloudSession`, `cloudMe`) — e2e tests and humans drive the UI from it; not a public API for projects.
 
 Panels render inside a frame that fills the dock area (flex column, `overflow: hidden`, sidebar or
 editor background) and an error boundary — make your root `height: 100%` and scroll inside.
@@ -171,7 +182,11 @@ editor background) and an error boundary — make your root `height: 100%` and s
   page —, the status bar's `MCP` tag), the files the template seeds (`.mcp.json`, the relay, the
   `.claude/settings.json` / `.codex/config.toml` entries), the presence rule (`PRESENCE_WINDOW_MS`; an
   MCP agent drops at once), the wait caps those settings give (`waitCapSeconds`) and the two Codex
-  numbers. A new docs page also goes into `PAGE_ORDER` (`panels/docs/pages.ts`).
+  numbers. A new docs page also goes into `PAGE_ORDER` (`panels/docs/pages.ts`). *(M7)*
+  `panels/docs/cloud.test.ts` pins `docs/user/cloud.md` and `git-and-history.md` › Push to the product: the
+  session dialog titles (`SESSION_END_TEXT`), `OUTDATED_TEXT`, `HOSTED_NETWORK_HINT`, `hostedTerminalStep()`,
+  the usage levels, the push dialogs' buttons, `uncommittedNote`, `pushResultText`, `↑N`, `PUSHED`, the
+  new-branch name and the refused remote addresses.
 * *(M3)* **Modal editors** (the sketch pad) are ONE Dialog for loading / error / editing (swapping
   Dialogs lets MUI's focus restore send keys behind it for a moment); keys go through `padKey(e)`
   (the typed Latin letter, else the physical key); canvases that cache strokes repaint the damaged
@@ -197,6 +212,12 @@ editor background) and an error boundary — make your root `height: 100%` and s
 * *(M5)* **Agent wording for artists**: trust answers are the CLIs' exact words (*Yes, I trust this
   folder*, chosen with the arrow keys — Claude Code 2.1.285 preselects *No, exit* (2.1.76 preselected *Yes*); Codex *1. Trust and
   continue*); no "PATH", "PTY" or "409" in visible text.
+* *(M7)* **Cloud mode is inert locally and treats the workspace as untrusted.** Behind the gateway the
+  project server runs in the user's own workspace (agents, npm, generated code), while the UI runs on the
+  main origin with the user's session: data from the server never becomes a `javascript:` link, a frame of a
+  foreign scheme or a same-origin navigation it chose (`safeHttpUrl`, `sameOriginHref`); hosted info is
+  shape-checked (`hostedOf`). The UI never long-polls (the gateway cuts requests at 95 s). A 401 or a close
+  code 4401 / 4403 / 4503 ends the cloud session: every loop stops, `SessionDialog` explains.
 * **Names**: built-in node types (`output`, `freeform`, `graph-input`, `graph-output`, `subgraph`,
   `comment`) are never renamed, moved or deleted from the UI (`panels/explorer/actions.ts`
   `lockedReason`); duplicating is fine.

@@ -1,0 +1,577 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { WorkspaceUnavailable, type GatewayModule } from '../contracts';
+import { sendJson } from './respond';
+import { PARENT_WATCH_URL, forceKill } from '../../server/testSpawn';
+import { runGateway, startGateway } from './server';
+import { DASH_HTML, INDEX_HTML, TOKEN, cloudConfig, closedWith, openWs, request, startKit, type Kit } from './serverTestKit';
+
+const sha = (s: string) => `'sha256-${createHash('sha256').update(s, 'utf8').digest('base64')}'`;
+const UI_INLINE = "document.documentElement.style.background = '#1f1f1f';";
+
+/** Route modules that record what they got. */
+const seen: { route: string; user?: number; project?: string; body?: unknown; params?: Record<string, string>; url?: string }[] = [];
+const testModule: GatewayModule = () => [
+  { method: 'GET', path: '/api/open', scope: 'gateway', auth: 'none', handle: async (c) => (seen.push({ route: 'open', url: c.url.href }), sendJson(c.res, 200, { open: true, user: c.user?.id ?? null })) },
+  { method: 'GET', path: '/api/me', scope: 'gateway', auth: 'user', handle: async (c) => (seen.push({ route: 'me', user: c.user!.id }), sendJson(c.res, 200, { id: c.user!.id })) },
+  { method: 'POST', path: '/api/things/:id', scope: 'gateway', auth: 'user', handle: async (c) => (seen.push({ route: 'things', body: c.body, params: c.params }), sendJson(c.res, 200, { got: c.body })) },
+  { method: 'GET', path: '/api/admin/x', scope: 'gateway', auth: 'admin', handle: async (c) => sendJson(c.res, 200, { admin: c.user!.id }) },
+  { method: 'GET', path: '/auth/login', scope: 'gateway', auth: 'none', body: 'none', handle: async (c) => (seen.push({ route: 'login', url: c.url.href }), sendJson(c.res, 200, { login: true })) },
+  { method: 'POST', path: '/api/git/push', scope: 'project', auth: 'user', handle: async (c) => (seen.push({ route: 'push', user: c.user!.id, project: c.project!.slug, body: c.body }), sendJson(c.res, 202, { op: 1 })) },
+];
+
+describe.skipIf(process.platform === 'win32')('gateway pipeline — cloud mode is Linux-only (spec §13)', () => {
+  let k: Kit;
+  beforeAll(async () => {
+    k = await startKit({ modules: [testModule] });
+  });
+  afterAll(async () => {
+    await k.close();
+  });
+  beforeEach(() => {
+    seen.length = 0;
+    k.ws.calls.length = 0;
+    k.ws.activity.length = 0;
+    k.sup.seen.length = 0;
+    k.ws.unavailable = null;
+    k.rateRefuse.clear();
+  });
+
+  describe('hosts (spec §13.2)', () => {
+    it('another host → 421 with Connection: close; www → 301 to the public host', async () => {
+      for (const host of ['evil.example', '127.0.0.1', 'halugraph.test.', 'HALUGRAPH.TEST.evil', 'x.preview.test', 'abcdefghijklmnop.preview.test:443']) {
+        const r = await request(k, { path: '/', host });
+        expect(r.status, host).toBe(421);
+        expect(r.headers.connection).toBe('close');
+      }
+      const w = await request(k, { path: '/skmp/?x=1', host: 'www.halugraph.test' });
+      expect(w.status).toBe(301);
+      expect(w.headers.location).toBe('https://halugraph.test/skmp/?x=1');
+    });
+    it('request headers up to 64 KiB are fine (cookies a same-site preview tossed cannot lock a user out); more → 431', async () => {
+      const junk = Array.from({ length: 50 }, (_, i) => `junk${i}=${'x'.repeat(1000)}`).join('; ');
+      const ok = await request(k, { path: '/_/api/me', headers: { cookie: `${junk}; __Host-halugraph=anna-cookie` } });
+      expect(ok.status).toBe(200);
+      const big = await request(k, { path: '/_/api/me', headers: { cookie: `${junk}; ${'y'.repeat(20_000)}=1; __Host-halugraph=anna-cookie` } });
+      expect(big.status).toBe(431);
+    });
+    it('the host is matched case-insensitively; /_/health answers without a login, no-store, HSTS over https', async () => {
+      const r = await request(k, { path: '/_/health', host: 'HaluGraph.test' });
+      expect(r.status).toBe(200);
+      expect(r.json()).toEqual({ ok: true, version: '0.7.0' });
+      expect(r.headers['cache-control']).toBe('no-store');
+      expect(r.headers['strict-transport-security']).toBe('max-age=31536000; includeSubDomains');
+    });
+  });
+
+  describe('paths (parseCloudPath)', () => {
+    it.each([
+      ['/%2e%2e/etc', 400],
+      ['/skmp/%2e%2e/x', 400],
+      ['/skmp%2fx/', 400],
+      ['/skmp\\x/', 400],
+      ['/_x', 404],
+      ['/no_such_login!', 404],
+    ])('%s → %i', async (p, status) => {
+      expect((await request(k, { path: p, cookie: 'skmp-cookie' })).status).toBe(status);
+    });
+    it('upper-case login and a missing trailing slash → 301 (query kept)', async () => {
+      const a = await request(k, { path: '/SKMP/synth/?a=1' });
+      expect(a.status).toBe(301);
+      expect(a.headers.location).toBe('/skmp/synth/?a=1');
+      const b = await request(k, { path: '/skmp/synth' });
+      expect(b.headers.location).toBe('/skmp/synth/');
+      expect(k.ws.calls).toEqual([]);
+    });
+  });
+
+  describe('the request checks (spec §13.3)', () => {
+    it('OPTIONS → 405 without any CORS header; Service-Worker: script → 403', async () => {
+      const o = await request(k, { method: 'OPTIONS', path: '/_/api/me', headers: { origin: 'https://evil.example', 'access-control-request-method': 'POST' } });
+      expect(o.status).toBe(405);
+      expect(Object.keys(o.headers).filter((h) => h.startsWith('access-control'))).toEqual([]);
+      expect((await request(k, { path: '/skmp/synth/', cookie: 'skmp-cookie', headers: { 'service-worker': 'script' } })).status).toBe(403);
+    });
+    it('a mutating request without the exact Origin → 403 (audited at most once a minute); with it → on to the route', async () => {
+      k.audit.entries.length = 0;
+      const json = { 'content-type': 'application/json' };
+      expect((await request(k, { method: 'POST', path: '/_/api/things/1', cookie: 'skmp-cookie', headers: json, body: '{}' })).status).toBe(403);
+      expect((await request(k, { method: 'POST', path: '/_/api/things/1', cookie: 'skmp-cookie', headers: { ...json, origin: 'https://evil.example' }, body: '{}' })).status).toBe(403);
+      expect(k.audit.entries.filter((e) => e.event === 'request-refused')).toHaveLength(1);
+      expect(k.audit.entries[0]).toMatchObject({ actor: { id: 1, login: 'skmp' }, result: 'refused', reason: 'origin-missing' });
+      const ok = await request(k, { method: 'POST', path: '/_/api/things/a%20b', cookie: 'skmp-cookie', headers: { ...json, origin: k.origin }, body: '{"x":"ü"}' });
+      expect(ok.status).toBe(200);
+      expect(seen).toEqual([{ route: 'things', body: { x: 'ü' }, params: { id: 'a b' } }]);
+    });
+    it('a mutating request that is not JSON → 415 (a form post cannot get through)', async () => {
+      const r = await request(k, { method: 'POST', path: '/_/api/things/1', cookie: 'skmp-cookie', headers: { origin: k.origin, 'content-type': 'application/x-www-form-urlencoded' }, body: 'a=b' });
+      expect(r.status).toBe(415);
+      expect(seen).toEqual([]);
+    });
+    it('Fetch Metadata: a cross-site request to the API → 403; a top-level navigation to a page passes', async () => {
+      const api = await request(k, { path: '/_/api/me', cookie: 'skmp-cookie', headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
+      expect(api.status).toBe(403);
+      const img = await request(k, { path: '/skmp/synth/api/assets/x.png', cookie: 'skmp-cookie', headers: { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' } });
+      expect(img.status).toBe(403);
+      const nav = await request(k, { path: '/', headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
+      expect(nav.status).toBe(200);
+      const callback = await request(k, { path: '/_/auth/login?return=%2F', headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
+      expect(callback.status).toBe(200);
+    });
+    it('invalid JSON → 400; a body over 10 MB → 413', async () => {
+      const h = { origin: k.origin, 'content-type': 'application/json' };
+      expect((await request(k, { method: 'POST', path: '/_/api/things/1', cookie: 'skmp-cookie', headers: h, body: '{nope' })).status).toBe(400);
+      expect((await request(k, { method: 'POST', path: '/_/api/things/1', cookie: 'skmp-cookie', headers: h, body: Buffer.alloc(10 * 1024 * 1024 + 1, 32) })).status).toBe(413);
+    });
+  });
+
+  describe('signed out (spec §13.2 Access)', () => {
+    it('pages → 302 to the login with the path; API → 401 JSON; no workspace is contacted', async () => {
+      const page = await request(k, { path: '/skmp/synth/graphs/main?x=1' });
+      expect(page.status).toBe(302);
+      expect(page.headers.location).toBe('/_/auth/login?return=%2Fskmp%2Fsynth%2Fgraphs%2Fmain%3Fx%3D1');
+      const dash = await request(k, { path: '/skmp/' });
+      expect(dash.headers.location).toBe('/_/auth/login?return=%2Fskmp%2F');
+      const api = await request(k, { path: '/skmp/synth/api/state' });
+      expect(api.status).toBe(401);
+      expect(api.json()).toMatchObject({ error: 'signed out' });
+      const gw = await request(k, { path: '/_/api/me' });
+      expect(gw.status).toBe(401);
+      const unknownCookie = await request(k, { path: '/skmp/synth/api/state', cookie: 'forged' });
+      expect(unknownCookie.status).toBe(401);
+      await expect(openWs(k, { path: '/skmp/synth/ws' })).rejects.toMatchObject({ status: 401 });
+      expect(k.ws.calls).toEqual([]);
+      expect(k.sup.seen).toEqual([]);
+    });
+    it('the landing page; signed in → 302 to the dashboard', async () => {
+      const l = await request(k, { path: '/' });
+      expect(l.status).toBe(200);
+      expect(l.text).toContain('Sign in with GitHub');
+      expect(l.headers['content-security-policy']).toMatch(/default-src 'none'/);
+      const s = await request(k, { path: '/', cookie: 'skmp-cookie' });
+      expect(s.status).toBe(302);
+      expect(s.headers.location).toBe('/skmp/');
+    });
+    it('only the session cookie of this scheme counts (the http name is ignored over https)', async () => {
+      const r = await request(k, { path: '/_/api/me', headers: { cookie: 'hlg_session=skmp-cookie' } });
+      expect(r.status).toBe(401);
+    });
+  });
+
+  describe('owner-only access (spec §13.2)', () => {
+    it('another user — an admin too — gets the same 404 page for every path, and no workspace is contacted', async () => {
+      const bodies = new Set<string>();
+      for (const p of ['/anna/synth/', '/anna/synth/api/state', '/anna/synth/api/git/push', '/anna/', '/anna/nothing/', '/nobody/synth/', '/skmp/nothing/']) {
+        const r = await request(k, { path: p, cookie: 'skmp-cookie' });
+        expect(r.status, p).toBe(404);
+        bodies.add(r.text);
+      }
+      const post = await request(k, { method: 'POST', path: '/anna/synth/api/save', cookie: 'skmp-cookie', headers: { origin: k.origin, 'content-type': 'application/json' }, body: '{}' });
+      expect(post.status).toBe(404);
+      bodies.add(post.text);
+      expect(bodies.size).toBe(1);
+      await expect(openWs(k, { path: '/anna/synth/ws', cookie: 'skmp-cookie' })).rejects.toMatchObject({ status: 404 });
+      expect(k.ws.calls).toEqual([]);
+      expect(k.sup.seen).toEqual([]);
+      expect(seen).toEqual([]);
+    });
+    it('a session whose user the ACL no longer admits → 403 (access removed)', async () => {
+      expect((await request(k, { path: '/eve/x/', cookie: 'eve-cookie' })).status).toBe(403);
+      expect((await request(k, { path: '/eve/x/api/state', cookie: 'eve-cookie' })).status).toBe(403);
+      expect((await request(k, { path: '/_/api/me', cookie: 'eve-cookie' })).status).toBe(403);
+      await expect(openWs(k, { path: '/eve/x/ws', cookie: 'eve-cookie' })).rejects.toMatchObject({ status: 403 });
+      expect(k.ws.calls).toEqual([]);
+    });
+  });
+
+  describe('the project page (spec §13.6)', () => {
+    it('the UI of the workspace\'s version: rewritten asset URLs, the metas, the CSP with the inline script\'s hash', async () => {
+      const r = await request(k, { path: '/skmp/synth/', cookie: 'skmp-cookie' });
+      expect(r.status).toBe(200);
+      expect(r.text).toContain(`<meta name="halugraph-terminal-token" content="${TOKEN}">`);
+      expect(r.text).toContain('<meta name="halugraph-storage-scope" content="1.aaaaaaaaaaaa">');
+      expect(r.text).toContain('src="/_/ui/0.7.0/assets/index-abc.js"');
+      const csp = r.headers['content-security-policy'] as string;
+      expect(csp).toContain(`script-src https://halugraph.test/_/ui/ ${sha(UI_INLINE)};`);
+      expect(csp).toContain('frame-src https://*.preview.test;');
+      expect(csp).toContain("connect-src 'self' wss://halugraph.test;");
+      expect(r.headers['cache-control']).toBe('no-store');
+      expect(r.headers['x-frame-options']).toBe('SAMEORIGIN');
+      expect(r.headers['cross-origin-opener-policy']).toBe('same-origin');
+      expect(k.ws.calls).toEqual(['ensure 1 synth']);
+      expect(k.ws.activity).toEqual([1]);
+      // every inline script of the page is covered by a hash
+      for (const m of r.text.matchAll(/<script>([\s\S]*?)<\/script>/g)) expect(csp).toContain(sha(m[1]));
+    });
+    it('a deep path without an extension is the page too; one with an extension is a 404', async () => {
+      expect((await request(k, { path: '/skmp/synth/graphs/main', cookie: 'skmp-cookie' })).status).toBe(200);
+      expect((await request(k, { path: '/skmp/synth/main.js', cookie: 'skmp-cookie' })).status).toBe(404);
+    });
+    it.each([
+      [new WorkspaceUnavailable('starting', 'starting'), 200, /Starting your workspace/],
+      [new WorkspaceUnavailable('busy', 'Too many workspaces run', 15), 503, /halugraph is busy/],
+      [new WorkspaceUnavailable('too-many-projects', 'Stop one first', undefined, ['drums', 'beats']), 409, /<code>drums<\/code>/],
+      [new WorkspaceUnavailable('store-full', 'halugraph.com is full'), 507, /halugraph is full/],
+    ])('a workspace that is not ready (%s) → its page', async (err, status, text) => {
+      k.ws.unavailable = err;
+      const r = await request(k, { path: '/skmp/synth/', cookie: 'skmp-cookie' });
+      expect(r.status).toBe(status);
+      expect(r.text).toMatch(text);
+      expect(r.text).not.toContain('<script');
+    });
+    it('the API of a workspace that is starting → 503 JSON with Retry-After: 2; an upgrade → 503', async () => {
+      k.ws.unavailable = new WorkspaceUnavailable('starting', 'starting');
+      const r = await request(k, { path: '/skmp/synth/api/state', cookie: 'skmp-cookie' });
+      expect(r.status).toBe(503);
+      expect(r.headers['retry-after']).toBe('2');
+      expect(r.json()).toMatchObject({ error: 'your workspace is starting' });
+      await expect(openWs(k, { path: '/skmp/synth/ws', cookie: 'skmp-cookie' })).rejects.toMatchObject({ status: 503 });
+    });
+    it('a terminal token that is not 43 URL-safe characters → 502, never put into the page', async () => {
+      const keep = k.ws.target!;
+      k.ws.target = { ...keep, terminalToken: '"><script>alert(1)</script>' };
+      try {
+        const r = await request(k, { path: '/skmp/synth/', cookie: 'skmp-cookie' });
+        expect(r.status).toBe(502);
+        expect(r.text).not.toContain('alert(1)');
+      } finally {
+        k.ws.target = keep;
+      }
+    });
+    it('preview… → 302 to the project\'s preview host with the same path and query', async () => {
+      const r = await request(k, { path: '/skmp/synth/preview/abc/index.html?x=1', cookie: 'skmp-cookie' });
+      expect(r.status).toBe(302);
+      expect(r.headers.location).toBe('https://abcdefghijklmnop.preview.test/preview/abc/index.html?x=1');
+      expect(k.ws.calls).toEqual([]);
+    });
+  });
+
+  describe('the project scope routes', () => {
+    it('api/git/… goes to the gateway\'s own routes (with the project), never to the workspace', async () => {
+      const r = await request(k, { method: 'POST', path: '/skmp/synth/API/Git/push', cookie: 'skmp-cookie', headers: { origin: k.origin, 'content-type': 'application/json' }, body: '{"asNewBranch":true}' });
+      expect(r.status).toBe(202);
+      expect(seen).toEqual([{ route: 'push', user: 1, project: 'synth', body: { asNewBranch: true } }]);
+      const unknown = await request(k, { method: 'POST', path: '/skmp/synth/api/git/remote', cookie: 'skmp-cookie', headers: { origin: k.origin, 'content-type': 'application/json' }, body: '{}' });
+      expect(unknown.status).toBe(404);
+      expect(k.sup.seen).toEqual([]);
+    });
+    it.each(['/api/shutdown', '/API/shutdown/', '/%61pi/shutdown', '/mcp', '/MCP/x'])('%s → 404, never forwarded', async (rest) => {
+      const r = await request(k, { method: 'POST', path: `/skmp/synth${rest}`, cookie: 'skmp-cookie', headers: { origin: k.origin, 'content-type': 'application/json' }, body: '{}' });
+      expect(r.status).toBe(404);
+      expect(k.sup.seen).toEqual([]);
+    });
+    it('a dot segment or encoded slash deeper in the path → 400, never forwarded', async () => {
+      for (const p of ['/skmp/synth/api/%2e%2e/%2e%2e/control/projects', '/skmp/synth/api/a%2fb', '/skmp/synth/api//x']) {
+        const r = await request(k, { path: p, cookie: 'skmp-cookie' });
+        expect(r.status, p).toBe(400);
+      }
+      expect(k.sup.seen).toEqual([]);
+    });
+  });
+
+  describe('gateway scope routes', () => {
+    it('auth none / user / admin; HEAD falls back to GET; another method → 405 with Allow', async () => {
+      expect((await request(k, { path: '/_/api/open' })).json()).toEqual({ open: true, user: null });
+      expect((await request(k, { path: '/_/api/open', cookie: 'anna-cookie' })).json()).toEqual({ open: true, user: 2 });
+      expect(seen[0].url).toBe('https://halugraph.test/_/api/open');
+      expect((await request(k, { path: '/_/api/me', cookie: 'anna-cookie' })).json()).toEqual({ id: 2 });
+      expect((await request(k, { path: '/_/api/admin/x', cookie: 'anna-cookie' })).status).toBe(404);
+      expect((await request(k, { path: '/_/api/admin/x', cookie: 'skmp-cookie' })).json()).toEqual({ admin: 1 });
+      expect((await request(k, { method: 'HEAD', path: '/_/api/me', cookie: 'anna-cookie' })).status).toBe(200);
+      const m = await request(k, { method: 'DELETE', path: '/_/api/me', cookie: 'anna-cookie', headers: { origin: k.origin, 'content-type': 'application/json' } });
+      expect(m.status).toBe(405);
+      expect(m.headers.allow).toBe('GET, HEAD');
+      expect((await request(k, { path: '/_/api/nothing', cookie: 'anna-cookie' })).json()).toEqual({ error: 'not found' });
+    });
+    it('the API rate limit per session → 429 with Retry-After', async () => {
+      k.rateRefuse.add('api');
+      const r = await request(k, { path: '/_/api/me', cookie: 'anna-cookie' });
+      expect(r.status).toBe(429);
+      expect(r.headers['retry-after']).toBe('7');
+      expect(k.rateCalls).toContainEqual(['api', 'pub-anna-cookie']);
+    });
+    it('unauthenticated 404s are rate limited per IP', async () => {
+      k.rateRefuse.add('not-found');
+      expect((await request(k, { path: '/_/nothing' })).status).toBe(429);
+      expect((await request(k, { path: '/_/nothing', cookie: 'anna-cookie' })).status).toBe(404);
+      expect(k.rateCalls).toContainEqual(['not-found', 'unknown']);
+    });
+  });
+
+  describe('static files, the dashboard and the admin page', () => {
+    it('/_/ui/<version>/… is immutable; an unknown version or index.html → 404', async () => {
+      const r = await request(k, { path: '/_/ui/0.7.0/assets/index-abc.js' });
+      expect(r.status).toBe(200);
+      expect(r.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+      expect(r.text).toBe('console.log("ui")');
+      expect((await request(k, { path: '/_/ui/0.6.0/assets/index-abc.js' })).status).toBe(404);
+      expect((await request(k, { path: '/_/ui/0.7.0/index.html' })).status).toBe(404);
+      expect((await request(k, { path: '/_/dash/assets/dash.js' })).headers['cache-control']).toBe('public, max-age=31536000, immutable');
+    });
+    it('the dashboard at /<login>/ for its owner only, with its CSP; /_/admin/ for admins only', async () => {
+      const own = await request(k, { path: '/anna/', cookie: 'anna-cookie' });
+      expect(own.status).toBe(200);
+      expect(own.text).toContain('src="/_/dash/assets/dash.js"');
+      expect(own.headers['content-security-policy']).toContain(`script-src https://halugraph.test/_/dash/ ${sha('window.dash = 1;')};`);
+      expect((await request(k, { path: '/skmp/', cookie: 'anna-cookie' })).status).toBe(404);
+      expect((await request(k, { path: '/_/admin/', cookie: 'anna-cookie' })).status).toBe(404);
+      const admin = await request(k, { path: '/_/admin/', cookie: 'skmp-cookie' });
+      expect(admin.status).toBe(200);
+      expect(admin.text).toContain('dashboard');
+      expect((await request(k, { path: '/_/admin', cookie: 'skmp-cookie' })).headers.location).toBe('/_/admin/');
+      expect((await request(k, { path: '/_/admin/' })).status).toBe(302);
+      expect(DASH_HTML).toContain('dashboard');
+    });
+  });
+
+  describe('WebSocket checks', () => {
+    it('an upgrade needs the exact Origin', async () => {
+      await expect(openWs(k, { path: '/skmp/synth/ws', cookie: 'skmp-cookie', origin: 'https://evil.example' })).rejects.toMatchObject({ status: 403 });
+      await expect(openWs(k, { path: '/skmp/synth/ws', cookie: 'skmp-cookie', origin: null })).rejects.toMatchObject({ status: 403 });
+      await expect(openWs(k, { path: '/skmp/synth/api/state', cookie: 'skmp-cookie' })).rejects.toMatchObject({ status: 404 });
+      await expect(openWs(k, { path: '/skmp/synth/ws', cookie: 'skmp-cookie', host: 'abcdefghijklmnop.preview.test' })).rejects.toMatchObject({ status: 404 });
+      await expect(openWs(k, { path: '/skmp/synth/ws', cookie: 'skmp-cookie', host: 'evil.example' })).rejects.toMatchObject({ status: 421 });
+      expect(k.ws.calls).toEqual([]);
+    });
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('runGateway — cloud mode is Linux-only (spec §13)', () => {
+  it('--help → 0; an unknown option → 2; a bad configuration or missing secrets → 1', async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const io = { stdout: (l: string) => out.push(l), stderr: (l: string) => err.push(l), env: {} };
+    expect(await runGateway(['--help'], io)).toBe(0);
+    expect(out.join('\n')).toMatch(/--config/);
+    expect(await runGateway(['--bogus'], io)).toBe(2);
+    expect(await runGateway(['--config'], io)).toBe(2);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg run gw ü-'));
+    try {
+      expect(await runGateway(['--config', path.join(dir, 'missing.yaml')], io)).toBe(1);
+      await fs.writeFile(path.join(dir, 'cloud.yaml'), 'public_url: https://h.test\npreview_domain: p.test\ngithub: { app_id: 1, app_slug: a, client_id: b }\n');
+      expect(await runGateway(['--config', path.join(dir, 'cloud.yaml')], io)).toBe(1);
+      expect(err.join('\n')).toMatch(/CREDENTIALS_DIRECTORY/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('starts with the default dependencies and route modules (process backend), answers, and stops on the signal', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg run gw ü-'));
+    const ui = path.join(dir, 'ui build');
+    await fs.mkdir(ui, { recursive: true });
+    await fs.writeFile(path.join(ui, 'index.html'), INDEX_HTML);
+    const yaml = [
+      'public_url: http://hlg.localhost:0',
+      'preview_domain: hlgpv.localhost',
+      'preview_port: 0',
+      'listen: 127.0.0.1:0',
+      'insecure_dev: true',
+      'backend: process',
+      `data_dir: ${JSON.stringify(path.join(dir, 'data'))}`,
+      `acl: ${JSON.stringify(path.join(dir, 'acl.yaml'))}`,
+      "github: { app_id: 1, app_slug: halugraph-dev, client_id: dev, api_url: 'http://127.0.0.1:9', web_url: 'http://127.0.0.1:9', git_url: 'http://127.0.0.1:9' }",
+    ].join('\n');
+    await fs.writeFile(path.join(dir, 'cloud.yaml'), yaml);
+    const out: string[] = [];
+    let stop!: () => void;
+    const stopSignal = new Promise<void>((r) => (stop = r));
+    const env: Record<string, string> = { HALUGRAPH_DEV_GITHUB_CLIENT_SECRET: 'dev', HALUGRAPH_DEV_SESSION_KEY: Buffer.alloc(32, 3).toString('base64') };
+    try {
+      const done = runGateway(['--config', path.join(dir, 'cloud.yaml'), '--ui-dir', ui, '--dashboard-dir', path.join(dir, 'no dash')], { stdout: (l) => out.push(l), stderr: (l) => out.push(l), env, stopSignal });
+      await expect.poll(() => out.find((l) => l.includes('listening on'))).toBeTruthy();
+      const url = /— (http:\/\/hlg\.localhost:\d+)/.exec(out.find((l) => l.includes('listening on'))!)![1];
+      const port = Number(new URL(url).port);
+      expect(env.HALUGRAPH_DEV_SESSION_KEY).toBeUndefined();
+      const get = (p: string, host = `hlg.localhost:${port}`) =>
+        new Promise<{ status: number; body: string; location?: string }>((resolve, reject) => {
+          http.get({ host: '127.0.0.1', port, path: p, headers: { host } }, (res) => {
+            let body = '';
+            res.on('data', (c) => (body += c));
+            res.on('end', () => resolve({ status: res.statusCode!, body, location: res.headers.location }));
+          }).on('error', reject);
+        });
+      expect(JSON.parse((await get('/_/health')).body)).toMatchObject({ ok: true });
+      const login = await get('/_/auth/login?return=%2F');
+      expect(login.status).toBe(302);
+      expect(login.location).toMatch(/^http:\/\/127\.0\.0\.1:9\/login\/oauth\/authorize\?/);
+      expect((await get('/_/api/me')).status).toBe(401);
+      expect((await get('/', 'zzzzzzzzzzzzzzzz.hlgpv.localhost:' + port)).status).toBe(404);
+      stop();
+      expect(await done).toBe(0);
+    } finally {
+      stop();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('systemd socket activation — cloud mode is Linux-only (spec §13)', () => {
+  it('serves on the socket passed as fd 3 through the launcher, and exits on its own after SIGTERM', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg systemd ü-'));
+    const listener = net.createServer();
+    await new Promise<void>((r) => listener.listen(0, '127.0.0.1', () => r()));
+    const port = (listener.address() as net.AddressInfo).port;
+    const fd = (listener as unknown as { _handle: { fd: number } })._handle.fd;
+    const creds = path.join(dir, 'creds');
+    await fs.mkdir(creds);
+    await fs.writeFile(path.join(creds, 'github-client-secret'), 'sekrit\n');
+    await fs.writeFile(path.join(creds, 'session-key'), Buffer.alloc(32, 9));
+    await fs.mkdir(path.join(dir, 'ui'));
+    await fs.writeFile(path.join(dir, 'ui', 'index.html'), INDEX_HTML);
+    await fs.writeFile(
+      path.join(dir, 'cloud.yaml'),
+      [
+        'public_url: https://halugraph.test',
+        'preview_domain: preview.test',
+        'listen: systemd',
+        `data_dir: ${JSON.stringify(path.join(dir, 'data'))}`,
+        `acl: ${JSON.stringify(path.join(dir, 'acl.yaml'))}`,
+        `docker: { wsd_socket: ${JSON.stringify(path.join(dir, 'no-wsd.sock'))} }`,
+        'github: { app_id: 1, app_slug: halugraph, client_id: Iv1.x }',
+      ].join('\n'),
+    );
+    // systemd sets LISTEN_PID to the service's own pid: a wrapper does the same, then runs the launcher
+    const wrapper = path.join(dir, 'as-systemd.mjs');
+    const launcher = path.join(__dirname, '..', '..', '..', 'bin', 'halugraph-cloud.js');
+    await fs.writeFile(wrapper, `process.env.LISTEN_PID = String(process.pid);\nprocess.argv = [process.argv[0], ${JSON.stringify(launcher)}, ...process.argv.slice(2)];\nawait import(${JSON.stringify(pathToFileUrl(launcher))});\n`);
+    const child = spawn(process.execPath, ['--import', PARENT_WATCH_URL, wrapper, 'gateway', '--config', path.join(dir, 'cloud.yaml'), '--ui-dir', path.join(dir, 'ui'), '--dashboard-dir', path.join(dir, 'none')], {
+      stdio: ['pipe', 'pipe', 'pipe', fd],
+      env: { PATH: process.env.PATH, HOME: dir, LISTEN_FDS: '1', CREDENTIALS_DIRECTORY: creds, HALUGRAPH_FROM_SOURCE: '1' },
+    });
+    listener.close();
+    let output = '';
+    child.stdout!.on('data', (d) => (output += d));
+    child.stderr!.on('data', (d) => (output += d));
+    const exited = new Promise<number | null>((r) => child.once('exit', (code) => r(code)));
+    try {
+      await expect.poll(() => output, { timeout: 60_000 }).toMatch(/listening on the systemd socket/);
+      const health = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        http.get({ host: '127.0.0.1', port, path: '/_/health', headers: { host: 'halugraph.test' } }, (res) => {
+          let body = '';
+          res.on('data', (c) => (body += c));
+          res.on('end', () => resolve({ status: res.statusCode!, body }));
+        }).on('error', reject);
+      });
+      expect(health.status).toBe(200);
+      expect(JSON.parse(health.body)).toMatchObject({ ok: true });
+      const t0 = performance.now();
+      child.kill('SIGTERM');
+      expect(await exited).toBe(0);
+      expect(performance.now() - t0).toBeLessThan(5000);
+      expect(output).toMatch(/workspaces keep running/);
+    } finally {
+      if (child.exitCode === null) forceKill(child);
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }, 90_000);
+
+  it('listen: systemd without a socket from systemd is a startup error', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg-nosd-'));
+    try {
+      await expect(
+        startGateway({ config: cloudConfig(path.join(dir, 'data'), { listen: { kind: 'systemd' }, backend: 'docker' }), secrets: { githubClientSecret: 's', sessionKey: new Uint8Array(32) }, modules: [], uiDir: null, log: () => {} }),
+      ).rejects.toThrow(/LISTEN_PID/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+function pathToFileUrl(p: string): string {
+  return new URL(`file://${p.split(path.sep).map(encodeURIComponent).join('/')}`).href;
+}
+
+describe.skipIf(process.platform === 'win32')('gateway lifecycle — cloud mode is Linux-only (spec §13)', () => {
+  it('a development configuration with port 0 gets the real port in its public URL and preview port', async () => {
+    const k = await startKit({ config: { publicUrl: 'http://hlg.localhost:0', previewDomain: 'hlgpv.localhost', previewPort: 0 } });
+    try {
+      expect(k.gw.url).toBe(`http://hlg.localhost:${k.gw.port}`);
+      expect(k.gw.config.previewPort).toBe(k.gw.port);
+      const r = await request(k, { path: '/_/health' });
+      expect(r.status).toBe(200);
+      expect(r.headers['strict-transport-security']).toBeUndefined();
+      const page = await request(k, { path: '/skmp/synth/', cookie: 'skmp-cookie' });
+      expect(page.headers['content-security-policy']).toContain(`frame-src http://*.hlgpv.localhost:${k.gw.port};`);
+      expect(page.headers['content-security-policy']).toContain(`connect-src 'self' ws://hlg.localhost:${k.gw.port};`);
+    } finally {
+      await k.close();
+    }
+  });
+
+  it('listens on a unix socket (Apache in production)', async () => {
+    const k = await startKit({ unix: true });
+    try {
+      expect(k.gw.port).toBe(0);
+      expect((await request(k, { path: '/_/health' })).status).toBe(200);
+      // behind the unix socket the client IP header is believed
+      k.rateRefuse.add('not-found');
+      await request(k, { path: '/_/nothing', headers: { 'x-halugraph-client-ip': '203.0.113.5' } });
+      expect(k.rateCalls).toContainEqual(['not-found', '203.0.113.5']);
+    } finally {
+      await k.close();
+    }
+  });
+
+  it('close() takes at most 3 s with an open WebSocket and a hanging request, and never stops a workspace', async () => {
+    const k = await startKit({ limits: { shutdownGraceMs: 300 } });
+    try {
+      k.sup.handlers.set('/p/synth/api/hang', () => {});
+      const ws = await openWs(k, { path: '/skmp/synth/ws', cookie: 'skmp-cookie' });
+      const code = closedWith(ws);
+      const hanging = request(k, { path: '/skmp/synth/api/hang', cookie: 'skmp-cookie' }).catch((e: Error) => e);
+      await expect.poll(() => k.sup.seen.some((s) => s.url === '/p/synth/api/hang')).toBe(true);
+      const t0 = performance.now();
+      await k.gw.close();
+      expect(performance.now() - t0).toBeLessThan(3000);
+      expect(await code).toBe(1001);
+      await hanging;
+      expect(k.ws.stops).toEqual([]);
+      expect(k.ws.calls).not.toContain('close'); // an injected manager belongs to the caller
+    } finally {
+      await k.sup.close();
+      await fs.rm(k.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a process-backend configuration built in code that §13.1 forbids, before listening', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg-gw-bad-'));
+    try {
+      const base = cloudConfig(path.join(dir, 'data'));
+      for (const config of [
+        { ...base, insecureDev: false },
+        { ...base, listen: { kind: 'tcp' as const, host: '0.0.0.0', port: 0 } },
+        { ...base, github: { ...base.github, apiUrl: 'https://api.github.com' } },
+        { ...base, limits: { ...base.limits, maxAttachmentMb: 200 } },
+      ]) {
+        await expect(startGateway({ config, secrets: { githubClientSecret: 's', sessionKey: new Uint8Array(32) }, modules: [], uiDir: null, log: () => {} })).rejects.toThrow(/process|max_attachment_mb/);
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a UI folder that was asked for but is missing is a startup error; the listener is closed again', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg-gw-noui-'));
+    try {
+      await expect(
+        startGateway({
+          config: cloudConfig(path.join(dir, 'data')),
+          secrets: { githubClientSecret: 's', sessionKey: new Uint8Array(32) },
+          deps: { workspaces: { reconcile: async () => {} } as never, sessions: { onEnded: () => () => {} } as never, acl: {} as never },
+          modules: [],
+          uiDir: path.join(dir, 'missing'),
+          log: () => {},
+        }),
+      ).rejects.toThrow(/not built/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+    expect(INDEX_HTML).toContain('<script>');
+  });
+});

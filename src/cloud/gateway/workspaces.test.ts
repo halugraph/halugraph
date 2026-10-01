@@ -1,0 +1,555 @@
+import { WorkspaceUnavailable, type ProjectRecord, type UserProfile } from '../contracts';
+import {
+  FakeHttpFailure,
+  fakeAcl,
+  fakeSupervisor,
+  fakeWsd,
+  manualClock,
+  memoryAudit,
+  memoryUserStore,
+  profile,
+  testConfig,
+  token43,
+  type FakeSupervisor,
+} from '../testing/serviceFakes';
+import { createOperationStore } from './operations';
+import {
+  createWorkspaceManager,
+  hostedInfoFor,
+  newPreviewId,
+  newProjectId,
+  parseProjectList,
+  previewBaseUrlFor,
+  reconcileRecords,
+  startOptionsFor,
+  type WorkspaceManagerOptions,
+} from './workspaces';
+
+const GIB = 1024 ** 3;
+const MIN = 60_000;
+const skipWin = process.platform === 'win32';
+
+function setup(o: Partial<WorkspaceManagerOptions> & { profiles?: UserProfile[]; supervisors?: Record<number, FakeSupervisor>; aclOptions?: Parameters<typeof fakeAcl>[1] } = {}) {
+  const config = o.config ?? testConfig();
+  const clock = manualClock();
+  const wsd = fakeWsd(config.version);
+  const users = memoryUserStore(o.profiles ?? [profile(1, 'alice'), profile(2, 'bob')]);
+  const audit = memoryAudit();
+  const logs: string[] = [];
+  const supervisors = o.supervisors ?? { 1: fakeSupervisor({ synth: {} }), 2: fakeSupervisor() };
+  const clientFor: number[] = [];
+  const operations = createOperationStore(clock);
+  const mem = { value: 20 * GIB as number | null, disk: 500 * GIB as number | null };
+  const m = createWorkspaceManager({
+    config,
+    clock,
+    wsd,
+    users,
+    audit,
+    log: (l) => logs.push(l),
+    acl: fakeAcl(config, o.aclOptions),
+    operations,
+    supervisorClient: (e) => {
+      const user = Number(/^key-(\d+)-/.exec(e.key)?.[1] ?? e.port - 17000);
+      clientFor.push(user);
+      return supervisors[user];
+    },
+    hostProbe: { memAvailableBytes: async () => mem.value, diskFreeBytes: async () => mem.disk, loadAvg: () => [0, 0, 0] },
+    pollIntervalMs: 0,
+    projectStartWaitMs: 2000,
+    readyTimeoutMs: 100,
+    readyPollMs: 10,
+    ...o,
+  });
+  return { m, config, clock, wsd, users, audit, logs, supervisors, operations, mem };
+}
+
+async function untilRunning(m: ReturnType<typeof setup>['m'], userId: number) {
+  await vi.waitFor(() => expect(m.status(userId).status).toBe('running'), { timeout: 2000, interval: 5 });
+}
+
+async function record(users: ReturnType<typeof memoryUserStore>, userId: number, slug: string): Promise<ProjectRecord> {
+  const p = await users.get(userId);
+  const r = Object.values(p!.projects).find((x) => x.slug === slug);
+  if (!r) throw new Error(`no record ${slug}`);
+  return r;
+}
+
+async function unavailable(p: Promise<unknown>): Promise<WorkspaceUnavailable> {
+  try {
+    await p;
+  } catch (e) {
+    if (e instanceof WorkspaceUnavailable) return e;
+    throw e;
+  }
+  throw new Error('expected WorkspaceUnavailable');
+}
+
+describe('ids and URLs (spec §13.7)', () => {
+  it('makes 16-character base32 preview ids and 12-hex project ids', () => {
+    expect(newPreviewId(new Uint8Array(10))).toBe('aaaaaaaaaaaaaaaa');
+    expect(newPreviewId(new Uint8Array(10).fill(255))).toBe('7777777777777777');
+    for (let i = 0; i < 50; i++) {
+      expect(newPreviewId()).toMatch(/^[a-z2-7]{16}$/);
+      expect(newProjectId()).toMatch(/^[0-9a-f]{12}$/);
+    }
+  });
+  it('builds the hosted info, preview base and start options from the config', () => {
+    const config = testConfig({ publicUrl: 'https://halugraph.com', previewDomain: 'halugraph-preview.com' });
+    const user = { id: 7, login: 'skmp' };
+    const project = { id: 'abcdef012345', slug: 'my-synth', previewId: 'abcdefghijklmnop' };
+    expect(hostedInfoFor(config, user, project, '0.7.1')).toEqual({
+      publicUrl: 'https://halugraph.com/skmp/my-synth/',
+      basePath: '/skmp/my-synth',
+      storageScope: '7.abcdef012345',
+      login: 'skmp',
+      project: 'my-synth',
+      dashboardUrl: 'https://halugraph.com/skmp/',
+      signInUrl: 'https://halugraph.com/_/auth/login?return=%2Fskmp%2Fmy-synth%2F',
+      version: '0.7.1',
+    });
+    expect(previewBaseUrlFor(config, project.previewId)).toBe('https://abcdefghijklmnop.halugraph-preview.com/preview/');
+    const dev = testConfig({ publicUrl: 'http://hlg.localhost:4321', previewDomain: 'hlgpv.localhost', previewPort: 4321 });
+    expect(previewBaseUrlFor(dev, project.previewId)).toBe('http://abcdefghijklmnop.hlgpv.localhost:4321/preview/');
+    const o = startOptionsFor(dev, user, project, '0.7.1', { ...fakeAcl(dev).decide({ id: 7, login: 'skmp' }), maxAttachmentBytes: 95 * 1024 * 1024 } as never);
+    expect(o).toMatchObject({ publicOrigin: 'http://hlg.localhost:4321', maxAttachmentMb: 95, codexSandbox: 'none' });
+  });
+});
+
+describe('project records ↔ the supervisor list', () => {
+  const ids = (() => {
+    let n = 0;
+    return { project: () => `00000000000${n++}`, preview: () => 'p'.repeat(16) };
+  })();
+  it('adds records for new folders, drops records of gone ones, and returns the same object when unchanged', () => {
+    const p = profile(1, 'alice', 1, [
+      { id: 'aaaaaaaaaaaa', slug: 'keep', previewId: 'a'.repeat(16), createdAt: 'x', target: { installationId: 1, repoId: 2, fullName: 'alice/keep' } },
+      { id: 'bbbbbbbbbbbb', slug: 'gone', previewId: 'b'.repeat(16), createdAt: 'x', target: { installationId: 1, repoId: 3, fullName: 'alice/gone' } },
+    ]);
+    const next = reconcileRecords(p, ['keep', 'new'], Date.parse('2026-10-01T10:00:00.000Z'), ids);
+    expect(Object.values(next.projects).map((r) => r.slug).sort()).toEqual(['keep', 'new']);
+    expect(next.projects.aaaaaaaaaaaa.target?.fullName).toBe('alice/keep');
+    const added = Object.values(next.projects).find((r) => r.slug === 'new')!;
+    expect(added).toEqual({ id: added.id, slug: 'new', previewId: 'p'.repeat(16), createdAt: '2026-10-01T10:00:00.000Z' });
+    expect(reconcileRecords(next, ['keep', 'new'], 0, ids)).toBe(next);
+  });
+  it('keeps one record per slug (a duplicated record is dropped)', () => {
+    const p = profile(1, 'alice', 1, [
+      { id: 'aaaaaaaaaaaa', slug: 'x', previewId: 'a'.repeat(16), createdAt: 'x' },
+      { id: 'bbbbbbbbbbbb', slug: 'x', previewId: 'b'.repeat(16), createdAt: 'x' },
+    ]);
+    expect(Object.keys(reconcileRecords(p, ['x'], 0, ids).projects)).toEqual(['aaaaaaaaaaaa']);
+  });
+  it('checks untrusted lists: invalid slugs, duplicates and garbage are dropped; tokens only when valid', () => {
+    expect(parseProjectList('nope')).toBeNull();
+    expect(parseProjectList({ length: 1 })).toBeNull();
+    const list = parseProjectList([
+      { slug: 'ok', running: true, terminalToken: token43('ok'), name: 'My\u0000 synth\n' },
+      { slug: 'ok', running: false },
+      { slug: '../etc', running: true },
+      { slug: 'con', running: false },
+      { slug: 'UPPER', running: false },
+      null,
+      7,
+      { slug: 'short-token', running: true, terminalToken: 'abc' },
+      { slug: 'stopped', running: 'yes', terminalToken: token43('s') },
+    ]);
+    expect(list).toEqual([
+      { slug: 'ok', running: true, terminalToken: token43('ok'), name: 'My  synth' },
+      { slug: 'short-token', running: true },
+      { slug: 'stopped', running: false },
+    ]);
+  });
+});
+
+describe.skipIf(skipWin)('workspace manager (spec §13.4) — cloud mode is Linux-only (spec §13)', () => {
+  it('starts a workspace on demand: "starting" first, wsd gets the profile and the ACL limits, records are reconciled', async () => {
+    const t = setup({ aclOptions: { overrides: { 1: { memoryBytes: 8 * GIB, maxRunningProjects: 2 } } } });
+    const alice = (await t.users.get(1))!;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    t.wsd.hooks.ensure = async (r) => {
+      await held;
+      return { host: '127.0.0.1', port: 17000 + r.seq, key: `key-${r.user}-1`, startedAt: '2026-10-01T10:00:00.000Z', version: '0.7.0' };
+    };
+    const e = await unavailable(t.m.ensureProject(alice, { id: 'x', slug: 'synth', previewId: 'a'.repeat(16), createdAt: '' }));
+    expect(e.reason).toBe('starting');
+    expect(e.retryAfterSec).toBe(2);
+    expect(t.m.status(1).status).toBe('starting');
+    // more requests while it starts: "starting" again, no second start
+    expect((await unavailable(t.m.ensureProject(alice, { id: 'x', slug: 'synth', previewId: 'a'.repeat(16), createdAt: '' }))).reason).toBe('starting');
+    release();
+    await untilRunning(t.m, 1);
+    expect(t.wsd.ensures).toEqual([
+      {
+        user: 1,
+        seq: 1,
+        login: 'alice',
+        limits: { quotaBytes: 50 * GIB, cpus: 4, memoryBytes: 8 * GIB, pids: 2048, maxProjects: 20, maxRunningProjects: 2, maxAttachmentBytes: 50 * 1024 * 1024, tmpBytes: 2 * GIB },
+        version: '0.7.0',
+      },
+    ]);
+    const rec = await record(t.users, 1, 'synth');
+    expect(rec.id).toMatch(/^[0-9a-f]{12}$/);
+    expect(rec.previewId).toMatch(/^[a-z2-7]{16}$/);
+    expect(t.audit.entries.map((a) => a.event)).toContain('workspace-started');
+    expect(t.m.status(1)).toMatchObject({ status: 'running', version: '0.7.0' });
+    expect(t.m.status(1).outdated).toBeUndefined();
+  });
+
+  it('starts the project server with the hosted options and answers its target; never contacts it again within 5 s', async () => {
+    const t = setup();
+    const alice = (await t.users.get(1))!;
+    t.m.start(alice);
+    await untilRunning(t.m, 1);
+    const rec = await record(t.users, 1, 'synth');
+    const target = await t.m.ensureProject((await t.users.get(1))!, rec);
+    expect(target).toEqual({
+      host: '127.0.0.1',
+      port: 17001,
+      key: 'key-1-1',
+      pathPrefix: '/p/synth',
+      previewPathPrefix: '/pv/synth',
+      terminalToken: token43('synth'),
+      version: '0.7.0',
+    });
+    const sup = t.supervisors[1];
+    expect(sup.starts).toHaveLength(1);
+    expect(sup.starts[0].o).toEqual(startOptionsFor(t.config, alice, rec, '0.7.0', t.m.limitsFor(alice)));
+    expect(sup.starts[0].o.hosted.storageScope).toBe(`1.${rec.id}`);
+    const calls = sup.calls.length;
+    await t.m.ensureProject(alice, rec);
+    expect(sup.calls.length).toBe(calls);
+    expect(t.m.peekProject(1, 'synth')).toEqual(target);
+    // after 5 s the token is re-checked (a restarted project server has a new one)
+    t.clock.advance(5000);
+    sup.projectsBySlug.get('synth')!.token = token43('fresh');
+    expect((await t.m.ensureProject(alice, rec)).terminalToken).toBe(token43('fresh'));
+    expect(sup.calls.at(-1)?.method).toBe('project');
+  });
+
+  it('refuses a project server answer without a valid terminal token', async () => {
+    const t = setup();
+    const alice = (await t.users.get(1))!;
+    t.m.start(alice);
+    await untilRunning(t.m, 1);
+    t.supervisors[1].hooks.start = async () => ({ slug: 'synth', running: true, terminalToken: 'short' });
+    const e = await unavailable(t.m.ensureProject(alice, await record(t.users, 1, 'synth')));
+    expect(e).toMatchObject({ reason: 'failed', message: 'the workspace sent an invalid answer' });
+    t.supervisors[1].hooks.start = async () => ({ slug: 'other', running: true, terminalToken: token43('x') });
+    expect((await unavailable(t.m.ensureProject(alice, await record(t.users, 1, 'synth')))).reason).toBe('failed');
+    expect(t.m.peekProject(1, 'synth')).toBeNull();
+  });
+
+  it('maps a 409 "running from a terminal" to running-elsewhere', async () => {
+    const t = setup();
+    const alice = (await t.users.get(1))!;
+    t.m.start(alice);
+    await untilRunning(t.m, 1);
+    t.supervisors[1].hooks.start = async () => {
+      throw new FakeHttpFailure(409, 'already running from a terminal (pid 42) — stop it with `halugraph stop ~/projects/synth`', 'running-elsewhere');
+    };
+    const e = await unavailable(t.m.ensureProject(alice, await record(t.users, 1, 'synth')));
+    expect(e.reason).toBe('running-elsewhere');
+    expect(e.message).toContain('pid 42');
+  });
+
+  it('starts a project server once for concurrent requests', async () => {
+    const t = setup();
+    const alice = (await t.users.get(1))!;
+    t.m.start(alice);
+    await untilRunning(t.m, 1);
+    const rec = await record(t.users, 1, 'synth');
+    const results = await Promise.all([t.m.ensureProject(alice, rec), t.m.ensureProject(alice, rec), t.m.ensureProject(alice, rec)]);
+    expect(new Set(results.map((r) => r.terminalToken)).size).toBe(1);
+    expect(t.supervisors[1].starts).toHaveLength(1);
+  });
+
+  it('stops the least recently used quiet project beyond max_running_projects, else lists the running ones', async () => {
+    const sup = fakeSupervisor({ a: {}, b: {}, c: {} });
+    const t = setup({ supervisors: { 1: sup }, aclOptions: { overrides: { 1: { maxRunningProjects: 2 } } } });
+    const alice = (await t.users.get(1))!;
+    t.m.start(alice);
+    await untilRunning(t.m, 1);
+    await t.m.ensureProject(alice, await record(t.users, 1, 'a'));
+    t.clock.advance(MIN);
+    await t.m.ensureProject(alice, await record(t.users, 1, 'b'));
+    // both used within 5 minutes → nothing qualifies
+    const e = await unavailable(t.m.ensureProject(alice, await record(t.users, 1, 'c')));
+    expect(e.reason).toBe('too-many-projects');
+    expect(e.running).toEqual(['a', 'b']);
+    t.clock.advance(10 * MIN);
+    // b has an open page → a goes
+    sup.hooks.activity = async () => ({
+      lastActivityAt: null,
+      projects: [{ slug: 'b', activity: { lastIoAt: null, lastAgentActivityAt: null, compileActive: false, uiClients: 1 } }],
+    });
+    await t.m.ensureProject(alice, await record(t.users, 1, 'c'));
+    expect(sup.calls.filter((c) => c.method === 'stop').map((c) => c.args[0])).toEqual(['a']);
+    expect(t.m.peekProject(1, 'a')).toBeNull();
+    expect(t.m.peekProject(1, 'c')).not.toBeNull();
+  });
+
+  it('never starts anything on a peek (previews)', async () => {
+    const t = setup();
+    expect(t.m.peekProject(1, 'synth')).toBeNull();
+    expect(t.wsd.ensures).toHaveLength(0);
+    expect(t.m.status(1).status).toBe('stopped');
+  });
+
+  it('admits at most max_running_workspaces: the next user gets the busy page (retry 15 s) and an audit line', async () => {
+    const config = testConfig({ capacity: { maxRunningWorkspaces: 1, maxCommittedMemoryGb: 36, minMemAvailableGb: 3, maxConcurrentJobs: 2 } });
+    const t = setup({ config });
+    t.m.start((await t.users.get(1))!);
+    await untilRunning(t.m, 1);
+    const bob = (await t.users.get(2))!;
+    const e = await unavailable(t.m.ensureProject(bob, { id: 'x', slug: 'x', previewId: 'a'.repeat(16), createdAt: '' }));
+    expect(e).toMatchObject({ reason: 'busy', retryAfterSec: 15 });
+    expect(t.audit.entries.filter((a) => a.event === 'workspace-refused')).toHaveLength(1);
+    // the refusal is audited at most once a minute
+    await unavailable(t.m.ensureProject(bob, { id: 'x', slug: 'x', previewId: 'a'.repeat(16), createdAt: '' }));
+    expect(t.audit.entries.filter((a) => a.event === 'workspace-refused')).toHaveLength(1);
+    const op = t.m.start(bob);
+    expect(op).toMatchObject({ kind: 'start', state: 'failed', error: { code: 'cloud-capacity' } });
+  });
+
+  it('refuses starts while MemAvailable is low, and with store-full while the disk is low', async () => {
+    const t = setup();
+    const alice = (await t.users.get(1))!;
+    await t.m.hostStats(); // the first measurement is done
+    t.mem.value = 1 * GIB;
+    t.clock.advance(6000); // the probe is cached for 5 s
+    expect((await unavailable(t.m.ensureProject(alice, await recordOrFake(t, 'synth')))).reason).toBe('busy');
+    t.mem.value = 20 * GIB;
+    t.mem.disk = 10 * GIB;
+    t.clock.advance(6000);
+    expect((await unavailable(t.m.ensureProject(alice, await recordOrFake(t, 'synth')))).reason).toBe('store-full');
+    expect(t.wsd.ensures).toHaveLength(0);
+  });
+
+  it('reports a failed volume check, cleans nothing up it did not start, and does not retry for a while', async () => {
+    const t = setup();
+    t.wsd.hooks.ensure = async () => {
+      throw Object.assign(new Error('e2fsck exit 4'), { code: 'cloud-volume-check-failed' });
+    };
+    const alice = (await t.users.get(1))!;
+    const op = t.m.start(alice);
+    await vi.waitFor(() => expect(t.m.status(1).status).toBe('failed'));
+    expect(t.m.status(1).reason).toBe('volume-check-failed');
+    expect(t.operations.get(op.id, 1)).toMatchObject({ state: 'failed', error: { code: 'cloud-volume-check-failed', message: 'Your workspace needs a check by the administrator' } });
+    expect(t.wsd.stops).toHaveLength(0);
+    t.clock.advance(30_000);
+    const e = await unavailable(t.m.ensureProject(alice, await recordOrFake(t, 'synth')));
+    expect(e.reason).toBe('volume-check-failed');
+    expect(t.wsd.ensures).toHaveLength(1);
+    expect(t.audit.entries.some((a) => a.event === 'workspace-failed' && a.reason === 'cloud-volume-check-failed')).toBe(true);
+  });
+
+  it('stops a workspace whose supervisor never answers (nothing is left running)', async () => {
+    const sup = fakeSupervisor();
+    sup.hooks.projects = async () => {
+      throw new Error('ECONNREFUSED');
+    };
+    const t = setup({ supervisors: { 1: sup } });
+    t.m.start((await t.users.get(1))!);
+    await vi.waitFor(() => expect(t.m.status(1).status).toBe('failed'), { timeout: 3000 });
+    expect(t.wsd.stops).toEqual([{ user: 1, reason: 'failed' }]);
+  });
+
+  it('starts at most once per user per 10 s', async () => {
+    const t = setup();
+    t.wsd.hooks.ensure = async () => {
+      throw new Error('boom');
+    };
+    const alice = (await t.users.get(1))!;
+    t.m.start(alice);
+    await vi.waitFor(() => expect(t.m.status(1).status).toBe('failed'));
+    const e = await unavailable(t.m.ensureProject(alice, await recordOrFake(t, 'synth')));
+    expect(e.reason).toBe('failed');
+    expect(e.retryAfterSec).toBeLessThanOrEqual(10);
+    expect(t.wsd.ensures).toHaveLength(1);
+    t.clock.advance(10_000);
+    t.wsd.hooks.ensure = undefined;
+    expect((await unavailable(t.m.ensureProject(alice, await recordOrFake(t, 'synth')))).reason).toBe('starting');
+    await untilRunning(t.m, 1);
+  });
+
+  it('refuses users the ACL no longer allows', async () => {
+    const t = setup({ aclOptions: { denied: [1] } });
+    const e = await unavailable(t.m.ensureProject((await t.users.get(1))!, await recordOrFake(t, 'synth')));
+    expect(e).toMatchObject({ reason: 'failed', message: 'your access was removed' });
+    expect(t.wsd.ensures).toHaveLength(0);
+  });
+
+  it('stops after stop_after_min without activity, keeps a workspace with an active compile, and stops unattended ones', async () => {
+    const t = setup();
+    const alice = (await t.users.get(1))!;
+    const statuses: string[] = [];
+    t.m.onStatus((id, ws) => statuses.push(`${id}:${ws.status}:${ws.reason ?? ''}`));
+    t.m.start(alice);
+    await untilRunning(t.m, 1);
+    t.clock.advance(29 * MIN);
+    await t.m.tick();
+    expect(t.m.status(1).status).toBe('running');
+    // a compile keeps it running past 30 min…
+    t.supervisors[1].hooks.activity = async () => ({
+      lastActivityAt: null,
+      projects: [{ slug: 'synth', activity: { lastIoAt: null, lastAgentActivityAt: null, compileActive: true, uiClients: 0 } }],
+    });
+    t.clock.advance(2 * MIN);
+    await t.m.tick();
+    expect(t.m.status(1).status).toBe('running');
+    // …user activity keeps resetting the unattended clock…
+    t.clock.advance(7 * 60 * MIN);
+    t.m.noteUserActivity(1);
+    t.clock.advance(60 * MIN);
+    await t.m.tick();
+    expect(t.m.status(1).status).toBe('running');
+    // …but 8 h without the user stops it whatever the workspace reports
+    t.clock.advance(7 * 60 * MIN);
+    await t.m.tick();
+    expect(t.m.status(1)).toMatchObject({ status: 'stopped', reason: 'unattended' });
+    expect(t.wsd.stops).toEqual([{ user: 1, reason: 'unattended' }]);
+    expect(t.audit.entries.find((a) => a.event === 'workspace-stopped')).toMatchObject({ reason: 'unattended', actor: { id: 1, login: 'alice' } });
+    expect(statuses).toEqual(['1:starting:', '1:running:', '1:stopping:unattended', '1:stopped:unattended']);
+  });
+
+  it('stops an idle workspace (no activity of either kind for 30 min); an open page is not activity', async () => {
+    const t = setup();
+    t.m.start((await t.users.get(1))!);
+    await untilRunning(t.m, 1);
+    t.supervisors[1].hooks.activity = async () => ({
+      lastActivityAt: null,
+      projects: [{ slug: 'synth', activity: { lastIoAt: null, lastAgentActivityAt: null, compileActive: false, uiClients: 2 } }],
+    });
+    t.clock.advance(30 * MIN);
+    await t.m.tick();
+    expect(t.m.status(1)).toMatchObject({ status: 'stopped', reason: 'idle' });
+  });
+
+  it('polls usage while running and audits rising thresholds; hostLowOnDisk only for sparse images', async () => {
+    const t = setup({ config: testConfig({ store: { ...testConfig().store, preallocate: false } }) });
+    t.m.start((await t.users.get(1))!);
+    await untilRunning(t.m, 1);
+    t.wsd.usageOf.set(1, { bytesUsed: 45 * GIB, bytesTotal: 50 * GIB, inodesUsed: 1, inodesTotal: 100 });
+    await t.m.tick();
+    expect(t.m.usage(1)).toMatchObject({ level: 'warn', ratio: 0.9, quotaBytes: 50 * GIB });
+    t.wsd.usageOf.set(1, { bytesUsed: 49.5 * GIB, bytesTotal: 50 * GIB, inodesUsed: 1, inodesTotal: 100 });
+    await t.m.tick();
+    expect(t.m.usage(1)?.level).toBe('full');
+    expect(t.audit.entries.filter((a) => a.event === 'usage-threshold').map((a) => a.reason)).toEqual(['warn (90 %)', 'full (99 %)']);
+    expect(t.m.hostLowOnDisk()).toBe(false);
+    t.mem.disk = 50 * GIB;
+    await t.m.tick();
+    expect(t.m.hostLowOnDisk()).toBe(true);
+    const pre = setup();
+    pre.mem.disk = 1;
+    await pre.m.tick();
+    expect(pre.m.hostLowOnDisk()).toBe(false);
+  });
+
+  it('re-attaches to running workspaces after a restart (wsd status) and notices workspaces that went away', async () => {
+    const t = setup();
+    t.wsd.running.set(1, {
+      user: 1,
+      seq: 1,
+      endpoint: { host: '10.213.0.2', port: 7070, key: 'key-1-9', startedAt: '2026-10-01T09:00:00.000Z', version: '0.6.9' },
+    });
+    t.supervisors[1].projectsBySlug.get('synth')!.running = true;
+    await t.m.reconcile();
+    expect(t.m.status(1)).toMatchObject({ status: 'running', version: '0.6.9', outdated: true });
+    expect(t.m.peekProject(1, 'synth')).toMatchObject({ host: '10.213.0.2', port: 7070, key: 'key-1-9', terminalToken: token43('synth') });
+    expect(t.m.supervisor(1)).toBe(t.supervisors[1]);
+    // a gateway restart is not activity: the idle clock counts from the re-attach
+    t.wsd.running.clear();
+    await t.m.reconcile();
+    expect(t.m.status(1)).toMatchObject({ status: 'stopped', reason: 'gone' });
+    expect(t.m.peekProject(1, 'synth')).toBeNull();
+  });
+
+  it('ignores malformed wsd status rows and unknown users', async () => {
+    const t = setup();
+    t.wsd.hooks.status = async () => [
+      { user: 1, seq: 1, endpoint: { host: '', port: 0, key: '', startedAt: '', version: '' } },
+      { user: 99, seq: 9, endpoint: { host: '10.0.0.1', port: 7070, key: 'k', startedAt: 'x', version: 'v' } },
+      null as never,
+    ];
+    await t.m.reconcile();
+    expect(t.m.status(1).status).toBe('stopped');
+    expect(t.m.status(99).status).toBe('stopped');
+    expect(t.logs.some((l) => l.includes('unknown user 99'))).toBe(true);
+  });
+
+  it('stops on request (stopping → stopped), aborting a start in progress', async () => {
+    const t = setup();
+    let release!: () => void;
+    t.wsd.hooks.ensure = (r, signal) =>
+      new Promise((resolve, reject) => {
+        release = () => resolve({ host: '127.0.0.1', port: 17001, key: 'key-1-1', startedAt: '2026-10-01T10:00:00.000Z', version: '0.7.0' });
+        signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+    const op = t.m.start((await t.users.get(1))!);
+    expect(t.m.status(1).status).toBe('starting');
+    await t.m.stop(1, 'user');
+    expect(t.m.status(1)).toMatchObject({ status: 'stopped', reason: 'user' });
+    expect(t.operations.get(op.id, 1)?.state).toBe('failed');
+    expect(t.wsd.stops).toEqual([{ user: 1, reason: 'user' }]);
+    release();
+  });
+
+  it('restarts a workspace as an operation', async () => {
+    const t = setup();
+    const alice = (await t.users.get(1))!;
+    t.m.start(alice);
+    await untilRunning(t.m, 1);
+    t.clock.advance(5000);
+    const early = t.m.restart(alice);
+    expect(early).toMatchObject({ kind: 'restart' });
+    await vi.waitFor(() => expect(t.operations.get(early.id, 1)).toMatchObject({ state: 'failed', error: { code: 'busy' } }));
+    await expect(t.m.restartNow(alice)).rejects.toMatchObject({ reason: 'busy', retryAfterSec: 5 });
+    expect(t.wsd.stops).toHaveLength(0);
+    t.clock.advance(10_000);
+    const op = t.m.restart(alice);
+    await vi.waitFor(() => expect(t.operations.get(op.id, 1)?.state).toBe('done'));
+    expect(t.wsd.stops).toEqual([{ user: 1, reason: 'restart' }]);
+    expect(t.wsd.ensures).toHaveLength(2);
+  });
+
+  it('close() never stops workspaces', async () => {
+    const t = setup();
+    t.m.start((await t.users.get(1))!);
+    await untilRunning(t.m, 1);
+    await t.m.close();
+    expect(t.wsd.stops).toHaveLength(0);
+  });
+
+  it('serializes project mutations per user', async () => {
+    const t = setup();
+    const order: string[] = [];
+    const slow = t.m.withProjects(1, async () => {
+      order.push('a1');
+      await new Promise((r) => setTimeout(r, 20));
+      order.push('a2');
+    });
+    const fast = t.m.withProjects(1, async () => {
+      order.push('b');
+    });
+    const other = t.m.withProjects(2, async () => {
+      order.push('c');
+    });
+    await Promise.all([slow, fast, other]);
+    expect(order.indexOf('b')).toBeGreaterThan(order.indexOf('a2'));
+    expect(order.indexOf('c')).toBeLessThan(order.indexOf('a2'));
+    // a failing body does not wedge the lock
+    await expect(t.m.withProjects(1, async () => Promise.reject(new Error('x')))).rejects.toThrow('x');
+    expect(await t.m.withProjects(1, async () => 5)).toBe(5);
+  });
+});
+
+async function recordOrFake(t: ReturnType<typeof setup>, slug: string): Promise<ProjectRecord> {
+  try {
+    return await record(t.users, 1, slug);
+  } catch {
+    return { id: '0123456789ab', slug, previewId: 'a'.repeat(16), createdAt: '' };
+  }
+}

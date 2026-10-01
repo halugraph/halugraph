@@ -23,7 +23,7 @@
 import path from 'node:path';
 import express, { type Request, type Response } from 'express';
 import type { AssetCleanupRequest, AssetCleanupResponse, AssetListResponse, AssetUploadResponse } from '../shared/api';
-import { isPassiveType } from './assetSniff';
+import { isPassiveType, isScriptingType } from './assetSniff';
 import { DEFAULT_MAX_ATTACHMENT_BYTES, formatMb } from './assets';
 import type { Git } from './git';
 import { StoreError } from './paths';
@@ -77,7 +77,10 @@ function contentDisposition(file: string): string {
   return `inline; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
-function servedType(mime: string): string {
+/** The Content-Type an asset is served with (text with `charset=utf-8`; *(M7)* never a scripting type). */
+export function servedType(mime: string): string {
+  // *(M7)* never a scripting type (a listing cached before the rule, a type from elsewhere): spec §12
+  if (isScriptingType(mime)) return 'application/octet-stream';
   return /^text\//.test(mime) || mime === 'application/json' ? `${mime}; charset=utf-8` : mime;
 }
 

@@ -1,0 +1,223 @@
+/**
+ * scripts/build.mjs — the M7 parts (spec §13.1, §13.9): the cloud bundle `dist/server/cloud.mjs` (src/cloud/cli.ts,
+ * self-contained like cli.mjs, the PTY packages shared), the dashboard `dist/dashboard` (vite.dashboard.config.ts,
+ * served by the gateway at /_/dash/ under a CSP without inline scripts) and `dist/build-info.json` (the release
+ * name `<version>-<sha7>` of deploy/ornio/release.sh). The server bundle and the PTY packages are tested in
+ * src/server/scripts.test.ts.
+ */
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { HALUGRAPH_VERSION } from '../src/shared/version';
+import { removeTree } from '../src/server/testSpawn';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CLOUD_ENTRY = path.join(REPO, 'src', 'cloud', 'cli.ts');
+
+interface BuildModule {
+  PTY_EXTERNALS: string[];
+  serverBuildOptions(outdir: string): Record<string, unknown> & { external: string[]; banner: { js: string } };
+  cloudBuildOptions(outdir: string): Record<string, unknown> & { entryPoints: string[]; outfile: string; external: string[]; banner: { js: string } };
+  dashboardOutDir(outdir: string): string;
+  buildInfo(o?: { git?: (args: string[]) => string }): { version: string; commit: string; dirty: boolean };
+  releaseName(info: { version: string; commit: string }): string;
+}
+const loadBuild = async () => (await import(pathToFileURL(path.join(REPO, 'scripts', 'build.mjs')).href)) as BuildModule;
+
+const tmpDirs: string[] = [];
+async function tmp(prefix: string): Promise<string> {
+  const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
+  tmpDirs.push(dir);
+  return dir;
+}
+afterAll(async () => {
+  await Promise.all(tmpDirs.map((d) => removeTree(d)));
+});
+
+/** Run node with a script file (never `node -e`, AGENTS.md); resolves with the exit code and the output. */
+function runNode(args: string[], cwd = REPO, timeoutMs = 120_000): Promise<{ code: number | null; out: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, args, { cwd, env: { ...process.env, HALUGRAPH_FROM_SOURCE: '' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let out = '';
+    child.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
+    child.stderr.setEncoding('utf8').on('data', (d: string) => (out += d));
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, out });
+    });
+  });
+}
+
+const NODE_BUILTIN = /^node:|^(fs|path|os|url|http|https|http2|net|tls|dgram|events|stream|crypto|util|child_process|zlib|buffer|querystring|string_decoder|tty|assert|fs\/promises|stream\/promises|timers|timers\/promises|worker_threads|readline|dns|async_hooks|perf_hooks|module|process|v8|vm)$/;
+
+describe('scripts/build.mjs — cloud bundle options (unit)', () => {
+  it('bundles src/cloud/cli.ts into server/cloud.mjs like cli.mjs (same externals and require banner)', async () => {
+    const b = await loadBuild();
+    const out = path.join('/x', 'dist');
+    const cloud = b.cloudBuildOptions(out);
+    const server = b.serverBuildOptions(out);
+    expect(cloud.entryPoints).toEqual([CLOUD_ENTRY]);
+    expect(cloud.outfile).toBe(path.join(out, 'server', 'cloud.mjs'));
+    for (const k of ['bundle', 'platform', 'format', 'target', 'legalComments']) expect(cloud[k], k).toEqual(server[k]);
+    expect(cloud.external).toEqual(server.external);
+    for (const ext of b.PTY_EXTERNALS) expect(cloud.external).toContain(ext); // the PTY packages are shared (dist/server/node_modules)
+    expect(cloud.banner).toEqual(server.banner);
+  });
+
+  it('the dashboard goes to <outdir>/dashboard', async () => {
+    const b = await loadBuild();
+    expect(b.dashboardOutDir(path.join('/x', 'dist'))).toBe(path.join('/x', 'dist', 'dashboard'));
+  });
+
+  it('vite.dashboard.config.ts: src/dashboard, base /_/dash/, out dist/dashboard, no inline module-preload polyfill', async () => {
+    const mod = (await import(pathToFileURL(path.join(REPO, 'vite.dashboard.config.ts')).href)) as { default: Record<string, unknown> & { build: Record<string, unknown> } };
+    const cfg = mod.default;
+    expect(path.resolve(String(cfg.root))).toBe(path.join(REPO, 'src', 'dashboard'));
+    expect(cfg.base).toBe('/_/dash/');
+    expect(path.resolve(String(cfg.root), String(cfg.build.outDir))).toBe(path.join(REPO, 'dist', 'dashboard'));
+    expect(cfg.build.modulePreload).toEqual({ polyfill: false });
+  });
+});
+
+describe('package.json (the build and dev scripts of cloud mode)', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8')) as { bin: Record<string, string>; scripts: Record<string, string>; files?: string[] };
+  it('npm run build builds everything (UI, dashboard, server, cloud) through scripts/build.mjs', () => {
+    expect(pkg.scripts.build).toBe('node scripts/build.mjs');
+    expect(pkg.scripts['build:dashboard']).toBe('vite build --config vite.dashboard.config.ts');
+  });
+  it('dev:cloud runs halugraph-cloud dev from the sources; the bin entry is the launcher', () => {
+    expect(pkg.scripts['dev:cloud']).toBe('HALUGRAPH_FROM_SOURCE=1 node bin/halugraph-cloud.js dev');
+    expect(pkg.bin['halugraph-cloud']).toBe('bin/halugraph-cloud.js');
+    expect(fs.existsSync(path.join(REPO, pkg.bin['halugraph-cloud']))).toBe(true);
+  });
+});
+
+describe('scripts/build.mjs — build info (the release name of deploy/ornio/release.sh)', () => {
+  it('version from package.json (= HALUGRAPH_VERSION), commit and dirty from git', async () => {
+    const b = await loadBuild();
+    const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8')) as { version: string };
+    expect(pkg.version).toBe(HALUGRAPH_VERSION);
+    const calls: string[][] = [];
+    const info = b.buildInfo({
+      git: (args) => {
+        calls.push(args);
+        return args[0] === 'rev-parse' ? 'abc1234\n' : ' M src/x.ts\n';
+      },
+    });
+    expect(info).toEqual({ version: pkg.version, commit: 'abc1234', dirty: true });
+    expect(calls).toEqual([
+      ['rev-parse', '--short=7', 'HEAD'],
+      ['status', '--porcelain', '--untracked-files=no'],
+    ]);
+    expect(b.buildInfo({ git: (a) => (a[0] === 'rev-parse' ? 'abc1234' : '') }).dirty).toBe(false);
+  });
+
+  it('outside a git checkout the commit is "nogit" (never a crash)', async () => {
+    const b = await loadBuild();
+    const info = b.buildInfo({
+      git: () => {
+        throw new Error('not a git repository');
+      },
+    });
+    expect(info.commit).toBe('nogit');
+    expect(info.dirty).toBe(false);
+  });
+
+  it('a strange rev-parse answer is not trusted as a path component', async () => {
+    const b = await loadBuild();
+    expect(b.buildInfo({ git: (a) => (a[0] === 'rev-parse' ? '../../etc\n' : '') }).commit).toBe('nogit');
+  });
+
+  it('releaseName = <version>-<sha7>', async () => {
+    const b = await loadBuild();
+    expect(b.releaseName({ version: '0.1.0', commit: 'abc1234' })).toBe('0.1.0-abc1234');
+  });
+});
+
+describe('scripts/build.mjs — the dashboard build (real vite build into a temp folder)', () => {
+  let out: string;
+  beforeAll(async () => {
+    out = path.join(await tmp('hlg-dash-build-'), 'dist ✨');
+    const r = await runNode([path.join(REPO, 'scripts', 'build.mjs'), '--dashboard-only', '--outdir', out], REPO, 180_000);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/build: dashboard/);
+  }, 200_000);
+
+  it('index.html: one module script from /_/dash/, no inline script, no event handler, nothing from another origin', async () => {
+    const html = await fsp.readFile(path.join(out, 'dashboard', 'index.html'), 'utf8');
+    const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+    expect(scripts).toHaveLength(1);
+    expect(scripts[0][1]).toMatch(/type="module"/);
+    expect(scripts[0][1]).toMatch(/src="\/_\/dash\/assets\/[^"]+\.js"/);
+    expect(scripts[0][2].trim()).toBe('');
+    expect(html).not.toMatch(/\son[a-z]+\s*=/i);
+    expect(html).not.toMatch(/(src|href)=["']?(https?:)?\/\//i);
+  });
+
+  it('every asset the page references is under /_/dash/ and exists in the build', async () => {
+    const html = await fsp.readFile(path.join(out, 'dashboard', 'index.html'), 'utf8');
+    const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1]).filter((r) => !r.startsWith('data:'));
+    expect(refs.length).toBeGreaterThan(0);
+    for (const ref of refs) {
+      expect(ref, ref).toMatch(/^\/_\/dash\//);
+      expect(fs.existsSync(path.join(out, 'dashboard', ...ref.slice('/_/dash/'.length).split('/'))), ref).toBe(true);
+    }
+  });
+
+  it('the bundle carries the dashboard and not the project UI workbench', async () => {
+    const assets = await fsp.readdir(path.join(out, 'dashboard', 'assets'));
+    const js = assets.filter((f) => f.endsWith('.js'));
+    expect(js.length).toBeGreaterThan(0);
+    const code = (await Promise.all(js.map((f) => fsp.readFile(path.join(out, 'dashboard', 'assets', f), 'utf8')))).join('\n');
+    expect(code).toContain('New project from GitHub');
+    expect(code).not.toContain('dockview'); // the theme module imports dockview types only
+    expect(code).not.toMatch(/fonts\.googleapis|fonts\.gstatic/);
+  });
+
+  it('writes build-info.json with the release name parts', async () => {
+    const info = JSON.parse(await fsp.readFile(path.join(out, 'build-info.json'), 'utf8')) as { version: string; commit: string; dirty: boolean };
+    expect(info.version).toBe(HALUGRAPH_VERSION);
+    expect(info.commit).toMatch(/^([0-9a-f]{7}|nogit)$/);
+    expect(typeof info.dirty).toBe('boolean');
+  });
+});
+
+// The cloud bundle needs the gateway-core area's src/cloud/cli.ts (M7 builds in parallel): the test names that
+// reason while the entry is missing, and runs as soon as it exists.
+describe.runIf(fs.existsSync(CLOUD_ENTRY))('scripts/build.mjs — the cloud bundle (needs src/cloud/cli.ts)', () => {
+  let app: string;
+  beforeAll(async () => {
+    app = path.join(await tmp('hlg-cloud-build-'), 'halugraph app');
+    const r = await runNode([path.join(REPO, 'scripts', 'build.mjs'), '--server-only', '--no-pty', '--outdir', path.join(app, 'dist')], REPO, 180_000);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/build: cloud/);
+    await fsp.mkdir(path.join(app, 'bin'), { recursive: true });
+    await fsp.copyFile(path.join(REPO, 'bin', 'halugraph-cloud.js'), path.join(app, 'bin', 'halugraph-cloud.js'));
+  }, 200_000);
+
+  it('produces cli.mjs AND cloud.mjs; cloud.mjs is one ESM file whose only static imports are node built-ins', async () => {
+    expect(fs.existsSync(path.join(app, 'dist', 'server', 'cli.mjs'))).toBe(true);
+    const code = await fsp.readFile(path.join(app, 'dist', 'server', 'cloud.mjs'), 'utf8');
+    expect(code.startsWith("import { createRequire as __hlgCreateRequire } from 'node:module';")).toBe(true);
+    const specifiers = [...code.matchAll(/^\s*import\s[^'"]*?from\s*["']([^"']+)["']/gm)].map((m) => m[1]);
+    for (const s of specifiers) expect(s, s).toMatch(NODE_BUILTIN);
+  });
+
+  it('the bundle loads from a folder without node_modules and exports run(argv)', async () => {
+    const probe = path.join(app, 'probe.mjs');
+    await fsp.writeFile(probe, `const m = await import(${JSON.stringify(pathToFileURL(path.join(app, 'dist', 'server', 'cloud.mjs')).href)});\nconsole.log('RUN ' + typeof m.run);\n`);
+    const r = await runNode([probe], app);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('RUN function');
+  });
+
+  it('bin/halugraph-cloud.js runs the bundle (an unknown subcommand is refused with a non-zero exit)', async () => {
+    const r = await runNode([path.join(app, 'bin', 'halugraph-cloud.js'), 'definitely-not-a-subcommand'], app);
+    expect(r.code, r.out).not.toBe(0);
+    expect(r.out).not.toMatch(/incomplete|not built/);
+  });
+});

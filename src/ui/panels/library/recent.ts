@@ -1,17 +1,18 @@
 /**
  * Recently used node types (the Library's "Recent" section): the last MAX_RECENT types added from
  * the Library (double-click, Enter, drag), newest first, remembered in localStorage. The list follows
- * node type renames (`docRenamed`).
+ * node type renames (`docRenamed`). *(M7)* Per project in the cloud (`scopedKey`, spec §13.6).
  */
 import { create } from 'zustand';
 import { onUiEvent } from '../../state/events';
+import { scopedKey } from '../../state/storageScope';
 
 export const RECENT_KEY = 'halugraph.library.recent.v1';
 export const MAX_RECENT = 8;
 
 function read(): string[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]');
+    const parsed: unknown = JSON.parse(localStorage.getItem(scopedKey(RECENT_KEY)) ?? '[]');
     if (!Array.isArray(parsed)) return [];
     return [...new Set(parsed.filter((x): x is string => typeof x === 'string' && x !== ''))].slice(0, MAX_RECENT);
   } catch {
@@ -21,7 +22,7 @@ function read(): string[] {
 
 function write(list: string[]) {
   try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(list));
+    localStorage.setItem(scopedKey(RECENT_KEY), JSON.stringify(list));
   } catch {
     // storage unavailable: recents just aren't remembered
   }

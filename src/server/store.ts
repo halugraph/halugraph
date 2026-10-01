@@ -50,6 +50,7 @@ import { AssetIndex } from './assets';
 import { Mutex, atomicWrite, readTextIfExists, retryTransient, sha1, walkFiles } from './fsutil';
 import type { Git } from './git';
 import {
+  DISK_FULL_HINT,
   GRAPHS_DIR,
   StoreError,
   HLG_FILE,
@@ -58,6 +59,7 @@ import {
   entityExtensions,
   entityFile,
   existingEntityFiles,
+  isDiskFullError,
   isInside,
   nonPortableNameProblem,
   relPath,
@@ -171,6 +173,8 @@ export function fileAccessProblem(
     return { status: 500, message: `${what}: permission denied (${code})`, hint: 'halugraph needs write permission for the project folder and its files — check their owner and permissions.' };
   }
   if (code === 'EROFS') return { status: 500, message: `${what}: the project is on a read-only file system`, hint: 'Copy the project to a writable folder, or mount this one writable.' };
+  // *(M7)* a full disk / quota (spec §5.3, §13.5)
+  if (code === 'ENOSPC' || code === 'EDQUOT') return { status: 507, message: `${what}: the disk is full (${code})`, hint: DISK_FULL_HINT };
   return null;
 }
 
@@ -538,6 +542,8 @@ export class ProjectStore extends EventEmitter {
         });
         for (const file of removed) this.removedSinceCommit.delete(file);
       } catch (err) {
+        // *(M7)* a full disk while committing → 507 (spec §5.3)
+        if (isDiskFullError(err)) throw new StoreError(507, 'files were saved, but the git commit failed: the disk is full', DISK_FULL_HINT);
         const hint = (await git.isIgnored())
           ? `The project folder is ignored by the enclosing git repository (${(await git.toplevel()) ?? 'its .gitignore'}), so nothing can be committed. Run "git init" in the project folder to give it its own history, or stop ignoring the folder.`
           : 'Check the project with "git status" in a terminal (is it a git repository? is git configured?).';
@@ -547,6 +553,14 @@ export class ProjectStore extends EventEmitter {
       this.emit('saved', response, changes);
       return response;
     });
+  }
+
+  /**
+   * *(M7)* Run `fn` under the save lock: saves, `PUT` / `DELETE` of graphs and node types and the asset cleanup
+   * wait until it ended (gitRoutes.ts: a pull's merge, spec §13.8).
+   */
+  withSaveLock<T>(fn: () => Promise<T>): Promise<T> {
+    return this.saveLock.run(fn);
   }
 
   /** GET /api/assets: every file in `assets/` and where the graphs on disk reference it. */

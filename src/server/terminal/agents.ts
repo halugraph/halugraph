@@ -26,6 +26,10 @@
  *    Bash + a `.cmd` types the plain name when npm's extensionless sh shim is next to it, else
  *    `cmd //c codex.cmd` (bash does not use PATHEXT, and bash starting a `.cmd` whose folder has a space
  *    fails: cmd.exe strips the quotes around the path — both measured on real Windows).
+ *  - *(M7, spec §13.4)* Hosted mode: the Codex line gains `--sandbox danger-full-access` (`codexArgs` =
+ *    `CODEX_HOSTED_SANDBOX_ARGS`; the container is the sandbox) unless `codex_sandbox: native`, and the detector's
+ *    `codexLoginHint` gives a found Codex the hint `codex login --device-auth` while `codexAuthFile(env)`
+ *    (`$CODEX_HOME/auth.json`, else `~/.codex/auth.json`) is missing — a plain `codex login` cannot call back.
  *  - `agentLauncher()` — a `TerminalRoutePlugin` (routes.ts) adding `GET /api/agents/available[?refresh=1]`
  *    and `POST /api/agents/launch {agent, cols, rows}` behind the terminal guard (TCP only + token). Launch
  *    → `TerminalManager.createSession({kind: 'agent', agent, title, cols, rows, initialCommand})`, where
@@ -59,6 +63,22 @@ export const CODEX_INSTALL_HINT =
   'Still not found afterwards? Restart halugraph from a new terminal, so it sees the new PATH.';
 export const CODEX_OUTDATED_HINT =
   'This is the obsolete 2025 Codex CLI (it reads codex.md, not AGENTS.md, and has no sandbox). Update it: `npm i -g @openai/codex@latest`.';
+
+/** *(M7)* Hosted mode without Codex's own sandbox (`codex_sandbox: none`, spec §13.4): the container is the sandbox. */
+export const CODEX_HOSTED_SANDBOX_ARGS: readonly string[] = ['--sandbox', 'danger-full-access'];
+/** *(M7)* The Codex card's hint in hosted mode while Codex has no login (`codexAuthFile` missing). */
+export const CODEX_DEVICE_AUTH_HINT =
+  'Sign in to Codex first: run `codex login --device-auth` in a terminal tab (turn on device-code login in ChatGPT\'s settings first), or `codex login --with-api-key`. ' +
+  'A plain `codex login` cannot work here: its sign-in page calls back to your own computer.';
+
+/** *(M7)* Where Codex keeps its login: `$CODEX_HOME/auth.json`, else `~/.codex/auth.json`; null without a home folder. */
+export function codexAuthFile(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string | null {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const codexHome = envValue(env, 'CODEX_HOME', platform);
+  if (codexHome) return p.join(codexHome, 'auth.json');
+  const home = platform === 'win32' ? envValue(env, 'USERPROFILE', platform) || envValue(env, 'HOME', platform) : env.HOME;
+  return home ? p.join(home, '.codex', 'auth.json') : null;
+}
 
 /**
  * Environment variable: a PATH used only to FIND the agent CLIs (the shells keep the real PATH). The e2e
@@ -336,6 +356,8 @@ export interface DetectOptions {
   timeoutMs?: number;
   /** Replaces `probeVersion` (tests). */
   probe?: (file: string, opts: { timeoutMs: number; env: NodeJS.ProcessEnv }) => Promise<VersionOutput>;
+  /** *(M7)* Hosted mode: a found, current Codex without a login gets `CODEX_DEVICE_AUTH_HINT`. */
+  codexLoginHint?: boolean;
 }
 
 /** Find one agent CLI and read its version. */
@@ -355,6 +377,10 @@ export async function detectAgent(agent: AgentCli, opts: DetectOptions = {}): Pr
   } else if (!parsed.version) {
     const why = out.timedOut ? `\`${agent} --version\` did not answer within ${Math.round((opts.timeoutMs ?? VERSION_TIMEOUT_MS) / 1000)} s` : out.error ? `\`${agent} --version\` failed: ${out.error}` : `\`${agent} --version\` printed no version`;
     info.hint = `${why}. It may still work — try it in a terminal.`;
+  }
+  if (agent === 'codex' && opts.codexLoginHint && !info.outdated) {
+    const auth = codexAuthFile(env, opts.platform ?? process.platform);
+    if (!auth || !fs.existsSync(auth)) info.hint = info.hint ? `${info.hint} ${CODEX_DEVICE_AUTH_HINT}` : CODEX_DEVICE_AUTH_HINT;
   }
   return info;
 }
@@ -450,9 +476,16 @@ export function programWord(agent: AgentCli, shell: TerminalShellKind, file: str
   return agent;
 }
 
-/** The line typed into the session's shell to start the agent (no line ending). */
-export function agentLaunchCommand(agent: AgentCli, shell: TerminalShellKind, file?: string, platform: NodeJS.Platform = process.platform, exists?: (p: string) => boolean): string {
-  return `${programWord(agent, shell, file, platform, exists)} ${quoteArgFor(shell, AGENT_PROMPT, platform)}`;
+/** The line typed into the session's shell to start the agent (no line ending); `args` go before the prompt. */
+export function agentLaunchCommand(
+  agent: AgentCli,
+  shell: TerminalShellKind,
+  file?: string,
+  platform: NodeJS.Platform = process.platform,
+  exists?: (p: string) => boolean,
+  args: readonly string[] = [],
+): string {
+  return [programWord(agent, shell, file, platform, exists), ...args.map((a) => quoteArgFor(shell, a, platform)), quoteArgFor(shell, AGENT_PROMPT, platform)].join(' ');
 }
 
 // ---------------------------------------------------------------------------
@@ -464,6 +497,8 @@ export interface AgentRoutesDeps {
   /** The terminal manager's session factory (`TerminalManager.createSession`). */
   createSession: (opts: CreateSessionOptions) => Promise<TerminalInfo> | TerminalInfo;
   platform?: NodeJS.Platform;
+  /** *(M7)* Extra arguments of the Codex line (hosted mode: `CODEX_HOSTED_SANDBOX_ARGS`). */
+  codexArgs?: readonly string[];
 }
 
 /** A launch accepts exactly the sizes a session accepts (sessions.ts: 1…MAX_TERMINAL_SIZE for both). */
@@ -526,7 +561,7 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
         cols: request.cols,
         rows: request.rows,
         // typed into the shell the session really runs (resolved by the terminal manager)
-        initialCommand: (shell: ResolvedShell) => agentLaunchCommand(request.agent, shell.kind, info.path, platform),
+        initialCommand: (shell: ResolvedShell) => agentLaunchCommand(request.agent, shell.kind, info.path, platform, undefined, request.agent === 'codex' ? (deps.codexArgs ?? []) : []),
       });
       const body: AgentLaunchResponse = { terminal };
       res.json(body);
@@ -541,9 +576,9 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
  * The agent launcher as a terminal route plugin (routes.ts `TerminalRoutePlugin`): pass
  * `terminalPlugins: [agentLauncher()]` to the server. One detector (and its cache) per plugin.
  */
-export function agentLauncher(opts: { detector?: AgentDetector; platform?: NodeJS.Platform } = {}): TerminalRoutePlugin {
-  const detector = opts.detector ?? new AgentDetector();
+export function agentLauncher(opts: { detector?: AgentDetector; platform?: NodeJS.Platform; codexArgs?: readonly string[]; codexLoginHint?: boolean } = {}): TerminalRoutePlugin {
+  const detector = opts.detector ?? new AgentDetector({ codexLoginHint: opts.codexLoginHint });
   return (agents, access) => {
-    registerAgentRoutes(agents, { detector, platform: opts.platform, createSession: (o) => access.manager.createSession(o) });
+    registerAgentRoutes(agents, { detector, platform: opts.platform, codexArgs: opts.codexArgs, createSession: (o) => access.manager.createSession(o) });
   };
 }

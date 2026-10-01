@@ -1,0 +1,9 @@
+# /etc/halugraph/acl.yaml — root:halugraph 0640
+version: 1
+users:
+  - github: skmp
+    id: 1234567          # numeric GitHub id; required for admins, recommended for everyone
+    role: admin          # admin | user (default user)
+  - github: some-artist
+    quota_gb: 100        # overrides of cloud.yaml `limits`, within `limits_max`
+    memory_gb: 8

@@ -1,0 +1,51 @@
+# halugraph cloud gateway (spec §13.1, §13.9): login, ACL, sessions, dashboard, the UI's files, routing,
+# previews, operations, audit. Internet-facing through Apache; user halugraph, NOT in the docker group; it never
+# runs user code and reaches Docker, loop devices, the firewall and the GitHub App key only through wsd.
+# Stopping it takes ≤ 3 s and never touches workspaces (they are Docker containers, not its children).
+[Unit]
+Description=halugraph cloud gateway
+Documentation=file:///opt/halugraph/current/deploy/ornio/README.md
+Requires=halugraph-gateway.socket
+After=network-online.target halugraph-gateway.socket halugraph-wsd.service
+Wants=network-online.target halugraph-wsd.service
+
+[Service]
+Type=simple
+User=halugraph
+Group=halugraph
+ExecStart=/usr/bin/node /opt/halugraph/current/bin/halugraph-cloud.js gateway --config /etc/halugraph/cloud.yaml
+# Secrets are systemd credentials ($CREDENTIALS_DIRECTORY), never environment variables or cloud.yaml.
+LoadCredential=github-client-secret:/etc/halugraph/credentials/github-client-secret
+LoadCredential=session-key:/etc/halugraph/credentials/session-key
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5
+# Hardening (spec §13.9; the gateway only needs /var/lib/halugraph, the two sockets and outbound HTTPS to GitHub)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/halugraph
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+UMask=0077
+MemoryMax=2G
+TasksMax=512
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# (no MemoryDenyWriteExecute: Node's JIT needs it)
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,366 @@
+/**
+ * The user's dashboard at `/<login>/` (spec §13.2): projects (open, create, import, rename, stop, preview link,
+ * push target, trash), storage, the workspace, sessions, sign out. All data comes from `GET /_/api/me` and
+ * `GET /_/api/sessions`, refreshed while the page is visible; long actions are operations the page polls.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
+import AdminPanel from '@mui/icons-material/AdminPanelSettingsOutlined';
+import type { CloudMeResponse, CloudOperation, CloudProject, CloudSessionInfo } from '../shared/cloudApi';
+import { CloudApiError } from './api';
+import { AboutCard, isNoBackupsNotice, SessionsCard, StorageCard, WorkspaceCard } from './AccountCards';
+import { Header } from './components';
+import { useDashEnv } from './env';
+import { ImportDialog, TargetDialog } from './GithubDialogs';
+import { pollOperation } from './operations';
+import { NewProjectDialog, PreviewDialog, RenameDialog, TrashDialog } from './ProjectDialogs';
+import { ProjectsCard, type ProjectActions, type RunningOp } from './ProjectsCard';
+import { ADMIN_PATH, targetFromSearch } from './route';
+import { errorText, useToast } from './toast';
+
+/** "halugraph.com" from "halugraph.com" or "hlg.localhost:4321" → "hlg.localhost" (prose, not addresses). */
+function hostName(host: string): string {
+  return host.replace(/:\d+$/, '');
+}
+
+type DialogState = { kind: 'new' } | { kind: 'import' } | { kind: 'rename' | 'trash' | 'preview' | 'target'; slug: string } | null;
+
+const OP_VERB: Record<CloudOperation['kind'], string> = { create: 'Created', import: 'Imported', start: 'Started', restart: 'Restarted' };
+
+function useVisibleInterval(fn: () => void, ms: number) {
+  const ref = useRef(fn);
+  ref.current = fn;
+  useEffect(() => {
+    if (ms <= 0) return;
+    const t = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') ref.current();
+    }, ms);
+    return () => clearInterval(t);
+  }, [ms]);
+}
+
+export function DashboardPage({ login }: { login: string }) {
+  const env = useDashEnv();
+  const { api } = env;
+  const { toast, toastError } = useToast();
+  const [me, setMe] = useState<CloudMeResponse | null>(null);
+  const [sessions, setSessions] = useState<CloudSessionInfo[] | null>(null);
+  const [loadError, setLoadError] = useState<{ message: string; hint?: string } | null>(null);
+  const [signedOut, setSignedOut] = useState(false);
+  const [ops, setOps] = useState<RunningOp[]>([]);
+  const [dialog, setDialog] = useState<DialogState>(null);
+  const [wsBusy, setWsBusy] = useState(false);
+  const abort = useRef<AbortController>(new AbortController());
+  const deepLinked = useRef(false);
+  const loaded = me !== null;
+
+  useEffect(() => {
+    const ctl = new AbortController();
+    abort.current = ctl;
+    return () => ctl.abort();
+  }, []);
+
+  const fail = useCallback(
+    (e: unknown, what?: string) => {
+      if (e instanceof CloudApiError && e.signedOut) setSignedOut(true);
+      else toastError(e, what);
+    },
+    [toastError],
+  );
+
+  const load = useCallback(async () => {
+    try {
+      const m = await api.me();
+      if (abort.current.signal.aborted) return;
+      setMe(m);
+      setLoadError(null);
+      if (m.user.login !== login) env.replace(`/${m.user.login}/${env.location.search}`);
+    } catch (e) {
+      if (e instanceof CloudApiError && e.signedOut) setSignedOut(true);
+      else if (!loaded) setLoadError(errorText(e));
+      return;
+    }
+    try {
+      const s = await api.sessions();
+      if (!abort.current.signal.aborted) setSessions(s.sessions);
+    } catch (e) {
+      if (e instanceof CloudApiError && e.signedOut) setSignedOut(true);
+    }
+  }, [api, env, login, loaded]);
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once on mount; refreshes go through the interval
+  }, []);
+  useVisibleInterval(() => void load(), env.refreshIntervalMs);
+
+  useEffect(() => {
+    document.title = `${login} — halugraph`;
+  }, [login]);
+
+  // /<login>/?target=<slug>: Push in a project without a target sends the user here (GitRemoteInfo.github.targetUrl)
+  useEffect(() => {
+    if (!me || deepLinked.current) return;
+    deepLinked.current = true;
+    const slug = targetFromSearch(env.location.search);
+    if (slug && me.projects.some((p) => p.slug === slug)) setDialog({ kind: 'target', slug });
+  }, [me, env.location.search]);
+
+  const trackOp = useCallback(
+    (op: CloudOperation, label: string) => {
+      setOps((list) => [...list, { id: op.id, label, progress: op.progress }]);
+      void (async () => {
+        try {
+          const end = await pollOperation((id) => api.operation(id), op, {
+            intervalMs: env.pollIntervalMs,
+            signal: abort.current.signal,
+            onUpdate: (o) => setOps((list) => list.map((x) => (x.id === op.id ? { ...x, progress: o.progress } : x))),
+          });
+          if (end.state === 'done') {
+            const project = end.project;
+            const name = project?.slug ?? '';
+            const verb = OP_VERB[end.kind] ?? 'Done';
+            if (end.kind === 'restart' || end.kind === 'start') toast(`${verb} your workspace`, 'success');
+            else toast(`${verb} ${name}`.trim(), 'success', project ? { action: { label: 'Open', href: project.url } } : undefined);
+          } else {
+            toast(end.error?.message ?? `${label} failed`, 'error', { hint: end.error?.hint });
+          }
+        } catch (e) {
+          fail(e, label);
+        } finally {
+          setOps((list) => list.filter((x) => x.id !== op.id));
+          if (!abort.current.signal.aborted) void load();
+        }
+      })();
+    },
+    [api, env.pollIntervalMs, fail, load, toast],
+  );
+
+  const replaceProject = useCallback((p: CloudProject | null, previousSlug: string) => {
+    if (!p) return;
+    setMe((m) => (m ? { ...m, projects: m.projects.map((x) => (x.id === p.id || x.slug === previousSlug ? p : x)) } : m));
+  }, []);
+
+  const projectBySlug = (slug: string | undefined) => (slug === undefined ? null : (me?.projects.find((p) => p.slug === slug) ?? null));
+  const dialogProject = dialog && 'slug' in dialog ? projectBySlug(dialog.slug) : null;
+  const slugs = useMemo(() => me?.projects.map((p) => p.slug) ?? [], [me]);
+
+  const actions: ProjectActions = {
+    onNew: () => setDialog({ kind: 'new' }),
+    onImport: () => setDialog({ kind: 'import' }),
+    onRename: (p) => setDialog({ kind: 'rename', slug: p.slug }),
+    onTrash: (p) => setDialog({ kind: 'trash', slug: p.slug }),
+    onPreview: (p) => setDialog({ kind: 'preview', slug: p.slug }),
+    onTarget: (p) => setDialog({ kind: 'target', slug: p.slug }),
+    onStop: async (p) => {
+      try {
+        await api.stopProject(p.slug);
+        toast(`Stopped ${p.slug}`, 'success');
+      } catch (e) {
+        fail(e, `Could not stop ${p.slug}`);
+      }
+      void load();
+    },
+  };
+
+  const signOut = async () => {
+    try {
+      await api.logout();
+    } catch (e) {
+      if (!(e instanceof CloudApiError && e.signedOut)) {
+        fail(e, 'Could not sign out');
+        return;
+      }
+    }
+    env.navigate('/');
+  };
+
+  const restart = async () => {
+    setWsBusy(true);
+    try {
+      const op = await api.restartWorkspace();
+      if (op) trackOp(op, 'Restarting your workspace');
+      else void load();
+    } catch (e) {
+      fail(e, 'Could not restart the workspace');
+    } finally {
+      setWsBusy(false);
+    }
+  };
+
+  const now = env.now();
+  const notices = (me?.notices ?? []).filter((n) => !isNoBackupsNotice(n));
+
+  return (
+    <Box sx={{ minHeight: '100vh', bgcolor: (t) => t.palette.hlg.editor }}>
+      <Header login={me?.user.login ?? login} onSignOut={signedOut ? undefined : () => void signOut()}>
+        {me?.user.role === 'admin' ? (
+          <Button size="small" color="inherit" startIcon={<AdminPanel fontSize="small" />} href={ADMIN_PATH}>
+            Admin
+          </Button>
+        ) : null}
+      </Header>
+      <Box component="main" sx={{ maxWidth: 1240, mx: 'auto', px: { xs: 2, md: 3 }, py: 3 }}>
+        {signedOut ? (
+          <Alert severity="info">You are signed out — taking you to the sign-in…</Alert>
+        ) : !me ? (
+          loadError ? (
+            <Alert
+              severity="error"
+              action={
+                <Button color="inherit" size="small" onClick={() => void load()}>
+                  Try again
+                </Button>
+              }
+            >
+              Could not load your dashboard: {loadError.message}
+              {loadError.hint ? <Box sx={{ mt: 0.5 }}>{loadError.hint}</Box> : null}
+            </Alert>
+          ) : (
+            <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', py: 6, justifyContent: 'center' }}>
+              <CircularProgress size={18} />
+              <Typography color="text.secondary">Loading your dashboard…</Typography>
+            </Stack>
+          )
+        ) : (
+          <>
+            <Box sx={{ mb: 2.5 }}>
+              <Typography component="h1" sx={{ fontSize: 22, fontWeight: 600 }}>
+                {me.user.name ? `Hello, ${me.user.name}` : `Hello, ${me.user.login}`}
+              </Typography>
+              <Typography color="text.secondary" sx={{ fontSize: 13 }}>
+                Your halugraph projects on {hostName(env.location.host)}.
+              </Typography>
+            </Box>
+            <Stack spacing={1} sx={{ mb: notices.length || me.workspace.outdated ? 2 : 0 }}>
+              {notices.map((n) => (
+                <Alert key={n} severity="warning" data-testid="notice">
+                  {n}
+                </Alert>
+              ))}
+              {me.workspace.outdated ? (
+                <Alert
+                  severity="info"
+                  data-testid="outdated"
+                  action={
+                    <Button color="inherit" size="small" onClick={() => void restart()} disabled={wsBusy}>
+                      Restart workspace
+                    </Button>
+                  }
+                >
+                  halugraph was updated — restart your workspace to use the new version. Open terminals and agents end.
+                </Alert>
+              ) : null}
+            </Stack>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 2fr) minmax(320px, 1fr)' }, gap: 2, alignItems: 'start' }}>
+              <ProjectsCard projects={me.projects} maxProjects={me.user.limits.maxProjects} ops={ops} actions={actions} />
+              <Stack spacing={2}>
+                <WorkspaceCard
+                  workspace={me.workspace}
+                  now={now}
+                  busy={wsBusy}
+                  onStop={async () => {
+                    try {
+                      await api.stopWorkspace();
+                      toast('Your workspace stopped', 'success');
+                    } catch (e) {
+                      fail(e, 'Could not stop the workspace');
+                    }
+                    void load();
+                  }}
+                  onRestart={() => void restart()}
+                />
+                <StorageCard
+                  usage={me.usage}
+                  trashBytes={me.trashBytes ?? 0}
+                  onEmptyTrash={async () => {
+                    try {
+                      await api.emptyTrash();
+                      toast('The trash is empty', 'success');
+                    } catch (e) {
+                      fail(e, 'Could not empty the trash');
+                    }
+                    void load();
+                  }}
+                />
+                <SessionsCard
+                  sessions={sessions}
+                  now={now}
+                  onEnd={async (s) => {
+                    try {
+                      await api.endSession(s.id);
+                      setSessions((list) => list?.filter((x) => x.id !== s.id) ?? null);
+                    } catch (e) {
+                      fail(e, 'Could not end the session');
+                    }
+                  }}
+                  onEndAll={async () => {
+                    try {
+                      await api.endAllSessions();
+                      env.navigate('/');
+                    } catch (e) {
+                      if (e instanceof CloudApiError && e.signedOut) env.navigate('/');
+                      else fail(e, 'Could not sign out everywhere');
+                    }
+                  }}
+                />
+                <AboutCard host={hostName(env.location.host)} />
+              </Stack>
+            </Box>
+          </>
+        )}
+      </Box>
+      {me ? (
+        <>
+          <NewProjectDialog open={dialog?.kind === 'new'} taken={slugs} login={me.user.login} onClose={() => setDialog(null)} onStarted={(op, slug) => trackOp(op, `Creating ${slug}`)} />
+          <ImportDialog
+            open={dialog?.kind === 'import'}
+            login={me.user.login}
+            githubAuthorized={me.githubAuthorized}
+            installUrl={me.githubInstallUrl}
+            taken={slugs}
+            onClose={() => setDialog(null)}
+            onStarted={(op, slug) => trackOp(op, `Importing ${slug}`)}
+          />
+          <RenameDialog
+            project={dialog?.kind === 'rename' ? dialogProject : null}
+            taken={slugs}
+            onClose={() => setDialog(null)}
+            onRenamed={(p) => {
+              if (dialogProject) replaceProject(p, dialogProject.slug);
+              void load();
+            }}
+          />
+          <TrashDialog
+            project={dialog?.kind === 'trash' ? dialogProject : null}
+            onClose={() => setDialog(null)}
+            onTrashed={(slug) => {
+              setMe((m) => (m ? { ...m, projects: m.projects.filter((p) => p.slug !== slug) } : m));
+              toast(`Moved ${slug} to the trash`, 'success');
+              void load();
+            }}
+          />
+          <PreviewDialog
+            project={dialog?.kind === 'preview' ? dialogProject : null}
+            onClose={() => setDialog(null)}
+            onRotated={(p) => {
+              if (dialogProject) replaceProject(p, dialogProject.slug);
+              void load();
+            }}
+          />
+          <TargetDialog
+            project={dialog?.kind === 'target' ? dialogProject : null}
+            login={me.user.login}
+            githubAuthorized={me.githubAuthorized}
+            installUrl={me.githubInstallUrl}
+            onClose={() => setDialog(null)}
+            onChanged={(p) => {
+              if (dialogProject) replaceProject(p, dialogProject.slug);
+              void load();
+            }}
+          />
+        </>
+      ) : null}
+    </Box>
+  );
+}

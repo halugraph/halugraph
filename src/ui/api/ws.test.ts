@@ -1,5 +1,6 @@
 import type { ServerState } from '../../shared/types';
-import { backoffDelay, connectWs, defaultWsUrl, type WebSocketLike } from './ws';
+import { WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING } from '../../shared/api';
+import { backoffDelay, closeCodeOf, connectWs, defaultWsUrl, isGatewayCloseCode, type WebSocketLike } from './ws';
 
 /** Controllable fake WebSocket. */
 class FakeSocket implements WebSocketLike {
@@ -21,9 +22,9 @@ class FakeSocket implements WebSocketLike {
     this.readyState = 1;
     this.onopen?.({});
   }
-  drop() {
+  drop(code?: number) {
     this.readyState = 3;
-    this.onclose?.({});
+    this.onclose?.(code === undefined ? {} : { code });
   }
   send(data: unknown) {
     this.onmessage?.({ data: typeof data === 'string' ? data : JSON.stringify(data) });
@@ -52,6 +53,62 @@ describe('defaultWsUrl', () => {
   it('derives ws:// and wss:// from the page location', () => {
     expect(defaultWsUrl({ protocol: 'http:', host: '127.0.0.1:4747' })).toBe('ws://127.0.0.1:4747/ws');
     expect(defaultWsUrl({ protocol: 'https:', host: 'example.test' })).toBe('wss://example.test/ws');
+  });
+  it('(M7) lives under the page base path: /<login>/<slug>/ws in the cloud', () => {
+    expect(defaultWsUrl({ protocol: 'https:', host: 'halugraph.com', pathname: '/skmp/my-synth/' })).toBe('wss://halugraph.com/skmp/my-synth/ws');
+    expect(defaultWsUrl({ protocol: 'http:', host: 'hlg.localhost:4000', pathname: '/u/p/' })).toBe('ws://hlg.localhost:4000/u/p/ws');
+    expect(defaultWsUrl({ protocol: 'http:', host: '127.0.0.1:4747', pathname: '/' })).toBe('ws://127.0.0.1:4747/ws');
+  });
+});
+
+describe('gateway close codes (M7, spec §13.6)', () => {
+  it('reads the close code of an event, tolerating anything', () => {
+    expect(closeCodeOf({ code: 4401 })).toBe(4401);
+    expect(closeCodeOf({})).toBeNull();
+    expect(closeCodeOf(null)).toBeNull();
+    expect(closeCodeOf({ code: '4401' })).toBeNull();
+  });
+  it('knows the three gateway codes', () => {
+    expect([WS_CLOSE_SIGNED_OUT, WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_WORKSPACE_STOPPING].every(isGatewayCloseCode)).toBe(true);
+    expect([1000, 1006, 1011, 4000, 4404].some(isGatewayCloseCode)).toBe(false);
+  });
+  it.each([WS_CLOSE_SIGNED_OUT, WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_WORKSPACE_STOPPING])('close %i stops the reconnect loop and reports the code', (code) => {
+    const onGatewayClose = vi.fn();
+    const onStatus = vi.fn();
+    const conn = connectWs({ url: 'ws://x/ws', WebSocketImpl: FakeSocket, onGatewayClose });
+    conn.onStatus(onStatus);
+    FakeSocket.instances[0].open();
+    FakeSocket.instances[0].drop(code);
+    expect(onGatewayClose).toHaveBeenCalledWith(code);
+    expect(onStatus).toHaveBeenLastCalledWith(false);
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(conn.connected).toBe(false);
+  });
+  it('an ordinary drop still reconnects and is not reported', () => {
+    const onGatewayClose = vi.fn();
+    const conn = connectWs({ url: 'ws://x/ws', WebSocketImpl: FakeSocket, onGatewayClose });
+    FakeSocket.instances[0].open();
+    FakeSocket.instances[0].drop(1006);
+    vi.advanceTimersByTime(600);
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(onGatewayClose).not.toHaveBeenCalled();
+    conn.close();
+  });
+  it('a throwing onGatewayClose still stops the loop', () => {
+    const conn = connectWs({
+      url: 'ws://x/ws',
+      WebSocketImpl: FakeSocket,
+      onGatewayClose: () => {
+        throw new Error('boom');
+      },
+    });
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    FakeSocket.instances[0].drop(WS_CLOSE_SIGNED_OUT);
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    err.mockRestore();
+    conn.close();
   });
 });
 

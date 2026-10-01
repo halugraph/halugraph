@@ -10,6 +10,10 @@
  * - Endpoints whose response body the contract leaves unspecified resolve to `void`.
  * - *(M5)* Terminal routes (`/api/terminals*`, `/api/agents/*`) also send the per-launch terminal token
  *   (`x-halugraph-terminal-token`, read from the page's `<meta>` tag by default — spec §11 Security).
+ * - *(M7, spec §13.6)* Requests go to the page's base path (`appBase`: '' locally, `/<login>/<slug>` behind the
+ *   cloud gateway), so asset URLs and the token refresh follow it. A 401 (the gateway: signed out) calls
+ *   `onUnauthorized` — the app's client ends the cloud session (`cloud/session.ts`). An error's `code` (e.g. a
+ *   `GitErrorCode`) is kept. Push / pull: `gitRemote`, `setGitRemote`, `gitPush`, `gitPull`, `gitOperation`.
  */
 import {
   AGENT_CLIENT_HEADER,
@@ -37,6 +41,11 @@ import {
   type DialogRequest,
   type DialogResponse,
   type EventsResponse,
+  type GitOperation,
+  type GitPullRequest,
+  type GitPushRequest,
+  type GitRemoteInfo,
+  type GitRemoteSetRequest,
   type GraphListResponse,
   type GraphResponse,
   type HelloRequest,
@@ -65,6 +74,9 @@ import {
   type WaitResponse,
 } from '../../shared/api';
 import { readTerminalToken, setTerminalToken, tokenFromHtml } from '../terminal/token';
+import { reportSessionEnd } from '../cloud/session';
+import { readStorageScope } from '../state/storageScope';
+import { API_PREFIX, appBase } from './base';
 
 /** Minimal fetch signature (lets tests inject a mock). */
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -88,11 +100,27 @@ export class ApiRequestError extends Error {
   get hint(): string | undefined {
     return this.body.hint;
   }
+
+  /** *(M7)* The machine-readable reason (e.g. a `GitErrorCode`), when the server sent one. */
+  get code(): string | undefined {
+    return this.body.code;
+  }
 }
 
+/** The hint of a network failure: how to get the server back (local), or *(M7)* to reload (cloud). */
+export const LOCAL_NETWORK_HINT = 'Is halugraph still running? Start it again with: halugraph <project folder>';
+export const HOSTED_NETWORK_HINT = 'Lost the connection to your workspace — reload the page';
+
 export interface ApiClientOptions {
-  /** Prefix for every request, e.g. "http://127.0.0.1:4747". Default "" (same origin). */
+  /**
+   * Prefix for every request, e.g. "http://127.0.0.1:4747". Default *(M7)* the page's base path (`appBase()`:
+   * "" for a page at `/`, `/<login>/<slug>` in the cloud) — same origin.
+   */
   baseUrl?: string;
+  /** *(M7)* Called when a request answers 401 (behind the cloud gateway: signed out). Never stops the error. */
+  onUnauthorized?: () => void;
+  /** *(M7)* Whether the page runs behind the cloud gateway (words the network-error hint for it). */
+  hosted?: () => boolean;
   fetch?: FetchLike;
   /** Send the agent marker header (only for tests / tooling acting as an agent). */
   agent?: boolean;
@@ -164,14 +192,17 @@ function isApiError(value: unknown): value is ApiError {
 
 function toApiError(value: unknown, status: number, statusText: string): ApiError {
   if (isApiError(value)) {
-    return typeof value.hint === 'string' ? { error: value.error, hint: value.hint } : { error: value.error };
+    const out: ApiError = { error: value.error };
+    if (typeof value.hint === 'string') out.hint = value.hint;
+    if (typeof value.code === 'string') out.code = value.code;
+    return out;
   }
   return { error: `HTTP ${status}${statusText ? ` ${statusText}` : ''}` };
 }
 
 /** Create a client. The default export `api` uses same-origin relative URLs and the global fetch. */
 export function createApiClient(options: ApiClientOptions = {}) {
-  const base = (options.baseUrl ?? '').replace(/\/+$/, '');
+  const base = (options.baseUrl ?? appBase()).replace(/\/+$/, '');
   const doFetch: FetchLike = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   const makeXhr: (() => XMLHttpRequest) | null =
     options.xhr ?? (!options.fetch && typeof XMLHttpRequest !== 'undefined' ? () => new XMLHttpRequest() : null);
@@ -181,8 +212,16 @@ export function createApiClient(options: ApiClientOptions = {}) {
     const msg = e instanceof Error ? e.message : String(e);
     return new ApiRequestError(0, {
       error: `cannot reach the halugraph server: ${msg}`,
-      hint: 'Is halugraph still running? Start it again with: halugraph <project folder>',
+      hint: options.hosted?.() ? HOSTED_NETWORK_HINT : LOCAL_NETWORK_HINT,
     });
+  };
+
+  const unauthorized = () => {
+    try {
+      options.onUnauthorized?.();
+    } catch (e) {
+      console.error('halugraph: onUnauthorized failed', e);
+    }
   };
 
   /** Turn a finished response (status + body text) into the typed result or an ApiRequestError. */
@@ -196,6 +235,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
         parseFailed = true;
       }
     }
+    if (status === 401) unauthorized();
     if (!ok) throw new ApiRequestError(status, toApiError(parseFailed ? undefined : parsed, status, statusText));
     if (parseFailed) throw new ApiRequestError(status, { error: `malformed JSON response from ${path}` });
     return parsed as T; // response bodies follow the typed contract in src/shared/api.ts
@@ -379,10 +419,22 @@ export function createApiClient(options: ApiClientOptions = {}) {
     agentsAvailable: () => term<AgentsAvailableResponse>('GET', '/api/agents/available'),
     launchAgent: (body: AgentLaunchRequest) => term<AgentLaunchResponse>('POST', '/api/agents/launch', body),
     assetFileUrl: (file: string) => `${base}/api/assets/${seg(file.startsWith('assets/') ? file.slice('assets/'.length) : file)}`,
+    // ---- push, pull (M7, spec §13.8) — the same routes locally and in the cloud (the gateway serves them)
+    gitRemote: () => get<GitRemoteInfo>(`${API_PREFIX}/git/remote`),
+    setGitRemote: (body: GitRemoteSetRequest) => post<GitRemoteInfo>(`${API_PREFIX}/git/remote`, body),
+    /** 202 with the operation; poll `gitOperation(id)`. */
+    gitPush: (body: GitPushRequest = {}) => post<GitOperation>(`${API_PREFIX}/git/push`, body),
+    gitPull: (body: GitPullRequest = {}) => post<GitOperation>(`${API_PREFIX}/git/pull`, body),
+    gitOperation: (id: string) => get<GitOperation>(`${API_PREFIX}/git/operations/${seg(id)}`),
   };
 }
 
 export type ApiClient = ReturnType<typeof createApiClient>;
 
-/** Same-origin client used by the app. */
-export const api: ApiClient = createApiClient();
+/** Whether this page runs behind the cloud gateway: it carries the storage-scope meta (spec §13.6). */
+export function isHostedPage(): boolean {
+  return readStorageScope() !== null;
+}
+
+/** Same-origin client used by the app (under the page's base path; a 401 ends the cloud session). */
+export const api: ApiClient = createApiClient({ onUnauthorized: () => reportSessionEnd('signed-out'), hosted: isHostedPage });

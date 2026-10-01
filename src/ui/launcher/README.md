@@ -34,7 +34,11 @@ terminal window, no commands to copy.
   tab to paste it into: `openTerminal {}`), **Check again**, and the tip to restart halugraph from a new terminal
   window when it is still not found (worded without "PATH"). A server hint that says more
   than the command is shown under it.
-* **Choice**: remembered per project root (localStorage, per browser) as soon as it is picked, shared by all
+* *(M7, spec §11.7)* **Ready, but not signed in** (hosted mode): a found, current CLI whose
+  `AgentCliInfo.hint` is set (Codex without a login: "Sign in to Codex first: run `codex login --device-auth`
+  in a terminal tab …") shows that hint above the Start button (Markdown, test id `launcher-sign-in`) with
+  **Open a terminal**; Start stays possible.
+* **Choice**: remembered per project root (localStorage, per browser; *(M7)* per user in the cloud, `scopedKey`) as soon as it is picked, shared by all
   placements. Before any pick: Claude Code if ready, else Codex if ready, else Claude Code (with its install
   hint). Terminals unavailable → only the manual card, with `ProjectInfo.terminal.reason`.
 * **Launch**: `startAgent(cli)` calls the terminal feature's `launchAgentTerminal(cli)` (`src/ui/terminal`:

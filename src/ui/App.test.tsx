@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { App, documentTitle } from './App';
+import { App, documentTitle, loadErrorAdvice } from './App';
 import { bootstrap } from './bootstrap';
 import { __resetCommandsForTests } from './commands/registry';
 import { useStore } from './state/store';
@@ -60,6 +60,22 @@ describe('App shell', () => {
     render(<App />);
     act(() => void useStore.getState().createGraph('x', makeGraph()));
     expect(document.title).toBe('● P — halugraph');
+  });
+
+  it('(M7) the load error says what to do: start halugraph again, or reload in the cloud', async () => {
+    expect(loadErrorAdvice(false)).toBe('Is halugraph still running?');
+    expect(loadErrorAdvice(true)).toBe('Lost the connection to your workspace — reload the page.');
+    useStore.setState({ ready: false, loadError: 'cannot reach the halugraph server: Failed to fetch' });
+    const meta = document.createElement('meta');
+    meta.setAttribute('name', 'halugraph-storage-scope');
+    meta.setAttribute('content', '1.p');
+    document.head.appendChild(meta);
+    try {
+      render(<App />);
+      expect(screen.getByText(/Cannot load the project: .*Lost the connection to your workspace — reload the page\./)).toBeInTheDocument();
+    } finally {
+      meta.remove();
+    }
   });
 
   it('documentTitle', () => {

@@ -1,0 +1,82 @@
+# halugraph-workspace:<version> — the image of every workspace and job container (spec §13.4, §13.8).
+#
+# Built natively on the host (arm64 on ornio) by deploy/ornio/release.sh from a release folder (bin/ dist/ deploy/
+# package.json), never pulled from a registry. Every version comes from deploy/workspace/versions.env, passed as
+# build arguments and checked against that file inside the build:
+#
+#   docker build -f deploy/workspace/Dockerfile \
+#     $(grep -E '^[A-Z0-9_]+=' deploy/workspace/versions.env | sed 's/^/--build-arg /') -t halugraph-workspace:<v> .
+#
+# Layers go from the slowest-changing to the fastest: system packages, Node, the agent CLIs, then halugraph last
+# (a release-only rebuild is under a minute). /etc/passwd and /etc/group are symlinks into /run/halugraph/, where
+# wsd mounts the workspace's own (root, nobody, artist with the workspace uid). The container runs with a
+# read-only root, every capability dropped and no-new-privileges; nothing here needs root at run time.
+
+ARG UBUNTU_DIGEST
+FROM ubuntu@${UBUNTU_DIGEST}
+
+ARG UBUNTU_DIGEST
+ARG NODE_VERSION
+ARG NODE_SHA256_ARM64
+ARG NODE_SHA256_X64
+ARG CLAUDE_CODE_VERSION
+ARG CODEX_VERSION
+
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+# the pins must be given, filled in, and the ones in versions.env
+COPY deploy/workspace/versions.env /usr/local/share/halugraph/versions.env
+RUN while IFS='=' read -r key value; do \
+      [[ "$key" =~ ^[A-Z0-9_]+$ ]] || continue; \
+      given="${!key:-}"; \
+      if [[ -z "$given" || "$given" == UNSET || "$value" == UNSET ]]; then echo "versions.env: $key is not pinned (see the file's header)" >&2; exit 1; fi; \
+      if [[ "$given" != "$value" ]]; then echo "versions.env: $key=$value, but the build got $given" >&2; exit 1; fi; \
+    done < /usr/local/share/halugraph/versions.env
+
+# system packages (Ubuntu 24.04 by digest)
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl xz-utils git openssh-client python3 python3-venv python3-pip build-essential ripgrep \
+      bash less nano vim-tiny procps unzip zip file jq locales tzdata \
+ && rm -rf /var/lib/apt/lists/*
+
+# Node 22 from nodejs.org, checksum-verified per architecture
+RUN case "$(dpkg --print-architecture)" in \
+      arm64) arch=arm64; sum="$NODE_SHA256_ARM64" ;; \
+      amd64) arch=x64; sum="$NODE_SHA256_X64" ;; \
+      *) echo "unsupported architecture $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac \
+ && file="node-v${NODE_VERSION}-linux-${arch}.tar.xz" \
+ && curl -fsSL --proto '=https' --tlsv1.2 -o "/tmp/$file" "https://nodejs.org/dist/v${NODE_VERSION}/$file" \
+ && echo "$sum  /tmp/$file" | sha256sum -c - \
+ && tar -xJf "/tmp/$file" -C /usr/local --strip-components=1 --no-same-owner \
+ && rm -f "/tmp/$file" /usr/local/CHANGELOG.md /usr/local/LICENSE /usr/local/README.md \
+ && node --version | grep -qx "v${NODE_VERSION}"
+
+# the agent CLIs at pinned versions, into the image's own prefix (the user's `npm i -g` goes to ~/.local)
+RUN npm install --global --prefix /usr/local --no-audit --no-fund \
+      "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" \
+ && npm cache clean --force \
+ && claude --version && codex --version
+
+# accounts come from the workspace's run folder (wsd writes them; spec §13.4)
+RUN ln -sf /run/halugraph/passwd /etc/passwd \
+ && ln -sf /run/halugraph/group /etc/group
+
+ENV DISABLE_AUTOUPDATER=1 \
+    NPM_CONFIG_PREFIX=/home/artist/.local \
+    PATH=/home/artist/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    HOME=/home/artist \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+# halugraph last: its bin/ and dist/ (a release-only rebuild touches only these layers)
+COPY package.json /opt/halugraph/package.json
+COPY bin/ /opt/halugraph/bin/
+COPY dist/ /opt/halugraph/dist/
+RUN chmod -R a+rX,go-w /opt/halugraph \
+ && ln -sf /opt/halugraph/bin/halugraph.js /usr/local/bin/halugraph \
+ && ln -sf /opt/halugraph/bin/halugraph-cloud.js /usr/local/bin/halugraph-cloud
+
+WORKDIR /home/artist

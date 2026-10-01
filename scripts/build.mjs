@@ -4,6 +4,12 @@
 //   dist/ui/              the web UI (vite build of src/ui)
 //   dist/server/cli.mjs   the server + CLI as ONE self-contained ESM file (esbuild bundle of
 //                         src/server/cli.ts with every dependency inlined — no node_modules needed)
+//   dist/server/cloud.mjs (M7) the cloud mode binary (halugraph-cloud: gateway, wsd, workspace supervisor,
+//                         jobs …; spec §13.1): an esbuild bundle of src/cloud/cli.ts built exactly like cli.mjs
+//                         (same externals and banner; it shares the PTY packages below with cli.mjs)
+//   dist/dashboard/       (M7) the cloud dashboard and admin page (vite build of src/dashboard with
+//                         vite.dashboard.config.ts; served by the gateway at /_/dash/)
+//   dist/build-info.json  (M7) {version, commit, dirty}: the release name <version>-<sha7> (deploy/ornio/release.sh)
 //   dist/server/node_modules/@lydell/node-pty{,-<os>-<cpu>}/
 //                         (M5) the terminal's PTY backend, which cannot be bundled (native code): the main
 //                         package plus ALL SIX platform packages (darwin / linux / win32 × arm64 / x64), so
@@ -21,7 +27,13 @@
 // out: the build still succeeds and that OS falls back (spec §11); make-wip.mjs refuses such a build.
 // Offline, the first failed download ends downloading for that build (one timeout, not one per package).
 //
-// Usage: node scripts/build.mjs [--server-only | --ui-only] [--outdir <dist folder>] [--no-pty]
+// Usage: node scripts/build.mjs [--server-only | --ui-only | --dashboard-only] [--outdir <dist folder>] [--no-pty]
+//                               [--no-cloud]
+//   --server-only     cli.mjs + cloud.mjs (+ the PTY packages unless --no-pty)
+//   --ui-only         dist/ui + dist/dashboard
+//   --dashboard-only  dist/dashboard
+//   --no-cloud        neither cloud.mjs nor dist/dashboard
+// While src/cloud/cli.ts does not exist (a checkout from before M7) the cloud bundle is skipped with a warning.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -52,6 +64,50 @@ export function serverBuildOptions(outdir) {
     legalComments: 'none',
     logLevel: 'warning',
   };
+}
+
+/** The cloud entry point (M7, spec §13.1). */
+export const CLOUD_ENTRY = join(REPO, 'src', 'cloud', 'cli.ts');
+
+/** esbuild options for the cloud bundle: the server bundle's, with the cloud entry and outfile (exported for tests). */
+export function cloudBuildOptions(outdir) {
+  return { ...serverBuildOptions(outdir), entryPoints: [CLOUD_ENTRY], outfile: join(outdir, 'server', 'cloud.mjs') };
+}
+
+/** Where the dashboard is built. */
+export function dashboardOutDir(outdir) {
+  return join(outdir, 'dashboard');
+}
+
+/** `git <args>` in the repository (stdout). */
+function gitOutput(args) {
+  return execFileSync('git', args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 20_000 });
+}
+
+/**
+ * The build's identity: the package version, the short commit (7 hex; "nogit" outside a checkout) and whether
+ * tracked files had changes. `o.git` replaces the git call (tests).
+ */
+export function buildInfo(o = {}) {
+  const git = o.git ?? gitOutput;
+  const { version } = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
+  let commit = 'nogit';
+  let dirty = false;
+  try {
+    const sha = git(['rev-parse', '--short=7', 'HEAD']).trim();
+    if (/^[0-9a-f]{7}$/.test(sha)) {
+      commit = sha;
+      dirty = git(['status', '--porcelain', '--untracked-files=no']).trim() !== '';
+    }
+  } catch {
+    // not a git checkout (an unpacked release): no commit
+  }
+  return { version, commit, dirty };
+}
+
+/** The release folder name of deploy/ornio/release.sh: `<version>-<sha7>` (spec §13.9). */
+export function releaseName(info) {
+  return `${info.version}-${info.commit}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -342,31 +398,73 @@ export async function buildUi(outdir = join(REPO, 'dist')) {
   return outDir;
 }
 
+/** Bundle the cloud binary into `<outdir>/server/cloud.mjs` (M7). */
+export async function buildCloud(outdir = join(REPO, 'dist')) {
+  const { build } = await import('esbuild');
+  const options = cloudBuildOptions(outdir);
+  await build(options);
+  return options.outfile;
+}
+
+/** Build the dashboard into `<outdir>/dashboard` with vite.dashboard.config.ts (M7). */
+export async function buildDashboard(outdir = join(REPO, 'dist')) {
+  const { build } = await import('vite');
+  const outDir = dashboardOutDir(outdir);
+  await build({ configFile: join(REPO, 'vite.dashboard.config.ts'), logLevel: 'warn', build: { outDir, emptyOutDir: true } });
+  return outDir;
+}
+
+/** Write `<outdir>/build-info.json`. */
+export async function writeBuildInfo(outdir = join(REPO, 'dist')) {
+  const info = buildInfo();
+  await mkdir(outdir, { recursive: true });
+  await writeFile(join(outdir, 'build-info.json'), `${JSON.stringify(info, null, 2)}\n`);
+  return info;
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
       'server-only': { type: 'boolean', default: false },
       'ui-only': { type: 'boolean', default: false },
+      'dashboard-only': { type: 'boolean', default: false },
       outdir: { type: 'string' },
       'no-pty': { type: 'boolean', default: false },
+      'no-cloud': { type: 'boolean', default: false },
     },
   });
+  const only = ['server-only', 'ui-only', 'dashboard-only'].filter((k) => values[k]);
+  if (only.length > 1) throw new Error(`--${only.join(' and --')} cannot be combined`);
+  const cloud = !values['no-cloud'];
   const outdir = resolve(values.outdir ?? join(REPO, 'dist'));
   const started = Date.now();
-  if (!values['server-only']) {
+  const rel = (p) => relative(process.cwd(), p) || p;
+  if (!values['server-only'] && !values['dashboard-only']) {
     const ui = await buildUi(outdir);
-    console.log(`build: UI      → ${relative(process.cwd(), ui) || ui}`);
+    console.log(`build: UI        → ${rel(ui)}`);
   }
-  if (!values['ui-only']) {
+  if (cloud && !values['server-only']) {
+    const dash = await buildDashboard(outdir);
+    console.log(`build: dashboard → ${rel(dash)}`);
+  }
+  if (!values['ui-only'] && !values['dashboard-only']) {
     const file = await buildServer(outdir);
-    console.log(`build: server  → ${relative(process.cwd(), file) || file} (${Math.round(statSync(file).size / 1024)} KB)`);
+    console.log(`build: server    → ${rel(file)} (${Math.round(statSync(file).size / 1024)} KB)`);
+    if (cloud && existsSync(CLOUD_ENTRY)) {
+      const cloudFile = await buildCloud(outdir);
+      console.log(`build: cloud     → ${rel(cloudFile)} (${Math.round(statSync(cloudFile).size / 1024)} KB)`);
+    } else if (cloud) {
+      console.warn(`build: warning: ${rel(CLOUD_ENTRY)} does not exist — dist/server/cloud.mjs not built (spec §13.1)`);
+    }
     if (!values['no-pty']) {
       const pty = await shipPty(outdir);
       const size = pty.shipped.length ? ` (${(await treeSize(pty.dir) / 1048576).toFixed(1)} MB)` : '';
-      console.log(`build: pty     → ${relative(process.cwd(), pty.dir) || pty.dir}: ${pty.shipped.length} of ${PTY_PACKAGES.length} packages${size}`);
+      console.log(`build: pty       → ${rel(pty.dir)}: ${pty.shipped.length} of ${PTY_PACKAGES.length} packages${size}`);
       for (const m of pty.missing) console.warn(`build: warning: ${m.name} not shipped (${m.reason}) — terminals on that platform fall back (spec §11)`);
     }
   }
+  const info = await writeBuildInfo(outdir);
+  console.log(`build: release   → ${releaseName(info)}${info.dirty ? ' (uncommitted changes)' : ''}`);
   console.log(`build: done in ${((Date.now() - started) / 1000).toFixed(1)} s`);
 }
 

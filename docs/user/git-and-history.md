@@ -84,9 +84,68 @@ other way round) shows no changes it did not have.
 * git hooks and commit signing you configured are respected — a failing hook makes the save fail
   with the hook's message (your files are written, only the commit is missing).
 
+## Push
+
+**Push** sends your saved commits to a git remote — GitHub, GitLab, a server of your own — so your work
+is safe somewhere else and others can clone it. It is the button next to **Save** in the toolbar, also
+**File → Push** and *Push* in the command palette (`Ctrl+Shift+P`).
+
+```
+ your project (git)               the remote (GitHub …)
+ ┌──────────────────┐   Push    ┌──────────────────┐
+ │ save, save, save │ ────────▶ │ the same commits │
+ │                  │ ◀──────── │                  │
+ └──────────────────┘   Pull    └──────────────────┘
+```
+
+* **The first push** of a project usually has no remote yet. halugraph asks *Where should Push send this
+  project?* — create an empty repository first (on GitHub: **New repository**, without a README), copy
+  its address, paste it and choose **Add and push**. Addresses look like
+  `https://github.com/you/night-synth.git` or `git@github.com:you/night-synth.git`; `ssh://…`,
+  `file://…` and folder paths work too. An `http://` address works with a warning (your project travels
+  unencrypted); `ext::…`, `fd::…` and anything starting with `-` are refused. halugraph adds the remote
+  as `origin`.
+* Push uses **your own git sign-in**: the credential manager that comes with Git on Windows and macOS,
+  or your SSH key. halugraph never asks for a password. When git cannot sign in, the message says so
+  and how to fix it — sign in once by running `git push` in a terminal, or set up an SSH key.
+* Only **saved** commits are pushed. With unsaved changes Push asks first: **Save and push** or **Push
+  saved commits**. Files changed on disk but not committed (the agent's edits since your last save, say)
+  are named: *3 changed files are not committed and are not pushed.* — save to include them.
+* While git works a note shows its progress, then the result, e.g. *Pushed main to origin (a1b2c3d →
+  e4f5a6b).*
+* The status bar shows **↑2** while two saved commits are not pushed yet — click it to push. The
+  **History** panel marks the commit of your last push with **PUSHED**.
+* Push is greyed out when it cannot work at all: git is not installed, the project is not a git
+  repository, or nothing was saved yet (hover the button to see which).
+
+### When the remote has new commits
+
+If the remote got commits you do not have — someone else pushed, or you did from another computer —
+it refuses your push. halugraph **never force-pushes**, so nothing on the remote is lost. The note
+offers two ways on:
+
+* **Pull and merge** merges the remote's commits into your project, then offers **Push** again. Your
+  changes must be saved first. A merge with conflicts is undone right away — your files stay exactly
+  as they were; merge by hand in a terminal (`git pull`) or ask the agent to help.
+* **Push as a new branch** pushes your work to a new branch named after the time, e.g.
+  `halugraph/20261001-1430`, and leaves the remote's branch alone — merge it later on GitHub.
+
+**Pull and merge** is also a command of its own in the palette, for getting other people's commits
+without pushing.
+
+### A project inside a bigger repository
+
+When your project sits inside another git repository (see [Existing repositories](#existing-repositories)),
+Push sends that whole repository's branch, not only the project folder. halugraph warns before the
+first push each time you open the project.
+
+On halugraph.com Push goes to the GitHub repository you picked for the project instead — see
+[halugraph.com › Push targets](cloud.md#push-targets-and-the-github-app).
+
 ## Sharing a project
 
-It is an ordinary git repository, so share it like one — push it to GitHub, GitLab or a USB stick:
+It is an ordinary git repository, so share it like one — with **Push** (above), or by hand to GitHub,
+GitLab or a USB stick:
 
 ```bash
 git remote add origin git@github.com:you/night-synth.git

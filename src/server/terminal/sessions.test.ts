@@ -998,3 +998,76 @@ describe('fake backend — rules', () => {
     expect(s.clientCount).toBe(0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// *(M7)* lastIoAt (spec §11.2, §13.4): terminal input / output for the cloud's idle rule
+// ---------------------------------------------------------------------------
+
+describe('lastIoAt (M7)', () => {
+  const T0 = Date.UTC(2026, 9, 1, 9, 0, 0);
+
+  it('unset until input or output; then stamped at most every 10 s (≤ 10 s stale)', () => {
+    let now = T0;
+    const f = fakeBackend();
+    const m = manager(f.backend, { now: () => now });
+    const id = m.createSession({ cols: 80, rows: 24 }).id;
+    const s = m.get(id)!;
+    expect(m.list()[0].lastIoAt).toBeUndefined();
+    expect(m.lastIoAt()).toBeNull();
+    f.ptys[0].emit('prompt$ ');
+    expect(m.list()[0].lastIoAt).toBe('2026-10-01T09:00:00.000Z');
+    expect(m.lastIoAt()).toBe('2026-10-01T09:00:00.000Z');
+    now = T0 + 9_999;
+    s.input('ls\r');
+    f.ptys[0].emit('a.txt\r\n');
+    expect(m.list()[0].lastIoAt).toBe('2026-10-01T09:00:00.000Z'); // throttled
+    now = T0 + 10_000;
+    s.input('x');
+    expect(m.list()[0].lastIoAt).toBe('2026-10-01T09:00:10.000Z');
+    expect(m.lastIoAt()).toBe('2026-10-01T09:00:10.000Z');
+  });
+
+  it('input alone counts; an empty write does not', () => {
+    let now = T0;
+    const f = fakeBackend();
+    const m = manager(f.backend, { now: () => now });
+    const s = m.get(m.createSession({ cols: 80, rows: 24 }).id)!;
+    s.input('');
+    expect(m.lastIoAt()).toBeNull();
+    now += 1;
+    s.input(Buffer.from('q'));
+    expect(m.lastIoAt()).toBe(new Date(T0 + 1).toISOString());
+  });
+
+  it('a change of lastIoAt alone never emits "change" (no state broadcast)', () => {
+    let now = T0;
+    const f = fakeBackend();
+    const m = manager(f.backend, { now: () => now });
+    const s = m.get(m.createSession({ cols: 80, rows: 24 }).id)!;
+    let changes = 0;
+    m.on('change', () => changes++);
+    for (let i = 0; i < 50; i++) {
+      now += 11_000;
+      f.ptys[0].emit(`line ${i}\r\n`);
+      s.input('k');
+    }
+    expect(changes).toBe(0);
+    expect(m.list()[0].lastIoAt).toBe(new Date(now).toISOString());
+  });
+
+  it('the manager keeps the newest over every session, also after one was deleted', async () => {
+    let now = T0;
+    const f = fakeBackend();
+    const m = manager(f.backend, { now: () => now });
+    const a = m.createSession({ cols: 80, rows: 24 }).id;
+    m.createSession({ cols: 80, rows: 24 });
+    f.ptys[0].emit('a');
+    now = T0 + 30_000;
+    f.ptys[1].emit('b');
+    expect(m.lastIoAt()).toBe(new Date(T0 + 30_000).toISOString());
+    now = T0 + 60_000;
+    f.ptys[0].emit('c');
+    await m.delete(a);
+    expect(m.lastIoAt()).toBe(new Date(T0 + 60_000).toISOString());
+  });
+});

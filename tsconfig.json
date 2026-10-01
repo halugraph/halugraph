@@ -30,6 +30,7 @@
     "client",
     "scripts",
     "vite.config.ts",
+    "vite.dashboard.config.ts",
     "vitest.config.ts",
     "playwright.config.ts"
   ]

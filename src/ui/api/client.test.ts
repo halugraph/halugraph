@@ -186,6 +186,19 @@ describe('api client — URLs, methods, bodies', () => {
       url: '/api/agents/launch',
       body: { agent: 'codex', cols: 80, rows: 24 },
     },
+    // ---- push, pull (M7, spec §13.8)
+    { name: 'gitRemote', call: (a) => a.gitRemote(), method: 'GET', url: '/api/git/remote' },
+    {
+      name: 'setGitRemote',
+      call: (a) => a.setGitRemote({ url: 'git@github.com:you/x.git' }),
+      method: 'POST',
+      url: '/api/git/remote',
+      body: { url: 'git@github.com:you/x.git' },
+    },
+    { name: 'gitPush', call: (a) => a.gitPush(), method: 'POST', url: '/api/git/push', body: {} },
+    { name: 'gitPush asNewBranch', call: (a) => a.gitPush({ asNewBranch: true }), method: 'POST', url: '/api/git/push', body: { asNewBranch: true } },
+    { name: 'gitPull', call: (a) => a.gitPull(), method: 'POST', url: '/api/git/pull', body: {} },
+    { name: 'gitOperation', call: (a) => a.gitOperation('op 1/x'), method: 'GET', url: '/api/git/operations/op%201%2Fx' },
   ];
   /** Methods with their own describe block (raw-bytes upload, URL builder). */
   const SEPARATELY_TESTED = ['uploadAsset', 'assetFileUrl'];
@@ -672,5 +685,107 @@ describe('api client — assets (M3)', () => {
       expect(calls).toHaveLength(1);
       expect(FakeXhr.last).toBeNull();
     });
+  });
+});
+
+describe('api client — cloud mode (M7, spec §13.6)', () => {
+  it('keeps the machine-readable code of an error (GitErrorCode)', async () => {
+    const { fetchImpl } = mockFetch([{ status: 409, body: { error: 'no remote', hint: 'add one', code: 'no-remote' } }]);
+    const e = (await createApiClient({ fetch: fetchImpl })
+      .gitPush()
+      .catch((x: unknown) => x)) as ApiRequestError;
+    expect(e.body).toEqual({ error: 'no remote', hint: 'add one', code: 'no-remote' });
+    expect(e.code).toBe('no-remote');
+  });
+
+  it('ignores a code that is not a string', async () => {
+    const { fetchImpl } = mockFetch([{ status: 409, body: { error: 'x', code: 42 } }]);
+    const e = (await createApiClient({ fetch: fetchImpl })
+      .gitPush()
+      .catch((x: unknown) => x)) as ApiRequestError;
+    expect(e.body).toEqual({ error: 'x' });
+    expect(e.code).toBeUndefined();
+  });
+
+  it('a 401 from any request calls onUnauthorized (signed out) and still throws', async () => {
+    const onUnauthorized = vi.fn();
+    const { fetchImpl } = mockFetch([{ status: 401, body: { error: 'signed out', hint: 'sign in again' } }, { status: 403, body: { error: 'no' } }]);
+    const api = createApiClient({ fetch: fetchImpl, onUnauthorized });
+    const e = (await api.getAll().catch((x: unknown) => x)) as ApiRequestError;
+    expect(e.status).toBe(401);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    await api.getState().catch(() => undefined);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it('a 401 on an upload through XMLHttpRequest calls onUnauthorized too', async () => {
+    const onUnauthorized = vi.fn();
+    const xhr = {
+      status: 401,
+      statusText: 'Unauthorized',
+      responseText: JSON.stringify({ error: 'signed out' }),
+      upload: {} as { onprogress?: unknown },
+      open: vi.fn(),
+      setRequestHeader: vi.fn(),
+      abort: vi.fn(),
+      send() {
+        queueMicrotask(() => (this as unknown as { onload: () => void }).onload());
+      },
+    };
+    const api = createApiClient({ fetch: mockFetch().fetchImpl, xhr: () => xhr as unknown as XMLHttpRequest, onUnauthorized });
+    const e = (await api.uploadAsset(new Blob(['x']), 'a.png', { onProgress: () => {} }).catch((x: unknown) => x)) as ApiRequestError;
+    expect(e.status).toBe(401);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it('a throwing onUnauthorized never hides the error', async () => {
+    const { fetchImpl } = mockFetch([{ status: 401, body: { error: 'signed out' } }]);
+    const api = createApiClient({
+      fetch: fetchImpl,
+      onUnauthorized: () => {
+        throw new Error('boom');
+      },
+    });
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const e = (await api.getAll().catch((x: unknown) => x)) as ApiRequestError;
+    expect(e.status).toBe(401);
+    err.mockRestore();
+  });
+
+  it('in hosted mode a network failure says the workspace connection was lost', async () => {
+    const fetchImpl: FetchLike = async () => {
+      throw new TypeError('Failed to fetch');
+    };
+    const local = (await createApiClient({ fetch: fetchImpl }).getAll().catch((x: unknown) => x)) as ApiRequestError;
+    expect(local.hint).toBe('Is halugraph still running? Start it again with: halugraph <project folder>');
+    const hosted = (await createApiClient({ fetch: fetchImpl, hosted: () => true })
+      .getAll()
+      .catch((x: unknown) => x)) as ApiRequestError;
+    expect(hosted.hint).toBe('Lost the connection to your workspace — reload the page');
+    expect(hosted.status).toBe(0);
+  });
+
+  it('defaults its base to the page base path (appBase) — and so do asset URLs', async () => {
+    const { calls, fetchImpl } = mockFetch();
+    // jsdom serves the page at "/": the base is '' — the cloud path is covered through baseUrl below
+    await createApiClient({ fetch: fetchImpl }).getProject();
+    expect(calls[0].url).toBe('/api/project');
+    const cloud = createApiClient({ fetch: fetchImpl, baseUrl: '/skmp/my-synth' });
+    await cloud.gitRemote();
+    expect(calls[1].url).toBe('/skmp/my-synth/api/git/remote');
+    expect(cloud.assetFileUrl('assets/a b.png')).toBe('/skmp/my-synth/api/assets/a%20b.png');
+  });
+
+  it("the terminal token refresh reads the page under the base (the gateway's project page)", async () => {
+    const { calls, fetchImpl } = mockFetch([
+      { status: 403, body: { error: 'bad token' } },
+      { status: 200, text: '<html><head><meta name="halugraph-terminal-token" content="fresh-token"></head></html>' },
+      { status: 200, body: { terminals: [] } },
+    ]);
+    const api = createApiClient({ fetch: fetchImpl, baseUrl: '/u/p/' });
+    await api.listTerminals();
+    expect(calls.map((c) => c.url)).toEqual(['/u/p/api/terminals', '/u/p/', '/u/p/api/terminals']);
+    expect(calls[2].headers['x-halugraph-terminal-token']).toBe('fresh-token');
+    document.head.querySelectorAll('meta[name="halugraph-terminal-token"]').forEach((m) => m.remove());
   });
 });

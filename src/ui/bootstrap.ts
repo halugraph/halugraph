@@ -2,9 +2,14 @@
  * App startup side effects (kept out of App so components stay pure and testable):
  * register commands, install the global key listener, track closed agent dialogs (Agent timeline),
  * load the project + connect the WebSocket, warn before leaving with unsaved changes, and expose a
- * debug/e2e handle on `window.__halugraph`.
+ * debug/e2e handle on `window.__halugraph`. *(M7)* Also: cloud mode (storage scope cap, usage polling once the
+ * project is hosted — `cloud/install.ts`) and the push state (`git/state.ts` `installGitTracking`).
  */
+import { installCloud } from './cloud/install';
+import { useCloudSession } from './cloud/session';
+import { useCloudMe } from './cloud/usage';
 import { registerBuiltinCommands } from './commands/builtin';
+import { installGitTracking, useGit } from './git/state';
 import { installGlobalKeybindings } from './commands/keybindings';
 import { runCommand } from './commands/registry';
 import { ensureDialogTracking } from './panels/agent/dialogHistory';
@@ -18,6 +23,10 @@ export interface HalugraphDebugHandle {
   workbench: typeof workbench;
   runCommand: typeof runCommand;
   notify: typeof notify;
+  /** *(M7)* Push / pull state (`git/state.ts`), the cloud session (`cloud/session.ts`) and `GET /_/api/me` (`cloud/usage.ts`). */
+  git: typeof useGit;
+  cloudSession: typeof useCloudSession;
+  cloudMe: typeof useCloudMe;
 }
 
 declare global {
@@ -43,12 +52,16 @@ export function bootstrap(opts: BootstrapOptions = {}): () => void {
     e.returnValue = '';
   };
   window.addEventListener('beforeunload', onBeforeUnload);
-  window.__halugraph = { store: useStore, ui: useUi, workbench, runCommand, notify };
+  window.__halugraph = { store: useStore, ui: useUi, workbench, runCommand, notify, git: useGit, cloudSession: useCloudSession, cloudMe: useCloudMe };
   // The Agent timeline's "You answered …" history must see every dialog that closes, also while
   // neither the Agent nor the Welcome panel is mounted.
   ensureDialogTracking();
+  const offCloud = opts.init !== false ? installCloud() : () => {};
+  const offGit = opts.init !== false ? installGitTracking() : () => {};
   if (opts.init !== false) void useStore.getState().init();
   return () => {
+    offCloud();
+    offGit();
     offCommands();
     offKeys();
     window.removeEventListener('beforeunload', onBeforeUnload);

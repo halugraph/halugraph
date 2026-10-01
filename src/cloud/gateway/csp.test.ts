@@ -1,0 +1,106 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { assetCsp, hstsHeaders, inlineScriptHashes, pageCsp, plainPageHeaders, previewFrameAncestors, uiPageHeaders } from './csp';
+
+const sha = (s: string) => `'sha256-${createHash('sha256').update(s, 'utf8').digest('base64')}'`;
+
+const PROD = { publicUrl: 'https://halugraph.com', previewDomain: 'halugraph-preview.com', previewPort: null };
+const DEV = { publicUrl: 'http://hlg.localhost:4321', previewDomain: 'hlgpv.localhost', previewPort: 4321 };
+
+describe('inlineScriptHashes (CSP hashes of index.html, spec §13.6)', () => {
+  it('hashes every inline script exactly as the browser does, and skips external ones', () => {
+    const a = '\n  console.log("a ü");\n';
+    const b = 'window.x = 1;';
+    const html = `<!doctype html><head><script>${a}</script><SCRIPT type="module">${b}</SCRIPT>
+      <script type="module" crossorigin src="./assets/index.js"></script><script src='x.js' ></script></head>`;
+    expect(inlineScriptHashes(html)).toEqual([sha(a), sha(b)]);
+  });
+  it('finds the inline script of the real src/ui/index.html (one, the theme painter)', () => {
+    const html = fs.readFileSync(path.join(__dirname, '..', '..', 'ui', 'index.html'), 'utf8');
+    const hashes = inlineScriptHashes(html);
+    expect(hashes).toHaveLength(1);
+    const body = /<script>([\s\S]*?)<\/script>/.exec(html)![1];
+    expect(hashes[0]).toBe(sha(body));
+  });
+  it('an empty script, attributes with ">" in quotes and no scripts at all', () => {
+    expect(inlineScriptHashes('<p>none</p>')).toEqual([]);
+    expect(inlineScriptHashes('<script></script>')).toEqual([sha('')]);
+    expect(inlineScriptHashes('<script data-x="a>b">x()</script>')).toEqual([sha('x()')]);
+    expect(inlineScriptHashes('<script data-src="y">z()</script>')).toEqual([sha('z()')]);
+  });
+});
+
+describe('pageCsp (the UI page and the dashboard)', () => {
+  it('is exactly the policy of §13.6 over https', () => {
+    const csp = pageCsp({ ...PROD, scriptPath: '/_/ui/', scriptHashes: ["'sha256-abc='"] });
+    expect(csp).toBe(
+      "default-src 'none'; script-src https://halugraph.com/_/ui/ 'sha256-abc='; style-src 'self' 'unsafe-inline'; font-src 'self' data:; " +
+        "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' wss://halugraph.com; worker-src 'self' blob:; " +
+        "frame-src https://*.halugraph-preview.com; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; manifest-src 'none'",
+    );
+  });
+  it('development: ws:// and the preview port', () => {
+    const csp = pageCsp({ ...DEV, scriptPath: '/_/dash/', scriptHashes: [] });
+    expect(csp).toContain('script-src http://hlg.localhost:4321/_/dash/;');
+    expect(csp).toContain("connect-src 'self' ws://hlg.localhost:4321;");
+    expect(csp).toContain('frame-src http://*.hlgpv.localhost:4321;');
+  });
+  it('never allows inline script without a hash, eval or a wildcard script source', () => {
+    const csp = pageCsp({ ...PROD, scriptPath: '/_/ui/', scriptHashes: [] });
+    const script = csp.split(';').find((d) => d.trim().startsWith('script-src'))!;
+    expect(script).not.toMatch(/unsafe-inline|unsafe-eval|\*|'self'|data:|blob:/);
+  });
+});
+
+describe('page headers', () => {
+  it('the UI page: the security headers of §13.6, HSTS only over https', () => {
+    const h = uiPageHeaders(PROD, 'CSP');
+    expect(h).toMatchObject({
+      'content-security-policy': 'CSP',
+      'strict-transport-security': 'max-age=31536000; includeSubDomains',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'same-origin',
+      'cross-origin-opener-policy': 'same-origin',
+      'cross-origin-resource-policy': 'same-origin',
+      'x-frame-options': 'SAMEORIGIN',
+      'cache-control': 'no-store',
+    });
+    expect(uiPageHeaders(DEV, 'CSP')['strict-transport-security']).toBeUndefined();
+    expect(hstsHeaders('http://x')).toEqual({});
+  });
+  it('server-rendered pages run no script at all', () => {
+    const h = plainPageHeaders(PROD);
+    expect(h['content-security-policy']).toMatch(/default-src 'none'/);
+    expect(h['content-security-policy']).not.toMatch(/script-src/);
+    expect(h['content-security-policy']).toMatch(/frame-ancestors 'none'/);
+  });
+});
+
+describe('assetCsp (GET …/api/assets/<file>, spec §13.6)', () => {
+  it.each([
+    ['image/png', false],
+    ['image/jpeg; q=1', false],
+    ['IMAGE/WEBP', false],
+    ['audio/mpeg', false],
+    ['video/mp4', false],
+    ['font/woff2', false],
+    ['image/svg+xml', true],
+    ['image/svg+xml; charset=utf-8', true],
+    ['text/html', true],
+    ['application/pdf', true],
+    ['application/octet-stream', true],
+    ['', true],
+    ['garbage', true],
+  ])('%s → sandboxed %s', (type, sandboxed) => {
+    const csp = assetCsp(type);
+    if (sandboxed) expect(csp).toBe("sandbox; default-src 'none'; frame-ancestors 'self'");
+    else expect(csp).toBe("default-src 'none'; img-src 'self'; media-src 'self'; frame-ancestors 'self'");
+  });
+});
+
+describe('previewFrameAncestors', () => {
+  it('only the public origin may frame a preview', () => {
+    expect(previewFrameAncestors('https://halugraph.com')).toBe('frame-ancestors https://halugraph.com');
+  });
+});

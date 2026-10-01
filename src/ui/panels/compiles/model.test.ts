@@ -39,6 +39,16 @@ describe('compilePreviewUrl', () => {
     expect(compilePreviewUrl(rec, BASE)).toBe('http://localhost:9999/x/');
   });
 
+  it('(M7) never yields a non-http(s) URL — a record or a base from an untrusted workspace', () => {
+    const js = makeCompile('a', { state: 'succeeded', previewUrl: 'javascript:alert(document.domain)' });
+    expect(compilePreviewUrl(js, BASE)).toBeNull();
+    const ok = makeCompile('a', { state: 'succeeded', previewUrl: '/preview/a/' });
+    expect(compilePreviewUrl(ok, 'javascript:alert(1)//')).toBeNull();
+    expect(compilePreviewUrl(makeCompile('a', { state: 'succeeded' }), 'data:text/html,x/')).toBeNull();
+    // the relative fallback base (no server state yet) still works
+    expect(compilePreviewUrl(makeCompile('b', { state: 'succeeded' }), '/u/p/preview/')).toBe('/u/p/preview/b/');
+  });
+
   it('resolves a relative previewUrl under the base', () => {
     const rec = makeCompile('a', { state: 'succeeded', previewUrl: 'a/' });
     expect(compilePreviewUrl(rec, BASE)).toBe('http://127.0.0.1:4747/preview/a/');

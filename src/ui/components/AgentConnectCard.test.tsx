@@ -188,3 +188,38 @@ describe('AgentConnectCard on a Windows server', () => {
     expect(screen.getByText('cd /d <your project folder>')).toBeInTheDocument();
   });
 });
+
+describe('AgentConnectCard — in the cloud (M7, spec §13.6 item 3)', () => {
+  const hostedServer = async () => {
+    const { makeHosted } = await import('../test/fixtures');
+    useStore.setState({ server: makeServerState({ project: makeProject({ root: '/home/artist/projects/my-synth', platform: 'linux', hosted: makeHosted() }) }) });
+  };
+
+  it('says to run the POSIX line in a terminal tab', async () => {
+    await hostedServer();
+    wrap(<AgentConnectCard />);
+    expect(screen.getByText('Run this in a terminal tab (Ctrl+Shift+`)')).toBeInTheDocument();
+    expect(screen.getByText('cd /home/artist/projects/my-synth && claude')).toBeInTheDocument();
+    expect(screen.queryByText('Open a terminal in the project folder')).toBeNull();
+    expect(screen.getByText(AGENT_INSTRUCTION)).toBeInTheDocument();
+  });
+
+  it('opens a terminal tab from the card', async () => {
+    await hostedServer();
+    const { onUiEvent } = await import('../state/events');
+    const seen = vi.fn();
+    const off = onUiEvent('openTerminal', seen);
+    wrap(<AgentConnectCard embedded />, 'light');
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Open a terminal tab' }));
+    expect(seen).toHaveBeenCalledWith({});
+    off();
+  });
+
+  it('copies the one line', async () => {
+    await hostedServer();
+    const user = userEvent.setup();
+    wrap(<AgentConnectCard />);
+    await user.click(screen.getByRole('button', { name: 'Copy both terminal commands' }));
+    await expect(navigator.clipboard.readText()).resolves.toBe('cd /home/artist/projects/my-synth && claude');
+  });
+});

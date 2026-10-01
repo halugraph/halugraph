@@ -1,0 +1,191 @@
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { inlineScriptHashes } from './csp';
+import { createStaticFiles, installUiBuilds, injectMetas, isValidVersion, rewriteRelativeUrls } from './uiStatic';
+
+const INDEX = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%3E" />
+    <script>
+      // src="./not-an-attribute.js" stays as it is inside a script
+      document.documentElement.style.background = '#1f1f1f';
+    </script>
+    <script type="module" crossorigin src="./assets/index-abc.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-def.css">
+    <link rel="preload" href="assets/font.woff2">
+    <a href="https://example.com/x">x</a><a href="/abs">a</a><a href="#frag">f</a><img src='./img/ü.png'>
+  </head>
+  <body><div id="root"></div></body>
+</html>`;
+
+function clock(start = 1_000_000) {
+  let t = start;
+  return { now: () => t, advance: (ms: number) => (t += ms) };
+}
+
+describe('rewriteRelativeUrls', () => {
+  it('rewrites relative src / href of tags to the base, never script bodies, absolute or data URLs', () => {
+    const out = rewriteRelativeUrls(INDEX, '/_/ui/0.1.0/');
+    expect(out).toContain('src="/_/ui/0.1.0/assets/index-abc.js"');
+    expect(out).toContain('href="/_/ui/0.1.0/assets/index-def.css"');
+    expect(out).toContain('href="/_/ui/0.1.0/assets/font.woff2"');
+    expect(out).toContain("src='/_/ui/0.1.0/img/ü.png'");
+    expect(out).toContain('href="data:image/svg+xml,%3Csvg%3E"');
+    expect(out).toContain('href="https://example.com/x"');
+    expect(out).toContain('href="/abs"');
+    expect(out).toContain('href="#frag"');
+    expect(out).toContain('src="./not-an-attribute.js" stays');
+    // the inline script is byte-identical, so its CSP hash is unchanged
+    expect(inlineScriptHashes(out)).toEqual(inlineScriptHashes(INDEX));
+  });
+});
+
+describe('injectMetas', () => {
+  it('puts escaped metas right after <head>', () => {
+    const out = injectMetas('<html><head><title>t</title></head></html>', [
+      ['halugraph-terminal-token', 'a"b<c>'],
+      ['halugraph-storage-scope', '1.abc'],
+    ]);
+    expect(out).toBe('<html><head><meta name="halugraph-terminal-token" content="a&quot;b&lt;c&gt;"><meta name="halugraph-storage-scope" content="1.abc"><title>t</title></head></html>');
+  });
+});
+
+describe('isValidVersion', () => {
+  it.each(['0.1.0', '1.2.3-abc1234', '2.0.0+build.1'])('%s ok', (v) => expect(isValidVersion(v)).toBe(true));
+  it.each(['', '.', '..', '../x', 'a/b', 'a\\b', '-x', 'x'.repeat(65), 'ü'])('%j refused', (v) => expect(isValidVersion(v)).toBe(false));
+});
+
+describe('installUiBuilds (spec §13.6)', () => {
+  let tmp: string;
+  let ui: string;
+  let data: string;
+  beforeEach(async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg ui ü-'));
+    ui = path.join(tmp, 'dist ui');
+    data = path.join(tmp, 'data');
+    await fs.mkdir(path.join(ui, 'assets'), { recursive: true });
+    await fs.writeFile(path.join(ui, 'index.html'), INDEX);
+    await fs.writeFile(path.join(ui, 'assets', 'index-abc.js'), 'console.log(1)');
+    await fs.writeFile(path.join(ui, 'assets', 'index-def.css'), 'body{}');
+  });
+  afterEach(async () => {
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  it('copies dist/ui into data_dir/ui/<version>/ (not symlinks) and builds the page with the metas', async () => {
+    await fs.symlink('/etc/passwd', path.join(ui, 'assets', 'link'));
+    const builds = await installUiBuilds({ uiDir: ui, dataDir: data, version: '0.1.0', clock: clock() });
+    expect(await fs.readFile(path.join(data, 'ui', '0.1.0', 'assets', 'index-abc.js'), 'utf8')).toBe('console.log(1)');
+    await expect(fs.lstat(path.join(data, 'ui', '0.1.0', 'assets', 'link'))).rejects.toThrow();
+    const page = await builds.page('0.1.0', { terminalToken: 'T'.repeat(43), storageScope: '42.abcdef012345' });
+    expect(page.version).toBe('0.1.0');
+    expect(page.html).toContain('<meta name="halugraph-terminal-token" content="TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT">');
+    expect(page.html).toContain('<meta name="halugraph-storage-scope" content="42.abcdef012345">');
+    expect(page.html).toContain('src="/_/ui/0.1.0/assets/index-abc.js"');
+    expect(page.scriptHashes).toEqual(inlineScriptHashes(INDEX));
+  });
+
+  it('a workspace of an unknown version gets the current build; keeps the newest 5 versions', async () => {
+    const c = clock();
+    for (const v of ['0.0.1', '0.0.2', '0.0.3', '0.0.4', '0.0.5', '0.0.6']) {
+      await installUiBuilds({ uiDir: ui, dataDir: data, version: v, clock: c });
+      c.advance(1000);
+    }
+    const builds = await installUiBuilds({ uiDir: ui, dataDir: data, version: '0.0.6', clock: c });
+    const dirs = (await fs.readdir(path.join(data, 'ui'))).filter((d) => !d.endsWith('.json')).sort();
+    expect(dirs).toEqual(['0.0.2', '0.0.3', '0.0.4', '0.0.5', '0.0.6']);
+    expect(builds.has('0.0.2')).toBe(true);
+    expect(builds.has('0.0.1')).toBe(false);
+    expect((await builds.page('0.0.1', { terminalToken: 'x', storageScope: 'y' })).version).toBe('0.0.6');
+    expect((await builds.page('../../etc', { terminalToken: 'x', storageScope: 'y' })).version).toBe('0.0.6');
+  });
+
+  it('replaces a copy whose content changed under the same version', async () => {
+    await installUiBuilds({ uiDir: ui, dataDir: data, version: '0.1.0', clock: clock() });
+    await fs.writeFile(path.join(ui, 'assets', 'index-abc.js'), 'console.log(2)');
+    await installUiBuilds({ uiDir: ui, dataDir: data, version: '0.1.0', clock: clock() });
+    expect(await fs.readFile(path.join(data, 'ui', '0.1.0', 'assets', 'index-abc.js'), 'utf8')).toBe('console.log(2)');
+  });
+
+  it('refuses to start without a UI build', async () => {
+    await expect(installUiBuilds({ uiDir: path.join(tmp, 'missing'), dataDir: data, version: '0.1.0', clock: clock() })).rejects.toThrow(/index\.html/);
+  });
+});
+
+describe('static files (/_/ui/<version>/…, /_/dash/…)', () => {
+  let tmp: string;
+  let server: http.Server;
+  let base: string;
+  beforeEach(async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg-static-'));
+    await fs.mkdir(path.join(tmp, 'assets', 'sub dir'), { recursive: true });
+    await fs.writeFile(path.join(tmp, 'index.html'), '<html></html>');
+    await fs.writeFile(path.join(tmp, 'assets', 'a.js'), 'x()');
+    await fs.writeFile(path.join(tmp, 'assets', 'sub dir', 'ü.css'), 'b{}');
+    await fs.writeFile(path.join(tmp, 'assets', 'w.wasm'), Buffer.from([0, 97, 115, 109]));
+    await fs.writeFile(path.join(tmp, '.hidden'), 'secret');
+    await fs.symlink(path.join(tmp, 'assets', 'a.js'), path.join(tmp, 'assets', 'link.js'));
+    const files = createStaticFiles(tmp);
+    server = http.createServer((req, res) => {
+      const rest = req.url!.split('?')[0];
+      void files.serve(req, res, rest).then((served) => {
+        if (!served) {
+          res.writeHead(404);
+          res.end('nope');
+        }
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  afterEach(async () => {
+    await new Promise((r) => server.close(r));
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  it('serves files with their type and immutable caching', async () => {
+    const r = await fetch(`${base}/assets/a.js`);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+    expect(r.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(r.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(r.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(await r.text()).toBe('x()');
+    const css = await fetch(`${base}/assets/sub%20dir/%C3%BC.css`);
+    expect(css.status).toBe(200);
+    expect(css.headers.get('content-type')).toBe('text/css; charset=utf-8');
+    expect((await fetch(`${base}/assets/w.wasm`)).headers.get('content-type')).toBe('application/wasm');
+    const head = await fetch(`${base}/assets/a.js`, { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(head.headers.get('content-length')).toBe('3');
+  });
+
+  it.each([
+    '/index.html',
+    '/.hidden',
+    '/assets/link.js',
+    '/assets/../index.html',
+    '/assets/%2e%2e/index.html',
+    '/assets%2fa.js',
+    '/assets/a.js%00',
+    '/assets/%E0%A4%A',
+    '/assets',
+    '/assets/',
+    '/',
+    '/missing.js',
+    '//etc/passwd',
+  ])('%s → not served', async (p) => {
+    const r = await fetch(`${base}${p}`);
+    expect(r.status).toBe(404);
+  });
+
+  it('only GET and HEAD', async () => {
+    const r = await fetch(`${base}/assets/a.js`, { method: 'DELETE' });
+    expect(r.status).toBe(405);
+  });
+});

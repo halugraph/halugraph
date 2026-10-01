@@ -124,7 +124,7 @@ export interface CloudProjectResponse {
 
 /** `GET /_/api/github/repos` — repositories where the app is installed and the user can push. */
 export interface GithubReposResponse {
-  repos: { id: number; installationId: number; owner: string; repo: string; private: boolean; htmlUrl: string }[];
+  repos: { id: number; installationId: number; owner: string; repo: string; private: boolean; htmlUrl: string; defaultBranch?: string }[];
 }
 
 /**
@@ -180,8 +180,9 @@ export interface AdminOverviewResponse {
   users: AdminUserRow[];
   acl: { ok: boolean; error?: string; path: string; loadedAt: string; sha256?: string; users: number };
   host: {
-    diskFreeBytes: number;
-    memAvailableBytes: number;
+    /** null when unknown (statfs failed, no /proc/meminfo). */
+    diskFreeBytes: number | null;
+    memAvailableBytes: number | null;
     loadAvg: number[];
     runningWorkspaces: number;
     allocatedBytes: number;

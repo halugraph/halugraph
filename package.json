@@ -17,6 +17,8 @@
     "dev:ui": "vite",
     "build": "node scripts/build.mjs",
     "build:ui": "vite build",
+    "build:dashboard": "vite build --config vite.dashboard.config.ts",
+    "dev:cloud": "HALUGRAPH_FROM_SOURCE=1 node bin/halugraph-cloud.js dev",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p templates/tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",

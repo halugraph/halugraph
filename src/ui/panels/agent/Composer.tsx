@@ -1,6 +1,7 @@
 /**
  * Agent panel message composer: multiline box (Enter sends, Shift+Enter new line), optional graph /
- * selection context, quick prompt chips that fill the box, and a draft kept in localStorage.
+ * selection context, quick prompt chips that fill the box, and a draft kept in localStorage (*(M7)* per
+ * project in the cloud: `scopedKey`, spec §13.6).
  */
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Box, Chip, CircularProgress, IconButton, InputBase, Tooltip } from '@mui/material';
@@ -9,13 +10,14 @@ import AccountTreeOutlined from '@mui/icons-material/AccountTreeOutlined';
 import ArrowUpward from '@mui/icons-material/ArrowUpward';
 import type { AgentMessageRequest } from '../../../shared/api';
 import { useStore } from '../../state/store';
+import { scopedKey } from '../../state/storageScope';
 import { quickPrompts } from './timeline';
 
 export const DRAFT_STORAGE_KEY = 'halugraph.agent.draft';
 
 function loadDraft(): string {
   try {
-    return localStorage.getItem(DRAFT_STORAGE_KEY) ?? '';
+    return localStorage.getItem(scopedKey(DRAFT_STORAGE_KEY)) ?? '';
   } catch {
     return '';
   }
@@ -23,8 +25,8 @@ function loadDraft(): string {
 
 function saveDraft(text: string) {
   try {
-    if (text) localStorage.setItem(DRAFT_STORAGE_KEY, text);
-    else localStorage.removeItem(DRAFT_STORAGE_KEY);
+    if (text) localStorage.setItem(scopedKey(DRAFT_STORAGE_KEY), text);
+    else localStorage.removeItem(scopedKey(DRAFT_STORAGE_KEY));
   } catch {
     // storage unavailable: the draft just isn't kept
   }

@@ -144,6 +144,24 @@ describe('the tutorial steps (spec §7.8)', () => {
     resetTerminalShellForTests();
   });
 
+  it('(M7) in the cloud the agent step says to run the POSIX line in a terminal tab', async () => {
+    const { makeHosted } = await import('../test/fixtures');
+    const project = makeProject({ root: '/home/artist/projects/my-synth', platform: 'linux', hosted: makeHosted() });
+    const s = step('agent');
+    const body = (server: ReturnType<typeof makeServerState>) => (typeof s.body === 'function' ? s.body(view(undefined, { server }), ctx) : s.body);
+    // terminals available (the usual case): the launcher, or the line in a terminal tab
+    const withTerminals = body(makeServerState({ project: { ...project, terminal: { available: true } } }));
+    expect(withTerminals).toContain('Or run this in a terminal tab (Ctrl+Shift+`):\n\n```\ncd /home/artist/projects/my-synth && claude\n```');
+    expect(withTerminals).toContain(AGENT_PROMPT);
+    // no terminals: only the line
+    const manual = body(makeServerState({ project: { ...project, terminal: { available: false, reason: 'x' } } }));
+    expect(manual).toContain('Run this in a terminal tab (Ctrl+Shift+`):\n\n```\ncd /home/artist/projects/my-synth && claude\n```');
+    expect(manual).not.toContain('In a terminal:');
+    // the copy action copies that line
+    const copy = (s.actions ?? []).find((x) => x.id === 'copy-command')!;
+    expect(copy.visible!(view(undefined, { server: makeServerState({ project: { ...project, terminal: { available: true } } }) }), ctx)).toBe(true);
+  });
+
   it('the last step offers keep / delete (finishing) plus docs and shortcuts', () => {
     const ids = (step('finish').actions ?? []).map((a) => a.id);
     expect(ids).toEqual(expect.arrayContaining(['docs', 'shortcuts', 'keep-graph', 'delete-graph']));

@@ -513,6 +513,8 @@ describe('labels', () => {
     expect(statusText({ ...base, ended: 'gone' })).toBe('Ended');
     expect(statusText({ ...base, loading: true })).toBe('Starting…');
     expect(statusText({ ...base, link: 'connecting' })).toBe('Connecting…');
+    // (M7) a link closed for good without an exit (the cloud session ended): never "Running"
+    expect(statusText({ ...base, link: 'closed' })).toBe('Disconnected');
     expect(statusText({ ...base, failed: 'x' })).toBe('Could not load the terminal');
   });
 });

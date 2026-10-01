@@ -1,0 +1,21 @@
+public_url: https://halugraph.com
+preview_domain: halugraph-preview.com   # a separate registrable domain (§13.7)
+preview_same_site: false
+listen: systemd                         # the socket from halugraph-gateway.socket; or unix:<path> or 127.0.0.1:<port>
+data_dir: /var/lib/halugraph
+acl: /etc/halugraph/acl.yaml
+github: { app_id: 123456, app_slug: halugraph, client_id: Iv23…, api_url: https://api.github.com,
+          web_url: https://github.com, git_url: https://github.com }
+backend: docker
+docker: { runtime: runc, subnet_pool: 10.213.0.0/16, dns: [1.1.1.1, 9.9.9.9], slice: halugraph-ws.slice,
+          uid_base: 2000000, codex_sandbox: none }      # none → --sandbox danger-full-access (§13.4)
+store: { images: /var/lib/halugraph-store/images, mounts: /srv/halugraph/mnt, preallocate: true,
+         budget_gb: 600, overcommit: 2, host_min_free_gb: 100 }
+firewall: { extra_blocked: [] }         # e.g. the host's public address when it sits behind NAT
+limits:     { quota_gb: 50, cpus: 4, memory_gb: 6, pids: 2048, tmp_gb: 2, max_projects: 20,
+              max_running_projects: 4, max_attachment_mb: 50 }        # max_attachment_mb ≤ 95
+limits_max: { quota_gb: 200, cpus: 8, memory_gb: 12, pids: 8192, max_projects: 100, max_running_projects: 8 }
+capacity:   { max_running_workspaces: 6, max_committed_memory_gb: 36, min_mem_available_gb: 3,
+              max_concurrent_jobs: 2 }
+idle:       { stop_after_min: 30, unattended_max_h: 8 }
+sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }

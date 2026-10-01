@@ -1,0 +1,185 @@
+import { makeRng, TRICKY_STRINGS } from '../../shared/testHelpers';
+import {
+  MAX_BUNDLE_BYTES,
+  asActivityResponse,
+  asGitOperation,
+  asGitPullResult,
+  asGitRemoteInfo,
+  asStartOptions,
+  asSupervisorActivity,
+  asSupervisorProject,
+  asSupervisorUsage,
+  isSha,
+  isValidWorkspaceKey,
+  keyMatches,
+  maxIso,
+  noreplyEmail,
+  parseListen,
+  parseTrashEntryName,
+  safeGitName,
+  trashEntryName,
+} from './protocol';
+
+const TOKEN = 'A'.repeat(43);
+const HOSTED = {
+  publicUrl: 'https://halugraph.com/skmp/my-synth/',
+  basePath: '/skmp/my-synth',
+  storageScope: '1234.abcdef012345',
+  login: 'skmp',
+  project: 'my-synth',
+  dashboardUrl: 'https://halugraph.com/skmp/',
+  signInUrl: 'https://halugraph.com/_/auth/login?return=%2Fskmp%2Fmy-synth%2F',
+  version: '0.1.0',
+};
+const START = { hosted: HOSTED, previewBaseUrl: 'https://abcdefghijklmnop.halugraph-preview.com/preview/', publicOrigin: 'https://halugraph.com', maxAttachmentMb: 50, codexSandbox: 'none' };
+
+describe('workspace key (spec §13.1)', () => {
+  it('matches only the exact key, in constant time over hashes', () => {
+    const key = 'k'.repeat(43);
+    expect(keyMatches(key, key)).toBe(true);
+    expect(keyMatches(key, `${key} `)).toBe(false);
+    expect(keyMatches(key, key.slice(1))).toBe(false);
+    expect(keyMatches(key, key.toUpperCase())).toBe(false);
+    expect(keyMatches(key, undefined)).toBe(false);
+    expect(keyMatches(key, '')).toBe(false);
+    expect(keyMatches(key, [key, key])).toBe(false); // a repeated header
+    expect(keyMatches(key, 'x'.repeat(5000))).toBe(false);
+    expect(keyMatches('', '')).toBe(false); // an empty expected key never matches
+  });
+  it('accepts base64url keys of 32…256 characters only', () => {
+    expect(isValidWorkspaceKey('a'.repeat(43))).toBe(true);
+    expect(isValidWorkspaceKey('aZ09_-'.repeat(8))).toBe(true);
+    expect(isValidWorkspaceKey('a'.repeat(31))).toBe(false);
+    expect(isValidWorkspaceKey('a'.repeat(257))).toBe(false);
+    expect(isValidWorkspaceKey('a'.repeat(42) + '=')).toBe(false);
+    expect(isValidWorkspaceKey('a'.repeat(42) + '\n')).toBe(false);
+    for (const s of TRICKY_STRINGS) if (!/^[A-Za-z0-9_-]{32,256}$/.test(s)) expect(isValidWorkspaceKey(s)).toBe(false);
+  });
+});
+
+describe('parseListen', () => {
+  it('parses host:port, IPv6 in brackets, and refuses the rest', () => {
+    expect(parseListen('0.0.0.0:7070')).toEqual({ host: '0.0.0.0', port: 7070 });
+    expect(parseListen('127.0.0.1:0')).toEqual({ host: '127.0.0.1', port: 0 });
+    expect(parseListen('[::1]:8080')).toEqual({ host: '::1', port: 8080 });
+    for (const bad of ['', '7070', '127.0.0.1', '127.0.0.1:', '127.0.0.1:65536', '127.0.0.1:-1', '127.0.0.1:1e3', 'host name:1', ':1', '[::1]', 'a:b:c']) {
+      expect(parseListen(bad), bad).toBeNull();
+    }
+  });
+});
+
+describe('trash names (spec §13.1)', () => {
+  it('formats <slug>-<yyyymmddThhmmssZ> in UTC and parses it back', () => {
+    const at = Date.UTC(2026, 9, 1, 7, 5, 9);
+    expect(trashEntryName('my-synth', at)).toBe('my-synth-20261001T070509Z');
+    expect(parseTrashEntryName('my-synth-20261001T070509Z')).toEqual({ slug: 'my-synth', at });
+    expect(parseTrashEntryName('my-synth-20261001T070509Z-2')).toEqual({ slug: 'my-synth', at });
+    expect(parseTrashEntryName('a-20261001T070509Z')).toEqual({ slug: 'a', at });
+  });
+  it('rejects anything else', () => {
+    for (const bad of ['', 'my-synth', 'my-synth-20261001T070509', 'My-20261001T070509Z', '-20261001T070509Z', 'x-20261301T070509Z', 'x-20261001T250509Z', 'x-20261001T070509Z-', '../x-20261001T070509Z']) {
+      expect(parseTrashEntryName(bad), bad).toBeNull();
+    }
+  });
+});
+
+describe('small rules', () => {
+  it('isSha: 40 or 64 lower-case hex', () => {
+    expect(isSha('a'.repeat(40))).toBe(true);
+    expect(isSha('0'.repeat(64))).toBe(true);
+    expect(isSha('A'.repeat(40))).toBe(false);
+    expect(isSha('a'.repeat(41))).toBe(false);
+    expect(isSha('-' + 'a'.repeat(39))).toBe(false);
+  });
+  it('noreplyEmail: <id>+<login>@users.noreply.github.com', () => {
+    expect(noreplyEmail(1234567, 'skmp')).toBe('1234567+skmp@users.noreply.github.com');
+  });
+  it('safeGitName: one line, no control characters, at most 128 characters', () => {
+    expect(safeGitName('Stefanos  K.\nM')).toBe('Stefanos K. M');
+    expect(safeGitName('\u0000\u0007x\u007f')).toBe('x');
+    expect(safeGitName('ä'.repeat(300))).toHaveLength(128);
+    expect(safeGitName('   ')).toBe('');
+  });
+  it('maxIso: the latest of ISO times, ignoring nulls and garbage', () => {
+    expect(maxIso([null, '2026-10-01T00:00:00.000Z', 'garbage', '2026-10-02T00:00:00.000Z'])).toBe('2026-10-02T00:00:00.000Z');
+    expect(maxIso([null, undefined])).toBeNull();
+  });
+  it('the bundle limit is 2 GiB', () => {
+    expect(MAX_BUNDLE_BYTES).toBe(2 * 1024 * 1024 * 1024);
+  });
+});
+
+describe('untrusted answers are shape-checked', () => {
+  it('asSupervisorProject', () => {
+    const ok = { slug: 'my-synth', name: 'My Synth', running: true, port: 4000, previewPort: 4001, terminalToken: TOKEN, startedAt: '2026-10-01T00:00:00.000Z' };
+    expect(asSupervisorProject(ok)).toEqual(ok);
+    expect(asSupervisorProject({ slug: 'a', running: false })).toEqual({ slug: 'a', running: false });
+    expect(asSupervisorProject({ ...ok, extra: 'dropped' })).toEqual(ok);
+    for (const bad of [null, [], 'x', { slug: 'BAD', running: false }, { slug: 'a' }, { slug: 'a', running: 'yes' }, { ...ok, port: 0 }, { ...ok, port: 70000 }, { ...ok, port: 1.5 }, { ...ok, terminalToken: 'short' }, { ...ok, name: 5 }, { ...ok, startedAt: 'yesterday' }, { slug: 'con', running: false }]) {
+      expect(asSupervisorProject(bad), JSON.stringify(bad)).toBeNull();
+    }
+  });
+  it('asActivityResponse / asSupervisorActivity', () => {
+    const act = { lastIoAt: '2026-10-01T00:00:00.000Z', lastAgentActivityAt: null, compileActive: false, uiClients: 2 };
+    expect(asActivityResponse(act)).toEqual(act);
+    expect(asActivityResponse({ ...act, uiClients: -1 })).toBeNull();
+    expect(asActivityResponse({ ...act, lastIoAt: 'x' })).toBeNull();
+    expect(asActivityResponse({ ...act, compileActive: 1 })).toBeNull();
+    const sup = { lastActivityAt: null, projects: [{ slug: 'a', activity: act }] };
+    expect(asSupervisorActivity(sup)).toEqual(sup);
+    expect(asSupervisorActivity({ ...sup, projects: [{ slug: 'A', activity: act }] })).toBeNull();
+    expect(asSupervisorActivity({ ...sup, projects: 'x' })).toBeNull();
+  });
+  it('asSupervisorUsage', () => {
+    const u = { projects: [{ slug: 'a', bytes: 10, compilesBytes: 2 }], trashBytes: 0, measuredAt: '2026-10-01T00:00:00.000Z' };
+    expect(asSupervisorUsage(u)).toEqual(u);
+    expect(asSupervisorUsage({ ...u, trashBytes: -1 })).toBeNull();
+    expect(asSupervisorUsage({ ...u, projects: [{ slug: 'a', bytes: 1.5, compilesBytes: 0 }] })).toBeNull();
+  });
+  it('asGitRemoteInfo / asGitPullResult / asGitOperation', () => {
+    const info = { branch: 'main', head: 'a'.repeat(40), repoRoot: '/home/artist/projects/a', nested: false, remote: null, url: null, upstream: null, ahead: null, behind: null, uncommitted: 0 };
+    expect(asGitRemoteInfo(info)).toMatchObject(info);
+    expect(asGitRemoteInfo({ ...info, branch: 5 })).toBeNull();
+    expect(asGitRemoteInfo({ ...info, uncommitted: -2 })).toBeNull();
+    expect(asGitRemoteInfo({ ...info, head: 'zz' })).toBeNull();
+    const pull = { merged: true, fastForward: false, head: 'b'.repeat(40) };
+    expect(asGitPullResult(pull)).toEqual(pull);
+    expect(asGitPullResult({ ...pull, head: 'nope' })).toBeNull();
+    const op = { id: 'op1', kind: 'pull', state: 'done', startedAt: '2026-10-01T00:00:00.000Z', result: pull };
+    expect(asGitOperation(op)).toMatchObject(op);
+    expect(asGitOperation({ ...op, state: 'weird' })).toBeNull();
+    expect(asGitOperation({ ...op, state: 'failed', error: { code: 'dirty', message: 'm' } })).toMatchObject({ error: { code: 'dirty', message: 'm' } });
+    expect(asGitOperation({ ...op, state: 'failed', error: { code: 'not-a-code', message: 'm' } })).toMatchObject({ error: { code: 'failed' } });
+  });
+  it('asStartOptions checks every field and that the project is the slug', () => {
+    expect(asStartOptions(START, 'my-synth')).toEqual({ ok: true, value: START });
+    expect(asStartOptions({ ...START, maxRunningProjects: 3 }, 'my-synth')).toEqual({ ok: true, value: { ...START, maxRunningProjects: 3 } });
+    const bad: [unknown, string][] = [
+      [null, 'object'],
+      [{ ...START, hosted: { ...HOSTED, project: 'other' } }, 'project'],
+      [{ ...START, hosted: { ...HOSTED, login: 'Bad Login' } }, 'login'],
+      [{ ...START, hosted: { ...HOSTED, basePath: 'skmp' } }, 'basePath'],
+      [{ ...START, hosted: { ...HOSTED, publicUrl: 'javascript:alert(1)' } }, 'publicUrl'],
+      [{ ...START, previewBaseUrl: 'ftp://x/' }, 'previewBaseUrl'],
+      [{ ...START, publicOrigin: 'https://halugraph.com/path' }, 'publicOrigin'],
+      [{ ...START, maxAttachmentMb: 0 }, 'maxAttachmentMb'],
+      [{ ...START, maxAttachmentMb: 96 }, 'maxAttachmentMb'],
+      [{ ...START, codexSandbox: 'off' }, 'codexSandbox'],
+      [{ ...START, maxRunningProjects: 0 }, 'maxRunningProjects'],
+      [{ ...START, hosted: { ...HOSTED, storageScope: 'a\nb' } }, 'storageScope'],
+    ];
+    for (const [value, field] of bad) {
+      const r = asStartOptions(value, 'my-synth');
+      expect(r.ok, field).toBe(false);
+      if (!r.ok) expect(r.error).toContain(field);
+    }
+  });
+  it('never throws on random JSON (seed 7)', () => {
+    const rng = makeRng(7);
+    const values: unknown[] = [null, true, 0, -1, 1e308, '', 'x', [], {}, { slug: 'a' }, ...TRICKY_STRINGS];
+    for (let i = 0; i < 500; i++) {
+      const v = { slug: values[rng.int(values.length)], running: values[rng.int(values.length)], port: values[rng.int(values.length)], projects: [values[rng.int(values.length)]] };
+      expect(() => [asSupervisorProject(v), asSupervisorActivity(v), asSupervisorUsage(v), asGitRemoteInfo(v), asGitOperation(v), asStartOptions(v, 'a')]).not.toThrow();
+    }
+  });
+});

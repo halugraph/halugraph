@@ -5,6 +5,7 @@
  */
 import type { CompileRecord, CompileState } from '../../../shared/types';
 import { joinNativePath, osFamilyOf } from '../../../shared/shellCommands';
+import { safeHttpUrl } from '../../state/safeUrl';
 
 /** Chip color names understood by MUI `Chip color`. */
 export type StateColor = 'default' | 'info' | 'primary' | 'success' | 'error' | 'warning';
@@ -62,17 +63,21 @@ function withSlash(base: string): string {
 /**
  * Absolute preview URL of a succeeded compile: its `previewUrl` resolved against the preview base
  * (`/preview/<id>/` today; previews may move to their own origin), or `<base><id>/` when the record
- * has none. Null for builds that did not succeed.
+ * has none. Null for builds that did not succeed, and *(M7)* for anything that is not an http(s) URL (in the
+ * cloud the record and the base come from the untrusted workspace: `safeHttpUrl`).
  */
 export function compilePreviewUrl(rec: CompileRecord, previewBaseUrl: string): string | null {
   if (rec.state !== 'succeeded') return null;
+  if (safeHttpUrl(previewBaseUrl) === null) return null;
   const base = withSlash(previewBaseUrl);
   const rel = rec.previewUrl ?? `${encodeURIComponent(rec.id)}/`;
+  let url: string;
   try {
-    return new URL(rel, base).href;
+    url = new URL(rel, base).href;
   } catch {
-    return rec.previewUrl ?? `${base}${encodeURIComponent(rec.id)}/`;
+    url = rec.previewUrl ?? `${base}${encodeURIComponent(rec.id)}/`;
   }
+  return safeHttpUrl(url);
 }
 
 function parseTime(iso: string | undefined): number | null {

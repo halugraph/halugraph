@@ -6,6 +6,7 @@ import {
   readStoredTheme,
   resetUiForTests,
   showDialog,
+  updateToast,
   useUi,
 } from './ui';
 
@@ -177,5 +178,36 @@ describe('overlays', () => {
     expect(useUi.getState().overlayQuery).toBe('>');
     useUi.getState().closeOverlay();
     expect(useUi.getState().overlay).toBeNull();
+  });
+});
+
+describe('progress toasts (M7: push / pull / restart)', () => {
+  it('a progress toast is marked and updated in place, in the toast list and the history', () => {
+    const id = notify('Pushing…', 'info', { title: 'Push', progress: true });
+    expect(useUi.getState().toasts[0]).toMatchObject({ id, progress: true });
+    updateToast(id, { message: 'Uploading 3.1 MB…' });
+    expect(useUi.getState().toasts[0]).toMatchObject({ id, message: 'Uploading 3.1 MB…', progress: true, title: 'Push' });
+    updateToast(id, { message: 'Pushed', level: 'success', progress: false, actions: [{ label: 'Open', run: () => {} }] });
+    const t = useUi.getState().toasts[0];
+    expect(t).toMatchObject({ id, message: 'Pushed', level: 'success', progress: false });
+    expect(t.actions?.map((a) => a.label)).toEqual(['Open']);
+    expect(useUi.getState().notifications[0]).toMatchObject({ id, message: 'Pushed', level: 'success' });
+    expect(useUi.getState().toasts).toHaveLength(1);
+  });
+
+  it('a result for a toast the user dismissed comes back; progress lines do not', () => {
+    const id = notify('Pushing…', 'info', { progress: true });
+    useUi.getState().dismissToast(id);
+    updateToast(id, { message: 'still going' });
+    expect(useUi.getState().toasts).toHaveLength(0);
+    updateToast(id, { message: 'Pushed', level: 'success', progress: false });
+    expect(useUi.getState().toasts).toHaveLength(1);
+    expect(useUi.getState().toasts[0].message).toBe('Pushed');
+  });
+
+  it('an unknown id is a no-op', () => {
+    updateToast('nope', { message: 'x', progress: false });
+    expect(useUi.getState().toasts).toHaveLength(0);
+    expect(useUi.getState().notifications).toHaveLength(0);
   });
 });

@@ -34,6 +34,7 @@ import { timeAgo } from '../components/time';
 import { useStore } from '../state/store';
 import { notify, showDialog } from '../state/ui';
 import { previewBaseOf } from '../state/selectors';
+import { fallbackPreviewBase } from '../api/base';
 import { monoFont } from '../theme';
 import { CompileStateChip, useNow } from './compiles/CompileStateChip';
 import {
@@ -274,7 +275,7 @@ export function CompilesPanel() {
   const compiles = useStore((s) => s.server?.compiles ?? EMPTY);
   const root = useStore((s) => s.server?.project.root);
   const platform = useStore((s) => s.server?.project.platform);
-  const previewBase = useStore((s) => previewBaseOf(s.server) ?? '/preview/');
+  const previewBase = useStore((s) => previewBaseOf(s.server) ?? fallbackPreviewBase());
   const previewBuild = usePreviewUi((s) => s.build);
   const [filter, setFilter] = useState<CompileFilter>('all');
   const rootRef = useRef<HTMLDivElement | null>(null);

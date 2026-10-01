@@ -279,7 +279,13 @@ export interface JobRequest {
   repoId: number;
   /** "owner/repo". */
   fullName: string;
+  /** push / pull: the remote branch; import: '' for the repository's default branch. */
   branch: string;
+  /**
+   * push only: the branch inside the bundle when it differs from `branch` ("Push as a new branch": the bundle holds
+   * the current branch, pushed as `halugraph/<yyyymmdd-hhmm>`).
+   */
+  sourceBranch?: string;
   /** The session's GitHub user token; wsd verifies it before minting an installation token. */
   userToken: string;
 }
@@ -291,15 +297,18 @@ export interface JobOutcome {
   old?: string | null;
   new?: string;
   rejected?: boolean;
+  /** pull / import: the branch the job fetched (import with branch '' → the repository's default branch). */
+  branch?: string;
   code?: GitErrorCode;
   error?: string;
 }
 
 /**
- * The verbs of spec §13.1. Wire format (src/cloud/wsd/protocol.ts): one JSON line `{verb, …args}` in; for `job`
- * with kind push, the bundle bytes follow (length in the line as `inputBytes`); out: one JSON line
- * `{ok:true, …}` / `{ok:false, error, code?}`; for pull / import a successful line carries `bundleBytes: N` and N
- * bytes follow.
+ * The verbs of spec §13.1. Wire format (src/cloud/wsd/protocol.ts), one request per connection: one JSON line
+ * `{verb, …args}` in; for `job` with kind push the bundle follows in frames (`[u32 big-endian length][bytes]`,
+ * ≤ 1 MiB each, ended by a zero-length frame, ≤ 2 GiB in all); out: one JSON line `{ok:true, …}` /
+ * `{ok:false, error, code?}`; a pull / import answer `{ok:true, outcome, bundleBytes}` is followed by exactly
+ * `bundleBytes` bytes.
  */
 export interface WsdApi {
   ping(): Promise<{ version: string }>;
@@ -313,6 +322,8 @@ export interface WsdApi {
   /** push: `input` is the bundle; pull / import: the outcome comes with the bundle stream. */
   job(r: JobRequest, input: Readable | null, signal?: AbortSignal): Promise<{ outcome: JobOutcome; bundle?: Readable }>;
   firewallCheck(): Promise<{ ok: boolean; missing: string[] }>;
+  /** CLI only (`users retire`): stop the workspace, move its image to retired/ → the retired file's name. */
+  retire?(user: number): Promise<string>;
   close(): void;
 }
 
@@ -346,6 +357,8 @@ export interface SupervisorStartOptions {
   publicOrigin: string;
   maxAttachmentMb: number;
   codexSandbox: 'none' | 'native';
+  /** The user's limit of running project servers (ACL override, 1…64); else the supervisor's flag. */
+  maxRunningProjects?: number;
 }
 
 export interface SupervisorClient {
@@ -435,6 +448,8 @@ export interface WorkspaceManager {
   stop(userId: number, reason: string): Promise<void>;
   /** Re-attach to running workspaces after a gateway restart (wsd status). */
   reconcile(): Promise<void>;
+  /** Status changes (the core closes the user's sockets with 4503 on stopping / stopped / failed). */
+  onStatus?(cb: (userId: number, ws: CloudWorkspace) => void): () => void;
   close(): Promise<void>;
 }
 

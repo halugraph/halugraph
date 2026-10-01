@@ -32,6 +32,7 @@ import type { StepContext, StepEnv, StoreView, TargetContext, TutorialStep } fro
 import { deleteTutorialGraph } from './scratch';
 import { terminalsOf } from '../launcher/model';
 import { quickStartAgent, refreshAgents } from '../launcher/state';
+import { hostedOf } from '../cloud/hosted';
 import { byTour, canvasNodes, graphEditor, graphNodeElement, inspectorAction, libraryItem } from './targets';
 
 export const AGENT_PROMPT = 'Read AGENTS.md and strictly follow it.';
@@ -54,6 +55,12 @@ export function agentCommand(root: string | undefined, shell: TerminalShell = 'p
 
 /** *(M5)* The copyable manual commands only matter when the app cannot open a terminal itself. */
 const manualOnly = (s: Pick<StoreView, 'server'>) => !terminalsOf(s.server?.project).available;
+/** *(M7)* Behind the cloud gateway (`ProjectInfo.hosted`). */
+const isHosted = (s: Pick<StoreView, 'server'>) => hostedOf(s.server?.project) !== null;
+/** *(M7, spec §13.6 item 3)* "run this in a terminal tab (Ctrl+Shift+`)" with the POSIX line. */
+function hostedRunLine(s: Pick<StoreView, 'server'>, lead: string): string {
+  return `${lead} (${formatKeybinding('Ctrl+Shift+`', IS_MAC)}):\n\n\`\`\`\n${startAgentCommand('posix', s.server?.project.root)}\n\`\`\``;
+}
 
 /** The shell the tutorial writes commands for: the server's OS family + the remembered Windows choice. */
 function tutorialShell(s: Pick<StoreView, 'server'>): TerminalShell {
@@ -303,6 +310,20 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
     title: 'Connect the agent',
     target: 'agent',
     body: (s) => {
+      // *(M7)* in the cloud: the launcher, or one POSIX line in a terminal tab (there is no terminal of your own)
+      if (isHosted(s)) {
+        const launcher = terminalsOf(s.server?.project).available;
+        return (
+          'The compiler is an AI coding agent — **Claude Code** or **Codex** — running in your workspace.\n\n' +
+          (launcher
+            ? 'In the **Agent** panel, pick one and press Start: it opens in a terminal tab here, and halugraph tells it ' +
+              `*${AGENT_PROMPT}*\n\n${hostedRunLine(s, 'Or run this in a terminal tab')}\n\nthen tell it the same.\n\n`
+            : `${hostedRunLine(s, 'Run this in a terminal tab')}\n\nthen tell it: *${AGENT_PROMPT}*\n\n`) +
+          '**The first time only**, it asks you to log in to your Claude (or ChatGPT) account and whether you trust this folder — ' +
+          'it is your project, so choose yes.\n\n' +
+          'This step goes on by itself once the agent is connected — or press Next and connect it later.'
+        );
+      }
       // *(M5, spec §11)* with terminals the Agent panel's launcher starts it in a terminal tab
       if (terminalsOf(s.server?.project).available) {
         return (
@@ -341,7 +362,15 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
         visible: (s) => terminalsOf(s.server?.project).available && !s.server?.agent.connected,
         run: async () => void (await quickStartAgent({ explain: true })),
       },
-      { id: 'copy-command', label: 'Copy command', visible: manualOnly, run: (env) => copy(agentCommand(env.store.getState().server?.project.root, tutorialShell(env.store.getState())), 'Command') },
+      {
+        id: 'copy-command',
+        label: 'Copy command',
+        visible: (s) => manualOnly(s) || isHosted(s),
+        run: (env) => {
+          const st = env.store.getState();
+          return copy(agentCommand(st.server?.project.root, isHosted(st) ? 'posix' : tutorialShell(st)), 'Command');
+        },
+      },
       { id: 'copy-prompt', label: 'Copy prompt', visible: manualOnly, run: () => copy(AGENT_PROMPT, 'Prompt') },
       // Windows: the other shells, one click away (the choice is shared with the Agent connect card)
       ...WINDOWS_SHELLS.map((w) => ({

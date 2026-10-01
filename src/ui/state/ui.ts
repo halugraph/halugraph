@@ -27,6 +27,8 @@ export interface ToastEntry {
   actions?: ToastAction[];
   source: 'local' | 'agent' | 'server';
   createdAt: string;
+  /** *(M7)* Work in progress (push, pull, restart): a spinner, no auto-hide; `updateToast` turns it into the result. */
+  progress?: boolean;
 }
 
 export interface DialogOptions {
@@ -189,6 +191,8 @@ export interface NotifyOptions {
   source?: ToastEntry['source'];
   /** Stable id (e.g. a server notification id) — a second notify with the same id is ignored. */
   id?: string;
+  /** *(M7)* A progress toast (see ToastEntry.progress). */
+  progress?: boolean;
 }
 
 /** Show a toast (auto-hides after 6 s unless it is an error) and add it to the bell history. Returns its id. */
@@ -204,6 +208,7 @@ export function notify(message: string, level: NotificationLevel = 'info', opts:
     createdAt: new Date().toISOString(),
     ...(opts.title !== undefined ? { title: opts.title } : {}),
     ...(opts.actions?.length ? { actions: opts.actions } : {}),
+    ...(opts.progress ? { progress: true } : {}),
   };
   useUi.setState((st) => ({
     toasts: [...st.toasts, entry].slice(-MAX_VISIBLE_TOASTS),
@@ -211,6 +216,26 @@ export function notify(message: string, level: NotificationLevel = 'info', opts:
     unread: st.unread + 1,
   }));
   return id;
+}
+
+/** What {@link updateToast} may change. */
+export type ToastPatch = Partial<Pick<ToastEntry, 'message' | 'level' | 'title' | 'actions' | 'progress'>>;
+
+/**
+ * *(M7)* Change a toast in place (a progress toast's next line, then its result) — in the visible stack and in the
+ * bell's history. A result (`progress: false`) for a toast the user already dismissed is shown again; a progress
+ * line is not. Unknown ids are ignored.
+ */
+export function updateToast(id: string, patch: ToastPatch): void {
+  useUi.setState((st) => {
+    const old = st.toasts.find((t) => t.id === id) ?? st.notifications.find((n) => n.id === id);
+    if (!old) return st;
+    const next: ToastEntry = { ...old, ...patch };
+    if (next.actions && next.actions.length === 0) delete next.actions;
+    const visible = st.toasts.some((t) => t.id === id);
+    const toasts = visible ? st.toasts.map((t) => (t.id === id ? next : t)) : patch.progress === false ? [...st.toasts, next].slice(-MAX_VISIBLE_TOASTS) : st.toasts;
+    return { toasts, notifications: st.notifications.map((n) => (n.id === id ? next : n)) };
+  });
 }
 
 /**

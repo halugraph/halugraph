@@ -1,0 +1,297 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { CloudConfigError, cloudConfigProblem, loadCloudConfig, loadGatewaySecrets, parseCloudConfig, resolveListenPort, sameSite } from './config';
+import type { CloudConfig } from './contracts';
+
+const MIN = `
+public_url: https://halugraph.com
+preview_domain: halugraph-preview.com
+github: { app_id: 123456, app_slug: halugraph, client_id: Iv23abc }
+`;
+
+const DEV = `
+public_url: http://hlg.localhost:0
+preview_domain: hlgpv.localhost
+preview_port: 0
+listen: 127.0.0.1:0
+insecure_dev: true
+backend: process
+data_dir: /tmp/hlg data ü
+acl: /tmp/hlg data ü/acl.yaml
+github: { app_id: 1, app_slug: halugraph-dev, client_id: dev, api_url: 'http://127.0.0.1:9999/api', web_url: 'http://127.0.0.1:9999', git_url: 'http://127.0.0.1:9999' }
+`;
+
+function parse(text: string): CloudConfig {
+  return parseCloudConfig(text, { version: '0.1.0' });
+}
+
+function refusal(text: string): string {
+  try {
+    parse(text);
+  } catch (e) {
+    expect(e).toBeInstanceOf(CloudConfigError);
+    return (e as Error).message;
+  }
+  throw new Error('expected a CloudConfigError');
+}
+
+describe('parseCloudConfig (spec §13.9)', () => {
+  it('fills every default of §13.9 around the required keys', () => {
+    const c = parse(MIN);
+    expect(c).toEqual({
+      publicUrl: 'https://halugraph.com',
+      previewDomain: 'halugraph-preview.com',
+      previewSameSite: false,
+      previewPort: null,
+      listen: { kind: 'systemd' },
+      dataDir: '/var/lib/halugraph',
+      aclPath: '/etc/halugraph/acl.yaml',
+      insecureDev: false,
+      github: { appId: 123456, appSlug: 'halugraph', clientId: 'Iv23abc', apiUrl: 'https://api.github.com', webUrl: 'https://github.com', gitUrl: 'https://github.com' },
+      backend: 'docker',
+      docker: { runtime: 'runc', subnetPool: '10.213.0.0/16', dns: ['1.1.1.1', '9.9.9.9'], slice: 'halugraph-ws.slice', uidBase: 2000000, codexSandbox: 'none', wsdSocket: '/run/halugraph-wsd/wsd.sock' },
+      store: { images: '/var/lib/halugraph-store/images', mounts: '/srv/halugraph/mnt', preallocate: true, budgetGb: 600, overcommit: 2, hostMinFreeGb: 100 },
+      firewall: { extraBlocked: [] },
+      limits: { quotaGb: 50, cpus: 4, memoryGb: 6, pids: 2048, tmpGb: 2, maxProjects: 20, maxRunningProjects: 4, maxAttachmentMb: 50 },
+      limitsMax: { quotaGb: 200, cpus: 8, memoryGb: 12, pids: 8192, maxProjects: 100, maxRunningProjects: 8 },
+      capacity: { maxRunningWorkspaces: 6, maxCommittedMemoryGb: 36, minMemAvailableGb: 3, maxConcurrentJobs: 2 },
+      idle: { stopAfterMin: 30, unattendedMaxH: 8 },
+      sessions: { idleHours: 72, absoluteDays: 14, perUser: 20 },
+      version: '0.1.0',
+    });
+  });
+
+  it('reads the full example of §13.9 (snake_case → CloudConfig)', () => {
+    const c = parse(`
+public_url: https://halugraph.com/
+preview_domain: Halugraph-Preview.com
+preview_same_site: false
+listen: unix:/run/halugraph/gateway.sock
+data_dir: /var/lib/halugraph
+acl: /etc/halugraph/acl.yaml
+github: { app_id: 123456, app_slug: halugraph, client_id: Iv23x, api_url: https://api.github.com,
+          web_url: https://github.com, git_url: https://github.com }
+backend: docker
+docker: { runtime: runsc, subnet_pool: 10.213.0.0/16, dns: [1.1.1.1, 9.9.9.9], slice: halugraph-ws.slice,
+          uid_base: 2000000, codex_sandbox: native, wsd_socket: /run/x/wsd.sock }
+store: { images: /var/lib/halugraph-store/images, mounts: /srv/halugraph/mnt, preallocate: false,
+         budget_gb: 600, overcommit: 1.5, host_min_free_gb: 100 }
+firewall: { extra_blocked: [203.0.113.7, 198.51.100.0/24] }
+limits:     { quota_gb: 50, cpus: 4, memory_gb: 6, pids: 2048, tmp_gb: 2, max_projects: 20,
+              max_running_projects: 4, max_attachment_mb: 95 }
+limits_max: { quota_gb: 200, cpus: 8, memory_gb: 12, pids: 8192, max_projects: 100, max_running_projects: 8 }
+capacity:   { max_running_workspaces: 6, max_committed_memory_gb: 36, min_mem_available_gb: 3,
+              max_concurrent_jobs: 2 }
+idle:       { stop_after_min: 30, unattended_max_h: 8 }
+sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
+`);
+    expect(c.publicUrl).toBe('https://halugraph.com');
+    expect(c.previewDomain).toBe('halugraph-preview.com');
+    expect(c.listen).toEqual({ kind: 'unix', path: '/run/halugraph/gateway.sock' });
+    expect(c.docker).toMatchObject({ runtime: 'runsc', codexSandbox: 'native', wsdSocket: '/run/x/wsd.sock' });
+    expect(c.store).toMatchObject({ preallocate: false, overcommit: 1.5 });
+    expect(c.firewall.extraBlocked).toEqual(['203.0.113.7', '198.51.100.0/24']);
+    expect(c.limits.maxAttachmentMb).toBe(95);
+  });
+
+  it('reads a development configuration (process backend, http, port 0, paths with spaces and unicode)', () => {
+    const c = parse(DEV);
+    expect(c).toMatchObject({
+      publicUrl: 'http://hlg.localhost:0',
+      previewDomain: 'hlgpv.localhost',
+      previewPort: 0,
+      listen: { kind: 'tcp', host: '127.0.0.1', port: 0 },
+      insecureDev: true,
+      backend: 'process',
+      dataDir: '/tmp/hlg data ü',
+      aclPath: '/tmp/hlg data ü/acl.yaml',
+    });
+    expect(c.github.apiUrl).toBe('http://127.0.0.1:9999/api');
+  });
+
+  it.each([
+    ['', /public_url/],
+    ['- a\n- b', /mapping/],
+    ['just text', /mapping/],
+    ['public_url: [', /YAML/],
+    [`${MIN}\npublic_url: https://x.com`, /YAML.*(duplicate|unique)/i],
+    [`${MIN}\nunknown_key: 1`, /unknown key "unknown_key"/],
+    [`${MIN}\nlimits: { quota_gbb: 1 }`, /unknown key "limits\.quota_gbb"/],
+    [MIN.replace('client_id: Iv23abc', 'client_id: Iv23abc, secret: x'), /unknown key "github\.secret"/],
+    [`${MIN.replace('preview_domain: halugraph-preview.com', '')}`, /preview_domain/],
+    [`${MIN.replace('app_id: 123456, ', '')}`, /github\.app_id/],
+    [`${MIN}\nlimits: { max_attachment_mb: 96 }`, /max_attachment_mb.*95/],
+    [`${MIN}\nlimits: { max_attachment_mb: 0 }`, /max_attachment_mb/],
+    [`${MIN}\nlimits: { quota_gb: 300 }`, /limits\.quota_gb.*limits_max/],
+    [`${MIN}\nlimits: { memory_gb: 13 }`, /limits\.memory_gb.*limits_max/],
+    [`${MIN}\nlimits: { quota_gb: 1.5 }`, /limits\.quota_gb.*whole number/],
+    [`${MIN}\nlimits: { quota_gb: "50" }`, /limits\.quota_gb.*number/],
+    [`${MIN}\nlimits: { quota_gb: -1 }`, /limits\.quota_gb/],
+    [`${MIN}\nlimits: 5`, /limits.*mapping/],
+    [`${MIN}\npreview_same_site: yes`, /preview_same_site.*true or false/],
+    [`${MIN}\nbackend: kubernetes`, /backend/],
+    [`${MIN}\ndocker: { runtime: nvidia }`, /docker\.runtime/],
+    [`${MIN}\ndocker: { dns: [not-an-ip] }`, /docker\.dns/],
+    [`${MIN}\ndocker: { subnet_pool: 10.0.0.0/30 }`, /docker\.subnet_pool/],
+    [`${MIN}\ndocker: { uid_base: 0 }`, /docker\.uid_base/],
+    [`${MIN}\nfirewall: { extra_blocked: [example.com] }`, /firewall\.extra_blocked/],
+    [`${MIN}\ndata_dir: relative/dir`, /data_dir.*absolute/],
+    [`${MIN}\nacl: "/etc/a\\u0000b"`, /acl/],
+    [`${MIN}\nlisten: 0.0.0.0`, /listen/],
+    [`${MIN}\nlisten: "127.0.0.1:70000"`, /listen/],
+    [`${MIN}\nlisten: unix:relative.sock`, /listen/],
+    [MIN.replace('https://halugraph.com', 'http://halugraph.com'), /http.*insecure_dev/],
+    [MIN.replace('https://halugraph.com', 'https://halugraph.com/sub/'), /public_url/],
+    [MIN.replace('https://halugraph.com', 'https://user:pw@halugraph.com'), /public_url/],
+    [MIN.replace('https://halugraph.com', 'https://halugraph.com/?x=1'), /public_url/],
+    [MIN.replace('https://halugraph.com', 'ftp://halugraph.com'), /public_url/],
+    [MIN.replace('halugraph-preview.com', 'preview.halugraph.com'), /preview_same_site/],
+    [MIN.replace('halugraph-preview.com', 'halugraph.com'), /preview_same_site/],
+    [MIN.replace('halugraph-preview.com', 'bad_domain!.com'), /preview_domain/],
+    [MIN.replace('halugraph-preview.com', 'preview.com:8080'), /preview_domain/],
+    [`${MIN}\nbackend: process`, /process.*insecure_dev/],
+    [DEV.replace('listen: 127.0.0.1:0', 'listen: 0.0.0.0:8080'), /process.*loopback/],
+    [DEV.replace('listen: 127.0.0.1:0', 'listen: systemd'), /process.*loopback/],
+    [DEV.replace("api_url: 'http://127.0.0.1:9999/api'", 'api_url: https://api.github.com'), /process.*api\.github\.com/],
+    [DEV.replace("api_url: 'http://127.0.0.1:9999/api'", 'api_url: HTTPS://API.GitHub.com/'), /process.*api\.github\.com/],
+    [DEV.replace('insecure_dev: true', 'insecure_dev: false'), /insecure_dev/],
+    [MIN.replace('client_id: Iv23abc', 'client_id: "a b"'), /github\.client_id/],
+    [MIN.replace('app_slug: halugraph', 'app_slug: "../x"'), /github\.app_slug/],
+    [`${MIN}\nidle: { stop_after_min: 0 }`, /idle\.stop_after_min/],
+    [`${MIN}\nstore: { overcommit: 0.5 }`, /store\.overcommit/],
+    [`${MIN}\npreview_port: 0`, /preview_port/],
+    ['a: &x [*x]', /.+/],
+  ])('refuses %j', (text, message) => {
+    expect(refusal(text)).toMatch(message);
+  });
+
+  it('accepts a same-site preview domain only with preview_same_site: true', () => {
+    const c = parse(`${MIN.replace('halugraph-preview.com', 'preview.halugraph.com')}\npreview_same_site: true`);
+    expect(c.previewSameSite).toBe(true);
+  });
+
+  it('expands an alias bomb only to a bounded size', () => {
+    const bomb = ['public_url: https://halugraph.com', 'a: &a [x, x, x, x, x, x, x, x, x, x]'];
+    for (let i = 1; i < 12; i++) bomb.push(`${String.fromCharCode(97 + i)}: &${String.fromCharCode(97 + i)} [*${String.fromCharCode(96 + i)}, *${String.fromCharCode(96 + i)}, *${String.fromCharCode(96 + i)}, *${String.fromCharCode(96 + i)}, *${String.fromCharCode(96 + i)}, *${String.fromCharCode(96 + i)}, *${String.fromCharCode(96 + i)}, *${String.fromCharCode(96 + i)}, *${String.fromCharCode(96 + i)}, *${String.fromCharCode(96 + i)}]`);
+    expect(() => parse(bomb.join('\n'))).toThrow(CloudConfigError);
+  });
+});
+
+describe('cloudConfigProblem (a CloudConfig built in code, re-checked by startGateway)', () => {
+  it('a parsed configuration has none', () => {
+    expect(cloudConfigProblem(parse(MIN))).toBeNull();
+    expect(cloudConfigProblem(parse(DEV))).toBeNull();
+  });
+  it.each([
+    ['process without insecure_dev', (c: CloudConfig) => ({ ...c, insecureDev: false }), /process.*insecure_dev/],
+    ['process on a public address', (c: CloudConfig) => ({ ...c, listen: { kind: 'tcp' as const, host: '0.0.0.0', port: 0 } }), /process.*loopback/],
+    ['process on a unix socket', (c: CloudConfig) => ({ ...c, listen: { kind: 'unix' as const, path: '/tmp/x.sock' } }), /process.*loopback/],
+    ['process against the real GitHub', (c: CloudConfig) => ({ ...c, github: { ...c.github, apiUrl: 'https://api.github.com' } }), /api\.github\.com/],
+    ['an attachment limit over 95 MB', (c: CloudConfig) => ({ ...c, limits: { ...c.limits, maxAttachmentMb: 96 } }), /max_attachment_mb/],
+    ['a limit over limits_max', (c: CloudConfig) => ({ ...c, limits: { ...c.limits, pids: 9000 } }), /limits\.pids/],
+  ])('%s', (_name, change, message) => {
+    expect(cloudConfigProblem(change(parse(DEV)))).toMatch(message);
+  });
+  it('plain http needs insecure_dev', () => {
+    expect(cloudConfigProblem({ ...parse(MIN), publicUrl: 'http://halugraph.com' })).toMatch(/http.*insecure_dev/);
+  });
+});
+
+describe('sameSite (registrable domain, conservative)', () => {
+  it.each([
+    ['halugraph.com', 'halugraph-preview.com', false],
+    ['halugraph.com', 'preview.halugraph.com', true],
+    ['halugraph.com', 'halugraph.com', true],
+    ['app.halugraph.com', 'pv.halugraph.com', true],
+    ['hlg.localhost', 'hlgpv.localhost', false],
+    ['hlg.localhost', 'localhost', false],
+    ['127.0.0.1', 'hlgpv.localhost', false],
+    ['halugraph.co.uk', 'other.co.uk', true],
+  ])('%s vs previews under %s → same site %s', (pub, preview, expected) => {
+    expect(sameSite(pub, preview)).toBe(expected);
+  });
+});
+
+describe('resolveListenPort', () => {
+  it('puts the real port into a development public_url and preview_port that say 0', () => {
+    const c = resolveListenPort(parse(DEV), 41234);
+    expect(c.publicUrl).toBe('http://hlg.localhost:41234');
+    expect(c.previewPort).toBe(41234);
+  });
+  it('leaves a production configuration alone', () => {
+    const c = parse(MIN);
+    expect(resolveListenPort(c, 8080)).toEqual(c);
+  });
+});
+
+describe('loadCloudConfig', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg-cloudcfg-'));
+  });
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it('reads a file and names it in errors', async () => {
+    const file = path.join(dir, 'cloud ü.yaml');
+    await fs.writeFile(file, MIN);
+    const c = await loadCloudConfig(file, { version: '9.9.9' });
+    expect(c.version).toBe('9.9.9');
+    await fs.writeFile(file, `${MIN}\nbogus: 1`);
+    await expect(loadCloudConfig(file)).rejects.toThrow(/cloud ü\.yaml.*unknown key "bogus"/);
+  });
+  it('refuses a missing file and a huge one', async () => {
+    await expect(loadCloudConfig(path.join(dir, 'missing.yaml'))).rejects.toThrow(CloudConfigError);
+    const big = path.join(dir, 'big.yaml');
+    await fs.writeFile(big, `${MIN}\n#${'x'.repeat(1024 * 1024)}`);
+    await expect(loadCloudConfig(big)).rejects.toThrow(/too large/);
+  });
+});
+
+describe('loadGatewaySecrets (spec §13.9)', () => {
+  let dir: string;
+  const key = Buffer.alloc(32, 7);
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg-creds-'));
+  });
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it('reads the systemd credentials: raw 32-byte key or base64 of 32 bytes; trims the secret', async () => {
+    await fs.writeFile(path.join(dir, 'github-client-secret'), 'sekrit\n');
+    await fs.writeFile(path.join(dir, 'session-key'), key);
+    const s = await loadGatewaySecrets(parse(MIN), { CREDENTIALS_DIRECTORY: dir });
+    expect(s.githubClientSecret).toBe('sekrit');
+    expect(Buffer.from(s.sessionKey).equals(key)).toBe(true);
+    await fs.writeFile(path.join(dir, 'session-key'), key.toString('base64') + '\n');
+    const s2 = await loadGatewaySecrets(parse(MIN), { CREDENTIALS_DIRECTORY: dir });
+    expect(Buffer.from(s2.sessionKey).equals(key)).toBe(true);
+  });
+
+  it('refuses missing credentials, an empty secret and a key of the wrong size — without echoing them', async () => {
+    await expect(loadGatewaySecrets(parse(MIN), {})).rejects.toThrow(/CREDENTIALS_DIRECTORY/);
+    await expect(loadGatewaySecrets(parse(MIN), { CREDENTIALS_DIRECTORY: dir })).rejects.toThrow(/github-client-secret/);
+    await fs.writeFile(path.join(dir, 'github-client-secret'), '\n');
+    await expect(loadGatewaySecrets(parse(MIN), { CREDENTIALS_DIRECTORY: dir })).rejects.toThrow(/github-client-secret.*empty/);
+    await fs.writeFile(path.join(dir, 'github-client-secret'), 'sekrit');
+    await expect(loadGatewaySecrets(parse(MIN), { CREDENTIALS_DIRECTORY: dir })).rejects.toThrow(/session-key/);
+    await fs.writeFile(path.join(dir, 'session-key'), 'c2hvcnQ-key-that-is-not-32-bytes-long');
+    const err = await loadGatewaySecrets(parse(MIN), { CREDENTIALS_DIRECTORY: dir }).catch((e: Error) => e);
+    expect(String(err)).toMatch(/session-key.*32 bytes/);
+    expect(String(err)).not.toMatch(/c2hvcnQ/);
+  });
+
+  it('reads HALUGRAPH_DEV_* only with insecure_dev', async () => {
+    const env = { HALUGRAPH_DEV_GITHUB_CLIENT_SECRET: 'dev-secret', HALUGRAPH_DEV_SESSION_KEY: key.toString('base64url') };
+    const s = await loadGatewaySecrets(parse(DEV), env);
+    expect(s.githubClientSecret).toBe('dev-secret');
+    expect(Buffer.from(s.sessionKey).equals(key)).toBe(true);
+    const hex = await loadGatewaySecrets(parse(DEV), { ...env, HALUGRAPH_DEV_SESSION_KEY: key.toString('hex') });
+    expect(Buffer.from(hex.sessionKey).equals(key)).toBe(true);
+    await expect(loadGatewaySecrets(parse(MIN), env)).rejects.toThrow(/HALUGRAPH_DEV_.*insecure_dev/);
+    await expect(loadGatewaySecrets(parse(DEV), { HALUGRAPH_DEV_GITHUB_CLIENT_SECRET: 'x' })).rejects.toThrow(/HALUGRAPH_DEV_SESSION_KEY/);
+  });
+});

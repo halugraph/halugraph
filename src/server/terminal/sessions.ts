@@ -34,6 +34,9 @@
  *    (server.ts) it is handed to a reaper process (reaper.ts, POSIX) once known, so the tree also ends when
  *    the server is killed hard; forgotten at the exit.
  *  - `pendingInput`: input not yet taken by the OS — routes.ts pauses a flooding WebSocket on it.
+ *  - *(M7)* `TerminalInfo.lastIoAt`: the last input or output, stamped at most every `IO_STAMP_MS` (10 s), so it
+ *    is at most 10 s stale; `TerminalManager.lastIoAt()` is the newest over every session (also deleted ones) —
+ *    `GET /api/activity` (spec §13.4). A new stamp alone never emits `'change'` (no state broadcast).
  *
  * Emits `'change'` whenever the list or a TerminalInfo changed (server.ts → a state broadcast).
  */
@@ -57,6 +60,8 @@ export const MIN_TERMINAL_SIZE = 1;
 export const MAX_TERMINAL_SIZE = 1000;
 /** Replay frames are at most this big. */
 export const REPLAY_FRAME_BYTES = 64 * 1024;
+/** *(M7)* `lastIoAt` is stamped at most this often (spec §13.4). */
+export const IO_STAMP_MS = 10_000;
 const HIGH_WATER = 1024 * 1024;
 const LOW_WATER = 256 * 1024;
 const FLOW_CHECK_MS = 25;
@@ -132,6 +137,8 @@ export interface TerminalManagerOptions {
   sweepOrphans?: ((o: OrphanSweep) => Promise<unknown>) | null;
   /** Windows: ends a shell's tree before its console closes (default `taskkill /T /F`; tests with fake pids inject). */
   treeKill?: (pid: number) => Promise<void>;
+  /** *(M7)* Clock of `lastIoAt` (default Date.now). */
+  now?: () => number;
 }
 
 /** A positive integer within 1…1000, else a StoreError 400. */
@@ -205,10 +212,22 @@ export class TerminalSession {
   private pendingCommand: string | null = null;
 
   private readonly treeKill: (pid: number) => Promise<void>;
+  private readonly now: () => number;
+  private readonly onIo: (at: number) => void;
+  /** When `lastIoAt` was last stamped (ms; -Infinity: never). */
+  private ioStampMs = -Infinity;
 
-  constructor(id: string, shell: ResolvedShell, pty: PtyProcess, info: TerminalInfo, opts: { replayBytes: number; onChange: () => void; platform: NodeJS.Platform; initialCommand?: string; treeKill?: (pid: number) => Promise<void> }) {
+  constructor(
+    id: string,
+    shell: ResolvedShell,
+    pty: PtyProcess,
+    info: TerminalInfo,
+    opts: { replayBytes: number; onChange: () => void; platform: NodeJS.Platform; initialCommand?: string; treeKill?: (pid: number) => Promise<void>; now?: () => number; onIo?: (at: number) => void },
+  ) {
     this.id = id;
     this.treeKill = opts.treeKill ?? taskkillTree;
+    this.now = opts.now ?? Date.now;
+    this.onIo = opts.onIo ?? (() => undefined);
     this.shell = shell;
     this.pty = pty;
     this.data = info;
@@ -262,7 +281,17 @@ export class TerminalSession {
     if (cmd && this.running) this.pty.write(`${cmd}\r`);
   }
 
+  /** *(M7)* Input or output happened: stamp `lastIoAt` when the last stamp is 10 s old (never a `'change'`). */
+  private noteIo(): void {
+    const now = this.now();
+    if (now - this.ioStampMs < IO_STAMP_MS) return;
+    this.ioStampMs = now;
+    this.data.lastIoAt = new Date(now).toISOString();
+    this.onIo(now);
+  }
+
   private onOutput(raw: Buffer): void {
+    if (raw.length) this.noteIo();
     const chunk = this.splitter.push(raw);
     if (this.pendingCommand !== null) {
       // the prompt is out once the output paused
@@ -383,7 +412,10 @@ export class TerminalSession {
 
   /** Bytes typed by a client. */
   input(data: Buffer | string): void {
-    if (this.running && !this.killing && data.length) this.pty.write(data);
+    if (this.running && !this.killing && data.length) {
+      this.noteIo();
+      this.pty.write(data);
+    }
   }
 
   /** A text frame from a client: a JSON control message (anything else is ignored). */
@@ -518,10 +550,17 @@ export class TerminalManager extends EventEmitter {
   private sweepSince = Infinity;
   private sweepRoots: { pid: number; since: number }[] = [];
   private sweepImages = new Set<string>();
+  /** *(M7)* The newest `lastIoAt` stamp of any session (ms), or null. */
+  private lastIoMs: number | null = null;
 
   constructor(opts: TerminalManagerOptions) {
     super();
     this.opts = opts;
+  }
+
+  /** *(M7)* The last terminal input or output of any session (ISO, ≤ 10 s stale), or null (spec §13.4). */
+  lastIoAt(): string | null {
+    return this.lastIoMs === null ? null : new Date(this.lastIoMs).toISOString();
   }
 
   get availability(): TerminalAvailability {
@@ -585,6 +624,10 @@ export class TerminalManager extends EventEmitter {
       platform,
       initialCommand: initialCommand || undefined,
       treeKill: this.opts.treeKill,
+      now: this.opts.now,
+      onIo: (at) => {
+        if (this.lastIoMs === null || at > this.lastIoMs) this.lastIoMs = at;
+      },
     });
     this.sessions.set(id, session);
     void session.whenExited().then(() => this.pruneExited());

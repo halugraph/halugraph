@@ -1,0 +1,630 @@
+/**
+ * The gateway's own JSON API for the dashboard and the hosted UI (spec §13.2, `src/shared/cloudApi.ts`
+ * `CLOUD_ROUTES`), except logout / sessions (identity, `src/cloud/auth/routes.ts`) and admin (`adminRoutes.ts`):
+ *
+ *   GET  /_/api/me                              CloudMeResponse (never starts the workspace)
+ *   POST /_/api/projects                        202 operation (create, or import with fromRepoId)
+ *   POST /_/api/projects/<slug>/rename          {to}
+ *   POST /_/api/projects/<slug>/trash           {confirm: slug}
+ *   POST /_/api/projects/<slug>/stop
+ *   POST /_/api/projects/<slug>/preview/rotate  new preview id; the project server restarts
+ *   PUT  /_/api/projects/<slug>/target          {repoId | null}: a repository from /_/api/github/repos
+ *   POST /_/api/trash/empty
+ *   POST /_/api/workspace/stop | restart        (restart: 202 operation)
+ *   GET  /_/api/operations/<id>                 the owner's operation
+ *   GET  /_/api/github/repos                    409 auth-required without a token
+ *
+ * Identity comes from the session only (`c.user`, `c.session`). A dashboard action that needs the workspace starts
+ * it and waits (bounded); long ones answer 202 with an operation. Everything the supervisor answers is untrusted.
+ * A synchronous mutation is audited before it happens: a failed audit write refuses it (spec §13.10).
+ */
+import type { CloudMeResponse, CloudOperation, CloudProject, CloudProjectCreateRequest, CloudUser, GithubReposResponse } from '../../shared/cloudApi';
+import { isValidBranchName, slugProblem } from '../../shared/cloudNames';
+import {
+  WorkspaceUnavailable,
+  type GatewayDeps,
+  type GatewayModule,
+  type GatewayRoute,
+  type ProjectRecord,
+  type RouteContext,
+  type SupervisorClient,
+  type UserProfile,
+} from '../contracts';
+import { servicesState } from './operations';
+import { HttpError, sendJson } from './respond';
+import { fullError, hostLowError, toCloudUsage, usageGate } from './usage';
+import {
+  failureOf,
+  newPreviewId,
+  previewBaseUrlFor,
+  projectUrlFor,
+  recordBySlug,
+  signInPath,
+  workspacesExt,
+  type ListedProject,
+  type WorkspaceManagerExt,
+} from './workspaces';
+
+/** How long a dashboard action waits for the workspace to start before answering 503 "starting". */
+const READY_WAIT_MS = 30_000;
+/** Supervisor calls made only for display (names, sizes) give up after this long. */
+const DISPLAY_TIMEOUT_MS = 5_000;
+/** Long operations (create, import) wait this long for the workspace. */
+const OPERATION_READY_MS = 10 * 60_000;
+
+export const NO_BACKUPS_NOTICE = 'halugraph.com keeps no backups — Push is your backup';
+
+// ---------------------------------------------------------------------------
+// shared helpers (also used by gitRoutes / adminRoutes)
+// ---------------------------------------------------------------------------
+
+/** WorkspaceUnavailable → the HTTP answer of an API call (spec §13.4 lifecycle, §13.6). */
+export function unavailableError(e: WorkspaceUnavailable): HttpError {
+  const retry = e.retryAfterSec !== undefined ? { 'retry-after': String(e.retryAfterSec) } : undefined;
+  switch (e.reason) {
+    case 'starting':
+      return new HttpError(503, 'your workspace is starting', undefined, 'starting', { 'retry-after': String(e.retryAfterSec ?? 2) });
+    case 'busy':
+      return new HttpError(503, e.message || 'halugraph is busy', 'It retries by itself; try again in a moment.', 'busy', { 'retry-after': String(e.retryAfterSec ?? 15) });
+    case 'store-full':
+    case 'full':
+      return new HttpError(507, e.message, undefined, 'full', retry);
+    case 'volume-check-failed':
+      return new HttpError(503, e.message || 'Your workspace needs a check by the administrator', undefined, 'volume-check-failed', retry);
+    case 'too-many-projects':
+      return new HttpError(
+        409,
+        e.message,
+        e.running && e.running.length > 0 ? `Running: ${e.running.join(', ')} — stop one in the dashboard.` : undefined,
+        'too-many-projects',
+      );
+    case 'running-elsewhere':
+      return new HttpError(409, e.message, undefined, 'running-elsewhere');
+    default:
+      return new HttpError(503, e.message || 'your workspace could not be started', undefined, 'workspace-failed', retry);
+  }
+}
+
+/** Run `fn`, turning a WorkspaceUnavailable into its HTTP answer. */
+export async function orUnavailable<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof WorkspaceUnavailable) throw unavailableError(e);
+    throw e;
+  }
+}
+
+export function requireUser(c: RouteContext): { user: UserProfile; sessionId: string } {
+  if (!c.user || !c.session || c.session.userId !== c.user.id) throw new HttpError(401, 'signed out', 'Sign in again.');
+  return { user: c.user, sessionId: c.session.publicId };
+}
+
+export function objectBody(c: RouteContext): Record<string, unknown> {
+  const b = c.body;
+  if (b === undefined) return {};
+  if (typeof b !== 'object' || b === null || Array.isArray(b)) throw new HttpError(400, 'the request body must be a JSON object');
+  return b as Record<string, unknown>;
+}
+
+function optionalText(b: Record<string, unknown>, key: string, max: number): string | undefined {
+  const v = b[key];
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string' || v.length > max) throw new HttpError(400, `${key} must be a text of at most ${max} characters`);
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(v)) throw new HttpError(400, `${key} contains control characters`);
+  return v;
+}
+
+export function auditOrRefuse(deps: GatewayDeps, c: RouteContext, entry: { event: string; target?: string; result?: 'ok' | 'refused' | 'failed'; reason?: string }): Promise<void> {
+  const user = c.user;
+  return deps.audit
+    .write({
+      event: entry.event,
+      actor: user ? { id: user.id, login: user.login } : null,
+      ip: c.clientIp,
+      requestId: c.requestId,
+      target: entry.target,
+      result: entry.result ?? 'ok',
+      ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+    })
+    .catch((e: unknown) => {
+      deps.log(`gateway: the audit log could not be written (${entry.event}): ${(e as Error).message}`);
+      throw new HttpError(503, 'halugraph cannot record this action right now — try again later', undefined, 'audit-failed');
+    });
+}
+
+/** Audit without refusing (the action already happened; the failure is logged). */
+export function auditLater(deps: GatewayDeps, actor: UserProfile, c: Pick<RouteContext, 'clientIp' | 'requestId'>, entry: { event: string; target?: string; result: 'ok' | 'refused' | 'failed'; reason?: string }): void {
+  void deps.audit
+    .write({ event: entry.event, actor: { id: actor.id, login: actor.login }, ip: c.clientIp, requestId: c.requestId, target: entry.target, result: entry.result, ...(entry.reason !== undefined ? { reason: entry.reason } : {}) })
+    .catch((e: unknown) => deps.log(`gateway: the audit log could not be written (${entry.event}): ${(e as Error).message}`));
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    p.catch(() => null),
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:_[A-Za-z0-9]{1,30})?$/;
+const REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
+
+/** "owner/repo" → its parts, or null when it is not a GitHub repository name. */
+export function splitFullName(fullName: string): { owner: string; repo: string } | null {
+  const parts = fullName.split('/');
+  if (parts.length !== 2 || !OWNER_RE.test(parts[0]) || !REPO_RE.test(parts[1]) || parts[1] === '.' || parts[1] === '..') return null;
+  return { owner: parts[0], repo: parts[1] };
+}
+
+export function targetView(deps: GatewayDeps, r: ProjectRecord): CloudProject['target'] | undefined {
+  if (!r.target) return undefined;
+  const parts = splitFullName(r.target.fullName);
+  if (!parts) return undefined;
+  return { owner: parts.owner, repo: parts.repo, htmlUrl: `${deps.config.github.webUrl.replace(/\/+$/, '')}/${parts.owner}/${parts.repo}` };
+}
+
+export function cloudProjectOf(deps: GatewayDeps, user: UserProfile, r: ProjectRecord, listed?: ListedProject | null, size?: { bytes: number; compilesBytes: number }): CloudProject {
+  const p: CloudProject = {
+    id: r.id,
+    slug: r.slug,
+    createdAt: r.createdAt,
+    url: projectUrlFor(deps.config, user.login, r.slug),
+    previewBaseUrl: previewBaseUrlFor(deps.config, r.previewId),
+    running: listed?.running === true,
+  };
+  if (listed?.name !== undefined) p.name = listed.name;
+  if (size) {
+    p.sizeBytes = size.bytes;
+    p.compilesBytes = size.compilesBytes;
+  }
+  const t = targetView(deps, r);
+  if (t) p.target = t;
+  return p;
+}
+
+/** The session's GitHub user token, or 409 auth-required with the one-click re-authorization. */
+export function userTokenOr409(deps: GatewayDeps, c: RouteContext, returnPath: string): string {
+  const token = c.session ? deps.tokens.get(c.session.publicId) : null;
+  if (!token) {
+    throw new HttpError(409, 'halugraph needs your GitHub authorization again', `Authorize: ${signInPath(returnPath)}`, 'auth-required');
+  }
+  return token;
+}
+
+/** The repositories the user can push to (GitHub); a rejected token is dropped and answers auth-required. */
+export async function pushableRepos(deps: GatewayDeps, c: RouteContext, token: string, returnPath: string): Promise<GithubReposResponse['repos']> {
+  try {
+    const repos = await deps.github.pushableRepos(token);
+    return Array.isArray(repos) ? repos : [];
+  } catch (e) {
+    const f = failureOf(e);
+    if (f.status === 401 || f.code === 'auth-required') {
+      if (c.session) deps.tokens.delete(c.session.publicId);
+      throw new HttpError(409, 'halugraph needs your GitHub authorization again', `Authorize: ${signInPath(returnPath)}`, 'auth-required');
+    }
+    deps.log(`gateway: GitHub repositories could not be listed: ${f.message}`);
+    throw new HttpError(502, 'GitHub did not answer — try again in a moment');
+  }
+}
+
+function sizesOf(answer: unknown): { bySlug: Map<string, { bytes: number; compilesBytes: number }>; trashBytes?: number } {
+  const bySlug = new Map<string, { bytes: number; compilesBytes: number }>();
+  if (typeof answer !== 'object' || answer === null) return { bySlug };
+  const a = answer as { projects?: unknown; trashBytes?: unknown };
+  const count = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null);
+  if (Array.isArray(a.projects)) {
+    for (const p of a.projects.slice(0, 1000)) {
+      if (typeof p !== 'object' || p === null) continue;
+      const x = p as { slug?: unknown; bytes?: unknown; compilesBytes?: unknown };
+      const bytes = count(x.bytes);
+      const compiles = count(x.compilesBytes);
+      if (typeof x.slug === 'string' && bytes !== null && compiles !== null) bySlug.set(x.slug, { bytes, compilesBytes: compiles });
+    }
+  }
+  const trash = count(a.trashBytes);
+  return trash === null ? { bySlug } : { bySlug, trashBytes: trash };
+}
+
+function bySlugOrder(a: { slug: string }, b: { slug: string }): number {
+  return a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0;
+}
+
+// ---------------------------------------------------------------------------
+// the module
+// ---------------------------------------------------------------------------
+
+export const apiRoutes: GatewayModule = (deps) => {
+  const { config } = deps;
+  const ext = (): WorkspaceManagerExt => workspacesExt(deps.workspaces);
+  const dashboardPath = (u: UserProfile) => `/${u.login}/`;
+
+  function projectOr404(user: UserProfile, slug: string): ProjectRecord {
+    const r = recordBySlug(user, slug);
+    if (!r) throw new HttpError(404, 'no such project');
+    return r;
+  }
+
+  async function readySupervisor(user: UserProfile): Promise<SupervisorClient> {
+    const sup = await orUnavailable(() => ext().ready(user, READY_WAIT_MS));
+    // a dashboard action on the workspace is the user's own (spec §13.4 idle: user activity)
+    deps.workspaces.noteUserActivity(user.id);
+    return sup;
+  }
+
+  /** A supervisor failure → an HTTP error (its message is untrusted: only known codes pass). */
+  function supervisorError(e: unknown, what: string): HttpError {
+    if (e instanceof HttpError) return e;
+    if (e instanceof WorkspaceUnavailable) return unavailableError(e);
+    const f = failureOf(e);
+    if (f.status === 404) return new HttpError(404, 'no such project');
+    if (f.status === 409) return new HttpError(409, f.code === 'running-elsewhere' ? 'the project is running from a terminal — stop it there first' : `${what}: a project with that name already exists`, undefined, f.code);
+    if (f.status === 507) return new HttpError(507, 'your workspace is full', undefined, 'full');
+    deps.log(`gateway: ${what} failed in the workspace: ${f.message}`);
+    return new HttpError(502, 'the workspace sent an invalid answer');
+  }
+
+  async function me(c: RouteContext) {
+    const { user: u0, sessionId } = requireUser(c);
+    const d = deps.acl.decide({ id: u0.id, login: u0.login, name: u0.name, avatarUrl: u0.avatarUrl });
+    if (!d.allowed) throw new HttpError(403, 'your access was removed', undefined, 'access-removed');
+    const workspace = deps.workspaces.status(u0.id);
+    let user = u0;
+    let listed: ListedProject[] | null = null;
+    let sizes: ReturnType<typeof sizesOf> = { bySlug: new Map() };
+    if (workspace.status === 'running') {
+      const view = await withTimeout(ext().refreshProjects(u0), DISPLAY_TIMEOUT_MS);
+      if (view) {
+        user = view.profile;
+        listed = view.listed;
+      }
+      const sup = deps.workspaces.supervisor(u0.id);
+      if (sup) sizes = sizesOf(await withTimeout(sup.usage(), DISPLAY_TIMEOUT_MS));
+    }
+    let usage = deps.workspaces.usage(u0.id);
+    if (usage === null) {
+      const v = await withTimeout(deps.wsd.usage(u0.id), DISPLAY_TIMEOUT_MS);
+      if (v) usage = toCloudUsage(v, d.limits.quotaBytes, deps.clock.now());
+    }
+    const listedBySlug = new Map((listed ?? []).map((p) => [p.slug, p]));
+    const projects = Object.values(user.projects)
+      .map((r) => cloudProjectOf(deps, user, r, listedBySlug.get(r.slug), sizes.bySlug.get(r.slug)))
+      .sort(bySlugOrder);
+    const cloudUser: CloudUser = { id: user.id, login: user.login, role: d.role, limits: d.limits };
+    if (user.name !== undefined) cloudUser.name = user.name;
+    if (user.avatarUrl !== undefined) cloudUser.avatarUrl = user.avatarUrl;
+    const notices = [NO_BACKUPS_NOTICE];
+    if (deps.workspaces.hostLowOnDisk()) notices.push(hostLowError().message);
+    if (workspace.outdated) notices.push('halugraph was updated — restart your workspace to use the new version');
+    const body: CloudMeResponse = {
+      user: cloudUser,
+      workspace,
+      usage,
+      projects,
+      githubAuthorized: deps.tokens.get(sessionId) !== null,
+      githubInstallUrl: `${config.github.webUrl.replace(/\/+$/, '')}/apps/${encodeURIComponent(config.github.appSlug)}/installations/new`,
+      notices,
+    };
+    if (sizes.trashBytes !== undefined) body.trashBytes = sizes.trashBytes;
+    sendJson(c.res, 200, body);
+  }
+
+  async function createProject(c: RouteContext) {
+    const { user } = requireUser(c);
+    const b = objectBody(c) as Partial<Record<keyof CloudProjectCreateRequest, unknown>> & Record<string, unknown>;
+    if (typeof b.slug !== 'string') throw new HttpError(400, 'a project name is required');
+    const problem = slugProblem(b.slug);
+    if (problem) throw new HttpError(400, `invalid project name: ${problem}`);
+    const slug = b.slug;
+    const name = optionalText(b, 'name', 200);
+    const description = optionalText(b, 'description', 2000);
+    let fromRepoId: number | undefined;
+    if (b.fromRepoId !== undefined && b.fromRepoId !== null) {
+      if (typeof b.fromRepoId !== 'number' || !Number.isSafeInteger(b.fromRepoId) || b.fromRepoId <= 0) throw new HttpError(400, 'fromRepoId must be a repository id');
+      fromRepoId = b.fromRepoId;
+    }
+    const gate = usageGate(deps.workspaces.usage(user.id), deps.workspaces.hostLowOnDisk());
+    if (gate) throw gate;
+    const limits = ext().limitsFor(user);
+    if (Object.keys(user.projects).length >= limits.maxProjects) {
+      throw new HttpError(409, `you have reached your limit of ${limits.maxProjects} projects`, 'Move a project to the trash in the dashboard, then empty the trash.', 'max-projects');
+    }
+    if (recordBySlug(user, slug)) throw new HttpError(409, `a project named ${slug} already exists`, undefined, 'exists');
+
+    let repo: GithubReposResponse['repos'][number] | undefined;
+    let branch = 'main';
+    let token = '';
+    let release: (() => void) | null = null;
+    if (fromRepoId !== undefined) {
+      token = userTokenOr409(deps, c, dashboardPath(user));
+      const repos = await pushableRepos(deps, c, token, dashboardPath(user));
+      repo = repos.find((r) => r.id === fromRepoId);
+      if (!repo || !splitFullName(`${repo.owner}/${repo.repo}`)) {
+        throw new HttpError(404, 'that repository is not available', 'Install the halugraph app on it and make sure you can push to it.', 'repo-missing');
+      }
+      const def = (repo as { defaultBranch?: unknown }).defaultBranch;
+      if (typeof def === 'string') {
+        if (!isValidBranchName(def)) throw new HttpError(409, 'the repository’s default branch has a name halugraph cannot use', undefined, 'failed');
+        branch = def;
+      }
+      const slot = servicesState(deps).jobs.acquire(user.id);
+      if (!slot.ok) {
+        throw new HttpError(409, slot.reason === 'user' ? 'another push, pull or import of yours is running' : 'halugraph is busy with other transfers — try again in a minute', undefined, 'busy');
+      }
+      release = slot.release;
+    }
+
+    const op = deps.operations.create<CloudOperation>({ kind: fromRepoId !== undefined ? 'import' : 'create', progress: 'Starting your workspace…' }, user.id);
+    sendJson(c.res, 202, { operation: op });
+
+    void (async () => {
+      const fail = (code: string, message: string, hint?: string) =>
+        deps.operations.update(op.id, { state: 'failed', error: hint !== undefined ? { code, message, hint } : { code, message } });
+      try {
+        const sup = await ext().ready(user, OPERATION_READY_MS);
+        let project: CloudProject;
+        if (repo === undefined) {
+          deps.operations.update(op.id, { progress: 'Creating the project…' });
+          const view = await ext().withProjects(user.id, async (sync) => {
+            await sup.create({ slug, ...(name !== undefined ? { name } : {}), ...(description !== undefined ? { description } : {}) });
+            return sync();
+          });
+          const rec = view ? recordBySlug(view.profile, slug) : null;
+          if (!view || !rec) throw new Error('the new project did not appear in the workspace');
+          project = cloudProjectOf(deps, view.profile, rec, view.listed?.find((p) => p.slug === slug));
+          auditLater(deps, user, c, { event: 'project-created', target: slug, result: 'ok' });
+        } else {
+          const fullName = `${repo.owner}/${repo.repo}`;
+          deps.operations.update(op.id, { progress: `Fetching ${fullName}…` });
+          const usage = deps.workspaces.usage(user.id);
+          if (usage?.level === 'full') throw fullError(usage);
+          const { outcome, bundle } = await deps.wsd.job(
+            { user: user.id, seq: user.seq, kind: 'import', installationId: repo.installationId, repoId: repo.id, fullName, branch, userToken: token },
+            null,
+          );
+          if (!outcome.ok || !bundle) {
+            bundle?.destroy();
+            const code = outcome.code ?? 'failed';
+            auditLater(deps, user, c, { event: 'import', target: `${fullName}#${branch}`, result: 'failed', reason: code });
+            if (code === 'repo-missing') return fail(code, 'the repository is no longer available — reconnect it', 'Install the halugraph app on it again.');
+            if (code === 'auth-required' || code === 'auth-failed') return fail('auth-required', 'halugraph needs your GitHub authorization again');
+            return fail(code, 'the repository could not be fetched');
+          }
+          deps.operations.update(op.id, { progress: 'Creating the project…' });
+          const view = await ext().withProjects(user.id, async (sync) => {
+            await sup.importBundle({ slug, branch }, bundle);
+            const synced = await sync();
+            if (!synced) return null;
+            const rec = recordBySlug(synced.profile, slug);
+            if (!rec) return synced;
+            const profile = await deps.users.update(user.id, (p) => {
+              const r = p.projects[rec.id];
+              if (r) r.target = { installationId: repo!.installationId, repoId: repo!.id, fullName };
+              return p;
+            });
+            return { profile, listed: synced.listed };
+          });
+          const rec = view ? recordBySlug(view.profile, slug) : null;
+          if (!view || !rec) throw new Error('the imported project did not appear in the workspace');
+          project = cloudProjectOf(deps, view.profile, rec, view.listed?.find((p) => p.slug === slug));
+          auditLater(deps, user, c, { event: 'import', target: `${fullName}#${branch}`, result: 'ok', reason: `→ ${slug}` });
+        }
+        deps.operations.update(op.id, { state: 'done', progress: 'Done', project });
+      } catch (e) {
+        if (e instanceof WorkspaceUnavailable) return fail(e.reason, e.message);
+        if (e instanceof HttpError) return fail(e.code ?? 'failed', e.message, e.hint);
+        const f = failureOf(e);
+        if (f.code === 'not-a-project') {
+          auditLater(deps, user, c, { event: 'import', target: slug, result: 'refused', reason: 'not-a-project' });
+          return fail('not-a-project', 'that repository is not a halugraph project (it has no .hlg file at its root)');
+        }
+        if (f.status === 409) return fail('exists', `a project named ${slug} already exists`);
+        if (f.status === 507 || f.code === 'full') return fail('full', 'your workspace is full');
+        deps.log(`gateway: creating ${user.login}/${slug} failed: ${f.message}`);
+        fail('failed', 'the project could not be created');
+      } finally {
+        release?.();
+      }
+    })();
+  }
+
+  async function rename(c: RouteContext) {
+    const { user } = requireUser(c);
+    const r = projectOr404(user, c.params.slug);
+    const b = objectBody(c);
+    if (typeof b.to !== 'string') throw new HttpError(400, 'the new name is required');
+    const problem = slugProblem(b.to);
+    if (problem) throw new HttpError(400, `invalid project name: ${problem}`);
+    const to = b.to;
+    if (to === r.slug) throw new HttpError(400, 'that is already its name');
+    if (recordBySlug(user, to)) throw new HttpError(409, `a project named ${to} already exists`, undefined, 'exists');
+    const sup = await readySupervisor(user);
+    await auditOrRefuse(deps, c, { event: 'project-renamed', target: `${r.slug} → ${to}` });
+    const view = await ext()
+      .withProjects(user.id, async (sync) => {
+        await sup.rename(r.slug, to);
+        await deps.users.update(user.id, (p) => {
+          const rec = p.projects[r.id];
+          if (rec) rec.slug = to;
+          return p;
+        });
+        return sync();
+      })
+      .catch((e: unknown) => {
+        throw supervisorError(e, 'rename');
+      });
+    const profile = view?.profile ?? (await deps.users.get(user.id)) ?? user;
+    const rec = profile.projects[r.id] ?? recordBySlug(profile, to);
+    if (!rec) throw new HttpError(502, 'the workspace sent an invalid answer');
+    sendJson(c.res, 200, { project: cloudProjectOf(deps, profile, rec, view?.listed?.find((p) => p.slug === rec.slug)) });
+  }
+
+  async function trash(c: RouteContext) {
+    const { user } = requireUser(c);
+    const r = projectOr404(user, c.params.slug);
+    const b = objectBody(c);
+    if (b.confirm !== r.slug) throw new HttpError(400, 'type the project name to confirm', undefined, 'confirm');
+    const sup = await readySupervisor(user);
+    await auditOrRefuse(deps, c, { event: 'project-trashed', target: r.slug });
+    await ext()
+      .withProjects(user.id, async (sync) => {
+        await sup.trash(r.slug);
+        await deps.users.update(user.id, (p) => {
+          delete p.projects[r.id];
+          return p;
+        });
+        await sync().catch(() => null);
+      })
+      .catch((e: unknown) => {
+        throw supervisorError(e, 'trash');
+      });
+    sendJson(c.res, 200, { trashed: r.slug });
+  }
+
+  async function stopProject(c: RouteContext) {
+    const { user } = requireUser(c);
+    const r = projectOr404(user, c.params.slug);
+    await ext()
+      .stopProject(user.id, r.slug)
+      .catch((e: unknown) => {
+        throw supervisorError(e, 'stop');
+      });
+    sendJson(c.res, 200, { project: cloudProjectOf(deps, user, r, { slug: r.slug, running: false }) });
+  }
+
+  async function rotatePreview(c: RouteContext) {
+    const { user } = requireUser(c);
+    const r = projectOr404(user, c.params.slug);
+    await auditOrRefuse(deps, c, { event: 'preview-rotated', target: r.slug });
+    const previewId = newPreviewId();
+    const profile = await ext().withProjects(user.id, () =>
+      deps.users.update(user.id, (p) => {
+        const rec = p.projects[r.id];
+        if (rec) rec.previewId = previewId;
+        return p;
+      }),
+    );
+    const rec = profile.projects[r.id];
+    if (!rec) throw new HttpError(404, 'no such project');
+    // the project server learns the new URL only at its start: restart it when it runs
+    await ext()
+      .restartProject(profile, rec)
+      .catch((e: unknown) => deps.log(`gateway: restarting ${user.login}/${rec.slug} after a preview rotation failed: ${failureOf(e).message}`));
+    sendJson(c.res, 200, { project: cloudProjectOf(deps, profile, rec, deps.workspaces.peekProject(user.id, rec.slug) ? { slug: rec.slug, running: true } : null) });
+  }
+
+  async function setTarget(c: RouteContext) {
+    const { user } = requireUser(c);
+    const r = projectOr404(user, c.params.slug);
+    const b = objectBody(c);
+    if (!('repoId' in b)) throw new HttpError(400, 'repoId is required (null unbinds)');
+    let target: ProjectRecord['target'] | undefined;
+    if (b.repoId === null) {
+      await auditOrRefuse(deps, c, { event: 'target-unbound', target: `${r.slug}${r.target ? ` (${r.target.fullName})` : ''}` });
+    } else {
+      if (typeof b.repoId !== 'number' || !Number.isSafeInteger(b.repoId) || b.repoId <= 0) throw new HttpError(400, 'repoId must be a repository id or null');
+      const token = userTokenOr409(deps, c, dashboardPath(user));
+      const repos = await pushableRepos(deps, c, token, dashboardPath(user));
+      const repo = repos.find((x) => x.id === b.repoId);
+      const fullName = repo ? `${repo.owner}/${repo.repo}` : '';
+      if (!repo || !splitFullName(fullName) || !Number.isSafeInteger(repo.installationId) || repo.installationId <= 0) {
+        throw new HttpError(404, 'that repository is not available', 'Install the halugraph app on it and make sure you can push to it.', 'repo-missing');
+      }
+      target = { installationId: repo.installationId, repoId: repo.id, fullName };
+      await auditOrRefuse(deps, c, { event: 'target-bound', target: `${r.slug} → ${fullName}` });
+    }
+    const profile = await ext().withProjects(user.id, () =>
+      deps.users.update(user.id, (p) => {
+        const rec = p.projects[r.id];
+        if (rec) {
+          if (target) rec.target = target;
+          else delete rec.target;
+        }
+        return p;
+      }),
+    );
+    const rec = profile.projects[r.id];
+    if (!rec) throw new HttpError(404, 'no such project');
+    sendJson(c.res, 200, { project: cloudProjectOf(deps, profile, rec, deps.workspaces.peekProject(user.id, rec.slug) ? { slug: rec.slug, running: true } : null) });
+  }
+
+  async function emptyTrash(c: RouteContext) {
+    const { user } = requireUser(c);
+    const sup = await readySupervisor(user);
+    await auditOrRefuse(deps, c, { event: 'trash-emptied', target: user.login });
+    await sup.emptyTrash().catch((e: unknown) => {
+      throw supervisorError(e, 'empty trash');
+    });
+    sendJson(c.res, 200, { ok: true });
+  }
+
+  async function stopWorkspace(c: RouteContext) {
+    const { user } = requireUser(c);
+    await deps.workspaces.stop(user.id, 'user');
+    sendJson(c.res, 200, { workspace: deps.workspaces.status(user.id) });
+  }
+
+  async function restartWorkspace(c: RouteContext) {
+    const { user } = requireUser(c);
+    // the operation lives in deps.operations, where GET /_/api/operations/<id> finds it
+    const op = deps.operations.create<CloudOperation>({ kind: 'restart', progress: 'Stopping your workspace…' }, user.id);
+    sendJson(c.res, 202, { operation: op });
+    ext()
+      .restartNow(user, (line) => deps.operations.update(op.id, { progress: line }))
+      .then(
+        () => deps.operations.update(op.id, { state: 'done', progress: 'Your workspace is running' }),
+        (e: unknown) =>
+          deps.operations.update(op.id, {
+            state: 'failed',
+            error: e instanceof WorkspaceUnavailable ? { code: e.reason, message: e.message } : { code: 'failed', message: 'your workspace could not be restarted' },
+          }),
+      );
+  }
+
+  async function operation(c: RouteContext) {
+    const { user } = requireUser(c);
+    const op = deps.operations.get(c.params.id, user.id);
+    if (!op) throw new HttpError(404, 'no such operation');
+    sendJson(c.res, 200, { operation: op });
+  }
+
+  async function githubRepos(c: RouteContext) {
+    const { user } = requireUser(c);
+    const token = userTokenOr409(deps, c, dashboardPath(user));
+    const repos = await pushableRepos(deps, c, token, dashboardPath(user));
+    const out: GithubReposResponse['repos'] = [];
+    for (const r of repos) {
+      if (!r || !Number.isSafeInteger(r.id) || !Number.isSafeInteger(r.installationId) || !splitFullName(`${r.owner}/${r.repo}`)) continue;
+      out.push({ id: r.id, installationId: r.installationId, owner: r.owner, repo: r.repo, private: r.private === true, htmlUrl: `${config.github.webUrl.replace(/\/+$/, '')}/${r.owner}/${r.repo}` });
+    }
+    sendJson(c.res, 200, { repos: out } satisfies GithubReposResponse);
+  }
+
+  const route = (method: GatewayRoute['method'], path: string, handle: (c: RouteContext) => Promise<void>): GatewayRoute => ({
+    method,
+    path,
+    scope: 'gateway',
+    auth: 'user',
+    body: method === 'GET' || method === 'HEAD' ? 'none' : 'json',
+    handle,
+  });
+
+  return [
+    route('GET', '/api/me', me),
+    route('POST', '/api/projects', createProject),
+    route('POST', '/api/projects/:slug/rename', rename),
+    route('POST', '/api/projects/:slug/trash', trash),
+    route('POST', '/api/projects/:slug/stop', stopProject),
+    route('POST', '/api/projects/:slug/preview/rotate', rotatePreview),
+    route('PUT', '/api/projects/:slug/target', setTarget),
+    route('POST', '/api/trash/empty', emptyTrash),
+    route('POST', '/api/workspace/stop', stopWorkspace),
+    route('POST', '/api/workspace/restart', restartWorkspace),
+    route('GET', '/api/operations/:id', operation),
+    route('GET', '/api/github/repos', githubRepos),
+  ];
+};

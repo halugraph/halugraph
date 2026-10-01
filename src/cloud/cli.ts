@@ -1,0 +1,99 @@
+/**
+ * `halugraph-cloud <subcommand> …` (spec §13.1): the second binary, started by `bin/halugraph-cloud.js` (bundled as
+ * `dist/server/cloud.mjs`). Each subcommand lives in its own module, loaded on demand (a `workspace` or `job` child
+ * never loads the gateway). Every `runX(argv)` returns the exit code.
+ *
+ * Windows: exit 1 with `cloudPlatformProblem` (cloud mode runs on Linux; the process backend also on macOS). An unknown
+ * subcommand → exit 2.
+ */
+import { cloudPlatformProblem } from '../shared/cloudNames';
+
+type Runner = (argv: string[]) => Promise<number>;
+type Loader = () => Promise<Runner>;
+
+export const CLOUD_SUBCOMMANDS = ['gateway', 'wsd', 'workspace', 'project-server', 'job', 'doctor', 'acl', 'users', 'audit', 'workspaces', 'volume', 'dev'] as const;
+export type CloudSubcommand = (typeof CLOUD_SUBCOMMANDS)[number];
+
+/** Literal dynamic imports (the bundler follows them). */
+export const DEFAULT_LOADERS: Record<CloudSubcommand, Loader> = {
+  gateway: async () => (await import('./gateway/server')).runGateway,
+  wsd: async () => (await import('./wsd/server')).runWsd,
+  workspace: async () => (await import('./workspace/supervisor')).runSupervisor,
+  'project-server': async () => (await import('./workspace/projectServer')).runProjectServer,
+  job: async () => (await import('./job/job')).runJob,
+  doctor: async () => (await import('./doctor')).runDoctor,
+  acl: async () => (await import('./auth/cli')).runAclCli,
+  users: async () => (await import('./auth/cli')).runUsersCli,
+  audit: async () => (await import('./auth/cli')).runAuditCli,
+  workspaces: async () => (await import('./gateway/workspacesCli')).runWorkspacesCli,
+  volume: async () => (await import('./wsd/volumeCli')).runVolumeCli,
+  dev: async () => (await import('./dev')).runDev,
+};
+
+const DESCRIPTIONS: Record<CloudSubcommand, string> = {
+  gateway: 'the web front: login, dashboard, UI files, routing, previews (halugraph-gateway.service)',
+  wsd: 'the privileged workspace daemon on its unix socket (halugraph-wsd.service)',
+  workspace: 'the supervisor inside a workspace (internal)',
+  'project-server': 'one hosted project server (internal)',
+  job: 'one push / pull / import job (internal)',
+  doctor: 'check the host, the configuration and the deployment [--json] [--slow]',
+  acl: 'acl check [file]: validate the ACL',
+  users: 'users {list,revoke,rebind,retire}',
+  audit: 'audit verify: check the audit chain',
+  workspaces: 'workspaces {list,stop,stop-all}',
+  volume: 'volume {check,shrink}',
+  dev: 'a development gateway with a fake GitHub and two fake users on hlg.localhost',
+};
+
+export function cloudUsage(): string {
+  const width = Math.max(...CLOUD_SUBCOMMANDS.map((s) => s.length));
+  return [
+    'usage: halugraph-cloud <subcommand> [options]',
+    '',
+    'Cloud mode (spec §13). Every subcommand takes --config <cloud.yaml> (default /etc/halugraph/cloud.yaml)',
+    'except workspace and project-server. Subcommands:',
+    ...CLOUD_SUBCOMMANDS.map((s) => `  ${s.padEnd(width)}  ${DESCRIPTIONS[s]}`),
+  ].join('\n');
+}
+
+export interface RunOptions {
+  /** Node's `process.platform` (tests). */
+  platform?: string;
+  stdout?: (line: string) => void;
+  stderr?: (line: string) => void;
+  /** Subcommand modules (tests). */
+  loaders?: Partial<Record<string, Loader>>;
+}
+
+export async function run(argv: string[], o: RunOptions = {}): Promise<number> {
+  const out = o.stdout ?? ((l: string) => console.log(l));
+  const err = o.stderr ?? ((l: string) => console.error(l));
+  const problem = cloudPlatformProblem(o.platform ?? process.platform);
+  if (problem) {
+    err(problem);
+    return 1;
+  }
+  const [sub, ...rest] = argv;
+  if (sub === undefined) {
+    err(cloudUsage());
+    return 2;
+  }
+  if (sub === '--help' || sub === '-h' || sub === 'help') {
+    out(cloudUsage());
+    return 0;
+  }
+  const loaders: Partial<Record<string, Loader>> = { ...DEFAULT_LOADERS, ...o.loaders };
+  const load = (CLOUD_SUBCOMMANDS as readonly string[]).includes(sub) ? loaders[sub] : undefined;
+  if (!load) {
+    err(`halugraph-cloud: unknown subcommand ${JSON.stringify(sub)}`);
+    err(cloudUsage());
+    return 2;
+  }
+  try {
+    const runner = await load();
+    return await runner(rest);
+  } catch (e) {
+    err(`halugraph-cloud ${sub}: ${(e as Error)?.message ?? String(e)}`);
+    return 1;
+  }
+}

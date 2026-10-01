@@ -1,0 +1,294 @@
+/**
+ * The gateway's request and response policies (spec §13.3, §13.6, §13.7). Pure functions over header objects; the
+ * proxy (proxy.ts, ws.ts, previewHost.ts) and the pipeline (server.ts) apply them.
+ *
+ *   - `checkPublicRequest`: the request checks of §13.3 on the public host (OPTIONS, Service-Worker, exact Origin and
+ *     JSON for mutating methods, Fetch Metadata), before routing;
+ *   - `classifyProjectPath`: what `/<login>/<slug>/<rest>` is (page, api, asset, upload, git, blocked, preview, ws) —
+ *     matched the way the project server's Express router matches (any letter case, a trailing slash, percent-encoded
+ *     unreserved characters), so no spelling reaches a blocked route upstream;
+ *   - `proxyPathProblem`: no dot segment, encoded slash / backslash / NUL or empty segment in a proxied path (a
+ *     normalising hop must never turn `/pv/<slug>/../control/…` into the supervisor's control API);
+ *   - `forwardRequestHeaders` / `filterResponseHeaders`: the header allowlists;
+ *   - `proxiedResponse`: the response policy (any 3xx → invalid, API answers must be JSON, assets get the asset CSP
+ *     and lose scripting types, forced headers);
+ *   - `previewResponseHeaders`: what a preview keeps and gets.
+ */
+import type { IncomingHttpHeaders } from 'node:http';
+import { TERMINAL_TOKEN_HEADER } from '../../shared/api';
+import { WORKSPACE_KEY_HEADER } from '../../shared/cloudApi';
+import { assetCsp, hstsHeaders, mimeEssence, previewFrameAncestors } from './csp';
+
+export const MUTATING_METHODS: ReadonlySet<string> = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+export function isMutating(method: string | undefined): boolean {
+  return MUTATING_METHODS.has(method ?? '');
+}
+
+/** Request headers forwarded to a workspace (plus every `sec-fetch-*`). */
+export const FORWARDED_REQUEST_HEADERS: readonly string[] = [
+  'content-type',
+  'content-length',
+  'accept',
+  'accept-language',
+  'range',
+  'if-none-match',
+  'if-modified-since',
+  'origin',
+  TERMINAL_TOKEN_HEADER,
+];
+
+/** Forwarded on WebSocket upgrades too (never Sec-WebSocket-Extensions: frames are piped as they are). */
+export const UPGRADE_REQUEST_HEADERS: readonly string[] = ['sec-websocket-key', 'sec-websocket-version', 'sec-websocket-protocol'];
+
+function single(v: string | string[] | undefined): string | undefined {
+  if (v === undefined) return undefined;
+  return Array.isArray(v) ? v.join(', ') : v;
+}
+
+export function forwardRequestHeaders(headers: IncomingHttpHeaders, o: { upgrade: boolean; preview?: boolean }): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of FORWARDED_REQUEST_HEADERS) {
+    if (o.preview && name === TERMINAL_TOKEN_HEADER) continue;
+    const v = single(headers[name]);
+    if (v !== undefined) out[name] = v;
+  }
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.startsWith('sec-fetch-')) {
+      const v = single(value);
+      if (v !== undefined) out[name] = v;
+    }
+  }
+  if (o.upgrade) {
+    out.connection = 'Upgrade';
+    out.upgrade = 'websocket';
+    for (const name of UPGRADE_REQUEST_HEADERS) {
+      const v = single(headers[name]);
+      if (v !== undefined) out[name] = v;
+    }
+  }
+  return out;
+}
+
+/** `Sec-Fetch-Dest` values refused on proxied paths: nothing from a workspace may run as script or style. */
+export const REFUSED_FETCH_DESTS: ReadonlySet<string> = new Set(['script', 'style', 'worker', 'sharedworker', 'serviceworker', 'audioworklet', 'paintworklet']);
+
+export function refusedFetchDest(headers: IncomingHttpHeaders): boolean {
+  const d = single(headers['sec-fetch-dest']);
+  return d !== undefined && REFUSED_FETCH_DESTS.has(d.trim().toLowerCase());
+}
+
+/** Response headers kept from a workspace (plus `x-halugraph-*` other than the workspace key). */
+export const KEPT_RESPONSE_HEADERS: readonly string[] = [
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'content-range',
+  'accept-ranges',
+  'etag',
+  'last-modified',
+  'cache-control',
+  'content-disposition',
+  'vary',
+  'allow',
+  'retry-after',
+];
+export const KEPT_UPGRADE_RESPONSE_HEADERS: readonly string[] = ['upgrade', 'connection', 'sec-websocket-accept', 'sec-websocket-protocol'];
+
+export function filterResponseHeaders(headers: IncomingHttpHeaders, o: { upgrade: boolean }): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    const keep =
+      KEPT_RESPONSE_HEADERS.includes(name) ||
+      (name.startsWith('x-halugraph-') && name !== WORKSPACE_KEY_HEADER) ||
+      (o.upgrade && KEPT_UPGRADE_RESPONSE_HEADERS.includes(name));
+    const v = single(value);
+    if (keep && v !== undefined) out[name] = v;
+  }
+  return out;
+}
+
+const SCRIPT_ESSENCES = new Set(['application/wasm', 'text/jscript', 'text/livescript', 'application/x-wasm']);
+
+/** JavaScript MIME types (WHATWG list and variants) and WebAssembly. */
+export function isScriptingType(contentType: string | undefined): boolean {
+  const e = mimeEssence(contentType);
+  if (e === '') return false;
+  if (SCRIPT_ESSENCES.has(e)) return true;
+  const sub = e.slice(e.indexOf('/') + 1);
+  return /(^|[-.+])(x-)?(java|ecma|j|live)script[0-9.]*$/.test(sub);
+}
+
+/** What the proxy is forwarding: an asset GET (`…/api/assets/<file>`) or any other API request. */
+export type ProxyKind = 'api' | 'asset';
+
+export type ResponseVerdict = { ok: true; status: number; headers: Record<string, string> } | { ok: false; reason: string };
+
+/** The forced headers of every proxied answer (spec §13.6). */
+function forced(publicUrl: string, headers: Record<string, string>): Record<string, string> {
+  return {
+    ...headers,
+    'x-content-type-options': 'nosniff',
+    'cross-origin-resource-policy': 'same-origin',
+    'referrer-policy': 'same-origin',
+    'cache-control': headers['cache-control'] ?? 'no-store',
+    ...hstsHeaders(publicUrl),
+  };
+}
+
+/**
+ * Judge an upstream answer (status + headers) for the browser. 304 is not a redirect (no Location survives
+ * filtering) and passes; every other 3xx is invalid.
+ */
+export function proxiedResponse(o: { status: number; headers: IncomingHttpHeaders; kind: ProxyKind; method: string; publicUrl: string }): ResponseVerdict {
+  const { status } = o;
+  if (!Number.isInteger(status) || status < 200 || status > 599) return { ok: false, reason: `status ${status}` };
+  if (status >= 300 && status < 400 && status !== 304) return { ok: false, reason: `redirect ${status}` };
+  const headers = filterResponseHeaders(o.headers, { upgrade: false });
+  if (o.kind === 'asset') {
+    if (isScriptingType(headers['content-type'])) headers['content-type'] = 'application/octet-stream';
+    headers['content-security-policy'] = assetCsp(headers['content-type']);
+    return { ok: true, status, headers: forced(o.publicUrl, headers) };
+  }
+  const bodiless = status === 204 || status === 304 || o.method === 'HEAD' || headers['content-length'] === '0';
+  if (!bodiless && mimeEssence(headers['content-type']) !== 'application/json') return { ok: false, reason: `content type ${JSON.stringify(headers['content-type'] ?? '')}` };
+  return { ok: true, status, headers: forced(o.publicUrl, headers) };
+}
+
+const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'te', 'trailer', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection']);
+const PREVIEW_DROPPED = new Set(['set-cookie', 'service-worker-allowed']);
+
+/** A preview's headers (spec §13.7): its own, minus cookies and service-worker scope, plus the preview headers. */
+export function previewResponseHeaders(headers: IncomingHttpHeaders, publicUrl: string): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined || HOP_BY_HOP.has(name) || PREVIEW_DROPPED.has(name)) continue;
+    if (name === 'content-security-policy' || name === 'cache-control' || name === 'referrer-policy' || name === 'x-robots-tag') continue;
+    out[name] = value;
+  }
+  const upstreamCsp = headers['content-security-policy'];
+  const csps = upstreamCsp === undefined ? [] : Array.isArray(upstreamCsp) ? upstreamCsp : [upstreamCsp];
+  out['content-security-policy'] = [...csps, previewFrameAncestors(publicUrl)];
+  if (csps.length === 0) out['content-security-policy'] = previewFrameAncestors(publicUrl);
+  out['referrer-policy'] = 'no-referrer';
+  out['x-robots-tag'] = 'noindex, nofollow';
+  out['cache-control'] = 'no-store';
+  out['x-content-type-options'] = 'nosniff';
+  return out;
+}
+
+/**
+ * Why a raw proxied path (starting with "/") must not be forwarded, or null. Every segment is checked: a dot segment
+ * (also `%2e`), an encoded slash / backslash / NUL, a backslash, an empty segment, a control or non-ASCII character.
+ */
+export function proxyPathProblem(raw: string): string | null {
+  if (!raw.startsWith('/')) return 'the path must start with /';
+  if (/[^\x21-\x7e]/.test(raw)) return 'control, space or non-ASCII character in the path';
+  if (/%2f|%5c|%00|\\/i.test(raw)) return 'encoded slash, backslash or NUL in the path';
+  const segs = raw.slice(1).split('/');
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i].replace(/%2e/gi, '.');
+    if (s === '.' || s === '..') return 'dot segment in the path';
+    if (segs[i] === '' && i !== segs.length - 1) return 'empty path segment';
+  }
+  return null;
+}
+
+/** Decode percent-escapes of unreserved characters (`%61` → `a`), the only ones a router may treat as literal. */
+function decodeUnreserved(s: string): string {
+  return s.replace(/%([0-9A-Fa-f]{2})/g, (m, hex: string) => {
+    const c = String.fromCharCode(parseInt(hex, 16));
+    return /[A-Za-z0-9\-._~]/.test(c) ? c : m.toUpperCase();
+  });
+}
+
+/** The segments of a project path as a router would compare them: unreserved escapes decoded, lower case, no trailing slash. */
+export function routeSegments(rest: string): string[] {
+  const norm = decodeUnreserved(rest).toLowerCase().replace(/\/+$/, '');
+  return norm === '' ? [] : norm.slice(1).split('/');
+}
+
+export type ProjectPathKind = 'page' | 'api' | 'asset' | 'asset-upload' | 'git' | 'blocked' | 'preview' | 'ws' | 'terminal' | 'not-found';
+
+/** What `/<login>/<slug><rest>` is (spec §13.2, §13.6). `rest` starts with "/" and passed `proxyPathProblem`. */
+export function classifyProjectPath(method: string, rest: string): ProjectPathKind {
+  const segs = routeSegments(rest);
+  if (segs.length === 0) return 'page';
+  const [first, second] = segs;
+  if (first === 'mcp') return 'blocked';
+  if (first === 'api') {
+    if (second === 'shutdown') return 'blocked';
+    if (second === 'git') return 'git';
+    if (second === 'assets') {
+      if (segs.length === 2 && method === 'PUT') return 'asset-upload';
+      if (segs.length === 3 && (method === 'GET' || method === 'HEAD')) return 'asset';
+    }
+    return 'api';
+  }
+  if (first === 'preview') return 'preview';
+  if (first === 'ws') {
+    if (segs.length === 1) return 'ws';
+    if (segs.length === 3 && second === 'terminal' && segs[2] !== '') return 'terminal';
+    return 'not-found';
+  }
+  if (segs[segs.length - 1].includes('.')) return 'not-found';
+  return 'page';
+}
+
+export interface RequestFacts {
+  method: string;
+  headers: IncomingHttpHeaders;
+  /** The public origin, e.g. "https://halugraph.com". */
+  publicOrigin: string;
+  /** `PUT …/api/assets`: the one mutating request that is not JSON. */
+  isAssetUpload: boolean;
+  /** `/_/api/…` or `…/api/…` (never a navigation target). */
+  isApi: boolean;
+  /** A page a top-level navigation may open (`/`, `/<login>/`, `/<login>/<slug>/…`, `/_/auth/…`, `/_/admin/`). */
+  isPage: boolean;
+  /** A WebSocket upgrade. */
+  upgrade: boolean;
+}
+
+export interface RequestRefusal {
+  status: number;
+  error: string;
+  hint?: string;
+  /** Set for Origin / Fetch Metadata refusals (audited, at most once a minute per session). */
+  audit?: string;
+}
+
+const CORS_SAFELISTED = new Set(['text/plain', 'multipart/form-data', 'application/x-www-form-urlencoded']);
+
+/** The request checks of spec §13.3, on the public host, before routing; null when the request may go on. */
+export function checkPublicRequest(f: RequestFacts): RequestRefusal | null {
+  const h = f.headers;
+  if (f.method === 'OPTIONS') return { status: 405, error: 'OPTIONS is not supported (no CORS here)' };
+  if (single(h['service-worker'])?.trim().toLowerCase() === 'script') return { status: 403, error: 'service workers are not allowed here' };
+  const origin = single(h.origin);
+  if (isMutating(f.method) || f.upgrade) {
+    if (origin !== f.publicOrigin) {
+      return { status: 403, error: 'this request must come from a halugraph page', hint: 'Open halugraph and use it from there.', audit: origin === undefined ? 'origin-missing' : 'origin-mismatch' };
+    }
+  }
+  if (isMutating(f.method)) {
+    const essence = mimeEssence(single(h['content-type']));
+    if (f.isAssetUpload) {
+      if (essence === '' || CORS_SAFELISTED.has(essence)) return { status: 415, error: 'the upload needs its own media type (not text/plain or a form type)' };
+    } else if (essence !== 'application/json') {
+      return { status: 415, error: 'Content-Type must be application/json' };
+    }
+  }
+  const site = single(h['sec-fetch-site'])?.trim().toLowerCase();
+  if (site !== undefined && site !== 'same-origin') {
+    const navigation =
+      (f.method === 'GET' || f.method === 'HEAD') &&
+      single(h['sec-fetch-mode'])?.trim().toLowerCase() === 'navigate' &&
+      single(h['sec-fetch-dest'])?.trim().toLowerCase() === 'document' &&
+      f.isPage &&
+      !f.isApi &&
+      !f.upgrade;
+    if (!navigation) return { status: 403, error: 'cross-site requests are not allowed', audit: `fetch-site-${site}` };
+  }
+  return null;
+}

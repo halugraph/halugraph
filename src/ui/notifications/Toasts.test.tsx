@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ThemeProvider } from '@mui/material/styles';
-import { MAX_VISIBLE_TOASTS, notify, resetUiForTests, useUi } from '../state/ui';
+import { MAX_VISIBLE_TOASTS, notify, resetUiForTests, updateToast, useUi } from '../state/ui';
 import { createAppTheme } from '../theme';
 import { TOAST_AUTO_HIDE_MS, Toasts } from './Toasts';
 
@@ -106,6 +106,19 @@ describe('Toasts', () => {
     act(() => void vi.advanceTimersByTime(20));
     expect(useUi.getState().toasts).toHaveLength(0);
     expect(TOAST_AUTO_HIDE_MS).toBe(6000);
+  });
+
+  it('(M7) a progress toast shows a spinner and stays; its result then hides like any toast', () => {
+    renderToasts();
+    let id = '';
+    act(() => void (id = notify('Pushing to origin/main…', 'info', { title: 'Push', progress: true })));
+    expect(screen.getByRole('progressbar', { name: 'In progress' })).toBeInTheDocument();
+    act(() => void vi.advanceTimersByTime(TOAST_AUTO_HIDE_MS * 3));
+    expect(screen.getByText('Pushing to origin/main…')).toBeInTheDocument();
+    act(() => updateToast(id, { message: 'Pushed 2 commits', level: 'success', progress: false }));
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    act(() => void vi.advanceTimersByTime(TOAST_AUTO_HIDE_MS + 10));
+    expect(useUi.getState().toasts).toHaveLength(0);
   });
 
   it('keeps errors until dismissed', () => {

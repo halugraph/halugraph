@@ -10,6 +10,9 @@ import { makeCompile, makeGraph, makeServerState, makeHlg } from '../test/fixtur
 import { createAppTheme } from '../theme';
 import type { AgentPresence } from '../../shared/types';
 import { MenuBar, agentChipTip } from './MenuBar';
+import { resetGitForTests, useGit } from '../git/state';
+import { pushTooltip } from '../git/PushButton';
+import { makeGitOperation, makeGitRemoteInfo } from '../test/fixtures';
 
 const initial = useStore.getState();
 let unregister: () => void;
@@ -205,5 +208,44 @@ describe('MenuBar', () => {
     const before = useUi.getState().themeMode;
     await user.click(screen.getByLabelText(/theme/i));
     expect(useUi.getState().themeMode).not.toBe(before);
+  });
+});
+
+describe('Push button (M7, spec §13.8)', () => {
+  beforeEach(() => resetGitForTests());
+  afterEach(() => resetGitForTests());
+
+  it('sits between Save and Compile and says where a push goes', async () => {
+    useGit.setState({ info: makeGitRemoteInfo() });
+    renderBar();
+    const push = screen.getByTestId('push-button');
+    expect(push).toBeEnabled();
+    expect(push).toHaveAccessibleName('Push');
+    const order = [...document.querySelectorAll('[data-tour="save-button"], [data-testid="push-button"], [data-tour="compile-button"]')].map(
+      (el) => el.getAttribute('data-tour') ?? el.getAttribute('data-testid'),
+    );
+    expect(order).toEqual(['save-button', 'push-button', 'compile-button']);
+  });
+
+  it('is disabled without git, and says why', () => {
+    useGit.setState({ info: null, error: { code: 'no-git', status: 409, message: 'git is not installed on this computer' } });
+    renderBar();
+    expect(screen.getByTestId('push-button')).toBeDisabled();
+    expect(screen.getByTestId('push-button')).toHaveAccessibleName('Push — git is not installed on this computer');
+  });
+
+  it('shows a spinner while a push runs', () => {
+    useGit.setState({ info: makeGitRemoteInfo(), running: makeGitOperation() });
+    renderBar();
+    expect(screen.getByTestId('push-button')).toBeDisabled();
+    expect(screen.getByLabelText('Push or pull in progress')).toBeInTheDocument();
+  });
+
+  it('tooltips', () => {
+    expect(pushTooltip(null, 'origin/main', false, false)).toBe('Push your saved commits to origin/main');
+    expect(pushTooltip(null, null, true, false)).toBe('Push to GitHub — pick a repository first');
+    expect(pushTooltip(null, null, false, false)).toBe('Push your saved commits (to a git remote)');
+    expect(pushTooltip('This project is not a git repository.', null, false, false)).toBe('This project is not a git repository.');
+    expect(pushTooltip(null, 'x', false, true)).toBe('A push or pull is running');
   });
 });

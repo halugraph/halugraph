@@ -16,6 +16,7 @@ import request from 'supertest';
 import type { AssetListResponse, AssetUploadResponse } from '../shared/api';
 import type { GraphDoc, ProjectInfo, ServerState } from '../shared/types';
 import { HALUGRAPH_VERSION } from '../shared/version';
+import { servedType } from './assetRoutes';
 import { AgentBridge } from './bridge';
 import { CompileManager } from './compiles';
 import { Git } from './git';
@@ -424,6 +425,26 @@ describe('GET /api/assets/<file>', () => {
       expect(res.headers['content-type'], name).toBe(type);
       expect(res.headers['content-security-policy'], name).toBe("sandbox; frame-ancestors 'self'");
       expect(res.headers['x-content-type-options'], name).toBe('nosniff');
+    }
+  });
+
+  it('(M7) servedType never answers with a scripting type (a listing recorded before the rule)', () => {
+    for (const t of ['text/javascript', 'application/javascript', 'application/wasm', 'text/jscript', 'application/x-ecmascript']) expect(servedType(t), t).toBe('application/octet-stream');
+    expect(servedType('text/plain')).toBe('text/plain; charset=utf-8');
+    expect(servedType('application/json')).toBe('application/json; charset=utf-8');
+    expect(servedType('image/png')).toBe('image/png');
+  });
+
+  it('(M7) a declared scripting type is stored and served as application/octet-stream (sandboxed)', async () => {
+    const h = await setup();
+    for (const type of ['text/javascript', 'application/javascript', 'application/wasm', 'text/jscript', 'application/ecmascript']) {
+      const up = await upload(h, `x ${type.replace('/', '-')}.js`, `alert(${JSON.stringify(type)})`, type);
+      expect(up.status, type).toBe(200);
+      expect((up.body as AssetUploadResponse).mime, type).toBe('application/octet-stream');
+      const res = await raw(h, 'GET', `/api/${(up.body as AssetUploadResponse).file}`);
+      expect(res.headers['content-type'], type).toBe('application/octet-stream');
+      expect(res.headers['content-security-policy'], type).toBe("sandbox; frame-ancestors 'self'");
+      expect(res.headers['x-content-type-options'], type).toBe('nosniff');
     }
   });
 
