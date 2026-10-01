@@ -570,6 +570,12 @@ export interface ProjectInfo {
   maxAttachmentBytes?: number;
   /** *(M5)* Whether this server can open terminals (spec §11), and why not. */
   terminal?: TerminalAvailability;
+  /**
+   * *(M7)* Present only when this server runs inside a cloud workspace (hosted mode, spec §13.1). The UI words its
+   * hints for the cloud, shows usage, and handles sign-out from it. `url` stays the server's own TCP URL inside
+   * the container; `previewBaseUrl` is the project's public preview origin (spec §13.7).
+   */
+  hosted?: HostedInfo;
   pid: number;
 }
 
@@ -642,6 +648,11 @@ export interface TerminalInfo {
   running: boolean;
   exitCode?: number | null;
   createdAt: string;
+  /**
+   * *(M7)* Last terminal input or output (ISO time), at most 10 s stale. A change of `lastIoAt` alone never
+   * schedules a `state` broadcast (spec §11.2, §13.4 idle rules).
+   */
+  lastIoAt?: string;
 }
 
 /** What the launcher found for an agent CLI on the server's PATH. */
@@ -657,3 +668,42 @@ export interface AgentCliInfo {
   /** Install / update hint when missing or outdated. */
   hint?: string;
 }
+
+// ---------------------------------------------------------------------------
+// Cloud mode (M7, spec §13)
+// ---------------------------------------------------------------------------
+
+/** *(M7)* What a hosted project server knows about its place in the cloud (spec §13.1, §13.6). */
+export interface HostedInfo {
+  /** The project UI as the browser sees it, e.g. "https://halugraph.com/skmp/my-synth/" (trailing slash). */
+  publicUrl: string;
+  /** Path prefix of the UI and its API without the trailing slash, e.g. "/skmp/my-synth". */
+  basePath: string;
+  /** Opaque per-project browser storage scope "<userId>.<projectId>" (also the `halugraph-storage-scope` meta). */
+  storageScope: string;
+  /** The owner's current GitHub login (lower case). */
+  login: string;
+  /** The project's slug (`~/projects/<slug>`). */
+  project: string;
+  /** The owner's dashboard, e.g. "https://halugraph.com/skmp/". */
+  dashboardUrl: string;
+  /** Where a signed-out page sends the user, e.g. "https://halugraph.com/_/auth/login?return=%2Fskmp%2Fmy-synth%2F". */
+  signInUrl: string;
+  /** The halugraph version of this workspace. */
+  version: string;
+}
+
+/** *(M7)* Disk usage of one user's volume, from statfs on the host (spec §13.5). */
+export interface CloudUsage {
+  usedBytes: number;
+  quotaBytes: number;
+  inodesUsed?: number;
+  inodesTotal?: number;
+  /** max(bytes ratio, inode ratio), 0…1. */
+  ratio: number;
+  /** < 0.80 ok, ≥ 0.80 warn, ≥ 0.95 critical, ≥ 0.98 full. */
+  level: 'ok' | 'warn' | 'critical' | 'full';
+  /** ISO time of the measurement. */
+  measuredAt: string;
+}
+

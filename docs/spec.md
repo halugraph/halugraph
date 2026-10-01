@@ -9,7 +9,8 @@
 > **M5** (integrated terminal & agent launcher, §11) and **M6** (the MCP transport, §6.5) as implemented.
 > Behaviour added on top of the original contract is written into the section it belongs to (details marked
 > *(M1)* … *(M6)*); the complete list of diagnostic codes is in [Appendix A](#appendix-a--diagnostic-codes).
-> §13 (cloud mode, M7) is still **planned**. Some tables and texts are **parsed by tests** (§3.4, §4, §4.3,
+> §13 (cloud mode, M7) is the **design under construction**: binding for the M7 work, implemented when M7
+> lands. Some tables and texts are **parsed by tests** (§3.4, §4, §4.3,
 > §6.1, §6.2, §6.5 — see §9.1): keep their shape.
 
 ## 1. Vision
@@ -816,7 +817,9 @@ other's localStorage); different projects run on different ports.
   agent introduced itself with `hello` or `wait` (§6.4).
 * Errors are `{error, hint?}` with the status of the failure (400 invalid input, 404 unknown entity, 409
   wrong state / conflict, 413, 415, 500 internal or git failure; *(M3)* 507 disk full while storing an
-  attachment).
+  attachment; *(M7)* 507 also for ENOSPC / EDQUOT on any write — graphs, node types, `.hlg`, a save's commit,
+  the seed copy — with the hint "the disk is full", §13.5). *(M7)* `ApiError.code` may name a
+  machine-readable reason (the git routes' `GitErrorCode`, §13.8).
 
 ### 5.4 HTTP API
 
@@ -863,6 +866,11 @@ contract left open are given here.
 | `DELETE /api/terminals/<id>` | UI | *(M5)* kill the session's whole process tree, then `{deleted: id}`; its WebSockets close with 1000; unknown → 404. Broadcasts `state` |
 | `GET /api/agents/available[?refresh=1]` | UI | *(M5, §11.6)* `{agents: AgentCliInfo[]}` — `claude` / `codex` on the server's PATH with version, `outdated`, `hint`; cached ~10 s (`refresh` = `1`, `true` or empty looks again); `Cache-Control: no-store`. TCP + token only: works while terminals are unavailable |
 | `POST /api/agents/launch` | UI | *(M5)* `{agent, cols, rows}` (`cols` and `rows` 1…1000 like a session, else 400) → `{terminal}`: an agent session typing `<cli> "Read AGENTS.md and strictly follow it."` into the default shell; CLI missing / outdated (re-checked without the cache) → 409 with the install / update command as hint; then the session's 409 / 503 |
+| `GET /api/activity` | supervisor | *(M7, §13.4)* `ActivityResponse`: `lastIoAt` (terminal input / output), `lastAgentActivityAt` (an agent request other than `hello`, `ping`, `wait`, `list_events`, `wait_for_event`, over the client or MCP), `compileActive`, `uiClients` (open `/ws` connections); cheap, no broadcast |
+| `GET /api/git/remote` | UI | *(M7, §13.8)* `GitRemoteInfo`: branch, head, remote, url (credentials stripped), upstream, ahead / behind against the remote-tracking ref (no fetch), uncommitted files, the last push |
+| `POST /api/git/remote` | UI | *(M7)* `{url, name?}` → `GitRemoteInfo`: adds the remote (default `origin`); accepted and refused URLs in §13.8; a remote of that name exists → 409 |
+| `POST /api/git/push`, `POST /api/git/pull` | UI | *(M7)* `{asNewBranch?}` / `{}` → **202** `GitOperation` (`running`); synchronous refusals 409 `ApiError` with a `GitErrorCode` (`no-git`, `no-remote`, `detached-head`, `busy` …). Hosted mode only, loopback peer only: pull also takes `{bundle, branch}` (§13.8) |
+| `GET /api/git/operations/<id>` | UI | *(M7)* `GitOperation` (`running` / `done` with `result` / `failed` with `{code, message, hint}`); kept 1 h after it ends; unknown → 404 |
 | `GET /mcp` (`Connection: Upgrade`, `Upgrade: halugraph-mcp`) | agent (the relay) | *(M6, §6.5)* the MCP endpoint on TCP and the agent socket / pipe, never the preview origin: `101 Switching Protocols` (`Upgrade: halugraph-mcp`), then MCP's stdio framing — one JSON-RPC message per line — both ways. Refusals (§5.3): 403 (Host / Origin, or any `Origin` / `Sec-Fetch-*` header), 405 (not GET), 400 (another protocol), 503 (shutting down, more than 64 connections), each `{error, hint}`. Without the upgrade (any method, after the §5.3 checks) → **426** Upgrade Required with `Upgrade: halugraph-mcp` and `{error, hint}` naming the relay |
 | `GET /preview/<id>/…` | browser | *preview origin* (§5.3): static files of `agents/compiles/build/<id>/`; `index.html` for directories; `/preview/<id>` redirects to the slash form; dotfiles hidden; `Cache-Control: no-cache`; traversal-safe; an HTML 404 page for an invalid id or a missing build / file. `latest` serves `build/<id>/` of the compile that succeeded **last** (by `finishedAt`, ties → the later id) directly, so it never 404s while `build/latest/` is being replaced; the `build/latest/` folder only when no such record or folder exists. *API origin*: `GET`/`HEAD /preview*` → 302 to the same path and query on the preview origin, keeping the host name the browser used (a UI opened as `localhost` or by a LAN address is not sent to 127.0.0.1); other methods → JSON 404 |
 | `GET /` and other non-API paths | browser | the UI (`dist/ui`, SPA fallback to index.html for one-segment paths **without** a file extension — a missing `/assets/x.js` stays 404; a deeper extensionless path such as `/a/b` → 302 `/` keeping the query, because the UI loads its assets relative to the page; `/api`, `/preview`, `/ws` never fall back; *(M6)* `/mcp` answers 426, above). If no UI build is found, a small HTML page (status 200) saying “UI not built — run npm run build”, at any such path. *(M5)* Over TCP the page (`/`, `/index.html`, the fallback, the “UI not built” page) carries the terminal token as `<meta name="halugraph-terminal-token">` and `Cache-Control: no-cache, no-store` (§11.4); over the agent socket / pipe it never does |
@@ -3841,180 +3849,924 @@ template (`process/compile.md`, `hlg-runtime.ts` 2.1.0). The deviations from the
   embed is swept), `example-assets.test.ts` (the seeded sketch parses with zero warnings and re-serializes
   byte for byte), `seed.test.ts` (hints, drop mapping, zero attachment diagnostics).
 
-## 13. Cloud mode (planned — milestone M7, after MCP)
+## 13. Cloud mode (planned — milestone M7)
 
-One halugraph server for many users, on the internet: artists log in with GitHub, get their own isolated
-workspace, and use the same web UI as locally. The first deployment is **ornio** (`ornio.nilware.io`, Ubuntu
-24.04 aarch64, 12 cores, 29 GB RAM, Docker, Apache on 80/443), reached as **`https://halugraph.com`** through
-a Cloudflare proxy. Local mode (§5) stays as it is; cloud mode is a second way to run the same product.
+One halugraph deployment for many artists, on the internet. They sign in with GitHub, get their own isolated
+workspace, and use the same web UI as locally. The first deployment is **ornio** (`ornio.nilware.io`: Ubuntu
+24.04 aarch64, Jetson kernel 6.8-tegra, 12 cores, 29 GB RAM shared with the GPU, ext4 root without quotas,
+Docker, Apache with other vhosts on 80/443). It is reached as **`https://halugraph.com`** through Cloudflare.
+Previews are served from a **preview domain** (`preview_domain`, §13.7), which should be a second registrable
+domain. Local mode (§5) is unchanged; cloud mode is a second way to run the same product.
+
+Cloud mode runs on **Linux only**. The `process` backend (development and tests) also runs on macOS. On
+Windows, `halugraph-cloud` exits 1 with `halugraph-cloud: cloud mode runs on Linux only (spec §13)` (pure
+check `cloudPlatformProblem(platform)` in `src/shared/cloudNames.ts`, tested on every OS).
+
+**Security stance.** Cloud mode gives every user code execution on the host by design (terminals, agents,
+npm, generated apps). Every workspace is treated as hostile, and four invariants hold, each with tests
+(§13.11):
+
+1. **Nothing privileged touches what a workspace controls.** No process outside a workspace opens, walks,
+   renames, deletes, executes or `connect()`s a path inside a user's volume, runs git on a user's repository,
+   or serves bytes from a workspace as active content on the main origin. Host-side operations on user data
+   are block-level (the image file) and `statfs` only. Everything a workspace sends (HTTP, WebSocket frames,
+   bundles, exit codes) is attacker-controlled input.
+2. **No secret enters a workspace** that is not the user's own: no GitHub token, no session cookie, no
+   operator or model API key, no other user's data.
+3. **The internet-facing process has no host privileges.** Docker, loop devices, the firewall and the GitHub
+   App key are reachable only through `wsd` (§13.1), which has no network listener and a fixed set of verbs.
+4. **Every resource is bounded by the kernel** (cgroups, one fixed-size filesystem per user, a firewall),
+   not by halugraph counting.
+
+M7 is for **invited users** listed in the ACL. The shared vendor kernel is the residual risk: open sign-up
+needs the `runsc` (gVisor) runtime (§13.4) and a new security review.
 
 ### 13.1 Architecture
 
 ```
-browser ──https──▶ Cloudflare ──https──▶ Apache (ornio, vhost halugraph.com + *.halugraph.com)
-                                              │ proxy (HTTP + WebSocket) to 127.0.0.1:<gateway port>
-                                              ▼
-                              halugraph cloud gateway  (`halugraph cloud`, systemd service, user halugraph)
-             GitHub login · ACL · sessions · dashboard · routing · quotas · push tokens · preview hosts
-                                              │ HTTP + WebSocket over unix sockets (one per running project)
-                ┌─────────────────────────────┼─────────────────────────────┐
-                ▼                             ▼                             ▼
-      workspace container (user A)   workspace container (user B)        …   one Docker container per user
-      /home/artist = A's 50 GB volume  …                                     (non-root, own volume, limits)
-      ├ project server  my-synth   (the §5 server in "hosted" mode, listening on a unix socket)
-      ├ project server  poster
-      └ terminals, agents (claude / codex), git, compiles — all inside A's container
+browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (strict); Authenticated Origin Pulls)
+                     │ https + the operator's origin-pull client certificate
+                     ▼
+              Apache on ornio (vhosts halugraph.com and *.<preview_domain>; Cloudflare Origin CA certificates)
+                     │ HTTP + WebSocket over unix:/run/halugraph/gateway.sock (www-data may connect)
+                     ▼
+   gateway — halugraph-cloud gateway   (halugraph-gateway.service; user halugraph, NOT in the docker group)
+   login · ACL · sessions · dashboard · the UI's files · routing · response policy · previews · operations · audit
+        │ JSON over unix:/run/halugraph-wsd/wsd.sock               │ HTTP + WebSocket over TCP to the workspace's
+        ▼ (fixed verbs)                                            │ IP:7070, header x-halugraph-workspace-key
+   wsd — halugraph-cloud wsd   (halugraph-wsd.service; root; no network listener)
+   Docker Engine API · loop images · statfs · firewall · GitHub App key · push / pull jobs
+        │ creates / stops                                          │
+        ▼                                                          ▼
+   workspace container hlg-ws-<n>   network hlg<n> (one /28 per workspace), host uid 2000000+n,
+   /home/artist = the user's own 50 GiB ext4 image
+     supervisor — halugraph-cloud workspace, 0.0.0.0:7070 in the container's own network namespace
+       ├ /control/*       project lifecycle, activity, usage, bundles
+       ├ /p/<slug>/*  ──▶ 127.0.0.1:<port>   project server (the §5 server, hosted)  agent socket, MCP, terminals
+       └ /pv/<slug>/* ──▶ 127.0.0.1:<pport>  its preview listener (§5.3)
+     terminals, agents (claude / codex), git, npm, compiles, the MCP relay — all inside the container
+   job container hlg-job-<n>-<k>   one per push / pull / import; no volume; token on stdin; removed afterwards
 ```
 
-* **The gateway** (`halugraph cloud --config /etc/halugraph/cloud.yaml`) is a new entry point of the same
-  package. It owns everything multi-user: login, the ACL, sessions, the dashboard, routing, quotas, the
-  workspace containers and the preview hosts. It never runs user code.
-* **A workspace** is one Docker container per user, started on demand and stopped after idle time. It runs
-  the user's project servers, terminals, agents, git and compiles, as a non-root user `artist` with the
-  user's own volume at `/home/artist`. Users never share a container, a volume or a process.
-* **A project server** is the existing single-project server (§5) in a new **hosted mode**: it listens on a
-  unix socket in a host directory shared with the gateway (one per project), trusts the gateway's identity
-  header on that socket only, serves the UI under a base path, and leaves login, previews and limits to the
-  gateway. The whole local feature set (graph editor, attachments, terminals, launcher, MCP, compiles) works
-  unchanged inside it.
-* The isolation backend is pluggable: **`docker`** (production) and **`process`** (development and tests: a
-  plain child process per user with its own folder and no isolation; it refuses to start unless
-  `insecure_dev: true` is set and the server listens on loopback only).
+* **Entry points.** A second binary, `bin/halugraph-cloud.js` → `src/cloud/cli.ts`, bundled as
+  `dist/server/cloud.mjs` (package.json `bin.halugraph-cloud`). It is not a `halugraph` subcommand, because
+  `halugraph cloud` already starts the project in `./cloud` (§5.1). Subcommands: `gateway`, `wsd`,
+  `workspace` (the supervisor), `project-server` (internal), `doctor`, `acl check [file]`,
+  `users {list,revoke,rebind,retire}`, `workspaces {list,stop,stop-all}`, `volume {check,shrink}`,
+  `audit verify`, `dev` (§13.11). Every subcommand takes `--config <cloud.yaml>` (default
+  `/etc/halugraph/cloud.yaml`) except `workspace` and `project-server`.
+* **The gateway** owns everything web-facing: login, the ACL, sessions, the dashboard, the UI's static files,
+  routing, the response policy, preview hosts, operations (push, pull, import, workspace start), rate limits
+  and the audit log. It runs as the system user `halugraph`, which is **not** in the `docker` group, and it
+  never runs user code. It reaches a workspace only over TCP to the address `wsd` returned, and it asks `wsd`
+  for everything else.
+* **wsd** is the only privileged component: root, listening only on `/run/halugraph-wsd/wsd.sock` (directory
+  `0750 root:halugraph`, socket `0660`). The protocol is one JSON line in, then (for some verbs) a byte
+  stream, then one JSON line out. Every argument is a number or an id `wsd` issued itself; the caller never
+  passes a path, an image name or a Docker option. Verbs:
 
-### 13.2 URLs
+  | verb | does |
+  |---|---|
+  | `ping` | `{ok, version}` |
+  | `ensure_workspace {user, seq, limits, version}` | creates the image if needed, checks and mounts it, (re)creates the network and the container; → `{ip, port, key, startedAt, version}` |
+  | `stop_workspace {user, reason}` | stops the container (SIGTERM, 10 s, SIGKILL), removes it and its network, unmounts the image |
+  | `stop_all {reason}` | every workspace, in parallel (used at host shutdown) |
+  | `status` | running workspaces `{user, ip, port, startedAt, version, memoryBytes, cpuPercent}` |
+  | `usage {user}` | `statfs` of the mount → `{bytesUsed, bytesTotal, inodesUsed, inodesTotal}` |
+  | `grow {user, gb}` | grows the image online (§13.5) |
+  | `job {user, kind, repo, branch, token…}` + stream | runs one push / pull / import job (§13.8) |
+  | `firewall_check` | `{ok, missing[]}` |
+  | `retire {user}` | stops the workspace and moves the image to `retired/` (CLI only) |
+
+  `wsd` talks to Docker through the Engine API on `/var/run/docker.sock` (plain HTTP over the socket, no
+  client library, never the `docker` CLI). It runs `fallocate`, `mkfs.ext4`, `e2fsck`, `losetup`, `mount`,
+  `umount`, `resize2fs` and `iptables` with fixed argv (no shell). It never connects to a workspace, and it
+  **never runs `docker exec`** (runc's exec-time CVE class, e.g. CVE-2019-5736, CVE-2024-21626).
+* **A workspace** is one Docker container per user (§13.4), started on demand and stopped when idle. Users
+  never share a container, a volume, a network, a uid or a process.
+* **The supervisor** (`halugraph-cloud workspace`) runs inside the container as the user. It listens on
+  `0.0.0.0:7070` (docker) or `127.0.0.1:0` (process; it prints `{"ready":{"port":N}}` as its first stdout
+  line). Every request must carry `x-halugraph-workspace-key` equal to the key in `/run/halugraph/workspace.key`
+  (32 random bytes, base64url, new for every start, written by `wsd` and mounted read-only; process backend:
+  a 0600 file in the user's run folder). The comparison is constant-time; a wrong or missing key gets 403
+  and the connection is closed. The key's only power is reaching this one workspace, which its own code can
+  do anyway; it keeps host processes and misrouted traffic out. The supervisor:
+  * creates projects (`halugraph init` in `~/projects/<slug>`), renames them (stopping the project server
+    first), moves them to the trash (`~/.halugraph-trash/<slug>-<yyyymmddThhmmssZ>/`, purged after 7 days or
+    by "Empty trash"); projects are the folders `~/projects/*/` with a `.hlg` file, so a project made in a
+    terminal appears in the dashboard;
+  * starts at most `max_running_projects` project servers and stops them;
+  * proxies `/p/<slug>/…` to the project server and `/pv/<slug>/…` to its preview listener, setting
+    `Host: 127.0.0.1:<port>`;
+  * reports activity (§13.4) and a per-project size breakdown (display only, a walk at most every 10 min);
+  * makes and imports git bundles for jobs (§13.8);
+  * on SIGTERM stops every project server (`POST /api/shutdown`, ≤ 3 s each, in parallel) and exits.
+* **A project server** is the §5 server for one project, started by the supervisor as
+  `node /opt/halugraph/dist/server/cloud.mjs project-server <spec.json>`, which calls
+  `startServer({ root, host: '127.0.0.1', port: 0, previewPort: 0, open: false, uiDir: null,
+  allowOrigins: [publicOrigin], maxAttachmentMb, hosted })`. **Hosted mode** (`StartOptions.hosted`) changes
+  only this:
+  * `ProjectInfo.hosted` (`HostedInfo`) is published;
+  * `ProjectInfo.previewBaseUrl` is the project's public preview URL (§13.7), and the preview 404 page links
+    to `hosted.publicUrl`;
+  * `POST /api/git/pull` also accepts a bundle file as its source (§13.8), from a loopback peer only;
+  * the Codex launch line adds `--sandbox danger-full-access` unless `codex_sandbox: native` (§13.4).
+
+  Everything else is unchanged: `ProjectInfo.url` stays `http://127.0.0.1:<port>/`, and `HALUGRAPH_URL`,
+  `instance.json`, the python client and the MCP relay use it inside the container; the agent socket, the
+  terminal token and MCP work as locally. If a project is already running because someone started it from a
+  terminal (exit code 3, §5.2), the supervisor answers 409 "already running from a terminal (pid N) — stop it
+  with `halugraph stop ~/projects/<slug>`".
+* **A job container** (§13.8) is created by `wsd` for one push, pull or import and removed afterwards.
+* **Backends.** `docker` (production) and `process` (development and tests: the supervisor is a plain child
+  process of the gateway, `plain-dir` volumes, jobs run as child processes; no isolation). `process` refuses
+  to start unless `insecure_dev: true`, the gateway listens on loopback only, and `github.api_url` is not
+  `https://api.github.com` (only the fake GitHub, §13.11). With `process` there is no `wsd`: the gateway
+  uses an in-process stand-in with the same verbs (`src/cloud/wsd/local.ts`).
+
+### 13.2 URLs and routing
 
 | URL | what |
 |---|---|
-| `https://halugraph.com/` | landing page; "Sign in with GitHub" |
-| `/auth/github/login`, `/auth/github/callback`, `/auth/logout` | OAuth flow (state + PKCE), logout |
-| `/<login>/` | the user's dashboard: projects (create, open, rename, delete), usage against the quota, push targets |
-| `/<login>/<project>/` | the web UI of one project (the §7 UI under a base path); its API at `/<login>/<project>/api/…`, its WebSockets at `/<login>/<project>/ws` and `/<login>/<project>/ws/terminal/<id>` |
-| `https://<preview-id>.halugraph.com/<project>/<build>/` | previews, on a per-user origin (below) |
-| `/admin/` | admins only: users, usage, running workspaces, the ACL as loaded, the audit log |
+| `https://halugraph.com/` | landing page ("Sign in with GitHub"); signed in → 302 `/<login>/` |
+| `GET /_/auth/login?return=<path>` | starts the GitHub login (§13.3) |
+| `GET /_/auth/callback` | the GitHub callback |
+| `POST /_/api/logout` | JSON; ends the session (there is no GET logout) |
+| `/_/api/…` | the gateway's JSON API (`src/shared/cloudApi.ts`); identity from the session only |
+| `/_/ui/<version>/…` | the project UI's static files, served by the gateway from its own install; immutable |
+| `/_/dash/…` | the dashboard's static files (`dist/dashboard`); immutable |
+| `/_/admin/` | admins only (else 404) |
+| `GET /_/health` | `{ok, version}`, no login, `no-store` |
+| `/<login>/` | the dashboard: projects, usage, push targets, sessions, preview links |
+| `/<login>/<slug>/` | the project's web UI (§13.6); its API at `/<login>/<slug>/api/…`, its WebSockets at `/<login>/<slug>/ws` and `/<login>/<slug>/ws/terminal/<id>` |
+| `https://<preview-id>.<preview_domain>/preview/<build>/` | the previews of **one project** (§13.7) |
 
-* `<login>` is the GitHub login, lower-cased. `<project>` is a project slug (a §3.2 name segment, unique per
-  user, case-insensitive). Only the owner (and admins) can open `/<login>/…`; everyone else gets 404 (not
-  403, so project names do not leak).
-* The UI must work under a base path: every API, WebSocket and asset URL it builds is relative to the page.
-  The gateway serves the project server's `index.html` with `<base href="/<login>/<project>/">`.
+* **Reserved prefix.** Every gateway-owned path starts with `/_/`. A GitHub login is never `_`, so no user
+  can shadow these paths.
+* **`<login>`** is the user's current GitHub login in lower case (`isValidLogin`: letters, digits, single
+  hyphens, an optional `_<suffix>` for managed accounts, ≤ 39 + suffix). `/<Login>/…` → 301 to lower case.
+* **`<slug>`**: `^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`, not a Windows device name (`portableNameProblem`),
+  unique per user. The project folder is `~/projects/<slug>/`.
+* **Trailing slash.** `/<login>/<slug>` → 301 to `/<login>/<slug>/`. A deeper path without a file extension
+  that is not `api/…` or `ws…` → the UI page (the §5.4 single-page rule).
+* **Parsing.** The gateway parses the path with the WHATWG URL parser (`parseCloudPath`). A first or second
+  segment containing `%2f`, `%5c`, `\`, `%00`, or a dot segment (also `%2e`) → 400.
+* **Access.** Only the owner may open `/<login>/…`; this is decided before any workspace is started or
+  contacted.
+  * Signed in as someone else, admins included: the same 404 page for every path (names do not leak).
+  * Signed out: page requests → 302 `/_/auth/login?return=<path>`; API requests → 401
+    `{error:'signed out', hint}`; WebSocket upgrades → 401.
+* **Hosts.** `halugraph.com` (the host of `public_url`) and `^[a-z2-7]{16}\.<preview_domain>$`; `www.` +
+  the public host → 301 to it; anything else → 421 with `Connection: close`.
 
 ### 13.3 Login, ACL and sessions
 
-* **GitHub OAuth App** (created once by the operator: homepage `https://halugraph.com`, callback
-  `https://halugraph.com/auth/github/callback`; client id and secret in `cloud.yaml` or the environment).
-  Login asks only for `read:user` (plus `read:org` when the ACL names organizations). `state` and PKCE are
-  required.
-* **The ACL** is a YAML file (`acl: /etc/halugraph/acl.yaml` in `cloud.yaml`). It is **re-read on every login
-  attempt**, so editing it takes effect at the next login without a restart. Active sessions are re-checked
-  against it at most every 5 minutes and on every new WebSocket, so removing a user also ends their sessions
-  (their workspace keeps its data). An unreadable or invalid ACL denies every login and is logged; it never
-  falls back to "allow".
+* **One GitHub App** (created by the operator; it does login and push):
+  * callback URL `<public_url>/_/auth/callback` (exactly one); "Expire user authorization tokens" on;
+    "Request user authorization during installation" off; webhook inactive; Device Flow off;
+  * permissions: Repository → **Contents: read and write**, Metadata: read. No organization or account
+    permissions. "Any account" may install it.
+* **Login flow.**
+  * `GET /_/auth/login[?return=<path>]` creates a login record: `state` (32 random bytes), a PKCE
+    `code_verifier` (64 random bytes, `S256`), `return` (only a path starting with `/`, not `//` or `/\`, no
+    control characters; else `/`), expiry 10 minutes. It sets `__Host-halugraph-login=<record id>; Secure;
+    HttpOnly; SameSite=Lax; Path=/; Max-Age=600` and redirects to
+    `<github.web_url>/login/oauth/authorize?client_id=…&redirect_uri=…&state=…&code_challenge=…&code_challenge_method=S256&allow_signup=false`.
+    `redirect_uri` is a constant derived from `public_url`, never from a request header.
+  * The callback requires the login cookie, an unexpired unused record, a constant-time `state` match and no
+    `error` parameter. It deletes the record (single use), exchanges `code` with the `code_verifier`, and
+    reads `GET /user` (numeric `id`, `login`, `name`, `avatar_url`).
+  * The resulting user access token (8 h) is kept **in memory only**, attached to the new session, and used
+    for push targets (§13.8). It is never written to disk; the refresh token is discarded. After a gateway
+    restart, or after 8 h, an action that needs it sends the user through a one-click re-authorization (no
+    consent screen for an app the user already authorized).
+* **Identity is the numeric GitHub id.** `data_dir/users/<id>/profile.json` binds id ↔ login at the first
+  login and holds the user's sequence number `n` (assigned once, never reused; it names the uid, the image
+  and the network). A login whose profile is bound to another id is refused (`cloud-login-rebound`, audit)
+  until `halugraph-cloud users rebind <login>`. A GitHub rename (same id, new login) updates the profile and
+  the user's URL; an ACL entry that names only the old login no longer matches (denied until the ACL is
+  updated).
+* **The ACL** (`acl:` in `cloud.yaml`, default `/etc/halugraph/acl.yaml`) is **re-read on every login
+  attempt**, and also whenever its `(dev, ino, size, mtime)` changes (checked every 10 s).
+  * It is valid only when it is a regular file of at most 1 MiB, owned by root and not writable by group or
+    others; it parses as YAML under a strict schema (unknown keys, duplicate keys, the same user twice by
+    case-insensitive login or by id → invalid); every `role` is `admin` or `user`; every admin has an `id`;
+    every limit is within `limits_max` of `cloud.yaml` (out of range → invalid, never clamped).
+  * An invalid ACL denies every login (`cloud-acl-invalid`, logged with the parse error and the file's
+    SHA-256); it never falls back to "allow". Existing sessions keep the last valid ACL until a valid one
+    loads, and the admin page shows the error. `halugraph-cloud users revoke <login>` works even then.
+  * `halugraph-cloud acl check [file]` validates and prints the parsed list or the error with line:column.
 
   ```yaml
-  # /etc/halugraph/acl.yaml — who may log in
-  default_quota_gb: 50
+  # /etc/halugraph/acl.yaml — root:halugraph 0640
+  version: 1
   users:
     - github: skmp
+      id: 1234567          # numeric GitHub id; required for admins, recommended for everyone
       role: admin          # admin | user (default user)
     - github: some-artist
-      quota_gb: 100        # per-user override of default_quota_gb
-  orgs:                    # optional: every member of these GitHub organizations
-    - github: some-studio
-      role: user
+      quota_gb: 100        # overrides of cloud.yaml `limits`, within `limits_max`
+      memory_gb: 8
   ```
 
-* **Sessions**: a random id in a cookie (`__Host-halugraph`, `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`,
-  host-only, so it never reaches the preview subdomains). Sessions are stored server side (a file store under
-  the gateway's data directory), expire after 14 days without use, and can be listed and ended from the
-  dashboard and by admins. Login attempts are rate-limited per IP and per GitHub login, and logins, logouts,
-  refusals and admin actions go to an audit log.
-* Every mutating request keeps the §5.3 rules (JSON only, Origin must be `https://halugraph.com`, Fetch
-  Metadata `same-origin`). Preview subdomains are same-site with `halugraph.com`, so these checks, not
-  SameSite, are what keep a preview's code from acting on the API.
-* Client IPs come from `CF-Connecting-IP` only when the request arrives from Cloudflare's published address
-  ranges (the gateway trusts the proxy chain Cloudflare → Apache → gateway and nothing else).
+  An entry with `id` matches only that id (a different login for that id is refused,
+  `cloud-acl-id-mismatch`); an entry without `id` matches the login case-insensitively. Overridable limits:
+  `quota_gb`, `cpus`, `memory_gb`, `pids`, `max_projects`, `max_running_projects`.
+* **Revocation.** When a reload (or `users revoke`) removes a user, within **15 s** their sessions are
+  ended, their WebSockets are closed with 4403, their running operations are cancelled, and **their
+  workspace is stopped**, so no background process outlives the revocation. Their data stays.
+* **Sessions.**
+  * Cookie `__Host-halugraph=<id>; Secure; HttpOnly; SameSite=Lax; Path=/`; `id` = 32 random bytes,
+    base64url. Over plain http (development only) the names are `hlg_session` and `hlg_login`, without
+    `Secure`.
+  * Stored as `data_dir/gateway/sessions/<sha256(id)>.json` (the raw id is never stored): user id, created,
+    last used (written at most every 5 min), IP, user agent (≤ 256 characters).
+  * A **new** id at every login. Idle expiry 72 h, absolute 14 days, at most 20 sessions per user (the oldest
+    ends).
+  * Every request re-checks the session; every proxied WebSocket re-checks it every 60 s and is closed with
+    4401 when the session ended.
+* **Logout** is `POST /_/api/logout` (JSON, the checks below). It ends the session, closes its WebSockets and
+  answers with `Clear-Site-Data: "cache", "storage"`, so the next person at a shared browser sees no drafts
+  or layout. "Sign out everywhere" (`POST /_/api/sessions/end-all`) ends every session of the user. The
+  dashboard lists sessions with IP, `CF-IPCountry` and user agent.
+* **Request checks** on the public host, before routing:
+  * Mutating methods need `Origin` equal to the public origin; a missing Origin is refused (there are no
+    non-browser clients on the public side).
+  * Mutating methods need `Content-Type: application/json`; the only exception is the raw asset upload
+    `PUT …/api/assets` (§5.3's rule).
+  * `Sec-Fetch-Site`, when present, must be `same-origin`, except a top-level navigation
+    (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`) to a page (`/`, `/<login>/`,
+    `/<login>/<slug>/`), never to `/_/api/…` or `…/api/…`.
+  * WebSocket upgrades need the exact Origin and a valid session.
+  * `OPTIONS` → 405; no CORS headers, ever. A request with `Service-Worker: script` → 403.
+  * The gateway reads only its own cookies (`__Host-` names over https), which a preview subdomain cannot
+    set, and accepts request headers up to 64 KiB, so cookies tossed by a same-site preview cannot lock a user
+    out.
+* **Rate limits** (429 with `Retry-After`): login starts and callbacks 20 per 10 min per IP and 200 per
+  10 min overall; refused logins 5 per 10 min per GitHub id; API 50 requests/s per session (burst 200); at
+  most 32 WebSockets per session; unauthenticated 404s 120 per minute per IP. The client IP is
+  `X-Halugraph-Client-IP` (set by Apache from `CF-Connecting-IP`, §13.9), used only for rate limits and the
+  audit log, never for identity; a missing or unparsable value counts as the bucket `unknown`.
+* **Admins** (`role: admin`, pinned by id) see `/_/admin/`: users, usage, running workspaces, host memory and
+  disk, the ACL as loaded with its status, the audit log tail. They can end a user's sessions and stop a
+  workspace. They can **not** open anyone's dashboard, project UI, terminals or files. Destructive actions
+  (retire, grow, shrink, rebind) are CLI-only on the host.
 
-### 13.4 Isolation and limits
+### 13.4 Workspaces: isolation and limits
 
-* **One Docker container per user**, from the image `halugraph-workspace` (Ubuntu 24.04 + Node 22, git,
-  python3, build tools, and the `claude` and `codex` CLIs). It runs as uid 1000 `artist`, never `--privileged`,
-  with `--cap-drop ALL`, `no-new-privileges` and a read-only root filesystem except `/home/artist` and
-  `/tmp`. Its network can reach the internet (agents, npm) but not the host's private services. Default
-  limits (overridable per user in the ACL): 4 CPUs, 8 GB memory, 2048 processes.
-* **Disk: 50 GB per user**, enforced by the filesystem rather than by counting: each user's `/home/artist`
-  is a sparse 50 GB ext4 image file mounted as a Docker volume (local driver with `o=loop`). A full volume
-  fails writes like a full disk. Inside, `df` shows the user's real space. The gateway also measures usage
-  every few minutes for the dashboard, warns at 80 % and 95 %, and refuses new uploads, compiles and projects
-  above 98 %. Raising `quota_gb` grows the image the next time the workspace starts (shrinking is refused
-  while the data does not fit).
-* **Idle**: a workspace with no open UI, no running terminal and no connected agent for 30 minutes is stopped.
-  The next request starts it again (the UI shows "Starting your workspace…"). A user can have at most 20
-  projects and at most 4 running project servers at a time (ACL-overridable).
-* Terminals (§11) run inside the user's container and stay behind the gateway's login. The local terminal
-  token (§11) is not needed there: the session cookie plus the §5.3 checks guard every terminal route, and the
-  gateway forwards only the owner's requests.
+* **Docker prerequisites** (checked by `doctor`): Engine ≥ 25 (API ≥ 1.44); runc with the November 2025
+  fixes (≥ 1.2.8, 1.3.3 or 1.4); cgroup v2 with the memory, pids, cpu and io controllers working (`docker
+  info` MemoryLimit, SwapLimit, PidsLimit and CPUCfsQuota all true — otherwise limits are silently ignored,
+  so this is a failure); AppArmor loaded. `userns-remap` is not required: it is daemon-wide and moves Docker's
+  storage, which would break other containers on the host. `live-restore: true` is recommended (a dockerd
+  upgrade then does not kill every workspace).
+* **One container per user**, created by `wsd` through the Engine API. The equivalent `docker run`:
 
-### 13.5 Previews
+  ```
+  docker run --name hlg-ws-<n> --runtime runc            # or runsc (gVisor) with docker.runtime: runsc
+    --label org.halugraph.workspace=<github-id> --label org.halugraph.version=<version>
+    --user <uid>:<uid>                                  # uid = uid_base (2000000) + n
+    --cgroup-parent halugraph-ws.slice
+    --network hlg-net-<n> --dns 1.1.1.1 --dns 9.9.9.9 --hostname workspace
+    --read-only
+    --tmpfs /tmp:rw,nosuid,nodev,size=<tmp_gb>g,mode=1777
+    --tmpfs /run:rw,nosuid,nodev,noexec,size=16m,mode=0755
+    --mount type=bind,src=/srv/halugraph/mnt/<n>,dst=/home/artist
+    --mount type=bind,src=/run/halugraph-wsd/ws/<n>,dst=/run/halugraph,readonly   # workspace.key, passwd, group
+    --cap-drop ALL --security-opt no-new-privileges=true --security-opt apparmor=docker-default
+    --pids-limit <pids> --memory <memory_gb>g --memory-swap <memory_gb>g --cpus <cpus>
+    --shm-size 256m --ulimit nofile=65536:65536 --ulimit core=0 --oom-score-adj 500
+    --init --restart no --stop-timeout 10
+    --log-driver local --log-opt max-size=5m --log-opt max-file=2
+    --env HOME=/home/artist --env NVIDIA_VISIBLE_DEVICES=void
+    halugraph-workspace:<version> halugraph-cloud workspace --listen 0.0.0.0:7070
+  ```
 
-* Previews run arbitrary generated code, so they never share an origin with `halugraph.com`. They also must
-  not share one between users. Each user gets a **preview origin of their own**:
-  `https://<preview-id>.halugraph.com/<project>/<build>/` (with `latest` as the build). `<preview-id>` is a
-  random 16-character id per user, kept in their profile.
-* Preview URLs are capability URLs: whoever has the link can open the build (handy for testing on a phone).
-  The dashboard can rotate the preview id, which breaks the old links. The preview hosts serve only build
-  files. There is no API, no cookie and no login there.
-* Needs a proxied wildcard DNS record `*.halugraph.com` in Cloudflare (Universal SSL covers one level of
-  wildcard) and an origin certificate on ornio that covers `halugraph.com` and `*.halugraph.com` (a Cloudflare
-  Origin CA certificate).
+  * **Never used:** `--privileged`, `--device`, `--cap-add`, `--network host`, `--pid host`, `--ipc host`,
+    `seccomp=unconfined`, `systempaths=unconfined`, the Docker socket or any other host socket, and **no
+    mount destination inside `/home/artist`** (mount targets in a user-writable tree are the runc
+    symlink-exchange class: CVE-2021-30465, CVE-2025-31133/52565/52881). Docker's default seccomp profile
+    applies.
+  * **The runtime is always named**: Jetson setups often make `nvidia` the default runtime, which exposes
+    `/dev/nvhost-*` and host libraries.
+  * **Own host uid per user**: `uid_base + n`. A shared uid would be uid 1000 — on ornio the operator, who has
+    passwordless sudo — and users would share the per-uid kernel limits (inotify instances, processes). `doctor`
+    checks that the range overlaps neither `/etc/passwd` nor `/etc/subuid`. `/etc/passwd` and `/etc/group` in
+    the image are symlinks to `/run/halugraph/`, where `wsd` writes `root`, `nobody` and
+    `artist:x:<uid>:<uid>:<login>:/home/artist:/bin/bash`.
+  * **The image** `halugraph-workspace:<version>` (`deploy/workspace/Dockerfile`, versions pinned in
+    `deploy/workspace/versions.env`): Ubuntu 24.04 by digest, Node 22 from nodejs.org (checksum-verified),
+    git, python3 + venv, build-essential, ripgrep, `claude` and `codex` at pinned versions, halugraph's
+    `bin/` + `dist/` at `/opt/halugraph`; `ENV DISABLE_AUTOUPDATER=1 NPM_CONFIG_PREFIX=/home/artist/.local
+    PATH=/home/artist/.local/bin:…`, so `npm i -g` works into the user's home and a CLI the user installs wins.
+    Built natively on the host (arm64 on ornio), never pulled from a registry.
+  * The first start seeds an empty home: `/etc/skel` and `~/.gitconfig` with `user.name` (GitHub name or
+    login) and `user.email` (`<id>+<login>@users.noreply.github.com`).
+* **Network.** Each workspace gets its own bridge network, created at start and removed at stop:
+  `hlg-net-<n>`, bridge name `hlg<n>`, a /28 from `docker.subnet_pool` (default `10.213.0.0/16`),
+  `enable_icc=false`, IPv4 only. `wsd` installs and checks these rules (idempotent) at its start, before
+  every workspace start and every 60 s:
 
-### 13.6 Push
+  ```
+  iptables -N HLG-IN;  iptables -I INPUT 1 -i hlg+ -j HLG-IN
+  iptables -A HLG-IN -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  iptables -A HLG-IN -j DROP                                  # nothing on the host itself
+  iptables -N HLG-FWD; iptables -I DOCKER-USER 1 -i hlg+ -j HLG-FWD
+  iptables -A HLG-FWD -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+  iptables -A HLG-FWD -o hlg+ -j DROP                         # workspace to workspace
+  iptables -A HLG-FWD -d 0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,224.0.0.0/3 -j DROP
+  iptables -A HLG-FWD -d <each address of the host, plus firewall.extra_blocked> -j DROP   # no hairpin into other vhosts
+  iptables -A HLG-FWD -p tcp -m multiport --dports 25,465,587 -j DROP
+  iptables -A HLG-FWD -m conntrack --ctstate NEW -m hashlimit --hashlimit-above 50/sec --hashlimit-burst 200 --hashlimit-mode srcip --hashlimit-name hlg-new -j DROP
+  iptables -A HLG-FWD -j RETURN
+  ip6tables -I INPUT 1 -i hlg+ -j DROP; ip6tables -I FORWARD 1 -i hlg+ -j DROP
+  ```
 
-* Every project gets a **Push** button (toolbar + File menu + palette). In **local mode** it runs `git push`
-  of the current branch to its upstream with the user's own git credentials; without an upstream it asks for
-  a remote URL first (and offers to create a GitHub repository only in cloud mode). Progress and the result
-  (or the git error, with a hint) appear as a toast; the History panel shows what was pushed.
-* In **cloud mode** the push target is a GitHub repository. By default it is `github.com/<login>/<project>`,
-  created as **private** on the first push if it does not exist; the user can pick another repository.
-  Pushing needs repository access, which login does not ask for: the first push sends the user through
-  GitHub's consent screen once more, asking for the `repo` scope. The token is stored encrypted in the
-  gateway's data directory (key from `cloud.yaml`), never inside the workspace or the project.
-* The push runs inside the user's workspace. Git gets the token through a one-shot credential helper that
-  asks the gateway over the project server's socket and is valid for that push only; nothing is written to
-  `.git/config`, and the token never appears in a process list or a log.
-* Push never force-pushes. A rejected push (the remote has newer commits) says so and offers "Pull and merge"
-  (a fast-forward or a merge commit; a conflict stops with a clear message and leaves the working tree
-  untouched).
+  A rule that cannot be installed or has gone missing → `wsd` stops every workspace and refuses starts
+  (`cloud-firewall-missing`). Workspaces reach the internet (GitHub, npm, PyPI, model providers) but not the
+  host, the LAN, link-local or CGNAT addresses, other Docker networks or each other. The explicit `--dns`
+  servers keep DNS working although private resolvers are blocked. The gateway reaches a workspace from the
+  host; replies come back as ESTABLISHED.
+* **Resources.** All workspaces and jobs live under `halugraph-ws.slice` (`MemoryMax=22G`, `MemoryHigh=20G`,
+  `CPUQuota=1000%`, `TasksMax=16384`, `IOWeight=50` on ornio), so the host's other services keep about 7 GB
+  and 2 cores whatever the workspaces do. Per workspace (cloud.yaml `limits`; ACL overrides within
+  `limits_max`): 4 CPUs, 6 GiB memory (tmpfs and `/dev/shm` included; no swap), 2048 processes, 2 GiB `/tmp`,
+  20 projects, 4 running project servers. `oom-score-adj 500` makes a workspace the kernel's first choice in
+  a host-wide OOM.
+* **Admission** (gateway). A workspace start is refused with the "halugraph is busy" page (it retries every
+  15 s) when `capacity.max_running_workspaces` (6) are running, when the running workspaces' memory limits
+  plus the new one exceed `capacity.max_committed_memory_gb` (36), when the host's `MemAvailable` is below
+  `capacity.min_mem_available_gb` (3), or when the host's free disk is below `store.host_min_free_gb`. At most
+  2 starts run at a time, at most one per user per 10 s.
+* **Running projects.** Opening a project beyond `max_running_projects` stops the least recently used
+  running project that had no proxied WebSocket, compile or terminal input/output for 5 minutes; when none
+  qualifies, the page lists the running projects, each with a Stop button (409).
+* **Lifecycle.** A workspace starts on demand: a project page, its API or WebSockets, a dashboard project
+  action, or an operation. Meanwhile pages get the "Starting your workspace…" page (200, `no-store`,
+  `<meta http-equiv="refresh" content="2">`), API calls 503 `{error:'your workspace is starting'}` with
+  `Retry-After: 2`, and upgrades 503. A preview request never starts a workspace (§13.7). After a gateway
+  restart the gateway re-attaches to running workspaces through `wsd status`; workspaces are not the
+  gateway's children, and stopping or restarting the gateway never stops them. Host shutdown stops them
+  before dockerd and before the images are unmounted (`halugraph-workspaces.service`, §13.9).
+* **Idle.**
+  * **User activity** (seen by the gateway, trusted): a proxied request with a method other than GET / HEAD,
+    a client-to-server data frame on a proxied terminal WebSocket, or a load of the project page.
+  * **Workspace activity** (reported by the supervisor from `GET /api/activity` of each project server
+    every 60 s; untrusted): terminal input or output, a queued or running compile, an agent request other
+    than `hello`, `ping`, `wait`, `list_events` and `wait_for_event` (CLI or MCP).
+  * No activity of either kind for `idle.stop_after_min` (30) → the workspace is stopped. An open but silent
+    page is not activity.
+  * No user activity for `idle.unattended_max_h` (8) → stopped, whatever the workspace reports (an agent
+    working alone gets 8 hours).
+  * Stopping ends terminals and agents. Open pages get WebSocket close 4503 and say "Your workspace stopped
+    — reload to start it". Claude Code resumes with `claude --continue` (its history is in `~/.claude`).
+* **Agents.** The CLIs' credentials live on the user's volume (`~/.claude`, `~/.codex`), and the dashboard
+  says that the host's operator can technically read them.
+  * Claude Code: its first start prints a sign-in URL; the artist signs in and pastes the code back into the
+    terminal.
+  * Codex: `codex login --device-auth` (the artist enables device-code login in ChatGPT's settings) or
+    `codex login --with-api-key`. A plain `codex login` cannot work (its callback is `localhost:1455` on the
+    artist's own computer); in hosted mode the launcher's Codex card shows the device-auth command while
+    `~/.codex/auth.json` is missing (`AgentCliInfo.hint`).
+  * The agents' own sandboxes (bwrap, Landlock) may not work inside the container; nothing is ever loosened
+    (no capability, no seccomp or AppArmor change) to make them work. The container is the sandbox: unless
+    the ornio measurement (§13.12) shows Codex's sandbox works there (`codex_sandbox: native`), hosted mode
+    launches `codex --sandbox danger-full-access "Read AGENTS.md and strictly follow it."`.
+  * The operator never provides a shared model API key.
+* **Operator access.** root on the host can read every workspace's data; the landing page says so.
 
-### 13.7 Configuration and deployment (ornio)
+### 13.5 Disk
 
-* `/etc/halugraph/cloud.yaml` (mode 600, owner `halugraph`): the public URL (`https://halugraph.com`), the
-  preview domain (`halugraph.com`), the listen address (`127.0.0.1:8740`), the data directory
-  (`/var/lib/halugraph`), the ACL path, the GitHub client id and secret, the token encryption key, the backend
-  (`docker`), the workspace image, default limits, and idle timeouts. Environment variables override the
-  secrets (`HALUGRAPH_GITHUB_CLIENT_SECRET`, …).
-* `/var/lib/halugraph/`: `users/<login>/` (profile, encrypted tokens, the volume image), `run/<login>/<project>.sock`
-  (the project servers' sockets, mounted into the workspace), `sessions/`, `audit.log`.
-* A systemd unit `halugraph-cloud.service` runs the gateway as the system user `halugraph` (member of the
-  `docker` group, which is root-equivalent; the gateway is the only process with that power and never runs
-  user code). Apache gets a vhost for `halugraph.com` and `*.halugraph.com` that proxies everything,
-  WebSockets included, to the gateway, with the Cloudflare Origin CA certificate.
-* `halugraph cloud doctor` checks a deployment: config, ACL syntax, Docker access, the image, the data
-  directory, the certificate's names, and that the GitHub callback URL matches.
-* Updating: build the workspace image and the gateway from a commit, then restart the service. Workspaces
-  restart lazily on the next request. Data stays on the volumes.
+* **One ext4 image per user**, `/var/lib/halugraph-store/images/<n>.img` (root 0600), `quota_gb` GiB
+  (`GB` in the config files means GiB), mounted by `wsd` at `/srv/halugraph/mnt/<n>` and bind-mounted at
+  `/home/artist`. A full image fails writes with ENOSPC like a full disk; inodes are per image, so one user
+  cannot exhaust another's or the host's. Inside, `df ~` shows the user's own size. Docker volume drivers
+  are not used (the `local` driver calls mount(2), which cannot attach loop devices).
+* **Create** (first start): `fallocate -l <gb>G` (blocks reserved on the host's disk), then
+  `mkfs.ext4 -q -F -m 0 -i 8192 -L hlg<n> -E nodiscard,root_owner=<uid>:<uid>,lazy_itable_init=0,lazy_journal_init=0`.
+  `nodiscard` is required: mkfs on a file otherwise punches holes and undoes the preallocation. `-i 8192`
+  because every compile copies `node_modules` (§5.6), so the default ratio runs out of inodes first.
+* **Start**: `e2fsck -p` (exit ≥ 4 → not mounted; the user sees "Your workspace needs a check by the
+  administrator"; audit `cloud-volume-check-failed`), `losetup --find --show --nooverlap` (`--direct-io=on` when
+  the kernel supports it), `mount -t ext4 -o nodev,nosuid,noatime,errors=remount-ro`. `mnt/` is
+  `0711 root:root`. Mounts are in the host mount namespace, so `wsd`'s unit has no `ProtectSystem`,
+  `PrivateTmp` or `PrivateMounts`. Images are never mounted with `discard` and never trimmed. **Stop**: after
+  the container is gone, `umount` (3 tries 1 s apart) and `losetup -d`.
+* **Allocation.** With `store.preallocate: true` (default) the sum of all users' `quota_gb` stays within
+  `store.budget_gb` (600 on ornio); a first login that would exceed it is refused ("halugraph.com is full —
+  the administrator has been told"; audit `cloud-store-full`; admin banner). `preallocate: false` makes sparse
+  images (`truncate -s`) and allows the sum to reach `budget_gb × store.overcommit`; the gateway then checks
+  the host's free space every 60 s and below `store.host_min_free_gb` (100) starts no workspace and refuses
+  uploads, compiles and new projects for everyone (507). (When the host's disk is full, writes into every
+  mounted sparse image fail at once as I/O errors.)
+* **Usage** comes from `statfs` of the mount (`wsd usage`), never from a tree walk and never from the
+  workspace: every 60 s while running, and for the dashboard. Bytes and inodes; the higher ratio counts:
+  < 80 % `ok`; ≥ 80 % `warn` (dashboard and a UI banner); ≥ 95 % `critical` (a toast at every UI load);
+  ≥ 98 % `full`: the gateway answers 507 `{error:'your workspace is full (N of M GB)', hint:'Delete old
+  compiles (Compiles panel) or projects (dashboard), or empty the trash.'}` to `PUT …/api/assets`,
+  `POST …/api/compile`, project creation and pull / import. Saves are never refused by the gateway; a truly
+  full disk fails them with ENOSPC (507 from the project server, §5.3).
+* **Grow**: a higher `quota_gb` applies at the user's next workspace start: `fallocate` (or `truncate`),
+  `losetup -c`, `resize2fs` online. **Shrink** is CLI-only (`halugraph-cloud volume shrink <login> <gb>`),
+  with the workspace stopped and only when the data fits with 10 % to spare.
+* **`plain-dir` volumes** (process backend): `data_dir/homes/<id>/`. Usage comes from a walk (`st_blocks`,
+  hard links once, at most every 10 min, cached). No hard limit; development only.
+* **Dashboard**: each project's size, split into project files, `agents/compiles` and trash (from the
+  supervisor; display only).
 
-### 13.8 Tests
+### 13.6 The project UI behind the gateway
 
-* Unit tests: ACL parsing and re-reading (invalid file → deny), the OAuth flow against a **fake GitHub**
-  (a local server implementing the authorize, token, user, orgs and repos endpoints), sessions, routing,
-  quota decisions, the Cloudflare IP rule, and the credential helper.
-* Integration tests with the `process` backend: two users side by side, each seeing only their own
-  projects; base-path UI; push to a local bare repository standing in for GitHub.
-* Docker-backend tests run where Docker is available (on ornio, as an opt-in suite): volume quota (writing
-  past 50 GB of a small test image fails), limits, container user, no access to another user's socket or
-  volume, idle stop and restart.
-* e2e: log in through the fake GitHub, create a project, edit, compile with the fake agent, open the preview
-  on its own origin, push.
+* **The gateway serves the UI's files.** At start it copies its own `dist/ui` to `data_dir/ui/<version>/` and
+  keeps the last 5 versions. A workspace gets the build of its own version (container label
+  `org.halugraph.version`), so UI and API always match. The workspace never serves HTML, JS or CSS on the
+  public host.
+* **`GET /<login>/<slug>/`:**
+  1. makes sure the workspace and the project server are running (else the starting / busy page);
+  2. asks the supervisor for the project server's terminal token (`GET /control/projects/<slug>`), accepted
+     only if it matches `^[A-Za-z0-9_-]{43}$`;
+  3. answers with that version's `index.html`, with its relative asset URLs rewritten to
+     `/_/ui/<version>/…`, plus `<meta name="halugraph-terminal-token">` and
+     `<meta name="halugraph-storage-scope" content="<userId>.<projectId>">`, HTML-escaped.
+* **Headers on the UI page and the dashboard:**
+
+  ```
+  Content-Security-Policy: default-src 'none'; script-src <public_url>/_/ui/ 'sha256-<each inline script of index.html>';
+    style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:;
+    connect-src 'self' <wss public origin>; worker-src 'self' blob:; frame-src https://*.<preview_domain>;
+    base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; manifest-src 'none'
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: same-origin
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+  X-Frame-Options: SAMEORIGIN
+  Cache-Control: no-store
+  ```
+
+  `/_/ui/<version>/…` and `/_/dash/…` files: `Cache-Control: public, max-age=31536000, immutable` (the only
+  cacheable responses). The e2e suite runs the UI under this policy and fails on any violation report.
+* **Proxied to the supervisor's `/p/<slug>/…`:** `api/…`, `ws` and `ws/terminal/<id>`, except
+  `api/shutdown` and `mcp` → 404, `api/git/…` → the gateway's own git routes (§13.8), and `preview…` → 302 to
+  the project's preview host (same path and query).
+* **Request policy.** Forwarded request headers (allowlist): `Content-Type`, `Content-Length`, `Accept`,
+  `Accept-Language`, `Range`, `If-None-Match`, `If-Modified-Since`, `Origin`, `Sec-Fetch-*`,
+  `x-halugraph-terminal-token`, and for upgrades `Connection`, `Upgrade`, `Sec-WebSocket-Key / Version /
+  Protocol`. Everything else is dropped, in particular `Cookie`, `Authorization`, `CF-*`, `Forwarded`,
+  `X-Forwarded-*`, `X-Halugraph-Client-IP` and `x-halugraph-client`. A request with `Sec-Fetch-Dest` of
+  `script`, `style`, `worker`, `sharedworker`, `serviceworker`, `audioworklet` or `paintworklet` to a proxied
+  path → 403. Uploads are limited to `max_attachment_mb` (≤ 95: Cloudflare refuses bodies over 100 MB),
+  checked on `Content-Length` before any byte is forwarded; other bodies ≤ 10 MB. Bodies are streamed, never
+  buffered.
+* **Response policy** (proxied answers are untrusted):
+  * Kept (allowlist): `Content-Type`, `Content-Length`, `Content-Encoding`, `Content-Range`, `Accept-Ranges`,
+    `ETag`, `Last-Modified`, `Cache-Control`, `Content-Disposition`, `Vary`, `Allow`, `Retry-After`,
+    `X-Halugraph-*`; for 101 `Upgrade`, `Connection`, `Sec-WebSocket-Accept / Protocol`. Everything else is
+    dropped (`Set-Cookie`, `Location`, `Clear-Site-Data`, `Refresh`, `Link`, `Service-Worker-Allowed`,
+    `Access-Control-*`, the upstream CSP …). Any 3xx → 502.
+  * `GET` / `HEAD …/api/assets/<file>` gets `Content-Security-Policy: sandbox; default-src 'none';
+    frame-ancestors 'self'`, except raster `image/*` (not SVG), `audio/*`, `video/*` and `font/*`, which get
+    `default-src 'none'; img-src 'self'; media-src 'self'; frame-ancestors 'self'`. A scripting type
+    (`*/javascript`, `*/ecmascript`, `text/jscript`, `application/wasm`) becomes `application/octet-stream`.
+  * Every other `api/…` answer must be `application/json`, else 502 `{error:'the workspace sent an invalid
+    answer'}`.
+  * Added to every response: `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin`,
+    `Referrer-Policy: same-origin`, and `Cache-Control: no-store` when the upstream sent none.
+  * Limits per upstream: connect 5 s; response headers within 60 s and ≤ 16 KiB; a request with no answer
+    95 s after its body arrived → 504 JSON (Cloudflare cuts at 100 s, so no browser-facing request may block
+    longer; the UI never long-polls, and `?wait=` and `/api/agent/wait` are for agents, which never cross the
+    gateway); a WebSocket frame over 64 MiB closes the socket (1009); at most 128 upstream connections per
+    user; idle upstream sockets close after 120 s. A workspace that breaks a limit gets 502 for that request;
+    other users are unaffected.
+* **WebSockets** are upgraded only after the session, ACL and Origin checks; the gateway pipes frames and
+  never re-frames. It sends a ping every 30 s on each side (Cloudflare's idle cut is about 100 s). Close
+  codes: 4401 signed out, 4403 access removed, 4503 workspace stopping.
+* **Long operations** (push, pull, import, workspace start, project creation) answer 202 at once with an
+  operation; the UI polls it (§13.8).
+* **UI changes** (`src/ui`), all inert in local mode:
+  1. **Base path.** `src/ui/api/base.ts`: `appBase(loc = window.location)` = the page's directory path
+     without its trailing slash (`/` and `/index.html` → `''`; `/skmp/my-synth/` → `/skmp/my-synth`). It is
+     the default `baseUrl` of `createApiClient` (and so of `assetFileUrl` and the token refresh), and is used
+     by `defaultWsUrl`, `terminalSocketUrl` and the preview fallbacks in `CompilesPanel.tsx` and
+     `commands/builtin.ts`. No `<base>` element. A test fails on any string literal starting with `/api`,
+     `/ws` or `/preview` in `src/ui` outside `api/client.ts` and `api/base.ts`.
+  2. **Browser storage scopes.** One browser origin now holds many users and projects.
+     `src/ui/state/storageScope.ts`: `scopedKey(key)` reads the `halugraph-storage-scope` meta synchronously
+     (before the layout is restored); without the meta (local mode) every key stays as it is, so there is no
+     migration. Project scope (`<key>@<userId>.<projectId>`): `halugraph.layout.v1`, `halugraph.explorer.v1`,
+     `halugraph.library.recent.v1`, `halugraph.agent.draft`. User scope (`<key>@<userId>`):
+     `halugraph.tutorial.v1`, `halugraph.launcher.v1`. Every other key stays per browser. Project scopes are
+     capped at 30 (least recently used out, index `halugraph.scopes.v1`). A test lists every storage key in
+     `src/ui` and requires a scope decision for each.
+  3. **Hosted wording**, when `ProjectInfo.hosted` is present: the connect card, Welcome and tutorial step 10
+     say "run this in a terminal tab (Ctrl+Shift+`)" with the POSIX line; the network-error hint says "Lost
+     the connection to your workspace — reload the page"; a usage banner at ≥ 80 % (`GET /_/api/me`); a 401
+     from any request or close 4401 → a "You were signed out" dialog linking `hosted.signInUrl`, and
+     reconnect loops stop; 4403 → "Your access was removed"; 4503 → "Your workspace stopped — reload to start
+     it"; a workspace older than the gateway → "halugraph was updated — Restart workspace"
+     (`POST /_/api/workspace/restart`); a "Dashboard" item in the File menu.
+  4. **The preview iframe** in hosted mode gets `sandbox="allow-scripts allow-same-origin allow-forms
+     allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-pointer-lock
+     allow-presentation"` plus the existing `allow` list (§7.5): a generated app cannot navigate the halugraph
+     tab away.
+  5. **Push** (§13.8).
+
+### 13.7 Previews
+
+* Previews run arbitrary generated code. They are served from `preview_domain`, which should be a **separate
+  registrable domain** (for example `halugraph-preview.com`). Then previews are cross-site from the main
+  site: no main-site cookie is sent with their requests, they cannot set cookies for it, and a phishing page
+  built there cannot get `halugraph.com` flagged. A `preview_domain` under the public host's registrable
+  domain needs `preview_same_site: true`; `doctor` warns about it, and the same-site defences of §13.3
+  (`__Host-` cookies, 64 KiB headers, Fetch Metadata, exact Origin) are what stands between a preview and
+  the main site.
+* **One origin per project:** `https://<preview-id>.<preview_domain>/preview/<build>/`. `<preview-id>` is 16
+  characters of lower-case RFC 4648 base32 (`[a-z2-7]`, 80 bits; host names are case-insensitive), random per
+  project, kept in the gateway's project record. Paths are the same as locally (`/preview/<id>/`,
+  `/preview/latest/`, the index at `/`), so the hosted project server publishes
+  `previewBaseUrl = https://<preview-id>.<preview_domain>/preview/`, and `CompileRecord.previewUrl`, the agent
+  instructions and the UI need no change. Sharing one project's link exposes only that project's builds.
+* **Capability URLs.** Whoever has the link can open the builds while the project server runs (handy on a
+  phone). The dashboard rotates a project's preview id: old links 404 at once, and the project server is
+  restarted so later compile events name the new URL.
+* **Routing.** `GET` / `HEAD` only (else 405); proxied to the supervisor's `/pv/<slug>/<path>`. An unknown id
+  → the same 404 page as an unknown build. A stopped workspace or a stopped project server → 503 "this
+  preview is asleep — open the project to wake it" with `Retry-After: 60`: **a preview request never starts
+  anything** (anonymous traffic must not start workspaces), and preview requests are not activity. At most
+  600 preview requests per minute per IP.
+* **Response policy.** Previews keep their own headers except `Set-Cookie` and `Service-Worker-Allowed`
+  (dropped). Added: `Referrer-Policy: no-referrer` (the capability URL must not leak through Referer),
+  `X-Robots-Tag: noindex, nofollow`, `Content-Security-Policy: frame-ancestors <public_url>` (only the UI's
+  Preview panel may frame it), `Cache-Control: no-store`. There is no API, cookie, login or WebSocket on
+  preview hosts.
+* **DNS and TLS.** A proxied wildcard record `*.<preview_domain>` (Universal SSL covers one level) and a
+  Cloudflare Origin CA certificate for `<preview_domain>, *.<preview_domain>` on the host. Later, listing
+  `preview_domain` on the Public Suffix List would make previews of different projects cross-site with each
+  other too.
+
+### 13.8 Push, pull and import
+
+Every project gets a **Push** button, locally and in the cloud.
+
+* **API** (types in `src/shared/api.ts`; the same in both modes):
+
+  | route | does |
+  |---|---|
+  | `GET /api/git/remote` | → `GitRemoteInfo`: branch, head, remote, url (credentials stripped), upstream, ahead / behind (against the remote-tracking ref; no fetch), uncommitted changes, the last push; in the cloud also the GitHub target |
+  | `POST /api/git/remote {url, name?}` | local mode only: adds the remote (default name `origin`) → `GitRemoteInfo` |
+  | `POST /api/git/push {asNewBranch?}` | → 202 `GitOperation` (kind `push`) |
+  | `POST /api/git/pull {}` | → 202 `GitOperation` (kind `pull`) |
+  | `GET /api/git/operations/<id>` | → `GitOperation`: `running`, then `done` with a result or `failed` with `{code, message, hint}`; kept 1 h after it ends |
+
+  Refusals and failures carry a `GitErrorCode`: `no-git`, `no-remote`, `no-target`, `detached-head`,
+  `nothing-to-push`, `busy` (one git operation per project at a time), `rejected`, `auth-required`,
+  `auth-failed`, `dirty` (pull needs a clean working tree), `merge-conflict`, `repo-missing`,
+  `not-a-project`, `full`, `timeout`, `failed`. Synchronous refusals are 409 `ApiError` with `code`.
+* **UI** (`src/ui/git/`): a Push button in the toolbar and the File menu, palette commands `git.push` and
+  `git.pull` (no default keys). Disabled without git or a repository. With unsaved edits it asks "Save and
+  push" or "Push saved commits"; uncommitted files on disk are named ("3 changed files are not committed and
+  are not pushed"). A progress toast, then the result. A rejected push offers **Pull and merge** and **Push
+  as a new branch** (`halugraph/<yyyymmdd-hhmm>`). The status bar shows `↑N` (ahead); the History panel marks
+  the last pushed commit. A nested project (`repoRoot` ≠ the project root, §2.2) warns that the whole
+  enclosing repository is pushed. In the cloud without a target, Push opens the dashboard's target picker.
+* **Never a force push** (no `+` refspec, no `--force`), in either mode.
+
+**Local mode** (`src/server/gitRemote.ts`, the user's own git credentials):
+
+* Remote: the current branch's upstream remote, else `origin`, else `no-remote` (the UI asks for a URL and
+  calls `POST /api/git/remote`). Accepted URLs: `https://`, `http://` (with a warning), `ssh://`, scp style
+  `user@host:path`, `file://` and absolute paths. Refused: `ext::`, `fd::`, any other `<transport>::`, a
+  leading `-`, control characters.
+* Push: `git push --porcelain [-u] <remote> HEAD:refs/heads/<branch>` (`-u` without an upstream), with
+  `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and `GIT_SSH_COMMAND="ssh -o BatchMode=yes"` unless the
+  user set `core.sshCommand`, `GIT_SSH_COMMAND` or `GIT_SSH`. Timeout 10 min; the process tree is killed on
+  timeout and on shutdown. A credential failure → `auth-failed` with a hint (credential manager, SSH key).
+* Pull and merge: under the store's save lock, only with a clean working tree (else `dirty`):
+  `git pull --no-rebase --no-edit <remote> <branch>`. A conflict → `git merge --abort`, then
+  `merge-conflict`; the working tree is left as it was.
+
+**Cloud mode** (the gateway serves `/<login>/<slug>/api/git/*` itself; the token never enters a workspace):
+
+* **Target.** One GitHub repository per project, kept in the gateway's project record
+  (`{installationId, repoId, fullName}`), never in the project or its `.git/config`. Binding one (dashboard,
+  `PUT /_/api/projects/<slug>/target`):
+  1. the user creates the repository on GitHub (the dashboard links
+     `https://github.com/new?name=<slug>&owner=<login>&visibility=private`);
+  2. the user installs the halugraph app on it ("Only select repositories",
+     `https://github.com/apps/<app_slug>/installations/new`);
+  3. the user picks it from `GET /user/installations` and `GET /user/installations/<id>/repositories`, called
+     with their in-memory user token (`GET /_/api/github/repos`); only repositories with
+     `permissions.push: true` are offered.
+
+  halugraph never creates, deletes or administers repositories, and never holds a token for anything but the
+  target.
+* **A push:**
+  1. The gateway needs the session's user token (else `auth-required` with `authorizeUrl`) and the target
+     (else `no-target`).
+  2. It asks the supervisor for the branch (`GET /control/projects/<slug>/git`; untrusted:
+     `isValidBranchName` — `git check-ref-format --branch` rules, ≤ 200 characters, no `:`, `+` or leading
+     `-`) and for a bundle (`POST /control/projects/<slug>/bundle {branch}` → the supervisor runs
+     `git bundle create - refs/heads/<branch>`; streamed, ≤ 2 GiB).
+  3. It sends `wsd` the verb `job {kind:'push', user, installationId, repoId, fullName, branch, userToken}`
+     followed by the bundle bytes.
+  4. `wsd` checks the user token itself (`GET /user` id = the user; the repository is listed for that
+     installation with `permissions.push: true`), so a compromised gateway cannot push for someone without a
+     live session. It mints an installation token (`POST /app/installations/<id>/access_tokens`
+     `{"repository_ids":[<repoId>],"permissions":{"contents":"write"}}`, ≤ 1 h) with a JWT signed by the App
+     key.
+  5. `wsd` runs a **job container**:
+
+     ```
+     docker run --rm -i --name hlg-job-<n>-<k> --runtime runc --user 65534:65534
+       --network hlg-jobs --dns 1.1.1.1 --dns 9.9.9.9 --read-only --tmpfs /work:rw,nosuid,nodev,size=4g
+       --cap-drop ALL --security-opt no-new-privileges=true --security-opt apparmor=docker-default
+       --pids-limit 128 --memory 2g --memory-swap 2g --cpus 1 --cgroup-parent halugraph-ws.slice
+       --log-driver none --stop-timeout 5
+       halugraph-workspace:<version> halugraph-cloud job
+     ```
+
+     (`hlg-jobs` is a bridge named `hlgjobs`, so the same firewall applies.) Its stdin carries one JSON line
+     `{token, gitUrl, repo, branch, kind}` and then the bundle. Nothing is in its environment, its arguments or
+     a file on the host.
+  6. Inside, `halugraph-cloud job` runs: `git init --bare /work/r.git`;
+     `git fetch /work/in.bundle refs/heads/<b>:refs/heads/<b>` with `transfer.fsckObjects=true`;
+     `git push --porcelain <gitUrl>/<repo>.git refs/heads/<b>:refs/heads/<b>`, the token given only to the git
+     child as `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=http.<gitUrl>/.extraheader`,
+     `GIT_CONFIG_VALUE_0=AUTHORIZATION: basic <base64(x-access-token:TOKEN)>`. Git runs with
+     `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `HOME=/nonexistent`, `GIT_TERMINAL_PROMPT=0`,
+     `core.hooksPath=/dev/null`, `protocol.allow=never`, `protocol.https.allow=always`,
+     `credential.helper=` and `http.followRedirects=initial`: no hooks, no user config, no LFS.
+  7. It prints one JSON result line (`{ok, old, new, rejected?, error?}`) and exits; 10 minutes at most.
+  8. `wsd` revokes the token (`DELETE /installation/token`), audits the push and answers the gateway, which
+     then sets `refs/remotes/github/<branch>` in the workspace (`POST /control/projects/<slug>/tracking
+     {branch, sha}`), so `ahead` and History work.
+
+  User-controlled git metadata (config, hooks, alternates, symlinks, `insteadOf`, `http.proxy`) never reaches
+  a process that holds a token or host privileges. At most one job per user and
+  `capacity.max_concurrent_jobs` (2) overall.
+* **Pull and merge.** The same job in `kind:'pull'` fetches `refs/heads/<b>` from GitHub into a fresh bare
+  repository and writes a bundle to stdout (≤ 2 GiB). The gateway streams it to the supervisor
+  (`POST /control/projects/<slug>/pull?branch=<b>`, the bundle as the body), which saves it to `/tmp` and calls the project server's
+  `POST /api/git/pull {bundle, branch}` (hosted mode, loopback only). The project server runs the local-mode
+  merge with the bundle as the source (`git fetch <bundle> refs/heads/<b>:refs/remotes/github/<b>` with
+  `transfer.fsckObjects=true`, then the merge): the same `dirty` and `merge-conflict` rules.
+* **Import.** The dashboard's "New project from GitHub" picks a repository the same way, runs the job in
+  `kind:'import'` (its default branch), and the supervisor clones the bundle into `~/projects/<slug>`
+  (`POST /control/projects/import?slug=<slug>&branch=<b>`, the bundle as the body), removes the clone's `origin` remote and sets
+  `refs/remotes/github/<b>`. A repository without a `.hlg` file at its root is refused (`not-a-project`) and
+  nothing is left behind. The repository becomes the project's target.
+* An installation removed on GitHub, or a lost push permission → `repo-missing` ("reconnect the repository")
+  and the target is unbound.
+* **Process backend.** Jobs run as child processes of the gateway (`halugraph-cloud job`, same stdin
+  protocol, a temporary folder) against the fake GitHub's smart HTTP (`github.git_url`).
+
+### 13.9 Configuration, secrets and deployment (ornio)
+
+**`/etc/halugraph/cloud.yaml`** (`root:halugraph 0640`; no secrets):
+
+```yaml
+public_url: https://halugraph.com
+preview_domain: halugraph-preview.com   # a separate registrable domain (§13.7)
+preview_same_site: false
+listen: systemd                         # the socket from halugraph-gateway.socket; or unix:<path> or 127.0.0.1:<port>
+data_dir: /var/lib/halugraph
+acl: /etc/halugraph/acl.yaml
+github: { app_id: 123456, app_slug: halugraph, client_id: Iv23…, api_url: https://api.github.com,
+          web_url: https://github.com, git_url: https://github.com }
+backend: docker
+docker: { runtime: runc, subnet_pool: 10.213.0.0/16, dns: [1.1.1.1, 9.9.9.9], slice: halugraph-ws.slice,
+          uid_base: 2000000, codex_sandbox: none }      # none → --sandbox danger-full-access (§13.4)
+store: { images: /var/lib/halugraph-store/images, mounts: /srv/halugraph/mnt, preallocate: true,
+         budget_gb: 600, overcommit: 2, host_min_free_gb: 100 }
+firewall: { extra_blocked: [] }         # e.g. the host's public address when it sits behind NAT
+limits:     { quota_gb: 50, cpus: 4, memory_gb: 6, pids: 2048, tmp_gb: 2, max_projects: 20,
+              max_running_projects: 4, max_attachment_mb: 50 }        # max_attachment_mb ≤ 95
+limits_max: { quota_gb: 200, cpus: 8, memory_gb: 12, pids: 8192, max_projects: 100, max_running_projects: 8 }
+capacity:   { max_running_workspaces: 6, max_committed_memory_gb: 36, min_mem_available_gb: 3,
+              max_concurrent_jobs: 2 }
+idle:       { stop_after_min: 30, unattended_max_h: 8 }
+sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
+```
+
+An invalid configuration, `max_attachment_mb` > 95, `backend: process` without `insecure_dev: true`, or a
+missing credential is a startup error (exit 1 with the reason).
+
+**Secrets** are systemd credentials (`LoadCredential=`, read from `$CREDENTIALS_DIRECTORY`), never in
+`cloud.yaml`, never in an environment variable (children and `/proc/<pid>/environ` would see them), never
+logged. Source files in `/etc/halugraph/credentials/` (`root:root 0700`, files `0400`). The gateway gets
+`github-client-secret` and `session-key` (32 bytes; keys the audit chain); `wsd` gets `github-app-key` (the
+App's PEM). Rotation: replace the file, restart the unit (create the new secret on GitHub before revoking the
+old one). The `process` backend reads them from `HALUGRAPH_DEV_*` variables (development only).
+
+**Files on the host:**
+
+| path | owner, mode | what |
+|---|---|---|
+| `/etc/halugraph/cloud.yaml`, `acl.yaml` | root:halugraph 0640 | configuration, the ACL |
+| `/etc/halugraph/credentials/*` | root 0400 | secrets (above) |
+| `/opt/halugraph/releases/<version>-<sha7>/`, `/opt/halugraph/current` | root 0755 | releases (`bin/`, `dist/`, `deploy/`, `package.json`); `current` is a symlink |
+| `/var/lib/halugraph/gateway/` | halugraph 0700 | `sessions/`, `login/`, `audit/`, `operations/` |
+| `/var/lib/halugraph/users/<id>/profile.json` | halugraph 0600 | id ↔ login, `n`, projects (id, slug, preview id, target) |
+| `/var/lib/halugraph/ui/<version>/` | halugraph | the UI builds served by the gateway |
+| `/var/lib/halugraph-store/images/<n>.img`, `retired/` | root 0600 | home images |
+| `/srv/halugraph/mnt/<n>/` | parent root 0711 | the mounted images |
+| `/run/halugraph/gateway.sock` | halugraph:www-data 0660 | Apache → gateway (systemd socket) |
+| `/run/halugraph-wsd/wsd.sock`, `ws/<n>/` | root:halugraph 0660 / root 0755 | gateway → wsd; per-workspace key, passwd, group |
+
+**systemd** (`deploy/ornio/systemd/`):
+
+* `halugraph-gateway.socket` (`ListenStream=/run/halugraph/gateway.sock`, `SocketUser=halugraph`,
+  `SocketGroup=www-data`, `SocketMode=0660`) and `halugraph-gateway.service` (`User=halugraph`,
+  `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `PrivateDevices=yes`,
+  `ReadWritePaths=/var/lib/halugraph`, `CapabilityBoundingSet=`, `RestrictAddressFamilies=AF_UNIX AF_INET
+  AF_INET6`, `SystemCallFilter=@system-service`, `UMask=0077`, `MemoryMax=2G`, `TasksMax=512`,
+  `LoadCredential=…`). Stopping it takes ≤ 3 s and never touches workspaces.
+* `halugraph-wsd.service` (`User=root`, `After=docker.service`, `Requires=docker.service`,
+  `NoNewPrivileges=yes`, `UMask=0077`, `LoadCredential=github-app-key:…`; no mount-namespace options, so its
+  loop mounts are visible to dockerd). Restarting it never stops workspaces.
+* `halugraph-workspaces.service` (oneshot, `RemainAfterExit=yes`, `After=docker.service
+  halugraph-wsd.service`, `ExecStop=halugraph-cloud workspaces stop-all --timeout 30`): at host shutdown the
+  workspaces stop before wsd and dockerd, and their images are unmounted.
+* `halugraph-ws.slice` (the limits of §13.4).
+
+**Apache** (`deploy/ornio/apache/halugraph.conf`; 2.4.58; modules ssl, proxy, proxy_http, headers). The
+preview vhost is the same with `ServerName preview.<preview_domain>`, `ServerAlias *.<preview_domain>` and
+its own certificate.
+
+```apache
+<VirtualHost *:443>
+  ServerName halugraph.com
+  ServerAlias www.halugraph.com
+  Protocols http/1.1
+  SSLEngine on
+  SSLCertificateFile    /etc/halugraph/tls/origin-halugraph.com.pem
+  SSLCertificateKeyFile /etc/halugraph/tls/origin-halugraph.com.key
+  SSLStrictSNIVHostCheck on
+  SSLVerifyClient require                                    # Authenticated Origin Pulls
+  SSLVerifyDepth 1
+  SSLCACertificateFile  /etc/halugraph/tls/aop-ca.pem        # the operator's own origin-pull CA
+  ProxyRequests Off
+  ProxyPreserveHost On
+  ProxyAddHeaders Off
+  RequestHeader unset X-Halugraph-Client-IP early
+  RequestHeader unset X-Forwarded-For early
+  RequestHeader set   X-Halugraph-Client-IP "expr=%{req:CF-Connecting-IP}"
+  LimitRequestBody 104857600
+  LimitRequestFieldSize 16384
+  ProxyPass / "unix:/run/halugraph/gateway.sock|http://halugraph.invalid/" upgrade=websocket timeout=600
+  LogFormat "%{CF-Connecting-IP}i %t %{Host}i \"%m %U\" %>s %O %D" halugraph
+  CustomLog ${APACHE_LOG_DIR}/halugraph-access.log halugraph
+  ErrorLog  ${APACHE_LOG_DIR}/halugraph-error.log
+</VirtualHost>
+```
+
+Only Cloudflare holds the client certificate, so a direct connection to the host for these names fails the
+TLS handshake and `CF-Connecting-IP` can be trusted. `%U` keeps query strings (the callback's `code`) out of
+the log. Other vhosts' code running as `www-data` can reach the gateway socket; that is acceptable because the
+gateway takes identity from the session cookie alone.
+
+**Cloudflare** (both zones): SSL/TLS Full (strict), minimum TLS 1.2, Always Use HTTPS; zone-level
+Authenticated Origin Pulls with an **uploaded** client certificate (the operator's CA — never Cloudflare's
+shared one, which any Cloudflare customer can present); WebSockets on; Rocket Loader, Email Obfuscation,
+Server-Side Excludes, Early Hints, Speed Brain, Always Online and Bot Fight Mode off (they rewrite HTML or
+break the CSP); a Cache Rule "bypass cache" for everything except `halugraph.com/_/ui/*` and `/_/dash/*`; the
+free plan's 100 MB request limit (hence `max_attachment_mb` ≤ 95) and 100 s response limit (hence §13.6's
+95 s).
+
+**`halugraph-cloud doctor [--json] [--slow]`** (exit 0 all pass, 2 warnings only, 1 any failure; every
+finding names its fix): configuration, ACL and credentials (present, owners and modes); the GitHub App (a JWT
+call to `GET /app`; the callback URL; the client id and secret pair); Docker (versions, runc, cgroup
+controllers, AppArmor, the runtime, `live-restore`); the uid range; the slice; the firewall chains; the store
+(allocated vs budget, the host's free space); memory (MemTotal, MemAvailable, committed limits); TLS (the
+certificates' names and expiry, a handshake without a client certificate fails); end to end through
+Cloudflare (`/_/health` answers with this version and a `cf-ray` header; a random preview host reaches the
+gateway's 404 page; a cache probe is never `HIT`; with `--slow`, a WebSocket survives 150 s idle). It then
+starts a **probe workspace** that must fail to reach the host's addresses on 22 / 80 / 443, the LAN gateway,
+another probe workspace and port 25 on the internet, must reach `https://api.github.com` and resolve DNS, and
+must show no `/dev/nv*`, `CapEff: 0`, `NoNewPrivs: 1`, `Seccomp: 2`, its own uid, a read-only `/usr`, and a
+failing `mount` and `unshare -U`.
+
+**Releases.** `npm run build`, copy `bin dist deploy package.json` to the host, then
+`sudo deploy/ornio/release.sh <dir>`: copies to `/opt/halugraph/releases/<version>-<sha7>/`, builds
+`halugraph-workspace:<version>` natively (cold ≈ 5–10 min, a release-only rebuild < 1 min: the halugraph
+layer is last), runs a smoke container, switches `current`, restarts the gateway and wsd. Running workspaces
+keep their image and get the new one at their next start (the UI offers "Restart workspace");
+`halugraph-cloud workspaces stop --outdated --grace 10m` restarts them after a banner. Rollback: point
+`current` at the previous release and restart. `profile.json` has a `schema` number that only migrates
+forward; a gateway that finds a newer schema refuses to start.
+
+**Backups** are not in M7. The dashboard says "halugraph.com keeps no backups — Push is your backup".
+
+**The operator runbook** is `deploy/ornio/README.md`: a read-only preflight, then every root-level step
+(packages, the `halugraph` system user, directories, credentials, units, Apache, `live-restore`), each
+listed as exact commands. **Nothing is run on the host without its owner's approval of those exact
+commands.** The owner also creates the GitHub App, the DNS records, the Origin CA certificates and the
+Authenticated Origin Pulls certificate. A test checks that the blocks quoted in this section equal the files
+in `deploy/ornio/`.
+
+### 13.10 Audit log
+
+* `data_dir/gateway/audit/audit-YYYY-MM.jsonl` (`0600`, also sent to journald). One JSON object per line:
+  `{ts, event, actor: {id, login} | null, ip, requestId, target, result, reason?, prev}`; `prev` is the
+  HMAC-SHA-256 (`session-key`) of the previous line, a tamper-evident chain checked by
+  `halugraph-cloud audit verify`.
+* Events: login started / succeeded / refused (with the code); logout; session ended (expired, revoked,
+  end-all, admin); ACL loaded (SHA-256, entry count) or invalid; revocations; workspace started (duration) /
+  stopped (reason: idle, unattended, admin, acl, shutdown, outdated) / refused (capacity, firewall, store);
+  volume created / grown / check failed; usage thresholds; project created / renamed / trashed; preview id
+  rotated; terminal opened / closed (ids only); push target bound / unbound; push / pull / import (repo,
+  branch, old → new, result); admin actions; Origin and Fetch Metadata refusals (at most 1 per minute per
+  session).
+* Never logged: tokens, cookies, `code`, `state`, the workspace key, terminal input or output, request
+  bodies.
+* Kept 12 months. A failure to write the audit log refuses the action it would have recorded (logins
+  included).
+
+### 13.11 Tests
+
+**On the development machine** (no Docker, no root, no real GitHub):
+
+* **Pure code** (`src/shared/cloudNames.ts`, `src/shared/cloudApi.ts`, `src/cloud/**`): slug, login,
+  branch and preview-id rules; `parseCloudPath` (`%2e%2e`, `%2f`, `%5c`, double slashes, reserved `/_/`);
+  ACL schema and decisions (invalid → deny; id pin; rename; limits out of range); cookie names and attributes
+  for https and http; quota levels; idle and admission decisions with an injected clock; the least recently
+  used project choice; the request and response policies; the CSP builder; `wsd`'s Docker Engine requests
+  (asserted against a **fake Docker Engine**, `src/cloud/testing/fakeDocker.ts`, an HTTP server on a unix
+  socket recording every request); `wsd`'s volume and firewall command plans (exact argv lists, executed
+  against a recording runner).
+* **Fake GitHub** (`src/cloud/testing/fakeGithub.ts`, local HTTP): authorize (a consent page with one button
+  per configured fake user, or `?login=` for unit tests), `access_token` (checks client id and secret,
+  `redirect_uri` and PKCE S256), `/user`, `/user/installations`, `/user/installations/<id>/repositories`,
+  `/app` (JWT check), `/app/installations/<id>/access_tokens`, `DELETE /installation/token`, and smart HTTP
+  `/<owner>/<repo>.git/*` through `git http-backend`, behind Basic auth `x-access-token:<installation token>`
+  limited to the token's repository.
+* **Gateway in process** with the `process` backend, `plain-dir` volumes and the fake GitHub: login; refused
+  login; an ACL edit takes effect without a restart; an invalid ACL denies everything; revocation stops the
+  workspace within 15 s; two users isolated (404 on each other's pages, API and WebSockets, without
+  contacting a workspace); the workspace key (403 without it); the terminal token through the gateway;
+  streaming a 50 MB upload with bounded memory; a 2 MiB terminal paste arrives byte-exact; an aborted client
+  aborts upstream; a hostile upstream (Set-Cookie, Location, a script type, a huge header, a slow answer)
+  is contained; quota 507; idle stop and restart; preview routing, and from a preview page a `fetch` to the
+  API is refused and a WebSocket is refused; push, pull and import against the fake GitHub, with a
+  mutation check: a source repository whose `.git/config` sets `credential.helper=!tee /tmp/x`,
+  `http.proxy`, `url.*.insteadOf` and a pre-push hook never receives the token; a bundle with a corrupt
+  object is refused; branch names `x:main`, `+main`, `-f` are refused; `process` refuses
+  `https://api.github.com`; nothing is left running afterwards (`ps`).
+* **Local push** (`src/server/gitRemote.test.ts`, `gitRoutes.test.ts`) against bare repositories in temp
+  folders: no remote; each accepted and refused URL; rejected push → pull and merge; conflict → abort with the
+  tree unchanged; dirty tree; nested project; timeout kills the tree. Also on real Windows through
+  `scripts/win-test.mjs` (paths with spaces and Unicode, `GCM_INTERACTIVE=never`).
+* **UI** (jsdom): `appBase`; client, WebSocket and terminal URLs under `/u/p/`; storage scopes (every key has
+  a decision; the 30-project cap); hosted wording; 401 / 4401 / 4403 / 4503 handling; the push flows and
+  operation polling.
+* **Platform split.** Gateway, wsd and supervisor tests skip on Windows with "cloud mode is Linux-only (spec
+  §13)" in the title; the counterpart, `cloudPlatformProblem('win32')`, runs everywhere.
+
+**e2e** (`e2e/cloud/*.spec.ts`, fixture `e2e/cloud.ts`): `startCloud({ users })` starts the fake GitHub and a
+gateway (`process` backend) on `http://hlg.localhost:<port>`, previews on
+`http://<id>.hlgpv.localhost:<port>` (a different site, like production; Chromium resolves `*.localhost` to
+loopback). Specs: `cloud-login`, `cloud-isolation` (two browser contexts), `cloud-project` (create; the UI
+under its base path and the hosted CSP with no violation; edit and save; layouts kept apart per project;
+attachments; a terminal; the launcher with the fake Claude; a compile over MCP with the fake agent; the
+preview on its own origin, which cannot navigate the top window), `cloud-push` (bind a target → push → up to
+date → remote moved ahead → pull and merge, and push as a new branch; import), `cloud-session` (an admin ends a
+session → signed-out dialog; ACL removal → 4403; logout clears storage), `cloud-idle` (a short idle setting →
+stopped → "Starting…" → back), and `local-push` (local mode).
+
+**`halugraph-cloud dev`** starts the fake GitHub and a `process` gateway on `hlg.localhost` with two fake
+users, for trying cloud mode on a development machine (the wip build's instructions use it).
+
+**On ornio only** (opt-in; run by the operator with the owner's approval, as a member of the docker group, or
+as root for the loop suite). Every container, network, image and uid a test creates is labelled
+`org.halugraph.test=<run id>` and uses uids from `uid_base + 900000`; `afterAll` removes them, and a global
+teardown removes leftovers older than 1 h. `HALUGRAPH_TEST_DOCKER=1`: the probe-workspace checks of `doctor`;
+a fork bomb stays within the pids limit; a memory hog is OOM-killed inside its container only; a log flood
+stays within 10 MB; `/tmp` fills at `tmp_gb`; no route to another workspace; the push token absent from the
+workspace (environment, `/proc`, files) and from `docker inspect` of the job container; idle stop and restart;
+a gateway and a wsd restart keep workspaces and terminals; revocation stops the container.
+`HALUGRAPH_TEST_LOOP=1`: a 64 MiB image fills with ENOSPC while the host's free space is unchanged; inode
+exhaustion is contained; grow; a power-loss style unclean unmount is repaired by `e2fsck -p`.
+`HALUGRAPH_TEST_NET=1`: GitHub and npm are reachable from a workspace. On a machine without Docker access
+these suites skip with the named reason ("not in the docker group").
+**Manual checklist** (`deploy/ornio/README.md`): the real GitHub App, a push to a real private repository,
+Claude Code and Codex login inside a workspace, the Cloudflare settings.
+
+### 13.12 Facts to measure on ornio
+
+Filled in during the first deployment; `doctor --json` prints most of them.
+
+| fact | why | measured |
+|---|---|---|
+| `docker info`: CgroupVersion, MemoryLimit, SwapLimit, PidsLimit, CPUCfsQuota, DefaultRuntime, AppArmor | limits are silently ignored without the controllers; the Jetson default runtime | — |
+| Docker, runc and Apache versions; whether `ProxyPass unix:` with `upgrade=websocket` works | §13.4 prerequisites, §13.9 | — |
+| other containers on the host; `/etc/subuid`; the operator's uid | uid range, `live-restore` impact | — |
+| whether the host is behind NAT (its public address) | the hairpin drop rule | — |
+| image size; cold build; release-only rebuild | §13.9 | — |
+| workspace cold start (image + container + project server) p50 / p95; warm start; stop | the "Starting…" page | — |
+| idle workspace memory; peak memory of a compile | capacity defaults | — |
+| `e2fsck -p` and `-f` times on a 50 GiB image | start time, repairs | — |
+| `losetup --direct-io=on` effective on the tegra kernel | page-cache duplication | — |
+| Codex's `workspace-write` sandbox inside the container | `codex_sandbox` | — |
+| the idle WebSocket cut through Cloudflare + Apache, and that 30 s pings keep it open | §13.6 | — |
 
 ## Appendix A — Diagnostic codes
 
@@ -4133,3 +4885,21 @@ Ids: `agent:<12 hex>`. The agent chooses the code (kebab-case, e.g. `bad-cutoff`
 be resolved. See `process/review.md` in the project template for how the agent reports review findings.
 *(M3)* Its list of codes includes `undescribed-attachment` (info: an audio / video reference that is
 decisive but has no description — the agent goes by the action).
+
+### A.5 Cloud refusals (`src/cloud/**`; not `Diagnostic`s)
+
+*(M7)* Cloud mode refuses with these codes in the audit log (§13.10), the journal and its pages; they are not
+`Diagnostic`s and never reach the Problems list.
+
+| code | meaning |
+|---|---|
+| `cloud-acl-invalid` | the ACL file is missing, not a root-owned regular file, too large, or fails the strict schema — every login is denied (§13.3) |
+| `cloud-acl-denied` | the GitHub account is not in the ACL |
+| `cloud-acl-id-mismatch` | an ACL entry pins an id and the login now belongs to a different id |
+| `cloud-login-rebound` | the login is bound to another GitHub id in `profile.json` (a renamed and reclaimed login) |
+| `cloud-login-state` | the login record is missing, expired, used, or its `state` does not match |
+| `cloud-rate-limited` | a rate limit of §13.3 |
+| `cloud-capacity` | a workspace start was refused by admission (§13.4) |
+| `cloud-store-full` | a new image would exceed `store.budget_gb`, or the host is below `host_min_free_gb` (§13.5) |
+| `cloud-volume-check-failed` | `e2fsck -p` could not repair a user's image; the workspace is not started |
+| `cloud-firewall-missing` | `wsd` could not install or find its firewall rules; every workspace is stopped (§13.4) |

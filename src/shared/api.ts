@@ -55,6 +55,8 @@ export interface ApiError {
   error: string;
   /** Optional hint for humans / agents on how to fix the problem. */
   hint?: string;
+  /** *(M7)* Machine-readable reason, e.g. a `GitErrorCode` from the git routes (spec §5.3, §13.8). */
+  code?: string;
 }
 
 /** Header the python agent client sends on every request; marks the request as agent activity. */
@@ -554,3 +556,136 @@ export type WsMessage =
   | { type: 'notification'; notification: NotificationEntry }
   | { type: 'saved'; commit: string | null; message: string }
   | { type: 'compile'; compile: CompileRecord };
+
+// ---------------------------------------------------------------------------
+// Push, pull and activity (M7, spec §13.8, §13.4) — the same routes locally and in the cloud
+// ---------------------------------------------------------------------------
+
+/** Why a git operation was refused or failed (`ApiError.code`, `GitOperation.error.code`). */
+export type GitErrorCode =
+  | 'no-git'
+  | 'no-remote'
+  | 'no-target'
+  | 'detached-head'
+  | 'nothing-to-push'
+  | 'busy'
+  | 'rejected'
+  | 'auth-required'
+  | 'auth-failed'
+  | 'dirty'
+  | 'merge-conflict'
+  | 'repo-missing'
+  | 'not-a-project'
+  | 'full'
+  | 'timeout'
+  | 'failed';
+
+/** `GET /api/git/remote`. */
+export interface GitRemoteInfo {
+  /** Current branch; null when HEAD is detached or there is no repository. */
+  branch: string | null;
+  /** Full sha of HEAD; null without commits. */
+  head: string | null;
+  /** The repository's top folder (POSIX separators) and whether it encloses the project (spec §2.2). */
+  repoRoot: string | null;
+  nested: boolean;
+  /** The remote a push goes to (local mode); null when none. In the cloud: "github". */
+  remote: string | null;
+  /** That remote's URL with any credentials stripped; in the cloud the target's https URL. */
+  url: string | null;
+  /** The remote-tracking ref of the branch, e.g. "origin/main" or "github/main"; null when none. */
+  upstream: string | null;
+  /** Commits ahead / behind the remote-tracking ref (no fetch); null without one. */
+  ahead: number | null;
+  behind: number | null;
+  /** Files with uncommitted changes (they are not pushed). */
+  uncommitted: number;
+  /** The last finished push of this server (or of the gateway, in the cloud). */
+  lastPush?: GitPushResult & { at: string };
+  /** *(cloud)* The project's GitHub target; absent locally. */
+  github?: {
+    /** null when no repository is bound yet (Push opens the dashboard's picker). */
+    target: { owner: string; repo: string; htmlUrl: string } | null;
+    /** Whether the session holds a usable user token; else the UI sends the user to `authorizeUrl`. */
+    authorized: boolean;
+    authorizeUrl?: string;
+    /** The dashboard page where a target is bound. */
+    targetUrl: string;
+  };
+}
+
+/** `POST /api/git/remote` (local mode only). */
+export interface GitRemoteSetRequest {
+  url: string;
+  /** Default "origin". */
+  name?: string;
+}
+
+/** `POST /api/git/push`. */
+export interface GitPushRequest {
+  /** Push to a new branch `halugraph/<yyyymmdd-hhmm>` instead (after a rejected push). */
+  asNewBranch?: boolean;
+}
+
+/** `POST /api/git/pull`. `bundle` / `branch` only in hosted mode from a loopback peer (spec §13.8). */
+export interface GitPullRequest {
+  bundle?: string;
+  branch?: string;
+}
+
+export interface GitPushResult {
+  /** false when the remote already had this commit. */
+  pushed: boolean;
+  remote: string;
+  branch: string;
+  /** The remote branch's sha before the push; null for a new branch. */
+  from: string | null;
+  to: string;
+  /** A page for the pushed branch, when known (GitHub). */
+  url?: string;
+}
+
+export interface GitPullResult {
+  /** false when there was nothing new. */
+  merged: boolean;
+  fastForward: boolean;
+  /** HEAD after the pull. */
+  head: string;
+}
+
+/** A push / pull / import in progress or finished (`GET /api/git/operations/<id>`); kept 1 h after it ends. */
+export interface GitOperation {
+  id: string;
+  kind: 'push' | 'pull' | 'import';
+  state: 'running' | 'done' | 'failed';
+  startedAt: string;
+  endedAt?: string;
+  /** Latest human-readable progress line ("Counting objects…", "Uploading 3.1 MB…"). */
+  progress?: string;
+  result?: GitPushResult | GitPullResult;
+  error?: { code: GitErrorCode; message: string; hint?: string };
+}
+
+/** `GET /api/activity` — read by the cloud supervisor every 60 s (spec §13.4). */
+export interface ActivityResponse {
+  /** Last terminal input or output of any session; null when none. */
+  lastIoAt: string | null;
+  /** Last agent request other than hello / ping / wait / list_events / wait_for_event (client or MCP); null when none. */
+  lastAgentActivityAt: string | null;
+  /** A compile is queued or running. */
+  compileActive: boolean;
+  /** Open UI WebSocket connections (`/ws`). */
+  uiClients: number;
+}
+
+// ---------------------------------------------------------------------------
+// Cloud mode UI constants (M7, spec §13.6)
+// ---------------------------------------------------------------------------
+
+/** Meta tag the gateway injects into the project page: the browser storage scope "<userId>.<projectId>". */
+export const STORAGE_SCOPE_META = 'halugraph-storage-scope';
+/** WebSocket close codes the gateway uses on proxied sockets. */
+export const WS_CLOSE_SIGNED_OUT = 4401;
+export const WS_CLOSE_ACCESS_REMOVED = 4403;
+export const WS_CLOSE_WORKSPACE_STOPPING = 4503;
+

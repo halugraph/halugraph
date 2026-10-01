@@ -1,0 +1,494 @@
+/**
+ * Internal seams of cloud mode (M7, spec §13). Each build area implements one side of these interfaces and tests
+ * against fakes of the other side; nothing here is visible to the browser (that is `src/shared/cloudApi.ts`).
+ *
+ * Areas (owners):
+ *   gateway core      src/cloud/{cli,config}.ts, src/cloud/gateway/{server,router,policy,proxy,uiStatic,previewHost,pages}.ts
+ *   gateway services  src/cloud/gateway/{workspaces,admission,idle,operations,apiRoutes,gitRoutes,adminRoutes}.ts, src/cloud/testing/harness.ts
+ *   identity          src/cloud/auth/*, src/cloud/testing/fakeGithub.ts
+ *   workspace         src/cloud/workspace/*, src/cloud/wsd/local.ts (the process backend)
+ *   wsd               src/cloud/wsd/* (except local.ts), src/cloud/job/*, src/cloud/doctor.ts, src/cloud/testing/{fakeDocker,fakeGitHttp}.ts
+ *
+ * Library code takes a `Clock` (never `Date.now`) and never uses `localeCompare` (AGENTS.md).
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Readable } from 'node:stream';
+import type { ActivityResponse, GitErrorCode, GitOperation, GitPullResult, GitRemoteInfo } from '../shared/api';
+import type { AdminAuditResponse, AuditEntry, CloudLimits, CloudOperation, CloudRole, CloudWorkspace, GithubReposResponse } from '../shared/cloudApi';
+import type { HostedInfo } from '../shared/types';
+
+/** Milliseconds since the epoch; injected everywhere. */
+export interface Clock {
+  now(): number;
+}
+
+// ---------------------------------------------------------------------------
+// Configuration (cloud.yaml, spec §13.9) — parsed and validated by src/cloud/config.ts
+// ---------------------------------------------------------------------------
+
+export interface LimitsConfig {
+  quotaGb: number;
+  cpus: number;
+  memoryGb: number;
+  pids: number;
+  tmpGb: number;
+  maxProjects: number;
+  maxRunningProjects: number;
+  /** ≤ 95 (Cloudflare refuses bodies over 100 MB). */
+  maxAttachmentMb: number;
+}
+
+/** What the ACL may override per user (within `limitsMax`). */
+export type LimitsOverride = Partial<Pick<LimitsConfig, 'quotaGb' | 'cpus' | 'memoryGb' | 'pids' | 'maxProjects' | 'maxRunningProjects'>>;
+
+export type ListenConfig = { kind: 'systemd' } | { kind: 'unix'; path: string } | { kind: 'tcp'; host: string; port: number };
+
+export interface CloudConfig {
+  /** e.g. "https://halugraph.com" (no trailing slash). Its scheme decides the cookie names. */
+  publicUrl: string;
+  /** e.g. "halugraph-preview.com"; preview origins are `<scheme>://<id>.<previewDomain>[:port]`. */
+  previewDomain: string;
+  previewSameSite: boolean;
+  /** Port appended to preview origins (development: the gateway's port); null in production. */
+  previewPort: number | null;
+  listen: ListenConfig;
+  dataDir: string;
+  aclPath: string;
+  /** Required for `backend: process`; also allows http URLs and a non-root ACL owner. */
+  insecureDev: boolean;
+  github: { appId: number; appSlug: string; clientId: string; apiUrl: string; webUrl: string; gitUrl: string };
+  backend: 'docker' | 'process';
+  docker: {
+    runtime: 'runc' | 'runsc';
+    subnetPool: string;
+    dns: string[];
+    slice: string;
+    uidBase: number;
+    codexSandbox: 'none' | 'native';
+    /** wsd's socket, default /run/halugraph-wsd/wsd.sock. */
+    wsdSocket: string;
+  };
+  store: { images: string; mounts: string; preallocate: boolean; budgetGb: number; overcommit: number; hostMinFreeGb: number };
+  firewall: { extraBlocked: string[] };
+  limits: LimitsConfig;
+  limitsMax: Omit<LimitsConfig, 'tmpGb' | 'maxAttachmentMb'>;
+  capacity: { maxRunningWorkspaces: number; maxCommittedMemoryGb: number; minMemAvailableGb: number; maxConcurrentJobs: number };
+  idle: { stopAfterMin: number; unattendedMaxH: number };
+  sessions: { idleHours: number; absoluteDays: number; perUser: number };
+  /** The halugraph version of this gateway (from the bundle). */
+  version: string;
+}
+
+/** Secrets from `$CREDENTIALS_DIRECTORY` (or `HALUGRAPH_DEV_*` with the process backend). */
+export interface GatewaySecrets {
+  githubClientSecret: string;
+  /** 32 bytes; keys the audit chain and signed records. */
+  sessionKey: Uint8Array;
+}
+
+// ---------------------------------------------------------------------------
+// Identity (spec §13.3) — src/cloud/auth/*
+// ---------------------------------------------------------------------------
+
+export interface GithubIdentity {
+  id: number;
+  login: string;
+  name?: string;
+  avatarUrl?: string;
+}
+
+export interface AclEntry {
+  /** The login as written (matched case-insensitively when `id` is absent). */
+  github: string;
+  id?: number;
+  role: CloudRole;
+  overrides: LimitsOverride;
+}
+
+export interface Acl {
+  version: 1;
+  users: AclEntry[];
+}
+
+export type AclLoad =
+  | { ok: true; acl: Acl; sha256: string; loadedAt: number }
+  | { ok: false; error: string; sha256?: string; loadedAt: number };
+
+export type AclRefusal = 'cloud-acl-invalid' | 'cloud-acl-denied' | 'cloud-acl-id-mismatch';
+
+export type AclDecision = { allowed: true; role: CloudRole; limits: CloudLimits } | { allowed: false; code: AclRefusal; reason: string };
+
+/** The ACL file: re-read at every login attempt and when its stat changes (spec §13.3). */
+export interface AclSource {
+  /** Read the file now (every login attempt calls this). */
+  reload(): Promise<AclLoad>;
+  /** The latest load (valid or not). */
+  current(): AclLoad;
+  /** The last valid load, for existing sessions while the file is invalid; null when there never was one. */
+  lastValid(): (AclLoad & { ok: true }) | null;
+  /** Decide for an identity against the last valid ACL (an invalid current file denies new logins only). */
+  decide(identity: GithubIdentity, load?: AclLoad): AclDecision;
+  /** Called after each reload that changed the result (the gateway revokes removed users). */
+  onChange(cb: (load: AclLoad) => void): () => void;
+  close(): void;
+}
+
+export interface PushTarget {
+  installationId: number;
+  repoId: number;
+  /** "owner/repo". */
+  fullName: string;
+}
+
+export interface ProjectRecord {
+  /** Stable id (12 lower-case hex), survives renames; part of the storage scope. */
+  id: string;
+  slug: string;
+  /** 16 × [a-z2-7]; rotated from the dashboard. */
+  previewId: string;
+  createdAt: string;
+  target?: PushTarget;
+}
+
+/** `data_dir/users/<id>/profile.json` (spec §13.3, §13.9). */
+export interface UserProfile {
+  schema: 1;
+  id: number;
+  login: string;
+  name?: string;
+  avatarUrl?: string;
+  /** n: uid = uidBase + n, image n.img, network hlg-net-<n>; assigned once, never reused. */
+  seq: number;
+  createdAt: string;
+  lastLoginAt: string;
+  /** By project id. */
+  projects: Record<string, ProjectRecord>;
+}
+
+export interface UserStore {
+  get(id: number): Promise<UserProfile | null>;
+  byLogin(login: string): Promise<UserProfile | null>;
+  byPreviewId(previewId: string): Promise<{ user: UserProfile; project: ProjectRecord } | null>;
+  /** First login assigns `seq`; later logins update login / name / avatar; a login bound to another id is refused. */
+  upsertOnLogin(identity: GithubIdentity): Promise<{ ok: true; profile: UserProfile; created: boolean } | { ok: false; code: 'cloud-login-rebound'; boundTo: number }>;
+  /** Atomic read-modify-write (write to a temp file, rename). */
+  update(id: number, fn: (p: UserProfile) => UserProfile): Promise<UserProfile>;
+  list(): Promise<UserProfile[]>;
+}
+
+export interface SessionRecord {
+  /** Opaque public id (shown in the dashboard), never the cookie value. */
+  publicId: string;
+  userId: number;
+  createdAt: number;
+  lastUsedAt: number;
+  /** min(lastUsed + idle, created + absolute). */
+  expiresAt: number;
+  ip?: string;
+  country?: string;
+  userAgent?: string;
+}
+
+export type SessionEndReason = 'logout' | 'expired' | 'revoked' | 'end-all' | 'admin' | 'cap';
+
+export interface SessionStore {
+  create(userId: number, meta: { ip?: string; country?: string; userAgent?: string }): Promise<{ cookieValue: string; record: SessionRecord }>;
+  /** Checks expiry and touches `lastUsedAt` (written at most every 5 min); null when unknown or ended. */
+  get(cookieValue: string): Promise<SessionRecord | null>;
+  end(publicId: string, reason: SessionEndReason): Promise<void>;
+  endAllFor(userId: number, reason: SessionEndReason): Promise<number>;
+  list(userId: number): Promise<SessionRecord[]>;
+  /** For closing WebSockets (4401) and dropping in-memory tokens. */
+  onEnded(cb: (record: SessionRecord, reason: SessionEndReason) => void): () => void;
+}
+
+/** GitHub user tokens, in memory only, keyed by session public id (spec §13.3). */
+export interface UserTokenVault {
+  set(publicId: string, token: string, expiresAt: number): void;
+  get(publicId: string): string | null;
+  delete(publicId: string): void;
+}
+
+/** The OAuth + REST calls the gateway makes as the user (implemented against `github.apiUrl` / `webUrl`). */
+export interface GithubUserApi {
+  authorizeUrl(p: { state: string; codeChallenge: string; redirectUri: string }): string;
+  exchangeCode(p: { code: string; codeVerifier: string; redirectUri: string }): Promise<{ accessToken: string; expiresInSec: number | null }>;
+  user(token: string): Promise<GithubIdentity>;
+  /** Repositories of the user's installations of the app where `permissions.push` is true. */
+  pushableRepos(token: string): Promise<GithubReposResponse['repos']>;
+}
+
+export interface AuditLog {
+  write(entry: Omit<AuditEntry, 'prev' | 'ts'>): Promise<void>;
+  read(before?: string, limit?: number): Promise<AdminAuditResponse>;
+  verify(): Promise<{ ok: true; lines: number } | { ok: false; file: string; line: number }>;
+}
+
+export type RateBucket = 'login' | 'login-global' | 'login-refused' | 'api' | 'ws' | 'not-found' | 'preview';
+
+export interface RateLimiter {
+  take(bucket: RateBucket, key: string): { ok: true } | { ok: false; retryAfterSec: number };
+}
+
+// ---------------------------------------------------------------------------
+// wsd (spec §13.1) — src/cloud/wsd/*; the process backend's stand-in is src/cloud/wsd/local.ts
+// ---------------------------------------------------------------------------
+
+/** Where the gateway reaches a workspace's supervisor. */
+export interface WorkspaceEndpoint {
+  host: string;
+  port: number;
+  /** The per-start workspace key (x-halugraph-workspace-key). */
+  key: string;
+  startedAt: string;
+  version: string;
+}
+
+export interface EnsureWorkspaceRequest {
+  /** GitHub id. */
+  user: number;
+  seq: number;
+  /** For the generated passwd entry and git config only (validated against LOGIN_RE). */
+  login: string;
+  name?: string;
+  limits: CloudLimits & { tmpBytes: number };
+  version: string;
+}
+
+export interface WsdStatusRow {
+  user: number;
+  seq: number;
+  endpoint: WorkspaceEndpoint;
+  memoryBytes?: number;
+  cpuPercent?: number;
+}
+
+export interface VolumeUsage {
+  bytesUsed: number;
+  bytesTotal: number;
+  inodesUsed: number;
+  inodesTotal: number;
+}
+
+/** One push / pull / import job (spec §13.8). */
+export interface JobRequest {
+  user: number;
+  seq: number;
+  kind: 'push' | 'pull' | 'import';
+  installationId: number;
+  repoId: number;
+  /** "owner/repo". */
+  fullName: string;
+  branch: string;
+  /** The session's GitHub user token; wsd verifies it before minting an installation token. */
+  userToken: string;
+}
+
+/** The job's result line. */
+export interface JobOutcome {
+  ok: boolean;
+  /** push: the remote sha before (null for a new branch) and after. */
+  old?: string | null;
+  new?: string;
+  rejected?: boolean;
+  code?: GitErrorCode;
+  error?: string;
+}
+
+/**
+ * The verbs of spec §13.1. Wire format (src/cloud/wsd/protocol.ts): one JSON line `{verb, …args}` in; for `job`
+ * with kind push, the bundle bytes follow (length in the line as `inputBytes`); out: one JSON line
+ * `{ok:true, …}` / `{ok:false, error, code?}`; for pull / import a successful line carries `bundleBytes: N` and N
+ * bytes follow.
+ */
+export interface WsdApi {
+  ping(): Promise<{ version: string }>;
+  ensureWorkspace(r: EnsureWorkspaceRequest, signal?: AbortSignal): Promise<WorkspaceEndpoint>;
+  stopWorkspace(user: number, reason: string): Promise<void>;
+  stopAll(reason: string): Promise<void>;
+  status(): Promise<WsdStatusRow[]>;
+  /** null when the user has no volume yet. */
+  usage(user: number): Promise<VolumeUsage | null>;
+  grow(user: number, gb: number): Promise<void>;
+  /** push: `input` is the bundle; pull / import: the outcome comes with the bundle stream. */
+  job(r: JobRequest, input: Readable | null, signal?: AbortSignal): Promise<{ outcome: JobOutcome; bundle?: Readable }>;
+  firewallCheck(): Promise<{ ok: boolean; missing: string[] }>;
+  close(): void;
+}
+
+// ---------------------------------------------------------------------------
+// The supervisor's control API (spec §13.1) — server src/cloud/workspace/supervisor.ts, client …/client.ts
+// Every request carries x-halugraph-workspace-key; everything it answers is untrusted.
+// ---------------------------------------------------------------------------
+
+export interface SupervisorProject {
+  slug: string;
+  name?: string;
+  running: boolean;
+  /** The project server's loopback port inside the workspace (proxied as /p/<slug>/…). */
+  port?: number;
+  previewPort?: number;
+  /** The project server's terminal token (the gateway checks ^[A-Za-z0-9_-]{43}$). */
+  terminalToken?: string;
+  startedAt?: string;
+}
+
+export interface SupervisorActivity {
+  /** Max over the project servers' activity and the supervisor's own (project create / trash …); null when none. */
+  lastActivityAt: string | null;
+  projects: { slug: string; activity: ActivityResponse }[];
+}
+
+export interface SupervisorStartOptions {
+  hosted: HostedInfo;
+  /** e.g. "https://<preview-id>.<preview_domain>/preview/". */
+  previewBaseUrl: string;
+  publicOrigin: string;
+  maxAttachmentMb: number;
+  codexSandbox: 'none' | 'native';
+}
+
+export interface SupervisorClient {
+  /** GET /control/projects */
+  projects(): Promise<SupervisorProject[]>;
+  /** GET /control/projects/<slug> → null on 404 */
+  project(slug: string): Promise<SupervisorProject | null>;
+  /** POST /control/projects {slug, name?, description?} */
+  create(r: { slug: string; name?: string; description?: string }): Promise<SupervisorProject>;
+  /** POST /control/projects/import?slug=&branch= (body: the bundle) */
+  importBundle(r: { slug: string; branch: string }, bundle: Readable): Promise<SupervisorProject>;
+  /** POST /control/projects/<slug>/rename {to} */
+  rename(slug: string, to: string): Promise<SupervisorProject>;
+  /** POST /control/projects/<slug>/trash */
+  trash(slug: string): Promise<{ trashedAs: string }>;
+  /** POST /control/projects/<slug>/start {SupervisorStartOptions} — 409 when running from a terminal or over the limit */
+  start(slug: string, o: SupervisorStartOptions): Promise<SupervisorProject>;
+  /** POST /control/projects/<slug>/stop */
+  stop(slug: string): Promise<void>;
+  /** GET /control/projects/<slug>/git → the project server's GitRemoteInfo (untrusted) */
+  git(slug: string): Promise<GitRemoteInfo>;
+  /** POST /control/projects/<slug>/bundle {branch} → `git bundle create - refs/heads/<branch>` (≤ 2 GiB) */
+  bundle(slug: string, branch: string, signal?: AbortSignal): Promise<Readable>;
+  /** POST /control/projects/<slug>/pull?branch= (body: the bundle) → the project server's pull */
+  pull(slug: string, branch: string, bundle: Readable, signal?: AbortSignal): Promise<GitPullResult>;
+  /** POST /control/projects/<slug>/tracking {branch, sha} → refs/remotes/github/<branch> */
+  setTracking(slug: string, branch: string, sha: string): Promise<void>;
+  /** GET /control/activity */
+  activity(): Promise<SupervisorActivity>;
+  /** GET /control/usage (display only) */
+  usage(): Promise<{ projects: { slug: string; bytes: number; compilesBytes: number }[]; trashBytes: number; measuredAt: string }>;
+  /** POST /control/trash/empty */
+  emptyTrash(): Promise<void>;
+  /** POST /control/shutdown */
+  shutdown(): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// Gateway composition — core (server / router / policy / proxy) ↔ services (workspaces, API, git) ↔ identity
+// ---------------------------------------------------------------------------
+
+/** Where the proxy sends a project's requests (`pathPrefix` + the project-relative path). */
+export interface ProjectTarget {
+  host: string;
+  port: number;
+  key: string;
+  /** "/p/<slug>" */
+  pathPrefix: string;
+  /** "/pv/<slug>" */
+  previewPathPrefix: string;
+  terminalToken: string;
+  version: string;
+}
+
+export type WorkspaceRefusal = 'busy' | 'starting' | 'full' | 'store-full' | 'volume-check-failed' | 'failed' | 'too-many-projects' | 'running-elsewhere';
+
+export class WorkspaceUnavailable extends Error {
+  constructor(
+    readonly reason: WorkspaceRefusal,
+    message: string,
+    readonly retryAfterSec?: number,
+    /** For too-many-projects: the running slugs (the page offers Stop buttons). */
+    readonly running?: string[],
+  ) {
+    super(message);
+    this.name = 'WorkspaceUnavailable';
+  }
+}
+
+export interface WorkspaceManager {
+  status(userId: number): CloudWorkspace;
+  /** Start the workspace (admission, spec §13.4) without waiting; returns the start operation. */
+  start(user: UserProfile): CloudOperation;
+  /** Workspace and project server running → the target; else throws WorkspaceUnavailable (starting it when allowed). */
+  ensureProject(user: UserProfile, project: ProjectRecord): Promise<ProjectTarget>;
+  /** Never starts anything (previews): the target when the project server runs, else null. */
+  peekProject(userId: number, slug: string): ProjectTarget | null;
+  supervisor(userId: number): SupervisorClient | null;
+  /** User activity seen by the gateway (spec §13.4 idle). */
+  noteUserActivity(userId: number): void;
+  /** Counted per user for the "open UI" display and limits. */
+  noteWebSocket(userId: number, delta: 1 | -1): void;
+  stop(userId: number, reason: string): Promise<void>;
+  /** Re-attach to running workspaces after a gateway restart (wsd status). */
+  reconcile(): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface OperationStore {
+  create<T extends GitOperation | CloudOperation>(op: Omit<T, 'id' | 'startedAt' | 'state'>, ownerId: number): T;
+  update(id: string, patch: Partial<GitOperation> | Partial<CloudOperation>): void;
+  /** Only the owner sees an operation; kept 1 h after it ends. */
+  get(id: string, ownerId: number): GitOperation | CloudOperation | null;
+}
+
+/** What every gateway route handler receives (built by the core after the §13.3 request checks). */
+export interface RouteContext {
+  req: IncomingMessage;
+  res: ServerResponse;
+  url: URL;
+  requestId: string;
+  clientIp: string;
+  session: SessionRecord | null;
+  user: UserProfile | null;
+  /** Parsed JSON body of a mutating request (≤ 10 MB); undefined for GET / HEAD. */
+  body?: unknown;
+  /** Route parameters (`:slug`, `:id` …). */
+  params: Record<string, string>;
+  /** Project-scope routes: the project (owner already checked). */
+  project?: ProjectRecord;
+}
+
+export interface GatewayRoute {
+  method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'DELETE';
+  /**
+   * Gateway scope: a path under `/_`, e.g. "/api/projects/:slug/rename".
+   * Project scope: a path under `/<login>/<slug>`, e.g. "/api/git/push".
+   */
+  path: string;
+  scope: 'gateway' | 'project';
+  auth: 'none' | 'user' | 'admin';
+  /** Body handling: JSON (default for mutating), none, or raw (the handler reads the stream). */
+  body?: 'json' | 'none' | 'raw';
+  handle(c: RouteContext): Promise<void>;
+}
+
+/** Everything a route module may use; built once by src/cloud/gateway/server.ts. */
+export interface GatewayDeps {
+  config: CloudConfig;
+  secrets: GatewaySecrets;
+  clock: Clock;
+  acl: AclSource;
+  users: UserStore;
+  sessions: SessionStore;
+  tokens: UserTokenVault;
+  github: GithubUserApi;
+  audit: AuditLog;
+  rate: RateLimiter;
+  wsd: WsdApi;
+  workspaces: WorkspaceManager;
+  operations: OperationStore;
+  log: (line: string) => void;
+}
+
+/** A route module: identity (login / callback / logout), services (dashboard API, git, admin). */
+export type GatewayModule = (deps: GatewayDeps) => GatewayRoute[];
