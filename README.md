@@ -22,7 +22,7 @@ agent replaces the compiler.
 > **Status:** early development. Milestones M1 (headless core), M2 (the web UI), M3 (node attachments:
 > sketches, screenshots, sounds, files), M4 (Windows support) and M5 (an integrated terminal with an agent
 > launcher for Claude Code or Codex) are done: you can patch, sketch, attach, save, start the agent,
-> compile and preview entirely in the browser, on Linux or Windows. Next: an MCP transport (M6) — see
+> compile and preview entirely in the browser, on Linux or Windows. Next: an MCP transport (M6), then a multi-user cloud mode (M7) — see
 > [`PROCESS.md`](PROCESS.md) and [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What you can do
