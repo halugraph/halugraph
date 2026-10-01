@@ -7,7 +7,8 @@
  *    state is built when it is sent, so the last broadcast always carries the latest state.
  *  - `broadcast(msg)` sends `files` / `notification` / `saved` / `compile` messages immediately.
  *  - Heartbeat: every 30 s each client is pinged; one that did not answer the previous ping is dropped.
- *  - Upgrades are checked like HTTP requests (Host / Origin, see security.ts); other paths → 404.
+ *  - Upgrades are checked like HTTP requests (Host / Origin, see security.ts); other paths → 404, except
+ *    `/ws/terminal/*`, which terminal/routes.ts answers (M5, spec §11).
  *  - Messages from clients are ignored.
  */
 import type http from 'node:http';
@@ -71,6 +72,7 @@ export function attachWebSocket(server: http.Server, opts: WsHubOptions): WsHub 
 
   const onUpgrade = (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     const pathname = (req.url ?? '').split('?')[0];
+    if (pathname.startsWith('/ws/terminal/')) return; // terminal sessions: answered by terminal/routes.ts (spec §11)
     if (pathname !== WS_PATH) return reject(socket, 404, 'Not Found');
     if (closed) return reject(socket, 503, 'Service Unavailable');
     const rejection = checkUpgrade(req, security);

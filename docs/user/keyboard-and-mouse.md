@@ -15,7 +15,9 @@ explained in [The editor](editor.md).
 | `Ctrl+Shift+P` or `F1` | Command palette — every command, searchable |
 | `Ctrl+P` | Go to a graph or node type (quick open); type `>` for commands |
 | `Ctrl+N` | New graph |
-| `` Ctrl+` `` | Show the Agent panel |
+| `Ctrl+Shift+Y` | Show the Agent panel |
+| `` Ctrl+` `` | Show the terminal — the last one you used, or a new one when none is open. In a terminal: back to the editor |
+| `` Ctrl+Shift+` `` | New terminal |
 | `Ctrl+Shift+M` | Show the Problems panel |
 | `Ctrl+/` | Keyboard shortcuts |
 
@@ -26,6 +28,41 @@ undoes your typing, and `Ctrl+Enter` in a source editor applies it).
 Browsers keep a few combinations for themselves: Chrome and Edge open a new window on `Ctrl+N`
 (use **File → New graph**), Firefox may use `Ctrl+Shift+P` for a private window (use `F1`). The menus
 and the command palette always work.
+
+## Terminal
+
+The terminal runs your shell in the project folder (**View → Terminal**; more in
+[Terminal and agent launcher](terminal-and-agents.md)). While it has the keyboard,
+**every key goes to the shell** — `Ctrl+S`, `F5`, `Ctrl+P`, `Ctrl+R` and the other shortcuts above do
+what they do in a terminal (the page never reloads on `F5` there, nothing is compiled or saved behind
+your back). Only these keys belong to the terminal itself:
+
+| keys | what it does |
+|---|---|
+| `Ctrl+Shift+C` | Copy the selected text (**Cmd+C** on macOS) |
+| `Ctrl+Shift+V` or `Shift+Insert` | Paste (**Cmd+V** on macOS) |
+| `Ctrl+Shift+F` | Find in the terminal (**Cmd+F** on macOS); `Enter` / `Shift+Enter` next / previous match, `Esc` closes |
+| `` Ctrl+` `` | Back to the editor |
+| `` Ctrl+Shift+` `` | Another terminal |
+
+When the vibegraph server runs on **Windows**, `Ctrl+V` pastes too, and `Ctrl+C` copies while text is
+selected (without a selection it stops the running program, as usual). The right-click menu has
+**Copy**, **Paste**, **Select all**, **Clear** and **Find…**. Web addresses in the output open in a new
+browser tab when you click them; a path like `graphs/main.yml` or `nodes/ui/button.yaml` of this project
+opens that graph or node type.
+
+`Tab` belongs to the shell (it completes names), so `` Ctrl+` `` is the way out of the terminal — the
+keyboard goes back to the panel you used before. **Screen reader users:** turn on **Screen reader mode**
+(right-click menu, or *Toggle terminal screen reader mode* in the command palette, `Ctrl+Shift+P`); the
+terminals then expose their output as text and announce new output. The choice is remembered in this
+browser.
+
+Some keys never reach a web page, whatever it does — the browser keeps them (checked in Chromium):
+`Ctrl+W` and `Ctrl+Shift+W` (close the tab / window), `Ctrl+T`, `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+Tab`,
+`Ctrl+Shift+Tab`, `Ctrl+PageUp` and `Ctrl+PageDown`. Shells use `Ctrl+W` to delete a word — use
+`Alt+Backspace` instead. If you press `Ctrl+W` anyway while a terminal has the keyboard, the browser asks
+before it closes vibegraph; and even if the tab closes, the terminals keep running: open vibegraph again and
+they come back with their output.
 
 ## Graph canvas — keyboard
 

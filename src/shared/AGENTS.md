@@ -51,7 +51,9 @@ loop, property-testing techniques and the review checklist are in [`PROCESS.md`]
     `portableNameProblem`) and the user's terminal commands (`shellCommands.ts`: the UI's connect card and
     tutorial, the server's "Start your agent" / "Start it with" lines). Never re-implement one of them in
     `src/server` or `src/ui`. The user docs quote their output verbatim (`src/ui/panels/docs/windows.test.ts`):
-    a changed command or message needs the matching `docs/user` change.
+    a changed command or message needs the matching `docs/user` change. *(M5)* The server's agent launcher
+    quotes the line it types into a terminal (`claude "Read AGENTS.md and strictly follow it."`) with the same
+    `quotePosix` / `quoteCmd` / `quotePowerShell`; `src/ui/panels/docs/terminal.test.ts` pins the docs to it.
 
 ## How to add a graph operation
 

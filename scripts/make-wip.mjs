@@ -3,7 +3,8 @@
 //
 //   wip/<YYYYMMDD-HHMMSS>/README.md    what this build contains + how to try it (from --notes)
 //   wip/<YYYYMMDD-HHMMSS>/vibegraph/   bin/ (vibegraph.js + the Windows launcher vibegraph.cmd), dist/ (bundled
-//                                      server + UI), templates/, docs/
+//                                      server + UI + (M5) the terminal's PTY packages for all six platforms in
+//                                      dist/server/node_modules), templates/, docs/
 //
 // Usage: npm run wip -- --notes path/to/notes.md [--skip-build] [--title "M1 headless core"]
 // The bundled server needs no node_modules: `node wip/<ts>/vibegraph/bin/vibegraph.js <project>`
@@ -13,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { cp, copyFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -54,6 +55,13 @@ for (const required of ['dist/server/cli.mjs', 'dist/ui/index.html']) {
     console.error(`make-wip: missing ${required} — run npm run build first`);
     process.exit(1);
   }
+}
+// (M5) the integrated terminal needs its native PTY packages for every OS the build may run on
+const { ptyShipProblems } = await import(pathToFileURL(join(repo, 'scripts', 'build.mjs')).href);
+const ptyProblems = ptyShipProblems(join(repo, 'dist'));
+if (ptyProblems.length) {
+  console.error(`make-wip: the terminal's PTY packages are incomplete in dist/server/node_modules:\n  ${ptyProblems.join('\n  ')}\nRun npm run build with network access once (the packages are cached afterwards).`);
+  process.exit(1);
 }
 
 const ts = stamp();
@@ -110,14 +118,19 @@ PowerShell (\`%USERPROFILE%\` means nothing there); in Git Bash use the \`node �
 ${winJoin('wip', ts, 'vibegraph', 'bin', 'vibegraph.cmd')} "$env:USERPROFILE\\vibegraph-test\\my-project"
 \`\`\`
 
-Then open the printed URL. To attach the AI compiler, in another terminal (the server prints the exact
-line for the shell you started it from — on Windows e.g. \`cd /d "<project>" && claude\` in cmd.exe or
-\`Set-Location -LiteralPath '<project>'; claude\` in PowerShell):
+Then open the printed URL. To attach the AI compiler, click **Start agent** (Agent panel or status bar):
+it opens a terminal tab inside vibegraph running Claude Code or Codex (whichever is installed; the
+terminal works without extra installs on Windows, macOS and Linux). Or start it yourself in another
+terminal (the server prints the exact line for the shell you started it from — on Windows e.g.
+\`cd /d "<project>" && claude\` in cmd.exe or \`Set-Location -LiteralPath '<project>'; claude\` in PowerShell):
 
 \`\`\`bash
-cd ~/vibegraph-test/my-project && claude
+cd ~/vibegraph-test/my-project && claude      # or: codex
 > Read AGENTS.md and strictly follow it.
 \`\`\`
+
+Codex asks once whether to trust the project folder: answer yes (its settings in \`.codex/\` let it reach
+vibegraph).
 
 Stop it with Ctrl+C (Windows: Ctrl+C or Ctrl+Break) or \`vibegraph stop <project>\`.
 
@@ -135,6 +148,8 @@ const builds = readdirSync(join(repo, 'wip'), { withFileTypes: true })
   .reverse();
 const index = ['# wip builds', '', 'Newest first. Each folder has a README with what it contains and how to run it.', ''];
 for (const b of builds) {
+  // a build interrupted before its README was written is not listed (instead of failing the whole run)
+  if (!existsSync(join(repo, 'wip', b, 'README.md'))) continue;
   const first = readFileSync(join(repo, 'wip', b, 'README.md'), 'utf8').split('\n')[0].replace(/^#\s*/, '');
   index.push(`- [${b}](${b}/README.md) — ${first}`);
 }

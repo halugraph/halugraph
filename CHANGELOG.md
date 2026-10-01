@@ -2,6 +2,172 @@
 
 ## Unreleased
 
+### M5 — integrated terminal & agent launcher
+
+The web UI has terminal tabs — real shells on the server's machine, in the project folder — and a
+**Start agent** launcher that starts Claude Code or Codex in one, so an artist never needs a terminal
+window of their own. Built test-first on Linux and verified on **real Windows 11** (ConPTY: cmd, Windows
+PowerShell and Git Bash) through `scripts/win-test.mjs`; four builders, four adversarial reviewers and a
+Windows e2e pass. Spec §11 describes it as implemented; §5.1, §5.3, §5.4, §6, §7 and §9 carry *(M5)*
+notes. Test status at the end of M5 (fresh runs of the final docs check; Windows Playwright from the docs
+steward's run the same day):
+
+| | Linux | Windows |
+|---|---|---|
+| typecheck (repo + templates) | clean | clean |
+| vitest (node + ui) | 7641 passed, 39 skipped (246 files) | 7639 passed, 40 skipped (246 files) |
+| python client tests | 330 run, 15 skipped | 330 run, 20 skipped |
+| build | ok (7 of 7 PTY packages, 3.6 MB) | not run (a Linux-built bundle opened a ConPTY on real Windows, spec §11.5) |
+| Playwright (36 spec files) | 230 passed (`--workers=3`, 5.9 min) | 229 passed, 1 skipped (the Linux-only sound-server check; `--workers=2`, 17.5 min) |
+
+Every skip names its platform reason and has a counterpart on the other platform. No processes were left
+behind (`ps`; `Win32_Process`; the e2e leftover guard).
+
+**New dependencies (and why)**
+- `@xterm/xterm` 6.0.0 + `@xterm/addon-fit` 0.11.0, `addon-search` 0.16.0, `addon-unicode11` 0.9.0,
+  `addon-web-links` 0.12.0 (exact): the terminal renderer. Lazy-loaded on the first terminal: a separate
+  391.9 kB chunk (102.4 kB gzipped) + 3.9 kB CSS; the main bundle grew 2974.4 → 3037.6 kB (935.2 → 955.5 kB
+  gzipped) for the terminal glue and the launcher together.
+- `@lydell/node-pty` 1.2.0-beta.15 (exact, an optionalDependency): Microsoft's node-pty 1.2 binaries as
+  per-platform prebuilt packages — no compiler, no install scripts, Node-ABI independent, ConPTY on
+  Windows. Upstream `node-pty` 1.1 has no Linux prebuilds (needs a compiler); the homebridge fork downloads
+  per-ABI binaries at install time.
+
+**Terminals (server: `src/server/terminal/`)**
+- PTY sessions in the project root: `REST /api/terminals`, `DELETE /api/terminals/<id>`, the WebSocket
+  `/ws/terminal/<id>?token=` (binary PTY bytes + JSON control: resize, replay start / end, exit, title),
+  `ServerState.terminals`, `ProjectInfo.terminal`. The default shell is the login shell (`$SHELL -l`, else
+  `/bin/sh -l`); on Windows Git Bash (never WSL's `bash.exe`), else PowerShell, else cmd. Shells get
+  `VIBEGRAPH_URL`, `VIBEGRAPH_ROOT`, `TERM=xterm-256color`, and `LANG=C.UTF-8` when no locale is set.
+- Backends tried lazily: `@lydell/node-pty` → `node-pty` → a stdlib python `pty` helper (Linux / macOS) →
+  "unavailable" with every reason (the UI then shows the manual instructions).
+- Sessions survive reloads: a 1 MiB replay buffer sent whole on attach between `replay start / end`
+  frames (≤ 64 KiB each); ids `t<n>-<hex6>`, never reused across restarts; at most 8 running sessions
+  (409) and 16 exited ones kept; OSC titles; several browser tabs per session; output flow control (the PTY
+  pauses while a client has > 1 MiB unsent; a client stuck 15 s is dropped).
+- The whole process tree ends with the tab and with the server (< 3 s): POSIX SIGHUP + SIGCONT, SIGKILL
+  after 800 ms; Windows — list the console's processes, `taskkill /T /F` the tree, end the rest, then close
+  the pseudo console, and an orphan sweep for what MSYS left suspended.
+- Security: terminals are on only when the server listens on loopback (`--no-terminal` /
+  `VIBEGRAPH_NO_TERMINAL=1` turn them off; a non-loopback `--host` needs `--allow-remote-terminal`, which
+  prints a WARNING; otherwise the CLI prints why they are unavailable, on stderr); TCP only (404 on the
+  agent socket / pipe; never on the preview origin); a per-start secret token embedded in the UI page and
+  required on every terminal route (403); 503 with the reason while unavailable.
+- Packaging: `scripts/build.mjs` ships `@lydell/node-pty` and all six platform packages (3.6 MB) into
+  `dist/server/node_modules/`, so wip builds open terminals without `npm install` (verified on Linux and
+  Windows; the macOS packages ship but macOS is untested); other platforms' packages come from `npm pack` into a cache, checked against the lockfile's
+  sha512 (`--no-pty` skips; `make-wip.mjs` refuses an incomplete set).
+
+**Terminal UI (`src/ui/terminal/`)**
+- Terminal tabs (`terminal:<id>`) in the bottom dock: `` Ctrl+` `` shows the terminal (or leaves it,
+  inside one), `` Ctrl+Shift+` `` opens a new one, View → Terminal / New terminal. **The Agent panel moved
+  to Ctrl+Shift+Y.**
+- Inside a terminal every key goes to the shell — F5 does not compile, Ctrl+S does not save, Ctrl+P does
+  not open quick open (checked with real key events in Chromium); leaving the page while a terminal has the
+  keyboard asks first, because the browser never gives a page Ctrl+W.
+- Themed from the app (dark / light, live), find (Ctrl+Shift+F), clickable links (project graph and node
+  type paths open their editors), copy / paste (Ctrl+Shift+C / V; Ctrl+V and Ctrl+C-with-selection on a
+  Windows server), right-click menu, a status strip, Restart, closing with a confirmation while a process
+  runs, **Ended** tabs (with Restart) after a server restart.
+- No garbage after a reload: xterm's answers to terminal queries found in the replayed output are dropped
+  until xterm has parsed the replay.
+
+**Agent launcher (`src/ui/launcher/`, `src/server/terminal/agents.ts`)**
+- **Start agent** in the Agent panel, on Welcome, in the Preview's empty state, in the status bar and in
+  tutorial step 10: **Claude Code**, **Codex** or **Manual instructions**, each with its state (*Ready ·
+  2.1.285*, *Not installed*, *Needs an update*), the npm command to install / update, *Open a terminal* and
+  *Check again*; the choice is remembered per project.
+- The server finds `claude` / `codex` on its PATH (`where`-like on Windows: PATHEXT, quoted entries,
+  `%VAR%`), reads `--version` (5 s, the whole tree killed on timeout; cached 10 s, `?refresh=1` looks
+  again), flags the obsolete 2025 Codex (`0.1.x`: reads codex.md, no sandbox) with `npm i -g
+  @openai/codex@latest`, and types `claude "Read AGENTS.md and strictly follow it."` into the login shell
+  once its prompt is out — so the tab stays usable after the agent exits. On Windows PowerShell types
+  `codex.cmd` (the `.ps1` shim fails under the default policy), Git Bash without npm's sh shim types
+  `cmd //c codex.cmd` (bash cannot start a `.cmd` from a folder with a space).
+- The launch follows the agent to *connected* (its `hello`), says after 25 s that it may be asking
+  something in its tab, and explains the one-time trust question with Claude Code's real wording.
+
+**Codex (`templates/project`, the client, the server's instructions)**
+- New projects get `.codex/config.toml` (workspace-write sandbox, on-request approvals, network off) and
+  `.codex/rules/vibegraph.rules` (lets exactly the agent client out of Codex's sandbox, which blocks
+  loopback and unix sockets) — checked with the real codex-cli 0.159.2 (`execpolicy check`, and end to end
+  against a mock model: trusted → connected; without the rules → blocked; untrusted → read-only).
+- AGENTS.md §12 Codex: `hello --name Codex`, `wait --timeout 280`, keep polling a running wait, never start
+  a second one. The client recognises Codex's sandbox (`CODEX_SANDBOX_NETWORK_DISABLED=1`): exit 2 "cannot
+  reach vibegraph from inside the Codex sandbox" with a trust hint, instead of exit 3 and a 9-minute
+  `ping --wait`.
+- The server's `hello` and `timeout` instructions are agent-aware: Claude Code waits with the Bash tool's
+  600000 ms timeout, Codex with `--timeout 280` and session polling; an unknown agent gets both rules.
+
+**Notable review fixes** (each test-first and mutation-checked; details in the area PROCESS.md logs)
+- Windows: deleting a terminal while a paste was still queued **crashed the server** (`write EOF`:
+  node-pty's input pipe had no error handler).
+- Windows: closing a Git Bash tab sometimes left frozen `git.exe`, `bash` or MSYS fork processes holding a
+  hidden console forever (about once per e2e run) — fixed by the new kill order and the orphan sweep; a
+  program a shell started with a console of its own now ends with the tab too.
+- POSIX: jobs ignoring SIGHUP (`nohup`) outlived a server killed hard — a small reaper helper now ends the
+  trees however the server dies (Windows: measured clean, the pseudo consoles close with the server).
+- Input floods: a client sending 1 MiB frames in a loop grew the server by ~240 MB per 200 MiB, and a
+  paste into a program that was not reading spun a CPU core — the server now pauses that WebSocket above
+  1 MiB pending (memory stays ~2 MiB) and node-pty's retry backs off.
+- A paste over 1 MiB was lost (one oversized frame; the server closed the connection) — the UI now sends
+  ≤ 256 KiB frames cut between UTF-8 characters (2 MiB arrives byte-exact).
+- Open pages kept a stale token after a server restart (403 on Restart / New terminal / launch) — a 403
+  now re-reads the token from the server's page and retries once.
+- `npm run dev` had no working terminals — a serve-only Vite plugin (`scripts/viteTerminalToken.mjs`)
+  copies the backend's token into Vite's page.
+- The token is only in pages served over TCP (not through the agent socket); a `--host` name counts as
+  local only when every address it resolves to is loopback.
+- Server stop with a terminal open on Windows: 1.6 s (it was 2.7 s): node-pty's helper no longer
+  inherits the server's tsx / preload flags.
+- Launcher: *Check again* really looks again; a refused launch (e.g. the 8-terminal cap) fails at once and
+  says why; the trust note now says **Yes, I trust this folder** with the arrow keys (Claude Code 2.1.285
+  selects *No, exit* first; 2.1.76 selected *Yes*) and Codex's *1. Trust and continue*; no accidental second agent from the
+  one-click paths; *Do it for me* explains when it cannot start.
+- Terminal screen reader mode (right-click menu / palette); stricter Claude version parsing; Windows PATH
+  entries in quotes may contain `;`; PTY packaging works offline and fails fast.
+- Graph editor (found by the Windows e2e run): Esc during a right-drag from a port, then the release, no
+  longer opens the canvas menu (Windows fires `contextmenu` on release).
+
+**Tests and harness**
+- Real-PTY tests for every backend and shell on both OSes (kill and orphan checks with `ps` /
+  `Win32_Process`), REST / WebSocket / security through a real server, `cli.test.ts` hard-kill tests, the
+  typed launch line through real sh, bash, zsh, cmd, PowerShell and Git Bash.
+- e2e: `terminal.spec.ts`, `terminal-real-use.spec.ts` (fast typing, a 2 MiB paste, vim / less, mouse
+  reporting, a resize storm, two tabs, Ctrl+C / D / Z, a server restart with the page open, 50 terminals
+  without leaks) and `launcher.spec.ts` with **fake agent CLIs** (`e2e/fake-agents/`, `startProject({
+  fakeAgents })`, `VIBEGRAPH_AGENT_PATH`).
+- The e2e run fails when anything a test started outlives it (a ledger of launched servers checked at
+  teardown, including terminal children and orphaned Windows pseudo consoles).
+- `e2e/parent-watch.mjs` acts on the main thread only: node-pty reads ConPTY output in a worker thread
+  that inherits `--import`, and the preload had been exiting it — every terminal of a test server stayed
+  blank on Windows.
+
+**Documentation**
+- Spec §11 rewritten as implemented (terminal panel, sessions, protocol, security, PTY backend and
+  packaging, agent launcher, Codex, measured platform facts, tests); *(M5)* notes in §2 (`.codex/`),
+  §5.1 (`--no-terminal`, `--allow-remote-terminal`, `VIBEGRAPH_NO_TERMINAL`, the stderr lines), §5.2–§5.4
+  (terminal routes, token, WebSocket), §6.1 / §6.2 (Codex sandbox exit 2, agent-aware waiting), §7 (tabs,
+  launcher placements, keys), §9 and §10. `docs/architecture.md` has a Terminal layer with its flows; the
+  shared types' JSDoc now states the real session ids, replay framing and limits.
+- User guide: a new page *Terminal and agent launcher* (`docs/user/terminal-and-agents.md`); keyboard &
+  mouse has the terminal keys and the Agent panel's new Ctrl+Shift+Y.
+
+**Known gaps carried into M6+**
+- Any local process that can reach the TCP port (another user on a shared machine included) can read the
+  terminal token from `GET /`; a stronger secret (out-of-band, or a peer-uid check, which would break the
+  Windows-browser-to-WSL setup) needs a product decision.
+- The Codex allow rule trusts `tools/cmd/vibegraph-client`, a file the sandboxed agent could edit (AGENTS.md
+  forbids it; nothing technical prevents it).
+- Windows: pasted input reaches a program at ~6–7 KB/s under ConPTY; Git Bash sometimes loses the first key
+  after a resize, or a Ctrl+C while a program waits for input (press it again); typed emoji arrive as
+  U+FFFD in Git Bash (always) and Windows PowerShell (sometimes). A server killed hard on Windows runs no orphan sweep.
+- The launch types the bare CLI name: a login shell whose profile changes PATH could run another copy than
+  the one detected. An agent CLI that exits while its shell stays (e.g. *No, exit* at the trust question)
+  is visible only as "no hello after 25 s".
+- No real Claude Code or Codex session with a real model was run (fake CLIs and a mock model); Codex on
+  Windows, macOS, and real-key capture in Chrome / Edge on Windows and macOS are untested.
+
 ### M4 — Windows support
 
 vibegraph now runs on Windows (10 and 11; verified on Windows 11) as well as Linux: the server, the CLI, the web UI, the agent client,

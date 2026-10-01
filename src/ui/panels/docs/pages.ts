@@ -17,6 +17,7 @@ export const PAGE_ORDER: readonly string[] = [
   'attachments',
   'keyboard-and-mouse',
   'agent',
+  'terminal-and-agents',
   'compiling-and-preview',
   'node-library',
   'subgraphs',

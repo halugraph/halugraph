@@ -2,7 +2,7 @@
 
 Read the repo-level [`../../AGENTS.md`](../../AGENTS.md) and `docs/spec.md` §7 first, then
 [`README.md`](README.md) (module map, store, data flow). This file is the contract for everyone
-changing the UI: what to build on, the hooks others rely on, and the rules learned in M2 and M3.
+changing the UI: what to build on, the hooks others rely on, and the rules learned in M2 to M5.
 
 ## Contracts you build on (don't re-invent them)
 
@@ -34,7 +34,12 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
 | node type icons and colours | `<NodeTypeIcon type def/>`, `nodeTypeIcon`, `nodeTypeColor`, `categoryColor` (palette colour, else a stable hashed hue), `readableTint` from `components/NodeTypeIcon.tsx`; `editors/graph/colors.ts` only adds special / unknown-type fallbacks and `withAlpha` (color-mix). A type looks the same on the canvas, Library, Explorer, Inspector and node type editor |
 | colour maths on user / agent colours | `resolveCssColor` / `CSS_NAMED_COLORS` (`components/cssColor.ts`) first. Never pass a node type's `color:` to MUI `alpha` / `darken` / `lighten` / `getContrastRatio` directly — they throw on keywords like `tomato` |
 | copy to the clipboard | `CopyButton` / `copyText` from `components/CopyButton.tsx` (`shellQuote` is POSIX-only quoting) |
-| how to start the agent | `<AgentConnectCard root variant/>` from `components/AgentConnectCard.tsx` |
+| how to start the agent | *(M5)* `<AgentLauncher dense?/>` from `launcher/AgentLauncher.tsx` (Claude Code / Codex / Manual; it embeds `<AgentConnectCard embedded/>` as the manual option and shows only that when terminals are off) — the Agent panel, Welcome, the Preview's empty state and tutorial step 10 use it. `<AgentConnectCard root variant/>` (`components/AgentConnectCard.tsx`) stays the copyable manual commands. `<AgentTerminalButton/>` links the running agent terminal. See [`launcher/README.md`](launcher/README.md) |
+| *(M5)* start the agent from code | `startAgent(cli)` (`launcher/state.ts`, `Promise<void>`: calls the terminal feature's `launchAgentTerminal` and keeps its explicit result in `useLauncher.pending`), `quickStartAgent({ explain? })` (one click: the remembered choice; shows an agent terminal that is already running instead of starting a second agent; `explain` notifies why it cannot start), `quickStartBlocker(choice, status, terminalsAvailable)` (`launcher/model.ts`, the plain-words reason). Never `POST /api/agents/launch` yourself: the launch phase (`launchPhase`) is shared by every placement |
+| *(M5)* which agent CLIs exist | `useAgentsAvailable(enabled)` / `refreshAgents({ force? })` (`launcher/state.ts`; `force` sends `?refresh=1`, past the server's 10 s cache); install / update commands only from `installCommand(cli, status)` (`launcher/model.ts`) — the user docs quote them (`panels/docs/terminal.test.ts`) |
+| *(M5)* open or show a terminal | `emitUiEvent('openTerminal', {})` (a shell), `{ agent }` (launch an agent), `{ id }` (show that session), or `newTerminal({ shell? })` / `launchAgentTerminal(agent)` / `showTerminal(id)` / `toggleTerminal()` / `closeTerminal(id)` / `restartTerminal(id)` from `terminal/terminals.ts`; whether terminals work: `terminalAvailability(server)` (or `terminalsOf(project)` in `launcher/model.ts`). See [`terminal/README.md`](terminal/README.md) |
+| *(M5)* terminal REST calls | `api.listTerminals` / `createTerminal` / `deleteTerminal` / `agentsAvailable` / `launchAgent` (`api/client.ts`) — they send the page's token (`x-vibegraph-terminal-token`, from `<meta name="vibegraph-terminal-token">`) and, on a 403, read `GET /` again for a restarted server's token and retry once (`refreshTerminalToken` option of `createApiClient`; tests inject it or pass `null`) |
+| *(M5)* xterm.js | only through `loadXterm()` (`terminal/loadXterm.ts`, the lazy chunk); `terminal/xtermBundle.ts` is the one module that imports `@xterm/*` (`terminal/bundle.test.ts` guards the main bundle) |
 | *(M4)* a command for the user's terminal | `useTerminalShell()` (`state/terminalShell.ts`) for the shell, then `cdCommand(shell, root)` / `startAgentCommand(shell, root)` / `andThen` from `src/shared/shellCommands.ts` — never build `cd …` by hand: Windows servers get PowerShell / cmd / Git Bash with their own quoting (`%` in cmd, `’` in PowerShell) |
 | *(M4)* an absolute path on the server's disk | `joinNativePath(osFamilyOf(project), root, …parts)` (`\` on Windows) — project-relative paths (`agents/compiles/x`, entity names) stay `/`-separated |
 | toasts / prompts | `notify(message, level, { title, actions })` and `await showDialog({ title, markdown, actions, input })` from `state/ui.ts` |
@@ -57,13 +62,14 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
 | *(M3)* sound | one sound at a time across the app: inline players go through `toggleAudio(key, url, label)` / `stopAudio()` / `stopAudioWhere(match)` / `useAudioPlayback((s) => s.playing === key)` from `editors/graph/audioPlayback.ts` with `audioKey(graph, node, name)`; a component's own `<audio>` / `<video>` uses `useExclusiveMedia()` (`attachments/exclusiveMedia.ts`) |
 | *(M3)* canvas attachment view | `canvasAttachmentView`, `attachmentSummary`, `attachmentDisplayName`, `assetInfoOf`, `fileDropTargetAt` from `editors/graph/attachmentsView.ts`; durations only through `formatDuration` / `formatClock` (`attachments/duration.ts`: "0.8 s", "0:05", "1:02:03") |
 | *(M3)* a file drop target | call `claimFileDrop(e.nativeEvent)` (`attachments/fileDropGuard.ts`) in your drop (and dragover) handler — the window-level guard shows *Drop files on a node or on the canvas* for every file drop nobody claimed. `defaultPrevented` does not mean "taken": dockview cancels file drags over its panels |
-| *(M3)* a modal editor with its own keys | spread `MODAL_KEYSCOPE_PROPS` (`commands/keybindings.ts`) on the Dialog **root** and on every portaled popup (`slotProps.root`); the global listener then runs nothing inside; `preventDefault` the global keys yourself (the sketch pad's `swallowGlobalKey`) so the browser's F5 / Ctrl+S / Ctrl+P cannot fire |
+| *(M3)* a modal editor with its own keys | spread `MODAL_KEYSCOPE_PROPS` (`commands/keybindings.ts`) on the Dialog **root** and on every portaled popup (`slotProps.root`); the global listener then runs nothing inside; `preventDefault` the global keys yourself (the sketch pad's `swallowGlobalKey`) so the browser's F5 / Ctrl+S / Ctrl+P cannot fire. *(M5)* Terminal tabs are modal key scopes too (`terminalKeyAction` in `terminal/keys.ts` decides the few keys the terminal keeps) |
 
 ## Hooks others rely on (keep them)
 
 * **`data-tour` roots**: every panel root carries its panel id (`explorer`, `library`, `inspector`,
   `problems`, `agent`, `preview`, `compiles`, `history`, `welcome`); editors carry `graph:<name>`,
-  `node:<name>`, `docs:<first page>`; plus `menubar`, `save-button`, `compile-button`, `statusbar`
+  `node:<name>`, `docs:<first page>`; *(M5)* terminal tabs `terminal:<id>` (the placeholder `terminal`);
+  plus `menubar`, `save-button`, `compile-button`, `statusbar`
   and `inspector-action` (the Inspector's action editor). `layout/panels.test.tsx` fails if a panel
   loses its root.
 * **Graph canvas**: the canvas root inside `[data-tour="graph:<name>"]` is `role="application"` +
@@ -83,6 +89,12 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
   field, a `[role=dialog|menu|listbox]` or an editor root.
 * **Selection follows renames**: while a graph editor is mounted, `store.selection` follows node
   renames of that graph across undo / redo (`editors/graph/selectionRemap.ts`) and drops vanished ids.
+* *(M5)* **Terminal and launcher test ids** (e2e): `terminal-status`, `terminal-state`, `terminal-host`
+  (`[data-terminal-id]`), `terminal-unavailable-reason`, the tab class `.vg-terminal-tab`;
+  `agent-launcher` (`data-choice`), option rows `[role=radio][data-choice][data-status]`,
+  `launcher-progress` (`data-phase`), `launcher-install`, `launcher-trust`, `launcher-running`,
+  `launcher-unavailable`, `agent-terminal-button`, `status-start-agent`, `agent-connect-card`
+  (`data-embedded`), `agent-connect-codex`.
 * `window.__vibegraph = { store, ui, workbench, runCommand, notify }` (set by `bootstrap()`) — e2e
   tests and humans drive the UI from it; not a public API for projects.
 
@@ -141,6 +153,12 @@ editor background) and an error boundary — make your root `height: 100%` and s
   commands, startup lines and messages the Windows docs quote (connect card, `agentStartLine`,
   `portableNameProblem`, `fileAccessProblem`, `deniedPortProblem`) and requires them verbatim — change
   one of those and update `docs/user/getting-started.md` / `troubleshooting.md` in the same change.
+  *(M5)* `panels/docs/terminal.test.ts` does the same for `docs/user/terminal-and-agents.md`: the
+  launcher's labels, states, install / update commands (`installCommand`), trust answers and slow-hello
+  text (read from `launcher/AgentLauncher.tsx`), the terminal keys (`view.terminal`, `terminal.new`), the
+  *Close terminal?* / *Ended — …* wording, the session cap, the server's unavailability reasons
+  (`TERMINAL_OFF_REASON`, `prepareTerminals`) and the default shells (`resolveShell`). Reword one of those
+  and update the page in the same change. A new docs page also goes into `PAGE_ORDER` (`panels/docs/pages.ts`).
 * *(M3)* **Modal editors** (the sketch pad) are ONE Dialog for loading / error / editing (swapping
   Dialogs lets MUI's focus restore send keys behind it for a moment); keys go through `padKey(e)`
   (the typed Latin letter, else the physical key); canvases that cache strokes repaint the damaged
@@ -158,6 +176,14 @@ editor background) and an error boundary — make your root `height: 100%` and s
   to `foo.ts`, and a file `Guide` next to a folder `guide/`), and no file name may use
   `< > : " | ? * \` or a device name (`con`, `nul`, `conin$`, …). Graph / node type names the user
   types are held to the same rule at create / rename time (`portableNameProblem`, see the table above).
+* *(M5)* **Terminals never cost the main bundle**: xterm and its addons load on the first terminal.
+  Keys inside a terminal belong to the shell; a new global command must not assume it runs while a
+  terminal has focus (only `` Ctrl+` `` / `` Ctrl+Shift+` `` are handled there, by the terminal itself).
+  Input goes out in frames of ≤ 256 KiB (`inputFrames`): the server closes a connection on a frame over
+  1 MiB.
+* *(M5)* **Agent wording for artists**: trust answers are the CLIs' exact words (*Yes, I trust this
+  folder*, chosen with the arrow keys — Claude Code 2.1.285 preselects *No, exit* (2.1.76 preselected *Yes*); Codex *1. Trust and
+  continue*); no "PATH", "PTY" or "409" in visible text.
 * **Names**: built-in node types (`output`, `freeform`, `graph-input`, `graph-output`, `subgraph`,
   `comment`) are never renamed, moved or deleted from the UI (`panels/explorer/actions.ts`
   `lockedReason`); duplicating is fine.

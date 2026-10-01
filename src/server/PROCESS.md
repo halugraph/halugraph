@@ -131,6 +131,14 @@ techniques that proved their worth here, and the review checklist.
   a server that stops reading without answering (it did — `for await` over the request destroyed it).
 * **Vacuous spies.** `vi.spyOn(module, 'fn')` cannot see calls inside that module (ESM bindings): count
   with an exported test counter instead (`factsReadCount()` in assets.ts) — and mutation-check the test.
+* **Real PTYs, both OSes (M5).** Terminal behaviour is tested with real pseudo terminals for every backend
+  (`@lydell/node-pty`; the python helper on POSIX) and every shell of the platform (sh / bash; cmd /
+  PowerShell / Git Bash under ConPTY) from one table of command dialects (`terminal/testTerminal.ts`).
+  Typed commands must produce output that is NOT in the typed text (the echo would match). Orphans are
+  checked by command-line marker (`sleep <n>` / `ping -n <n>` found through ps / Win32_Process), and a
+  background child that ignores SIGHUP proves the SIGKILL escalation. A test that fails mid-way still kills
+  what it spawned (`afterEach`) — a mutation that deadlocks the python helper left processes behind until
+  the tests did.
 
 ## Mutation checks done so far
 
@@ -158,6 +166,41 @@ Each of these was reverted temporarily and made at least one test fail:
 | answer with no live waiter queues no event | bridge: 4 tests |
 | end of a wait does not refresh `lastSeen` | bridge: presence flicker test |
 | wait handler without cancel-on-close | http: disconnected wait test |
+| *(M5)* python helper keeps SIGPIPE ignored in the shell | terminal/sessions: `yes \| head` test |
+| *(M5)* python helper writes pty input blocking | terminal/backend: 1 MB echoed-paste test (deadlock) |
+| *(M5)* no SIGKILL escalation after the hangup | terminal/sessions: kill-tree test (all shells) |
+| *(M5)* PTY output not split on character boundaries | terminal/sessions: split-character test |
+| *(M5)* terminal guard without the TCP-only check | terminal/routes: agent socket test |
+| *(M5)* terminal guard without the token check | terminal/routes: 3 tests |
+| *(M5)* WebSocket without the token / Origin check | terminal/routes: WebSocket refusals |
+| *(M5)* index.html served raw (no token) | terminal/routes: token-in-the-UI test |
+| *(M5)* ws.ts rejects `/ws/terminal/*` | terminal/routes: WebSocket refusals |
+| *(M5)* equal-size resize not skipped | terminal/sessions: 4 tests |
+| *(M5)* late `onExit` callbacks never called | terminal/backend: late-exit test |
+| *(M5 review)* the manager never hands a shell pid to the reaper | cli: "a server killed HARD" (4 orphans on Linux) |
+| *(M5 review)* reaper without the session-id match / without the SIGKILL step | terminal/reaper: "after their shell died first" / 2 tests |
+| *(M5 review)* `close()` without `reaper.close()` | terminal/sessions: reaper lifecycle (both POSIX backends) |
+| *(M5 review)* node-pty's EAGAIN retry left as `setImmediate` / the write-stream patch not applied | terminal/backend: backoff timing + EIO/dispose + real raw-mode paste CPU test / the CPU test |
+| *(M5 review)* no `ws.pause()` on pending input | terminal/routes: 1 MiB-frame flood (max pending 8 MiB) |
+| *(M5 review)* heartbeat drops a socket paused for back-pressure / closing a paused socket without resuming | terminal/routes: isolated heartbeat test / isolated close test (30 s close handshake) |
+| *(M5 review)* no 'error' listener on node-pty's Windows input pipe | terminal/backend: fake win32 module test (the real crash: routes flood test on Windows, `write EOF`) |
+| *(M5 review)* the token also in the page served on the agent socket / pipe | terminal/routes: "carries no token" |
+| *(M5 review)* a loopback host NAME trusted without resolving it | terminal/config: 2 lookup tests |
+| *(M5 win-e2e)* no orphan sweep after a Windows `delete` | terminal/sessions: 'delete ends a SUSPENDED program' (real Windows: the suspended ping outlives the delete) + fake-backend sweep test |
+| *(M5 win-e2e)* sweep script without the Suspended / live-parent / window / console-gate filter (each alone) | terminal/killTree: 'ends a suspended process whose creator is gone — never …' on real Windows (each red: a running process, one with a live creator, 12 old processes, one behind the gate ended) |
+| *(M5 win-e2e)* sweep also after a shell that exited on its own / not coalesced / window without the 3 s lead | terminal/sessions: fake-backend sweep tests (1 / 1 / 2 red) |
+| *(M5 win-e2e)* `close()` not waiting for the sweep / waiting without the 2.8 s bound | terminal/sessions: fake-backend close test (1 / 2 red) |
+| *(M5 win-e2e)* sweep without the roots pass (the killed shells' children) / the manager passing no roots | terminal/sessions: 'delete ends a child the shell started with its own (hidden) console' + terminal/killTree real-Windows test (both red) / fake-backend sweep tests (2 red) |
+| *(M5 win-e2e)* Windows kill closing the console before the attached processes are listed and ended | terminal/sessions: fake-backend order test (red); measured on real Windows: leftover MSYS fork children in 3 of 5 runs of sessions.test.ts before, 0 of 4 after |
+| *(M5 win-e2e)* close() waiting for a hung sweep without its 2.8 s bound | terminal/sessions: fake-timer close test (red) |
+| *(M5 win-e2e)* node-pty's Windows kill() forking its console-list helper with the server's execArgv | terminal/backend: 'EMPTY execArgv' test (red); measured: a stop with a terminal took 4.6 s (the tsx + preload helper held the CLI's exit for its 2 s limit), 1.6 s after |
+| *(M5 win-e2e)* the console list without its 1 s limit | terminal/sessions: fake-timer 'never answers' test (red) |
+| *(M5 win-e2e)* the tree kill (taskkill /T) after the console close / tree before the list | terminal/sessions: fake-backend order test (red) / real Windows: Git Bash 'delete ends the whole process tree — also a background child' (red: the list, taken after the shell died, came back empty) |
+| *(M5 win-e2e)* the sweep's suspended pass not ending anything | terminal/killTree real-Windows test (red: the orphan stays) |
+| *(M5 win-e2e)* suspended pass without the `images` filter / the manager not deriving the Git root | terminal/killTree real-Windows test (red: another folder's orphan ended) / fake-backend images test (red) |
+| *(M5 win-e2e)* the Windows kill waiting for node-pty's late exit event although the shell is gone / the fallback taskkill not injectable | terminal/sessions: fake-timer 'process is gone' test (red) / 'still alive (or reused)' test (red — and it would have run a real taskkill on a fake pid) |
+| *(M5 win-e2e)* a session being killed still taking input / reporting it pending | terminal/sessions: 'being killed takes no more input' (red); real Windows: routes 'a delete while blocked is prompt' took 31.7 s |
+| *(M5 win-e2e)* `isAlive` ignoring its `timeoutMs` (the 1 s default) | instance: 'gives up after the timeout' — now against a control timer on the same event loop (its wall-clock bound failed at 2 s under a parallel Windows e2e run) |
 | cancel keeps the undelivered compile event | http: cancel test |
 | `compile/start` skips the status sync | http: lifecycle test |
 | WebSocket state not throttled | ws: 2 tests |
@@ -288,6 +331,9 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
   the last resort; temp folders removed with retries; no shared stdin pipes; every Windows-only skip names
   its reason and has a counterpart.
 - **Fail closed.** Trust decisions (transport, origin, host) need positive evidence.
+- **Terminals (M5).** Token + TCP-only + Host / Origin on every terminal / launcher route and the
+  WebSocket; the token only in the UI page; the whole tree killed within the budget; nothing a test
+  spawned outlives it; Linux and real Windows (ConPTY: cmd, PowerShell, Git Bash) runs.
 - **Background work.** Anything started by a request and finished later (seed copies) is abortable, is
   stopped by `close()` within the 3 s budget, leaves a state `load()` recovers, and never queues an agent
   event for a compile that was cancelled meanwhile.
@@ -295,6 +341,137 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
   layout, language, commands) — name the procedure, not details that the template owns.
 
 ## Review log
+
+- **2026-09-30, M5 Windows e2e pass (key `win-e2e`).** The full Playwright suite on real Windows (Git Bash
+  under ConPTY) was green, but the Win32_Process check afterwards found leftovers: a headless `conhost.exe`
+  and a `git.exe` (`config --bool core.sparseCheckout`, `rev-parse … --short HEAD`) whose parent was dead,
+  about one per run, and ~12 more from earlier runs that day. Diagnosis: the git.exe's only thread was
+  *Suspended* with 0 CPU. MSYS starts a program with CREATE_SUSPENDED and resumes it after its setup; Git
+  Bash's prompt (`__git_ps1`) starts git on every prompt, so closing a tab while a prompt was drawn could end
+  the shell in that gap (pseudo-console close event, node-pty's TerminateProcess or taskkill alike). The
+  child then never runs, is in no console process list and holds its pseudo console open forever (killing
+  the conhost does not end it; ending the git.exe lets the conhost exit). Measured: ~1 in 12–30 closes.
+  Fix: `killTree.ts` `sweepSuspendedOrphans` — after a Windows kill, a PowerShell pass that ends only
+  processes started in the kill window (from 3 s before), whose parent is gone (or is a younger process
+  on a reused pid), and whose every thread waits as Suspended, and only while more of this server's
+  pseudo consoles (conhost / OpenConsole children) exist than sessions run. `TerminalManager` runs it in
+  the background after `delete` (the tab still closes at once; sweeps are coalesced) and `close()` waits
+  for it until 2.8 s after it began (§5.2). Tests: a deterministic real-Windows reproduction (a PTY session
+  whose helper creates a SUSPENDED process and exits), a real-Windows safety test for every filter, the
+  realistic Git Bash prompt race (bash on POSIX too), fake-backend wiring tests — all mutation-checked
+  (rows above). Run 2 (green again) then showed a second kind: a RUNNING `usr\bin\bash.exe --login -i`
+  whose parent — Git's launcher `bin\bash.exe`, the PTY's own process — was gone, blocked on the closed
+  console: a tab closed while the launcher was starting the real bash. The sweep's first pass now ends
+  the killed shells' children exactly, by parent pid (`roots`: each shell's pid and start time; a child
+  must be younger than the shell and its parent pid gone or younger — no reused pids) with `taskkill /T`,
+  like POSIX ends a tree's descendants. The deterministic test: a PowerShell session starts a hidden
+  `ping` with its own console (`Start-Process -WindowStyle Hidden`), which the console close never ended.
+  Third kind (found with temporary logging of every exit and sweep): a `bash.exe --login -i` whose parent
+  was neither the shell nor any process we knew — an MSYS fork child (same command line as its parent)
+  waiting forever for its parent, which was killed mid-fork by the console's close event. node-pty's
+  kill() lists the console's processes and closes the console at the same time, so the list often came
+  back empty and nothing was ended directly. The Windows kill now takes that list FIRST (backend.ts
+  `windowsConsoleProcesses`, node-pty's own helper, ≤ 1 s), ends every listed process at once
+  (TerminateProcess), then closes the console; the listed pids are sweep roots too. Measured: leftovers in
+  3 of 5 runs of sessions.test.ts before, 0 of 4 after. The attached-but-cannot-close test (a ping
+  suspended after it attached) passes before and after — node-pty's own list caught it that time; the
+  order is pinned by a fake-backend test.
+  Shutdown cost, measured on Windows (cli.test.ts 'a stop signal with a running terminal', which failed
+  at 6.5 s in the full parallel suite): 2.7 s before this work, 4.6 s with the list + sweep, 1.6 s after.
+  The extra time was not the list (131 ms) but node-pty's own console-list helper, forked by its kill()
+  with the server's execArgv (`--import tsx`, the parent-watch preload): still running after the
+  teardown, it held the CLI's exit for its 2 s limit (seen with `process._getActiveHandles()`). Both
+  forks now get an empty execArgv (backend.ts `withoutExecArgv`). The hard-kill test got an explicit
+  Windows limit (three shells + PowerShell probes: 13 s alone, over 30 s in the full suite).
+  Under the full parallel suite a server shutdown while a fresh Git Bash was still forking through its
+  profile still leaked one (the guard's own real-server test caught it): the list helper can time out
+  under load. The shell's tree is now also ended with `taskkill /T` before the close — after the list,
+  because the helper attaches through the shell's pid (tree-first made the list come back empty, and a
+  background job escaped: red on real Windows). And the sweep's suspended pass, unscoped, ended ANOTHER
+  program's suspended orphan (seen between two test files: one's deliberate orphan opened its gate, the
+  other's orphan was in the window): it now looks only at programs of the killed Git Bash's installation
+  (`images`; a never-started process's image is its command line's first word — WMI has no
+  ExecutablePath for it, measured).
+  The list and the tree kill made a Windows delete slower (routes 'a delete while blocked is prompt': 3.1 s
+  in the full suite, bound 3 s). The kill now ends as soon as the shell's process is gone instead of
+  waiting for node-pty's exit event (~1 s later); that exposed a hang — a flooding client's socket,
+  resumed to close, got paused again by input the dying session still took (31.7 s): a session being
+  killed now takes no input and reports none pending.
+  Two e2e flakes on the way, each with its timing cause: terminal-real-use › Ctrl+C/D/Z lost its Ctrl+C in
+  about 1 of 5 Windows runs (5 of 8 with two copies at once). Measured with node-pty: Git Bash (MSYS) loses a
+  Ctrl+C now and then while an MSYS program waits on console input (`read`: 2 of 8, even 1 s later; bundled
+  conpty.dll 1 of 8, so not the inbox ConPTY), never while one runs (0 of 8) or for a native program (ping,
+  0 of 8). The test's program now prints its own marker and runs without reading the terminal (8 of 8).
+  graph-rewire › Esc during a right-drag: a real Windows UI bug, fixed in src/ui (graph README review log).
+  To catch the next one automatically, the e2e harness gained a leftover guard (e2e/project.ts
+  `assertNoLeftovers`, run by global-setup.ts's teardown; tested in e2e-project.test.ts). Not covered: a
+  server killed hard (its pseudo consoles close with it and the same races can leave a program; no sweep
+  runs then).
+
+- **2026-09-30, M5 pty-core adversarial review (key `review-pty-core`) — security, process hygiene, flow
+  control.** Verified on Linux and real Windows (cmd, PowerShell, Git Bash under ConPTY), each fix
+  test-first and mutation-checked (rows above). Findings:
+  (1) *A hard-killed server left terminal children alive on POSIX*: the kernel only hangs the PTY up, so
+  `nohup` jobs and jobs ignoring SIGHUP survived a SIGKILLed server (measured; a graceful stop killed
+  them). New `terminal/reaper.ts`: one detached `node -e` helper per server that holds the shells' pids and
+  ends their trees when its stdin pipe closes (the OS closes it however the server dies). Windows measured
+  clean without it: the pseudo consoles close with the process (`taskkill /F` of the server alone, also
+  `/T`), so it is not started there. The engineer's one-off Windows orphan (a `start /b ping` after the
+  runner was hard-killed from WSL) did not reproduce in 3 hard-kill runs; the likely cause is that killing
+  win-test's WSL side does not end the Windows processes at all (the vitest worker kept its sessions).
+  (2) *Input flood*: a client sending 1 MiB frames in a loop grew the server by +240 MB per 200 MiB (node-pty
+  queues without bound) and burned a core. Now: WebSocket back-pressure on `pendingInput` (≤ ~2 MiB
+  measured, nothing dropped — 8 MiB counted byte-exact on the other side) and node-pty's POSIX EAGAIN
+  busy-retry (`setImmediate`, 100 % CPU while a raw-mode program does not read — even a 100 KB paste)
+  replaced by a 1 → 64 ms backoff. Two follow-ups found on Windows: a paused socket could not complete its
+  close handshake (a DELETE took 31 s to close the tab's socket) and **node-pty's Windows input pipe has
+  no 'error' listener — deleting a session with a paste still queued killed the server (`write EOF`)**.
+  Both fixed.
+  (3) The token was also in the UI page served over the agent socket / pipe (now TCP only), and a
+  `*.localhost` `--host` counted as loopback without looking at what it resolves to (now every resolved
+  address must be loopback; a failed lookup → off).
+  (4) Checked and sound: 256-bit token, SHA-256 + `timingSafeEqual`, never in stdout / stderr / API /
+  state / instance.json / the preview origin / the SPA fallback for `/preview` (302 to the preview origin);
+  `no-cache, no-store` on every tokenized page incl. HEAD and conditional requests (aliases such as
+  `//index.html` serve the page without the token); WebSocket refusals for no / doubled / wrong token,
+  foreign / preview / `null` Origin, a rebinding Host, encoded or empty ids; REST 403 for foreign Origin,
+  no-cors same-site, preview origin; 415 for text/plain; the agent socket 404 for every terminal route;
+  a shell printing forever with no client stays at the 1 MiB replay (RSS flat); a stuck client pauses
+  the PTY; 20 000 resizes in a burst (0.4 s CPU, 8 coalesced state broadcasts); 20 000 OSC titles;
+  junk control frames incl. 1 MiB of garbage; invalid UTF-8 both ways (U+FFFD, the shell stays usable);
+  a shell that ignores SIGHUP and TERM itself (delete 0.9 s; hard kill clean). The python helper fallback
+  end to end from a bundle outside the repo with no node-pty anywhere: echo, env, cwd, unicode both
+  ways, resize, title, 200 KB, the 8 MiB flood, exit code, hard kill.
+  **Not fixed (design limit, reported)**: the token does not protect against *other local users* — any
+  process that can reach the TCP port can `GET /` and read it (a shared machine is exposed to the whole
+  API anyway; the terminal makes it a direct shell). A real fix needs a secret delivered out of band (a
+  URL fragment the CLI opens, or peer-uid checks — which would break the Windows-browser-to-WSL setup).
+
+- **2026-09-30, M5 agents-pack adversarial review (key `review-agents-pack`) — detection, packaging,
+  agent-aware instructions.** Verified on Linux and real Windows. Findings, each fixed test-first and
+  mutation-checked:
+  (1) `terminal/agents.ts`: after a `--version` probe exited, the POSIX kill fell back to
+  `kill(pid)` when the group was already empty — a reaped pid that may belong to another process
+  (a `process.kill` spy caught it); now only the group is signalled after an exit.
+  (2) Claude's version parser took any semver from any line (`Node.js v16.20.2 …` became "Claude Code
+  16.20.2"); now only `X.Y.Z (Claude Code)`, `Claude Code X.Y.Z` or a version-only line.
+  (3) Windows PATH: a quoted entry containing `;` (cmd.exe / `where` accept it) was split apart.
+  (4) `scripts/build.mjs` offline with an empty cache waited for npm's 120 s timeout once PER package
+  (10+ min); now the first failed download ends downloading (cached tarballs still used), `npm pack`
+  runs with `--prefer-offline` (npm's own cache, safe: exact version + sha512 check — an offline build
+  with the npm cache warm takes ~7 s), and failures read "npm pack failed: request to … failed, reason:
+  getaddrinfo EAI_AGAIN …" instead of the whole command line.
+  (5) `ptyShipProblems` (make-wip's gate) now also refuses `*.pdb` and, on POSIX, a macOS
+  `spawn-helper` without its executable bit.
+  (6) `instructions.ts`: hello / timeout texts are agent-aware by hello name (Codex: `wait --timeout
+  280` + keep polling the session; see templates/PROCESS.md).
+  New real-shell checks: the typed launch line through real sh / bash / zsh (POSIX) and real cmd,
+  PowerShell (a `codex.ps1` beside the `.cmd` is never run) and Git Bash with and without npm's sh
+  shim (Windows), the CLI in `npm global ✨ 100% & (x86) $HOME` and the session in another folder.
+  Manually: build twice → byte- and mode-identical tree; a Linux-made build's PTY packages open a
+  ConPTY on real Windows from a folder with no other node_modules; real detection here finds
+  Claude Code 2.1.285 and flags `/usr/bin/codex` 0.1.2504251709 as outdated, and a current
+  codex-cli 0.159.2 as current.
 
 - **2026-09-30, M4 docs check (key `docs-check`) — one server fix.** The “Compile … is waiting for an
   agent” warning (`http.ts`) still printed the POSIX `cd '<root>' && claude` on Windows. It now uses

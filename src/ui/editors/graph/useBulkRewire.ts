@@ -73,6 +73,23 @@ export function swallowNextClick(): void {
   setTimeout(remove, 0);
 }
 
+/** Call `then` once on the next release of `button` (a cancelled pointer or a lost window focus ends the wait). */
+function awaitRelease(button: number, then: () => void): void {
+  const onUp = (e: PointerEvent) => {
+    if (e.button !== button) return;
+    stop();
+    then();
+  };
+  const stop = () => {
+    window.removeEventListener('pointerup', onUp, true);
+    window.removeEventListener('pointercancel', stop, true);
+    window.removeEventListener('blur', stop);
+  };
+  window.addEventListener('pointerup', onUp, true);
+  window.addEventListener('pointercancel', stop, true);
+  window.addEventListener('blur', stop);
+}
+
 /** The bulk rewire gesture of one canvas. */
 export function useBulkRewire({ graph, rootRef, ui, onPortMenu, onMoved, onRightUp }: BulkRewireOptions): BulkRewire {
   const state = useRef<BulkState>(IDLE);
@@ -185,9 +202,13 @@ export function useBulkRewire({ graph, rootRef, ui, onPortMenu, onMoved, onRight
   );
 
   const cancel = useCallback(() => {
-    if (!isBulkActive(state.current)) return false;
-    state.current = bulkRewireStep(state.current, { type: 'escape' }).state;
+    const s = state.current;
+    if (!isBulkActive(s)) return false;
+    state.current = bulkRewireStep(s, { type: 'escape' }).state;
     cleanupRef.current?.();
+    // the right button is still down: its release still ends this (cancelled) right-drag. Windows fires
+    // `contextmenu` right after that release — the canvas must see it as a drag's, not open its menu.
+    if (s.phase !== 'idle' && s.button === 2) awaitRelease(2, () => callbacks.current.onRightUp());
     return true;
   }, []);
 

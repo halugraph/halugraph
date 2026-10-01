@@ -1,10 +1,16 @@
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Diagnostic, ProjectInfo } from '../shared/types';
+import { AgentBridge } from './bridge';
 import { compilePaths } from './compiles';
+import { startServer } from './server';
+import { removeTree } from './testSpawn';
 import {
   CLIENT,
+  agentFamily,
   answerInstructions,
   cancelInstructions,
   compileInstructions,
@@ -251,6 +257,23 @@ describe('other event instructions', () => {
     expect(timeoutInstructions()).toMatch(/again/);
   });
 
+  it('(M5) timeout is agent-aware: Claude Code keeps the 600000 ms Bash timeout, Codex waits with --timeout 280, anyone else the way they waited before', () => {
+    const claude = timeoutInstructions('Claude Code');
+    expect(claude).toContain(`${CLIENT} wait`);
+    expect(claude).toContain('600000');
+    expect(claude).not.toMatch(/--timeout 280/);
+    const codex = timeoutInstructions('Codex');
+    expect(codex).toContain(`${CLIENT} wait --timeout 280`);
+    expect(codex).not.toContain('600000'); // AGENTS.md §12: Codex never gets a 10-minute tool call
+    expect(codex).toMatch(/session/i); // keep polling a running session, never a second wait
+    for (const other of [undefined, '', 'Aider', 'my bot']) {
+      const text = timeoutInstructions(other);
+      expect(text, String(other)).toContain(`${CLIENT} wait`);
+      expect(text, String(other)).not.toContain('600000'); // an unknown agent is not told Claude's rule as THE rule
+      expect(text, String(other)).toMatch(/same (way|timeout)/i);
+    }
+  });
+
   it('shutdown: stop the loop and tell the user how to restart', () => {
     const text = shutdownInstructions({ root: '/home/artist/my synth' });
     expect(text).toMatch(/stop/i);
@@ -280,10 +303,84 @@ describe('hello instructions', () => {
     expect(text).toMatch(/no events/i);
   });
 
+  it('(M5) agentFamily: the hello name tells Claude Code from Codex (AGENTS.md §1 / §12 names), anything else is unknown', () => {
+    expect(agentFamily('Claude Code')).toBe('claude');
+    expect(agentFamily('claude')).toBe('claude');
+    expect(agentFamily('Claude ✨')).toBe('claude');
+    expect(agentFamily('Codex')).toBe('codex');
+    expect(agentFamily('  codex-cli 0.159 ')).toBe('codex');
+    expect(agentFamily('OpenAI Codex')).toBe('codex');
+    for (const other of [undefined, '', '   ', 'test', 'Aider', 'Claudette', 'codexy']) expect(agentFamily(other), String(other)).toBe('unknown');
+  });
+
+  it('(M5) Claude Code: wait with the Bash tool timeout 600000 ms; nothing about Codex', () => {
+    const text = helloInstructions({ project, pendingEvents: 0, agentName: 'Claude Code' });
+    expect(text).toContain(`${CLIENT} wait   (Bash tool timeout 600000 ms)`);
+    expect(text).not.toMatch(/codex|--timeout 280/i);
+  });
+
+  it('(M5) Codex: wait --timeout 280 and keep polling the running session (AGENTS.md §12) — never the 600000 ms rule', () => {
+    const text = helloInstructions({ project, pendingEvents: 2, agentName: 'Codex' });
+    expect(text).toContain(`${CLIENT} wait --timeout 280`);
+    expect(text).toContain('Process running with session ID');
+    expect(text).toMatch(/never start a second wait/i);
+    expect(text).toContain('AGENTS.md §12');
+    expect(text).not.toContain('600000');
+    expect(text).toContain('2 events');
+  });
+
+  it('(M5) an agent without a known name gets both rules, each named for its agent, so neither contradicts AGENTS.md', () => {
+    for (const agentName of [undefined, 'test', '']) {
+      const text = helloInstructions({ project, pendingEvents: 0, agentName });
+      expect(text).toContain(`${CLIENT} wait`);
+      expect(text).toMatch(/Claude Code[^\n]*600000/);
+      expect(text).toMatch(/Codex[^\n]*--timeout 280/);
+    }
+  });
+
   it('mentions pending events and open dialogs', () => {
     const text = helloInstructions({ project, pendingEvents: 3, openDialogs: 2 });
     expect(text).toContain('3 events');
     expect(text).toContain('2 open dialogs');
     expect(helloInstructions({ project, pendingEvents: 1, openDialogs: 1 })).toContain('1 event ');
   });
+});
+
+describe('(M5) agent-aware instructions reach the agent (server wiring)', () => {
+  it('the bridge\'s timeout event follows the name of the last hello', async () => {
+    const b = new AgentBridge();
+    try {
+      expect((await b.wait(0).promise).instructions).not.toContain('600000');
+      b.hello('Codex');
+      expect((await b.wait(0).promise).instructions).toContain(`${CLIENT} wait --timeout 280`);
+      b.hello('Claude Code');
+      expect((await b.wait(0).promise).instructions).toContain('600000');
+    } finally {
+      b.dispose();
+    }
+  });
+
+  it('POST /api/agent/hello answers with the instructions for the name it was given (a blank name keeps the previous one)', async () => {
+    const base = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'vg-instr-')));
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(base, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', HOME: base, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
+    await fsp.writeFile(env.GIT_CONFIG_GLOBAL, '');
+    const saved = process.env.VIBEGRAPH_HOME;
+    process.env.VIBEGRAPH_HOME = path.join(base, 'home');
+    const s = await startServer({ root: path.join(base, 'proj ✨'), port: 0, uiDir: null, open: false, git: { env }, terminal: { enabled: false } });
+    try {
+      const hello = async (body: object) =>
+        ((await (await fetch(`${s.url}api/agent/hello`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-vibegraph-client': 'agent' }, body: JSON.stringify(body) })).json()) as { instructions: string }).instructions;
+      expect(await hello({})).toMatch(/Claude Code[^\n]*600000/);
+      const codex = await hello({ name: 'Codex' });
+      expect(codex).toContain(`${CLIENT} wait --timeout 280`);
+      expect(codex).not.toContain('600000');
+      expect(await hello({})).toContain(`${CLIENT} wait --timeout 280`); // still Codex
+      expect(await hello({ name: 'Claude Code' })).toContain(`${CLIENT} wait   (Bash tool timeout 600000 ms)`);
+    } finally {
+      await s.close();
+      if (saved === undefined) delete process.env.VIBEGRAPH_HOME;
+      else process.env.VIBEGRAPH_HOME = saved;
+      await removeTree(base);
+    }
+  }, 30_000);
 });

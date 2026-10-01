@@ -3,7 +3,21 @@
  * for re-adding a closed panel to its zone or opening an editor in the editor area.
  */
 import type { AddPanelOptions, DockviewApi, DockviewGroupPanel, IDockviewPanel } from 'dockview-react';
-import { PANEL_IDS, PANEL_META, editorId, editorTitle, isEditorAreaId, type EditorKind, type PanelId, type Zone } from './panelIds';
+import {
+  PANEL_IDS,
+  PANEL_META,
+  TERMINAL_COMPONENT,
+  TERMINAL_PLACEHOLDER_ID,
+  editorId,
+  editorTitle,
+  isEditorAreaId,
+  isTerminalPanelId,
+  parseTerminalPanelId,
+  terminalPanelId,
+  type EditorKind,
+  type PanelId,
+  type Zone,
+} from './panelIds';
 
 /** Initial sizes (px) of the side columns / bottom row. */
 export const ZONE_SIZES = { left: 260, right: 330, bottom: 220 } as const;
@@ -39,9 +53,56 @@ export function panelOptions(id: PanelId): PanelBaseOptions {
   };
 }
 
+/**
+ * Whether a panel must stay rendered while hidden: the ALWAYS_RENDERED panels and *(M5)* terminal tabs
+ * (detaching xterm's DOM would lose its viewport and selection; a hidden tab is 0×0 and not fitted).
+ */
+export function needsAlwaysRenderer(id: string): boolean {
+  return ALWAYS_RENDERED.has(id) || parseTerminalPanelId(id) !== null;
+}
+
 /** Give `panel` the renderer it needs (layouts saved by older versions lack it). */
 export function ensurePanelRenderer(panel: IDockviewPanel): void {
-  if (ALWAYS_RENDERED.has(panel.id) && panel.api.renderer !== 'always') panel.api.setRenderer('always');
+  if (needsAlwaysRenderer(panel.id) && panel.api.renderer !== 'always') panel.api.setRenderer('always');
+}
+
+/** *(M5)* Options for a terminal session tab `terminal:<id>` (its tab component is `terminal`). */
+export function terminalPanelOptions(sessionId: string, title: string): PanelBaseOptions {
+  return {
+    id: terminalPanelId(sessionId),
+    component: TERMINAL_COMPONENT,
+    tabComponent: TERMINAL_COMPONENT,
+    title: title || 'Terminal',
+    params: { id: sessionId },
+    renderer: 'always',
+  };
+}
+
+/** *(M5)* Options for the terminal placeholder tab (no session: why terminals are unavailable). */
+export function terminalPlaceholderOptions(): PanelBaseOptions {
+  return { id: TERMINAL_PLACEHOLDER_ID, component: TERMINAL_COMPONENT, tabComponent: TERMINAL_COMPONENT, title: 'Terminal', params: {} };
+}
+
+/**
+ * *(M5)* Where a new terminal tab goes: next to the most recently added terminal tab (any group it was
+ * dragged to), else into the bottom zone (with Problems, Agent …; a new bottom row when none is open).
+ */
+export function terminalPosition(api: DockviewApi): { position?: Position; size?: { initialWidth?: number; initialHeight?: number } } {
+  const terminals = api.panels.filter((p) => isTerminalPanelId(p.id));
+  const ref = terminals[terminals.length - 1];
+  if (ref) return { position: { referencePanel: ref.id, direction: 'within' } };
+  return zonePosition(api, 'bottom');
+}
+
+/** Hooks run after the default layout was (re)built — terminals put their tabs back after Reset layout. */
+const defaultLayoutHooks = new Set<(api: DockviewApi) => void>();
+
+/** *(M5)* Run `fn` after every `buildDefaultLayout` (first start, Reset layout). Returns an unsubscribe function. */
+export function onDefaultLayoutBuilt(fn: (api: DockviewApi) => void): () => void {
+  defaultLayoutHooks.add(fn);
+  return () => {
+    defaultLayoutHooks.delete(fn);
+  };
 }
 
 /** Options for adding an editor tab. */
@@ -164,4 +225,11 @@ export function buildDefaultLayout(api: DockviewApi): void {
   }
   api.getPanel('explorer')?.api.setActive();
   api.getPanel('welcome')?.api.setActive();
+  for (const fn of [...defaultLayoutHooks]) {
+    try {
+      fn(api);
+    } catch (e) {
+      console.error('vibegraph: default layout hook failed', e);
+    }
+  }
 }

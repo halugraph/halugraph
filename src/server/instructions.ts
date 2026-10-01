@@ -4,6 +4,13 @@
  * manual. Every text ends by telling the agent what to do next (normally: `wait` again).
  *
  * Pure string builders — no I/O. Commands are written relative to the project root (the agent's cwd).
+ *
+ * (M5) The texts that say HOW to wait are agent-aware (`agentFamily`, from the name the agent gave to
+ * `hello` — AGENTS.md §1 has Claude Code say `--name "Claude Code"`, §12 has Codex say `--name Codex`):
+ * Claude Code waits with its Bash tool timeout at 600000 ms; Codex waits with `wait --timeout 280` and keeps
+ * polling a command Codex reports as still running (AGENTS.md §12) — a 10-minute tool call is not how Codex
+ * works. An agent with another (or no) name gets both rules, each named for its agent (hello), or is told
+ * to wait the same way as before (timeout events).
  */
 import type { CompileEvent, Diagnostic, MessageEvent, AnswerEvent, ProjectInfo, Severity } from '../shared/types';
 import { compilePaths } from './compiles';
@@ -24,6 +31,23 @@ export interface InstructionContext {
   /** *(M3)* Attachments of the compiled graph's closure by role (compile instructions mention them when there are any). */
   attachments?: { reference: number; embed: number };
 }
+
+/** Which agent the hello name names (see the module header); `unknown` for anything else, or both. */
+export type AgentFamily = 'claude' | 'codex' | 'unknown';
+
+export function agentFamily(name?: string): AgentFamily {
+  const n = name ?? '';
+  const claude = /\bclaude\b/i.test(n);
+  const codex = /\bcodex\b/i.test(n);
+  if (claude === codex) return 'unknown';
+  return claude ? 'claude' : 'codex';
+}
+
+/** Claude Code's way to wait (AGENTS.md §2). */
+const CLAUDE_WAIT = `${CLIENT} wait   (Bash tool timeout 600000 ms)`;
+/** Codex's way to wait (AGENTS.md §12). */
+const CODEX_WAIT = `${CLIENT} wait --timeout 280`;
+const CODEX_POLL = `when it comes back as "Process running with session ID N", keep polling that session until it exits — never start a second wait (AGENTS.md §12)`;
 
 const SEVERITY_ORDER: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
 
@@ -202,9 +226,17 @@ export function cancelInstructions(compileId: string): string {
   ].join('\n');
 }
 
-/** Instructions of a `timeout` event. */
-export function timeoutInstructions(): string {
-  return `Nothing happened. Call ${CLIENT} wait again right now (Bash tool timeout 600000 ms). Do not change your status and do not log anything.`;
+/** Instructions of a `timeout` event, for the agent that introduced itself as `agentName` (see the module header). */
+export function timeoutInstructions(agentName?: string): string {
+  const tail = 'Do not change your status and do not log anything.';
+  switch (agentFamily(agentName)) {
+    case 'claude':
+      return `Nothing happened. Call ${CLIENT} wait again right now (Bash tool timeout 600000 ms). ${tail}`;
+    case 'codex':
+      return `Nothing happened. Call ${CODEX_WAIT} again right now; ${CODEX_POLL}. ${tail}`;
+    default:
+      return `Nothing happened. Call ${CLIENT} wait again right now, the same way as before (the same tool timeout and --timeout). ${tail}`;
+  }
 }
 
 /** Instructions of a `shutdown` event. */
@@ -216,14 +248,32 @@ export function shutdownInstructions(ctx: InstructionContext = {}): string {
   ].join('\n');
 }
 
-/** The `instructions` of the hello response: the loop, plus anything already pending. */
-export function helloInstructions(p: { project: ProjectInfo; pendingEvents: number; openDialogs?: number }): string {
+/** How to wait, as step 2 of the hello loop (see the module header). */
+function helloWaitLines(family: AgentFamily): string[] {
+  switch (family) {
+    case 'claude':
+      return [`2. ${CLAUDE_WAIT}`];
+    case 'codex':
+      return [`2. ${CODEX_WAIT}   (Codex: ${CODEX_POLL})`];
+    default:
+      return [
+        `2. ${CLIENT} wait — Claude Code: with the Bash tool timeout 600000 ms. Codex: ${CODEX_WAIT} instead, and ${CODEX_POLL}.`,
+        `   Other tools: wait --timeout a little below your tool's own command limit.`,
+      ];
+  }
+}
+
+/**
+ * The `instructions` of the hello response: the loop (waiting the way `agentName`'s agent waits — see the
+ * module header), plus anything already pending.
+ */
+export function helloInstructions(p: { project: ProjectInfo; pendingEvents: number; openDialogs?: number; agentName?: string }): string {
   const { project } = p;
   const lines = [
     `Connected to vibegraph ${project.version} for project "${project.vg.name}" (${project.root}); the user's UI is at ${project.url}.`,
     `You are this project's compiler. Run the loop from AGENTS.md §2 and never leave it unless a shutdown event arrives:`,
     `1. ${CLIENT} status agent "Ready" --state idle`,
-    `2. ${CLIENT} wait   (Bash tool timeout 600000 ms)`,
+    ...helloWaitLines(agentFamily(p.agentName)),
     `3. Handle the event by following its "instructions" field, then go back to 2.`,
   ];
   if (p.pendingEvents > 0) {

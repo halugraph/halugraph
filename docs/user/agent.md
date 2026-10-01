@@ -1,7 +1,7 @@
 # The AI agent
 
-The agent is **Claude Code**, running in your project folder next to vibegraph. It is your compiler:
-it turns graphs into apps. It is also a collaborator: it answers questions about your patch, edits
+The agent is **Claude Code** or **Codex**, running in your project folder next to vibegraph —
+usually in a terminal tab that vibegraph opens for it. It is your compiler: it turns graphs into apps. It is also a collaborator: it answers questions about your patch, edits
 graphs and node types when you ask, and tells you when something does not add up.
 
 ## How it connects
@@ -15,17 +15,24 @@ graphs and node types when you ask, and tells you when something does not add up
                             └─────────────────────┘           └─────────────────────────┘
 ```
 
-1. In the project folder run `claude` and say **"Read AGENTS.md and strictly follow it."**
-   (vibegraph prints this line when it starts, and the Agent panel has copy buttons for it — on
-   Windows for the shell you pick: PowerShell, Command Prompt or Git Bash; see
-   [Getting started › Windows](getting-started.md#connect-claude-code-on-windows).)
+1. Pick **Claude Code** or **Codex** on the **Start the compiler agent** card — in the Agent panel or on
+   the Welcome page — and press **Start Claude Code** (or **Start Codex**); or use **Start agent** at the
+   left of the status bar. vibegraph opens a terminal tab in the project folder and
+   starts the agent there with **"Read AGENTS.md and strictly follow it."** The first time, answer its
+   trust question in that tab. See [Terminal and agent launcher](terminal-and-agents.md).
+   Or start it yourself (**Manual instructions**): in the project folder run `claude` (or `codex`) and
+   say the same sentence. vibegraph prints this line when it starts, and the card has copy buttons for
+   it — on Windows for the shell you pick: PowerShell, Command Prompt or Git Bash; see
+   [Getting started › Windows](getting-started.md#connect-claude-code-on-windows).
 2. `AGENTS.md` is the agent's operating manual, created with your project. It tells the agent how
    to talk to vibegraph — only through the small command-line tool `tools/cmd/vibegraph-client` —
    and what it may touch.
-3. The agent says hello, reads its memory (`agents/memory.md`), sets its status to *Ready* and
-   starts **the wait loop**.
+3. The agent says hello with its name, reads its memory (`agents/memory.md`), sets its status to
+   *Ready* and starts **the wait loop**. Codex introduces itself with
+   `tools/cmd/vibegraph-client hello --name Codex` (`AGENTS.md` tells it to); the name tells vibegraph
+   how to explain the waiting to this agent.
 
-**On Windows** the agent runs the same commands in **Git Bash** — Claude Code's *Bash tool*, which
+**On Windows** Claude Code runs the same commands in **Git Bash** — its *Bash tool*, which
 needs Git for Windows. `AGENTS.md` tells it to use that tool rather than its PowerShell tool, where
 the procedures' commands break. Each call of `tools/cmd/vibegraph-client` takes 0.6 to 1 second there
 (Git Bash and Python starting up); setting `VIBEGRAPH_PYTHON` to your `python.exe` saves a little.
@@ -45,7 +52,8 @@ The agent spends its time waiting for the next **event**:
 ```
 
 A `wait` blocks for up to nine minutes; if nothing happened it returns a *timeout* and the agent
-simply waits again. It never stops on its own — only when vibegraph shuts down (or you tell it to stop
+simply waits again. (Codex waits in shorter steps, under five minutes each, because of how it runs
+commands — you don't notice the difference.) It never stops on its own — only when vibegraph shuts down (or you tell it to stop
 in its terminal).
 
 | event | when | what the agent does |
@@ -66,7 +74,7 @@ The **agent chip** in the menu bar and the dot at the left of the status bar tel
 
 | state | meaning |
 |---|---|
-| ● **waiting** (green) — *Claude Code is ready* in the Agent panel | connected and idle — ready for work |
+| ● **waiting** (green) — *Claude Code is ready* (or *Codex is ready*) in the Agent panel | connected and idle — ready for work |
 | ● **connected** (blue) — *Claude Code is working* | connected and working on something (see its status) |
 | ○ **no agent** | no agent has talked to vibegraph in the last 90 seconds |
 
@@ -75,7 +83,8 @@ first `wait`). Running `vibegraph-client ping` or `graphs` yourself in a termina
 agent appear.
 
 With no agent, vibegraph still works: you can patch, save and even press Compile — the compile waits
-in the queue until an agent connects. The Agent panel then shows how to start one.
+in the queue until an agent connects. The Agent panel then shows the **Start the compiler agent** card,
+and the status bar has **Start agent**.
 
 ## Statuses and progress
 
@@ -101,7 +110,10 @@ Everything between you and the agent in one place:
   *Check before I compile* (a review of the main graph, without changing files), *Explain this graph*
   and *Suggest improvements* — and the **context chip**.
 
-With no agent connected, the panel shows how to start one, with copy buttons.
+With no agent connected, the panel shows the **Start the compiler agent** card: Claude Code, Codex, or
+the manual instructions with copy buttons ([more](terminal-and-agents.md#start-the-agent)). While the
+agent runs in a terminal tab, **Open its terminal** shows that tab — look there when it asks for a
+permission.
 
 ## Talking to the agent
 
@@ -189,7 +201,7 @@ You can dismiss problems yourself, or clear all of the agent's problems at once.
 |---|---|---|
 | `graphs/`, `nodes/` | you | edits them **only when you ask** in a message |
 | `assets/` | you (vibegraph adds the files you attach) | reads them; never changes, renames or deletes them |
-| `.vg`, `AGENTS.md`, `CLAUDE.md`, `.claude/` | you | reads them; changes them only when asked |
+| `.vg`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/` | you | reads them; changes them only when asked |
 | `agents/compiles/<id>/input/` | vibegraph | never touches it (the compile's snapshot) |
 | `agents/compiles/<id>/plan.md`, `app/`, `build.log` | the agent | writes them during a compile |
 | `agents/compiles/build/<id>/` | the agent's build | written by the build |
@@ -200,15 +212,19 @@ You can dismiss problems yourself, or clear all of the agent's problems at once.
 | `util/` | vibegraph | never touches it |
 
 The agent **never runs git commits**: saving is yours. `.claude/settings.json` pre-approves the
-commands the agent needs (the vibegraph client, npm, node, reading files), so it can work without
-asking your permission for every step in its terminal.
+commands Claude Code needs (the vibegraph client, npm, node, reading files), so it can work without
+asking your permission for every step in its terminal. For Codex, `.codex/config.toml` keeps it in its
+sandbox (it may change files in the project; its commands have no network) and `.codex/rules/` lets
+the vibegraph client out of the sandbox; anything else that needs more, Codex asks you first. Codex
+reads both only after you trusted the folder
+([more](terminal-and-agents.md#the-first-time-trust-the-folder)).
 
 ## Memory
 
 `agents/memory.md` is the agent's long-term memory: what the project is, your taste ("likes neon on
 black"), decisions ("cutoff sliders are logarithmic") and lessons ("Safari needs a click before
 audio"). The agent updates it after every compile or meaningful task and reads it when it starts —
-so a new session of Claude Code picks up where the last one left off. It is a normal file: read it,
+so a new session (of Claude Code or of Codex) picks up where the last one left off. It is a normal file: read it,
 edit it, tell the agent to forget something.
 
 ## Changing how the agent works
@@ -227,9 +243,12 @@ running agent to re-read `AGENTS.md` afterwards.
 
 * Starting a second agent on the same project works but is rarely useful: events go to whichever
   waits first.
-* If the agent's session ends (you closed the terminal, the context filled up), start `claude` again
-  and say the same sentence. Queued events are not lost.
-* If vibegraph stops while the agent runs, the agent tells you in its terminal and retries for a
-  couple of minutes; start vibegraph again and tell the agent to continue.
+* If the agent's session ends (you closed its terminal, the context filled up), press **Start agent**
+  again — or **Restart** in its ended tab, or start `claude` / `codex` yourself and say the same
+  sentence. Queued events are not lost.
+* If vibegraph stops, an agent running in one of **its** terminals stops too: the terminals end with
+  vibegraph. Start vibegraph again and press **Start agent**. An agent in a terminal window of your own
+  tells you in its terminal and retries for a couple of minutes; start vibegraph again and tell it to
+  continue.
 
 Trouble connecting? See [Troubleshooting](troubleshooting.md#the-agent-does-not-connect).

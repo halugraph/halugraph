@@ -9,8 +9,22 @@ import { resetWorkbenchForTests } from '../../state/workbench';
 import { flushPromises, makeDialog, makeServerState, makeStatus } from '../../test/fixtures';
 import { createAppTheme } from '../../theme';
 import { AgentPanel } from '../AgentPanel';
+import { onUiEvent, type UiEvents } from '../../state/events';
+import { resetLauncherForTests, setLauncherFetchForTests, startAgent } from '../../launcher/state';
+import { resetTerminalsForTests, setTerminalDepsForTests } from '../../terminal/terminals';
+import type { TerminalInfo } from '../../../shared/types';
+import { makeProject } from '../../test/fixtures';
 import { resetDialogHistoryForTests } from './dialogHistory';
 import { DRAFT_STORAGE_KEY } from './Composer';
+
+/** The terminal feature's `POST /api/agents/launch`, faked: records the request, answers `terminal`. */
+function fakeLaunch(terminalId = 't-new') {
+  const launchAgent = vi.fn((req: { agent: 'claude' | 'codex' }) =>
+    Promise.resolve({ terminal: { id: terminalId, title: req.agent, kind: 'agent' as const, agent: req.agent, shell: 'default' as const, cols: 80, rows: 24, running: true, createdAt: '2026-09-30T12:00:00.000Z' } }),
+  );
+  setTerminalDepsForTests({ api: { launchAgent, createTerminal: vi.fn(), deleteTerminal: vi.fn() } });
+  return launchAgent;
+}
 
 const initial = useStore.getState();
 const renderPanel = (mode: 'dark' | 'light' = 'dark') =>
@@ -33,11 +47,14 @@ beforeEach(() => {
   resetUiForTests();
   resetWorkbenchForTests();
   resetDialogHistoryForTests();
+  resetLauncherForTests();
   useStore.setState(initial, true);
   setServer({});
 });
 afterEach(() => {
   resetDialogHistoryForTests();
+  setLauncherFetchForTests(null);
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -95,6 +112,89 @@ describe('AgentPanel — presence', () => {
     renderPanel();
     if (text) expect(screen.getByTestId('agent-pending')).toHaveTextContent(text);
     else expect(screen.queryByTestId('agent-pending')).toBeNull();
+  });
+});
+
+describe('AgentPanel — launcher (M5)', () => {
+  const agentTerm = (id: string, patch: Partial<TerminalInfo> = {}): TerminalInfo => ({
+    id,
+    title: 'claude',
+    kind: 'agent',
+    agent: 'claude',
+    shell: 'default',
+    cols: 80,
+    rows: 24,
+    running: true,
+    createdAt: at(0),
+    ...patch,
+  });
+  const withTerminals = (patch: Partial<ServerState> = {}) => setServer({ project: makeProject({ terminal: { available: true } }), ...patch });
+  beforeEach(() => {
+    resetTerminalsForTests();
+    fakeLaunch('t1');
+    setLauncherFetchForTests(() => Promise.resolve(new Response(JSON.stringify({ agents: [{ id: 'claude', found: true, version: '2.1.0' }, { id: 'codex', found: true, version: '0.159.2' }] }))));
+  });
+
+  it('no agent: the launcher, and Start Claude Code opens its terminal', async () => {
+    const user = userEvent.setup();
+    withTerminals();
+    const seen: UiEvents['openTerminal'][] = [];
+    const off = onUiEvent('openTerminal', (p) => seen.push(p));
+    const launch = fakeLaunch();
+    renderPanel();
+    expect(screen.getByTestId('agent-presence')).toHaveTextContent('Start one below');
+    const launcher = screen.getByTestId('agent-launcher');
+    await user.click(await within(launcher).findByRole('button', { name: 'Start Claude Code' }));
+    off();
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ agent: 'claude' }));
+    expect(seen).toEqual([]);
+    expect(within(launcher).getByTestId('launcher-progress')).toBeInTheDocument();
+  });
+
+  it('terminals unavailable: the launcher shows only the manual card, with the reason', () => {
+    setServer({ project: makeProject({ terminal: { available: false, reason: 'the host is not loopback' } }) });
+    renderPanel();
+    expect(screen.getByTestId('launcher-unavailable')).toHaveTextContent('the host is not loopback');
+    expect(screen.getByTestId('agent-connect-card')).toBeInTheDocument();
+  });
+
+  it('connected: no launcher until asked; then it warns that an agent is connected', async () => {
+    const user = userEvent.setup();
+    withTerminals({ agent: { connected: true, waiting: true, name: 'Claude' } });
+    renderPanel();
+    expect(screen.queryByTestId('agent-launcher')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'How to connect' }));
+    expect(screen.getByTestId('launcher-connected-warning')).toHaveTextContent('Claude is already connected');
+  });
+
+  it('the agent terminal is one click away while connected', async () => {
+    const user = userEvent.setup();
+    withTerminals({ agent: { connected: true, waiting: true }, terminals: [agentTerm('t3')] });
+    const seen: UiEvents['openTerminal'][] = [];
+    const off = onUiEvent('openTerminal', (p) => seen.push(p));
+    renderPanel();
+    await user.click(within(screen.getByTestId('agent-presence')).getByRole('button', { name: 'Open its terminal' }));
+    off();
+    expect(seen).toEqual([{ id: 't3' }]);
+  });
+
+  it('no "Open its terminal" without an agent terminal', () => {
+    withTerminals({ agent: { connected: true, waiting: true }, terminals: [agentTerm('t1', { kind: 'shell', agent: undefined })] });
+    renderPanel();
+    expect(screen.queryByRole('button', { name: 'Open its terminal' })).toBeNull();
+  });
+
+  it('a launch that just connected stays visible for a moment ("connected"), then the panel is the conversation', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    withTerminals();
+    startAgent('claude');
+    renderPanel();
+    act(() => withTerminals({ agent: { connected: true, waiting: true, name: 'claude' }, terminals: [agentTerm('t1')] }));
+    expect(screen.getByTestId('launcher-progress')).toHaveAttribute('data-phase', 'connected');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(screen.queryByTestId('agent-launcher')).toBeNull();
   });
 });
 

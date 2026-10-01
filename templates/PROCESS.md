@@ -78,8 +78,35 @@ Compile `examples/hello-button`, then `examples/synth` (audio unlock on the firs
 phone or with touch emulation), then change one action and compile again (incremental reuse in
 `plan.md`). Note anything the agent misunderstood and fix the text that misled it.
 
+**Codex (M5).** Repeat with `codex "Read AGENTS.md and strictly follow it."` (a current `@openai/codex`,
+`codex --version` → `codex-cli X.Y.Z`; answer the trust question). Check that `hello --name Codex` and every
+client command run without an approval prompt (`.codex/rules/vibegraph.rules`), that `wait --timeout 280`
+is polled through "Process running with session ID N" without a second `wait`, and that an untrusted
+folder gives the client's *Codex sandbox* error (exit 2), not "vibegraph is not running".
+
+Without a model account, the `.codex/` files can still be checked end to end with a mock model (how M5
+verified them, codex-cli 0.159.2): a scratch `CODEX_HOME/config.toml` with a `[model_providers.mock]`
+pointing at a tiny local Responses-API server that scripts `exec_command` calls, the seeded project marked
+`trust_level = "trusted"`, then `codex exec --skip-git-repo-check "…"` in the project. Seen then: the header
+says `sandbox: workspace-write` (config.toml loaded), `hello` and `notify` succeed and the Agent panel shows
+*Codex* connected; with the rules file removed the client reports the Codex sandbox (exit 2); untrusted, the
+header says `sandbox: read-only` and the client is blocked. `templates/codex.test.ts` runs
+`codex execpolicy check` on the rules when `VIBEGRAPH_TEST_CODEX=<path to codex>` is set.
+
 ## Review log
 
+- **2026-09-30, M5 agents-pack adversarial review (key `review-agents-pack`; Linux + real Windows).**
+  Codex template: `codex execpolicy check` with the real codex-cli 0.159.2 (research copy,
+  `VIBEGRAPH_TEST_CODEX=…`) accepts `.codex/rules/vibegraph.rules` and decides every inline example
+  as written. Found: the hello instructions told every agent "Bash tool timeout 600000 ms" and the
+  timeout event repeated it, contradicting AGENTS.md §12 for Codex. Decided: the hello **name** picks the
+  wait rule (no new client flag, spec §6.1 unchanged) — `src/server/instructions.ts` `agentFamily`
+  ("Claude Code" / "Codex", whole words), hello and timeout texts per agent, both rules named for their
+  agent when the name is unknown; `bridge.ts` / `http.ts` pass the name. The template now meets Codex
+  where it acts: §1 `(Codex: --name Codex)`, §2 `Codex: wait --timeout 280 instead (§12)`,
+  `process/compile.md` Step 13, the client reference's `--name` row and `hello --help` example.
+  `templates/codex.test.ts` ties the template names to `agentFamily`. Detection / packaging fixes are in
+  `src/server/PROCESS.md`. Every fix test-first and mutation-checked (undo → red → restore → diff).
 - **M4 adversarial review (client + template, real Windows).** Launched the client for real on Windows
   against a running vibegraph in `C:\Users\skmp\vg test ✨ NNNN` from Git Bash (`-c` and login `-l`),
   cmd.exe (also after `chcp 1252`) and Windows PowerShell 5.1 / pwsh 7: every spelling, `/preview/…` text,

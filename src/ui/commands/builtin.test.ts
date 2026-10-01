@@ -4,6 +4,7 @@ import { workbench } from '../state/workbench';
 import { makeCompile, makeGraph, makeServerState, makeVg } from '../test/fixtures';
 import { compileGraph, normalizeEntityInput, registerBuiltinCommands, suggestName } from './builtin';
 import { DIVIDER, MENUS } from './menus';
+import { resetTerminalsForTests, useTerminalUi } from '../terminal/terminals';
 import { __resetCommandsForTests, getCommand, getCommands, isCommandEnabled, runCommand } from './registry';
 
 /** Answer the next local dialog. */
@@ -19,6 +20,7 @@ const initial = useStore.getState();
 beforeEach(() => {
   __resetCommandsForTests();
   resetUiForTests();
+  resetTerminalsForTests();
   useStore.setState(initial, true);
   unregister = registerBuiltinCommands();
 });
@@ -38,10 +40,43 @@ describe('builtin commands', () => {
     expect(byKey.get('Ctrl+Shift+P')).toBe('edit.commandPalette');
     expect(byKey.get('F1')).toBe('edit.commandPalette');
     expect(byKey.get('Ctrl+P')).toBe('file.quickOpen');
-    expect(byKey.get('Ctrl+`')).toBe('view.agent');
+    expect(byKey.get('Ctrl+Shift+Y')).toBe('view.agent'); // M5: the Agent panel moved from Ctrl+`
+    expect(byKey.get('Ctrl+`')).toBe('view.terminal');
+    expect(byKey.get('Ctrl+Shift+`')).toBe('terminal.new');
     expect(byKey.get('Ctrl+Shift+M')).toBe('view.problems');
     expect(byKey.get('Ctrl+/')).toBe('help.shortcuts');
     expect(byKey.get('Ctrl+N')).toBe('file.newGraph');
+  });
+
+  it('no two global commands share a key (M5: Ctrl+` is only the terminal)', () => {
+    const seen = new Map<string, string>();
+    for (const c of getCommands()) {
+      if (c.keyScope === 'canvas') continue;
+      for (const k of ([] as string[]).concat(c.keys ?? [])) {
+        expect(seen.get(k), `${k}: ${c.id} and ${seen.get(k)}`).toBeUndefined();
+        seen.set(k, c.id);
+      }
+    }
+  });
+
+  it('View lists Terminal and New terminal after the panels (M5)', () => {
+    const view = MENUS.find((m) => m.id === 'view')!.items;
+    expect(view).toContain('view.terminal');
+    expect(view.indexOf('terminal.new')).toBe(view.indexOf('view.terminal') + 1);
+    expect(view.indexOf('view.terminal')).toBeGreaterThan(view.indexOf('view.welcome'));
+    expect(getCommand('view.terminal')!.title).toBe('Terminal');
+    expect(getCommand('terminal.new')!.title).toBe('New terminal');
+  });
+
+  it('the command palette toggles the terminal screen reader mode (a11y, M5)', async () => {
+    const cmd = getCommand('terminal.screenReader')!;
+    expect(cmd.title).toBe('Toggle terminal screen reader mode');
+    expect(cmd.keys).toBeUndefined();
+    expect(useTerminalUi.getState().screenReader).toBe(false);
+    await runCommand('terminal.screenReader');
+    expect(useTerminalUi.getState().screenReader).toBe(true);
+    await runCommand('terminal.screenReader');
+    expect(useTerminalUi.getState().screenReader).toBe(false);
   });
 
   it('every menu item is a registered command', () => {

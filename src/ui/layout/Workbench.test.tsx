@@ -8,7 +8,7 @@ import { useStore } from '../state/store';
 import { useUi } from '../state/ui';
 import { REVEAL_TTL_MS, attachDockApi, getDockApi, resetWorkbenchForTests, takePendingReveal, workbench } from '../state/workbench';
 import { LAYOUT_STORAGE_KEY, isValidLayout, readLayout } from './persistence';
-import { LAYOUT_SAVE_DELAY_MS, Workbench } from './Workbench';
+import { LAYOUT_SAVE_DELAY_MS, Workbench, getTabContextMenuItems } from './Workbench';
 
 function renderWorkbench() {
   return render(
@@ -397,5 +397,42 @@ describe('workbench.openDocs', () => {
     act(() => workbench.openDocs());
     expect(dock().getPanel('docs:index')).toBeDefined();
     off();
+  });
+});
+
+describe('tab context menu (M5)', () => {
+  const menu = (id: string) => getTabContextMenuItems({ panel: { id } as Parameters<typeof getTabContextMenuItems>[0]['panel'] });
+
+  it('panels and editors get the dockview items', () => {
+    expect(menu('graph:main')).toEqual(['close', 'closeOthers', 'closeAll', 'separator', 'maximize', 'float']);
+    expect(menu('terminal')).toEqual(['close', 'closeOthers', 'closeAll', 'separator', 'maximize', 'float']);
+  });
+
+  it('a terminal tab closes through the terminal (asks while its process runs)', () => {
+    const items = menu('terminal:t1');
+    expect(items[0]).toMatchObject({ label: 'Close terminal' });
+    expect(typeof (items[0] as { action: unknown }).action).toBe('function');
+    expect(items.slice(1)).toEqual(['closeOthers', 'closeAll', 'separator', 'maximize', 'float']);
+  });
+});
+
+describe('terminal tabs in the workbench (M5)', () => {
+  it('a restored layout with terminal tabs mounts them with the always renderer', async () => {
+    localStorage.setItem(
+      LAYOUT_STORAGE_KEY,
+      JSON.stringify({
+        grid: { root: { type: 'branch', data: [{ type: 'leaf', data: { views: ['welcome'], id: '1', activeView: 'welcome' }, size: 500 }, { type: 'leaf', data: { views: ['problems', 'terminal:t1'], id: '2', activeView: 'problems' }, size: 200 }], size: 800 }, width: 800, height: 700, orientation: 'VERTICAL' },
+        panels: {
+          welcome: { id: 'welcome', contentComponent: 'welcome', tabComponent: 'editor', title: 'Welcome' },
+          problems: { id: 'problems', contentComponent: 'problems', tabComponent: 'panel', title: 'Problems' },
+          'terminal:t1': { id: 'terminal:t1', contentComponent: 'terminal', tabComponent: 'terminal', title: 'bash', params: { id: 't1' } },
+        },
+        activeGroup: '1',
+      }),
+    );
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    expect(dock().getPanel('terminal:t1')).toBeDefined();
+    expect(dock().getPanel('terminal:t1')!.api.renderer).toBe('always');
   });
 });

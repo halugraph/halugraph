@@ -10,6 +10,7 @@ import InboxOutlined from '@mui/icons-material/InboxOutlined';
 import QuestionAnswerOutlined from '@mui/icons-material/QuestionAnswerOutlined';
 import type { AgentPresence, DialogEntry, StatusEntry } from '../../../shared/types';
 import { timeAgo } from '../../components/time';
+import { AgentTerminalButton } from '../../launcher/AgentLauncher';
 import { presenceOf } from '../../state/selectors';
 import { useUi } from '../../state/ui';
 import { monoFont } from '../../theme';
@@ -29,7 +30,7 @@ export function PresenceCard({ agent, pendingEvents, now, onToggleHelp, helpOpen
   const title = kind === 'none' ? 'No agent connected' : kind === 'waiting' ? `${name} is ready` : `${name} is working`;
   const sub =
     kind === 'none'
-      ? 'Start Claude Code in the project folder to compile and chat.'
+      ? 'Start one below to compile and chat.'
       : kind === 'waiting'
         ? 'Waiting for work — compile or send a message.'
         : 'Busy with a request; new ones wait in the queue.';
@@ -86,13 +87,14 @@ export function PresenceCard({ agent, pendingEvents, now, onToggleHelp, helpOpen
             </Box>
           </Tooltip>
         )}
-        {onToggleHelp && kind !== 'none' && (
-          <Box>
-            <Button size="small" onClick={onToggleHelp} sx={{ ml: -0.75, mt: 0.25, minHeight: 22, py: 0 }}>
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', columnGap: 0.5, ml: -0.75, mt: 0.25, '& .MuiButton-root': { minHeight: 22, py: 0 } }}>
+          <AgentTerminalButton />
+          {onToggleHelp && kind !== 'none' && (
+            <Button size="small" onClick={onToggleHelp}>
               {helpOpen ? 'Hide connection help' : 'How to connect'}
             </Button>
-          </Box>
-        )}
+          )}
+        </Box>
       </Box>
     </Box>
   );

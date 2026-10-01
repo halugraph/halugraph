@@ -7,14 +7,16 @@
  * for that upload) → agent presence (`x-vibegraph-client: agent` →
  * bridge.touch()) → `/api/*` routes → `/preview/*` → 302 to the preview origin (previews are served by
  * their own listener, preview.ts, so generated apps cannot call this API) → no framing by other origins
- * (clickjacking) → the UI build (SPA fallback; deep paths → 302 `/`) or a "UI not built" page → JSON 404
- * → error handler.
+ * (clickjacking) → the UI build (SPA fallback; deep paths → 302 `/`; the page carries the terminal token as
+ * a meta tag, §11) or a "UI not built" page → JSON 404 → error handler. `/api/terminals*` and
+ * `/api/agents/*` (M5, terminal/routes.ts) answer only over TCP and only with the terminal token.
  *
  * Errors: StoreError → its status with `{ error, hint }`; body-parser errors → 400 / 413 / 415; anything
  * else → 500 `{ error, hint }` (and logged). Validation lives in the core modules (store, compiles,
  * bridge) wherever possible; this file maps requests onto them and adds the cross-module behaviour:
  * compile events + the `compile` status + compile notifications (§5.6), long-poll plumbing (§6.2, §6.3).
  */
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import express, { type ErrorRequestHandler, type Express, type Request, type RequestHandler, type Response } from 'express';
 import {
@@ -35,6 +37,7 @@ import {
   type ShutdownResponse,
   type StatusDeleteResponse,
   type StatusRequest,
+  TERMINAL_TOKEN_META,
 } from '../shared/api';
 import { isValidEntityName } from '../shared/names';
 import { resolveProjectGraph } from '../shared/resolve';
@@ -45,14 +48,15 @@ import type { AgentBridge } from './bridge';
 import { assetRouter } from './assetRoutes';
 import { type CompileManager, type CompilePreparation, SEED_COPY_FAILED, previewPath } from './compiles';
 import type { Git } from './git';
-import { htmlPage } from './html';
+import { htmlPage, injectMeta } from './html';
 import { cancelInstructions, compileInstructions, helloInstructions, messageInstructions } from './instructions';
 import { StoreError, assertEntityName, entityFile, isStoreError } from './paths';
 import { AGENT_PROMPT, userShell } from './platform';
-import { BODY_LIMIT_BYTES, isUnixSocketRequest, jsonBody, parseHostHeader, securityGuard, type SecurityOptions } from './security';
+import { BODY_LIMIT_BYTES, isTcpRequest, isUnixSocketRequest, jsonBody, parseHostHeader, securityGuard, type SecurityOptions } from './security';
 import { HeadTracker, buildServerState } from './state';
 import { isCanonicalRequest } from './staticGuard';
 import type { ProjectStore } from './store';
+import { terminalApi, type TerminalAccess, type TerminalRoutePlugin } from './terminal/routes';
 
 /** Default long-poll of `wait` in seconds (spec §6.1). */
 export const DEFAULT_WAIT_SECONDS = 540;
@@ -83,6 +87,11 @@ export interface AppContext {
   security?: Partial<SecurityOptions>;
   /** Per-file attachment upload limit in bytes (default 50 MB; `--max-attachment-mb`). */
   maxAttachmentBytes?: number;
+  /**
+   * *(M5, spec §11)* Terminals: `/api/terminals*` (+ `/api/agents/*` from the plugins), the token in the
+   * served index.html and `ServerState.terminals`. Omitted → none of it (the routes answer 404).
+   */
+  terminals?: { access: TerminalAccess; plugins?: readonly TerminalRoutePlugin[] };
 }
 
 // ---------------------------------------------------------------------------
@@ -177,7 +186,7 @@ export function createApp(ctx: AppContext): Express {
   app.use('/api', apiRouter(ctx, head));
   app.use('/preview', previewRedirect(ctx));
   app.use(noFraming);
-  for (const handler of uiHandlers(ctx.uiDir)) app.use(handler);
+  for (const handler of uiHandlers(ctx.uiDir, ctx.terminals?.access.token)) app.use(handler);
   app.use((req, res) => {
     res.status(404).json({ error: `not found: ${req.method} ${req.path}`, hint: 'The UI is at /, the API under /api/, previews under /preview/<id>/.' });
   });
@@ -201,7 +210,9 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
 
   api.get('/state', async (_req, res) => {
     await Promise.all([head.refresh(), store.assets.list()]);
-    res.json(buildServerState({ info: ctx.info(), bridge, compiles, head: head.get(), assets: store.assets.current() }));
+    const state = buildServerState({ info: ctx.info(), bridge, compiles, head: head.get(), assets: store.assets.current() });
+    if (ctx.terminals) state.terminals = ctx.terminals.access.manager.list();
+    res.json(state);
   });
 
   api.get('/all', async (_req, res) => {
@@ -461,7 +472,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     const project = ctx.info();
     res.json({
       project,
-      instructions: helloInstructions({ project, pendingEvents: bridge.pendingEvents, openDialogs: bridge.openDialogs().length }),
+      instructions: helloInstructions({ project, pendingEvents: bridge.pendingEvents, openDialogs: bridge.openDialogs().length, agentName: bridge.presence().name }),
       pendingEvents: bridge.pendingEvents,
     });
   });
@@ -587,6 +598,10 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     res.on('close', () => setImmediate(ctx.onShutdown));
     res.json({ ok: true } satisfies ShutdownResponse);
   });
+
+  // ---- terminals & agent launcher (§11): TCP only + token, see terminal/routes.ts ------------
+
+  if (ctx.terminals) api.use(terminalApi(ctx.terminals.access, ctx.terminals.plugins));
 
   api.use((req, res) => {
     res.status(404).json({ error: `unknown API route: ${req.method} ${req.originalUrl.split('?')[0]}`, hint: 'The routes are listed in docs/spec.md §5.4.' });
@@ -718,13 +733,32 @@ function isUiPath(req: Request): boolean {
   return (req.method === 'GET' || req.method === 'HEAD') && !/^\/(api|preview|ws)(\/|$)/.test(req.path);
 }
 
-function uiHandlers(uiDir: string | null): RequestHandler[] {
+/**
+ * The UI's index.html; with a terminal token (§11) the token goes in as `<meta name="vibegraph-terminal-token">`
+ * and the page is never stored by caches (the token changes with every start). Only over TCP: the page
+ * fetched through the agent's unix socket / named pipe never carries it (no browser uses those).
+ */
+async function sendIndex(req: Request, res: Response, uiDir: string, token: string | undefined): Promise<void> {
+  if (!token || !isTcpRequest(req)) {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile('index.html', { root: uiDir });
+    return;
+  }
+  const html = await fsp.readFile(path.join(uiDir, 'index.html'), 'utf8');
+  res.setHeader('Cache-Control', 'no-cache, no-store');
+  res.type('html').send(injectMeta(html, TERMINAL_TOKEN_META, token));
+}
+
+function uiHandlers(uiDir: string | null, token?: string): RequestHandler[] {
   if (!uiDir) {
+    // with the token too: the Vite dev server (npm run dev) copies it from here into its own index.html
+    const page = token ? injectMeta(UI_NOT_BUILT_PAGE, TERMINAL_TOKEN_META, token) : UI_NOT_BUILT_PAGE;
     return [
       (req, res, next) => {
         if (!isUiPath(req)) return next();
-        res.setHeader('Cache-Control', 'no-cache');
-        res.type('html').send(UI_NOT_BUILT_PAGE);
+        const tcp = isTcpRequest(req);
+        res.setHeader('Cache-Control', token && tcp ? 'no-cache, no-store' : 'no-cache');
+        res.type('html').send(tcp ? page : UI_NOT_BUILT_PAGE);
       },
     ];
   }
@@ -745,7 +779,7 @@ function uiHandlers(uiDir: string | null): RequestHandler[] {
       res.redirect(302, query >= 0 ? `/${req.originalUrl.slice(query)}` : '/');
       return;
     }
-    res.sendFile('index.html', { root: uiDir });
+    sendIndex(req, res, uiDir, token).catch(next);
   };
   // one name per file (Windows 8.3 short names, streams …, staticGuard.ts): an alias skips the static
   // files — an extension-less one gets the UI page from the fallback, never the file it names
@@ -753,7 +787,12 @@ function uiHandlers(uiDir: string | null): RequestHandler[] {
     if (!isUiPath(req)) return next();
     isCanonicalRequest(uiDir, req.path).then((ok) => (ok ? statics(req, res, next) : next()), next);
   };
-  return [canonicalStatics, spaFallback];
+  // the page itself (`/`, `/index.html`) carries the terminal token: never served raw by the static handler
+  const index: RequestHandler = (req, res, next) => {
+    if (!token || !isUiPath(req) || (req.path !== '/' && req.path !== '/index.html')) return next();
+    sendIndex(req, res, uiDir, token).catch(next);
+  };
+  return [index, canonicalStatics, spaFallback];
 }
 
 // ---------------------------------------------------------------------------

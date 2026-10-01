@@ -18,16 +18,20 @@ AGENTS.md from `templates/project/AGENTS.md`.)
 |---|---|---|
 | `src/shared/` | isomorphic model: types, YAML io, links, graph ops, node attachments (`attachments.ts`: asset names / paths, ops, drop targets, unused assets), validation, resolution, JSON coercion (no Node/DOM deps) | [README](src/shared/README.md) · [AGENTS](src/shared/AGENTS.md) · [PROCESS](src/shared/PROCESS.md) |
 | `src/server/` | Node server + CLI: init, store, git, watcher, instances, agent bridge, compiles, security, HTTP API, WebSocket, the preview origin (`preview.ts`), attachment assets (`assets.ts`, `assetSniff.ts`, `assetRoutes.ts`), Windows / platform helpers (`platform.ts`, `staticGuard.ts`) | [README](src/server/README.md) · [AGENTS](src/server/AGENTS.md) · [PROCESS](src/server/PROCESS.md) |
+| `src/server/terminal/` | *(M5)* integrated terminals and the agent launcher: PTY backends (`@lydell/node-pty` → `node-pty` → python helper), shells, sessions (replay, flow control, typed launch command), process-tree kill per OS + the Windows orphan sweep, the POSIX reaper, token, on / off config, REST + `/ws/terminal/<id>` routes, `agents.ts` (detect `claude` / `codex`, the per-shell launch line) | [README](src/server/terminal/README.md) (rules: [server AGENTS](src/server/AGENTS.md) 35–36) |
 | `src/ui/` | React web UI (MUI, dockview-react, @xyflow/react, zustand, CodeMirror): graph editor, Inspector, panels, node type editor, docs, tutorial, attachments (`attachments/`: viewer, capture, upload progress, drop guard; `attachments/sketch/`: the sketch pad, own README / PROCESS) — built by Vite into `dist/ui` | [README](src/ui/README.md) · [AGENTS](src/ui/AGENTS.md) · [PROCESS](src/ui/PROCESS.md) · [attachments](src/ui/attachments/README.md) · [sketch pad](src/ui/attachments/sketch/README.md) |
+| `src/ui/terminal/` | *(M5)* terminal tabs: the tab manager (`terminals.ts`, `openTerminal`, `launchAgentTerminal`), `TerminalView` (xterm.js 6, lazy chunk, modal key scope), connection (256 KiB input frames, reconnect, debounced resize), replay gate, keys, links, theme, token | [README](src/ui/terminal/README.md) · [PROCESS](src/ui/terminal/PROCESS.md) |
+| `src/ui/launcher/` | *(M5)* the agent launcher ("Start agent": Claude Code / Codex / Manual) in the Agent panel, Welcome, Preview, status bar and tutorial step 10 | [README](src/ui/launcher/README.md) |
 | `templates/project/` | files seeded into new projects (AGENTS.md, process/, tools/, nodes/, graphs/, assets/ …) — product content | [README](templates/README.md) · [AGENTS](templates/AGENTS.md) · [PROCESS](templates/PROCESS.md) |
 | `templates/project/tools/cmd/vibegraph-client` | the agent client (python ≥ 3.8, stdlib only; its first lines are its own sh launcher) + `vibegraph-client.cmd` (cmd.exe / PowerShell); its reference is `tools/doc/vibegraph-client.md` | [client/tests/README](client/tests/README.md) |
 | `templates/*.test.ts`, `templates/tsconfig.json`, `templates/example-assets.ts` | template tests (never inside `project/`, which is copied verbatim); `example-assets.ts` regenerates the seeded example's `assets/` files deterministically (`npx tsx templates/example-assets.ts`) | [templates/README](templates/README.md) |
 | `client/tests/` | python unittest suite for the client + `client-server.test.ts` (real server) | [README](client/tests/README.md) |
 | `client/client.integration.test.ts` | every client command against an in-process server | — |
-| `e2e/` | Playwright end-to-end tests (real server + real UI build + python client as the fake agent); `parent-watch.mjs` stops servers whose runner died | [README](e2e/README.md) · [AGENTS](e2e/AGENTS.md) |
+| `e2e/` | Playwright end-to-end tests (real server + real UI build + python client as the fake agent); `parent-watch.mjs` stops servers whose runner died (main thread only); the leftover guard fails a run that leaves processes behind | [README](e2e/README.md) · [AGENTS](e2e/AGENTS.md) |
+| `e2e/fake-agents/` | *(M5)* fake `claude` / `codex` CLIs (Node + sh / `.cmd` wrappers) for the launcher tests: `startProject({ fakeAgents })` / `test.use({ fakeAgents })` | [README](e2e/fake-agents/README.md) |
 | `docs/` | `spec.md`, `architecture.md`, user docs (`docs/user/*.md`, bundled into the UI) | — |
 | `bin/vibegraph.js`, `bin/vibegraph.cmd` | launcher: bundled `dist/server/cli.mjs`, else the sources through tsx; the `.cmd` runs it from cmd.exe / PowerShell | — |
-| `scripts/` | `build.mjs` (UI + server bundle), `dev.mjs` (dev mode), `make-wip.mjs` (wip builds), `screenshots.mjs` (visual QA: every panel / state / tutorial step, dark + light, real server), `win-test.mjs` (run a command on real Windows from WSL), `test-py.mjs` (`npm run test:py`), `repo-hygiene.test.ts` (names, case collisions, line endings) | — |
+| `scripts/` | `build.mjs` (UI + server bundle; *(M5)* + the PTY packages for six platforms in `dist/server/node_modules/`, `--no-pty`), `dev.mjs` (dev mode; `viteTerminalToken.mjs` gives Vite's page the terminal token), `make-wip.mjs` (wip builds), `screenshots.mjs` (visual QA: every panel / state / tutorial step, dark + light, real server), `win-test.mjs` (run a command on real Windows from WSL), `test-py.mjs` (`npm run test:py`), `repo-hygiene.test.ts` (names, case collisions, line endings) | — |
 | `.gitattributes` | LF everywhere, CRLF for `*.cmd` / `*.bat`, binary media — checked by `scripts/repo-hygiene.test.ts` | — |
 | `wip/<timestamp>/` | work-in-progress builds for the user to try (each has a README.md; index in `wip/README.md`) | — |
 
@@ -43,7 +47,7 @@ npm run build                     # dist/ui (vite) + dist/server/cli.mjs (esbuil
 npm run test:e2e                  # playwright; global setup builds the UI into a temp dir (no prior build needed)
 npx playwright test e2e/x.spec.ts --workers=3 --output <private dir>   # one spec; own output dir (or PW_OUTPUT_DIR=<dir>)
 npm run test:all                  # typecheck + test + test:py + build + test:e2e
-npm run dev                       # server from source on .dev-project/ + Vite dev server with proxy
+npm run dev                       # server from source on .dev-project/ + Vite dev server with proxy (terminals work: the token plugin)
 npm run wip -- --notes <file.md> --title "<title>"   # wip/<timestamp>/ with a README (see PROCESS.md)
 node scripts/screenshots.mjs <outDir> [--theme dark|light|both] [--size 1600x1000,1280x800] [--only <regex>]
                                   # visual QA screenshots against a real server (builds the UI unless --ui-dir)
@@ -110,6 +114,13 @@ Typecheck only your paths while others work in parallel:
   `fileAccessProblem`, `deniedPortProblem`): change one of them and update getting-started.md /
   troubleshooting.md in the same commit. `scripts/doc-commands.test.ts` requires documented
   `%USERPROFILE%` / `$env:USERPROFILE` arguments to be quoted (a user folder may contain a space).
+* **Terminals are code execution** (spec §11). Every terminal / launcher route stays TCP-only, behind
+  the token and the Host / Origin guard; the token goes only into UI pages served over TCP. A terminal (and
+  its whole process tree) never outlives its session or the server — prove it with `ps` /
+  `Win32_Process` in the test, on both OSes. **Never start a PTY from a `node -e` script**: node-pty's
+  Windows output worker inherits `execArgv` (`-e`, `--import`), so test servers run from script files and
+  preloads act on the main thread only (`isMainThread`). Test the launcher with the fake CLIs
+  (`e2e/fake-agents/`), never by launching a real agent.
 * **Contracts are additive.** `types.ts` / `api.ts` only gain optional fields; new diagnostic codes go into
   the module header, the area README and spec Appendix A.
 * Mutation-check review fixes: temporarily undo the fix (copy the file to your scratch dir — never use git

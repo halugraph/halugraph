@@ -9,15 +9,23 @@ explain every node.
 
 ## Which AI does vibegraph use?
 
-The agent is **Claude Code**, which you run yourself in the project folder, with your own account.
-vibegraph never talks to an AI service directly: it hands work to the agent through a small local
-command-line tool, and the agent writes files in your project.
+The agent is **Claude Code** (Anthropic) or **Codex** (OpenAI), with your own account. vibegraph starts
+it for you in a terminal tab (**Start agent**), or you run it yourself in the project folder
+([more](terminal-and-agents.md#start-the-agent)). vibegraph never talks to an AI service directly: it
+hands work to the agent through a small local command-line tool, and the agent writes files in your
+project.
 
 ## Is my work sent anywhere?
 
 vibegraph runs on your computer and only listens on `127.0.0.1` (your machine) by default. The agent
-(Claude Code) sends what it reads — your graphs, node types, the generated code — to its AI service to
-do its work, like any use of Claude Code. The apps you build are static files on your disk.
+(Claude Code or Codex) sends what it reads — your graphs, node types, the generated code — to its AI service to
+do its work, like any use of Claude Code or Codex. The apps you build are static files on your disk.
+
+## Do I need a separate terminal window?
+
+No. vibegraph has terminals built in (**View → Terminal**, `` Ctrl+` ``), and **Start agent** runs the
+agent in one of them. You only need a terminal of your own to start vibegraph itself. See
+[Terminal and agent launcher](terminal-and-agents.md).
 
 ## Can I use it offline?
 
@@ -119,11 +127,14 @@ OneDrive or Dropbox between computers; use git.
 
 ## Can I use a different agent than Claude Code?
 
-The protocol is open — any agent that can run shell commands, follow `AGENTS.md` and use
-`tools/cmd/vibegraph-client` can compile graphs. vibegraph is developed and tested with Claude Code.
+Yes: **Codex** is built in — pick it in **Start agent** ([more](terminal-and-agents.md#claude-code-or-codex)).
+Beyond those two, the protocol is open — any agent that can run shell commands, follow `AGENTS.md` and
+use `tools/cmd/vibegraph-client` can compile graphs; start it yourself in the project folder. vibegraph
+is developed and tested mostly with Claude Code.
 
 ## How do I stop everything?
 
-`Ctrl+C` in vibegraph's terminal (or `vibegraph stop <folder>`). The agent notices, tells you in its
-terminal and stops its loop. Your saved work is in git; start again any time with
+`Ctrl+C` in vibegraph's terminal (or `vibegraph stop <folder>`). Its built-in terminals end with it —
+an agent you started with **Start agent** too. An agent in a terminal of your own notices, tells you in
+its terminal and stops its loop. Your saved work is in git; start again any time with
 `vibegraph <folder>` and tell the agent to continue.

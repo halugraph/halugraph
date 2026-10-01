@@ -63,6 +63,36 @@ export function isUnixSocketRequest(req: Pick<IncomingMessage, 'socket'>): boole
   return typeof server?.address === 'function' && typeof server.address() === 'string';
 }
 
+/**
+ * True only for requests that positively arrived over TCP (the listening server's address is an
+ * AddressInfo with a port). The terminal routes (spec §11) use it: they must never answer on the agent's
+ * unix socket / named pipe, and an unknown server counts as NOT TCP (fails closed, the opposite direction
+ * of `isUnixSocketRequest`).
+ */
+export function isTcpRequest(req: Pick<IncomingMessage, 'socket'>): boolean {
+  const server = (req.socket as (net.Socket & { server?: { address?: () => unknown } | null }) | undefined)?.server;
+  if (typeof server?.address !== 'function') return false;
+  const address = server.address() as { port?: unknown } | string | null;
+  return typeof address === 'object' && address !== null && typeof address.port === 'number';
+}
+
+/**
+ * Is `--host` a loopback-only bind (terminals are on by default only then, spec §11)? localhost,
+ * 127.0.0.0/8, ::1 and ::ffff:127.x (any case, IPv6 bracketed or not). Wildcards (0.0.0.0, ::) and every
+ * other name / address are not.
+ */
+export function isLoopbackHost(host: string): boolean {
+  const h = unbracket(host.trim().toLowerCase());
+  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+  if (net.isIPv4(h)) return h.split('.')[0] === '127';
+  if (net.isIPv6(h)) {
+    if (h === '::1' || /^(0{1,4}:){7}0{0,3}1$/.test(h) || h === '0:0:0:0:0:0:0:1') return true;
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(h);
+    return mapped !== null && mapped[1].split('.')[0] === '127';
+  }
+  return false;
+}
+
 /** Bracket IPv6 literals and lowercase, so hosts compare like the Host header spells them. */
 function normalizeHostname(host: string): string {
   const h = host.trim().toLowerCase();

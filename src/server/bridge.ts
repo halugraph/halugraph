@@ -543,7 +543,7 @@ export class AgentBridge extends EventEmitter {
   // -------------------------------------------------------------------------
 
   private systemEvent(type: 'timeout' | 'shutdown'): AgentEvent {
-    const instructions = type === 'timeout' ? timeoutInstructions() : shutdownInstructions({ root: this.root });
+    const instructions = type === 'timeout' ? timeoutInstructions(this.agentName) : shutdownInstructions({ root: this.root });
     return { id: newId('ev'), type, createdAt: nowIso(), instructions };
   }
 

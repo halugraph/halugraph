@@ -11,9 +11,21 @@ import { WelcomePanel } from '../WelcomePanel';
 import { resetPreviewUiForTests, usePreviewUi } from '../preview/previewState';
 import { resetDialogHistoryForTests } from '../agent/dialogHistory';
 import { resetCompileFocusForTests, useCompileFocus } from '../compiles/focus';
+import { onUiEvent, type UiEvents } from '../../state/events';
+import { resetLauncherForTests, setLauncherFetchForTests, startAgent } from '../../launcher/state';
+import { resetTerminalsForTests, setTerminalDepsForTests } from '../../terminal/terminals';
 
 const tutorial = vi.hoisted(() => ({ startTutorial: vi.fn() }));
 vi.mock('../../tutorial', () => ({ startTutorial: tutorial.startTutorial, stopTutorial: vi.fn(), TutorialOverlay: () => null }));
+
+/** The terminal feature's `POST /api/agents/launch`, faked: records the request, answers `terminal`. */
+function fakeLaunch(terminalId = 't-new') {
+  const launchAgent = vi.fn((req: { agent: 'claude' | 'codex' }) =>
+    Promise.resolve({ terminal: { id: terminalId, title: req.agent, kind: 'agent' as const, agent: req.agent, shell: 'default' as const, cols: 80, rows: 24, running: true, createdAt: '2026-09-30T12:00:00.000Z' } }),
+  );
+  setTerminalDepsForTests({ api: { launchAgent, createTerminal: vi.fn(), deleteTerminal: vi.fn() } });
+  return launchAgent;
+}
 
 const initial = useStore.getState();
 const renderPanel = (mode: 'dark' | 'light' = 'dark') =>
@@ -214,6 +226,55 @@ describe('WelcomePanel — examples', () => {
     useStore.setState({ graphs: { main: graphState('main', makeGraph([])) } });
     renderPanel();
     expect(screen.queryByRole('region', { name: 'Examples' })).toBeNull();
+  });
+});
+
+describe('WelcomePanel — agent launcher (M5)', () => {
+  let launch: ReturnType<typeof fakeLaunch>;
+  beforeEach(() => {
+    resetLauncherForTests();
+    resetTerminalsForTests();
+    launch = fakeLaunch();
+    setLauncherFetchForTests(() => Promise.resolve(new Response(JSON.stringify({ agents: [{ id: 'claude', found: false }, { id: 'codex', found: true, version: '0.159.2' }] }))));
+  });
+  afterEach(() => setLauncherFetchForTests(null));
+
+  it('no agent, terminals available → the launcher in the Agent section; Start Codex', async () => {
+    const user = userEvent.setup();
+    useStore.setState({ server: makeServerState({ project: makeProject({ terminal: { available: true } }) }) });
+    const seen: UiEvents['openTerminal'][] = [];
+    const off = onUiEvent('openTerminal', (p) => seen.push(p));
+    renderPanel();
+    const section = screen.getByRole('region', { name: 'Agent' });
+    // Claude Code missing → Codex is preselected
+    await user.click(await within(section).findByRole('button', { name: 'Start Codex' }));
+    off();
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ agent: 'codex' }));
+    expect(seen).toEqual([]);
+  });
+
+  it('a launch in progress stays visible after hello until it fades (the progress says "connected")', () => {
+    useStore.setState({ server: makeServerState({ project: makeProject({ terminal: { available: true } }) }) });
+    startAgent('codex');
+    useStore.setState({ server: makeServerState({ project: makeProject({ terminal: { available: true } }), agent: { connected: true, waiting: true, name: 'codex' } }) });
+    renderPanel();
+    expect(screen.getByTestId('launcher-progress')).toHaveAttribute('data-phase', 'connected');
+  });
+
+  it('connected with an agent terminal → "Open its terminal" next to the ready message', async () => {
+    const user = userEvent.setup();
+    useStore.setState({
+      server: makeServerState({
+        agent: { connected: true, waiting: true, name: 'Codex' },
+        terminals: [{ id: 't2', title: 'codex', kind: 'agent', agent: 'codex', shell: 'default', cols: 80, rows: 24, running: true, createdAt: '2026-09-30T12:00:00.000Z' }],
+      }),
+    });
+    const seen: UiEvents['openTerminal'][] = [];
+    const off = onUiEvent('openTerminal', (p) => seen.push(p));
+    renderPanel();
+    await user.click(within(screen.getByTestId('welcome-agent')).getByRole('button', { name: 'Open its terminal' }));
+    off();
+    expect(seen).toEqual([{ id: 't2' }]);
   });
 });
 

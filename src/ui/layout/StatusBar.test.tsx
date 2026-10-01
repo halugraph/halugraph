@@ -1,13 +1,26 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
 import type { Diagnostic } from '../../shared/types';
 import { useStore } from '../state/store';
 import { resetUiForTests, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
-import { makeCompile, makeDialog, makeServerState, makeStatus } from '../test/fixtures';
+import { makeCompile, makeDialog, makeProject, makeServerState, makeStatus } from '../test/fixtures';
+import { onUiEvent, type UiEvents } from '../state/events';
+import { loadChoice } from '../launcher/model';
+import { resetLauncherForTests, setLauncherFetchForTests, startAgent } from '../launcher/state';
+import { resetTerminalsForTests, setTerminalDepsForTests } from '../terminal/terminals';
 import { createAppTheme } from '../theme';
 import { StatusBar, statusHoverColor } from './StatusBar';
+
+/** The terminal feature's `POST /api/agents/launch`, faked: records the request, answers `terminal`. */
+function fakeLaunch(terminalId = 't-new') {
+  const launchAgent = vi.fn((req: { agent: 'claude' | 'codex' }) =>
+    Promise.resolve({ terminal: { id: terminalId, title: req.agent, kind: 'agent' as const, agent: req.agent, shell: 'default' as const, cols: 80, rows: 24, running: true, createdAt: '2026-09-30T12:00:00.000Z' } }),
+  );
+  setTerminalDepsForTests({ api: { launchAgent, createTerminal: vi.fn(), deleteTerminal: vi.fn() } });
+  return launchAgent;
+}
 
 const initial = useStore.getState();
 const renderBar = () =>
@@ -157,5 +170,142 @@ describe('StatusBar', () => {
     useStore.setState({ server: null });
     renderBar();
     expect(bar()).toBeInTheDocument();
+  });
+});
+
+describe('StatusBar — Start agent (M5)', () => {
+  const withTerminals = (patch: Parameters<typeof makeServerState>[0] = {}) =>
+    useStore.setState({ server: makeServerState({ project: makeProject({ root: '/home/ada/synth', terminal: { available: true } }), ...patch }) });
+  const serveAgents = (agents: unknown[]) => setLauncherFetchForTests(() => Promise.resolve(new Response(JSON.stringify({ agents }))));
+  const capture = () => {
+    const seen: UiEvents['openTerminal'][] = [];
+    offs.push(onUiEvent('openTerminal', (p) => seen.push(p)));
+    return seen;
+  };
+  let offs: (() => void)[] = [];
+  let launch: ReturnType<typeof fakeLaunch>;
+  beforeEach(() => {
+    resetLauncherForTests();
+    resetTerminalsForTests();
+    launch = fakeLaunch('t6');
+    withTerminals();
+    serveAgents([
+      { id: 'claude', found: true, version: '2.1.285' },
+      { id: 'codex', found: true, version: '0.1.2504251709', outdated: true },
+    ]);
+  });
+  afterEach(() => {
+    offs.forEach((f) => f());
+    offs = [];
+    setLauncherFetchForTests(null);
+  });
+
+  it('shows "Start agent" only while no agent is connected', () => {
+    const r = renderBar();
+    expect(screen.getByTestId('status-start-agent')).toHaveTextContent('Start agent');
+    r.unmount();
+    withTerminals({ agent: { connected: true, waiting: true } });
+    renderBar();
+    expect(screen.queryByTestId('status-start-agent')).toBeNull();
+  });
+
+  it('the menu lists the agents with their state; a ready one starts in a terminal', async () => {
+    const user = userEvent.setup();
+    const seen = capture();
+    renderBar();
+    await user.click(screen.getByTestId('status-start-agent'));
+    const menu = await screen.findByRole('menu', { name: 'Start agent' });
+    await waitFor(() => expect(within(menu).getByRole('menuitem', { name: /Claude Code/ })).toHaveTextContent('Ready · 2.1.285'));
+    expect(within(menu).getByRole('menuitem', { name: /Codex/ })).toHaveTextContent('Needs an update');
+    await user.click(within(menu).getByRole('menuitem', { name: /Claude Code/ }));
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ agent: 'claude' }));
+    expect(seen).toEqual([]);
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('a ready agent already running in a terminal tab (not connected yet): shows that tab instead of starting a second one', async () => {
+    const user = userEvent.setup();
+    withTerminals({ terminals: [{ id: 't3', title: 'claude', kind: 'agent', agent: 'claude', shell: 'default', cols: 80, rows: 24, running: true, createdAt: '2026-09-30T12:00:00.000Z' }] });
+    const seen = capture();
+    renderBar();
+    await user.click(screen.getByTestId('status-start-agent'));
+    const menu = await screen.findByRole('menu', { name: 'Start agent' });
+    const item = within(menu).getByRole('menuitem', { name: /Claude Code/ });
+    await waitFor(() => expect(item).toHaveTextContent('Running in a terminal tab'));
+    await user.click(item);
+    expect(launch).not.toHaveBeenCalled();
+    expect(seen).toEqual([{ id: 't3' }]);
+  });
+
+  it('an agent that needs an update / install opens the Agent panel on it (the launcher shows how)', async () => {
+    const user = userEvent.setup();
+    const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+    const seen = capture();
+    renderBar();
+    await user.click(screen.getByTestId('status-start-agent'));
+    const menu = await screen.findByRole('menu', { name: 'Start agent' });
+    await waitFor(() => expect(within(menu).getByRole('menuitem', { name: /Codex/ })).toHaveTextContent('Needs an update'));
+    await user.click(within(menu).getByRole('menuitem', { name: /Codex/ }));
+    expect(seen).toEqual([]);
+    expect(launch).not.toHaveBeenCalled();
+    expect(showPanel).toHaveBeenCalledWith('agent');
+    expect(loadChoice('/home/ada/synth')).toBe('codex');
+  });
+
+  it('Manual instructions… opens the Agent panel on the manual card', async () => {
+    const user = userEvent.setup();
+    const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+    renderBar();
+    await user.click(screen.getByTestId('status-start-agent'));
+    await user.click(await screen.findByRole('menuitem', { name: /Manual instructions/ }));
+    expect(showPanel).toHaveBeenCalledWith('agent');
+    expect(loadChoice('/home/ada/synth')).toBe('manual');
+  });
+
+  it('terminals unavailable: the button goes straight to the manual instructions', async () => {
+    const user = userEvent.setup();
+    const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+    useStore.setState({ server: makeServerState({ project: makeProject({ terminal: { available: false, reason: 'off' } }) }) });
+    renderBar();
+    const item = screen.getByTestId('status-start-agent');
+    expect(item).toHaveTextContent('Connect agent');
+    await user.click(item);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(showPanel).toHaveBeenCalledWith('agent');
+  });
+
+  it('while a launch runs: "Starting Claude Code…"; a click shows its terminal', async () => {
+    const user = userEvent.setup();
+    const seen = capture();
+    await startAgent('claude');
+    withTerminals({ terminals: [{ id: 't6', title: 'claude', kind: 'agent', agent: 'claude', shell: 'default', cols: 80, rows: 24, running: true, createdAt: '2026-09-30T12:00:00.000Z' }] });
+    renderBar();
+    const item = screen.getByTestId('status-start-agent');
+    expect(item).toHaveTextContent('Starting Claude Code…');
+    seen.length = 0;
+    await user.click(item);
+    expect(seen).toEqual([{ id: 't6' }]);
+  });
+
+  it('a launch that failed says so; a click shows the Agent panel', async () => {
+    const user = userEvent.setup();
+    const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+    await startAgent('codex');
+    withTerminals({ terminals: [{ id: 't6', title: 'codex', kind: 'agent', agent: 'codex', shell: 'default', cols: 80, rows: 24, running: false, exitCode: 1, createdAt: '2026-09-30T12:00:00.000Z' }] });
+    renderBar();
+    const item = screen.getByTestId('status-start-agent');
+    expect(item).toHaveTextContent('Codex did not start');
+    await user.click(item);
+    expect(showPanel).toHaveBeenCalledWith('agent');
+  });
+
+  it('renders in the light theme and while busy', () => {
+    withTerminals({ statuses: [makeStatus('compile')] });
+    render(
+      <ThemeProvider theme={createAppTheme('light')}>
+        <StatusBar />
+      </ThemeProvider>,
+    );
+    expect(screen.getByTestId('status-start-agent')).toBeInTheDocument();
   });
 });

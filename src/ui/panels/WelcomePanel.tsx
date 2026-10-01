@@ -2,6 +2,8 @@
  * Welcome page (spec §7.5, the initial editor tab): the project (name + description, editable inline →
  * store.setVg), quick actions, a three-step "how vibegraph works" explainer, the examples gallery,
  * the agent's status (with how to connect) and the most recent compiles.
+ * *(M5)* Without an agent (or while a launch is in progress) the Agent section is the agent launcher
+ * (`src/ui/launcher/`); a connected agent's box links to its terminal tab.
  */
 import { useEffect, useMemo, type ReactNode } from 'react';
 import { Box, Button, ButtonBase, Chip, Typography } from '@mui/material';
@@ -19,11 +21,12 @@ import type { GraphDoc, NodeTypeDef } from '../../shared';
 import type { CompileRecord } from '../../shared/types';
 import { newAppGraph } from '../commands/builtin';
 import { formatKeybinding } from '../commands/registry';
-import { AgentConnectCard } from '../components/AgentConnectCard';
 import { CopyButton } from '../components/CopyButton';
 import { Logo } from '../components/Logo';
 import { timeAgo } from '../components/time';
 import { openShortcuts } from '../help/ShortcutsDialog';
+import { AgentLauncher, AgentTerminalButton } from '../launcher/AgentLauncher';
+import { useLauncher } from '../launcher/state';
 import { presenceOf } from '../state/selectors';
 import { useStore } from '../state/store';
 import { workbench } from '../state/workbench';
@@ -164,7 +167,8 @@ function AgentBox() {
   const agent = useStore((s) => s.server?.agent);
   const kind = presenceOf(agent);
   const name = agent?.name?.trim() || 'Agent';
-  if (kind === 'none') return <AgentConnectCard />;
+  const launching = useLauncher((s) => s.pending !== null);
+  if (kind === 'none' || launching) return <AgentLauncher />;
   return (
     <Box
       data-testid="welcome-agent"
@@ -185,9 +189,12 @@ function AgentBox() {
           {kind === 'waiting' ? 'Press F5 to compile, or send it a message.' : 'Your requests wait in its queue.'}
         </Typography>
       </Box>
-      <Button size="small" aria-label="Open the Agent panel" onClick={() => workbench.showPanel('agent')} endIcon={<ChevronRight />}>
-        Agent
-      </Button>
+      <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', flexShrink: 0 }}>
+        <Button size="small" aria-label="Open the Agent panel" onClick={() => workbench.showPanel('agent')} endIcon={<ChevronRight />}>
+          Agent
+        </Button>
+        <AgentTerminalButton />
+      </Box>
     </Box>
   );
 }

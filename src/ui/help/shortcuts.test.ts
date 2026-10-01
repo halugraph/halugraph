@@ -1,5 +1,5 @@
 import type { Command } from '../commands/registry';
-import { CANVAS_GROUP, CANVAS_KEYS, MOUSE_GESTURES, MOUSE_GROUP, buildShortcuts, filterShortcuts, gestureTokens, keyTokens, type ShortcutGroup } from './shortcuts';
+import { CANVAS_GROUP, CANVAS_KEYS, MOUSE_GESTURES, MOUSE_GROUP, TERMINAL_GROUP, buildShortcuts, filterShortcuts, gestureTokens, keyTokens, terminalKeys, type ShortcutGroup } from './shortcuts';
 
 const cmd = (patch: Partial<Command> & Pick<Command, 'id' | 'title' | 'category'>): Command => ({ run: () => {}, ...patch });
 
@@ -8,7 +8,9 @@ const COMMANDS: Command[] = [
   cmd({ id: 'file.saveWithMessage', title: 'Save with message…', category: 'File', keys: 'Ctrl+Shift+S' }),
   cmd({ id: 'run.compile', title: 'Compile', category: 'Run', keys: ['F5', 'Ctrl+Enter'] }),
   cmd({ id: 'edit.undo', title: 'Undo', category: 'Edit', keys: 'Ctrl+Z', keyScope: 'canvas' }),
-  cmd({ id: 'view.agent', title: 'Agent', category: 'View', keys: 'Ctrl+`' }),
+  cmd({ id: 'view.agent', title: 'Agent', category: 'View', keys: 'Ctrl+Shift+Y' }),
+  cmd({ id: 'view.terminal', title: 'Terminal', category: 'View', keys: 'Ctrl+`' }),
+  cmd({ id: 'terminal.new', title: 'New terminal', category: 'View', keys: 'Ctrl+Shift+`' }),
   cmd({ id: 'help.stopTutorial', title: 'Stop tutorial', category: 'Help', keys: 'Escape', hidden: true }),
   cmd({ id: 'graph.tidy', title: 'Tidy up', category: 'Graph', keys: 'Alt+T', keyScope: 'canvas' }),
   cmd({ id: 'nokeys', title: 'No keys', category: 'X' }),
@@ -150,7 +152,9 @@ describe('filterShortcuts', () => {
     expect(titles(filterShortcuts(groups, 'control+z'))).toEqual(['Graph canvas: Undo']);
     expect(titles(filterShortcuts(groups, 'alt+t'))).toEqual(['Graph canvas: Tidy up']);
     expect(titles(filterShortcuts(groups, 'ctrl+esc'))).toEqual([]);
-    expect(titles(filterShortcuts(groups, 'ctrl+`'))).toEqual(['View: Agent']);
+    expect(titles(filterShortcuts(groups, 'ctrl+`'))).toEqual(['View: Terminal', 'Terminal: Back to the editor']);
+    expect(titles(filterShortcuts(groups, 'ctrl+shift+`'))).toEqual(['View: New terminal', 'Terminal: New terminal']);
+    expect(titles(filterShortcuts(groups, 'ctrl+shift+y'))).toEqual(['View: Agent']);
   });
 
   it('keeps showing sensible results while a combination is being typed', () => {
@@ -186,5 +190,30 @@ describe('filterShortcuts', () => {
     const g = buildShortcuts([cmd({ id: 'u', title: 'Größe ändern', category: 'View', keys: 'Ctrl+9' })], false);
     expect(titles(filterShortcuts(g, 'größe'))).toEqual(['View: Größe ändern']);
     expect(titles(filterShortcuts(g, 'ÄNDERN'))).toEqual(['View: Größe ändern']);
+  });
+});
+
+describe('terminal keys (M5)', () => {
+  it('lists the keys inside a focused terminal as their own group, after the canvas', () => {
+    const groups = buildShortcuts(COMMANDS, false);
+    const names = groups.map((g) => g.title);
+    expect(names.indexOf(TERMINAL_GROUP)).toBe(names.indexOf(CANVAS_GROUP) + 1);
+    const terminal = groups.find((g) => g.title === TERMINAL_GROUP)!;
+    expect(terminal.entries.map((e) => e.combos.map(text).join(' / '))).toEqual(['Ctrl+Shift+C', 'Ctrl+Shift+V / Shift+Insert', 'Ctrl+Shift+F', 'Ctrl+`', 'Ctrl+Shift+`']);
+  });
+
+  it('macOS uses Cmd+C / Cmd+V / Cmd+F / Cmd+A', () => {
+    const terminal = buildShortcuts(COMMANDS, true).find((g) => g.title === TERMINAL_GROUP)!;
+    expect(terminal.entries.map((e) => e.combos.map(text).join(' / '))).toEqual(['⌘+C', '⌘+V', '⌘+A', '⌘+F', '⌘+`', '⇧+⌘+`']);
+  });
+
+  it('is searchable by key and by words', () => {
+    const groups = buildShortcuts(COMMANDS, false);
+    expect(titles(filterShortcuts(groups, 'ctrl+shift+c'))).toEqual(['Terminal: Copy the selection (Windows server: also Ctrl+C with a selection)']);
+    expect(titles(filterShortcuts(groups, 'terminal paste'))).toEqual(['Terminal: Paste (Windows server: also Ctrl+V)']);
+  });
+
+  it('every terminal key parses', () => {
+    for (const mac of [false, true]) for (const k of terminalKeys(mac)) for (const b of k.keys) expect(keyTokens(b, mac).length).toBeGreaterThan(0);
   });
 });

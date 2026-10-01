@@ -23,7 +23,7 @@ beforeEach(() => {
   cmd('compile', ['F5', 'Ctrl+Enter']);
   cmd('palette', ['Ctrl+Shift+P', 'F1']);
   cmd('quick', 'Ctrl+P');
-  cmd('agent', 'Ctrl+`');
+  cmd('terminal', 'Ctrl+`'); // M5: Ctrl+` toggles the terminal (the Agent panel moved to Ctrl+Shift+Y)
   cmd('undo', 'Ctrl+Z', { keyScope: 'canvas' });
   cmd('disabled', 'Ctrl+J', { when: () => false });
   uninstall = installGlobalKeybindings(window, { isMac: false });
@@ -48,7 +48,7 @@ describe('global keybindings', () => {
   it('matches layout-independent keys via event.code', async () => {
     press(document.body, 'Dead', { code: 'Backquote', ctrlKey: true });
     await flush();
-    expect(runs.agent).toBe(1);
+    expect(runs.terminal).toBe(1);
   });
 
   it('leaves every key to a modal key scope (data-keyscope="modal"), even input-safe ones', async () => {

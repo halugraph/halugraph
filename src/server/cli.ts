@@ -9,7 +9,8 @@
  *
  * Exit codes: 0 normal shutdown · 1 usage / startup error · 3 already running for this project.
  * The start command prints four lines (the e2e tests parse "listening on <url>"), then
- * "vibegraph: previews on <previewBaseUrl>" and optional lines (polling, initialized, UI not built),
+ * "vibegraph: previews on <previewBaseUrl>" and optional lines (polling, initialized, UI not built; on
+ * stderr the terminal warning / unavailability, `terminalLines`),
  * then runs until
  * SIGINT / SIGTERM / SIGHUP (Windows: SIGINT = Ctrl+C, SIGBREAK = Ctrl+Break, SIGHUP = console window
  * closed; platform.ts `stopSignals`) or `POST /api/shutdown`. A signal
@@ -30,6 +31,8 @@ import { openBrowser } from './open';
 import { canonicalRoot, isStoreError } from './paths';
 import { agentStartLine, stopSignals, userShellQuote } from './platform';
 import { AlreadyRunningError, DEFAULT_HOST, DEFAULT_PORT, StartupError, startServer } from './server';
+import { TERMINAL_OFF_REASON } from './terminal/config';
+import type { ProjectInfo } from '../shared/types';
 
 export const EXIT_OK = 0;
 export const EXIT_ERROR = 1;
@@ -61,6 +64,10 @@ export interface CliOptions {
   json: boolean;
   /** --max-attachment-mb / VIBEGRAPH_MAX_ATTACHMENT_MB (undefined → 50 MB). */
   maxAttachmentMb?: number;
+  /** *(M5)* false: --no-terminal / VIBEGRAPH_NO_TERMINAL=1 (spec §11). */
+  terminal: boolean;
+  /** *(M5)* --allow-remote-terminal: terminals also with a non-loopback --host. */
+  allowRemoteTerminal: boolean;
 }
 
 /** Output sinks (tests capture them). */
@@ -103,6 +110,9 @@ Options:
   --ui-dir <dir>        serve a different UI build (tests)
   --allow-origin <o>    also accept requests from this origin (e.g. http://localhost:5173 for the dev server)
   --max-attachment-mb <n>  largest file that can be attached to a node, in MB (default ${DEFAULT_MAX_ATTACHMENT_MB})
+  --no-terminal         no terminals in the web UI (they run commands as you; on by default when --host is
+                        this machine only)
+  --allow-remote-terminal  allow terminals although --host is reachable from other machines (dangerous)
 
 Environment:
   VIBEGRAPH_HOME        registry of running servers (default ~/.vibegraph)
@@ -111,6 +121,7 @@ Environment:
   VIBEGRAPH_POLL        1 / 0: force polling on / off (like --poll / --no-poll)
   VIBEGRAPH_UI_DIR      UI build folder (like --ui-dir)
   VIBEGRAPH_MAX_ATTACHMENT_MB  attachment size limit (like --max-attachment-mb)
+  VIBEGRAPH_NO_TERMINAL 1: no terminals (like --no-terminal)
 
 Exit codes: 0 stopped normally · 1 usage or startup error · 3 already running for this project.`;
 
@@ -159,6 +170,8 @@ function parseRaw(argv: string[]) {
         'ui-dir': { type: 'string' },
         'allow-origin': { type: 'string', multiple: true },
         'max-attachment-mb': { type: 'string' },
+        'no-terminal': { type: 'boolean' },
+        'allow-remote-terminal': { type: 'boolean' },
         json: { type: 'boolean' },
         version: { type: 'boolean', short: 'v' },
         help: { type: 'boolean', short: 'h' },
@@ -221,6 +234,8 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env, i
     open: values['no-open'] ? false : values.open ? true : isTTY,
     allowOrigins: values['allow-origin'] ?? [],
     json: values.json ?? false,
+    terminal: !(values['no-terminal'] || (env.VIBEGRAPH_NO_TERMINAL ? parseSwitch(env.VIBEGRAPH_NO_TERMINAL, 'VIBEGRAPH_NO_TERMINAL') : false)),
+    allowRemoteTerminal: values['allow-remote-terminal'] ?? false,
   };
   if (previewPort !== undefined) options.previewPort = previewPort;
   if (poll !== undefined) options.poll = poll;
@@ -359,6 +374,7 @@ async function runStart(opts: CliOptions, io: CliIO): Promise<number> {
       description: opts.description,
       allowOrigins: opts.allowOrigins,
       maxAttachmentMb: opts.maxAttachmentMb,
+      terminal: { enabled: opts.terminal, allowRemote: opts.allowRemoteTerminal },
       log: io.err,
     });
   } catch (err) {
@@ -395,12 +411,26 @@ async function runStart(opts: CliOptions, io: CliIO): Promise<number> {
   if (server.polling) io.out(`vibegraph: watching files by polling (${server.polling})`);
   if (server.initialized) io.out(`vibegraph: initialized a new project (${server.initialized.created.length} files${server.initialized.commit ? `, committed ${server.initialized.commit.slice(0, 7)}` : ''})`);
   if (!server.uiDir) io.out('vibegraph: UI not built — run "npm run build" in the vibegraph checkout (the browser shows a placeholder page)');
+  for (const line of terminalLines(info.terminal, server.remoteTerminals, opts.host)) io.err(line);
   if (opts.open) openBrowser(server.url);
 
   await server.closed;
   for (const s of signals) process.off(s, onSignal);
   io.out('vibegraph: stopped');
   return EXIT_OK;
+}
+
+/**
+ * What the start command says about terminals (spec §11), after the documented lines, on stderr: a warning
+ * when they are allowed on a non-loopback host; why they are unavailable, unless the user turned them off.
+ */
+export function terminalLines(terminal: ProjectInfo['terminal'], remote: boolean, host: string): string[] {
+  if (!terminal) return [];
+  if (terminal.available) {
+    return remote ? [`vibegraph: WARNING: terminals are allowed on ${host} (--allow-remote-terminal) — anyone who can open the UI from another machine can run commands as you`] : [];
+  }
+  if (terminal.reason === TERMINAL_OFF_REASON) return [];
+  return [`vibegraph: terminals unavailable — ${terminal.reason ?? 'unknown reason'} (the Agent panel shows the manual instructions)`];
 }
 
 const defaultIO: CliIO = {

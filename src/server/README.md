@@ -9,7 +9,9 @@ and knows which servers are running on this machine. Two layers:
   `instance`, `timestamp`, `compiles`) — files, attachments, git, compiles; no HTTP;
 * the **server layer** (`bridge`, `instructions`, `security`, `state`, `http`, `assetRoutes`, `preview`,
   `html`, `ws`, `server`, `cli`, `open`) — the agent protocol, the HTTP / WebSocket API, the preview
-  origin, composition and the command line.
+  origin, composition and the command line;
+* *(M5)* **terminals** (`terminal/`) — PTY sessions in the project root for the web UI's terminal panel and
+  the agent launcher, behind a per-launch token (see [`terminal/README.md`](terminal/README.md)).
 
 The shipping pieces around it live outside this folder: `bin/vibegraph.js`, `scripts/build.mjs`,
 `scripts/dev.mjs` (tested here in `scripts.test.ts`) and the Playwright fixtures in `e2e/`.
@@ -39,15 +41,16 @@ testing techniques, review checklist) next. The binding contract is [`docs/spec.
 | `seedCopy.ts` | `copySeed(src, dst, opts)` — the previous compile's `app/` → the new one (copy-on-write clone, symlinks as symlinks, exclusions, bounded concurrency, abortable) | §5.6 |
 | `bridge.ts` | `AgentBridge` — event queue + long-poll waiters, presence, statuses, notifications, log, agent diagnostics, dialogs | §6 |
 | `instructions.ts` | the imperative `instructions` text of every agent event (+ the hello text) | §6.2 |
-| `security.ts` | Host / Origin / Fetch Metadata / JSON-content-type guard (+ CORP header), 10 MB JSON parser, WebSocket upgrade check, `checkRequest` | §5.3 |
+| `security.ts` | Host / Origin / Fetch Metadata / JSON-content-type guard (+ CORP header), 10 MB JSON parser, WebSocket upgrade check, `checkRequest`; *(M5)* `isTcpRequest` (fails closed), `isLoopbackHost` | §5.3, §11 |
 | `state.ts` | `HeadTracker` (cached short HEAD sha), `buildServerState` | §5.4 |
-| `http.ts` | `createApp(ctx)` — every `/api/*` route, `/preview/*` → 302 to the preview origin, the UI (SPA fallback, deep paths → `/`, "UI not built") | §5.4, §5.6 |
+| `http.ts` | `createApp(ctx)` — every `/api/*` route, `/preview/*` → 302 to the preview origin, the UI (SPA fallback, deep paths → `/`, "UI not built"); *(M5)* `ctx.terminals`: the terminal routes (terminal/routes.ts), the terminal token as a meta tag in the served page, `ServerState.terminals` | §5.4, §5.6, §11 |
 | `assetRoutes.ts` | `assetRouter(ctx)` — `PUT /api/assets` (raw upload), `GET /api/assets[/<file>]` (list; serve with nosniff / CSP sandbox / ETag / Range), `POST /api/assets/cleanup` | §12 |
 | `preview.ts` | `createPreviewApp(ctx)` — the preview listener: `/preview/<id>/` + `latest` (read from `build/<id>/` directly), an index of builds; no API / UI / WebSocket | §5.3, §5.4 |
-| `html.ts` | `escapeHtml`, `htmlPage` — the small self-contained pages (UI not built, preview 404, build index) | — |
-| `ws.ts` | `attachWebSocket` — `/ws`: state on connect, coalesced state broadcasts, relays, heartbeat | §5.4 |
-| `server.ts` | `startServer(opts)` — init, instance lock, TCP + preview listener + agent socket (unix socket / Windows named pipe), wiring, watcher (polling), graceful `close()` | §5.2–§5.5, §10 |
-| `cli.ts` | `vibegraph` commands, output lines, exit codes, signal policy (`main`, `run`, `parseCli`, `createSignalHandler`) | §5.1 |
+| `html.ts` | `escapeHtml`, `htmlPage` — the small self-contained pages (UI not built, preview 404, build index); *(M5)* `injectMeta` | — |
+| `ws.ts` | `attachWebSocket` — `/ws`: state on connect, coalesced state broadcasts, relays, heartbeat; leaves `/ws/terminal/*` to terminal/routes.ts | §5.4 |
+| `server.ts` | `startServer(opts)` — init, instance lock, TCP + preview listener + agent socket (unix socket / Windows named pipe), wiring, watcher (polling), *(M5)* terminals (`terminal`, `terminalPlugins`, `maxTerminals`), graceful `close()` | §5.2–§5.5, §10, §11 |
+| `cli.ts` | `vibegraph` commands, output lines, exit codes, signal policy (`main`, `run`, `parseCli`, `createSignalHandler`); *(M5)* `--no-terminal`, `--allow-remote-terminal`, `VIBEGRAPH_NO_TERMINAL`, `terminalLines` | §5.1, §11 |
+| `terminal/` | *(M5)* PTY backend loader (`@lydell/node-pty` → `node-pty` → python helper), shells, sessions (replay, titles, flow control both ways, kill of the whole tree — also after a hard kill: `reaper.ts`), token, routes + WebSocket, the agent launcher — see [`terminal/README.md`](terminal/README.md) | §11 |
 | `open.ts` | open the browser (`$BROWSER`, macOS, Windows, WSL, xdg-open) | §5.1 |
 | `testSpawn.ts` | test-only (never bundled): `spawnNodeWatched(args, opts)` — every test that starts a real server spawns it through this (`e2e/parent-watch.mjs` preload + stdin pipe), so it stops even when the runner is SIGKILLed; *(M4)* `signalChild` (real Ctrl+C / Ctrl+Break on Windows), `gracefulStopSignal`, `forceKill` (`taskkill /T /F` on Windows), `removeTree` / `removeTreeSync` (retried as a whole for at most 10 s — not fs.rm's per-entry `maxRetries`), `pythonCommand` | — |
 | `testWindows.ts` | test-only: `shortNameOf(file)` — the 8.3 short name of a file on Windows (null elsewhere / when the volume has none), for the alias tests of the static file servers | — |
@@ -58,7 +61,7 @@ and `scripts/dev.mjs`; `e2e-project.test.ts` covers the Playwright harness helpe
 
 ## How the pieces fit
 
-`startServer({ root, port, host, explicitPort, previewPort, poll, uiDir, open, name, description, allowOrigins, socket, git, seedCopy, maxAttachmentMb, log })`
+`startServer({ root, port, host, explicitPort, previewPort, poll, uiDir, open, name, description, allowOrigins, socket, git, seedCopy, maxAttachmentMb, log, terminal, terminalPlugins, maxTerminals })`
 (`server.ts`) is the composition root; `cli.ts` only parses arguments, prints and handles signals.
 
 ```ts
@@ -86,6 +89,7 @@ await withStartLock(root, async () => {                 // <tmp>/vibegraph-<sha1
 | watcher | external changes (echoes of the server's own writes suppressed) | `{type:'files'}`, HEAD refresh |
 | `HeadTracker` | `'change'` | state |
 | `AssetIndex` (`store.assets`) | `'change'` (upload, cleanup, the watcher's `assets/` events → `refresh()`) | state (`ServerState.assets`) |
+| `TerminalManager` *(M5)* | `'change'` (session opened / exited / deleted, title, size) | state (`ServerState.terminals`) |
 
 HTTP handlers map `StoreError` to `{ error: err.message, hint: err.hint }` with `err.status`
 (`isStoreError(e)` also recognises errors from a duplicated module instance in a bundle).
@@ -615,7 +619,10 @@ Pure string builders: `compileInstructions`, `messageInstructions`, `answerInstr
 `cancelInstructions`, `timeoutInstructions`, `shutdownInstructions`, `helloInstructions`, plus
 `formatDiagnostic` / `formatDiagnosticList` (errors first, at most 30 lines, then `…and N more`) and
 `shellQuote`. Every text names the exact client commands (`tools/cmd/vibegraph-client …`) with the
-concrete compile id / graph / paths and ends with what to do next (normally `wait`). The compile text
+concrete compile id / graph / paths and ends with what to do next (normally `wait`). *(M5)* How to wait
+is agent-aware: `agentFamily(name)` reads the hello name (the bridge keeps it) — "Claude Code" → Bash
+tool timeout 600000 ms, "Codex" → `wait --timeout 280` and keep polling a running session (AGENTS.md
+§12), anything else → both rules, each named for its agent (hello) / "the same way as before" (timeout). The compile text
 also lists the validator problems of the **snapshot** (the full list is the event's `diagnostics` field —
 not `validate`, which checks the files on disk), the incremental-reuse hint (`previous` input + node
 modules) and the absolute preview URL. It deliberately names no module file extension
@@ -884,7 +891,12 @@ on Windows).
   dependency bundled, externals `bufferutil` / `utf-8-validate` (optional in `ws`), banner defining
   `require` via `createRequire`). The bundle finds `templates/project` and `dist/ui` upward from itself,
   so `<app>/{bin,dist,templates}` is a complete installation without `node_modules` (what `npm run wip`
-  ships).
+  ships). *(M5)* The PTY backend is native and stays external: `shipPty` copies `@lydell/node-pty` and all
+  six `@lydell/node-pty-<os>-<cpu>` packages (lockfile versions; others fetched with `npm pack
+  --prefer-offline` into a cache and checked against the lockfile's sha512; no `*.pdb`; modes kept) into
+  `dist/server/node_modules/`, so one build has terminals on every OS. A package it cannot get is reported
+  and left out (that OS falls back, spec §11); `make-wip.mjs` refuses such a build (`ptyShipProblems`).
+  `--no-pty` skips it.
 * `bin/vibegraph.js`: runs `dist/server/cli.mjs` when it exists, else `src/server/cli.ts` through
   `tsx/esm/api` (a dev checkout); `VIBEGRAPH_FROM_SOURCE=1` forces the sources; neither → exit 1 with a
   hint.
@@ -895,7 +907,11 @@ on Windows).
   (default `./.dev-project`) with `--no-open --allow-origin http://localhost:<ui-port>`, then the Vite dev
   server with `VIBEGRAPH_BACKEND` = the printed URL (vite.config.ts proxies `/api`, `/preview`, `/ws`;
   `/preview` answers with the 302 to the preview origin, and the UI loads previews from
-  `previewBaseUrl` directly anyway).
+  `previewBaseUrl` directly anyway). *(M5)* Terminals work in dev mode: the serve-only Vite plugin
+  `scripts/viteTerminalToken.mjs` (wired in `vite.config.ts`) copies the backend's terminal token tag into
+  Vite's index.html (fetched again when the backend's pid changes; only a well-formed token; one warning
+  per failure streak while the backend is down). The `scripts.test.ts` dev test opens a terminal through
+  Vite's proxy (REST and WebSocket).
   Ctrl+C stops both (the server ignores the duplicate signal it gets from the process group plus the
   forwarded SIGTERM — see "Signals"); either one exiting stops the other. *(M4)* Windows: the server is
   stopped with `POST /api/shutdown` (never TerminateProcess), Vite is terminated, leftovers after 4 s get

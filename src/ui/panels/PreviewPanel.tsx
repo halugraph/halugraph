@@ -2,7 +2,9 @@
  * Preview panel (spec §7.5): the built app in an iframe. Toolbar with the build selector (latest or a
  * specific succeeded compile), device presets (scaled frame), reload / open in a new tab, and the full
  * testing URL with a copy button. Reloads by itself when a new build succeeds; explains how to compile
- * when there is nothing to show yet.
+ * when there is nothing to show yet — *(M5)* without an agent, the agent launcher comes first there
+ * (`src/ui/launcher/`: start Claude Code / Codex in a terminal tab, or the manual instructions) and
+ * Compile becomes the secondary button.
  *
  * URLs always come from ProjectInfo.previewBaseUrl + CompileRecord.previewUrl (previews may be served
  * from their own origin).
@@ -37,7 +39,8 @@ import TabletMacOutlined from '@mui/icons-material/TabletMacOutlined';
 import type { SvgIconComponent } from '@mui/icons-material';
 import type { CompileRecord } from '../../shared/types';
 import { runCommand } from '../commands/registry';
-import { AgentConnectCard } from '../components/AgentConnectCard';
+import { AgentLauncher } from '../launcher/AgentLauncher';
+import { useLauncher } from '../launcher/state';
 import { CopyButton } from '../components/CopyButton';
 import { currentCompile } from '../state/selectors';
 import { useStore } from '../state/store';
@@ -155,6 +158,7 @@ function BuildingBanner({ rec, overlay }: { rec: CompileRecord; overlay: boolean
 }
 
 function EmptyState({ building, agentConnected }: { building: CompileRecord | null; agentConnected: boolean }) {
+  const launching = useLauncher((s) => s.pending !== null);
   return (
     <Box sx={{ height: '100%', overflow: 'auto', p: 2, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5 }}>
       <Box sx={{ flex: 1, minHeight: 8, maxHeight: 48 }} />
@@ -176,14 +180,15 @@ function EmptyState({ building, agentConnected }: { building: CompileRecord | nu
           Compile your graph (<b>F5</b>) — the agent builds it into a web app and it shows up right here, live. Every new build reloads this preview.
         </Typography>
       </Box>
+      {/* *(M5)* no agent: start one right here first — compiling needs it (the launcher; Manual = the connect card) */}
+      {(!agentConnected || launching) && <AgentLauncher sx={{ maxWidth: 440, width: '100%' }} />}
       {building ? (
         <BuildingBanner rec={building} overlay={false} />
       ) : (
-        <Button variant="contained" startIcon={<PlayArrow />} onClick={() => void runCommand('run.compile')}>
+        <Button variant={agentConnected ? 'contained' : 'outlined'} startIcon={<PlayArrow />} onClick={() => void runCommand('run.compile')}>
           Compile
         </Button>
       )}
-      {!agentConnected && <AgentConnectCard variant="compact" sx={{ maxWidth: 420, width: '100%', mt: 1 }} />}
     </Box>
   );
 }

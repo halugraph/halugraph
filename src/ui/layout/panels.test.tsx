@@ -16,8 +16,8 @@ function props(id: string, params: Record<string, unknown> = {}): IDockviewPanel
 
 describe('panel registry', () => {
   it('registers a component for every panel id and editor kind', () => {
-    for (const id of [...PANEL_IDS, 'graph', 'node', 'docs']) expect(dockComponents[id], id).toBeDefined();
-    expect(Object.keys(tabComponents).sort()).toEqual(['editor', 'panel']);
+    for (const id of [...PANEL_IDS, 'graph', 'node', 'docs', 'terminal']) expect(dockComponents[id], id).toBeDefined();
+    expect(Object.keys(tabComponents).sort()).toEqual(['editor', 'panel', 'terminal']);
   });
 
   it.each(PANEL_IDS)('panel "%s" renders a root with data-tour="%s"', (id) => {
@@ -36,6 +36,13 @@ describe('panel registry', () => {
     const Comp = dockComponents[kind];
     const { container } = withTheme(<Comp {...props(tour, params)} />);
     expect(container.querySelector(`[data-tour="${tour}"]`)).not.toBeNull();
+  });
+
+  it('the terminal component without a session renders the placeholder root (data-tour="terminal")', () => {
+    const Comp = dockComponents.terminal;
+    const { container } = withTheme(<Comp {...props('terminal')} />);
+    expect(container.querySelector('[data-tour="terminal"]')).not.toBeNull();
+    expect(container.querySelector('[data-panel="terminal"]')).not.toBeNull();
   });
 
   it('panel components are the named exports of panels/*', () => {

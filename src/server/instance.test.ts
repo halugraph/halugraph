@@ -250,9 +250,11 @@ describe('isAlive', () => {
   it('gives up after the timeout when the server hangs', async () => {
     const root = await tmp();
     const url = await fakeServer(() => undefined); // never answers
-    const started = Date.now();
+    // measured against a control timer of the same 200 ms on the same event loop: a busy machine delays both
+    // (a wall-clock bound failed at 2 s under a parallel Windows e2e run); ignoring the option (default 1 s) does not
+    const control = new Promise<number>((r) => setTimeout(() => r(Date.now()), 200));
     expect(await isAlive(info(root, url), { timeoutMs: 200 })).toBe(false);
-    expect(Date.now() - started).toBeLessThan(1500);
+    expect(Date.now() - (await control)).toBeLessThan(600);
   });
 
   it.runIf(process.platform === 'win32')('(M4, Windows only: case-insensitive file names) accepts the root in another letter case', async () => {

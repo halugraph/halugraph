@@ -2,18 +2,30 @@
  * Status bar (spec §7.1): thin busy bar on top while anything is busy · agent presence · statuses
  * (spinner, text, %) · connection state | saving · pending questions · problem counts · git head ·
  * preview link. Purely informational — never blocks interaction.
+ *
+ * *(M5, spec §11)* While no agent is connected: **Start agent** — a menu with Claude Code / Codex (their
+ * state from `GET /api/agents/available`; a ready one starts in a terminal tab — or shows its tab when it
+ * already runs there —, a missing or outdated one opens the Agent panel's launcher on it) and Manual instructions…; while a launch runs it shows its
+ * progress and a click shows the agent's terminal. Terminals unavailable → "Connect agent" (Agent panel).
  */
-import { useMemo, type ReactNode } from 'react';
-import { Box, ButtonBase, CircularProgress, LinearProgress, Tooltip } from '@mui/material';
+import { useId, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
+import { Box, ButtonBase, CircularProgress, Divider, LinearProgress, ListItemIcon, ListItemText, ListSubheader, Menu, MenuItem, Tooltip } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import CheckCircleOutlined from '@mui/icons-material/CheckCircleOutlined';
 import CloudOff from '@mui/icons-material/CloudOff';
 import CommitOutlined from '@mui/icons-material/CommitOutlined';
 import ErrorOutlined from '@mui/icons-material/ErrorOutlined';
 import OpenInNew from '@mui/icons-material/OpenInNew';
+import AutoAwesomeOutlined from '@mui/icons-material/AutoAwesomeOutlined';
+import CodeOutlined from '@mui/icons-material/CodeOutlined';
+import MenuBookOutlined from '@mui/icons-material/MenuBookOutlined';
+import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded';
 import QuestionAnswerOutlined from '@mui/icons-material/QuestionAnswerOutlined';
 import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
-import type { StatusEntry } from '../../shared/types';
+import type { AgentCli, StatusEntry } from '../../shared/types';
+import { AGENT_LABEL, agentTerminals, cliStatus, launchPhase, terminalsOf } from '../launcher/model';
+import { chooseLauncherOption, openAgentTerminal, startAgent, useAgentsAvailable, useLauncher, useLauncherChoice } from '../launcher/state';
+import { useNow } from '../panels/compiles/CompileStateChip';
 import { allProblems, isBusy, latestPreviewUrl, presenceLabel, presenceOf, problemCounts, splitDialogs, visibleStatuses } from '../state/selectors';
 import { useStore } from '../state/store';
 import { useUi } from '../state/ui';
@@ -30,14 +42,17 @@ export function statusHoverColor(mode: 'dark' | 'light', busy: boolean): string 
 interface ItemProps {
   children: ReactNode;
   tooltip?: string;
-  onClick?: () => void;
+  onClick?: (e: MouseEvent<HTMLElement>) => void;
   href?: string;
   testId?: string;
   ariaLabel?: string;
   color?: string;
+  /** A menu button: its aria-haspopup / aria-expanded / aria-controls. */
+  menu?: { open: boolean; id: string };
+  fontWeight?: number;
 }
 
-function Item({ children, tooltip, onClick, href, testId, ariaLabel, color }: ItemProps) {
+function Item({ children, tooltip, onClick, href, testId, ariaLabel, color, menu, fontWeight }: ItemProps) {
   const sx = {
     display: 'inline-flex',
     alignItems: 'center',
@@ -49,6 +64,7 @@ function Item({ children, tooltip, onClick, href, testId, ariaLabel, color }: It
     lineHeight: 1,
     whiteSpace: 'nowrap' as const,
     color: color ?? 'inherit',
+    fontWeight,
     textDecoration: 'none',
     '& svg': { fontSize: 14 },
     '&:hover': onClick || href ? { bgcolor: 'var(--vg-status-hover)' } : undefined,
@@ -61,6 +77,7 @@ function Item({ children, tooltip, onClick, href, testId, ariaLabel, color }: It
         {...(href ? { href, target: '_blank', rel: 'noopener noreferrer' } : { onClick })}
         data-testid={testId}
         aria-label={ariaLabel}
+        {...(menu ? { 'aria-haspopup': 'menu' as const, 'aria-expanded': menu.open, 'aria-controls': menu.open ? menu.id : undefined } : {})}
         sx={sx}
       >
         {children}
@@ -99,6 +116,138 @@ function StatusItem({ status }: { status: StatusEntry }) {
   );
 }
 
+const MENU_ICON: Record<AgentCli, typeof AutoAwesomeOutlined> = { claude: AutoAwesomeOutlined, codex: CodeOutlined };
+
+/** "Start agent" (no agent connected): a menu of the launcher's options, or the launch in progress. */
+function StartAgentItem({ busy }: { busy: boolean }) {
+  const project = useStore((s) => s.server?.project);
+  const terminals = useStore((s) => s.server?.terminals);
+  const presence = useStore((s) => s.server?.agent);
+  const pending = useLauncher((s) => s.pending);
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const menuId = useId();
+  const available = terminalsOf(project).available;
+  const { agents, loading, error } = useAgentsAvailable(available && !!anchor);
+  const { remembered } = useLauncherChoice();
+  const now = useNow(!!pending, 1000);
+  const color = busy ? undefined : 'primary.main';
+
+  if (pending) {
+    const p = launchPhase(pending, terminals, presence, now);
+    const name = AGENT_LABEL[pending.agent];
+    if (p.phase === 'exited' || p.phase === 'failed') {
+      return (
+        <Item testId="status-start-agent" color={busy ? undefined : 'error.main'} tooltip="Show the Agent panel" onClick={() => workbench.showPanel('agent')}>
+          <ErrorOutlined />
+          {name} did not start
+        </Item>
+      );
+    }
+    if (p.phase !== 'connected') {
+      const terminal = 'terminal' in p ? p.terminal : undefined;
+      return (
+        <Item
+          testId="status-start-agent"
+          tooltip={terminal ? `Show ${name}'s terminal — answer its questions there` : 'Opening a terminal…'}
+          onClick={() => (terminal ? openAgentTerminal(terminal.id) : workbench.showPanel('agent'))}
+        >
+          <CircularProgress size={11} thickness={5} color="inherit" />
+          Starting {name}…
+        </Item>
+      );
+    }
+    return null;
+  }
+
+  if (!available) {
+    return (
+      <Item testId="status-start-agent" color={color} fontWeight={600} tooltip="How to connect the compiler agent" onClick={() => workbench.showPanel('agent')}>
+        <PlayArrowRounded />
+        Connect agent
+      </Item>
+    );
+  }
+
+  const close = () => setAnchor(null);
+  const runningOf = (id: AgentCli) => agentTerminals(terminals, id).find((t) => t.running);
+  const pick = (id: AgentCli) => {
+    close();
+    const status = cliStatus(agents?.find((a) => a.id === id), loading || (!agents && !error));
+    const running = runningOf(id);
+    // already running in a tab (at its first-run question?): show it rather than start a second one
+    if (running) openAgentTerminal(running.id);
+    else if (status === 'ready' || status === 'unknown') void startAgent(id);
+    else {
+      chooseLauncherOption(id);
+      workbench.showPanel('agent');
+    }
+  };
+  return (
+    <>
+      <Item
+        testId="status-start-agent"
+        color={color}
+        fontWeight={600}
+        tooltip="Start the compiler agent in a terminal tab"
+        menu={{ open: !!anchor, id: menuId }}
+        onClick={(e) => setAnchor(e.currentTarget)}
+      >
+        <PlayArrowRounded />
+        Start agent
+      </Item>
+      <Menu
+        id={menuId}
+        anchorEl={anchor}
+        open={!!anchor}
+        onClose={close}
+        anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
+        transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+        slotProps={{ list: { 'aria-label': 'Start agent', dense: true, sx: { minWidth: 240 } } }}
+      >
+        <ListSubheader sx={{ lineHeight: '28px', fontSize: 11.5, bgcolor: 'transparent' }}>Start the compiler agent</ListSubheader>
+        {(['claude', 'codex'] as const).map((id) => {
+          const info = agents?.find((a) => a.id === id);
+          const status = cliStatus(info, loading || (!agents && !error));
+          const Icon = MENU_ICON[id];
+          const secondary = runningOf(id)
+            ? 'Running in a terminal tab — show it'
+            : status === 'checking'
+              ? 'Checking…'
+              : status === 'ready'
+                ? `Ready${info?.version ? ` · ${info.version}` : ''}`
+                : status === 'missing'
+                  ? 'Not installed — how to install'
+                  : status === 'outdated'
+                    ? 'Needs an update — how to update'
+                    : 'Unknown — could not check';
+          return (
+            <MenuItem key={id} onClick={() => pick(id)} disabled={status === 'checking'} selected={remembered === id}>
+              <ListItemIcon>
+                <Icon fontSize="small" />
+              </ListItemIcon>
+              <ListItemText primary={AGENT_LABEL[id]} secondary={secondary} slotProps={{ secondary: { sx: { fontSize: 11.5, color: status === 'outdated' ? 'warning.main' : undefined } } }} />
+            </MenuItem>
+          );
+        })}
+        <Divider />
+        <MenuItem
+          selected={remembered === 'manual'}
+          onClick={() => {
+            close();
+            chooseLauncherOption('manual');
+            workbench.showPanel('agent');
+          }}
+        >
+          <ListItemIcon>
+            <MenuBookOutlined fontSize="small" />
+          </ListItemIcon>
+          <ListItemText primary="Manual instructions…" />
+        </MenuItem>
+      </Menu>
+    </>
+  );
+}
+
 export function StatusBar() {
   const server = useStore((s) => s.server);
   const validation = useStore((s) => s.validation);
@@ -116,6 +265,7 @@ export function StatusBar() {
   const presence = presenceOf(server?.agent);
   const preview = latestPreviewUrl(server);
   const pending = server?.pendingEvents ?? 0;
+  const launching = useLauncher((s) => s.pending !== null);
 
   return (
     <Box
@@ -168,6 +318,7 @@ export function StatusBar() {
         </Box>
         {presenceLabel(server?.agent)}
       </Item>
+      {server && (presence === 'none' || launching) && <StartAgentItem busy={busy} />}
 
       {loadError && (
         <Item color={busy ? undefined : 'error.main'} tooltip={loadError}>

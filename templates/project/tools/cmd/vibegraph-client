@@ -165,6 +165,25 @@ def not_running(root, message):
     return ClientError(EXIT_NOT_RUNNING, message, not_running_hint(root))
 
 
+def in_network_sandbox(env):
+    """True inside Codex's sandbox without network (it sets CODEX_SANDBOX_NETWORK_DISABLED=1)."""
+    return env.get('CODEX_SANDBOX_NETWORK_DISABLED') == '1'
+
+
+SANDBOX_HINT = ('Codex ran this command inside its sandbox, which blocks connections to vibegraph on this computer. '
+                '.codex/rules/vibegraph.rules lets this client out of the sandbox, but Codex loads it only for a '
+                'trusted project folder: ask the user to quit Codex, start it again in the project folder and answer '
+                'its "trust this folder" question with yes. vibegraph cannot be reached until then, so do not wait for '
+                'it with ping --wait.')
+
+
+def sandboxed(error):
+    """An exit-3 conclusion made inside the sandbox (a pid from another PID namespace looks dead, connections
+    are refused) says nothing about vibegraph: report the sandbox instead (exit 2)."""
+    return ClientError(EXIT_REQUEST, 'cannot reach vibegraph from inside the Codex sandbox (%s)' % error.error,
+                       SANDBOX_HINT)
+
+
 def _status_hint(status):
     if status == 400:
         return 'vibegraph rejected the request; check the arguments (see %s).' % DOC_PATH
@@ -475,11 +494,20 @@ def _snippet(text, limit=300):
 class Client(object):
     """Talks to the vibegraph server of one project. ``via`` is 'unix' or 'tcp' after a request."""
 
-    def __init__(self, root):
+    def __init__(self, root, env=None):
         self.root = root
         self.via = None
+        self.env = os.environ if env is None else env
 
     def _connect(self, timeout):
+        try:
+            return self._open(timeout)
+        except ClientError as exc:
+            if exc.exit_code == EXIT_NOT_RUNNING and in_network_sandbox(self.env):
+                raise sandboxed(exc)
+            raise
+
+    def _open(self, timeout):
         instance = read_instance(self.root)
         distrust = None
         if instance is not None and not instance_matches(self.root, instance):
@@ -1115,7 +1143,7 @@ def build_parser(out=None):
     p = add(sub, 'hello', 'announce the agent; prints project info + protocol instructions',
             'POST /api/agent/hello. Marks the agent as connected in the UI and prints the project info, '
             'the protocol reminder and the number of pending events.',
-            ['hello', 'hello --name "Claude Code"'])
+            ['hello', 'hello --name "Claude Code"', 'hello --name Codex'])
     p.add_argument('--name', help='agent name shown in the UI')
     p.set_defaults(plan=plan_hello)
 
@@ -1362,7 +1390,7 @@ def run(argv=None, env=None, cwd=None, stdout=None, stderr=None, script_path=Non
         args.cwd = _getcwd() if cwd is None else cwd
         request = plan(args)
         root = find_root(getattr(args, 'root', None), env, script_path, args.cwd)
-        client = Client(root)
+        client = Client(root, os.environ if env is None else env)
         if request.poll is not None:
             data = request_until_up(client, request)
         else:

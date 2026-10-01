@@ -153,6 +153,31 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
     (server.ts), and a new listener must too. Windows' excluded port ranges answer EACCES: a port search
     skips them (`reservedPort`), an explicit port explains them (`deniedPortProblem`).
 
+35. **Terminals are code execution (M5, spec §11).** Every terminal / launcher route goes through
+    `terminalGuard` (TCP only via `isTcpRequest` — never the agent socket / pipe; the per-launch token in
+    constant time; 503 when unavailable) and the WebSocket through `attachTerminalWebSocket` (Host / Origin
+    via `checkUpgrade`, exactly one `?token=`). Attach terminal upgrades to the main TCP server only — never
+    the unix socket, never the preview listener. The token reaches the browser only inside the UI page
+    (`/`, `/index.html`, app routes, the "UI not built" page, over TCP only) — never in an API response, a
+    log line, the preview origin, the page served on the agent socket / pipe or instance.json. New launcher routes plug in as a `TerminalRoutePlugin`, never next to
+    the guard. Never widen the defaults: terminals stay off for a non-loopback `--host` unless
+    `--allow-remote-terminal`.
+36. **A terminal never outlives its session (M5).** Ending one ends the whole tree (`TerminalSession.kill`:
+    session + process group + descendants collected BEFORE the hangup, SIGKILL for what ignores it; Windows:
+    before the console closes: the attached processes listed (`windowsConsoleProcesses` — the shell must
+    still live), `taskkill /T /F` of the tree, the rest of the list ended; then node-pty's kill, then
+    `taskkill /T /F`, then the orphan sweep for the killed shells' surviving children
+    and programs Git Bash left SUSPENDED mid-spawn — `killTree.ts` `sweepSuspendedOrphans`; fake backends
+    pass `sweepOrphans: null`) within the
+    §5.2 budget; `close()` does it for all — and a
+    hard-killed server too (POSIX: `reaper.ts`, handed every shell pid by `TerminalManager` with
+    `reaper: true`, which only server.ts sets — tests with fake pids must never register them; Windows: the
+    pseudo consoles close with the process). Never let input or output grow the server's memory without a
+    bound: output has the replay ring + flow control, input the WebSocket back-pressure (`pendingInput`). Tests that
+    start shells prove it with `pidAlive` / `pidsWithCommandLine` (ps / Win32_Process) and clean up in
+    `afterEach` (a failed assertion must not leave a shell or a python helper behind). Real-PTY tests run
+    for every backend and every shell of the platform (`testTerminal.ts` dialects) — on real Windows too.
+
 ## How to…
 
 **…touch attachments.** Sniffing (`assetSniff.ts`): build the format byte by byte in
@@ -212,6 +237,14 @@ lines go **after** the four documented ones and `previews on <url>`). Environmen
 `latest` resolution, "only previews" checks), the redirect in `http.ts`, the listener in `server.ts`.
 Prove security properties in a real browser too (`e2e/server-preview.spec.ts`: a page on the preview
 origin must not be able to read or write the API or open `/ws`).
+
+**…touch terminals (M5).** Pure parts first (stream.ts, shells.ts with an injected system, killTree.ts
+parsers, token.ts) — exhaustive and seeded. Sessions with the fake backend for timing rules (fake timers:
+prompt detection, flow control) and with REAL PTYs for behaviour (`sessions.test.ts`: every backend ×
+every shell dialect). Routes and security through a real `startServer` (`routes.test.ts`: token, origin,
+socket, preview, flags, protocol). Commands typed in tests must print something the typed text does not
+contain (`hi_$((6*7))` → `hi_42`, `cwd=[…]`) — the shell echoes the input. Then real Windows:
+`node scripts/win-test.mjs --key <k> -- npx vitest run --project node src/server/terminal`.
 
 **…touch startup or shutdown.** Test with real processes / servers in `server.test.ts` or `cli.test.ts`:
 instance files created and removed, the socket reachable via `http.request({ socketPath })`, a second

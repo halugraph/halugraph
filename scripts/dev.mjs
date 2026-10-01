@@ -5,7 +5,8 @@
 //   node scripts/dev.mjs [project] [--port <server port>] [--ui-port <vite port>]
 //
 // project defaults to ./.dev-project (initialized on first run; keep it out of git). Open the URL
-// Vite prints (http://localhost:5173/ by default). Ctrl+C stops both.
+// Vite prints (http://localhost:5173/ by default). Ctrl+C stops both. Terminals work there too: Vite's
+// index.html gets the server's terminal token (scripts/viteTerminalToken.mjs, wired in vite.config.ts).
 //
 // Stopping: POSIX → SIGTERM to each child (a terminal's Ctrl+C also reaches them directly; the server
 // ignores the doubled signal). Windows → there is no SIGTERM (child.kill() would TerminateProcess the

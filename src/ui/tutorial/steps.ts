@@ -30,6 +30,8 @@ import {
 } from './checks';
 import type { StepContext, StepEnv, StoreView, TargetContext, TutorialStep } from './engine';
 import { deleteTutorialGraph } from './scratch';
+import { terminalsOf } from '../launcher/model';
+import { quickStartAgent, refreshAgents } from '../launcher/state';
 import { byTour, canvasNodes, graphEditor, graphNodeElement, inspectorAction, libraryItem } from './targets';
 
 export const AGENT_PROMPT = 'Read AGENTS.md and strictly follow it.';
@@ -49,6 +51,9 @@ export { shellQuote };
 export function agentCommand(root: string | undefined, shell: TerminalShell = 'posix'): string {
   return startAgentCommand(shell, root);
 }
+
+/** *(M5)* The copyable manual commands only matter when the app cannot open a terminal itself. */
+const manualOnly = (s: Pick<StoreView, 'server'>) => !terminalsOf(s.server?.project).available;
 
 /** The shell the tutorial writes commands for: the server's OS family + the remembered Windows choice. */
 function tutorialShell(s: Pick<StoreView, 'server'>): TerminalShell {
@@ -298,6 +303,17 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
     title: 'Connect the agent',
     target: 'agent',
     body: (s) => {
+      // *(M5, spec §11)* with terminals the Agent panel's launcher starts it in a terminal tab
+      if (terminalsOf(s.server?.project).available) {
+        return (
+          'The compiler is an AI coding agent — **Claude Code** or **Codex** — running in your project folder.\n\n' +
+          'In the **Agent** panel, pick one and press Start: it opens in a terminal tab here, and vibegraph tells it ' +
+          `*${AGENT_PROMPT}*\n\n` +
+          '**The first time only**, it asks whether you trust this folder. It is your project, so choose yes in that tab ' +
+          '(the Agent panel shows the exact words).\n\n' +
+          'This step goes on by itself once the agent is connected — or press Next and connect it later.'
+        );
+      }
       const shell = tutorialShell(s);
       const root = s.server?.project.root;
       return (
@@ -309,13 +325,24 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
         'This step goes on by itself once the agent is connected — or press Next and connect it later.'
       );
     },
-    onEnter: (env) => env.workbench.showPanel('agent'),
+    onEnter: (env) => {
+      env.workbench.showPanel('agent');
+      void refreshAgents();
+    },
     advanceWhen: (s) => !!s.server?.agent.connected,
     allowNext: true,
     doneText: 'The agent is connected.',
     actions: [
-      { id: 'copy-command', label: 'Copy command', run: (env) => copy(agentCommand(env.store.getState().server?.project.root, tutorialShell(env.store.getState())), 'Command') },
-      { id: 'copy-prompt', label: 'Copy prompt', run: () => copy(AGENT_PROMPT, 'Prompt') },
+      // "Do it for me": start the remembered agent (else the first one found) in a terminal tab
+      {
+        id: 'start-agent',
+        label: 'Do it for me',
+        primary: true,
+        visible: (s) => terminalsOf(s.server?.project).available && !s.server?.agent.connected,
+        run: async () => void (await quickStartAgent({ explain: true })),
+      },
+      { id: 'copy-command', label: 'Copy command', visible: manualOnly, run: (env) => copy(agentCommand(env.store.getState().server?.project.root, tutorialShell(env.store.getState())), 'Command') },
+      { id: 'copy-prompt', label: 'Copy prompt', visible: manualOnly, run: () => copy(AGENT_PROMPT, 'Prompt') },
       // Windows: the other shells, one click away (the choice is shared with the Agent connect card)
       ...WINDOWS_SHELLS.map((w) => ({
         id: `shell-${w}`,
@@ -323,7 +350,7 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
         variant: 'link' as const,
         visible: (s: StoreView) => {
           const current = tutorialShell(s);
-          return current !== 'posix' && current !== w;
+          return manualOnly(s) && current !== 'posix' && current !== w;
         },
         run: () => useTerminalShellPref.getState().setShell(w),
       })),

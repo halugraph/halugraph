@@ -128,13 +128,40 @@ Screenshots of the connect card with a forced `win32` server (PowerShell / cmd /
 were reviewed in the M4 review: the chooser reads as a segmented control in both themes, long paths wrap
 inside the command line, the PowerShell script-policy hint shows only for PowerShell.
 
+The M5 agent-launcher review (review-ui-launcher: launcher, Agent / Welcome / Preview placements, status
+bar, tutorial step 10; e2e with the fake CLIs on Linux and real Windows, screenshots dark + light) added:
+
+| class | what went wrong | where the test lives |
+|---|---|---|
+| *(M5)* cache vs "Check again" | **Check again** after installing a CLI got the server's ~10 s cached "Not installed"; it now sends `?refresh=1` | `launcher/state.test.ts` › refresh, e2e `launcher.spec.ts` › Check again |
+| *(M5)* implicit results | the launch was followed by guessing (new terminal ids + the terminal feature's internal `creating` flag): a refused launch showed *Opening a terminal…* for 2.5–20 s, and a launch while another terminal was opening (ignored silently) failed with *the notification says why* — and no notification. Now `launchAgentTerminal`'s own result: the session id, or failed at once (`error` / `busy` / `gone` / `timeout`) in plain words; a stale answer after Hide is ignored | `launcher/model.test.ts` › launchPhase, `state.test.ts` › startAgent, e2e › a refused launch (the real 8-terminal cap) |
+| *(M5)* dead ends | a refused launch of a CLI that went missing said only "see the notification"; it now re-checks (`?refresh=1`) and shows the install / update help in the failed card. Tutorial **Do it for me** with a missing CLI did nothing visible; it now says why | `AgentLauncher.test.tsx` › refused because the CLI went missing, `TutorialOverlay.test.tsx` › Do it for me … not installed |
+| *(M5)* wrong words | the trust note said *Yes, proceed*; Claude Code 2.1.x says **Yes, I trust this folder** and lists *No, exit* first and focused (Enter alone exits) — checked in the 2.1.285 and 2.1.76 binaries (correction by the docs check: live, 2.1.76 on Windows lists *1. Yes, I trust this folder* first and selected — the order depends on the version; the arrow-key note holds either way); "PATH" jargon in the install tip | `AgentLauncher.test.tsx` › the trust note |
+| *(M5)* two agents | the status bar menu and **Do it for me** started a second agent while the first still sat at its trust question in a tab; they now show that tab. **Open its terminal** linked ended agent terminals to a connected (maybe manual) agent | `StatusBar.test.tsx`, `state.test.ts` › quickStartAgent, `AgentLauncher.test.tsx` › AgentTerminalButton |
+| *(M5)* order | the Preview's empty state offered Compile (primary) and only instructions; it now shows the launcher first and Compile as the secondary action while no agent is connected | `panels/preview/PreviewPanel.test.tsx` |
+
+Not visible to the UI (documented in `launcher/README.md`): the agent CLI exiting while its login shell
+stays (e.g. *No, exit*) — the 25 s *Still waiting* note now says it may have stopped and offers **Try again**.
+
+The M5 docs review (docs-ui: `docs/user/**` and the area READMEs / AGENTS / PROCESS against the code,
+on the tree after the four M5 area reviews) added:
+
+| class | what went wrong | where the test lives |
+|---|---|---|
+| *(M5)* no page | artists had no page for the terminal or the launcher; `agent.md`, `getting-started.md` and the FAQ still said the agent is Claude Code started from a second terminal window. New `docs/user/terminal-and-agents.md` (terminal, Start agent, installing, the trust questions, Claude Code or Codex, safety, troubleshooting), linked from index, editor, agent, getting-started, keyboard-and-mouse, troubleshooting and the FAQ | `panels/docs/terminal.test.ts` › … links to it, the other pages know about Codex |
+| *(M5)* docs that drift | quoted words (labels, states, install commands, trust answers, the slow-hello note, *Close terminal?*, *Ended — …*, the cap, the server's unavailability reasons, the default shells, Codex's fallback command) are read from the code / templates, not copied | `panels/docs/terminal.test.ts` (26 checks; mutation-checked: a wrong install command, the old *Yes, proceed*, a paraphrased reason, a removed FAQ link, the page dropped from `PAGE_ORDER` — all red. The first install mutation **survived** a set-membership check because Codex's install and update commands are equal; the test now checks each table cell by agent and column) |
+| *(M5)* claims the UI cannot keep | a first draft said Claude Code answering *No, exit* makes the card say *stopped before it connected*; the login shell stays, so the UI only shows the 25 s note (`launcher/README.md`). A refused **Start** points at a notification, not at the card. Both were rewritten from the code before publishing | `panels/docs/terminal.test.ts` › slow-hello text |
+| *(M5)* stale area docs | `src/ui/README.md` (Ctrl+` → Agent panel, no `terminal/` / `launcher/`, storage keys), `AGENTS.md` (how to start the agent = the connect card), `src/shared/README.md` (no M5 types), `src/server/README.md` (build "bundles every dependency", dev mode without terminals), `e2e/README.md` (no `fakeAgents` member, scrubbed variables), `client/tests/README.md` (a Windows skip that no longer applies) | — (docs) |
+
 Questions to ask of every change: what if the server answers garbage or nothing? what if two of these
 run at once? what if the user does this on a German / Russian keyboard, in the light theme, with a
 screen reader, with only the keyboard? what happens to a promise nobody awaits? *(M3)* where does the
 keyboard focus go when this closes? does a file dropped or pasted here reach the right node — and one
 dropped elsewhere never leave the app? does the UI agree with the server about which files are used?
 *(M4)* does it work when the server runs on Windows — paths with `\`, a drive letter, `%`, `'`, `&`,
-unicode; a command the user pastes into PowerShell, cmd or Git Bash?
+unicode; a command the user pastes into PowerShell, cmd or Git Bash? *(M5)* does the UI act on the
+server's explicit answer (not on a guess from later state)? does "check again" really look again? does a
+user doc quote words or commands this change touched (`panels/docs/*.test.ts` read them from the code)?
 
 ## Definition of done (UI)
 

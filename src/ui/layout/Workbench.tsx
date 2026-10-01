@@ -4,20 +4,29 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Box } from '@mui/material';
-import { DockviewReact, type DockviewApi, type DockviewReadyEvent } from 'dockview-react';
+import { DockviewReact, type DockviewApi, type DockviewReadyEvent, type GetTabContextMenuItemsParams } from 'dockview-react';
 import { useUi } from '../state/ui';
 import { attachDockApi, installDocSync, noteActivePanel, noteRemovedPanel } from '../state/workbench';
+import { installTerminals, closeTerminal } from '../terminal/terminals';
 import { dockviewTheme } from '../theme';
 import { dockComponents, tabComponents, Watermark } from './panels';
 import { restoreLayout, writeLayout } from './persistence';
+import { parseTerminalPanelId } from './panelIds';
 import { ensurePanelRenderer } from './placement';
 
 /** Debounce for writing the layout to localStorage. */
 export const LAYOUT_SAVE_DELAY_MS = 300;
 
-type TabMenuItem = 'close' | 'closeOthers' | 'closeAll' | 'separator' | 'maximize' | 'float';
-/** Tab right-click menu (a module constant: a new function per render would make dockview re-lay out). */
-const getTabContextMenuItems = (): TabMenuItem[] => ['close', 'closeOthers', 'closeAll', 'separator', 'maximize', 'float'];
+type TabMenuItem = 'close' | 'closeOthers' | 'closeAll' | 'separator' | 'maximize' | 'float' | { label: string; action: () => void };
+/**
+ * Tab right-click menu (a module constant: a new function per render would make dockview re-lay out).
+ * *(M5)* A terminal tab's Close goes through `closeTerminal` (asks while the process runs).
+ */
+export const getTabContextMenuItems = ({ panel }: Pick<GetTabContextMenuItemsParams, 'panel'>): TabMenuItem[] => {
+  const session = parseTerminalPanelId(panel.id);
+  if (session) return [{ label: 'Close terminal', action: () => void closeTerminal(session) }, 'closeOthers', 'closeAll', 'separator', 'maximize', 'float'];
+  return ['close', 'closeOthers', 'closeAll', 'separator', 'maximize', 'float'];
+};
 
 /**
  * The workbench. Memoized (it has no props): App re-renders (dirty flag, busy state …) must not reach
@@ -59,12 +68,14 @@ export const Workbench = memo(function Workbench() {
       api.onDidAddPanel((p) => ensurePanelRenderer(p)),
     ];
     const offDocSync = installDocSync();
+    const offTerminals = installTerminals(api);
     window.addEventListener('pagehide', flush);
     cleanup.current.push(() => {
       window.removeEventListener('pagehide', flush);
       flush();
       for (const s of subs) s.dispose();
       offDocSync();
+      offTerminals();
       attachDockApi(null);
     });
     noteActivePanel(api.activePanel);

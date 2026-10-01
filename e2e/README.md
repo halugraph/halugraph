@@ -43,7 +43,8 @@ node scripts/win-test.mjs --key <your key> --playwright -- npx playwright test -
 ```
 
 The **whole suite** runs there (M4: 196 passed, 1 skipped — the Linux-only sound-server check in
-`harness.spec.ts` — in about 11 minutes with 2 workers; green in consecutive runs). The fake agent is the
+`harness.spec.ts` — in about 11 minutes with 2 workers; green in consecutive runs. M5: 229 passed, 1
+skipped (the same), about 17 minutes; the terminal specs run in Git Bash under ConPTY). The fake agent is the
 real python client, which uses TCP on Windows. No spec needs a Windows exception: paths are joined with
 `node:path`, git prints LF on both, and the connect-card test asserts the Windows shells there. What
 differs, all inside `project.ts` / `src/server/testSpawn.ts`: servers are stopped with
@@ -52,8 +53,11 @@ cleanup) and forced with `taskkill /PID <pid> /T /F` (the server's git / tsx chi
 spawned **detached** there (outside Node's kill-on-close job object — otherwise a killed worker would
 take the server down at once, without removing its temp world); temp folders are removed with retries
 bounded to 10 s in total (antivirus / indexers hold just-closed files for a moment); the client runs as `python` (`python3` on
-Windows may be the Microsoft Store stub). Check for leftovers after a run (PowerShell:
-`Get-CimInstance Win32_Process | ? CommandLine -like '*<checkout>*'`).
+Windows may be the Microsoft Store stub). Leftovers fail the run by themselves (the leftover guard below);
+to look by hand (PowerShell): `Get-CimInstance Win32_Process | ? CommandLine -like '*<checkout>*'`, and
+for terminal children also processes whose parent is gone — a headless `conhost.exe` or a `git.exe` whose
+only thread is *Suspended* (`(Get-Process -Id <pid>).Threads | ft ThreadState, WaitReason`) is an orphan
+of a killed Git Bash.
 
 ## The `vg` fixture (`fixtures.ts`, helpers in `project.ts`)
 
@@ -78,6 +82,24 @@ test('the agent can talk to the user', async ({ page, vg }) => {
 | `api.get / post / put / delete(path, body?)` | JSON calls as the UI makes them; throw on HTTP errors with the response body |
 | `output()` | everything the server printed |
 | `stop()` | stop the server (SIGTERM; Windows: `POST /api/shutdown`), resolve with its exit code (forced after 5 s: SIGKILL; Windows `taskkill /T /F`) |
+| `fakeAgents` | *(M5)* with the `fakeAgents` option: `{ dir, launches() }` — the folder of fake `claude` / `codex` CLIs on the server's PATH, and every launch so far (`{ agent, args, cwd }`, oldest first; `--version` calls are not launches) |
+
+**Fake agent CLIs *(M5)*** for the agent launcher — never a real Claude Code or Codex (they need an
+account and a model). The option installs fakes from [`fake-agents/`](fake-agents/README.md) that answer
+`--version` and, when launched, run the project's real client (`hello`, `status`, a `wait` loop that
+answers messages):
+
+```ts
+test.use({ fakeAgents: {} });                            // both, default versions (2.1.285 (Claude Code), codex-cli 0.159.2)
+test.use({ fakeAgents: { claude: false } });             // Claude Code missing — even when one is installed for real
+test.use({ fakeAgents: { codex: '0.1.2504251709' } });   // the obsolete Codex: the launcher refuses it (409 + update hint)
+// in the test: expect(vg.fakeAgents!.launches()).toEqual([{ agent: 'claude', args: ['Read AGENTS.md and strictly follow it.'], cwd: vg.root }])
+```
+
+The fakes' folder goes first on the server's PATH (so a terminal's shell runs them) and into
+`VIBEGRAPH_AGENT_PATH`, the PATH the server uses only to *find* agent CLIs — a CLI left out is missing
+although a real one is installed further down PATH. Without the option the server sees the machine's
+real CLIs (`launcher.spec.ts` checks it reports them, and never starts one).
 
 **No tutorial invitation by default.** The fixture's browser context runs an init script
 (`dismissTutorialInvitation` in `project.ts`) that marks the first-visit tutorial invitation as dismissed
@@ -104,10 +126,13 @@ Per test the fixture creates a temp base folder with the project, a private `VIB
 `GIT_CONFIG_GLOBAL` (deterministic git, no user identity needed) and starts
 `node --import tsx src/server/cli.ts <root> --port 0 --no-open --ui-dir <ui build> --name "E2E Project ✨"`
 (with `--port 0` the preview port is ephemeral too; `VIBEGRAPH_PORT`, `VIBEGRAPH_PREVIEW_PORT`,
-`VIBEGRAPH_POLL`, `VIBEGRAPH_MAX_ATTACHMENT_MB`, `VIBEGRAPH_UI_DIR`, `GIT_DIR`, `GIT_WORK_TREE` and
-`BROWSER` are removed from the environment).
+`VIBEGRAPH_POLL`, `VIBEGRAPH_MAX_ATTACHMENT_MB`, `VIBEGRAPH_UI_DIR`, *(M5)* `VIBEGRAPH_NO_TERMINAL`,
+`VIBEGRAPH_AGENT_PATH`, `GIT_DIR`, `GIT_WORK_TREE` and `BROWSER` are removed from the environment, so
+terminals are on unless a test passes `--no-terminal`).
 Teardown stops the server and deletes the folder. `startProject({ uiDir, name?, extraArgs?, tmpRoot?,
-startTimeoutMs? })` is exported for tests that need a second project, a custom name or extra CLI options.
+startTimeoutMs?, extraPath?, env?, fakeAgents?, ledger?, label? })` is exported for tests that need a
+second project, a custom name, extra CLI options (`--no-terminal`), *(M5)* folders first on the server's
+PATH (and so on its terminals' PATH), extra environment variables or the fake agent CLIs.
 
 **Nothing leaks, even when a start fails**: `launchServer` kills a process that did not print
 `listening on <url>` within 30 s, and `startProject` removes its temp folder when the start failed
@@ -119,10 +144,21 @@ as SIGTERM, also on Windows; exit forced after 10 s; at once while still startin
 startProject's temp world (`removeOnOrphan`). Only the global setup's UI build
 folder (`vg-e2e-ui-*`) stays behind when the Playwright runner itself is SIGKILLed.
 
+**The leftover guard *(M5)***: every server `launchServer` starts is recorded in the run's ledger
+(`VIBEGRAPH_E2E_LEDGER`, set by `global-setup.ts`: pid, temp world, the test's title). When the run ends,
+anything still alive that belongs to one of those worlds fails the run, named with its test, after a 10 s
+grace (servers still ending their terminals), and is ended: a process whose command line names a world;
+on Linux also one whose environment points into it (the server gives `HOME=<world>` to everything it
+starts, so a terminal's shell and its jobs are caught); on Windows also a pseudo console (`conhost.exe` /
+`OpenConsole.exe`) of a recorded server that is gone — a leaked terminal child keeps it alive. It found
+the Git Bash orphans of M5 (a suspended `git.exe` from the prompt, see src/server/terminal/README.md »
+Kill), which a green suite had hidden.
+
 `project.ts` holds the helpers without importing Playwright, so vitest tests them
 (`src/server/e2e-project.test.ts` — vitest does not collect from `e2e/`, and Playwright would pick up a
-`*.test.ts` here): `startProject`, `launchServer({ args, env?, cwd?, startTimeoutMs?, removeOnOrphan? })`,
-`runClient(root, args)`, `makeApi(url)`, `waitForExit(child, ms)`, `requestStop(child, url, platform?)`.
+`*.test.ts` here): `startProject`, `launchServer({ args, env?, cwd?, startTimeoutMs?, removeOnOrphan?, ledger?, label? })`,
+`runClient(root, args)`, `makeApi(url)`, `waitForExit(child, ms)`, `requestStop(child, url, platform?)`,
+`readLedger(file)`, `findLeftovers(entries, platform?)`, `assertNoLeftovers(ledger, { graceMs? })`.
 The process handling (`spawnNodeWatched`, `forceKill`, `pythonCommand`) is shared with the vitest suites
 (`src/server/testSpawn.ts`).
 
@@ -184,10 +220,11 @@ Harness:
 
 | file | what |
 |---|---|
-| `global-setup.ts` | UI build once per run → `VIBEGRAPH_E2E_UI_DIR`, removed afterwards |
+| `global-setup.ts` | UI build once per run → `VIBEGRAPH_E2E_UI_DIR`, removed afterwards; the leftover ledger (`VIBEGRAPH_E2E_LEDGER`) and the end-of-run leftover check |
 | `fixtures.ts` | `test` with the `vg` fixture and the `tutorialInvitation` option, `expect`, `startProject()` (Playwright wiring only) |
-| `project.ts` | the harness: `startProject`, `launchServer`, `runClient`, `makeApi`, `dismissTutorialInvitation`, `uiLoadProblem`, `BROWSER_ARGS` (plain Node, unit-tested in `src/server/e2e-project.test.ts`) |
-| `parent-watch.mjs` | preload of every server `launchServer` starts: it stops (and removes `removeOnOrphan`) when the launching process dies, even by SIGKILL |
+| `project.ts` | the harness: `startProject`, `launchServer`, `runClient`, `makeApi`, `dismissTutorialInvitation`, `uiLoadProblem`, `BROWSER_ARGS`, the leftover guard (`readLedger`, `findLeftovers`, `assertNoLeftovers`) (plain Node, unit-tested in `src/server/e2e-project.test.ts`) |
+| `parent-watch.mjs` | preload of every server `launchServer` starts: it stops (and removes `removeOnOrphan`) when the launching process dies, even by SIGKILL. *(M5)* Only the **main thread** watches (`isMainThread`): worker threads inherit `--import`, and node-pty reads ConPTY output in a worker on Windows — a watching worker exited and left every Windows terminal blank |
+| `fake-agents/` | *(M5)* fake `claude` / `codex` CLIs (`fake-agent.mjs` + sh and `.cmd` wrappers) for the `fakeAgents` option — see [`fake-agents/README.md`](fake-agents/README.md); tested by `client/tests/fake-agents.test.ts` |
 | `harness.spec.ts` | the fixture in a real browser: no invitation by default, the key only on the UI origin, stored progress kept across reloads and pages, `tutorialInvitation: true` shows it; media starts at once with a sound server that never answers (the fake sound output of `BROWSER_ARGS`; Linux) |
 
 Server, agent loop and security:
@@ -238,6 +275,14 @@ Panels (spec §7.5) and help (spec §7.7, §7.8):
 | `docs.spec.ts` | Documentation panel: Help → Documentation, links / anchors / back / forward inside the panel, search, the node reference opening node types, keyboard (Ctrl+F, Enter, Alt+←) |
 | `shortcuts.spec.ts` | shortcuts dialog (Ctrl+/, Help menu): commands, canvas keys, mouse gestures, search, “Full reference” → docs |
 | `tutorial.spec.ts` | the tutorial (opts into the invitation): first-visit invitation and “Not now”, the whole 13-step walk with real Ctrl+S / F5 in a scratch graph (graph edits through the store), resume after reload, Esc and Help → Tutorial, “Do it for me” / “Delete it”, card placement on a laptop screen, a user graph named `tutorial` left alone |
+
+Terminal and agent launcher *(M5; real server PTYs — Linux: the user's shell, Windows: Git Bash under ConPTY)*:
+
+| file | what |
+|---|---|
+| `terminal.spec.ts` | the integrated terminal: Ctrl+` opens one in the project folder and runs commands; resize follows the dock; a reload reattaches (replay, no query answers typed into the shell); exit → Restart; closing a running one asks first; Ctrl+` / Ctrl+Shift+`; F5 / Ctrl+S / Ctrl+P go to the shell; Find; `--no-terminal` (the reason + manual instructions); dark / light themes and ANSI colours; links (project path → its graph, URL → new tab); Ctrl+W protection |
+| `terminal-real-use.spec.ts` | the terminal in real use: fast typing (checksum), a 2 MiB paste in ≤ 256 KiB frames (300 KiB on Windows: ConPTY takes pastes at ~7 KB/s), vim and less, mouse reporting, a splitter-drag resize storm (debounced), a reload during heavy output, two browser tabs on one session, Ctrl+C / Ctrl+D / Ctrl+Z (never an editor undo), copy / menu paste, no leaks after 50 terminals (sockets, observers, listeners, heap), a server restart with the page open (the stale token is refreshed; Restart works), screen reader mode |
+| `launcher.spec.ts` | the agent launcher: `--no-terminal` → only Manual, with the reason; the CLIs the server really found; with fake `claude` / `codex` on the PATH (`fakeAgents`): Start → a terminal tab runs the CLI with the prompt → hello → connected (Agent panel, status bar, the Preview's empty state); a refused launch (the 8-terminal cap) fails at once and says why; *Check again* bypasses the cache; an outdated Codex shows the update command; no CLI → install hints + manual card |
 
 Journeys (the whole thing with the real mouse and keyboard; `window.__vibegraph` only for assertions):
 

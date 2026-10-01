@@ -3,13 +3,18 @@
  * statuses with progress), how to connect one, questions postponed with "Later", and the conversation —
  * a timeline of log entries, notifications and answered questions with a message composer.
  *
+ * *(M5, spec §11)* Without an agent the info column shows the agent launcher (`src/ui/launcher/`: start
+ * Claude Code / Codex in a terminal tab, or the manual instructions); a launch stays visible until a moment
+ * after its agent said hello. The presence card links to the agent's terminal tab when there is one.
+ *
  * Wide: conversation on the left, info column on the right. Narrow: info on top, conversation below.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Box } from '@mui/material';
 import type { AgentMessageRequest } from '../../shared/api';
 import type { DialogEntry, LogEntry, NotificationEntry, StatusEntry } from '../../shared/types';
-import { AgentConnectCard } from '../components/AgentConnectCard';
+import { AgentLauncher } from '../launcher/AgentLauncher';
+import { useLauncher } from '../launcher/state';
 import { useStore } from '../state/store';
 import { notify, useUi } from '../state/ui';
 import { OpenQuestions, PresenceCard, StatusList } from './agent/AgentInfo';
@@ -49,6 +54,7 @@ export function AgentPanel() {
   const [helpOpen, setHelpOpen] = useState(false);
   const now = useNow(true, 30_000);
   const connected = !!agent?.connected;
+  const launching = useLauncher((s) => s.pending !== null);
 
   useEffect(() => ensureDialogTracking(), []);
 
@@ -91,7 +97,7 @@ export function AgentPanel() {
     setPending((ps) => [...ps, { id: `pending-${++pendingSeq}`, text, startedAt }]);
   }, []);
 
-  const showCard = !connected || helpOpen;
+  const showCard = !connected || helpOpen || launching;
 
   return (
     <Box
@@ -122,7 +128,7 @@ export function AgentPanel() {
       <Box className="agent-layout">
         <Box className="agent-info" sx={{ overflowY: 'auto', p: 1.25, display: 'flex', flexDirection: 'column', gap: 1.5, flexShrink: 0 }}>
           <PresenceCard agent={agent} pendingEvents={pendingEvents} now={now} onToggleHelp={() => setHelpOpen((v) => !v)} helpOpen={helpOpen} />
-          {showCard && <AgentConnectCard />}
+          {showCard && <AgentLauncher dense />}
           <OpenQuestions dialogs={hidden} now={now} />
           <StatusList statuses={statuses} now={now} />
         </Box>

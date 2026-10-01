@@ -99,6 +99,29 @@ describe('spawnNodeWatched', () => {
     expect(child.stdin, 'stdin must be a pipe (its end is the parent-death signal)').not.toBeNull();
   });
 
+  it('(M5) worker threads of the child are left alone: they inherit the preload, but their stdin is not the parent-death pipe', async () => {
+    // @lydell/node-pty reads ConPTY output in a worker_threads Worker on Windows; the Worker inherits
+    // execArgv (--import parent-watch.mjs), and a Worker's process.stdin ends at once — the preload must not
+    // take that for the runner's death and exit the Worker (terminals would never print anything)
+    const dir = await tmp('vg-spawn-worker-');
+    const script = path.join(dir, 'worker-probe.mjs'); // files, not -e: a Worker inherits -e too
+    await fsp.writeFile(path.join(dir, 'worker.cjs'), "const { parentPort } = require('node:worker_threads');\nsetTimeout(() => parentPort.postMessage('alive'), 1500);\n");
+    await fsp.writeFile(
+      script,
+      [
+        "import { Worker } from 'node:worker_threads';",
+        "const w = new Worker(new URL('./worker.cjs', import.meta.url)); // a file worker, like node-pty's conoutSocketWorker",
+        "w.on('message', (m) => { console.log('worker ' + m); process.exit(0); });",
+        "w.on('exit', (code) => { console.log('worker exited ' + code); process.exit(2); });",
+      ].join('\n'),
+    );
+    const child = spawnNodeWatched([script], { cwd: REPO });
+    kids.push(child);
+    const { out, exit } = collect(child);
+    expect(await exit, out()).toBe(0);
+    expect(out()).toContain('worker alive');
+  });
+
   it('ending the stdin pipe (what the OS does when the runner dies) runs the child\'s SIGTERM handler', async () => {
     const child = spawnNodeWatched(['-e', 'process.on("SIGTERM", (s) => { console.log("graceful " + s); process.exit(0); }); console.log("ready"); setInterval(() => {}, 1000);'], { cwd: REPO });
     kids.push(child);

@@ -168,6 +168,24 @@ describe('api client — URLs, methods, bodies', () => {
       url: '/api/assets/cleanup',
       body: { files: ['assets/0123456789abcdef-a.png'] },
     },
+    // ---- terminals & agent launcher (M5, spec §11)
+    { name: 'listTerminals', call: (a) => a.listTerminals(), method: 'GET', url: '/api/terminals' },
+    {
+      name: 'createTerminal',
+      call: (a) => a.createTerminal({ cols: 120, rows: 30, shell: 'bash' }),
+      method: 'POST',
+      url: '/api/terminals',
+      body: { cols: 120, rows: 30, shell: 'bash' },
+    },
+    { name: 'deleteTerminal', call: (a) => a.deleteTerminal('t 1/x'), method: 'DELETE', url: '/api/terminals/t%201%2Fx' },
+    { name: 'agentsAvailable', call: (a) => a.agentsAvailable(), method: 'GET', url: '/api/agents/available' },
+    {
+      name: 'launchAgent',
+      call: (a) => a.launchAgent({ agent: 'codex', cols: 80, rows: 24 }),
+      method: 'POST',
+      url: '/api/agents/launch',
+      body: { agent: 'codex', cols: 80, rows: 24 },
+    },
   ];
   /** Methods with their own describe block (raw-bytes upload, URL builder). */
   const SEPARATELY_TESTED = ['uploadAsset', 'assetFileUrl'];
@@ -195,6 +213,129 @@ describe('api client — URLs, methods, bodies', () => {
     const covered = new Set(cases.map((c) => c.name.split(' ')[0]));
     for (const m of SEPARATELY_TESTED) covered.add(m);
     for (const m of methods) expect(covered, `client method ${m} has no test case`).toContain(m);
+  });
+});
+
+describe('api client — terminal token (M5, spec §11)', () => {
+  const terminalCalls: Array<[string, (a: ReturnType<typeof createApiClient>) => Promise<unknown>]> = [
+    ['listTerminals', (a) => a.listTerminals()],
+    ['createTerminal', (a) => a.createTerminal({ cols: 80, rows: 24 })],
+    ['deleteTerminal', (a) => a.deleteTerminal('t1')],
+    ['agentsAvailable', (a) => a.agentsAvailable()],
+    ['launchAgent', (a) => a.launchAgent({ agent: 'claude', cols: 80, rows: 24 })],
+  ];
+
+  it.each(terminalCalls)('%s sends the token header from the terminalToken option', async (_name, call) => {
+    const { calls, fetchImpl } = mockFetch();
+    await call(createApiClient({ fetch: fetchImpl, terminalToken: () => 'tok-123' }));
+    expect(calls[0].headers['x-vibegraph-terminal-token']).toBe('tok-123');
+  });
+
+  it.each(terminalCalls)('%s sends no token header when there is no token', async (_name, call) => {
+    const { calls, fetchImpl } = mockFetch();
+    await call(createApiClient({ fetch: fetchImpl, terminalToken: () => null }));
+    expect(calls[0].headers['x-vibegraph-terminal-token']).toBeUndefined();
+  });
+
+  it('never sends the token on other routes', async () => {
+    const { calls, fetchImpl } = mockFetch([{ body: {} }, { body: {} }, { body: {} }]);
+    const api = createApiClient({ fetch: fetchImpl, terminalToken: () => 'tok' });
+    await api.getProject();
+    await api.save({});
+    await api.compile();
+    for (const c of calls) expect(c.headers['x-vibegraph-terminal-token']).toBeUndefined();
+  });
+
+  it('reads the token for every request (a reload may rotate it)', async () => {
+    const { calls, fetchImpl } = mockFetch([{ body: {} }, { body: {} }]);
+    let token = 'first';
+    const api = createApiClient({ fetch: fetchImpl, terminalToken: () => token });
+    await api.listTerminals();
+    token = 'second';
+    await api.listTerminals();
+    expect(calls.map((c) => c.headers['x-vibegraph-terminal-token'])).toEqual(['first', 'second']);
+  });
+
+  it('defaults to the page meta tag', async () => {
+    const meta = document.createElement('meta');
+    meta.name = 'vibegraph-terminal-token';
+    meta.content = 'from-meta';
+    document.head.appendChild(meta);
+    try {
+      const { calls, fetchImpl } = mockFetch();
+      await createApiClient({ fetch: fetchImpl }).listTerminals();
+      expect(calls[0].headers['x-vibegraph-terminal-token']).toBe('from-meta');
+    } finally {
+      meta.remove();
+    }
+  });
+
+  // A restarted server has a new token while the page (kept open, reconnected) still carries the old one:
+  // every terminal request answered 403 until the user reloaded (Restart on an ended tab, the launcher).
+  it.each(terminalCalls)('%s: a 403 with a stale token reads the token again and retries once', async (_name, call) => {
+    const { calls, fetchImpl } = mockFetch([{ status: 403, body: { error: 'invalid terminal token' } }, { body: {} }]);
+    let token = 'old';
+    const refresh = vi.fn(async () => (token = 'new'));
+    await call(createApiClient({ fetch: fetchImpl, terminalToken: () => token, refreshTerminalToken: refresh }));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(calls.map((c) => c.headers['x-vibegraph-terminal-token'])).toEqual(['old', 'new']);
+    expect(calls[1].method).toBe(calls[0].method);
+    expect(calls[1].body).toEqual(calls[0].body);
+  });
+
+  it('the 403 surfaces when the token did not change, the refresh fails or finds none, or the retry is refused too', async () => {
+    const forbidden = { status: 403, body: { error: 'invalid terminal token' } };
+    for (const refresh of [async () => 'same', async () => null, async () => Promise.reject(new Error('offline'))]) {
+      const { calls, fetchImpl } = mockFetch([forbidden, { body: {} }]);
+      const api = createApiClient({ fetch: fetchImpl, terminalToken: () => 'same', refreshTerminalToken: refresh });
+      await expect(api.listTerminals()).rejects.toMatchObject({ status: 403 });
+      expect(calls).toHaveLength(1);
+    }
+    const { calls, fetchImpl } = mockFetch([forbidden, forbidden, { body: {} }]);
+    let token = 'a';
+    const api = createApiClient({ fetch: fetchImpl, terminalToken: () => token, refreshTerminalToken: async () => (token += 'x') });
+    await expect(api.createTerminal({ cols: 80, rows: 24 })).rejects.toMatchObject({ status: 403 });
+    expect(calls).toHaveLength(2); // one retry only
+  });
+
+  it('other errors and other routes never refresh the token', async () => {
+    const refresh = vi.fn(async () => 'new');
+    const { fetchImpl } = mockFetch([{ status: 404, body: { error: 'no such terminal' } }, { status: 403, body: { error: 'forbidden' } }]);
+    const api = createApiClient({ fetch: fetchImpl, terminalToken: () => 'old', refreshTerminalToken: refresh });
+    await expect(api.deleteTerminal('t1')).rejects.toMatchObject({ status: 404 });
+    await expect(api.getProject()).rejects.toMatchObject({ status: 403 });
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("by default the fresh token comes from the server's page and replaces the page's meta tag", async () => {
+    const meta = document.createElement('meta');
+    meta.name = 'vibegraph-terminal-token';
+    meta.content = 'stale-token';
+    document.head.appendChild(meta);
+    try {
+      const { calls, fetchImpl } = mockFetch([
+        { status: 403, body: { error: 'invalid terminal token' } },
+        { text: '<!doctype html><html><head><meta name="vibegraph-terminal-token" content="fresh-token"><title>vibegraph</title></head><body></body></html>' },
+        { body: { terminals: [] } },
+      ]);
+      await createApiClient({ fetch: fetchImpl, baseUrl: 'http://127.0.0.1:4747' }).listTerminals();
+      expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(['GET http://127.0.0.1:4747/api/terminals', 'GET http://127.0.0.1:4747/', 'GET http://127.0.0.1:4747/api/terminals']);
+      expect(calls[2].headers['x-vibegraph-terminal-token']).toBe('fresh-token');
+      expect(document.querySelectorAll('meta[name="vibegraph-terminal-token"]')).toHaveLength(1);
+      expect(document.querySelector('meta[name="vibegraph-terminal-token"]')!.getAttribute('content')).toBe('fresh-token');
+    } finally {
+      document.querySelectorAll('meta[name="vibegraph-terminal-token"]').forEach((m) => m.remove());
+    }
+  });
+
+  it('surfaces 503 (terminals unavailable) and 409 (agent missing) with the hint', async () => {
+    const { fetchImpl } = mockFetch([
+      { status: 503, body: { error: 'terminals are unavailable', hint: '--no-terminal was given' } },
+      { status: 409, body: { error: 'codex is not installed', hint: 'npm i -g @openai/codex@latest' } },
+    ]);
+    const api = createApiClient({ fetch: fetchImpl });
+    await expect(api.createTerminal({ cols: 80, rows: 24 })).rejects.toMatchObject({ status: 503, hint: '--no-terminal was given' });
+    await expect(api.launchAgent({ agent: 'codex', cols: 80, rows: 24 })).rejects.toMatchObject({ status: 409, hint: 'npm i -g @openai/codex@latest' });
   });
 });
 

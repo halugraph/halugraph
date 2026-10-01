@@ -1,0 +1,24 @@
+# Codex settings for this vibegraph project (see https://developers.openai.com/codex/config-reference).
+#
+# Trust the folder once: Codex reads this file and .codex/rules/ only after you trusted the project folder.
+# The first time you start `codex` here it asks "Trust this folder?" — choose "1. Trust and continue"
+# (in vibegraph's terminal tab, or in your own terminal). Codex asks once per folder.
+#
+# What these settings do:
+#   * The agent works inside Codex's sandbox: it can change files in this project folder, and commands
+#     have no network access.
+#   * vibegraph's agent client (tools/cmd/vibegraph-client) must reach the vibegraph server on this
+#     computer (127.0.0.1), which the sandbox blocks too. .codex/rules/vibegraph.rules lets Codex run
+#     exactly that client outside the sandbox, without asking you.
+#   * Anything else that needs more than the sandbox allows (installing packages with npm, for example)
+#     is asked for first.
+#
+# Cannot trust the folder? Start Codex with the network opened for every command instead (less safe, so
+# it is not the default):
+#   codex -s workspace-write -c sandbox_workspace_write.network_access=true "Read AGENTS.md and strictly follow it."
+
+sandbox_mode = "workspace-write"
+approval_policy = "on-request"
+
+[sandbox_workspace_write]
+network_access = false

@@ -3,8 +3,8 @@
 {{PROJECT_DESCRIPTION}}
 
 This folder is a **vibegraph project**: you build a web app by patching nodes into graphs — like VVVV or
-plugdata — and describing in plain words what each node should do. An AI agent (Claude Code) is the
-compiler: it reads your graph and writes a real single-page web app, which you try right away in the
+plugdata — and describing in plain words what each node should do. An AI agent (Claude Code or Codex) is
+the compiler: it reads your graph and writes a real single-page web app, which you try right away in the
 Preview.
 
 ## Start working
@@ -16,15 +16,17 @@ Preview.
    vibegraph .            # run inside this folder — or: vibegraph /path/to/this/folder
    ```
 
-2. **Start the agent** in a second terminal, in this folder:
+2. **Start the agent.** In the editor, **Start agent** (Agent panel or status bar) opens a terminal tab
+   running Claude Code or Codex for you. Or start it yourself in a second terminal, in this folder:
 
    ```bash
-   claude
+   claude          # or: codex
    ```
 
    and tell it: **Read AGENTS.md and strictly follow it.**
    The agent then waits for work; its status shows in the editor (bottom bar and Agent panel). You
-   don't need to watch its terminal.
+   don't need to watch its terminal. The first time, Claude Code and Codex ask whether you trust this
+   folder — answer yes (for Codex this also turns on its settings in `.codex/`, which let it reach vibegraph).
 
 3. **Patch → save → compile.** Edit a graph, press **Ctrl+S** to save (every save is a git commit you
    can go back to), press **F5** to compile. The result appears in the **Preview** panel and at
@@ -48,6 +50,7 @@ built-in sound).
 | `tools/` | the agent's command-line client (`tools/cmd/`) and its docs (`tools/doc/`) | vibegraph |
 | `util/` | files of the running vibegraph server | vibegraph |
 | `AGENTS.md` | the agent's operating manual | you, if you want different agent behaviour |
+| `.claude/`, `.codex/` | settings for Claude Code and Codex in this folder (which commands the agent may run without asking) | you, if you want to change them |
 | `.vg` | marks this folder as a vibegraph project (name, description, main graph) | vibegraph (e.g. “Set as main graph” in the editor) |
 
 ## Good to know

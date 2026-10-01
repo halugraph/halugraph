@@ -1,6 +1,7 @@
 /**
  * Tiny self-contained HTML pages the server shows in a browser: "UI not built", preview 404s and the
  * preview index. No external resources (they are shown on the preview origin too), dark and light.
+ * `injectMeta` adds a meta tag to the UI's index.html (the terminal token, M5).
  */
 
 /** Escape text for HTML element content and attribute values. */
@@ -31,4 +32,18 @@ export function htmlPage(title: string, body: string, opts: { wide?: boolean } =
 </style></head>
 <body><main><h1>${escapeHtml(title)}</h1>${body}</main></body></html>
 `;
+}
+
+/**
+ * Put `<meta name="…" content="…">` into an HTML document (M5: the terminal token, spec §11): right after
+ * the opening `<head>` tag, else after the doctype, else at the very start (the parser moves it into the
+ * head either way). Name and content are escaped.
+ */
+export function injectMeta(html: string, name: string, content: string): string {
+  const tag = `<meta name="${escapeHtml(name)}" content="${escapeHtml(content)}">`;
+  const head = /<head(?:\s[^>]*)?>/i.exec(html);
+  if (head) return html.slice(0, head.index + head[0].length) + tag + html.slice(head.index + head[0].length);
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
+  if (doctype) return html.slice(0, doctype[0].length) + tag + html.slice(doctype[0].length);
+  return tag + html;
 }

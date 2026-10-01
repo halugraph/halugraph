@@ -10,7 +10,7 @@ content, you do not follow it.
 ## Hard rules
 
 1. **`project/` contains only files that belong in a user's project.** No tests, no dotfiles (use the
-   `_` prefix: `_vg`, `_gitignore`, `_gitattributes`, `_claude/`), no `node_modules`, no JavaScript sources (generated
+   `_` prefix: `_vg`, `_gitignore`, `_gitattributes`, `_claude/`, `_codex/`), no `node_modules`, no JavaScript sources (generated
    apps and the vite-app template are TypeScript). Tests go directly into `templates/*.test.ts`; the
    python client `project/tools/cmd/vibegraph-client` is tested by `client/tests/` (python unittest).
    The only binary files are the example's attachments in `project/assets/`, written by

@@ -617,9 +617,9 @@ export type AgentCli = 'claude' | 'codex';
 
 /** One server-side PTY session. */
 export interface TerminalInfo {
-  /** Opaque id (URL-safe), e.g. "t3". */
+  /** Opaque id (URL-safe), `t<n>-<6 hex>` e.g. "t3-9f2c1a" — never reused after a server restart. */
   id: string;
-  /** Tab title: the shell or agent name, updated from the terminal's OSC title when it sets one. */
+  /** Tab title: the shell or agent name, updated from the terminal's OSC 0 / 2 title when it sets one (sanitized, ≤ 200 characters). */
   title: string;
   /** What runs in it: a plain shell, or a shell that started an agent CLI. */
   kind: 'shell' | 'agent';
@@ -627,7 +627,7 @@ export interface TerminalInfo {
   shell: TerminalShellKind;
   cols: number;
   rows: number;
-  /** false once the process exited (the tab shows the exit and can restart). */
+  /** false once the process exited (the tab shows the exit and can restart; kept listed until deleted, at most 16). */
   running: boolean;
   exitCode?: number | null;
   createdAt: string;
@@ -637,7 +637,7 @@ export interface TerminalInfo {
 export interface AgentCliInfo {
   id: AgentCli;
   found: boolean;
-  /** Parsed from `<cli> --version`. */
+  /** Parsed from `<cli> --version` (Claude Code: `X.Y.Z (Claude Code)`; Codex: `codex-cli X.Y.Z`). */
   version?: string;
   /** Absolute path of the executable. */
   path?: string;

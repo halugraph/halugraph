@@ -1,0 +1,85 @@
+# Agent launcher (`src/ui/launcher`)
+
+"Start the compiler agent" (spec §11 *Agent launcher*, M5): the artist picks **Claude Code**, **Codex** or
+**Manual instructions**, presses **Start**, and the agent runs in a terminal tab of the app — no separate
+terminal window, no commands to copy.
+
+## Where it shows
+
+| placement | what |
+|---|---|
+| Agent panel (`panels/AgentPanel.tsx`) | the info column, `dense`, while no agent is connected, while a launch runs, and on **How to connect**; the presence card has **Open its terminal** when an agent terminal exists |
+| Welcome (`panels/WelcomePanel.tsx`) | the Agent section while no agent is connected (or a launch runs); a connected agent's box has **Open its terminal** |
+| Status bar (`layout/StatusBar.tsx`) | **Start agent** (no agent): a menu with Claude Code / Codex (their state; a ready one starts — or, already running in a tab, shows that tab —, a missing / outdated one opens the Agent panel on it) and *Manual instructions…*; during a launch *Starting Claude Code…* (click → its terminal) or *… did not start* (click → Agent panel). Terminals off → **Connect agent** (Agent panel) |
+| Tutorial step 10 (`tutorial/steps.ts`, id `agent`) | the Agent panel (spotlighted) shows the launcher; **Do it for me** = `quickStartAgent({ explain: true })` (when it cannot start by itself, a notification says why: not installed, needs an update, manual chosen, terminals off). Terminals off → the manual commands, as before |
+| Preview empty state (`panels/PreviewPanel.tsx`) | no agent: the launcher first, then **Compile** as the secondary button |
+
+## Files
+
+| file | what |
+|---|---|
+| `model.ts` | **pure**: options and labels, `terminalsOf(project)`, `cliStatus`, `installCommand` (npm; the outdated-Codex command of spec §11), `parseAgentsAvailable` (defensive), `autoChoice`, `quickStartBlocker` (why one click cannot start it, in plain words), the remembered choice (`loadChoice` / `saveChoice`, localStorage `vibegraph.launcher.v1`: `[root, choice]` pairs, least recent first, at most 50), `agentTerminals`, and `launchPhase` |
+| `state.ts` | zustand `useLauncher`: the CLIs found (`refreshAgents`, `useAgentsAvailable`), the per-project pick (`useLauncherChoice`, `chooseLauncherOption`), the launch in progress (`startAgent`, `dismissLaunch`, `quickStartAgent`), `openAgentTerminal`, `useAgentTerminals` |
+| `AgentLauncher.tsx` | `<AgentLauncher dense? />` (the card) and `<AgentTerminalButton />` |
+
+## Behaviour
+
+* **Availability**: `api.agentsAvailable()` (`GET /api/agents/available`, with the terminal token). One request
+  at a time; a result younger than 10 s is reused; re-checked when the window gets the focus back (the user
+  may just have installed one) and with **Check again** — which sends `?refresh=1`, so the server looks again
+  instead of answering from its own ~10 s cache (a CLI installed a moment ago shows at once); gives up after 15 s. Never called while terminals
+  are unavailable (the route answers 503). Each CLI: *Checking…*, *Ready · 2.1.285*, *Not installed*,
+  *Needs an update · 0.1.…* or *Unknown — could not check* (Start stays possible: the server re-checks).
+* **Missing / outdated**: the npm command to install / update (copyable), **Open a terminal** (a plain shell
+  tab to paste it into: `openTerminal {}`), **Check again**, and the tip to restart vibegraph from a new terminal
+  window when it is still not found (worded without "PATH"). A server hint that says more
+  than the command is shown under it.
+* **Choice**: remembered per project root (localStorage, per browser) as soon as it is picked, shared by all
+  placements. Before any pick: Claude Code if ready, else Codex if ready, else Claude Code (with its install
+  hint). Terminals unavailable → only the manual card, with `ProjectInfo.terminal.reason`.
+* **Launch**: `startAgent(cli)` calls the terminal feature's `launchAgentTerminal(cli)` (`src/ui/terminal`:
+  `POST /api/agents/launch`, opens + focuses the tab, reports a failure in a notification) and keeps its
+  **explicit result**: the new session's id (`pending.terminalId`), or `failure: 'error'` — then the CLIs are
+  re-checked with `?refresh=1`, so a CLI that went missing / outdated shows its install / update help right
+  in the failed launch. Another terminal still opening → `failure: 'busy'` at once (the terminal feature
+  ignores repeats silently). An answer that arrives after **Hide** or a newer launch is ignored. Until the
+  answer (a state broadcast may come first), the terminal ids that existed before tell the new one apart.
+  `launchPhase`: `opening` → `starting` (its tab runs; after 25 s *Still waiting… it may be asking you
+  something, or it may have stopped — look at its terminal tab* + **Try again**) → `connected` (the agent
+  said hello, §6.4; the launch is forgotten 4 s later). `exited` = its terminal ended first (exit code,
+  **Open its terminal**, **Try again**); `failed` (`error` / `busy` / `gone` = its tab closed at once /
+  `timeout` = no answer in 20 s) says why in plain words. An agent that was already connected cannot say
+  hello again: that launch ends at `started`. The agent CLI exiting while its login shell stays (e.g. *No,
+  exit* at Claude's trust question) is not visible to the UI: that is what the 25 s hint is for.
+* **Trust dialogs** (one time, answered in the terminal tab): Claude Code — *Accessing workspace … Quick
+  safety check* — choose **Yes, I trust this folder** *with the arrow keys* (Claude Code 2.1.x lists *No,
+  exit* first and focused: Enter alone closes it; checked in 2.1.285 on Linux and 2.1.76 on Windows); Codex
+  asks *Trust this folder?* (**1. Trust and continue** — this loads the project's `.codex/` settings). The
+  note under Start, in the progress and in tutorial step 10 says so, and that it is safe: it is their project.
+* **Already connected**: a warning (a second agent would compete for the same work) and *Start another …*.
+  A running agent terminal without a connected agent (e.g. after a page reload) is offered with **Open its
+  terminal** before starting another; the one-click paths (status bar, **Do it for me**) show that tab
+  instead of starting a second agent. `<AgentTerminalButton/>` only links a *running* agent terminal.
+* The radio group is one tab stop; ↑ ↓ ← → Home End move the choice.
+
+## Tests
+
+```bash
+npx vitest run src/ui/launcher src/ui/panels src/ui/layout/StatusBar.test.tsx src/ui/tutorial
+npx playwright test e2e/launcher.spec.ts --workers=3 --output <private dir>
+```
+
+`model.test.ts` (pure, incl. a seeded LRU property test), `state.test.ts` (fetch through a fake
+`fetch` → the real API client, token header, `?refresh=1`, dedupe, freshness, focus, timeout, the launch
+request faked through `setTerminalDepsForTests` — its explicit result, refusal, busy, stale answers —,
+quick start), `AgentLauncher.test.tsx` (every state: checking, none found, Claude only, Codex outdated,
+both, check failed, launching / slow / exited / failed / connected, already connected, running terminal,
+terminals unavailable, keyboard). `e2e/launcher.spec.ts` drives the real server with fake `claude` /
+`codex` CLIs on its PATH (Linux and real Windows): start → connected, status bar, Preview, a refused launch
+(the real 8-terminal cap → fails at once, says why), **Check again** after installing a CLI (`?refresh=1`),
+outdated Codex, none installed, `--no-terminal`.
+
+**Proposed shared API (ui-terminal)**, so the failed launch can show the server's reason inline instead of
+pointing at the notification: `launchAgentTerminal(agent, nextTo?, opts?: { onError?(e: unknown): void })`
+(createSession calls it next to `reportError`), and `api.agentsAvailable({ refresh })` (then the
+`withRefresh` fetch wrapper in `state.ts` goes).

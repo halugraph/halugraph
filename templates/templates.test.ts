@@ -382,6 +382,8 @@ describe('template file tree (spec §2)', () => {
     'CLAUDE.md',
     'README.md',
     '_claude/settings.json',
+    '_codex/config.toml',
+    '_codex/rules/vibegraph.rules',
     'graphs/main.yml',
     'graphs/examples/hello-button.yml',
     'graphs/examples/synth.yml',
@@ -741,15 +743,19 @@ describe('.claude/settings.json', () => {
     const settings = loadSettings();
     expect(settings.permissions.allow.some((r) => /^(Edit|Write)\(process/.test(r))).toBe(false);
     expect(settings.permissions.deny).toEqual(
-      expect.arrayContaining(['Edit(agents/compiles/*/input/**)', 'Write(agents/compiles/*/input/**)']),
+      expect.arrayContaining(['Edit(agents/compiles/*/input/**)', 'Edit(agents/compiles/*/compile.json)']),
     );
+  });
+
+  it('denies file changes with Edit(...) rules only — Claude Code warns at every start that Write(...) deny rules are not matched by file permission checks (Edit covers every built-in file-changing tool)', () => {
+    expect((loadSettings().permissions.deny ?? []).filter((r) => r.startsWith('Write('))).toEqual([]);
   });
 
   it('lets the agent look at attachments but never change them (assets/ is content-addressed, spec §12)', () => {
     const settings = loadSettings();
     expect(settings.permissions.allow).toContain('Read(assets/**)');
     expect(settings.permissions.allow.some((r) => /^(Edit|Write)\(assets/.test(r))).toBe(false);
-    expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(assets/**)', 'Write(assets/**)']));
+    expect(settings.permissions.deny).toContain('Edit(assets/**)');
   });
 
   it('never pre-approves destructive or history-rewriting commands', () => {
@@ -1314,8 +1320,9 @@ describe('agent documentation', () => {
       }
     }
     expect(tools).toMatch(/Exit codes/);
-    // Keep the manual itself compact: it is loaded into every session through CLAUDE.md.
-    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(18000);
+    // Keep the manual itself compact: it is loaded into every session through CLAUDE.md (and Codex reads
+    // only its first 32 KiB). 18000 until M4; M5 added the Codex section (§12).
+    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(19000);
   });
 
   it('AGENTS.md has a short Windows section: Git Bash runs every command unchanged, cmd/PowerShell use the .cmd (spec §10)', () => {

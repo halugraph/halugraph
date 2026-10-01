@@ -158,8 +158,9 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
   split a drag whose pointer rests mid-way. The first frame that changes the doc records the step, later frames
   amend it (`history: false`); xyflow's `dragging: false` frame (and `onNodeDragStop`) ends the gesture.
 * A right-click opens a menu on **pointerup** when the pointer travelled ≤ 4 px; `contextmenu` events are always
-  prevented (Linux fires them on mousedown) and only open a menu when no right-button gesture is in flight
-  (keyboard Menu key / Shift+F10).
+  prevented (Linux fires them on mousedown, Windows on mouseup) and only open a menu when no right-button gesture
+  is in flight or just ended (keyboard Menu key / Shift+F10). A right-drag cancelled with Esc still ends at the
+  button's release (`useBulkRewire.cancel` waits for it).
 * Unapplied Source view text is applied by the store's beforeSave flush (`useBeforeSave`), so Ctrl/Cmd+S or F5
   while typing there saves / compiles the edited YAML; text with parse errors is not applied (the problems bar
   says so) and the save writes the last valid version.
@@ -185,6 +186,15 @@ and pastes with a real Ctrl+V after `navigator.clipboard.write` of a PNG.
 
 ## Review log
 
+* **M5 Windows e2e pass (key `win-e2e`).** `graph-rewire.spec.ts` › "a bulk drag … cancelled with Esc changes
+  nothing" failed once on real Windows: the canvas menu opened at the canvas centre. Windows fires `contextmenu`
+  on the RELEASE of the right button (Linux on the press, while the gesture is still active); after Esc had ended
+  the bulk gesture nothing claimed that release, so the canvas took the contextmenu for the keyboard's Menu key.
+  It passed before only because the test's earlier drags had set `lastRightUp` less than 700 ms before — a slow
+  run crossed it. Real use: Esc during a right-drag from a port, then release → an unexpected menu. Fix:
+  `useBulkRewire.cancel()` keeps waiting for that button's release and reports it as the gesture's `onRightUp`
+  (once; a cancelled pointer or a lost focus ends the wait). Test first (`useBulkRewire.test.tsx` › "Esc during
+  a right-drag…", red before; mutation-checked).
 * **M3 adversarial review (canvas attachments).** Checked in the real app, dark + light, zoomed in / out: badges,
   thumbnails, hover preview, badge menu, inline audio, stickies with images (resize), missing files, file drag
   highlights, node menu + submenu, viewer from the node menu (AttachmentsHost is mounted). 200 nodes with

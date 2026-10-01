@@ -96,6 +96,26 @@ describe('AgentConnectCard', () => {
     expect(screen.getByRole('region', { name: /Connect the compiler agent/ })).toBeInTheDocument();
   });
 
+  it('*(M5)* says how to use Codex instead', () => {
+    wrap(<AgentConnectCard />);
+    expect(screen.getByTestId('agent-connect-codex')).toHaveTextContent('Using Codex? Run codex instead.');
+  });
+
+  it('*(M5)* embedded (inside the launcher): no frame, no title, the steps stay', async () => {
+    const user = userEvent.setup();
+    wrap(<AgentConnectCard embedded />);
+    const card = screen.getByTestId('agent-connect-card');
+    expect(card).toHaveAttribute('data-embedded', 'true');
+    expect(screen.queryByText(/Connect the compiler agent/)).toBeNull();
+    expect(screen.getByRole('region', { name: 'Manual instructions' })).toBe(card);
+    expect(screen.getByText("cd '/home/ada/my synth'")).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Copy the claude command' }));
+    await expect(navigator.clipboard.readText()).resolves.toBe('claude');
+    // Copy both lives in the footer
+    await user.click(screen.getByRole('button', { name: 'Copy both terminal commands' }));
+    await expect(navigator.clipboard.readText()).resolves.toBe("cd '/home/ada/my synth' && claude");
+  });
+
   it('shows no shell chooser for a POSIX server', () => {
     wrap(<AgentConnectCard />);
     expect(screen.queryByRole('group', { name: 'Terminal shell' })).toBeNull();

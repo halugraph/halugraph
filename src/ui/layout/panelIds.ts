@@ -22,7 +22,7 @@ export const PANEL_META: Record<PanelId, PanelMeta> = {
   inspector: { title: 'Inspector', zone: 'right' },
   preview: { title: 'Preview', zone: 'rightBottom' },
   problems: { title: 'Problems', zone: 'bottom', keys: 'Ctrl+Shift+M' },
-  agent: { title: 'Agent', zone: 'bottom', keys: 'Ctrl+`' },
+  agent: { title: 'Agent', zone: 'bottom', keys: 'Ctrl+Shift+Y' },
   compiles: { title: 'Compiles', zone: 'bottom' },
   history: { title: 'History', zone: 'bottom' },
   welcome: { title: 'Welcome', zone: 'center' },
@@ -35,8 +35,33 @@ export function isPanelId(id: string): id is PanelId {
 export type EditorKind = 'graph' | 'node' | 'docs';
 export const EDITOR_KINDS: readonly EditorKind[] = ['graph', 'node', 'docs'];
 
-/** Every dockview component id the workbench knows (panels + editor kinds). */
-export const KNOWN_COMPONENTS: ReadonlySet<string> = new Set<string>([...PANEL_IDS, ...EDITOR_KINDS]);
+/** *(M5)* dockview component of terminal tabs (`terminal:<session id>`) and of the bare `terminal` placeholder. */
+export const TERMINAL_COMPONENT = 'terminal';
+/**
+ * *(M5)* Panel id of the terminal placeholder: the tab shown by Ctrl+` / View → Terminal when no session
+ * can be opened (terminals unavailable — it explains why — or a session could not be created).
+ */
+export const TERMINAL_PLACEHOLDER_ID = 'terminal';
+
+/** Every dockview component id the workbench knows (panels + editor kinds + terminal). */
+export const KNOWN_COMPONENTS: ReadonlySet<string> = new Set<string>([...PANEL_IDS, ...EDITOR_KINDS, TERMINAL_COMPONENT]);
+
+/** *(M5)* Dockview panel id of a terminal session tab. */
+export function terminalPanelId(sessionId: string): string {
+  return `terminal:${sessionId}`;
+}
+
+/** *(M5)* The session id of a terminal tab id (`terminal:<id>`), else null (the placeholder included). */
+export function parseTerminalPanelId(id: string): string | null {
+  if (!id.startsWith('terminal:')) return null;
+  const session = id.slice('terminal:'.length);
+  return session === '' ? null : session;
+}
+
+/** *(M5)* A terminal session tab or the terminal placeholder. */
+export function isTerminalPanelId(id: string): boolean {
+  return id === TERMINAL_PLACEHOLDER_ID || parseTerminalPanelId(id) !== null;
+}
 
 /** Dockview panel id of an editor tab: `graph:<name>`, `node:<name>`, `docs:<page>`. */
 export function editorId(kind: EditorKind, name: string): string {

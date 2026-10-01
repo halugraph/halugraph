@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fake `claude` for tests (e2e/fake-agents/fake-agent.mjs): $VG_FAKE_NODE, else node from PATH.
+exec "${VG_FAKE_NODE:-node}" "$(dirname "$0")/fake-agent.mjs" claude "$@"

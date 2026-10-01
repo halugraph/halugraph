@@ -15,6 +15,10 @@ import { CARD_GAP, intersectRect, intersects } from './geometry';
 import { stepIndex, TUTORIAL_STEPS } from './steps';
 import { DEFAULT_SPOTLIGHT_PADDING, TutorialOverlay } from './TutorialOverlay';
 import { loadProject } from './testing';
+import { onUiEvent, type UiEvents } from '../state/events';
+import { saveChoice } from '../launcher/model';
+import { resetLauncherForTests, setLauncherFetchForTests } from '../launcher/state';
+import { resetTerminalsForTests, setTerminalDepsForTests } from '../terminal/terminals';
 
 const initial = useStore.getState();
 const extra: HTMLElement[] = [];
@@ -93,6 +97,15 @@ function addNodes(...types: string[]) {
       ],
     })),
   );
+}
+
+/** The terminal feature's `POST /api/agents/launch`, faked: records the request, answers `terminal`. */
+function fakeLaunch(terminalId = 't-new') {
+  const launchAgent = vi.fn((req: { agent: 'claude' | 'codex' }) =>
+    Promise.resolve({ terminal: { id: terminalId, title: req.agent, kind: 'agent' as const, agent: req.agent, shell: 'default' as const, cols: 80, rows: 24, running: true, createdAt: '2026-09-30T12:00:00.000Z' } }),
+  );
+  setTerminalDepsForTests({ api: { launchAgent, createTerminal: vi.fn(), deleteTerminal: vi.fn() } });
+  return launchAgent;
 }
 
 describe('first-visit invitation', () => {
@@ -608,6 +621,66 @@ describe('card', () => {
     expect(card().querySelector('pre')?.textContent).toBe('cd /d "C:\\Users\\Ada\\my synth"\nclaude\n');
     expect(within(card()).queryByRole('button', { name: 'Use Command Prompt' })).toBeNull();
     expect(within(card()).getByRole('button', { name: 'Use PowerShell' })).toBeInTheDocument();
+  });
+
+  it('*(M5)* the agent step with terminals: points at the launcher, "Do it for me" starts the remembered agent', async () => {
+    const user = userEvent.setup();
+    loadProject();
+    const server = useStore.getState().server!;
+    useStore.setState({ server: { ...server, project: { ...server.project, terminal: { available: true } } } });
+    saveChoice(server.project.root, 'codex');
+    setLauncherFetchForTests(() => Promise.resolve(new Response(JSON.stringify({ agents: [{ id: 'claude', found: true }, { id: 'codex', found: true, version: '0.159.2' }] }))));
+    resetTerminalsForTests();
+    const launch = fakeLaunch();
+    try {
+      renderOverlay();
+      goTo('agent');
+      expect(card()).toHaveTextContent('press Start');
+      expect(card()).toHaveTextContent('Read AGENTS.md and strictly follow it.');
+      // the one-time trust question: what it is and that "yes" is fine (it is their own project)
+      expect(card()).toHaveTextContent(/first time only/i);
+      expect(card()).toHaveTextContent(/trust this folder\. It is your project, so choose yes/);
+      expect(card().querySelector('pre')).toBeNull();
+      expect(within(card()).queryByRole('button', { name: 'Copy command' })).toBeNull();
+      await user.click(within(card()).getByRole('button', { name: 'Do it for me' }));
+      await waitFor(() => expect(launch).toHaveBeenCalledWith(expect.objectContaining({ agent: 'codex' })));
+    } finally {
+      resetTerminalsForTests();
+      setLauncherFetchForTests(null);
+      resetLauncherForTests();
+    }
+  });
+
+  it('*(M5)* "Do it for me" when the agent cannot start by itself (not installed): says so instead of doing nothing', async () => {
+    const user = userEvent.setup();
+    loadProject();
+    const server = useStore.getState().server!;
+    useStore.setState({ server: { ...server, project: { ...server.project, terminal: { available: true } } } });
+    setLauncherFetchForTests(() => Promise.resolve(new Response(JSON.stringify({ agents: [{ id: 'claude', found: false }, { id: 'codex', found: false }] }))));
+    resetTerminalsForTests();
+    const launch = fakeLaunch();
+    try {
+      renderOverlay();
+      goTo('agent');
+      await user.click(within(card()).getByRole('button', { name: 'Do it for me' }));
+      await waitFor(() => expect(useUi.getState().notifications.at(-1)?.message).toMatch(/Claude Code is not installed yet.*Agent panel/s));
+      expect(launch).not.toHaveBeenCalled();
+    } finally {
+      resetTerminalsForTests();
+      setLauncherFetchForTests(null);
+      resetLauncherForTests();
+    }
+  });
+
+  it('*(M5)* the agent step without terminals keeps the manual commands and has no "Do it for me"', () => {
+    loadProject();
+    const server = useStore.getState().server!;
+    useStore.setState({ server: { ...server, project: { ...server.project, terminal: { available: false, reason: 'off' } } } });
+    renderOverlay();
+    goTo('agent');
+    expect(card().querySelector('pre')?.textContent).toBe("cd '/tmp/my project'\nclaude\n");
+    expect(within(card()).queryByRole('button', { name: 'Do it for me' })).toBeNull();
+    expect(within(card()).getByRole('button', { name: 'Copy command' })).toBeInTheDocument();
   });
 
   it('the last step offers Keep / Delete instead of Next, plus docs and shortcuts links', async () => {

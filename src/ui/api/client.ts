@@ -8,11 +8,17 @@
  *   through XMLHttpRequest when the caller wants upload progress (fetch cannot report it).
  * - Failures throw {@link ApiRequestError} with the HTTP status (0 = network error) and the ApiError body.
  * - Endpoints whose response body the contract leaves unspecified resolve to `void`.
+ * - *(M5)* Terminal routes (`/api/terminals*`, `/api/agents/*`) also send the per-launch terminal token
+ *   (`x-vibegraph-terminal-token`, read from the page's `<meta>` tag by default — spec §11 Security).
  */
 import {
   AGENT_CLIENT_HEADER,
   AGENT_CLIENT_VALUE,
+  TERMINAL_TOKEN_HEADER,
+  type AgentLaunchRequest,
+  type AgentLaunchResponse,
   type AgentMessageRequest,
+  type AgentsAvailableResponse,
   type AllResponse,
   type ApiError,
   type AssetCleanupRequest,
@@ -50,10 +56,15 @@ import {
   type StateResponse,
   type StatusRequest,
   type StatusResponse,
+  type TerminalCreateRequest,
+  type TerminalCreateResponse,
+  type TerminalDeleteResponse,
+  type TerminalListResponse,
   type ValidateResponse,
   type WaitRequest,
   type WaitResponse,
 } from '../../shared/api';
+import { readTerminalToken, setTerminalToken, tokenFromHtml } from '../terminal/token';
 
 /** Minimal fetch signature (lets tests inject a mock). */
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -90,6 +101,17 @@ export interface ApiClientOptions {
    * `fetch` was injected (tests that inject fetch get fetch-only uploads unless they pass this too).
    */
   xhr?: () => XMLHttpRequest;
+  /**
+   * *(M5)* The terminal token for terminal routes, read before every such request (null = none: the
+   * server then answers 403). Default: the page's `<meta name="vibegraph-terminal-token">`.
+   */
+  terminalToken?: () => string | null;
+  /**
+   * *(M5)* Read the token again after a 403 on a terminal route (a restarted server has a new one); resolves
+   * the fresh token or null. Default (with the default `terminalToken`): `GET <base>/` — the server's page —
+   * and its tag replaces the page's own. Default with an injected `terminalToken`: none.
+   */
+  refreshTerminalToken?: (() => Promise<string | null>) | null;
 }
 
 export interface RequestOptions {
@@ -185,12 +207,27 @@ export function createApiClient(options: ApiClientOptions = {}) {
     return headers;
   }
 
+  const terminalToken = options.terminalToken ?? (() => readTerminalToken());
+  /** The server's page carries the current token (http.ts sendIndex; the dev server copies it). */
+  const refreshFromPage = async (): Promise<string | null> => {
+    const res = await doFetch(`${base}/`, { method: 'GET', headers: { Accept: 'text/html' }, cache: 'no-store' });
+    if (!res.ok) return null;
+    const token = tokenFromHtml(await res.text());
+    if (token && typeof document !== 'undefined') setTerminalToken(token);
+    return token;
+  };
+  const refreshTerminalToken = options.refreshTerminalToken !== undefined ? options.refreshTerminalToken : options.terminalToken ? null : refreshFromPage;
+
   async function request<T>(
     method: Method,
     path: string,
-    init: { query?: Query; body?: unknown; raw?: { body: Blob; type: string }; signal?: AbortSignal } = {},
+    init: { query?: Query; body?: unknown; raw?: { body: Blob; type: string }; signal?: AbortSignal; terminal?: boolean } = {},
   ): Promise<T> {
     const headers = baseHeaders();
+    if (init.terminal) {
+      const token = terminalToken();
+      if (token) headers[TERMINAL_TOKEN_HEADER] = token;
+    }
     if (init.raw) headers['Content-Type'] = init.raw.type;
     else if (method !== 'GET') headers['Content-Type'] = 'application/json';
     const url = `${base}${path}${buildQuery(init.query)}`;
@@ -258,6 +295,27 @@ export function createApiClient(options: ApiClientOptions = {}) {
   const post = <T>(path: string, body: unknown = {}, signal?: AbortSignal) => request<T>('POST', path, { body, signal });
   const put = <T>(path: string, query: Query, body: unknown) => request<T>('PUT', path, { query, body });
   const del = <T>(path: string, query?: Query) => request<T>('DELETE', path, { query });
+  /**
+   * A terminal route: the same request plus the terminal token header. A 403 (the token is stale: the
+   * server restarted since the page loaded) reads the token again and retries once when it changed.
+   */
+  const term = async <T>(method: Method, path: string, body?: unknown): Promise<T> => {
+    const send = () => request<T>(method, path, { terminal: true, ...(body === undefined ? {} : { body }) });
+    const before = terminalToken();
+    try {
+      return await send();
+    } catch (e) {
+      if (!(e instanceof ApiRequestError) || e.status !== 403 || !refreshTerminalToken) throw e;
+      let fresh: string | null;
+      try {
+        fresh = await refreshTerminalToken();
+      } catch {
+        throw e;
+      }
+      if (!fresh || fresh === before) throw e;
+      return send();
+    }
+  };
   const done = async (p: Promise<unknown>): Promise<void> => {
     await p;
   };
@@ -314,6 +372,12 @@ export function createApiClient(options: ApiClientOptions = {}) {
     listAssets: () => get<AssetListResponse>('/api/assets'),
     cleanupAssets: (body: AssetCleanupRequest = {}) => post<AssetCleanupResponse>('/api/assets/cleanup', body),
     /** URL of an asset's bytes: `assets/<file>` (or a bare `<file>`) → `<base>/api/assets/<encoded file>`. */
+    // ---- terminals & agent launcher (M5, spec §11) — terminal token header
+    listTerminals: () => term<TerminalListResponse>('GET', '/api/terminals'),
+    createTerminal: (body: TerminalCreateRequest) => term<TerminalCreateResponse>('POST', '/api/terminals', body),
+    deleteTerminal: (id: string) => term<TerminalDeleteResponse>('DELETE', `/api/terminals/${seg(id)}`),
+    agentsAvailable: () => term<AgentsAvailableResponse>('GET', '/api/agents/available'),
+    launchAgent: (body: AgentLaunchRequest) => term<AgentLaunchResponse>('POST', '/api/agents/launch', body),
     assetFileUrl: (file: string) => `${base}/api/assets/${seg(file.startsWith('assets/') ? file.slice('assets/'.length) : file)}`,
   };
 }

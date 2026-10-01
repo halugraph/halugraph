@@ -1,4 +1,17 @@
-import { KNOWN_COMPONENTS, PANEL_IDS, PANEL_META, editorId, editorTitle, isEditorAreaId, isPanelId, parseEditorId } from './panelIds';
+import {
+  KNOWN_COMPONENTS,
+  PANEL_IDS,
+  PANEL_META,
+  TERMINAL_PLACEHOLDER_ID,
+  editorId,
+  editorTitle,
+  isEditorAreaId,
+  isPanelId,
+  isTerminalPanelId,
+  parseEditorId,
+  parseTerminalPanelId,
+  terminalPanelId,
+} from './panelIds';
 
 describe('panel ids', () => {
   it('has the spec panel ids with metadata', () => {
@@ -9,7 +22,7 @@ describe('panel ids', () => {
   });
 
   it('knows all dockview components', () => {
-    for (const c of [...PANEL_IDS, 'graph', 'node', 'docs']) expect(KNOWN_COMPONENTS.has(c)).toBe(true);
+    for (const c of [...PANEL_IDS, 'graph', 'node', 'docs', 'terminal']) expect(KNOWN_COMPONENTS.has(c)).toBe(true);
     expect(KNOWN_COMPONENTS.has('nope')).toBe(false);
   });
 });
@@ -38,5 +51,33 @@ describe('editor ids', () => {
     expect(isEditorAreaId('welcome')).toBe(true);
     expect(isEditorAreaId('graph:main')).toBe(true);
     expect(isEditorAreaId('problems')).toBe(false);
+  });
+});
+
+describe('terminal ids (M5)', () => {
+  it('round-trips session ids', () => {
+    for (const id of ['t1', 't42', 'a-b_c', 'x:y']) expect(parseTerminalPanelId(terminalPanelId(id))).toBe(id);
+    expect(terminalPanelId('t3')).toBe('terminal:t3');
+  });
+
+  it('the bare placeholder is a terminal panel without a session', () => {
+    expect(TERMINAL_PLACEHOLDER_ID).toBe('terminal');
+    expect(parseTerminalPanelId('terminal')).toBeNull();
+    expect(isTerminalPanelId('terminal')).toBe(true);
+    expect(isTerminalPanelId('terminal:t1')).toBe(true);
+  });
+
+  it('other ids are not terminals', () => {
+    for (const id of ['terminal:', 'terminals', 'graph:terminal', 'agent', '', 'xterminal:t1']) {
+      expect(parseTerminalPanelId(id), id).toBeNull();
+      expect(isTerminalPanelId(id), id).toBe(false);
+    }
+    expect(isEditorAreaId('terminal:t1')).toBe(false);
+    expect(isPanelId('terminal')).toBe(false);
+  });
+
+  it('the Agent panel moved to Ctrl+Shift+Y (Ctrl+` is the terminal, spec §7.7)', () => {
+    expect(PANEL_META.agent.keys).toBe('Ctrl+Shift+Y');
+    for (const id of PANEL_IDS) expect(PANEL_META[id].keys).not.toBe('Ctrl+`');
   });
 });

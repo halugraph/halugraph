@@ -30,7 +30,8 @@ remembered in the browser.
   unused attachments…** (removes attached files no node uses any more — see
   [Attachments](attachments.md#cleaning-up-unused-files)).
 * **Edit** — undo, redo, the command palette.
-* **View** — show any panel, reset the layout, switch between the dark and the light theme.
+* **View** — show any panel, the terminal or a new terminal, reset the layout, switch between the dark
+  and the light theme.
 * **Run** — compile, compile the active graph, cancel the compile, open the preview in a new tab,
   message the agent, clear the agent's problems.
 * **Help** — the tutorial, this documentation, keyboard shortcuts, about.
@@ -216,9 +217,21 @@ The agent's side of the conversation:
   **context chip** naming the graph and the selected nodes the message is about (click it to leave
   them out).
 
-When no agent is connected, the panel shows how to start one, with copy buttons — when vibegraph
-runs on Windows, with buttons to pick the shell (**PowerShell**, **cmd**, **Git Bash**; remembered in this
-browser). See [The AI agent](agent.md).
+When no agent is connected, the panel shows the **Start the compiler agent** card: pick **Claude Code**
+or **Codex** and press Start — vibegraph runs it in a terminal tab — or choose **Manual instructions**
+for copyable commands (when vibegraph runs on Windows, with buttons to pick the shell: **PowerShell**,
+**cmd**, **Git Bash**; remembered in this browser). While the agent runs in a terminal tab, **Open its
+terminal** shows it. See [The AI agent](agent.md) and
+[Terminal and agent launcher](terminal-and-agents.md#start-the-agent).
+
+## Terminal
+
+Real terminals in your project folder, as tabs in the bottom area (**View → Terminal**, `` Ctrl+` ``;
+another one with `` Ctrl+Shift+` ``). They run your shell — on Windows Git Bash — and the agent when you
+start it from vibegraph. While a terminal has the keyboard every key goes to it, so `` Ctrl+` `` takes
+you back. Right-click for copy, paste, find and *Screen reader mode*; links in the output open, and
+project paths open their graph or node type. Terminals keep running when you reload the page and end
+when vibegraph stops. See [Terminal and agent launcher](terminal-and-agents.md).
 
 ## Preview
 
@@ -228,7 +241,8 @@ earlier successful compile; the device button shows the app **Responsive** (fill
 **Phone**, **Tablet** or **Desktop** size, scaled to fit. The preview reloads by itself when a compile
 succeeds, and keeps running when you switch to another tab in its group. Previews are served on
 their own port, apart from vibegraph itself. Apps may use sound, the microphone, the camera, MIDI and
-fullscreen — the browser asks you for permission the first time. See
+fullscreen — the browser asks you for permission the first time. Before the first build, with no agent
+connected, the Preview shows the **Start the compiler agent** card. See
 [Compiling and preview](compiling-and-preview.md#the-preview).
 
 ## Compiles
@@ -246,15 +260,16 @@ commit's short id to copy the full one. See [Git and history](git-and-history.md
 
 The **Welcome** tab greets you with the project's name and description (click to edit them), quick
 actions (open the main graph, new app graph, start the tutorial, documentation, keyboard shortcuts),
-how vibegraph works, a gallery of the example graphs, the agent's status with how to connect it, and
-your latest compiles. The
+how vibegraph works, a gallery of the example graphs, the agent's status (with no agent: the **Start
+the compiler agent** card), and your latest compiles. The
 **Documentation** tab is what you are reading: search it at the top left, follow links, go back with
 `Alt+←`. The [Node reference](docs:node-reference) at the end of the page list is generated from
 your project's node types — including your own.
 
 ## Status bar
 
-From left to right: the agent (● connected / waiting), the busy indicator with the current status and
+From left to right: the agent (● connected / waiting; with no agent, **Start agent** — a menu that
+starts Claude Code or Codex in a terminal tab), the busy indicator with the current status and
 progress, open questions (click to answer the ones you postponed), problem counts (click for the
 Problems panel), the current git commit, and the preview URL. A thin progress line at its top shows
 whenever something is working — it never blocks you.

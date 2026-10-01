@@ -16,7 +16,7 @@ test('a message typed in the Agent panel reaches the waiting agent', async ({ pa
   await showPanel(page, 'agent');
   const agent = page.locator('[data-tour="agent"]');
   await expect(agent.getByTestId('agent-presence')).toContainText('No agent connected');
-  await expect(agent.getByTestId('agent-connect-card')).toBeVisible();
+  await expect(agent.getByTestId('agent-launcher')).toBeVisible();
 
   const box = agent.getByRole('textbox', { name: 'Message to the agent' });
   await box.fill('Make the button glow ✨');
@@ -93,7 +93,7 @@ test('presence, statuses and notifications from the client show in the panel', a
 test('client commands before hello do not show an agent; hello → working, wait → ready (§6.4)', async ({ page, vg }) => {
   await page.goto(vg.url);
   const welcome = page.locator('[data-tour="welcome"]');
-  await expect(welcome.getByTestId('agent-connect-card')).toBeVisible();
+  await expect(welcome.getByTestId('agent-launcher')).toBeVisible();
 
   // the artist tries the client in a terminal: ping, graphs, a log line — none of that is an agent
   for (const args of [['ping'], ['graphs'], ['log', 'just trying the client']]) {
@@ -108,14 +108,14 @@ test('client commands before hello do not show an agent; hello → working, wait
   await expect(agent.getByTestId('agent-presence')).toContainText('No agent connected');
   await expect(agent.getByTestId('agent-presence')).not.toContainText('working');
   await showPanel(page, 'welcome');
-  await expect(welcome.getByTestId('agent-connect-card')).toBeVisible();
+  await expect(welcome.getByTestId('agent-launcher')).toBeVisible();
   await expect(welcome.getByTestId('welcome-agent')).toHaveCount(0);
 
   // a real agent says hello → working; its requests queue
   expect((await vg.client(['hello', '--name', 'Claude'])).code).toBe(0);
   await expect(welcome.getByTestId('welcome-agent')).toContainText('Claude is working');
   await expect(welcome.getByTestId('welcome-agent')).toContainText('Your requests wait in its queue.');
-  await expect(welcome.getByTestId('agent-connect-card')).toHaveCount(0);
+  await expect(welcome.getByTestId('agent-launcher')).toHaveCount(0);
 
   // blocked in wait → ready
   const waiting = vg.client(['wait', '--timeout', '6'], { timeoutMs: 30_000 });
@@ -153,6 +153,8 @@ test('the connect card writes the commands for the shell of the server (M4: Powe
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.goto(vg.url);
   await showPanel(page, 'agent');
+  // *(M5)* the launcher's "Manual instructions" option is the connect card
+  await page.locator('[data-tour="agent"]').getByRole('radio', { name: /Manual instructions/ }).click();
   const card = page.locator('[data-tour="agent"]').getByTestId('agent-connect-card');
   const cd = card.getByTestId('agent-connect-cd');
   const shells = card.getByRole('group', { name: 'Terminal shell' });

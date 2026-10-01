@@ -44,6 +44,14 @@ tools/cmd/vibegraph-client wait                         # blocks up to 540 s →
 shorter `--timeout` (for example `wait --timeout 100` under a 2-minute tool limit). Nothing is lost when
 a `wait` is cut short or times out: undelivered events stay queued for the next `wait`.
 
+**Waiting, per agent:**
+
+| agent | how to wait |
+|---|---|
+| Claude Code | Bash tool `timeout: 600000` for `wait`, `ask`, `dialog`, `dialog-wait` and `ping --wait 540`; the defaults (540 s) fit. |
+| Codex | `wait --timeout 280` (likewise `ask … --timeout 280`, `ping --wait 280`). Codex hands a command back after ~10 s as *Process running with session ID N* and then polls that session (up to 300 s per poll): keep polling **that** session until it exits — never start a second `wait` meanwhile. Codex needs the project folder trusted once (see *Codex sandbox* in [Troubleshooting](#troubleshooting)). |
+| other tools | a `--timeout` a little below the tool's own command limit, e.g. `wait --timeout 100` under 2 minutes. |
+
 ## Connection and project discovery
 
 **Project root.** The first match wins:
@@ -121,7 +129,7 @@ to install Python 3.8+ (python.org; on Windows tick *Add python.exe to PATH*) or
 |---|---|---|
 | `0` | success; the JSON result is on stdout | continue |
 | `1` | usage error: bad command or flag, empty id/name, unreadable `--file`, request over 10 MB, no project found | fix the command (see `hint`, `--help`) |
-| `2` | request failed: the server answered 4xx/5xx (its `error`/`hint` and `status` are printed), timed out, or sent invalid JSON; also an internal client error (`vibegraph-client internal error: …`) | read `error`/`hint`; fix and retry, or tell the user |
+| `2` | request failed: the server answered 4xx/5xx (its `error`/`hint` and `status` are printed), timed out, or sent invalid JSON; the Codex sandbox blocked the connection (`cannot reach vibegraph from inside the Codex sandbox`); also an internal client error (`vibegraph-client internal error: …`) | read `error`/`hint`; fix and retry, or tell the user |
 | `3` | vibegraph is not running for this project (or the connection dropped) | ask the user to start it: `vibegraph <root>`; do not start it yourself |
 | `127` | no working python 3.8+ found by the launcher (JSON on stderr, see [Python, shells and Windows](#python-shells-and-windows)) | ask the user to install Python 3.8+ or to set `VIBEGRAPH_PYTHON` |
 | `130` | interrupted (Ctrl+C / SIGINT; Ctrl+Break on Windows); nothing printed | just run the command again |
@@ -192,7 +200,7 @@ own origin (the same host on another port), so a compile's `previewUrl` path res
 
 | flag | meaning |
 |---|---|
-| `--name N` | your name as shown in the UI, e.g. `"Claude Code"` |
+| `--name N` | your name as shown in the UI: `"Claude Code"`, or `Codex` — the name also picks how the `instructions` tell you to wait (Codex: `wait --timeout 280`) |
 
 ```bash
 tools/cmd/vibegraph-client hello --name "Claude Code"
@@ -1076,6 +1084,7 @@ Good habits:
 | exit 1, `--root … is not a vibegraph project` | `--root` / `VIBEGRAPH_ROOT` must be the folder that contains `.vg`, not a subfolder. |
 | exit 1, `the request is … MB; vibegraph accepts at most 10 MB` | Your `dialog --file` (or other text) is too big. Show a summary and point to the file instead. |
 | exit 3, `util/instance.json belongs to another project` / `has no "root"` / `is not an address of this machine` | The file was not written by vibegraph for this folder (a copied project, or a file committed by someone else). Ask the user to start vibegraph for this folder (`vibegraph <root>`); that rewrites it. |
+| exit 2, `cannot reach vibegraph from inside the Codex sandbox (…)` | **Codex sandbox.** Codex runs commands in a sandbox without network, which also blocks vibegraph on this computer (the client sees `CODEX_SANDBOX_NETWORK_DISABLED=1`). The project's `.codex/rules/vibegraph.rules` lets the client out, but Codex loads it only for a trusted folder. Ask the user to quit Codex, start it again in the project folder and answer its "trust this folder" question with yes. Do not `ping --wait`: it cannot succeed until then. |
 | exit 2, `vibegraph-client internal error: …` | A bug in the client, not in your command. Tell the user and include the error. |
 | `wait` / `ask` killed by your tool after ~2 min | Your shell tool's timeout is shorter than the wait. Raise it to 10 min, or pass `--timeout 100`. No event is lost. |
 | exit 2, `request timed out` | The server did not answer within the wait time + 30 s. Retry; if it persists, ask the user whether vibegraph hangs. |

@@ -29,6 +29,9 @@ Read [`README.md`](README.md) (running, the `vg` fixture, how to write tests) an
    `parent-watch.mjs` preload stop them when the worker dies. Never spawn a server around it (and keep
    `stdin` a pipe). Add a failing case to `e2e-project.test.ts` before changing that code. vitest suites
    that start servers use the same preload through `spawnNodeWatched` (`src/server/testSpawn.ts`).
+   The leftover guard (`global-setup.ts` → `assertNoLeftovers`) fails the run when anything of a test's
+   world outlives it (terminal children too) — never weaken it to get green; find what leaked (README
+   › "The leftover guard").
 10. **Private output folder when others run e2e too.** Playwright empties its output folder at the start
     of a run; runs sharing `test-results/` delete each other's traces mid-run. Pass
     `--output <private dir>` or set `PW_OUTPUT_DIR=<private dir>` (see README "Running").
@@ -57,3 +60,10 @@ Read [`README.md`](README.md) (running, the `vg` fixture, how to write tests) an
     long-task durations) — they fail when other processes take the cores. Use the page's main-thread
     CPU (CDP `Performance.getMetrics` → `ThreadTime`) per input event or per step, and mutation-check the
     budget against a real slowdown (README › Writing tests).
+18. *(M5)* **Agents are fakes, terminals are real.** Launcher tests use `test.use({ fakeAgents: … })`
+    (README › Fake agent CLIs) — never start a real `claude` / `codex` (account, model, cost). Terminal
+    tests type into a real PTY through the page (`page.keyboard`): wait for an output **marker** the
+    echoed command line cannot match (compute it: `echo ready-$((40+2))` → `ready-42`), never for the
+    command text itself. On Windows the default shell is Git Bash under ConPTY: a measured quirk (the first
+    key after a resize, a lost Ctrl+C, slow pastes) is worked around with its reason in a comment, never by
+    a silent skip. Everything a terminal starts lives in the test's world, so the leftover guard catches it.

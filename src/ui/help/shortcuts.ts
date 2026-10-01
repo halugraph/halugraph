@@ -48,6 +48,8 @@ export interface StaticGesture {
 export const CANVAS_GROUP = 'Graph canvas';
 export const MOUSE_GROUP = 'Mouse';
 export const LISTS_GROUP = 'Lists, dialogs & chat';
+/** *(M5)* Keys inside a focused terminal (terminal/keys.ts). */
+export const TERMINAL_GROUP = 'Terminal';
 
 /** Menu order of the command categories; others follow alphabetically. */
 const CATEGORY_ORDER = ['File', 'Edit', 'View', 'Run', 'Agent', 'Help'];
@@ -107,6 +109,30 @@ export const LIST_KEYS: StaticKeys[] = [
   { title: 'Send a message to the agent', keys: ['Enter'] },
   { title: 'New line in a message', keys: ['Shift+Enter'] },
 ];
+
+/**
+ * *(M5)* Keys inside a focused terminal (spec §11, terminal/keys.ts). Everything else goes to the shell —
+ * the global shortcuts do not run there. "Ctrl" is Cmd on macOS, so the macOS list differs.
+ */
+export function terminalKeys(isMac: boolean): StaticKeys[] {
+  if (isMac) {
+    return [
+      { title: 'Copy the selection', keys: ['Ctrl+C'] },
+      { title: 'Paste', keys: ['Ctrl+V'] },
+      { title: 'Select all', keys: ['Ctrl+A'] },
+      { title: 'Find in the terminal (Enter / Shift+Enter: next / previous)', keys: ['Ctrl+F'] },
+      { title: 'Back to the editor', keys: ['Ctrl+`'] },
+      { title: 'New terminal', keys: ['Ctrl+Shift+`'] },
+    ];
+  }
+  return [
+    { title: 'Copy the selection (Windows server: also Ctrl+C with a selection)', keys: ['Ctrl+Shift+C'] },
+    { title: 'Paste (Windows server: also Ctrl+V)', keys: ['Ctrl+Shift+V', 'Shift+Insert'] },
+    { title: 'Find in the terminal (Enter / Shift+Enter: next / previous)', keys: ['Ctrl+Shift+F'] },
+    { title: 'Back to the editor', keys: ['Ctrl+`'] },
+    { title: 'New terminal', keys: ['Ctrl+Shift+`'] },
+  ];
+}
 
 const MAC_MODS = { mod: '⌘', shift: '⇧', alt: '⌥' };
 const PC_MODS = { mod: 'Ctrl', shift: 'Shift', alt: 'Alt' };
@@ -240,7 +266,8 @@ function groupRank(title: string): number {
 
 /**
  * All shortcuts, grouped: command categories (menu order, then alphabetical), then Graph canvas
- * (canvas-scoped commands + the static canvas keys they do not cover), Mouse, and lists/dialogs/chat.
+ * (canvas-scoped commands + the static canvas keys they do not cover), Terminal (inside a focused
+ * terminal), Mouse, and lists/dialogs/chat.
  */
 export function buildShortcuts(commands: readonly Command[], isMac: boolean): ShortcutGroup[] {
   const byGroup = new Map<string, ShortcutEntry[]>();
@@ -277,6 +304,7 @@ export function buildShortcuts(commands: readonly Command[], isMac: boolean): Sh
   return [
     ...commandGroups,
     { title: CANVAS_GROUP, entries: mergeWithCommands(CANVAS_GROUP, CANVAS_KEYS, canvasCommands, isMac) },
+    { title: TERMINAL_GROUP, entries: terminalKeys(isMac).map((k, i) => staticKeyEntry(TERMINAL_GROUP, k, i, isMac)) },
     { title: MOUSE_GROUP, entries: mouse },
     { title: LISTS_GROUP, entries: LIST_KEYS.map((k, i) => staticKeyEntry(LISTS_GROUP, k, i, isMac)) },
   ];

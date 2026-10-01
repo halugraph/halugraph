@@ -1,0 +1,129 @@
+# src/server/terminal — integrated terminals & the agent launcher (M5)
+
+The server side of spec §11: pseudo-terminal sessions in the project root that the web UI shows with
+xterm.js, and the launcher that starts Claude Code / Codex inside one. A terminal is arbitrary code
+execution by design, so everything here is guarded several times (see "Security").
+
+## Module map
+
+| file | what |
+|---|---|
+| `backend.ts` | `loadPtyBackend()` — the PTY backend, loaded lazily (`createRequire(import.meta.url)`): `@lydell/node-pty` → `node-pty` → the python helper (POSIX) → unavailable with every reason. `PtyProcess` / `PtyBackend`: one small interface over all of them (bytes out, pid read lazily, exit as `{ exitCode, signal name }`, late `onExit` still called); `nodePtyBackend`, `probePython`, `signalName`; `pendingInput` (input not yet taken by the OS) and `patchUnixWriteStream` (node-pty's POSIX write queue backs off on EAGAIN instead of spinning; Windows: an 'error' listener on node-pty's input pipe) |
+| `pyhelper.ts` | `PY_HELPER_SOURCE` + `pythonPtyBackend(python)` — a stdlib python pty relay (fd 0/1 bytes, fd 3/4 JSON control: resize, signals, pid, exit); non-blocking pty input (a big paste never deadlocks), SIGPIPE / SIGXFSZ reset in the child, hangs the shell up when the server dies |
+| `shells.ts` | `resolveShell(kind, sys)` (pure, system injected) — POSIX `$SHELL -l` / `/bin/sh -l`, `bash` / `zsh` / `sh` / `pwsh` from PATH; Windows Git Bash (`--login -i`, `CHERE_INVOKING=1`; never WSL's `bash.exe`) else PowerShell else cmd; `availableShells`, `findGitBash`, `which`, `terminalEnv` (VIBEGRAPH_URL / VIBEGRAPH_ROOT, TERM, COLORTERM, TERM_PROGRAM, LANG=C.UTF-8 when no locale) |
+| `stream.ts` | `Utf8Splitter` (frames never split a character), `OscTitleParser` (OSC 0 / 2, streamed), `ReplayBuffer` (last N bytes, never starts mid-character, framed ≤ 64 KiB), `sanitizeTitle` |
+| `sessions.ts` | `TerminalManager` (`createSession`, `list`, `get`, `delete`, `close`, `'change'`) and `TerminalSession` (`attach` / `detach` clients, `input`, `control`, `resize`, `kill`); replay, titles, flow control, the typed `initialCommand`, the cap |
+| `reaper.ts` | `startReaper()` (POSIX; null on Windows) — a detached `node -e` helper per server that holds the shells' pids and ends their trees when its stdin pipe closes, i.e. when the server dies **however** it dies (SIGKILL, crash). Started with the first session; `close()` on a graceful shutdown |
+| `killTree.ts` | ending a whole process tree: `listProcesses` (Linux `/proc`, else `ps`), `treeMembers` (session + group + descendants), `signalAll`, `taskkillTree` (Windows), `sweepSuspendedOrphans` (Windows: programs a killed Git Bash left suspended), `pidAlive` |
+| `token.ts` | `createTerminalToken` (32 random bytes, base64url), `tokenMatches` (constant time) |
+| `config.ts` | `prepareTerminals(host, { enabled, allowRemote, load, lookup })` — on / off at startup (`TERMINAL_OFF_REASON`); a loopback host NAME must also resolve to loopback addresses only |
+| `routes.ts` | `terminalApi(access, plugins)` (`/api/terminals*`, plugins at `/api/agents`), `terminalGuard`, `attachTerminalWebSocket` (`/ws/terminal/<id>?token=`), `TerminalRoutePlugin` |
+| `agents.ts` | the agent launcher (`agentLauncher()` — a `TerminalRoutePlugin`: `GET /api/agents/available`, `POST /api/agents/launch`) — see its header |
+| `testTerminal.ts` | test-only: `Recorder` (a recording client), per-shell command `Dialect`s (sh / bash, cmd, PowerShell, Git Bash), `pidsWithCommandLine` (ps / Win32_Process), `waitFor`, `stripAnsi` |
+
+Wiring (outside this folder): `server.ts` calls `prepareTerminals`, creates the `TerminalManager` and the
+token, passes `{ access, plugins: [agentLauncher()] }` to `createApp` (http.ts: the routes, the token in the
+served index.html and in the "UI not built" page, `ServerState.terminals` in `GET /api/state`), attaches
+`attachTerminalWebSocket` to the main TCP server only, turns `'change'` into state broadcasts and closes
+the manager in `close()`. `ws.ts` leaves `/ws/terminal/*` upgrades to this module. `cli.ts` has
+`--no-terminal`, `--allow-remote-terminal`, `VIBEGRAPH_NO_TERMINAL=1` and prints `terminalLines`.
+
+## Sessions
+
+* **Start**: `createSession({ shell?, cols, rows, kind?, agent?, title?, initialCommand? })` → `TerminalInfo`
+  (id `t<n>-<6 hex>`, never reused after a restart). The shell starts in the project root with the
+  terminal environment. 400 for a size outside 1…1000 or a shell this system lacks (the hint lists the
+  available ones), 409 beyond `maxSessions` (default 8) **running** sessions, 503 when unavailable or
+  shutting down.
+* **initialCommand** is *typed* into the shell (followed by Enter) once the prompt is out — the first output
+  and then 200 ms of quiet, at the latest 4 s after the start — so the shell survives the program (the tab
+  stays usable after the agent CLI exits). A function receives the resolved shell (quote for its kind;
+  `''` types nothing).
+* **Output**: whole UTF-8 characters → the replay buffer (last ~1 MiB) → every attached client as binary
+  frames. OSC 0 / 2 titles update `TerminalInfo.title` (`{type:'title'}` to the clients, `'change'`).
+* **Clients**: `attach` sends `{type:'replay',phase:'start'}`, the replay in frames of ≤ 64 KiB, `…'end'`,
+  then `{type:'exit'}` for an exited session, then live output. Input from any client is written.
+  `{type:'resize'}` with integers 1…1000; an equal size is a no-op (Git Bash under ConPTY can lose the
+  first key after a resize).
+* **Flow control**: a client with > 1 MiB unsent pauses the PTY (the program blocks) until every client is
+  below 256 KiB; one stuck for 15 s is terminated (it reattaches and gets the replay).
+* **Input back-pressure** (routes.ts): while more than 1 MiB of a session's input waits for the program
+  (`pendingInput`), the client's WebSocket is not read (`ws.pause()`; TCP pushes back into the browser)
+  until it is below 256 KiB. Nothing is dropped and the server's memory stays bounded (~2 MiB measured
+  for a client sending 1 MiB frames in a loop; before: +240 MB for 200 MiB, and a busy CPU). A paused
+  socket is not dropped by the heartbeat (it cannot read pongs then), and closing it resumes it first
+  (else the close handshake waits 30 s).
+* **Exit**: `running: false`, `exitCode`, `{type:'exit', code, signal}`; the session stays listed (its tab
+  shows the exit) until deleted — at most 16 exited ones are kept.
+* **Kill** (`delete`, `close`): POSIX — collect the tree (session, process group, descendants; before the
+  hangup, because the parent chain is gone afterwards), SIGHUP + SIGCONT, SIGKILL for whatever is left after
+  800 ms; Windows — before the console closes: (1) the processes attached to it, listed by node-pty's
+  console-list helper (`windowsConsoleProcesses`, at most 1 s; it attaches through the shell's pid, so the
+  shell must still live), (2) `taskkill /T /F` of the shell's tree (parent chain intact: MSYS forks
+  included; native, so it works when the list timed out under load; at most 1 s), (3) what is left of the
+  list, at once (TerminateProcess); then node-pty's kill (closes the pseudo console: what attached
+  meanwhile ends); done as soon as the shell's process is gone (node-pty reports the exit ~1 s later,
+  measured), else `taskkill /T /F` again after 1.2 s. From the start of a kill the session takes no input
+  and reports none pending (a flooding client's socket, resumed to close, was paused again: 30 s). (Tree first was measured wrong: the list then
+  finds nothing — the shell is gone — and a Git Bash background job whose subshell already ended escaped.) (node-pty's own kill lists and closes at the same time, so its list often came back empty;
+  the processes then depended on the console's close event, and MSYS can hang in it — a bash killed
+  mid-fork left the fork child waiting forever for its parent: a `bash.exe --login -i` holding its pseudo
+  console, in 3 of 5 runs of sessions.test.ts; 0 of 4 with the list first.) node-pty forks that helper
+  with the server's execArgv; `withoutExecArgv` gives it an empty one (a dev / test server's tsx and
+  preloads made it slow enough to hold the server's exit for 2 s). At most ~2.2 s (§5.2: shutdown < 3 s). Clients are closed with 1000.
+  (A taskkill of the shell *first* is worse — measured: Git Bash's background child then outlives the
+  dead shell.) Windows, afterwards — the **orphan sweep** (`sweepSuspendedOrphans`), two passes. (1) The
+  children of the killed shells and of every process that was attached to their consoles, exactly by parent pid (started after the shell; the pid gone or now younger):
+  a program with a console of its own (`Start-Process -WindowStyle Hidden`) survives the console close, and
+  Git's launcher (`bin\bash.exe`, the PTY's process) killed while it started the real bash left that bash
+  running, blocked on the closed console (found by the e2e leftover check) — ended with `taskkill /T`, as
+  POSIX ends a tree's descendants. (2) MSYS starts a program SUSPENDED and resumes it after its setup; a Git Bash ended in that gap (any hard end) leaves it
+  suspended forever, holding its pseudo console (a headless conhost) open. Git Bash's prompt runs git on
+  every prompt, so closing a tab while a prompt was drawn did this (~1 in 12–30 closes, measured). One
+  PowerShell pass ends processes started in the kill window (from 3 s before), whose parent is gone (or is
+  a younger process on a reused pid) and whose every thread is Suspended — only while more of this
+  server's pseudo consoles exist than sessions run. In the background after `delete` (coalesced);
+  `close()` waits for it until 2.8 s after it began (§5.2). The second pass looks only at programs of the
+  killed Git Bash's own installation (`images`: `<root>` of `<root>\bin\bash.exe`; MSYS is what starts
+  programs suspended; a never-started process has no ExecutablePath in WMI, so its command line's first
+  word is its image) — unscoped, it ended another program's suspended orphan from the same window (seen
+  between two test files). Sessions of other shells get no suspended pass. With the list and the tree
+  kill, the first pass covers what our kills leave; the second is the fallback for the gaps between them.
+* **A hard-killed server** (SIGKILL, OOM, crash): POSIX — the kernel only hangs the PTY up, so jobs that
+  ignore SIGHUP (`nohup`, `trap '' HUP`) used to outlive the server (measured); the reaper (reaper.ts) now
+  ends them like a graceful kill (session id — Linux keeps it across re-parenting —, group, descendants;
+  SIGHUP, SIGKILL after 800 ms). Windows — the pseudo consoles close with the server process, which ends
+  every attached process (measured: cmd `start /b`, PowerShell `Start-Process -NoNewWindow`, Git Bash
+  background jobs, after `taskkill /F` of the server alone). `cli.test.ts` proves both. What escapes (as
+  from any terminal emulator): a shell that already exited leaves its SIGHUP-ignoring jobs alone, and a
+  program that leaves the session and the parent chain on purpose (a double-forking daemon).
+
+## Security (spec §11)
+
+| layer | rule |
+|---|---|
+| on / off | off with `--no-terminal` / `VIBEGRAPH_NO_TERMINAL=1`; off with a non-loopback `--host` unless `--allow-remote-terminal` (then the CLI warns). A name counts as loopback only when it is `localhost` / `*.localhost` AND resolves to loopback addresses only (a failed lookup → off) |
+| transport | only the main TCP listener: the agent's unix socket / named pipe answers 404 (`isTcpRequest` — fails closed), the WebSocket is not attached there; the preview listener has no API and no terminal WebSocket |
+| Host / Origin | the global guard (§5.3) for REST (+ Fetch Metadata, JSON only); `checkUpgrade` for the WebSocket |
+| token | per launch; embedded as `<meta name="vibegraph-terminal-token">` into the served UI page (`/`, `/index.html`, app routes, the "UI not built" page; `Cache-Control: no-cache, no-store`) — only over TCP, never in the page fetched through the agent socket / pipe; REST header `x-vibegraph-terminal-token`, WebSocket `?token=` exactly once; constant-time compare → 403. **What it does not do**: any local process that can reach the TCP port (another user on a shared machine included) can fetch `/` and read it — the token stops web pages (which cannot read the page), not local users; see the review log in ../PROCESS.md |
+| availability | `/api/terminals*` and the WebSocket answer 503 with the reason as hint when terminals are unavailable (`/api/agents/*` only needs the token: listing CLIs works without terminals) |
+| limits | WebSocket frames from the client ≤ 1 MiB (the UI splits bigger pastes), heartbeat 30 s, input back-pressure above 1 MiB pending, replay ≤ 1 MiB, ≤ 8 running + 16 exited sessions |
+
+## Measured platform facts (real Linux and real Windows)
+
+* `@lydell/node-pty` 1.2.0-beta.15 loads from the sources and from the esbuild bundle with
+  `dist/server/node_modules/@lydell/…` next to `cli.mjs` (`backend.test.ts` builds such a bundle).
+* ConPTY: cmd, Windows PowerShell and Git Bash pass the same session tests as sh / bash (echo, env, cwd with
+  a space and unicode, resize, 20 000 lines, exit codes, titles, replay, kill of the tree incl. a
+  background `ping`, cap, shutdown budget). `pty.pid` is 0 right after spawn (read lazily).
+* Under ConPTY a **typed** character outside the BMP (emoji) reaches the console as two UTF-16 halves: Git
+  Bash (MSYS) always turns it into U+FFFD, Windows PowerShell's line editor intermittently (seen under load).
+  Output of emoji is fine everywhere; cmd and POSIX shells take typed emoji. The real-PTY tests type
+  BMP-only text in Git Bash and PowerShell for that reason.
+* node-pty's POSIX writer retries a full PTY input buffer with `setImmediate`: a 100 KB paste into a
+  raw-mode program that is not reading kept a core at 100 % until the program read (patched: backoff 1 → 64 ms).
+* node-pty's Windows input pipe has no 'error' listener: deleting a session while a paste was still queued
+  ended the server process with `write EOF` (fixed: a listener). ConPTY pushes back on input too: node in
+  raw mode reads it one key event at a time (~6 KB/s measured), so a big paste drains slowly there.
+* The python helper: SIGPIPE must be reset in the child (else `yes | head` prints "Broken pipe"); its pty
+  input must be non-blocking (a 1 MB paste into a program that echoes it deadlocked otherwise).

@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BROWSER_ARGS, TUTORIAL_STORAGE_KEY, dismissTutorialInvitation, launchServer, requestStop, startProject, uiLoadProblem, waitForExit } from '../../e2e/project';
+import { BROWSER_ARGS, TUTORIAL_STORAGE_KEY, assertNoLeftovers, dismissTutorialInvitation, findLeftovers, launchServer, readLedger, requestStop, startProject, uiLoadProblem, waitForExit } from '../../e2e/project';
 import { forceKill, pythonCommand, removeTree } from './testSpawn';
 
 const WIN = process.platform === 'win32';
@@ -252,6 +252,127 @@ describe('a server outlives nothing: when the process that launched it dies (eve
       worker.kill('SIGKILL');
       if (pidAlive(pid)) process.kill(pid, 'SIGKILL');
     }
+  }, 60_000);
+});
+
+describe('the leftover guard (global-setup.ts teardown): nothing an e2e run starts outlives it', () => {
+  const LISTEN = 'console.log("vibegraph: listening on http://127.0.0.1:1"); setInterval(() => {}, 1000)';
+
+  it('launchServer records each server — pid, temp world, label — in the ledger; nothing without one', async () => {
+    const dir = await tmp('vg-e2e-ledger-');
+    const ledger = path.join(dir, 'servers.jsonl');
+    const world = path.join(dir, 'world ✨');
+    const a = await launchServer({ args: ['-e', LISTEN], removeOnOrphan: world, ledger, label: 'spec › test ✨' });
+    const b = await launchServer({ args: ['-e', LISTEN], ledger: '' });
+    try {
+      expect(readLedger(ledger)).toEqual([{ pid: a.child.pid, base: world, label: 'spec › test ✨' }]);
+    } finally {
+      forceKill(a.child);
+      forceKill(b.child);
+    }
+  });
+
+  it('readLedger: skips garbage lines; a missing ledger is empty', async () => {
+    const dir = await tmp('vg-e2e-ledger-');
+    const ledger = path.join(dir, 'servers.jsonl');
+    expect(readLedger(ledger)).toEqual([]);
+    await fsp.writeFile(ledger, ['{"pid":12,"base":"/tmp/x"}', 'garbage', '{"pid":"13","base":"/tmp/y"}', '{"pid":14}', '', '{"pid":15,"base":"/tmp/z","label":"t"}'].join('\n'));
+    expect(readLedger(ledger)).toEqual([
+      { pid: 12, base: '/tmp/x' },
+      { pid: 15, base: '/tmp/z', label: 't' },
+    ]);
+  });
+
+  it('findLeftovers: a process whose command line names a recorded world is found; a neighbour folder is not', async () => {
+    const dir = await tmp('vg-e2e-left-');
+    const world = path.join(dir, 'vg-e2e-abc');
+    const inside = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', path.join(world, 'e2e project ✨')], { stdio: 'ignore', windowsHide: true });
+    const neighbour = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', `${world}-other`], { stdio: 'ignore', windowsHide: true });
+    try {
+      await waitFor(() => pidAlive(inside.pid!) && pidAlive(neighbour.pid!));
+      const found = findLeftovers([{ pid: 999_999_999, base: world }]);
+      expect(found.map((l) => l.pid)).toEqual([inside.pid]);
+      expect(found[0].why).toMatch(/command line/);
+      forceKill(inside);
+      await waitFor(() => !pidAlive(inside.pid!), 10_000);
+      expect(findLeftovers([{ pid: 999_999_999, base: world }])).toEqual([]);
+    } finally {
+      forceKill(inside);
+      forceKill(neighbour);
+    }
+  }, 60_000);
+
+  // Linux reads every process's environment (/proc/<pid>/environ): a terminal's shell and whatever it runs
+  // inherit HOME=<world> from the server — even when their command line names nothing. Windows cannot read
+  // another process's environment: its counterpart is the pseudo-console check in the real-server test below.
+  it.runIf(process.platform === 'linux')('Linux: a process whose ENVIRONMENT points into a recorded world is found (a terminal child)', async () => {
+    const dir = await tmp('vg-e2e-left-');
+    const world = path.join(dir, 'vg-e2e-env');
+    const child = spawn('sleep', ['30'], { stdio: 'ignore', env: { ...process.env, HOME: world } });
+    const other = spawn('sleep', ['30'], { stdio: 'ignore', env: { ...process.env, HOME: `${world}-other` } });
+    try {
+      await waitFor(() => pidAlive(child.pid!) && pidAlive(other.pid!));
+      const found = findLeftovers([{ pid: 999_999_999, base: world }]);
+      expect(found.map((l) => l.pid)).toEqual([child.pid]);
+      expect(found[0].why).toMatch(/environment/);
+    } finally {
+      child.kill('SIGKILL');
+      other.kill('SIGKILL');
+    }
+  });
+
+  it('a real server with a terminal open: server, shell (and on Windows its pseudo console) are found; after dispose nothing is', async () => {
+    const tmpRoot = await tmp('vg-e2e-harness-');
+    const ledger = path.join(tmpRoot, 'servers.jsonl');
+    const ui = path.join(tmpRoot, 'ui');
+    await fsp.mkdir(ui);
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><title>vibegraph test ui</title>');
+    const vg = await startProject({ uiDir: ui, tmpRoot, ledger, label: 'harness test' });
+    try {
+      const html = await (await fetch(vg.url)).text();
+      const token = /name="vibegraph-terminal-token" content="([^"]+)"/.exec(html)?.[1];
+      expect(token, 'the terminal token in the page').toBeTruthy();
+      const res = await fetch(new URL('api/terminals', vg.url), { method: 'POST', headers: { 'content-type': 'application/json', 'x-vibegraph-terminal-token': token! }, body: JSON.stringify({ cols: 80, rows: 24 }) });
+      expect(res.status, await res.clone().text()).toBe(200);
+      const entries = readLedger(ledger);
+      expect(entries).toHaveLength(1);
+      expect(entries[0].label).toBe('harness test');
+      let found: ReturnType<typeof findLeftovers> = [];
+      await waitFor(() => {
+        found = findLeftovers(entries);
+        return found.some((l) => l.pid === entries[0].pid) && found.length >= 2 && (!WIN || found.some((l) => /conhost|OpenConsole/i.test(l.name)));
+      }, 20_000).catch(() => undefined);
+      expect(found.map((l) => `${l.name}: ${l.why}`).join('\n')).toMatch(WIN ? /conhost|OpenConsole/i : /environment/);
+      expect(found.some((l) => l.pid === entries[0].pid), 'the server itself').toBe(true);
+    } finally {
+      await vg.dispose();
+    }
+    await assertNoLeftovers(ledger, { graceMs: 10_000 });
+  }, 90_000);
+
+  it('assertNoLeftovers: gives stragglers the grace period, then ends what is left and throws naming it and its test', async () => {
+    const dir = await tmp('vg-e2e-left-');
+    const ledger = path.join(dir, 'servers.jsonl');
+    const world = path.join(dir, 'vg-e2e-late');
+    await fsp.writeFile(ledger, `${JSON.stringify({ pid: 999_999_999, base: world, label: 'spec › the leaky test' })}\n`);
+    // ends by itself within the grace period: no error
+    const quick = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 700)', world], { stdio: 'ignore', windowsHide: true });
+    await waitFor(() => pidAlive(quick.pid!));
+    await assertNoLeftovers(ledger, { graceMs: 8000 });
+    // never ends: killed, and the error names it
+    const stuck = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', world], { stdio: 'ignore', windowsHide: true });
+    try {
+      await waitFor(() => pidAlive(stuck.pid!));
+      const err = await assertNoLeftovers(ledger, { graceMs: 1500 }).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain(String(stuck.pid));
+      expect((err as Error).message).toContain('spec › the leaky test');
+      await waitFor(() => !pidAlive(stuck.pid!), 10_000);
+    } finally {
+      forceKill(stuck);
+    }
+    // a run without a ledger has nothing to check
+    await assertNoLeftovers(path.join(dir, 'none.jsonl'), { graceMs: 0 });
   }, 60_000);
 });
 

@@ -16,7 +16,7 @@ Run every command from the **project root** (the folder containing this file).
 
 ## 1. Startup — do this now
 
-- [ ] `tools/cmd/vibegraph-client hello --name "Claude Code"` — registers you; prints the project and a protocol reminder.
+- [ ] `tools/cmd/vibegraph-client hello --name "Claude Code"` (Codex: `--name Codex`) — registers you; prints the project and how to wait.
 - [ ] Read `agents/memory.md` (your long-term memory: project understanding, user preferences, decisions, lessons).
 - [ ] `tools/cmd/vibegraph-client status agent "Ready" --state idle`
 - [ ] `tools/cmd/vibegraph-client notify "Agent ready" --level success`
@@ -38,7 +38,7 @@ repeat forever:
 
 - Call `wait` with the Bash tool **timeout set to 600000 ms** (10 min). The client blocks up to 540 s and
   returns `{"type": "timeout"}` when nothing happened. If your shell cannot wait that long, use
-  `tools/cmd/vibegraph-client wait --timeout 100`.
+  `tools/cmd/vibegraph-client wait --timeout 100`. Codex: `wait --timeout 280` instead (§12).
 - Every event carries an **`instructions`** field: complete, imperative prose naming the exact commands
   and paths. Follow it; this manual is the background it relies on.
 - Handle one event at a time; finish it (or park it with a recorded assumption) before waiting again.
@@ -264,3 +264,17 @@ Run every command here and in `process/` with Claude Code's **Bash tool** (Git B
 timeouts — not the PowerShell tool, where `cp a b dir/`, `diff`, `grep` and `node -e '…'` break. No Bash
 tool → ask the user to install Git for Windows. cmd.exe / PowerShell users: `tools\cmd\vibegraph-client.cmd`.
 Exit code `127` = no python 3.8+: ask the user to install it (python.org) or to set `VIBEGRAPH_PYTHON`.
+
+---
+
+## 12. Codex
+
+If you are Codex rather than Claude Code:
+
+- Register with `tools/cmd/vibegraph-client hello --name Codex`.
+- Wait with `tools/cmd/vibegraph-client wait --timeout 280` (also `--timeout 280` on `ask` / `dialog`,
+  and `ping --wait 280`). When a command comes back as "Process running with session ID N", keep polling
+  **that** session until it exits — never start a second `wait` while one runs.
+- Exit code `2` "cannot reach vibegraph from inside the Codex sandbox": the user has not trusted this
+  folder yet (`.codex/rules/vibegraph.rules` lets the client out of the sandbox once they do). Ask them to
+  restart Codex here and trust the folder; do not `ping --wait`.

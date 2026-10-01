@@ -1,0 +1,663 @@
+/**
+ * "Start the compiler agent" (spec §11 Agent launcher): pick Claude Code, Codex or the manual
+ * instructions, press Start, and the agent runs in a terminal tab of the app. Shown in the Agent panel,
+ * on the Welcome page and (through the Agent panel) in tutorial step 10; the status bar has a menu with
+ * the same options (`StartAgentStatusItem`).
+ *
+ * - Availability from `GET /api/agents/available` (found + version; missing → install command;
+ *   outdated Codex → the update command), re-checked on focus and with "Check again".
+ * - The choice is remembered per project; a launch shows its progress until the agent says hello, with
+ *   the one-time trust question of each CLI explained; a failure or an early exit says so.
+ * - Terminals unavailable → only the manual instructions, with the reason.
+ */
+import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { Box, Button, ButtonBase, CircularProgress, LinearProgress, Typography, type SxProps, type Theme } from '@mui/material';
+import { alpha } from '@mui/material/styles';
+import AutoAwesomeOutlined from '@mui/icons-material/AutoAwesomeOutlined';
+import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded';
+import CodeOutlined from '@mui/icons-material/CodeOutlined';
+import ErrorOutlineOutlined from '@mui/icons-material/ErrorOutlineOutlined';
+import InfoOutlined from '@mui/icons-material/InfoOutlined';
+import MenuBookOutlined from '@mui/icons-material/MenuBookOutlined';
+import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded';
+import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
+import RefreshOutlined from '@mui/icons-material/RefreshOutlined';
+import RocketLaunchOutlined from '@mui/icons-material/RocketLaunchOutlined';
+import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
+import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
+import type { SvgIconComponent } from '@mui/icons-material';
+import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
+import { AgentConnectCard } from '../components/AgentConnectCard';
+import { CopyButton } from '../components/CopyButton';
+import { useNow } from '../panels/compiles/CompileStateChip';
+import { emitUiEvent } from '../state/events';
+import { useStore } from '../state/store';
+import { monoFont } from '../theme';
+import {
+  AGENT_LABEL,
+  CHOICE_LABEL,
+  LAUNCHER_CHOICES,
+  agentTerminals,
+  cliStatus,
+  installCommand,
+  launchPhase,
+  terminalsOf,
+  type CliStatus,
+  type LaunchFailure,
+  type LaunchPhase,
+  type LauncherChoice,
+} from './model';
+import { dismissLaunch, openAgentTerminal, refreshAgents, startAgent, useAgentsAvailable, useAgentTerminals, useLauncher, useLauncherChoice } from './state';
+
+export const LAUNCHER_MAX_WIDTH = 620;
+
+/** The accent and icon of each option (generic icons: no product logos). */
+const CHOICE_LOOK: Record<LauncherChoice, { icon: SvgIconComponent; accent: string }> = {
+  claude: { icon: AutoAwesomeOutlined, accent: '#d97757' },
+  codex: { icon: CodeOutlined, accent: '#10a37f' },
+  manual: { icon: MenuBookOutlined, accent: '#8a7cf0' },
+};
+
+/**
+ * The first-run question each CLI asks in a folder it has not seen (spec §11), with the exact option to
+ * pick. Claude Code 2.1.285 lists "No, exit" first and focused, so Enter alone would close it (2.1.76 listed
+ * "Yes" first): the note says to use the arrow keys. Codex numbers its options.
+ */
+const TRUST_NOTE: Record<AgentCli, ReactNode> = {
+  claude: (
+    <>
+      <b>The first time only:</b> Claude Code asks whether you trust this folder. It is your project, so in its terminal tab choose{' '}
+      <b>Yes, I trust this folder</b> with the arrow keys, then press Enter.
+    </>
+  ),
+  codex: (
+    <>
+      <b>The first time only:</b> Codex asks <i>Trust this folder?</i> It is your project, so in its terminal tab choose{' '}
+      <b>1. Trust and continue</b> — that also turns on vibegraph&rsquo;s settings for Codex.
+    </>
+  ),
+};
+
+function statusText(status: CliStatus, info: AgentCliInfo | undefined): string {
+  const v = info?.version ? ` · ${info.version}` : '';
+  switch (status) {
+    case 'checking':
+      return 'Checking…';
+    case 'unknown':
+      return 'Unknown — could not check';
+    case 'ready':
+      return `Ready${v}`;
+    case 'missing':
+      return 'Not installed';
+    case 'outdated':
+      return `Needs an update${v}`;
+  }
+}
+
+function StatusDot({ status }: { status: CliStatus }) {
+  if (status === 'checking') return <CircularProgress size={9} thickness={6} aria-hidden="true" sx={{ color: 'text.disabled' }} />;
+  const color = status === 'ready' ? 'success.main' : status === 'outdated' ? 'warning.main' : 'text.disabled';
+  return <Box aria-hidden="true" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: color, flexShrink: 0 }} />;
+}
+
+interface OptionRowProps {
+  choice: LauncherChoice;
+  selected: boolean;
+  status: CliStatus | null;
+  info?: AgentCliInfo;
+  onSelect(): void;
+  onKeyDown(e: KeyboardEvent<HTMLElement>): void;
+  buttonRef(el: HTMLButtonElement | null): void;
+}
+
+function OptionRow({ choice, selected, status, info, onSelect, onKeyDown, buttonRef }: OptionRowProps) {
+  const { icon: Icon, accent } = CHOICE_LOOK[choice];
+  const sub = status ? statusText(status, info) : 'Copy the commands into your own terminal';
+  return (
+    <ButtonBase
+      ref={buttonRef}
+      role="radio"
+      aria-checked={selected}
+      tabIndex={selected ? 0 : -1}
+      data-choice={choice}
+      data-status={status ?? undefined}
+      onClick={onSelect}
+      onKeyDown={onKeyDown}
+      sx={(t) => ({
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'flex-start',
+        gap: 1,
+        width: '100%',
+        px: 1,
+        py: 0.75,
+        borderRadius: 1.25,
+        textAlign: 'left',
+        border: `1px solid ${selected ? t.palette.primary.main : t.palette.vg.border}`,
+        bgcolor: selected ? alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.12 : 0.06) : 'transparent',
+        transition: 'border-color 120ms, background-color 120ms',
+        '&:hover': { bgcolor: selected ? alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.16 : 0.09) : t.palette.vg.hover },
+        '&.Mui-focusVisible': { outline: `2px solid ${t.palette.primary.main}`, outlineOffset: 1 },
+      })}
+    >
+      <Box
+        aria-hidden="true"
+        sx={(t) => ({
+          width: 28,
+          height: 28,
+          borderRadius: 1,
+          display: 'grid',
+          placeItems: 'center',
+          flexShrink: 0,
+          color: accent,
+          bgcolor: alpha(accent, t.palette.mode === 'dark' ? 0.16 : 0.12),
+        })}
+      >
+        <Icon sx={{ fontSize: 17 }} />
+      </Box>
+      <Box sx={{ minWidth: 0, flex: 1 }}>
+        <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.3, color: 'text.primary' }} noWrap>
+          {CHOICE_LABEL[choice]}
+        </Typography>
+        <Box
+          sx={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 0.625,
+            fontSize: 11.5,
+            lineHeight: 1.35,
+            color: status === 'outdated' ? 'warning.main' : 'text.secondary',
+            minWidth: 0,
+          }}
+        >
+          {status && <StatusDot status={status} />}
+          <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {sub}
+          </Box>
+        </Box>
+      </Box>
+      <Box
+        aria-hidden="true"
+        sx={(t) => ({
+          width: 16,
+          height: 16,
+          borderRadius: '50%',
+          flexShrink: 0,
+          border: `2px solid ${selected ? t.palette.primary.main : t.palette.vg.widgetBorder}`,
+          display: 'grid',
+          placeItems: 'center',
+          '&::after': selected ? { content: '""', width: 6, height: 6, borderRadius: '50%', bgcolor: 'primary.main' } : undefined,
+        })}
+      />
+    </ButtonBase>
+  );
+}
+
+/** A monospace command with a copy button (install / update). */
+function CommandLine({ command }: { command: string }) {
+  return (
+    <Box
+      sx={(t) => ({
+        display: 'flex',
+        alignItems: 'center',
+        gap: 0.75,
+        minWidth: 0,
+        pl: 1,
+        pr: 0.25,
+        py: 0.25,
+        borderRadius: 1,
+        bgcolor: t.palette.vg.editor,
+        border: `1px solid ${t.palette.vg.border}`,
+      })}
+    >
+      <Box component="code" sx={{ flex: 1, minWidth: 0, fontFamily: monoFont, fontSize: 12, overflowWrap: 'anywhere', userSelect: 'all' }}>
+        {command}
+      </Box>
+      <CopyButton text={command} label="the command" size={14} />
+    </Box>
+  );
+}
+
+/** A tinted note box (info / warning / error / success). */
+function Note({ tone, icon, children, testId, role }: { tone: 'info' | 'warning' | 'error' | 'success'; icon?: ReactNode; children: ReactNode; testId?: string; role?: string }) {
+  return (
+    <Box
+      data-testid={testId}
+      role={role}
+      sx={(t) => ({
+        display: 'flex',
+        gap: 1,
+        alignItems: 'flex-start',
+        px: 1.25,
+        py: 1,
+        borderRadius: 1.25,
+        fontSize: 12.5,
+        lineHeight: 1.45,
+        color: 'text.primary',
+        border: `1px solid ${alpha(t.palette[tone].main, 0.35)}`,
+        bgcolor: alpha(t.palette[tone].main, t.palette.mode === 'dark' ? 0.08 : 0.06),
+        '& > svg': { fontSize: 17, mt: '1px', color: `${tone}.main`, flexShrink: 0 },
+      })}
+    >
+      {icon}
+      <Box sx={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 0.75 }}>{children}</Box>
+    </Box>
+  );
+}
+
+function InstallHelp({ agent, status, info }: { agent: AgentCli; status: 'missing' | 'outdated'; info?: AgentCliInfo }) {
+  const command = installCommand(agent, status);
+  const name = AGENT_LABEL[agent];
+  const hint = info?.hint?.trim();
+  const extra = hint && !hint.includes(command) ? hint : null;
+  const loading = useLauncher((s) => s.loading);
+  return (
+    <Note tone={status === 'outdated' ? 'warning' : 'info'} icon={status === 'outdated' ? <WarningAmberOutlined /> : <InfoOutlined />} testId="launcher-install">
+      <Box>
+        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+          {status === 'outdated' ? `Update ${name}` : `${name} is not installed yet`}
+        </Typography>
+        <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+          {status === 'outdated'
+            ? `This is the old 2025 Codex${info?.version ? ` (${info.version})` : ''}: it cannot follow AGENTS.md. Update it in a terminal:`
+            : `Install it in a terminal (it uses Node.js, which vibegraph already needs):`}
+        </Typography>
+      </Box>
+      <CommandLine command={command} />
+      {extra && (
+        <Typography variant="caption" component="p" sx={{ color: 'text.secondary', m: 0 }}>
+          {extra}
+        </Typography>
+      )}
+      {status === 'missing' && (
+        <Typography variant="caption" component="p" sx={{ color: 'text.secondary', m: 0 }}>
+          Then press <b>Check again</b>. Still not found? Quit vibegraph and start it again from a new terminal window, so it can find
+          what you installed.
+        </Typography>
+      )}
+      <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+        <Button size="small" variant="outlined" startIcon={<TerminalOutlined />} onClick={() => emitUiEvent('openTerminal', {})}>
+          Open a terminal
+        </Button>
+        <Button
+          size="small"
+          startIcon={loading ? <CircularProgress size={12} thickness={5} color="inherit" /> : <RefreshOutlined />}
+          disabled={loading}
+          onClick={() => void refreshAgents({ force: true })}
+        >
+          Check again
+        </Button>
+      </Box>
+    </Note>
+  );
+}
+
+type StepState = 'done' | 'active' | 'todo' | 'error';
+
+function StepMark({ state }: { state: StepState }) {
+  if (state === 'done') return <CheckCircleRounded sx={{ fontSize: 16, color: 'success.main' }} />;
+  if (state === 'error') return <ErrorOutlineOutlined sx={{ fontSize: 16, color: 'error.main' }} />;
+  if (state === 'active') return <CircularProgress size={13} thickness={5} sx={{ m: '1.5px' }} />;
+  return <RadioButtonUnchecked sx={{ fontSize: 16, color: 'text.disabled' }} />;
+}
+
+function stepStates(phase: LaunchPhase['phase']): [StepState, StepState, StepState] {
+  switch (phase) {
+    case 'opening':
+      return ['active', 'todo', 'todo'];
+    case 'failed':
+      return ['error', 'todo', 'todo'];
+    case 'starting':
+    case 'started':
+      return ['done', 'active', 'todo'];
+    case 'exited':
+      return ['done', 'error', 'todo'];
+    default:
+      return ['done', 'done', 'done'];
+  }
+}
+
+function headline(p: LaunchPhase, name: string): string {
+  switch (p.phase) {
+    case 'opening':
+      return 'Opening a terminal…';
+    case 'failed':
+      return `${name} did not start`;
+    case 'starting':
+      return `${name} is starting in its terminal tab…`;
+    case 'started':
+      return `${name} is running in its terminal tab`;
+    case 'exited': {
+      const code = p.terminal.exitCode;
+      return `${name} stopped before it connected${typeof code === 'number' ? ` (exit code ${code})` : ''}`;
+    }
+    case 'connected':
+      return `${name} is connected`;
+    default:
+      return '';
+  }
+}
+
+/** Why a launch failed, in plain words; a CLI found missing / outdated on the re-check gets its install help. */
+function FailureHelp({ agent, failure }: { agent: AgentCli; failure: LaunchFailure }) {
+  const info = useLauncher((s) => s.agents?.find((a) => a.id === agent));
+  const loading = useLauncher((s) => s.loading);
+  const status = cliStatus(info, false);
+  if (failure === 'error' && (status === 'missing' || status === 'outdated')) return <InstallHelp agent={agent} status={status} info={info} />;
+  const text =
+    failure === 'busy'
+      ? 'Another terminal is still opening. Try again in a moment.'
+      : failure === 'gone'
+        ? 'Its terminal tab was closed right away.'
+        : failure === 'timeout'
+          ? 'The terminal did not open in time.'
+          : loading
+            ? 'Checking why…'
+            : 'The message that just appeared says why. You can try again, or start it in your own terminal.';
+  return (
+    <Typography variant="caption" component="p" sx={{ color: 'text.secondary', m: 0 }}>
+      {text}
+    </Typography>
+  );
+}
+
+function LaunchProgress({ onManual }: { onManual(): void }) {
+  const pending = useLauncher((s) => s.pending);
+  const terminals = useStore((s) => s.server?.terminals);
+  const agent = useStore((s) => s.server?.agent);
+  const now = useNow(!!pending, 1000);
+  if (!pending) return null;
+  const p = launchPhase(pending, terminals, agent, now);
+  const name = AGENT_LABEL[pending.agent];
+  const [s1, s2, s3] = stepStates(p.phase);
+  const terminal: TerminalInfo | undefined = 'terminal' in p ? p.terminal : undefined;
+  const steps: [StepState, string][] = [
+    [s1, 'Open a terminal tab'],
+    [s2, `Start ${name}`],
+    [s3, 'Connect to vibegraph'],
+  ];
+  const busy = p.phase === 'opening' || p.phase === 'starting' || p.phase === 'started';
+  return (
+    <Box
+      data-testid="launcher-progress"
+      data-phase={p.phase}
+      role="status"
+      aria-live="polite"
+      sx={(t) => ({
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 1,
+        p: 1.25,
+        borderRadius: 1.25,
+        border: `1px solid ${p.phase === 'connected' ? alpha(t.palette.success.main, 0.45) : p.phase === 'exited' || p.phase === 'failed' ? alpha(t.palette.error.main, 0.45) : t.palette.vg.border}`,
+        bgcolor: p.phase === 'connected' ? alpha(t.palette.success.main, t.palette.mode === 'dark' ? 0.07 : 0.05) : 'transparent',
+      })}
+    >
+      <Typography variant="body2" sx={{ fontWeight: 600, color: p.phase === 'connected' ? 'success.main' : p.phase === 'exited' || p.phase === 'failed' ? 'error.main' : 'text.primary' }}>
+        {headline(p, name)}
+      </Typography>
+      {busy && <LinearProgress aria-label={`Starting ${name}`} sx={{ height: 3, borderRadius: 2 }} />}
+      <Box component="ol" aria-label="Progress" sx={{ m: 0, p: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+        {steps.map(([state, label]) => (
+          <Box component="li" key={label} data-state={state} sx={{ display: 'flex', alignItems: 'center', gap: 0.75, fontSize: 12.5, color: state === 'todo' ? 'text.secondary' : 'text.primary' }}>
+            <StepMark state={state} />
+            {label}
+          </Box>
+        ))}
+      </Box>
+      {(p.phase === 'opening' || p.phase === 'starting' || p.phase === 'started') && (
+        <Typography variant="caption" component="p" sx={{ color: 'text.secondary', m: 0, lineHeight: 1.45 }}>
+          {TRUST_NOTE[pending.agent]}
+        </Typography>
+      )}
+      {p.phase === 'starting' && p.slow && (
+        <Note tone="warning" icon={<WarningAmberOutlined />}>
+          Still waiting for {name} to connect. It may be asking you something, or it may have stopped — look at its terminal tab.
+        </Note>
+      )}
+      {p.phase === 'connected' && (
+        <Typography variant="caption" component="p" sx={{ color: 'text.secondary', m: 0 }}>
+          It now waits for work: press <b>Compile</b> (F5) or send it a message.
+        </Typography>
+      )}
+      {p.phase === 'exited' && (
+        <Typography variant="caption" component="p" sx={{ color: 'text.secondary', m: 0 }}>
+          Its terminal tab shows what happened.
+        </Typography>
+      )}
+      {p.phase === 'failed' && <FailureHelp agent={pending.agent} failure={p.failure} />}
+      <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+        {terminal && (
+          <Button size="small" variant={p.phase === 'connected' ? 'text' : 'outlined'} startIcon={<TerminalOutlined />} onClick={() => openAgentTerminal(terminal.id)}>
+            Open its terminal
+          </Button>
+        )}
+        {(p.phase === 'exited' || p.phase === 'failed' || (p.phase === 'starting' && p.slow)) && (
+          <Button size="small" variant={p.phase === 'starting' ? 'text' : 'contained'} startIcon={<RefreshOutlined />} onClick={() => void startAgent(pending.agent)}>
+            Try again
+          </Button>
+        )}
+        {p.phase === 'failed' && (
+          <Button size="small" onClick={onManual}>
+            Use manual instructions
+          </Button>
+        )}
+        <Box sx={{ flex: 1 }} />
+        <Button size="small" onClick={dismissLaunch} sx={{ color: 'text.secondary' }}>
+          Hide
+        </Button>
+      </Box>
+    </Box>
+  );
+}
+
+export interface AgentLauncherProps {
+  /** Short header (no explanation line): the Agent panel, whose presence card already explains. */
+  dense?: boolean;
+  sx?: SxProps<Theme>;
+}
+
+/** The launcher card (at most {@link LAUNCHER_MAX_WIDTH} wide: a long Start button reads badly). */
+export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
+  const titleId = useId();
+  const project = useStore((s) => s.server?.project);
+  const presence = useStore((s) => s.server?.agent);
+  const terminals = terminalsOf(project);
+  const { agents, loading, error } = useAgentsAvailable(terminals.available);
+  const { choice, setChoice } = useLauncherChoice();
+  const pending = useLauncher((s) => s.pending);
+  const running = useAgentTerminals().filter((t) => t.running);
+  const refs = useRef<Partial<Record<LauncherChoice, HTMLButtonElement | null>>>({});
+  const connected = !!presence?.connected;
+  const agentName = presence?.name?.trim() || 'An agent';
+
+  const infoOf = (id: AgentCli) => agents?.find((a) => a.id === id);
+  const statusOf = (id: AgentCli) => cliStatus(infoOf(id), loading || (!agents && !error));
+
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    const i = LAUNCHER_CHOICES.indexOf(choice);
+    const n = LAUNCHER_CHOICES.length;
+    const next =
+      e.key === 'ArrowDown' || e.key === 'ArrowRight'
+        ? LAUNCHER_CHOICES[(i + 1) % n]
+        : e.key === 'ArrowUp' || e.key === 'ArrowLeft'
+          ? LAUNCHER_CHOICES[(i - 1 + n) % n]
+          : e.key === 'Home'
+            ? LAUNCHER_CHOICES[0]
+            : e.key === 'End'
+              ? LAUNCHER_CHOICES[n - 1]
+              : null;
+    if (!next) return;
+    e.preventDefault();
+    setChoice(next);
+    refs.current[next]?.focus();
+  };
+
+  const selectedCli = choice === 'manual' ? null : choice;
+  const selectedStatus = selectedCli ? statusOf(selectedCli) : null;
+  const runningHere = selectedCli ? agentTerminals(running, selectedCli)[0] : undefined;
+
+  return (
+    <Box
+      role="region"
+      aria-labelledby={titleId}
+      data-testid="agent-launcher"
+      data-choice={choice}
+      sx={[
+        (t) => ({
+          p: dense ? 1.25 : 1.75,
+          borderRadius: 1.5,
+          border: `1px solid ${t.palette.vg.border}`,
+          bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.02) : alpha(t.palette.common.black, 0.015),
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 1.25,
+          minWidth: 0,
+          maxWidth: LAUNCHER_MAX_WIDTH,
+        }),
+        ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
+      ]}
+    >
+      <Box sx={{ display: 'flex', alignItems: dense ? 'center' : 'flex-start', gap: 1 }}>
+        <Box
+          aria-hidden="true"
+          sx={(t) => ({
+            width: 26,
+            height: 26,
+            borderRadius: 1,
+            display: 'grid',
+            placeItems: 'center',
+            flexShrink: 0,
+            color: '#fff',
+            background: `linear-gradient(135deg, ${t.palette.info.main}, ${t.palette.secondary.main})`,
+          })}
+        >
+          <RocketLaunchOutlined sx={{ fontSize: 16 }} />
+        </Box>
+        <Box sx={{ minWidth: 0, flex: 1 }}>
+          <Typography id={titleId} variant="subtitle1" component="h3" sx={{ lineHeight: 1.3 }}>
+            Start the compiler agent
+          </Typography>
+          {(!dense || !terminals.available) && (
+            <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+              {terminals.available
+                ? 'An AI coding agent turns your graph into a real app. Pick one — vibegraph starts it for you in a terminal tab.'
+                : 'An AI coding agent turns your graph into a real app. Start it in your own terminal:'}
+            </Typography>
+          )}
+        </Box>
+      </Box>
+
+      {!terminals.available && (
+        <Note tone="info" icon={<InfoOutlined />} testId="launcher-unavailable">
+          <span>
+            vibegraph cannot open a terminal here: {terminals.reason}
+          </span>
+        </Note>
+      )}
+
+      {connected && !pending && (
+        <Note tone="warning" icon={<WarningAmberOutlined />} testId="launcher-connected-warning">
+          <span>
+            <b>{agentName} is already connected.</b> A second agent would compete with it for the same work.
+          </span>
+        </Note>
+      )}
+
+      {pending ? (
+        <LaunchProgress
+          onManual={() => {
+            dismissLaunch();
+            setChoice('manual');
+          }}
+        />
+      ) : terminals.available ? (
+        <>
+          <Box role="radiogroup" aria-label="Agent" sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+            {LAUNCHER_CHOICES.map((c) => (
+              <OptionRow
+                key={c}
+                choice={c}
+                selected={c === choice}
+                status={c === 'manual' ? null : statusOf(c)}
+                info={c === 'manual' ? undefined : infoOf(c)}
+                onSelect={() => setChoice(c)}
+                onKeyDown={onKeyDown}
+                buttonRef={(el) => {
+                  refs.current[c] = el;
+                }}
+              />
+            ))}
+          </Box>
+
+          {error && (
+            <Note tone="error" icon={<ErrorOutlineOutlined />} testId="launcher-check-error">
+              <span>Could not check which agents are installed: {error}</span>
+              <Box>
+                <Button size="small" startIcon={<RefreshOutlined />} disabled={loading} onClick={() => void refreshAgents({ force: true })}>
+                  Try again
+                </Button>
+              </Box>
+            </Note>
+          )}
+
+          {selectedCli && (selectedStatus === 'missing' || selectedStatus === 'outdated') && (
+            <InstallHelp agent={selectedCli} status={selectedStatus} info={infoOf(selectedCli)} />
+          )}
+
+          {selectedCli && runningHere && !connected && (
+            <Note tone="info" icon={<TerminalOutlined />} testId="launcher-running">
+              <span>
+                <b>{AGENT_LABEL[selectedCli]} is already running in a terminal tab.</b> It connects once it has read AGENTS.md — it may be
+                waiting for an answer there.
+              </span>
+              <Box>
+                <Button size="small" variant="outlined" startIcon={<TerminalOutlined />} onClick={() => openAgentTerminal(runningHere.id)}>
+                  Open its terminal
+                </Button>
+              </Box>
+            </Note>
+          )}
+
+          {selectedCli && selectedStatus !== 'missing' && selectedStatus !== 'outdated' && (
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+              <Button
+                variant="contained"
+                size="large"
+                fullWidth
+                disabled={selectedStatus === 'checking'}
+                startIcon={selectedStatus === 'checking' ? <CircularProgress size={14} thickness={5} color="inherit" /> : <PlayArrowRounded />}
+                onClick={() => void startAgent(selectedCli)}
+                sx={{ py: 0.75, fontWeight: 600 }}
+              >
+                {connected || runningHere ? `Start another ${AGENT_LABEL[selectedCli]}` : `Start ${AGENT_LABEL[selectedCli]}`}
+              </Button>
+              <Typography data-testid="launcher-trust" variant="caption" component="p" sx={{ color: 'text.secondary', m: 0, lineHeight: 1.45 }}>
+                {TRUST_NOTE[selectedCli]}
+              </Typography>
+            </Box>
+          )}
+
+          {choice === 'manual' && <AgentConnectCard embedded />}
+        </>
+      ) : (
+        <AgentConnectCard embedded />
+      )}
+    </Box>
+  );
+}
+
+/**
+ * "Open its terminal": the newest RUNNING agent terminal; nothing without one (an ended one is not the
+ * connected agent's — that one may run in a terminal of its own; the launch progress links ended ones).
+ */
+export function AgentTerminalButton({ sx }: { sx?: SxProps<Theme> }) {
+  const list = useAgentTerminals();
+  const t = list.find((x) => x.running);
+  if (!t) return null;
+  return (
+    <Button size="small" startIcon={<TerminalOutlined />} onClick={() => openAgentTerminal(t.id)} sx={sx} data-testid="agent-terminal-button">
+      Open its terminal
+    </Button>
+  );
+}

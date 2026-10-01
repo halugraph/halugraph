@@ -49,6 +49,13 @@ The overlay is **non-blocking**: a dimming SVG mask with rounded cutouts around 
 * **Focus**: starting moves focus into the card; navigating with the card's buttons keeps it there
   even when entering a step opens an editor that focuses its canvas. A silent resume never steals focus.
 * `prefers-reduced-motion` turns off the transitions and pulses.
+* *(M5)* **Step 10 (connect the agent)** points at the Agent panel, whose agent launcher
+  (`src/ui/launcher/`) starts Claude Code or Codex in a terminal tab; **Do it for me** starts the
+  remembered agent (`quickStartAgent({ explain: true })`: else the first one found; already running in a
+  tab → shows it; missing / outdated / Manual → the Agent panel shows how, and a notification says why —
+  never a click that seems to do nothing). The text explains the one-time trust question (it is their
+  project, so yes; the exact words are in the launcher). When the server cannot open terminals (`ProjectInfo.terminal.available` false) the
+  step shows the manual commands with Copy command / Copy prompt (and the Windows shell links) as before.
 
 ## Contracts it relies on
 

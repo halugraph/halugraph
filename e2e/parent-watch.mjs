@@ -17,6 +17,7 @@
  * Plain JavaScript without imports of the repo: it runs before tsx in the server process.
  */
 import { rmSync } from 'node:fs';
+import { isMainThread } from 'node:worker_threads';
 
 const orphanRm = process.env.VIBEGRAPH_E2E_ORPHAN_RM;
 delete process.env.VIBEGRAPH_E2E_ORPHAN_RM; // not for git or anything else the server spawns
@@ -59,10 +60,15 @@ process.on('exit', () => {
   }
 });
 
-const stdin = process.stdin;
-stdin.on('end', onParentGone);
-stdin.on('close', onParentGone);
-stdin.on('error', onParentGone);
-stdin.resume();
-// never keeps the server alive by itself (a stopped server must still exit right away)
-if (typeof stdin.unref === 'function') stdin.unref();
+// Only the main thread watches: worker threads inherit this preload through execArgv (on Windows
+// @lydell/node-pty reads ConPTY output in a Worker), and a Worker's process.stdin ends at once — that is
+// not the runner's death, and exiting there would silence every terminal.
+if (isMainThread) {
+  const stdin = process.stdin;
+  stdin.on('end', onParentGone);
+  stdin.on('close', onParentGone);
+  stdin.on('error', onParentGone);
+  stdin.resume();
+  // never keeps the server alive by itself (a stopped server must still exit right away)
+  if (typeof stdin.unref === 'function') stdin.unref();
+}

@@ -5,7 +5,7 @@
 vibegraph is a visual, node-based environment — in the spirit of VVVV and plugdata — for building
 *vibe-coded* web applications. You place nodes (Slider, Oscillator, Shader, Image, File, Math, DAC, …),
 wire them together and describe in plain words what each node should do. An AI coding agent
-(Claude Code) running next to vibegraph reads your graph and generates a real single-page application
+(Claude Code or Codex) running next to vibegraph — in a terminal tab of the app — reads your graph and generates a real single-page application
 (Vite), which you try instantly in the built-in preview.
 
 It is made for artists: the graph is the program, the node **action** text is the source code, and the
@@ -20,10 +20,10 @@ agent replaces the compiler.
 ```
 
 > **Status:** early development. Milestones M1 (headless core), M2 (the web UI), M3 (node attachments:
-> sketches, screenshots, sounds, files) and M4 (Windows support) are done: you can patch, sketch, attach,
-> save, compile and preview entirely in the browser, on Linux or Windows. Next: an integrated terminal with
-> an agent launcher — Claude Code or Codex — (M5) and an MCP transport (M6) — see [`PROCESS.md`](PROCESS.md)
-> and [`CHANGELOG.md`](CHANGELOG.md).
+> sketches, screenshots, sounds, files), M4 (Windows support) and M5 (an integrated terminal with an agent
+> launcher for Claude Code or Codex) are done: you can patch, sketch, attach, save, start the agent,
+> compile and preview entirely in the browser, on Linux or Windows. Next: an MCP transport (M6) — see
+> [`PROCESS.md`](PROCESS.md) and [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What you can do
 
@@ -42,7 +42,15 @@ agent replaces the compiler.
 * **Organize** graphs and node types in the Explorer; wrap a selection into a subgraph (Ctrl+G); edit or
   create node types in the node type editor.
 * **Save** (Ctrl+S) — every save is a git commit, listed in History.
-* **Compile** (F5) — Claude Code, running in the project folder, turns the graph into a Vite + TypeScript
+* **Start the agent** from the app: the *Start the compiler agent* card (Agent panel, Welcome, Preview;
+  **Start agent** in the status bar) picks **Claude Code** or **Codex**, shows whether it is installed (and how to install or update it), and runs
+  it in a terminal tab with *Read AGENTS.md and strictly follow it.* — answer its one-time "trust this
+  folder" question there. Or follow the manual instructions in a terminal of your own.
+* **Terminal tabs** (`` Ctrl+` ``, `` Ctrl+Shift+` `` for another): real shells in the project folder
+  (your login shell; Git Bash or PowerShell on Windows) that survive a page reload, follow the theme and
+  have find, links and copy / paste. Inside a terminal every key goes to the shell. They are on only when
+  vibegraph listens on this machine (`--no-terminal` turns them off).
+* **Compile** (F5) — the agent, running in the project folder, turns the graph into a Vite + TypeScript
   app; follow it in the status bar, Compiles and Agent panels, answer its questions in the UI, and see
   its findings in Problems. Each compile starts from a copy of the previous app (libraries included), so
   the agent only rewrites what changed; old compiles can be deleted from the Compiles panel.
@@ -56,8 +64,15 @@ agent replaces the compiler.
 ```bash
 npm install && npm run build
 node bin/vibegraph.js ~/art/my-first-app        # initializes the folder and opens the UI
-# in another terminal:
-cd ~/art/my-first-app && claude
+```
+
+In the UI, pick **Claude Code** or **Codex** on the Welcome page (or in the Agent panel) and press **Start Claude
+Code** / **Start Codex** (or use **Start agent** in the status bar): a terminal tab opens and runs the agent with *Read AGENTS.md and strictly follow it.* The first time, it asks
+whether you trust the folder — select **Yes, I trust this folder** with the arrow keys before `Enter` (Codex: *1.
+Trust and continue*). Prefer your own terminal? The same works by hand:
+
+```bash
+cd ~/art/my-first-app && claude          # or: codex
 > Read AGENTS.md and strictly follow it.
 ```
 
@@ -86,10 +101,11 @@ npm.cmd install; npm.cmd run build
 .\bin\vibegraph.cmd "$env:USERPROFILE\art\my-first-app"
 ```
 
-(`node bin/vibegraph.js <folder>` works in every shell, Git Bash included.) vibegraph then prints the
-command that starts the agent in *your* shell, for example `Start your agent (PowerShell):  Set-Location
--LiteralPath 'C:\Users\you\art\my-first-app'; claude`, and the Agent panel offers the same for
-PowerShell, Command Prompt and Git Bash. Start `claude` there and say *Read AGENTS.md and strictly follow
+(`node bin/vibegraph.js <folder>` works in every shell, Git Bash included.) **Start agent** in the UI runs
+Claude Code or Codex in a terminal tab (Git Bash when installed, else PowerShell). For your own window,
+vibegraph prints the command that starts the agent in *your* shell, for example `Start your agent (PowerShell):  Set-Location
+-LiteralPath 'C:\Users\you\art\my-first-app'; claude`, and the launcher's *Manual instructions* offer the
+same for PowerShell, Command Prompt and Git Bash. Start `claude` there and say *Read AGENTS.md and strictly follow
 it.* Claude Code uses Git Bash (its Bash tool) for vibegraph's procedures; the project's `AGENTS.md` tells
 it so. Ctrl+C (or closing the window) stops vibegraph cleanly. Details: [getting started](docs/user/getting-started.md),
 [troubleshooting](docs/user/troubleshooting.md), and [spec §10](docs/spec.md#10-platform-support) for the
@@ -106,7 +122,7 @@ vibegraph <folder>             # init if needed + start (one server per project;
 vibegraph init <folder>        # init only
 vibegraph list                 # running servers on this machine
 vibegraph stop <folder>        # stop the server of that project
-vibegraph --help               # all options (--port, --preview-port, --host, --no-open, --poll, --max-attachment-mb, …)
+vibegraph --help               # all options (--port, --preview-port, --host, --no-open, --poll, --max-attachment-mb, --no-terminal, …)
 ```
 
 ## What `vibegraph <folder>` creates
@@ -120,9 +136,10 @@ agents/        the agent's notes, memory, compiles and builds
 process/       compile.md & friends — the procedures the agent follows
 tools/         cmd/vibegraph-client (python ≥ 3.8; + a .cmd for cmd.exe / PowerShell) + doc/vibegraph-client.md
 util/          runtime files (unix socket, instance info)
-AGENTS.md      the agent's operating manual   (CLAUDE.md points Claude Code at it)
+AGENTS.md      the agent's operating manual   (CLAUDE.md points Claude Code at it; Codex reads it natively)
 README.md      what the project is, for people opening the folder
 .claude/       pre-approved permissions for the agent
+.codex/        Codex settings: sandbox + a rule that lets the agent client reach vibegraph
 .gitignore     keeps node_modules, builds and runtime files out of git
 .gitattributes keeps text files LF (also on Windows) and attachments binary
 ```
@@ -137,7 +154,8 @@ never creates a nested one: saves are committed to that repository, limited to t
   [getting started](docs/user/getting-started.md) · [concepts](docs/user/concepts.md) ·
   [the editor](docs/user/editor.md) · [attachments & sketches](docs/user/attachments.md) ·
   [keyboard & mouse](docs/user/keyboard-and-mouse.md) ·
-  [the agent](docs/user/agent.md) · [compiling & preview](docs/user/compiling-and-preview.md) ·
+  [the agent](docs/user/agent.md) · [terminal & agent launcher](docs/user/terminal-and-agents.md) ·
+  [compiling & preview](docs/user/compiling-and-preview.md) ·
   [node library](docs/user/node-library.md) · [subgraphs](docs/user/subgraphs.md) ·
   [file formats](docs/user/file-formats.md) · [git & history](docs/user/git-and-history.md) ·
   [troubleshooting](docs/user/troubleshooting.md) · [FAQ](docs/user/faq.md)
@@ -157,7 +175,7 @@ npm run test:py     # python client tests (client/tests; finds a working python,
 npm run test:e2e    # Playwright end-to-end (builds the UI itself)
 npm run typecheck   # tsc for the repo and for templates/
 npm run test:all    # all of the above + build
-npm run dev         # server from source + Vite dev server (project: .dev-project/)
+npm run dev         # server from source + Vite dev server (project: .dev-project/; terminals work there too)
 ```
 
 Running Playwright next to someone else's run in the same checkout? Give each run its own output folder:

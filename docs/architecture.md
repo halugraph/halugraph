@@ -3,9 +3,10 @@
 How the pieces of vibegraph fit together. The binding contracts are in [`spec.md`](spec.md); each area has
 its own `README.md` (what it does), `AGENTS.md` (rules for changing it) and `PROCESS.md` (how work on it is
 done) — linked from the repository map in [`../AGENTS.md`](../AGENTS.md). This page describes the state
-after milestone M4 (M2: web UI, TypeScript app template, separate preview origin, seeded compile folders;
+after milestone M5 (M2: web UI, TypeScript app template, separate preview origin, seeded compile folders;
 M3: node attachments — content-addressed `assets/`, uploads, the sketch pad, snapshots of attached files;
-M4: Windows support — see [Platform layer](#platform-layer-m4)).
+M4: Windows support — see [Platform layer](#platform-layer-m4); M5: terminal tabs and the agent launcher —
+see [Terminal layer](#terminal-layer-m5)).
 
 ```
         ┌─────────────────────────────────── browser ──────────────────────────────────────────────┐
@@ -14,6 +15,8 @@ M4: Windows support — see [Platform layer](#platform-layer-m4)).
         │  dockview workbench, graph       │   │ state/files/saved/ │   http://127.0.0.1:4748/     │
         │  editor, panels, commands,       │   │ notification/      │   (its OWN origin: no        │
         │  dialogs, toasts, tutorial       │   │ compile            │   API, UI or WebSocket)      │
+        │  terminal tabs (xterm.js, lazy) ─┼───┼─ /ws/terminal/<id>?token= (PTY bytes + control)   │
+        │  agent launcher                  │   │  /api/terminals*, /api/agents/* + token header    │
         └──────────────────────────────────┼───┼────────────────────┼───────┬──────────────────────┘
                                            ▼   │                    │       ▼
 ┌───────────────────────── vibegraph server (src/server, one process per project) ──────────────────────┐
@@ -26,16 +29,19 @@ M4: Windows support — see [Platform layer](#platform-layer-m4)).
 │   ├─ AgentBridge: event queue + FIFO long-poll waiters, presence, statuses, dialogs,                  │
 │   │               agent diagnostics, notifications, log  ──▶ ServerState                              │
 │   ├─ CompileManager: snapshot → <id>/input (+ attached files), seed copy of the app/, build/latest    │
-│   ├─ instructions: the imperative text of every agent event                                           │
+│   ├─ instructions: the imperative text of every agent event (agent-aware waiting, M5)                 │
 │   ├─ WebSocket hub: state on connect, coalesced state broadcasts (≤ 1 / 50 ms), relays                │
-│   └─ / (dist/ui, SPA) · /preview/* → 302 to the preview origin                                        │
+│   ├─ terminal/ (M5, TCP only + token): TerminalManager → PTY sessions (login shell / Git Bash) in the │
+│   │            root, replay, kill trees; agent launcher (detect claude / codex, type the prompt)      │
+│   └─ / (dist/ui, SPA; the page carries the terminal token) · /preview/* → 302 to the preview origin   │
 │ preview listener :4748 (TCP, preview.ts): /preview/<id>/ and /preview/latest/ (agents/compiles/build) │
 │ instance.json + $VIBEGRAPH_HOME registry · start lock in the temp dir · graceful close                │
 └───────────────────────────────────────────────▲───────────────────────────────────────────────────────┘
                                                 │ HTTP over the unix socket, or TCP to this machine (always on Windows)
                              tools/cmd/vibegraph-client (python ≥ 3.8, stdlib only; sh launcher / .cmd)
                                                 ▲
-                              Claude Code agent (follows AGENTS.md, process/compile.md)
+                Claude Code or Codex agent (follows AGENTS.md, process/compile.md) — in a terminal tab
+                of the UI (a PTY of the server) or in the user's own terminal
                                                 │ writes
                   agents/compiles/<id>/app (TypeScript) → tsc → vite build → agents/compiles/build/<id>
 ```
@@ -83,17 +89,18 @@ Two layers. Details: [`src/server/README.md`](../src/server/README.md).
 | core | `seedCopy.ts` | `copySeed`: the previous compile's `app/` → the new compile's `app/` (copy-on-write clone, symlinks as symlinks — *(M4)* without the Windows symlink privilege: file links copied, folder links as junctions, dangling ones skipped, reported in `unlinked` —, exclusions, a bounded worker pool, abortable) |
 | server | `bridge.ts` | `AgentBridge`: event queue + waiters, presence (counts only after hello / wait), statuses, notifications, log, agent diagnostics, dialogs |
 | server | `instructions.ts` | the `instructions` text of every event and of `hello` (compile: type-check, then build; a seeded app is updated in place; references vs embeds when the graph has attachments) |
-| server | `security.ts` | Host / Origin / Fetch Metadata / content-type guard (the raw `PUT /api/assets` upload is the one non-JSON mutation: no CORS-safelisted type), CORP header, 10 MB JSON parser (skipped for the upload), WebSocket upgrade check |
+| server | `security.ts` | Host / Origin / Fetch Metadata / content-type guard (the raw `PUT /api/assets` upload is the one non-JSON mutation: no CORS-safelisted type), CORP header, 10 MB JSON parser (skipped for the upload), WebSocket upgrade check; *(M5)* `isTcpRequest` (fails closed), `isLoopbackHost` |
 | server | `assetRoutes.ts` | *(M3)* `/api/assets`: `PUT` (streamed upload, 413 / 415 / 507, the refused body drained), `GET` (listing), `GET|HEAD /<file>` (inert serving: nosniff, CSP sandbox for anything but media / fonts, ETag, immutable caching, Range), `POST /cleanup` |
 | server | `state.ts` | `HeadTracker` (cached HEAD sha), `buildServerState` |
-| server | `http.ts` | `createApp`: every `/api/*` route, `/preview/*` → 302 to the preview origin, the UI with SPA fallback (deep paths → 302 `/`) and `frame-ancestors 'self'` |
+| server | `http.ts` | `createApp`: every `/api/*` route (*(M5)* incl. the terminal routes), `/preview/*` → 302 to the preview origin, the UI with SPA fallback (deep paths → 302 `/`) and `frame-ancestors 'self'`; *(M5)* the terminal token injected into every UI page served over TCP (`no-store`) |
 | server | `preview.ts` | `createPreviewApp`: the preview listener — builds, `latest`, the build index, 404 / 405 pages |
 | server | `staticGuard.ts` | *(M4)* `isCanonicalRequest`: a static file (preview builds, the UI) is served only under its real name — no 8.3 short names, streams, trailing dots, device names or junctions on Windows |
 | server | `platform.ts` | *(M4)* platform differences of transport and process: `rootKey`, `pipePath` / `isPipePath`, `stopSignals`, `userShell` / `userShellQuote` / `agentStartLine` (built on `src/shared/shellCommands.ts`), `reservedPort` / `deniedPortProblem` (Windows excluded port ranges) |
-| server | `html.ts` | small self-contained HTML pages (UI not built, preview index and 404s), dark and light |
-| server | `ws.ts` | `attachWebSocket`: `/ws` hub |
-| server | `server.ts` | `startServer`: composition root — lock, init, instance detection, stale upload sweep, API + socket + preview listeners (*(M4)* `claimTcp`: an answering port is busy on Windows; excluded ranges skipped; the agent socket or named pipe), wiring (`ProjectInfo.maxAttachmentBytes`, `platform`), watcher, `close()` |
-| server | `cli.ts`, `open.ts` | the `vibegraph` command line (signal handlers before the first line; *(M4)* `stopSignals`, the per-shell start line), opening the browser (*(M4)* `$BROWSER` `;` lists on Windows, `%` escaped for cmd.exe) |
+| server | `html.ts` | small self-contained HTML pages (UI not built, preview index and 404s), dark and light; *(M5)* `injectMeta` |
+| server | `ws.ts` | `attachWebSocket`: `/ws` hub (leaves `/ws/terminal/*` upgrades to `terminal/routes.ts`) |
+| server | `server.ts` | `startServer`: composition root — lock, init, instance detection, stale upload sweep, API + socket + preview listeners (*(M4)* `claimTcp`: an answering port is busy on Windows; excluded ranges skipped; the agent socket or named pipe), wiring (`ProjectInfo.maxAttachmentBytes`, `platform`, *(M5)* `terminal`; `prepareTerminals`, the `TerminalManager` with the reaper, the token, the terminal WebSocket on the TCP server only, session changes → state broadcasts), watcher, `close()` |
+| server | `cli.ts`, `open.ts` | the `vibegraph` command line (signal handlers before the first line; *(M4)* `stopSignals`, the per-shell start line; *(M5)* `--no-terminal`, `--allow-remote-terminal`, `VIBEGRAPH_NO_TERMINAL`, `terminalLines` on stderr), opening the browser (*(M4)* `$BROWSER` `;` lists on Windows, `%` escaped for cmd.exe) |
+| terminal | `terminal/` | *(M5)* integrated terminals and the agent launcher (spec §11; [README](../src/server/terminal/README.md)): `backend.ts` (PTY backend loader: `@lydell/node-pty` → `node-pty` → `pyhelper.ts` → unavailable; input back-pressure hooks), `shells.ts` (which shell, its environment), `stream.ts` (UTF-8 framing, OSC titles, replay ring buffer), `sessions.ts` (`TerminalManager`: sessions, replay, flow control, typed `initialCommand`, caps, kill), `killTree.ts` (process trees per OS, the Windows orphan sweep), `reaper.ts` (POSIX: ends the trees when the server is killed hard), `token.ts`, `config.ts` (on / off at startup), `routes.ts` (REST + `/ws/terminal/<id>`, the guard, `TerminalRoutePlugin`), `agents.ts` (CLI detection, the per-shell launch line, `agentLauncher()`) |
 | tests | `testSpawn.ts` | test-only `spawnNodeWatched`: a spawned server stops when the test runner dies (parent-watch); *(M4)* Windows: detached by default, `signalChild` sends a real Ctrl+C / Ctrl+Break, `forceKill` = `taskkill /T /F`, `removeTree` (≤ 10 s), `pythonCommand` |
 | tests | `testSocket.ts`, `testWindows.ts` | *(M4)* test-only: a socket address per platform (a unique named pipe on Windows); 8.3 short names of real files (`shortNameOf`) for the static-guard tests |
 
@@ -101,7 +108,10 @@ Around it: `bin/vibegraph.js` (launcher: bundled `dist/server/cli.mjs`, else sou
 *(M4)* `bin/vibegraph.cmd` (the same for cmd.exe / PowerShell), `scripts/build.mjs` (Vite UI build +
 self-contained esbuild server bundle — built on Linux, it runs on Windows Node), `scripts/dev.mjs` (server
 from source + Vite dev server with proxy, project `.dev-project/`; on Windows it stops the server with
-`POST /api/shutdown`), `scripts/make-wip.mjs` (wip builds, with the Windows launcher and README lines),
+`POST /api/shutdown`), `scripts/make-wip.mjs` (wip builds, with the Windows launcher and README lines; *(M5)* refuses a build
+without all PTY packages), *(M5)* `scripts/viteTerminalToken.mjs` (the dev server's page gets the backend's
+terminal token), `scripts/build.mjs` also ships `@lydell/node-pty` and its six platform packages into
+`dist/server/node_modules/`,
 `scripts/screenshots.mjs` (visual QA: every panel and state in both themes against a real server),
 *(M4)* `scripts/win-test.mjs` (run any command on real Windows from WSL, in a Windows-side checkout),
 `scripts/test-py.mjs` (`npm run test:py` with a probed python on every OS) and
@@ -117,7 +127,7 @@ panels and editors: [`src/ui/AGENTS.md`](../src/ui/AGENTS.md).
 |---|---|
 | `main.tsx`, `bootstrap.ts`, `App.tsx` | entry, startup side effects (commands, keybindings, `store.init()`, dialog tracking, unsaved-changes guard, `window.__vibegraph`), shell |
 | `theme.ts` | MUI themes (VS Code Dark / Light Modern tokens, text-grade status colours), dockview theme variables |
-| `api/client.ts`, `api/ws.ts` | typed REST client (`ApiRequestError`; *(M3)* `uploadAsset` with progress / abort over XHR and a non-safelisted content type, `listAssets`, `cleanupAssets`, `assetFileUrl`), `/ws` client with backoff reconnect |
+| `api/client.ts`, `api/ws.ts` | typed REST client (`ApiRequestError`; *(M3)* `uploadAsset` with progress / abort over XHR and a non-safelisted content type, `listAssets`, `cleanupAssets`, `assetFileUrl`; *(M5)* `listTerminals` / `createTerminal` / `deleteTerminal` / `agentsAvailable` / `launchAgent` with the token header — a 403 re-reads the token from the server's page and retries once), `/ws` client with backoff reconnect |
 | `state/store.ts`, `history.ts`, `equal.ts`, `guards.ts` | the zustand store (spec §7.2: per-graph undo, multi-graph steps `updateGraphs`, `extractGraph`, `markForRewrite`, beforeSave flush), undo helpers, deep equality, response shape checks |
 | `state/workbench.ts`, `events.ts`, `selectors.ts`, `ui.ts` | workbench API, typed UI event bus (`addNode`, `revealNode`, `focusInspector`, `openDocs` …), derived data (preview URLs, presence, problems), local UI state (toasts, toast avoidance, dialogs, theme) |
 | `state/customPorts.ts`, `dnd.ts`, `names.ts`, `newName.ts`, `useBeforeSave.ts` | custom-port actions shared by canvas and Inspector (subgraph mirror), drag-and-drop MIME types, case-insensitive name checks (*(M4)* and `portableNameProblem`: names Windows cannot store), the beforeSave hook |
@@ -130,25 +140,27 @@ panels and editors: [`src/ui/AGENTS.md`](../src/ui/AGENTS.md).
 | `editors/graph/` | the graph editor: `GraphEditor`, `GraphCanvas` (xyflow controlled from the store), toolbar, quick-add, context menus, bulk rewire, clipboard, Source view, node / edge components, `+` handles and `PortEditor`, pure modules (convert, layout, handles, keymap, selectionRemap, colors …); *(M3)* `nodes/Attachments.tsx` (badge, thumbnail, inline audio, sticky image), `attachmentsView.ts`, `attachmentActions.ts` (file drops and paste), `audioPlayback.ts` (the app-wide player) — [README](../src/ui/editors/graph/README.md) |
 | `editors/nodetype/` | the node type editor: form, CodeMirror markdown fields, ports, usages, YAML tab, per-type undo |
 | `panels/` | Explorer, Library, Inspector (+ `inspector/`, incl. *(M3)* `AttachmentsSection.tsx`), Problems (*(M3)* Open / Clean up… on attachment problems), Agent, Preview, Compiles, History, Welcome, Docs (+ one folder of pure models and parts each) |
-| `components/` | shared components: `NodeTypeIcon` (icons + colours for every type), `AgentConnectCard` (*(M4)* per-shell commands with a shell chooser on a Windows server), `CopyButton`, `cssColor`, `Markdown`, `Picker`, `ErrorBoundary`, `Logo` |
+| `terminal/` | *(M5)* terminal tabs ([README](../src/ui/terminal/README.md)): `terminals.ts` (the tab manager — `ServerState.terminals` → `terminal:<id>` tabs, Ended after a restart, close / restart, `openTerminal`, `launchAgentTerminal`, screen reader mode), `TerminalView.tsx` (xterm + addons, modal key scope, find, menu, status strip), `TerminalPanel.tsx`, `connection.ts` (WebSocket, reconnect, 256 KiB input frames, debounced resize), `replayGate.ts`, `keys.ts`, `links.ts`, `theme.ts`, `token.ts`, `loadXterm.ts` / `xtermBundle.ts` (the lazy chunk) |
+| `launcher/` | *(M5)* the agent launcher ([README](../src/ui/launcher/README.md)): `model.ts` (pure: statuses, install commands, remembered choice, `launchPhase`, `quickStartBlocker`), `state.ts` (`useLauncher`, `startAgent`, `quickStartAgent`), `AgentLauncher.tsx` — in the Agent panel, Welcome, Preview's empty state, the status bar and tutorial step 10 |
+| `components/` | shared components: `NodeTypeIcon` (icons + colours for every type), `AgentConnectCard` (*(M4)* per-shell commands with a shell chooser on a Windows server; *(M5)* `embedded` = the launcher's Manual option), `CopyButton`, `cssColor`, `Markdown`, `Picker`, `ErrorBoundary`, `Logo` |
 | `dialogs/`, `notifications/`, `help/` | markdown dialogs (server + local), toasts (placement, avoidance) and bell, the searchable shortcuts dialog |
 | `tutorial/` | the 13-step interactive tour in a scratch graph (pure engine, steps, geometry, overlay) — [README](../src/ui/tutorial/README.md) |
 | `test/` | vitest setup, fixtures (fake API / WS, data factories), mock server and the older mock-server screenshot tool |
 
-User documentation lives in `docs/user/*.md` (13 pages) and is bundled into the Docs panel.
+User documentation lives in `docs/user/*.md` (an index and 14 pages, *(M5)* `terminal-and-agents.md` among them) and is bundled into the Docs panel.
 
 ### Project template, agent client, tests
 
 | path | role |
 |---|---|
-| `templates/project/` | seeded into every project: agent manual, `process/*.md`, 75 node types (8 with an attachment hint), 9 graphs, `assets/` (the example's sketch PNG and WAV + a README for artists), the Vite + TypeScript app template (`process/templates/vite-app`, typed `vg-runtime.ts` 2.1.0 with `ctx.attachment`), `.claude/settings.json` ([`templates/README.md`](../templates/README.md)) |
+| `templates/project/` | seeded into every project: agent manual (*(M5)* §12 Codex), `process/*.md`, 75 node types (8 with an attachment hint), 9 graphs, `assets/` (the example's sketch PNG and WAV + a README for artists), the Vite + TypeScript app template (`process/templates/vite-app`, typed `vg-runtime.ts` 2.1.0 with `ctx.attachment`), `.claude/settings.json`, *(M5)* `.codex/config.toml` + `.codex/rules/vibegraph.rules` ([`templates/README.md`](../templates/README.md)) |
 | `templates/example-assets.ts` | *(M3)* deterministic generator of the seeded example's `assets/` files (a sketch-pad PNG with its iTXt chunk, a WAV) — `npx tsx templates/example-assets.ts` |
 | `templates/project/tools/cmd/vibegraph-client` | the agent client (python ≥ 3.8, stdlib only); *(M4)* its first lines are its own sh launcher (finds a working python, converts Git Bash paths), `vibegraph-client.cmd` next to it for cmd.exe / PowerShell; reference doc `tools/doc/vibegraph-client.md` |
 | `templates/testPlatform.ts` | *(M4)* test helpers for the template tests on both OSes: Git Bash via `git --exec-path`, a command-verbatim `sh()`, `findPython()`, junctions, a `copyDir` that avoids `fs.cpSync` |
 | `templates/*.test.ts` | template tests (seeding like init, validation against `src/shared`, spec tables, runtime, a real tsc + vite build, the compile procedure's commands and error tables — run through Git Bash on Windows; *(M4)* opt-in `toolchain-install.test.ts`: a real `npm install` of the agent toolchain) |
 | `client/tests/` | python unittest suite of the client (*(M4)* `test_launcher.py`: the sh / `.cmd` launchers with fake and real interpreters, real Git Bash / cmd.exe / PowerShell on Windows; `test_platform.py`) + `client-server.test.ts` (vitest, real server) ([`client/tests/README.md`](../client/tests/README.md)) |
 | `client/client.integration.test.ts` | every client command against an in-process server, incl. a scripted fake-agent compile loop |
-| `e2e/` | Playwright: `global-setup.ts` (UI build once per run), `fixtures.ts` (`vg` fixture, tutorial invitation dismissed), `project.ts` (harness, unit-tested in `src/server/e2e-project.test.ts`), `parent-watch.mjs` (servers stop when their runner dies), one spec per panel plus `journey.spec.ts` / `tutorial-real.spec.ts` ([`e2e/README.md`](../e2e/README.md)) |
+| `e2e/` | Playwright: `global-setup.ts` (UI build once per run; *(M5)* the leftover guard at teardown), `fixtures.ts` (`vg` fixture, tutorial invitation dismissed, *(M5)* `fakeAgents`), `project.ts` (harness, unit-tested in `src/server/e2e-project.test.ts`), `parent-watch.mjs` (servers stop when their runner dies; main thread only), *(M5)* `fake-agents/` (fake `claude` / `codex` CLIs), one spec per panel plus `journey.spec.ts` / `tutorial-real.spec.ts` / *(M5)* `terminal.spec.ts`, `terminal-real-use.spec.ts`, `launcher.spec.ts` ([`e2e/README.md`](../e2e/README.md)) |
 
 ## Platform layer (M4)
 
@@ -181,6 +193,64 @@ Windows-side checkout per `--key`, installs with Windows Node and runs any comma
 Bash; `--playwright` for e2e). Test harnesses are Windows-aware (`src/server/testSpawn.ts`,
 `e2e/parent-watch.mjs`: detached servers, real console Ctrl+C, `taskkill`, bounded removals).
 
+## Terminal layer (M5)
+
+Terminal tabs are real shells on the server's machine, in the project root, shown with xterm.js; the agent
+launcher starts Claude Code or Codex in one. A terminal is code execution as the user, so every way in is
+guarded several times. Binding details: [spec §11](spec.md#11-integrated-terminal--agent-launcher-m5--implemented).
+
+```
+ browser (UI origin only)                                 vibegraph server (one process)
+ ┌───────────────────────────────┐                        ┌─────────────────────────────────────────────────┐
+ │ terminal/terminals.ts         │ POST /api/terminals    │ security guard (Host / Origin / Fetch Metadata) │
+ │  tab manager ◀── state.       │ DELETE /api/terminals/ │ terminalGuard: TCP only (404) → token (403) →   │
+ │  terminals (/ws state)        │ ──────────────────────▶│   available? (503; not for /api/agents/*)       │
+ │ launcher/ ── POST /api/agents/│ x-vibegraph-terminal-  │ agents.ts: find claude / codex (PATH, --version,│
+ │  launch, GET …/available      │ token (from the page's │   10 s cache) → createSession({initialCommand}) │
+ │ TerminalView (xterm, lazy)    │ <meta>; 403 → re-read) │ TerminalManager (sessions.ts) ── 'change' ──▶   │
+ │  connection.ts ◀────────────▶ │ /ws/terminal/<id>      │   state broadcast (ServerState.terminals)       │
+ │  binary = PTY bytes,          │  ?token=  (TCP only)   │  session: PtyProcess (backend.ts)               │
+ │  text = control (resize,      │                        │    @lydell/node-pty / node-pty / python helper  │
+ │  replay start/end, exit,      │                        │    ConPTY on Windows; login shell / Git Bash    │
+ │  title); input ≤ 256 KiB      │                        │  replay ring buffer 1 MiB · flow control ·      │
+ │  frames; replayGate drops     │                        │  input back-pressure · kill tree (killTree.ts)  │
+ │  query answers in replays     │                        │  reaper.ts (POSIX hard kill) · orphan sweep (W) │
+ └───────────────────────────────┘                        └─────────────────────────────────────────────────┘
+       the preview origin and the agent socket / pipe never reach any of it
+```
+
+* **Startup**: `prepareTerminals(host, {enabled, allowRemote})` decides once — off with `--no-terminal`,
+  off for a non-loopback host without `--allow-remote-terminal`, else the backend loader (lazy
+  `createRequire`: from the bundle it finds `dist/server/node_modules/@lydell/…` first) → `TerminalManager`
+  (with the reaper on POSIX) + a fresh 32-byte token → routes on the TCP app (`createApp({terminals})`) and
+  `attachTerminalWebSocket` on the TCP server only → `ProjectInfo.terminal` → the CLI prints a WARNING or
+  the reason on stderr.
+* **Open a terminal**: `` Ctrl+` `` / View → Terminal / *Open a terminal* → `newTerminal()` → `POST
+  /api/terminals {cols, rows}` (with the token) → `resolveShell` + `terminalEnv` → `backend.spawn` in the
+  root → `TerminalInfo` → `'change'` → a state broadcast → the tab manager adds `terminal:<id>` →
+  `TerminalView` loads xterm (once) and opens `/ws/terminal/<id>?token=` → attach: replay (empty) → live
+  bytes both ways; resizes are debounced and never equal.
+* **Launch the agent**: launcher Start → `launchAgentTerminal(cli)` → `POST /api/agents/launch` →
+  detection (cached, re-checked before a 409) → `createSession({kind:'agent', initialCommand})` → the
+  login shell starts → first output + 200 ms quiet → the server types `claude "Read AGENTS.md and strictly
+  follow it."` (quoted and program word chosen for that shell) → the agent CLI asks its trust question once
+  (answered in the tab) → it runs `hello --name …` → presence → the launcher shows *connected*.
+* **Reload / second tab**: the page reloads → the state lists the sessions → tabs come back → each attaches
+  → `replay start` + the whole buffer (≤ 64 KiB frames) + `replay end` (+ `exit` for an ended session) →
+  the replay gate drops xterm's answers until xterm has parsed the replay.
+* **Server restart with the page open**: the WebSocket drops → the UI reconnects with backoff → the new
+  server has new ids and a new token: tabs whose sessions are gone stay **Ended** (pid changed); Restart
+  → `POST` → 403 with the old token → the API client re-reads `GET /`, takes the new token, retries.
+* **Paste flood**: input frames ≤ 256 KiB → `session.input` → over 1 MiB pending → the WebSocket is paused
+  (TCP pushes back to the browser) until below 256 KiB; output over 1 MiB unsent to a client pauses the PTY.
+* **Close / shutdown**: `DELETE` or `close()` → the session takes no input → POSIX: collect the tree, SIGHUP
+  + SIGCONT, SIGKILL after 800 ms; Windows: list the console's processes, `taskkill /T /F` the tree, end
+  the rest, close the pseudo console, then the orphan sweep (background after DELETE; awaited ≤ 2.8 s on
+  shutdown) → sockets closed with 1000 → `'change'`. A server killed hard: the reaper (POSIX) ends the
+  registered trees when its stdin pipe closes; on Windows the pseudo consoles die with the server.
+* **Dev mode** (`npm run dev`): Vite serves `index.html`; `scripts/viteTerminalToken.mjs` copies the
+  backend's token tag into it (cached per backend pid).
+
 ## Key flows
 
 * **Startup** (`server.ts`, `cli.ts`): canonical root → git available? → under the start lock: init when
@@ -191,7 +261,8 @@ Bash; `--playwright` for e2e). Test harnesses are Windows-aware (`src/server/tes
   skipped) and the agent socket (unix socket, or the named pipe on Windows) → the preview listener (main+1 … or explicit /
   ephemeral) → WebSocket hub and event wiring → watcher ready → write `instance.json` and the registry entry
   (only now, so a half-started server is never reported as running) → the CLI installs its signal handlers,
-  then prints its five lines (the fourth for the user's shell).
+  then prints its five lines (the fourth for the user's shell), *(M5)* plus a terminal WARNING or reason
+  on stderr (Terminal layer above).
 * **UI load** (`store.init`): `GET /api/all` (shape-checked) + `/api/history` + `/api/state` → docs become
   `{doc, base}` pairs → the WebSocket connects → validation (validator + YAML diagnostics) runs debounced.
   After any WebSocket gap the store resyncs from `/api/all`. The tutorial boots (resume / invitation).
@@ -286,5 +357,6 @@ Bash; `--playwright` for e2e). Test harnesses are Windows-aware (`src/server/tes
   (no-cors), its WebSocket upgrades fail the Origin check, and the UI cannot be framed by it
   (`frame-ancestors 'self'`). Old `<url>preview/…` links get a 302 to the preview origin on the same host name.
 * **Shutdown**: signal or `POST /api/shutdown` → blocked waits get `shutdown` → watcher, WebSocket, running
-  seed copies (aborted; only in-flight file operations are awaited) and the three HTTP servers closed → `instance.json`, socket and registry entry removed (only while still ours)
+  seed copies (aborted; only in-flight file operations are awaited), *(M5)* every terminal's process tree
+  (≤ ~2.2 s, in parallel) and the three HTTP servers closed → `instance.json`, socket and registry entry removed (only while still ours)
   → exit 0.

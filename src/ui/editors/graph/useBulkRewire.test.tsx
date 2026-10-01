@@ -42,9 +42,10 @@ function fire(type: string, x: number, y: number, init: MouseEventInit = {}) {
 function setup() {
   const ui = createStore<EditorUiState>(() => ({}) as EditorUiState);
   const onMoved = vi.fn();
+  const onRightUp = vi.fn();
   const rootRef = { current: root };
-  const hook = renderHook(() => useBulkRewire({ graph: 'g', rootRef, ui, onPortMenu: vi.fn(), onMoved, onRightUp: vi.fn() }));
-  return { hook, onMoved };
+  const hook = renderHook(() => useBulkRewire({ graph: 'g', rootRef, ui, onPortMenu: vi.fn(), onMoved, onRightUp }));
+  return { hook, onMoved, onRightUp };
 }
 
 function press(hook: ReturnType<typeof setup>['hook'], handle: Element, init: { button: number; shiftKey: boolean }): boolean {
@@ -134,6 +135,39 @@ describe('useBulkRewire', () => {
     });
     nodeEl.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(nodeClicks).toBe(1);
+  });
+
+  // Windows fires `contextmenu` on the RELEASE of the right button: after Esc ended the drag, that release
+  // must still count as the end of a right-drag (onRightUp: the canvas ignores the contextmenu that follows),
+  // or the canvas menu opened (found by the e2e suite on real Windows, when the test ran slower than usual)
+  it('Esc during a right-drag: the release of that button still ends the gesture (onRightUp) — once', () => {
+    const { hook, onMoved, onRightUp } = setup();
+    press(hook, from, { button: 2, shiftKey: false });
+    act(() => fire('pointermove', 60, 40, { button: 2 }));
+    expect(hook.result.current.isActive()).toBe(true);
+    let cancelled = false;
+    act(() => {
+      cancelled = hook.result.current.cancel();
+    });
+    expect(cancelled).toBe(true);
+    expect(hook.result.current.isActive()).toBe(false);
+    expect(onRightUp).not.toHaveBeenCalled(); // still down
+    act(() => fire('pointerup', 60, 40, { button: 0 })); // another button's release is not it
+    expect(onRightUp).not.toHaveBeenCalled();
+    act(() => fire('pointerup', 60, 40, { button: 2 }));
+    expect(onRightUp).toHaveBeenCalledTimes(1);
+    expect(onMoved).not.toHaveBeenCalled(); // cancelled: nothing moved
+    act(() => fire('pointerup', 70, 40, { button: 2 })); // a later, unrelated release
+    expect(onRightUp).toHaveBeenCalledTimes(1);
+  });
+
+  it('Esc during a Shift+left-drag waits for no right release', () => {
+    const { hook, onRightUp } = setup();
+    press(hook, from, { button: 0, shiftKey: true });
+    act(() => fire('pointermove', 60, 40, { button: 0, shiftKey: true }));
+    act(() => void hook.result.current.cancel());
+    act(() => fire('pointerup', 60, 40, { button: 2 }));
+    expect(onRightUp).not.toHaveBeenCalled();
   });
 
   it('a press the gesture does not capture (plain left) leaves clicks alone', () => {

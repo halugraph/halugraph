@@ -13,10 +13,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { VIBEGRAPH_VERSION } from '../shared/version';
-import { createSignalHandler, main, parseCli } from './cli';
+import { createSignalHandler, main, parseCli, terminalLines } from './cli';
 import { chooseSocketPath, instanceFile, readInstance, registryFile } from './instance';
 import { agentStartLine, stopSignals, userShellQuote } from './platform';
 import { forceKill, gracefulStopSignal, removeTree, signalChild, spawnNodeWatched } from './testSpawn';
+import WebSocket from 'ws';
+import { TERMINAL_TOKEN_HEADER } from '../shared/api';
+import { TERMINAL_OFF_REASON } from './terminal/config';
+import { POSIX_DIALECT, WINDOWS_DIALECTS, pidsWithCommandLine } from './terminal/testTerminal';
 
 const WIN = process.platform === 'win32';
 /** SIGTERM on POSIX; on Windows (no SIGTERM there) a real Ctrl+Break — see testSpawn.ts. */
@@ -47,7 +51,7 @@ beforeAll(async () => {
     HOME: home,
     GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()),
   };
-  for (const k of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_DIR', 'GIT_WORK_TREE', 'VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_UI_DIR', 'VIBEGRAPH_MAX_ATTACHMENT_MB', 'BROWSER']) delete env[k];
+  for (const k of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_DIR', 'GIT_WORK_TREE', 'VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_UI_DIR', 'VIBEGRAPH_MAX_ATTACHMENT_MB', 'VIBEGRAPH_NO_TERMINAL', 'BROWSER']) delete env[k];
   Object.assign(process.env, { VIBEGRAPH_HOME: env.VIBEGRAPH_HOME, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: env.GIT_CEILING_DIRECTORIES });
 });
 afterAll(async () => {
@@ -121,6 +125,17 @@ describe('parseCli', () => {
     expect(() => parseCli([], { VIBEGRAPH_PORT: 'x' })).toThrow(/VIBEGRAPH_PORT/);
   });
 
+  it('(M5) terminals: on by default; --no-terminal / VIBEGRAPH_NO_TERMINAL=1 turn them off; --allow-remote-terminal', () => {
+    expect(parseCli([], {})).toMatchObject({ terminal: true, allowRemoteTerminal: false });
+    expect(parseCli(['--no-terminal'], {})).toMatchObject({ terminal: false });
+    for (const on of ['1', 'true', 'YES', 'on']) expect(parseCli([], { VIBEGRAPH_NO_TERMINAL: on }).terminal, on).toBe(false);
+    for (const off of ['0', 'false', 'no', 'off', '']) expect(parseCli([], { VIBEGRAPH_NO_TERMINAL: off }).terminal, off).toBe(true);
+    expect(parseCli(['--no-terminal'], { VIBEGRAPH_NO_TERMINAL: '0' }).terminal).toBe(false);
+    expect(() => parseCli([], { VIBEGRAPH_NO_TERMINAL: 'maybe' })).toThrow(/VIBEGRAPH_NO_TERMINAL/);
+    expect(parseCli(['--host', '0.0.0.0', '--allow-remote-terminal'], {})).toMatchObject({ host: '0.0.0.0', allowRemoteTerminal: true, terminal: true });
+    expect(() => parseCli(['--terminal'], {})).toThrow();
+  });
+
   it('attachment limit: none given by default; --max-attachment-mb / VIBEGRAPH_MAX_ATTACHMENT_MB (flag wins), fractions, invalid', () => {
     expect(parseCli([], {}).maxAttachmentMb).toBeUndefined();
     expect(parseCli(['--max-attachment-mb', '200'], {}).maxAttachmentMb).toBe(200);
@@ -188,6 +203,20 @@ describe('parseCli', () => {
   });
 });
 
+describe('(M5) terminalLines — what the start command says about terminals', () => {
+  it('nothing when available locally, when turned off, or unknown', () => {
+    expect(terminalLines({ available: true, backend: 'x' }, false, '127.0.0.1')).toEqual([]);
+    expect(terminalLines({ available: false, reason: TERMINAL_OFF_REASON }, false, '127.0.0.1')).toEqual([]);
+    expect(terminalLines(undefined, false, '127.0.0.1')).toEqual([]);
+  });
+  it('a warning when allowed on a non-loopback host', () => {
+    expect(terminalLines({ available: true, backend: 'x' }, true, '0.0.0.0')).toEqual(['vibegraph: WARNING: terminals are allowed on 0.0.0.0 (--allow-remote-terminal) — anyone who can open the UI from another machine can run commands as you']);
+  });
+  it('the reason when unavailable', () => {
+    expect(terminalLines({ available: false, reason: 'no backend' }, false, '127.0.0.1')).toEqual(['vibegraph: terminals unavailable — no backend (the Agent panel shows the manual instructions)']);
+  });
+});
+
 describe('createSignalHandler', () => {
   function harness(windowMs = 1000) {
     let now = 0;
@@ -229,7 +258,7 @@ describe('main (in-process)', () => {
     const h = capture();
     expect(await main(['--help'], h.io)).toBe(0);
     const help = h.out.join('\n');
-    for (const word of ['init', 'list', 'stop', '--port', '--preview-port', '--poll', '--host', '--no-open', '--ui-dir', '--max-attachment-mb', 'VIBEGRAPH_HOME', 'VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_UI_DIR', 'VIBEGRAPH_MAX_ATTACHMENT_MB']) {
+    for (const word of ['init', 'list', 'stop', '--port', '--preview-port', '--poll', '--host', '--no-open', '--ui-dir', '--max-attachment-mb', 'VIBEGRAPH_HOME', 'VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_UI_DIR', 'VIBEGRAPH_MAX_ATTACHMENT_MB', '--no-terminal', '--allow-remote-terminal', 'VIBEGRAPH_NO_TERMINAL']) {
       expect(help).toContain(word);
     }
   });
@@ -439,6 +468,90 @@ describe('vibegraph as a process', () => {
     expect(await put(url2, 1024 * 1024 + 1)).toBe(413);
     signalChild(viaEnv.child, STOP);
     expect(await viaEnv.exit).toBe(0);
+  });
+
+  it('(M5) a stop signal with a running terminal: exit 0 within the §5.2 budget, the whole terminal tree ended (no orphans)', async () => {
+    const ui = await tmp('vg-cli-term-ui-');
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><html><head><title>ui</title></head><body></body></html>');
+    const p = cli([path.join(await tmp('vg-cli-term-'), 'p ✨'), '--port', '0', '--no-open', '--ui-dir', ui], {}, true);
+    const url = await started(p);
+    const token = /name="vibegraph-terminal-token" content="([^"]+)"/.exec(await (await fetch(url)).text())![1];
+    const res = await fetch(new URL('api/terminals', url), { method: 'POST', headers: { 'content-type': 'application/json', [TERMINAL_TOKEN_HEADER]: token }, body: JSON.stringify({ cols: 80, rows: 24, shell: WIN ? 'cmd' : 'sh' }) });
+    const { terminal } = (await res.json()) as { terminal: { id: string } };
+    const ws = new WebSocket(`${url.replace(/^http/, 'ws')}ws/terminal/${terminal.id}?token=${token}`);
+    let out = '';
+    ws.on('message', (d, bin) => {
+      if (bin) out += d.toString();
+    });
+    await new Promise((r) => ws.once('open', r));
+    await waitFor(() => out.length > 0, 20_000, 'the prompt');
+    const marker = 7001 + (process.pid % 997) * 2;
+    const d = WIN ? WINDOWS_DIALECTS.cmd : POSIX_DIALECT('sh');
+    ws.send(Buffer.from(`${d.background(marker)}\r${d.echo42}\r`), { binary: true });
+    await waitFor(() => /hi_42/.test(out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')), 20_000, 'the echo');
+    const needle = WIN ? `-n ${marker}` : `sleep ${marker}`;
+    await waitFor(() => pidsWithCommandLine(needle).length > 0, 20_000, 'the background child');
+    const t0 = Date.now();
+    signalChild(p.child, STOP);
+    expect(await p.exit).toBe(0);
+    expect(Date.now() - t0).toBeLessThan(WIN ? 6000 : 3500); // incl. process exit; Windows signals go through PowerShell
+    await waitFor(() => pidsWithCommandLine(needle).length === 0, 5000, 'no orphans');
+    ws.terminate();
+  });
+
+  // POSIX: the reaper (terminal/reaper.ts) ends the trees; Windows: the pseudo consoles close with the process
+  it('(M5) a server killed HARD (SIGKILL; Windows: TerminateProcess of the server alone) still takes every terminal tree with it — also background children ignoring SIGHUP', async () => {
+    const ui = await tmp('vg-cli-hard-ui-');
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><html><head><title>ui</title></head><body></body></html>');
+    const p = cli([path.join(await tmp('vg-cli-hard-'), 'p ✨'), '--port', '0', '--no-open', '--ui-dir', ui]);
+    const url = await started(p);
+    const token = /name="vibegraph-terminal-token" content="([^"]+)"/.exec(await (await fetch(url)).text())![1];
+    const dialects = WIN ? [WINDOWS_DIALECTS.cmd, WINDOWS_DIALECTS.gitbash, WINDOWS_DIALECTS.powershell] : [POSIX_DIALECT('sh'), POSIX_DIALECT('bash')];
+    const needles: string[] = [];
+    const sockets: WebSocket[] = [];
+    for (const [i, d] of dialects.entries()) {
+      const res = await fetch(new URL('api/terminals', url), { method: 'POST', headers: { 'content-type': 'application/json', [TERMINAL_TOKEN_HEADER]: token }, body: JSON.stringify({ cols: 80, rows: 24, shell: d.kind }) });
+      const { terminal } = (await res.json()) as { terminal: { id: string } };
+      const ws = new WebSocket(`${url.replace(/^http/, 'ws')}ws/terminal/${terminal.id}?token=${token}`);
+      sockets.push(ws);
+      let out = '';
+      ws.on('message', (data, bin) => {
+        if (bin) out += data.toString();
+      });
+      await new Promise((r) => ws.once('open', r));
+      await waitFor(() => out.length > 0, 20_000, `the ${d.kind} prompt`);
+      const marker = 9001 + (process.pid % 991) * 8 + i * 2;
+      // POSIX: one job ignoring SIGHUP, one nohup'd (both outlive a hangup of the PTY)
+      const extra = WIN ? '' : `nohup sleep ${marker + 1} >/dev/null 2>&1 &\r`;
+      ws.send(Buffer.from(`${d.background(marker)}\r${extra}${d.echo42}\r`), { binary: true });
+      await waitFor(() => /hi_42/.test(out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')), 20_000, `the ${d.kind} echo`);
+      needles.push(WIN ? `-n ${marker}` : `sleep ${marker}`);
+      if (!WIN) needles.push(`sleep ${marker + 1}`);
+    }
+    for (const n of needles) await waitFor(() => pidsWithCommandLine(n).length > 0, 20_000, `the background child "${n}"`);
+    try {
+      p.child.kill('SIGKILL'); // Windows: TerminateProcess of node.exe only (no /T — its children are on their own)
+      await p.exit;
+      await waitFor(() => needles.every((n) => pidsWithCommandLine(n).length === 0), WIN ? 15_000 : 5000, `no orphans (${needles.filter((n) => pidsWithCommandLine(n).length).join(', ')})`);
+    } finally {
+      for (const ws of sockets) ws.terminate();
+      for (const n of needles) for (const pid of pidsWithCommandLine(n)) forceKill(pid);
+    }
+    // Windows: three shells start (Git Bash takes seconds) and every process probe is a PowerShell run of
+    // 1–2 s — 13 s alone, over vitest's default 30 s in the full parallel suite (measured). A leak still
+    // fails on the 15 s "no orphans" wait with its name, not on this limit.
+  }, WIN ? 90_000 : 30_000);
+
+  it('(M5) --no-terminal and VIBEGRAPH_NO_TERMINAL=1: ProjectInfo.terminal says off; nothing printed about it', async () => {
+    for (const [args, extra] of [[['--no-terminal'], {}], [[], { VIBEGRAPH_NO_TERMINAL: '1' }]] as const) {
+      const p = cli([path.join(await tmp('vg-cli-noterm-'), 'p'), '--port', '0', '--no-open', ...args], extra, true);
+      const url = await started(p);
+      const info = (await (await fetch(new URL('api/project', url))).json()) as { terminal: unknown };
+      expect(info.terminal).toEqual({ available: false, reason: TERMINAL_OFF_REASON });
+      expect(p.output()).not.toMatch(/terminals unavailable|WARNING/);
+      signalChild(p.child, STOP);
+      expect(await p.exit).toBe(0);
+    }
   });
 
   it('SIGINT (Ctrl+C — on Windows a real console Ctrl+C) stops gracefully with exit 0', async () => {

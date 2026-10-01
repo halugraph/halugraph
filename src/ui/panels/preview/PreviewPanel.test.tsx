@@ -10,6 +10,7 @@ import { makeCompile, makeProject, makeServerState } from '../../test/fixtures';
 import { createAppTheme } from '../../theme';
 import { PreviewPanel } from '../PreviewPanel';
 import { DEVICE_STORAGE_KEY, resetPreviewUiForTests, usePreviewUi } from './previewState';
+import { resetLauncherForTests, setLauncherFetchForTests } from '../../launcher/state';
 
 const initial = useStore.getState();
 const renderPanel = (mode: 'dark' | 'light' = 'dark') =>
@@ -49,14 +50,43 @@ describe('PreviewPanel — empty state', () => {
     expect(run).toHaveBeenCalled();
   });
 
-  it('shows how to connect the agent when none is connected', () => {
-    renderPanel();
-    expect(screen.getByTestId('agent-connect-card')).toBeInTheDocument();
+  it('no agent, terminals available: the agent launcher (Start Claude Code), not just instructions', async () => {
+    setLauncherFetchForTests(() => Promise.resolve(new Response(JSON.stringify({ agents: [{ id: 'claude', found: true, version: '2.1.285' }] }))));
+    try {
+      useStore.setState({ server: makeServerState({ project: makeProject({ terminal: { available: true } }) }) });
+      renderPanel();
+      const launcher = screen.getByTestId('agent-launcher');
+      expect(await within(launcher).findByRole('button', { name: 'Start Claude Code' })).toBeEnabled();
+      expect(within(launcher).queryByTestId('agent-connect-card')).toBeNull();
+    } finally {
+      setLauncherFetchForTests(null);
+      resetLauncherForTests();
+    }
   });
 
-  it('hides the connect card when an agent is connected', () => {
+  it('no agent: starting one comes first (compiling needs it); Compile stays, as the secondary action', () => {
+    renderPanel();
+    const launcher = screen.getByTestId('agent-launcher');
+    const compile = screen.getByRole('button', { name: /^Compile$/ });
+    expect(launcher.compareDocumentPosition(compile) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(compile).not.toHaveClass('MuiButton-contained');
+  });
+
+  it('with an agent: Compile is the primary action', () => {
     setServer({ agent: { connected: true, waiting: true } });
     renderPanel();
+    expect(screen.getByRole('button', { name: /^Compile$/ })).toHaveClass('MuiButton-contained');
+  });
+
+  it('no agent, terminals unavailable: the launcher shows the manual instructions', () => {
+    renderPanel();
+    expect(within(screen.getByTestId('agent-launcher')).getByTestId('agent-connect-card')).toBeInTheDocument();
+  });
+
+  it('hides the launcher when an agent is connected', () => {
+    setServer({ agent: { connected: true, waiting: true } });
+    renderPanel();
+    expect(screen.queryByTestId('agent-launcher')).toBeNull();
     expect(screen.queryByTestId('agent-connect-card')).toBeNull();
   });
 

@@ -15,9 +15,9 @@
  * Pages start with the first-visit tutorial invitation dismissed (see `tutorialInvitation`).
  */
 import { test as base, expect } from '@playwright/test';
-import { TUTORIAL_STORAGE_KEY, dismissTutorialInvitation, startProject, uiLoadProblem, type FailedRequest, type VgProject } from './project';
+import { TUTORIAL_STORAGE_KEY, dismissTutorialInvitation, startProject, uiLoadProblem, type FailedRequest, type FakeAgentsOptions, type VgProject } from './project';
 
-export type { ClientResult, VgApi, VgProject } from './project';
+export type { ClientResult, FakeAgentsOptions, LaunchRecord, VgApi, VgProject } from './project';
 export { TUTORIAL_STORAGE_KEY, startProject } from './project';
 
 export interface VgOptions {
@@ -27,14 +27,24 @@ export interface VgOptions {
    * the tour opt in with `test.use({ tutorialInvitation: true })`.
    */
   tutorialInvitation: boolean;
+  /**
+   * *(M5)* Fake `claude` / `codex` CLIs on the server's PATH for the agent launcher (default null: none —
+   * the machine's real PATH). `test.use({ fakeAgents: {} })` installs both (default versions);
+   * `{ claude: false }` leaves Claude Code missing; `{ codex: '0.1.2504251709' }` is the obsolete Codex.
+   * Launches are logged: `vg.fakeAgents!.launches()`.
+   */
+  fakeAgents: FakeAgentsOptions | null;
 }
 
 export const test = base.extend<VgOptions & { vg: VgProject }>({
   tutorialInvitation: [false, { option: true }],
-  vg: async ({}, use) => {
+  fakeAgents: [null, { option: true }],
+  vg: async ({ fakeAgents }, use, testInfo) => {
     const uiDir = process.env.VIBEGRAPH_E2E_UI_DIR;
     if (!uiDir) throw new Error('VIBEGRAPH_E2E_UI_DIR is not set — add globalSetup: "./e2e/global-setup.ts" to playwright.config.ts');
-    const project = await startProject({ uiDir });
+    // label: named by the end-of-run leftover check (global-setup.ts) if anything this test started outlives it
+    const label = `${testInfo.file.split(/[\\/]/).pop()}:${testInfo.line} › ${testInfo.title}`;
+    const project = await startProject({ uiDir, label, ...(fakeAgents ? { fakeAgents } : {}) });
     try {
       await use(project);
     } finally {

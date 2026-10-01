@@ -55,11 +55,8 @@
     ],
     "deny": [
       "Edit(agents/compiles/*/input/**)",
-      "Write(agents/compiles/*/input/**)",
       "Edit(agents/compiles/*/compile.json)",
-      "Write(agents/compiles/*/compile.json)",
-      "Edit(assets/**)",
-      "Write(assets/**)"
+      "Edit(assets/**)"
     ]
   }
 }

@@ -428,7 +428,7 @@ has no `index.html` yet — go back to Step 9, or finish with `--failed`.
 1. Update `agents/memory.md`: decisions that should hold next time, the user's preferences you learned,
    lessons (a type or build error cause, a browser quirk).
 2. `tools/cmd/vibegraph-client status agent "Ready" --state idle`
-3. `tools/cmd/vibegraph-client wait` (Bash timeout 600000 ms).
+3. `tools/cmd/vibegraph-client wait` (Bash timeout 600000 ms; Codex: `wait --timeout 280`, AGENTS.md §12).
 
 ---
 

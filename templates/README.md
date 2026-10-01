@@ -6,7 +6,7 @@ product content, not scaffolding:
 
 | audience | reads |
 |---|---|
-| the **compiler agent** (Claude Code) | `AGENTS.md`, `process/*.md`, `nodes/**` (via `graph --resolved`), `process/templates/vite-app/**`, `tools/doc/**` (on demand) |
+| the **compiler agent** (Claude Code or Codex) | `AGENTS.md`, `process/*.md`, `nodes/**` (via `graph --resolved`), `process/templates/vite-app/**`, `tools/doc/**` (on demand) |
 | the **artist** | `README.md`, `graphs/**` (in the editor), `agents/compiles/<id>/plan.md` and the generated `app/` |
 | the **vibegraph server** | `_vg` (→ `.vg`), `graphs/`, `nodes/`, `_gitignore`, `_gitattributes` |
 
@@ -22,6 +22,9 @@ _gitignore             → .gitignore   spec §2 list + OS noise
 _gitattributes         → .gitattributes  LF everywhere (also on Windows with core.autocrlf), CRLF for *.cmd,
                                       assets/ and every binary type never converted (spec §10)
 _claude/settings.json  → .claude/…    pre-approved Claude Code permissions for the compiler agent
+_codex/config.toml     → .codex/…     (M5) Codex settings: workspace-write sandbox, no network, on-request
+_codex/rules/vibegraph.rules          (M5) lets Codex run the client outside its sandbox (loopback); both load
+                                      only once the user trusted the folder in Codex
 CLAUDE.md                             "@AGENTS.md" + one line, so Claude Code loads the manual
 AGENTS.md                             THE operating manual of the compiler agent (startup, loop, events,
                                       compact client command table — loaded every session, keep it lean)
@@ -57,7 +60,8 @@ tools/README.md                       the tools/doc/<name>.md ↔ tools/cmd/<nam
 ## How init treats these files (spec §2)
 
 * **`_` → `.`**: a path segment starting with `_` becomes a leading dot (`_vg` → `.vg`,
-  `_claude/` → `.claude/`). The only such paths are `_vg`, `_gitignore`, `_gitattributes` and `_claude/`. Never name any
+  `_claude/` → `.claude/`, `_codex/` → `.codex/`). The only such paths are `_vg`, `_gitignore`, `_gitattributes`,
+  `_claude/` and `_codex/`. Never name any
   other file or folder with a leading `_` (it would become a dotfile), and never put real dotfiles here.
 * **Placeholders** are substituted only in text files (`.md .yml .yaml .json _vg _gitignore`):
   `{{PROJECT_NAME}}`, `{{PROJECT_DESCRIPTION}}`, `{{VIBEGRAPH_VERSION}}`, `{{CREATED}}`. No other
@@ -293,6 +297,7 @@ project. The python client has its own suite in `client/tests/` (see its README)
 | `example-assets.ts` / `example-assets.test.ts` | the generator of the example's attachment files; the test: committed files = generator output byte for byte, content-addressed names (`assetFileName`), the PNG decoded independently (zlib + unfilter) equals the rendering, the sketch pad's `readITxt` + `parseSketch` read it without warnings and `serializeSketch` reproduces it, the WAV header/size/level/pitch, seeded DEFLATE round trips, the regeneration command |
 | `toolchain-install.test.ts` | *opt-in, needs the network* (`VIBEGRAPH_TEST_NPM_INSTALL=1`): the documented `npm install --prefix agents/compiles` really installs vite + typescript with its native `@typescript/typescript-<platform>-<arch>` package, and the documented copy / tsc / Vite commands build the template app with it — run it on Windows through `scripts/win-test.mjs` when the toolchain pin changes |
 | `testPlatform.ts` / `testPlatform.test.ts` | the cross-platform helpers of these tests (Git Bash via `git --exec-path`, `sh()` that passes the command verbatim, `findPython()` probing like the launchers, junction links, `copyDir`) and the Git Bash argument-conversion trap |
+| `codex.test.ts` | *(M5)* the Codex side of the template: `.codex/config.toml` (workspace-write sandbox, no network, on-request approvals; the trust question and the network fallback only as comments), `.codex/rules/vibegraph.rules` (only allow rules, each naming the client; every client command line of AGENTS.md and the client reference is allowed, nothing else — checked with a small prefix matcher, and with a current Codex through the real `codex execpolicy check` when `VIBEGRAPH_TEST_CODEX=<path to codex>` is set or a current `codex` is on PATH, else that one test is skipped and says why), AGENTS.md §12 Codex, the per-agent wait table and the sandbox row of the client reference, the README's launcher / trust notes |
 | `docs-client.test.ts` | every literal `tools/cmd/vibegraph-client …` line in the markdown parses with the real python client (a python found by `findPython()`; skips only without any python 3.8+); the client reference's `validate` example equals what the real validator reports; `ask` documents all three results; no `sleep` loops (use `ping --wait`); previews are described as their own origin (no doc, node type or runtime comment says they share the UI's origin; absolute preview URLs use the preview port `:4748`) |
 
 ```bash

@@ -18,8 +18,8 @@ property testing, review checklist) next.
 
 | file | what |
 |---|---|
-| `types.ts` | the data model contract (GraphDoc, GraphNode, Port, NodeTypeDef, Diagnostic, …) |
-| `api.ts` | HTTP / WebSocket contract (request/response types) |
+| `types.ts` | the data model contract (GraphDoc, GraphNode, Port, NodeTypeDef, Diagnostic, …); *(M5, spec §11)* `TerminalAvailability` (`ProjectInfo.terminal`), `TerminalShellKind`, `AgentCli`, `TerminalInfo` (`ServerState.terminals`), `AgentCliInfo` |
+| `api.ts` | HTTP / WebSocket contract (request/response types); *(M5)* the terminal routes (`TerminalListResponse`, `TerminalCreateRequest` / `Response`, `TerminalDeleteResponse`, `AgentsAvailableResponse`, `AgentLaunchRequest` / `Response`), the `/ws/terminal/<id>` control frames (`TerminalControlMessage`) and the token's names (`TERMINAL_TOKEN_META`, `TERMINAL_TOKEN_HEADER`) |
 | `names.ts` | name rules: graph / node-type names, node ids, id suggestions, categories; *(M4)* names Windows cannot store (`WINDOWS_RESERVED_NAMES`, `nonPortableNameProblem`) |
 | `links.ts` | link strings `node.port` / `node.#index`: parse, format, resolve |
 | `coerce.ts` | JSON boundary: untrusted JSON-like data → model types (same rules as the YAML reader) |

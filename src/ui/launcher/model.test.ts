@@ -1,0 +1,317 @@
+import type { AgentCliInfo, AgentPresence, TerminalInfo } from '../../shared/types';
+import { makeRng } from '../../shared/testHelpers';
+import {
+  quickStartBlocker,
+  AGENT_CLIS,
+  CHOICE_LIMIT,
+  LAUNCHER_KEY,
+  LAUNCH_OPEN_TIMEOUT_MS,
+  LAUNCH_SETTLE_MS,
+  LAUNCH_SLOW_HELLO_MS,
+  agentTerminals,
+  autoChoice,
+  cliStatus,
+  installCommand,
+  launchPhase,
+  loadChoice,
+  parseAgentsAvailable,
+  saveChoice,
+  terminalsOf,
+  type LaunchPending,
+  type StorageLike,
+} from './model';
+
+function memStorage(init: Record<string, string> = {}): StorageLike & { data: Record<string, string> } {
+  const data = { ...init };
+  return {
+    data,
+    getItem: (k) => (k in data ? data[k] : null),
+    setItem: (k, v) => {
+      data[k] = v;
+    },
+  };
+}
+
+const cli = (id: 'claude' | 'codex', patch: Partial<AgentCliInfo> = {}): AgentCliInfo => ({ id, found: true, version: '1.0.0', path: `/usr/bin/${id}`, ...patch });
+const term = (id: string, patch: Partial<TerminalInfo> = {}): TerminalInfo => ({
+  id,
+  title: id,
+  kind: 'agent',
+  agent: 'claude',
+  shell: 'default',
+  cols: 80,
+  rows: 24,
+  running: true,
+  createdAt: '2026-09-30T12:00:00.000Z',
+  ...patch,
+});
+const none: AgentPresence = { connected: false, waiting: false };
+const connected: AgentPresence = { connected: true, waiting: true, name: 'claude' };
+
+describe('terminalsOf', () => {
+  it('available only when the server says so', () => {
+    expect(terminalsOf({ terminal: { available: true, backend: '@lydell/node-pty' } })).toEqual({ available: true });
+  });
+  it('unavailable with the server reason', () => {
+    expect(terminalsOf({ terminal: { available: false, reason: '--no-terminal was given' } })).toEqual({ available: false, reason: '--no-terminal was given' });
+  });
+  it('unavailable with a generic reason when the server gives none or predates terminals', () => {
+    expect(terminalsOf({ terminal: { available: false } }).reason).toMatch(/cannot open terminals/);
+    expect(terminalsOf({}).available).toBe(false);
+    expect(terminalsOf(undefined).available).toBe(false);
+    expect(terminalsOf(null).reason).toMatch(/cannot open terminals/);
+  });
+  it('a blank reason counts as none', () => {
+    expect(terminalsOf({ terminal: { available: false, reason: '   ' } }).reason).toMatch(/cannot open terminals/);
+  });
+});
+
+describe('cliStatus', () => {
+  it('checking while nothing is known', () => {
+    expect(cliStatus(undefined, true)).toBe('checking');
+  });
+  it('unknown when the check failed (not loading, no info)', () => {
+    expect(cliStatus(undefined, false)).toBe('unknown');
+  });
+  it('ready / missing / outdated', () => {
+    expect(cliStatus(cli('claude'), false)).toBe('ready');
+    expect(cliStatus(cli('claude', { found: false }), false)).toBe('missing');
+    expect(cliStatus(cli('codex', { outdated: true, version: '0.1.2504251709' }), false)).toBe('outdated');
+  });
+  it('known info wins over a refresh in flight (no flicker to "checking")', () => {
+    expect(cliStatus(cli('claude'), true)).toBe('ready');
+  });
+  it('not found beats outdated', () => {
+    expect(cliStatus(cli('codex', { found: false, outdated: true }), false)).toBe('missing');
+  });
+});
+
+describe('installCommand', () => {
+  it('npm installs (vibegraph runs on Node, so npm is always there)', () => {
+    expect(installCommand('claude', 'missing')).toBe('npm install -g @anthropic-ai/claude-code');
+    expect(installCommand('codex', 'missing')).toBe('npm i -g @openai/codex@latest');
+  });
+  it('the outdated Codex update command of spec §11', () => {
+    expect(installCommand('codex', 'outdated')).toBe('npm i -g @openai/codex@latest');
+  });
+  it('an outdated Claude Code updates the same way', () => {
+    expect(installCommand('claude', 'outdated')).toBe('npm install -g @anthropic-ai/claude-code@latest');
+  });
+});
+
+describe('parseAgentsAvailable', () => {
+  it('keeps well-formed entries in claude, codex order', () => {
+    const r = parseAgentsAvailable({ agents: [cli('codex', { outdated: true, hint: 'update' }), cli('claude')] });
+    expect(r.map((a) => a.id)).toEqual(['claude', 'codex']);
+    expect(r[1]).toMatchObject({ outdated: true, hint: 'update', found: true });
+  });
+  it('drops unknown ids, duplicates and malformed entries', () => {
+    const r = parseAgentsAvailable({ agents: [cli('claude'), cli('claude', { found: false }), { id: 'gemini', found: true }, null, 7, { id: 'codex' }, { id: 'codex', found: 'yes' }] });
+    expect(r).toEqual([cli('claude')]);
+  });
+  it('drops non-string optional fields instead of trusting them', () => {
+    const [a] = parseAgentsAvailable({ agents: [{ id: 'claude', found: true, version: 3, path: {}, hint: ['x'], outdated: 'no' }] });
+    expect(a).toEqual({ id: 'claude', found: true });
+  });
+  it('throws on a body that is not the contract', () => {
+    for (const bad of [null, 1, 'x', {}, { agents: 'no' }, []]) expect(() => parseAgentsAvailable(bad), JSON.stringify(bad)).toThrow(/agents/);
+  });
+});
+
+describe('remembered choice (per project root)', () => {
+  it('round-trips per root, and roots do not leak into each other', () => {
+    const s = memStorage();
+    saveChoice('/home/ada/synth', 'codex', s);
+    saveChoice('C:\\Users\\Ada\\my synth', 'manual', s);
+    expect(loadChoice('/home/ada/synth', s)).toBe('codex');
+    expect(loadChoice('C:\\Users\\Ada\\my synth', s)).toBe('manual');
+    expect(loadChoice('/home/ada/other', s)).toBeNull();
+  });
+  it('unicode and odd roots are keys like any other (no prototype pollution, integer-like keys)', () => {
+    const s = memStorage();
+    for (const root of ['/tmp/σύνθ 🎹', '__proto__', 'constructor', '123', '']) saveChoice(root, 'claude', s);
+    expect(loadChoice('/tmp/σύνθ 🎹', s)).toBe('claude');
+    expect(loadChoice('__proto__', s)).toBe('claude');
+    expect(loadChoice('toString', s)).toBeNull();
+    expect(({} as Record<string, unknown>).claude).toBeUndefined();
+  });
+  it('no root → nothing remembered, nothing written', () => {
+    const s = memStorage();
+    saveChoice(undefined, 'codex', s);
+    expect(s.data).toEqual({});
+    expect(loadChoice(undefined, s)).toBeNull();
+  });
+  it('the newest choice wins and moves to the end', () => {
+    const s = memStorage();
+    saveChoice('/a', 'claude', s);
+    saveChoice('/b', 'codex', s);
+    saveChoice('/a', 'manual', s);
+    expect(JSON.parse(s.data[LAUNCHER_KEY]).projects).toEqual([
+      ['/b', 'codex'],
+      ['/a', 'manual'],
+    ]);
+  });
+  it(`keeps at most ${CHOICE_LIMIT} projects (the oldest go)`, () => {
+    const s = memStorage();
+    for (let i = 0; i < CHOICE_LIMIT + 5; i++) saveChoice(`/p${i}`, 'codex', s);
+    expect(JSON.parse(s.data[LAUNCHER_KEY]).projects).toHaveLength(CHOICE_LIMIT);
+    expect(loadChoice('/p0', s)).toBeNull();
+    expect(loadChoice(`/p${CHOICE_LIMIT + 4}`, s)).toBe('codex');
+  });
+  it('malformed storage reads as nothing and is repaired by the next save', () => {
+    for (const raw of ['{', 'null', '42', '{"projects":{}}', '{"projects":[["/a"],["/b","gemini"],[1,"codex"]]}']) {
+      const s = memStorage({ [LAUNCHER_KEY]: raw });
+      expect(loadChoice('/a', s), raw).toBeNull();
+      expect(loadChoice('/b', s), raw).toBeNull();
+      saveChoice('/a', 'codex', s);
+      expect(loadChoice('/a', s), raw).toBe('codex');
+    }
+  });
+  it('storage that throws (private mode, quota) never breaks the launcher', () => {
+    const throwing: StorageLike = {
+      getItem: () => {
+        throw new Error('denied');
+      },
+      setItem: () => {
+        throw new Error('quota');
+      },
+    };
+    expect(loadChoice('/a', throwing)).toBeNull();
+    expect(() => saveChoice('/a', 'codex', throwing)).not.toThrow();
+  });
+  it('random save/load sequences behave like a bounded LRU map (seeded)', () => {
+    const seed = 0x5eed1;
+    const rng = makeRng(seed);
+    const s = memStorage();
+    const model = new Map<string, string>();
+    const choices = ['claude', 'codex', 'manual'] as const;
+    for (let i = 0; i < 400; i++) {
+      const root = `/r${rng.int(70)}`;
+      if (rng.next() < 0.6) {
+        const c = rng.pick(choices);
+        saveChoice(root, c, s);
+        model.delete(root);
+        model.set(root, c);
+        while (model.size > CHOICE_LIMIT) model.delete(model.keys().next().value as string);
+      }
+      expect(loadChoice(root, s), `seed ${seed} step ${i}`).toBe(model.get(root) ?? null);
+    }
+  });
+});
+
+describe('autoChoice (what is selected before the user picks)', () => {
+  it('manual when terminals are unavailable, whatever was remembered', () => {
+    expect(autoChoice('codex', [cli('claude'), cli('codex')], false)).toBe('manual');
+  });
+  it('the remembered choice, even when that CLI is missing now (its install hint shows)', () => {
+    expect(autoChoice('codex', [cli('claude'), cli('codex', { found: false })], true)).toBe('codex');
+    expect(autoChoice('manual', [cli('claude')], true)).toBe('manual');
+  });
+  it('else the first ready CLI: Claude Code, then Codex', () => {
+    expect(autoChoice(null, [cli('claude'), cli('codex')], true)).toBe('claude');
+    expect(autoChoice(null, [cli('claude', { found: false }), cli('codex')], true)).toBe('codex');
+    expect(autoChoice(null, [cli('claude', { found: false }), cli('codex', { outdated: true })], true)).toBe('claude');
+  });
+  it('Claude Code while the check runs or failed (the most common agent)', () => {
+    expect(autoChoice(null, null, true)).toBe('claude');
+    expect(autoChoice(null, [], true)).toBe('claude');
+  });
+  it('knows both CLIs', () => {
+    expect(AGENT_CLIS).toEqual(['claude', 'codex']);
+  });
+});
+
+describe('agentTerminals', () => {
+  it('only agent terminals, running first, newest first', () => {
+    const ts = [term('t1', { running: false }), term('t2', { kind: 'shell', agent: undefined }), term('t3'), term('t4', { agent: 'codex' }), term('t5', { running: false })];
+    expect(agentTerminals(ts).map((t) => t.id)).toEqual(['t4', 't3', 't5', 't1']);
+  });
+  it('filters by CLI', () => {
+    expect(agentTerminals([term('t1'), term('t2', { agent: 'codex' })], 'codex').map((t) => t.id)).toEqual(['t2']);
+  });
+  it('no terminals → empty', () => {
+    expect(agentTerminals(undefined)).toEqual([]);
+    expect(agentTerminals([])).toEqual([]);
+  });
+});
+
+describe('launchPhase', () => {
+  const pending = (patch: Partial<LaunchPending> = {}): LaunchPending => ({ agent: 'claude', startedAt: 1000, knownIds: ['t1'], wasConnected: false, ...patch });
+
+  it('idle without a pending launch', () => {
+    expect(launchPhase(null, [], none, 5000)).toEqual({ phase: 'idle' });
+  });
+  it('opening: the terminal is not there yet (an older agent terminal does not count)', () => {
+    expect(launchPhase(pending(), [term('t1')], none, 2000)).toEqual({ phase: 'opening' });
+  });
+  it('a new terminal for another CLI does not count', () => {
+    expect(launchPhase(pending(), [term('t2', { agent: 'codex' })], none, 2000).phase).toBe('opening');
+  });
+  it('failed when no terminal opened in time', () => {
+    expect(launchPhase(pending(), [], none, 1000 + LAUNCH_OPEN_TIMEOUT_MS - 1).phase).toBe('opening');
+    expect(launchPhase(pending(), [], none, 1000 + LAUNCH_OPEN_TIMEOUT_MS).phase).toBe('failed');
+  });
+  it('starting: its terminal runs, no hello yet; slow after a while (trust dialog?)', () => {
+    const t2 = term('t2');
+    expect(launchPhase(pending(), [term('t1'), t2], none, 2000)).toEqual({ phase: 'starting', terminal: t2, slow: false });
+    expect(launchPhase(pending(), [t2], none, 1000 + LAUNCH_SLOW_HELLO_MS)).toEqual({ phase: 'starting', terminal: t2, slow: true });
+  });
+  it('failed soon after the terminal request ended without a terminal (the request reported why)', () => {
+    const p = pending({ requestEndedAt: 3000 });
+    expect(launchPhase(p, [], none, 3000 + LAUNCH_SETTLE_MS - 1).phase).toBe('opening');
+    expect(launchPhase(p, [], none, 3000 + LAUNCH_SETTLE_MS).phase).toBe('failed');
+    // the terminal arrived with a late state broadcast after all: not failed
+    expect(launchPhase(p, [term('t2')], none, 3000 + LAUNCH_SETTLE_MS * 5).phase).toBe('starting');
+  });
+  it('a found terminal never times out as "failed"', () => {
+    expect(launchPhase(pending(), [term('t2')], none, 1000 + LAUNCH_OPEN_TIMEOUT_MS * 10).phase).toBe('starting');
+  });
+  it('connected once the agent says hello', () => {
+    const t2 = term('t2');
+    expect(launchPhase(pending(), [t2], connected, 2000)).toEqual({ phase: 'connected', terminal: t2 });
+  });
+  it('connected even before the terminal shows up in the state (hello raced the state broadcast)', () => {
+    expect(launchPhase(pending(), [], connected, 2000)).toEqual({ phase: 'connected' });
+  });
+  it('exited: the terminal ended before the agent said hello', () => {
+    const t2 = term('t2', { running: false, exitCode: 127 });
+    expect(launchPhase(pending(), [t2], none, 2000)).toEqual({ phase: 'exited', terminal: t2 });
+  });
+  it('an agent that was already connected does not count as the new one saying hello', () => {
+    const t2 = term('t2');
+    expect(launchPhase(pending({ wasConnected: true }), [t2], connected, 2000)).toEqual({ phase: 'started', terminal: t2 });
+    expect(launchPhase(pending({ wasConnected: true }), [], connected, 2000).phase).toBe('opening');
+  });
+  it('failed at once when the launch request failed or was refused as busy (no waiting)', () => {
+    expect(launchPhase(pending({ failure: 'error', requestEndedAt: 1500 }), [], none, 1500)).toEqual({ phase: 'failed', failure: 'error' });
+    expect(launchPhase(pending({ failure: 'busy' }), [], none, 1000)).toEqual({ phase: 'failed', failure: 'busy' });
+  });
+  it('the launch\'s own terminal (known from the request) wins over other new ones', () => {
+    const mine = term('t2');
+    const r = launchPhase(pending({ terminalId: 't2' }), [mine, term('t3')], none, 2000);
+    expect(r).toEqual({ phase: 'starting', terminal: mine, slow: false });
+    // not in the state yet (the broadcast is still on its way): opening, even though another new one is there
+    expect(launchPhase(pending({ terminalId: 't9', requestEndedAt: 1100 }), [term('t3')], none, 1100 + LAUNCH_SETTLE_MS - 1).phase).toBe('opening');
+  });
+  it('its own terminal never showed up / was closed at once → failed ("gone"), not opening forever', () => {
+    expect(launchPhase(pending({ terminalId: 't2', requestEndedAt: 1100 }), [], none, 1100 + LAUNCH_SETTLE_MS)).toEqual({ phase: 'failed', failure: 'gone' });
+  });
+  it('picks the newest new terminal of the CLI when several appeared', () => {
+    const r = launchPhase(pending(), [term('t2'), term('t3')], none, 2000);
+    expect(r.phase === 'starting' && r.terminal.id).toBe('t3');
+  });
+});
+
+describe('quickStartBlocker (why one click cannot start the agent)', () => {
+  it('names the reason in plain words and points at the Agent panel', () => {
+    expect(quickStartBlocker('claude', 'missing', true)).toBe('Claude Code is not installed yet. The Agent panel shows how to install it.');
+    expect(quickStartBlocker('codex', 'outdated', true)).toBe('Codex needs an update first. The Agent panel shows how.');
+    expect(quickStartBlocker('manual', null, true)).toBe('You chose to start the agent yourself. The Agent panel shows how.');
+    expect(quickStartBlocker('claude', 'unknown', true)).toBe('vibegraph could not check which agents are installed. The Agent panel has more.');
+    expect(quickStartBlocker('claude', 'ready', false)).toBe('vibegraph cannot open a terminal here. The Agent panel shows how to start the agent yourself.');
+  });
+  it('nothing to say when it can start', () => {
+    expect(quickStartBlocker('claude', 'ready', true)).toBeNull();
+    expect(quickStartBlocker('codex', 'checking', true)).toBeNull();
+  });
+});

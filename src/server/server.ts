@@ -14,15 +14,19 @@
  *      then the agent socket (`chooseSocketPath`: a unix socket, on Windows a named pipe; any failure →
  *      TCP only, `socket: null`), WebSocket hub
  *      on the main TCP server
+ *   4b. terminals (M5, spec §11): `prepareTerminals` (off with --no-terminal or a non-loopback host without
+ *      --allow-remote-terminal, else the PTY backend loader), a TerminalManager, a per-launch token; the
+ *      `/ws/terminal/<id>` upgrade handler on the main TCP server only
  *   5. wire broadcasts: bridge → state / notification, compiles → compile + state (a deleted compile →
  *      state), store → files /
  *      saved (+ HEAD refresh), watcher → files (+ `.vg` refresh), HEAD → state, the asset listing
- *      (uploads, cleanups; the watcher's `assets/` events → a re-read) → state (`ServerState.assets`)
+ *      (uploads, cleanups; the watcher's `assets/` events → a re-read) → state (`ServerState.assets`),
+ *      terminal sessions → state (`ServerState.terminals`)
  *   6. start the watcher, then write `util/instance.json` + the registry entry (after listening — the
  *      liveness probe of a second start needs a server that answers)
  *
  * `close()` (idempotent, < 3 s): shutdown events to blocked waiters, stop the watcher, the WebSocket
- * hub and running seed copies (`CompileManager.close()`), close all three servers (idle connections at once, busy ones forced after 1.5 s), remove
+ * hub, every terminal's process tree (≤ ~2.2 s) and running seed copies (`CompileManager.close()`), close all three servers (idle connections at once, busy ones forced after 1.5 s), remove
  * instance.json / socket / registry entry. SIGINT / SIGTERM handling lives in cli.ts.
  */
 import fs from 'node:fs';
@@ -51,6 +55,11 @@ import type { SeedCopyOptions } from './seedCopy';
 import { HeadTracker, buildServerState } from './state';
 import { ProjectStore } from './store';
 import { pollingFilesystem, watchProject, type ProjectWatcher } from './watcher';
+import { agentLauncher } from './terminal/agents';
+import { prepareTerminals, type TerminalConfig } from './terminal/config';
+import { attachTerminalWebSocket, type TerminalAccess, type TerminalRoutePlugin, type TerminalWs } from './terminal/routes';
+import { TerminalManager } from './terminal/sessions';
+import { createTerminalToken } from './terminal/token';
 import { attachWebSocket, type WsHub } from './ws';
 
 export const DEFAULT_PORT = 4747;
@@ -98,6 +107,15 @@ export interface StartOptions {
   maxAttachmentMb?: number;
   /** Warnings that do not stop the server (default: ignored). */
   log?: (line: string) => void;
+  /**
+   * *(M5, spec §11)* Terminals: `enabled` false = --no-terminal; `allowRemote` = --allow-remote-terminal
+   * (terminals on a non-loopback --host); `load` injects the PTY backend loader (tests).
+   */
+  terminal?: TerminalConfig;
+  /** *(M5)* Routes next to the terminals (default: the agent launcher, terminal/agents.ts `agentLauncher()`). */
+  terminalPlugins?: readonly TerminalRoutePlugin[];
+  /** *(M5)* Most concurrently running terminals (default 8). */
+  maxTerminals?: number;
 }
 
 export interface RunningServer {
@@ -116,6 +134,10 @@ export interface RunningServer {
   initialized: InitResult | null;
   /** The UI build being served, or null ("UI not built" page). */
   uiDir: string | null;
+  /** *(M5)* The terminal sessions (spec §11). */
+  terminals: TerminalManager;
+  /** *(M5)* Terminals are on although the host is not loopback (--allow-remote-terminal): the CLI warns. */
+  remoteTerminals: boolean;
   bridge: AgentBridge;
   store: ProjectStore;
   compiles: CompileManager;
@@ -472,7 +494,10 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   let socket: string | null = null;
   // the upload limit (spec §12; the UI refuses bigger files before uploading): at least 1 byte
   const maxAttachmentBytes = opts.maxAttachmentMb === undefined ? DEFAULT_MAX_ATTACHMENT_BYTES : Math.max(1, Math.floor(opts.maxAttachmentMb * 1024 * 1024));
-  const info = (): ProjectInfo => ({ root, vg, version: VIBEGRAPH_VERSION, url, previewBaseUrl, socket, maxAttachmentBytes, pid: process.pid, platform: process.platform });
+  const prepared = await prepareTerminals(host, opts.terminal);
+  const terminals = new TerminalManager({ root, url: () => url, backend: prepared.backend, availability: prepared.availability, maxSessions: opts.maxTerminals, reaper: true });
+  const terminalAccess: TerminalAccess = { manager: terminals, token: createTerminalToken() };
+  const info = (): ProjectInfo => ({ root, vg, version: VIBEGRAPH_VERSION, url, previewBaseUrl, socket, maxAttachmentBytes, pid: process.pid, platform: process.platform, terminal: terminals.availability });
   const security: SecurityOptions = { host, port: () => port, allowOrigins: opts.allowOrigins ?? [] };
 
   let requestShutdown: () => void = () => undefined;
@@ -489,6 +514,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     head,
     security,
     maxAttachmentBytes,
+    terminals: { access: terminalAccess, plugins: opts.terminalPlugins ?? [agentLauncher()] },
   });
 
   const tcp = http.createServer(app);
@@ -503,7 +529,9 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     }),
   );
   for (const s of [tcp, unix, preview]) s.on('clientError', (_err, sock) => sock.destroy());
-  const hub: WsHub = attachWebSocket(tcp, { getState: () => buildServerState({ info: info(), bridge, compiles, head: head.get(), assets: store.assets.current() }), security });
+  const hub: WsHub = attachWebSocket(tcp, { getState: () => ({ ...buildServerState({ info: info(), bridge, compiles, head: head.get(), assets: store.assets.current() }), terminals: terminals.list() }), security });
+  // terminal sessions: only on the main TCP server — never the agent socket, never the preview origin
+  const terminalWs: TerminalWs = attachTerminalWebSocket(tcp, { access: terminalAccess, security });
   let watcher: ProjectWatcher | null = null;
 
   /** Stop everything started so far (used by close() and by a failed start). */
@@ -516,7 +544,8 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     force.unref();
     bridge.shutdown(); // blocked waits answer with shutdown events before the servers close
     // seed copies stop between files (a partial app/ is cleaned up by the next start, §5.6)
-    await Promise.all([watcher?.close().catch(() => undefined), hub.close(), compiles.close().catch(() => undefined)]);
+    // terminals: every process tree ends (≤ ~2.2 s, in parallel with the rest)
+    await Promise.all([watcher?.close().catch(() => undefined), hub.close(), terminalWs.close(), terminals.close().catch(() => undefined), compiles.close().catch(() => undefined)]);
     await Promise.all([closeHttpServer(tcp), closeHttpServer(unix), closeHttpServer(preview)]);
     clearTimeout(force);
     bridge.dispose();
@@ -551,6 +580,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     compiles.on('removed', () => hub.scheduleState()); // a deleted compile disappears with the next state
     head.on('change', () => hub.scheduleState());
     store.assets.on('change', () => hub.scheduleState()); // uploads, cleanups, external changes (watcher)
+    terminals.on('change', () => hub.scheduleState()); // sessions opened / exited / closed, titles, sizes
     store.on('files', onFiles);
     store.on('saved', (res: SaveResponse) => {
       hub.broadcast({ type: 'saved', commit: res.commit, message: res.message });
@@ -602,5 +632,5 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
 
   if (opts.open) openBrowser(url);
 
-  return { root, url, previewBaseUrl, socket, polling, info, initialized, uiDir, bridge, store, compiles, closed, close };
+  return { root, url, previewBaseUrl, socket, polling, info, initialized, uiDir, terminals, remoteTerminals: prepared.remote, bridge, store, compiles, closed, close };
 }

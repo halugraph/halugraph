@@ -12,6 +12,7 @@ import { activeCompiles, currentCompile, latestPreviewUrl } from '../state/selec
 import { useStore } from '../state/store';
 import { notify, showDialog, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
+import { newTerminal, setTerminalScreenReader, toggleTerminal, useTerminalUi } from '../terminal/terminals';
 import { startTutorial } from '../tutorial';
 import { registerCommand, reportError, type Command } from './registry';
 
@@ -295,6 +296,23 @@ export function builtinCommands(): Command[] {
     { id: 'edit.commandPalette', title: 'Command palette…', category: 'Edit', keys: ['Ctrl+Shift+P', 'F1'], run: () => useUi.getState().openOverlay('palette') },
     // View
     ...viewCommands,
+    // Terminal (M5, spec §11) — inside a focused terminal these keys are handled by the terminal itself
+    {
+      id: 'view.terminal',
+      title: 'Terminal',
+      category: 'View',
+      keys: 'Ctrl+`',
+      description: 'Show the terminal (the last one used; opens one when none is open) — from a terminal, back to the editor',
+      run: toggleTerminal,
+    },
+    { id: 'terminal.new', title: 'New terminal', category: 'View', keys: 'Ctrl+Shift+`', description: 'Open a new terminal in the project folder', run: async () => void (await newTerminal()) },
+    {
+      id: 'terminal.screenReader',
+      title: 'Toggle terminal screen reader mode',
+      category: 'View',
+      description: 'Terminals expose their output to screen readers and announce new output (remembered in this browser)',
+      run: () => setTerminalScreenReader(!useTerminalUi.getState().screenReader),
+    },
     { id: 'view.resetLayout', title: 'Reset layout', category: 'View', run: () => workbench.resetLayout() },
     { id: 'view.toggleTheme', title: 'Toggle light / dark theme', category: 'View', run: () => useUi.getState().toggleTheme() },
     // Run

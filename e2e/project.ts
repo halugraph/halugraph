@@ -13,10 +13,16 @@
  * harness dies without any teardown (a SIGKILLed Playwright worker), the server stops by itself and
  * removes the temp folder (`parent-watch.mjs`; the process handling is shared with the vitest suites:
  * src/server/testSpawn.ts). Runs on Linux and on real Windows (e2e/README.md "Windows").
+ *
+ * *(M5)* `fakeAgents` puts fake `claude` / `codex` CLIs (e2e/fake-agents/) first on the server's PATH —
+ * so the agent launcher finds them and the terminal session's shell runs them — and points
+ * `VIBEGRAPH_AGENT_PATH` (detection only, src/server/terminal/agents.ts) at them, so a CLI left out
+ * (`claude: false`) counts as missing even when a real one is installed. `extraPath` / `env` are the
+ * general form (folders prepended to PATH, extra variables).
  */
 import type { ChildProcess } from 'node:child_process';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +30,8 @@ import { forceKill, pythonCommand, removeTreeSync, spawnNodeWatched } from '../s
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(REPO, 'src', 'server', 'cli.ts');
+/** The fake agent CLIs (fake-agent.mjs + `claude` / `codex` wrappers for sh and cmd.exe). */
+export const FAKE_AGENTS_DIR = join(REPO, 'e2e', 'fake-agents');
 const START_TIMEOUT_MS = 30_000;
 const STOP_TIMEOUT_MS = 5000;
 
@@ -62,6 +70,74 @@ export interface VgProject {
   output(): string;
   /** Stop the server (SIGTERM; Windows: POST /api/shutdown) and resolve with its exit code. Idempotent. */
   stop(): Promise<number | null>;
+  /** *(M5)* The fake agent CLIs of this server (with `fakeAgents`), else undefined. */
+  fakeAgents?: FakeAgents;
+}
+
+/** What `fakeAgents` installs: per CLI the `--version` answer, or false = not installed. */
+export interface FakeAgentsOptions {
+  /** Default "2.1.285 (Claude Code)". */
+  claude?: string | false;
+  /** Default "codex-cli 0.159.2"; "0.1.2504251709" is the obsolete CLI (the launcher refuses it). */
+  codex?: string | false;
+}
+
+export interface LaunchRecord {
+  agent: 'claude' | 'codex';
+  /** The arguments the CLI was started with (the prompt: ["Read AGENTS.md and strictly follow it."]). */
+  args: string[];
+  /** Its working folder (the project root). */
+  cwd: string;
+}
+
+export interface FakeAgents {
+  /** The folder on the server's PATH. */
+  dir: string;
+  /** Every launch of a fake CLI so far (not `--version`), oldest first. */
+  launches(): LaunchRecord[];
+}
+
+/**
+ * Put the fake CLIs into `<dir>` (created) and return the environment for the server: `dir` first on PATH,
+ * `VIBEGRAPH_AGENT_PATH=dir`, the versions, the launch log and the node to run them with.
+ */
+export function installFakeAgents(dir: string, opts: FakeAgentsOptions = {}, baseEnv: NodeJS.ProcessEnv = process.env): { env: NodeJS.ProcessEnv; agents: FakeAgents } {
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(join(FAKE_AGENTS_DIR, 'fake-agent.mjs'), join(dir, 'fake-agent.mjs'));
+  const env: NodeJS.ProcessEnv = { VG_FAKE_NODE: process.execPath, VIBEGRAPH_AGENT_PATH: dir, VG_FAKE_AGENT_LOG: join(dir, 'launches.jsonl') };
+  for (const agent of ['claude', 'codex'] as const) {
+    const version = opts[agent];
+    if (version === false) continue;
+    for (const f of [agent, `${agent}.cmd`]) copyFileSync(join(FAKE_AGENTS_DIR, f), join(dir, f)); // copyFile keeps the sh wrapper's mode
+    if (version !== undefined) env[`VG_FAKE_${agent.toUpperCase()}_VERSION`] = version;
+  }
+  Object.assign(env, withPath(baseEnv, [dir]));
+  const log = env.VG_FAKE_AGENT_LOG!;
+  return {
+    env,
+    agents: {
+      dir,
+      launches: () =>
+        existsSync(log)
+          ? readFileSync(log, 'utf8')
+              .split('\n')
+              .filter((l) => l.trim() !== '')
+              .map((l) => JSON.parse(l) as LaunchRecord)
+          : [],
+    },
+  };
+}
+
+/**
+ * `env` with `dirs` prepended to its PATH, under the name the environment already uses (Windows: `Path`
+ * and `PATH` are one variable, spelled either way).
+ */
+export function withPath(env: NodeJS.ProcessEnv, dirs: string[], platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  if (dirs.length === 0) return {};
+  const key = platform === 'win32' ? (Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'Path') : 'PATH';
+  const sep = platform === 'win32' ? ';' : ':';
+  const current = env[key];
+  return { [key]: [...dirs, ...(current ? [current] : [])].join(sep) };
 }
 
 function parse(text: string): unknown {
@@ -231,6 +307,14 @@ export interface LaunchOptions {
   onSpawn?: (child: ChildProcess) => void;
   /** Folder the server removes when it stops because the launching process died (parent-watch.mjs). */
   removeOnOrphan?: string;
+  /**
+   * The run's leftover ledger (global-setup.ts): the server's pid, its temp world (`removeOnOrphan`) and
+   * `label` are appended for the leftover check at the end of the run. Default `VIBEGRAPH_E2E_LEDGER`;
+   * '' = none.
+   */
+  ledger?: string;
+  /** What started the server (the test's title) — named when something it started outlives the run. */
+  label?: string;
 }
 
 /**
@@ -245,6 +329,7 @@ export function launchServer(opts: LaunchOptions): Promise<{ child: ChildProcess
   // so a killed worker lets the server stop gracefully and remove its temp world (testSpawn.ts)
   const child = spawnNodeWatched(opts.args, { cwd: opts.cwd ?? REPO, env: opts.env, removeOnOrphan: opts.removeOnOrphan });
   opts.onSpawn?.(child);
+  recordServer(opts.ledger ?? process.env.VIBEGRAPH_E2E_LEDGER, child.pid, opts.removeOnOrphan, opts.label);
   let output = '';
   const timeoutMs = opts.startTimeoutMs ?? START_TIMEOUT_MS;
   return new Promise((resolvePromise, reject) => {
@@ -285,6 +370,15 @@ export interface StartProjectOptions {
   /** Folder for the temp world (default os.tmpdir()). */
   tmpRoot?: string;
   startTimeoutMs?: number;
+  /** *(M5)* Folders put first on the server's PATH (and so on its terminals' PATH). */
+  extraPath?: string[];
+  /** *(M5)* Extra environment variables for the server. */
+  env?: Record<string, string>;
+  /** *(M5)* Fake `claude` / `codex` CLIs for the agent launcher (see the module header). */
+  fakeAgents?: FakeAgentsOptions;
+  /** The leftover ledger and the test's title (see `LaunchOptions`). */
+  ledger?: string;
+  label?: string;
 }
 
 /** Start a server for a fresh temp project; resolves once "listening on <url>" was printed. */
@@ -302,7 +396,14 @@ export async function startProject(opts: StartProjectOptions): Promise<VgProject
     GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()),
     HOME: base,
   };
-  for (const k of ['VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_MAX_ATTACHMENT_MB', 'VIBEGRAPH_UI_DIR', 'GIT_DIR', 'GIT_WORK_TREE', 'BROWSER']) delete env[k];
+  for (const k of ['VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_MAX_ATTACHMENT_MB', 'VIBEGRAPH_NO_TERMINAL', 'VIBEGRAPH_UI_DIR', 'VIBEGRAPH_AGENT_PATH', 'GIT_DIR', 'GIT_WORK_TREE', 'BROWSER']) delete env[k];
+  Object.assign(env, withPath(env, opts.extraPath ?? []), opts.env ?? {});
+  let fakeAgents: FakeAgents | undefined;
+  if (opts.fakeAgents) {
+    const installed = installFakeAgents(join(base, 'fake agents'), opts.fakeAgents, env);
+    Object.assign(env, installed.env);
+    fakeAgents = installed.agents;
+  }
   let launched: Awaited<ReturnType<typeof launchServer>>;
   try {
     launched = await launchServer({
@@ -310,6 +411,8 @@ export async function startProject(opts: StartProjectOptions): Promise<VgProject
       env,
       startTimeoutMs: opts.startTimeoutMs,
       removeOnOrphan: base,
+      ledger: opts.ledger,
+      label: opts.label,
     });
   } catch (err) {
     removeWorld(base);
@@ -342,6 +445,7 @@ export async function startProject(opts: StartProjectOptions): Promise<VgProject
     api,
     output: launched.output,
     stop,
+    fakeAgents,
     async dispose() {
       await stop();
       removeWorld(base);
@@ -368,4 +472,171 @@ export function requestStop(child: ChildProcess, url: string, platform: NodeJS.P
 /** Remove a temp world (retried for at most 10 s in total: Windows reports EBUSY / EPERM / ENOTEMPTY while handles close). */
 function removeWorld(dir: string): void {
   removeTreeSync(dir);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The leftover guard (global-setup.ts): nothing an e2e run starts may outlive it (e2e/AGENTS.md rule 9)
+// ---------------------------------------------------------------------------------------------------------
+
+/** One launched server: its pid, its temp world and what started it. */
+export interface LedgerEntry {
+  pid: number;
+  base: string;
+  label?: string;
+}
+
+/** A process that outlived its test. */
+export interface Leftover {
+  pid: number;
+  name: string;
+  /** Why it counts as ours (which world, and how it was recognised). */
+  why: string;
+  commandLine: string;
+  /** The label of the server whose world it belongs to. */
+  label?: string;
+}
+
+function recordServer(ledger: string | undefined, pid: number | undefined, base: string | undefined, label: string | undefined): void {
+  if (!ledger || !pid || !base) return;
+  const entry: LedgerEntry = { pid, base, ...(label ? { label } : {}) };
+  appendFileSync(ledger, `${JSON.stringify(entry)}\n`); // one small write per line: safe across workers
+}
+
+/** The ledger's entries (garbage lines skipped; a missing file is empty). */
+export function readLedger(file: string): LedgerEntry[] {
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  const out: LedgerEntry[] = [];
+  for (const line of text.split('\n')) {
+    try {
+      const e = JSON.parse(line) as Partial<LedgerEntry>;
+      if (Number.isInteger(e.pid) && typeof e.base === 'string' && e.base) out.push({ pid: e.pid!, base: e.base, ...(typeof e.label === 'string' ? { label: e.label } : {}) });
+    } catch {
+      // not a ledger line
+    }
+  }
+  return out;
+}
+
+/** `text` names a path at or inside `base` (not a neighbour like `<base>-other`). */
+function namesWorld(text: string, base: string, platform: NodeJS.Platform): boolean {
+  const hay = platform === 'win32' ? text.toLowerCase() : text;
+  const needle = platform === 'win32' ? base.toLowerCase() : base;
+  for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + 1)) {
+    const next = hay[at + needle.length];
+    if (next === undefined || next === '/' || next === '\\' || next === '"' || next === "'" || next === ' ' || next === '\0' || next === ';' || next === ':') return true;
+  }
+  return false;
+}
+
+interface ProcRow {
+  pid: number;
+  ppid: number;
+  name: string;
+  commandLine: string;
+  /** Linux: the environment (NUL-separated), when readable. */
+  environ?: string;
+}
+
+function linuxRows(): ProcRow[] {
+  const rows: ProcRow[] = [];
+  for (const n of readdirSync('/proc')) {
+    if (!/^\d+$/.test(n)) continue;
+    try {
+      const stat = readFileSync(`/proc/${n}/stat`, 'utf8');
+      const close = stat.lastIndexOf(')');
+      const fields = stat.slice(close + 2).split(' ');
+      if (fields[0] === 'Z') continue; // dead, waiting for its parent to reap it
+      let environ = '';
+      try {
+        environ = readFileSync(`/proc/${n}/environ`, 'utf8');
+      } catch {
+        // another user's process
+      }
+      rows.push({ pid: Number(n), ppid: Number(fields[1]), name: stat.slice(stat.indexOf('(') + 1, close), commandLine: readFileSync(`/proc/${n}/cmdline`, 'utf8').replace(/\0/g, ' ').trim(), environ });
+    } catch {
+      // gone meanwhile
+    }
+  }
+  return rows;
+}
+
+function psRows(): ProcRow[] {
+  const r = spawnSync('ps', ['-A', '-o', 'pid=,ppid=,comm=,args='], { encoding: 'utf8' });
+  return (r.stdout ?? '').split('\n').flatMap((line) => {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+    return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), name: m[3], commandLine: m[4] }] : [];
+  });
+}
+
+function windowsRows(): ProcRow[] {
+  const script = "Get-CimInstance -Query 'SELECT ProcessId, ParentProcessId, Name, CommandLine FROM Win32_Process' | ForEach-Object { [pscustomobject]@{ p = [int]$_.ProcessId; pp = [int]$_.ParentProcessId; n = [string]$_.Name; c = [string]$_.CommandLine } } | ConvertTo-Json -Compress";
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+  try {
+    const list = JSON.parse(r.stdout || '[]') as { p: number; pp: number; n: string; c: string }[];
+    return (Array.isArray(list) ? list : [list]).map((x) => ({ pid: x.p, ppid: x.pp, name: x.n, commandLine: x.c ?? '' }));
+  } catch {
+    throw new Error(`e2e leftover check: cannot list the processes (${r.error?.message ?? r.stderr?.slice(0, 300) ?? 'no output'})`);
+  }
+}
+
+/**
+ * The processes that belong to a recorded world: the command line
+ * names the world; Linux also: an environment variable points into it (the server gives HOME=<world> to
+ * everything it starts, terminals included); Windows also: a pseudo console (conhost / OpenConsole) whose
+ * parent is a recorded server that is gone (or is itself left over) — what a leaked terminal child holds.
+ */
+export function findLeftovers(entries: readonly LedgerEntry[], platform: NodeJS.Platform = process.platform): Leftover[] {
+  if (!entries.length) return [];
+  const rows = platform === 'win32' ? windowsRows() : platform === 'linux' ? linuxRows() : psRows();
+  const byPid = new Map(rows.map((r) => [r.pid, r]));
+  const out = new Map<number, Leftover>();
+  for (const r of rows) {
+    for (const e of entries) {
+      let why = '';
+      if (namesWorld(r.commandLine, e.base, platform)) why = `command line names ${e.base}`;
+      else if (r.environ?.split('\0').some((kv) => namesWorld(kv.slice(kv.indexOf('=') + 1), e.base, platform))) why = `environment points into ${e.base}`;
+      if (why) {
+        out.set(r.pid, { pid: r.pid, name: r.name, why, commandLine: r.commandLine, ...(e.label ? { label: e.label } : {}) });
+        break;
+      }
+    }
+  }
+  if (platform === 'win32') {
+    const servers = new Map(entries.map((e) => [e.pid, e]));
+    for (const r of rows) {
+      const e = servers.get(r.ppid);
+      if (!e || !/^(conhost|OpenConsole)\.exe$/i.test(r.name)) continue;
+      const parent = byPid.get(r.ppid);
+      if (parent && !out.has(parent.pid)) continue; // the pid now belongs to an unrelated live process
+      out.set(r.pid, { pid: r.pid, name: r.name, why: `pseudo console of server ${e.pid} (${e.base})`, commandLine: r.commandLine, ...(e.label ? { label: e.label } : {}) });
+    }
+  }
+  return [...out.values()].sort((a, b) => a.pid - b.pid);
+}
+
+/**
+ * The end-of-run check: leftovers get `graceMs` to end by themselves (a server's shutdown is still ending
+ * its terminals), then whatever is left is ended and the check throws, naming each process and its test.
+ */
+export async function assertNoLeftovers(ledger: string, opts: { graceMs?: number } = {}): Promise<void> {
+  const entries = readLedger(ledger);
+  if (!entries.length) return;
+  const until = Date.now() + (opts.graceMs ?? 10_000);
+  let left = findLeftovers(entries);
+  while (left.length && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 300));
+    left = findLeftovers(entries);
+  }
+  if (!left.length) return;
+  for (const l of left) forceKill(l.pid);
+  const lines = left.map((l) => `  pid ${l.pid} ${l.name} — ${l.why}${l.label ? ` (test: ${l.label})` : ''}\n      ${l.commandLine.slice(0, 200)}`);
+  const consoles = left.some((l) => /^(conhost|OpenConsole)\.exe$/i.test(l.name))
+    ? '\nA leaked pseudo console means a terminal child outlived its server: the processes attached to it (a Git Bash, its jobs) are not named here — look for processes whose parent is gone (e2e/README.md › Windows).'
+    : '';
+  throw new Error(`e2e: ${left.length} process(es) outlived their test (ended now; e2e/AGENTS.md rule 9):\n${lines.join('\n')}${consoles}`);
 }

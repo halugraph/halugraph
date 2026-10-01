@@ -3,7 +3,7 @@
  * structurally invalid or referencing unknown components falls back to the default layout.
  */
 import type { DockviewApi, SerializedDockview } from 'dockview-react';
-import { KNOWN_COMPONENTS, isPanelId, parseEditorId } from './panelIds';
+import { KNOWN_COMPONENTS, TERMINAL_COMPONENT, isPanelId, isTerminalPanelId, parseEditorId } from './panelIds';
 import { buildDefaultLayout } from './placement';
 
 export const LAYOUT_STORAGE_KEY = 'vibegraph.layout.v1';
@@ -21,6 +21,10 @@ export function isValidLayout(value: unknown): value is SerializedDockview {
     if (!isObject(state) || state.id !== id) return false;
     const component = state.contentComponent;
     if (typeof component !== 'string' || !KNOWN_COMPONENTS.has(component)) return false;
+    if (component === TERMINAL_COMPONENT || isTerminalPanelId(id)) {
+      if (!(component === TERMINAL_COMPONENT && isTerminalPanelId(id))) return false;
+      continue;
+    }
     const editor = parseEditorId(id);
     if (editor ? editor.kind !== component : !(isPanelId(id) && component === id)) return false;
   }

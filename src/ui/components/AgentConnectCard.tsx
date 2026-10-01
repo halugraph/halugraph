@@ -4,6 +4,8 @@
  * the agent documentation. *(M4)* On a Windows server a segmented control picks the shell (PowerShell,
  * Command Prompt, Git Bash — remembered, `state/terminalShell.ts`) and the commands are written and
  * quoted for it (`src/shared/shellCommands.ts`). The clipboard helpers live in components/CopyButton.tsx.
+ * *(M5)* `embedded` drops the frame and the title (Copy both moves to the footer): the agent launcher (`src/ui/launcher/`) shows it as its
+ * "Manual instructions" option, under its own title.
  */
 import { useId, type ReactNode } from 'react';
 import { Box, Button, IconButton, ToggleButton, ToggleButtonGroup, Tooltip, Typography, type SxProps, type Theme } from '@mui/material';
@@ -113,11 +115,13 @@ export interface AgentConnectCardProps {
   root?: string;
   /** `compact` drops the explanation (for tight spaces such as the Preview empty state). */
   variant?: 'full' | 'compact';
+  /** *(M5)* Inside another card (the agent launcher): no frame, no title row. */
+  embedded?: boolean;
   sx?: SxProps<Theme>;
 }
 
 /** How to start Claude Code as this project's compiler. */
-export function AgentConnectCard({ root, variant = 'full', sx }: AgentConnectCardProps) {
+export function AgentConnectCard({ root, variant = 'full', embedded = false, sx }: AgentConnectCardProps) {
   const storeRoot = useStore((s) => s.server?.project.root);
   const titleId = useId();
   const folder = root ?? storeRoot;
@@ -125,17 +129,28 @@ export function AgentConnectCard({ root, variant = 'full', sx }: AgentConnectCar
   const cd = folder ? cdCommand(shell, folder) : placeholderCd(shell);
   const prompt = SHELL_INFO[shell].prompt;
   const full = variant === 'full';
+  const copyBoth = async () => {
+    const ok = await copyText(andThen(shell, cd, 'claude'));
+    if (ok) notify('Commands copied — paste them into a terminal', 'success');
+    else notify('Could not copy — select the text and press Ctrl+C instead.', 'error', { title: 'Clipboard unavailable' });
+  };
   return (
     <Box
       role="region"
-      aria-labelledby={titleId}
+      aria-labelledby={embedded ? undefined : titleId}
+      aria-label={embedded ? 'Manual instructions' : undefined}
       data-testid="agent-connect-card"
+      data-embedded={embedded ? 'true' : undefined}
       sx={[
         (t) => ({
-          p: full ? 1.75 : 1.25,
-          borderRadius: 1.5,
-          border: `1px solid ${t.palette.vg.border}`,
-          bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.02) : alpha(t.palette.common.black, 0.015),
+          ...(embedded
+            ? {}
+            : {
+                p: full ? 1.75 : 1.25,
+                borderRadius: 1.5,
+                border: `1px solid ${t.palette.vg.border}`,
+                bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.02) : alpha(t.palette.common.black, 0.015),
+              }),
           display: 'flex',
           flexDirection: 'column',
           gap: 1.25,
@@ -144,6 +159,7 @@ export function AgentConnectCard({ root, variant = 'full', sx }: AgentConnectCar
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
+      {!embedded && (
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
         <Box
           aria-hidden="true"
@@ -173,17 +189,14 @@ export function AgentConnectCard({ root, variant = 'full', sx }: AgentConnectCar
         <Tooltip title="Copy both terminal commands">
           <IconButton
             aria-label="Copy both terminal commands"
-            onClick={async () => {
-              const ok = await copyText(andThen(shell, cd, 'claude'));
-              if (ok) notify('Commands copied — paste them into a terminal', 'success');
-              else notify('Could not copy — select the text and press Ctrl+C instead.', 'error', { title: 'Clipboard unavailable' });
-            }}
+            onClick={copyBoth}
             sx={{ color: 'text.secondary', alignSelf: 'flex-start' }}
           >
             <ContentCopy sx={{ fontSize: 15 }} />
           </IconButton>
         </Tooltip>
       </Box>
+      )}
 
       {shells.length > 1 && (
         <ToggleButtonGroup
@@ -209,6 +222,13 @@ export function AgentConnectCard({ root, variant = 'full', sx }: AgentConnectCar
         </Step>
         <Step n={2} title="Start Claude Code">
           <CopyLine text="claude" label="the claude command" prompt={prompt} />
+          <Typography data-testid="agent-connect-codex" variant="caption" component="p" sx={{ color: 'text.secondary', mt: 0.5, lineHeight: 1.4 }}>
+            Using Codex? Run{' '}
+            <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
+              codex
+            </Box>{' '}
+            instead.
+          </Typography>
           {shell === 'powershell' && (
             <Typography variant="caption" component="p" sx={{ color: 'text.secondary', mt: 0.5, lineHeight: 1.4 }}>
               If PowerShell says running scripts is disabled, use Command Prompt instead.
@@ -226,7 +246,7 @@ export function AgentConnectCard({ root, variant = 'full', sx }: AgentConnectCar
           here, and its progress shows in the status bar.
         </Typography>
       )}
-      <Box>
+      <Box sx={{ display: 'flex', alignItems: 'center' }}>
         <Button
           size="small"
           startIcon={<MenuBookOutlined sx={{ fontSize: '16px !important' }} />}
@@ -235,6 +255,14 @@ export function AgentConnectCard({ root, variant = 'full', sx }: AgentConnectCar
         >
           How the agent works
         </Button>
+        {embedded && (
+          <>
+            <Box sx={{ flex: 1 }} />
+            <Button size="small" aria-label="Copy both terminal commands" startIcon={<ContentCopy sx={{ fontSize: '14px !important' }} />} onClick={copyBoth} sx={{ color: 'text.secondary' }}>
+              Copy both
+            </Button>
+          </>
+        )}
       </Box>
     </Box>
   );

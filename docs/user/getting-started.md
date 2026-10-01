@@ -10,11 +10,11 @@ AI agent, patch a first graph, save, compile and try the result.
 | **Node.js 22** or newer | runs vibegraph and builds your apps | `node --version` |
 | **git** | every save is a git commit | `git --version` |
 | **Python 3.8** or newer | the agent talks to vibegraph through a small python tool | `python3 --version` (Windows: `python --version`) |
-| **Claude Code** | the AI agent that compiles your graphs | `claude --version` |
+| **Claude Code** or **Codex** | the AI agent that compiles your graphs (vibegraph shows how to install it) | `claude --version` or `codex --version` |
 | a modern browser | Chrome or Edge recommended (Web MIDI, camera, microphone); Firefox and Safari work for most apps | |
 
 vibegraph runs on **Linux, macOS and Windows 10 / 11**. On Windows you also need **Git for Windows**
-(it brings Git Bash, the shell Claude Code runs its commands in) — see [Windows](#windows) below for
+(it brings Git Bash, the shell Claude Code runs its commands in and vibegraph's terminals use) — see [Windows](#windows) below for
 the installs and the three Windows shells. The first compile of a project downloads the build tools
 (Vite) with npm, so you need an internet connection once.
 
@@ -74,23 +74,38 @@ Good to know:
 
 ## Connect the agent
 
-The agent is Claude Code, running **in your project folder**. Open a second terminal (on Windows:
-PowerShell, Command Prompt or Git Bash — see [Connect Claude Code on Windows](#connect-claude-code-on-windows)):
+The agent is Claude Code or Codex, running **in your project folder**. vibegraph starts it for you:
+the Welcome page shows the **Start the compiler agent** card (so do the Agent panel and **Start agent**
+in the status bar).
+
+1. Pick **Claude Code** or **Codex**. Not installed yet? The card shows the command that installs it,
+   and **Open a terminal** opens a terminal for it ([more](terminal-and-agents.md#install-claude-code-or-codex)).
+2. Press **Start Claude Code** (or **Start Codex**). A terminal tab opens at the bottom of the window,
+   and vibegraph starts the agent there with the words *Read AGENTS.md and strictly follow it.*
+3. **The first time only,** the agent asks in that tab whether you trust this folder. It is your
+   project, so say yes: in Claude Code select **Yes, I trust this folder** with the arrow keys, then
+   press `Enter` (newer versions select *No, exit* first, so `Enter` alone may close it); in Codex choose **1. Trust and continue**. The very
+   first time on this computer it also asks you to sign in.
+
+`AGENTS.md` is the agent's operating manual — vibegraph put it into your project. The agent
+introduces itself to vibegraph and then *waits for work*. In the browser the agent chip in the menu
+bar turns green, and the **Agent** panel shows it as connected. From now on you don't need to watch
+its terminal: everything it has to say appears in vibegraph (status bar, notifications, questions,
+the Problems panel). See [The AI agent](agent.md) for the details, and
+[Terminal and agent launcher](terminal-and-agents.md) for the terminal and the launcher.
+
+**Prefer a terminal window of your own?** Choose **Manual instructions** in the card. Then open a second
+terminal (on Windows: PowerShell, Command Prompt or Git Bash — see
+[Connect Claude Code on Windows](#connect-claude-code-on-windows)):
 
 ```bash
 cd ~/art/my-first-app
 claude
 ```
 
-and tell it:
+(`codex` for Codex) and tell it:
 
 > Read AGENTS.md and strictly follow it.
-
-`AGENTS.md` is the agent's operating manual — vibegraph put it into your project. The agent
-introduces itself to vibegraph and then *waits for work*. In the browser the agent chip in the menu
-bar turns green, and the **Agent** panel shows it as connected. From now on you don't need to watch
-its terminal: everything it has to say appears in vibegraph (status bar, notifications, questions,
-the Problems panel). See [The AI agent](agent.md) for the details.
 
 ## Your first patch
 
@@ -165,7 +180,7 @@ Code fits in. Keyboard shortcuts use `Ctrl`, as on Linux.
 | **Node.js 22** or newer | [nodejs.org](https://nodejs.org/) (LTS) or `winget install OpenJS.NodeJS.LTS` | the installer puts `node` and `npm` on the PATH |
 | **Git for Windows** | [git-scm.com](https://git-scm.com/downloads/win) or `winget install Git.Git` | brings **Git Bash** — Claude Code runs its commands in it, so it is required |
 | **Python 3.8** or newer | [python.org](https://www.python.org/downloads/windows/) or `winget install Python.Python.3.12` | tick *Add python.exe to PATH*; the `py` launcher it installs works too |
-| **Claude Code** | Claude Code's Windows installer (see its setup page) | it finds Git Bash by itself |
+| **Claude Code** (or **Codex**) | Claude Code's Windows installer (see its setup page), or `npm install -g @anthropic-ai/claude-code`; Codex: `npm i -g @openai/codex@latest` | Claude Code finds Git Bash by itself |
 
 Open a **new** terminal afterwards (a terminal only sees programs installed before it started) and
 check `node --version`, `git --version`, `python --version` and `claude --version`. Then install
@@ -227,14 +242,19 @@ networks — allow **private** networks only ([more](troubleshooting.md#a-firewa
 
 ### Connect Claude Code on Windows
 
+With **Start agent** there is nothing to type: vibegraph starts Claude Code (or Codex) in a terminal
+tab running Git Bash — PowerShell when Git for Windows is missing ([more](terminal-and-agents.md#what-runs-in-it)).
+The rest of this section is for starting it in a terminal window of your own (**Manual instructions**).
+
 Start Claude Code in the project folder from any of the three shells. Whichever you use, Claude Code
 runs its own commands in **Git Bash** (its *Bash tool*) — that is why it needs Git for Windows. Some
 Claude Code versions also offer a *PowerShell tool*; the project's `AGENTS.md` tells the agent to use
 the Bash tool for everything vibegraph asks of it, because the build steps are shell commands that
 break in PowerShell. Without Git for Windows the agent asks you to install it.
 
-The connect card — in the **Agent** panel, on the **Welcome** page and in an empty **Preview** — shows
-three buttons above the commands when vibegraph runs on Windows: **PowerShell** (the default),
+The manual instructions — choose **Manual instructions** on the **Start the compiler agent** card (it
+shows only those when terminals are off) — show three buttons above the commands when vibegraph runs on
+Windows: **PowerShell** (the default),
 **cmd** (Command Prompt) and **Git Bash**. Pick the shell you opened; vibegraph remembers the choice in
 this browser, and the tutorial's connect step follows it. The card shows the folder command and `claude`
 as two steps; its *Copy both terminal commands* button copies them as one line — for

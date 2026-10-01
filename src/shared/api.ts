@@ -441,10 +441,12 @@ export interface AssetCleanupResponse {
 // ---------------------------------------------------------------------------
 //
 // Terminal routes are guarded twice: the usual Origin/Host checks, AND a per-launch secret token that the
-// server embeds in the UI's index.html as <meta name="vibegraph-terminal-token" content="…">. REST calls send
-// it as the header `x-vibegraph-terminal-token`; the WebSocket as the query `?token=`. Missing / wrong → 403.
-// Terminal routes never answer on the agent socket / pipe and never on the preview origin. When terminals
-// are unavailable (ProjectInfo.terminal.available false) they answer 503 with the reason as hint.
+// server embeds in every UI page it serves over TCP (index.html, app routes, the "UI not built" page; never
+// cached) as <meta name="vibegraph-terminal-token" content="…">. REST calls send it as the header
+// `x-vibegraph-terminal-token`; the WebSocket as exactly one query `?token=`. Missing / wrong → 403.
+// Terminal routes never answer on the agent socket / pipe (404) and never on the preview origin. When
+// terminals are unavailable (ProjectInfo.terminal.available false) /api/terminals* and the WebSocket answer
+// 503 with the reason as hint; /api/agents/* need only TCP + the token (listing CLIs works without terminals).
 
 /** GET /api/terminals (UI) */
 export interface TerminalListResponse {
@@ -452,30 +454,34 @@ export interface TerminalListResponse {
 }
 /** POST /api/terminals (UI) — open a terminal in the project root. */
 export interface TerminalCreateRequest {
-  /** Default: the user's login shell ($SHELL) on POSIX; Git Bash if installed, else PowerShell, on Windows. */
+  /** Default: the user's login shell ($SHELL) on POSIX; Git Bash if installed, else PowerShell (else cmd), on Windows. */
   shell?: TerminalShellKind;
+  /** Whole numbers 1…1000 (else 400). */
   cols: number;
   rows: number;
 }
 export interface TerminalCreateResponse {
   terminal: TerminalInfo;
 }
-/** DELETE /api/terminals/<id> (UI) — kill the process tree and forget the session. */
+/** DELETE /api/terminals/<id> (UI) — kill the process tree (answered once it is dead) and forget the session; its sockets close with 1000. */
 export interface TerminalDeleteResponse {
   deleted: string;
 }
-/** GET /api/agents/available (UI) — which agent CLIs are on PATH (cached ~10 s). */
+/** GET /api/agents/available[?refresh=1] (UI) — which agent CLIs are on the server's PATH (cached ~10 s; `refresh` looks again). */
 export interface AgentsAvailableResponse {
   agents: AgentCliInfo[];
 }
 /**
  * POST /api/agents/launch (UI) — open a terminal running the agent CLI with the standard first prompt
  * ("Read AGENTS.md and strictly follow it.") inside the default shell, so the tab stays usable after the
- * agent exits. 409 when that CLI is not found / outdated (hint says how to install).
+ * agent exits. 409 when that CLI is not found / outdated (re-checked without the cache; hint says how to
+ * install / update). The command is typed into the shell once its prompt is out (spec §11.2, §11.6).
  */
 export interface AgentLaunchRequest {
   agent: AgentCli;
+  /** 1…1000 (else 400). */
   cols: number;
+  /** 1…500 (else 400). */
   rows: number;
 }
 export interface AgentLaunchResponse {
@@ -486,12 +492,15 @@ export interface AgentLaunchResponse {
  * WebSocket /ws/terminal/<id>?token=<t> (UI). Binary frames both ways carry raw PTY bytes (UTF-8).
  * Text frames are JSON control messages:
  *   client → server: { type: 'resize', cols, rows }   (debounced by the client; equal sizes are not sent)
- *   server → client: { type: 'replay', phase: 'start' | 'end' }   — the output buffered while no client was
- *                    attached (≤ ~1 MB) is sent between these; the client must NOT answer terminal queries
- *                    found in it (drop xterm's onData while replaying)
- *                  | { type: 'exit', code: number | null, signal: string | null }
+ *   server → client: { type: 'replay', phase: 'start' | 'end' }   — on attach, the WHOLE replay buffer (the
+ *                    last ~1 MiB of output, in binary frames of ≤ 64 KiB) is sent between these; the client
+ *                    must NOT answer terminal queries found in it (drop xterm's onData until it has parsed it)
+ *                  | { type: 'exit', code: number | null, signal: string | null }   (also right after replay
+ *                    end for a session that already exited)
  *                  | { type: 'title', title: string }
- * Several clients may attach to one session (e.g. two browser tabs); input from any is written.
+ * Several clients may attach to one session (e.g. two browser tabs); input from any is written. Frames from
+ * the client are limited to 1 MiB (the UI splits input at 256 KiB); clients are pinged every 30 s. See spec
+ * §11.3.
  */
 export type TerminalControlMessage =
   | { type: 'resize'; cols: number; rows: number }

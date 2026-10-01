@@ -7,8 +7,14 @@ panel — it can read your graph, the compile's `plan.md` and `build.log`.
 
 The agent chip stays grey and the Agent panel says *no agent*.
 
-1. Is Claude Code running **in the project folder**? `pwd` in its terminal must print the folder
-   that contains `.vg` and `AGENTS.md`.
+Started it with **Start agent**? Press **Open its terminal** and look: the first time, the agent asks
+there whether you trust the folder — in Claude Code select **Yes, I trust this folder** with the arrow
+keys (newer versions select *No, exit* first: `Enter` alone then closes it). See
+[Terminal and agent launcher › When something does not work](terminal-and-agents.md#when-something-does-not-work)
+for the launcher's own problems (terminal not available, *Not installed*, Codex's sandbox). Then:
+
+1. Is the agent running **in the project folder**? `pwd` in its terminal must print the folder
+   that contains `.vg` and `AGENTS.md`. (**Start agent** always starts it there.)
 2. Did you tell it **"Read AGENTS.md and strictly follow it."**? Without that it is just a chat.
 3. Is vibegraph running for **this** project? The agent's first command (`tools/cmd/vibegraph-client
    hello`) fails with *vibegraph not running* otherwise — start `vibegraph <folder>` and tell the
@@ -16,8 +22,9 @@ The agent chip stays grey and the Agent panel says *no agent*.
 4. Is Python installed? The client needs Python 3.8 or newer (`python3 --version`; on Windows
    `python --version`). Without one the agent reports exit code 127 — see
    [The agent says Python is missing](#the-agent-says-python-is-missing).
-5. Did Claude Code ask for permission in its terminal? `.claude/settings.json` pre-approves the
-   client, but if you changed it the agent may be waiting for you to allow a command.
+5. Did the agent ask for permission in its terminal? `.claude/settings.json` (Claude Code) and
+   `.codex/rules/` (Codex, once you trusted the folder) pre-approve the client, but if you changed them
+   the agent may be waiting for you to allow a command.
 6. On Windows: does Claude Code have Git Bash? It runs vibegraph's commands with it — see
    [The agent runs its commands in PowerShell](#the-agent-runs-its-commands-in-powershell).
 
@@ -28,9 +35,10 @@ count as an agent.
 
 ## The agent stopped responding
 
-* Look at its terminal: did the session end, hit a limit, or wait for a permission prompt?
-* Start it again (`claude`, then the same sentence). Nothing is lost — events wait in the queue, and
-  the agent's memory is in `agents/memory.md`.
+* Look at its terminal (**Open its terminal** in the Agent panel): did the session end, hit a limit,
+  or wait for a permission prompt?
+* Start it again (**Start agent**, or `claude` / `codex` and the same sentence). Nothing is lost —
+  events wait in the queue, and the agent's memory is in `agents/memory.md`.
 * If it forgot what it was doing, tell it: *"Re-read AGENTS.md and continue."*
 
 ## The agent says Python is missing
@@ -179,12 +187,21 @@ Read the error notification (the agent's summary) and the **Problems** panel. Co
 
 More in [Attachments › Troubleshooting](attachments.md#troubleshooting).
 
+## The terminal is not available
+
+The terminal tab says *The terminal is not available*, with the reason; the agent card then offers only
+the manual instructions. The usual reasons — vibegraph started with `--no-terminal` or with `--host` —
+and what to do are in
+[Terminal and agent launcher › When something does not work](terminal-and-agents.md#the-terminal-is-not-available).
+
 ## Shortcuts do nothing
 
 * `Ctrl+N` opens a browser window in Chrome/Edge — use **File → New graph**.
 * In Firefox `Ctrl+Shift+P` may open a private window — use `F1` for the command palette.
 * While you type in a text field only save, compile and the palette work — click on the canvas
   first to use canvas keys like `Delete` or `Ctrl+D`.
+* While a **terminal** has the keyboard, every key goes to the terminal (`Ctrl+S` and `F5` too) —
+  press `` Ctrl+` `` to leave it ([more](terminal-and-agents.md#keys)).
 * See [Keyboard and mouse](keyboard-and-mouse.md) for every shortcut.
 
 ## Files changed on disk but the editor does not update

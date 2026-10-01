@@ -1,0 +1,158 @@
+/**
+ * Shell resolution (spec §11) for every platform on every OS (the system is injected), plus the real
+ * lookup on this machine.
+ */
+import path from 'node:path';
+import { isStoreError } from '../paths';
+import { availableShells, currentShellSystem, findGitBash, resolveShell, terminalEnv, which, type ShellSystem } from './shells';
+
+const WIN = process.platform === 'win32';
+
+function posix(files: string[], env: NodeJS.ProcessEnv = {}): ShellSystem {
+  return { platform: 'linux', env: { PATH: '/usr/local/bin:/usr/bin:/bin', ...env }, exists: (f) => files.includes(f) };
+}
+
+function win(files: string[], env: NodeJS.ProcessEnv = {}): ShellSystem {
+  const lower = files.map((f) => f.toLowerCase());
+  return {
+    platform: 'win32',
+    env: { Path: 'C:\\Windows\\System32;C:\\Program Files\\Git\\cmd', PATHEXT: '.COM;.EXE;.BAT;.CMD', SystemRoot: 'C:\\Windows', ComSpec: 'C:\\Windows\\system32\\cmd.exe', ProgramFiles: 'C:\\Program Files', ...env },
+    exists: (f) => lower.includes(f.toLowerCase()),
+  };
+}
+
+function status(fn: () => unknown): number | null {
+  try {
+    fn();
+    return null;
+  } catch (err) {
+    return isStoreError(err) ? err.status : -1;
+  }
+}
+
+describe('POSIX', () => {
+  it('default: $SHELL as a login shell, named after the program', () => {
+    expect(resolveShell(undefined, posix(['/bin/sh', '/usr/bin/zsh'], { SHELL: '/usr/bin/zsh' }))).toEqual({ kind: 'zsh', file: '/usr/bin/zsh', args: ['-l'], title: 'zsh' });
+    expect(resolveShell('default', posix(['/bin/sh', '/bin/bash'], { SHELL: '/bin/bash' }))).toMatchObject({ kind: 'bash', file: '/bin/bash' });
+  });
+
+  it('default: an unknown program keeps the kind "default" (fish)', () => {
+    expect(resolveShell(undefined, posix(['/bin/sh', '/usr/bin/fish'], { SHELL: '/usr/bin/fish' }))).toEqual({ kind: 'default', file: '/usr/bin/fish', args: ['-l'], title: 'fish' });
+  });
+
+  it('default: /bin/sh when $SHELL is unset, relative or missing', () => {
+    for (const SHELL of [undefined, 'zsh', '/nonexistent/zsh', '']) {
+      expect(resolveShell(undefined, posix(['/bin/sh'], { SHELL })), String(SHELL)).toEqual({ kind: 'sh', file: '/bin/sh', args: ['-l'], title: 'sh' });
+    }
+  });
+
+  it('default without any shell → 400', () => {
+    expect(status(() => resolveShell(undefined, posix([])))).toBe(400);
+  });
+
+  it('bash / zsh / sh / pwsh from PATH', () => {
+    const sys = posix(['/bin/sh', '/usr/bin/bash', '/usr/local/bin/pwsh']);
+    expect(resolveShell('bash', sys)).toEqual({ kind: 'bash', file: '/usr/bin/bash', args: ['-l'], title: 'bash' });
+    expect(resolveShell('sh', sys)).toMatchObject({ kind: 'sh', file: '/bin/sh' });
+    expect(resolveShell('pwsh', sys)).toEqual({ kind: 'pwsh', file: '/usr/local/bin/pwsh', args: ['-NoLogo'], title: 'PowerShell 7' });
+    expect(status(() => resolveShell('zsh', sys))).toBe(400);
+  });
+
+  it('Windows kinds → 400 naming the available ones', () => {
+    const sys = posix(['/bin/sh', '/usr/bin/bash']);
+    for (const k of ['gitbash', 'cmd', 'powershell'] as const) {
+      let msg = '';
+      try {
+        resolveShell(k, sys);
+      } catch (e) {
+        msg = `${(e as Error).message} ${(e as { hint?: string }).hint}`;
+      }
+      expect(msg).toContain(`the shell "${k}" is not available`);
+      expect(msg).toContain('Available here: bash, sh');
+    }
+    expect(availableShells(sys)).toEqual(['bash', 'sh']);
+  });
+
+  it('unknown kind → 400', () => {
+    expect(status(() => resolveShell('fish' as never, posix(['/bin/sh'])))).toBe(400);
+    expect(status(() => resolveShell('__proto__' as never, posix(['/bin/sh'])))).toBe(400);
+  });
+});
+
+describe('Windows', () => {
+  const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
+  const PS = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+  const CMD = 'C:\\Windows\\system32\\cmd.exe';
+
+  it('default: Git Bash (login, CHERE_INVOKING keeps the project folder)', () => {
+    expect(resolveShell(undefined, win([GIT_BASH, PS, CMD]))).toEqual({ kind: 'gitbash', file: GIT_BASH, args: ['--login', '-i'], title: 'Git Bash', env: { CHERE_INVOKING: '1' } });
+  });
+
+  it('default without Git: Windows PowerShell; without that: cmd', () => {
+    expect(resolveShell(undefined, win([PS, CMD]))).toEqual({ kind: 'powershell', file: PS, args: ['-NoLogo'], title: 'PowerShell' });
+    expect(resolveShell(undefined, win([CMD]))).toEqual({ kind: 'cmd', file: CMD, args: [], title: 'Command Prompt' });
+  });
+
+  it('"bash" means Git Bash — never the bash.exe on PATH (WSL)', () => {
+    const sys = win(['C:\\Windows\\System32\\bash.exe', PS, CMD]);
+    expect(status(() => resolveShell('bash', sys))).toBe(400);
+    expect(resolveShell('bash', win([GIT_BASH, 'C:\\Windows\\System32\\bash.exe']))).toMatchObject({ kind: 'gitbash', file: GIT_BASH });
+  });
+
+  it('Git Bash in other places: ProgramW6432, LOCALAPPDATA, next to git.exe on PATH', () => {
+    const d = 'D:\\Tools\\Git\\bin\\bash.exe';
+    expect(findGitBash(win(['C:\\Users\\a\\AppData\\Local\\Programs\\Git\\bin\\bash.exe'], { LOCALAPPDATA: 'C:\\Users\\a\\AppData\\Local', ProgramFiles: 'C:\\X' }))).toBe('C:\\Users\\a\\AppData\\Local\\Programs\\Git\\bin\\bash.exe');
+    expect(findGitBash(win(['E:\\PF\\Git\\bin\\bash.exe'], { ProgramFiles: 'C:\\X', ProgramW6432: 'E:\\PF' }))).toBe('E:\\PF\\Git\\bin\\bash.exe');
+    for (const gitDir of ['D:\\Tools\\Git\\cmd', 'D:\\Tools\\Git\\bin', 'D:\\Tools\\Git\\mingw64\\bin']) {
+      const sys = win([d, `${gitDir}\\git.exe`], { Path: `C:\\Windows\\System32;${gitDir}`, ProgramFiles: 'C:\\X' });
+      expect(findGitBash(sys), gitDir).toBe(d);
+    }
+    expect(findGitBash(win([], { ProgramFiles: 'C:\\X' }))).toBeNull();
+    expect(findGitBash(posix(['/usr/bin/bash']))).toBeNull();
+  });
+
+  it('cmd: %ComSpec%, else System32; pwsh from PATH; PATH / PATHEXT lookups ignore case', () => {
+    expect(resolveShell('cmd', win([CMD]))).toMatchObject({ kind: 'cmd', file: CMD });
+    expect(resolveShell('cmd', win(['C:\\Windows\\System32\\cmd.exe'], { ComSpec: 'Z:\\gone.exe' }))).toMatchObject({ file: 'C:\\Windows\\System32\\cmd.exe' });
+    const pwsh = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
+    const sys = win([pwsh], { Path: 'C:\\Windows\\System32;"C:\\Program Files\\PowerShell\\7"', PATHEXT: '.COM;.EXE' });
+    expect(resolveShell('pwsh', sys)).toEqual({ kind: 'pwsh', file: pwsh, args: ['-NoLogo'], title: 'PowerShell 7' });
+    expect(which('pwsh', sys)).toBe(pwsh);
+    expect(which('pwsh.exe', sys)).toBe(pwsh);
+    expect(status(() => resolveShell('zsh', win([CMD])))).toBe(400);
+    expect(status(() => resolveShell('sh', win([CMD])))).toBe(400);
+  });
+
+  it('availableShells', () => {
+    expect(availableShells(win([GIT_BASH, PS, CMD]))).toEqual(['gitbash', 'cmd', 'powershell']);
+  });
+});
+
+describe('terminalEnv', () => {
+  const sh = { kind: 'sh' as const, file: '/bin/sh', args: ['-l'], title: 'sh' };
+  it('adds the vibegraph variables and TERM; keeps the rest', () => {
+    const env = terminalEnv({ PATH: '/bin', LANG: 'de_DE.UTF-8', TERM: 'dumb', VIBEGRAPH_E2E_ORPHAN_RM: '/tmp/x' }, sh, { url: 'http://127.0.0.1:1/', root: '/p' }, 'linux');
+    expect(env).toEqual({ PATH: '/bin', LANG: 'de_DE.UTF-8', TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'vibegraph', VIBEGRAPH_URL: 'http://127.0.0.1:1/', VIBEGRAPH_ROOT: '/p' });
+  });
+  it('POSIX without a locale → LANG=C.UTF-8; LC_ALL / LC_CTYPE count as a locale; never on Windows', () => {
+    expect(terminalEnv({}, sh, { url: 'u', root: 'r' }, 'linux').LANG).toBe('C.UTF-8');
+    expect(terminalEnv({ LC_ALL: 'C' }, sh, { url: 'u', root: 'r' }, 'linux').LANG).toBeUndefined();
+    expect(terminalEnv({ LC_CTYPE: 'en_US.UTF-8' }, sh, { url: 'u', root: 'r' }, 'darwin').LANG).toBeUndefined();
+    expect(terminalEnv({}, sh, { url: 'u', root: 'r' }, 'win32').LANG).toBeUndefined();
+  });
+  it("the shell's own variables win", () => {
+    const env = terminalEnv({ CHERE_INVOKING: '0' }, { ...sh, env: { CHERE_INVOKING: '1' } }, { url: 'u', root: 'r' }, 'win32');
+    expect(env.CHERE_INVOKING).toBe('1');
+  });
+});
+
+describe('this machine', () => {
+  it('resolves the default shell to an existing program', () => {
+    const shell = resolveShell(undefined, currentShellSystem());
+    expect(path.isAbsolute(shell.file)).toBe(true);
+    if (WIN) expect(['gitbash', 'powershell', 'cmd']).toContain(shell.kind);
+  });
+  it.runIf(WIN)('Windows: finds Git Bash (Git for Windows is required by vibegraph)', () => {
+    expect(findGitBash(currentShellSystem())).toMatch(/\\bin\\bash\.exe$/i);
+  });
+});

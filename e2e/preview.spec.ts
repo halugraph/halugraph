@@ -27,7 +27,8 @@ test('empty state → first build appears → next build reloads automatically',
   await page.goto(vg.url);
   const preview = page.locator('[data-tour="preview"]');
   await expect(preview.getByText('Nothing to preview yet')).toBeVisible();
-  await expect(preview.getByTestId('agent-connect-card')).toBeVisible();
+  // *(M5)* no agent: the agent launcher (start Claude Code / Codex here; Manual = the connect card)
+  await expect(preview.getByTestId('agent-launcher')).toBeVisible();
 
   await fakeCompile(vg, '<!doctype html><title>one</title><h1>Build one ✨</h1>');
   await expect(frame(page).locator('h1')).toHaveText('Build one ✨');

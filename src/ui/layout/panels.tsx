@@ -21,7 +21,8 @@ import { PreviewPanel } from '../panels/PreviewPanel';
 import { Problems } from '../panels/Problems';
 import { WelcomePanel } from '../panels/WelcomePanel';
 import { formatKeybinding } from '../commands/registry';
-import { PANEL_IDS, PANEL_META, type PanelId } from './panelIds';
+import { TerminalPanel, TerminalTab } from '../terminal/TerminalPanel';
+import { PANEL_IDS, PANEL_META, TERMINAL_COMPONENT, type PanelId } from './panelIds';
 import { EditorTab, PanelTab } from './tabs';
 
 /** React component of each tool panel. */
@@ -90,12 +91,19 @@ export const dockComponents: Record<string, FunctionComponent<IDockviewPanelProp
       <DocsPanel page={str(params?.page) || undefined} />
     </PanelFrame>
   ),
+  // *(M5)* terminal tabs `terminal:<id>` (params.id = the session) and the `terminal` placeholder
+  [TERMINAL_COMPONENT]: ({ params, api }) => (
+    <PanelFrame id={api.id} surface="sidebar" label="Terminal">
+      <TerminalPanel sessionId={str(params?.id) || null} />
+    </PanelFrame>
+  ),
 };
 
 /** dockview `tabComponents` prop. */
 export const tabComponents: Record<string, FunctionComponent<IDockviewPanelHeaderProps>> = {
   editor: EditorTab,
   panel: PanelTab,
+  [TERMINAL_COMPONENT]: TerminalTab,
 };
 
 const hints: Array<[string, string]> = [

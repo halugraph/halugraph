@@ -5,7 +5,7 @@ import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { testSocketPath } from './testSocket';
-import { BODY_LIMIT_BYTES, checkRequest, checkUpgrade, isAllowedHost, isAllowedOrigin, isAssetUpload, isUnixSocketRequest, jsonBody, securityGuard, uploadContentTypeProblem, type SecurityOptions } from './security';
+import { BODY_LIMIT_BYTES, checkRequest, checkUpgrade, isAllowedHost, isAllowedOrigin, isAssetUpload, isLoopbackHost, isTcpRequest, isUnixSocketRequest, jsonBody, securityGuard, uploadContentTypeProblem, type SecurityOptions } from './security';
 
 function opts(extra: Partial<SecurityOptions> = {}): SecurityOptions {
   return { host: '127.0.0.1', port: () => 4747, ...extra };
@@ -376,5 +376,55 @@ describe('the attachment upload exception (PUT /api/assets, spec §12)', () => {
       expect((await request(server).put('/echo').set('content-type', 'application/octet-stream').send('x')).status).toBe(415);
       expect((await request(server).post('/api/assets').set('content-type', 'application/octet-stream').send('x')).status).toBe(415);
     });
+  });
+});
+
+describe('(M5) isTcpRequest — terminal routes only over TCP (fail closed)', () => {
+  it('true for TCP (also once the connection is gone), false for the unix socket / named pipe and unknown sockets', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-sec-tcp-'));
+    const sock = testSocketPath(dir, 't.sock');
+    const seen: { live: boolean; destroyed: boolean }[] = [];
+    const handler = (req: http.IncomingMessage, res: http.ServerResponse) => {
+      const live = isTcpRequest(req);
+      req.socket.destroy();
+      setImmediate(() => seen.push({ live, destroyed: isTcpRequest(req) }));
+      res.end();
+    };
+    const tcp = http.createServer(handler);
+    const unix = http.createServer(handler);
+    await new Promise<void>((r) => tcp.listen(0, '127.0.0.1', r));
+    await new Promise<void>((r) => unix.listen(sock, r));
+    const hit = (o: http.RequestOptions) =>
+      new Promise<void>((resolve) => {
+        const req = http.request(o, () => resolve());
+        req.on('error', () => resolve());
+        req.end();
+      });
+    try {
+      await hit({ host: '127.0.0.1', port: (tcp.address() as { port: number }).port, path: '/' });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(seen.shift()).toEqual({ live: true, destroyed: true });
+      await hit({ socketPath: sock, path: '/' });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(seen.shift()).toEqual({ live: false, destroyed: false });
+    } finally {
+      await Promise.all([tcp, unix].map((s) => new Promise<void>((r) => s.close(() => r()))));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    expect(isTcpRequest({ socket: {} } as never)).toBe(false);
+    expect(isTcpRequest({ socket: undefined } as never)).toBe(false);
+    expect(isTcpRequest({ socket: { server: null } } as never)).toBe(false);
+    expect(isTcpRequest({ socket: { server: { address: () => null } } } as never)).toBe(false);
+    expect(isTcpRequest({ socket: { server: { address: () => '\\\\.\\pipe\\x' } } } as never)).toBe(false);
+    expect(isTcpRequest({ socket: { server: { address: () => ({ port: 1, address: '127.0.0.1' }) } } } as never)).toBe(true);
+  });
+});
+
+describe('(M5) isLoopbackHost — terminals on by default only for a loopback --host', () => {
+  it.each(['127.0.0.1', '127.0.0.2', '127.255.255.254', 'localhost', 'LocalHost', 'app.localhost', '::1', '[::1]', '0:0:0:0:0:0:0:1', '0000:0000:0000:0000:0000:0000:0000:0001', '::ffff:127.0.0.1', ' 127.0.0.1 '])('%j is loopback', (h) => {
+    expect(isLoopbackHost(h)).toBe(true);
+  });
+  it.each(['0.0.0.0', '::', '[::]', '', '192.168.0.10', '10.0.0.1', '128.0.0.1', '::2', '::ffff:10.0.0.1', 'my-box.local', 'localhost.evil.com', '127.0.0.1.nip.io', 'example.com'])('%j is not', (h) => {
+    expect(isLoopbackHost(h)).toBe(false);
   });
 });

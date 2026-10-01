@@ -346,6 +346,61 @@ process.stdout.write('closed\\n');`;
     expect(Date.now() - closedAt, 'the process lingered after close()').toBeLessThan(3000);
   }, 30_000);
 
+  it.each(WIN ? ['@lydell/node-pty'] : ['@lydell/node-pty', 'python-pty'])('(M5) with a running terminal (%s): close() ends it and the process still exits on its own right away', async (backend) => {
+    const root = await project();
+    const serverModule = pathToFileURL(fileURLToPath(new URL('./server.ts', import.meta.url))).href;
+    const pyModule = pathToFileURL(fileURLToPath(new URL('./terminal/pyhelper.ts', import.meta.url))).href;
+    const script = `const { startServer } = await import(${JSON.stringify(serverModule)});
+const { pythonPtyBackend } = await import(${JSON.stringify(pyModule)});
+const terminal = process.env.VG_BACKEND === 'python-pty' ? { load: async () => ({ backend: pythonPtyBackend('python3'), availability: { available: true, backend: 'python-pty' } }) } : {};
+const s = await startServer({ root: process.env.VG_TEST_ROOT, port: 0, uiDir: null, terminal });
+const t = s.terminals.createSession({ cols: 80, rows: 24 });
+const session = s.terminals.get(t.id);
+let out = '';
+session.attach({ send: (d) => { if (typeof d !== 'string') out += d.toString(); }, bufferedAmount: 0, close() {}, terminate() {} });
+for (let i = 0; i < 400 && !out; i++) await new Promise((r) => setTimeout(r, 25));
+const pid = session.pid;
+const t0 = Date.now();
+await s.close();
+process.stdout.write('closed ' + (Date.now() - t0) + ' ' + pid + ' ' + s.info().terminal.backend + '\\n');`;
+    // a script FILE, not `-e`: node-pty on Windows runs a worker thread, which inherits execArgv (an `-e`
+    // script would run again in it instead of the worker's own code)
+    const scriptFile = path.join(await tmp('vg-srv-term-script-'), 'run.mts');
+    await fsp.writeFile(scriptFile, script);
+    const child = spawn(process.execPath, ['--import', 'tsx', scriptFile], {
+      cwd: REPO,
+      env: { ...env, VG_TEST_ROOT: root, VG_BACKEND: backend },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    let closedAt = 0;
+    child.stdout!.on('data', (d: Buffer) => {
+      out += d.toString();
+      if (!closedAt && out.includes('closed')) closedAt = Date.now();
+    });
+    child.stderr!.on('data', (d: Buffer) => (out += d.toString()));
+    const killer = setTimeout(() => child.kill('SIGKILL'), 25_000);
+    const code = await new Promise<number | null>((r) => child.on('exit', (c) => r(c)));
+    clearTimeout(killer);
+    expect(code, out).toBe(0);
+    const m = /closed (\d+) (\d+) (\S+)/.exec(out);
+    expect(m, out).not.toBeNull();
+    expect(m![3]).toBe(backend);
+    expect(Number(m![1]), 'close() took too long').toBeLessThan(3000);
+    expect(Number(m![2])).toBeGreaterThan(0);
+    expect(Date.now() - closedAt, 'the process lingered after close()').toBeLessThan(3000);
+    let alive = true;
+    for (let i = 0; i < 100 && alive; i++) {
+      try {
+        process.kill(Number(m![2]), 0);
+        await new Promise((r) => setTimeout(r, 20));
+      } catch {
+        alive = false;
+      }
+    }
+    expect(alive, 'the shell outlived the server').toBe(false);
+  }, 30_000);
+
   it('a second start for the same project → AlreadyRunningError (url, pid); the first keeps working', async () => {
     const root = await project();
     const first = await start(root);
