@@ -8,7 +8,7 @@ import { create } from 'zustand';
 import type { DialogInputSpec, NotificationLevel } from '../../shared/types';
 
 export type ThemeMode = 'dark' | 'light';
-export const THEME_STORAGE_KEY = 'vibegraph.theme';
+export const THEME_STORAGE_KEY = 'halugraph.theme';
 export const MAX_VISIBLE_TOASTS = 5;
 export const MAX_NOTIFICATION_HISTORY = 200;
 /** `action` of a local dialog that was closed without choosing an action (Esc / backdrop). */

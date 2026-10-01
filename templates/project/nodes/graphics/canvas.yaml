@@ -6,11 +6,11 @@ function: |
   A 2D canvas that draws whatever is wired into `draw` — shapes, images, data visualisations
   (spectrum bars, waveforms) — as the action describes, and reports the pointer over it.
 approach: |
-  `<canvas class="vg-canvas">` with a 2D context. Size: `width`/`height` in CSS pixels when wired,
+  `<canvas class="hlg-canvas">` with a 2D context. Size: `width`/`height` in CSS pixels when wired,
   else responsive (container width, 16:9) or full screen when the action says so; backing store ×
   `min(devicePixelRatio, 2)`, ResizeObserver for resizing.
   Every animation frame (`ctx.onFrame`), when anything changed or the action animates:
-  1. Clear with `background` (CSS colour; default the theme background `--vg-bg`; "transparent" or a
+  1. Clear with `background` (CSS colour; default the theme background `--hlg-bg`; "transparent" or a
      translucent colour when the action wants trails).
   2. Draw each `draw` input in wire order (`info.slot` = layer order):
      - graphics/shape objects → call `shape.draw(g2d, width, height)`;

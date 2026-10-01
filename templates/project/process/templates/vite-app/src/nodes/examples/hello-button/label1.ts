@@ -1,5 +1,5 @@
 /**
- * vibegraph node  label1
+ * halugraph node  label1
  * type            ui/label
  * graph           examples/hello-button
  * action          Show how many times the button was clicked
@@ -8,14 +8,14 @@
  * Interpretation: the action turns the label into a counter, so incoming values are counted,
  * not displayed.
  */
-import { h, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+import { h, type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';
 
 type Inputs = { text: unknown };
 type Outputs = { element: HTMLParagraphElement };
 
 export default function node_label1(ctx: NodeContext<Outputs>): NodeInstance<Inputs> {
   let clicks = 0;
-  const el = h('p', { class: 'vg-label vg-label--big', 'aria-live': 'polite' });
+  const el = h('p', { class: 'hlg-label hlg-label--big', 'aria-live': 'polite' });
 
   const render = (): void => {
     el.textContent = clicks === 1 ? 'Clicked 1 time' : `Clicked ${clicks} times`;

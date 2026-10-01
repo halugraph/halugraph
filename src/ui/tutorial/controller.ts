@@ -138,7 +138,7 @@ function runEffect(effect: Effect) {
       try {
         step?.onEnter?.(stepEnv());
       } catch (e) {
-        console.error(`vibegraph: tutorial step "${step?.id}" failed to enter`, e);
+        console.error(`halugraph: tutorial step "${step?.id}" failed to enter`, e);
       }
       break;
     }
@@ -232,7 +232,7 @@ export function showStepTarget(): void {
   try {
     step.onEnter(stepEnv());
   } catch (e) {
-    console.error('vibegraph: tutorial "show me" failed', e);
+    console.error('halugraph: tutorial "show me" failed', e);
   }
 }
 

@@ -86,7 +86,7 @@ export interface Dialect {
    * BMP (emoji) into U+FFFD — measured; its OUTPUT of emoji is fine — so it types BMP characters only.
    */
   typedUnicode: string;
-  /** Sets the window title to "vg title ✓" (OSC 0) — null when the shell cannot. */
+  /** Sets the window title to "hlg title ✓" (OSC 0) — null when the shell cannot. */
   setTitle: string | null;
   /** Starts a long-lived background child with a marker in its command line. */
   background: (marker: number) => string;
@@ -102,7 +102,7 @@ export const POSIX_DIALECT = (kind: TerminalShellKind): Dialect => ({
   printUnicode: "printf 'uni=\\360\\237\\230\\200\\303\\274\\342\\234\\223\\n'",
   unicodeOut: 'uni=😀ü✓',
   typedUnicode: 'ü😀✓',
-  setTitle: "printf '\\033]0;vg title \\342\\234\\223\\007'",
+  setTitle: "printf '\\033]0;hlg title \\342\\234\\223\\007'",
   // ignores SIGHUP (SIG_IGN survives exec) → only the SIGKILL of the tree ends it
   background: (m) => `(trap '' HUP; exec sleep ${m}) &`,
 });
@@ -110,15 +110,15 @@ export const POSIX_DIALECT = (kind: TerminalShellKind): Dialect => ({
 export const WINDOWS_DIALECTS: Record<'cmd' | 'powershell' | 'gitbash', Dialect> = {
   cmd: {
     kind: 'cmd',
-    echo42: 'set /a VGX=6*7 >nul & call echo hi_%VGX%',
+    echo42: 'set /a HLGX=6*7 >nul & call echo hi_%HLGX%',
     printEnv: (n) => `call echo ${n}=%${n}%`,
     pwd: 'call echo cwd=[%CD%]',
     size: 'for /f "tokens=2 delims=:" %a in (\'mode con ^| findstr Lines\') do @for /f "tokens=2 delims=:" %b in (\'mode con ^| findstr Columns\') do @for /f %x in ("%a") do @for /f %y in ("%b") do @echo size=%xx%y',
-    lines: (n) => `(for /L %i in (1,1,${n}) do @echo line%i) & set /a VGE=1 >nul & call echo END_OF_%VGE:1=OUT%PUT`,
+    lines: (n) => `(for /L %i in (1,1,${n}) do @echo line%i) & set /a HLGE=1 >nul & call echo END_OF_%HLGE:1=OUT%PUT`,
     printUnicode: 'powershell -NoProfile -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Write-Output (\'uni=\' + [char]::ConvertFromUtf32(0x1F600) + [char]0xFC + [char]0x2713)"',
     unicodeOut: 'uni=😀ü✓',
     typedUnicode: 'ü✓',
-    setTitle: 'title vg title ✓',
+    setTitle: 'title hlg title ✓',
     background: (m) => `start /b ping -n ${m} 127.0.0.1 >nul`,
   },
   powershell: {
@@ -134,7 +134,7 @@ export const WINDOWS_DIALECTS: Record<'cmd' | 'powershell' | 'gitbash', Dialect>
     // UTF-16 halves, and Windows PowerShell's line editor intermittently turns it into U+FFFD (seen under
     // load); printed emoji (printUnicode above) are reliable
     typedUnicode: 'ü✓€',
-    setTitle: '$Host.UI.RawUI.WindowTitle = "vg title " + [char]0x2713',
+    setTitle: '$Host.UI.RawUI.WindowTitle = "hlg title " + [char]0x2713',
     background: (m) => `Start-Process -NoNewWindow ping -ArgumentList '-n','${m}','127.0.0.1' | Out-Null`,
   },
   gitbash: {
@@ -175,7 +175,7 @@ export function createProcessScript(commands: { cmd: string; suspended: boolean 
   return [
     "$src = @'",
     'using System; using System.Runtime.InteropServices; using System.Text;',
-    'public static class VgCreate {',
+    'public static class HlgCreate {',
     '  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct SI { public int cb; public string r; public string d; public string t; public int x, y, xs, ys, xc, yc, fa, f; public short sw, r2; public IntPtr r3, i, o, e; }',
     '  [StructLayout(LayoutKind.Sequential)] public struct PI { public IntPtr hp, ht; public int pid, tid; }',
     '  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateProcessW(string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string cwd, ref SI si, out PI pi);',
@@ -188,7 +188,7 @@ export function createProcessScript(commands: { cmd: string; suspended: boolean 
     'Add-Type -TypeDefinition $src',
     ...commands.map((c, i) => {
       const cmd = c.cmd.replace(/'/g, "''");
-      const call = c.suspended === 'after-start' ? `[VgCreate]::StartThenSuspend('${cmd}')` : `[VgCreate]::Start('${cmd}', $${c.suspended})`;
+      const call = c.suspended === 'after-start' ? `[HlgCreate]::StartThenSuspend('${cmd}')` : `[HlgCreate]::Start('${cmd}', $${c.suspended})`;
       return `Write-Output ("created" + "-${i}=" + ${call})`;
     }),
     ...(waitForInput ? ['[void][Console]::In.ReadLine()'] : []),

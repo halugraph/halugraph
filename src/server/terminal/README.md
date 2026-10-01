@@ -10,7 +10,7 @@ execution by design, so everything here is guarded several times (see "Security"
 |---|---|
 | `backend.ts` | `loadPtyBackend()` — the PTY backend, loaded lazily (`createRequire(import.meta.url)`): `@lydell/node-pty` → `node-pty` → the python helper (POSIX) → unavailable with every reason. `PtyProcess` / `PtyBackend`: one small interface over all of them (bytes out, pid read lazily, exit as `{ exitCode, signal name }`, late `onExit` still called); `nodePtyBackend`, `probePython`, `signalName`; `pendingInput` (input not yet taken by the OS) and `patchUnixWriteStream` (node-pty's POSIX write queue backs off on EAGAIN instead of spinning; Windows: an 'error' listener on node-pty's input pipe) |
 | `pyhelper.ts` | `PY_HELPER_SOURCE` + `pythonPtyBackend(python)` — a stdlib python pty relay (fd 0/1 bytes, fd 3/4 JSON control: resize, signals, pid, exit); non-blocking pty input (a big paste never deadlocks), SIGPIPE / SIGXFSZ reset in the child, hangs the shell up when the server dies |
-| `shells.ts` | `resolveShell(kind, sys)` (pure, system injected) — POSIX `$SHELL -l` / `/bin/sh -l`, `bash` / `zsh` / `sh` / `pwsh` from PATH; Windows Git Bash (`--login -i`, `CHERE_INVOKING=1`; never WSL's `bash.exe`) else PowerShell else cmd; `availableShells`, `findGitBash`, `which`, `terminalEnv` (VIBEGRAPH_URL / VIBEGRAPH_ROOT, TERM, COLORTERM, TERM_PROGRAM, LANG=C.UTF-8 when no locale) |
+| `shells.ts` | `resolveShell(kind, sys)` (pure, system injected) — POSIX `$SHELL -l` / `/bin/sh -l`, `bash` / `zsh` / `sh` / `pwsh` from PATH; Windows Git Bash (`--login -i`, `CHERE_INVOKING=1`; never WSL's `bash.exe`) else PowerShell else cmd; `availableShells`, `findGitBash`, `which`, `terminalEnv` (HALUGRAPH_URL / HALUGRAPH_ROOT, TERM, COLORTERM, TERM_PROGRAM, LANG=C.UTF-8 when no locale) |
 | `stream.ts` | `Utf8Splitter` (frames never split a character), `OscTitleParser` (OSC 0 / 2, streamed), `ReplayBuffer` (last N bytes, never starts mid-character, framed ≤ 64 KiB), `sanitizeTitle` |
 | `sessions.ts` | `TerminalManager` (`createSession`, `list`, `get`, `delete`, `close`, `'change'`) and `TerminalSession` (`attach` / `detach` clients, `input`, `control`, `resize`, `kill`); replay, titles, flow control, the typed `initialCommand`, the cap |
 | `reaper.ts` | `startReaper()` (POSIX; null on Windows) — a detached `node -e` helper per server that holds the shells' pids and ends their trees when its stdin pipe closes, i.e. when the server dies **however** it dies (SIGKILL, crash). Started with the first session; `close()` on a graceful shutdown |
@@ -26,7 +26,7 @@ token, passes `{ access, plugins: [agentLauncher()] }` to `createApp` (http.ts: 
 served index.html and in the "UI not built" page, `ServerState.terminals` in `GET /api/state`), attaches
 `attachTerminalWebSocket` to the main TCP server only, turns `'change'` into state broadcasts and closes
 the manager in `close()`. `ws.ts` leaves `/ws/terminal/*` upgrades to this module. `cli.ts` has
-`--no-terminal`, `--allow-remote-terminal`, `VIBEGRAPH_NO_TERMINAL=1` and prints `terminalLines`.
+`--no-terminal`, `--allow-remote-terminal`, `HALUGRAPH_NO_TERMINAL=1` and prints `terminalLines`.
 
 ## Sessions
 
@@ -102,10 +102,10 @@ the manager in `close()`. `ws.ts` leaves `/ws/terminal/*` upgrades to this modul
 
 | layer | rule |
 |---|---|
-| on / off | off with `--no-terminal` / `VIBEGRAPH_NO_TERMINAL=1`; off with a non-loopback `--host` unless `--allow-remote-terminal` (then the CLI warns). A name counts as loopback only when it is `localhost` / `*.localhost` AND resolves to loopback addresses only (a failed lookup → off) |
+| on / off | off with `--no-terminal` / `HALUGRAPH_NO_TERMINAL=1`; off with a non-loopback `--host` unless `--allow-remote-terminal` (then the CLI warns). A name counts as loopback only when it is `localhost` / `*.localhost` AND resolves to loopback addresses only (a failed lookup → off) |
 | transport | only the main TCP listener: the agent's unix socket / named pipe answers 404 (`isTcpRequest` — fails closed), the WebSocket is not attached there; the preview listener has no API and no terminal WebSocket |
 | Host / Origin | the global guard (§5.3) for REST (+ Fetch Metadata, JSON only); `checkUpgrade` for the WebSocket |
-| token | per launch; embedded as `<meta name="vibegraph-terminal-token">` into the served UI page (`/`, `/index.html`, app routes, the "UI not built" page; `Cache-Control: no-cache, no-store`) — only over TCP, never in the page fetched through the agent socket / pipe; REST header `x-vibegraph-terminal-token`, WebSocket `?token=` exactly once; constant-time compare → 403. **What it does not do**: any local process that can reach the TCP port (another user on a shared machine included) can fetch `/` and read it — the token stops web pages (which cannot read the page), not local users; see the review log in ../PROCESS.md |
+| token | per launch; embedded as `<meta name="halugraph-terminal-token">` into the served UI page (`/`, `/index.html`, app routes, the "UI not built" page; `Cache-Control: no-cache, no-store`) — only over TCP, never in the page fetched through the agent socket / pipe; REST header `x-halugraph-terminal-token`, WebSocket `?token=` exactly once; constant-time compare → 403. **What it does not do**: any local process that can reach the TCP port (another user on a shared machine included) can fetch `/` and read it — the token stops web pages (which cannot read the page), not local users; see the review log in ../PROCESS.md |
 | availability | `/api/terminals*` and the WebSocket answer 503 with the reason as hint when terminals are unavailable (`/api/agents/*` only needs the token: listing CLIs works without terminals) |
 | limits | WebSocket frames from the client ≤ 1 MiB (the UI splits bigger pastes), heartbeat 30 s, input back-pressure above 1 MiB pending, replay ≤ 1 MiB, ≤ 8 running + 16 exited sessions |
 

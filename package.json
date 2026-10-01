@@ -1,11 +1,11 @@
 {
-  "name": "vibegraph",
+  "name": "halugraph",
   "version": "0.1.0",
   "description": "Vibe-coded applications in graph form: patch nodes like VVVV/plugdata, let an AI agent be the compiler.",
   "type": "module",
   "license": "MIT",
   "bin": {
-    "vibegraph": "bin/vibegraph.js"
+    "halugraph": "bin/halugraph.js"
   },
   "engines": {
     "node": ">=22"

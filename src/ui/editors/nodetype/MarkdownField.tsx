@@ -71,7 +71,7 @@ export function MarkdownField({ label, hint, value, placeholder, onChange, adorn
       {mode === 'write' ? (
         <Box
           sx={(t) => ({
-            border: `1px solid ${t.palette.vg.inputBorder}`,
+            border: `1px solid ${t.palette.hlg.inputBorder}`,
             borderRadius: 1,
             overflow: 'hidden',
             transition: 'border-color 0.12s',
@@ -104,7 +104,7 @@ export function MarkdownField({ label, hint, value, placeholder, onChange, adorn
         <Box
           data-testid={`preview-${field}`}
           sx={(t) => ({
-            border: `1px dashed ${t.palette.vg.inputBorder}`,
+            border: `1px dashed ${t.palette.hlg.inputBorder}`,
             borderRadius: 1,
             px: 1.5,
             py: 1,

@@ -5,7 +5,7 @@
 ```bash
 npx vitest run src/ui/terminal                      # unit (jsdom, xterm + socket faked: fakeXterm.ts)
 npx vitest run src/ui/layout src/ui/commands src/ui/help src/ui/api src/ui/panels/docs   # the glue
-npx vite build --outDir <tmp>/ui && VIBEGRAPH_E2E_UI_DIR=<tmp>/ui \
+npx vite build --outDir <tmp>/ui && HALUGRAPH_E2E_UI_DIR=<tmp>/ui \
   npx playwright test e2e/terminal.spec.ts --workers=3 --output <tmp>/pw        # real server PTY
 node scripts/win-test.mjs --key <key> --playwright -- npx playwright test e2e/terminal.spec.ts --workers=2 --reporter=line --output test-results-<key>
 ```

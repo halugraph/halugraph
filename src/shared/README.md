@@ -1,7 +1,7 @@
-# src/shared — the vibegraph model library
+# src/shared — the halugraph model library
 
 Pure, isomorphic TypeScript used by the **server**, the **web UI** and (through JSON) the **python agent
-client**. It knows how graphs, node types and `.vg` files look, how to read and write them as YAML, how
+client**. It knows how graphs, node types and `.hlg` files look, how to read and write them as YAML, how
 to edit graphs safely, how to check them, and how to resolve a graph into the shape the AI agent
 compiles from.
 
@@ -23,7 +23,7 @@ property testing, review checklist) next.
 | `names.ts` | name rules: graph / node-type names, node ids, id suggestions, categories; *(M4)* names Windows cannot store (`WINDOWS_RESERVED_NAMES`, `nonPortableNameProblem`) |
 | `links.ts` | link strings `node.port` / `node.#index`: parse, format, resolve |
 | `coerce.ts` | JSON boundary: untrusted JSON-like data → model types (same rules as the YAML reader) |
-| `yaml.ts` | parse / serialize graphs, node types, `.vg` — never throws, reports diagnostics |
+| `yaml.ts` | parse / serialize graphs, node types, `.hlg` — never throws, reports diagnostics |
 | `yamlRead.ts`, `yamlWrite.ts` | internal: tolerant AST reading, deterministic output styles |
 | `fields.ts` | internal: known field names per format, in serialization order |
 | `graph.ts` | immutable graph operations (public entry point; re-exports the three below) |
@@ -60,7 +60,7 @@ property testing, review checklist) next.
 
 ## Shell commands (`shellCommands.ts`, M4)
 
-The commands a **user** types into a terminal, for the OS the vibegraph *server* runs on (the agent runs
+The commands a **user** types into a terminal, for the OS the halugraph *server* runs on (the agent runs
 there, not necessarily where the browser is):
 
 | shell | `cdCommand(shell, root)` | `startAgentCommand` joins with |
@@ -74,7 +74,7 @@ there, not necessarily where the browser is):
 else a drive / UNC root means Windows, else the browser's platform string, else POSIX. Consumers:
 `src/ui/components/AgentConnectCard.tsx` and the tutorial's connect step (with the remembered choice of
 `src/ui/state/terminalShell.ts`), and `src/server/platform.ts` (`agentStartLine`, `userShellQuote` for the
-shell vibegraph was started from). Quoting is covered per shell by `shellCommands.test.ts` on every OS
+shell halugraph was started from). Quoting is covered per shell by `shellCommands.test.ts` on every OS
 and through the real shells by `src/ui/components/shellCommands.real.test.ts` (sh / bash on Linux; cmd,
 Windows PowerShell and Git Bash on Windows). Commands for the **agent** stay POSIX (Claude Code's Bash
 tool is Git Bash on Windows).
@@ -91,7 +91,7 @@ port, otherwise `#index` — i.e. for unnamed ports, later duplicates of a name,
 
 ## JSON boundary (`coerce.ts`)
 
-`coerceGraphDoc`, `coerceGraphNode`, `coerceNodeTypeDef` and `coerceVgFile` turn anything JSON-like (an
+`coerceGraphDoc`, `coerceGraphNode`, `coerceNodeTypeDef` and `coerceHlgFile` turn anything JSON-like (an
 HTTP request body, a clipboard payload, agent output) into well-formed model data using the **same rules
 as the YAML reader**:
 
@@ -143,7 +143,7 @@ Writing is deterministic: fixed key order (see the header of `yaml.ts`; `attachm
 (trailing newlines preserved exactly), positions/sizes rounded to integers, no line folding. Strings a
 YAML 1.1 reader (e.g. PyYAML) could misread — `yes`, `on`, `y`, `null`, `0x10`, `1_000`, `12:30`,
 dates — are double-quoted. **Round-trip guarantee:** `parse(serialize(x))` deep-equals `x` (tested on
-hundreds of generated graphs, node types and `.vg` files). This includes a case-variant key kept in
+hundreds of generated graphs, node types and `.hlg` files). This includes a case-variant key kept in
 `extra`, e.g. `Label` next to a removed `label`. The writer then emits `label: null`, so the variant is not
 promoted to the field on reload. Serializers coerce their input first and never throw.
 

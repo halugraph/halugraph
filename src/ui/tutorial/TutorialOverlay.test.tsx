@@ -113,7 +113,7 @@ describe('first-visit invitation', () => {
     renderOverlay();
     expect(screen.queryByTestId('tutorial-invitation')).toBeNull();
     act(() => loadProject());
-    const inv = await screen.findByRole('region', { name: 'New to vibegraph?' });
+    const inv = await screen.findByRole('region', { name: 'New to halugraph?' });
     expect(inv).toHaveTextContent('Take the 3-minute tour');
     // non-modal: no dialog role, nothing focused
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -127,7 +127,7 @@ describe('first-visit invitation', () => {
     await user.click(screen.getByRole('button', { name: 'Start the tour' }));
     expect(screen.queryByTestId('tutorial-invitation')).toBeNull();
     expect(within(card()).getByText('1 / 13')).toBeInTheDocument();
-    expect(within(card()).getByRole('heading', { name: 'Welcome to vibegraph' })).toBeInTheDocument();
+    expect(within(card()).getByRole('heading', { name: 'Welcome to halugraph' })).toBeInTheDocument();
     expect(useStore.getState().graphs[TUTORIAL_GRAPH]).toBeDefined();
   });
 

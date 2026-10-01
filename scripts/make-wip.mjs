@@ -2,13 +2,13 @@
 // Produce a self-contained work-in-progress build for manual testing:
 //
 //   wip/<YYYYMMDD-HHMMSS>/README.md    what this build contains + how to try it (from --notes)
-//   wip/<YYYYMMDD-HHMMSS>/vibegraph/   bin/ (vibegraph.js + the Windows launcher vibegraph.cmd), dist/ (bundled
+//   wip/<YYYYMMDD-HHMMSS>/halugraph/   bin/ (halugraph.js + the Windows launcher halugraph.cmd), dist/ (bundled
 //                                      server + UI + (M5) the terminal's PTY packages for all six platforms in
 //                                      dist/server/node_modules), templates/, docs/
 //
 // Usage: npm run wip -- --notes path/to/notes.md [--skip-build] [--title "M1 headless core"]
-// The bundled server needs no node_modules: `node wip/<ts>/vibegraph/bin/vibegraph.js <project>`
-// (Windows cmd / PowerShell: `wip\<ts>\vibegraph\bin\vibegraph.cmd <project>`). A build made on Linux
+// The bundled server needs no node_modules: `node wip/<ts>/halugraph/bin/halugraph.js <project>`
+// (Windows cmd / PowerShell: `wip\<ts>\halugraph\bin\halugraph.cmd <project>`). A build made on Linux
 // runs unchanged on Windows Node (verified with scripts/win-test.mjs).
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -66,12 +66,13 @@ if (ptyProblems.length) {
 
 const ts = stamp();
 const out = join(repo, 'wip', ts);
-const app = join(out, 'vibegraph');
+const app = join(out, 'halugraph');
 mkdirSync(app, { recursive: true });
 
 // fs.promises.cp, never cpSync: on Windows (Node 22.20) cpSync silently copies nothing into a folder
 // whose path has non-ASCII characters, and ends the process (exit 9) for such a source
-for (const dir of ['bin', 'dist', 'templates', 'docs']) {
+// only the two build outputs from dist/ (never a stray file left there by a test or an old build)
+for (const dir of ['bin', 'dist/server', 'dist/ui', 'templates', 'docs']) {
   await cp(join(repo, dir), join(app, dir), {
     recursive: true,
     // test files never ship; the project template must stay exactly as seeded
@@ -92,7 +93,7 @@ await copyFile(join(repo, 'README.md'), join(app, 'README.md'));
 const notes = values.notes ? readFileSync(resolve(values.notes), 'utf8').trim() : '_No notes given._';
 const sha = git('rev-parse', '--short', 'HEAD');
 const dirty = git('status', '--porcelain') ? ' (+ uncommitted changes)' : '';
-const readme = `# vibegraph wip build ${ts} — ${values.title}
+const readme = `# halugraph wip build ${ts} — ${values.title}
 
 Built from commit \`${sha || 'unknown'}\`${dirty} on ${new Date().toISOString()}.
 
@@ -102,37 +103,37 @@ Requirements: Node ≥ 22, git, python3 ≥ 3.8 (Windows: Git for Windows and Py
 \`python\` on PATH). No \`npm install\` needed — the server is a single bundled file.
 
 \`\`\`bash
-node ${posixJoin('wip', ts, 'vibegraph', 'bin', 'vibegraph.js')} ~/vibegraph-test/my-project
+node ${posixJoin('wip', ts, 'halugraph', 'bin', 'halugraph.js')} ~/halugraph-test/my-project
 # optional flags: --port 4747 --host 127.0.0.1 --no-open
 \`\`\`
 
 Windows — Command Prompt (cmd.exe):
 
 \`\`\`bat
-${winJoin('wip', ts, 'vibegraph', 'bin', 'vibegraph.cmd')} "%USERPROFILE%\\vibegraph-test\\my-project"
+${winJoin('wip', ts, 'halugraph', 'bin', 'halugraph.cmd')} "%USERPROFILE%\\halugraph-test\\my-project"
 \`\`\`
 
 PowerShell (\`%USERPROFILE%\` means nothing there); in Git Bash use the \`node …\` line above:
 
 \`\`\`powershell
-${winJoin('wip', ts, 'vibegraph', 'bin', 'vibegraph.cmd')} "$env:USERPROFILE\\vibegraph-test\\my-project"
+${winJoin('wip', ts, 'halugraph', 'bin', 'halugraph.cmd')} "$env:USERPROFILE\\halugraph-test\\my-project"
 \`\`\`
 
 Then open the printed URL. To attach the AI compiler, click **Start agent** (Agent panel or status bar):
-it opens a terminal tab inside vibegraph running Claude Code or Codex (whichever is installed; the
+it opens a terminal tab inside halugraph running Claude Code or Codex (whichever is installed; the
 terminal works without extra installs on Windows, macOS and Linux). Or start it yourself in another
 terminal (the server prints the exact line for the shell you started it from — on Windows e.g.
 \`cd /d "<project>" && claude\` in cmd.exe or \`Set-Location -LiteralPath '<project>'; claude\` in PowerShell):
 
 \`\`\`bash
-cd ~/vibegraph-test/my-project && claude      # or: codex
+cd ~/halugraph-test/my-project && claude      # or: codex
 > Read AGENTS.md and strictly follow it.
 \`\`\`
 
 Codex asks once whether to trust the project folder: answer yes (its settings in \`.codex/\` let it reach
-vibegraph).
+halugraph).
 
-Stop it with Ctrl+C (Windows: Ctrl+C or Ctrl+Break) or \`vibegraph stop <project>\`.
+Stop it with Ctrl+C (Windows: Ctrl+C or Ctrl+Break) or \`halugraph stop <project>\`.
 
 ## What's in this build
 
@@ -146,7 +147,15 @@ const builds = readdirSync(join(repo, 'wip'), { withFileTypes: true })
   .map((e) => e.name)
   .sort()
   .reverse();
-const index = ['# wip builds', '', 'Newest first. Each folder has a README with what it contains and how to run it.', ''];
+const index = [
+  '# wip builds',
+  '',
+  'Newest first. Each folder has a README with what it contains and how to run it.',
+  '',
+  'Only the newest build is kept on disk; the older folders hold just their README. To try an older build,',
+  'check out the commit its README names and run `npm run wip` there.',
+  '',
+];
 for (const b of builds) {
   // a build interrupted before its README was written is not listed (instead of failing the whole run)
   if (!existsSync(join(repo, 'wip', b, 'README.md'))) continue;

@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
 import type { AgentEvent, CompileEvent, MessageEvent, ProjectInfo } from '../shared/types';
-import { VIBEGRAPH_VERSION } from '../shared/version';
+import { HALUGRAPH_VERSION } from '../shared/version';
 import { AgentBridge } from './bridge';
 import { CompileManager, SEED_COPY_FAILED, compilePaths } from './compiles';
 import { Git } from './git';
@@ -36,7 +36,7 @@ async function tmp(prefix: string): Promise<string> {
 
 let env: NodeJS.ProcessEnv;
 beforeAll(async () => {
-  const home = await tmp('vg-http-home-');
+  const home = await tmp('hlg-http-home-');
   const cfg = path.join(home, 'gitconfig');
   await fsp.writeFile(cfg, '');
   env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: home, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
@@ -70,7 +70,7 @@ afterAll(async () => {
 });
 
 async function setup(opts: { uiDir?: string | null; samePreviewOrigin?: boolean; host?: string; seedCopy?: SeedCopyHooks } = {}): Promise<Harness> {
-  const base = await tmp('vg http ü-');
+  const base = await tmp('hlg http ü-');
   const root = path.join(base, 'my project ✨');
   await initProject(root, { name: 'Test Project ✨', git: { env } });
   const git = new Git(root, { env });
@@ -84,8 +84,8 @@ async function setup(opts: { uiDir?: string | null; samePreviewOrigin?: boolean;
   let previewPort = 0;
   const info = (): ProjectInfo => ({
     root,
-    vg: { vibegraph: VIBEGRAPH_VERSION, name: 'Test Project ✨', description: '', main: 'main' },
-    version: VIBEGRAPH_VERSION,
+    hlg: { halugraph: HALUGRAPH_VERSION, name: 'Test Project ✨', description: '', main: 'main' },
+    version: HALUGRAPH_VERSION,
     url: `http://127.0.0.1:${port}/`,
     previewBaseUrl: `http://127.0.0.1:${opts.samePreviewOrigin ? port : previewPort}/preview/`,
     socket: null,
@@ -188,7 +188,7 @@ describe('project, state, bulk reads', () => {
   it('GET /api/project → ProjectInfo', async () => {
     const res = await h.api.get('/api/project');
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ root: h.root, version: VIBEGRAPH_VERSION, url: h.url, pid: process.pid });
+    expect(res.body).toMatchObject({ root: h.root, version: HALUGRAPH_VERSION, url: h.url, pid: process.pid });
     expect(res.headers['content-type']).toMatch(/json/);
     expect(res.headers['access-control-allow-origin']).toBeUndefined();
   });
@@ -204,10 +204,10 @@ describe('project, state, bulk reads', () => {
     expect(res.body.project.root).toBe(h.root);
   });
 
-  it('GET /api/all → vg, graphs and node types with text', async () => {
+  it('GET /api/all → hlg, graphs and node types with text', async () => {
     const res = await h.api.get('/api/all');
     expect(res.status).toBe(200);
-    expect(res.body.vg.name).toBe('Test Project ✨');
+    expect(res.body.hlg.name).toBe('Test Project ✨');
     expect(res.body.graphs.main.file).toBe('graphs/main.yml');
     expect(typeof res.body.graphs.main.text).toBe('string');
     expect(res.body.graphs.main.graph.nodes.some((n: { id: string }) => n.id === 'app')).toBe(true);
@@ -342,14 +342,14 @@ describe('names differing only in case (409, portable to macOS / Windows)', () =
   });
 });
 
-describe('save merges a partial .vg', () => {
+describe('save merges a partial .hlg', () => {
   it('only the given fields change', async () => {
     const h = await setup();
-    const before = (await h.store.readVgFile()).vg;
-    const res = await post(h, '/api/save', { vg: { main: 'examples/synth' } });
+    const before = (await h.store.readHlgFile()).hlg;
+    const res = await post(h, '/api/save', { hlg: { main: 'examples/synth' } });
     expect(res.status).toBe(200);
-    expect(res.body.written).toEqual(['.vg']);
-    expect(await h.store.readVg()).toEqual({ ...before, main: 'examples/synth' });
+    expect(res.body.written).toEqual(['.hlg']);
+    expect(await h.store.readHlg()).toEqual({ ...before, main: 'examples/synth' });
   });
 });
 
@@ -392,7 +392,7 @@ describe('save, history, validate, resolved', () => {
     const all = await h.api.get('/api/history');
     expect(all.status).toBe(200);
     expect(all.body.commits.length).toBeGreaterThanOrEqual(2);
-    expect(all.body.commits[all.body.commits.length - 1].message).toBe('vibegraph: initialize project');
+    expect(all.body.commits[all.body.commits.length - 1].message).toBe('halugraph: initialize project');
     const one = await h.api.get('/api/history?limit=1');
     expect(one.body.commits).toHaveLength(1);
     for (const bad of ['abc', '0', '-1', '1.5']) expect((await h.api.get(`/api/history?limit=${bad}`)).status, bad).toBe(400);
@@ -453,7 +453,7 @@ describe('compile pipeline', () => {
     expect(state.compiles[0].id).toBe(record.id);
     // nobody is connected → the user is told how to start the agent
     expect(state.notifications.some((n: { level: string; message: string }) => n.level === 'warning' && /claude/.test(n.message))).toBe(true);
-    // (M4) in the words of the shell vibegraph was started from, like the fourth startup line (spec §5.1):
+    // (M4) in the words of the shell halugraph was started from, like the fourth startup line (spec §5.1):
     // on Windows `cd /d "…" && claude` / `Set-Location -LiteralPath '…'; claude` / `cd '/c/…' && claude`
     const root = (await h.api.get('/api/project')).body.root as string;
     const warning = state.notifications.find((n: { level: string }) => n.level === 'warning') as { message: string };
@@ -461,7 +461,7 @@ describe('compile pipeline', () => {
   });
 
   it('no "no agent" warning when an agent is connected; unknown / invalid graphs → 400', async () => {
-    await h.api.post('/api/agent/hello').set('content-type', 'application/json').set('x-vibegraph-client', 'agent').send('{}');
+    await h.api.post('/api/agent/hello').set('content-type', 'application/json').set('x-halugraph-client', 'agent').send('{}');
     await post(h, '/api/compile', { graph: 'examples/synth' });
     expect(h.bridge.getState().notifications.filter((n) => n.level === 'warning')).toEqual([]);
     const unknown = await post(h, '/api/compile', { graph: 'nope' });
@@ -481,7 +481,7 @@ describe('compile pipeline', () => {
   it('cancelled before the agent saw it: the agent gets only the cancel event; start / progress → 409 "was cancelled"', async () => {
     const id = (await post(h, '/api/compile', {})).body.compile.id as string;
     expect((await post(h, '/api/compile/cancel', { id })).body.cancelled).toBe(true);
-    const agent = (url: string, body: unknown) => h.api.post(url).set('content-type', 'application/json').set('x-vibegraph-client', 'agent').send(JSON.stringify(body));
+    const agent = (url: string, body: unknown) => h.api.post(url).set('content-type', 'application/json').set('x-halugraph-client', 'agent').send(JSON.stringify(body));
     const first = await agent('/api/agent/wait', { timeout: 1 });
     expect(first.body).toMatchObject({ type: 'cancel', compileId: id });
     expect((await agent('/api/agent/wait', { timeout: 0 })).body.type).toBe('timeout');
@@ -489,7 +489,7 @@ describe('compile pipeline', () => {
       const res = await agent(route, { id, text: 'working' });
       expect(res.status, route).toBe(409);
       expect(res.body.error, route).toBe(`compile ${id} was cancelled`);
-      expect(res.body.hint, route).toContain('tools/cmd/vibegraph-client wait'); // the exact next command
+      expect(res.body.hint, route).toContain('tools/cmd/halugraph-client wait'); // the exact next command
     }
     expect(h.compiles.get(id)?.state).toBe('cancelled');
   });
@@ -916,13 +916,13 @@ describe('agent bridge routes', () => {
   });
 
   const agent = (hh: Harness, url: string, body: unknown = {}) =>
-    hh.api.post(url).set('content-type', 'application/json').set('x-vibegraph-client', 'agent').send(JSON.stringify(body));
+    hh.api.post(url).set('content-type', 'application/json').set('x-halugraph-client', 'agent').send(JSON.stringify(body));
 
   it('hello → project + instructions + pendingEvents; presence connected with the name; logged', async () => {
     const res = await agent(h, '/api/agent/hello', { name: 'Claude ✨' });
     expect(res.status).toBe(200);
     expect(res.body.project.root).toBe(h.root);
-    expect(res.body.instructions).toContain('tools/cmd/vibegraph-client wait');
+    expect(res.body.instructions).toContain('tools/cmd/halugraph-client wait');
     expect(res.body.pendingEvents).toBe(0);
     expect(h.bridge.presence()).toMatchObject({ connected: true, name: 'Claude ✨' });
     expect(h.bridge.getState().log.some((l) => l.text.includes('Claude ✨'))).toBe(true);
@@ -934,8 +934,8 @@ describe('agent bridge routes', () => {
     await h.api.get('/api/project');
     expect(h.bridge.presence().connected).toBe(false);
     // a stray `ping` / `list` from a terminal is not an agent
-    await h.api.get('/api/project').set('x-vibegraph-client', 'agent');
-    await h.api.get('/api/graphs').set('x-vibegraph-client', 'agent');
+    await h.api.get('/api/project').set('x-halugraph-client', 'agent');
+    await h.api.get('/api/graphs').set('x-halugraph-client', 'agent');
     expect(h.bridge.presence()).toEqual({ connected: false, waiting: false });
     await agent(h, '/api/agent/wait', { timeout: 0 });
     expect(h.bridge.presence().connected).toBe(true);
@@ -944,7 +944,7 @@ describe('agent bridge routes', () => {
   it('a stray agent-header request before hello broadcasts nothing; hello does', async () => {
     const onChange = vi.fn();
     h.bridge.on('change', onChange);
-    await h.api.get('/api/project').set('x-vibegraph-client', 'agent');
+    await h.api.get('/api/project').set('x-halugraph-client', 'agent');
     expect(onChange).not.toHaveBeenCalled();
     await agent(h, '/api/agent/hello', { name: 'n' });
     expect(onChange).toHaveBeenCalled();
@@ -1015,7 +1015,7 @@ describe('agent bridge routes', () => {
 
     const s = await agent(h, '/api/agent/status', { key: 'build', text: 'Bundling…', progress: 0.5 });
     expect(s.body.status).toMatchObject({ key: 'build', text: 'Bundling…', state: 'busy', progress: 0.5 });
-    const cleared = await h.api.delete('/api/agent/status/build').set('content-type', 'application/json').set('x-vibegraph-client', 'agent');
+    const cleared = await h.api.delete('/api/agent/status/build').set('content-type', 'application/json').set('x-halugraph-client', 'agent');
     expect(cleared.status).toBe(200);
     expect(cleared.body.removed).toBe(true);
     const missing = await h.api.delete(`/api/agent/status/${encodeURIComponent('my key/x ✨')}`).set('content-type', 'application/json');
@@ -1206,16 +1206,16 @@ describe('shutdown, errors, security, UI', () => {
 
 describe('UI static serving', () => {
   it('serves the build, falls back to index.html for app routes, 404 for missing assets', async () => {
-    const ui = await tmp('vg-ui-');
-    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><div id="root">vibegraph ui</div>');
+    const ui = await tmp('hlg-ui-');
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><div id="root">halugraph ui</div>');
     await fsp.mkdir(path.join(ui, 'assets'));
     await fsp.writeFile(path.join(ui, 'assets', 'app.js'), 'console.log("ui")');
     const h = await setup({ uiDir: ui });
     const index = await h.api.get('/');
     expect(index.status).toBe(200);
-    expect(index.text).toContain('vibegraph ui');
+    expect(index.text).toContain('halugraph ui');
     expect(index.headers['cache-control']).toMatch(/no-cache/);
-    expect((await h.api.get('/route')).text).toContain('vibegraph ui'); // one segment: index.html (relative assets resolve)
+    expect((await h.api.get('/route')).text).toContain('halugraph ui'); // one segment: index.html (relative assets resolve)
     const js = await h.api.get('/assets/app.js');
     expect(js.status).toBe(200);
     expect(js.headers['content-type']).toMatch(/javascript/);
@@ -1225,8 +1225,8 @@ describe('UI static serving', () => {
   });
 
   it('the UI cannot be framed by other origins (clickjacking by a generated app or any web page)', async () => {
-    const ui = await tmp('vg-ui-frame-');
-    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><div id="root">vibegraph ui</div>');
+    const ui = await tmp('hlg-ui-frame-');
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><div id="root">halugraph ui</div>');
     const built = await setup({ uiDir: ui });
     const notBuilt = await setup();
     for (const [h, p] of [
@@ -1245,7 +1245,7 @@ describe('UI static serving', () => {
   });
 
   it('deep paths that are not files → 302 to "/" (the UI has no routes and uses relative asset URLs)', async () => {
-    const ui = await tmp('vg-ui-deep-');
+    const ui = await tmp('hlg-ui-deep-');
     await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><script src="./assets/app.js"></script>');
     await fsp.mkdir(path.join(ui, 'assets'));
     await fsp.writeFile(path.join(ui, 'assets', 'app.js'), 'console.log("ui")');
@@ -1276,8 +1276,8 @@ describe('UI static serving', () => {
   });
 
   it('(M4) hidden files of the UI build have no second name (Windows 8.3 short names, streams, trailing dots)', async () => {
-    const ui = await tmp('vg-ui-alias-');
-    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><div id="root">vibegraph ui</div>');
+    const ui = await tmp('hlg-ui-alias-');
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><div id="root">halugraph ui</div>');
     await fsp.writeFile(path.join(ui, '.env'), 'SECRET-env');
     await fsp.mkdir(path.join(ui, '.git'));
     await fsp.writeFile(path.join(ui, '.git', 'config'), 'SECRET-config');
@@ -1310,12 +1310,12 @@ describe('UI static serving', () => {
       const res = await get(p);
       expect(res.text, p).not.toContain('SECRET');
       expect([302, 404, 200], p).toContain(res.status);
-      if (res.status === 200) expect(res.text, `${p}: only the UI page itself may answer an alias`).toContain('vibegraph ui');
+      if (res.status === 200) expect(res.text, `${p}: only the UI page itself may answer an alias`).toContain('halugraph ui');
     }
     // a long name's alias is not a second URL of that file
     if (long) expect((await get(`/${long}`)).text).not.toContain('console.log("long")');
     expect((await get('/a%20rather%20long%20name.js')).text).toContain('console.log("long")');
-    expect((await get('/')).text).toContain('vibegraph ui');
+    expect((await get('/')).text).toContain('halugraph ui');
   });
 
   it('(M4) /api/assets serves an attachment under its content-address name only (no 8.3 alias, stream, trailing dot or case variant of the hash)', async () => {
@@ -1344,10 +1344,10 @@ describe('UI static serving', () => {
   });
 
   it('(M4) Windows device names, drive paths and streams never serve another file and never hang', async () => {
-    const ui = await tmp('vg-ui-win-');
-    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><div id="root">vibegraph ui</div>');
+    const ui = await tmp('hlg-ui-win-');
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><div id="root">halugraph ui</div>');
     const marker = 'UI-SECRET-4c2e';
-    const secret = path.join(await tmp('vg-ui-secret-'), 'secret.txt');
+    const secret = path.join(await tmp('hlg-ui-secret-'), 'secret.txt');
     await fsp.writeFile(secret, marker);
     const h = await setup({ uiDir: ui });
     const attempts = [

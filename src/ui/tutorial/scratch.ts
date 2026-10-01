@@ -27,7 +27,7 @@ export function ensureTutorialGraph(store: StoreLike, graph: string): boolean {
 /** Unsaved changes other than the scratch graph itself. */
 export function hasOtherUnsavedChanges(s: Store, graph: string): boolean {
   return (
-    s.vgDirty ||
+    s.hlgDirty ||
     s.pendingDeletes.graphs.some((n) => n !== graph) ||
     s.pendingDeletes.nodes.length > 0 ||
     Object.values(s.graphs).some((g) => g.name !== graph && g.dirty) ||

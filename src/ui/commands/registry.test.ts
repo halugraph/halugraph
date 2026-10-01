@@ -202,7 +202,7 @@ describe('registry', () => {
 
   it('the default error handler shows an error toast that includes the ApiError hint', async () => {
     resetUiForTests();
-    const err = Object.assign(new Error('cannot reach the vibegraph server'), { hint: 'Start it again with: vibegraph <folder>' });
+    const err = Object.assign(new Error('cannot reach the halugraph server'), { hint: 'Start it again with: halugraph <folder>' });
     registerCommand({
       id: 'net',
       title: 'Save',
@@ -214,8 +214,8 @@ describe('registry', () => {
     expect(await runCommand('net')).toBe(false);
     const toast = useUi.getState().toasts.at(-1)!;
     expect(toast).toMatchObject({ level: 'error', title: 'Save' });
-    expect(toast.message).toContain('cannot reach the vibegraph server');
-    expect(toast.message).toContain('Start it again with: vibegraph <folder>');
+    expect(toast.message).toContain('cannot reach the halugraph server');
+    expect(toast.message).toContain('Start it again with: halugraph <folder>');
     // non-Error throwables and empty messages still produce a readable toast
     registerCommand({ id: 'str', title: 'Weird', category: 'C', run: () => Promise.reject('plain string') });
     await runCommand('str');

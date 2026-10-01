@@ -43,7 +43,7 @@ describe('DocMarkdown', () => {
         <DocMarkdown page={page} pageIds={new Set(['x'])} onLink={() => {}} />
       </ThemeProvider>,
     );
-    expect(container.querySelector('.vg-table table')).not.toBeNull();
+    expect(container.querySelector('.hlg-table table')).not.toBeNull();
     expect(container.querySelectorAll('kbd')).toHaveLength(2);
     expect(screen.getByText('ui/slider').tagName).toBe('CODE');
     expect(container.querySelector('pre code')?.textContent).toBe('[a] ──▶ [b]\nCtrl+S\n');

@@ -1,15 +1,15 @@
 /**
- * The `vibegraph` command line (spec §5.1).
+ * The `halugraph` command line (spec §5.1).
  *
- *   vibegraph [path] [options]              init (if needed) + start the server for the project at path
- *   vibegraph init [path] [--name N] [--description D]
- *   vibegraph list [--json]
- *   vibegraph stop [path]
- *   vibegraph --version | --help        (also bare `help` / `version`; a folder of that name: ./help)
+ *   halugraph [path] [options]              init (if needed) + start the server for the project at path
+ *   halugraph init [path] [--name N] [--description D]
+ *   halugraph list [--json]
+ *   halugraph stop [path]
+ *   halugraph --version | --help        (also bare `help` / `version`; a folder of that name: ./help)
  *
  * Exit codes: 0 normal shutdown · 1 usage / startup error · 3 already running for this project.
  * The start command prints four lines (the e2e tests parse "listening on <url>"), then
- * "vibegraph: previews on <previewBaseUrl>" and optional lines (polling, initialized, UI not built; on
+ * "halugraph: previews on <previewBaseUrl>" and optional lines (polling, initialized, UI not built; on
  * stderr the terminal warning / unavailability, `terminalLines`),
  * then runs until
  * SIGINT / SIGTERM / SIGHUP (Windows: SIGINT = Ctrl+C, SIGBREAK = Ctrl+Break, SIGHUP = console window
@@ -18,12 +18,12 @@
  * (process group + a forwarding parent) and are ignored — see createSignalHandler.
  *
  * `main(argv, io)` returns the exit code (in-process tests); `run()` is the process entry used by
- * bin/vibegraph.js and when this file is executed directly (tsx or the bundled dist/server/cli.mjs).
+ * bin/halugraph.js and when this file is executed directly (tsx or the bundled dist/server/cli.mjs).
  */
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { VIBEGRAPH_VERSION } from '../shared/version';
+import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_MAX_ATTACHMENT_MB } from './assets';
 import { initProject, isProject } from './init';
 import { detectRunningInstance, instanceFile, listInstances } from './instance';
@@ -37,7 +37,7 @@ import type { ProjectInfo } from '../shared/types';
 export const EXIT_OK = 0;
 export const EXIT_ERROR = 1;
 export const EXIT_ALREADY_RUNNING = 3;
-/** `vibegraph stop` waits this long for the server process to go away. */
+/** `halugraph stop` waits this long for the server process to go away. */
 const STOP_TIMEOUT_MS = 5000;
 /** Repeated stop signals within this window count as one (see createSignalHandler). */
 export const DUPLICATE_SIGNAL_MS = 1000;
@@ -49,11 +49,11 @@ export interface CliOptions {
   /** Project folder (start / init / stop). */
   path: string;
   port: number;
-  /** --port or VIBEGRAPH_PORT given → no auto-increment. */
+  /** --port or HALUGRAPH_PORT given → no auto-increment. */
   explicitPort: boolean;
-  /** --preview-port / VIBEGRAPH_PREVIEW_PORT (undefined → the first free port after the main port). */
+  /** --preview-port / HALUGRAPH_PREVIEW_PORT (undefined → the first free port after the main port). */
   previewPort?: number;
-  /** --poll / --no-poll / VIBEGRAPH_POLL (undefined → auto: poll on network / VM file systems). */
+  /** --poll / --no-poll / HALUGRAPH_POLL (undefined → auto: poll on network / VM file systems). */
   poll?: boolean;
   host: string;
   open: boolean;
@@ -62,9 +62,9 @@ export interface CliOptions {
   description?: string;
   allowOrigins: string[];
   json: boolean;
-  /** --max-attachment-mb / VIBEGRAPH_MAX_ATTACHMENT_MB (undefined → 50 MB). */
+  /** --max-attachment-mb / HALUGRAPH_MAX_ATTACHMENT_MB (undefined → 50 MB). */
   maxAttachmentMb?: number;
-  /** *(M5)* false: --no-terminal / VIBEGRAPH_NO_TERMINAL=1 (spec §11). */
+  /** *(M5)* false: --no-terminal / HALUGRAPH_NO_TERMINAL=1 (spec §11). */
   terminal: boolean;
   /** *(M5)* --allow-remote-terminal: terminals also with a non-loopback --host. */
   allowRemoteTerminal: boolean;
@@ -85,21 +85,21 @@ export class UsageError extends Error {
   }
 }
 
-export const HELP = `vibegraph ${VIBEGRAPH_VERSION} — patch nodes into graphs; an AI agent compiles them into a web app.
+export const HELP = `halugraph ${HALUGRAPH_VERSION} — patch nodes into graphs; an AI agent compiles them into a web app.
 
 Usage:
-  vibegraph [path] [options]        initialize (if needed) and start the server for the project at path
+  halugraph [path] [options]        initialize (if needed) and start the server for the project at path
                                     (default: the current folder)
-  vibegraph init [path] [--name N] [--description D]
+  halugraph init [path] [--name N] [--description D]
                                     initialize a project only (no server)
-  vibegraph list [--json]           list running vibegraph servers
-  vibegraph stop [path]             stop the server of the project at path
-  vibegraph --version | --help      (also: vibegraph help / vibegraph version)
+  halugraph list [--json]           list running halugraph servers
+  halugraph stop [path]             stop the server of the project at path
+  halugraph --version | --help      (also: halugraph help / halugraph version)
 
 Options:
   --port <n>            port (default ${DEFAULT_PORT}; tries up to +20 when busy unless given explicitly; 0 = any free port)
   --preview-port <n>    port of the preview origin (default: the first free port after --port; with --port 0 any
-                        free port). Previews get their own origin so generated apps cannot call the vibegraph API.
+                        free port). Previews get their own origin so generated apps cannot call the halugraph API.
   --host <h>            host to listen on (default ${DEFAULT_HOST})
   --poll / --no-poll    watch project files by polling (default: only on network / VM file systems such as
                         WSL /mnt/c, NFS, SMB, Windows UNC shares and \\\\wsl$ paths — where native file events
@@ -115,13 +115,13 @@ Options:
   --allow-remote-terminal  allow terminals although --host is reachable from other machines (dangerous)
 
 Environment:
-  VIBEGRAPH_HOME        registry of running servers (default ~/.vibegraph)
-  VIBEGRAPH_PORT        default port (counts as explicit)
-  VIBEGRAPH_PREVIEW_PORT  preview port (like --preview-port)
-  VIBEGRAPH_POLL        1 / 0: force polling on / off (like --poll / --no-poll)
-  VIBEGRAPH_UI_DIR      UI build folder (like --ui-dir)
-  VIBEGRAPH_MAX_ATTACHMENT_MB  attachment size limit (like --max-attachment-mb)
-  VIBEGRAPH_NO_TERMINAL 1: no terminals (like --no-terminal)
+  HALUGRAPH_HOME        registry of running servers (default ~/.halugraph)
+  HALUGRAPH_PORT        default port (counts as explicit)
+  HALUGRAPH_PREVIEW_PORT  preview port (like --preview-port)
+  HALUGRAPH_POLL        1 / 0: force polling on / off (like --poll / --no-poll)
+  HALUGRAPH_UI_DIR      UI build folder (like --ui-dir)
+  HALUGRAPH_MAX_ATTACHMENT_MB  attachment size limit (like --max-attachment-mb)
+  HALUGRAPH_NO_TERMINAL 1: no terminals (like --no-terminal)
 
 Exit codes: 0 stopped normally · 1 usage or startup error · 3 already running for this project.`;
 
@@ -152,7 +152,7 @@ function parseSwitch(value: string, source: string): boolean {
   throw new UsageError(`${source} must be 1 or 0 (got ${JSON.stringify(value)})`);
 }
 
-/** node:util parseArgs with the vibegraph options; parse failures become UsageErrors. */
+/** node:util parseArgs with the halugraph options; parse failures become UsageErrors. */
 function parseRaw(argv: string[]) {
   try {
     return parseArgs({
@@ -193,7 +193,7 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env, i
     command = positionals[0];
     rest = positionals.slice(1);
   } else if (positionals.length === 1 && (positionals[0] === 'help' || positionals[0] === 'version')) {
-    // `vibegraph help` would otherwise create and start a project folder named "help" (use ./help for that)
+    // `halugraph help` would otherwise create and start a project folder named "help" (use ./help for that)
     command = positionals[0];
     rest = [];
   }
@@ -207,23 +207,23 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env, i
   if (values.port !== undefined) {
     port = parsePort(values.port, '--port');
     explicitPort = true;
-  } else if (env.VIBEGRAPH_PORT) {
-    port = parsePort(env.VIBEGRAPH_PORT, 'VIBEGRAPH_PORT');
+  } else if (env.HALUGRAPH_PORT) {
+    port = parsePort(env.HALUGRAPH_PORT, 'HALUGRAPH_PORT');
     explicitPort = true;
   }
   let previewPort: number | undefined;
   if (values['preview-port'] !== undefined) previewPort = parsePort(values['preview-port'], '--preview-port');
-  else if (env.VIBEGRAPH_PREVIEW_PORT) previewPort = parsePort(env.VIBEGRAPH_PREVIEW_PORT, 'VIBEGRAPH_PREVIEW_PORT');
+  else if (env.HALUGRAPH_PREVIEW_PORT) previewPort = parsePort(env.HALUGRAPH_PREVIEW_PORT, 'HALUGRAPH_PREVIEW_PORT');
   if (previewPort !== undefined && previewPort !== 0 && previewPort === port) {
     throw new UsageError(`the preview port must differ from the main port (both are ${port}) — previews need their own origin`);
   }
   let maxAttachmentMb: number | undefined;
   if (values['max-attachment-mb'] !== undefined) maxAttachmentMb = parseMegabytes(values['max-attachment-mb'], '--max-attachment-mb');
-  else if (env.VIBEGRAPH_MAX_ATTACHMENT_MB) maxAttachmentMb = parseMegabytes(env.VIBEGRAPH_MAX_ATTACHMENT_MB, 'VIBEGRAPH_MAX_ATTACHMENT_MB');
+  else if (env.HALUGRAPH_MAX_ATTACHMENT_MB) maxAttachmentMb = parseMegabytes(env.HALUGRAPH_MAX_ATTACHMENT_MB, 'HALUGRAPH_MAX_ATTACHMENT_MB');
   let poll: boolean | undefined;
   if (values['no-poll']) poll = false;
   else if (values.poll) poll = true;
-  else if (env.VIBEGRAPH_POLL) poll = parseSwitch(env.VIBEGRAPH_POLL, 'VIBEGRAPH_POLL');
+  else if (env.HALUGRAPH_POLL) poll = parseSwitch(env.HALUGRAPH_POLL, 'HALUGRAPH_POLL');
 
   const options: CliOptions = {
     command,
@@ -234,7 +234,7 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env, i
     open: values['no-open'] ? false : values.open ? true : isTTY,
     allowOrigins: values['allow-origin'] ?? [],
     json: values.json ?? false,
-    terminal: !(values['no-terminal'] || (env.VIBEGRAPH_NO_TERMINAL ? parseSwitch(env.VIBEGRAPH_NO_TERMINAL, 'VIBEGRAPH_NO_TERMINAL') : false)),
+    terminal: !(values['no-terminal'] || (env.HALUGRAPH_NO_TERMINAL ? parseSwitch(env.HALUGRAPH_NO_TERMINAL, 'HALUGRAPH_NO_TERMINAL') : false)),
     allowRemoteTerminal: values['allow-remote-terminal'] ?? false,
   };
   if (previewPort !== undefined) options.previewPort = previewPort;
@@ -248,10 +248,10 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env, i
 
 function reportError(err: unknown, io: CliIO): number {
   if (err instanceof StartupError || isStoreError(err)) {
-    io.err(`vibegraph: error: ${err.message}`);
-    if (err.hint) io.err(`vibegraph: hint: ${err.hint}`);
+    io.err(`halugraph: error: ${err.message}`);
+    if (err.hint) io.err(`halugraph: hint: ${err.hint}`);
   } else {
-    io.err(`vibegraph: error: ${(err as Error)?.stack ?? String(err)}`);
+    io.err(`halugraph: error: ${(err as Error)?.stack ?? String(err)}`);
   }
   return EXIT_ERROR;
 }
@@ -262,13 +262,13 @@ async function runInit(opts: CliOptions, io: CliIO): Promise<number> {
     const wasProject = await isProject(root);
     const res = await initProject(root, { name: opts.name, description: opts.description });
     if (wasProject) {
-      io.out(`vibegraph: ${root} is already a vibegraph project${res.created.length ? ` (restored ${res.created.length} missing template files)` : ''}`);
+      io.out(`halugraph: ${root} is already a halugraph project${res.created.length ? ` (restored ${res.created.length} missing template files)` : ''}`);
     } else {
-      io.out(`vibegraph: initialized a new project at ${root} (${res.created.length} files${res.skipped.length ? `, ${res.skipped.length} existing files kept` : ''})`);
+      io.out(`halugraph: initialized a new project at ${root} (${res.created.length} files${res.skipped.length ? `, ${res.skipped.length} existing files kept` : ''})`);
     }
-    if (res.gitInitialized) io.out('vibegraph: created a git repository for it');
-    if (res.commit) io.out(`vibegraph: committed ${res.commit.slice(0, 7)} "vibegraph: initialize project"`);
-    io.out(`Start it with:  vibegraph ${userShellQuote(root)}`);
+    if (res.gitInitialized) io.out('halugraph: created a git repository for it');
+    if (res.commit) io.out(`halugraph: committed ${res.commit.slice(0, 7)} "halugraph: initialize project"`);
+    io.out(`Start it with:  halugraph ${userShellQuote(root)}`);
     return EXIT_OK;
   } catch (err) {
     return reportError(err, io);
@@ -282,7 +282,7 @@ async function runList(opts: CliOptions, io: CliIO): Promise<number> {
     return EXIT_OK;
   }
   if (!instances.length) {
-    io.out('vibegraph: no running instances');
+    io.out('halugraph: no running instances');
     return EXIT_OK;
   }
   for (const i of instances) io.out(`${i.url}  pid ${i.pid}  ${i.root}`);
@@ -302,7 +302,7 @@ async function runStop(opts: CliOptions, io: CliIO): Promise<number> {
   const root = canonicalRoot(opts.path);
   const { running } = await detectRunningInstance(root);
   if (!running) {
-    io.err(`vibegraph: not running for ${root}`);
+    io.err(`halugraph: not running for ${root}`);
     return EXIT_ERROR;
   }
   try {
@@ -314,18 +314,18 @@ async function runStop(opts: CliOptions, io: CliIO): Promise<number> {
     });
     await res.body?.cancel();
   } catch (err) {
-    io.err(`vibegraph: could not reach the server at ${running.url}: ${(err as Error).message}`);
+    io.err(`halugraph: could not reach the server at ${running.url}: ${(err as Error).message}`);
     return EXIT_ERROR;
   }
   const until = Date.now() + STOP_TIMEOUT_MS;
   while (pidAlive(running.pid) && fs.existsSync(instanceFile(root))) {
     if (Date.now() > until) {
-      io.err(`vibegraph: ${root} did not stop within ${STOP_TIMEOUT_MS / 1000} s (pid ${running.pid})`);
+      io.err(`halugraph: ${root} did not stop within ${STOP_TIMEOUT_MS / 1000} s (pid ${running.pid})`);
       return EXIT_ERROR;
     }
     await new Promise((r) => setTimeout(r, 50));
   }
-  io.out(`vibegraph: stopped ${root} (pid ${running.pid})`);
+  io.out(`halugraph: stopped ${root} (pid ${running.pid})`);
   return EXIT_OK;
 }
 
@@ -392,31 +392,31 @@ async function runStart(opts: CliOptions, io: CliIO): Promise<number> {
       // SIGHUP: the terminal / console window is gone — a failing write must not crash the cleanup
       process.stdout.on('error', () => undefined);
       process.stderr.on('error', () => undefined);
-      io.out(`vibegraph: stopping (${signal})…`);
+      io.out(`halugraph: stopping (${signal})…`);
       void server.close();
     },
     force: (signal) => {
-      io.err(`vibegraph: ${signal} again — exiting immediately`);
+      io.err(`halugraph: ${signal} again — exiting immediately`);
       process.exit(EXIT_ERROR);
     },
   });
   const signals = stopSignals();
   for (const s of signals) process.on(s, onSignal);
   const info = server.info();
-  io.out(`vibegraph ${VIBEGRAPH_VERSION} — project "${info.vg.name}" at ${server.root}`);
-  io.out(`vibegraph: listening on ${server.url}`);
-  io.out(server.socket ? `vibegraph: agent socket ${server.socket}` : 'vibegraph: agent socket unavailable — the agent client connects over TCP');
+  io.out(`halugraph ${HALUGRAPH_VERSION} — project "${info.hlg.name}" at ${server.root}`);
+  io.out(`halugraph: listening on ${server.url}`);
+  io.out(server.socket ? `halugraph: agent socket ${server.socket}` : 'halugraph: agent socket unavailable — the agent client connects over TCP');
   io.out(agentStartLine(server.root));
-  io.out(`vibegraph: previews on ${server.previewBaseUrl}`);
-  if (server.polling) io.out(`vibegraph: watching files by polling (${server.polling})`);
-  if (server.initialized) io.out(`vibegraph: initialized a new project (${server.initialized.created.length} files${server.initialized.commit ? `, committed ${server.initialized.commit.slice(0, 7)}` : ''})`);
-  if (!server.uiDir) io.out('vibegraph: UI not built — run "npm run build" in the vibegraph checkout (the browser shows a placeholder page)');
+  io.out(`halugraph: previews on ${server.previewBaseUrl}`);
+  if (server.polling) io.out(`halugraph: watching files by polling (${server.polling})`);
+  if (server.initialized) io.out(`halugraph: initialized a new project (${server.initialized.created.length} files${server.initialized.commit ? `, committed ${server.initialized.commit.slice(0, 7)}` : ''})`);
+  if (!server.uiDir) io.out('halugraph: UI not built — run "npm run build" in the halugraph checkout (the browser shows a placeholder page)');
   for (const line of terminalLines(info.terminal, server.remoteTerminals, opts.host)) io.err(line);
   if (opts.open) openBrowser(server.url);
 
   await server.closed;
   for (const s of signals) process.off(s, onSignal);
-  io.out('vibegraph: stopped');
+  io.out('halugraph: stopped');
   return EXIT_OK;
 }
 
@@ -427,10 +427,10 @@ async function runStart(opts: CliOptions, io: CliIO): Promise<number> {
 export function terminalLines(terminal: ProjectInfo['terminal'], remote: boolean, host: string): string[] {
   if (!terminal) return [];
   if (terminal.available) {
-    return remote ? [`vibegraph: WARNING: terminals are allowed on ${host} (--allow-remote-terminal) — anyone who can open the UI from another machine can run commands as you`] : [];
+    return remote ? [`halugraph: WARNING: terminals are allowed on ${host} (--allow-remote-terminal) — anyone who can open the UI from another machine can run commands as you`] : [];
   }
   if (terminal.reason === TERMINAL_OFF_REASON) return [];
-  return [`vibegraph: terminals unavailable — ${terminal.reason ?? 'unknown reason'} (the Agent panel shows the manual instructions)`];
+  return [`halugraph: terminals unavailable — ${terminal.reason ?? 'unknown reason'} (the Agent panel shows the manual instructions)`];
 }
 
 const defaultIO: CliIO = {
@@ -446,13 +446,13 @@ export async function main(argv: string[], io: CliIO = defaultIO): Promise<numbe
     opts = parseCli(argv, process.env, io.isTTY);
   } catch (err) {
     if (!(err instanceof UsageError)) throw err;
-    io.err(`vibegraph: ${err.message}`);
-    io.err('Run "vibegraph --help" for usage.');
+    io.err(`halugraph: ${err.message}`);
+    io.err('Run "halugraph --help" for usage.');
     return EXIT_ERROR;
   }
   switch (opts.command) {
     case 'version':
-      io.out(`vibegraph ${VIBEGRAPH_VERSION}`);
+      io.out(`halugraph ${HALUGRAPH_VERSION}`);
       return EXIT_OK;
     case 'help':
       io.out(HELP);

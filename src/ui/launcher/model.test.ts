@@ -87,7 +87,7 @@ describe('cliStatus', () => {
 });
 
 describe('installCommand', () => {
-  it('npm installs (vibegraph runs on Node, so npm is always there)', () => {
+  it('npm installs (halugraph runs on Node, so npm is always there)', () => {
     expect(installCommand('claude', 'missing')).toBe('npm install -g @anthropic-ai/claude-code');
     expect(installCommand('codex', 'missing')).toBe('npm i -g @openai/codex@latest');
   });
@@ -307,8 +307,8 @@ describe('quickStartBlocker (why one click cannot start the agent)', () => {
     expect(quickStartBlocker('claude', 'missing', true)).toBe('Claude Code is not installed yet. The Agent panel shows how to install it.');
     expect(quickStartBlocker('codex', 'outdated', true)).toBe('Codex needs an update first. The Agent panel shows how.');
     expect(quickStartBlocker('manual', null, true)).toBe('You chose to start the agent yourself. The Agent panel shows how.');
-    expect(quickStartBlocker('claude', 'unknown', true)).toBe('vibegraph could not check which agents are installed. The Agent panel has more.');
-    expect(quickStartBlocker('claude', 'ready', false)).toBe('vibegraph cannot open a terminal here. The Agent panel shows how to start the agent yourself.');
+    expect(quickStartBlocker('claude', 'unknown', true)).toBe('halugraph could not check which agents are installed. The Agent panel has more.');
+    expect(quickStartBlocker('claude', 'ready', false)).toBe('halugraph cannot open a terminal here. The Agent panel shows how to start the agent yourself.');
   });
   it('nothing to say when it can start', () => {
     expect(quickStartBlocker('claude', 'ready', true)).toBeNull();

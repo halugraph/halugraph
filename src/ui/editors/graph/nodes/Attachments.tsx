@@ -7,7 +7,7 @@
  * `useGraphNode`) plus per-key primitives (`playing === key`, one asset record), so a change on one
  * node never re-renders the others. Thumbnails are lazy (`loading="lazy"`, `decoding="async"`), carry
  * their size as attributes (the node does not resize when they load) and never widen the node (see
- * `.vg-thumb` in graphStyles.ts).
+ * `.hlg-thumb` in graphStyles.ts).
  */
 import { memo, useState, type MouseEvent, type ReactNode } from 'react';
 import { Box, ListItemIcon, ListItemText, Menu, MenuItem, Tooltip, Typography } from '@mui/material';
@@ -73,7 +73,7 @@ export const AttachmentBadge = memo(function AttachmentBadge({ graph, nodeId, at
     else setAnchor(e.currentTarget);
   };
   const tip = (
-    <div className="vg-attach-tip">
+    <div className="hlg-attach-tip">
       {attachments.slice(0, 8).map((a, i) => (
         <div key={`${i}:${a.name}`} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '1px 0' }}>
           <AttachmentKindIcon attachment={a} fontSize={14} />
@@ -91,7 +91,7 @@ export const AttachmentBadge = memo(function AttachmentBadge({ graph, nodeId, at
       <Tooltip title={anchor ? '' : tip} placement="top" enterDelay={250} disableInteractive>
         <button
           type="button"
-          className="vg-attach nodrag nopan"
+          className="hlg-attach nodrag nopan"
           aria-label={summary}
           aria-haspopup={attachments.length > 1 ? 'menu' : undefined}
           aria-expanded={attachments.length > 1 ? anchor !== null : undefined}
@@ -185,10 +185,10 @@ function PreviewTip({ attachment, src }: { attachment: Attachment; src: string }
 const PREVIEW_TOOLTIP_SX = {
   p: 0.75,
   maxWidth: 380,
-  bgcolor: 'vg.widget',
+  bgcolor: 'hlg.widget',
   color: 'text.primary',
   border: 1,
-  borderColor: 'vg.widgetBorder',
+  borderColor: 'hlg.widgetBorder',
   boxShadow: 6,
 } as const;
 
@@ -204,7 +204,7 @@ export const AttachmentImage = memo(function AttachmentImage({ graph, nodeId, at
   const failed = broken === src;
   const name = attachmentDisplayName(attachment);
   const sketch = attachmentKind({ mime: attachment.mime?.toLowerCase(), file: attachment.file }) === 'sketch';
-  const cls = variant === 'thumb' ? 'vg-thumb' : 'vg-sticky-image';
+  const cls = variant === 'thumb' ? 'hlg-thumb' : 'hlg-sticky-image';
   const size = thumbSize(info?.width, info?.height);
   const box = (
     <div
@@ -266,7 +266,7 @@ export const AudioRow = memo(function AudioRow({ graph, nodeId, attachment }: { 
     return (
       <button
         type="button"
-        className="vg-audio vg-audio--missing nodrag nopan"
+        className="hlg-audio hlg-audio--missing nodrag nopan"
         aria-label={`${name} is missing — open it to replace the file`}
         title={`${name}: the file is missing. Click to open it and replace the file.`}
         data-testid="node-audio"
@@ -278,18 +278,18 @@ export const AudioRow = memo(function AudioRow({ graph, nodeId, attachment }: { 
         onDoubleClick={stop}
         onPointerDown={stop}
       >
-        <span className="vg-audio__button" aria-hidden>
+        <span className="hlg-audio__button" aria-hidden>
           <VolumeOffOutlined />
         </span>
-        <span className="vg-audio__name">{name}</span>
-        <span className="vg-audio__time">missing</span>
+        <span className="hlg-audio__name">{name}</span>
+        <span className="hlg-audio__time">missing</span>
       </button>
     );
   }
   return (
     <button
       type="button"
-      className={`vg-audio nodrag nopan${playing ? ' vg-audio--playing' : ''}`}
+      className={`hlg-audio nodrag nopan${playing ? ' hlg-audio--playing' : ''}`}
       aria-label={`${playing ? 'Pause' : 'Play'} ${name}`}
       aria-pressed={playing}
       title={`${name} — ${roleLabel(attachment.role)}${attachment.description?.trim() ? `\n${attachment.description.trim()}` : ''}`}
@@ -301,18 +301,18 @@ export const AudioRow = memo(function AudioRow({ graph, nodeId, attachment }: { 
       onDoubleClick={stop}
       onPointerDown={stop}
     >
-      <span className="vg-audio__button" aria-hidden>
+      <span className="hlg-audio__button" aria-hidden>
         {playing ? <PauseRounded /> : <PlayArrowRounded />}
       </span>
-      <span className="vg-audio__name">{name}</span>
+      <span className="hlg-audio__name">{name}</span>
       {playing && (
-        <span className="vg-audio__eq" aria-hidden>
+        <span className="hlg-audio__eq" aria-hidden>
           <i />
           <i />
           <i />
         </span>
       )}
-      {time && <span className="vg-audio__time">{time}</span>}
+      {time && <span className="hlg-audio__time">{time}</span>}
     </button>
   );
 });
@@ -332,10 +332,10 @@ export function NodeAttachments({ graph, nodeId, attachments }: { graph: string;
   if (!showThumb && view.audios.length === 0) return null;
   const rows: ReactNode[] = view.audios.map((a, i) => <AudioRow key={`${i}:${a.name}`} graph={graph} nodeId={nodeId} attachment={a} />);
   return (
-    <div className="vg-node__attachments">
+    <div className="hlg-node__attachments">
       {showThumb && view.visual && <AttachmentImage graph={graph} nodeId={nodeId} attachment={view.visual} variant="thumb" />}
       {rows}
-      {view.moreAudios > 0 && <div className="vg-audio-more">+{view.moreAudios} more audio</div>}
+      {view.moreAudios > 0 && <div className="hlg-audio-more">+{view.moreAudios} more audio</div>}
     </div>
   );
 }

@@ -97,7 +97,7 @@ describe('openSketch', () => {
   });
 
   it('a sketch whose data cannot be read opens its picture to draw over, saying why (M3 review)', async () => {
-    const png = withITxt(tinyPng(), SKETCH_KEYWORD, '{"format":"vibegraph-sketch","width":"wide"}');
+    const png = withITxt(tinyPng(), SKETCH_KEYWORD, '{"format":"halugraph-sketch","width":"wide"}');
     const opened = await openSketch({ graph: 'my graph', nodeId: 'player', name: 'Layout' }, deps({ fetchBytes: vi.fn(async () => png) }));
     expect(opened.editing?.name).toBe('Layout');
     expect(opened.sketch.background).toMatchObject({ opacity: 1 });

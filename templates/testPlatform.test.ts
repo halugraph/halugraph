@@ -51,7 +51,7 @@ describe('on this machine', () => {
   });
 
   it('sh runs a command verbatim: quotes, $, globs and unicode survive', () => {
-    const r = sh(tmpdir('vg sh ✨ '), `printf '%s|' 'a  b' "$((1+2))" '*' 'ü ✨' "it's"`);
+    const r = sh(tmpdir('hlg sh ✨ '), `printf '%s|' 'a  b' "$((1+2))" '*' 'ü ✨' "it's"`);
     expect(r.status, r.out).toBe(0);
     expect(r.out).toBe(`a  b|3|*|ü ✨|it's|`);
   });
@@ -71,7 +71,7 @@ describe('on this machine', () => {
   });
 
   it('linkDir links a folder without privileges, and removing the link never touches the target', () => {
-    const base = tmpdir('vg link ✨ ');
+    const base = tmpdir('hlg link ✨ ');
     const target = path.join(base, 'target');
     fs.mkdirSync(path.join(target, 'pkg'), { recursive: true });
     fs.writeFileSync(path.join(target, 'pkg', 'index.js'), 'x');
@@ -84,7 +84,7 @@ describe('on this machine', () => {
   });
 
   it('copyDir copies into a path with spaces and unicode (fs.cpSync does not on Windows)', () => {
-    const base = tmpdir('vg copy ✨ ');
+    const base = tmpdir('hlg copy ✨ ');
     const src = path.join(base, 'src');
     fs.mkdirSync(path.join(src, 'a', 'b'), { recursive: true });
     fs.writeFileSync(path.join(src, 'top.txt'), 'top');

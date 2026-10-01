@@ -58,7 +58,7 @@ describe('hasOtherUnsavedChanges', () => {
     expect(hasOtherUnsavedChanges(s(), TUTORIAL_GRAPH)).toBe(true);
     s().undo('main');
     expect(hasOtherUnsavedChanges(s(), TUTORIAL_GRAPH)).toBe(false);
-    s().setVg({ description: 'changed' });
+    s().setHlg({ description: 'changed' });
     expect(hasOtherUnsavedChanges(s(), TUTORIAL_GRAPH)).toBe(true);
   });
 

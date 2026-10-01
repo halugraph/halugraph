@@ -6,7 +6,7 @@ import { __resetCommandsForTests } from './commands/registry';
 import { useStore } from './state/store';
 import { resetUiForTests, useUi } from './state/ui';
 import { getDockApi, resetWorkbenchForTests } from './state/workbench';
-import { makeDialog, makeGraph, makeNode, makeServerState, makeVg } from './test/fixtures';
+import { makeDialog, makeGraph, makeNode, makeServerState, makeHlg } from './test/fixtures';
 import { emitUiEvent } from './state/events';
 import { api } from './api/client';
 import { resetDialogHistoryForTests, useDialogHistory } from './panels/agent/dialogHistory';
@@ -23,14 +23,14 @@ beforeEach(() => {
 
 describe('App shell', () => {
   it('renders menu bar, workbench and status bar with their tour targets', async () => {
-    useStore.setState({ ready: true, wsConnected: true, vg: makeVg({ name: 'Space Synth' }), server: makeServerState() });
+    useStore.setState({ ready: true, wsConnected: true, hlg: makeHlg({ name: 'Space Synth' }), server: makeServerState() });
     render(<App />);
     for (const t of ['menubar', 'statusbar', 'save-button', 'compile-button']) {
       expect(document.querySelector(`[data-tour="${t}"]`), t).not.toBeNull();
     }
     await waitFor(() => expect(getDockApi()).not.toBeNull());
     await waitFor(() => expect(document.querySelector('[data-tour="welcome"]')).not.toBeNull());
-    expect(document.title).toBe('Space Synth — vibegraph');
+    expect(document.title).toBe('Space Synth — halugraph');
   });
 
   it('shows a loading bar, then an error banner with Retry when the project cannot load', async () => {
@@ -39,7 +39,7 @@ describe('App shell', () => {
     useStore.setState({ ready: false, loadError: null, init });
     render(<App />);
     expect(screen.getByLabelText('Loading project')).toBeInTheDocument();
-    act(() => useStore.setState({ loadError: 'cannot reach the vibegraph server' }));
+    act(() => useStore.setState({ loadError: 'cannot reach the halugraph server' }));
     expect(screen.getByText(/Cannot load the project/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Retry' }));
     expect(init).toHaveBeenCalled();
@@ -56,16 +56,16 @@ describe('App shell', () => {
   });
 
   it('marks the title when there are unsaved changes', () => {
-    useStore.setState({ ready: true, vg: makeVg({ name: 'P' }) });
+    useStore.setState({ ready: true, hlg: makeHlg({ name: 'P' }) });
     render(<App />);
     act(() => void useStore.getState().createGraph('x', makeGraph()));
-    expect(document.title).toBe('● P — vibegraph');
+    expect(document.title).toBe('● P — halugraph');
   });
 
   it('documentTitle', () => {
-    expect(documentTitle('', false)).toBe('vibegraph');
-    expect(documentTitle('  ', true)).toBe('● vibegraph');
-    expect(documentTitle('Grüße', false)).toBe('Grüße — vibegraph');
+    expect(documentTitle('', false)).toBe('halugraph');
+    expect(documentTitle('  ', true)).toBe('● halugraph');
+    expect(documentTitle('Grüße', false)).toBe('Grüße — halugraph');
   });
 });
 
@@ -74,11 +74,11 @@ describe('bootstrap', () => {
     const save = vi.fn(async () => ({ commit: null, message: '', written: [], deleted: [] }));
     useStore.setState({ save });
     const dispose = bootstrap({ init: false });
-    expect(window.__vibegraph?.store).toBe(useStore);
+    expect(window.__halugraph?.store).toBe(useStore);
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
     await waitFor(() => expect(save).toHaveBeenCalled());
     dispose();
-    expect(window.__vibegraph).toBeUndefined();
+    expect(window.__halugraph).toBeUndefined();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
     await new Promise((r) => setTimeout(r, 10));
     expect(save).toHaveBeenCalledTimes(1);
@@ -104,7 +104,7 @@ describe('bootstrap', () => {
     useStore.setState({
       ready: true,
       wsConnected: true,
-      vg: makeVg(),
+      hlg: makeHlg(),
       server: makeServerState(),
       graphs: { main: { name: 'main', doc, base: doc, dirty: false, diagnostics: [], conflict: false, onDisk: true, past: [], future: [], lastEdit: null } },
     });

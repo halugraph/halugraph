@@ -14,7 +14,7 @@ const GLOB_FILE = WIN ? '[a] {1}.txt' : '[a]*.txt';
 const GLOB_DECOY = WIN ? 'a {1}.txt' : 'a.txt'; // what GLOB_FILE matches as a glob
 
 const tmpDirs: string[] = [];
-async function tmp(prefix = 'vg-git-'): Promise<string> {
+async function tmp(prefix = 'hlg-git-'): Promise<string> {
   const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
   tmpDirs.push(dir);
   return dir;
@@ -28,7 +28,7 @@ afterAll(async () => {
  * from the environment, and discovery stopped at the temp dir's parent.
  */
 async function gitEnv(globalConfig = ''): Promise<NodeJS.ProcessEnv> {
-  const home = await tmp('vg-git-home-');
+  const home = await tmp('hlg-git-home-');
   const cfg = path.join(home, 'gitconfig');
   await fsp.writeFile(cfg, globalConfig);
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: home, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
@@ -42,7 +42,7 @@ function rawGit(cwd: string, env: NodeJS.ProcessEnv, ...args: string[]): string 
 
 async function repo(globalConfig = ''): Promise<{ dir: string; git: Git; env: NodeJS.ProcessEnv }> {
   const env = await gitEnv(globalConfig);
-  const dir = await tmp('vg git repo ü-');
+  const dir = await tmp('hlg git repo ü-');
   const git = new Git(dir, { env });
   await git.init();
   return { dir, git, env };
@@ -110,7 +110,7 @@ describe('availability and repository detection', () => {
 });
 
 describe('commitAll', () => {
-  it('commits everything with the vibegraph identity when none is configured', async () => {
+  it('commits everything with the halugraph identity when none is configured', async () => {
     const { dir, git, env } = await repo();
     await fsp.writeFile(path.join(dir, 'a.txt'), 'a');
     await fsp.mkdir(path.join(dir, 'sub dir ü'));
@@ -122,8 +122,8 @@ describe('commitAll', () => {
       `${FALLBACK_NAME} <${FALLBACK_EMAIL}>|${FALLBACK_NAME} <${FALLBACK_EMAIL}>`,
     );
     expect(rawGit(dir, env, 'status', '--porcelain')).toBe('');
-    expect(FALLBACK_NAME).toBe('vibegraph');
-    expect(FALLBACK_EMAIL).toBe('vibegraph@localhost');
+    expect(FALLBACK_NAME).toBe('halugraph');
+    expect(FALLBACK_EMAIL).toBe('halugraph@localhost');
   });
 
   it('uses the configured identity when there is one', async () => {
@@ -347,16 +347,16 @@ describe('portability: line-ending settings, long paths, executables, git.exe pa
     const { dir, git, env } = await repo();
     rawGit(dir, env, 'config', 'core.fileMode', 'false');
     await fsp.mkdir(path.join(dir, 'tools', 'cmd'), { recursive: true });
-    await fsp.writeFile(path.join(dir, 'tools', 'cmd', 'vibegraph-client'), '#!/usr/bin/env python3\n'); // 644 on disk
+    await fsp.writeFile(path.join(dir, 'tools', 'cmd', 'halugraph-client'), '#!/usr/bin/env python3\n'); // 644 on disk
     await fsp.writeFile(path.join(dir, 'README.md'), 'r');
-    expect(await git.commitAll('init', { executable: ['tools/cmd/vibegraph-client', 'tools/cmd/missing', ''] })).toMatch(/^[0-9a-f]{40}$/);
-    expect(rawGit(dir, env, 'ls-tree', 'HEAD', 'tools/cmd/vibegraph-client')).toMatch(/^100755 /);
+    expect(await git.commitAll('init', { executable: ['tools/cmd/halugraph-client', 'tools/cmd/missing', ''] })).toMatch(/^[0-9a-f]{40}$/);
+    expect(rawGit(dir, env, 'ls-tree', 'HEAD', 'tools/cmd/halugraph-client')).toMatch(/^100755 /);
     expect(rawGit(dir, env, 'ls-tree', 'HEAD', 'README.md')).toMatch(/^100644 /);
     expect(rawGit(dir, env, 'status', '--porcelain')).toBe('');
     // later saves keep the mode
-    await fsp.writeFile(path.join(dir, 'tools', 'cmd', 'vibegraph-client'), '#!/usr/bin/env python3\n# v2\n');
+    await fsp.writeFile(path.join(dir, 'tools', 'cmd', 'halugraph-client'), '#!/usr/bin/env python3\n# v2\n');
     await git.commitAll('save');
-    expect(rawGit(dir, env, 'ls-tree', 'HEAD', 'tools/cmd/vibegraph-client')).toMatch(/^100755 /);
+    expect(rawGit(dir, env, 'ls-tree', 'HEAD', 'tools/cmd/halugraph-client')).toMatch(/^100755 /);
   });
 
   it("commitPaths with executable paths: 100755 in the commit, the user's staged and pending work untouched", async () => {
@@ -368,16 +368,16 @@ describe('portability: line-ending settings, long paths, executables, git.exe pa
     await fsp.writeFile(path.join(dir, 'staged.txt'), 's');
     rawGit(dir, env, 'add', 'staged.txt'); // staged by the user: must stay staged, not committed
     await fsp.mkdir(path.join(dir, 'tools', 'cmd'), { recursive: true });
-    await fsp.writeFile(path.join(dir, 'tools', 'cmd', 'vibegraph-client'), '#!/usr/bin/env python3\n');
+    await fsp.writeFile(path.join(dir, 'tools', 'cmd', 'halugraph-client'), '#!/usr/bin/env python3\n');
     await fsp.writeFile(path.join(dir, 'AGENTS.md'), 'a');
-    const sha = await git.commitPaths('vibegraph: initialize project', ['tools/cmd/vibegraph-client', 'AGENTS.md'], { executable: ['tools/cmd/vibegraph-client', 'not-listed'] });
+    const sha = await git.commitPaths('halugraph: initialize project', ['tools/cmd/halugraph-client', 'AGENTS.md'], { executable: ['tools/cmd/halugraph-client', 'not-listed'] });
     expect(sha).toMatch(/^[0-9a-f]{40}$/);
-    expect(rawGit(dir, env, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort()).toEqual(['AGENTS.md', 'tools/cmd/vibegraph-client']);
-    expect(rawGit(dir, env, 'ls-tree', 'HEAD', 'tools/cmd/vibegraph-client')).toMatch(/^100755 /);
-    expect(rawGit(dir, env, 'log', '-1', '--format=%s')).toBe('vibegraph: initialize project\n');
+    expect(rawGit(dir, env, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort()).toEqual(['AGENTS.md', 'tools/cmd/halugraph-client']);
+    expect(rawGit(dir, env, 'ls-tree', 'HEAD', 'tools/cmd/halugraph-client')).toMatch(/^100755 /);
+    expect(rawGit(dir, env, 'log', '-1', '--format=%s')).toBe('halugraph: initialize project\n');
     expect(rawGit(dir, env, 'status', '--porcelain').split('\n').filter(Boolean).sort()).toEqual([' M base.txt', 'A  staged.txt']);
     // no temporary index is left in the git dir
-    expect(fs.readdirSync(path.join(dir, '.git')).filter((n) => n.startsWith('vibegraph-index'))).toEqual([]);
+    expect(fs.readdirSync(path.join(dir, '.git')).filter((n) => n.startsWith('halugraph-index'))).toEqual([]);
     // on an unborn branch too
     const fresh = await repo();
     rawGit(fresh.dir, fresh.env, 'config', 'core.fileMode', 'false');
@@ -397,7 +397,7 @@ describe('portability: line-ending settings, long paths, executables, git.exe pa
       binary = execFileSync('where', ['git'], { encoding: 'utf8' }).split(/\r?\n/)[0].trim();
     } else {
       const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
-      binary = path.join(await tmp('vg git bin ü-'), 'my tools', 'git');
+      binary = path.join(await tmp('hlg git bin ü-'), 'my tools', 'git');
       await fsp.mkdir(path.dirname(binary));
       await fsp.symlink(real, binary);
     }
@@ -413,7 +413,7 @@ describe('portability: line-ending settings, long paths, executables, git.exe pa
 describe('nested project inside a parent repository', () => {
   it('commits and logs only the project folder', async () => {
     const env = await gitEnv();
-    const parent = await tmp('vg parent ü-');
+    const parent = await tmp('hlg parent ü-');
     rawGit(parent, env, 'init', '-q');
     const root = path.join(parent, 'my project');
     await fsp.mkdir(root);
@@ -470,7 +470,7 @@ describe('repository states and ignore rules', () => {
     expect(() => rawGit(dir, env, ...id, 'merge', '-q', 'other')).toThrow(); // conflict
     const head = await git.head();
     await fsp.writeFile(path.join(dir, 'README.md'), 'restored');
-    expect(await git.commitPaths('vibegraph: initialize project', ['README.md'])).toBeNull();
+    expect(await git.commitPaths('halugraph: initialize project', ['README.md'])).toBeNull();
     expect(await git.head()).toBe(head);
     expect(rawGit(dir, env, 'status', '--porcelain').split('\n').filter(Boolean).sort()).toEqual(['?? README.md', 'UU f']);
   });
@@ -485,7 +485,7 @@ describe('repository states and ignore rules', () => {
 
   it('isIgnored: true only when the enclosing repository ignores the project folder', async () => {
     const env = await gitEnv();
-    const parent = await tmp('vg-git-ign-');
+    const parent = await tmp('hlg-git-ign-');
     rawGit(parent, env, 'init', '-q');
     await fsp.writeFile(path.join(parent, '.gitignore'), 'ignored-dir/\n');
     await fsp.mkdir(path.join(parent, 'ignored-dir', 'proj'), { recursive: true });
@@ -616,7 +616,7 @@ describe('leaveUntracked (uploaded attachments that no saved graph references, s
 
   it('nested project: the held-back file is not committed into the parent repository either', async () => {
     const env = await gitEnv();
-    const parent = await tmp('vg-git-parent-');
+    const parent = await tmp('hlg-git-parent-');
     rawGit(parent, env, 'init', '-q');
     const root = path.join(parent, 'my project');
     fs.mkdirSync(path.join(root, 'assets'), { recursive: true });

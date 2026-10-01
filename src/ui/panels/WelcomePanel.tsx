@@ -1,6 +1,6 @@
 /**
  * Welcome page (spec §7.5, the initial editor tab): the project (name + description, editable inline →
- * store.setVg), quick actions, a three-step "how vibegraph works" explainer, the examples gallery,
+ * store.setHlg), quick actions, a three-step "how halugraph works" explainer, the examples gallery,
  * the agent's status (with how to connect) and the most recent compiles.
  * *(M5)* Without an agent (or while a launch is in progress) the Agent section is the agent launcher
  * (`src/ui/launcher/`); a connected agent's box links to its terminal tab.
@@ -91,8 +91,8 @@ function ActionTile({ icon: Icon, title, subtitle, keys, accent, onClick, disabl
         p: 1.25,
         borderRadius: 1.5,
         textAlign: 'left',
-        border: `1px solid ${t.palette.vg.border}`,
-        bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.02) : t.palette.vg.editor,
+        border: `1px solid ${t.palette.hlg.border}`,
+        bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.02) : t.palette.hlg.editor,
         transition: 'border-color 120ms, background-color 120ms, transform 120ms',
         '&:hover': { borderColor: alpha(accent, 0.7), bgcolor: alpha(accent, t.palette.mode === 'dark' ? 0.08 : 0.05) },
         '&:active': { transform: 'translateY(1px)' },
@@ -112,7 +112,7 @@ function ActionTile({ icon: Icon, title, subtitle, keys, accent, onClick, disabl
         </Typography>
       </Box>
       {keys && (
-        <Box component="kbd" sx={(t) => ({ fontFamily: 'inherit', fontSize: 11, color: 'text.secondary', px: 0.625, py: 0.125, borderRadius: 0.75, border: `1px solid ${t.palette.vg.border}`, flexShrink: 0 })}>
+        <Box component="kbd" sx={(t) => ({ fontFamily: 'inherit', fontSize: 11, color: 'text.secondary', px: 0.625, py: 0.125, borderRadius: 0.75, border: `1px solid ${t.palette.hlg.border}`, flexShrink: 0 })}>
           {formatKeybinding(keys)}
         </Box>
       )}
@@ -132,14 +132,14 @@ function ExampleCard({ name, title, description, nodeCount, isApp, graph, nodeTy
         textAlign: 'left',
         borderRadius: 1.5,
         overflow: 'hidden',
-        border: `1px solid ${t.palette.vg.border}`,
-        bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.02) : t.palette.vg.editor,
+        border: `1px solid ${t.palette.hlg.border}`,
+        bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.02) : t.palette.hlg.editor,
         transition: 'border-color 120ms, box-shadow 120ms',
-        '&:hover': { borderColor: t.palette.vg.widgetBorder, boxShadow: t.palette.mode === 'dark' ? '0 6px 20px rgba(0,0,0,0.35)' : '0 6px 20px rgba(0,0,0,0.08)' },
+        '&:hover': { borderColor: t.palette.hlg.widgetBorder, boxShadow: t.palette.mode === 'dark' ? '0 6px 20px rgba(0,0,0,0.35)' : '0 6px 20px rgba(0,0,0,0.08)' },
         '&.Mui-focusVisible': { outline: `2px solid ${t.palette.primary.main}`, outlineOffset: 1 },
       })}
     >
-      <Box sx={(t) => ({ px: 1, pt: 1, pb: 0.5, bgcolor: t.palette.mode === 'dark' ? '#171717' : '#f3f3f3', borderBottom: `1px solid ${t.palette.vg.border}`, backgroundImage: `radial-gradient(${alpha(t.palette.text.primary, 0.08)} 1px, transparent 1px)`, backgroundSize: '10px 10px' })}>
+      <Box sx={(t) => ({ px: 1, pt: 1, pb: 0.5, bgcolor: t.palette.mode === 'dark' ? '#171717' : '#f3f3f3', borderBottom: `1px solid ${t.palette.hlg.border}`, backgroundImage: `radial-gradient(${alpha(t.palette.text.primary, 0.08)} 1px, transparent 1px)`, backgroundSize: '10px 10px' })}>
         <GraphThumbnail graph={graph} nodeTypes={nodeTypes} />
       </Box>
       <Box sx={{ p: 1.25, pt: 1, display: 'flex', flexDirection: 'column', gap: 0.5, flex: 1 }}>
@@ -237,7 +237,7 @@ function RecentCompiles() {
                 mx: -0.75,
                 borderRadius: 1,
                 textAlign: 'left',
-                '&:hover': { bgcolor: t.palette.vg.hover },
+                '&:hover': { bgcolor: t.palette.hlg.hover },
                 '&.Mui-focusVisible': { outline: `1px solid ${t.palette.primary.main}` },
               })}
             >
@@ -265,16 +265,16 @@ function RecentCompiles() {
 }
 
 export function WelcomePanel() {
-  const vg = useStore((s) => s.vg);
-  const vgDirty = useStore((s) => s.vgDirty);
+  const hlg = useStore((s) => s.hlg);
+  const hlgDirty = useStore((s) => s.hlgDirty);
   const root = useStore((s) => s.server?.project.root);
   const version = useStore((s) => s.server?.project.version);
   // only the example graphs (shallow-compared, so editing another graph does not re-render this page)
   const exampleDocs = useStore(useShallow((s) => pickDocs(s.graphs, (n) => n.startsWith('examples/'))));
   const typeDocs = useStore(useShallow((s) => pickDocs(s.nodeTypes, () => true)));
-  const main = useStore((s) => s.vg?.main);
-  const hasMain = useStore((s) => !!s.vg?.main && !!s.graphs[s.vg.main]);
-  const setVg = useStore((s) => s.setVg);
+  const main = useStore((s) => s.hlg?.main);
+  const hasMain = useStore((s) => !!s.hlg?.main && !!s.graphs[s.hlg.main]);
+  const setHlg = useStore((s) => s.setHlg);
 
   useEffect(() => ensureDialogTracking(), []);
 
@@ -314,8 +314,8 @@ export function WelcomePanel() {
               display: 'grid',
               placeItems: 'center',
               flexShrink: 0,
-              bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.04) : t.palette.vg.sidebar,
-              border: `1px solid ${t.palette.vg.border}`,
+              bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.04) : t.palette.hlg.sidebar,
+              border: `1px solid ${t.palette.hlg.border}`,
             })}
           >
             <Logo size={34} />
@@ -323,11 +323,11 @@ export function WelcomePanel() {
           <Box sx={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
             <InlineEdit
               label="Project name"
-              value={vg?.name ?? ''}
+              value={hlg?.name ?? ''}
               required
-              disabled={!vg}
-              onCommit={(name) => setVg({ name })}
-              placeholder="vibegraph"
+              disabled={!hlg}
+              onCommit={(name) => setHlg({ name })}
+              placeholder="halugraph"
               textSx={{ fontSize: 24, fontWeight: 650, lineHeight: 1.25, letterSpacing: '-0.01em' }}
               renderValue={(v) => (
                 <Box component="h1" sx={{ m: 0, font: 'inherit' }}>
@@ -335,17 +335,17 @@ export function WelcomePanel() {
                 </Box>
               )}
             />
-            {!vg && (
+            {!hlg && (
               <Typography component="h1" sx={{ fontSize: 24, fontWeight: 650, m: 0, position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
-                vibegraph
+                halugraph
               </Typography>
             )}
             <InlineEdit
               label="Project description"
-              value={vg?.description ?? ''}
+              value={hlg?.description ?? ''}
               multiline
-              disabled={!vg}
-              onCommit={(description) => setVg({ description })}
+              disabled={!hlg}
+              onCommit={(description) => setHlg({ description })}
               placeholder="Add a description — what are you building?"
               textSx={{ fontSize: 14, color: 'text.secondary', lineHeight: 1.5 }}
             />
@@ -365,8 +365,8 @@ export function WelcomePanel() {
                   main graph <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>{main}</Box>
                 </Box>
               )}
-              {version && <span>vibegraph {version}</span>}
-              {vgDirty && (
+              {version && <span>halugraph {version}</span>}
+              {hlgDirty && (
                 <Box data-testid="welcome-unsaved" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, color: 'warning.main' }}>
                   <Box sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: 'warning.main' }} />
                   Unsaved — {formatKeybinding('Ctrl+S')} to save
@@ -388,7 +388,7 @@ export function WelcomePanel() {
               </Box>
             </Section>
 
-            <Section title="How vibegraph works" className="w-how">
+            <Section title="How halugraph works" className="w-how">
               <HowItWorks />
             </Section>
 

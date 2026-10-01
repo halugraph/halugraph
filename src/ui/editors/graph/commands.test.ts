@@ -107,7 +107,7 @@ describe('graph commands', () => {
     const thumbs = useGraphPrefs.getState().thumbnails;
     void getCommand('graph.toggleThumbnails')!.run();
     expect(useGraphPrefs.getState().thumbnails).toBe(!thumbs);
-    expect(localStorage.getItem('vibegraph.graph.thumbnails')).toBe(thumbs ? '0' : '1');
+    expect(localStorage.getItem('halugraph.graph.thumbnails')).toBe(thumbs ? '0' : '1');
   });
 
   it('does nothing without an active editor', () => {

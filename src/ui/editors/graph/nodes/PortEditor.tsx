@@ -92,7 +92,7 @@ export function PortEditor({ request, port }: PortEditorProps) {
   return (
     <div
       ref={cardRef}
-      className={`vg-port-editor vg-port-editor--${side} nodrag nopan nowheel`}
+      className={`hlg-port-editor hlg-port-editor--${side} nodrag nopan nowheel`}
       role="group"
       aria-label={`${side === 'input' ? 'Input' : 'Output'} port of ${request.node}`}
       onBlur={onBlur}
@@ -100,13 +100,13 @@ export function PortEditor({ request, port }: PortEditorProps) {
       onDoubleClick={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
-      <label className="vg-port-editor__label" htmlFor={`${id}-name`}>
+      <label className="hlg-port-editor__label" htmlFor={`${id}-name`}>
         {request.fresh ? `New ${side}` : `${side === 'input' ? 'Input' : 'Output'} port`}
       </label>
       <input
         id={`${id}-name`}
         ref={nameRef}
-        className={`vg-port-editor__name${problem ? ' vg-port-editor__name--error' : ''}`}
+        className={`hlg-port-editor__name${problem ? ' hlg-port-editor__name--error' : ''}`}
         value={name}
         placeholder="name"
         aria-label="Port name"
@@ -118,12 +118,12 @@ export function PortEditor({ request, port }: PortEditorProps) {
         onKeyDown={onKeyDown}
       />
       {problem && (
-        <div id={`${id}-problem`} className="vg-port-editor__problem" role="alert">
+        <div id={`${id}-problem`} className="hlg-port-editor__problem" role="alert">
           {problem}
         </div>
       )}
       <textarea
-        className="vg-port-editor__description"
+        className="hlg-port-editor__description"
         value={description}
         placeholder={side === 'input' ? 'What comes in? The agent reads this.' : 'What goes out? The agent reads this.'}
         aria-label="Port description"
@@ -131,7 +131,7 @@ export function PortEditor({ request, port }: PortEditorProps) {
         onChange={(e) => setDescription(e.target.value)}
         onKeyDown={onKeyDown}
       />
-      <div className="vg-port-editor__hint" aria-hidden>
+      <div className="hlg-port-editor__hint" aria-hidden>
         Enter to confirm · Esc {request.fresh ? 'removes the port' : 'cancels'}
       </div>
     </div>

@@ -67,7 +67,7 @@ function Item({ children, tooltip, onClick, href, testId, ariaLabel, color, menu
     fontWeight,
     textDecoration: 'none',
     '& svg': { fontSize: 14 },
-    '&:hover': onClick || href ? { bgcolor: 'var(--vg-status-hover)' } : undefined,
+    '&:hover': onClick || href ? { bgcolor: 'var(--hlg-status-hover)' } : undefined,
     '&.Mui-focusVisible': { outline: '1px solid currentColor', outlineOffset: -2 },
   };
   const content =
@@ -273,16 +273,16 @@ export function StatusBar() {
       data-tour="statusbar"
       data-busy={busy ? 'true' : 'false'}
       sx={(t) => ({
-        '--vg-status-hover': statusHoverColor(t.palette.mode, busy),
+        '--hlg-status-hover': statusHoverColor(t.palette.mode, busy),
         position: 'relative',
         flexShrink: 0,
         height: 24,
         display: 'flex',
         alignItems: 'stretch',
         px: 0.5,
-        bgcolor: busy ? t.palette.vg.statusBarBusy : t.palette.vg.statusBar,
-        color: busy ? '#ffffff' : t.palette.vg.statusBarText,
-        borderTop: `1px solid ${busy ? t.palette.vg.statusBarBusy : t.palette.vg.border}`,
+        bgcolor: busy ? t.palette.hlg.statusBarBusy : t.palette.hlg.statusBar,
+        color: busy ? '#ffffff' : t.palette.hlg.statusBarText,
+        borderTop: `1px solid ${busy ? t.palette.hlg.statusBarBusy : t.palette.hlg.border}`,
         transition: 'background-color 200ms ease, color 200ms ease',
         userSelect: 'none',
         overflow: 'hidden',
@@ -323,7 +323,7 @@ export function StatusBar() {
       {loadError && (
         <Item color={busy ? undefined : 'error.main'} tooltip={loadError}>
           <CloudOff />
-          Cannot reach the vibegraph server
+          Cannot reach the halugraph server
         </Item>
       )}
       {ready && !wsConnected && !loadError && (

@@ -35,7 +35,7 @@ export function oneLine(text: string): string {
 
 /**
  * Key of an attachment name — names are unique per node by this key. It is the key the app runtime's
- * `ctx.attachment(name)` matches with (vg-runtime `attachmentKey`): trimmed, NFC, lower-case, so `café` (NFC),
+ * `ctx.attachment(name)` matches with (hlg-runtime `attachmentKey`): trimmed, NFC, lower-case, so `café` (NFC),
  * `cafe\u0301` (NFD) and `CAFÉ` are one name.
  */
 export function nameKey(name: string): string {

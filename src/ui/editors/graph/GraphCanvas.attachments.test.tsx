@@ -104,14 +104,14 @@ describe('dropping OS files', () => {
     await ready();
     const dataTransfer = fileTransfer([testFile('shot.png', 'image/png')]);
     expect(fireEvent.dragOver(nodeEl('s1'), { dataTransfer })).toBe(false); // prevented → drop allowed
-    expect(nodeEl('s1').querySelector('.vg-node')).toHaveClass('vg-file-drop');
+    expect(nodeEl('s1').querySelector('.hlg-node')).toHaveClass('hlg-file-drop');
     expect(screen.getByTestId('file-drop-hint')).toHaveTextContent('Drop to attach to s1');
     expect(canvas()).toHaveAttribute('data-file-drop', 'node');
     expect(canvas()).not.toHaveAttribute('data-drop-target');
     expect(dataTransfer.dropEffect).toBe('copy');
 
     fireEvent.dragOver(canvas().querySelector('.react-flow__pane')!, { dataTransfer });
-    expect(nodeEl('s1').querySelector('.vg-node')).not.toHaveClass('vg-file-drop');
+    expect(nodeEl('s1').querySelector('.hlg-node')).not.toHaveClass('hlg-file-drop');
     expect(screen.getByTestId('file-drop-hint')).toHaveTextContent('Drop to add a node for each file');
     expect(canvas()).toHaveAttribute('data-drop-target', 'true');
     expect(canvas()).toHaveAttribute('data-file-drop', 'canvas');
@@ -135,7 +135,7 @@ describe('dropping OS files', () => {
     await ready();
     fireEvent.dragOver(nodeEl('s1'), { dataTransfer: fileTransfer([testFile('a.png', 'image/png')]) });
     act(() => void window.dispatchEvent(new Event('dragend')));
-    expect(nodeEl('s1').querySelector('.vg-node')).not.toHaveClass('vg-file-drop');
+    expect(nodeEl('s1').querySelector('.hlg-node')).not.toHaveClass('hlg-file-drop');
     expect(screen.queryByTestId('file-drop-hint')).toBeNull();
   });
 
@@ -145,12 +145,12 @@ describe('dropping OS files', () => {
     const files = [testFile('a.png', 'image/png'), testFile('b.wav', 'audio/wav')];
     const dataTransfer = fileTransfer(files);
     fireEvent.dragOver(nodeEl('s1'), { dataTransfer });
-    fireEvent.drop(nodeEl('s1').querySelector('.vg-node__title')!, { dataTransfer, clientX: 50, clientY: 20 });
+    fireEvent.drop(nodeEl('s1').querySelector('.hlg-node__title')!, { dataTransfer, clientX: 50, clientY: 20 });
     expect(screen.getByTestId('canvas-announcer')).toHaveTextContent('Attaching 2 files to s1');
     expect(uiAttachmentsMock().attachFiles).toHaveBeenCalledTimes(1);
     expect(uiAttachmentsMock().attachFiles).toHaveBeenCalledWith('main', 's1', files);
     await waitFor(() => expect(sel()).toMatchObject({ graph: 'main', nodes: ['s1'] }));
-    expect(nodeEl('s1').querySelector('.vg-node')).not.toHaveClass('vg-file-drop');
+    expect(nodeEl('s1').querySelector('.hlg-node')).not.toHaveClass('hlg-file-drop');
   });
 
   it('a drop the canvas takes is claimed: the app-wide guard shows no "drop files on a node" hint for it', async () => {
@@ -159,7 +159,7 @@ describe('dropping OS files', () => {
     await ready();
     const dataTransfer = fileTransfer([testFile('a.png', 'image/png')]);
     fireEvent.dragOver(nodeEl('s1'), { dataTransfer });
-    fireEvent.drop(nodeEl('s1').querySelector('.vg-node__title')!, { dataTransfer, clientX: 50, clientY: 20 });
+    fireEvent.drop(nodeEl('s1').querySelector('.hlg-node__title')!, { dataTransfer, clientX: 50, clientY: 20 });
     expect(uiAttachmentsMock().attachFiles).toHaveBeenCalledTimes(1);
     expect(useUi.getState().toasts.map((t) => t.message)).not.toContain(DROP_HINT);
     off();
@@ -205,7 +205,7 @@ describe('dropping OS files', () => {
   it('library drops keep working (a node type is not a file drag)', async () => {
     renderEditor();
     await ready();
-    const dataTransfer = { types: ['application/x-vibegraph-node-type'], getData: (t: string) => (t === 'application/x-vibegraph-node-type' ? 'ui/button' : ''), dropEffect: 'none' };
+    const dataTransfer = { types: ['application/x-halugraph-node-type'], getData: (t: string) => (t === 'application/x-halugraph-node-type' ? 'ui/button' : ''), dropEffect: 'none' };
     fireEvent.dragOver(canvas(), { dataTransfer });
     expect(screen.getByText('Drop to add it here')).toBeInTheDocument();
     fireEvent.drop(canvas(), { dataTransfer, clientX: 300, clientY: 200 });
@@ -263,18 +263,18 @@ describe('pasting files (Ctrl+V with a screenshot)', () => {
     expect(calls[1][2].y - calls[0][2].y).toBe(40);
   });
 
-  it('a screenshot wins over nodes copied earlier in vibegraph (its paste event has no text)', async () => {
+  it('a screenshot wins over nodes copied earlier in halugraph (its paste event has no text)', async () => {
     await focused();
-    setInternalClipboard({ vibegraphClipboard: 1, nodes: [gnode('copied', 'ui/slider')] });
+    setInternalClipboard({ halugraphClipboard: 1, nodes: [gnode('copied', 'ui/slider')] });
     act(() => useStore.getState().setSelection({ graph: 'main', nodes: [], edges: [] }));
     act(() => void document.dispatchEvent(pasteEvent({ files: [testFile('image.png', 'image/png')] })));
     expect(uiAttachmentsMock().createNodesForFiles).toHaveBeenCalledTimes(1);
     expect(docNow().nodes.map((n) => n.id)).not.toContain('copied1');
   });
 
-  it('vibegraph nodes on the clipboard win over files (node paste unchanged)', async () => {
+  it('halugraph nodes on the clipboard win over files (node paste unchanged)', async () => {
     await focused();
-    const text = clipboardToText({ vibegraphClipboard: 1, nodes: [gnode('knob', 'ui/slider')] });
+    const text = clipboardToText({ halugraphClipboard: 1, nodes: [gnode('knob', 'ui/slider')] });
     act(() => void document.dispatchEvent(pasteEvent({ text, files: [testFile('image.png', 'image/png')] })));
     expect(docNow().nodes.map((n) => n.id)).toContain('knob1'); // pasted ids are renumbered
     expect(uiAttachmentsMock().attachFiles).not.toHaveBeenCalled();
@@ -283,7 +283,7 @@ describe('pasting files (Ctrl+V with a screenshot)', () => {
 
   it('several nodes selected → a hint, never nodes copied before the screenshot (the in-memory clipboard is stale then)', async () => {
     await focused();
-    setInternalClipboard({ vibegraphClipboard: 1, nodes: [gnode('copied', 'ui/slider')] });
+    setInternalClipboard({ halugraphClipboard: 1, nodes: [gnode('copied', 'ui/slider')] });
     act(() => useStore.getState().setSelection({ graph: 'main', nodes: ['s1', 's2'], edges: [] }));
     act(() => void document.dispatchEvent(pasteEvent({ files: [testFile('image.png', 'image/png')] })));
     expect(docNow().nodes.map((n) => n.id)).not.toContain('copied1');
@@ -298,7 +298,7 @@ describe('pasting files (Ctrl+V with a screenshot)', () => {
     const before = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     Object.defineProperty(navigator, 'clipboard', { value: clip, configurable: true });
     try {
-      setInternalClipboard({ vibegraphClipboard: 1, nodes: [gnode('copied', 'ui/slider')] });
+      setInternalClipboard({ halugraphClipboard: 1, nodes: [gnode('copied', 'ui/slider')] });
       act(() => useStore.getState().setSelection({ graph: 'main', nodes: ['s1', 's2'], edges: [] }));
       act(() => rightClick(canvas().querySelector('.react-flow__pane')!, 500, 400));
       await user.click(await screen.findByRole('menuitem', { name: /Paste/ }));
@@ -321,7 +321,7 @@ describe('pasting files (Ctrl+V with a screenshot)', () => {
 
   it('empty text and no files still pastes the in-memory clipboard (unchanged)', async () => {
     await focused();
-    setInternalClipboard({ vibegraphClipboard: 1, nodes: [gnode('copied', 'ui/slider')] });
+    setInternalClipboard({ halugraphClipboard: 1, nodes: [gnode('copied', 'ui/slider')] });
     act(() => void document.dispatchEvent(pasteEvent({})));
     expect(docNow().nodes.map((n) => n.id)).toContain('copied1');
   });
@@ -360,7 +360,7 @@ describe('toolbar: attachment thumbnails', () => {
     await user.click(toggle);
     expect(toggle).toHaveAttribute('aria-pressed', 'false');
     expect(within(nodeEl('s2')).queryByTestId('node-thumbnail')).toBeNull();
-    expect(localStorage.getItem('vibegraph.graph.thumbnails')).toBe('0');
+    expect(localStorage.getItem('halugraph.graph.thumbnails')).toBe('0');
     await waitFor(() => expect(canvas()).toHaveFocus()); // a canvas tool: the keyboard goes back
   });
 });
@@ -369,7 +369,7 @@ describe('node menu: attachments', () => {
   async function openNodeMenu(id: string) {
     const r = renderEditor();
     await ready();
-    const target = nodeEl(id).querySelector('.vg-node__title')!;
+    const target = nodeEl(id).querySelector('.hlg-node__title')!;
     act(() => rightClick(target, 60, 20));
     return { ...r, menu: await screen.findByRole('menu', { name: `Node ${id}` }) };
   }

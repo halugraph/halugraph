@@ -1,67 +1,67 @@
 #!/bin/sh
-"""": # vibegraph-client: the lines up to the closing quotes are its sh launcher (python reads them as a string)
-# Picks a working python >= 3.8 and runs this same file with it: $VIBEGRAPH_PYTHON when set, else the first
+"""": # halugraph-client: the lines up to the closing quotes are its sh launcher (python reads them as a string)
+# Picks a working python >= 3.8 and runs this same file with it: $HALUGRAPH_PYTHON when set, else the first
 # of python3, python, py -3 that answers the probe (which skips the Microsoft Store stubs that Windows puts
 # on the PATH as python3 / python; -S keeps it cheap). For a Windows python (Git Bash, where Claude Code runs commands on
-# Windows) it converts $0, --root, --file and $VIBEGRAPH_ROOT to Windows paths with cygpath and turns MSYS's
+# Windows) it converts $0, --root, --file and $HALUGRAPH_ROOT to Windows paths with cygpath and turns MSYS's
 # own argument conversion off, which would turn text such as "/preview/latest" into a Windows path.
-vg_probe() {
-  vg_out=$("$@" -S -c 'import sys; sys.version_info[:2] >= (3, 8) and print("vibegraph-python " + sys.platform)' </dev/null 2>/dev/null) || return 1
-  case $vg_out in "vibegraph-python "*) vg_platform=${vg_out#vibegraph-python }; return 0;; esac
+hlg_probe() {
+  hlg_out=$("$@" -S -c 'import sys; sys.version_info[:2] >= (3, 8) and print("halugraph-python " + sys.platform)' </dev/null 2>/dev/null) || return 1
+  case $hlg_out in "halugraph-python "*) hlg_platform=${hlg_out#halugraph-python }; return 0;; esac
   return 1
 }
-vg_arg=
-if [ -n "${VIBEGRAPH_PYTHON:-}" ]; then
-  vg_py=$VIBEGRAPH_PYTHON
-  vg_probe "$vg_py" || {
-    echo '{"error": "VIBEGRAPH_PYTHON is set but does not run python 3.8 or newer", "hint": "Point VIBEGRAPH_PYTHON at a python 3.8+ executable, or unset it to search python3, python and py -3."}' >&2
+hlg_arg=
+if [ -n "${HALUGRAPH_PYTHON:-}" ]; then
+  hlg_py=$HALUGRAPH_PYTHON
+  hlg_probe "$hlg_py" || {
+    echo '{"error": "HALUGRAPH_PYTHON is set but does not run python 3.8 or newer", "hint": "Point HALUGRAPH_PYTHON at a python 3.8+ executable, or unset it to search python3, python and py -3."}' >&2
     exit 127
   }
-elif vg_probe python3; then vg_py=python3
-elif vg_probe python; then vg_py=python
-elif vg_probe py -3; then vg_py=py vg_arg=-3
+elif hlg_probe python3; then hlg_py=python3
+elif hlg_probe python; then hlg_py=python
+elif hlg_probe py -3; then hlg_py=py hlg_arg=-3
 else
-  echo '{"error": "no python 3.8 or newer found (tried python3, python and py -3)", "hint": "Ask the user to install Python 3.8+ (python.org; on Windows tick Add python.exe to PATH), or to set VIBEGRAPH_PYTHON to a python executable."}' >&2
+  echo '{"error": "no python 3.8 or newer found (tried python3, python and py -3)", "hint": "Ask the user to install Python 3.8+ (python.org; on Windows tick Add python.exe to PATH), or to set HALUGRAPH_PYTHON to a python executable."}' >&2
   exit 127
 fi
-vg_self=$0
-case $vg_platform in
+hlg_self=$0
+case $hlg_platform in
   win32*)
     if command -v cygpath >/dev/null 2>&1; then
-      vg_win() { cygpath -w -- "$1"; }
-      case $vg_self in /*) vg_self=$(vg_win "$vg_self");; esac
-      case ${VIBEGRAPH_ROOT:-} in /*) VIBEGRAPH_ROOT=$(vg_win "$VIBEGRAPH_ROOT"); export VIBEGRAPH_ROOT;; esac
-      vg_n=$#
-      vg_prev=
-      for vg_a in "$@"; do
-        case $vg_prev in --root|--file) case $vg_a in /*) vg_a=$(vg_win "$vg_a");; esac;; esac
-        case $vg_a in
-          --root=/*) vg_a=--root=$(vg_win "${vg_a#--root=}");;
-          --file=/*) vg_a=--file=$(vg_win "${vg_a#--file=}");;
+      hlg_win() { cygpath -w -- "$1"; }
+      case $hlg_self in /*) hlg_self=$(hlg_win "$hlg_self");; esac
+      case ${HALUGRAPH_ROOT:-} in /*) HALUGRAPH_ROOT=$(hlg_win "$HALUGRAPH_ROOT"); export HALUGRAPH_ROOT;; esac
+      hlg_n=$#
+      hlg_prev=
+      for hlg_a in "$@"; do
+        case $hlg_prev in --root|--file) case $hlg_a in /*) hlg_a=$(hlg_win "$hlg_a");; esac;; esac
+        case $hlg_a in
+          --root=/*) hlg_a=--root=$(hlg_win "${hlg_a#--root=}");;
+          --file=/*) hlg_a=--file=$(hlg_win "${hlg_a#--file=}");;
         esac
-        set -- "$@" "$vg_a"
-        vg_prev=$vg_a
+        set -- "$@" "$hlg_a"
+        hlg_prev=$hlg_a
       done
-      shift "$vg_n"
+      shift "$hlg_n"
       MSYS_NO_PATHCONV=1
       MSYS2_ARG_CONV_EXCL='*'
       export MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
     fi;;
 esac
-exec "$vg_py" $vg_arg "$vg_self" "$@"
+exec "$hlg_py" $hlg_arg "$hlg_self" "$@"
 """
-"""vibegraph-client — the AI agent's bridge to the running vibegraph server of this project.
+"""halugraph-client — the AI agent's bridge to the running halugraph server of this project.
 
-Full reference: tools/doc/vibegraph-client.md. Python >= 3.8, standard library only, one file.
+Full reference: tools/doc/halugraph-client.md. Python >= 3.8, standard library only, one file.
 
-The client finds the project root (``--root``, ``$VIBEGRAPH_ROOT``, its own location
-``tools/cmd/../..``, or the nearest parent of the cwd that contains ``.vg``), connects to the server
-over the unix socket (``util/vibegraph.sock`` or the path in ``util/instance.json``) and falls back to
+The client finds the project root (``--root``, ``$HALUGRAPH_ROOT``, its own location
+``tools/cmd/../..``, or the nearest parent of the cwd that contains ``.hlg``), connects to the server
+over the unix socket (``util/halugraph.sock`` or the path in ``util/instance.json``) and falls back to
 TCP (``url`` in ``util/instance.json``); on Windows it always uses TCP. Results are printed as pretty
 UTF-8 JSON on stdout; failures as JSON ``{"error", "hint"}`` on stderr with exit code 1 (usage),
-2 (request failed), 3 (vibegraph not running) or 130 (interrupted: Ctrl+C, or Ctrl+Break on Windows).
-The sh lines above this docstring make the file its own launcher (spec §10): ``tools/cmd/vibegraph-client``
-works in sh / bash / Git Bash, ``tools/cmd/vibegraph-client.cmd`` in cmd.exe / PowerShell.
+2 (request failed), 3 (halugraph not running) or 130 (interrupted: Ctrl+C, or Ctrl+Break on Windows).
+The sh lines above this docstring make the file its own launcher (spec §10): ``tools/cmd/halugraph-client``
+works in sh / bash / Git Bash, ``tools/cmd/halugraph-client.cmd`` in cmd.exe / PowerShell.
 """
 import argparse
 import http.client
@@ -79,8 +79,8 @@ import time
 from urllib.parse import quote, urlencode, urlsplit
 
 CLIENT_VERSION = '0.1.0'
-PROG = 'tools/cmd/vibegraph-client'
-DOC_PATH = 'tools/doc/vibegraph-client.md'
+PROG = 'tools/cmd/halugraph-client'
+DOC_PATH = 'tools/doc/halugraph-client.md'
 
 EXIT_OK = 0
 EXIT_USAGE = 1
@@ -99,9 +99,9 @@ POLL_MIN_TIMEOUT = 1.0    # ping --wait: an attempt's socket timeout never drops
 INTERRUPTIBLE_REQUESTS = sys.platform == 'win32'  # run requests in a worker thread (see interruptible())
 INTERRUPT_SLICE = 0.1     # the main thread's wait slice while a request runs in the worker (s)
 
-AGENT_HEADER = 'x-vibegraph-client'
+AGENT_HEADER = 'x-halugraph-client'
 AGENT_VALUE = 'agent'
-MARKER = '.vg'
+MARKER = '.hlg'
 DEFAULT_ASK_TITLE = 'Question from the agent'
 PENDING_HINT = "the answer will arrive via wait as an 'answer' event"
 
@@ -157,7 +157,7 @@ def shell_quote(text, platform=sys.platform):
 
 def not_running_hint(root):
     """The standard hint when the server for ``root`` cannot be reached."""
-    return 'vibegraph is not running for %s. Ask the user to start it: vibegraph %s' % (root, shell_quote(root))
+    return 'halugraph is not running for %s. Ask the user to start it: halugraph %s' % (root, shell_quote(root))
 
 
 def not_running(root, message):
@@ -170,23 +170,23 @@ def in_network_sandbox(env):
     return env.get('CODEX_SANDBOX_NETWORK_DISABLED') == '1'
 
 
-SANDBOX_HINT = ('Codex ran this command inside its sandbox, which blocks connections to vibegraph on this computer. '
-                '.codex/rules/vibegraph.rules lets this client out of the sandbox, but Codex loads it only for a '
+SANDBOX_HINT = ('Codex ran this command inside its sandbox, which blocks connections to halugraph on this computer. '
+                '.codex/rules/halugraph.rules lets this client out of the sandbox, but Codex loads it only for a '
                 'trusted project folder: ask the user to quit Codex, start it again in the project folder and answer '
-                'its "trust this folder" question with yes. vibegraph cannot be reached until then, so do not wait for '
+                'its "trust this folder" question with yes. halugraph cannot be reached until then, so do not wait for '
                 'it with ping --wait.')
 
 
 def sandboxed(error):
     """An exit-3 conclusion made inside the sandbox (a pid from another PID namespace looks dead, connections
-    are refused) says nothing about vibegraph: report the sandbox instead (exit 2)."""
-    return ClientError(EXIT_REQUEST, 'cannot reach vibegraph from inside the Codex sandbox (%s)' % error.error,
+    are refused) says nothing about halugraph: report the sandbox instead (exit 2)."""
+    return ClientError(EXIT_REQUEST, 'cannot reach halugraph from inside the Codex sandbox (%s)' % error.error,
                        SANDBOX_HINT)
 
 
 def _status_hint(status):
     if status == 400:
-        return 'vibegraph rejected the request; check the arguments (see %s).' % DOC_PATH
+        return 'halugraph rejected the request; check the arguments (see %s).' % DOC_PATH
     if status == 404:
         return 'Not found: check the name or id (list them with: graphs, nodes, compile list, events).'
     if status == 409:
@@ -194,9 +194,9 @@ def _status_hint(status):
     if status == 413:
         return 'The request is too large (the server accepts at most 10 MB).'
     if status == 415:
-        return 'Requests must be JSON. This is a vibegraph-client bug; tell the user.'
+        return 'Requests must be JSON. This is a halugraph-client bug; tell the user.'
     if status >= 500:
-        return 'vibegraph failed internally. Tell the user and include this error.'
+        return 'halugraph failed internally. Tell the user and include this error.'
     return 'See %s.' % DOC_PATH
 
 
@@ -225,10 +225,10 @@ def _explicit_root(path, source, cwd):
     root = os.path.normpath(os.path.join(cwd, os.path.expanduser(native_path(path))))
     if not os.path.isdir(root):
         raise usage_error('%s points to a folder that does not exist: %s' % (source, root),
-                          'Pass the vibegraph project root (the folder that contains .vg).')
+                          'Pass the halugraph project root (the folder that contains .hlg).')
     if not _has_marker(root):
-        raise usage_error('%s is not a vibegraph project (no .vg file in %s)' % (source, root),
-                          'Pass the project root itself (the folder that contains .vg), not a subfolder.')
+        raise usage_error('%s is not a halugraph project (no .hlg file in %s)' % (source, root),
+                          'Pass the project root itself (the folder that contains .hlg), not a subfolder.')
     return root
 
 
@@ -244,16 +244,16 @@ def _script_roots(script_path):
 def find_root(explicit=None, env=None, script_path=None, cwd=None):
     """Return the absolute project root.
 
-    Order: ``explicit`` (--root), ``env['VIBEGRAPH_ROOT']``, the script's own location
-    (``tools/cmd/../..`` when it contains ``.vg``), then the cwd and its parents. Raises an
+    Order: ``explicit`` (--root), ``env['HALUGRAPH_ROOT']``, the script's own location
+    (``tools/cmd/../..`` when it contains ``.hlg``), then the cwd and its parents. Raises an
     exit-code-1 ClientError when nothing is found or an explicit root is not a project.
     """
     env = os.environ if env is None else env
     cwd = _getcwd() if cwd is None else cwd
     if explicit:
         return _explicit_root(explicit, '--root', cwd)
-    if env.get('VIBEGRAPH_ROOT'):
-        return _explicit_root(env['VIBEGRAPH_ROOT'], 'VIBEGRAPH_ROOT', cwd)
+    if env.get('HALUGRAPH_ROOT'):
+        return _explicit_root(env['HALUGRAPH_ROOT'], 'HALUGRAPH_ROOT', cwd)
     for root in _script_roots(script_path or __file__):
         if _has_marker(root):
             return root
@@ -265,9 +265,9 @@ def find_root(explicit=None, env=None, script_path=None, cwd=None):
         if parent == current:
             break
         current = parent
-    raise usage_error('no vibegraph project found (no .vg file in %s or any parent folder)' % cwd,
-                      'Run this from inside the project folder, pass --root <project>, or set VIBEGRAPH_ROOT. '
-                      'A new project is created by the user with: vibegraph <folder>')
+    raise usage_error('no halugraph project found (no .hlg file in %s or any parent folder)' % cwd,
+                      'Run this from inside the project folder, pass --root <project>, or set HALUGRAPH_ROOT. '
+                      'A new project is created by the user with: halugraph <folder>')
 
 
 def _getcwd():
@@ -295,7 +295,7 @@ def read_instance(root):
 def instance_matches(root, instance):
     """True when instance.json was written for this project root (spec §5.2 always includes ``root``).
 
-    A project folder copied while vibegraph runs carries the original's instance.json; following it would
+    A project folder copied while halugraph runs carries the original's instance.json; following it would
     connect the agent to the ORIGINAL project's server. ``samefile`` tolerates symlinks and case-insensitive
     filesystems.
     """
@@ -312,8 +312,8 @@ def _distrust_reason(instance):
     other = instance.get('root')
     if isinstance(other, str) and other:
         return ('util/instance.json belongs to another project (%s); this folder was probably copied while '
-                'vibegraph was running' % other)
-    return 'util/instance.json has no "root", so it was not written by vibegraph'
+                'halugraph was running' % other)
+    return 'util/instance.json has no "root", so it was not written by halugraph'
 
 
 def is_local_address(host):
@@ -344,7 +344,7 @@ def is_local_address(host):
 
 
 def unix_sockets_available(platform=sys.platform):
-    """Whether to try unix sockets at all. Never on Windows (spec §10: vibegraph listens on a named pipe
+    """Whether to try unix sockets at all. Never on Windows (spec §10: halugraph listens on a named pipe
     there, and CPython's AF_UNIX support on Windows is missing or unreliable), nor without AF_UNIX."""
     return platform != 'win32' and hasattr(socket, 'AF_UNIX')
 
@@ -353,13 +353,13 @@ _NAMED_PIPE = re.compile(r'^[\\/][\\/][.?][\\/]pipe[\\/]', re.I)
 
 
 def socket_candidates(root, instance):
-    """Unix socket paths to try, in order: instance.json ``socket``, then ``util/vibegraph.sock``. A Windows
-    named pipe (``\\\\.\\pipe\\…``, what vibegraph records there) is not a unix socket and is skipped."""
+    """Unix socket paths to try, in order: instance.json ``socket``, then ``util/halugraph.sock``. A Windows
+    named pipe (``\\\\.\\pipe\\…``, what halugraph records there) is not a unix socket and is skipped."""
     paths = []
     sock = instance.get('socket') if isinstance(instance, dict) else None
     if isinstance(sock, str) and sock and not _NAMED_PIPE.match(sock):
         paths.append(os.path.join(root, sock))
-    default = os.path.join(root, 'util', 'vibegraph.sock')
+    default = os.path.join(root, 'util', 'halugraph.sock')
     if default not in paths:
         paths.append(default)
     return paths
@@ -437,7 +437,7 @@ def _pid_is_dead(instance):
 
 
 class UnixHTTPConnection(http.client.HTTPConnection):
-    """HTTP over a unix domain socket (the server's ``util/vibegraph.sock``)."""
+    """HTTP over a unix domain socket (the server's ``util/halugraph.sock``)."""
 
     def __init__(self, path, timeout=DEFAULT_TIMEOUT):
         http.client.HTTPConnection.__init__(self, 'localhost', timeout=timeout)
@@ -492,7 +492,7 @@ def _snippet(text, limit=300):
 
 
 class Client(object):
-    """Talks to the vibegraph server of one project. ``via`` is 'unix' or 'tcp' after a request."""
+    """Talks to the halugraph server of one project. ``via`` is 'unix' or 'tcp' after a request."""
 
     def __init__(self, root, env=None):
         self.root = root
@@ -524,25 +524,25 @@ class Client(object):
             self.via = 'unix'
             return conn
         if distrust is not None:
-            raise not_running(self.root, 'cannot reach vibegraph: ' + distrust)
+            raise not_running(self.root, 'cannot reach halugraph: ' + distrust)
         if instance is None:
             state = 'unreadable' if os.path.exists(os.path.join(self.root, 'util', 'instance.json')) else 'missing'
-            raise not_running(self.root, 'cannot reach vibegraph: no live socket and util/instance.json is %s' % state)
+            raise not_running(self.root, 'cannot reach halugraph: no live socket and util/instance.json is %s' % state)
         target = tcp_target(instance)
         if target is None:
-            raise not_running(self.root, 'cannot reach vibegraph: util/instance.json has no usable url/host/port')
+            raise not_running(self.root, 'cannot reach halugraph: util/instance.json has no usable url/host/port')
         if _pid_is_dead(instance):
-            raise not_running(self.root, 'util/instance.json is stale: vibegraph process %s is gone'
+            raise not_running(self.root, 'util/instance.json is stale: halugraph process %s is gone'
                               % instance.get('pid'))
         if not is_local_address(target[0]):
-            raise not_running(self.root, 'cannot reach vibegraph: util/instance.json points to %s, which is not '
+            raise not_running(self.root, 'cannot reach halugraph: util/instance.json points to %s, which is not '
                               'an address of this machine' % target[0])
         conn = TCPConnection(target[0], target[1], timeout=timeout)
         try:
             conn.connect()
         except OSError as exc:
             conn.close()
-            raise not_running(self.root, 'cannot connect to vibegraph at %s:%s (%s)'
+            raise not_running(self.root, 'cannot connect to halugraph at %s:%s (%s)'
                               % (target[0], target[1], getattr(exc, 'strerror', None) or exc))
         self.via = 'tcp'
         return conn
@@ -559,14 +559,14 @@ class Client(object):
     def _request(self, method, path, query, body, timeout):
         url = path + ('?' + _encode_query(query) if query else '')
         headers = {AGENT_HEADER: AGENT_VALUE, 'Accept': 'application/json',
-                   'User-Agent': 'vibegraph-client/' + CLIENT_VERSION}
+                   'User-Agent': 'halugraph-client/' + CLIENT_VERSION}
         data = None
         if method in ('POST', 'PUT', 'PATCH', 'DELETE'):
             data = b'' if body is None else _json_bytes(body)
             headers['Content-Type'] = 'application/json'
             headers['Content-Length'] = str(len(data))
             if len(data) > MAX_BODY:
-                raise usage_error('the request is %.1f MB; vibegraph accepts at most 10 MB' % (len(data) / 1048576.0),
+                raise usage_error('the request is %.1f MB; halugraph accepts at most 10 MB' % (len(data) / 1048576.0),
                                   'Shorten the text (e.g. show a summary in the dialog and keep details in a file).')
         conn = self._connect(timeout)
         try:
@@ -575,10 +575,10 @@ class Client(object):
             status, raw = response.status, response.read()
         except socket.timeout:
             raise RequestTimeout(EXIT_REQUEST, 'request timed out after %s s (%s %s)' % (_number(timeout), method, path),
-                                 'vibegraph did not answer in time. Retry; if it keeps happening ask the user '
-                                 'whether vibegraph is still running.')
+                                 'halugraph did not answer in time. Retry; if it keeps happening ask the user '
+                                 'whether halugraph is still running.')
         except (http.client.RemoteDisconnected, ConnectionError, http.client.IncompleteRead):
-            raise not_running(self.root, 'the connection to vibegraph was closed before it answered (%s %s)'
+            raise not_running(self.root, 'the connection to halugraph was closed before it answered (%s %s)'
                               % (method, path))
         except (http.client.HTTPException, OSError) as exc:
             raise ClientError(EXIT_REQUEST, 'request failed (%s %s): %s' % (method, path, exc),
@@ -603,7 +603,7 @@ def interruptible(call, enabled=None):
         except BaseException as exc:  # handed to the main thread below
             box['error'] = exc
 
-    worker = threading.Thread(target=work, name='vibegraph-client request')
+    worker = threading.Thread(target=work, name='halugraph-client request')
     worker.daemon = True  # an interrupted request must not keep the process alive
     worker.start()
     while worker.is_alive():
@@ -657,7 +657,7 @@ def _decode_response(status, raw):
         if data is None:
             return {'ok': True}
         if data is _INVALID:
-            raise ClientError(EXIT_REQUEST, 'vibegraph returned invalid JSON (HTTP %d): %s' % (status, _snippet(text)),
+            raise ClientError(EXIT_REQUEST, 'halugraph returned invalid JSON (HTTP %d): %s' % (status, _snippet(text)),
                               'This is unexpected; tell the user.', status=status)
         return data
     error = hint = None
@@ -726,7 +726,7 @@ def line_number(text):
 class Plan(object):
     """One HTTP request derived from the command line, plus an optional result transform.
 
-    ``poll`` (seconds, ``ping --wait``) retries the request until vibegraph answers or the time is up.
+    ``poll`` (seconds, ``ping --wait``) retries the request until halugraph answers or the time is up.
     """
 
     def __init__(self, method, path, query=None, body=None, timeout=DEFAULT_TIMEOUT, transform=None, poll=None):
@@ -809,7 +809,7 @@ def ask_result(data, client=None):
     dialog = data.get('dialog') if isinstance(data, dict) else None
     if not isinstance(dialog, dict):
         raise ClientError(EXIT_REQUEST,
-                          'unexpected response from vibegraph (no dialog): %s' % _snippet(json.dumps(data)),
+                          'unexpected response from halugraph (no dialog): %s' % _snippet(json.dumps(data)),
                           'This is unexpected; tell the user.')
     state, dialog_id = dialog.get('state'), dialog.get('id')
     if state == 'answered':
@@ -991,7 +991,7 @@ def plan_ping(args):
 
 
 def request_until_up(client, plan, clock=None, sleep=None):
-    """Send ``plan`` until vibegraph answers or ``plan.poll`` seconds pass (``ping --wait``).
+    """Send ``plan`` until halugraph answers or ``plan.poll`` seconds pass (``ping --wait``).
 
     "Not running" (exit 3) and request timeouts mean "not up yet": the request is retried after a pause
     that starts at POLL_FIRST and doubles up to POLL_MAX, never sleeping past the deadline. Each attempt's
@@ -1018,7 +1018,7 @@ def request_until_up(client, plan, clock=None, sleep=None):
             return data
         left = deadline - clock()
         if left <= 0:
-            raise ClientError(EXIT_NOT_RUNNING, 'vibegraph did not answer within %s s (%s)'
+            raise ClientError(EXIT_NOT_RUNNING, 'halugraph did not answer within %s s (%s)'
                               % (_number(plan.poll), last.error), not_running_hint(client.root))
         sleep(min(pause, left))
         pause = min(pause * 2, POLL_MAX)
@@ -1083,7 +1083,7 @@ class _VersionAction(argparse.Action):
         argparse.Action.__init__(self, option_strings, dest=dest, default=default, nargs=0, help=help)
 
     def __call__(self, parser, namespace, values, option_string=None):
-        (parser.out or sys.stdout).write('vibegraph-client %s\n' % CLIENT_VERSION)
+        (parser.out or sys.stdout).write('halugraph-client %s\n' % CLIENT_VERSION)
         raise _Exit(EXIT_OK)
 
 
@@ -1093,28 +1093,28 @@ class _Formatter(argparse.RawDescriptionHelpFormatter):
 
 
 TOP_DESCRIPTION = """\
-The agent's bridge to the vibegraph server of this project. AGENTS.md §8 lists the everyday commands;
+The agent's bridge to the halugraph server of this project. AGENTS.md §8 lists the everyday commands;
 %s is the full reference — open it for details only.
 
 Typical loop:  hello → wait → handle the event (compile / message / answer / cancel) → wait → …
 """ % DOC_PATH
 
 TOP_EPILOG = """\
-project root: --root DIR, else $VIBEGRAPH_ROOT, else this script's tools/cmd/../.., else the nearest
-  folder containing .vg above the current directory. Connects over util/vibegraph.sock (unix socket)
+project root: --root DIR, else $HALUGRAPH_ROOT, else this script's tools/cmd/../.., else the nearest
+  folder containing .hlg above the current directory. Connects over util/halugraph.sock (unix socket)
   and falls back to TCP using util/instance.json (on Windows: always TCP).
 
 output: pretty UTF-8 JSON on stdout. Failures: JSON {"error", "hint"} on stderr.
-exit codes: 0 ok · 1 usage error · 2 request failed (HTTP 4xx/5xx, timeout) · 3 vibegraph not running
-  (ask the user to start it: vibegraph <root>) · 127 no python 3.8+ found · 130 interrupted
-windows: Git Bash runs %(prog)s as everywhere; cmd.exe / PowerShell use tools\\cmd\\vibegraph-client.cmd
+exit codes: 0 ok · 1 usage error · 2 request failed (HTTP 4xx/5xx, timeout) · 3 halugraph not running
+  (ask the user to start it: halugraph <root>) · 127 no python 3.8+ found · 130 interrupted
+windows: Git Bash runs %(prog)s as everywhere; cmd.exe / PowerShell use tools\\cmd\\halugraph-client.cmd
 
 examples:
   %(prog)s hello --name "Claude Code"
   %(prog)s wait                    # blocks up to 540 s: give your shell tool a 10 minute timeout
   %(prog)s <command> --help        # every command has its own help with examples
 
-full reference: tools/doc/vibegraph-client.md
+full reference: tools/doc/halugraph-client.md
 """ % {'prog': PROG}
 
 
@@ -1122,7 +1122,7 @@ def build_parser(out=None):
     """Build the argparse parser for all commands (spec §6.1). Help text goes to ``out`` (default stdout)."""
     common = _Parser(add_help=False)
     common.add_argument('--root', metavar='DIR', default=argparse.SUPPRESS,
-                        help='project root (folder containing .vg); default: auto-detect')
+                        help='project root (folder containing .hlg); default: auto-detect')
 
     parser = _Parser(prog=PROG, description=TOP_DESCRIPTION, epilog=TOP_EPILOG, formatter_class=_Formatter,
                      parents=[common], out=out)
@@ -1309,14 +1309,14 @@ def build_parser(out=None):
             ['info', 'project'], aliases=['project'])
     p.set_defaults(plan=plan_info)
 
-    p = add(sub, 'ping', 'check that vibegraph is reachable (--wait S: until it answers)',
-            'GET /api/project; prints {"ok": true, "url", "root", "via"}. With --wait S it retries until vibegraph '
-            'answers or S seconds pass (then exit 3), and also prints "waited" (seconds). When vibegraph is not '
+    p = add(sub, 'ping', 'check that halugraph is reachable (--wait S: until it answers)',
+            'GET /api/project; prints {"ok": true, "url", "root", "via"}. With --wait S it retries until halugraph '
+            'answers or S seconds pass (then exit 3), and also prints "waited" (seconds). When halugraph is not '
             'running (exit 3), ask the user to start it and block in ping --wait 540 (shell tool timeout 10 '
             'minutes) instead of sleeping.',
             ['ping', 'ping --wait 540'])
     p.add_argument('--wait', type=seconds, metavar='S',
-                   help='retry for up to S seconds until vibegraph answers (default: one attempt; at most %d)'
+                   help='retry for up to S seconds until halugraph answers (default: one attempt; at most %d)'
                    % MAX_WAIT)
     p.set_defaults(plan=plan_ping)
 
@@ -1406,8 +1406,8 @@ def run(argv=None, env=None, cwd=None, stdout=None, stderr=None, script_path=Non
         raise  # stdout's reader went away; main() exits quietly
     except Exception as exc:  # a client bug: still answer in the documented JSON shape
         return _report(stderr, ClientError(
-            EXIT_REQUEST, 'vibegraph-client internal error: %s: %s' % (type(exc).__name__, exc),
-            'This is a bug in tools/cmd/vibegraph-client, not in your command. Tell the user and include this '
+            EXIT_REQUEST, 'halugraph-client internal error: %s: %s' % (type(exc).__name__, exc),
+            'This is a bug in tools/cmd/halugraph-client, not in your command. Tell the user and include this '
             'error.'))
 
 

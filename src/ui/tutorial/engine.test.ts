@@ -65,11 +65,11 @@ describe('progress persistence', () => {
     expect(parseProgress(' save ')).toEqual({ kind: 'step', id: 'save' });
   });
 
-  it('reads and writes localStorage under vibegraph.tutorial.v1', () => {
-    expect(PROGRESS_KEY).toBe('vibegraph.tutorial.v1');
+  it('reads and writes localStorage under halugraph.tutorial.v1', () => {
+    expect(PROGRESS_KEY).toBe('halugraph.tutorial.v1');
     expect(readProgress()).toEqual({ kind: 'none' });
     expect(writeProgress('save')).toBe(true);
-    expect(localStorage.getItem('vibegraph.tutorial.v1')).toBe('save');
+    expect(localStorage.getItem('halugraph.tutorial.v1')).toBe('save');
     expect(readProgress()).toEqual({ kind: 'step', id: 'save' });
     writeProgress('dismissed');
     expect(readProgress()).toEqual({ kind: 'dismissed' });

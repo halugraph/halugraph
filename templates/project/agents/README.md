@@ -11,7 +11,7 @@ the agent keeps it tidy.
 | `compiles/` | one folder per compile (`<timestamp>/`), the shared build toolchain, and the built apps (`build/`). See `compiles/README.md`. |
 
 Rules for the agent:
-- Never touch `compiles/<id>/input/` (vibegraph's snapshot of what was compiled) or
+- Never touch `compiles/<id>/input/` (halugraph's snapshot of what was compiled) or
   `compiles/<id>/compile.json` (the compile record).
 - Memory stays short and structured; long material goes to `notes/`.
 - Scratch files go to `tmp/`, never into the project root.

@@ -3,14 +3,14 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { FileChange, GraphDoc, NodeTypeDef, SaveResponse, VgFile } from '../shared';
-import { parseGraphYaml, parseNodeTypeYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeVgYaml } from '../shared/yaml';
+import type { FileChange, GraphDoc, NodeTypeDef, SaveResponse, HlgFile } from '../shared';
+import { parseGraphYaml, parseNodeTypeYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeHlgYaml } from '../shared/yaml';
 import { Git } from './git';
 import { initProject } from './init';
 import { ProjectStore, StoreError, caseCollision, diagnosticsForGraph, fileAccessProblem, isStoreError, saveMessage } from './store';
 
 const tmpDirs: string[] = [];
-async function tmp(prefix = 'vg-store-'): Promise<string> {
+async function tmp(prefix = 'hlg-store-'): Promise<string> {
   const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
   tmpDirs.push(dir);
   return dir;
@@ -21,7 +21,7 @@ afterAll(async () => {
 
 let env: NodeJS.ProcessEnv;
 beforeAll(async () => {
-  const home = await tmp('vg-store-home-');
+  const home = await tmp('hlg-store-home-');
   const cfg = path.join(home, 'gitconfig');
   await fsp.writeFile(cfg, '');
   env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: home, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
@@ -37,11 +37,11 @@ async function put(root: string, rel: string, content: string): Promise<void> {
   await fsp.writeFile(path.join(root, rel), content);
 }
 
-const VG: VgFile = { vibegraph: '0.1.0', name: 'test ü', description: 'd', main: 'main', created: '2026-09-28T18:00:00.000Z' };
+const HLG: HlgFile = { halugraph: '0.1.0', name: 'test ü', description: 'd', main: 'main', created: '2026-09-28T18:00:00.000Z' };
 
 /** true when the temp folder's file system ignores case (macOS / Windows defaults). */
 function tmpIsCaseInsensitive(): boolean {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-case-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg-case-'));
   try {
     fs.writeFileSync(path.join(dir, 'Probe'), '');
     return fs.existsSync(path.join(dir, 'probe'));
@@ -64,8 +64,8 @@ const NODE_TYPE: NodeTypeDef = { function: 'Makes noise', approach: 'WebAudio', 
 /** A small project on disk (not a git repo). */
 async function project(): Promise<{ root: string; store: ProjectStore }> {
   // nested in a private temp folder, so tests can check that nothing escapes the project
-  const root = path.join(await tmp('vg-store-parent-'), 'store proj ü');
-  await put(root, '.vg', serializeVgYaml(VG));
+  const root = path.join(await tmp('hlg-store-parent-'), 'store proj ü');
+  await put(root, '.hlg', serializeHlgYaml(HLG));
   await put(root, 'graphs/main.yml', serializeGraphYaml(OUTPUT_GRAPH));
   await put(root, 'graphs/synth/voice.yml', serializeGraphYaml(graph('voice')));
   await put(root, 'graphs/legacy.yaml', serializeGraphYaml(graph('legacy')));
@@ -103,31 +103,31 @@ async function expectStoreError(p: Promise<unknown> | (() => unknown), status: n
 
 const BAD_NAMES = ['', '../x', '/abs', 'a/../../b', 'a//b', 'with space', 'ünicode', '__proto__', 'a/', '.hidden'];
 
-describe('.vg', () => {
+describe('.hlg', () => {
   it('reads and writes the project marker', async () => {
     const { store, root } = await project();
-    expect(await store.readVg()).toEqual(VG);
+    expect(await store.readHlg()).toEqual(HLG);
     const events = collect(store);
-    const next = { ...VG, name: 'renamed: "x" ü', main: 'synth/voice' };
-    const res = await store.writeVg(next);
+    const next = { ...HLG, name: 'renamed: "x" ü', main: 'synth/voice' };
+    const res = await store.writeHlg(next);
     expect(res.changed).toBe(true);
-    expect(await store.readVg()).toEqual(next);
-    expect((await store.readVgFile()).text).toBe(await fsp.readFile(path.join(root, '.vg'), 'utf8'));
+    expect(await store.readHlg()).toEqual(next);
+    expect((await store.readHlgFile()).text).toBe(await fsp.readFile(path.join(root, '.hlg'), 'utf8'));
     expect(events).toEqual([[{ kind: 'project', name: '', event: 'change' }]]);
-    expect((await store.writeVg(next)).changed).toBe(false);
+    expect((await store.writeHlg(next)).changed).toBe(false);
     expect(events).toHaveLength(1);
   });
 
-  it('readVg → 404 when the project has no .vg', async () => {
+  it('readHlg → 404 when the project has no .hlg', async () => {
     const store = new ProjectStore(await tmp());
-    await expectStoreError(store.readVg(), 404);
+    await expectStoreError(store.readHlg(), 404);
   });
 
-  it('reports yaml diagnostics of a broken .vg', async () => {
+  it('reports yaml diagnostics of a broken .hlg', async () => {
     const { store, root } = await project();
-    await fsp.writeFile(path.join(root, '.vg'), 'name: [broken');
-    const res = await store.readVgFile();
-    expect(res.diagnostics.some((d) => d.code === 'yaml-syntax' && d.file === '.vg')).toBe(true);
+    await fsp.writeFile(path.join(root, '.hlg'), 'name: [broken');
+    const res = await store.readHlgFile();
+    expect(res.diagnostics.some((d) => d.code === 'yaml-syntax' && d.file === '.hlg')).toBe(true);
   });
 });
 
@@ -593,10 +593,10 @@ describe('names Windows cannot store (reserved device names, folders ending in a
   });
 });
 
-// A graph / node type / .vg file the server cannot replace or delete (spec §10): on Windows another program
+// A graph / node type / .hlg file the server cannot replace or delete (spec §10): on Windows another program
 // holding it open (an editor, OneDrive, a virus scan — past the ~2.8 s of retries), on POSIX missing write
-// permission. That is the user's environment, not a vibegraph bug: a StoreError naming the file and what
-// to do — never "internal error … This is a vibegraph bug".
+// permission. That is the user's environment, not a halugraph bug: a StoreError naming the file and what
+// to do — never "internal error … This is a halugraph bug".
 describe('files another program holds or protects → a StoreError naming the file (never "internal error")', () => {
   it.each([
     ['EBUSY', 'win32', 409, /another program/],
@@ -865,21 +865,21 @@ describe('loadContext / loadAll / validate', () => {
     }
   });
 
-  it('works without .vg (error diagnostic, no main)', async () => {
+  it('works without .hlg (error diagnostic, no main)', async () => {
     const { store, root } = await project();
-    await fsp.rm(path.join(root, '.vg'));
+    await fsp.rm(path.join(root, '.hlg'));
     const { ctx, diagnostics } = await store.loadContext();
     expect(ctx.main).toBeUndefined();
-    expect(diagnostics.map((d) => d.code)).toContain('missing-vg');
+    expect(diagnostics.map((d) => d.code)).toContain('missing-hlg');
     const all = await store.loadAll();
-    expect(all.vg.main).toBe('main');
-    expect(all.vg.name).toBe(path.basename(root));
+    expect(all.hlg.main).toBe('main');
+    expect(all.hlg.name).toBe(path.basename(root));
   });
 
-  it('loadAll returns vg + text/parsed/diagnostics for every file', async () => {
+  it('loadAll returns hlg + text/parsed/diagnostics for every file', async () => {
     const { store, root } = await project();
     const all = await store.loadAll();
-    expect(all.vg).toEqual(VG);
+    expect(all.hlg).toEqual(HLG);
     expect(Object.keys(all.graphs).sort()).toEqual(['legacy', 'main', 'synth/voice']);
     expect(all.graphs.main).toEqual({ file: 'graphs/main.yml', text: await fsp.readFile(path.join(root, 'graphs', 'main.yml'), 'utf8'), graph: OUTPUT_GRAPH, diagnostics: [] });
     expect(all.nodes['audio/osc'].nodeType).toEqual(NODE_TYPE);
@@ -938,7 +938,7 @@ describe('loadContext / loadAll / validate', () => {
     const diags = [
       { id: '1', severity: 'error' as const, code: 'x', message: 'm', source: 'validator' as const, graph: 'b' },
       { id: '2', severity: 'error' as const, code: 'x', message: 'm', source: 'validator' as const, graph: 'c' },
-      { id: '3', severity: 'error' as const, code: 'x', message: 'm', source: 'server' as const, file: '.vg' },
+      { id: '3', severity: 'error' as const, code: 'x', message: 'm', source: 'server' as const, file: '.hlg' },
     ];
     expect(diagnosticsForGraph(diags, ctx, 'a').map((d) => d.id)).toEqual(['1', '3']);
   });
@@ -960,7 +960,7 @@ describe('loadContext / loadAll / validate', () => {
 describe('saveMessage', () => {
   it('summarizes the request per spec §5.4', () => {
     expect(saveMessage({ graphs: { 'synth/voice': graph(''), main: graph('') }, nodes: { 'ui/slider': NODE_TYPE } })).toBe('Save: graphs main, synth/voice; nodes ui/slider');
-    expect(saveMessage({ deleted: { graphs: ['old'], nodes: ['x/y'] }, vg: VG })).toBe('Save: deleted graphs old; deleted nodes x/y; project settings');
+    expect(saveMessage({ deleted: { graphs: ['old'], nodes: ['x/y'] }, hlg: HLG })).toBe('Save: deleted graphs old; deleted nodes x/y; project settings');
     expect(saveMessage({})).toBe('Save');
     expect(saveMessage({ message: '  custom ü  ' })).toBe('custom ü');
     expect(saveMessage({ message: '   ', graphs: { a: graph('') } })).toBe('Save: graphs a');
@@ -988,54 +988,54 @@ describe('save', () => {
         graphs: { main: graph('new main'), 'fresh/one': graph('fresh') },
         nodes: { 'audio/osc': { ...NODE_TYPE, function: 'changed' } },
         deleted: { graphs: ['legacy'], nodes: ['audio/dac'] },
-        vg: { ...VG, description: 'changed' },
+        hlg: { ...HLG, description: 'changed' },
       },
       git,
     );
     expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
     expect(res.message).toBe('Save: graphs fresh/one, main; nodes audio/osc; deleted graphs legacy; deleted nodes audio/dac; project settings');
-    expect(res.written.sort()).toEqual(['.vg', 'graphs/fresh/one.yml', 'graphs/main.yml', 'nodes/audio/osc.yaml']);
+    expect(res.written.sort()).toEqual(['.hlg', 'graphs/fresh/one.yml', 'graphs/main.yml', 'nodes/audio/osc.yaml']);
     expect(res.deleted.sort()).toEqual(['graphs/legacy.yaml', 'nodes/audio/dac.yml']);
     expect(rawGit(root, 'log', '-1', '--format=%s').trim()).toBe(res.message);
     expect(rawGit(root, 'status', '--porcelain')).toBe('');
     expect((await store.readGraph('main'))?.graph.description).toBe('new main');
     expect(await store.readGraph('legacy')).toBeNull();
-    expect((await store.readVg()).description).toBe('changed');
+    expect((await store.readHlg()).description).toBe('changed');
     expect(saved).toEqual([res]);
     expect(filesEvents).toEqual([]); // saves are announced via 'saved', not 'files'
   });
 
-  it('a partial vg is merged into the existing .vg: only the given fields change', async () => {
+  it('a partial hlg is merged into the existing .hlg: only the given fields change', async () => {
     const { store, git, root } = await repoProject();
-    const res = await store.save({ vg: { main: 'synth/voice' } }, git);
-    expect(res.written).toEqual(['.vg']);
+    const res = await store.save({ hlg: { main: 'synth/voice' } }, git);
+    expect(res.written).toEqual(['.hlg']);
     expect(res.message).toBe('Save: project settings');
-    expect(await store.readVg()).toEqual({ ...VG, main: 'synth/voice' });
-    await store.save({ vg: { description: '' } }, git);
-    expect(await store.readVg()).toEqual({ ...VG, main: 'synth/voice', description: '' });
-    const nothing = await store.save({ vg: {} }, git);
+    expect(await store.readHlg()).toEqual({ ...HLG, main: 'synth/voice' });
+    await store.save({ hlg: { description: '' } }, git);
+    expect(await store.readHlg()).toEqual({ ...HLG, main: 'synth/voice', description: '' });
+    const nothing = await store.save({ hlg: {} }, git);
     expect(nothing).toMatchObject({ commit: null, written: [] });
-    expect(await store.readVg()).toEqual({ ...VG, main: 'synth/voice', description: '' });
+    expect(await store.readHlg()).toEqual({ ...HLG, main: 'synth/voice', description: '' });
     expect(rawGit(root, 'status', '--porcelain')).toBe('');
   });
 
-  it('a partial vg keeps unknown keys of the file; undefined fields count as not given', async () => {
+  it('a partial hlg keeps unknown keys of the file; undefined fields count as not given', async () => {
     const { store, git, root } = await repoProject();
-    await fsp.appendFile(path.join(root, '.vg'), 'theme: dark\n');
-    await store.save({ vg: { name: 'Renamed ✨', description: undefined } as Partial<VgFile> }, git);
-    const vg = await store.readVg();
-    expect(vg).toMatchObject({ name: 'Renamed ✨', description: 'd', main: 'main', created: VG.created });
-    expect(vg.extra).toEqual({ theme: 'dark' });
-    expect(await fsp.readFile(path.join(root, '.vg'), 'utf8')).toMatch(/^theme: dark$/m);
+    await fsp.appendFile(path.join(root, '.hlg'), 'theme: dark\n');
+    await store.save({ hlg: { name: 'Renamed ✨', description: undefined } as Partial<HlgFile> }, git);
+    const hlg = await store.readHlg();
+    expect(hlg).toMatchObject({ name: 'Renamed ✨', description: 'd', main: 'main', created: HLG.created });
+    expect(hlg.extra).toEqual({ theme: 'dark' });
+    expect(await fsp.readFile(path.join(root, '.hlg'), 'utf8')).toMatch(/^theme: dark$/m);
   });
 
-  it('a partial vg without an existing .vg starts from the defaults', async () => {
+  it('a partial hlg without an existing .hlg starts from the defaults', async () => {
     const { store, git, root } = await repoProject();
-    await fsp.rm(path.join(root, '.vg'));
-    await store.save({ vg: { main: 'synth/voice' } }, git);
-    const vg = await store.readVg();
-    expect(vg).toMatchObject({ name: path.basename(root), main: 'synth/voice', description: '' });
-    expect(vg.vibegraph).toMatch(/^\d+\.\d+\.\d+/);
+    await fsp.rm(path.join(root, '.hlg'));
+    await store.save({ hlg: { main: 'synth/voice' } }, git);
+    const hlg = await store.readHlg();
+    expect(hlg).toMatchObject({ name: path.basename(root), main: 'synth/voice', description: '' });
+    expect(hlg.halugraph).toMatch(/^\d+\.\d+\.\d+/);
   });
 
   it('returns commit null and writes nothing when nothing changed', async () => {
@@ -1066,7 +1066,7 @@ describe('save', () => {
       { graphs: [] as unknown as Record<string, GraphDoc> },
       { graphs: { main: null as unknown as GraphDoc } },
       { deleted: { graphs: 'main' as unknown as string[] } },
-      { vg: 'x' as unknown as VgFile },
+      { hlg: 'x' as unknown as HlgFile },
     ]) {
       await expectStoreError(store.save(req, git), 400);
     }
@@ -1112,7 +1112,7 @@ describe('save', () => {
   });
 
   it('explains a project folder that the enclosing repository ignores', async () => {
-    const parent = await tmp('vg-store-ign-');
+    const parent = await tmp('hlg-store-ign-');
     rawGit(parent, 'init', '-q');
     await put(parent, '.gitignore', '*\n!.gitignore\n');
     const root = path.join(parent, 'proj');
@@ -1148,7 +1148,7 @@ describe("a user's global git line-ending settings never break a save (spec §10
   ] as const;
 
   async function userEnv(config: string): Promise<NodeJS.ProcessEnv> {
-    const cfg = path.join(await tmp('vg-store-crlf-home-'), 'gitconfig');
+    const cfg = path.join(await tmp('hlg-store-crlf-home-'), 'gitconfig');
     await fsp.writeFile(cfg, config);
     return { ...env, GIT_CONFIG_GLOBAL: cfg };
   }
@@ -1166,7 +1166,7 @@ describe("a user's global git line-ending settings never break a save (spec §10
     expect(git(root, e, 'show', 'HEAD:graphs/synth/voice.yml')).toContain('saved ü');
     // the files the server wrote stay LF on disk, and nothing is left "modified" by a conversion
     expect(await fsp.readFile(path.join(root, 'graphs', 'main.yml'), 'utf8')).not.toContain('\r');
-    expect(git(root, e, 'status', '--porcelain', '--', 'graphs', '.vg')).toBe('');
+    expect(git(root, e, 'status', '--porcelain', '--', 'graphs', '.hlg')).toBe('');
   }
 
   it.each(SETTINGS)('%s: a project seeded now (.gitattributes: * text=auto eol=lf) initializes and saves LF', async (_what, config) => {
@@ -1396,7 +1396,7 @@ describe('assets', () => {
     it('unknown files → 404, malformed ones → 400, a non-list → 400', async () => {
       const { store, git } = await repoProject();
       await expectStoreError(store.cleanupAssets(['assets/0123456789abcdef-nope.png'], git), 404);
-      for (const bad of ['../x', 'assets/../.vg', 'graphs/main.yml', '', 'assets/sub/0123456789abcdef-x.png']) await expectStoreError(store.cleanupAssets([bad], git), 400);
+      for (const bad of ['../x', 'assets/../.hlg', 'graphs/main.yml', '', 'assets/sub/0123456789abcdef-x.png']) await expectStoreError(store.cleanupAssets([bad], git), 400);
       await expectStoreError(store.cleanupAssets('assets/x' as unknown as string[], git), 400);
       await expectStoreError(store.cleanupAssets([42] as unknown as string[], git), 400);
     });

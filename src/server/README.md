@@ -1,6 +1,6 @@
-# src/server — the vibegraph server
+# src/server — the halugraph server
 
-One Node process per project (`vibegraph <project>`). It owns the project's files, commits every save
+One Node process per project (`halugraph <project>`). It owns the project's files, commits every save
 with git, snapshots graphs for the AI compiler, tracks compiles, talks to the AI agent (event queue,
 dialogs, statuses), serves the web UI and — on a **second port, i.e. their own origin** — the previews,
 and knows which servers are running on this machine. Two layers:
@@ -13,7 +13,7 @@ and knows which servers are running on this machine. Two layers:
 * *(M5)* **terminals** (`terminal/`) — PTY sessions in the project root for the web UI's terminal panel and
   the agent launcher, behind a per-launch token (see [`terminal/README.md`](terminal/README.md)).
 
-The shipping pieces around it live outside this folder: `bin/vibegraph.js`, `scripts/build.mjs`,
+The shipping pieces around it live outside this folder: `bin/halugraph.js`, `scripts/build.mjs`,
 `scripts/dev.mjs` (tested here in `scripts.test.ts`) and the Playwright fixtures in `e2e/`.
 
 Working on this folder? Read [`AGENTS.md`](AGENTS.md) (rules) and [`PROCESS.md`](PROCESS.md) (loop,
@@ -29,11 +29,11 @@ testing techniques, review checklist) next. The binding contract is [`docs/spec.
 | `templates.ts` | `materializeTemplate` — seed `templates/project` into a folder | §2 |
 | `init.ts` | `isProject`, `initProject` — seed + git policy + initial commit | §2 |
 | `git.ts` | `Git` — init / commitAll / head / log / toplevel via `execFile` (never a shell) | §5.5 |
-| `store.ts` | `ProjectStore` — reads / writes / lists graphs, node types, `.vg`; save (partial `.vg` merged; referenced attachments committed, unreferenced uploads left untracked); case-collision 409s, Windows-reserved names 400; echo bookkeeping; `assets` (the AssetIndex), `assetList()`, `cleanupAssets()` | §5.4, §5.5, §12 |
+| `store.ts` | `ProjectStore` — reads / writes / lists graphs, node types, `.hlg`; save (partial `.hlg` merged; referenced attachments committed, unreferenced uploads left untracked); case-collision 409s, Windows-reserved names 400; echo bookkeeping; `assets` (the AssetIndex), `assetList()`, `cleanupAssets()` | §5.4, §5.5, §12 |
 | `assets.ts` | `AssetIndex` — the project's `assets/`: streamed, content-addressed uploads (sha256, size limit → 413, dedup, case-only name clashes), the listing with cached facts, `open` (for serving), `remove`; `'change'` | §12 |
 | `assetSniff.ts` | `sniffAsset` — MIME type by magic bytes + image size / media duration (pure, never throws); `isPassiveType` (what is served without a CSP sandbox) | §12 |
 | `watcher.ts` | `watchProject` — chokidar → coalesced `FileChange[]`, own writes suppressed | §5.5 |
-| `instance.ts` | `util/instance.json`, socket path rule (Windows: named pipe), liveness probe, `$VIBEGRAPH_HOME` registry | §5.2, §10 |
+| `instance.ts` | `util/instance.json`, socket path rule (Windows: named pipe), liveness probe, `$HALUGRAPH_HOME` registry | §5.2, §10 |
 | `platform.ts` | *(M4)* transport / process differences as pure helpers taking the platform: `pipePath`, `isPipePath`, `rootKey`, `stopSignals`, `userShell` (the user's terminal: POSIX; Windows Git Bash / PowerShell / cmd), `agentStartLine` + `userShellQuote` (built on `shared/shellCommands.ts`, like the UI's connect card), `reservedPort` / `deniedPortProblem` (Windows excluded port ranges) | §10 |
 | `staticGuard.ts` | *(M4)* `isCanonicalRequest(root, urlPath)` — one name per served file: on Windows a file is served only under its real on-disk name (no 8.3 short name such as `GITIGN~1`, no `:stream`, trailing dot / space, device name, junction); used by the preview listener and the UI static files | §10 |
 | `timestamp.ts` | compile ids `YYYYMMDD-HHMMSS[-n]` | §5.6 |
@@ -49,14 +49,14 @@ testing techniques, review checklist) next. The binding contract is [`docs/spec.
 | `html.ts` | `escapeHtml`, `htmlPage` — the small self-contained pages (UI not built, preview 404, build index); *(M5)* `injectMeta` | — |
 | `ws.ts` | `attachWebSocket` — `/ws`: state on connect, coalesced state broadcasts, relays, heartbeat; leaves `/ws/terminal/*` to terminal/routes.ts | §5.4 |
 | `server.ts` | `startServer(opts)` — init, instance lock, TCP + preview listener + agent socket (unix socket / Windows named pipe), wiring, watcher (polling), *(M5)* terminals (`terminal`, `terminalPlugins`, `maxTerminals`), graceful `close()` | §5.2–§5.5, §10, §11 |
-| `cli.ts` | `vibegraph` commands, output lines, exit codes, signal policy (`main`, `run`, `parseCli`, `createSignalHandler`); *(M5)* `--no-terminal`, `--allow-remote-terminal`, `VIBEGRAPH_NO_TERMINAL`, `terminalLines` | §5.1, §11 |
+| `cli.ts` | `halugraph` commands, output lines, exit codes, signal policy (`main`, `run`, `parseCli`, `createSignalHandler`); *(M5)* `--no-terminal`, `--allow-remote-terminal`, `HALUGRAPH_NO_TERMINAL`, `terminalLines` | §5.1, §11 |
 | `terminal/` | *(M5)* PTY backend loader (`@lydell/node-pty` → `node-pty` → python helper), shells, sessions (replay, titles, flow control both ways, kill of the whole tree — also after a hard kill: `reaper.ts`), token, routes + WebSocket, the agent launcher — see [`terminal/README.md`](terminal/README.md) | §11 |
 | `open.ts` | open the browser (`$BROWSER`, macOS, Windows, WSL, xdg-open) | §5.1 |
 | `testSpawn.ts` | test-only (never bundled): `spawnNodeWatched(args, opts)` — every test that starts a real server spawns it through this (`e2e/parent-watch.mjs` preload + stdin pipe), so it stops even when the runner is SIGKILLed; *(M4)* `signalChild` (real Ctrl+C / Ctrl+Break on Windows), `gracefulStopSignal`, `forceKill` (`taskkill /T /F` on Windows), `removeTree` / `removeTreeSync` (retried as a whole for at most 10 s — not fs.rm's per-entry `maxRetries`), `pythonCommand` | — |
 | `testWindows.ts` | test-only: `shortNameOf(file)` — the 8.3 short name of a file on Windows (null elsewhere / when the volume has none), for the alias tests of the static file servers | — |
 | `testSocket.ts` | test-only: `testSocketPath(dir, name)` — a unix socket file, on Windows a unique named pipe | — |
 
-Every module has a sibling `*.test.ts`; `scripts.test.ts` covers `scripts/build.mjs`, `bin/vibegraph.js`
+Every module has a sibling `*.test.ts`; `scripts.test.ts` covers `scripts/build.mjs`, `bin/halugraph.js`
 and `scripts/dev.mjs`; `e2e-project.test.ts` covers the Playwright harness helpers in `e2e/project.ts`.
 
 ## How the pieces fit
@@ -67,7 +67,7 @@ and `scripts/dev.mjs`; `e2e-project.test.ts` covers the Playwright harness helpe
 ```ts
 const root = canonicalRoot(opts.root);                  // same folder → same string (hashes, instance.json)
 if (!(await new Git(root).isAvailable())) throw new StartupError('git is not installed', hint);
-await withStartLock(root, async () => {                 // <tmp>/vibegraph-<sha1(root)>.starting.lock
+await withStartLock(root, async () => {                 // <tmp>/halugraph-<sha1(root)>.starting.lock
   if (!(await isProject(root))) await initProject(root, { name, description });
   const { running } = await detectRunningInstance(root); // stale instance.json + socket are removed
   if (running) throw new AlreadyRunningError(root, running.url, running.pid);   // CLI exit 3
@@ -84,8 +84,8 @@ await withStartLock(root, async () => {                 // <tmp>/vibegraph-<sha1
 | `AgentBridge` | `'notification'` | `{type:'notification'}` (+ state) |
 | `CompileManager` | `'change'` | `{type:'compile'}` + state |
 | `CompileManager` | `'removed'` (a deleted compile) | state (the record is gone from `compiles`) |
-| `ProjectStore` | `'files'` (API writes: `PUT` / `DELETE /api/graph\|node`, e.g. the agent) | `{type:'files'}` — exactly once per write (`.vg` changes refresh `ProjectInfo.vg`) |
-| `ProjectStore` | `'saved'` | `{type:'saved'}`, HEAD refresh, `.vg` refresh |
+| `ProjectStore` | `'files'` (API writes: `PUT` / `DELETE /api/graph\|node`, e.g. the agent) | `{type:'files'}` — exactly once per write (`.hlg` changes refresh `ProjectInfo.hlg`) |
+| `ProjectStore` | `'saved'` | `{type:'saved'}`, HEAD refresh, `.hlg` refresh |
 | watcher | external changes (echoes of the server's own writes suppressed) | `{type:'files'}`, HEAD refresh |
 | `HeadTracker` | `'change'` | state |
 | `AssetIndex` (`store.assets`) | `'change'` (upload, cleanup, the watcher's `assets/` events → `refresh()`) | state (`ServerState.assets`) |
@@ -96,13 +96,13 @@ HTTP handlers map `StoreError` to `{ error: err.message, hint: err.hint }` with 
 
 ## Paths (`paths.ts`)
 
-* Constants: `VG_FILE` `.vg`, `GRAPHS_DIR` `graphs`, `NODES_DIR` `nodes`, `AGENTS_DIR` `agents`,
+* Constants: `HLG_FILE` `.hlg`, `GRAPHS_DIR` `graphs`, `NODES_DIR` `nodes`, `AGENTS_DIR` `agents`,
   `COMPILES_DIR` `agents/compiles`, `BUILDS_DIR` `agents/compiles/build`, `LATEST_BUILD` `latest`,
-  `UTIL_DIR` `util`, `INSTANCE_FILE` `util/instance.json`, `SOCKET_FILE` `util/vibegraph.sock`.
+  `UTIL_DIR` `util`, `INSTANCE_FILE` `util/instance.json`, `SOCKET_FILE` `util/halugraph.sock`.
 * `findTemplatesDir(from?)` searches upward from this module (`import.meta.url`) for `templates/project`;
   works from `src/server` (tsx) and from a bundled `<app>/dist/server/cli.mjs` (a test bundles it with
   esbuild). Throws when nothing is found.
-* `findUiDir(override?, from?)`: `override` (`--ui-dir`), else `$VIBEGRAPH_UI_DIR`, else the first
+* `findUiDir(override?, from?)`: `override` (`--ui-dir`), else `$HALUGRAPH_UI_DIR`, else the first
   `dist/ui/index.html` upward. An override without `index.html` → `null` (serve the "UI not built" page).
 * `safeJoin(root, rel, platform?)` rejects `../x`, `a/../../b`, absolute paths, NUL bytes, `:` (a Windows
   drive or alternate data stream) and `\` (project paths are `/`-separated) with StoreError 400 — on every
@@ -183,10 +183,10 @@ HTTP handlers map `StoreError` to `{ error: err.message, hint: err.hint }` with 
   and set again, so it stays read-only for other programs *(M4 review decision)*. The launchers are
   committed as 100755 anyway (Git `executable`, see Git).
 * **A file another program holds** (an editor, OneDrive / Dropbox, a virus scan) past the retries, or —
-  POSIX — no write permission: a store write / delete of a graph, node type or `.vg` → StoreError
+  POSIX — no write permission: a store write / delete of a graph, node type or `.hlg` → StoreError
   (`fileAccessProblem`): EBUSY, and on Windows EPERM / EACCES → **409** "cannot write graphs/x.yml: another
   program is holding the file (EBUSY)" + a hint to close it; POSIX EACCES / EPERM → 500 "permission
-  denied"; EROFS → 500. Never "internal error … vibegraph bug" *(M4 review)*.
+  denied"; EROFS → 500. Never "internal error … halugraph bug" *(M4 review)*.
 * **Never `fs.cp` / `fs.cpSync` for trees.** Node 22.20 on Windows: `cpSync(…, { recursive: true })` copies
   *nothing* (no error) into a destination with non-ASCII characters, and a non-ASCII *source* ends the
   process (exit 9, no exception). `copyDir` (readdir + copyFile) is used instead; a test scans the server
@@ -203,7 +203,7 @@ HTTP handlers map `StoreError` to `{ error: err.message, hint: err.hint }` with 
 ## Templates and init (`templates.ts`, `init.ts`)
 
 `materializeTemplate(templateDir, targetDir, vars)` → `{ created, skipped }` (target-relative, sorted):
-`_x` path segments become `.x`; `.md .yml .yaml .json _vg _gitignore` get `{{KEY}}` substitution (values
+`_x` path segments become `.x`; `.md .yml .yaml .json _hlg _gitignore` get `{{KEY}}` substitution (values
 inserted literally, unknown placeholders left alone); `tools/cmd/*` verbatim + chmod 755; other files keep
 their mode (POSIX; chmod is skipped on Windows); existing files are never overwritten (exclusive create, so concurrent runs are safe) — when a
 file blocks a template folder (a file named `nodes`, say — Windows reports ENOENT there, POSIX ENOTDIR),
@@ -215,11 +215,11 @@ template noise (`.DS_Store`, `Thumbs.db`, `node_modules/`, `__pycache__/`, `.git
 
 1. `root` is a file → StoreError 400; git not installed → StoreError 500 **before anything is created**.
 2. `mkdir -p`, materialize with `PROJECT_NAME` (default: folder name), `PROJECT_DESCRIPTION`,
-   `VIBEGRAPH_VERSION`, `CREATED` (ISO). Line breaks in name/description become spaces. If the seeded
-   `.vg` does not read back exactly (hostile characters), it is rewritten with `serializeVgYaml`.
+   `HALUGRAPH_VERSION`, `CREATED` (ISO). Line breaks in name/description become spaces. If the seeded
+   `.hlg` does not read back exactly (hostile characters), it is rewritten with `serializeHlgYaml`.
 3. `.gitignore`: every rule spec §2 requires (`REQUIRED_GITIGNORE`: `node_modules/`, `util/*.sock`,
    `util/instance.json`, `agents/tmp/*`, `!agents/tmp/README.md`, `agents/compiles/build/`,
-   `agents/compiles/node_modules/`) that the file lacks is appended under a `# vibegraph: …` comment
+   `agents/compiles/node_modules/`) that the file lacks is appended under a `# halugraph: …` comment
    (`ensureGitignoreRules`). This matters when the folder already had its own `.gitignore` (the template's
    is then skipped): otherwise the first save would commit `node_modules/`, builds and `instance.json`.
    The user's lines are never changed; CRLF files stay CRLF.
@@ -227,7 +227,7 @@ template noise (`.DS_Store`, `Thumbs.db`, `node_modules/`, `__pycache__/`, `.git
 
    | where the folder is | what happens |
    |---|---|
-   | not in any work tree | `git init` (branch `main` unless `init.defaultBranch` is configured) + commit `vibegraph: initialize project` |
+   | not in any work tree | `git init` (branch `main` unless `init.defaultBranch` is configured) + commit `halugraph: initialize project` |
    | inside a work tree that **ignores** it (e.g. a `$HOME` dotfiles repo with `*` in `.gitignore`) | same as above — its own repository (`git add` refuses ignored paths, so saves could never be committed otherwise) |
    | the top level of an existing repository | commit there — only if this call created files or amended `.gitignore`, and **only those files** (`Git.commitPaths`): the user's unstaged edits, untracked files and staged changes stay as they were; created files the user's `.gitignore` excludes are skipped |
    | nested inside a larger repository | **no nested repo, no commit** (later saves commit only the project folder) |
@@ -254,9 +254,9 @@ paths over 260 characters) and `-c core.quotepath=false`. The project's `.gitatt
   is staged. *(M3)* `leaveUntracked`: paths that stay out of the commit while git does not track them yet —
   staged by `add -A` like everything else, then dropped from the index again (`git rm --cached`); paths
   git already tracks (committed earlier or staged by the user) are left alone (uploads no saved graph
-  references, spec §12); `-c user.name=vibegraph` / `-c user.email=vibegraph@localhost` only for the missing half of
+  references, spec §12); `-c user.name=halugraph` / `-c user.email=halugraph@localhost` only for the missing half of
   the identity (an `EMAIL` environment variable counts as a configured address, as for git itself);
-  `git commit -m <message>` → sha, or `null` when nothing changed. Blank message → `vibegraph: save`.
+  `git commit -m <message>` → sha, or `null` when nothing changed. Blank message → `halugraph: save`.
   Serialized per root across `Git` instances; retried while a foreign `.git/index.lock` exists (up to
   ~4 s). Hooks and signing settings of the user's repository are respected (a failing hook → GitError).
   Why `removed`: with `core.ignorecase` (set by git on macOS / Windows) a case-only rename — `Foo.yml`
@@ -269,7 +269,7 @@ paths over 260 characters) and `-c core.quotepath=false`. The project's `.gitatt
   untracked paths the ignore rules exclude), then `git commit --only -- <paths>`; everything else the
   user has pending stays as it was (also on an unborn branch). `--only` re-reads modes from the file
   system, so with `executable` paths the commit is built in a temporary index instead (`GIT_INDEX_FILE` =
-  `.git/vibegraph-index-<pid>-<rand>`: `read-tree HEAD` + exactly these paths, removed afterwards). `null` when none of them changed, and
+  `.git/halugraph-index-<pid>-<rand>`: `read-tree HEAD` + exactly these paths, removed afterwards). `null` when none of them changed, and
   during a merge / cherry-pick / revert (nothing is touched: git refuses partial commits there). Used by
   `initProject` in an existing repository.
 * **Scope**: `add` always uses the pathspec `.`. When root is **nested** in a larger repository, `commit`
@@ -288,14 +288,14 @@ paths over 260 characters) and `-c core.quotepath=false`. The project's `.gitatt
 
 | method | behaviour |
 |---|---|
-| `readVg()` / `readVgFile()` | parsed `.vg` (+ text, yaml diagnostics); missing → 404 |
-| `writeVg(vg)` | coerced + serialized; `{ file, text, changed }` |
+| `readHlg()` / `readHlgFile()` | parsed `.hlg` (+ text, yaml diagnostics); missing → 404 |
+| `writeHlg(hlg)` | coerced + serialized; `{ file, text, changed }` |
 | `listGraphs()` / `listNodes({ category? })` | sorted `EntryInfo[]` (recursive, both extensions, noise and invalid names skipped) |
 | `readGraph(name)` / `readNode(name)` | `GraphResponse` / `NodeResponse` (yaml diagnostics only) or `null`; invalid name → 400 |
 | `writeGraph(name, doc \| text)` / `writeNode(…)` | object → canonical YAML; text → verbatim after a parse check (any yaml **error** → 400 naming the code and line); keeps the existing extension; `{ name, file, text, created, changed }`; identical content is not rewritten; a **folder** occupying the file path → 409 with a hint; a name differing **only in case** from an existing one (or one of its folders) → 409 (see below); a **new** name Windows cannot store (a segment `con`, `aux`, `nul`, `com1`, `lpt1`, … — also `con.v2` — or a folder ending in `.`; `nonPortableNameProblem`) → 400 with a hint, on every platform (existing such files can still be read, written and deleted) |
 | `deleteGraph(name)` / `deleteNode(name)` | removes both extensions, prunes empty folders below `graphs/` / `nodes/`; returns deleted files (`[]` → caller answers 404) |
 | `loadContext()` | `{ ctx: ProjectContext, diagnostics }` — yaml diagnostics of every file + server diagnostics; `ctx.assets` = the asset listing (so the validator checks attachments: `missing-attachment`, `unused-asset`, …) |
-| `loadAll()` | `AllResponse` (`.vg` defaults when missing; `assets` = the listing) |
+| `loadAll()` | `AllResponse` (`.hlg` defaults when missing; `assets` = the listing) |
 | `assets` | the `AssetIndex` of this root (see "Attachments") |
 | `assetList()` | `AssetListResponse`: every asset with `referencedBy` (graph, node, attachment name) from the graphs **on disk** |
 | `cleanupAssets(files?, git)` | see "Attachments" |
@@ -308,11 +308,11 @@ paths over 260 characters) and `-c core.quotepath=false`. The project's `.gitatt
 
 **Save** (`POST /api/save`): the whole request is validated first (names, shapes, no folder in the way
 of a written file, no case collision) → StoreError 400 / 409 with nothing written; then deletes (a name
-that is also written is not deleted, so it keeps its extension), writes of changed files, `.vg`, and
+that is also written is not deleted, so it keeps its extension), writes of changed files, `.hlg`, and
 `git.commitAll(message, { removed })`. **Deletes run before writes**: on a case-insensitive disk a
 case-only rename (`deleted: ['Foo']` + write `foo`) names one file twice, and writing first would delete
 what was just written. `removed` lists every file the store deleted since its last successful commit
-(saves and direct DELETEs), so git records the new spelling even with `core.ignorecase`. A `vg` in the request is **merged** into the existing `.vg` (or its defaults
+(saves and direct DELETEs), so git records the new spelling even with `core.ignorecase`. A `hlg` in the request is **merged** into the existing `.hlg` (or its defaults
 when missing): only the fields given change (`{ main: 'synth' }` keeps name, description, created and
 unknown keys; `undefined` counts as not given).
 Saves are serialized, so each commit holds exactly its own files. Default message (`saveMessage`):
@@ -351,7 +351,7 @@ latest (otherwise that stale read was reported as an external change; `watcher.t
 |---|---|---|
 | `invalid-file-name` | warning | a `.yml`/`.yaml` file whose path is not a valid name (e.g. `My Synth.yml`) — ignored |
 | `duplicate-file` | warning | `x.yml` and `x.yaml` both exist — the non-preferred one is ignored |
-| `missing-vg` | error | the project has no `.vg` |
+| `missing-hlg` | error | the project has no `.hlg` |
 | `read-error` | error | a file could not be read |
 
 The compile pipeline adds one more (created by `http.ts` through the bridge, id `server:<hex>`, with
@@ -376,12 +376,12 @@ Attached files live in `assets/`, content-addressed as `assets/<sha256[0:16]>-<s
 
 | method | behaviour |
 |---|---|
-| `upload(name, bytes, { maxBytes, declared?, signal? })` | streams into `agents/tmp/.vg-upload-<pid>-<hex>.tmp` (git-ignored by every project, so a save during an upload never commits a half-written file; same file system as `assets/`; short writes are completed; a full disk → 507 with a hint; a name over 1024 characters → 400 "too long") while hashing and keeping the head (256 KB) / tail (64 KB) for sniffing; more than `maxBytes` → 413; a failing / aborted source rejects; nothing is left behind on failure. Then, serialized per index: an existing file at the address with the same sha256 → `existed: true` (a tampered file is replaced); the same bytes under a name that differs **only in case** reuse the existing spelling (one file on macOS / Windows); else rename into place → `AssetUploadResponse` |
+| `upload(name, bytes, { maxBytes, declared?, signal? })` | streams into `agents/tmp/.hlg-upload-<pid>-<hex>.tmp` (git-ignored by every project, so a save during an upload never commits a half-written file; same file system as `assets/`; short writes are completed; a full disk → 507 with a hint; a name over 1024 characters → 400 "too long") while hashing and keeping the head (256 KB) / tail (64 KB) for sniffing; more than `maxBytes` → 413; a failing / aborted source rejects; nothing is left behind on failure. Then, serialized per index: an existing file at the address with the same sha256 → `existed: true` (a tampered file is replaced); the same bytes under a name that differs **only in case** reuse the existing spelling (one file on macOS / Windows); else rename into place → `AssetUploadResponse` |
 | `list()` / `record()` / `current()` / `refresh()` | the listing: regular files directly in `assets/` whose path is a content address — README.md, dot files, temp files, hand-named files, sub-folders and **symlinks** are ignored (never served, reported unused or cleaned up); sorted; facts cached by name + size + mtime (whole ms) in a module-wide LRU (5000), so a compile snapshot (mtime kept) hits the cache; `current()` is the last listing (ServerState), `refresh()` re-reads and says whether it changed |
 | `open(fileName)` | a listed file by its bare name → `{ abs, info }`, else null (`/`, `\`, NUL, non-address names, temp files) |
 | `remove(files)` | deletes asset paths (400 for anything that is not an asset path, before deleting anything); missing files skipped |
 | `pausePlacements(fn)` | runs `fn` while no upload is renamed into `assets/` (uploads keep streaming and land afterwards) — the save lists the unreferenced files and commits inside it |
-| `sweepStaleUploads()` | removes `agents/tmp/.vg-upload-<pid>-….tmp` of processes that are gone (a crash mid-upload); called at server start |
+| `sweepStaleUploads()` | removes `agents/tmp/.hlg-upload-<pid>-….tmp` of processes that are gone (a crash mid-upload); called at server start |
 
 **Sniffing** (`sniffAsset({ head, tail?, size, name?, declared? })`): magic bytes first (PNG, JPEG — EXIF
 orientation 5–8 swaps the reported size —, GIF, WebP, BMP, TIFF, ICO, AVIF / HEIC, PDF, fonts, ZIP, GZIP,
@@ -405,7 +405,7 @@ Bounds-checked everywhere; fuzzed with seeded random bytes and every truncation 
   and discarded (at most 10 s, `Connection: close`) so the client gets its answer; the request is iterated
   **without destroy-on-return** (a plain `for await` destroyed it and the 413 was never sent). A client
   that disconnects aborts the upload (nothing stored, nothing logged). Limit: `maxAttachmentBytes`
-  (`--max-attachment-mb`, `VIBEGRAPH_MAX_ATTACHMENT_MB`; default 50 MB; the 10 MB JSON limit is unchanged),
+  (`--max-attachment-mb`, `HALUGRAPH_MAX_ATTACHMENT_MB`; default 50 MB; the 10 MB JSON limit is unchanged),
   also sent as `ProjectInfo.maxAttachmentBytes` (in every ProjectInfo: `GET /api/project`, the state of
   `GET /api/state` and the WebSocket, the agent's hello) so the UI refuses bigger files before uploading.
   A full disk (ENOSPC / EDQUOT / EFBIG — also while creating the temp file) → 507 with a hint.
@@ -437,7 +437,7 @@ removed in one commit of exactly those paths (`Git.commitPaths`, message `Clean 
 <names>`), which emits `'saved'` (→ `{type:'saved'}`, the History panel refreshes); untracked ones need no
 commit (`commit: null`). The UI must save first (or pass `files`) — unsaved graphs do not count.
 
-**Compile snapshot** (`CompileManager.request`, spec §5.6): after `.vg`, `graphs/`, `nodes/`, the files
+**Compile snapshot** (`CompileManager.request`, spec §5.6): after `.hlg`, `graphs/`, `nodes/`, the files
 referenced by the compiled graph and the graphs it calls (read from the copied graphs; content-address
 paths only; regular files only — a symlink or folder posing as an asset is never followed; each once) are
 copied to `input/assets/` (`COPYFILE_FICLONE`, mtime kept) — `<paths.input>/<attachment file>` is the
@@ -451,8 +451,8 @@ the snapshot's assets, so resolved attachments carry `size`, `width` / `height`,
 ## Watcher (`watcher.ts`)
 
 `watchProject(root, store, onChanges, { debounceMs = 100, usePolling?, onError? })` →
-`{ ready, close() }`. The server passes `usePolling` from `--poll` / `--no-poll` / `VIBEGRAPH_POLL=1|0`
-(`startServer({ poll })`; the CLI prints `vibegraph: watching files by polling (<why>)` when it polls).
+`{ ready, close() }`. The server passes `usePolling` from `--poll` / `--no-poll` / `HALUGRAPH_POLL=1|0`
+(`startServer({ poll })`; the CLI prints `halugraph: watching files by polling (<why>)` when it polls).
 Without it `usePolling` defaults to `pollingFilesystem(root) !== null`: on Linux, a project on
 a network / VM file system (`9p` — e.g. WSL2 `/mnt/c/…` —, `drvfs`, `nfs`, `nfs4`, `cifs`, `smb3`,
 `smbfs`, `fuse.sshfs`, `vboxsf`, `prl_fs`; the longest `/proc/mounts` entry containing the root decides)
@@ -460,7 +460,7 @@ is polled, because native events never arrive for changes made on the other side
 On Windows (`windowsPollingReason`, pure): UNC paths poll — `wsl` for `\\wsl$\…` / `\\wsl.localhost\…`
 (a project inside WSL opened with Windows Node), `unc` for network shares (`\\server\share`; a mapped
 drive letter is resolved to its UNC path with `realpathSync.native` first). Native events there are
-chokidar's `fs.watch` (ReadDirectoryChangesW); paths arrive with `\` and go through `relPath` / `isInside`. The project root is watched with a filter (only `.vg`, `graphs/**`, `nodes/**`;
+chokidar's `fs.watch` (ReadDirectoryChangesW); paths arrive with `\` and go through `relPath` / `isInside`. The project root is watched with a filter (only `.hlg`, `graphs/**`, `nodes/**`;
 dotfiles, temp files, other extensions and invalid names ignored), so `graphs/` may be deleted,
 re-created or not exist yet. For `add`/`change` the file is read and dropped when
 `store.isOwnWrite(path, content)`; `unlink` likewise with `null`. Deleting one of two duplicate files
@@ -490,12 +490,12 @@ arrive in that gap, seen on Windows); an external delete after the re-creation i
 
 ## Instances (`instance.ts`)
 
-* `chooseSocketPath(root, platform?)`: POSIX → `unixSocketPath(root)` = `<root>/util/vibegraph.sock` if that
-  path is ≤ 100 **bytes**, else `<tmpdir>/vibegraph-<sha1(root)[0:12]>.sock`. *(M4)* Windows → the named
-  pipe `\\.\pipe\vibegraph-<sha1(rootKey)[0:12]>` (`platform.ts` `pipePath`; `rootKey` = the resolved root,
+* `chooseSocketPath(root, platform?)`: POSIX → `unixSocketPath(root)` = `<root>/util/halugraph.sock` if that
+  path is ≤ 100 **bytes**, else `<tmpdir>/halugraph-<sha1(root)[0:12]>.sock`. *(M4)* Windows → the named
+  pipe `\\.\pipe\halugraph-<sha1(rootKey)[0:12]>` (`platform.ts` `pipePath`; `rootKey` = the resolved root,
   lower-cased on Windows, so every spelling of one folder maps to one pipe; no length rule).
 * `instanceFile` / `readInstance` (null when missing or malformed) / `writeInstance` (atomic) /
-  `removeInstance` (instance.json + only the two unix socket paths vibegraph uses for this root — never an
+  `removeInstance` (instance.json + only the two unix socket paths halugraph uses for this root — never an
   arbitrary path read from the JSON, never a pipe: a pipe vanishes with its process; a socket file a WSL
   run of the same folder left is removed on Windows too).
 * `sameRoot(a, b, platform?)` — the liveness probe's "same project" test: equal `rootKey`s (Windows:
@@ -513,7 +513,7 @@ arrive in that gap, seen on Windows); an external delete after the re-creation i
 * `detectRunningInstance(root)` → `{ running, stale }`: running → untouched; otherwise leftovers removed.
   Per spec, a server whose pid lives but which does not answer within the timeout counts as stale — so
   the server must **listen first and write instance.json afterwards**, never the other way round.
-* Registry: `registryDir()` = `$VIBEGRAPH_HOME/instances` (default `~/.vibegraph/instances`, env read on
+* Registry: `registryDir()` = `$HALUGRAPH_HOME/instances` (default `~/.halugraph/instances`, env read on
   every call), `registryFile(root)`, `register(info)`, `unregister(root, pid?)` (only when the entry's pid
   matches), `listInstances()` (live ones sorted by root; dead / malformed entries deleted).
 
@@ -523,9 +523,9 @@ arrive in that gap, seen on Windows); an external delete after the re-creation i
 copy — tests hold or slow a copy with `beforeEntry`), events `'change'` (CompileRecord copy) and
 `'removed'` (id, after `remove()`).
 
-* `request(graph?, now?)`: graph defaults to `.vg` main — also for `''` / blank; invalid / unknown → 400
+* `request(graph?, now?)`: graph defaults to `.hlg` main — also for `''` / blank; invalid / unknown → 400
   (the hint lists existing graphs). The id (`compileId`: local `YYYYMMDD-HHMMSS`, `-2`, `-3`… — also unique under concurrent
-  requests via an exclusive `mkdir`) names `agents/compiles/<id>/`; `.vg`, `graphs/`, `nodes/` are copied
+  requests via an exclusive `mkdir`) names `agents/compiles/<id>/`; `.hlg`, `graphs/`, `nodes/` are copied
   to `input/` (without dotfiles / temp files); `compile.json` is written (`queued`, `commit` = HEAD or
   null); the seed copy starts (below); the snapshot is validated. Returns `{ record, paths, diagnostics,
   previous?, seed?, preparing, ready }` — `paths` = `compilePaths(id)` (project-relative), `previous` =
@@ -618,7 +618,7 @@ persists across restarts. Events: `'change'` (no payload, every state change) an
 Pure string builders: `compileInstructions`, `messageInstructions`, `answerInstructions`,
 `cancelInstructions`, `timeoutInstructions`, `shutdownInstructions`, `helloInstructions`, plus
 `formatDiagnostic` / `formatDiagnosticList` (errors first, at most 30 lines, then `…and N more`) and
-`shellQuote`. Every text names the exact client commands (`tools/cmd/vibegraph-client …`) with the
+`shellQuote`. Every text names the exact client commands (`tools/cmd/halugraph-client …`) with the
 concrete compile id / graph / paths and ends with what to do next (normally `wait`). *(M5)* How to wait
 is agent-aware: `agentFamily(name)` reads the hello name (the bridge keeps it) — "Claude Code" → Bash
 tool timeout 600000 ms, "Codex" → `wait --timeout 280` and keep polling a running session (AGENTS.md
@@ -667,7 +667,7 @@ wording here and in `templates/project/AGENTS.md` / `process/compile.md` togethe
 
 `createApp({ root, store, git, compiles, bridge, info, uiDir, onShutdown, head?, security? })` → Express
 app, used for both transports. Order: security guard → JSON parser → agent presence
-(`x-vibegraph-client: agent` → `bridge.touch()`) → `/api` → `/preview` (302 to the preview origin) →
+(`x-halugraph-client: agent` → `bridge.touch()`) → `/api` → `/preview` (302 to the preview origin) →
 no framing (`Content-Security-Policy: frame-ancestors 'self'` + `X-Frame-Options: SAMEORIGIN`: a
 generated app or any page cannot put the UI in a transparent frame — clickjacking) → UI → JSON 404 →
 error handler. Request validation: names via the store (`assertEntityName`), query parameters must appear once,
@@ -720,7 +720,7 @@ Cross-module behaviour:
 * **Cancel**: `compiles.cancel(id)`; when it changed, the still-undelivered `compile` event of that id is
   withdrawn from the queue and a `cancel` event is queued — an agent that had not seen the compile gets
   only the `cancel`. `compile/start` / `progress` on a cancelled compile → 409 `compile <id> was
-  cancelled` (hint: stop and run `tools/cmd/vibegraph-client wait`).
+  cancelled` (hint: stop and run `tools/cmd/halugraph-client wait`).
 * **Diagnostics**: a `port` given by name (`--port content`) gets its index from the graph on disk
   (`-1` when the graph / node / port is unknown).
 * **Long polls** (`agent/wait`, `POST /api/dialogs` with `wait`, `GET /api/dialogs/:id?wait=`): the
@@ -747,7 +747,7 @@ A generated app is untrusted code (plus whatever npm packages the agent bundled)
 origin it could call the whole API (save, shutdown, answer dialogs…); a CSP sandbox would break mic,
 camera and storage. So `startServer` runs a **second TCP listener** for previews on the same host:
 
-* **Port**: `--preview-port <n>` / `VIBEGRAPH_PREVIEW_PORT` (exactly that, 0 = ephemeral; busy →
+* **Port**: `--preview-port <n>` / `HALUGRAPH_PREVIEW_PORT` (exactly that, 0 = ephemeral; busy →
   StartupError with a `--preview-port` hint; the main port's +1 … +20 retry skips it), else the first free
   port after the main port (up to +21, then ephemeral); with `--port 0` an ephemeral one. `ProjectInfo.previewBaseUrl` =
   `http://<host>:<previewPort>/preview/`; instance.json / registry record `previewPort`.
@@ -757,11 +757,11 @@ camera and storage. So `startServer` runs a **second TCP listener** for previews
   checks as the API (`checkRequest`); `X-Content-Type-Options: nosniff`, `Cache-Control: no-cache`.
   404 pages are never dead ends: "Nothing built yet" (with a link to the UI), an unknown build, or a file
   that is not part of the build — each links to the build's start page / the latest build, all builds and
-  vibegraph.
+  halugraph.
 * **`/preview/latest/` never 404s during the `build/latest` swap**: it serves `build/<id>/` of
   `compiles.latestBuild()` directly; the `build/latest` folder (still maintained for agents / users) is
   only the fallback when there is no succeeded record or its folder is gone. The header
-  `X-Vibegraph-Build` names what was served (`<id>` or `latest`).
+  `X-Halugraph-Build` names what was served (`<id>` or `latest`).
 * Static serving: `express.static` — directories → `index.html`, `/preview/<id>` → `/preview/<id>/`,
   dotfiles hidden, traversal refused by `send` (→ our 404 page). *(M4)* `send` decides "hidden" from the
   requested name, and on Windows one file has several: `staticGuard.ts` serves a file only under its real
@@ -790,13 +790,13 @@ uiDir, bridge, store, compiles, closed, close() }` (`polling`: why the watcher p
 `AlreadyRunningError { root, url, pid }` (CLI exit 3), `StartupError { message, hint }` (git missing,
 root is a file, port / preview port busy / not allowed / bad host; CLI exit 1).
 
-* **Start lock**: `<tmpdir>/vibegraph-<sha1(rootKey(root))[0:12]>.starting.lock` (Windows: case-folded root;
+* **Start lock**: `<tmpdir>/halugraph-<sha1(rootKey(root))[0:12]>.starting.lock` (Windows: case-folded root;
   exclusive create, holds the pid;
   a dead holder's lock or one older than 20 s is broken) serializes init + detection + listen, so two
   simultaneous starts of one project yield exactly one server and one `AlreadyRunningError`. It lives in
   the temp dir so an initial commit can never pick it up.
 * **Ports**: `port` (default 4747), then +1 … +20 on `EADDRINUSE` unless `explicitPort` (CLI `--port` /
-  `VIBEGRAPH_PORT`) or port 0. *(M4)* Windows: (1) binding 127.0.0.1:P succeeds there while another
+  `HALUGRAPH_PORT`) or port 0. *(M4)* Windows: (1) binding 127.0.0.1:P succeeds there while another
   program holds 0.0.0.0:P or [::]:P (no exclusive binds), and would silently take its loopback traffic —
   so `claimTcp` first checks whether anything answers on that port (the host, or the loopback of a
   wildcard host) and treats it as busy, like POSIX's EADDRINUSE; (2) ports inside an excluded range
@@ -835,23 +835,23 @@ root is a file, port / preview port busy / not allowed / bad host; CLI exit 1).
 
 `parseCli(argv, env, isTTY)` (node:util `parseArgs`, strict) → `CliOptions`; `main(argv, io)` → exit
 code; `run()` = process entry (sets `process.exitCode`, forces `exit` after 2 s if a handle lingers). The
-file runs itself when it is the entry point (tsx or the bundled `dist/server/cli.mjs`); `bin/vibegraph.js`
+file runs itself when it is the entry point (tsx or the bundled `dist/server/cli.mjs`); `bin/halugraph.js`
 imports it and calls `run()`.
 
 | command | output | exit |
 |---|---|---|
-| `vibegraph [path]` | the four spec lines (`vibegraph 0.1.0 — project "<name>" at <root>` / `vibegraph: listening on <url>` / `vibegraph: agent socket <path>` (Windows: `\\.\pipe\vibegraph-<hash>`; or "unavailable") / `agentStartLine`: `Start your agent:  cd <root> && claude …` — root shell-quoted; Windows: `startAgentCommand` of shared/shellCommands.ts for the shell vibegraph was started from, named — `Start your agent (Command Prompt):  cd /d "<root>" && claude …`, `(PowerShell):  Set-Location -LiteralPath '<root>'; claude …`, `(Git Bash):  cd '/c/…' && claude …`), then `vibegraph: previews on <previewBaseUrl>`, then optional lines (`watching files by polling (<why>)`, initialized, UI not built); runs until a stop signal (`stopSignals`: SIGINT / SIGTERM / SIGHUP; Windows: SIGINT = Ctrl+C, SIGBREAK = Ctrl+Break, SIGHUP = console window closed) or `POST /api/shutdown` (signal policy below) | 0 / 1 / 3 |
-| `vibegraph init [path] [--name] [--description]` | what was created, the commit, `Start it with:  vibegraph <root>` (`userShellQuote`: quoted for the user's shell — POSIX / Git Bash `'…'`, cmd `"…"`, PowerShell `'…'` — when needed) | 0 / 1 |
-| `vibegraph list [--json]` | `<url>  pid <pid>  <root>` per live instance (dead entries pruned) | 0 |
-| `vibegraph stop [path]` | `POST /api/shutdown`, waits ≤ 5 s for the process / instance.json to go | 0 / 1 (not running) |
+| `halugraph [path]` | the four spec lines (`halugraph 0.1.0 — project "<name>" at <root>` / `halugraph: listening on <url>` / `halugraph: agent socket <path>` (Windows: `\\.\pipe\halugraph-<hash>`; or "unavailable") / `agentStartLine`: `Start your agent:  cd <root> && claude …` — root shell-quoted; Windows: `startAgentCommand` of shared/shellCommands.ts for the shell halugraph was started from, named — `Start your agent (Command Prompt):  cd /d "<root>" && claude …`, `(PowerShell):  Set-Location -LiteralPath '<root>'; claude …`, `(Git Bash):  cd '/c/…' && claude …`), then `halugraph: previews on <previewBaseUrl>`, then optional lines (`watching files by polling (<why>)`, initialized, UI not built); runs until a stop signal (`stopSignals`: SIGINT / SIGTERM / SIGHUP; Windows: SIGINT = Ctrl+C, SIGBREAK = Ctrl+Break, SIGHUP = console window closed) or `POST /api/shutdown` (signal policy below) | 0 / 1 / 3 |
+| `halugraph init [path] [--name] [--description]` | what was created, the commit, `Start it with:  halugraph <root>` (`userShellQuote`: quoted for the user's shell — POSIX / Git Bash `'…'`, cmd `"…"`, PowerShell `'…'` — when needed) | 0 / 1 |
+| `halugraph list [--json]` | `<url>  pid <pid>  <root>` per live instance (dead entries pruned) | 0 |
+| `halugraph stop [path]` | `POST /api/shutdown`, waits ≤ 5 s for the process / instance.json to go | 0 / 1 (not running) |
 
 Options: `--port`, `--preview-port`, `--host`, `--open` / `--no-open` (default: stdout is a TTY),
 `--poll` / `--no-poll`, `--name`, `--description`, `--ui-dir`, `--allow-origin` (repeatable),
 `--max-attachment-mb <n>` *(M3; > 0, ≤ 100000, fractions allowed; default 50)*, `--json`,
-`-v/--version`, `-h/--help`. Environment: `VIBEGRAPH_HOME`, `VIBEGRAPH_PORT` (counts as an explicit
-port), `VIBEGRAPH_PREVIEW_PORT`, `VIBEGRAPH_POLL` (`1/true/yes/on` or `0/false/no/off`; the flags win),
-`VIBEGRAPH_UI_DIR`, `VIBEGRAPH_MAX_ATTACHMENT_MB` (like the flag; the flag wins). A preview port equal to the main port is a usage error. `vibegraph init` / `list` /
-`stop` are subcommands only as the first word — a folder with such a name is `./init`. A bare `vibegraph help` / `vibegraph version`
+`-v/--version`, `-h/--help`. Environment: `HALUGRAPH_HOME`, `HALUGRAPH_PORT` (counts as an explicit
+port), `HALUGRAPH_PREVIEW_PORT`, `HALUGRAPH_POLL` (`1/true/yes/on` or `0/false/no/off`; the flags win),
+`HALUGRAPH_UI_DIR`, `HALUGRAPH_MAX_ATTACHMENT_MB` (like the flag; the flag wins). A preview port equal to the main port is a usage error. `halugraph init` / `list` /
+`stop` are subcommands only as the first word — a folder with such a name is `./init`. A bare `halugraph help` / `halugraph version`
 prints the help / version (instead of creating and starting a project folder called `help`; use
 `./help` for that). Already running → the spec message on stderr (and the browser opens the running
 instance when `--open` applies).
@@ -870,7 +870,7 @@ the terminal is gone; a write would otherwise crash the cleanup with EPIPE).
 `process.kill` / `child.kill` are TerminateProcess (no handler, exit 1). Ctrl+C / Ctrl+Break in the
 console arrive as SIGINT / SIGBREAK, closing the console window as SIGHUP (Windows ends the process
 ~10 s later; the stop takes < 3 s). Everything else stops the server with `POST /api/shutdown`
-(`vibegraph stop`, the e2e harness, `scripts/dev.mjs`). Tests deliver real console events
+(`halugraph stop`, the e2e harness, `scripts/dev.mjs`). Tests deliver real console events
 (`testSpawn.ts` `signalChild`).
 
 `openBrowser(url, deps?)` (`open.ts`): `$BROWSER` (command + args, `%s`, first of a `:` list — Windows `;`,
@@ -884,7 +884,7 @@ and no empty title from WSL (an unquoted URL is what `start` opens). `& | < > ^`
 with `^`, and `%` becomes `%^` so `%NAME%` never expands (`cmdEscape`; open.test.ts runs the real cmd.exe
 on Windows).
 
-## Build, launcher, dev mode (`scripts/build.mjs`, `bin/vibegraph.js`, `scripts/dev.mjs`)
+## Build, launcher, dev mode (`scripts/build.mjs`, `bin/halugraph.js`, `scripts/dev.mjs`)
 
 * `node scripts/build.mjs [--server-only | --ui-only] [--outdir <dist>]`: `vite build` → `dist/ui`;
   esbuild `src/server/cli.ts` → `dist/server/cli.mjs` (platform node, format esm, target node22, every
@@ -897,15 +897,15 @@ on Windows).
   `dist/server/node_modules/`, so one build has terminals on every OS. A package it cannot get is reported
   and left out (that OS falls back, spec §11); `make-wip.mjs` refuses such a build (`ptyShipProblems`).
   `--no-pty` skips it.
-* `bin/vibegraph.js`: runs `dist/server/cli.mjs` when it exists, else `src/server/cli.ts` through
-  `tsx/esm/api` (a dev checkout); `VIBEGRAPH_FROM_SOURCE=1` forces the sources; neither → exit 1 with a
+* `bin/halugraph.js`: runs `dist/server/cli.mjs` when it exists, else `src/server/cli.ts` through
+  `tsx/esm/api` (a dev checkout); `HALUGRAPH_FROM_SOURCE=1` forces the sources; neither → exit 1 with a
   hint.
-* *(M4)* `bin/vibegraph.cmd` (CRLF): `node "%~dp0vibegraph.js" %*` for cmd.exe / PowerShell, exit code
-  passed through, a hint when `node` is not on PATH (Git Bash runs `bin/vibegraph.js`). `npm run wip`
+* *(M4)* `bin/halugraph.cmd` (CRLF): `node "%~dp0halugraph.js" %*` for cmd.exe / PowerShell, exit code
+  passed through, a hint when `node` is not on PATH (Git Bash runs `bin/halugraph.js`). `npm run wip`
   ships it with `bin/`. A bundle built on Linux runs unchanged on Windows Node.
 * `node scripts/dev.mjs [project] [--port N] [--ui-port 5173]`: server from source on `project`
   (default `./.dev-project`) with `--no-open --allow-origin http://localhost:<ui-port>`, then the Vite dev
-  server with `VIBEGRAPH_BACKEND` = the printed URL (vite.config.ts proxies `/api`, `/preview`, `/ws`;
+  server with `HALUGRAPH_BACKEND` = the printed URL (vite.config.ts proxies `/api`, `/preview`, `/ws`;
   `/preview` answers with the 302 to the preview origin, and the UI loads previews from
   `previewBaseUrl` directly anyway). *(M5)* Terminals work in dev mode: the serve-only Vite plugin
   `scripts/viteTerminalToken.mjs` (wired in `vite.config.ts`) copies the backend's terminal token tag into

@@ -228,13 +228,13 @@ describe('api client — terminal token (M5, spec §11)', () => {
   it.each(terminalCalls)('%s sends the token header from the terminalToken option', async (_name, call) => {
     const { calls, fetchImpl } = mockFetch();
     await call(createApiClient({ fetch: fetchImpl, terminalToken: () => 'tok-123' }));
-    expect(calls[0].headers['x-vibegraph-terminal-token']).toBe('tok-123');
+    expect(calls[0].headers['x-halugraph-terminal-token']).toBe('tok-123');
   });
 
   it.each(terminalCalls)('%s sends no token header when there is no token', async (_name, call) => {
     const { calls, fetchImpl } = mockFetch();
     await call(createApiClient({ fetch: fetchImpl, terminalToken: () => null }));
-    expect(calls[0].headers['x-vibegraph-terminal-token']).toBeUndefined();
+    expect(calls[0].headers['x-halugraph-terminal-token']).toBeUndefined();
   });
 
   it('never sends the token on other routes', async () => {
@@ -243,7 +243,7 @@ describe('api client — terminal token (M5, spec §11)', () => {
     await api.getProject();
     await api.save({});
     await api.compile();
-    for (const c of calls) expect(c.headers['x-vibegraph-terminal-token']).toBeUndefined();
+    for (const c of calls) expect(c.headers['x-halugraph-terminal-token']).toBeUndefined();
   });
 
   it('reads the token for every request (a reload may rotate it)', async () => {
@@ -253,18 +253,18 @@ describe('api client — terminal token (M5, spec §11)', () => {
     await api.listTerminals();
     token = 'second';
     await api.listTerminals();
-    expect(calls.map((c) => c.headers['x-vibegraph-terminal-token'])).toEqual(['first', 'second']);
+    expect(calls.map((c) => c.headers['x-halugraph-terminal-token'])).toEqual(['first', 'second']);
   });
 
   it('defaults to the page meta tag', async () => {
     const meta = document.createElement('meta');
-    meta.name = 'vibegraph-terminal-token';
+    meta.name = 'halugraph-terminal-token';
     meta.content = 'from-meta';
     document.head.appendChild(meta);
     try {
       const { calls, fetchImpl } = mockFetch();
       await createApiClient({ fetch: fetchImpl }).listTerminals();
-      expect(calls[0].headers['x-vibegraph-terminal-token']).toBe('from-meta');
+      expect(calls[0].headers['x-halugraph-terminal-token']).toBe('from-meta');
     } finally {
       meta.remove();
     }
@@ -278,7 +278,7 @@ describe('api client — terminal token (M5, spec §11)', () => {
     const refresh = vi.fn(async () => (token = 'new'));
     await call(createApiClient({ fetch: fetchImpl, terminalToken: () => token, refreshTerminalToken: refresh }));
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect(calls.map((c) => c.headers['x-vibegraph-terminal-token'])).toEqual(['old', 'new']);
+    expect(calls.map((c) => c.headers['x-halugraph-terminal-token'])).toEqual(['old', 'new']);
     expect(calls[1].method).toBe(calls[0].method);
     expect(calls[1].body).toEqual(calls[0].body);
   });
@@ -309,22 +309,22 @@ describe('api client — terminal token (M5, spec §11)', () => {
 
   it("by default the fresh token comes from the server's page and replaces the page's meta tag", async () => {
     const meta = document.createElement('meta');
-    meta.name = 'vibegraph-terminal-token';
+    meta.name = 'halugraph-terminal-token';
     meta.content = 'stale-token';
     document.head.appendChild(meta);
     try {
       const { calls, fetchImpl } = mockFetch([
         { status: 403, body: { error: 'invalid terminal token' } },
-        { text: '<!doctype html><html><head><meta name="vibegraph-terminal-token" content="fresh-token"><title>vibegraph</title></head><body></body></html>' },
+        { text: '<!doctype html><html><head><meta name="halugraph-terminal-token" content="fresh-token"><title>halugraph</title></head><body></body></html>' },
         { body: { terminals: [] } },
       ]);
       await createApiClient({ fetch: fetchImpl, baseUrl: 'http://127.0.0.1:4747' }).listTerminals();
       expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(['GET http://127.0.0.1:4747/api/terminals', 'GET http://127.0.0.1:4747/', 'GET http://127.0.0.1:4747/api/terminals']);
-      expect(calls[2].headers['x-vibegraph-terminal-token']).toBe('fresh-token');
-      expect(document.querySelectorAll('meta[name="vibegraph-terminal-token"]')).toHaveLength(1);
-      expect(document.querySelector('meta[name="vibegraph-terminal-token"]')!.getAttribute('content')).toBe('fresh-token');
+      expect(calls[2].headers['x-halugraph-terminal-token']).toBe('fresh-token');
+      expect(document.querySelectorAll('meta[name="halugraph-terminal-token"]')).toHaveLength(1);
+      expect(document.querySelector('meta[name="halugraph-terminal-token"]')!.getAttribute('content')).toBe('fresh-token');
     } finally {
-      document.querySelectorAll('meta[name="vibegraph-terminal-token"]').forEach((m) => m.remove());
+      document.querySelectorAll('meta[name="halugraph-terminal-token"]').forEach((m) => m.remove());
     }
   });
 
@@ -358,8 +358,8 @@ describe('api client — encoding & base url', () => {
     const { calls, fetchImpl } = mockFetch([{ body: {} }, { body: {} }]);
     await createApiClient({ fetch: fetchImpl }).getProject();
     await createApiClient({ fetch: fetchImpl, agent: true }).getProject();
-    expect(calls[0].headers['x-vibegraph-client']).toBeUndefined();
-    expect(calls[1].headers['x-vibegraph-client']).toBe('agent');
+    expect(calls[0].headers['x-halugraph-client']).toBeUndefined();
+    expect(calls[1].headers['x-halugraph-client']).toBe('agent');
   });
 });
 
@@ -417,7 +417,7 @@ describe('api client — responses', () => {
     expect(e).toBeInstanceOf(ApiRequestError);
     expect(e.status).toBe(0);
     expect(e.message).toMatch(/Failed to fetch/);
-    expect(e.hint).toMatch(/vibegraph/);
+    expect(e.hint).toMatch(/halugraph/);
   });
 
   it('throws ApiRequestError when the connection drops while reading the body', async () => {
@@ -637,7 +637,7 @@ describe('api client — assets (M3)', () => {
       FakeXhr.last!.onerror?.();
       const e2 = (await p2.catch((x: unknown) => x)) as ApiRequestError;
       expect(e2.status).toBe(0);
-      expect(e2.hint).toMatch(/vibegraph/);
+      expect(e2.hint).toMatch(/halugraph/);
 
       const ctrl = new AbortController();
       const p3 = client.uploadAsset(new Blob(['x']), 'a', { onProgress: () => {}, signal: ctrl.signal });

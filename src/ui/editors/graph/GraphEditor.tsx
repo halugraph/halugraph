@@ -24,7 +24,7 @@ const sourceOpenGraphs = new Set<string>();
 
 function NotFound({ name }: { name: string }) {
   return (
-    <Box sx={{ height: '100%', display: 'grid', placeItems: 'center', p: 3, bgcolor: 'vg.editor' }}>
+    <Box sx={{ height: '100%', display: 'grid', placeItems: 'center', p: 3, bgcolor: 'hlg.editor' }}>
       <Box sx={{ textAlign: 'center', maxWidth: 420 }}>
         <AccountTreeOutlined sx={{ fontSize: 40, color: 'text.disabled', mb: 1 }} />
         <Typography variant="h6" sx={{ mb: 0.5 }}>
@@ -167,7 +167,7 @@ function Editor({ name }: { name: string }) {
           </ReactFlowProvider>
         </Box>
         {sourceOpen && (
-          <Box sx={{ position: 'absolute', inset: 0, bgcolor: 'vg.editor' }}>
+          <Box sx={{ position: 'absolute', inset: 0, bgcolor: 'hlg.editor' }}>
             <SourceView graph={name} />
           </Box>
         )}
@@ -181,7 +181,7 @@ export function GraphEditor({ name }: { name: string }) {
   const ready = useStore((s) => s.ready);
   const exists = useStore((s) => Object.prototype.hasOwnProperty.call(s.graphs, name));
   return (
-    <Box data-tour={`graph:${name}`} sx={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden', bgcolor: 'vg.editor' }}>
+    <Box data-tour={`graph:${name}`} sx={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden', bgcolor: 'hlg.editor' }}>
       {!ready ? (
         <Box sx={{ height: '100%', display: 'grid', placeItems: 'center' }}>
           <CircularProgress size={22} aria-label="Loading graph" />

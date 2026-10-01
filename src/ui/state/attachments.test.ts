@@ -3,7 +3,7 @@ import type { GraphDoc, NodeTypeDef } from '../../shared/types';
 import { api, ApiRequestError } from '../api/client';
 import { resetUploadsForTests, useUploads } from '../attachments/uploads';
 import { graphState, nodeTypeState } from '../panels/inspector/testUtils';
-import { makeGraph, makeNode, makeNodeType, makeServerState, makeVg } from '../test/fixtures';
+import { makeGraph, makeNode, makeNodeType, makeServerState, makeHlg } from '../test/fixtures';
 import {
   assetUrl,
   attachFiles,
@@ -39,8 +39,8 @@ function seed(graphs: Record<string, GraphDoc>) {
       ...initial,
       ready: true,
       server: makeServerState(),
-      vg: makeVg(),
-      vgBase: makeVg(),
+      hlg: makeHlg(),
+      hlgBase: makeHlg(),
       graphs: Object.fromEntries(Object.entries(graphs).map(([n, d]) => [n, graphState(n, d)])),
       nodeTypes: Object.fromEntries(Object.entries(TYPES).map(([n, d]) => [n, nodeTypeState(n, d)])),
       assets: {},
@@ -58,7 +58,7 @@ function mockUpload(opts: { mime?: Record<string, string>; fail?: string[]; size
   return vi.spyOn(api, 'uploadAsset').mockImplementation(async (blob: Blob, name: string, o?: { onProgress?: (l: number, t: number) => void }) => {
     o?.onProgress?.(1, blob.size || 1);
     if (opts.hold) await opts.hold;
-    if (opts.fail?.includes(name)) throw new ApiRequestError(413, { error: 'file too large', hint: 'start vibegraph with --max-attachment-mb 100' });
+    if (opts.fail?.includes(name)) throw new ApiRequestError(413, { error: 'file too large', hint: 'start halugraph with --max-attachment-mb 100' });
     return uploaded(name, opts.mime?.[name] ?? (blob.type || 'application/octet-stream'), opts.size ?? blob.size);
   });
 }
@@ -303,7 +303,7 @@ describe('filesFromDataTransfer / dragHasFiles', () => {
 
   it('dragHasFiles looks at the types only', () => {
     expect(dragHasFiles(dt({ types: ['Files'] }))).toBe(true);
-    expect(dragHasFiles(dt({ types: ['text/plain', 'application/x-vibegraph-node-type'] }))).toBe(false);
+    expect(dragHasFiles(dt({ types: ['text/plain', 'application/x-halugraph-node-type'] }))).toBe(false);
     expect(dragHasFiles(null)).toBe(false);
   });
 });

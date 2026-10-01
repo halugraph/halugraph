@@ -3,7 +3,7 @@
  * `cwd = root` — never a shell — so messages and paths are passed verbatim.
  *
  * Scope: `git add` always uses the pathspec `.` (the project folder). For a project nested inside a
- * larger repository, `commit` and `log` use it too, so vibegraph never commits (or shows) anything
+ * larger repository, `commit` and `log` use it too, so halugraph never commits (or shows) anything
  * outside the project and leaves whatever the user staged elsewhere untouched. For a project that is
  * its own repository they run without a pathspec — identical content, but a commit then also works
  * while a merge is in progress (git refuses partial commits during a merge) and `log` shows the full
@@ -19,7 +19,7 @@
  * eol=lf`, seeded by init) keeps line endings LF in the repository. Where git does not trust the file
  * system's executable bit (`core.fileMode=false`, the Windows default), paths given as `executable` are
  * committed as 100755 anyway (`git update-index --chmod=+x`), so a project made on Windows still has an
- * executable `tools/cmd/vibegraph-client` when cloned on Linux / macOS.
+ * executable `tools/cmd/halugraph-client` when cloned on Linux / macOS.
  */
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -30,10 +30,10 @@ import type { CommitInfo } from '../shared/types';
 import { Mutex } from './fsutil';
 import { sameFolder } from './paths';
 
-export const FALLBACK_NAME = 'vibegraph';
-export const FALLBACK_EMAIL = 'vibegraph@localhost';
+export const FALLBACK_NAME = 'halugraph';
+export const FALLBACK_EMAIL = 'halugraph@localhost';
 /** Used when commitAll is given an empty / blank message. */
-export const DEFAULT_COMMIT_MESSAGE = 'vibegraph: save';
+export const DEFAULT_COMMIT_MESSAGE = 'halugraph: save';
 
 /** Environment variables that would redirect git away from `cwd` (set e.g. inside git hooks). */
 const REDIRECTING_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE'];
@@ -196,7 +196,7 @@ export class Git {
   /**
    * `git add -A -- .` then, only if something is staged under root, `git commit -m <message>` (scoped to
    * root with `-- .` when root is nested inside a larger repository, see the module header).
-   * Uses `-c user.name=vibegraph -c user.email=vibegraph@localhost` only for the parts of the identity
+   * Uses `-c user.name=halugraph -c user.email=halugraph@localhost` only for the parts of the identity
    * that are not configured. Returns the new commit's full sha, or null when there was nothing to commit.
    * Concurrent calls (also from other Git instances for the same root) run one after another.
    *
@@ -242,7 +242,7 @@ export class Git {
    * `git commit --only -- <paths>` — whatever else the user has pending (unstaged edits, untracked files,
    * even staged changes) stays exactly as it was. Paths the repository ignores are skipped. Returns the
    * new commit's sha, or null when none of the paths has anything to commit — or when a merge,
-   * cherry-pick or revert is in progress (nothing is touched then). Used by `vibegraph init`
+   * cherry-pick or revert is in progress (nothing is touched then). Used by `halugraph init`
    * in an existing repository (it commits the files it created, never the user's work).
    *
    * `executable`: paths among `paths` committed as 100755 whatever the file system says (see the module
@@ -301,7 +301,7 @@ export class Git {
    */
   private async commitInTempIndex(identity: string[], text: string, list: string[], executable: string[]): Promise<void> {
     const gitDir = (await this.run(['rev-parse', '--absolute-git-dir'], { readOnly: true })).stdout.trim();
-    const index = path.join(gitDir, `vibegraph-index-${process.pid}-${randomBytes(6).toString('hex')}`);
+    const index = path.join(gitDir, `halugraph-index-${process.pid}-${randomBytes(6).toString('hex')}`);
     const env = { ...this.env, GIT_INDEX_FILE: index };
     try {
       if (await this.head()) await this.run(['read-tree', 'HEAD'], { env });

@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { CompileRecord, GraphDoc } from '../shared/types';
-import { serializeGraphYaml, serializeNodeTypeYaml, serializeVgYaml } from '../shared/yaml';
+import { serializeGraphYaml, serializeNodeTypeYaml, serializeHlgYaml } from '../shared/yaml';
 import { CompileManager, INTERRUPTED_SUMMARY, compilePaths } from './compiles';
 import { Git } from './git';
 import { isStoreError, type StoreError } from './paths';
@@ -39,7 +39,7 @@ async function lockFolder(dir: string): Promise<{ release: () => Promise<void> }
 }
 
 const tmpDirs: string[] = [];
-async function tmp(prefix = 'vg-comp-'): Promise<string> {
+async function tmp(prefix = 'hlg-comp-'): Promise<string> {
   const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
   tmpDirs.push(dir);
   return dir;
@@ -50,7 +50,7 @@ afterAll(async () => {
 
 let env: NodeJS.ProcessEnv;
 beforeAll(async () => {
-  const home = await tmp('vg-comp-home-');
+  const home = await tmp('hlg-comp-home-');
   const cfg = path.join(home, 'gitconfig');
   await fsp.writeFile(cfg, '');
   env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: home, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
@@ -85,8 +85,8 @@ interface Setup {
 }
 
 async function setup(opts: { repo?: boolean } = {}): Promise<Setup> {
-  const root = await tmp('vg comp proj ü-');
-  await put(root, '.vg', serializeVgYaml({ vibegraph: '0.1.0', name: 'p', description: '', main: 'main' }));
+  const root = await tmp('hlg comp proj ü-');
+  await put(root, '.hlg', serializeHlgYaml({ halugraph: '0.1.0', name: 'p', description: '', main: 'main' }));
   await put(root, 'graphs/main.yml', serializeGraphYaml(MAIN));
   await put(root, 'graphs/lib/voice.yml', serializeGraphYaml(VOICE));
   await put(root, 'graphs/other.yml', serializeGraphYaml(OTHER));
@@ -142,7 +142,7 @@ describe('compilePaths', () => {
 });
 
 describe('request', () => {
-  it('snapshots .vg, graphs/ and nodes/, records the compile and validates the snapshot', async () => {
+  it('snapshots .hlg, graphs/ and nodes/, records the compile and validates the snapshot', async () => {
     const { root, mgr, events, head } = await setup();
     const res = await mgr.request('main', T0);
     expect(res.record).toEqual({ id: ID0, graph: 'main', state: 'queued', requestedAt: T0.toISOString(), commit: head });
@@ -152,14 +152,14 @@ describe('request', () => {
     expect(await readRecord(root, ID0)).toEqual(res.record);
     const input = path.join(root, 'agents', 'compiles', ID0, 'input');
     const listing = (await fsp.readdir(input, { recursive: true })).map((p) => String(p).split(path.sep).join('/')).sort();
-    expect(listing).toEqual(['.vg', 'graphs', 'graphs/lib', 'graphs/lib/voice.yml', 'graphs/main.yml', 'graphs/other.yml', 'nodes', 'nodes/output.yaml', 'nodes/subgraph.yaml']);
+    expect(listing).toEqual(['.hlg', 'graphs', 'graphs/lib', 'graphs/lib/voice.yml', 'graphs/main.yml', 'graphs/other.yml', 'nodes', 'nodes/output.yaml', 'nodes/subgraph.yaml']);
     expect(await fsp.readFile(path.join(input, 'graphs', 'main.yml'), 'utf8')).toBe(serializeGraphYaml(MAIN));
     // diagnostics: the compiled graph and its dependencies only
     expect(res.diagnostics.some((d) => d.code === 'unknown-type' && d.graph === 'lib/voice')).toBe(true);
     expect(res.diagnostics.some((d) => d.graph === 'other')).toBe(false);
   });
 
-  it('defaults to the main graph from .vg and to the manager clock', async () => {
+  it('defaults to the main graph from .hlg and to the manager clock', async () => {
     const { mgr } = await setup();
     const { record } = await mgr.request();
     expect(record.graph).toBe('main');
@@ -167,9 +167,9 @@ describe('request', () => {
     expect(record.requestedAt).toBe(new Date(2026, 8, 28, 19, 0, 0).toISOString());
   });
 
-  it('400 when no graph is given and .vg is missing', async () => {
+  it('400 when no graph is given and .hlg is missing', async () => {
     const { mgr, root } = await setup();
-    await fsp.rm(path.join(root, '.vg'));
+    await fsp.rm(path.join(root, '.hlg'));
     await expectStoreError(mgr.request(undefined, T0), 400);
   });
 
@@ -179,9 +179,9 @@ describe('request', () => {
     expect(record.graph).toBe('main');
   });
 
-  it('blank graph with no .vg → 400 (nothing to fall back to)', async () => {
+  it('blank graph with no .hlg → 400 (nothing to fall back to)', async () => {
     const { mgr, root } = await setup();
-    await fsp.rm(path.join(root, '.vg'));
+    await fsp.rm(path.join(root, '.hlg'));
     await expectStoreError(mgr.request('', T0), 400);
     expect(mgr.list()).toEqual([]);
   });
@@ -749,7 +749,7 @@ describe('seeded compile folders — seed choice (previous)', () => {
   it('an app/ that is a symlink is not used as a seed (never followed)', async () => {
     const s = await seedSetup();
     const prev = await s.succeed('main');
-    const elsewhere = await tmp('vg-elsewhere-');
+    const elsewhere = await tmp('hlg-elsewhere-');
     await put(elsewhere, 'secret.ts', 'x');
     await fsp.symlink(elsewhere, path.join(s.root, compilePaths(prev).app), 'dir');
     const r = await s.mgr.request('main', s.tick());
@@ -1141,7 +1141,7 @@ describe('seeded compile folders — races and guards (review)', () => {
 
   it('deleting a compile never follows symlinks out of its folders (Windows: junctions, which need no privilege)', async () => {
     const s = await seedSetup();
-    const outside = await tmp('vg-outside-');
+    const outside = await tmp('hlg-outside-');
     await put(outside, 'precious.txt', 'keep me');
     const old = await s.succeed('main', APP);
     await s.succeed('main');
@@ -1315,7 +1315,7 @@ describe('snapshot of attachments (M3, spec §12 / §5.6)', () => {
 
   it('a symlink (or folder) posing as an asset is never followed into the snapshot', async () => {
     const s = await setup();
-    const secret = path.join(await tmp('vg-secret-'), 'secret.txt');
+    const secret = path.join(await tmp('hlg-secret-'), 'secret.txt');
     fs.writeFileSync(secret, 'top secret');
     fs.mkdirSync(path.join(s.root, 'assets'), { recursive: true });
     const link = 'assets/0123456789abcdef-link.txt';
@@ -1330,7 +1330,7 @@ describe('snapshot of attachments (M3, spec §12 / §5.6)', () => {
 
   it('invalid attachment paths (traversal) are never copied', async () => {
     const s = await setup();
-    await put(s.root, 'graphs/main.yml', serializeGraphYaml(attach(attach(MAIN, 'app', '../.vg', 'x'), 'app', 'assets/../graphs/main.yml', 'y')));
+    await put(s.root, 'graphs/main.yml', serializeGraphYaml(attach(attach(MAIN, 'app', '../.hlg', 'x'), 'app', 'assets/../graphs/main.yml', 'y')));
     const { paths, diagnostics } = await s.mgr.request('main', T0);
     expect(fs.existsSync(path.join(s.root, paths.input, 'assets'))).toBe(false);
     expect(diagnostics.filter((d) => d.code === 'invalid-attachment-path')).toHaveLength(2);

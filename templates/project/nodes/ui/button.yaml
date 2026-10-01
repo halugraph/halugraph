@@ -6,13 +6,13 @@ function: |
   A push button the user clicks or taps. Sends an event on `clicked` and reports whether it is held
   down on `pressed` (useful for "hold to play" or momentary effects).
 approach: |
-  A `<button type="button" class="vg-button">` created with `h()`. Caption: the `label` input, else the
+  A `<button type="button" class="hlg-button">` created with `h()`. Caption: the `label` input, else the
   text the action names (e.g. "Start", "Randomize"), else the node label/id in Title Case.
   - `click` → `ctx.bang('clicked')` (keyboard Enter/Space trigger click natively).
   - `pointerdown` → emit `pressed` true; `pointerup`/`pointerleave`/`pointercancel` → false (emit only
     on change). Emit `pressed` false once at creation.
   - `enabled` false/0/"false" → `el.disabled = true`.
-  Use `vg-button--primary` for the main call to action and `vg-button--big` when the action says the
+  Use `hlg-button--primary` for the main call to action and `hlg-button--big` when the action says the
   button is prominent. Use `ctx.listen` for listeners so they are removed on dispose.
 deliverables: |
   - `element`: the HTMLButtonElement, emitted once at creation.

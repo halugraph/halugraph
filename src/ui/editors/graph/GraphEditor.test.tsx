@@ -187,7 +187,7 @@ describe('toolbar', () => {
     await user.click(snap);
     await user.click(minimap);
     expect(useGraphPrefs.getState()).toMatchObject({ snap: true, minimap: false });
-    expect(localStorage.getItem('vibegraph.graph.snap')).toBe('1');
+    expect(localStorage.getItem('halugraph.graph.snap')).toBe('1');
     expect(document.querySelector('.react-flow__minimap')).toBeNull();
   });
 
@@ -360,7 +360,7 @@ describe('canvas keyboard', () => {
     Object.defineProperty(copy, 'clipboardData', { value: { setData: (t: string, v: string) => data.set(t, v), getData: (t: string) => data.get(t) ?? '' } });
     act(() => void document.dispatchEvent(copy));
     expect(copy.defaultPrevented).toBe(true);
-    expect(data.get('text/plain')).toContain('vibegraphClipboard: 1');
+    expect(data.get('text/plain')).toContain('halugraphClipboard: 1');
     setInternalClipboard(null);
     const paste = new Event('paste', { bubbles: true, cancelable: true });
     Object.defineProperty(paste, 'clipboardData', { value: { getData: () => data.get('text/plain') } });
@@ -370,7 +370,7 @@ describe('canvas keyboard', () => {
     const junk = new Event('paste', { bubbles: true, cancelable: true });
     Object.defineProperty(junk, 'clipboardData', { value: { getData: () => 'hello' } });
     act(() => void document.dispatchEvent(junk));
-    expect(useUi.getState().toasts.at(-1)?.message).toMatch(/does not contain vibegraph nodes/);
+    expect(useUi.getState().toasts.at(-1)?.message).toMatch(/does not contain halugraph nodes/);
     const cut = new Event('cut', { bubbles: true, cancelable: true });
     Object.defineProperty(cut, 'clipboardData', { value: { setData: () => {} } });
     act(() => useStore.getState().setSelection({ graph: 'main', nodes: ['s3'], edges: [] }));
@@ -433,7 +433,7 @@ describe('canvas keyboard', () => {
 
   it('does not steal keys from text inputs inside the canvas', async () => {
     const { user } = await focused();
-    fireEvent.doubleClick(nodeEl('s1')!.querySelector('.vg-node__action')!);
+    fireEvent.doubleClick(nodeEl('s1')!.querySelector('.hlg-node__action')!);
     const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Action of s1"]')!;
     expect(box).toHaveFocus();
     act(() => useStore.getState().setSelection({ graph: 'main', nodes: ['s2'], edges: [] }));
@@ -468,7 +468,7 @@ describe('requests from other panels', () => {
     renderEditor();
     await ready();
     act(() => workbench.revealNode('main', 's2'));
-    await waitFor(() => expect(nodeEl('s2')!.querySelector('.vg-pulse')).not.toBeNull());
+    await waitFor(() => expect(nodeEl('s2')!.querySelector('.hlg-pulse')).not.toBeNull());
     expect(sel()).toMatchObject({ graph: 'main', nodes: ['s2'] });
   });
 
@@ -476,8 +476,8 @@ describe('requests from other panels', () => {
     renderEditor();
     await ready();
     const dataTransfer = {
-      types: ['application/x-vibegraph-node-type'],
-      getData: (t: string) => (t === 'application/x-vibegraph-node-type' ? 'ui/button' : ''),
+      types: ['application/x-halugraph-node-type'],
+      getData: (t: string) => (t === 'application/x-halugraph-node-type' ? 'ui/button' : ''),
       dropEffect: 'none',
     };
     const over = fireEvent.dragOver(canvas(), { dataTransfer });
@@ -496,7 +496,7 @@ describe('requests from other panels', () => {
   it('hides the drop hint when the drag ends elsewhere (cancelled with Esc, dropped outside)', async () => {
     renderEditor();
     await ready();
-    const dataTransfer = { types: ['application/x-vibegraph-node-type'], getData: () => 'ui/button', dropEffect: 'none' };
+    const dataTransfer = { types: ['application/x-halugraph-node-type'], getData: () => 'ui/button', dropEffect: 'none' };
     fireEvent.dragOver(canvas(), { dataTransfer });
     expect(canvas()).toHaveAttribute('data-drop-target', 'true');
     act(() => void window.dispatchEvent(new Event('dragend')));
@@ -532,7 +532,7 @@ describe('requests from other panels', () => {
   it('a graph dragged from the Explorer becomes a subgraph node', async () => {
     renderEditor();
     await ready();
-    const dataTransfer = { types: ['application/x-vibegraph-graph'], getData: (t: string) => (t === 'application/x-vibegraph-graph' ? 'other' : ''), dropEffect: 'none' };
+    const dataTransfer = { types: ['application/x-halugraph-graph'], getData: (t: string) => (t === 'application/x-halugraph-graph' ? 'other' : ''), dropEffect: 'none' };
     fireEvent.drop(canvas(), { dataTransfer, clientX: 100, clientY: 100 });
     expect(docNow().nodes.find((n) => n.type === 'subgraph')).toMatchObject({ graph: 'other' });
   });
@@ -549,7 +549,7 @@ describe('context menus', () => {
   it('right-click without travel on a node opens its menu and selects it', async () => {
     renderEditor();
     await ready();
-    act(() => rightClick(nodeEl('s2')!.querySelector('.vg-node__header')!));
+    act(() => rightClick(nodeEl('s2')!.querySelector('.hlg-node__header')!));
     const menu = await screen.findByRole('menu', { name: 'Node s2' });
     expect(sel().nodes).toEqual(['s2']);
     expect(within(menu).getByRole('menuitem', { name: /Open definition/ })).toBeInTheDocument();
@@ -561,7 +561,7 @@ describe('context menus', () => {
   it('a right-DRAG (travel > 4 px) does not open a menu', async () => {
     renderEditor();
     await ready();
-    act(() => rightClick(nodeEl('s2')!.querySelector('.vg-node__header')!, 100, 100, 30));
+    act(() => rightClick(nodeEl('s2')!.querySelector('.hlg-node__header')!, 100, 100, 30));
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByRole('menu')).toBeNull();
   });
@@ -571,7 +571,7 @@ describe('context menus', () => {
     await ready();
     const vp = () => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform;
     const before = vp();
-    const header = nodeEl('s2')!.querySelector('.vg-node__header')!;
+    const header = nodeEl('s2')!.querySelector('.hlg-node__header')!;
     act(() => {
       fireEvent.pointerDown(header, { button: 2, clientX: 100, clientY: 100, pointerId: 1 });
       window.dispatchEvent(new PointerEvent('pointermove', { clientX: 102, clientY: 101, button: 2 }));
@@ -665,7 +665,7 @@ describe('context menus', () => {
   it('a right-click elsewhere while a menu is open moves the menu there (outside the canvas: just closes it)', async () => {
     renderEditor();
     await ready();
-    act(() => rightClick(nodeEl('s2')!.querySelector('.vg-node__header')!));
+    act(() => rightClick(nodeEl('s2')!.querySelector('.hlg-node__header')!));
     await screen.findByRole('menu', { name: 'Node s2' });
     const pane = document.querySelector('.react-flow__pane')!;
     const original = document.elementsFromPoint;
@@ -679,7 +679,7 @@ describe('context menus', () => {
       // a right-DRAG on the backdrop only closes it
       act(() => rightClick(backdrop(), 300, 200, 40));
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-      act(() => rightClick(nodeEl('s1')!.querySelector('.vg-node__header')!));
+      act(() => rightClick(nodeEl('s1')!.querySelector('.hlg-node__header')!));
       await screen.findByRole('menu', { name: 'Node s1' });
       under(document.body);
       act(() => rightClick(backdrop(), 5, 5));

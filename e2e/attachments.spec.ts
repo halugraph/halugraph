@@ -61,15 +61,15 @@ const git = (root: string, args: string[]) => execFileSync('git', args, { cwd: r
 
 async function openApp(page: Page, url: string) {
   await page.goto(url);
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
 }
 
 async function select(page: Page, graph: string, nodes: string[]) {
   await page.evaluate(
     ({ graph, nodes }) => {
-      const vg = window.__vibegraph!;
-      vg.workbench.openGraph(graph);
-      vg.store.getState().setSelection({ graph, nodes, edges: [] });
+      const hlg = window.__halugraph!;
+      hlg.workbench.openGraph(graph);
+      hlg.store.getState().setSelection({ graph, nodes, edges: [] });
     },
     { graph, nodes },
   );
@@ -104,9 +104,9 @@ async function expectThumbLoaded(r: Locator) {
   await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth)).toBe(2);
 }
 
-test('attach a file with the picker → thumbnail; save → YAML + the asset is committed', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
-  await openApp(page, vg.url);
+test('attach a file with the picker → thumbnail; save → YAML + the asset is committed', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
+  await openApp(page, hlg.url);
   await select(page, 'board', ['btn']);
   await expect(section(page).getByTestId('attachments-hint')).toHaveText(/show the agent what you mean/);
 
@@ -119,18 +119,18 @@ test('attach a file with the picker → thumbnail; save → YAML + the asset is 
   // an image cannot be embedded by a ui/button: the toggle explains why
   await expect(r.getByRole('button', { name: 'layout sketch.png: embed in the app' })).toBeDisabled();
 
-  await save(page, vg.root);
-  const btn = graphOnDisk(vg.root, 'board').nodes.find((n) => n.id === 'btn')!;
+  await save(page, hlg.root);
+  const btn = graphOnDisk(hlg.root, 'board').nodes.find((n) => n.id === 'btn')!;
   expect(btn.attachments).toEqual([{ file: expect.stringMatching(/^assets\/[0-9a-f]{16}-layout-sketch\.png$/), name: 'layout sketch.png', role: 'reference', mime: 'image/png' }]);
   const file = btn.attachments![0].file;
-  expect(readFileSync(join(vg.root, file))).toEqual(PNG);
-  expect(git(vg.root, ['ls-files', 'assets']).trim().split('\n')).toContain(file);
-  expect(git(vg.root, ['status', '--porcelain', '--', 'assets', 'graphs']).trim()).toBe('');
+  expect(readFileSync(join(hlg.root, file))).toEqual(PNG);
+  expect(git(hlg.root, ['ls-files', 'assets']).trim().split('\n')).toContain(file);
+  expect(git(hlg.root, ['status', '--porcelain', '--', 'assets', 'graphs']).trim()).toBe('');
 });
 
-test('paste a screenshot (Ctrl+V) into the Inspector → attached as screenshot.png', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
-  await openApp(page, vg.url);
+test('paste a screenshot (Ctrl+V) into the Inspector → attached as screenshot.png', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
+  await openApp(page, hlg.url);
   await select(page, 'board', ['btn']);
   const label = page.locator('[data-tour="inspector"]').getByLabel('Label', { exact: true });
   await label.focus();
@@ -150,9 +150,9 @@ test('paste a screenshot (Ctrl+V) into the Inspector → attached as screenshot.
   await expect(r).toHaveCount(0);
 });
 
-test('role toggle and description → YAML; an audio file embeds on media/audio by default', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
-  await openApp(page, vg.url);
+test('role toggle and description → YAML; an audio file embeds on media/audio by default', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
+  await openApp(page, hlg.url);
   await select(page, 'board', ['snd']);
   await expect(section(page).getByTestId('attachments-hint')).toHaveText(/^The sound to play\. Embeds audio\//); // the accepted list is the node type's (templates)
   await section(page).getByTestId('attachment-input').setInputFiles([
@@ -174,17 +174,17 @@ test('role toggle and description → YAML; an audio file embeds on media/audio 
   await name.press('Enter');
   await expect(row(page, 'pad')).toBeVisible();
 
-  await save(page, vg.root);
-  const snd = graphOnDisk(vg.root, 'board').nodes.find((n) => n.id === 'snd')!;
+  await save(page, hlg.root);
+  const snd = graphOnDisk(hlg.root, 'board').nodes.find((n) => n.id === 'snd')!;
   expect(snd.attachments!.map((a) => [a.name, a.role, a.mime, a.description])).toEqual([
     ['pad', 'embed', expect.stringMatching(/^audio\/(wav|x-wav|wave)$/), 'A warm, slow pad loop — this is the mood ✨'],
     ['mood.png', 'reference', 'image/png', undefined],
   ]);
 });
 
-test('the viewer: open from the thumbnail, next with →, Esc closes and gives focus back', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
-  await openApp(page, vg.url);
+test('the viewer: open from the thumbnail, next with →, Esc closes and gives focus back', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
+  await openApp(page, hlg.url);
   await select(page, 'board', ['btn']);
   await section(page).getByTestId('attachment-input').setInputFiles([
     { name: 'a.png', mimeType: 'image/png', buffer: PNG },
@@ -204,24 +204,24 @@ test('the viewer: open from the thumbnail, next with →, Esc closes and gives f
   await expect(thumb).toBeFocused();
 });
 
-test('Clean up unused attachments… (File menu) removes files no node uses, in one commit', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
-  await openApp(page, vg.url);
+test('Clean up unused attachments… (File menu) removes files no node uses, in one commit', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
+  await openApp(page, hlg.url);
   await select(page, 'board', ['btn']);
   await section(page).getByTestId('attachment-input').setInputFiles([
     { name: 'keep.png', mimeType: 'image/png', buffer: PNG },
     { name: 'old.wav', mimeType: 'audio/wav', buffer: wav() },
   ]);
   await expect(row(page, 'old.wav')).toBeVisible();
-  await save(page, vg.root);
-  const files = graphOnDisk(vg.root, 'board').nodes.find((n) => n.id === 'btn')!.attachments!.map((a) => a.file);
+  await save(page, hlg.root);
+  const files = graphOnDisk(hlg.root, 'board').nodes.find((n) => n.id === 'btn')!.attachments!.map((a) => a.file);
   const oldFile = files[1];
   // remove the attachment (a reference: no confirmation), save → the file is unused now
   await row(page, 'old.wav').getByRole('button', { name: 'More actions for old.wav' }).click();
   await page.getByRole('menuitem', { name: 'Remove' }).click();
   await expect(row(page, 'old.wav')).toHaveCount(0);
-  await save(page, vg.root);
-  const commits = Number(git(vg.root, ['rev-list', '--count', 'HEAD']).trim());
+  await save(page, hlg.root);
+  const commits = Number(git(hlg.root, ['rev-list', '--count', 'HEAD']).trim());
 
   await page.locator('[data-tour="menubar"]').getByRole('button', { name: 'File' }).click();
   await page.getByRole('menuitem', { name: /Clean up unused attachments/ }).click();
@@ -230,10 +230,10 @@ test('Clean up unused attachments… (File menu) removes files no node uses, in 
   await expect(dialog).not.toContainText('keep.png');
   await dialog.getByRole('button', { name: 'Remove 1 file' }).click();
   await expect(page.getByText(/^Removed 1 unused file .* — commit [0-9a-f]{7}$/)).toBeVisible();
-  expect(existsSync(join(vg.root, oldFile))).toBe(false);
-  expect(existsSync(join(vg.root, files[0]))).toBe(true);
-  expect(Number(git(vg.root, ['rev-list', '--count', 'HEAD']).trim())).toBe(commits + 1);
-  const tracked = git(vg.root, ['ls-files', 'assets']).trim().split('\n');
+  expect(existsSync(join(hlg.root, oldFile))).toBe(false);
+  expect(existsSync(join(hlg.root, files[0]))).toBe(true);
+  expect(Number(git(hlg.root, ['rev-list', '--count', 'HEAD']).trim())).toBe(commits + 1);
+  const tracked = git(hlg.root, ['ls-files', 'assets']).trim().split('\n');
   expect(tracked).toContain(files[0]);
   expect(tracked).not.toContain(oldFile);
 });

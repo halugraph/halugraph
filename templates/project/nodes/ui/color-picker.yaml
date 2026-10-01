@@ -6,7 +6,7 @@ function: |
   Lets the user choose a colour for backgrounds, shapes, particles or shader tints, and shows the
   chosen colour as a swatch with its hex code.
 approach: |
-  `<input type="color" class="vg-color">` in a `vg-field` with a caption and a hex readout. Emit
+  `<input type="color" class="hlg-color">` in a `hlg-field` with a caption and a hex readout. Emit
   `color` on `input` (live while dragging in the picker). Incoming `value` accepts any CSS colour
   (`#rgb`, `#rrggbb`, `rgb()`, named colours) or `{r,g,b}` with 0..1 channels; convert to `#rrggbb` for
   the input (draw it to a 1×1 canvas or parse `rgb()` from `getComputedStyle` to normalise names).

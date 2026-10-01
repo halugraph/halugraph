@@ -11,7 +11,7 @@ import { __resetPendingAddNodesForTests } from '../../state/events';
 import { useStore, type DocState, type GraphState, type Selection } from '../../state/store';
 import { resetUiForTests, useUi } from '../../state/ui';
 import { resetWorkbenchForTests } from '../../state/workbench';
-import { makeServerState, makeVg } from '../../test/fixtures';
+import { makeServerState, makeHlg } from '../../test/fixtures';
 import { createAppTheme } from '../../theme';
 import { resetFieldFocusForTests } from './focus';
 
@@ -40,8 +40,8 @@ export function seed({ graphs, nodeTypes = {}, activeGraph = null, selection = {
       ...initial,
       ready: true,
       server: makeServerState(),
-      vg: makeVg({ main }),
-      vgBase: makeVg({ main }),
+      hlg: makeHlg({ main }),
+      hlgBase: makeHlg({ main }),
       graphs: Object.fromEntries(Object.entries(graphs).map(([n, d]) => [n, graphState(n, d)])),
       nodeTypes: Object.fromEntries(Object.entries(nodeTypes).map(([n, d]) => [n, nodeTypeState(n, d)])),
       activeGraph,

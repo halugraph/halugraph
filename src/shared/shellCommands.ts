@@ -1,5 +1,5 @@
 /**
- * Terminal commands for the user's shell (M4, spec §10): which OS the vibegraph SERVER runs on
+ * Terminal commands for the user's shell (M4, spec §10): which OS the halugraph SERVER runs on
  * (`ProjectInfo.platform` — the agent runs there, not necessarily where the browser is), the shells to
  * offer for it, and correct quoting of the project folder for each shell:
  *

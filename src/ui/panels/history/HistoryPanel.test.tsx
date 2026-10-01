@@ -16,7 +16,7 @@ const commit = (n: number, patch: Partial<CommitInfo> = {}): CommitInfo => ({
   sha: `${n}`.repeat(40).slice(0, 40),
   short: `${n}`.repeat(7),
   message: `Save: graphs g${n}`,
-  author: 'vibegraph',
+  author: 'halugraph',
   date: new Date(Date.now() - n * 3_600_000).toISOString(),
   ...patch,
 });

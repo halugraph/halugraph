@@ -128,7 +128,7 @@ describe('renameEntity', () => {
     expect(S().graphs['lib/voice2']).toBeDefined();
     expect(S().graphs['examples/synth'].doc.nodes.find((n) => n.id === 'v')?.graph).toBe('lib/voice2');
     expect(renameEntity('graph', 'main', 'start')).toBeNull();
-    expect(S().vg?.main).toBe('start');
+    expect(S().hlg?.main).toBe('start');
     expect(S().pendingDeletes.graphs.sort()).toEqual(['lib/voice', 'main']);
   });
 
@@ -209,10 +209,10 @@ describe('usages', () => {
 });
 
 describe('setMainGraph', () => {
-  it('updates .vg (pending until save)', () => {
+  it('updates .hlg (pending until save)', () => {
     setMainGraph('examples/synth');
-    expect(S().vg?.main).toBe('examples/synth');
-    expect(S().vgDirty).toBe(true);
+    expect(S().hlg?.main).toBe('examples/synth');
+    expect(S().hlgDirty).toBe(true);
   });
 });
 
@@ -370,7 +370,7 @@ describe('built-in node types', () => {
   });
 
   it('locks them (node types only)', () => {
-    expect(lockedReason('node', 'output')).toMatch(/built into vibegraph/);
+    expect(lockedReason('node', 'output')).toMatch(/built into halugraph/);
     expect(lockedReason('graph', 'output')).toBeNull();
     expect(lockedReason('node', 'ui/button')).toBeNull();
   });

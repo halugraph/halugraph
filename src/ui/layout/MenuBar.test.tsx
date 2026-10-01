@@ -6,7 +6,7 @@ import { __resetCommandsForTests } from '../commands/registry';
 import { useStore } from '../state/store';
 import { notify, resetUiForTests, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
-import { makeCompile, makeGraph, makeServerState, makeVg } from '../test/fixtures';
+import { makeCompile, makeGraph, makeServerState, makeHlg } from '../test/fixtures';
 import { createAppTheme } from '../theme';
 import { MenuBar } from './MenuBar';
 
@@ -24,7 +24,7 @@ beforeEach(() => {
   __resetCommandsForTests();
   resetUiForTests();
   useStore.setState(initial, true);
-  useStore.setState({ vg: makeVg({ name: 'Space Synth' }), server: makeServerState(), ready: true });
+  useStore.setState({ hlg: makeHlg({ name: 'Space Synth' }), server: makeServerState(), ready: true });
   unregister = registerBuiltinCommands();
 });
 afterEach(() => {
@@ -37,7 +37,7 @@ describe('MenuBar', () => {
     renderBar();
     const bar = document.querySelector('[data-tour="menubar"]') as HTMLElement;
     expect(bar).not.toBeNull();
-    expect(within(bar).getByText('vibegraph')).toBeInTheDocument();
+    expect(within(bar).getByText('halugraph')).toBeInTheDocument();
     expect(within(bar).getByText('Space Synth')).toBeInTheDocument();
     for (const m of ['File', 'Edit', 'View', 'Run', 'Help']) expect(screen.getByRole('button', { name: m })).toBeInTheDocument();
   });
@@ -86,7 +86,7 @@ describe('MenuBar', () => {
     await user.click(screen.getByRole('button', { name: 'File' }));
     expect(await screen.findByRole('menu')).toBeInTheDocument();
     await user.hover(screen.getByRole('button', { name: 'Help' }));
-    await waitFor(() => expect(within(screen.getByRole('menu')).getByText('About vibegraph')).toBeInTheDocument());
+    await waitFor(() => expect(within(screen.getByRole('menu')).getByText('About halugraph')).toBeInTheDocument());
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
   });

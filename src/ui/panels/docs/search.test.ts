@@ -2,7 +2,7 @@ import { buildPages } from './pages';
 import { indexPage, markdownToText, searchDocs, stem, type SearchDoc } from './search';
 
 const pages = buildPages({
-  '/d/index.md': '# Welcome\n\nvibegraph is a patching tool for artists.\n\n## Map\n\nRead [concepts](concepts.md).',
+  '/d/index.md': '# Welcome\n\nhalugraph is a patching tool for artists.\n\n## Map\n\nRead [concepts](concepts.md).',
   '/d/concepts.md':
     '# Concepts\n\nGraphs hold nodes.\n\n## Ports & wires\n\nDrag from an **output** to an input to make a wire.\n\n```\n[a] ──▶ [b]\n```\n\n## Fan-in\n\nSeveral wires can go into one input.',
   '/d/keyboard-and-mouse.md': '# Keyboard and mouse\n\n| keys | what |\n|---|---|\n| `Ctrl+S` | Save |\n| `F5` | Compile |',

@@ -2,7 +2,7 @@
  * App startup side effects (kept out of App so components stay pure and testable):
  * register commands, install the global key listener, track closed agent dialogs (Agent timeline),
  * load the project + connect the WebSocket, warn before leaving with unsaved changes, and expose a
- * debug/e2e handle on `window.__vibegraph`.
+ * debug/e2e handle on `window.__halugraph`.
  */
 import { registerBuiltinCommands } from './commands/builtin';
 import { installGlobalKeybindings } from './commands/keybindings';
@@ -12,7 +12,7 @@ import { useStore } from './state/store';
 import { notify, useUi } from './state/ui';
 import { workbench } from './state/workbench';
 
-export interface VibegraphDebugHandle {
+export interface HalugraphDebugHandle {
   store: typeof useStore;
   ui: typeof useUi;
   workbench: typeof workbench;
@@ -23,7 +23,7 @@ export interface VibegraphDebugHandle {
 declare global {
   interface Window {
     /** Debug / e2e handle (not an API for projects). */
-    __vibegraph?: VibegraphDebugHandle;
+    __halugraph?: HalugraphDebugHandle;
   }
 }
 
@@ -43,7 +43,7 @@ export function bootstrap(opts: BootstrapOptions = {}): () => void {
     e.returnValue = '';
   };
   window.addEventListener('beforeunload', onBeforeUnload);
-  window.__vibegraph = { store: useStore, ui: useUi, workbench, runCommand, notify };
+  window.__halugraph = { store: useStore, ui: useUi, workbench, runCommand, notify };
   // The Agent timeline's "You answered …" history must see every dialog that closes, also while
   // neither the Agent nor the Welcome panel is mounted.
   ensureDialogTracking();
@@ -52,6 +52,6 @@ export function bootstrap(opts: BootstrapOptions = {}): () => void {
     offCommands();
     offKeys();
     window.removeEventListener('beforeunload', onBeforeUnload);
-    delete window.__vibegraph;
+    delete window.__halugraph;
   };
 }

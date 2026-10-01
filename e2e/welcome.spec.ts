@@ -1,22 +1,22 @@
 /**
- * Welcome page (spec §7.5): project name/description editing (saved into .vg), quick actions and the
+ * Welcome page (spec §7.5): project name/description editing (saved into .hlg), quick actions and the
  * examples gallery open the right things.
  */
 import { expect, test } from './fixtures';
 
-test('quick actions open the main graph, docs and the shortcuts overlay', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('quick actions open the main graph, docs and the shortcuts overlay', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   const welcome = page.locator('[data-tour="welcome"]');
-  await expect(welcome.getByRole('heading', { level: 1 })).toHaveText(vg.name);
+  await expect(welcome.getByRole('heading', { level: 1 })).toHaveText(hlg.name);
 
   await welcome.getByRole('button', { name: /^Open main graph/ }).click();
   await expect(page.locator('[data-tour="graph:main"]')).toBeVisible();
 
-  await page.evaluate(() => (window as unknown as { __vibegraph: { workbench: { showPanel(id: string): void } } }).__vibegraph.workbench.showPanel('welcome'));
+  await page.evaluate(() => (window as unknown as { __halugraph: { workbench: { showPanel(id: string): void } } }).__halugraph.workbench.showPanel('welcome'));
   await welcome.getByRole('button', { name: /^Documentation/ }).click();
   await expect(page.locator('[data-tour="docs:index"]')).toBeVisible();
 
-  await page.evaluate(() => (window as unknown as { __vibegraph: { workbench: { showPanel(id: string): void } } }).__vibegraph.workbench.showPanel('welcome'));
+  await page.evaluate(() => (window as unknown as { __halugraph: { workbench: { showPanel(id: string): void } } }).__halugraph.workbench.showPanel('welcome'));
   await welcome.getByRole('button', { name: /^Keyboard shortcuts/ }).click();
   await expect(page.getByRole('dialog')).toContainText(/shortcuts/i);
   await page.keyboard.press('Escape');
@@ -26,8 +26,8 @@ test('quick actions open the main graph, docs and the shortcuts overlay', async 
   await expect(page.getByTestId('tutorial-card')).toBeVisible();
 });
 
-test('keyboard: renaming inline gives the focus back to the edit button', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('keyboard: renaming inline gives the focus back to the edit button', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   const welcome = page.locator('[data-tour="welcome"]');
   const edit = welcome.getByRole('button', { name: 'Edit project name' });
   await edit.focus();
@@ -36,12 +36,12 @@ test('keyboard: renaming inline gives the focus back to the edit button', async 
   await page.keyboard.press('End');
   await page.keyboard.type(' 2');
   await page.keyboard.press('Enter');
-  await expect(welcome.getByRole('heading', { level: 1 })).toHaveText(`${vg.name} 2`);
+  await expect(welcome.getByRole('heading', { level: 1 })).toHaveText(`${hlg.name} 2`);
   await expect(edit).toBeFocused();
 });
 
-test('an example card opens its graph', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('an example card opens its graph', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   const gallery = page.locator('[data-tour="welcome"]').getByRole('region', { name: 'Examples' });
   const card = gallery.locator('[data-graph="examples/hello-button"]');
   await expect(card).toBeVisible();
@@ -50,21 +50,21 @@ test('an example card opens its graph', async ({ page, vg }) => {
   await expect(page.locator('[data-tour="graph:examples/hello-button"]')).toBeVisible();
 });
 
-test('New app graph creates a graph with an App node and opens it', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('New app graph creates a graph with an App node and opens it', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await page.locator('[data-tour="welcome"]').getByRole('button', { name: /^New app graph/ }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('textbox').fill('apps/visuals');
   await dialog.getByRole('button', { name: 'Create' }).click();
   await expect(page.locator('[data-tour="graph:apps/visuals"]')).toBeVisible();
   const types = await page.evaluate(
-    () => (window as unknown as { __vibegraph: { store: { getState(): { graphs: Record<string, { doc: { nodes: { type: string }[] } }> } } } }).__vibegraph.store.getState().graphs['apps/visuals'].doc.nodes.map((n) => n.type),
+    () => (window as unknown as { __halugraph: { store: { getState(): { graphs: Record<string, { doc: { nodes: { type: string }[] } }> } } } }).__halugraph.store.getState().graphs['apps/visuals'].doc.nodes.map((n) => n.type),
   );
   expect(types).toEqual(['output']);
 });
 
-test('renaming the project inline is saved into .vg', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('renaming the project inline is saved into .hlg', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   const welcome = page.locator('[data-tour="welcome"]');
   await welcome.getByRole('button', { name: 'Edit project name' }).click();
   const name = welcome.getByRole('textbox', { name: 'Project name' });
@@ -80,14 +80,14 @@ test('renaming the project inline is saved into .vg', async ({ page, vg }) => {
 
   await page.locator('[data-tour="save-button"]').click();
   await expect(welcome.getByTestId('welcome-unsaved')).toHaveCount(0);
-  await expect.poll(async () => (await vg.api.get('/api/project')).vg).toMatchObject({ name: 'Renamed Synth 🎹', description: 'A synth for the moon' });
+  await expect.poll(async () => (await hlg.api.get('/api/project')).hlg).toMatchObject({ name: 'Renamed Synth 🎹', description: 'A synth for the moon' });
 });
 
-test('recent compiles on the welcome page', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('recent compiles on the welcome page', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   const recent = page.locator('[data-tour="welcome"]').getByRole('region', { name: 'Recent compiles' });
   await expect(recent).toContainText('No compiles yet');
-  const { compile } = await vg.api.post('/api/compile', {});
+  const { compile } = await hlg.api.post('/api/compile', {});
   await expect(recent.locator(`[data-compile="${compile.id}"]`)).toContainText('Queued');
   await recent.locator(`[data-compile="${compile.id}"]`).click();
   await expect(page.locator('[data-tour="compiles"]')).toBeVisible();

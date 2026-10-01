@@ -1,9 +1,9 @@
 /**
- * vg-runtime.ts — the tiny, dependency-free, strongly typed dataflow runtime of vibegraph-generated apps.
+ * hlg-runtime.ts — the tiny, dependency-free, strongly typed dataflow runtime of halugraph-generated apps.
  *
- * Copied verbatim into every compile (agents/compiles/<id>/app/src/vg-runtime.ts). Do not edit the
+ * Copied verbatim into every compile (agents/compiles/<id>/app/src/hlg-runtime.ts). Do not edit the
  * copy inside a compile; if the runtime itself needs a fix, tell the user (it lives in
- * process/templates/vite-app/src/vg-runtime.ts).
+ * process/templates/vite-app/src/hlg-runtime.ts).
  *
  * Model
  *   - A graph holds nodes. A node is created by a {@link NodeFactory} `factory(ctx)` that returns
@@ -27,7 +27,7 @@
  */
 
 /** Runtime version. The API only grows (additive changes), so node modules from older compiles keep working. */
-export const VG_RUNTIME_VERSION = '2.1.0';
+export const HLG_RUNTIME_VERSION = '2.1.0';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -46,7 +46,7 @@ export type PortName<P extends object> = Extract<keyof P, string>;
 export type BangPort<P extends object> = { [K in PortName<P>]: Bang extends P[K] ? K : never }[PortName<P>];
 
 /** The payload of a bang (an event without data). Check with {@link isBang}. */
-export type Bang = Readonly<{ vgBang: true }>;
+export type Bang = Readonly<{ hlgBang: true }>;
 
 /** Where a delivered value came from. Passed as the second argument of every input handler. */
 export interface DeliveryInfo {
@@ -281,7 +281,7 @@ export type ErrorListener = (error: unknown, context: ErrorContext) => void;
 
 /** Options of {@link createApp}. */
 export interface AppOptions {
-  /** App name: namespaces storage keys (default `"vibegraph-app"`). */
+  /** App name: namespaces storage keys (default `"halugraph-app"`). */
   name?: string;
   /** Mount point: element or selector (default `"#app"`, else `body`). */
   root?: string | HTMLElement;
@@ -317,7 +317,7 @@ export interface StateStore {
   snapshot(): Record<string, unknown>;
 }
 
-/** Persistent JSON storage, namespaced per app (`vgapp:<name>:`), in memory when localStorage is unavailable. */
+/** Persistent JSON storage, namespaced per app (`hlgapp:<name>:`), in memory when localStorage is unavailable. */
 export interface AppStorage {
   /** The stored JSON value of `key`, or `undefined` (unreadable values count as missing). */
   get<T = unknown>(key: string): T | undefined;
@@ -339,7 +339,7 @@ export interface AppServices {
   readonly h: typeof h;
   /** Append `el` to `parent` (default: the root); returns a function that removes it again. */
   mount(el: Node, parent?: Node | null): () => void;
-  /** A named `<div class="vg-container">` region, created once. */
+  /** A named `<div class="hlg-container">` region, created once. */
   container(name: string, parent?: Node | null): HTMLElement;
   /** Run `cb(timeMs, dtSeconds, frame)` every animation frame; returns an unsubscribe function. */
   onFrame(cb: FrameCallback): () => void;
@@ -375,16 +375,16 @@ export interface AppServices {
 export type App = AppServices;
 
 /** The payload of a bang (an event without data). Check with `isBang(value)`. */
-export const BANG: Bang = Object.freeze({ vgBang: true as const });
+export const BANG: Bang = Object.freeze({ hlgBang: true as const });
 
 /** True when `value` is the BANG payload. Handlers of bang inputs should accept any value, though. */
 export function isBang(value: unknown): value is Bang {
   return value === BANG;
 }
 
-const GRAPH_MARK: unique symbol = Symbol.for('vibegraph.graph');
-const GRAPH_INPUT: unique symbol = Symbol.for('vibegraph.graphInput');
-const GRAPH_OUTPUT: unique symbol = Symbol.for('vibegraph.graphOutput');
+const GRAPH_MARK: unique symbol = Symbol.for('halugraph.graph');
+const GRAPH_INPUT: unique symbol = Symbol.for('halugraph.graphInput');
+const GRAPH_OUTPUT: unique symbol = Symbol.for('halugraph.graphOutput');
 
 /** Node factories made by graphInput()/graphOutput() carry the port name under these symbols. */
 interface MarkedFactory {
@@ -454,7 +454,7 @@ export type ElementProps = EventHandlerProps & {
 export type Child = Node | string | number | boolean | null | undefined | readonly Child[];
 
 /**
- * Create a DOM element: `h('button', { class: 'vg-button', onclick: fn, disabled: false }, 'Label')`.
+ * Create a DOM element: `h('button', { class: 'hlg-button', onclick: fn, disabled: false }, 'Label')`.
  * Props: `class`/`className`, `style` (string or object, CSS variables allowed; numbers are NOT given
  * a unit — write '4px'), `dataset` (object), `on<event>` functions (added as listeners), booleans
  * (true → attribute, false → absent), and any other attribute; `value`/`checked`/`selected` are also
@@ -546,7 +546,7 @@ function errorMessage(error: unknown): string {
  * persistent storage, the shared AudioContext with user-gesture unlocking, and error reporting.
  */
 export function createApp(options: AppOptions = {}): AppServices {
-  const name = options.name || 'vibegraph-app';
+  const name = options.name || 'halugraph-app';
   const disposers: Array<() => void> = [];
   const errorListeners = new Set<ErrorListener>();
   let disposed = false;
@@ -564,25 +564,25 @@ export function createApp(options: AppOptions = {}): AppServices {
   function showErrorBanner(message: string): void {
     if (options.errorOverlay === false || typeof document === 'undefined' || !document.body) return;
     if (!errorBanner || !errorBanner.isConnected) {
-      const list = h('ul', { class: 'vg-error__list' });
-      const close = h('button', { class: 'vg-error__close', type: 'button', 'aria-label': 'Dismiss errors', onclick: dismissErrorBanner }, '×');
-      errorBanner = h('div', { class: 'vg-error', role: 'alert' }, h('strong', null, 'Something went wrong'), close, list);
+      const list = h('ul', { class: 'hlg-error__list' });
+      const close = h('button', { class: 'hlg-error__close', type: 'button', 'aria-label': 'Dismiss errors', onclick: dismissErrorBanner }, '×');
+      errorBanner = h('div', { class: 'hlg-error', role: 'alert' }, h('strong', null, 'Something went wrong'), close, list);
       bannerItems = new Map();
       bannerMore = 0;
       document.body.appendChild(errorBanner);
     }
-    const list = errorBanner.querySelector('.vg-error__list') as HTMLElement;
+    const list = errorBanner.querySelector('.hlg-error__list') as HTMLElement;
     let item = bannerItems.get(message);
     if (!item) {
       if (bannerItems.size >= MAX_BANNER_ITEMS) {
         bannerMore++;
-        let more = list.querySelector('.vg-error__more');
-        if (!more) more = list.appendChild(h('li', { class: 'vg-error__more' }));
+        let more = list.querySelector('.hlg-error__more');
+        if (!more) more = list.appendChild(h('li', { class: 'hlg-error__more' }));
         more.textContent = `…and ${bannerMore} more (see the browser console)`;
         return;
       }
       item = h('li', { 'data-count': '0' });
-      const more = list.querySelector('.vg-error__more');
+      const more = list.querySelector('.hlg-error__more');
       list.insertBefore(item, more);
       bannerItems.set(message, item);
     }
@@ -604,13 +604,13 @@ export function createApp(options: AppOptions = {}): AppServices {
     if (errorCounts.size > 500) errorCounts.clear();
     const count = (errorCounts.get(message) || 0) + 1;
     errorCounts.set(message, count);
-    if (count <= MAX_LOGGED_REPEATS) console.error(`[vg] ${message}`, error);
-    else if (count === MAX_LOGGED_REPEATS + 1) console.error(`[vg] ${message} — repeating; further repeats are only counted in the page`);
+    if (count <= MAX_LOGGED_REPEATS) console.error(`[hlg] ${message}`, error);
+    else if (count === MAX_LOGGED_REPEATS + 1) console.error(`[hlg] ${message} — repeating; further repeats are only counted in the page`);
     for (const listener of [...errorListeners]) {
       try {
         listener(error, context);
       } catch (e) {
-        console.error('[vg] error listener failed', e);
+        console.error('[hlg] error listener failed', e);
       }
     }
     showErrorBanner(message);
@@ -625,7 +625,7 @@ export function createApp(options: AppOptions = {}): AppServices {
 
   // ---- DOM -----------------------------------------------------------------
   function resolveRoot(): HTMLElement {
-    if (typeof document === 'undefined') throw new Error('vg-runtime: no document (the app must run in a browser)');
+    if (typeof document === 'undefined') throw new Error('hlg-runtime: no document (the app must run in a browser)');
     if (options.root && typeof options.root === 'object') return options.root;
     const found = document.querySelector<HTMLElement>(typeof options.root === 'string' ? options.root : '#app');
     return found || document.body;
@@ -642,7 +642,7 @@ export function createApp(options: AppOptions = {}): AppServices {
   function container(containerName: string, parent?: Node | null): HTMLElement {
     let el = containers.get(containerName);
     if (!el || !el.isConnected) {
-      el = h('div', { class: `vg-container vg-container--${containerName}`, dataset: { vgContainer: containerName } });
+      el = h('div', { class: `hlg-container hlg-container--${containerName}`, dataset: { hlgContainer: containerName } });
       mount(el, parent);
       containers.set(containerName, el);
     }
@@ -742,7 +742,7 @@ export function createApp(options: AppOptions = {}): AppServices {
 
   // ---- persistent storage (namespaced: all builds share the preview origin) --
   const memoryStore = new Map<string, string>();
-  const prefix = `vgapp:${name}:`;
+  const prefix = `hlgapp:${name}:`;
   function local(): Storage | null {
     try {
       const ls = globalThis.localStorage;
@@ -768,7 +768,7 @@ export function createApp(options: AppOptions = {}): AppServices {
         if (ls) ls.setItem(prefix + key, raw);
         else memoryStore.set(key, raw);
       } catch (e) {
-        console.warn(`[vg] could not store "${key}"`, e);
+        console.warn(`[hlg] could not store "${key}"`, e);
       }
     },
     remove(key) {
@@ -820,7 +820,7 @@ export function createApp(options: AppOptions = {}): AppServices {
         // Re-read the state: it changed while we awaited (TypeScript would keep the narrowed value).
         if (audioCtx && stateOf(audioCtx) === 'running') audioHasRun = true;
       } catch (e) {
-        console.warn('[vg] AudioContext.resume() failed', e);
+        console.warn('[hlg] AudioContext.resume() failed', e);
       }
     }
   }
@@ -883,11 +883,11 @@ export function createApp(options: AppOptions = {}): AppServices {
         resolveOverlay = resolve;
       });
       if (typeof document !== 'undefined' && document.body) {
-        const button = h('button', { class: 'vg-start-overlay__button', type: 'button', onclick: () => notifyUserGesture() }, opts.button || 'Click to start');
+        const button = h('button', { class: 'hlg-start-overlay__button', type: 'button', onclick: () => notifyUserGesture() }, opts.button || 'Click to start');
         overlay = h(
           'div',
-          { class: 'vg-start-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': opts.title || name },
-          h('div', { class: 'vg-start-overlay__card' }, h('h1', { class: 'vg-start-overlay__title' }, opts.title || document.title || name), opts.text ? h('p', { class: 'vg-start-overlay__text' }, opts.text) : null, button),
+          { class: 'hlg-start-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': opts.title || name },
+          h('div', { class: 'hlg-start-overlay__card' }, h('h1', { class: 'hlg-start-overlay__title' }, opts.title || document.title || name), opts.text ? h('p', { class: 'hlg-start-overlay__text' }, opts.text) : null, button),
         );
         document.body.appendChild(overlay);
         try {
@@ -936,7 +936,7 @@ export function createApp(options: AppOptions = {}): AppServices {
       try {
         (disposers.pop() as () => void)();
       } catch (e) {
-        console.error('[vg] app disposer failed', e);
+        console.error('[hlg] app disposer failed', e);
       }
     }
     if (overlay) overlay.remove();
@@ -1036,12 +1036,12 @@ export function createGraph(options: GraphOptions = {}): Graph {
   function warnOnce(tag: string, message: string): void {
     if (warned.has(tag)) return;
     warned.add(tag);
-    console.warn(`[vg] ${message}`);
+    console.warn(`[hlg] ${message}`);
   }
 
   function requireNode(id: string): NodeRecord {
     const node = nodes.get(id);
-    if (!node) throw new Error(`vg-runtime (${name}): unknown node "${id}"`);
+    if (!node) throw new Error(`hlg-runtime (${name}): unknown node "${id}"`);
     return node;
   }
 
@@ -1090,7 +1090,7 @@ export function createGraph(options: GraphOptions = {}): Graph {
     if (hops >= maxDeferred) {
       if (!loopWarned) {
         loopWarned = true;
-        console.warn(`[vg] feedback loop in graph "${name}": more than ${maxDeferred} re-entrant deliveries in one task; yielding to keep the page responsive`);
+        console.warn(`[hlg] feedback loop in graph "${name}": more than ${maxDeferred} re-entrant deliveries in one task; yielding to keep the page responsive`);
       }
       setTimeout(flush, 0);
     } else queueMicrotask(flush);
@@ -1193,9 +1193,9 @@ export function createGraph(options: GraphOptions = {}): Graph {
     name,
 
     add<In extends object = Ports, Out extends object = Ports>(id: string, factory: NodeFactory<In, Out>, meta: NodeMeta = {}): Graph {
-      if (typeof id !== 'string' || id === '') throw new Error(`vg-runtime (${name}): node id must be a non-empty string`);
-      if (nodes.has(id)) throw new Error(`vg-runtime (${name}): duplicate node id "${id}"`);
-      if (typeof factory !== 'function') throw new Error(`vg-runtime (${name}): factory for "${id}" is not a function`);
+      if (typeof id !== 'string' || id === '') throw new Error(`hlg-runtime (${name}): node id must be a non-empty string`);
+      if (nodes.has(id)) throw new Error(`hlg-runtime (${name}): duplicate node id "${id}"`);
+      if (typeof factory !== 'function') throw new Error(`hlg-runtime (${name}): factory for "${id}" is not a function`);
       const node: NodeRecord = { id, meta, instance: null, lastValues: new Map(), disposers: [], started: false };
       nodes.set(id, node);
       order.push(id);

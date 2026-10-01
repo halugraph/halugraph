@@ -143,8 +143,8 @@ function BuildingBanner({ rec, overlay }: { rec: CompileRecord; overlay: boolean
         borderRadius: 1,
         fontSize: 12,
         maxWidth: '100%',
-        bgcolor: t.palette.vg.widget,
-        border: `1px solid ${t.palette.vg.widgetBorder}`,
+        bgcolor: t.palette.hlg.widget,
+        border: `1px solid ${t.palette.hlg.widgetBorder}`,
         boxShadow: overlay ? (t.palette.mode === 'dark' ? '0 4px 16px rgba(0,0,0,0.5)' : '0 4px 16px rgba(0,0,0,0.12)') : 'none',
       })}
     >
@@ -258,7 +258,7 @@ export function PreviewPanel() {
       }}
     >
       {/* toolbar: build · device · reload · open */}
-      <Box sx={(t) => ({ display: 'flex', alignItems: 'center', gap: 0.5, px: 0.75, pt: 0.75, pb: 0.5, flexShrink: 0, borderBottom: hasBuild ? 'none' : `1px solid ${t.palette.vg.border}` })}>
+      <Box sx={(t) => ({ display: 'flex', alignItems: 'center', gap: 0.5, px: 0.75, pt: 0.75, pb: 0.5, flexShrink: 0, borderBottom: hasBuild ? 'none' : `1px solid ${t.palette.hlg.border}` })}>
         <Select
           size="small"
           value={hasBuild ? shownBuild : 'latest'}
@@ -307,7 +307,7 @@ export function PreviewPanel() {
 
       {/* URL bar */}
       {hasBuild && target && (
-        <Box sx={(t) => ({ px: 0.75, pb: 0.75, flexShrink: 0, borderBottom: `1px solid ${t.palette.vg.border}` })}>
+        <Box sx={(t) => ({ px: 0.75, pb: 0.75, flexShrink: 0, borderBottom: `1px solid ${t.palette.hlg.border}` })}>
           <Box
             sx={(t) => ({
               display: 'flex',
@@ -317,8 +317,8 @@ export function PreviewPanel() {
               pr: 0.25,
               height: 26,
               borderRadius: 13,
-              bgcolor: t.palette.vg.input,
-              border: `1px solid ${t.palette.vg.inputBorder}`,
+              bgcolor: t.palette.hlg.input,
+              border: `1px solid ${t.palette.hlg.inputBorder}`,
               '&:focus-within': { borderColor: t.palette.primary.main },
             })}
           >
@@ -343,7 +343,7 @@ export function PreviewPanel() {
           flex: 1,
           minHeight: 0,
           overflow: 'hidden',
-          bgcolor: size ? (t.palette.mode === 'dark' ? '#141414' : '#ececec') : t.palette.vg.editor,
+          bgcolor: size ? (t.palette.mode === 'dark' ? '#141414' : '#ececec') : t.palette.hlg.editor,
           backgroundImage: size ? `radial-gradient(${alpha(t.palette.text.primary, 0.09)} 1px, transparent 1px)` : 'none',
           backgroundSize: '14px 14px',
         })}
@@ -370,8 +370,8 @@ export function PreviewPanel() {
                   borderRadius: 1,
                   fontSize: 12,
                   whiteSpace: 'nowrap',
-                  bgcolor: t.palette.vg.widget,
-                  border: `1px solid ${t.palette.vg.widgetBorder}`,
+                  bgcolor: t.palette.hlg.widget,
+                  border: `1px solid ${t.palette.hlg.widgetBorder}`,
                   boxShadow: '0 2px 10px rgba(0,0,0,0.25)',
                 })}
               >
@@ -410,8 +410,8 @@ export function PreviewPanel() {
                         bgcolor: '#fff',
                         boxShadow:
                           t.palette.mode === 'dark'
-                            ? `0 0 0 1px ${t.palette.vg.widgetBorder}, 0 12px 36px rgba(0,0,0,0.55)`
-                            : `0 0 0 1px ${t.palette.vg.widgetBorder}, 0 12px 36px rgba(0,0,0,0.16)`,
+                            ? `0 0 0 1px ${t.palette.hlg.widgetBorder}, 0 12px 36px rgba(0,0,0,0.55)`
+                            : `0 0 0 1px ${t.palette.hlg.widgetBorder}, 0 12px 36px rgba(0,0,0,0.16)`,
                       }
                     : { flex: 1, minHeight: 0, overflow: 'hidden', bgcolor: '#fff' }
                 }

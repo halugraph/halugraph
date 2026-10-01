@@ -16,7 +16,7 @@ approach: |
   the microphone' })` in `start()`), then resume the AudioContext.
   Do NOT connect the input to the speakers yourself (feedback howl); only an explicit wire to
   audio/dac does that — and then warn about headphones in the page.
-  On denial or no device: show a `vg-message` in the page via `ctx.app.container('messages')`
+  On denial or no device: show a `hlg-message` in the page via `ctx.app.container('messages')`
   explaining how to allow the microphone, and report the error.
   Stop the stream tracks in `dispose()`.
 deliverables: |

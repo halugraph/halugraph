@@ -48,27 +48,27 @@ describe('quoteArg', () => {
 
 describe('paths and scripts', () => {
   it('checkoutName', () => {
-    expect(checkoutName('')).toBe('vibegraph-win');
-    expect(checkoutName('server')).toBe('vibegraph-win-server');
+    expect(checkoutName('')).toBe('halugraph-win');
+    expect(checkoutName('server')).toBe('halugraph-win-server');
   });
 
   it('gitBashPath', () => {
-    expect(gitBashPath('C:\\Users\\me\\vibegraph-win')).toBe('/c/Users/me/vibegraph-win');
+    expect(gitBashPath('C:\\Users\\me\\halugraph-win')).toBe('/c/Users/me/halugraph-win');
     expect(gitBashPath('D:/a b/c')).toBe('/d/a b/c');
     expect(() => gitBashPath('\\\\server\\share')).toThrow(/drive path/);
   });
 
   it('cmd: a CRLF batch file that cds to its own folder and keeps the exit code', () => {
-    const s = commandScript('cmd', 'C:\\Users\\me\\vg win', 'npm test & echo "x"');
+    const s = commandScript('cmd', 'C:\\Users\\me\\hlg win', 'npm test & echo "x"');
     expect(s.file).toBe('.win-test-run.cmd');
     expect(s.body).toBe('@echo off\r\ncd /d "%~dp0"\r\nnpm test & echo "x"\r\nexit /b %ERRORLEVEL%\r\n');
-    expect(s.argv).toEqual([CMD_EXE, ['/d', '/c', 'C:\\Users\\me\\vg win\\.win-test-run.cmd']]);
+    expect(s.argv).toEqual([CMD_EXE, ['/d', '/c', 'C:\\Users\\me\\hlg win\\.win-test-run.cmd']]);
   });
 
   it('bash: a login Git Bash running a script in the checkout', () => {
-    const s = commandScript('bash', 'C:\\Users\\me\\vg win', "echo 'hi'");
+    const s = commandScript('bash', 'C:\\Users\\me\\hlg win', "echo 'hi'");
     expect(s.file).toBe('.win-test-run.sh');
     expect(s.body).toBe(`cd "$(dirname "$0")" || exit 1\necho 'hi'\n`);
-    expect(s.argv).toEqual([GIT_BASH, ['-l', '/c/Users/me/vg win/.win-test-run.sh']]);
+    expect(s.argv).toEqual([GIT_BASH, ['-l', '/c/Users/me/hlg win/.win-test-run.sh']]);
   });
 });

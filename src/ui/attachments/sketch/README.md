@@ -3,7 +3,7 @@
 The built-in sketch pad of spec §12 ("Sketch…"): artists draw a layout, a mood or an arrow saying
 "this moves" and attach it to a node. It saves a **PNG** named `<name>.sketch.png` — Claude Code's Read
 tool shows PNGs as pictures — with the editable strokes and the background as JSON in an `iTXt` chunk
-(keyword `vibegraph-sketch`), so **Edit sketch** reopens them.
+(keyword `halugraph-sketch`), so **Edit sketch** reopens them.
 
 ```
 openSketch {graph, nodeId, name?}  ──▶ SketchPadHost ──lazy──▶ SketchPad (dialog)
@@ -87,7 +87,7 @@ openSketch {graph, nodeId, name?}  ──▶ SketchPadHost ──lazy──▶ S
 ## Sketch JSON (version 1)
 
 ```json
-{ "format": "vibegraph-sketch", "version": 1, "width": 1280, "height": 800, "paper": "white",
+{ "format": "halugraph-sketch", "version": 1, "width": 1280, "height": 800, "paper": "white",
   "background": { "src": "data:image/jpeg;base64,…", "x": 0, "y": 0, "width": 1280, "height": 720, "opacity": 0.5 },
   "strokes": [
     { "id": "s1", "kind": "pen", "color": "#1d1d1f", "width": 4, "points": [[10, 20, 0.5], [12, 24, 0.61]] },

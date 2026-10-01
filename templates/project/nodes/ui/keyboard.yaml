@@ -6,8 +6,8 @@ function: |
   A playable piano keyboard for synths: clicking/tapping keys or pressing computer keys produces MIDI
   note numbers with velocity and a gate (key held).
 approach: |
-  A `<div class="vg-keyboard">` with white keys (`vg-keyboard__key`) and absolutely positioned black
-  keys (`vg-keyboard__key--black`), two octaves by default (C3–B4, notes 48–71; `octave` shifts the
+  A `<div class="hlg-keyboard">` with white keys (`hlg-keyboard__key`) and absolutely positioned black
+  keys (`hlg-keyboard__key--black`), two octaves by default (C3–B4, notes 48–71; `octave` shifts the
   range: note = 12 * (octave + 1) + semitone, default octave 3).
   - Pointer events with capture; sliding across keys glides from note to note. Mark the active key
     with `data-active="true"`.
@@ -26,7 +26,7 @@ deliverables: |
 preconditions: |
   - `element` must be wired into the page for mouse/touch play (warning when unwired; the computer
     keyboard still works).
-  - Oscillators need Hz, not note numbers: convert with `mtof` (vg-runtime.ts) in the receiving node
+  - Oscillators need Hz, not note numbers: convert with `mtof` (hlg-runtime.ts) in the receiving node
     or through a math/math node — note the choice in plan.md.
   - `gate` is what envelopes need; `note` alone never stops a sound.
 inputs:

@@ -24,7 +24,7 @@ import {
 const WIN = process.platform === 'win32';
 
 const tmpDirs: string[] = [];
-async function tmp(prefix = 'vg-fsutil-'): Promise<string> {
+async function tmp(prefix = 'hlg-fsutil-'): Promise<string> {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
   tmpDirs.push(dir);
   return dir;
@@ -71,7 +71,7 @@ describe('sha1', () => {
 
 describe('atomicWrite', () => {
   it('creates parent folders and writes the content', async () => {
-    const dir = await tmp('vg fs ü-');
+    const dir = await tmp('hlg fs ü-');
     const file = path.join(dir, 'a b', 'ü', 'x.yml');
     await atomicWrite(file, 'hello ü\n');
     expect(await fsp.readFile(file, 'utf8')).toBe('hello ü\n');
@@ -234,7 +234,7 @@ describe('exists / ensureDir / rmrf / readTextIfExists', () => {
 
 describe('copyDir', () => {
   async function makeTree(): Promise<string> {
-    const src = await tmp('vg src ü-');
+    const src = await tmp('hlg src ü-');
     await fsp.mkdir(path.join(src, 'a b', 'c'), { recursive: true });
     await fsp.mkdir(path.join(src, 'empty'), { recursive: true });
     await fsp.writeFile(path.join(src, 'top.txt'), 'top');
@@ -293,7 +293,7 @@ describe('copyDir', () => {
   // measured on real Windows (spec §10). copyDir is our own readdir + copyFile walk: it must work there.
   it.each(['Ünïcode dst', '日本語 プロジェクト', 'emoji 😀 dst'])('copies into a destination named %j, from a non-ASCII source (Windows: fs.cpSync would not)', async (name) => {
     const src = await makeTree();
-    const dst = path.join(await tmp('vg dst ü-'), name, 'nested ü');
+    const dst = path.join(await tmp('hlg dst ü-'), name, 'nested ü');
     expect(await copyDir(src, dst)).toEqual(['a b/c/deep ü.txt', 'run.sh', 'top.txt']);
     expect(await fsp.readFile(path.join(dst, 'a b', 'c', 'deep ü.txt'), 'utf8')).toBe('deep');
     expect(await exists(path.join(dst, 'empty'))).toBe(true);
@@ -493,7 +493,7 @@ describe('transient failures on Windows (antivirus, indexers, readers holding a 
   });
 
   it('atomicWrite (win32 policy): a transiently locked target and a folder still being deleted (mkdir EPERM) are retried; the temp file is gone', async () => {
-    const dir = await tmp('vg fs ü-');
+    const dir = await tmp('hlg fs ü-');
     const file = path.join(dir, 'sub dir', 'graph ✨.yml');
     let renames = 0;
     let mkdirs = 0;

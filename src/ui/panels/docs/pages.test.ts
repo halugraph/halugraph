@@ -23,7 +23,7 @@ describe('slugify', () => {
   it('follows GitHub-style anchors', () => {
     expect(slugify('Getting started')).toBe('getting-started');
     expect(slugify('Ports & wires')).toBe('ports--wires');
-    expect(slugify('  What is `vibegraph`?  ')).toBe('what-is-vibegraph');
+    expect(slugify('  What is `halugraph`?  ')).toBe('what-is-halugraph');
     expect(slugify('Fan-in / fan-out')).toBe('fan-in--fan-out');
     expect(slugify('Über Größe')).toBe('über-größe');
     expect(slugify('F5 — compile')).toBe('f5--compile');

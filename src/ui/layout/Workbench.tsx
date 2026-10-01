@@ -91,7 +91,7 @@ export const Workbench = memo(function Workbench() {
   );
 
   return (
-    <Box data-testid="workbench" sx={{ height: '100%', width: '100%', bgcolor: 'vg.editor' }}>
+    <Box data-testid="workbench" sx={{ height: '100%', width: '100%', bgcolor: 'hlg.editor' }}>
       <DockviewReact
         theme={theme}
         components={dockComponents}

@@ -107,7 +107,7 @@ export const WINDOWS_RESERVED_NAMES: readonly string[] = ['con', 'prn', 'aux', '
 /**
  * Why a graph / node type name (already valid by names.ts) cannot be stored on Windows, or null: a
  * segment that is a reserved device name — alone or before an extension (`con`, `Aux.v2`, `synth/nul`) —
- * or that ends in a dot (a folder `a.` is `a` there). vibegraph refuses such names when they are
+ * or that ends in a dot (a folder `a.` is `a` there). halugraph refuses such names when they are
  * created, on every platform, so a project stays portable (like names differing only in case).
  */
 export function nonPortableNameProblem(name: string): string | null {

@@ -9,7 +9,7 @@ Follow this for every `compile` event. The event gives you:
 | `paths` | `root`, `input`, `app`, `build`, `latest`, `plan`, `log` — project-relative paths for this compile |
 | `diagnostics` | validator results on the snapshot (errors/warnings the UI already shows) |
 | `previous` | id of the successful compile this one builds on, if any — the one of the same graph that finished last, else the one of any graph that finished last — for incremental reuse |
-| `seededFrom` | set when `app/` is **pre-seeded**: vibegraph already copied that compile's `app/` (always `previous`) into `paths.app` — update it in place (Steps 6–7). Absent → `app/` does not exist yet |
+| `seededFrom` | set when `app/` is **pre-seeded**: halugraph already copied that compile's `app/` (always `previous`) into `paths.app` — update it in place (Steps 6–7). Absent → `app/` does not exist yet |
 | `previewUrl` | where the build will be served: `/preview/<id>/` (and `/preview/latest/` once done) — a path on the preview origin (`previewBaseUrl`, e.g. `http://127.0.0.1:4748/preview/`) |
 
 Below, `<id>` is `compileId`, `<graph>` is `graph`, `<prev>` is `previous`.
@@ -23,17 +23,17 @@ PowerShell tool — provides `mkdir`, `cp`, `diff`, `tee`, `tail`, `grep` and `l
 ## 1. Folder conventions
 
 ```
-agents/compiles/<id>/input/        snapshot of .vg, graphs/, nodes/ and the attached files in assets/
-                                   (made by vibegraph) — READ ONLY
-agents/compiles/<id>/compile.json  compile record (vibegraph) — do not edit
+agents/compiles/<id>/input/        snapshot of .hlg, graphs/, nodes/ and the attached files in assets/
+                                   (made by halugraph) — READ ONLY
+agents/compiles/<id>/compile.json  compile record (halugraph) — do not edit
 agents/compiles/<id>/plan.md       yours: interpretation, node → module map, assumptions, questions
 agents/compiles/<id>/app/          yours: the Vite + TypeScript project (from process/templates/vite-app,
-                                   or pre-seeded by vibegraph with the previous compile's app — seededFrom)
+                                   or pre-seeded by halugraph with the previous compile's app — seededFrom)
     index.html  vite.config.ts  tsconfig.json  package.json
     src/main.ts                    bootstraps the entry graph, mounts the page
-    src/vg-runtime.ts              the typed dataflow runtime (copied verbatim from the template)
+    src/hlg-runtime.ts             the typed dataflow runtime (copied verbatim from the template)
     src/vite-env.d.ts              Vite's client types (import.meta.hot, asset imports)
-    src/style.css                  default styles (vg-* classes), extended per app
+    src/style.css                  default styles (hlg-* classes), extended per app
     src/graphs/<graph>.ts          wiring for each graph (entry + subgraphs; subgraphs are factories)
     src/nodes/<graph>/<nodeId>.ts  ONE MODULE PER GRAPH NODE — the "node source code"
     src/lib/…                      optional helpers shared by several node modules (.ts)
@@ -41,7 +41,7 @@ agents/compiles/<id>/app/          yours: the Vite + TypeScript project (from pr
     public/assets/<nodeId>/<file>  the nodes' embedded attachments (Step 7), shipped as they are
 agents/compiles/<id>/build.log     build output (tee'd by the build command)
 agents/compiles/build/<id>/        vite build output (index.html + assets/) — built with --base ./
-agents/compiles/build/latest/      copied by vibegraph on `compile done` — never touch
+agents/compiles/build/latest/      copied by halugraph on `compile done` — never touch
 agents/compiles/node_modules/      the shared toolchain (vite + typescript + extra libraries), installed once
 ```
 
@@ -62,10 +62,10 @@ Report progress after each step with `compile progress` (the fractions are a gui
 ### Step 1 — Start
 
 ```bash
-tools/cmd/vibegraph-client status agent "Compiling <graph>…" --state busy
-tools/cmd/vibegraph-client compile start <id>
-tools/cmd/vibegraph-client events
-tools/cmd/vibegraph-client errors clear
+tools/cmd/halugraph-client status agent "Compiling <graph>…" --state busy
+tools/cmd/halugraph-client compile start <id>
+tools/cmd/halugraph-client events
+tools/cmd/halugraph-client errors clear
 ```
 
 `events` shows what is queued behind this compile without consuming it. If it lists a `cancel` whose
@@ -75,8 +75,8 @@ cancelled this compile while it was waiting for you: stop here (§5).
 ### Step 2 — Read the snapshot
 
 ```bash
-tools/cmd/vibegraph-client graph <graph> --resolved --compile <id>
-tools/cmd/vibegraph-client compile progress <id> "Reading the graph" --progress 0.05
+tools/cmd/halugraph-client graph <graph> --resolved --compile <id>
+tools/cmd/halugraph-client compile progress <id> "Reading the graph" --progress 0.05
 ```
 
 The resolved graph has every node with its `definition` (the node type from `nodes/`, or the inline
@@ -117,18 +117,18 @@ validator `diagnostics` and — under `subgraphs` — every transitive subgraph,
 
 Also read:
 
-- `agents/compiles/<id>/input/.vg` — project name and description (the app's overall intent);
+- `agents/compiles/<id>/input/.hlg` — project name and description (the app's overall intent);
 - `comment` nodes — they carry the artist's intent;
 - `agents/memory.md` — the user's preferences apply to every compile.
 
 ### Step 3 — Review
 
 Sanity-check the graph with `process/review.md`. Report every finding with
-`tools/cmd/vibegraph-client error … --compile <id>` and the location flags. Fatal problems (the app
+`tools/cmd/halugraph-client error … --compile <id>` and the location flags. Fatal problems (the app
 cannot be built sensibly): `ask` the user if one answer unblocks you, otherwise fail (Step 12).
 
 ```bash
-tools/cmd/vibegraph-client compile progress <id> "Reviewing the graph" --progress 0.15
+tools/cmd/halugraph-client compile progress <id> "Reviewing the graph" --progress 0.15
 ```
 
 ### Step 4 — Plan
@@ -139,7 +139,7 @@ goes, assumptions, questions, reuse decisions. It is the artist-readable
 record of what you built and why — keep it honest and short.
 
 ```bash
-tools/cmd/vibegraph-client compile progress <id> "Planning" --progress 0.25
+tools/cmd/halugraph-client compile progress <id> "Planning" --progress 0.25
 ```
 
 ### Step 5 — Toolchain (once per project)
@@ -190,7 +190,7 @@ that the user has since contradicted forces a rewrite. When `previous` compiled 
 only its subgraph modules can match. A previous compile with `.js` modules (made before apps were
 TypeScript) has nothing reusable: regenerate every module.
 
-**With `seededFrom`** (it is always `<prev>`): vibegraph already copied `agents/compiles/<prev>/app/`
+**With `seededFrom`** (it is always `<prev>`): halugraph already copied `agents/compiles/<prev>/app/`
 into `agents/compiles/<id>/app/` before the event reached you — sources, config, lockfiles,
 `app/node_modules/` and the Vite / TypeScript caches, not `dist/` or logs. The reusable modules are
 **already in place: keep them** (no `cp`). Rewrite the changed ones where they are (Step 7) and delete
@@ -212,7 +212,7 @@ the event's `diagnostics` hold a `seed-copy-failed` warning and `app/` does not 
    ```bash
    mkdir -p agents/compiles/<id>/app/src
    cp process/templates/vite-app/index.html process/templates/vite-app/package.json process/templates/vite-app/tsconfig.json process/templates/vite-app/vite.config.ts agents/compiles/<id>/app/
-   cp process/templates/vite-app/src/main.ts process/templates/vite-app/src/style.css process/templates/vite-app/src/vg-runtime.ts process/templates/vite-app/src/vite-env.d.ts agents/compiles/<id>/app/src/
+   cp process/templates/vite-app/src/main.ts process/templates/vite-app/src/style.css process/templates/vite-app/src/hlg-runtime.ts process/templates/vite-app/src/vite-env.d.ts agents/compiles/<id>/app/src/
    ```
 
 2. Copy the reusable modules from Step 6 (create folders first), and helpers/assets they need:
@@ -233,7 +233,7 @@ over it** — that would throw away its title, styles and dependencies.
    empty:
 
    ```bash
-   tools/cmd/vibegraph-client graph <graph> --resolved --compile <id> | node -e 'const fs=require("fs"),app=process.argv[1],g=JSON.parse(fs.readFileSync(0,"utf8")),keep=new Set();let n=0;for(const x of [g,...Object.values(g.subgraphs||{})]){keep.add("src/graphs/"+x.name+".ts");for(const v of x.nodes)if(!["comment","graph-input","graph-output","subgraph"].includes(v.type)){keep.add("src/nodes/"+x.name+"/"+v.id+".ts");for(const a of v.attachments||[])if(a.role==="embed")keep.add("public/assets/"+v.id+"/"+a.file.split("/").pop())}}const sweep=d=>{if(!fs.existsSync(app+"/"+d))return;for(const e of fs.readdirSync(app+"/"+d,{withFileTypes:true})){const f=d+"/"+e.name;if(e.isDirectory())sweep(f);else if(!keep.has(f)){fs.rmSync(app+"/"+f);n++;console.log("deleted "+app+"/"+f)}}if(d.split("/").length>2&&fs.readdirSync(app+"/"+d).length===0)fs.rmdirSync(app+"/"+d)};sweep("src/nodes");sweep("src/graphs");sweep("public/assets");console.log(n+" stale file(s) deleted")' agents/compiles/<id>/app
+   tools/cmd/halugraph-client graph <graph> --resolved --compile <id> | node -e 'const fs=require("fs"),app=process.argv[1],g=JSON.parse(fs.readFileSync(0,"utf8")),keep=new Set();let n=0;for(const x of [g,...Object.values(g.subgraphs||{})]){keep.add("src/graphs/"+x.name+".ts");for(const v of x.nodes)if(!["comment","graph-input","graph-output","subgraph"].includes(v.type)){keep.add("src/nodes/"+x.name+"/"+v.id+".ts");for(const a of v.attachments||[])if(a.role==="embed")keep.add("public/assets/"+v.id+"/"+a.file.split("/").pop())}}const sweep=d=>{if(!fs.existsSync(app+"/"+d))return;for(const e of fs.readdirSync(app+"/"+d,{withFileTypes:true})){const f=d+"/"+e.name;if(e.isDirectory())sweep(f);else if(!keep.has(f)){fs.rmSync(app+"/"+f);n++;console.log("deleted "+app+"/"+f)}}if(d.split("/").length>2&&fs.readdirSync(app+"/"+d).length===0)fs.rmdirSync(app+"/"+d)};sweep("src/nodes");sweep("src/graphs");sweep("public/assets");console.log(n+" stale file(s) deleted")' agents/compiles/<id>/app
    ```
 
    It keeps `src/nodes/<graph>/<nodeId>.ts` for every node except `comment`, `graph-input`,
@@ -243,25 +243,25 @@ over it** — that would throw away its title, styles and dependencies.
    old `.js` modules are deleted too. `public/assets/` belongs to embedded attachments only — put
    other files elsewhere. `src/lib/` and `src/assets/` are
    not touched: remove helpers that nothing imports any more yourself. If the command fails
-   (`vibegraph-client` exits non-zero, or node prints a JSON error), nothing was deleted — fix the
+   (`halugraph-client` exits non-zero, or node prints a JSON error), nothing was deleted — fix the
    cause and run it again.
 
 2. Refresh the template files only when the template changed. Compare the runtime versions:
 
    ```bash
-   grep -h "VG_RUNTIME_VERSION =" process/templates/vite-app/src/vg-runtime.ts agents/compiles/<id>/app/src/vg-runtime.ts
+   grep -h "HLG_RUNTIME_VERSION =" process/templates/vite-app/src/hlg-runtime.ts agents/compiles/<id>/app/src/hlg-runtime.ts
    ```
 
    Two identical lines → the app is up to date: keep every file. Two different lines (or just one:
-   the seeded app has no `src/vg-runtime.ts`) → copy the four template files again (`main.ts` is then
+   the seeded app has no `src/hlg-runtime.ts`) → copy the four template files again (`main.ts` is then
    the template's: item 4 below adapts it):
 
    ```bash
    cp process/templates/vite-app/tsconfig.json agents/compiles/<id>/app/
-   cp process/templates/vite-app/src/main.ts process/templates/vite-app/src/vg-runtime.ts process/templates/vite-app/src/vite-env.d.ts agents/compiles/<id>/app/src/
+   cp process/templates/vite-app/src/main.ts process/templates/vite-app/src/hlg-runtime.ts process/templates/vite-app/src/vite-env.d.ts agents/compiles/<id>/app/src/
    ```
 
-   A seeded app from before apps were TypeScript (it has no `src/vg-runtime.ts`) has nothing reusable: copy the whole template over it with the two `cp` lines of "Not seeded" item 1
+   A seeded app from before apps were TypeScript (it has no `src/hlg-runtime.ts`) has nothing reusable: copy the whole template over it with the two `cp` lines of "Not seeded" item 1
    (item 1 above already deleted its `.js` modules).
 
 **Then, seeded or not:**
@@ -291,7 +291,7 @@ over it** — that would throw away its title, styles and dependencies.
 Progress: `compile progress <id> "Generating node modules (4/9)" --progress 0.5` — update every few
 modules on large graphs.
 
-Peek at the queue now and then (`tools/cmd/vibegraph-client events`): a queued `cancel` for this
+Peek at the queue now and then (`tools/cmd/halugraph-client events`): a queued `cancel` for this
 compile means stop immediately (§5).
 
 ### Step 8 — Type-check
@@ -309,7 +309,7 @@ project-relative file names in the errors:
 
 ```bash
 node agents/compiles/node_modules/typescript/bin/tsc --noEmit -p agents/compiles/<id>/app
-tools/cmd/vibegraph-client compile progress <id> "Type-checking" --progress 0.7
+tools/cmd/halugraph-client compile progress <id> "Type-checking" --progress 0.7
 ```
 
 No output and exit code `0` means the app type-checks. Otherwise every error is one line
@@ -329,7 +329,7 @@ root, `vite.config.ts` is loaded from it, and `--outDir` stays relative to it:
 
 ```bash
 node agents/compiles/node_modules/vite/bin/vite.js build agents/compiles/<id>/app --outDir ../../build/<id> --emptyOutDir --base ./ 2>&1 | tee agents/compiles/<id>/build.log
-tools/cmd/vibegraph-client compile progress <id> "Building" --progress 0.8
+tools/cmd/halugraph-client compile progress <id> "Building" --progress 0.8
 ```
 
 **The pipe hides Vite's exit status** (it is always 0), and after a failed rebuild the
@@ -381,7 +381,7 @@ The build rarely fails once the type check passes; when it does:
 
 The logs contain terminal colour codes (`[31m`…) — ignore them. Up to ~5 attempts. If it still
 fails, report the last error with
-`tools/cmd/vibegraph-client error "<message>" --file agents/compiles/<id>/app/src/… --line <n> --compile <id>`
+`tools/cmd/halugraph-client error "<message>" --file agents/compiles/<id>/app/src/… --line <n> --compile <id>`
 and fail (Step 12).
 
 ### Step 11 — Verify
@@ -405,18 +405,18 @@ ls agents/compiles/build/<id>/assets/<nodeId>/
 
 ### Step 12 — Done
 
-Success — vibegraph copies the build to `build/latest/`, shows the toast "Build <id> ready" and
+Success — halugraph copies the build to `build/latest/`, shows the toast "Build <id> ready" and
 reloads the Preview:
 
 ```bash
-tools/cmd/vibegraph-client compile done <id> --summary "Built examples/synth: 9 nodes (7 reused), 2 assumptions — see plan.md"
+tools/cmd/halugraph-client compile done <id> --summary "Built examples/synth: 9 nodes (7 reused), 2 assumptions — see plan.md"
 ```
 
-Failure — vibegraph marks the compile failed and shows your summary as an error notification, so
+Failure — halugraph marks the compile failed and shows your summary as an error notification, so
 write the summary for the artist: what failed and what they can do about it.
 
 ```bash
-tools/cmd/vibegraph-client compile done <id> --failed --summary "Build failed: three.js could not be installed (offline?) — see the Problems panel"
+tools/cmd/halugraph-client compile done <id> --failed --summary "Build failed: three.js could not be installed (offline?) — see the Problems panel"
 ```
 
 Do not repeat either notification. If you made assumptions the user should review, say so in one
@@ -427,8 +427,8 @@ has no `index.html` yet — go back to Step 9, or finish with `--failed`.
 
 1. Update `agents/memory.md`: decisions that should hold next time, the user's preferences you learned,
    lessons (a type or build error cause, a browser quirk).
-2. `tools/cmd/vibegraph-client status agent "Ready" --state idle`
-3. `tools/cmd/vibegraph-client wait` (Bash timeout 600000 ms; Codex: `wait --timeout 280`, AGENTS.md §12).
+2. `tools/cmd/halugraph-client status agent "Ready" --state idle`
+3. `tools/cmd/halugraph-client wait` (Bash timeout 600000 ms; Codex: `wait --timeout 280`, AGENTS.md §12).
 
 ---
 
@@ -479,7 +479,7 @@ compile of `graphs/examples/hello-button.yml` to imitate.
 
 ```ts
 /**
- * vibegraph node  osc
+ * halugraph node  osc
  * type            audio/oscillator
  * graph           examples/synth
  * action          Sawtooth oscillator, slightly detuned (+5 cents) for a fat analog feel
@@ -488,7 +488,7 @@ compile of `graphs/examples/hello-button.yml` to imitate.
  * Attachments: …  (only when it has any: name, role — e.g. "chime (embed, audio/wav)")
  * Assumptions: …  (only when you made any)
  */
-import { toNumber, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+import { toNumber, type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';
 
 /** Input ports: wires are not checked at run time, so values arrive as `unknown` — coerce them. */
 type Inputs = { frequency: unknown; type: unknown; detune: unknown };
@@ -570,19 +570,19 @@ Which nodes get a module:
 
 One graph factory per graph (identifier names: §4.3). Import paths are relative to the importing
 file, keep the `.ts` extension, and depend on the graph's folder depth: from
-`src/graphs/examples/synth.ts` the runtime is `../../vg-runtime.ts`, the nodes are
+`src/graphs/examples/synth.ts` the runtime is `../../hlg-runtime.ts`, the nodes are
 `../../nodes/examples/synth/<id>.ts` and the subgraph `examples/lib/voice` is `./lib/voice.ts`; a
-node module `src/nodes/examples/synth/osc.ts` imports the runtime as `../../../vg-runtime.ts` (one
+node module `src/nodes/examples/synth/osc.ts` imports the runtime as `../../../hlg-runtime.ts` (one
 `../` per folder of `nodes/<graph>/`).
 
 ```ts
 /**
- * vibegraph graph  examples/synth
+ * halugraph graph  examples/synth
  * source           graphs/examples/synth.yml
  * description      Monophonic synth: play the on-screen keyboard, sweep the filter with a slider
  * Nodes without a module: about (comment)
  */
-import { createGraph, type Graph, type GraphDeps } from '../../vg-runtime.ts';
+import { createGraph, type Graph, type GraphDeps } from '../../hlg-runtime.ts';
 import node_kb from '../../nodes/examples/synth/kb.ts';
 import node_osc from '../../nodes/examples/synth/osc.ts';
 // …
@@ -615,7 +615,7 @@ export default function graph_examples_synth({ app }: GraphDeps): Graph {
   — each instance has its own state.
 - **The output node builds the page**: it creates the root element, places `content` in wire order
   (by `info.slot`), applies `title`/`style`, mounts in `start()` (see the reference `app.ts`); a `style` object sets the theme variables (`{ accent }` →
-  `--vg-accent`) on `<html>`.
+  `--hlg-accent`) on `<html>`.
 
 ### 4.3 Identifiers
 
@@ -635,7 +635,7 @@ The app is checked with `app/tsconfig.json` (strict, `noEmit`, `verbatimModuleSy
 `allowImportingTsExtensions`, DOM types, `src/` only). Write code that passes it on the first try:
 
 - **Import with the `.ts` extension, types with `type`**:
-  `import { h, toNumber, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';`
+  `import { h, toNumber, type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';`
   Runtime types to know: `NodeContext<Outputs>`, `NodeInstance<Inputs>`, `NodeFactory`, `Bang`,
   `DeliveryInfo`, `Graph`, `GraphDeps`, `AppServices` (all in the vite-app README).
 - **Port types.** Declare `type Inputs = { … }` with every input port typed `unknown` (the runtime
@@ -691,14 +691,14 @@ Firefox — show a message) and `ctx.listen(recognition, 'result', (e) => …)` 
 ### 4.5 `src/main.ts`
 
 Point the `entry` import at `./graphs/<graph>.ts` and set `name` to the graph name (it namespaces
-storage keys). Leave the rest (error handlers, `graph.start()`, the `window.__vg` debug handle,
+storage keys). Leave the rest (error handlers, `graph.start()`, the `window.__hlg` debug handle,
 hot-reload handling) as is.
 
 ---
 
 ## 5. Cancellation
 
-If a `cancel` for this compile shows up in `tools/cmd/vibegraph-client events` (or arrives at `wait`):
+If a `cancel` for this compile shows up in `tools/cmd/halugraph-client events` (or arrives at `wait`):
 stop immediately, do **not** call `compile done` (the compile is already marked cancelled), leave the
 folders as they are, `status agent "Ready" --state idle`, and `wait`. The `cancel` event you peeked
 at still arrives at that `wait`; you have already handled it, so just `wait` again. A `cancel` for a
@@ -715,7 +715,7 @@ TypeScript type to give the port in `Outputs`:
 |---|---|---|---|
 | number | finite `number` | `number` | coerce loosely with `toNumber(v, fallback)`; ignore NaN |
 | boolean / gate | `true` / `false` | `boolean` | gates: true = note on / held |
-| bang | `BANG` from vg-runtime.ts, sent with `ctx.bang(port)` | `Bang` | an event; receivers accept any value as a trigger |
+| bang | `BANG` from hlg-runtime.ts, sent with `ctx.bang(port)` | `Bang` | an event; receivers accept any value as a trigger |
 | text | a string | `string` | |
 | element | a DOM element | `HTMLElement` (or the concrete type, e.g. `HTMLCanvasElement`) | the sender creates it once; the receiver (output/layout/panel) places it |
 | audio | a Web Audio node on `ctx.app.audioContext()` | `AudioNode` | receivers `connect()` it; numeric audio params also accept an AudioNode (modulation) |
@@ -741,7 +741,7 @@ report it (review) and implement the most sensible conversion the action allows.
   `start()` (audio/dac does it). Never assume sound plays on load.
 - **Permissions.** Microphone, camera and MIDI need permission and a secure context (the preview on
   localhost is fine; its iframe allows `microphone; camera; midi; autoplay; fullscreen`). Request after
-  a gesture, handle denial with a visible explanation (`vg-message`), never a blank page.
+  a gesture, handle denial with a visible explanation (`hlg-message`), never a blank page.
 - **Feature support.** Web Speech recognition (Chromium/Safari), Web MIDI (Chromium/Firefox), WebGL2 —
   feature-detect and show a friendly message when missing.
 - **Responsive.** Works from 360 px wide phones to large screens; no horizontal scrolling; touch works
@@ -753,9 +753,9 @@ report it (review) and implement the most sensible conversion the action allows.
   (`--base ./` does this for bundled files); import assets from `src/` (`import url from
   './assets/x.png'`) or use `new URL('./assets/x.png', import.meta.url)`; embedded attachments come
   from `ctx.attachment(name)` (already relative); never write `"/assets/…"`.
-- **Own origin, shared by every build.** Previews run on their own origin — the vibegraph host on
+- **Own origin, shared by every build.** Previews run on their own origin — the halugraph host on
   another port (e.g. `http://127.0.0.1:4748/` next to the editor's `:4747`) — so an app cannot reach
-  the vibegraph API or the editor's storage. All builds of this project share that preview origin and
+  the halugraph API or the editor's storage. All builds of this project share that preview origin and
   its `localStorage`: use `ctx.app.storage` (namespaced) instead of raw `localStorage`, never call
   `localStorage.clear()`; do not reach into `window.parent`.
 - **Performance.** One animation loop (`ctx.onFrame`), no work when nothing changes, cap

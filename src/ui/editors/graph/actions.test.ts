@@ -207,7 +207,7 @@ describe('delete / copy / paste / duplicate', () => {
     expect(useStore.getState().selection.nodes).toEqual(ids);
     const ids2 = pasteInto('main', data, null);
     expect(docNow().nodes.find((n) => n.id === ids2[0])!.position).toEqual({ x: 40, y: 40 });
-    expect(pasteInto('main', { vibegraphClipboard: 1, nodes: [] }, null)).toEqual([]);
+    expect(pasteInto('main', { halugraphClipboard: 1, nodes: [] }, null)).toEqual([]);
     expect(pasteInto('missing', data, null)).toEqual([]);
   });
 

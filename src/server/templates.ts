@@ -1,7 +1,7 @@
 /**
  * Materialize a project template folder into a target folder (spec §2):
- *  - a path segment starting with "_" becomes a leading dot (`_vg` → `.vg`, `_claude/` → `.claude/`);
- *  - text files (`.md .yml .yaml .json`, `_vg`, `_gitignore`) get `{{KEY}}` placeholder substitution;
+ *  - a path segment starting with "_" becomes a leading dot (`_hlg` → `.hlg`, `_claude/` → `.claude/`);
+ *  - text files (`.md .yml .yaml .json`, `_hlg`, `_gitignore`) get `{{KEY}}` placeholder substitution;
  *  - `tools/cmd/*` is copied verbatim and made executable (755); other files keep their mode bits (POSIX —
  *    Windows has no permission bits, chmod is skipped there; init commits the launchers as 100755 anyway);
  *  - existing target files are never overwritten (reported as skipped) — also when a target file blocks
@@ -21,7 +21,7 @@ export interface MaterializeResult {
 }
 
 const TEXT_EXTENSIONS = ['.md', '.yml', '.yaml', '.json'];
-const TEXT_BASENAMES = ['_vg', '_gitignore'];
+const TEXT_BASENAMES = ['_hlg', '_gitignore'];
 const IGNORED_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'node_modules', '__pycache__', '.git']);
 /** Template folder whose files are made executable (the launchers, spec §6.1). */
 export const EXECUTABLE_DIR = 'tools/cmd/';

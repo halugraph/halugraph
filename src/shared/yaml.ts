@@ -51,7 +51,7 @@
  */
 import { Scalar, type Node as YNode, type YAMLMap } from 'yaml';
 import { parseRole, settleReadNames, splitAccepts } from './attachmentRules';
-import { coerceGraphDoc, coerceNodeTypeDef, coerceVgFile } from './coerce';
+import { coerceGraphDoc, coerceNodeTypeDef, coerceHlgFile } from './coerce';
 import {
   ATTACHMENT_HINT_KEYS,
   ATTACHMENT_KEYS,
@@ -63,9 +63,9 @@ import {
   OPTIONAL_NODE_TEXT,
   PORT_KEYS,
   PORT_SPEC_KEYS,
-  VG_KEYS,
+  HLG_KEYS,
 } from './fields';
-import type { Attachment, AttachmentHint, AttachmentRole, Diagnostic, GraphDoc, GraphNode, NodeTypeDef, Port, PortSpec, VgFile } from './types';
+import type { Attachment, AttachmentHint, AttachmentRole, Diagnostic, GraphDoc, GraphNode, NodeTypeDef, Port, PortSpec, HlgFile } from './types';
 import { defineKey } from './util';
 import { YamlReader, isEmptyScalar, isMap, isNullScalar, isScalar, isSeq, type Fields, type ReadTarget } from './yamlRead';
 import { extraEntries, int, map, render, seq, str } from './yamlWrite';
@@ -75,8 +75,8 @@ export interface ParseResult<T> {
   diagnostics: Diagnostic[];
 }
 
-/** Marker comment written at the top of `.vg`. */
-export const VG_COMMENT = 'vibegraph project marker';
+/** Marker comment written at the top of `.hlg`. */
+export const HLG_COMMENT = 'halugraph project marker';
 
 function asText(text: unknown): string {
   return typeof text === 'string' ? text : '';
@@ -382,24 +382,24 @@ export function parseNodeTypeYaml(text: string, name?: string, file?: string): P
   return { value: def, diagnostics: r.diagnostics };
 }
 
-/** Parse `.vg`. Missing fields get defaults (vibegraph: "0.0.0", name: "", description: "", main: "main"). */
-export function parseVgYaml(text: string): ParseResult<VgFile> {
-  const target: ReadTarget = { file: '.vg' };
+/** Parse `.hlg`. Missing fields get defaults (halugraph: "0.0.0", name: "", description: "", main: "main"). */
+export function parseHlgYaml(text: string): ParseResult<HlgFile> {
+  const target: ReadTarget = { file: '.hlg' };
   const r = new YamlReader(asText(text), target);
-  const vg: VgFile = { vibegraph: '0.0.0', name: '', description: '', main: 'main' };
+  const hlg: HlgFile = { halugraph: '0.0.0', name: '', description: '', main: 'main' };
   const root = r.rootMap();
   if (root) {
-    const f = r.fields(root, VG_KEYS);
-    vg.vibegraph = r.text(f.get('vibegraph'), 'vibegraph') ?? vg.vibegraph;
-    vg.name = r.text(f.get('name'), 'name') ?? '';
-    vg.description = r.text(f.get('description'), 'description') ?? '';
-    vg.main = r.text(f.get('main'), 'main') ?? 'main';
+    const f = r.fields(root, HLG_KEYS);
+    hlg.halugraph = r.text(f.get('halugraph'), 'halugraph') ?? hlg.halugraph;
+    hlg.name = r.text(f.get('name'), 'name') ?? '';
+    hlg.description = r.text(f.get('description'), 'description') ?? '';
+    hlg.main = r.text(f.get('main'), 'main') ?? 'main';
     const created = r.text(f.get('created'), 'created');
-    if (created !== undefined) vg.created = created;
+    if (created !== undefined) hlg.created = created;
     const extra = collectExtra(r, f);
-    if (extra) vg.extra = extra;
+    if (extra) hlg.extra = extra;
   }
-  return { value: vg, diagnostics: r.diagnostics };
+  return { value: hlg, diagnostics: r.diagnostics };
 }
 
 // ---------------------------------------------------------------------------
@@ -512,24 +512,24 @@ export function serializeNodeTypeYaml(def: NodeTypeDef): string {
   );
 }
 
-/** Serialize `.vg` with a leading comment line "# vibegraph project marker" (coerced first; never throws). */
-export function serializeVgYaml(vg: VgFile): string {
-  const v = coerceVgFile(vg);
+/** Serialize `.hlg` with a leading comment line "# halugraph project marker" (coerced first; never throws). */
+export function serializeHlgYaml(hlg: HlgFile): string {
+  const v = coerceHlgFile(hlg);
   return render(
     map(
       entries(
         [
-          ['vibegraph', str(v.vibegraph)],
+          ['halugraph', str(v.halugraph)],
           ['name', str(v.name)],
           ['description', str(v.description)],
           ['main', str(v.main)],
           ['created', optionalText(v.created)],
         ],
         v.extra,
-        VG_KEYS,
+        HLG_KEYS,
       ),
     ),
-    VG_COMMENT,
+    HLG_COMMENT,
   );
 }
 

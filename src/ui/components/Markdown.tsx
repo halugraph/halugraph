@@ -40,15 +40,15 @@ const markdownSx: SxProps<Theme> = (theme) => ({
     p: 1.25,
     borderRadius: 1,
     overflowX: 'auto',
-    bgcolor: theme.palette.vg.editor,
-    border: `1px solid ${theme.palette.vg.border}`,
+    bgcolor: theme.palette.hlg.editor,
+    border: `1px solid ${theme.palette.hlg.border}`,
   },
   '& pre code': { p: 0, bgcolor: 'transparent', fontSize: 12.5 },
-  '& blockquote': { m: 0, pl: 1.5, borderLeft: `3px solid ${theme.palette.vg.border}`, color: 'text.secondary' },
+  '& blockquote': { m: 0, pl: 1.5, borderLeft: `3px solid ${theme.palette.hlg.border}`, color: 'text.secondary' },
   '& table': { borderCollapse: 'collapse', display: 'block', overflowX: 'auto', maxWidth: '100%' },
-  '& th, & td': { border: `1px solid ${theme.palette.vg.border}`, px: 1, py: 0.5, textAlign: 'left' },
+  '& th, & td': { border: `1px solid ${theme.palette.hlg.border}`, px: 1, py: 0.5, textAlign: 'left' },
   '& th': { bgcolor: alpha(theme.palette.text.primary, 0.05), fontWeight: 600 },
-  '& hr': { border: 0, borderTop: `1px solid ${theme.palette.vg.border}`, my: 2 },
+  '& hr': { border: 0, borderTop: `1px solid ${theme.palette.hlg.border}`, my: 2 },
   '& img': { maxWidth: '100%' },
   '& input[type=checkbox]': { mr: 0.75, verticalAlign: 'middle' },
 });
@@ -61,7 +61,7 @@ export interface MarkdownProps {
 /** Render markdown text. */
 export function Markdown({ children, sx }: MarkdownProps) {
   return (
-    <Box className="vg-markdown" sx={[markdownSx, ...(Array.isArray(sx) ? sx : sx ? [sx] : [])]}>
+    <Box className="hlg-markdown" sx={[markdownSx, ...(Array.isArray(sx) ? sx : sx ? [sx] : [])]}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
         {children}
       </ReactMarkdown>

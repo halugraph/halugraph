@@ -8,7 +8,7 @@ import { __resetPendingAddNodesForTests } from '../../state/events';
 import { useStore, type GraphState } from '../../state/store';
 import { resetUiForTests } from '../../state/ui';
 import { resetWorkbenchForTests } from '../../state/workbench';
-import { makeServerState, makeVg } from '../../test/fixtures';
+import { makeServerState, makeHlg } from '../../test/fixtures';
 import { setInternalClipboard } from './clipboard';
 import { resetGraphPrefsForTests } from './prefs';
 
@@ -59,8 +59,8 @@ export function seedStore(graphs: Record<string, GraphDoc>, nodeTypes: Record<st
   resetGraphPrefsForTests();
   useStore.setState({
     ready: true,
-    vg: makeVg(),
-    vgBase: makeVg(),
+    hlg: makeHlg(),
+    hlgBase: makeHlg(),
     server: makeServerState(),
     graphs: Object.fromEntries(Object.entries(graphs).map(([n, d]) => [n, graphState(n, d)])),
     nodeTypes: Object.fromEntries(

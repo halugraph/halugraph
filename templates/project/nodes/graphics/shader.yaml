@@ -7,7 +7,7 @@ function: |
   effects, image distortion. The action describes the look; the compiler writes the GLSL.
 approach: |
   WebGL2 (fall back to WebGL1 with the same shader rewritten in GLSL ES 1.0) on a `<canvas
-  class="vg-canvas">`, one full-screen triangle, a fragment shader written from the action.
+  class="hlg-canvas">`, one full-screen triangle, a fragment shader written from the action.
   Uniforms (always declared, set every frame):
   - `u_time` (float, seconds): from `time` when wired, otherwise the node's own clock.
   - `u_resolution` (vec2, pixels): from `resolution` (`[w, h]` or `{width, height}`) or the canvas
@@ -26,7 +26,7 @@ approach: |
   Keep the shader efficient (≤ ~100 loop iterations per pixel on laptops) and precision `highp`.
 deliverables: |
   - `element`: the canvas, emitted once at creation, sized by the action (default: responsive 16:9;
-    `vg-canvas--full` when the action says full screen/background).
+    `hlg-canvas--full` when the action says full screen/background).
   - `texture`: the same canvas as a CanvasImageSource for other nodes (create the context with
     `preserveDrawingBuffer: true` when `texture` is wired).
   - Smooth 60 fps animation with correct aspect ratio and HiDPI sharpness.

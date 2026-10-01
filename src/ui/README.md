@@ -1,8 +1,8 @@
-# vibegraph web UI (`src/ui`)
+# halugraph web UI (`src/ui`)
 
-The browser app of vibegraph: a VS Code-like workbench (dark by default, light theme toggle) in
+The browser app of halugraph: a VS Code-like workbench (dark by default, light theme toggle) in
 which artists patch graphs, answer the agent's questions and watch compiles. Built by Vite from this
-folder into `dist/ui`; the vibegraph server serves it at `/`.
+folder into `dist/ui`; the halugraph server serves it at `/`.
 
 Stack: React 19 · MUI 9 · dockview-react 8 (docking) · @xyflow/react 12 (graph canvas) · zustand 5
 (state) · react-markdown + remark-gfm (dialogs, docs) · CodeMirror 6 via @uiw/react-codemirror
@@ -23,9 +23,9 @@ addons, lazy-loaded on the first terminal).
 | path | what |
 |---|---|
 | `main.tsx` | entry: CSS imports (dockview, xyflow), `bootstrap()`, render `<App/>` |
-| `bootstrap.ts` | startup side effects: built-in commands, global keybindings, store `init()`, unsaved-changes guard, `window.__vibegraph` debug handle |
+| `bootstrap.ts` | startup side effects: built-in commands, global keybindings, store `init()`, unsaved-changes guard, `window.__halugraph` debug handle |
 | `App.tsx` | shell: theme + global styles, MenuBar, loading/error banner, Workbench, StatusBar, overlays (dialogs, toasts, palette, shortcuts, tutorial, `AttachmentsHost`: viewer, capture dialogs, upload card, sketch pad, file drop guard) |
-| `theme.ts` | MUI theme (VS Code Dark/Light Modern tokens in `theme.palette.vg`; status colours text-grade in both themes, `theme.test.ts`), `monoFont`, dockview theme + CSS variables |
+| `theme.ts` | MUI theme (VS Code Dark/Light Modern tokens in `theme.palette.hlg`; status colours text-grade in both themes, `theme.test.ts`), `monoFont`, dockview theme + CSS variables |
 | `api/client.ts` · `api/ws.ts` | typed REST client for every endpoint of `src/shared/api.ts` (`api`, `createApiClient`, `ApiRequestError`; *(M5)* the terminal routes send the page's terminal token and refresh it once on a 403 — `terminalToken` / `refreshTerminalToken` options) · `/ws` client with typed dispatch and exponential-backoff reconnect |
 | **`state/`** | |
 | `state/store.ts` | **the** zustand store (spec §7.2): docs, dirty tracking, undo/redo (incl. multi-graph steps), save/compile, server state, validation — see [Store](#the-store) |
@@ -39,14 +39,14 @@ addons, lazy-loaded on the first terminal).
 | `state/dnd.ts` | drag-and-drop MIME types: `NODE_TYPE_MIME`, `GRAPH_MIME`, `explorerMime(kind)` |
 | `state/names.ts` · `state/newName.ts` | case-insensitive name collisions (`caseCollision`, `nameTakenProblem`, `collisionMessage`), *(M4)* `portableNameProblem` (Windows device names / trailing dot, from shared `nonPortableNameProblem`) · `newNameProblem(kind, name)` against the store |
 | `state/useBeforeSave.ts` | `useBeforeSave(flush, active)` — apply an editor's buffered text before Save / Compile |
-| `state/terminalShell.ts` | *(M4)* which shell copyable commands are written for: `useTerminalShell()` (OS family of the server from `ProjectInfo.platform`, the chosen shell, the choices, `setShell`), `currentTerminalShell()`, the remembered Windows shell (`useTerminalShellPref`, localStorage `vibegraph.terminalShell.v1`, default PowerShell) |
+| `state/terminalShell.ts` | *(M4)* which shell copyable commands are written for: `useTerminalShell()` (OS family of the server from `ProjectInfo.platform`, the chosen shell, the choices, `setShell`), `currentTerminalShell()`, the remembered Windows shell (`useTerminalShellPref`, localStorage `halugraph.terminalShell.v1`, default PowerShell) |
 | `state/guards.ts` | runtime shape checks for server responses the store cannot survive malformed (`isAllResponse`) |
 | **`layout/`** | `Workbench.tsx` (dockview; memoized; Preview rendered `always`; *(M5)* installs the terminal tab manager), `panels.tsx` (component registry), `panelIds.ts` (*(M5)* `terminalPanelId`, `parseTerminalPanelId`, `isTerminalPanelId`), `panelIcons.ts`, `placement.ts` (default layout / zones; *(M5)* `terminalPanelOptions`, `terminalPosition`, `onDefaultLayoutBuilt`), `persistence.ts` (localStorage; saved layouts may hold terminal tabs), `tabs.tsx` (editor / panel tab renderers), `MenuBar.tsx`, `StatusBar.tsx` (*(M5)* **Start agent** while no agent is connected) |
 | **`commands/`** | `registry.ts` (commands + keybinding parse/match/format), `builtin.ts` (all global commands, `compileGraph`, `newAppGraph`, `conflictedDocs`), `menus.ts`, `keybindings.ts` (the one global listener), `CommandPalette.tsx`, `QuickOpen.tsx`, `fuzzy.ts` |
 | `dialogs/` | `DialogHost.tsx` (server + local dialogs, one at a time), `MarkdownDialog.tsx` |
 | `notifications/` | `Toasts.tsx`, `NotificationBell.tsx`, `LevelIcon.tsx`, `toastPlacement.ts` (which corner: `toastCorner`), `toastAvoidDom.ts` (`toastAvoidProps`, `collectToastAvoidRects`) |
 | **`components/`** | `Markdown`, `Picker` (quick-pick list + `HighlightedText`), `ErrorBoundary`, `Logo`, `time.ts` (`timeAgo`), `NodeTypeIcon.tsx` (icons + colours of node types: `NodeTypeIcon`, `nodeTypeIcon`, `nodeTypeColor`, `categoryColor`, `readableTint`, `safeCssColor`, `CATEGORY_COLORS`), `cssColor.ts` (`resolveCssColor`, `CSS_NAMED_COLORS`, `hashedHueColor`), `CopyButton.tsx` (`CopyButton`, `copyText`, `shellQuote` = POSIX quoting), `AgentConnectCard.tsx` (how to start Claude Code yourself; `variant='compact'`; *(M4)* a PowerShell / Command Prompt / Git Bash chooser on a Windows server; *(M5)* `embedded` inside the launcher as its *Manual instructions*, with a Codex line), *(M4)* `shellCommands.real.test.ts` (runs the commands of `src/shared/shellCommands.ts` — `osFamilyOf`, `cdCommand` / `startAgentCommand` / `quotePosix` / `quoteCmd` / `quotePowerShell` / `toGitBashPath` per shell, `joinNativePath`; moved to shared so the server's startup line can use them — through the real shells of the OS it runs on) |
-| **`editors/graph/`** | the `graph:<name>` editor: `GraphEditor`, `GraphCanvas` (xyflow controlled from the store), `Toolbar`, `SourceView`, `QuickAdd`, `ContextMenu`, `GhostWires`, `nodes/` (`VgNode`, `CommentNode`, `IoNode`, `PortEditor`, `Attachments` — badge, thumbnail, audio rows, sticky image — `hooks`), `edges/VgEdge`, pure modules (`convert`, `handles`, `actions`, `layout`, `bulkRewire`, `clipboard`, `useCanvasClipboard`, `keymap`, `quickAddModel`, `problems`, `selectionRemap`, `colors`, `graphStyles`, *(M3)* `attachmentsView`, `attachmentActions`, `audioPlayback`) — see [`editors/graph/README.md`](editors/graph/README.md) |
+| **`editors/graph/`** | the `graph:<name>` editor: `GraphEditor`, `GraphCanvas` (xyflow controlled from the store), `Toolbar`, `SourceView`, `QuickAdd`, `ContextMenu`, `GhostWires`, `nodes/` (`HlgNode`, `CommentNode`, `IoNode`, `PortEditor`, `Attachments` — badge, thumbnail, audio rows, sticky image — `hooks`), `edges/HlgEdge`, pure modules (`convert`, `handles`, `actions`, `layout`, `bulkRewire`, `clipboard`, `useCanvasClipboard`, `keymap`, `quickAddModel`, `problems`, `selectionRemap`, `colors`, `graphStyles`, *(M3)* `attachmentsView`, `attachmentActions`, `audioPlayback`) — see [`editors/graph/README.md`](editors/graph/README.md) |
 | **`editors/nodetype/`** | the `node:<name>` editor: `NodeTypeEditor` (form + YAML tab), `fields.tsx` (colour / icon / category), `MarkdownField`, `NodePreview`, `PortsEditor`, `Usages`, `YamlTab` (shows the file's own text when it is broken), `history.ts` (per-type undo), `codemirror.ts` (`cmTheme`, `highlightStyle`, `toCmDiagnostics`), `model.ts`, `nodeIcons.tsx`, `useFocusOnActivate.ts` (shared with the Docs panel) |
 | **`panels/`** | one file per panel (`Explorer`, `Library`, `Inspector`, `Problems`, `AgentPanel`, `PreviewPanel`, `CompilesPanel`, `HistoryPanel`, `WelcomePanel`, `DocsPanel`) plus a folder of parts per panel: |
 | `panels/explorer/` | `tree.ts` (pure: `buildTree`, `flattenTree`, `treeNav`, `typeAhead`, `checkName`, `planMove`, `planFolderRename`), `actions.ts` (create / rename / duplicate / delete with Undo, usages, set main, `lockedReason`), `ExplorerSection`, `ExplorerRow`, `InlineNameInput`, `ContextMenu` (also used by the Library), `prefs.ts`, `clipboard.ts`, `testing.ts` (test seeding) |
@@ -60,7 +60,7 @@ addons, lazy-loaded on the first terminal).
 | `panels/docs/` | `content.ts` (bundled `docs/user/*.md`), `pages.ts` (order, titles, anchors, link routing), `search.ts`, `nodeReferenceModel.ts` / `NodeReference.tsx` (generated Node reference), `DocMarkdown.tsx`; `content.test.ts` guards the pages; *(M4)* `windows.test.ts` pins the Windows parts of `docs/user` to the code (start lines from `agentStartLine`, the connect card's commands from `shellCommands`, the name / held-file / reserved-port messages); *(M5)* `terminal.test.ts` pins `terminal-and-agents.md` (launcher labels, states, install commands, trust answers, terminal keys and wording, the session cap, the server's unavailability reasons, the default shells) and the Codex / launcher lines of the other pages |
 | `panels/history/` | `format.ts` (day groups, commit subject/body) |
 | **`attachments/`** | *(M3, spec §12)* the node attachments UI: `AttachmentsHost` (mounted once), `Viewer` + `ImageStage` + `TextPreview`, `capture/` (Record audio, Take photo), `actions.ts` (commands, Clean up unused attachments), `fileDropGuard.ts`, `AttachmentThumb`, `waveform`, `uploads` + `UploadProgress`, `exclusiveMedia` (one sound at a time), `duration`, `pickFiles`, `model` — see [`attachments/README.md`](attachments/README.md) |
-| `attachments/sketch/` | the built-in sketch pad: `SketchPadHost` (lazy), `SketchPad` (one dialog, modal key scope), `SketchStage`, `tools`, pure `model` / `editorState` / `history` / `input` / `render`, `png.ts` (PNG + iTXt `vibegraph-sketch`), `file.ts`, `session.ts` — see [`attachments/sketch/README.md`](attachments/sketch/README.md) and [`PROCESS.md`](attachments/sketch/PROCESS.md) |
+| `attachments/sketch/` | the built-in sketch pad: `SketchPadHost` (lazy), `SketchPad` (one dialog, modal key scope), `SketchStage`, `tools`, pure `model` / `editorState` / `history` / `input` / `render`, `png.ts` (PNG + iTXt `halugraph-sketch`), `file.ts`, `session.ts` — see [`attachments/sketch/README.md`](attachments/sketch/README.md) and [`PROCESS.md`](attachments/sketch/PROCESS.md) |
 | **`terminal/`** | *(M5, spec §11)* the integrated terminal: the tab manager (`terminals.ts`: `ServerState.terminals` → `terminal:<id>` tabs, new / launch / show / toggle / close / restart, screen reader mode), `TerminalView` (xterm + addons, modal key scope, replay gate, find, links, right-click menu, status strip), `TerminalPanel`, `connection.ts` (the `/ws/terminal/<id>` socket: binary I/O, control frames, reconnect, ≤ 256 KiB input frames, debounced resize), `keys.ts`, `links.ts`, `theme.ts`, `token.ts`, the lazy `loadXterm` / `xtermBundle` — see [`terminal/README.md`](terminal/README.md) and [`PROCESS.md`](terminal/PROCESS.md) |
 | **`launcher/`** | *(M5, spec §11)* the agent launcher: `<AgentLauncher/>` (Claude Code / Codex / Manual, install help, launch progress, trust notes), `state.ts` (`useLauncher`, `startAgent`, `quickStartAgent`, `refreshAgents`), pure `model.ts` (`launchPhase`, `installCommand`, `quickStartBlocker`, the remembered choice) — see [`launcher/README.md`](launcher/README.md) |
 | `tutorial/` | the interactive tour (spec §7.8) — see [`tutorial/README.md`](tutorial/README.md) |
@@ -125,7 +125,7 @@ Default layout (spec §7.1): Explorer|Library left, editor area (Welcome) in the
 Problems|Agent|Compiles|History below it, Inspector over Preview on the right. *(M5)* Terminal tabs
 (`terminal:<id>`) join the bottom group (next to the last terminal tab, wherever it was dragged); they
 are rendered `always` (xterm keeps its screen while hidden) and come back after **Reset layout**. The layout is saved to
-`localStorage["vibegraph.layout.v1"]` (debounced) and restored on load; an invalid/unknown layout falls
+`localStorage["halugraph.layout.v1"]` (debounced) and restored on load; an invalid/unknown layout falls
 back to the default. **View → Reset layout** rebuilds it (open editors are kept). The Preview panel is
 rendered `always` (dockview), so the running app never reloads when its tab is hidden in a group; the
 Workbench is memoized, so App re-renders cause no dockview layout.
@@ -135,12 +135,12 @@ docs tab is sent back to the page asked for through the `openDocs` event). Tabs 
 (orange when the file changed on disk) that turns into a close button on hover; middle-click closes.
 Panel tabs close via middle-click / right-click menu and reopen from **View**.
 
-Browser storage keys: `vibegraph.layout.v1`, `vibegraph.theme`, `vibegraph.tutorial.v1`,
-`vibegraph.explorer.v1`, `vibegraph.library.v1`, `vibegraph.library.recent.v1`,
-`vibegraph.inspector.sections`, `vibegraph.graph.minimap`, `vibegraph.graph.snap`, `vibegraph.graph.thumbnails`,
-`vibegraph.preview.device`, `vibegraph.agent.draft`, `vibegraph.problems.filters.v1`, *(M4)*
-`vibegraph.terminalShell.v1`, *(M5)* `vibegraph.launcher.v1` (the agent choice per project root) and
-`vibegraph.terminal.screenReader.v1`.
+Browser storage keys: `halugraph.layout.v1`, `halugraph.theme`, `halugraph.tutorial.v1`,
+`halugraph.explorer.v1`, `halugraph.library.v1`, `halugraph.library.recent.v1`,
+`halugraph.inspector.sections`, `halugraph.graph.minimap`, `halugraph.graph.snap`, `halugraph.graph.thumbnails`,
+`halugraph.preview.device`, `halugraph.agent.draft`, `halugraph.problems.filters.v1`, *(M4)*
+`halugraph.terminalShell.v1`, *(M5)* `halugraph.launcher.v1` (the agent choice per project root) and
+`halugraph.terminal.screenReader.v1`.
 
 ## Commands & shortcuts
 
@@ -189,7 +189,7 @@ reserve a few combinations (Chrome: Ctrl+N/T/W; Firefox: Ctrl+Shift+P) — use t
   (`useUi.toastAvoid`, hard) or controls marked with `{...toastAvoidProps}` (soft — the Compiles row
   actions; re-measured every 400 ms while toasts are up) sit under it (`notifications/toastPlacement.ts`).
   Errors are announced to screen readers as alerts, everything else politely (`role="status"`). A
-  failing command shows its error *and* the server's hint (e.g. "Start it again with: vibegraph <folder>").
+  failing command shows its error *and* the server's hint (e.g. "Start it again with: halugraph <folder>").
 * Quick open / command palette close first and then run the picked action, so an editor that
   focuses itself keeps the focus; other commands leave focus where it was (like VS Code).
 
@@ -200,8 +200,8 @@ npm run dev                          # server + Vite dev server (proxy to the se
 npx vitest run --project ui          # UI tests (jsdom); or: npx vitest run src/ui/<area>
 node scripts/win-test.mjs --key <k> -- npx vitest run --project ui   # the same on real Windows (M4, from WSL)
 npx tsc --noEmit -p tsconfig.json    # typecheck
-npx vite build --outDir /tmp/vg-ui   # production build check
-node scripts/screenshots.mjs /tmp/vg-shots            # visual QA: real server, every panel, dark + light
+npx vite build --outDir /tmp/hlg-ui  # production build check
+node scripts/screenshots.mjs /tmp/hlg-shots           # visual QA: real server, every panel, dark + light
 ```
 
 See [`AGENTS.md`](AGENTS.md) for the rules and contracts when changing this folder and

@@ -33,7 +33,7 @@ def main():
         try:
             os.execvp(argv[0], argv)
         except OSError as e:
-            os.write(2, ('vibegraph: cannot start %s: %s\r\n' % (argv[0], e.strerror)).encode('utf-8', 'replace'))
+            os.write(2, ('halugraph: cannot start %s: %s\r\n' % (argv[0], e.strerror)).encode('utf-8', 'replace'))
         os._exit(127)
 
     def send(obj):
@@ -239,7 +239,7 @@ class PythonPty implements PtyProcess {
         // the helper itself died (traceback, killed): report its own status
         this.exitInfo = { exitCode: code, signal };
         if (this.stderr.trim()) {
-          const text = Buffer.from(`\r\nvibegraph: the python pty helper failed: ${this.stderr.trim().split('\n').slice(-1)[0]}\r\n`);
+          const text = Buffer.from(`\r\nhalugraph: the python pty helper failed: ${this.stderr.trim().split('\n').slice(-1)[0]}\r\n`);
           for (const cb of this.dataCbs) cb(text);
         }
       }

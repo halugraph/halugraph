@@ -1,7 +1,7 @@
 /**
  * App-wide guard for OS file drops (M3, spec §12): a file dropped where no drop target takes it (the
  * Explorer, Problems, the toolbar, the status bar …) would make the browser open the file and leave
- * vibegraph — unsaved edits at risk. Window-level `dragover` / `drop` listeners in the BUBBLE phase cancel
+ * halugraph — unsaved edits at risk. Window-level `dragover` / `drop` listeners in the BUBBLE phase cancel
  * such drags when no target handled them (`defaultPrevented`), and a drop shows a gentle hint.
  *
  * Never in the way of real targets: the canvas, the Inspector's attachments and the sketch pad cancel the

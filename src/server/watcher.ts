@@ -1,5 +1,5 @@
 /**
- * File watcher for a project (spec §5.5): chokidar on `graphs/`, `nodes/` and `.vg`, mapped to
+ * File watcher for a project (spec §5.5): chokidar on `graphs/`, `nodes/` and `.hlg`, mapped to
  * FileChange records, with echo suppression (changes whose content matches what the ProjectStore wrote
  * within the last 2 s are dropped) and coalescing within a debounce window.
  *
@@ -10,8 +10,8 @@
  * Windows editor saving into a WSL2 `/mnt/c/…` project, NFS, SMB), so the watcher polls by default when
  * the project lives on such a mount (see pollingFilesystem): on Linux by /proc/mounts; on Windows for UNC
  * paths — network shares (`\\server\share`, also a mapped drive letter, which resolves to one) and WSL
- * (`\\wsl$\…`, `\\wsl.localhost\…`). The server can force either mode: `--poll` / `VIBEGRAPH_POLL=1` →
- * polling, `--no-poll` / `VIBEGRAPH_POLL=0` → native events (passed in as `usePolling`).
+ * (`\\wsl$\…`, `\\wsl.localhost\…`). The server can force either mode: `--poll` / `HALUGRAPH_POLL=1` →
+ * polling, `--no-poll` / `HALUGRAPH_POLL=0` → native events (passed in as `usePolling`).
  *
  * Windows: chokidar uses native `fs.watch` (ReadDirectoryChangesW) there; paths arrive with `\` and are
  * made project-relative with `/` (relPath) before anything else looks at them.
@@ -40,7 +40,7 @@ import { watch } from 'chokidar';
 import { entityNameFromRelPath, isValidEntityName } from '../shared/names';
 import { ASSETS_DIR, type FileChange, type FileKind } from '../shared/types';
 import { isTempFile } from './fsutil';
-import { GRAPHS_DIR, NODES_DIR, VG_FILE, canonicalRoot, existingEntityFiles, isInside, relPath, stripWin32Prefix } from './paths';
+import { GRAPHS_DIR, NODES_DIR, HLG_FILE, canonicalRoot, existingEntityFiles, isInside, relPath, stripWin32Prefix } from './paths';
 import type { ProjectStore } from './store';
 
 export interface WatchOptions {
@@ -136,7 +136,7 @@ export function pollingFilesystem(root: string, mounts?: string, platform: NodeJ
 /** What a path inside the project is, or null when the watcher does not care about it. */
 export function classifyProjectPath(root: string, abs: string): { kind: FileKind; name: string } | null {
   const rel = relPath(root, abs);
-  if (rel === VG_FILE) return { kind: 'project', name: '' };
+  if (rel === HLG_FILE) return { kind: 'project', name: '' };
   const segments = rel.split('/');
   const top = segments[0];
   if ((top !== GRAPHS_DIR && top !== NODES_DIR) || segments.length < 2) return null;
@@ -166,7 +166,7 @@ export function isAssetsPath(root: string, abs: string): boolean {
   return segments.length === 2 && segments[0] === ASSETS_DIR && !segments[1].startsWith('.') && !isTempFile(segments[1]);
 }
 
-/** Should chokidar skip this path? Only `.vg`, `graphs/**`, `nodes/**` and files directly in `assets/` are of interest. */
+/** Should chokidar skip this path? Only `.hlg`, `graphs/**`, `nodes/**` and files directly in `assets/` are of interest. */
 function ignoredPath(root: string, p: string, stats?: { isFile(): boolean }): boolean {
   if (!isInside(p, root)) return true;
   const rel = relPath(root, p);
@@ -174,7 +174,7 @@ function ignoredPath(root: string, p: string, stats?: { isFile(): boolean }): bo
   const segments = rel.split('/');
   const top = segments[0];
   if (top === ASSETS_DIR) return segments.length > 2 || (segments.length === 2 && !isAssetsPath(root, p));
-  if (segments.length === 1) return !(top === VG_FILE || top === GRAPHS_DIR || top === NODES_DIR);
+  if (segments.length === 1) return !(top === HLG_FILE || top === GRAPHS_DIR || top === NODES_DIR);
   if (top !== GRAPHS_DIR && top !== NODES_DIR) return true;
   const last = segments[segments.length - 1];
   if (segments.slice(1).some((s) => s.startsWith('.')) || isTempFile(last)) return true;

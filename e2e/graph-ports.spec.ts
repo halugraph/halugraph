@@ -9,7 +9,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
 const GRAPH = `description: custom ports
 nodes:
@@ -75,13 +75,13 @@ nodes:
 type Doc = { description: string; nodes: { id: string; type: string; inputs: Port[]; outputs: Port[] }[] };
 type Port = { name: string; connection: string[]; description?: string };
 
-async function openGraph(page: Page, vg: VgProject): Promise<Locator> {
-  await vg.api.put('/api/graph?name=ports%2Fvoice', { text: VOICE });
-  await vg.api.put('/api/graph?name=ports', { text: GRAPH });
-  await page.goto(vg.url);
-  if (await page.getByRole('heading', { name: /UI not built/ }).count()) throw new Error(`no UI build:\n${vg.output().slice(-2000)}`);
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
-  await page.evaluate(() => window.__vibegraph!.workbench.openGraph('ports'));
+async function openGraph(page: Page, hlg: HlgProject): Promise<Locator> {
+  await hlg.api.put('/api/graph?name=ports%2Fvoice', { text: VOICE });
+  await hlg.api.put('/api/graph?name=ports', { text: GRAPH });
+  await page.goto(hlg.url);
+  if (await page.getByRole('heading', { name: /UI not built/ }).count()) throw new Error(`no UI build:\n${hlg.output().slice(-2000)}`);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
+  await page.evaluate(() => window.__halugraph!.workbench.openGraph('ports'));
   const canvas = page.locator('[data-tour="graph:ports"] [data-testid="graph-canvas"]');
   await expect(canvas.locator('.react-flow__edge').first()).toBeAttached();
   await page.waitForTimeout(150);
@@ -89,7 +89,7 @@ async function openGraph(page: Page, vg: VgProject): Promise<Locator> {
 }
 
 function doc(page: Page, name = 'ports'): Promise<Doc> {
-  return page.evaluate((n) => window.__vibegraph!.store.getState().graphs[n].doc as unknown as Doc, name);
+  return page.evaluate((n) => window.__halugraph!.store.getState().graphs[n].doc as unknown as Doc, name);
 }
 
 async function ports(page: Page, node: string, side: 'inputs' | 'outputs', graph = 'ports'): Promise<Port[]> {
@@ -97,7 +97,7 @@ async function ports(page: Page, node: string, side: 'inputs' | 'outputs', graph
 }
 
 function past(page: Page, name = 'ports'): Promise<number> {
-  return page.evaluate((n) => window.__vibegraph!.store.getState().graphs[n].past.length, name);
+  return page.evaluate((n) => window.__halugraph!.store.getState().graphs[n].past.length, name);
 }
 
 function handle(canvas: Locator, node: string, id: string): Locator {
@@ -128,8 +128,8 @@ async function wireEnd(canvas: Locator, edgeId: string, end: 'source' | 'target'
 
 const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
 
-test('click + on both sides: name + description editor, Enter confirms, Esc removes; one undo step; saved to YAML', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('click + on both sides: name + description editor, Enter confirms, Esc removes; one undo step; saved to YAML', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   const plusIn = handle(canvas, 'osc1', 'in:+');
   // dimmed until the node is hovered: a faint ring on the canvas, then a solid disc in the node colour
   // (through colours, never `opacity` — see graphStyles.test.ts)
@@ -155,7 +155,7 @@ test('click + on both sides: name + description editor, Enter confirms, Esc remo
     { name: 'wobble', connection: [], description: 'How much the pitch wobbles' },
   ]);
   expect(await past(page)).toBe(1);
-  await expect(handle(canvas, 'osc1', 'in:1')).toHaveClass(/vg-handle--custom/);
+  await expect(handle(canvas, 'osc1', 'in:1')).toHaveClass(/hlg-handle--custom/);
 
   // out:+ then Esc: the port goes away again, no undo step
   await canvas.locator('.react-flow__node[data-id="osc1"]').hover();
@@ -175,13 +175,13 @@ test('click + on both sides: name + description editor, Enter confirms, Esc remo
   await expect.poll(async () => (await ports(page, 'osc1', 'inputs'))[1]?.name).toBe('wobble');
 
   await page.keyboard.press(`${mod}+s`);
-  await expect.poll(async () => readFile(join(vg.root, 'graphs', 'ports.yml'), 'utf8')).toContain('How much the pitch wobbles');
-  const yaml = await readFile(join(vg.root, 'graphs', 'ports.yml'), 'utf8');
+  await expect.poll(async () => readFile(join(hlg.root, 'graphs', 'ports.yml'), 'utf8')).toContain('How much the pitch wobbles');
+  const yaml = await readFile(join(hlg.root, 'graphs', 'ports.yml'), 'utf8');
   expect(yaml).toMatch(/- name: wobble\n\s+connection: ""\n\s+description: How much the pitch wobbles/);
 });
 
-test('drag a new wire onto +: the port is named after the peer, described from its type, wired — one undo step', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('drag a new wire onto +: the port is named after the peer, described from its type, wired — one undo step', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await drag(page, await center(handle(canvas, 's1', 'out:0')), await center(handle(canvas, 'g1', 'in:+')));
   await expect.poll(() => ports(page, 'g1', 'inputs')).toEqual([
     { name: 'signal', connection: [] },
@@ -190,7 +190,7 @@ test('drag a new wire onto +: the port is named after the peer, described from i
   expect((await ports(page, 's1', 'outputs'))[0].connection).toEqual(['g1.element']);
   expect(await past(page)).toBe(1);
   // the new port pulses, its node is selected, and F2 edits it
-  await expect(handle(canvas, 'g1', 'in:1').locator('xpath=..')).toHaveClass(/vg-port--fresh/);
+  await expect(handle(canvas, 'g1', 'in:1').locator('xpath=..')).toHaveClass(/hlg-port--fresh/);
   await page.keyboard.press('F2');
   const name = page.getByRole('textbox', { name: 'Port name' });
   await expect(name).toHaveValue('element');
@@ -206,8 +206,8 @@ test('drag a new wire onto +: the port is named after the peer, described from i
   await expect.poll(async () => (await ports(page, 'g1', 'inputs'))[1]?.connection).toEqual(['s1.element']);
 });
 
-test('drag a wire end onto +: the end moves to a new port named after the fixed end — one undo step', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('drag a wire end onto +: the end moves to a new port named after the fixed end — one undo step', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await drag(page, await wireEnd(canvas, 's1.1->osc1.0', 'target'), await center(handle(canvas, 'g1', 'in:+')));
   await expect.poll(async () => (await ports(page, 'g1', 'inputs'))[1]).toEqual({
     name: 'value',
@@ -222,8 +222,8 @@ test('drag a wire end onto +: the end moves to a new port named after the fixed 
   expect((await ports(page, 'g1', 'inputs')).length).toBe(1);
 });
 
-test('right-drag (bulk rewire) onto +: all wires move to one new port — one undo step', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('right-drag (bulk rewire) onto +: all wires move to one new port — one undo step', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   // s1.value feeds osc1.frequency; carry that wire onto a new OUTPUT of g1
   await drag(page, await center(handle(canvas, 's1', 'out:1')), await center(handle(canvas, 'g1', 'out:+')), 'right');
   await expect.poll(async () => (await ports(page, 'g1', 'outputs'))[1]).toEqual({
@@ -239,8 +239,8 @@ test('right-drag (bulk rewire) onto +: all wires move to one new port — one un
   expect((await ports(page, 'g1', 'outputs')).length).toBe(1);
 });
 
-test('the + of a subgraph node adds a graph-input to the called graph; undo removes both; save writes both', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('the + of a subgraph node adds a graph-input to the called graph; undo removes both; save writes both', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await canvas.locator('.react-flow__node[data-id="v1"]').hover();
   const p = await center(handle(canvas, 'v1', 'in:+'));
   await page.mouse.click(p.x, p.y);
@@ -252,19 +252,19 @@ test('the + of a subgraph node adds a graph-input to the called graph; undo remo
   const voice = await doc(page, 'ports/voice');
   expect(voice.nodes[2]).toMatchObject({ type: 'graph-input', outputs: [{ name: 'gate', description: 'Opens the envelope' }] });
   // still in sync: no mismatch warning on the subgraph node
-  await expect(canvas.locator('.react-flow__node[data-id="v1"] .vg-subgraph__warning')).toHaveCount(0);
+  await expect(canvas.locator('.react-flow__node[data-id="v1"] .hlg-subgraph__warning')).toHaveCount(0);
   await page.keyboard.press(`${mod}+z`);
   await expect.poll(async () => (await doc(page, 'ports/voice')).nodes.length).toBe(2);
   expect((await ports(page, 'v1', 'inputs')).length).toBe(1);
   await page.keyboard.press(`${mod}+Shift+z`);
   await expect.poll(async () => (await doc(page, 'ports/voice')).nodes.length).toBe(3);
   await page.keyboard.press(`${mod}+s`);
-  await expect.poll(async () => readFile(join(vg.root, 'graphs', 'ports', 'voice.yml'), 'utf8')).toContain('name: gate');
-  expect(await readFile(join(vg.root, 'graphs', 'ports.yml'), 'utf8')).toContain('name: gate');
+  await expect.poll(async () => readFile(join(hlg.root, 'graphs', 'ports', 'voice.yml'), 'utf8')).toContain('name: gate');
+  expect(await readFile(join(hlg.root, 'graphs', 'ports.yml'), 'utf8')).toContain('name: gate');
 });
 
-test('port menu: Add to node type defaults writes the node type file on save', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('port menu: Add to node type defaults writes the node type file on save', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await drag(page, await center(handle(canvas, 's1', 'out:0')), await center(handle(canvas, 'osc1', 'in:+')));
   await expect.poll(async () => (await ports(page, 'osc1', 'inputs'))[1]?.name).toBe('element');
   const h = await center(handle(canvas, 'osc1', 'in:1'));
@@ -274,17 +274,17 @@ test('port menu: Add to node type defaults writes the node type file on save', a
   await menu.getByRole('menuitem', { name: 'Add to node type defaults' }).click();
   await expect(page.getByText('Added to node type defaults')).toBeVisible();
   // now a defined port: no dashed ring
-  await expect(handle(canvas, 'osc1', 'in:1')).not.toHaveClass(/vg-handle--custom/);
+  await expect(handle(canvas, 'osc1', 'in:1')).not.toHaveClass(/hlg-handle--custom/);
   await canvas.click({ position: { x: 5, y: 5 } });
   await page.keyboard.press(`${mod}+s`);
   await expect
-    .poll(async () => readFile(join(vg.root, 'nodes', 'audio', 'oscillator.yaml'), 'utf8'))
+    .poll(async () => readFile(join(hlg.root, 'nodes', 'audio', 'oscillator.yaml'), 'utf8'))
     .toMatch(/- name: element\n\s+description: The labelled slider DOM element/);
 });
 
-test('keyboard: the node menu (Menu key) adds an input with the same editor', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
-  await canvas.locator('.react-flow__node[data-id="g1"] .vg-node__header').click();
+test('keyboard: the node menu (Menu key) adds an input with the same editor', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
+  await canvas.locator('.react-flow__node[data-id="g1"] .hlg-node__header').click();
   await page.keyboard.press('Shift+F10');
   const menu = page.getByRole('menu', { name: 'Node g1' });
   await menu.getByRole('menuitem', { name: 'Add input' }).click();
@@ -314,8 +314,8 @@ test('keyboard: the node menu (Menu key) adds an input with the same editor', as
 
 // ---- review: both drag directions, every drop kind, gestures that must not add ports, the agent's view ----
 
-test('drag from an INPUT onto an output +, and a wire SOURCE end onto an output + — one undo step each', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('drag from an INPUT onto an output +, and a wire SOURCE end onto an output + — one undo step each', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   // input → output +: g1.signal (input) pulls a new output of s1, named after the input
   await drag(page, await center(handle(canvas, 'g1', 'in:0')), await center(handle(canvas, 's1', 'out:+')));
   await expect.poll(async () => (await ports(page, 's1', 'outputs'))[2]).toMatchObject({ name: 'signal', connection: ['g1.signal'] });
@@ -334,8 +334,8 @@ test('drag from an INPUT onto an output +, and a wire SOURCE end onto an output 
   expect((await ports(page, 'g1', 'inputs'))[0].connection).toEqual([]);
 });
 
-test('Shift+left-drag onto +: the wires move to one new port, and the release adds no second port', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('Shift+left-drag onto +: the wires move to one new port, and the release adds no second port', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   const from = await center(handle(canvas, 'osc1', 'in:0'));
   const to = await center(handle(canvas, 'g1', 'in:+'));
   await page.keyboard.down('Shift');
@@ -348,15 +348,15 @@ test('Shift+left-drag onto +: the wires move to one new port, and the release ad
   expect(await past(page)).toBe(1);
 });
 
-test('a node’s own output onto its own input + makes a feedback wire (self-loop), uniquely named', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('a node’s own output onto its own input + makes a feedback wire (self-loop), uniquely named', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await drag(page, await center(handle(canvas, 'g1', 'out:0')), await center(handle(canvas, 'g1', 'in:+')));
   await expect.poll(async () => (await ports(page, 'g1', 'inputs'))[1]).toMatchObject({ name: 'signal_2', connection: ['g1.signal'] });
   expect((await ports(page, 'g1', 'outputs'))[0].connection).toEqual(['g1.signal_2']);
 });
 
-test('right-click on + opens the node menu (Add input / Add output) and adds nothing; a drag from + draws no wire', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('right-click on + opens the node menu (Add input / Add output) and adds nothing; a drag from + draws no wire', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await canvas.locator('.react-flow__node[data-id="g1"]').hover();
   const p = await center(handle(canvas, 'g1', 'in:+'));
   await page.mouse.click(p.x, p.y, { button: 'right' });
@@ -377,8 +377,8 @@ test('right-click on + opens the node menu (Add input / Add output) and adds not
   expect(await past(page)).toBe(0);
 });
 
-test('a double-click on + adds ONE port and keeps its editor open', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('a double-click on + adds ONE port and keeps its editor open', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await canvas.locator('.react-flow__node[data-id="g1"]').hover();
   const p = await center(handle(canvas, 'g1', 'in:+'));
   await page.mouse.dblclick(p.x, p.y);
@@ -392,8 +392,8 @@ test('a double-click on + adds ONE port and keeps its editor open', async ({ pag
   expect(await past(page)).toBe(1);
 });
 
-test('a drop on a subgraph node’s +: mirrored into the called graph; F2 renames both; the agent sees custom ports', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('a drop on a subgraph node’s +: mirrored into the called graph; F2 renames both; the agent sees custom ports', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await drag(page, await center(handle(canvas, 's1', 'out:1')), await center(handle(canvas, 'v1', 'in:+')));
   await expect.poll(async () => (await ports(page, 'v1', 'inputs')).map((p) => p.name)).toEqual(['note', 'value']);
   expect((await doc(page, 'ports/voice')).nodes.map((n) => n.type)).toEqual(['graph-input', 'graph-output', 'graph-input']);
@@ -417,8 +417,8 @@ test('a drop on a subgraph node’s +: mirrored into the called graph; F2 rename
   await drag(page, await center(handle(canvas, 's1', 'out:0')), await center(handle(canvas, 'g1', 'in:+')));
   await expect.poll(async () => (await ports(page, 'g1', 'inputs')).length).toBe(2);
   await page.keyboard.press(`${mod}+s`);
-  await expect.poll(async () => readFile(join(vg.root, 'graphs', 'ports.yml'), 'utf8')).toContain('name: element');
-  const res = await vg.client(['graph', 'ports', '--resolved']);
+  await expect.poll(async () => readFile(join(hlg.root, 'graphs', 'ports.yml'), 'utf8')).toContain('name: element');
+  const res = await hlg.client(['graph', 'ports', '--resolved']);
   expect(res.code, res.stderr).toBe(0);
   const resolved = res.json as { nodes: { id: string; inputs: { name: string; custom?: boolean; description?: string }[] }[] };
   const g1 = resolved.nodes.find((n) => n.id === 'g1')!;
@@ -429,7 +429,7 @@ test('a drop on a subgraph node’s +: mirrored into the called graph; F2 rename
   expect(v1.inputs.map((p) => [p.name, p.custom])).toEqual([['note', undefined], ['value', undefined]]);
 });
 
-test('the port editor opened from the port menu of an unselected node: on top of the nodes below, and its first click works', async ({ page, vg }) => {
+test('the port editor opened from the port menu of an unselected node: on top of the nodes below, and its first click works', async ({ page, hlg }) => {
   const overlap = `description: overlap
 nodes:
   - id: a
@@ -453,19 +453,19 @@ nodes:
       - name: signal
         connection: ""
 `;
-  await vg.api.put('/api/graph?name=overlap', { text: overlap });
-  await page.goto(vg.url);
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
-  await page.evaluate(() => window.__vibegraph!.workbench.openGraph('overlap'));
+  await hlg.api.put('/api/graph?name=overlap', { text: overlap });
+  await page.goto(hlg.url);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
+  await page.evaluate(() => window.__halugraph!.workbench.openGraph('overlap'));
   const canvas = page.locator('[data-tour="graph:overlap"] [data-testid="graph-canvas"]');
   const h = await center(handle(canvas, 'a', 'in:1'));
   await page.mouse.click(h.x, h.y, { button: 'right' });
   await page.getByRole('menu', { name: 'Input port' }).getByRole('menuitem', { name: 'Edit name & description…' }).click();
-  const card = page.locator('.vg-port-editor');
+  const card = page.locator('.hlg-port-editor');
   await expect(card).toBeVisible();
   const cb = (await card.boundingBox())!;
   // node b lies under the lower part of the card: the card must be what is hit there
-  const onTop = (x: number, y: number) => page.evaluate(([px, py]) => !!document.elementFromPoint(px, py)?.closest('.vg-port-editor'), [x, y]);
+  const onTop = (x: number, y: number) => page.evaluate(([px, py]) => !!document.elementFromPoint(px, py)?.closest('.hlg-port-editor'), [x, y]);
   expect(await onTop(cb.x + cb.width / 2, cb.y + cb.height - 8)).toBe(true);
   // the first click into the card works (it used to be swallowed after a port menu)
   await page.getByRole('textbox', { name: 'Port description' }).click();

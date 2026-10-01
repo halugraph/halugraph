@@ -21,8 +21,8 @@ describe('clipboard text', () => {
   it('round-trips through YAML text exactly', () => {
     const data = sample();
     const text = clipboardToText(data);
-    expect(text.startsWith('# vibegraph nodes')).toBe(true);
-    expect(text).toContain('vibegraphClipboard: 1');
+    expect(text.startsWith('# halugraph nodes')).toBe(true);
+    expect(text).toContain('halugraphClipboard: 1');
     expect(parseClipboardText(text)).toEqual(data);
   });
 
@@ -43,7 +43,7 @@ describe('clipboard text', () => {
     const text = 'description: x\nnodes:\n  - id: s1\n    type: ui/slider\n    action: hi\n';
     const r = parseClipboardText(text);
     expect(r?.nodes.map((n) => n.id)).toEqual(['s1']);
-    expect(r?.vibegraphClipboard).toBe(1);
+    expect(r?.halugraphClipboard).toBe(1);
   });
 
   it.each([
@@ -55,8 +55,8 @@ describe('clipboard text', () => {
     ['a graph without nodes', 'description: nothing\nnodes: []'],
     ['broken YAML', 'nodes: [\n'],
     ['JSON that is not a clipboard', '{"a": 1}'],
-    ['a clipboard with junk nodes', '{"vibegraphClipboard":1,"nodes":[1,"x",null]}'],
-    ['a clipboard with the wrong version', '{"vibegraphClipboard":2,"nodes":[{"id":"a","type":"x"}]}'],
+    ['a clipboard with junk nodes', '{"halugraphClipboard":1,"nodes":[1,"x",null]}'],
+    ['a clipboard with the wrong version', '{"halugraphClipboard":2,"nodes":[{"id":"a","type":"x"}]}'],
     ['nodes without ids', 'nodes:\n  - type: ui/slider\n'],
     ['a tab-indented YAML', 'nodes:\n\t- id: a'],
   ])('rejects %s', (_label, text) => {
@@ -66,7 +66,7 @@ describe('clipboard text', () => {
   it('rejects non-strings and huge input without throwing', () => {
     expect(parseClipboardText(undefined)).toBeNull();
     expect(parseClipboardText(null)).toBeNull();
-    expect(parseClipboardText({ vibegraphClipboard: 1, nodes: [] })).toBeNull();
+    expect(parseClipboardText({ halugraphClipboard: 1, nodes: [] })).toBeNull();
     expect(parseClipboardText('x'.repeat(5_000_001))).toBeNull();
   });
 
@@ -79,8 +79,8 @@ describe('clipboard text', () => {
 describe('positions', () => {
   it('computes the top-left of the clipboard', () => {
     expect(clipboardOrigin(sample())).toEqual({ x: 10, y: 20 });
-    expect(clipboardOrigin({ vibegraphClipboard: 1, nodes: [] })).toEqual({ x: 0, y: 0 });
-    expect(clipboardOrigin({ vibegraphClipboard: 1, nodes: [node('a', 0, 0, { position: undefined })] })).toEqual({ x: 0, y: 0 });
+    expect(clipboardOrigin({ halugraphClipboard: 1, nodes: [] })).toEqual({ x: 0, y: 0 });
+    expect(clipboardOrigin({ halugraphClipboard: 1, nodes: [node('a', 0, 0, { position: undefined })] })).toEqual({ x: 0, y: 0 });
   });
 
   it('offsets the clipboard to a point', () => {

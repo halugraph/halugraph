@@ -23,30 +23,30 @@ describe('rootKey', () => {
 });
 
 describe('pipePath', () => {
-  it('is \\\\.\\pipe\\vibegraph-<sha1(root)[0:12]> of the case-folded root', () => {
+  it('is \\\\.\\pipe\\halugraph-<sha1(root)[0:12]> of the case-folded root', () => {
     const root = 'C:\\Users\\Artist\\My Synth ✨';
-    expect(pipePath(root)).toBe(`\\\\.\\pipe\\vibegraph-${sha1('c:\\users\\artist\\my synth ✨').slice(0, 12)}`);
+    expect(pipePath(root)).toBe(`\\\\.\\pipe\\halugraph-${sha1('c:\\users\\artist\\my synth ✨').slice(0, 12)}`);
     expect(pipePath('c:\\USERS\\artist\\my synth ✨')).toBe(pipePath(root));
     expect(pipePath('C:\\Users\\Artist\\Other')).not.toBe(pipePath(root));
-    expect(pipePath(root)).toMatch(/^\\\\\.\\pipe\\vibegraph-[0-9a-f]{12}$/);
+    expect(pipePath(root)).toMatch(/^\\\\\.\\pipe\\halugraph-[0-9a-f]{12}$/);
   });
 
   it('never depends on the length of the root (no 100-byte rule for pipes)', () => {
     const long = `C:\\${'x'.repeat(300)}\\${'ü'.repeat(100)}`;
-    expect(pipePath(long).length).toBe('\\\\.\\pipe\\vibegraph-'.length + 12);
+    expect(pipePath(long).length).toBe('\\\\.\\pipe\\halugraph-'.length + 12);
   });
 });
 
 describe('isPipePath', () => {
   it('recognizes local Windows named pipes in either spelling', () => {
-    expect(isPipePath('\\\\.\\pipe\\vibegraph-0123456789ab')).toBe(true);
+    expect(isPipePath('\\\\.\\pipe\\halugraph-0123456789ab')).toBe(true);
     expect(isPipePath('\\\\?\\pipe\\x')).toBe(true);
     expect(isPipePath('\\\\.\\PIPE\\x')).toBe(true);
     expect(isPipePath('//./pipe/x')).toBe(true);
   });
 
   it('rejects files, unix sockets and remote pipes', () => {
-    for (const p of ['/tmp/vibegraph.sock', 'C:\\Users\\a\\util\\vibegraph.sock', '\\\\server\\pipe\\x', '\\\\.\\pipe\\', '', 'pipe\\x']) {
+    for (const p of ['/tmp/halugraph.sock', 'C:\\Users\\a\\util\\halugraph.sock', '\\\\server\\pipe\\x', '\\\\.\\pipe\\', '', 'pipe\\x']) {
       expect(isPipePath(p), p).toBe(false);
     }
   });
@@ -72,7 +72,7 @@ const PS_ENV = { ...CMD_ENV, PSModulePath: `C:\\Users\\ada\\OneDrive\\Documents\
 const PWSH_ENV = { ...CMD_ENV, PSModulePath: `C:\\Users\\ada\\Documents\\PowerShell\\Modules;C:\\Program Files\\PowerShell\\Modules;c:\\program files\\powershell\\7\\Modules;${CMD_ENV.PSModulePath}` };
 const GITBASH_ENV = { ...PS_ENV, MSYSTEM: 'MINGW64', SHELL: 'C:\\Program Files\\Git\\usr\\bin\\bash.exe' };
 
-describe('userShell (which terminal the user started vibegraph from)', () => {
+describe('userShell (which terminal the user started halugraph from)', () => {
   it('POSIX: always the POSIX shell', () => {
     expect(userShell('linux', GITBASH_ENV)).toBe('posix');
     expect(userShell('darwin', {})).toBe('posix');
@@ -114,7 +114,7 @@ describe('agentStartLine (one source of truth with the UI\'s connect card: share
   });
 });
 
-describe('userShellQuote (an argument the user types, e.g. "Start it with:  vibegraph <root>")', () => {
+describe('userShellQuote (an argument the user types, e.g. "Start it with:  halugraph <root>")', () => {
   it('POSIX: shell quoting when needed', () => {
     expect(userShellQuote('/home/a/synth', 'linux')).toBe('/home/a/synth');
     expect(userShellQuote('/tmp/my project ✨', 'darwin')).toBe("'/tmp/my project ✨'");

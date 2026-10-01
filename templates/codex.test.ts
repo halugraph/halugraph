@@ -1,12 +1,12 @@
 /**
- * The Codex side of the project template (M5, spec §11): `.codex/config.toml`, `.codex/rules/vibegraph.rules`
+ * The Codex side of the project template (M5, spec §11): `.codex/config.toml`, `.codex/rules/halugraph.rules`
  * and the Codex notes in AGENTS.md / the client reference.
  *
  * The rules are Starlark for Codex's execpolicy. Their structure is checked here on every OS; with a current
- * Codex CLI (`codex-cli X.Y.Z` — VIBEGRAPH_TEST_CODEX=<path to codex>, or a current `codex` on PATH) they are
+ * Codex CLI (`codex-cli X.Y.Z` — HALUGRAPH_TEST_CODEX=<path to codex>, or a current `codex` on PATH) they are
  * also run through `codex execpolicy check`, which parses the file, verifies its inline match / not_match
  * examples and decides real command lines. (Verified end to end with codex-cli 0.159.2 against a mock model:
- * a trusted project with these files runs `tools/cmd/vibegraph-client hello` and `notify` outside the sandbox;
+ * a trusted project with these files runs `tools/cmd/halugraph-client hello` and `notify` outside the sandbox;
  * without the rules — or untrusted — the sandbox blocks the client; see templates/PROCESS.md.)
  */
 import { spawnSync } from 'node:child_process';
@@ -21,7 +21,7 @@ const ROOT = path.join(HERE, 'project');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 const CONFIG = '_codex/config.toml';
-const RULES = '_codex/rules/vibegraph.rules';
+const RULES = '_codex/rules/halugraph.rules';
 
 /** `key = value` lines of a flat TOML file (comments dropped), grouped by `[table]`. */
 function tomlTables(text: string): Record<string, Record<string, string>> {
@@ -68,12 +68,12 @@ function allowed(argv: string[], rules: ReturnType<typeof prefixRules>): boolean
 
 /** A current Codex CLI to validate with, or null (and why not). */
 function currentCodex(): { codex: string | null; why: string } {
-  const candidates = [process.env.VIBEGRAPH_TEST_CODEX, 'codex'].filter((c): c is string => !!c);
+  const candidates = [process.env.HALUGRAPH_TEST_CODEX, 'codex'].filter((c): c is string => !!c);
   for (const c of candidates) {
     const r = spawnSync(c, ['--version'], { encoding: 'utf8', timeout: 20_000, shell: process.platform === 'win32' && !/\.exe$/i.test(c) });
     if (/^codex-cli \d+\.\d+\.\d+/m.test(r.stdout ?? '')) return { codex: c, why: '' };
   }
-  return { codex: null, why: 'no current Codex CLI (codex-cli X.Y.Z): set VIBEGRAPH_TEST_CODEX=<path to codex> to run execpolicy checks' };
+  return { codex: null, why: 'no current Codex CLI (codex-cli X.Y.Z): set HALUGRAPH_TEST_CODEX=<path to codex> to run execpolicy checks' };
 }
 
 // ---------------------------------------------------------------------------
@@ -92,7 +92,7 @@ describe('.codex/config.toml', () => {
 
   it('explains the one-time trust question and the documented (non-default) fallback', () => {
     expect(text).toMatch(/Trust this folder/);
-    expect(text).toContain('.codex/rules/vibegraph.rules');
+    expect(text).toContain('.codex/rules/halugraph.rules');
     expect(text).toContain('codex -s workspace-write -c sandbox_workspace_write.network_access=true "Read AGENTS.md and strictly follow it."');
     // the fallback exists only as a comment
     for (const line of text.split('\n').filter((l) => l.includes('network_access=true'))) expect(line.trimStart().startsWith('#'), line).toBe(true);
@@ -106,36 +106,36 @@ describe('.codex/config.toml', () => {
   });
 });
 
-describe('.codex/rules/vibegraph.rules', () => {
+describe('.codex/rules/halugraph.rules', () => {
   const text = read(RULES);
   const rules = prefixRules(text);
-  const CLIENT = ['tools/cmd/vibegraph-client', './tools/cmd/vibegraph-client'];
+  const CLIENT = ['tools/cmd/halugraph-client', './tools/cmd/halugraph-client'];
 
-  it('has only allow rules, and every one of them names the vibegraph client (never a bare shell or python)', () => {
+  it('has only allow rules, and every one of them names the halugraph client (never a bare shell or python)', () => {
     expect(rules.length).toBeGreaterThanOrEqual(3);
     for (const r of rules) {
       expect(r.decision, r.body).toBe('allow');
       expect(r.body).toMatch(/justification\s*=/);
       const flat = r.pattern.flat();
-      expect(flat.some((t) => /(^|[\\/])vibegraph-client(\.cmd)?$/.test(t)), r.body).toBe(true);
-      for (const t of flat) expect(t, r.body).toMatch(/^(python3?|(\.[\\/])?tools[\\/]cmd[\\/]vibegraph-client(\.cmd)?)$/);
+      expect(flat.some((t) => /(^|[\\/])halugraph-client(\.cmd)?$/.test(t)), r.body).toBe(true);
+      for (const t of flat) expect(t, r.body).toMatch(/^(python3?|(\.[\\/])?tools[\\/]cmd[\\/]halugraph-client(\.cmd)?)$/);
       if (r.pattern[0].some((t) => /^python/.test(t))) expect(r.pattern.length, 'python needs the client as its script').toBe(2);
     }
   });
 
   it('allows the client as AGENTS.md, the client reference and Windows shells spell it', () => {
     const agents = read('AGENTS.md');
-    const doc = read('tools/doc/vibegraph-client.md');
-    const lines = [...`${agents}\n${doc}`.matchAll(/`((?:\.\/)?tools\/cmd\/vibegraph-client [^`]+)`/g)].map((m) => m[1]);
+    const doc = read('tools/doc/halugraph-client.md');
+    const lines = [...`${agents}\n${doc}`.matchAll(/`((?:\.\/)?tools\/cmd\/halugraph-client [^`]+)`/g)].map((m) => m[1]);
     expect(lines.length).toBeGreaterThan(40);
     for (const line of lines) expect(allowed(line.split(/\s+/), rules), line).toBe(true);
     for (const argv of [
-      ['python3', 'tools/cmd/vibegraph-client', 'wait', '--timeout', '280'],
-      ['python', 'tools/cmd/vibegraph-client', 'hello', '--name', 'Codex'],
-      ['tools\\cmd\\vibegraph-client.cmd', 'wait'],
-      ['tools/cmd/vibegraph-client.cmd', 'ping'],
-      ['.\\tools\\cmd\\vibegraph-client.cmd', 'notify', 'x'],
-      ['tools\\cmd\\vibegraph-client', 'events'],
+      ['python3', 'tools/cmd/halugraph-client', 'wait', '--timeout', '280'],
+      ['python', 'tools/cmd/halugraph-client', 'hello', '--name', 'Codex'],
+      ['tools\\cmd\\halugraph-client.cmd', 'wait'],
+      ['tools/cmd/halugraph-client.cmd', 'ping'],
+      ['.\\tools\\cmd\\halugraph-client.cmd', 'notify', 'x'],
+      ['tools\\cmd\\halugraph-client', 'events'],
     ]) {
       expect(allowed(argv, rules), argv.join(' ')).toBe(true);
     }
@@ -143,14 +143,14 @@ describe('.codex/rules/vibegraph.rules', () => {
 
   it('allows nothing else', () => {
     for (const argv of [
-      ['tools/cmd/vibegraph-clientX'],
+      ['tools/cmd/halugraph-clientX'],
       ['tools/cmd/other', 'wait'],
       ['python3'],
       ['python3', '-c', 'import os'],
       ['python', 'other.py'],
-      ['bash', '-lc', 'tools/cmd/vibegraph-client wait'],
-      ['sh', 'tools/cmd/vibegraph-client'],
-      ['cmd', '/c', 'tools\\cmd\\vibegraph-client.cmd'],
+      ['bash', '-lc', 'tools/cmd/halugraph-client wait'],
+      ['sh', 'tools/cmd/halugraph-client'],
+      ['cmd', '/c', 'tools\\cmd\\halugraph-client.cmd'],
       ['curl', 'http://127.0.0.1:4747/api/project'],
       ['npm', 'install'],
       ['rm', '-rf', 'agents'],
@@ -162,7 +162,7 @@ describe('.codex/rules/vibegraph.rules', () => {
 
   const { codex, why } = currentCodex();
   const check = (argv: string[]) => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-codex-home-'));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg-codex-home-'));
     try {
       const r = spawnSync(codex!, ['execpolicy', 'check', '--rules', path.join(ROOT, RULES), ...argv], {
         encoding: 'utf8',
@@ -177,11 +177,11 @@ describe('.codex/rules/vibegraph.rules', () => {
   };
 
   it.skipIf(!codex)(`codex execpolicy check accepts the file and decides like the rules above${codex ? '' : ` (skipped: ${why})`}`, () => {
-    expect(check(['tools/cmd/vibegraph-client', 'wait', '--timeout', '280']).decision).toBe('allow');
-    expect(check(['./tools/cmd/vibegraph-client', 'hello', '--name', 'Codex']).decision).toBe('allow');
-    expect(check(['python3', 'tools/cmd/vibegraph-client', 'ping']).decision).toBe('allow');
-    expect(check(['tools\\cmd\\vibegraph-client.cmd', 'events']).decision).toBe('allow');
-    for (const argv of [['tools/cmd/vibegraph-clientX'], ['python3', '-c', '1'], ['rm', '-rf', '/'], ['curl', 'http://127.0.0.1/']]) {
+    expect(check(['tools/cmd/halugraph-client', 'wait', '--timeout', '280']).decision).toBe('allow');
+    expect(check(['./tools/cmd/halugraph-client', 'hello', '--name', 'Codex']).decision).toBe('allow');
+    expect(check(['python3', 'tools/cmd/halugraph-client', 'ping']).decision).toBe('allow');
+    expect(check(['tools\\cmd\\halugraph-client.cmd', 'events']).decision).toBe('allow');
+    for (const argv of [['tools/cmd/halugraph-clientX'], ['python3', '-c', '1'], ['rm', '-rf', '/'], ['curl', 'http://127.0.0.1/']]) {
       expect(check(argv).matchedRules, argv.join(' ')).toEqual([]);
     }
   }, 60_000);
@@ -194,14 +194,14 @@ describe('Codex notes for the agent', () => {
   it('AGENTS.md §12: hello as Codex, wait --timeout 280, keep polling the running session, trust the folder', () => {
     expect(agents).toContain('## 12. Codex');
     for (const needle of [
-      'tools/cmd/vibegraph-client hello --name Codex',
-      'tools/cmd/vibegraph-client wait --timeout 280',
+      'tools/cmd/halugraph-client hello --name Codex',
+      'tools/cmd/halugraph-client wait --timeout 280',
       'ping --wait 280',
       'Process running with session ID N',
       'never start a second `wait`',
-      '.codex/rules/vibegraph.rules',
+      '.codex/rules/halugraph.rules',
       'trust',
-      'cannot reach vibegraph from inside the Codex sandbox',
+      'cannot reach halugraph from inside the Codex sandbox',
     ]) {
       expect(codex, needle).toContain(needle);
     }
@@ -223,20 +223,20 @@ describe('Codex notes for the agent', () => {
   });
 
   it('(review) the client reference and --help say that the hello name picks the wait instructions (Codex: --name Codex)', () => {
-    const doc = read('tools/doc/vibegraph-client.md');
+    const doc = read('tools/doc/halugraph-client.md');
     const hello = doc.slice(doc.indexOf('### `hello`'), doc.indexOf('### `wait`'));
     expect(hello).toMatch(/\| `--name N` \|[^\n]*`"Claude Code"`[^\n]*`Codex`[^\n]*wait/);
-    const client = read('tools/cmd/vibegraph-client');
+    const client = read('tools/cmd/halugraph-client');
     expect(client).toContain(`['hello', 'hello --name "Claude Code"', 'hello --name Codex']`);
   });
 
   it('the client reference gives the wait timeout per agent and explains the sandbox error', () => {
-    const doc = read('tools/doc/vibegraph-client.md');
+    const doc = read('tools/doc/halugraph-client.md');
     const perAgent = doc.slice(doc.indexOf('**Waiting, per agent:**'), doc.indexOf('## Connection and project discovery'));
     expect(perAgent).toMatch(/\| Claude Code \|[^\n]*600000/);
     expect(perAgent).toMatch(/\| Codex \|[^\n]*wait --timeout 280[^\n]*Process running with session ID N/);
     expect(perAgent).toMatch(/\| other tools \|[^\n]*--timeout 100/);
-    expect(doc).toMatch(/\| exit 2, `cannot reach vibegraph from inside the Codex sandbox[^\n]*CODEX_SANDBOX_NETWORK_DISABLED=1[^\n]*trust/);
+    expect(doc).toMatch(/\| exit 2, `cannot reach halugraph from inside the Codex sandbox[^\n]*CODEX_SANDBOX_NETWORK_DISABLED=1[^\n]*trust/);
   });
 
   it('README.md tells the artist about the launcher, Codex and the trust question', () => {

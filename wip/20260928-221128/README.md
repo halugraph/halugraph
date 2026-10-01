@@ -1,4 +1,4 @@
-# vibegraph wip build 20260928-221128 — M1 headless core + UI shell
+# halugraph wip build 20260928-221128 — M1 headless core + UI shell
 
 Built from commit `f967c25` on 2026-09-28T19:11:28.456Z.
 
@@ -7,14 +7,14 @@ Built from commit `f967c25` on 2026-09-28T19:11:28.456Z.
 Requirements: Node ≥ 22, git, python3 ≥ 3.8. No `npm install` needed — the server is a single bundled file.
 
 ```bash
-node wip/20260928-221128/vibegraph/bin/vibegraph.js ~/vibegraph-test/my-project
+node wip/20260928-221128/halugraph/bin/halugraph.js ~/halugraph-test/my-project
 # optional flags: --port 4747 --host 127.0.0.1 --no-open
 ```
 
 Then open the printed URL. To attach the AI compiler, in another terminal:
 
 ```bash
-cd ~/vibegraph-test/my-project && claude
+cd ~/halugraph-test/my-project && claude
 > Read AGENTS.md and strictly follow it.
 ```
 
@@ -26,13 +26,13 @@ placeholders that M2 replaces.
 
 ### Works now
 
-- `vibegraph <folder>` initializes a project (git repo + initial commit): `.vg`, `graphs/` (main + 7
+- `halugraph <folder>` initializes a project (git repo + initial commit): `.hlg`, `graphs/` (main + 7
   examples), `nodes/` (75 node types: UI, audio, media, graphics, data, math, logic, time, text, MIDI, input +
   output/freeform/graph-input/graph-output/subgraph/comment), `agents/`, `process/compile.md`,
-  `tools/cmd/vibegraph-client`, `util/`, `AGENTS.md`, `CLAUDE.md`, `.claude/settings.json`.
+  `tools/cmd/halugraph-client`, `util/`, `AGENTS.md`, `CLAUDE.md`, `.claude/settings.json`.
 - One server per project (a second start prints "already running" and exits 3); many projects at once
-  (`vibegraph list`, `vibegraph stop <folder>`).
-- The agent protocol: `tools/cmd/vibegraph-client hello | wait | ask | dialog | notify | status | error |
+  (`halugraph list`, `halugraph stop <folder>`).
+- The agent protocol: `tools/cmd/halugraph-client hello | wait | ask | dialog | notify | status | error |
   errors | log | compile … | graph | validate | events | ping` over the unix socket in `util/`.
 - The web UI shell: VS-Code-like workbench (dockable panels, layout persisted), menus, command palette
   (Ctrl+Shift+P), quick open (Ctrl+P), status bar with agent presence, live busy/progress bar, problem
@@ -46,12 +46,12 @@ placeholders that M2 replaces.
 1. Start it on a new folder, open the printed URL.
 2. In a second terminal inside the project, play the agent by hand:
    ```bash
-   tools/cmd/vibegraph-client hello
-   tools/cmd/vibegraph-client status agent "Thinking hard" --state busy --progress 0.4   # watch the status bar
-   tools/cmd/vibegraph-client notify "Agent ready" --level success                    # toast
-   tools/cmd/vibegraph-client ask "Which colour scheme?" --choice Dark --choice Neon    # dialog in the UI
-   tools/cmd/vibegraph-client error "Slider is not wired to anything" --graph main --node app --severity warning
-   tools/cmd/vibegraph-client wait        # then press Compile (F5) in the UI → the compile event arrives
+   tools/cmd/halugraph-client hello
+   tools/cmd/halugraph-client status agent "Thinking hard" --state busy --progress 0.4   # watch the status bar
+   tools/cmd/halugraph-client notify "Agent ready" --level success                    # toast
+   tools/cmd/halugraph-client ask "Which colour scheme?" --choice Dark --choice Neon    # dialog in the UI
+   tools/cmd/halugraph-client error "Slider is not wired to anything" --graph main --node app --severity warning
+   tools/cmd/halugraph-client wait        # then press Compile (F5) in the UI → the compile event arrives
    ```
 3. Or attach Claude Code for real: `claude` in the project, then "Read AGENTS.md and strictly follow it."
    (The compile process currently generates JavaScript; the TypeScript template lands in M2.)

@@ -124,7 +124,7 @@ function ExplorerRowImpl(props: ExplorerRowProps) {
                 : alpha(t.palette.text.primary, dark ? 0.1 : 0.07)
               : 'transparent',
           outline: dropTarget ? `1px dashed ${t.palette.primary.main}` : active && treeFocused ? `1px solid ${t.palette.primary.main}` : 'none',
-          '&:hover': active || dropTarget ? {} : { bgcolor: t.palette.vg.hover },
+          '&:hover': active || dropTarget ? {} : { bgcolor: t.palette.hlg.hover },
         };
       }}
     >

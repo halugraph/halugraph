@@ -1,5 +1,5 @@
 /**
- * Explorer view state remembered per browser (localStorage `vibegraph.explorer.v1`): which folders
+ * Explorer view state remembered per browser (localStorage `halugraph.explorer.v1`): which folders
  * are expanded in each tree and which sections are collapsed. Reading tolerates garbage; storage
  * errors (private mode, quota) are ignored.
  */
@@ -12,7 +12,7 @@ export interface ExplorerPrefs {
   collapsed: Record<SectionKind, boolean>;
 }
 
-export const EXPLORER_PREFS_KEY = 'vibegraph.explorer.v1';
+export const EXPLORER_PREFS_KEY = 'halugraph.explorer.v1';
 const MAX_FOLDERS = 500;
 
 /** Nothing expanded, both sections open. */

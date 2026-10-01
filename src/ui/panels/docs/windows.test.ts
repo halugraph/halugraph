@@ -22,7 +22,7 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.
 /** The example project folder the Windows docs use throughout (a space, like many real folders). */
 const ROOT = 'C:\\Users\\you\\art\\my first app';
 
-/** The environment each shell gives vibegraph (what `userShell` detects it by). */
+/** The environment each shell gives halugraph (what `userShell` detects it by). */
 const SHELL_ENV: Record<WindowsShell, NodeJS.ProcessEnv> = {
   cmd: { USERPROFILE: 'C:\\Users\\you', PSModulePath: 'C:\\Program Files\\WindowsPowerShell\\Modules;C:\\WINDOWS\\system32\\WindowsPowerShell\\v1.0\\Modules' },
   powershell: {
@@ -67,10 +67,10 @@ describe('docs/user on Windows', () => {
     expect(win).not.toBe('');
     for (const what of ['Node.js', 'Git for Windows', 'Python', 'Claude Code', 'Git Bash', 'PowerShell', 'Command Prompt']) expect(win, what).toContain(what);
     const headings = md('getting-started').headings.map((h) => h.text);
-    expect(headings).toEqual(expect.arrayContaining(['Install on Windows', 'Start vibegraph on Windows', 'Connect Claude Code on Windows']));
+    expect(headings).toEqual(expect.arrayContaining(['Install on Windows', 'Start halugraph on Windows', 'Connect Claude Code on Windows']));
   });
 
-  it('shows the start line vibegraph prints in each Windows shell, exactly', () => {
+  it('shows the start line halugraph prints in each Windows shell, exactly', () => {
     const code = codeTexts(section(md('getting-started').markdown, /^Windows$/));
     for (const shell of WINDOWS_SHELLS) expect(code, shell).toContain(agentStartLine(ROOT, 'win32', SHELL_ENV[shell]));
   });
@@ -118,10 +118,10 @@ describe('docs/user on Windows', () => {
 
   it('names launcher files that exist', () => {
     const all = DOC_PAGES.map((p) => p.markdown).join('\n');
-    expect(all).toContain('bin\\vibegraph.cmd');
-    expect(fs.existsSync(path.join(REPO, 'bin', 'vibegraph.cmd'))).toBe(true);
-    expect(all).toContain('tools\\cmd\\vibegraph-client.cmd');
-    expect(fs.existsSync(path.join(REPO, 'templates', 'project', 'tools', 'cmd', 'vibegraph-client.cmd'))).toBe(true);
+    expect(all).toContain('bin\\halugraph.cmd');
+    expect(fs.existsSync(path.join(REPO, 'bin', 'halugraph.cmd'))).toBe(true);
+    expect(all).toContain('tools\\cmd\\halugraph-client.cmd');
+    expect(fs.existsSync(path.join(REPO, 'templates', 'project', 'tools', 'cmd', 'halugraph-client.cmd'))).toBe(true);
   });
 
   it('the FAQ says Windows works natively', () => {

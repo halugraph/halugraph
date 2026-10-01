@@ -8,18 +8,18 @@
 import { memo } from 'react';
 import { NodeResizer, type NodeProps } from '@xyflow/react';
 import { Markdown } from '../../../components/Markdown';
-import { COMMENT_MIN_SIZE, type VgFlowNode } from '../convert';
+import { COMMENT_MIN_SIZE, type HlgFlowNode } from '../convert';
 import { useEditorUi, useGraphEditor } from '../editorContext';
 import { useGraphNode, useNodeProblems } from './hooks';
 import { canvasAttachmentView } from '../attachmentsView';
 import { AttachmentBadge, AttachmentImage, AudioRow } from './Attachments';
 import { InlineActionEditor, ProblemsBadge } from './parts';
-import { sameNodeProps } from './VgNode';
+import { sameNodeProps } from './HlgNode';
 
 export const COMMENT_PLACEHOLDER = 'Double-click to write a note…';
 
 /** xyflow node component of `comment` nodes. */
-export const CommentNode = memo(function CommentNode({ data, selected }: NodeProps<VgFlowNode>) {
+export const CommentNode = memo(function CommentNode({ data, selected }: NodeProps<HlgFlowNode>) {
   const { graph, nodeId: id } = data;
   const node = useGraphNode(graph, id);
   const problems = useNodeProblems(graph, id);
@@ -32,10 +32,10 @@ export const CommentNode = memo(function CommentNode({ data, selected }: NodePro
   const stopEdit = () => ui.setState((s) => (s.editing === id ? { editing: null } : s));
   const view = canvasAttachmentView(node.attachments);
   const image = view.visual;
-  const classes = ['vg-comment', selected ? 'vg-comment--selected' : '', pulse ? 'vg-pulse' : '', image ? 'vg-comment--image' : '', fileDrop ? 'vg-file-drop' : ''].filter(Boolean).join(' ');
+  const classes = ['hlg-comment', selected ? 'hlg-comment--selected' : '', pulse ? 'hlg-pulse' : '', image ? 'hlg-comment--image' : '', fileDrop ? 'hlg-file-drop' : ''].filter(Boolean).join(' ');
   return (
     <>
-      <NodeResizer isVisible={!!selected && !editing} minWidth={COMMENT_MIN_SIZE.width} minHeight={COMMENT_MIN_SIZE.height} lineClassName="vg-resize-line" handleClassName="vg-resize-handle" />
+      <NodeResizer isVisible={!!selected && !editing} minWidth={COMMENT_MIN_SIZE.width} minHeight={COMMENT_MIN_SIZE.height} lineClassName="hlg-resize-line" handleClassName="hlg-resize-handle" />
       <div
         className={classes}
         data-node-id={id}
@@ -44,22 +44,22 @@ export const CommentNode = memo(function CommentNode({ data, selected }: NodePro
           ui.setState({ editing: id });
         }}
       >
-        <span className="vg-comment__badge">
+        <span className="hlg-comment__badge">
           <AttachmentBadge graph={graph} nodeId={id} attachments={node.attachments} />
           <ProblemsBadge problems={problems} />
         </span>
         {image && <AttachmentImage graph={graph} nodeId={id} attachment={image} variant="sticky" />}
         {editing ? (
-          <InlineActionEditor nodeId={id} initial={text} onDone={stopEdit} className="vg-comment__editor" placeholder="Write a note (markdown)…" />
+          <InlineActionEditor nodeId={id} initial={text} onDone={stopEdit} className="hlg-comment__editor" placeholder="Write a note (markdown)…" />
         ) : text.trim() === '' ? (
-          image ? null : <div className="vg-comment__text vg-comment__text--empty">{COMMENT_PLACEHOLDER}</div>
+          image ? null : <div className="hlg-comment__text hlg-comment__text--empty">{COMMENT_PLACEHOLDER}</div>
         ) : (
-          <div className={image ? 'vg-comment__text vg-comment__caption' : 'vg-comment__text'}>
+          <div className={image ? 'hlg-comment__text hlg-comment__caption' : 'hlg-comment__text'}>
             <Markdown sx={{ fontSize: 12.5, lineHeight: 1.5, color: 'inherit' }}>{text}</Markdown>
           </div>
         )}
         {view.audios.length > 0 && !editing && (
-          <div className="vg-comment__audio">
+          <div className="hlg-comment__audio">
             {view.audios.map((a, i) => (
               <AudioRow key={`${i}:${a.name}`} graph={graph} nodeId={id} attachment={a} />
             ))}

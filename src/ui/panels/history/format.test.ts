@@ -36,7 +36,7 @@ describe('dayKey / dayLabel', () => {
 
 describe('author helpers', () => {
   it.each([
-    ['vibegraph', 'V'],
+    ['halugraph', 'H'],
     ['Ada Lovelace', 'AL'],
     ['  grace   brewster  hopper ', 'GH'],
     ['', '?'],
@@ -45,8 +45,8 @@ describe('author helpers', () => {
   ])('initials(%j) = %j', (a, out) => expect(initials(a)).toBe(out));
 
   it('authorHue is stable and in range', () => {
-    expect(authorHue('vibegraph')).toBe(authorHue('vibegraph'));
-    for (const a of ['a', 'b', 'vibegraph', '', 'Ada']) {
+    expect(authorHue('halugraph')).toBe(authorHue('halugraph'));
+    for (const a of ['a', 'b', 'halugraph', '', 'Ada']) {
       expect(authorHue(a)).toBeGreaterThanOrEqual(0);
       expect(authorHue(a)).toBeLessThan(360);
     }
@@ -56,7 +56,7 @@ describe('author helpers', () => {
 describe('commitKind', () => {
   it.each([
     ['Save: graphs main', 'save'],
-    ['vibegraph: initialize project', 'init'],
+    ['halugraph: initialize project', 'init'],
     ['Add a reverb', 'other'],
   ])('%j → %s', (msg, kind) => expect(commitKind(msg)).toBe(kind));
 });

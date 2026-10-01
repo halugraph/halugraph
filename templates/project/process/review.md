@@ -5,11 +5,11 @@ report what does not make sense — in the Problems panel, at the exact node and
 click and fix it. Do this in Step 3 of `process/compile.md`, and whenever the user asks you to check a
 graph.
 
-Input: `tools/cmd/vibegraph-client graph <graph> --resolved --compile <id>` (definitions inlined,
+Input: `tools/cmd/halugraph-client graph <graph> --resolved --compile <id>` (definitions inlined,
 subgraphs included) plus the compile event's `diagnostics` (structural problems the validator already
 found — do not re-report those, but do take them into account: §2). When the user asks you to check
-a graph outside a compile, read `tools/cmd/vibegraph-client graph <graph> --resolved` and
-`tools/cmd/vibegraph-client validate --graph <graph>` instead, and report without `--compile`.
+a graph outside a compile, read `tools/cmd/halugraph-client graph <graph> --resolved` and
+`tools/cmd/halugraph-client validate --graph <graph>` instead, and report without `--compile`.
 
 ---
 
@@ -70,14 +70,14 @@ Nodes may carry files (`attachments` in the resolved graph; `process/compile.md`
 - **Large embeds** (`size` over ~10 MB) make the app slow to load: `info`, code `suggestion`.
 
 ```bash
-tools/cmd/vibegraph-client error "The layout sketch shows a volume slider, but the graph has none — built the page without it. Add a ui/slider if you want one." --severity warning --code contradiction --graph examples/sketch-to-app --node app --compile 20260928-181500
+tools/cmd/halugraph-client error "The layout sketch shows a volume slider, but the graph has none — built the page without it. Add a ui/slider if you want one." --severity warning --code contradiction --graph examples/sketch-to-app --node app --compile 20260928-181500
 ```
 
 ---
 
 ## 2. Findings the validator already reported
 
-The compile event's `diagnostics` (and the resolved graph's `diagnostics`) come from vibegraph's
+The compile event's `diagnostics` (and the resolved graph's `diagnostics`) come from halugraph's
 validator; the artist already sees them in the Problems panel. **Do not report them again** — decide
 what they mean for the build, record that in `plan.md`, and report only what you did about it when
 that adds information. Validator errors do not stop a compile by themselves:
@@ -95,7 +95,7 @@ that adds information. Validator errors do not stop a compile by themselves:
 | `graph-port-unnamed`, `graph-port-duplicate` | odd names in `interface` | use the names in `interface` |
 | `freeform-empty`, `empty-action` (info) | no text to compile from | fall back on the type definition (freeform: on the action); note the choice in `plan.md` |
 | `node-type-no-function`, `node-type-duplicate-port` | a thin or odd `definition` | compile from the rest of the definition and the actions; ports are addressed by name, the first one wins |
-| `invalid-name`, `missing-main` | a file name or `.vg` problem | does not change this compile (it names its graph explicitly); leave it to the user |
+| `invalid-name`, `missing-main` | a file name or `.hlg` problem | does not change this compile (it names its graph explicitly); leave it to the user |
 | `missing-attachment` | an attachment whose file is not in the snapshot (`agents/compiles/<id>/input/<file>` does not exist) | a reference → compile from the action and its `description`; an embed → build the node without it (its empty state) and note it in `plan.md`; never invent the file |
 | `attachment-role-mismatch` | an `embed` the node type does not accept (e.g. a picture on `media/audio`), or an `embed` on a node without a module (`comment`, `graph-input`, `graph-output`, `subgraph`) | treat it as a reference (look at it) unless the action says how the node uses it; note it in `plan.md` |
 | `invalid-attachment-path` | nothing: an attachment whose `file` is not a file in `assets/` is not in the resolved graph (the finding names it) | compile without it; never go looking for that file (only read files inside the snapshot) |
@@ -129,22 +129,22 @@ for problems in a node type definition.
 
 ```bash
 # error — an envelope without gate: the VCA it drives stays silent
-tools/cmd/vibegraph-client error "Envelope has no gate input — nothing opens the VCA, the synth stays silent. Wire a keyboard/sequencer gate into it." --severity error --code missing-input --graph examples/synth --node env --port gate --side input --compile 20260928-181500
+tools/cmd/halugraph-client error "Envelope has no gate input — nothing opens the VCA, the synth stays silent. Wire a keyboard/sequencer gate into it." --severity error --code missing-input --graph examples/synth --node env --port gate --side input --compile 20260928-181500
 
 # error — type mismatch
-tools/cmd/vibegraph-client error "An audio signal is wired into a label's text; a label cannot show sound. Use an audio/analyser and wire its level instead." --severity error --code type-mismatch --graph main --node label1 --port text --side input --compile 20260928-181500
+tools/cmd/halugraph-client error "An audio signal is wired into a label's text; a label cannot show sound. Use an audio/analyser and wire its level instead." --severity error --code type-mismatch --graph main --node label1 --port text --side input --compile 20260928-181500
 
 # warning — compiled with an assumption
-tools/cmd/vibegraph-client error "Slider range not given; assumed 100–8000 Hz (logarithmic) because it drives a filter cutoff." --severity warning --code assumption --graph examples/synth --node cutoff --compile 20260928-181500
+tools/cmd/halugraph-client error "Slider range not given; assumed 100–8000 Hz (logarithmic) because it drives a filter cutoff." --severity warning --code assumption --graph examples/synth --node cutoff --compile 20260928-181500
 
 # warning — element not on the page
-tools/cmd/vibegraph-client error "The slider's element is not wired into the page, so it cannot be used. Wire element → app.content." --severity warning --code not-on-page --graph main --node slider1 --port element --side output --compile 20260928-181500
+tools/cmd/halugraph-client error "The slider's element is not wired into the page, so it cannot be used. Wire element → app.content." --severity warning --code not-on-page --graph main --node slider1 --port element --side output --compile 20260928-181500
 
 # info — suggestion
-tools/cmd/vibegraph-client error "The keyboard's velocity output is unused; wire it into the envelope gate to play dynamically." --severity info --code suggestion --graph examples/synth --node kb --port velocity --side output --compile 20260928-181500
+tools/cmd/halugraph-client error "The keyboard's velocity output is unused; wire it into the envelope gate to play dynamically." --severity info --code suggestion --graph examples/synth --node kb --port velocity --side output --compile 20260928-181500
 
 # a problem in a node type definition
-tools/cmd/vibegraph-client error "Node type has no function text; compiled from the instance actions only." --severity warning --code node-type-no-function --node-type my/wobbler --compile 20260928-181500
+tools/cmd/halugraph-client error "Node type has no function text; compiled from the instance actions only." --severity warning --code node-type-no-function --node-type my/wobbler --compile 20260928-181500
 ```
 
 Messages: one or two sentences, plain language, say **what is wrong, the consequence, and how to fix
@@ -157,4 +157,4 @@ it**. The artist reads them, not a programmer.
 - Everything you decided goes into `plan.md` → "Assumptions".
 - If you asked a question and it is still pending, record it in `plan.md` → "Questions" and continue
   with your best assumption.
-- Fatal and unanswerable → `tools/cmd/vibegraph-client compile done <id> --failed --summary "<why>"`.
+- Fatal and unanswerable → `tools/cmd/halugraph-client compile done <id> --failed --summary "<why>"`.

@@ -6,7 +6,7 @@ import { create } from 'zustand';
 import { workbench } from '../../state/workbench';
 import { isDeviceId, type DeviceId } from './model';
 
-export const DEVICE_STORAGE_KEY = 'vibegraph.preview.device';
+export const DEVICE_STORAGE_KEY = 'halugraph.preview.device';
 
 export interface PreviewUiState {
   /** 'latest' or a succeeded compile id. */

@@ -1,12 +1,12 @@
 /**
- * python agent client ↔ REAL vibegraph server (spec §6, §9): a server started in-process on a fresh temp
- * project, driven by the project's own `tools/cmd/vibegraph-client` (python3 over the unix socket; on
+ * python agent client ↔ REAL halugraph server (spec §6, §9): a server started in-process on a fresh temp
+ * project, driven by the project's own `tools/cmd/halugraph-client` (python3 over the unix socket; on
  * Windows `python` over TCP, spec §10) for EVERY client command, asserting the printed JSON and the
  * server-side effects. UI actions go over TCP. Runs on Linux and on real Windows.
  *
  * Includes a scripted fake agent: the UI requests a compile → `wait` returns the compile event →
  * `compile start` / `progress` → the test writes the build → `compile done` → /preview/latest/ serves it.
- * Parallel-safe: temp project, temp VIBEGRAPH_HOME, ephemeral port, deterministic git environment.
+ * Parallel-safe: temp project, temp HALUGRAPH_HOME, ephemeral port, deterministic git environment.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -29,7 +29,7 @@ interface ClientResult {
 }
 
 const tmpDirs: string[] = [];
-const savedHome = process.env.VIBEGRAPH_HOME;
+const savedHome = process.env.HALUGRAPH_HOME;
 let base: string;
 let root: string;
 let server: RunningServer;
@@ -48,8 +48,8 @@ function client(args: string[], opts: { cwd?: string; stdin?: string; timeoutMs?
   const r = opts.clientRoot ?? root;
   return new Promise((resolve, reject) => {
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
-    delete env.VIBEGRAPH_ROOT;
-    const proc = spawn(PYTHON, [path.join(r, 'tools', 'cmd', 'vibegraph-client'), ...args], { cwd: opts.cwd ?? r, env, windowsHide: true });
+    delete env.HALUGRAPH_ROOT;
+    const proc = spawn(PYTHON, [path.join(r, 'tools', 'cmd', 'halugraph-client'), ...args], { cwd: opts.cwd ?? r, env, windowsHide: true });
     let stdout = '';
     let stderr = '';
     proc.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));
@@ -95,11 +95,11 @@ async function waitFor<T>(fn: () => T | undefined | Promise<T | undefined>, ms =
   }
 }
 
-describe.skipIf(!hasPython)('vibegraph-client ↔ real server (every command)', () => {
+describe.skipIf(!hasPython)('halugraph-client ↔ real server (every command)', () => {
   beforeAll(async () => {
-    base = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'vg-client-int-')));
+    base = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-client-int-')));
     tmpDirs.push(base);
-    process.env.VIBEGRAPH_HOME = path.join(base, 'home');
+    process.env.HALUGRAPH_HOME = path.join(base, 'home');
     const cfg = path.join(base, 'gitconfig');
     await fsp.writeFile(cfg, '');
     gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: base, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
@@ -109,8 +109,8 @@ describe.skipIf(!hasPython)('vibegraph-client ↔ real server (every command)', 
 
   afterAll(async () => {
     await server?.close();
-    if (savedHome === undefined) delete process.env.VIBEGRAPH_HOME;
-    else process.env.VIBEGRAPH_HOME = savedHome;
+    if (savedHome === undefined) delete process.env.HALUGRAPH_HOME;
+    else process.env.HALUGRAPH_HOME = savedHome;
     await Promise.all(tmpDirs.map((d) => removeTree(d)));
   });
 
@@ -121,7 +121,7 @@ describe.skipIf(!hasPython)('vibegraph-client ↔ real server (every command)', 
     expect(ping).toMatchObject({ ok: true, url: server.url, root, via: WIN ? 'tcp' : 'unix' });
     const info = await ok(['info']);
     expect(info).toMatchObject({ root, url: server.url, socket: server.socket });
-    expect(info.vg.name).toBe('Client Test ✨');
+    expect(info.hlg.name).toBe('Client Test ✨');
     expect((await ok(['project'])).root).toBe(root);
   });
 
@@ -133,7 +133,7 @@ describe.skipIf(!hasPython)('vibegraph-client ↔ real server (every command)', 
   it('hello → project + instructions; the UI sees the agent connected with its name', async () => {
     const out = await ok(['hello', '--name', 'Claude ✨']);
     expect(out.project.root).toBe(root);
-    expect(out.instructions).toContain('tools/cmd/vibegraph-client wait');
+    expect(out.instructions).toContain('tools/cmd/halugraph-client wait');
     expect(typeof out.pendingEvents).toBe('number');
     const state = await ui('GET', '/api/state');
     expect(state.agent).toMatchObject({ connected: true, name: 'Claude ✨' });
@@ -291,7 +291,7 @@ describe.skipIf(!hasPython)('vibegraph-client ↔ real server (every command)', 
 
   it('a wait killed mid-flight does not lose the event', async () => {
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
-    const proc = spawn(PYTHON, [path.join(root, 'tools', 'cmd', 'vibegraph-client'), 'wait', '--timeout', '30'], { cwd: root, env, windowsHide: true });
+    const proc = spawn(PYTHON, [path.join(root, 'tools', 'cmd', 'halugraph-client'), 'wait', '--timeout', '30'], { cwd: root, env, windowsHide: true });
     await waitFor(async () => (await ui('GET', '/api/state')).agent.waiting || undefined);
     proc.kill('SIGKILL');
     await waitFor(async () => !(await ui('GET', '/api/state')).agent.waiting || undefined);
@@ -395,7 +395,7 @@ describe.skipIf(!hasPython)('vibegraph-client ↔ real server (every command)', 
     expect(res.json.instructions).toMatch(/do not call wait/i);
     const after = await client(['ping']);
     expect(after.code).toBe(3);
-    expect(after.json.hint).toContain('vibegraph');
+    expect(after.json.hint).toContain('halugraph');
     const hello = await client(['hello']);
     expect(hello.code).toBe(3);
   });

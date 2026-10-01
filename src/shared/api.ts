@@ -1,6 +1,6 @@
 /**
- * HTTP + WebSocket API contract between the vibegraph server, the web UI and the python
- * agent client (tools/cmd/vibegraph-client). See docs/spec.md §5 for semantics.
+ * HTTP + WebSocket API contract between the halugraph server, the web UI and the python
+ * agent client (tools/cmd/halugraph-client). See docs/spec.md §5 for semantics.
  *
  * All mutating requests (POST/PUT/DELETE) MUST send `Content-Type: application/json` — except the asset
  * upload `PUT /api/assets` *(M3)*, which sends the raw bytes with a non-CORS-safelisted content type
@@ -48,7 +48,7 @@ import type {
   TerminalShellKind,
   StatusEntry,
   StatusState,
-  VgFile,
+  HlgFile,
 } from './types';
 
 export interface ApiError {
@@ -58,7 +58,7 @@ export interface ApiError {
 }
 
 /** Header the python agent client sends on every request; marks the request as agent activity. */
-export const AGENT_CLIENT_HEADER = 'x-vibegraph-client';
+export const AGENT_CLIENT_HEADER = 'x-halugraph-client';
 export const AGENT_CLIENT_VALUE = 'agent';
 
 // ---- project & files ------------------------------------------------------
@@ -140,7 +140,7 @@ export interface DeleteEntityResponse {
 
 /** GET /api/all — bulk load for the UI. */
 export interface AllResponse {
-  vg: VgFile;
+  hlg: HlgFile;
   /** *(M3)* Every file in `assets/`. */
   assets?: AssetInfo[];
   graphs: Record<string, { file: string; text: string; graph: GraphDoc; diagnostics: Diagnostic[] }>;
@@ -158,8 +158,8 @@ export interface SaveRequest {
   graphs?: Record<string, GraphDoc>;
   nodes?: Record<string, NodeTypeDef>;
   deleted?: { graphs?: string[]; nodes?: string[] };
-  /** Merged into the existing `.vg`: only the fields given change (e.g. `{ main: 'synth' }`). */
-  vg?: Partial<VgFile>;
+  /** Merged into the existing `.hlg`: only the fields given change (e.g. `{ main: 'synth' }`). */
+  hlg?: Partial<HlgFile>;
 }
 export interface SaveResponse {
   /** Full sha of the new commit, or null when there was nothing to commit. */
@@ -192,7 +192,7 @@ export type ResolvedResponse = ResolvedGraph;
  * copy ended (spec §5.6 "Seeded compile folders").
  */
 export interface CompileRequest {
-  /** Graph to compile; missing, null or "" → the `.vg` main graph. */
+  /** Graph to compile; missing, null or "" → the `.hlg` main graph. */
   graph?: string;
 }
 /** Also the response of compile/start, compile/progress and compile/done. */
@@ -442,8 +442,8 @@ export interface AssetCleanupResponse {
 //
 // Terminal routes are guarded twice: the usual Origin/Host checks, AND a per-launch secret token that the
 // server embeds in every UI page it serves over TCP (index.html, app routes, the "UI not built" page; never
-// cached) as <meta name="vibegraph-terminal-token" content="…">. REST calls send it as the header
-// `x-vibegraph-terminal-token`; the WebSocket as exactly one query `?token=`. Missing / wrong → 403.
+// cached) as <meta name="halugraph-terminal-token" content="…">. REST calls send it as the header
+// `x-halugraph-terminal-token`; the WebSocket as exactly one query `?token=`. Missing / wrong → 403.
 // Terminal routes never answer on the agent socket / pipe (404) and never on the preview origin. When
 // terminals are unavailable (ProjectInfo.terminal.available false) /api/terminals* and the WebSocket answer
 // 503 with the reason as hint; /api/agents/* need only TCP + the token (listing CLIs works without terminals).
@@ -509,9 +509,9 @@ export type TerminalControlMessage =
   | { type: 'title'; title: string };
 
 /** Name of the <meta> tag carrying the terminal token in the UI's index.html. */
-export const TERMINAL_TOKEN_META = 'vibegraph-terminal-token';
+export const TERMINAL_TOKEN_META = 'halugraph-terminal-token';
 /** Header carrying the terminal token on REST terminal routes. */
-export const TERMINAL_TOKEN_HEADER = 'x-vibegraph-terminal-token';
+export const TERMINAL_TOKEN_HEADER = 'x-halugraph-terminal-token';
 
 export type WsMessage =
   | { type: 'state'; state: ServerState }

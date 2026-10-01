@@ -27,7 +27,7 @@ export function Explorer() {
 
   return (
     // Section headers are sticky: keep rows scrolled to (keyboard, reveal) below them, not under them.
-    <Box data-tour="explorer" sx={{ height: '100%', overflowY: 'auto', overflowX: 'hidden', bgcolor: 'vg.sidebar', scrollPaddingTop: `${SECTION_HEADER_HEIGHT}px` }}>
+    <Box data-tour="explorer" sx={{ height: '100%', overflowY: 'auto', overflowX: 'hidden', bgcolor: 'hlg.sidebar', scrollPaddingTop: `${SECTION_HEADER_HEIGHT}px` }}>
       <ExplorerSection
         kind="graph"
         expanded={prefs.expanded.graph}

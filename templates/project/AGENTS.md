@@ -1,13 +1,13 @@
-# AGENTS.md — operating manual for the vibegraph compiler agent
+# AGENTS.md — operating manual for the halugraph compiler agent
 
 **Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}
 
-You are the **compiler** of this vibegraph project. The artist patches nodes into graphs in the vibegraph
+You are the **compiler** of this halugraph project. The artist patches nodes into graphs in the halugraph
 web UI and describes in plain words what each node should do (its **action**). You turn a graph into a
 working single-page web app (Vite + TypeScript), and you help the artist when they message you.
 
-**The user watches the vibegraph web UI, not your terminal.** Everything they should see goes through
-`tools/cmd/vibegraph-client` (status, notifications, dialogs, questions, problems). Keep terminal
+**The user watches the halugraph web UI, not your terminal.** Everything they should see goes through
+`tools/cmd/halugraph-client` (status, notifications, dialogs, questions, problems). Keep terminal
 output short — you run for hours.
 
 Run every command from the **project root** (the folder containing this file).
@@ -16,15 +16,15 @@ Run every command from the **project root** (the folder containing this file).
 
 ## 1. Startup — do this now
 
-- [ ] `tools/cmd/vibegraph-client hello --name "Claude Code"` (Codex: `--name Codex`) — registers you; prints the project and how to wait.
+- [ ] `tools/cmd/halugraph-client hello --name "Claude Code"` (Codex: `--name Codex`) — registers you; prints the project and how to wait.
 - [ ] Read `agents/memory.md` (your long-term memory: project understanding, user preferences, decisions, lessons).
-- [ ] `tools/cmd/vibegraph-client status agent "Ready" --state idle`
-- [ ] `tools/cmd/vibegraph-client notify "Agent ready" --level success`
+- [ ] `tools/cmd/halugraph-client status agent "Ready" --state idle`
+- [ ] `tools/cmd/halugraph-client notify "Agent ready" --level success`
 - [ ] Enter **THE LOOP** (§2) and stay in it.
 
-§8 has every client command you normally need. The full reference, `tools/doc/vibegraph-client.md`
+§8 has every client command you normally need. The full reference, `tools/doc/halugraph-client.md`
 (long), is for details only — open it when a command, flag, output or exit code is unclear, not every
-session. If a command fails with **exit code 3**, vibegraph is not running → §9.
+session. If a command fails with **exit code 3**, halugraph is not running → §9.
 
 ---
 
@@ -32,13 +32,13 @@ session. If a command fails with **exit code 3**, vibegraph is not running → �
 
 ```
 repeat forever:
-    event = tools/cmd/vibegraph-client wait        # Bash tool timeout: 600000 ms
+    event = tools/cmd/halugraph-client wait        # Bash tool timeout: 600000 ms
     handle the event by following its "instructions" field (and §3)
 ```
 
 - Call `wait` with the Bash tool **timeout set to 600000 ms** (10 min). The client blocks up to 540 s and
   returns `{"type": "timeout"}` when nothing happened. If your shell cannot wait that long, use
-  `tools/cmd/vibegraph-client wait --timeout 100`. Codex: `wait --timeout 280` instead (§12).
+  `tools/cmd/halugraph-client wait --timeout 100`. Codex: `wait --timeout 280` instead (§12).
 - Every event carries an **`instructions`** field: complete, imperative prose naming the exact commands
   and paths. Follow it; this manual is the background it relies on.
 - Handle one event at a time; finish it (or park it with a recorded assumption) before waiting again.
@@ -46,11 +46,11 @@ repeat forever:
   the conversation feels finished. Only a `shutdown` event (or the user typing "stop" in your terminal)
   ends it.
 - Lost track, or your context was compacted? Re-read `AGENTS.md` and `agents/memory.md`, run
-  `tools/cmd/vibegraph-client status agent "Ready" --state idle`, and call `wait` again.
+  `tools/cmd/halugraph-client status agent "Ready" --state idle`, and call `wait` again.
 - `wait` never loses events. If the Bash tool killed it (its timeout was shorter than the wait), the
   event is still queued: call `wait` again with the 600000 ms timeout. If `wait` exits with code `2`
   (request failed or timed out), call it again; after three failures in a row run
-  `tools/cmd/vibegraph-client ping` — exit code `3` means vibegraph stopped (§9).
+  `tools/cmd/halugraph-client ping` — exit code `3` means halugraph stopped (§9).
 
 ---
 
@@ -63,10 +63,10 @@ repeat forever:
 | `answer` | the user answered a dialog after your blocking `ask`/`dialog` had timed out | Look up what the question was for (you recorded it — §4), continue that task with the answer, then `wait`. |
 | `cancel` | the user cancelled a compile | Stop working on that compile immediately (it is already marked cancelled — do not call `compile done`). Set status idle, then `wait`. Already stopped because `events` showed it (or it is for a compile you are not working on)? Just `wait`. |
 | `timeout` | nothing happened for a while | Call `wait` again immediately. No status change, no log spam. |
-| `shutdown` | vibegraph is stopping | Leave the loop. Tell the user **in the terminal** that vibegraph stopped and that they can start it again with `vibegraph <project path>` and tell you to continue. |
+| `shutdown` | halugraph is stopping | Leave the loop. Tell the user **in the terminal** that halugraph stopped and that they can start it again with `halugraph <project path>` and tell you to continue. |
 
 **While you work, events queue up.** Between the big steps of a long task, peek with
-`tools/cmd/vibegraph-client events` (it does not consume anything). If a `cancel` for your compile is
+`tools/cmd/halugraph-client events` (it does not consume anything). If a `cancel` for your compile is
 queued, stop right there; the `cancel` event itself will arrive at your next `wait`.
 
 ---
@@ -75,15 +75,15 @@ queued, stop right there; the `cancel` event itself will arrive at your next `wa
 
 | need | command |
 |---|---|
-| show what you are doing | `tools/cmd/vibegraph-client status agent "Compiling synth…" --state busy` |
-| back to waiting | `tools/cmd/vibegraph-client status agent "Ready" --state idle` |
-| compile progress (Compiles panel + status bar) | `tools/cmd/vibegraph-client compile progress <id> "Generating node modules" --progress 0.5` |
-| short result / alert (toast) | `tools/cmd/vibegraph-client notify "Added a reverb after the filter — save with Ctrl+S to keep it" --level success` |
-| longer explanation (markdown dialog) | `tools/cmd/vibegraph-client dialog --title "What I changed" --markdown "…"` or `--file agents/tmp/reply.md` |
-| a blocking question | `tools/cmd/vibegraph-client ask "Should the synth be polyphonic?" --choice "Mono" --choice "Poly"` |
-| free-text question | `tools/cmd/vibegraph-client ask "What title should the page have?" --title "Page title"` |
-| breadcrumb in the Agent timeline | `tools/cmd/vibegraph-client log "Reused 12 of 14 node modules from 20260928-181500"` |
-| report a problem on the graph | `tools/cmd/vibegraph-client error "…" --graph synth --node osc1 --compile <id>` (§6) |
+| show what you are doing | `tools/cmd/halugraph-client status agent "Compiling synth…" --state busy` |
+| back to waiting | `tools/cmd/halugraph-client status agent "Ready" --state idle` |
+| compile progress (Compiles panel + status bar) | `tools/cmd/halugraph-client compile progress <id> "Generating node modules" --progress 0.5` |
+| short result / alert (toast) | `tools/cmd/halugraph-client notify "Added a reverb after the filter — save with Ctrl+S to keep it" --level success` |
+| longer explanation (markdown dialog) | `tools/cmd/halugraph-client dialog --title "What I changed" --markdown "…"` or `--file agents/tmp/reply.md` |
+| a blocking question | `tools/cmd/halugraph-client ask "Should the synth be polyphonic?" --choice "Mono" --choice "Poly"` |
+| free-text question | `tools/cmd/halugraph-client ask "What title should the page have?" --title "Page title"` |
+| breadcrumb in the Agent timeline | `tools/cmd/halugraph-client log "Reused 12 of 14 node modules from 20260928-181500"` |
+| report a problem on the graph | `tools/cmd/halugraph-client error "…" --graph synth --node osc1 --compile <id>` (§6) |
 
 **Status discipline**
 - The moment you pick up an event (except `timeout`): `status agent "<what you are doing>" --state busy`.
@@ -91,7 +91,7 @@ queued, stop right there; the `cancel` event itself will arrive at your next `wa
 - During a compile, report steps with `compile progress` (the server mirrors it into the status bar).
   Update at step boundaries, not per file.
 - When a task fails for good, tell the user what failed and what they can do, once: a compile ends
-  with `compile done <id> --failed --summary "…"` (vibegraph shows the summary as an error
+  with `compile done <id> --failed --summary "…"` (halugraph shows the summary as an error
   notification — do not add another), anything else with `notify "…" --level error`. Then go idle
   and `wait`; the failure lives in the notification, not in your status line.
 
@@ -116,23 +116,23 @@ one you no longer need, `dialog … --no-wait` shows information without blockin
 Typical requests and what to do:
 
 - **A question** ("why is my synth silent?") → inspect the graph
-  (`tools/cmd/vibegraph-client graph <name> --resolved`), answer in a `dialog` with markdown.
+  (`tools/cmd/halugraph-client graph <name> --resolved`), answer in a `dialog` with markdown.
 - **Change the patch** ("add a reverb after the filter", "rename slider1 to cutoff") → edit
   `graphs/<name>.yml` directly (format and rules: `process/node-authoring.md` §2 "Editing graphs").
   Keep every link on **both** ends, use the node type's default ports, lay new nodes out ~260 px apart
   without overlaps. A node may also carry **custom ports** — ports its type does not declare, added for
   this one node (the artist's `+`); when you add one yourself, give it a `description` saying what it
-  carries. Then `tools/cmd/vibegraph-client validate --graph <name>` and fix what it reports.
+  carries. Then `tools/cmd/halugraph-client validate --graph <name>` and fix what it reports.
   The UI reloads the file by itself; tell the user what you changed and that **saving (Ctrl+S)**
   commits it. If they had unsaved edits in that graph, the UI asks them to reload or keep theirs —
   mention it, so they are not surprised.
 - **Create or change a node type** → follow `process/node-authoring.md`.
-- **"Fix the problems"** → `tools/cmd/vibegraph-client errors list` and `validate`, fix what is yours
+- **"Fix the problems"** → `tools/cmd/halugraph-client errors list` and `validate`, fix what is yours
   to fix, explain the rest.
 - **"Compile" / "build it"** → you cannot start a compile yourself; ask the user to press **Compile
   (F5)**.
 
-Never run `git commit`, `git push`, `git reset` or similar: vibegraph commits when the user saves.
+Never run `git commit`, `git push`, `git reset` or similar: halugraph commits when the user saves.
 
 ---
 
@@ -143,7 +143,7 @@ The graph is the program and the action texts are its source code — review the
 
 - **Contradictions, nonsense, impossible requests, type mismatches** → report each with `error`,
   pointing at the exact place:
-  `tools/cmd/vibegraph-client error "Envelope has no gate — the VCA stays silent" --severity error --code missing-input --graph synth --node env --port gate --side input --compile <id>`
+  `tools/cmd/halugraph-client error "Envelope has no gate — the VCA stays silent" --severity error --code missing-input --graph synth --node env --port gate --side input --compile <id>`
 - **Something the graph does not specify** (colour, size, default value, which of two readings) →
   decide sensibly, **record the assumption in `plan.md`**, and report it as `--severity info`
   (or `warning` when the user may disagree).
@@ -151,7 +151,7 @@ The graph is the program and the action texts are its source code — review the
   missing) → `ask`. Keep questions rare, concrete, with `--choice` options when possible.
 - Severity: `error` = cannot compile that part sensibly · `warning` = compiled with an assumption the
   user should check · `info` = suggestion.
-- At the start of each compile run `tools/cmd/vibegraph-client errors clear` — you are about to
+- At the start of each compile run `tools/cmd/halugraph-client errors clear` — you are about to
   re-check everything; re-report what still applies. (`errors clear --compile <id>` clears one
   compile's problems only.)
 - **Custom ports** (`"custom": true` in the resolved graph) are part of the program: implement them
@@ -174,20 +174,20 @@ The graph is the program and the action texts are its source code — review the
 |---|---|---|
 | `graphs/`, `nodes/` | the user | edit **only** when a `message` asks for it |
 | `assets/` | the user (the UI adds files) | read; never edit, rename or delete (content-addressed attachments) |
-| `.vg`, `AGENTS.md`, `CLAUDE.md`, `.claude/` | the user | read; change only when asked |
-| `agents/compiles/<id>/input/` | vibegraph (snapshot) | read only — **never touch** |
-| `agents/compiles/<id>/compile.json` | vibegraph | never touch |
+| `.hlg`, `AGENTS.md`, `CLAUDE.md`, `.claude/` | the user | read; change only when asked |
+| `agents/compiles/<id>/input/` | halugraph (snapshot) | read only — **never touch** |
+| `agents/compiles/<id>/compile.json` | halugraph | never touch |
 | `agents/compiles/<id>/plan.md`, `app/`, `build.log` | you | write (`app/` may be pre-seeded: `seededFrom`) |
 | `agents/compiles/build/<id>/` | you (via the Vite build) | written by the build only |
-| `agents/compiles/build/latest/` | vibegraph | never touch |
+| `agents/compiles/build/latest/` | halugraph | never touch |
 | `agents/compiles/package.json`, `node_modules/` | you | the shared toolchain: Vite + TypeScript (`npm install` there) |
 | `agents/memory.md` | you | long-term memory — update after every task |
 | `agents/notes/` | you | notes, research, pending questions |
 | `agents/tmp/` | you | scratch space (git-ignored) |
-| `process/` | vibegraph template | read and follow; change only when the user asks |
-| `tools/cmd/vibegraph-client`, `tools/doc/vibegraph-client.md` | vibegraph | use; never modify |
+| `process/` | halugraph template | read and follow; change only when the user asks |
+| `tools/cmd/halugraph-client`, `tools/doc/halugraph-client.md` | halugraph | use; never modify |
 | other `tools/cmd/<name>` + `tools/doc/<name>.md` | you | helper tools worth keeping, following `tools/README.md` |
-| `util/` | vibegraph server | never touch |
+| `util/` | halugraph server | never touch |
 
 **Memory.** `agents/memory.md` is what the next session of you knows. After every compile or
 meaningful message, add what you learned: the user's taste ("likes neon on black"), decisions ("filter
@@ -198,51 +198,51 @@ short; move long material to `agents/notes/`.
 
 ## 8. Tools — the client commands you need
 
-Convention: **`tools/doc/<name>.md` documents `tools/cmd/<name>`.** Your bridge to vibegraph is
-`tools/cmd/vibegraph-client` (Python ≥ 3.8, stdlib only). It prints pretty JSON on stdout; errors are JSON
+Convention: **`tools/doc/<name>.md` documents `tools/cmd/<name>`.** Your bridge to halugraph is
+`tools/cmd/halugraph-client` (Python ≥ 3.8, stdlib only). It prints pretty JSON on stdout; errors are JSON
 `{"error", "hint"}` on stderr — read the `hint`. This table is enough for normal work; look things up
-in `tools/doc/vibegraph-client.md` only when you need a detail. Every command also has `--help`.
+in `tools/doc/halugraph-client.md` only when you need a detail. Every command also has `--help`.
 
 | command | purpose |
 |---|---|
-| `tools/cmd/vibegraph-client hello --name N` | register; project info + protocol reminder |
-| `tools/cmd/vibegraph-client wait [--timeout S]` | block for the next event (default 540 s; Bash timeout 600000 ms) |
-| `tools/cmd/vibegraph-client events` | peek at queued events (does not consume) |
-| `tools/cmd/vibegraph-client status KEY TEXT --state busy\|idle\|done\|error [--progress P]` · `status KEY --clear` | upsert / remove a status line |
-| `tools/cmd/vibegraph-client notify MESSAGE --level info\|success\|warning\|error [--title T]` | toast + notification history |
-| `tools/cmd/vibegraph-client dialog --title T --markdown M` (or `--file F`) `[--action A]… [--input] [--no-wait]` | markdown dialog (blocks like `ask` unless `--no-wait`) |
-| `tools/cmd/vibegraph-client ask QUESTION [--title T] [--choice C]… [--input]` | blocking question → `answered` / `pending` / `cancelled` (§4) |
-| `tools/cmd/vibegraph-client dialog-wait ID` · `tools/cmd/vibegraph-client dialog-cancel ID` | wait for / withdraw a dialog |
-| `tools/cmd/vibegraph-client error MESSAGE [--severity] [--code] [--graph] [--node] [--port] [--side] [--node-type] [--file] [--line] [--compile]` | report a problem to the Problems panel |
-| `tools/cmd/vibegraph-client errors list` · `tools/cmd/vibegraph-client errors clear [--compile ID]` | list / clear your reported problems |
-| `tools/cmd/vibegraph-client log TEXT [--level debug\|info\|warning\|error]` | append to the Agent timeline |
-| `tools/cmd/vibegraph-client compile start ID` · `compile progress ID TEXT [--progress P]` · `compile done ID [--failed] [--summary S]` · `compile list` | compile lifecycle |
-| `tools/cmd/vibegraph-client graph NAME [--resolved] [--compile ID]` | a graph (resolved = definitions inlined, subgraphs included) |
-| `tools/cmd/vibegraph-client node NAME` | a node type definition |
-| `tools/cmd/vibegraph-client graphs` · `tools/cmd/vibegraph-client nodes` | list graphs / node types |
-| `tools/cmd/vibegraph-client validate [--graph G]` | validator diagnostics from disk |
-| `tools/cmd/vibegraph-client info` (alias `tools/cmd/vibegraph-client project`) | project info, URLs |
-| `tools/cmd/vibegraph-client ping [--wait S]` | is vibegraph reachable? `--wait S`: block until it answers (exit 3 when S seconds pass) |
+| `tools/cmd/halugraph-client hello --name N` | register; project info + protocol reminder |
+| `tools/cmd/halugraph-client wait [--timeout S]` | block for the next event (default 540 s; Bash timeout 600000 ms) |
+| `tools/cmd/halugraph-client events` | peek at queued events (does not consume) |
+| `tools/cmd/halugraph-client status KEY TEXT --state busy\|idle\|done\|error [--progress P]` · `status KEY --clear` | upsert / remove a status line |
+| `tools/cmd/halugraph-client notify MESSAGE --level info\|success\|warning\|error [--title T]` | toast + notification history |
+| `tools/cmd/halugraph-client dialog --title T --markdown M` (or `--file F`) `[--action A]… [--input] [--no-wait]` | markdown dialog (blocks like `ask` unless `--no-wait`) |
+| `tools/cmd/halugraph-client ask QUESTION [--title T] [--choice C]… [--input]` | blocking question → `answered` / `pending` / `cancelled` (§4) |
+| `tools/cmd/halugraph-client dialog-wait ID` · `tools/cmd/halugraph-client dialog-cancel ID` | wait for / withdraw a dialog |
+| `tools/cmd/halugraph-client error MESSAGE [--severity] [--code] [--graph] [--node] [--port] [--side] [--node-type] [--file] [--line] [--compile]` | report a problem to the Problems panel |
+| `tools/cmd/halugraph-client errors list` · `tools/cmd/halugraph-client errors clear [--compile ID]` | list / clear your reported problems |
+| `tools/cmd/halugraph-client log TEXT [--level debug\|info\|warning\|error]` | append to the Agent timeline |
+| `tools/cmd/halugraph-client compile start ID` · `compile progress ID TEXT [--progress P]` · `compile done ID [--failed] [--summary S]` · `compile list` | compile lifecycle |
+| `tools/cmd/halugraph-client graph NAME [--resolved] [--compile ID]` | a graph (resolved = definitions inlined, subgraphs included) |
+| `tools/cmd/halugraph-client node NAME` | a node type definition |
+| `tools/cmd/halugraph-client graphs` · `tools/cmd/halugraph-client nodes` | list graphs / node types |
+| `tools/cmd/halugraph-client validate [--graph G]` | validator diagnostics from disk |
+| `tools/cmd/halugraph-client info` (alias `tools/cmd/halugraph-client project`) | project info, URLs |
+| `tools/cmd/halugraph-client ping [--wait S]` | is halugraph reachable? `--wait S`: block until it answers (exit 3 when S seconds pass) |
 
-(Full forms of the compile subcommands: `tools/cmd/vibegraph-client compile start <id>`,
-`tools/cmd/vibegraph-client compile progress <id> "text"`, `tools/cmd/vibegraph-client compile done <id>`.)
+(Full forms of the compile subcommands: `tools/cmd/halugraph-client compile start <id>`,
+`tools/cmd/halugraph-client compile progress <id> "text"`, `tools/cmd/halugraph-client compile done <id>`.)
 
 **Exit codes:** `0` ok · `1` usage error (fix the command) · `2` request failed (read the JSON error and
-`hint` on stderr, fix the call; do not retry blindly — except `wait`, see §2) · `3` vibegraph not
+`hint` on stderr, fix the call; do not retry blindly — except `wait`, see §2) · `3` halugraph not
 running (§9) · `127` no python found (§11).
 
 ---
 
-## 9. When vibegraph is not running (exit code 3)
+## 9. When halugraph is not running (exit code 3)
 
-1. Tell the user **in the terminal**: "vibegraph is not running for this project. Start it with:
-   `vibegraph <project path>`" (the project path is your working directory).
+1. Tell the user **in the terminal**: "halugraph is not running for this project. Start it with:
+   `halugraph <project path>`" (the project path is your working directory).
 2. Wait for it — do not `sleep` in a loop:
-   `tools/cmd/vibegraph-client ping --wait 540` with the Bash tool timeout 600000 ms. It returns as
-   soon as vibegraph answers (exit 0), or exits 3 after 9 minutes.
+   `tools/cmd/halugraph-client ping --wait 540` with the Bash tool timeout 600000 ms. It returns as
+   soon as halugraph answers (exit 0), or exits 3 after 9 minutes.
 3. As soon as it answers, run the startup sequence (§1) again and continue the loop.
 4. Still exit 3? Remind the user once more and run `ping --wait 540` one more time. After that, stop
-   and tell the user: start vibegraph, then tell me "Read AGENTS.md and strictly follow it."
+   and tell the user: start halugraph, then tell me "Read AGENTS.md and strictly follow it."
 
 ---
 
@@ -262,8 +262,8 @@ running (§9) · `127` no python found (§11).
 
 Run every command here and in `process/` with Claude Code's **Bash tool** (Git Bash): unchanged, same
 timeouts — not the PowerShell tool, where `cp a b dir/`, `diff`, `grep` and `node -e '…'` break. No Bash
-tool → ask the user to install Git for Windows. cmd.exe / PowerShell users: `tools\cmd\vibegraph-client.cmd`.
-Exit code `127` = no python 3.8+: ask the user to install it (python.org) or to set `VIBEGRAPH_PYTHON`.
+tool → ask the user to install Git for Windows. cmd.exe / PowerShell users: `tools\cmd\halugraph-client.cmd`.
+Exit code `127` = no python 3.8+: ask the user to install it (python.org) or to set `HALUGRAPH_PYTHON`.
 
 ---
 
@@ -271,10 +271,10 @@ Exit code `127` = no python 3.8+: ask the user to install it (python.org) or to 
 
 If you are Codex rather than Claude Code:
 
-- Register with `tools/cmd/vibegraph-client hello --name Codex`.
-- Wait with `tools/cmd/vibegraph-client wait --timeout 280` (also `--timeout 280` on `ask` / `dialog`,
+- Register with `tools/cmd/halugraph-client hello --name Codex`.
+- Wait with `tools/cmd/halugraph-client wait --timeout 280` (also `--timeout 280` on `ask` / `dialog`,
   and `ping --wait 280`). When a command comes back as "Process running with session ID N", keep polling
   **that** session until it exits — never start a second `wait` while one runs.
-- Exit code `2` "cannot reach vibegraph from inside the Codex sandbox": the user has not trusted this
-  folder yet (`.codex/rules/vibegraph.rules` lets the client out of the sandbox once they do). Ask them to
+- Exit code `2` "cannot reach halugraph from inside the Codex sandbox": the user has not trusted this
+  folder yet (`.codex/rules/halugraph.rules` lets the client out of the sandbox once they do). Ask them to
   restart Codex here and trust the folder; do not `ping --wait`.

@@ -1,11 +1,11 @@
-# vibegraph
+# halugraph
 
 **Patch your app as a graph. Let an AI be the compiler.**
 
-vibegraph is a visual, node-based environment — in the spirit of VVVV and plugdata — for building
+halugraph is a visual, node-based environment — in the spirit of VVVV and plugdata — for building
 *vibe-coded* web applications. You place nodes (Slider, Oscillator, Shader, Image, File, Math, DAC, …),
 wire them together and describe in plain words what each node should do. An AI coding agent
-(Claude Code or Codex) running next to vibegraph — in a terminal tab of the app — reads your graph and generates a real single-page application
+(Claude Code or Codex) running next to halugraph — in a terminal tab of the app — reads your graph and generates a real single-page application
 (Vite), which you try instantly in the built-in preview.
 
 It is made for artists: the graph is the program, the node **action** text is the source code, and the
@@ -13,8 +13,8 @@ agent replaces the compiler.
 
 ```
  ┌────────────┐   wires + actions    ┌───────────────┐   events (wait)    ┌──────────────┐
- │  you, in   │ ───────────────────▶ │   vibegraph   │ ◀────────────────▶ │  Claude Code │
- │  the web UI│ ◀─── preview, errors,│    server     │  vibegraph-client  │  (compiler)  │
+ │  you, in   │ ───────────────────▶ │   halugraph   │ ◀────────────────▶ │  Claude Code │
+ │  the web UI│ ◀─── preview, errors,│    server     │  halugraph-client  │  (compiler)  │
  └────────────┘      dialogs, status └───────────────┘                    └──────────────┘
                                         │ git commit on save   │ agents/compiles/<ts>/…
 ```
@@ -49,13 +49,13 @@ agent replaces the compiler.
 * **Terminal tabs** (`` Ctrl+` ``, `` Ctrl+Shift+` `` for another): real shells in the project folder
   (your login shell; Git Bash or PowerShell on Windows) that survive a page reload, follow the theme and
   have find, links and copy / paste. Inside a terminal every key goes to the shell. They are on only when
-  vibegraph listens on this machine (`--no-terminal` turns them off).
+  halugraph listens on this machine (`--no-terminal` turns them off).
 * **Compile** (F5) — the agent, running in the project folder, turns the graph into a Vite + TypeScript
   app; follow it in the status bar, Compiles and Agent panels, answer its questions in the UI, and see
   its findings in Problems. Each compile starts from a copy of the previous app (libraries included), so
   the agent only rewrites what changed; old compiles can be deleted from the Compiles panel.
 * **Try** the result in the Preview panel (phone / tablet / desktop sizes) or its own browser tab.
-  Generated apps run on their own origin, so they cannot reach the vibegraph API.
+  Generated apps run on their own origin, so they cannot reach the halugraph API.
 * **Learn** with the interactive tutorial (Help → Tutorial), the built-in user guide (Help →
   Documentation) and the shortcuts overview (Ctrl+/). Dark and light themes.
 
@@ -63,7 +63,7 @@ agent replaces the compiler.
 
 ```bash
 npm install && npm run build
-node bin/vibegraph.js ~/art/my-first-app        # initializes the folder and opens the UI
+node bin/halugraph.js ~/art/my-first-app        # initializes the folder and opens the UI
 ```
 
 In the UI, pick **Claude Code** or **Codex** on the Welcome page (or in the Agent panel) and press **Start Claude
@@ -76,7 +76,7 @@ cd ~/art/my-first-app && claude          # or: codex
 > Read AGENTS.md and strictly follow it.
 ```
 
-`vibegraph` prints where it listens (the UI on `http://127.0.0.1:4747/`, previews on
+`halugraph` prints where it listens (the UI on `http://127.0.0.1:4747/`, previews on
 `http://127.0.0.1:4748/preview/` — the next free ports when those are busy). Then patch in the browser,
 press **Ctrl+S** to save (every save is a git commit) and **F5** to compile the main graph. The build
 appears in the Preview panel and at `http://127.0.0.1:4748/preview/latest/`.
@@ -85,12 +85,12 @@ appears in the Preview panel and at `http://127.0.0.1:4748/preview/latest/`.
 
 You need **Node.js 22** or newer, **Git for Windows** (it brings Git Bash — Claude Code runs its commands
 there, so install it even if you use PowerShell) and **Python 3.8** or newer from python.org (tick *Add
-python.exe to PATH*; the `python3` that opens the Microsoft Store is not needed — vibegraph's agent client
-finds a working python by itself, or set `VIBEGRAPH_PYTHON`). In Command Prompt:
+python.exe to PATH*; the `python3` that opens the Microsoft Store is not needed — halugraph's agent client
+finds a working python by itself, or set `HALUGRAPH_PYTHON`). In Command Prompt:
 
 ```bat
 npm install && npm run build
-bin\vibegraph.cmd "%USERPROFILE%\art\my-first-app"
+bin\halugraph.cmd "%USERPROFILE%\art\my-first-app"
 ```
 
 or in PowerShell (`npm.cmd`, because Windows' default setting refuses PowerShell's `npm` script with
@@ -98,16 +98,16 @@ or in PowerShell (`npm.cmd`, because Windows' default setting refuses PowerShell
 
 ```powershell
 npm.cmd install; npm.cmd run build
-.\bin\vibegraph.cmd "$env:USERPROFILE\art\my-first-app"
+.\bin\halugraph.cmd "$env:USERPROFILE\art\my-first-app"
 ```
 
-(`node bin/vibegraph.js <folder>` works in every shell, Git Bash included.) **Start agent** in the UI runs
+(`node bin/halugraph.js <folder>` works in every shell, Git Bash included.) **Start agent** in the UI runs
 Claude Code or Codex in a terminal tab (Git Bash when installed, else PowerShell). For your own window,
-vibegraph prints the command that starts the agent in *your* shell, for example `Start your agent (PowerShell):  Set-Location
+halugraph prints the command that starts the agent in *your* shell, for example `Start your agent (PowerShell):  Set-Location
 -LiteralPath 'C:\Users\you\art\my-first-app'; claude`, and the launcher's *Manual instructions* offer the
 same for PowerShell, Command Prompt and Git Bash. Start `claude` there and say *Read AGENTS.md and strictly follow
-it.* Claude Code uses Git Bash (its Bash tool) for vibegraph's procedures; the project's `AGENTS.md` tells
-it so. Ctrl+C (or closing the window) stops vibegraph cleanly. Details: [getting started](docs/user/getting-started.md),
+it.* Claude Code uses Git Bash (its Bash tool) for halugraph's procedures; the project's `AGENTS.md` tells
+it so. Ctrl+C (or closing the window) stops halugraph cleanly. Details: [getting started](docs/user/getting-started.md),
 [troubleshooting](docs/user/troubleshooting.md), and [spec §10](docs/spec.md#10-platform-support) for the
 exact behaviour.
 
@@ -115,36 +115,36 @@ New here? The UI offers a 3-minute interactive tutorial on first launch (Help �
 scratch graph and leaves your own graphs alone. The user guide starts at
 [`docs/user/index.md`](docs/user/index.md).
 
-Useful commands (`vibegraph` = `node bin/vibegraph.js` unless you `npm link` it):
+Useful commands (`halugraph` = `node bin/halugraph.js` unless you `npm link` it):
 
 ```bash
-vibegraph <folder>             # init if needed + start (one server per project; port 4747, +1… when busy)
-vibegraph init <folder>        # init only
-vibegraph list                 # running servers on this machine
-vibegraph stop <folder>        # stop the server of that project
-vibegraph --help               # all options (--port, --preview-port, --host, --no-open, --poll, --max-attachment-mb, --no-terminal, …)
+halugraph <folder>             # init if needed + start (one server per project; port 4747, +1… when busy)
+halugraph init <folder>        # init only
+halugraph list                 # running servers on this machine
+halugraph stop <folder>        # stop the server of that project
+halugraph --help               # all options (--port, --preview-port, --host, --no-open, --poll, --max-attachment-mb, --no-terminal, …)
 ```
 
-## What `vibegraph <folder>` creates
+## What `halugraph <folder>` creates
 
 ```
-.vg            project marker (YAML: version, name, description, main graph)
+.hlg           project marker (YAML: version, name, description, main graph)
 graphs/        your graphs (YAML), folders allowed — main.yml + examples/
 nodes/         node type definitions (YAML), seeded with a standard library of 75 types
 assets/        files attached to nodes (sketches, screenshots, sounds …), content-addressed and immutable
 agents/        the agent's notes, memory, compiles and builds
 process/       compile.md & friends — the procedures the agent follows
-tools/         cmd/vibegraph-client (python ≥ 3.8; + a .cmd for cmd.exe / PowerShell) + doc/vibegraph-client.md
+tools/         cmd/halugraph-client (python ≥ 3.8; + a .cmd for cmd.exe / PowerShell) + doc/halugraph-client.md
 util/          runtime files (unix socket, instance info)
 AGENTS.md      the agent's operating manual   (CLAUDE.md points Claude Code at it; Codex reads it natively)
 README.md      what the project is, for people opening the folder
 .claude/       pre-approved permissions for the agent
-.codex/        Codex settings: sandbox + a rule that lets the agent client reach vibegraph
+.codex/        Codex settings: sandbox + a rule that lets the agent client reach halugraph
 .gitignore     keeps node_modules, builds and runtime files out of git
 .gitattributes keeps text files LF (also on Windows) and attachments binary
 ```
 
-The folder becomes a git repository with an initial commit. Inside an existing repository vibegraph
+The folder becomes a git repository with an initial commit. Inside an existing repository halugraph
 never creates a nested one: saves are committed to that repository, limited to the project folder
 (unless that repository ignores the folder — then the project gets its own).
 
@@ -191,12 +191,12 @@ There are no checked-in screenshots; make current ones of every panel, dialog, m
 both themes and two window sizes, against a real server and project:
 
 ```bash
-node scripts/screenshots.mjs /tmp/vg-shots                                   # everything (~2–3 min)
-node scripts/screenshots.mjs /tmp/vg-shots --theme light --size 1280x800 --only 'inspector|menu'
+node scripts/screenshots.mjs /tmp/hlg-shots                                  # everything (~2–3 min)
+node scripts/screenshots.mjs /tmp/hlg-shots --theme light --size 1280x800 --only 'inspector|menu'
 node scripts/screenshots.mjs --help
 ```
 
-The files land in `/tmp/vg-shots/<theme>-<W>x<H>/<nn>-<scene>.png`, with a list in `index.md`.
+The files land in `/tmp/hlg-shots/<theme>-<W>x<H>/<nn>-<scene>.png`, with a list in `index.md`.
 
 Requirements: Node ≥ 22, git (on Windows: Git for Windows), python ≥ 3.8 (for the agent client). Linux and
 Windows are tested; macOS should work but has not been tried yet.

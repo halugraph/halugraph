@@ -5,10 +5,10 @@ icon: view_quilt
 function: |
   Groups UI elements and arranges them: a row of knobs, a column of controls, a grid of pads.
 approach: |
-  A `<div>` with class `vg-row`, `vg-col` or `vg-grid` depending on `direction` ("row" | "column" |
+  A `<div>` with class `hlg-row`, `hlg-col` or `hlg-grid` depending on `direction` ("row" | "column" |
   "grid"; default from the action, else "column"). Children arrive on `children` (fan-in); keep them
   in an array indexed by `info.slot` and re-render with `replaceChildren` in wire order. Rows wrap and
-  collapse into a column under 600 px (style.css does this for `vg-row`). Gaps, alignment and
+  collapse into a column under 600 px (style.css does this for `hlg-row`). Gaps, alignment and
   proportions follow the action ("controls on the left, visual on the right" → a two-column grid).
 deliverables: |
   - `element`: the container, emitted once at creation, containing every child element in wire order.

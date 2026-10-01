@@ -1,5 +1,5 @@
 /**
- * vibegraph graph  examples/hello-button
+ * halugraph graph  examples/hello-button
  * source           graphs/examples/hello-button.yml
  * description      The tutorial's end state: a button and a label that counts the clicks.
  *
@@ -9,7 +9,7 @@
  *
  * Nodes without a module: `about` (comment — ignored by the compiler).
  */
-import { createGraph, type Graph, type GraphDeps } from '../../vg-runtime.ts';
+import { createGraph, type Graph, type GraphDeps } from '../../hlg-runtime.ts';
 import node_button1 from '../../nodes/examples/hello-button/button1.ts';
 import node_label1 from '../../nodes/examples/hello-button/label1.ts';
 import node_app from '../../nodes/examples/hello-button/app.ts';

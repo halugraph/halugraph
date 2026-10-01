@@ -135,8 +135,8 @@ export function ImageStage({ src, alt, paper = false, command, onZoom, onError }
         touchAction: 'none',
         userSelect: 'none',
         // a quiet checkerboard shows transparency
-        backgroundColor: t.palette.vg.editor,
-        backgroundImage: `linear-gradient(45deg, ${t.palette.vg.hover} 25%, transparent 25%), linear-gradient(-45deg, ${t.palette.vg.hover} 25%, transparent 25%), linear-gradient(45deg, transparent 75%, ${t.palette.vg.hover} 75%), linear-gradient(-45deg, transparent 75%, ${t.palette.vg.hover} 75%)`,
+        backgroundColor: t.palette.hlg.editor,
+        backgroundImage: `linear-gradient(45deg, ${t.palette.hlg.hover} 25%, transparent 25%), linear-gradient(-45deg, ${t.palette.hlg.hover} 25%, transparent 25%), linear-gradient(45deg, transparent 75%, ${t.palette.hlg.hover} 75%), linear-gradient(-45deg, transparent 75%, ${t.palette.hlg.hover} 75%)`,
         backgroundSize: '20px 20px',
         backgroundPosition: '0 0, 0 10px, 10px -10px, -10px 0',
       })}

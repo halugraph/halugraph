@@ -62,7 +62,7 @@ function notifyOpened(panelId: string): void {
     try {
       fn();
     } catch (e) {
-      console.error('vibegraph: editor open listener failed', e);
+      console.error('halugraph: editor open listener failed', e);
     }
   }
 }
@@ -77,7 +77,7 @@ export function attachDockApi(api: DockviewApi | null): void {
     try {
       fn(api);
     } catch (e) {
-      console.error('vibegraph: queued workbench call failed', e);
+      console.error('halugraph: queued workbench call failed', e);
     }
   }
 }

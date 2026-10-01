@@ -1,0 +1,8 @@
+# halugraph project marker — do not delete (halugraph uses it to recognise this folder)
+halugraph: {{HALUGRAPH_VERSION}}
+name: >-
+  {{PROJECT_NAME}}
+description: >-
+  {{PROJECT_DESCRIPTION}}
+main: main
+created: {{CREATED}}

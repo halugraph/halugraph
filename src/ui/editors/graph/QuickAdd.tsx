@@ -159,7 +159,7 @@ export function QuickAdd({ graph, request, onPick, onClose }: QuickAddProps) {
       transitionDuration={{ enter: 90, exit: 50 }}
       slotProps={{
         paper: {
-          sx: { width: 440, maxWidth: 'calc(100vw - 24px)', overflow: 'hidden', border: (t) => `1px solid ${t.palette.vg.widgetBorder}` },
+          sx: { width: 440, maxWidth: 'calc(100vw - 24px)', overflow: 'hidden', border: (t) => `1px solid ${t.palette.hlg.widgetBorder}` },
         },
       }}
     >
@@ -193,7 +193,7 @@ export function QuickAdd({ graph, request, onPick, onClose }: QuickAddProps) {
             'aria-autocomplete': 'list',
             ...(current >= 0 ? { 'aria-activedescendant': optionId(current) } : {}),
           }}
-          sx={(t) => ({ px: 1, py: 0.25, fontSize: 13, borderRadius: 0.5, bgcolor: t.palette.vg.input, border: `1px solid ${t.palette.primary.main}` })}
+          sx={(t) => ({ px: 1, py: 0.25, fontSize: 13, borderRadius: 0.5, bgcolor: t.palette.hlg.input, border: `1px solid ${t.palette.primary.main}` })}
         />
       </Box>
       {step === 'type' && (
@@ -215,7 +215,7 @@ export function QuickAdd({ graph, request, onPick, onClose }: QuickAddProps) {
           ))}
         </Box>
       )}
-      <Box ref={listRef} id={listId} role="listbox" aria-label={label} sx={{ maxHeight: 300, overflowY: 'auto', pb: 0.5, borderTop: (t) => `1px solid ${t.palette.vg.border}`, pt: 0.5 }}>
+      <Box ref={listRef} id={listId} role="listbox" aria-label={label} sx={{ maxHeight: 300, overflowY: 'auto', pb: 0.5, borderTop: (t) => `1px solid ${t.palette.hlg.border}`, pt: 0.5 }}>
         {count === 0 && (
           <Typography variant="body2" sx={{ px: 1.5, py: 1, color: 'text.secondary' }}>
             {step === 'type' ? 'No node types match.' : graphNames.length === 0 ? 'There is no other graph yet — create one first (File → New graph).' : 'No graphs match.'}
@@ -290,7 +290,7 @@ export function QuickAdd({ graph, request, onPick, onClose }: QuickAddProps) {
           ))}
       </Box>
       {activeItem && (
-        <Box sx={(t) => ({ px: 1.5, py: 1, borderTop: `1px solid ${t.palette.vg.border}`, bgcolor: t.palette.vg.sidebar, minHeight: 52 })} aria-live="polite">
+        <Box sx={(t) => ({ px: 1.5, py: 1, borderTop: `1px solid ${t.palette.hlg.border}`, bgcolor: t.palette.hlg.sidebar, minHeight: 52 })} aria-live="polite">
           <Typography variant="body2" sx={{ color: 'text.primary', lineHeight: 1.45 }}>
             {activeItem.description || 'No description.'}
           </Typography>

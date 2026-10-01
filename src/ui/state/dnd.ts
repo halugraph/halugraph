@@ -10,8 +10,8 @@
  * Drags also carry `text/plain` with the name, so dropping into a text field pastes it.
  */
 /** dataTransfer type carrying a node type name. */
-export const NODE_TYPE_MIME = 'application/x-vibegraph-node-type';
+export const NODE_TYPE_MIME = 'application/x-halugraph-node-type';
 /** dataTransfer type carrying a graph name (dropped on a canvas it becomes a subgraph node). */
-export const GRAPH_MIME = 'application/x-vibegraph-graph';
+export const GRAPH_MIME = 'application/x-halugraph-graph';
 /** dataTransfer type for moving rows inside one Explorer section. */
-export const explorerMime = (kind: 'graph' | 'node'): string => `application/x-vibegraph-explorer-${kind}`;
+export const explorerMime = (kind: 'graph' | 'node'): string => `application/x-halugraph-explorer-${kind}`;

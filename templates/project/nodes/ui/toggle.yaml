@@ -6,7 +6,7 @@ function: |
   A switch for a boolean state: play/stop, enable an effect, show/hide something — the visual
   equivalent of a latch, keeping its state until clicked again.
 approach: |
-  `<input type="checkbox" role="switch" class="vg-toggle">` inside a `<label class="vg-field">` with a
+  `<input type="checkbox" role="switch" class="hlg-toggle">` inside a `<label class="hlg-field">` with a
   caption from the action ("Play", "Freeze"). `change` → emit `value` (true/false). Incoming `value`
   (truthy/falsy; the strings "false", "0" and "off" count as false) sets the switch and emits only on
   change. Default off unless the action says it starts on.

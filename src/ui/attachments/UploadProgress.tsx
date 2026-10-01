@@ -45,8 +45,8 @@ export function UploadProgress() {
         maxWidth: 'calc(100vw - 32px)',
         p: 1.25,
         borderRadius: 1,
-        bgcolor: t.palette.vg.widget,
-        border: `1px solid ${t.palette.vg.widgetBorder}`,
+        bgcolor: t.palette.hlg.widget,
+        border: `1px solid ${t.palette.hlg.widgetBorder}`,
         boxShadow: t.palette.mode === 'dark' ? '0 8px 24px rgba(0,0,0,0.5)' : '0 8px 24px rgba(0,0,0,0.15)',
       })}
     >

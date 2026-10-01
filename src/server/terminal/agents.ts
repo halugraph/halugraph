@@ -18,7 +18,7 @@
  *    `codex-cli X.Y.Z` (the current Rust CLI); a bare `0.1.…` is the obsolete 2025 TypeScript CLI (reads
  *    codex.md, not AGENTS.md; no sandbox) → `outdated: true`.
  *  - `AgentDetector` caches the result for ~10 s and shares one probe between concurrent callers.
- *    `VIBEGRAPH_AGENT_PATH` (tests: the e2e harness's fake CLIs) replaces PATH for the lookup only.
+ *    `HALUGRAPH_AGENT_PATH` (tests: the e2e harness's fake CLIs) replaces PATH for the lookup only.
  *  - `agentLaunchCommand`: the line typed into the session's shell — `claude "Read AGENTS.md and strictly
  *    follow it."` — quoted for that shell (double quotes when the text is literal inside them there, else
  *    shared/shellCommands.ts). On Windows the program word avoids known traps: PowerShell + an npm `.cmd`
@@ -53,10 +53,10 @@ export const AGENT_NAMES: Record<AgentCli, string> = { claude: 'Claude Code', co
 
 export const CLAUDE_INSTALL_HINT =
   'Install Claude Code (https://docs.anthropic.com/en/docs/claude-code/setup), e.g. `npm install -g @anthropic-ai/claude-code`. ' +
-  'Still not found afterwards? Restart vibegraph from a new terminal, so it sees the new PATH.';
+  'Still not found afterwards? Restart halugraph from a new terminal, so it sees the new PATH.';
 export const CODEX_INSTALL_HINT =
   'Install Codex: `npm i -g @openai/codex@latest` (https://developers.openai.com/codex/cli). ' +
-  'Still not found afterwards? Restart vibegraph from a new terminal, so it sees the new PATH.';
+  'Still not found afterwards? Restart halugraph from a new terminal, so it sees the new PATH.';
 export const CODEX_OUTDATED_HINT =
   'This is the obsolete 2025 Codex CLI (it reads codex.md, not AGENTS.md, and has no sandbox). Update it: `npm i -g @openai/codex@latest`.';
 
@@ -65,7 +65,7 @@ export const CODEX_OUTDATED_HINT =
  * harness sets it to its folder of fake CLIs, so a test can make `claude` missing although a real one is
  * installed further down PATH. Unset in normal use.
  */
-export const AGENT_PATH_VAR = 'VIBEGRAPH_AGENT_PATH';
+export const AGENT_PATH_VAR = 'HALUGRAPH_AGENT_PATH';
 
 /** Default time `<cli> --version` may take. */
 export const VERSION_TIMEOUT_MS = 5000;
@@ -516,7 +516,7 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
       let info = await deps.detector.get(request.agent);
       if (!info.found || info.outdated) info = await deps.detector.get(request.agent, true);
       const name = AGENT_NAMES[request.agent];
-      if (!info.found) throw new StoreError(409, `${name} (\`${request.agent}\`) was not found on the PATH of the vibegraph server`, info.hint);
+      if (!info.found) throw new StoreError(409, `${name} (\`${request.agent}\`) was not found on the PATH of the halugraph server`, info.hint);
       if (info.outdated) throw new StoreError(409, `${name} ${info.version ?? ''} at ${info.path} is outdated`.replace(/\s+/g, ' '), info.hint);
       const platform = deps.platform ?? process.platform;
       const terminal = await deps.createSession({

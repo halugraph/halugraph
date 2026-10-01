@@ -21,7 +21,7 @@ const BUILTIN_TYPES: ReadonlySet<string> = new Set(SPECIAL_TYPES);
 
 /**
  * The special core node types (output, freeform, graph-input, graph-output, subgraph, comment):
- * vibegraph and the compiler rely on their exact names, so the Explorer never renames or deletes them.
+ * halugraph and the compiler rely on their exact names, so the Explorer never renames or deletes them.
  */
 export function isBuiltinType(name: string): boolean {
   return BUILTIN_TYPES.has(name);
@@ -29,7 +29,7 @@ export function isBuiltinType(name: string): boolean {
 
 /** Why a doc cannot be renamed / moved / deleted, or null when it can. */
 export function lockedReason(kind: EntityKind, name: string): string | null {
-  return kind === 'node' && isBuiltinType(name) ? `“${name}” is built into vibegraph — it can’t be renamed, moved or deleted.` : null;
+  return kind === 'node' && isBuiltinType(name) ? `“${name}” is built into halugraph — it can’t be renamed, moved or deleted.` : null;
 }
 
 /** Names of the live docs of a kind (pending deletes are hidden). */
@@ -147,7 +147,7 @@ export function usagesOfGraph(graphs: Record<string, GraphState>, graph: string)
 
 /** Make `name` the main graph (what Compile builds by default). Saved with the next Save. */
 export function setMainGraph(name: string): void {
-  useStore.getState().setVg({ main: name });
+  useStore.getState().setHlg({ main: name });
 }
 
 const code = (s: string) => `\`${s.replace(/`/g, 'ˋ')}\``;
@@ -161,7 +161,7 @@ function usageLine(kind: EntityKind, names: string[]): string {
   const s = useStore.getState();
   const lines: string[] = [];
   if (kind === 'graph') {
-    if (s.vg?.main && names.includes(s.vg.main)) lines.push(`⚠️ ${code(s.vg.main)} is the **main graph** (what Compile builds) — choose another main graph afterwards.`);
+    if (s.hlg?.main && names.includes(s.hlg.main)) lines.push(`⚠️ ${code(s.hlg.main)} is the **main graph** (what Compile builds) — choose another main graph afterwards.`);
     const callers = names.flatMap((n) => usagesOfGraph(s.graphs, n)).filter((u) => !names.includes(u.graph));
     if (callers.length) lines.push(`Used as a subgraph in ${listNames([...new Set(callers.map((u) => u.graph))])}.`);
   } else {

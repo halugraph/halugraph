@@ -1,8 +1,8 @@
 @echo off
-rem Fake `codex` for tests (e2e/fake-agents/fake-agent.mjs): %VG_FAKE_NODE%, else node from PATH.
-if defined VG_FAKE_NODE goto withnode
+rem Fake `codex` for tests (e2e/fake-agents/fake-agent.mjs): %HLG_FAKE_NODE%, else node from PATH.
+if defined HLG_FAKE_NODE goto withnode
 node "%~dp0fake-agent.mjs" codex %*
 exit /b %ERRORLEVEL%
 :withnode
-"%VG_FAKE_NODE%" "%~dp0fake-agent.mjs" codex %*
+"%HLG_FAKE_NODE%" "%~dp0fake-agent.mjs" codex %*
 exit /b %ERRORLEVEL%

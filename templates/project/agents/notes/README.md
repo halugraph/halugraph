@@ -7,7 +7,7 @@ Free-form notes the agent keeps while working on this project, for example:
 - research on a technique or library before using it in a compile (e.g. "granular synthesis in Web
   Audio", "three.js post-processing");
 - longer explanations prepared for the user (the agent can show them with
-  `tools/cmd/vibegraph-client dialog --title "<title>" --file agents/notes/<file>.md`);
+  `tools/cmd/halugraph-client dialog --title "<title>" --file agents/notes/<file>.md`);
 - anything too long for `agents/memory.md`.
 
 Notes are committed with the project when you save, so they survive restarts. Name files by topic,

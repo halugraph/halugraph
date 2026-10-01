@@ -167,7 +167,7 @@ export function connectTerminal(options: TerminalSocketOptions, handlers: Termin
     try {
       fn(...args);
     } catch (e) {
-      console.error('vibegraph terminal handler failed', e);
+      console.error('halugraph terminal handler failed', e);
     }
   };
 

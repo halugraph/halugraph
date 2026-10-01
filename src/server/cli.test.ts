@@ -1,7 +1,7 @@
 /**
  * CLI (spec §5.1). Parsing, --help / --version and `init` run in-process through main(); the server
  * commands run as real processes (`node --import tsx src/server/cli.ts …`) so signals, exit codes and
- * printed lines are the real thing. Parallel-safe: temp projects, temp VIBEGRAPH_HOME, --port 0.
+ * printed lines are the real thing. Parallel-safe: temp projects, temp HALUGRAPH_HOME, --port 0.
  * Every process goes through spawnNodeWatched (testSpawn.ts): a server never outlives a killed runner.
  */
 import type { ChildProcess } from 'node:child_process';
@@ -12,7 +12,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { VIBEGRAPH_VERSION } from '../shared/version';
+import { HALUGRAPH_VERSION } from '../shared/version';
 import { createSignalHandler, main, parseCli, terminalLines } from './cli';
 import { chooseSocketPath, instanceFile, readInstance, registryFile } from './instance';
 import { agentStartLine, stopSignals, userShellQuote } from './platform';
@@ -40,19 +40,19 @@ let env: NodeJS.ProcessEnv;
 const children: ChildProcess[] = [];
 const saved = { ...process.env };
 beforeAll(async () => {
-  const home = await tmp('vg-cli-home-');
+  const home = await tmp('hlg-cli-home-');
   const cfg = path.join(home, 'gitconfig');
   await fsp.writeFile(cfg, '');
   env = {
     ...process.env,
-    VIBEGRAPH_HOME: path.join(home, 'vghome'),
+    HALUGRAPH_HOME: path.join(home, 'hlghome'),
     GIT_CONFIG_GLOBAL: cfg,
     GIT_CONFIG_NOSYSTEM: '1',
     HOME: home,
     GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()),
   };
-  for (const k of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_DIR', 'GIT_WORK_TREE', 'VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_UI_DIR', 'VIBEGRAPH_MAX_ATTACHMENT_MB', 'VIBEGRAPH_NO_TERMINAL', 'BROWSER']) delete env[k];
-  Object.assign(process.env, { VIBEGRAPH_HOME: env.VIBEGRAPH_HOME, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: env.GIT_CEILING_DIRECTORIES });
+  for (const k of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_DIR', 'GIT_WORK_TREE', 'HALUGRAPH_PORT', 'HALUGRAPH_PREVIEW_PORT', 'HALUGRAPH_POLL', 'HALUGRAPH_UI_DIR', 'HALUGRAPH_MAX_ATTACHMENT_MB', 'HALUGRAPH_NO_TERMINAL', 'BROWSER']) delete env[k];
+  Object.assign(process.env, { HALUGRAPH_HOME: env.HALUGRAPH_HOME, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: env.GIT_CEILING_DIRECTORIES });
 });
 afterAll(async () => {
   for (const c of children) if (c.exitCode === null && c.signalCode === null) forceKill(c);
@@ -119,58 +119,58 @@ describe('parseCli', () => {
 
   it('ports: explicit flag, env, 0, invalid', () => {
     expect(parseCli(['--port', '5000'], {})).toMatchObject({ port: 5000, explicitPort: true });
-    expect(parseCli([], { VIBEGRAPH_PORT: '5001' })).toMatchObject({ port: 5001, explicitPort: true });
+    expect(parseCli([], { HALUGRAPH_PORT: '5001' })).toMatchObject({ port: 5001, explicitPort: true });
     expect(parseCli(['--port', '0'], {})).toMatchObject({ port: 0 });
     for (const bad of ['abc', '-1', '65536', '1.5', '']) expect(() => parseCli(['--port', bad], {}), bad).toThrow(/port/);
-    expect(() => parseCli([], { VIBEGRAPH_PORT: 'x' })).toThrow(/VIBEGRAPH_PORT/);
+    expect(() => parseCli([], { HALUGRAPH_PORT: 'x' })).toThrow(/HALUGRAPH_PORT/);
   });
 
-  it('(M5) terminals: on by default; --no-terminal / VIBEGRAPH_NO_TERMINAL=1 turn them off; --allow-remote-terminal', () => {
+  it('(M5) terminals: on by default; --no-terminal / HALUGRAPH_NO_TERMINAL=1 turn them off; --allow-remote-terminal', () => {
     expect(parseCli([], {})).toMatchObject({ terminal: true, allowRemoteTerminal: false });
     expect(parseCli(['--no-terminal'], {})).toMatchObject({ terminal: false });
-    for (const on of ['1', 'true', 'YES', 'on']) expect(parseCli([], { VIBEGRAPH_NO_TERMINAL: on }).terminal, on).toBe(false);
-    for (const off of ['0', 'false', 'no', 'off', '']) expect(parseCli([], { VIBEGRAPH_NO_TERMINAL: off }).terminal, off).toBe(true);
-    expect(parseCli(['--no-terminal'], { VIBEGRAPH_NO_TERMINAL: '0' }).terminal).toBe(false);
-    expect(() => parseCli([], { VIBEGRAPH_NO_TERMINAL: 'maybe' })).toThrow(/VIBEGRAPH_NO_TERMINAL/);
+    for (const on of ['1', 'true', 'YES', 'on']) expect(parseCli([], { HALUGRAPH_NO_TERMINAL: on }).terminal, on).toBe(false);
+    for (const off of ['0', 'false', 'no', 'off', '']) expect(parseCli([], { HALUGRAPH_NO_TERMINAL: off }).terminal, off).toBe(true);
+    expect(parseCli(['--no-terminal'], { HALUGRAPH_NO_TERMINAL: '0' }).terminal).toBe(false);
+    expect(() => parseCli([], { HALUGRAPH_NO_TERMINAL: 'maybe' })).toThrow(/HALUGRAPH_NO_TERMINAL/);
     expect(parseCli(['--host', '0.0.0.0', '--allow-remote-terminal'], {})).toMatchObject({ host: '0.0.0.0', allowRemoteTerminal: true, terminal: true });
     expect(() => parseCli(['--terminal'], {})).toThrow();
   });
 
-  it('attachment limit: none given by default; --max-attachment-mb / VIBEGRAPH_MAX_ATTACHMENT_MB (flag wins), fractions, invalid', () => {
+  it('attachment limit: none given by default; --max-attachment-mb / HALUGRAPH_MAX_ATTACHMENT_MB (flag wins), fractions, invalid', () => {
     expect(parseCli([], {}).maxAttachmentMb).toBeUndefined();
     expect(parseCli(['--max-attachment-mb', '200'], {}).maxAttachmentMb).toBe(200);
     expect(parseCli(['--max-attachment-mb', '0.5'], {}).maxAttachmentMb).toBe(0.5);
-    expect(parseCli([], { VIBEGRAPH_MAX_ATTACHMENT_MB: '5' }).maxAttachmentMb).toBe(5);
-    expect(parseCli(['--max-attachment-mb', '7'], { VIBEGRAPH_MAX_ATTACHMENT_MB: '5' }).maxAttachmentMb).toBe(7);
-    expect(parseCli([], { VIBEGRAPH_MAX_ATTACHMENT_MB: '' }).maxAttachmentMb).toBeUndefined();
+    expect(parseCli([], { HALUGRAPH_MAX_ATTACHMENT_MB: '5' }).maxAttachmentMb).toBe(5);
+    expect(parseCli(['--max-attachment-mb', '7'], { HALUGRAPH_MAX_ATTACHMENT_MB: '5' }).maxAttachmentMb).toBe(7);
+    expect(parseCli([], { HALUGRAPH_MAX_ATTACHMENT_MB: '' }).maxAttachmentMb).toBeUndefined();
     for (const bad of ['abc', '-1', '0', '', '1e3', 'Infinity', '100001', ' 5x']) expect(() => parseCli(['--max-attachment-mb', bad], {}), bad).toThrow(/--max-attachment-mb/);
-    expect(() => parseCli([], { VIBEGRAPH_MAX_ATTACHMENT_MB: 'lots' })).toThrow(/VIBEGRAPH_MAX_ATTACHMENT_MB/);
+    expect(() => parseCli([], { HALUGRAPH_MAX_ATTACHMENT_MB: 'lots' })).toThrow(/HALUGRAPH_MAX_ATTACHMENT_MB/);
   });
 
-  it('preview port: none by default; --preview-port / VIBEGRAPH_PREVIEW_PORT (flag wins), 0, invalid, equal to --port', () => {
+  it('preview port: none by default; --preview-port / HALUGRAPH_PREVIEW_PORT (flag wins), 0, invalid, equal to --port', () => {
     expect(parseCli([], {}).previewPort).toBeUndefined();
     expect(parseCli(['--preview-port', '5000'], {}).previewPort).toBe(5000);
-    expect(parseCli([], { VIBEGRAPH_PREVIEW_PORT: '5001' }).previewPort).toBe(5001);
-    expect(parseCli(['--preview-port', '5002'], { VIBEGRAPH_PREVIEW_PORT: '5001' }).previewPort).toBe(5002);
+    expect(parseCli([], { HALUGRAPH_PREVIEW_PORT: '5001' }).previewPort).toBe(5001);
+    expect(parseCli(['--preview-port', '5002'], { HALUGRAPH_PREVIEW_PORT: '5001' }).previewPort).toBe(5002);
     expect(parseCli(['--preview-port', '0'], {}).previewPort).toBe(0);
     expect(parseCli(['--port', '0', '--preview-port', '0'], {}).previewPort).toBe(0);
-    expect(parseCli([], { VIBEGRAPH_PREVIEW_PORT: '' }).previewPort).toBeUndefined();
+    expect(parseCli([], { HALUGRAPH_PREVIEW_PORT: '' }).previewPort).toBeUndefined();
     for (const bad of ['abc', '-1', '65536', '1.5', '']) expect(() => parseCli(['--preview-port', bad], {}), bad).toThrow(/--preview-port/);
-    expect(() => parseCli([], { VIBEGRAPH_PREVIEW_PORT: 'x' })).toThrow(/VIBEGRAPH_PREVIEW_PORT/);
+    expect(() => parseCli([], { HALUGRAPH_PREVIEW_PORT: 'x' })).toThrow(/HALUGRAPH_PREVIEW_PORT/);
     expect(() => parseCli(['--port', '5000', '--preview-port', '5000'], {})).toThrow(/differ/);
     expect(() => parseCli(['--preview-port', '4747'], {})).toThrow(/differ/); // the default main port
   });
 
-  it('polling: auto by default; --poll / --no-poll / VIBEGRAPH_POLL (flag wins), invalid values', () => {
+  it('polling: auto by default; --poll / --no-poll / HALUGRAPH_POLL (flag wins), invalid values', () => {
     expect(parseCli([], {}).poll).toBeUndefined();
     expect(parseCli(['--poll'], {}).poll).toBe(true);
     expect(parseCli(['--no-poll'], {}).poll).toBe(false);
-    for (const on of ['1', 'true', 'TRUE', 'yes', 'on']) expect(parseCli([], { VIBEGRAPH_POLL: on }).poll, on).toBe(true);
-    for (const off of ['0', 'false', 'no', 'off']) expect(parseCli([], { VIBEGRAPH_POLL: off }).poll, off).toBe(false);
-    expect(parseCli([], { VIBEGRAPH_POLL: '' }).poll).toBeUndefined();
-    expect(parseCli(['--no-poll'], { VIBEGRAPH_POLL: '1' }).poll).toBe(false);
-    expect(parseCli(['--poll'], { VIBEGRAPH_POLL: '0' }).poll).toBe(true);
-    expect(() => parseCli([], { VIBEGRAPH_POLL: 'maybe' })).toThrow(/VIBEGRAPH_POLL/);
+    for (const on of ['1', 'true', 'TRUE', 'yes', 'on']) expect(parseCli([], { HALUGRAPH_POLL: on }).poll, on).toBe(true);
+    for (const off of ['0', 'false', 'no', 'off']) expect(parseCli([], { HALUGRAPH_POLL: off }).poll, off).toBe(false);
+    expect(parseCli([], { HALUGRAPH_POLL: '' }).poll).toBeUndefined();
+    expect(parseCli(['--no-poll'], { HALUGRAPH_POLL: '1' }).poll).toBe(false);
+    expect(parseCli(['--poll'], { HALUGRAPH_POLL: '0' }).poll).toBe(true);
+    expect(() => parseCli([], { HALUGRAPH_POLL: 'maybe' })).toThrow(/HALUGRAPH_POLL/);
   });
 
   it('--open / --no-open / TTY default', () => {
@@ -210,10 +210,10 @@ describe('(M5) terminalLines — what the start command says about terminals', (
     expect(terminalLines(undefined, false, '127.0.0.1')).toEqual([]);
   });
   it('a warning when allowed on a non-loopback host', () => {
-    expect(terminalLines({ available: true, backend: 'x' }, true, '0.0.0.0')).toEqual(['vibegraph: WARNING: terminals are allowed on 0.0.0.0 (--allow-remote-terminal) — anyone who can open the UI from another machine can run commands as you']);
+    expect(terminalLines({ available: true, backend: 'x' }, true, '0.0.0.0')).toEqual(['halugraph: WARNING: terminals are allowed on 0.0.0.0 (--allow-remote-terminal) — anyone who can open the UI from another machine can run commands as you']);
   });
   it('the reason when unavailable', () => {
-    expect(terminalLines({ available: false, reason: 'no backend' }, false, '127.0.0.1')).toEqual(['vibegraph: terminals unavailable — no backend (the Agent panel shows the manual instructions)']);
+    expect(terminalLines({ available: false, reason: 'no backend' }, false, '127.0.0.1')).toEqual(['halugraph: terminals unavailable — no backend (the Agent panel shows the manual instructions)']);
   });
 });
 
@@ -254,11 +254,11 @@ describe('main (in-process)', () => {
   it('--version and --help', async () => {
     const v = capture();
     expect(await main(['--version'], v.io)).toBe(0);
-    expect(v.out.join('\n')).toBe(`vibegraph ${VIBEGRAPH_VERSION}`);
+    expect(v.out.join('\n')).toBe(`halugraph ${HALUGRAPH_VERSION}`);
     const h = capture();
     expect(await main(['--help'], h.io)).toBe(0);
     const help = h.out.join('\n');
-    for (const word of ['init', 'list', 'stop', '--port', '--preview-port', '--poll', '--host', '--no-open', '--ui-dir', '--max-attachment-mb', 'VIBEGRAPH_HOME', 'VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_UI_DIR', 'VIBEGRAPH_MAX_ATTACHMENT_MB', '--no-terminal', '--allow-remote-terminal', 'VIBEGRAPH_NO_TERMINAL']) {
+    for (const word of ['init', 'list', 'stop', '--port', '--preview-port', '--poll', '--host', '--no-open', '--ui-dir', '--max-attachment-mb', 'HALUGRAPH_HOME', 'HALUGRAPH_PORT', 'HALUGRAPH_PREVIEW_PORT', 'HALUGRAPH_POLL', 'HALUGRAPH_UI_DIR', 'HALUGRAPH_MAX_ATTACHMENT_MB', '--no-terminal', '--allow-remote-terminal', 'HALUGRAPH_NO_TERMINAL']) {
       expect(help).toContain(word);
     }
   });
@@ -271,25 +271,25 @@ describe('main (in-process)', () => {
   });
 
   it('init creates a project (no server), is idempotent, and reports what it did', async () => {
-    const dir = path.join(await tmp('vg cli ü-'), 'new project ✨');
+    const dir = path.join(await tmp('hlg cli ü-'), 'new project ✨');
     const c = capture();
     expect(await main(['init', dir, '--name', 'Space Synth', '--description', 'wobbly'], c.io)).toBe(0);
-    expect(fs.readFileSync(path.join(dir, '.vg'), 'utf8')).toContain('Space Synth');
+    expect(fs.readFileSync(path.join(dir, '.hlg'), 'utf8')).toContain('Space Synth');
     expect(fs.existsSync(instanceFile(dir))).toBe(false);
     const text = c.out.join('\n');
     expect(text).toContain('initialized');
     expect(text).toContain(dir);
     // a command the user types, quoted for their shell: POSIX '…'; Windows cmd "…", PowerShell / Git Bash '…'
     // (whichever shell runs the tests — platform.test.ts covers each)
-    expect(text).toContain(`Start it with:  vibegraph ${userShellQuote(dir)}`);
-    if (!WIN) expect(text).toContain(`Start it with:  vibegraph '${dir}'`);
+    expect(text).toContain(`Start it with:  halugraph ${userShellQuote(dir)}`);
+    if (!WIN) expect(text).toContain(`Start it with:  halugraph '${dir}'`);
     const again = capture();
     expect(await main(['init', dir], again.io)).toBe(0);
-    expect(again.out.join('\n')).toMatch(/already a vibegraph project/);
+    expect(again.out.join('\n')).toMatch(/already a halugraph project/);
   });
 
   it('init on a file → exit 1 with the error', async () => {
-    const file = path.join(await tmp('vg-cli-f-'), 'file');
+    const file = path.join(await tmp('hlg-cli-f-'), 'file');
     await fsp.writeFile(file, 'x');
     const c = capture();
     expect(await main(['init', file], c.io)).toBe(1);
@@ -300,7 +300,7 @@ describe('main (in-process)', () => {
     // "listening on" is the readiness line (the e2e harness, scripts, tests wait for it); a signal sent in
     // reply to it used to find no handler yet under load, and the default action killed the process
     // without cleanup (instance.json and the registry entry left behind)
-    const root = path.join(await tmp('vg-cli-sig-'), 'p');
+    const root = path.join(await tmp('hlg-cli-sig-'), 'p');
     // every stop signal of this platform (Windows: SIGINT, SIGBREAK, SIGHUP; POSIX: SIGINT, SIGTERM, SIGHUP)
     const counts = () => stopSignals().map((sig) => process.listenerCount(sig));
     const before = counts();
@@ -334,32 +334,32 @@ describe('main (in-process)', () => {
     expect(await main(['list', '--json'], j.io)).toBe(0);
     expect(JSON.parse(j.out.join('\n'))).toEqual([]);
     const s = capture();
-    expect(await main(['stop', await tmp('vg-cli-none-')], s.io)).toBe(1);
+    expect(await main(['stop', await tmp('hlg-cli-none-')], s.io)).toBe(1);
     expect(s.err.join('\n')).toMatch(/not running/);
   });
 });
 
-describe('vibegraph as a process', () => {
+describe('halugraph as a process', () => {
   it(`starts, prints the documented lines, answers HTTP, stops on ${STOP} with exit 0`, async () => {
-    const root = path.join(await tmp('vg cli proc ü-'), 'my project ✨');
+    const root = path.join(await tmp('hlg cli proc ü-'), 'my project ✨');
     const p = cli([root, '--port', '0', '--no-open', '--name', 'Proc ✨'], {}, true);
     const url = await started(p);
     await waitFor(() => /Start your agent/.test(p.stdout()), 5000, 'all lines');
     const lines = p.stdout().split('\n');
-    expect(lines[0]).toBe(`vibegraph ${VIBEGRAPH_VERSION} — project "Proc ✨" at ${root}`);
-    expect(lines[1]).toMatch(/^vibegraph: listening on http:\/\/127\.0\.0\.1:\d+\/$/);
-    // POSIX: <root>/util/vibegraph.sock; Windows: \\.\pipe\vibegraph-<hash>
-    expect(lines[2]).toBe(`vibegraph: agent socket ${chooseSocketPath(root)}`);
-    if (WIN) expect(lines[2]).toMatch(/^vibegraph: agent socket \\\\\.\\pipe\\vibegraph-[0-9a-f]{12}$/);
-    else expect(lines[2]).toBe(`vibegraph: agent socket ${root}/util/vibegraph.sock`);
+    expect(lines[0]).toBe(`halugraph ${HALUGRAPH_VERSION} — project "Proc ✨" at ${root}`);
+    expect(lines[1]).toMatch(/^halugraph: listening on http:\/\/127\.0\.0\.1:\d+\/$/);
+    // POSIX: <root>/util/halugraph.sock; Windows: \\.\pipe\halugraph-<hash>
+    expect(lines[2]).toBe(`halugraph: agent socket ${chooseSocketPath(root)}`);
+    if (WIN) expect(lines[2]).toMatch(/^halugraph: agent socket \\\\\.\\pipe\\halugraph-[0-9a-f]{12}$/);
+    else expect(lines[2]).toBe(`halugraph: agent socket ${root}/util/halugraph.sock`);
     expect(lines[3]).toBe(agentStartLine(root));
     // Windows: the command of shared/shellCommands.ts for the shell the tests run in, named (platform.test.ts has every shell)
     if (WIN) expect(lines[3]).toMatch(/^Start your agent \((Command Prompt|PowerShell|Git Bash)\):  .+ claude   then say: "Read AGENTS\.md and strictly follow it\."$/);
     else expect(lines[3]).toBe(`Start your agent:  cd '${root}' && claude   then say: "Read AGENTS.md and strictly follow it."`);
     await waitFor(() => /previews on/.test(p.stdout()), 5000, 'the previews line');
     const previewLine = p.stdout().split('\n')[4];
-    expect(previewLine).toMatch(/^vibegraph: previews on http:\/\/127\.0\.0\.1:\d+\/preview\/$/);
-    const previewBaseUrl = previewLine.replace('vibegraph: previews on ', '');
+    expect(previewLine).toMatch(/^halugraph: previews on http:\/\/127\.0\.0\.1:\d+\/preview\/$/);
+    const previewBaseUrl = previewLine.replace('halugraph: previews on ', '');
     expect(new URL(previewBaseUrl).port).not.toBe(new URL(url).port);
     expect(p.stdout()).not.toMatch(/polling/); // a local temp folder: native file events
     const info = await (await fetch(`${url}api/project`)).json();
@@ -373,30 +373,30 @@ describe('vibegraph as a process', () => {
     expect(info.platform).toBe(process.platform);
     signalChild(p.child, STOP);
     expect(await p.exit).toBe(0);
-    expect(p.output()).toContain(`vibegraph: stopping (${STOP})…`);
+    expect(p.output()).toContain(`halugraph: stopping (${STOP})…`);
     expect(fs.existsSync(instanceFile(root))).toBe(false);
   });
 
   it('a server started by these tests stops gracefully when the test runner is gone (its stdin pipe ends)', async () => {
-    const root = path.join(await tmp('vg-cli-orphan-'), 'orphan');
+    const root = path.join(await tmp('hlg-cli-orphan-'), 'orphan');
     const p = cli([root, '--port', '0', '--no-open']);
     await started(p);
     expect(fs.existsSync(instanceFile(root))).toBe(true);
     p.child.stdin!.end(); // what the OS does when a killed runner's end of the pipe closes
     expect(await p.exit).toBe(0);
-    expect(p.output()).toMatch(/vibegraph: stopped/);
+    expect(p.output()).toMatch(/halugraph: stopped/);
     expect(fs.existsSync(instanceFile(root))).toBe(false);
   });
 
   it('second start for the same project → exit 3 with the documented message; list and stop work', async () => {
-    const root = path.join(await tmp('vg-cli-dup-'), 'dup');
+    const root = path.join(await tmp('hlg-cli-dup-'), 'dup');
     const first = cli([root, '--port', '0', '--no-open']);
     const url = await started(first);
     const pid = first.child.pid!;
 
     const second = cli([root, '--port', '0', '--no-open']);
     expect(await second.exit).toBe(3);
-    expect(second.output()).toContain(`vibegraph: already running for ${root} at ${url} (pid ${pid})`);
+    expect(second.output()).toContain(`halugraph: already running for ${root} at ${url} (pid ${pid})`);
 
     const list = cli(['list', '--json']);
     expect(await list.exit).toBe(0);
@@ -414,7 +414,7 @@ describe('vibegraph as a process', () => {
     expect(fs.existsSync(instanceFile(root))).toBe(false);
   });
 
-  it('--poll / VIBEGRAPH_POLL=1 print that the watcher polls; --preview-port is used', async () => {
+  it('--poll / HALUGRAPH_POLL=1 print that the watcher polls; --preview-port is used', async () => {
     // A probed free port can be taken by a parallel test before the server binds it (TOCTOU): only that
     // exact refusal is retried with a fresh port, anything else fails at once.
     let free = 0;
@@ -424,7 +424,7 @@ describe('vibegraph as a process', () => {
       await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
       free = (probe.address() as net.AddressInfo).port;
       await new Promise((r) => probe.close(r));
-      const root = path.join(await tmp('vg-cli-poll-'), 'p');
+      const root = path.join(await tmp('hlg-cli-poll-'), 'p');
       const tryP = cli([root, '--port', '0', '--no-open', '--poll', '--preview-port', String(free)], {}, true);
       try {
         await started(tryP);
@@ -435,19 +435,19 @@ describe('vibegraph as a process', () => {
       }
     }
     await waitFor(() => /polling/.test(p.stdout()), 5000, 'the polling line');
-    expect(p.stdout()).toContain(`vibegraph: previews on http://127.0.0.1:${free}/preview/`);
-    expect(p.stdout()).toContain('vibegraph: watching files by polling (forced by --poll / VIBEGRAPH_POLL)');
+    expect(p.stdout()).toContain(`halugraph: previews on http://127.0.0.1:${free}/preview/`);
+    expect(p.stdout()).toContain('halugraph: watching files by polling (forced by --poll / HALUGRAPH_POLL)');
     signalChild(p.child, STOP);
     expect(await p.exit).toBe(0);
 
-    const viaEnv = cli([path.join(await tmp('vg-cli-poll-env-'), 'p'), '--port', '0', '--no-open'], { VIBEGRAPH_POLL: '1' }, true);
+    const viaEnv = cli([path.join(await tmp('hlg-cli-poll-env-'), 'p'), '--port', '0', '--no-open'], { HALUGRAPH_POLL: '1' }, true);
     await started(viaEnv);
     await waitFor(() => /polling/.test(viaEnv.stdout()), 5000, 'the polling line');
     signalChild(viaEnv.child, STOP);
     expect(await viaEnv.exit).toBe(0);
   });
 
-  it('--max-attachment-mb / VIBEGRAPH_MAX_ATTACHMENT_MB limit uploads (413 above, 200 at the limit)', async () => {
+  it('--max-attachment-mb / HALUGRAPH_MAX_ATTACHMENT_MB limit uploads (413 above, 200 at the limit)', async () => {
     const put = (url: string, bytes: number) =>
       new Promise<number>((resolve, reject) => {
         const req = http.request(new URL('api/assets?name=x.bin', url), { method: 'PUT', headers: { 'content-type': 'application/octet-stream', 'content-length': String(bytes) } }, (res) => {
@@ -457,13 +457,13 @@ describe('vibegraph as a process', () => {
         req.on('error', reject);
         req.end(Buffer.alloc(bytes, 1));
       });
-    const p = cli([path.join(await tmp('vg-cli-att-'), 'p'), '--port', '0', '--no-open', '--max-attachment-mb', '0.5'], {}, true);
+    const p = cli([path.join(await tmp('hlg-cli-att-'), 'p'), '--port', '0', '--no-open', '--max-attachment-mb', '0.5'], {}, true);
     const url = await started(p);
     expect(await put(url, 512 * 1024 + 1)).toBe(413);
     expect(await put(url, 512 * 1024)).toBe(200);
     signalChild(p.child, STOP);
     expect(await p.exit).toBe(0);
-    const viaEnv = cli([path.join(await tmp('vg-cli-att-env-'), 'p'), '--port', '0', '--no-open'], { VIBEGRAPH_MAX_ATTACHMENT_MB: '1' }, true);
+    const viaEnv = cli([path.join(await tmp('hlg-cli-att-env-'), 'p'), '--port', '0', '--no-open'], { HALUGRAPH_MAX_ATTACHMENT_MB: '1' }, true);
     const url2 = await started(viaEnv);
     expect(await put(url2, 1024 * 1024 + 1)).toBe(413);
     signalChild(viaEnv.child, STOP);
@@ -471,11 +471,11 @@ describe('vibegraph as a process', () => {
   });
 
   it('(M5) a stop signal with a running terminal: exit 0 within the §5.2 budget, the whole terminal tree ended (no orphans)', async () => {
-    const ui = await tmp('vg-cli-term-ui-');
+    const ui = await tmp('hlg-cli-term-ui-');
     await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><html><head><title>ui</title></head><body></body></html>');
-    const p = cli([path.join(await tmp('vg-cli-term-'), 'p ✨'), '--port', '0', '--no-open', '--ui-dir', ui], {}, true);
+    const p = cli([path.join(await tmp('hlg-cli-term-'), 'p ✨'), '--port', '0', '--no-open', '--ui-dir', ui], {}, true);
     const url = await started(p);
-    const token = /name="vibegraph-terminal-token" content="([^"]+)"/.exec(await (await fetch(url)).text())![1];
+    const token = /name="halugraph-terminal-token" content="([^"]+)"/.exec(await (await fetch(url)).text())![1];
     const res = await fetch(new URL('api/terminals', url), { method: 'POST', headers: { 'content-type': 'application/json', [TERMINAL_TOKEN_HEADER]: token }, body: JSON.stringify({ cols: 80, rows: 24, shell: WIN ? 'cmd' : 'sh' }) });
     const { terminal } = (await res.json()) as { terminal: { id: string } };
     const ws = new WebSocket(`${url.replace(/^http/, 'ws')}ws/terminal/${terminal.id}?token=${token}`);
@@ -501,11 +501,11 @@ describe('vibegraph as a process', () => {
 
   // POSIX: the reaper (terminal/reaper.ts) ends the trees; Windows: the pseudo consoles close with the process
   it('(M5) a server killed HARD (SIGKILL; Windows: TerminateProcess of the server alone) still takes every terminal tree with it — also background children ignoring SIGHUP', async () => {
-    const ui = await tmp('vg-cli-hard-ui-');
+    const ui = await tmp('hlg-cli-hard-ui-');
     await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><html><head><title>ui</title></head><body></body></html>');
-    const p = cli([path.join(await tmp('vg-cli-hard-'), 'p ✨'), '--port', '0', '--no-open', '--ui-dir', ui]);
+    const p = cli([path.join(await tmp('hlg-cli-hard-'), 'p ✨'), '--port', '0', '--no-open', '--ui-dir', ui]);
     const url = await started(p);
-    const token = /name="vibegraph-terminal-token" content="([^"]+)"/.exec(await (await fetch(url)).text())![1];
+    const token = /name="halugraph-terminal-token" content="([^"]+)"/.exec(await (await fetch(url)).text())![1];
     const dialects = WIN ? [WINDOWS_DIALECTS.cmd, WINDOWS_DIALECTS.gitbash, WINDOWS_DIALECTS.powershell] : [POSIX_DIALECT('sh'), POSIX_DIALECT('bash')];
     const needles: string[] = [];
     const sockets: WebSocket[] = [];
@@ -542,9 +542,9 @@ describe('vibegraph as a process', () => {
     // fails on the 15 s "no orphans" wait with its name, not on this limit.
   }, WIN ? 90_000 : 30_000);
 
-  it('(M5) --no-terminal and VIBEGRAPH_NO_TERMINAL=1: ProjectInfo.terminal says off; nothing printed about it', async () => {
-    for (const [args, extra] of [[['--no-terminal'], {}], [[], { VIBEGRAPH_NO_TERMINAL: '1' }]] as const) {
-      const p = cli([path.join(await tmp('vg-cli-noterm-'), 'p'), '--port', '0', '--no-open', ...args], extra, true);
+  it('(M5) --no-terminal and HALUGRAPH_NO_TERMINAL=1: ProjectInfo.terminal says off; nothing printed about it', async () => {
+    for (const [args, extra] of [[['--no-terminal'], {}], [[], { HALUGRAPH_NO_TERMINAL: '1' }]] as const) {
+      const p = cli([path.join(await tmp('hlg-cli-noterm-'), 'p'), '--port', '0', '--no-open', ...args], extra, true);
       const url = await started(p);
       const info = (await (await fetch(new URL('api/project', url))).json()) as { terminal: unknown };
       expect(info.terminal).toEqual({ available: false, reason: TERMINAL_OFF_REASON });
@@ -555,7 +555,7 @@ describe('vibegraph as a process', () => {
   });
 
   it('SIGINT (Ctrl+C — on Windows a real console Ctrl+C) stops gracefully with exit 0', async () => {
-    const root = path.join(await tmp('vg-cli-int-'), 'p');
+    const root = path.join(await tmp('hlg-cli-int-'), 'p');
     const p = cli([root, '--port', '0', '--no-open'], {}, true);
     await started(p);
     signalChild(p.child, 'SIGINT');
@@ -568,7 +568,7 @@ describe('vibegraph as a process', () => {
   // POSIX only: Windows raises SIGHUP when the console window is closed, which no program can simulate;
   // that the CLI listens for it there is checked by the in-process test "the signal handlers are in place…"
   it.skipIf(WIN)('SIGHUP (the terminal went away) stops gracefully with exit 0, even with nobody reading its output', async () => {
-    const root = path.join(await tmp('vg-cli-hup-'), 'p');
+    const root = path.join(await tmp('hlg-cli-hup-'), 'p');
     const p = cli([root, '--port', '0', '--no-open'], {}, true);
     await started(p);
     p.child.stdout!.destroy(); // the terminal is gone: writes fail (EPIPE) from now on
@@ -582,7 +582,7 @@ describe('vibegraph as a process', () => {
   it(`Ctrl+C under a forwarding parent (SIGINT + ${STOP} at once) still stops gracefully and cleans up`, async () => {
     // npm run dev: the terminal signals the whole process group AND dev.mjs forwards SIGTERM (Windows:
     // Ctrl+C then Ctrl+Break in one burst)
-    const root = path.join(await tmp('vg-cli-burst-'), 'p');
+    const root = path.join(await tmp('hlg-cli-burst-'), 'p');
     const p = cli([root, '--port', '0', '--no-open'], {}, true);
     await started(p);
     await waitFor(() => fs.existsSync(registryFile(root)), 5000, 'registry entry');
@@ -594,7 +594,7 @@ describe('vibegraph as a process', () => {
   });
 
   it('bare "help" prints the usage and creates no folder', async () => {
-    const cwd = await tmp('vg-cli-help-');
+    const cwd = await tmp('hlg-cli-help-');
     const tsx = pathToFileURL(path.join(REPO, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href; // cwd is outside the repo
     const child = spawnNodeWatched(['--import', tsx, CLI, 'help'], { cwd, env });
     children.push(child);
@@ -607,7 +607,7 @@ describe('vibegraph as a process', () => {
   });
 
   it('POST /api/shutdown ends the process with exit 0', async () => {
-    const root = path.join(await tmp('vg-cli-sd-'), 'p');
+    const root = path.join(await tmp('hlg-cli-sd-'), 'p');
     const p = cli([root, '--port', '0', '--no-open']);
     const url = await started(p);
     const res = await fetch(`${url}api/shutdown`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
@@ -620,7 +620,7 @@ describe('vibegraph as a process', () => {
     await new Promise<void>((r) => blocker.listen(0, '127.0.0.1', r));
     const busy = (blocker.address() as net.AddressInfo).port;
     try {
-      const p = cli([path.join(await tmp('vg-cli-busy-'), 'p'), '--port', String(busy), '--no-open']);
+      const p = cli([path.join(await tmp('hlg-cli-busy-'), 'p'), '--port', String(busy), '--no-open']);
       expect(await p.exit).toBe(1);
       expect(p.output()).toContain(String(busy));
       expect(p.output()).toMatch(/--port/);
@@ -631,7 +631,7 @@ describe('vibegraph as a process', () => {
     await new Promise<void>((r) => busyPreview.listen(0, '127.0.0.1', r));
     const taken = (busyPreview.address() as net.AddressInfo).port;
     try {
-      const root = path.join(await tmp('vg-cli-busy-prev-'), 'p');
+      const root = path.join(await tmp('hlg-cli-busy-prev-'), 'p');
       const p = cli([root, '--port', '0', '--preview-port', String(taken), '--no-open']);
       expect(await p.exit).toBe(1);
       expect(p.output()).toContain(`preview port ${taken}`);
@@ -640,7 +640,7 @@ describe('vibegraph as a process', () => {
     } finally {
       await new Promise((r) => busyPreview.close(r));
     }
-    const file = path.join(await tmp('vg-cli-file-'), 'f');
+    const file = path.join(await tmp('hlg-cli-file-'), 'f');
     await fsp.writeFile(file, 'x');
     const f = cli([file, '--port', '0', '--no-open']);
     expect(await f.exit).toBe(1);

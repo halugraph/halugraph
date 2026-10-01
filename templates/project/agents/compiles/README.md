@@ -1,12 +1,12 @@
 # agents/compiles/ — compiles, builds and the shared toolchain
 
-Every time you press **Compile**, vibegraph creates a folder named after the time of the request
+Every time you press **Compile**, halugraph creates a folder named after the time of the request
 (`YYYYMMDD-HHMMSS`, local time) and the agent turns the graph into an app there
 (procedure: `process/compile.md`).
 
 ```
-<id>/input/          snapshot of .vg, graphs/ and nodes/ at compile time (vibegraph; read-only)
-<id>/compile.json    the compile record: graph, state, times, summary (vibegraph)
+<id>/input/          snapshot of .hlg, graphs/ and nodes/ at compile time (halugraph; read-only)
+<id>/compile.json    the compile record: graph, state, times, summary (halugraph)
 <id>/plan.md         the agent's reading of your graph: node → module map, assumptions, questions
 <id>/app/            the generated Vite + TypeScript project — src/nodes/<graph>/<nodeId>.ts is one file per node
 <id>/build.log       output of the build
@@ -24,5 +24,5 @@ node_modules/        installed once by the agent (npm install here); not committ
   live-reloading dev server and `npm run build` builds into `app/dist/` (ignored by git).
 - Old compile folders can be deleted when you no longer need them (keep the latest successful one:
   the agent reuses unchanged node modules from it).
-- To run a build outside vibegraph, serve `build/<id>/` with any static web server — all URLs in it are
+- To run a build outside halugraph, serve `build/<id>/` with any static web server — all URLs in it are
   relative.

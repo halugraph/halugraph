@@ -24,14 +24,14 @@ import {
 import { handleId } from './handles';
 
 /** xyflow node type (component) per special kind. */
-export type VgNodeKind = 'vg' | 'vgOutput' | 'vgSubgraph' | 'vgComment' | 'vgGraphInput' | 'vgGraphOutput' | 'vgFreeform';
+export type HlgNodeKind = 'hlg' | 'hlgOutput' | 'hlgSubgraph' | 'hlgComment' | 'hlgGraphInput' | 'hlgGraphOutput' | 'hlgFreeform';
 
 /** Node data: just enough for the component to find its GraphNode in the store. */
-export type VgNodeData = { graph: string; nodeId: string };
-export type VgFlowNode = FlowNode<VgNodeData, VgNodeKind>;
+export type HlgNodeData = { graph: string; nodeId: string };
+export type HlgFlowNode = FlowNode<HlgNodeData, HlgNodeKind>;
 
-export type VgEdgeData = { color: string; sourceNode: string; targetNode: string };
-export type VgFlowEdge = FlowEdge<VgEdgeData, 'vg'>;
+export type HlgEdgeData = { color: string; sourceNode: string; targetNode: string };
+export type HlgFlowEdge = FlowEdge<HlgEdgeData, 'hlg'>;
 
 export interface Size {
   width: number;
@@ -43,18 +43,18 @@ export const COMMENT_DEFAULT_SIZE: Size = { width: 260, height: 140 };
 /** Minimum size of a resized comment. */
 export const COMMENT_MIN_SIZE: Size = { width: 120, height: 60 };
 
-const KINDS: Record<string, VgNodeKind> = {
-  [OUTPUT_TYPE]: 'vgOutput',
-  [SUBGRAPH_TYPE]: 'vgSubgraph',
-  [COMMENT_TYPE]: 'vgComment',
-  [GRAPH_INPUT_TYPE]: 'vgGraphInput',
-  [GRAPH_OUTPUT_TYPE]: 'vgGraphOutput',
-  [FREEFORM_TYPE]: 'vgFreeform',
+const KINDS: Record<string, HlgNodeKind> = {
+  [OUTPUT_TYPE]: 'hlgOutput',
+  [SUBGRAPH_TYPE]: 'hlgSubgraph',
+  [COMMENT_TYPE]: 'hlgComment',
+  [GRAPH_INPUT_TYPE]: 'hlgGraphInput',
+  [GRAPH_OUTPUT_TYPE]: 'hlgGraphOutput',
+  [FREEFORM_TYPE]: 'hlgFreeform',
 };
 
 /** The xyflow node type of a GraphNode type. */
-export function nodeKind(type: string): VgNodeKind {
-  return Object.prototype.hasOwnProperty.call(KINDS, type) ? KINDS[type] : 'vg';
+export function nodeKind(type: string): HlgNodeKind {
+  return Object.prototype.hasOwnProperty.call(KINDS, type) ? KINDS[type] : 'hlg';
 }
 
 export interface NodeConvertOptions {
@@ -69,7 +69,7 @@ interface NodeCacheEntry {
   graph: string;
   selected: boolean;
   measured: Size | undefined;
-  out: VgFlowNode;
+  out: HlgFlowNode;
 }
 
 function commentSize(node: GraphNode): Size {
@@ -81,17 +81,17 @@ function commentSize(node: GraphNode): Size {
   };
 }
 
-function buildNode(node: GraphNode, graph: string, selected: boolean, measured: Size | undefined, data: VgNodeData): VgFlowNode {
+function buildNode(node: GraphNode, graph: string, selected: boolean, measured: Size | undefined, data: HlgNodeData): HlgFlowNode {
   const kind = nodeKind(node.type);
   const p = node.position;
-  const out: VgFlowNode = {
+  const out: HlgFlowNode = {
     id: node.id,
     type: kind,
     position: p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x, y: p.y } : { x: 0, y: 0 },
     data,
     selected,
   };
-  if (kind === 'vgComment') {
+  if (kind === 'hlgComment') {
     const size = commentSize(node);
     out.width = size.width;
     out.height = size.height;
@@ -108,11 +108,11 @@ function buildNode(node: GraphNode, graph: string, selected: boolean, measured: 
  * A node converter with its own cache (one per editor). Nodes that repeat an earlier id are skipped
  * (xyflow requires unique ids; the validator reports the duplicate).
  */
-export function createNodeConverter(): (doc: GraphDoc, opts: NodeConvertOptions) => VgFlowNode[] {
+export function createNodeConverter(): (doc: GraphDoc, opts: NodeConvertOptions) => HlgFlowNode[] {
   let cache = new Map<string, NodeCacheEntry>();
   return (doc, opts) => {
     const next = new Map<string, NodeCacheEntry>();
-    const out: VgFlowNode[] = [];
+    const out: HlgFlowNode[] = [];
     for (const node of doc.nodes) {
       if (next.has(node.id)) continue;
       const selected = opts.selected.has(node.id);
@@ -152,7 +152,7 @@ interface EdgeCacheEntry {
   selected: boolean;
   color: string;
   picked: boolean;
-  out: VgFlowEdge;
+  out: HlgFlowEdge;
 }
 
 function touches(e: Edge, p: PortRef | null | undefined): boolean {
@@ -173,11 +173,11 @@ export function edgesOf(doc: GraphDoc): Edge[] {
 }
 
 /** An edge converter with its own cache (one per editor). */
-export function createEdgeConverter(): (doc: GraphDoc, opts: EdgeConvertOptions) => VgFlowEdge[] {
+export function createEdgeConverter(): (doc: GraphDoc, opts: EdgeConvertOptions) => HlgFlowEdge[] {
   let cache = new Map<string, EdgeCacheEntry>();
   return (doc, opts) => {
     const next = new Map<string, EdgeCacheEntry>();
-    const out: VgFlowEdge[] = [];
+    const out: HlgFlowEdge[] = [];
     for (const e of edgesOf(doc)) {
       const selected = opts.selected.has(e.id);
       const color = opts.colorOf(e.source.node);
@@ -187,9 +187,9 @@ export function createEdgeConverter(): (doc: GraphDoc, opts: EdgeConvertOptions)
       if (prev && prev.selected === selected && prev.color === color && prev.picked === picked) {
         entry = prev;
       } else {
-        const edge: VgFlowEdge = {
+        const edge: HlgFlowEdge = {
           id: e.id,
-          type: 'vg',
+          type: 'hlg',
           source: e.source.node,
           target: e.target.node,
           sourceHandle: handleId('output', e.source.index),
@@ -198,7 +198,7 @@ export function createEdgeConverter(): (doc: GraphDoc, opts: EdgeConvertOptions)
           data: { color, sourceNode: e.source.node, targetNode: e.target.node },
           ariaLabel: `Wire from ${e.source.node} to ${e.target.node}`,
         };
-        if (picked) edge.className = 'vg-picked';
+        if (picked) edge.className = 'hlg-picked';
         entry = { selected, color, picked, out: edge };
       }
       next.set(e.id, entry);

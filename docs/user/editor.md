@@ -1,11 +1,11 @@
 # The editor
 
-vibegraph looks and works like a code editor (VS Code, if you know it), made for patching. This
+halugraph looks and works like a code editor (VS Code, if you know it), made for patching. This
 page is a tour of the window. For every key and mouse gesture see
 [Keyboard and mouse](keyboard-and-mouse.md).
 
 ```
-┌ vibegraph  my-first-app  File Edit View Run Help ··· [Save ●] [▶ Compile] [● Agent] [☀] [🔔] ┐
+┌ halugraph  my-first-app  File Edit View Run Help ··· [Save ●] [▶ Compile] [● Agent] [☀] [🔔] ┐
 ├──────────────┬──────────────────────────────────────────────────┬────────────────────────────┤
 │ EXPLORER     │  Welcome │ main ● │ ui/slider │ Documentation    │ INSPECTOR                  │
 │ LIBRARY      │                                                  │  the selected node         │
@@ -195,7 +195,7 @@ canvas keep their own ports.
 
 ## Problems
 
-The errors window: everything vibegraph's checks and the agent found, with severity, message and
+The errors window: everything halugraph's checks and the agent found, with severity, message and
 location (graph › node › port, or node type, or file:line), its source (`validator`, `yaml`, `server` or `agent`) and the
 compile it belongs to. Filter by severity and source, or search. **Click a problem** to jump to the
 node or node type. A problem about an attachment (a missing file, say) has an **Open** button that shows
@@ -218,8 +218,8 @@ The agent's side of the conversation:
   them out).
 
 When no agent is connected, the panel shows the **Start the compiler agent** card: pick **Claude Code**
-or **Codex** and press Start — vibegraph runs it in a terminal tab — or choose **Manual instructions**
-for copyable commands (when vibegraph runs on Windows, with buttons to pick the shell: **PowerShell**,
+or **Codex** and press Start — halugraph runs it in a terminal tab — or choose **Manual instructions**
+for copyable commands (when halugraph runs on Windows, with buttons to pick the shell: **PowerShell**,
 **cmd**, **Git Bash**; remembered in this browser). While the agent runs in a terminal tab, **Open its
 terminal** shows it. See [The AI agent](agent.md) and
 [Terminal and agent launcher](terminal-and-agents.md#start-the-agent).
@@ -228,10 +228,10 @@ terminal** shows it. See [The AI agent](agent.md) and
 
 Real terminals in your project folder, as tabs in the bottom area (**View → Terminal**, `` Ctrl+` ``;
 another one with `` Ctrl+Shift+` ``). They run your shell — on Windows Git Bash — and the agent when you
-start it from vibegraph. While a terminal has the keyboard every key goes to it, so `` Ctrl+` `` takes
+start it from halugraph. While a terminal has the keyboard every key goes to it, so `` Ctrl+` `` takes
 you back. Right-click for copy, paste, find and *Screen reader mode*; links in the output open, and
 project paths open their graph or node type. Terminals keep running when you reload the page and end
-when vibegraph stops. See [Terminal and agent launcher](terminal-and-agents.md).
+when halugraph stops. See [Terminal and agent launcher](terminal-and-agents.md).
 
 ## Preview
 
@@ -240,7 +240,7 @@ reload). The build selector switches between **Latest build** (it follows every 
 earlier successful compile; the device button shows the app **Responsive** (filling the panel) or at
 **Phone**, **Tablet** or **Desktop** size, scaled to fit. The preview reloads by itself when a compile
 succeeds, and keeps running when you switch to another tab in its group. Previews are served on
-their own port, apart from vibegraph itself. Apps may use sound, the microphone, the camera, MIDI and
+their own port, apart from halugraph itself. Apps may use sound, the microphone, the camera, MIDI and
 fullscreen — the browser asks you for permission the first time. Before the first build, with no agent
 connected, the Preview shows the **Start the compiler agent** card. See
 [Compiling and preview](compiling-and-preview.md#the-preview).
@@ -260,7 +260,7 @@ commit's short id to copy the full one. See [Git and history](git-and-history.md
 
 The **Welcome** tab greets you with the project's name and description (click to edit them), quick
 actions (open the main graph, new app graph, start the tutorial, documentation, keyboard shortcuts),
-how vibegraph works, a gallery of the example graphs, the agent's status (with no agent: the **Start
+how halugraph works, a gallery of the example graphs, the agent's status (with no agent: the **Start
 the compiler agent** card), and your latest compiles. The
 **Documentation** tab is what you are reading: search it at the top left, follow links, go back with
 `Alt+←`. The [Node reference](docs:node-reference) at the end of the page list is generated from

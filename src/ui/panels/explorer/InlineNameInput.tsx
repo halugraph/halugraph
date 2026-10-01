@@ -111,13 +111,13 @@ export function InlineNameInput({ initial, label, placeholder, validate, onCommi
           height: 20,
           px: 0.5,
           borderRadius: 0.5,
-          bgcolor: t.palette.vg.input,
+          bgcolor: t.palette.hlg.input,
           border: `1px solid ${showError ? t.palette.error.main : t.palette.primary.main}`,
           '& input': { p: 0 },
           // Alternate two identical keyframes so every rejected Enter replays the shake.
-          animation: shake ? `vg-inline-shake-${shake % 2} 0.25s` : undefined,
-          '@keyframes vg-inline-shake-0': SHAKE,
-          '@keyframes vg-inline-shake-1': SHAKE,
+          animation: shake ? `hlg-inline-shake-${shake % 2} 0.25s` : undefined,
+          '@keyframes hlg-inline-shake-0': SHAKE,
+          '@keyframes hlg-inline-shake-1': SHAKE,
         })}
       />
       {showError && (

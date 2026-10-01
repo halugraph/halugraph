@@ -5,11 +5,11 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
-async function openApp(page: Page, vg: VgProject) {
-  await page.goto(vg.url);
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+async function openApp(page: Page, hlg: HlgProject) {
+  await page.goto(hlg.url);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
   await expect(page.locator('[data-tour="explorer"]').getByRole('tree', { name: 'Graphs' })).toBeVisible();
 }
 
@@ -18,16 +18,16 @@ const section = (page: Page, kind: 'graph' | 'node') => explorer(page).locator(`
 const tree = (page: Page, kind: 'graph' | 'node') => explorer(page).getByRole('tree', { name: kind === 'graph' ? 'Graphs' : 'Node types' });
 const row = (t: Locator, path: string, kind: 'leaf' | 'folder' = 'leaf') => t.locator(`[data-path="${path}"][data-kind="${kind}"]`);
 
-const graphNames = (page: Page) => page.evaluate(() => Object.keys(window.__vibegraph!.store.getState().graphs).sort());
-const nodeTypeNames = (page: Page) => page.evaluate(() => Object.keys(window.__vibegraph!.store.getState().nodeTypes).sort());
+const graphNames = (page: Page) => page.evaluate(() => Object.keys(window.__halugraph!.store.getState().graphs).sort());
+const nodeTypeNames = (page: Page) => page.evaluate(() => Object.keys(window.__halugraph!.store.getState().nodeTypes).sort());
 
 async function save(page: Page) {
   await page.locator('[data-tour="save-button"]').click();
-  await page.waitForFunction(() => !window.__vibegraph!.store.getState().isDirty());
+  await page.waitForFunction(() => !window.__halugraph!.store.getState().isDirty());
 }
 
-test('create, rename and delete graphs and node types, then save → files on disk + a commit', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('create, rename and delete graphs and node types, then save → files on disk + a commit', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   const graphs = tree(page, 'graph');
 
   // New app graph (inline name field, typed path creates the folder)
@@ -75,19 +75,19 @@ test('create, rename and delete graphs and node types, then save → files on di
   await expect(row(graphs, 'examples/hello-button')).toHaveCount(0);
 
   await save(page);
-  expect(existsSync(join(vg.root, 'graphs', 'studio', 'jam.yml'))).toBe(true);
-  expect(readFileSync(join(vg.root, 'graphs', 'studio', 'jam.yml'), 'utf8')).toContain('type: output');
-  expect(existsSync(join(vg.root, 'graphs', 'studio', 'my-app.yml'))).toBe(false);
-  expect(existsSync(join(vg.root, 'graphs', 'examples', 'hello-button.yml'))).toBe(false);
-  const glow = readFileSync(join(vg.root, 'nodes', 'fx', 'glow.yaml'), 'utf8');
+  expect(existsSync(join(hlg.root, 'graphs', 'studio', 'jam.yml'))).toBe(true);
+  expect(readFileSync(join(hlg.root, 'graphs', 'studio', 'jam.yml'), 'utf8')).toContain('type: output');
+  expect(existsSync(join(hlg.root, 'graphs', 'studio', 'my-app.yml'))).toBe(false);
+  expect(existsSync(join(hlg.root, 'graphs', 'examples', 'hello-button.yml'))).toBe(false);
+  const glow = readFileSync(join(hlg.root, 'nodes', 'fx', 'glow.yaml'), 'utf8');
   expect(glow).toMatch(/function: \|/);
-  const history = await vg.api.get('/api/history');
+  const history = await hlg.api.get('/api/history');
   expect(history.commits[0].message).toMatch(/^Save: /);
   expect(history.commits[0].message).toContain('studio/jam');
 });
 
-test('node types: rename with F2 (graphs follow) and delete, then save → files on disk + a commit', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('node types: rename with F2 (graphs follow) and delete, then save → files on disk + a commit', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   const nodes = tree(page, 'node');
   await row(nodes, 'math', 'folder').click();
   await row(nodes, 'math/math').click();
@@ -107,18 +107,18 @@ test('node types: rename with F2 (graphs follow) and delete, then save → files
   await expect(row(nodes, 'text/speech')).toHaveCount(0);
 
   await save(page);
-  expect(existsSync(join(vg.root, 'nodes', 'math', 'arith.yaml'))).toBe(true);
-  expect(existsSync(join(vg.root, 'nodes', 'math', 'math.yaml'))).toBe(false);
-  expect(existsSync(join(vg.root, 'nodes', 'text', 'speech.yaml'))).toBe(false);
-  const synth = readFileSync(join(vg.root, 'graphs', 'examples', 'synth.yml'), 'utf8');
+  expect(existsSync(join(hlg.root, 'nodes', 'math', 'arith.yaml'))).toBe(true);
+  expect(existsSync(join(hlg.root, 'nodes', 'math', 'math.yaml'))).toBe(false);
+  expect(existsSync(join(hlg.root, 'nodes', 'text', 'speech.yaml'))).toBe(false);
+  const synth = readFileSync(join(hlg.root, 'graphs', 'examples', 'synth.yml'), 'utf8');
   expect(synth).toContain('type: math/arith');
   expect(synth).not.toContain('type: math/math');
-  const history = await vg.api.get('/api/history');
+  const history = await hlg.api.get('/api/history');
   expect(history.commits[0].message).toContain('math/arith');
 });
 
-test('delete → Undo → delete again → Save still removes the file', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('delete → Undo → delete again → Save still removes the file', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   const graphs = tree(page, 'graph');
   await row(graphs, 'examples', 'folder').click();
   const remove = async () => {
@@ -132,14 +132,14 @@ test('delete → Undo → delete again → Save still removes the file', async (
   await expect(row(graphs, 'examples/shader-art')).toBeVisible();
   // restored as it was: not an unsaved new graph
   await expect(row(graphs, 'examples/shader-art')).not.toHaveAttribute('data-dirty');
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().isDirty())).toBe(false);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().isDirty())).toBe(false);
   await remove();
   await save(page);
-  expect(existsSync(join(vg.root, 'graphs', 'examples', 'shader-art.yml'))).toBe(false);
+  expect(existsSync(join(hlg.root, 'graphs', 'examples', 'shader-art.yml'))).toBe(false);
 });
 
-test('keyboard: arrows, Right/Left, Enter opens, Delete asks', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('keyboard: arrows, Right/Left, Enter opens, Delete asks', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   const graphs = tree(page, 'graph');
   await graphs.focus();
   await expect(graphs).toHaveAttribute('aria-activedescendant', /.+/);
@@ -162,8 +162,8 @@ test('keyboard: arrows, Right/Left, Enter opens, Delete asks', async ({ page, vg
   expect(await graphNames(page)).toContain(path);
 });
 
-test('drag a graph onto a folder moves it; Set as main graph; saved to disk', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('drag a graph onto a folder moves it; Set as main graph; saved to disk', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   const graphs = tree(page, 'graph');
   await row(graphs, 'examples', 'folder').click();
   await row(graphs, 'examples/synth').dragTo(row(graphs, 'examples/lib', 'folder'));
@@ -176,13 +176,13 @@ test('drag a graph onto a folder moves it; Set as main graph; saved to disk', as
   await expect(row(graphs, 'main').getByTestId('main-star')).toHaveCount(0);
 
   await save(page);
-  expect(existsSync(join(vg.root, 'graphs', 'examples', 'lib', 'synth.yml'))).toBe(true);
-  expect(existsSync(join(vg.root, 'graphs', 'examples', 'synth.yml'))).toBe(false);
-  expect(readFileSync(join(vg.root, '.vg'), 'utf8')).toMatch(/main: examples\/lib\/synth/);
+  expect(existsSync(join(hlg.root, 'graphs', 'examples', 'lib', 'synth.yml'))).toBe(true);
+  expect(existsSync(join(hlg.root, 'graphs', 'examples', 'synth.yml'))).toBe(false);
+  expect(readFileSync(join(hlg.root, '.hlg'), 'utf8')).toMatch(/main: examples\/lib\/synth/);
 });
 
-test('new folder, duplicate and reveal usages', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('new folder, duplicate and reveal usages', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   const graphs = tree(page, 'graph');
   await section(page, 'graph').getByRole('button', { name: 'New folder' }).click();
   const folder = explorer(page).getByRole('textbox', { name: 'New folder name' });
@@ -203,17 +203,17 @@ test('new folder, duplicate and reveal usages', async ({ page, vg }) => {
   await expect(usages.getByRole('menuitem', { name: 'main-copy 1 node' })).toBeVisible();
   await usages.getByRole('menuitem', { name: 'main 1 node' }).click();
   await expect(page.locator('[data-tour="graph:main"]')).toBeVisible();
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual(['app']);
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual(['app']);
 });
 
-test('drag a node type or a graph from the Explorer onto the canvas', async ({ page, vg }) => {
-  await openApp(page, vg);
-  await page.evaluate(() => window.__vibegraph!.workbench.openGraph('main'));
+test('drag a node type or a graph from the Explorer onto the canvas', async ({ page, hlg }) => {
+  await openApp(page, hlg);
+  await page.evaluate(() => window.__halugraph!.workbench.openGraph('main'));
   const canvas = page.locator('[data-tour="graph:main"]');
   await expect(canvas).toBeVisible();
   const box = await canvas.boundingBox();
   if (!box) throw new Error('no canvas');
-  const nodesIn = () => page.evaluate(() => window.__vibegraph!.store.getState().graphs.main.doc.nodes.map((n) => ({ type: n.type, graph: n.graph ?? null })));
+  const nodesIn = () => page.evaluate(() => window.__halugraph!.store.getState().graphs.main.doc.nodes.map((n) => ({ type: n.type, graph: n.graph ?? null })));
 
   const nodeTypes = tree(page, 'node');
   await row(nodeTypes, 'ui', 'folder').click();
@@ -246,9 +246,9 @@ function activeRowVisible(page: Page, treeName: string) {
   }, treeName);
 }
 
-test('keyboard navigation keeps the active row visible below the sticky section header', async ({ page, vg }) => {
+test('keyboard navigation keeps the active row visible below the sticky section header', async ({ page, hlg }) => {
   await page.setViewportSize({ width: 1280, height: 640 });
-  await openApp(page, vg);
+  await openApp(page, hlg);
   const nodes = tree(page, 'node');
   for (const f of ['audio', 'data', 'graphics', 'ui']) await row(nodes, f, 'folder').click();
   await nodes.focus();
@@ -262,8 +262,8 @@ test('keyboard navigation keeps the active row visible below the sticky section 
   }
 });
 
-test('folders and sections remember whether they are open (after a reload)', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('folders and sections remember whether they are open (after a reload)', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   const graphs = tree(page, 'graph');
   await row(graphs, 'examples', 'folder').click();
   await expect(row(graphs, 'examples', 'folder')).toHaveAttribute('aria-expanded', 'true');
@@ -273,7 +273,7 @@ test('folders and sections remember whether they are open (after a reload)', asy
   await expect(tree(page, 'node')).toHaveCount(0);
 
   await page.reload();
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
   await expect(row(tree(page, 'graph'), 'examples', 'folder')).toHaveAttribute('aria-expanded', 'true');
   await expect(row(tree(page, 'graph'), 'examples/synth')).toBeVisible();
   await expect(section(page, 'node').getByRole('button', { name: /^Node types/ })).toHaveAttribute('aria-expanded', 'false');

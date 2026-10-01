@@ -28,7 +28,7 @@ async function tmp(prefix: string): Promise<string> {
 
 let env: NodeJS.ProcessEnv;
 beforeAll(async () => {
-  const home = await tmp('vg-prev-home-');
+  const home = await tmp('hlg-prev-home-');
   const cfg = path.join(home, 'gitconfig');
   await fsp.writeFile(cfg, '');
   env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: home, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
@@ -52,7 +52,7 @@ afterAll(async () => {
 });
 
 async function setup(name = 'Preview <Project> ✨'): Promise<Harness> {
-  const root = path.join(await tmp('vg prev ü-'), 'my project ✨');
+  const root = path.join(await tmp('hlg prev ü-'), 'my project ✨');
   await initProject(root, { name, git: { env } });
   const git = new Git(root, { env });
   const store = new ProjectStore(root);
@@ -142,7 +142,7 @@ describe('serving builds', () => {
     }
   });
 
-  it('404 pages are never dead ends: they link to the build, the list of builds and vibegraph', async () => {
+  it('404 pages are never dead ends: they link to the build, the list of builds and halugraph', async () => {
     const empty = await setup();
     const nothing = await empty.api.get('/preview/latest/');
     expect(nothing.status).toBe(404);
@@ -329,7 +329,7 @@ describe('the index of builds', () => {
     expect(page).toContain('examples/synth');
     expect(page).toContain('a &lt;b&gt;bold&lt;/b&gt; summary');
     expect(page.indexOf(`href="/preview/${record.id}/"`)).toBeLessThan(page.indexOf(`href="/preview/${first}/"`)); // newest first
-    expect(page).toContain('href="http://127.0.0.1:4747/"'); // back to the vibegraph UI
+    expect(page).toContain('href="http://127.0.0.1:4747/"'); // back to the halugraph UI
   });
 });
 

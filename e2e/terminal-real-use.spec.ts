@@ -25,11 +25,11 @@ const WIN = process.platform === 'win32';
 
 async function ready(page: Page, url: string) {
   await page.goto(url);
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
 }
 
 async function sessions(page: Page): Promise<TerminalInfo[]> {
-  return page.evaluate(() => window.__vibegraph!.store.getState().server?.terminals ?? []);
+  return page.evaluate(() => window.__halugraph!.store.getState().server?.terminals ?? []);
 }
 
 function screenOf(page: Page, id: string) {
@@ -101,8 +101,8 @@ function recordFrames(page: Page) {
   return { sent, closed, resizes: () => sent.text.filter((t) => t.includes('"resize"')).map((t) => JSON.parse(t) as { cols: number; rows: number }) };
 }
 
-test('fast typing: every character arrives in order', async ({ page, vg }) => {
-  await ready(page, vg.url);
+test('fast typing: every character arrives in order', async ({ page, hlg }) => {
+  await ready(page, hlg.url);
   const id = await openTerminal(page);
   // letters, digits, punctuation the shell would expand (quoted by read -r), unicode
   const line = Array.from({ length: 40 }, (_, i) => `w${i}-äöü✨{}[]$~`).join(' ');
@@ -116,13 +116,13 @@ test('fast typing: every character arrives in order', async ({ page, vg }) => {
   await run(page, id, `h=7; for b in $(printf '%s' "$l" | od -An -v -tu1); do h=$(( (h*31+b) % 1000003 )); done; echo "sum=$h"`, `sum=${sum}`);
 });
 
-test('a 2 MiB paste arrives complete, in frames of at most 1 MiB, without dropping the connection', async ({ page, vg }) => {
+test('a 2 MiB paste arrives complete, in frames of at most 1 MiB, without dropping the connection', async ({ page, hlg }) => {
   // Windows: Git Bash under ConPTY takes pasted input at ~7 KB/s (measured: 256 KiB in 35 s, whatever the
   // frame size or pacing) — 2 MiB would take ~5 minutes. There the paste is 300 KiB: still several frames,
   // complete and in order through ConPTY; the > 1 MiB frame limit itself is covered on Linux.
   test.setTimeout(WIN ? 180_000 : 90_000);
   const frames = recordFrames(page);
-  await ready(page, vg.url);
+  await ready(page, hlg.url);
   const id = await openTerminal(page);
   // 21 000 lines of 100 bytes (multi-byte characters included) = 2.1 MB > 2 MiB
   const lines: string[] = [];
@@ -142,8 +142,8 @@ test('a 2 MiB paste arrives complete, in frames of at most 1 MiB, without droppi
   await expect(page.getByTestId('terminal-state')).toHaveText('Running');
 });
 
-test('full-screen programs: vim edits a file, less pages, the screen comes back afterwards', async ({ page, vg }) => {
-  await ready(page, vg.url);
+test('full-screen programs: vim edits a file, less pages, the screen comes back afterwards', async ({ page, hlg }) => {
+  await ready(page, hlg.url);
   const id = await openTerminal(page);
   await run(page, id, 'echo before-vim-$((3*3))', 'before-vim-9');
   await page.keyboard.type('vim -u NONE -N vim-test.txt');
@@ -166,8 +166,8 @@ test('full-screen programs: vim edits a file, less pages, the screen comes back 
   await run(page, id, 'echo after-less-$((2+2))', 'after-less-4');
 });
 
-test('mouse reporting: a program that asks for mouse events gets the click', async ({ page, vg }) => {
-  await ready(page, vg.url);
+test('mouse reporting: a program that asks for mouse events gets the click', async ({ page, hlg }) => {
+  await ready(page, hlg.url);
   const id = await openTerminal(page);
   // X10 mouse reporting on; read the 6-byte report (ESC [ M b x y), print it quoted, mouse off
   await run(page, id, `printf 'click-me\\033[?1000h\\n'; IFS= read -rsn6 m; printf '\\033[?1000l'; printf 'mouse:%q\\n' "$m"`, 'click-me');
@@ -177,10 +177,10 @@ test('mouse reporting: a program that asks for mouse events gets the click', asy
   await expect(screenOf(page, id)).toContainText(/mouse:\$'\\E\[M/, SLOW);
 });
 
-test('dragging the dock splitter: resizes are debounced, the shell ends with the final size and loses no key', async ({ page, vg }) => {
+test('dragging the dock splitter: resizes are debounced, the shell ends with the final size and loses no key', async ({ page, hlg }) => {
   const frames = recordFrames(page);
   await page.setViewportSize({ width: 1400, height: 900 });
-  await ready(page, vg.url);
+  await ready(page, hlg.url);
   const id = await openTerminal(page);
   const before = frames.resizes().length;
   // the sash between the editor area and the bottom dock (dockview): the lowest horizontal sash above the tab
@@ -220,8 +220,8 @@ test('dragging the dock splitter: resizes are debounced, the shell ends with the
   await run(page, id, 'stty size', `${s.rows} ${s.cols}`);
 });
 
-test('a reload during heavy output: the replay is clean and the shell gets no garbage', async ({ page, vg }) => {
-  await ready(page, vg.url);
+test('a reload during heavy output: the replay is clean and the shell gets no garbage', async ({ page, hlg }) => {
+  await ready(page, hlg.url);
   const id = await openTerminal(page);
   // queries in the output (answered now, and again — dropped — in the replay), then ~700 KB of coloured
   // output (below the 1 MiB replay buffer: the replay still holds the queries) with the reload in the middle
@@ -231,7 +231,7 @@ test('a reload during heavy output: the replay is clean and the shell gets no ga
   await expect(screenOf(page, id)).toContainText(/row-0[1-9]\d{3}/, SLOW);
   await page.locator('[data-tour="welcome"]').click({ position: { x: 5, y: 5 } }).catch(() => undefined);
   await page.reload();
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
   await expect(screenOf(page, id)).toContainText('done-42', { timeout: 120_000 });
   // every output row on screen is a whole row: no escape sequence cut in half, no answers echoed
   const rows = (await rowsOf(page, id)).map((r) => r.replace(/\s+$/, '')).filter(Boolean);
@@ -243,14 +243,14 @@ test('a reload during heavy output: the replay is clean and the shell gets no ga
   expect(text).not.toMatch(/\d+;\d+R|\?1;2c|command not found|syntax error/);
 });
 
-test('two browser tabs share a session: both see the output, input from either, no resize ping-pong', async ({ page, vg, context }) => {
-  await ready(page, vg.url);
+test('two browser tabs share a session: both see the output, input from either, no resize ping-pong', async ({ page, hlg, context }) => {
+  await ready(page, hlg.url);
   const id = await openTerminal(page);
   await run(page, id, 'echo first-tab-$((1+1))', 'first-tab-2');
   const other = await context.newPage();
   const frames = recordFrames(other);
   await other.setViewportSize({ width: 1100, height: 700 });
-  await ready(other, vg.url);
+  await ready(other, hlg.url);
   await expect(screenOf(other, id)).toContainText('first-tab-2', SLOW);
   await other.locator(`[data-terminal-id="${id}"]`).click();
   // the second tab has another size: it resizes the session (the last size wins). Windows: Git Bash under
@@ -265,11 +265,11 @@ test('two browser tabs share a session: both see the output, input from either, 
   await other.close();
 });
 
-test('Ctrl+C, Ctrl+D and Ctrl+Z go to the shell (and never undo in the editor)', async ({ page, vg }) => {
-  await ready(page, vg.url);
+test('Ctrl+C, Ctrl+D and Ctrl+Z go to the shell (and never undo in the editor)', async ({ page, hlg }) => {
+  await ready(page, hlg.url);
   // something to undo in the editor: the main graph with its nodes deleted
-  await page.evaluate(() => window.__vibegraph!.workbench.openGraph('main'));
-  const nodes = () => page.evaluate(() => window.__vibegraph!.store.getState().graphs.main?.doc.nodes.length ?? -1);
+  await page.evaluate(() => window.__halugraph!.workbench.openGraph('main'));
+  const nodes = () => page.evaluate(() => window.__halugraph!.store.getState().graphs.main?.doc.nodes.length ?? -1);
   await expect.poll(nodes).toBeGreaterThan(0);
   await page.locator('[data-tour="graph:main"] .react-flow__pane').click({ position: { x: 20, y: 20 } });
   await page.keyboard.press('Control+a');
@@ -301,9 +301,9 @@ test('Ctrl+C, Ctrl+D and Ctrl+Z go to the shell (and never undo in the editor)',
   expect(await nodes(), 'Ctrl+Z in the terminal never undid the delete in the editor').toBe(0);
 });
 
-test('copy: a selection is copied with Ctrl+Shift+C; the menu pastes it back', async ({ page, vg, context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(vg.url).origin });
-  await ready(page, vg.url);
+test('copy: a selection is copied with Ctrl+Shift+C; the menu pastes it back', async ({ page, hlg, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(hlg.url).origin });
+  await ready(page, hlg.url);
   const id = await openTerminal(page);
   await run(page, id, 'clear; echo copy-me-$((4*4))', 'copy-me-16');
   // double-click selects the word under the pointer
@@ -319,7 +319,7 @@ test('copy: a selection is copied with Ctrl+Shift+C; the menu pastes it back', a
   await expect(screenOf(page, id)).toContainText('pasted-64', SLOW);
 });
 
-test('no leaks: 50 terminals opened and closed leave no sockets, observers, listeners or xterm instances', async ({ page, vg }) => {
+test('no leaks: 50 terminals opened and closed leave no sockets, observers, listeners or xterm instances', async ({ page, hlg }) => {
   test.setTimeout(WIN ? 400_000 : 240_000);
   await page.addInitScript(() => {
     const w = window as unknown as { __leak: { sockets: number; observers: number; listeners: Record<string, number> } };
@@ -373,7 +373,7 @@ test('no leaks: 50 terminals opened and closed leave no sockets, observers, list
       }) as typeof target.removeEventListener;
     }
   });
-  await ready(page, vg.url);
+  await ready(page, hlg.url);
   const cdp = await page.context().newCDPSession(page);
   const snapshot = async () => {
     await cdp.send('HeapProfiler.collectGarbage');
@@ -408,21 +408,21 @@ test('no leaks: 50 terminals opened and closed leave no sockets, observers, list
   expect(after50.heap - after10.heap).toBeLessThan(8 * 1024 * 1024);
 });
 
-test('the server restarts while the page stays open: the tab ends, Restart works with the new token', async ({ page, vg }) => {
+test('the server restarts while the page stays open: the tab ends, Restart works with the new token', async ({ page, hlg }) => {
   test.setTimeout(120_000);
-  await ready(page, vg.url);
+  await ready(page, hlg.url);
   const id = await openTerminal(page);
-  const port = new URL(vg.url).port;
-  const pidBefore = await page.evaluate(() => window.__vibegraph!.store.getState().server!.project.pid);
+  const port = new URL(hlg.url).port;
+  const pidBefore = await page.evaluate(() => window.__halugraph!.store.getState().server!.project.pid);
   await page.locator('[data-tour="welcome"]').click({ position: { x: 5, y: 5 } });
-  await vg.stop();
+  await hlg.stop();
   // the same project, the same port, the same world (startProject's layout: <base>/e2e project ✨, <base>/home)
-  const base = dirname(vg.root);
-  const env: NodeJS.ProcessEnv = { ...process.env, VIBEGRAPH_HOME: join(base, 'home'), GIT_CONFIG_GLOBAL: join(base, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', HOME: base };
-  for (const k of ['VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_NO_TERMINAL', 'VIBEGRAPH_UI_DIR']) delete env[k];
-  const again = await launchServer({ args: ['--import', 'tsx', join(process.cwd(), 'src', 'server', 'cli.ts'), vg.root, '--port', port, '--no-open', '--ui-dir', process.env.VIBEGRAPH_E2E_UI_DIR!], env, removeOnOrphan: base, label: 'terminal-real-use.spec.ts › the restarted server' });
+  const base = dirname(hlg.root);
+  const env: NodeJS.ProcessEnv = { ...process.env, HALUGRAPH_HOME: join(base, 'home'), GIT_CONFIG_GLOBAL: join(base, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', HOME: base };
+  for (const k of ['HALUGRAPH_PORT', 'HALUGRAPH_PREVIEW_PORT', 'HALUGRAPH_NO_TERMINAL', 'HALUGRAPH_UI_DIR']) delete env[k];
+  const again = await launchServer({ args: ['--import', 'tsx', join(process.cwd(), 'src', 'server', 'cli.ts'), hlg.root, '--port', port, '--no-open', '--ui-dir', process.env.HALUGRAPH_E2E_UI_DIR!], env, removeOnOrphan: base, label: 'terminal-real-use.spec.ts › the restarted server' });
   try {
-    await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().server?.project.pid), { timeout: 30_000 }).not.toBe(pidBefore);
+    await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().server?.project.pid), { timeout: 30_000 }).not.toBe(pidBefore);
     await expect(page.getByTestId('terminal-state')).toHaveText(/Ended/, SLOW);
     await page.getByRole('button', { name: 'Restart' }).click();
     const next = await newestId(page);
@@ -436,8 +436,8 @@ test('the server restarts while the page stays open: the tab ends, Restart works
   }
 });
 
-test('a11y: screen reader mode exposes the output as text; Ctrl+` leaves the terminal to a focusable element', async ({ page, vg }) => {
-  await ready(page, vg.url);
+test('a11y: screen reader mode exposes the output as text; Ctrl+` leaves the terminal to a focusable element', async ({ page, hlg }) => {
+  await ready(page, hlg.url);
   const id = await openTerminal(page);
   const tree = page.locator(`[data-terminal-id="${id}"] .xterm-accessibility-tree`);
   await expect(tree).toHaveCount(0); // off by default: the rows are aria-hidden
@@ -455,7 +455,7 @@ test('a11y: screen reader mode exposes the output as text; Ctrl+` leaves the ter
   // remembered after a reload
   await page.locator('[data-tour="welcome"]').click({ position: { x: 5, y: 5 } });
   await page.reload();
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
   await expect(tree).toContainText('spoken-25', SLOW);
   // Tab goes to the shell (completion) — Ctrl+` is the way out; the keyboard lands on a real control
   await page.locator(`[data-terminal-id="${id}"]`).click();
@@ -463,7 +463,7 @@ test('a11y: screen reader mode exposes the output as text; Ctrl+` leaves the ter
   await expect(page.locator(`[data-terminal-id="${id}"] textarea`)).not.toBeFocused();
   const active = await page.evaluate(() => {
     const el = document.activeElement;
-    return { body: el === document.body, panel: el?.closest('.vg-panel')?.getAttribute('data-panel') ?? null };
+    return { body: el === document.body, panel: el?.closest('.hlg-panel')?.getAttribute('data-panel') ?? null };
   });
   expect(active.body).toBe(false);
   expect(active.panel).toBe('welcome');

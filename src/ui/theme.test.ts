@@ -2,25 +2,25 @@ import { createElement } from 'react';
 import { render, screen } from '@testing-library/react';
 import { InputBase, TextField } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
-import { DOCK_CLASS, createAppTheme, dockviewTheme, dockviewVars, monoFont, vgTokens } from './theme';
+import { DOCK_CLASS, createAppTheme, dockviewTheme, dockviewVars, monoFont, hlgTokens } from './theme';
 
 describe('theme', () => {
   it('dark theme follows VS Code Dark Modern', () => {
     const t = createAppTheme('dark');
     expect(t.palette.mode).toBe('dark');
     expect(t.palette.background.default).toBe('#1f1f1f');
-    expect(t.palette.vg.sidebar).toBe('#181818');
-    expect(t.palette.vg.border).toBe('#2b2b2b');
+    expect(t.palette.hlg.sidebar).toBe('#181818');
+    expect(t.palette.hlg.border).toBe('#2b2b2b');
     expect(t.palette.primary.main).toBe('#0078d4');
-    expect(t.palette.vg.statusBar).toBe('#181818');
-    expect(t.palette.vg.statusBarBusy).toBe('#0078d4');
+    expect(t.palette.hlg.statusBar).toBe('#181818');
+    expect(t.palette.hlg.statusBarBusy).toBe('#0078d4');
   });
 
   it('light theme has light surfaces', () => {
     const t = createAppTheme('light');
     expect(t.palette.mode).toBe('light');
     expect(t.palette.background.default).toBe('#ffffff');
-    expect(t.palette.vg.sidebar).not.toBe(vgTokens.dark.sidebar);
+    expect(t.palette.hlg.sidebar).not.toBe(hlgTokens.dark.sidebar);
   });
 
   it('is compact and uses Inter/system fonts; exports a monospace stack', () => {
@@ -36,9 +36,9 @@ describe('theme', () => {
     for (const mode of ['dark', 'light'] as const) {
       const t = createAppTheme(mode);
       const v = dockviewVars(t);
-      expect(v['--dv-group-view-background-color']).toBe(t.palette.vg.editor);
-      expect(v['--dv-tabs-and-actions-container-background-color']).toBe(t.palette.vg.sidebar);
-      expect(v['--dv-separator-border']).toBe(t.palette.vg.border);
+      expect(v['--dv-group-view-background-color']).toBe(t.palette.hlg.editor);
+      expect(v['--dv-tabs-and-actions-container-background-color']).toBe(t.palette.hlg.sidebar);
+      expect(v['--dv-separator-border']).toBe(t.palette.hlg.border);
       expect(v['--dv-activegroup-visiblepanel-tab-color']).toBe(t.palette.text.primary);
       expect(v['--dv-active-sash-color']).toBe(t.palette.primary.main);
     }
@@ -69,7 +69,7 @@ describe('theme', () => {
   // toolbar badges), so they need the WCAG AA text contrast (4.5:1) on every surface they sit on.
   it.each(['dark', 'light'] as const)('status colours are readable as text on the %s surfaces (WCAG AA)', (mode) => {
     const t = createAppTheme(mode);
-    const surfaces = { editor: t.palette.vg.editor, sidebar: t.palette.vg.sidebar, widget: t.palette.vg.widget };
+    const surfaces = { editor: t.palette.hlg.editor, sidebar: t.palette.hlg.sidebar, widget: t.palette.hlg.widget };
     for (const status of ['error', 'warning', 'info', 'success'] as const) {
       for (const [name, bg] of Object.entries(surfaces)) {
         const ratio = contrast(t.palette[status].main, bg);

@@ -19,7 +19,7 @@ export function ghostPath(peer: Point, pointer: Point, side: Side): string {
 /** Overlay SVG with one ghost wire per carried wire, a pointer dot and a count. */
 export function GhostWires({ peers, pointer, side, valid }: { peers: readonly Point[]; pointer: Point; side: Side; valid: boolean }) {
   return (
-    <svg className={`vg-ghosts${valid ? ' vg-ghosts--valid' : ''}`} aria-hidden data-testid="ghost-wires">
+    <svg className={`hlg-ghosts${valid ? ' hlg-ghosts--valid' : ''}`} aria-hidden data-testid="ghost-wires">
       {peers.map((p, i) => (
         <path key={i} d={ghostPath(p, pointer, side)} />
       ))}

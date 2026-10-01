@@ -42,7 +42,7 @@ function PortRow({ name, side }: { name: string; side: 'in' | 'out' }) {
           width: 9,
           height: 9,
           borderRadius: '50%',
-          bgcolor: t.palette.vg.editor,
+          bgcolor: t.palette.hlg.editor,
           border: `1.5px solid ${alpha(t.palette.text.primary, 0.55)}`,
         })}
       />
@@ -67,8 +67,8 @@ export function NodePreview({ name, def, color }: NodePreviewProps) {
       sx={(t) => ({
         width: 228,
         borderRadius: 1.5,
-        bgcolor: t.palette.vg.widget,
-        border: `1px solid ${t.palette.vg.widgetBorder}`,
+        bgcolor: t.palette.hlg.widget,
+        border: `1px solid ${t.palette.hlg.widgetBorder}`,
         boxShadow: t.palette.mode === 'dark' ? '0 6px 18px rgba(0,0,0,0.45)' : '0 6px 18px rgba(0,0,0,0.10)',
         overflow: 'visible',
         userSelect: 'none',

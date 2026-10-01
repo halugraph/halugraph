@@ -3,7 +3,7 @@
  *
  * - Asset files are content-addressed: `assets/<sha256[0:16]>-<sanitized original name>`. A sketch made in
  *   the built-in sketch pad is a PNG whose sanitized name ends with `.sketch.png` (editable strokes in an
- *   iTXt chunk `vibegraph-sketch`) — a PNG so that the agent's image viewer can see it.
+ *   iTXt chunk `halugraph-sketch`) — a PNG so that the agent's image viewer can see it.
  * - Operations are pure like §3.5: never mutate, return the SAME graph reference on a no-op / invalid
  *   request (unknown node, unknown attachment name, nothing changed), keep `extra`, keep other nodes shared.
  *   They act on the FIRST node with the given id (links resolve to it too). Attachment names are looked up

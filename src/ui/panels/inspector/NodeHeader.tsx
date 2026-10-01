@@ -32,7 +32,7 @@ export function NodeHeader({ graph, node, def, problems, onDelete }: NodeHeaderP
   const theme = useTheme();
   // The app-wide type look (same color and icon as the canvas, Library and Explorer).
   const color = nodeTypeColor(node.type, def);
-  const ink = inkOf(color, theme.palette.mode, theme.palette.vg.sidebar);
+  const ink = inkOf(color, theme.palette.mode, theme.palette.hlg.sidebar);
   const Icon = nodeTypeIcon(node.type, def);
   const kind = specialKind(node.type);
   const title = node.label?.trim() ? node.label : node.id;

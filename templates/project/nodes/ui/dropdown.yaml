@@ -5,7 +5,7 @@ icon: arrow_drop_down_circle
 function: |
   Lets the user choose one option from a list: waveform type, filter type, preset, colour scheme.
 approach: |
-  `<select class="vg-select">` in a `vg-field` with a caption. Options come from the `options` input
+  `<select class="hlg-select">` in a `hlg-field` with a caption. Options come from the `options` input
   (array of strings, or array of `{label, value}`; a comma-separated string is split) or, when unwired,
   from the action ("sine, square, saw, triangle"). `change` → emit `value` (the option's value; the
   label when there is none). Incoming `value` selects the matching option and emits only on change.

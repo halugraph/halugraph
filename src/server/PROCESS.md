@@ -83,14 +83,14 @@ techniques that proved their worth here, and the review checklist.
   use raw `http.get` with un-normalized paths (`../`, `%2e%2e`, `%5c`, `%00`, double-encoding) and a
   marker file outside the build folder.
 * **Real processes for the CLI.** `node --import tsx src/server/cli.ts … --port 0 --no-open` with a temp
-  `VIBEGRAPH_HOME` and git environment; parse `listening on <url>`; assert exact printed lines, exit codes
+  `HALUGRAPH_HOME` and git environment; parse `listening on <url>`; assert exact printed lines, exit codes
   (0 / 1 / 3) and that SIGTERM / `stop` / `POST /api/shutdown` remove instance.json. Parsing and `init`
   run in-process via `main(argv, io)` with a capturing `io`.
 * **The shipped layout.** `scripts.test.ts` bundles with `scripts/build.mjs --server-only --outdir` into a
   temp `<app>/dist`, copies `bin/` and `templates/project` next to it (no `node_modules` anywhere above)
   and runs a whole server from it; it also drives `scripts/dev.mjs` through the real Vite proxy.
 * **The real agent client.** `client/client.integration.test.ts` starts `startServer()` in-process and
-  runs the project's own `tools/cmd/vibegraph-client` (python3, unix socket) for every command, incl. a
+  runs the project's own `tools/cmd/halugraph-client` (python3, unix socket) for every command, incl. a
   scripted fake agent for the compile loop and a `wait` killed with SIGKILL mid-flight.
 * **Leaked handles show up as a lingering process.** Run the code under test in a child process
   (`node --import tsx --input-type=module -e "…"`), print a marker after `close()` and assert the process
@@ -510,7 +510,7 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
      duration is wall time, so it is logged and no longer asserted.
   Final: Windows 196 passed / 1 skipped in two runs in a row on the final code (runs 2 and 3 were also
   green, on the code before these changes). Linux: 197 passed. No leftover processes and no
-  `vg-e2e-*` folders on Windows after the runs.
+  `hlg-e2e-*` folders on Windows after the runs.
 
 - **2026-09-30, M4 adversarial review — transport (key `review-transport`).** Brief re-checked item by item
   on Linux and on real Windows; found and fixed (failing test first, each mutation-checked):
@@ -520,7 +520,7 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
      run the blocker could never hold it. Test ports now come from 20000–31999 (below every ephemeral
      range, seeded by the pid, named on failure) and are probed before use. Probing the product showed:
      **Windows lets 127.0.0.1:P be bound while another program listens on 0.0.0.0:P or [::]:P** (Linux:
-     EADDRINUSE) — vibegraph silently took that program's loopback traffic, for the main and the preview
+     EADDRINUSE) — halugraph silently took that program's loopback traffic, for the main and the preview
      port. `claimTcp` now treats a port on which something answers as busy. And **Windows' excluded port
      ranges** (Hyper-V / WSL / Docker, `netsh int ipv4 show excludedportrange`; this machine has 25) answer
      EACCES: the search skips them instead of failing with "Use a port above 1024", an explicit one names
@@ -534,8 +534,8 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
      listing; 8.3 / stream / trailing-dot / case variants → 404, now tested on Windows). Node itself
      already treats `index.html.` as missing (no Win32 name trimming).
   3. **The "Start your agent" line** now comes from `shared/shellCommands.ts` (one source of truth with
-     the connect card) for the shell the user started vibegraph from (`userShell`: `MSYSTEM` → Git Bash;
-     a per-user folder in `PSModulePath` → PowerShell, also through `vibegraph.cmd`'s cmd.exe hop; else
+     the connect card) for the shell the user started halugraph from (`userShell`: `MSYSTEM` → Git Bash;
+     a per-user folder in `PSModulePath` → PowerShell, also through `halugraph.cmd`'s cmd.exe hop; else
      cmd) — verified in real cmd.exe, Windows PowerShell 5.1 and Git Bash. The previous universal
      `pushd "<root>"` expanded `$x` in PowerShell and `%x%` in cmd. `init`'s "Start it with" line likewise.
   4. **`removeTree` could stall a hook for minutes**: `fs.rm({ maxRetries: 20, retryDelay: 100 })` retries
@@ -572,7 +572,7 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
   destination tests); `scripts/make-wip.mjs` still uses `cpSync` (reported to the transport reviewer).
   (3) **Read-only files**: decided to replace them like POSIX does (and like `fs.rm` deletes them on
   Windows) — the attribute is cleared for the rename and set again; before, a save of such a file was a
-  500 "internal error … vibegraph bug". (4) **git line endings end to end**: init + save under a global
+  500 "internal error … halugraph bug". (4) **git line endings end to end**: init + save under a global
   `autocrlf=true|input` + `safecrlf=true|warn`, in a seeded project and in a pre-M4 one without
   `.gitattributes`, including a CRLF file from a Windows editor: LF in HEAD, clean status (mutation:
   without `-c core.safecrlf=false` 4 of the 6 fail). (5) **Long paths**: a graph path over 260 characters
@@ -585,7 +585,7 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
   was reproduced; the 25 s bound only bounds a failure. `waitFor` now logs waits over 2 s and names the
   raw `fs.watch` events in a timeout, so the next flake says whether the OS delivered the event. (8) A
   write / delete the environment refuses (a file held open by another program past the retries; POSIX:
-  no permission) was a 500 "internal error … vibegraph bug": now a StoreError naming the file
+  no permission) was a 500 "internal error … halugraph bug": now a StoreError naming the file
   (`fileAccessProblem`: 409 held / 500 permission / 500 read-only file system). Verified on real Windows
   by hand too: a project on a **mapped drive** (`net use T: \\localhost\C$`) keeps `T:`, polls, and
   initializes + saves; on a UNC path the same; a subst drive keeps its letter and does not poll.
@@ -638,12 +638,12 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
      error) → type, validators and disposition are dropped, `Cache-Control: no-store`, JSON body.
   4. **Short writes silently truncated uploads** (one `handle.write` per chunk; the stored file could be
      shorter than the bytes hashed into its name) → write until the chunk is done. **A full disk** gave
-     "internal error … vibegraph bug" → 507 with a hint (ENOSPC / EDQUOT / EFBIG).
+     "internal error … halugraph bug" → 507 with a hint (ENOSPC / EDQUOT / EFBIG).
   5. **A save could commit an upload no graph references** when the upload was renamed into `assets/`
      between listing the unreferenced files and `git add -A` → the save pauses placements
      (`AssetIndex.pausePlacements`) for that window; uploads keep streaming and land afterwards.
   6. **Upload temp files of a crashed server stayed in `agents/tmp/` forever** → swept at start
-     (`sweepStaleUploads`: only `.vg-upload-<pid>-…` of dead pids).
+     (`sweepStaleUploads`: only `.hlg-upload-<pid>-…` of dead pids).
   7. Messages: a 413 one byte over said "the file (1.0 MB) is larger than … 1 MB" (now exact bytes when
      the MB figures match); a 10 KB name was reported as "needs the original file name" (now "too long").
   Checked and found sound (curl against a real server, Playwright in Chromium): the content-type rule
@@ -718,16 +718,16 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
   4. The `/preview/*` compat redirect always went to `127.0.0.1` — broken for a UI opened via a LAN
      address (`--host 0.0.0.0`); it now keeps the host name the request used (it passed the Host check).
   5. A busy default port could retry onto an explicit `--preview-port` and then fail to start.
-  6. Preview 404 pages were dead ends; they now link to the build / all builds / vibegraph. The
+  6. Preview 404 pages were dead ends; they now link to the build / all builds / halugraph. The
      cancelled-compile hint names the exact client command.
 
 - **2026-09-28, M2 server follow-ups.** Test-first: previews moved to **their own origin** (a second
   listener, `preview.ts`; `ProjectInfo.previewBaseUrl`; the API origin 302s `/preview/*` there and
   answers the preview Origin with 403 — proven in Chromium by `e2e/server-preview.spec.ts`);
   `/preview/latest/` reads `build/<latestBuild().id>/` directly (no 404 during the swap); `POST
-  /api/compile` with `""` → main; a partial `.vg` in a save is merged; case-insensitive name collisions →
+  /api/compile` with `""` → main; a partial `.hlg` in a save is merged; case-insensitive name collisions →
   409 (atomic under the save lock); liveness probes only contact this machine (`isLocalUrl`); SPA deep
-  paths → 302 `/`; `--poll` / `VIBEGRAPH_POLL`; `--preview-port` / `VIBEGRAPH_PREVIEW_PORT`; typed
+  paths → 302 `/`; `--poll` / `HALUGRAPH_POLL`; `--preview-port` / `HALUGRAPH_PREVIEW_PORT`; typed
   additive responses in `api.ts` (checked with `satisfies`). Found and fixed on the way (failing test
   first): **a quick PUT → PUT → DELETE by the agent produced a phantom external `add`** — the watcher read
   the file between two own writes, but the echo bookkeeping only remembered the latest hash; it now keeps
@@ -756,13 +756,13 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
      validates the files on disk, not the compile's snapshot → points at the event's `diagnostics`. They
      also hard-coded `src/nodes/<graph>/<nodeId>.js` while the spec moved generated apps to TypeScript →
      no extension; layout, language and type-check are `process/compile.md`'s.
-  7. `vibegraph help` created and started a project folder named `help` → bare `help` / `version` are
+  7. `halugraph help` created and started a project folder named `help` → bare `help` / `version` are
      commands (`./help` still starts such a folder).
   Added: the spec §9 flow in the browser (`e2e/compile-loop.spec.ts`: Compile button → scripted agent →
   status bar / toast → preview; cancel reaches the agent). Checked and found sound: FIFO waiters and
   requeue on dead connections, Node's `requestTimeout` does not cut long polls (verified with a 1 s
   `requestTimeout` and a 3 s poll), the bundled build from a folder without `node_modules`
-  (`node scripts/build.mjs --outdir <app>/dist` + `node <app>/bin/vibegraph.js <tmp> --port 0 --no-open`
+  (`node scripts/build.mjs --outdir <app>/dist` + `node <app>/bin/halugraph.js <tmp> --port 0 --no-open`
   serves the real UI, seeds the templates, all example graphs validate with 0 errors).
 
 - **2026-09-28, server layer (bridge, instructions, security, state, http, ws, server, cli, open, build /
@@ -776,7 +776,7 @@ swap" preview test is probabilistic (the swap window is a few ms); the determini
   Host check by hostname only (+ IP literals when bound to all interfaces), Origin == Host accepted
   (dev proxy) plus `--allow-origin`, withdrawing the undelivered compile event on cancel, the "no agent
   connected" warning on compile, the `compile` status derived from the oldest active compile, the
-  temp-dir start lock, socket `chmod 0600`, `VIBEGRAPH_PORT` counting as explicit, `list --json`,
+  temp-dir start lock, socket `chmod 0600`, `HALUGRAPH_PORT` counting as explicit, `list --json`,
   `stop` exit 1 when nothing runs, second signal → exit 1.
 
 - **2026-09-28, adversarial review of the M1 core.** Found and fixed (each with a failing test first):

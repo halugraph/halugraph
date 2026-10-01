@@ -1,7 +1,7 @@
 /**
  * CodeMirror 6 look for the node type editor: an editor theme built from the MUI palette (so it
  * matches the dark and the light theme) plus a syntax highlight style for markdown and YAML, and a
- * helper that turns vibegraph diagnostics into CodeMirror lint diagnostics.
+ * helper that turns halugraph diagnostics into CodeMirror lint diagnostics.
  */
 import { EditorView, type Extension, type Text } from '@uiw/react-codemirror';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
@@ -54,7 +54,7 @@ const themeCache = new Map<string, Extension>();
  */
 export function cmTheme(theme: Theme, opts: CmThemeOptions): Extension {
   const p = theme.palette;
-  const key = [opts.variant, p.mode, p.primary.main, p.text.primary, p.vg.input, p.vg.inputBorder, p.vg.widget].join('|');
+  const key = [opts.variant, p.mode, p.primary.main, p.text.primary, p.hlg.input, p.hlg.inputBorder, p.hlg.widget].join('|');
   let ext = themeCache.get(key);
   if (!ext) {
     ext = buildTheme(theme, opts);
@@ -66,12 +66,12 @@ export function cmTheme(theme: Theme, opts: CmThemeOptions): Extension {
 function buildTheme(theme: Theme, { variant }: CmThemeOptions): Extension {
   const p = theme.palette;
   const dark = p.mode === 'dark';
-  const vg = p.vg;
+  const hlg = p.hlg;
   const chrome = EditorView.theme(
     {
       '&': {
         color: p.text.primary,
-        backgroundColor: vg.input,
+        backgroundColor: hlg.input,
         fontSize: variant === 'code' ? '12.5px' : '13px',
         borderRadius: '4px',
       },
@@ -88,20 +88,20 @@ function buildTheme(theme: Theme, { variant }: CmThemeOptions): Extension {
       },
       '.cm-activeLine': { backgroundColor: alpha(p.text.primary, dark ? 0.04 : 0.035) },
       '.cm-gutters': {
-        backgroundColor: vg.input,
-        color: vg.textMuted,
-        borderRight: `1px solid ${vg.inputBorder}`,
+        backgroundColor: hlg.input,
+        color: hlg.textMuted,
+        borderRight: `1px solid ${hlg.inputBorder}`,
         fontFamily: monoFont,
         fontSize: '11.5px',
       },
       '.cm-activeLineGutter': { backgroundColor: alpha(p.text.primary, dark ? 0.06 : 0.05), color: p.text.primary },
-      '.cm-placeholder': { color: vg.textMuted, fontStyle: 'italic' },
+      '.cm-placeholder': { color: hlg.textMuted, fontStyle: 'italic' },
       '.cm-matchingBracket': { backgroundColor: alpha(p.primary.main, 0.25), outline: 'none' },
       '.cm-searchMatch': { backgroundColor: alpha(p.warning.main, 0.35) },
       '.cm-tooltip': {
-        backgroundColor: vg.widget,
+        backgroundColor: hlg.widget,
         color: p.text.primary,
-        border: `1px solid ${vg.widgetBorder}`,
+        border: `1px solid ${hlg.widgetBorder}`,
         borderRadius: '4px',
         fontFamily: uiFont,
         fontSize: '12px',
@@ -112,7 +112,7 @@ function buildTheme(theme: Theme, { variant }: CmThemeOptions): Extension {
       '.cm-diagnostic-info': { borderLeftColor: p.info.main },
       '.cm-lintRange-error': { backgroundImage: 'none', textDecoration: `underline wavy ${p.error.main}`, textUnderlineOffset: '3px' },
       '.cm-lintRange-warning': { backgroundImage: 'none', textDecoration: `underline wavy ${p.warning.main}`, textUnderlineOffset: '3px' },
-      '.cm-panels': { backgroundColor: vg.sidebar, color: p.text.primary, borderColor: vg.border },
+      '.cm-panels': { backgroundColor: hlg.sidebar, color: p.text.primary, borderColor: hlg.border },
       '.cm-panel input, .cm-panel button': { fontFamily: uiFont, fontSize: '12px' },
     },
     { dark },
@@ -120,7 +120,7 @@ function buildTheme(theme: Theme, { variant }: CmThemeOptions): Extension {
   return [chrome, syntaxHighlighting(highlightStyle(dark))];
 }
 
-/** Map vibegraph diagnostics (1-based line/column) to CodeMirror lint diagnostics on `doc`. */
+/** Map halugraph diagnostics (1-based line/column) to CodeMirror lint diagnostics on `doc`. */
 export function toCmDiagnostics(doc: Text, diagnostics: readonly Diagnostic[]): CmDiagnostic[] {
   return diagnostics.map((d) => {
     const lineNo = Math.min(Math.max(d.line ?? 1, 1), doc.lines);

@@ -1,8 +1,8 @@
-"""Inside Codex's sandbox (M5, spec §11) the client cannot reach vibegraph unless the project's
-``.codex/rules/vibegraph.rules`` lets it out — and Codex loads those rules only for a trusted folder.
+"""Inside Codex's sandbox (M5, spec §11) the client cannot reach halugraph unless the project's
+``.codex/rules/halugraph.rules`` lets it out — and Codex loads those rules only for a trusted folder.
 
 Measured with codex-cli 0.159.2: commands run with ``CODEX_SANDBOX_NETWORK_DISABLED=1`` in their own PID
-namespace, so the client used to report "vibegraph process N is gone" (exit 3) and the agent then waited
+namespace, so the client used to report "halugraph process N is gone" (exit 3) and the agent then waited
 nine minutes in ``ping --wait`` for a server that was running all along. Inside the sandbox every
 "not running" conclusion is untrustworthy: the client reports the sandbox instead (exit 2, with a hint the
 agent can act on) and ``ping --wait`` stops at once.
@@ -10,19 +10,19 @@ agent can act on) and ``ping --wait`` stops at once.
 import time
 import unittest
 
-from vgclient_support import TempProject, closed_port, dead_pid, load_client, parse_json, run_inproc, run_script
+from hlgclient_support import TempProject, closed_port, dead_pid, load_client, parse_json, run_inproc, run_script
 
-vg = load_client()
+hlg = load_client()
 
 SANDBOX = {'CODEX_SANDBOX_NETWORK_DISABLED': '1'}
 
 
 class SandboxDetectionTest(unittest.TestCase):
     def test_only_the_network_disabled_marker_counts(self):
-        self.assertTrue(vg.in_network_sandbox({'CODEX_SANDBOX_NETWORK_DISABLED': '1'}))
+        self.assertTrue(hlg.in_network_sandbox({'CODEX_SANDBOX_NETWORK_DISABLED': '1'}))
         for env in ({}, {'CODEX_SANDBOX_NETWORK_DISABLED': '0'}, {'CODEX_SANDBOX_NETWORK_DISABLED': ''},
                     {'CODEX_SANDBOX': 'seatbelt'}, {'CODEX_THREAD_ID': 'x'}):
-            self.assertFalse(vg.in_network_sandbox(env), env)
+            self.assertFalse(hlg.in_network_sandbox(env), env)
 
 
 class SandboxedNotRunningTest(unittest.TestCase):
@@ -33,7 +33,7 @@ class SandboxedNotRunningTest(unittest.TestCase):
         self.assertEqual(out, '')
         payload = parse_json(err)
         self.assertIn('Codex sandbox', payload['error'])
-        for needle in ('.codex/rules/vibegraph.rules', 'trust', 'ping --wait'):
+        for needle in ('.codex/rules/halugraph.rules', 'trust', 'ping --wait'):
             self.assertIn(needle, payload['hint'])
         self.assertLess(time.monotonic() - started, 5.0)
         return payload
@@ -74,7 +74,7 @@ class SandboxedNotRunningTest(unittest.TestCase):
         with TempProject() as p:
             code, _, err = run_inproc(['--root', p.root, 'events'], env={'CODEX_SANDBOX_NETWORK_DISABLED': '0'})
             self.assertEqual(code, 3, err)
-            self.assertEqual(parse_json(err)['hint'], vg.not_running_hint(p.root))
+            self.assertEqual(parse_json(err)['hint'], hlg.not_running_hint(p.root))
 
     def test_as_a_real_process_reading_its_environment(self):
         with TempProject() as p:

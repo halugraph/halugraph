@@ -2,7 +2,7 @@
  * Graph editor keyboard + clipboard + extract + source view (spec §7.3), end to end.
  */
 import type { Locator, Page } from '@playwright/test';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
 const GRAPH = `description: keys
 nodes:
@@ -44,14 +44,14 @@ nodes:
 
 test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
 
-async function openGraph(page: Page, vg: VgProject): Promise<Locator> {
-  await vg.api.put('/api/graph?name=keys', { text: GRAPH });
-  await page.goto(vg.url);
+async function openGraph(page: Page, hlg: HlgProject): Promise<Locator> {
+  await hlg.api.put('/api/graph?name=keys', { text: GRAPH });
+  await page.goto(hlg.url);
   if (await page.getByRole('heading', { name: /UI not built/ }).count()) {
-    throw new Error(`the test server found no UI build — server output:\n${vg.output().slice(-2000)}`);
+    throw new Error(`the test server found no UI build — server output:\n${hlg.output().slice(-2000)}`);
   }
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
-  await page.evaluate(() => window.__vibegraph!.workbench.openGraph('keys'));
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
+  await page.evaluate(() => window.__halugraph!.workbench.openGraph('keys'));
   const canvas = page.locator('[data-tour="graph:keys"] [data-testid="graph-canvas"]');
   await expect(canvas.locator('.react-flow__node').first()).toBeVisible();
   await expect(canvas.locator('.react-flow__edge').first()).toBeAttached();
@@ -60,11 +60,11 @@ async function openGraph(page: Page, vg: VgProject): Promise<Locator> {
 }
 
 function nodes(page: Page, graph = 'keys') {
-  return page.evaluate((g) => window.__vibegraph!.store.getState().graphs[g]?.doc.nodes ?? [], graph);
+  return page.evaluate((g) => window.__halugraph!.store.getState().graphs[g]?.doc.nodes ?? [], graph);
 }
 
 async function clickNode(page: Page, canvas: Locator, id: string, modifiers: Array<'Shift'> = []) {
-  const header = canvas.locator(`.react-flow__node[data-id="${id}"] .vg-node__header`);
+  const header = canvas.locator(`.react-flow__node[data-id="${id}"] .hlg-node__header`);
   await header.waitFor({ state: 'visible' });
   const b = (await header.boundingBox())!;
   for (const m of modifiers) await page.keyboard.down(m);
@@ -72,13 +72,13 @@ async function clickNode(page: Page, canvas: Locator, id: string, modifiers: Arr
   for (const m of modifiers) await page.keyboard.up(m);
 }
 
-test('copy / paste at the pointer, the system clipboard holds YAML, paste again offsets', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('copy / paste at the pointer, the system clipboard holds YAML, paste again offsets', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await clickNode(page, canvas, 's1');
   await clickNode(page, canvas, 'g1', ['Shift']);
-  await expect.poll(async () => [...(await page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes))].sort()).toEqual(['g1', 's1']);
+  await expect.poll(async () => [...(await page.evaluate(() => window.__halugraph!.store.getState().selection.nodes))].sort()).toEqual(['g1', 's1']);
   await page.keyboard.press('Control+c');
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('vibegraphClipboard: 1');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('halugraphClipboard: 1');
   const text = await page.evaluate(() => navigator.clipboard.readText());
   expect(text).toContain('id: s1');
   expect(text).toContain('id: g1');
@@ -91,7 +91,7 @@ test('copy / paste at the pointer, the system clipboard holds YAML, paste again 
   // the internal wire s1.value → g1.a came along; the external one to app did not
   expect(pasted.find((n) => n.id === 's2')!.outputs[0].connection).toEqual(['g2.a']);
   expect(pasted.find((n) => n.id === 's2')!.outputs[1].connection).toEqual([]);
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual(['s2', 'g2']);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual(['s2', 'g2']);
   // paste again without moving: offset, not stacked
   await page.keyboard.press('Control+v');
   await expect.poll(async () => (await nodes(page)).length).toBe(7);
@@ -102,8 +102,8 @@ test('copy / paste at the pointer, the system clipboard holds YAML, paste again 
   expect(p3.y - p2.y).toBe(40);
 });
 
-test('pasting YAML text from outside (e.g. a graph file) creates its nodes', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('pasting YAML text from outside (e.g. a graph file) creates its nodes', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await page.evaluate(() => navigator.clipboard.writeText('nodes:\n  - id: knobby\n    type: ui/knob\n    action: From a text editor\n'));
   await canvas.focus();
   await page.keyboard.press('Control+v');
@@ -113,37 +113,37 @@ test('pasting YAML text from outside (e.g. a graph file) creates its nodes', asy
   // plain text is refused politely
   await page.evaluate(() => navigator.clipboard.writeText('just some words'));
   await page.keyboard.press('Control+v');
-  await expect(page.getByText('The clipboard does not contain vibegraph nodes.')).toBeVisible();
+  await expect(page.getByText('The clipboard does not contain halugraph nodes.')).toBeVisible();
 });
 
-test('Ctrl+X cuts, Ctrl+D duplicates, Ctrl+A selects all, Escape clears', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('Ctrl+X cuts, Ctrl+D duplicates, Ctrl+A selects all, Escape clears', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await clickNode(page, canvas, 'g1');
   await page.keyboard.press('Control+d');
   await expect(canvas.locator('.react-flow__node[data-id="g2"]')).toBeVisible();
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual(['g2']);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual(['g2']);
   await page.keyboard.press('Control+x');
   await expect(canvas.locator('.react-flow__node[data-id="g2"]')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('id: g2');
   await page.keyboard.press('Control+a');
-  await expect.poll(async () => (await page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).length).toBe(3);
-  expect((await page.evaluate(() => window.__vibegraph!.store.getState().selection.edges)).length).toBe(2);
+  await expect.poll(async () => (await page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).length).toBe(3);
+  expect((await page.evaluate(() => window.__halugraph!.store.getState().selection.edges)).length).toBe(2);
   await page.keyboard.press('Escape');
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual([]);
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual([]);
 });
 
-test('arrows nudge the selection (Shift = 50 px), one undo step per burst', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('arrows nudge the selection (Shift = 50 px), one undo step per burst', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await clickNode(page, canvas, 'app');
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('Shift+ArrowDown');
   await expect.poll(async () => (await nodes(page)).find((n) => n.id === 'app')!.position).toEqual({ x: 380, y: 350 });
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().graphs.keys.past.length)).toBe(1);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().graphs.keys.past.length)).toBe(1);
 });
 
-test('Space opens quick-add at the pointer; F fits the view', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('Space opens quick-add at the pointer; F fits the view', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await canvas.focus();
   await page.keyboard.press('Space');
   await expect(page.getByTestId('quick-add')).toBeVisible();
@@ -160,8 +160,8 @@ test('Space opens quick-add at the pointer; F fits the view', async ({ page, vg 
   await expect.poll(() => canvas.locator('.react-flow__viewport').evaluate((el) => (el as HTMLElement).style.transform)).not.toBe(zoomedOut);
 });
 
-test('Ctrl+G extracts the selection into a new subgraph (named in a dialog) and opens it', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('Ctrl+G extracts the selection into a new subgraph (named in a dialog) and opens it', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await clickNode(page, canvas, 's1');
   await clickNode(page, canvas, 'g1', ['Shift']);
   await page.keyboard.press('Control+g');
@@ -182,8 +182,8 @@ test('Ctrl+G extracts the selection into a new subgraph (named in a dialog) and 
   expect(parent.find((n) => n.id === 'app')!.inputs[0].connection).toEqual([`${sub.id}.element`]);
 });
 
-test('Source view: edit the YAML, apply with Ctrl+Enter; broken YAML is reported and not applied', async ({ page, vg }) => {
-  await openGraph(page, vg);
+test('Source view: edit the YAML, apply with Ctrl+Enter; broken YAML is reported and not applied', async ({ page, hlg }) => {
+  await openGraph(page, hlg);
   const toolbar = page.getByRole('toolbar', { name: 'Graph keys' });
   await toolbar.getByRole('button', { name: 'Source (YAML)' }).click();
   const source = page.getByTestId('graph-source');
@@ -196,27 +196,27 @@ test('Source view: edit the YAML, apply with Ctrl+Enter; broken YAML is reported
   await page.keyboard.press('End');
   await page.keyboard.type(' and more');
   await page.keyboard.press('Control+Enter');
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().graphs.keys.doc.description)).toBe('keys and more');
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().graphs.keys.doc.description)).toBe('keys and more');
   // one undo step, and the canvas is back after toggling
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().graphs.keys.past.length)).toBe(1);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().graphs.keys.past.length)).toBe(1);
   // break it: a tab indentation is a YAML error
   await page.keyboard.press('Control+End');
   await page.keyboard.type('\nnodes: [');
   await page.keyboard.press('Control+Enter');
   await expect(source.getByRole('alert', { name: 'YAML problems' })).toBeVisible();
   await expect(source).toContainText('Not applied');
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().graphs.keys.doc.nodes.length)).toBe(3);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().graphs.keys.doc.nodes.length)).toBe(3);
   await source.getByRole('button', { name: 'Discard edits' }).click();
   await expect(source.getByRole('alert')).toHaveCount(0);
   await toolbar.getByRole('button', { name: 'Source (YAML)' }).click();
   await expect(page.locator('[data-tour="graph:keys"] [data-testid="graph-canvas"]')).toBeVisible();
 });
 
-test('revealNode centers and selects a node', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
-  await page.evaluate(() => window.__vibegraph!.workbench.revealNode('keys', 'g1'));
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual(['g1']);
-  await expect(canvas.locator('.react-flow__node[data-id="g1"] .vg-pulse')).toBeAttached();
+test('revealNode centers and selects a node', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
+  await page.evaluate(() => window.__halugraph!.workbench.revealNode('keys', 'g1'));
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual(['g1']);
+  await expect(canvas.locator('.react-flow__node[data-id="g1"] .hlg-pulse')).toBeAttached();
   const node = (await canvas.locator('.react-flow__node[data-id="g1"]').boundingBox())!;
   const box = (await canvas.boundingBox())!;
   await expect
@@ -228,8 +228,8 @@ test('revealNode centers and selects a node', async ({ page, vg }) => {
   expect(node).toBeTruthy();
 });
 
-test('undo / redo of a rename (F2 in the Inspector) keep the node selected on the canvas and in the Inspector', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('undo / redo of a rename (F2 in the Inspector) keep the node selected on the canvas and in the Inspector', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   const insp = page.locator('[data-tour="inspector"]');
   await clickNode(page, canvas, 'g1');
   await expect(insp.getByRole('heading', { name: 'g1' })).toBeVisible();
@@ -241,7 +241,7 @@ test('undo / redo of a rename (F2 in the Inspector) keep the node selected on th
   await expect(canvas.locator('.react-flow__node[data-id="booster"]')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(canvas).toBeFocused();
-  const selection = () => page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes);
+  const selection = () => page.evaluate(() => window.__halugraph!.store.getState().selection.nodes);
 
   await page.keyboard.press('Control+z');
   await expect(canvas.locator('.react-flow__node[data-id="g1"]')).toBeVisible();
@@ -253,6 +253,6 @@ test('undo / redo of a rename (F2 in the Inspector) keep the node selected on th
   await expect.poll(selection).toEqual(['booster']);
   await expect(insp.getByRole('heading', { name: 'booster' })).toBeVisible();
   // wires follow the rename both ways
-  const wires = await page.evaluate(() => window.__vibegraph!.store.getState().graphs.keys.doc.nodes.find((n) => n.id === 's1')!.outputs[0].connection);
+  const wires = await page.evaluate(() => window.__halugraph!.store.getState().graphs.keys.doc.nodes.find((n) => n.id === 's1')!.outputs[0].connection);
   expect(wires).toEqual(['booster.a']);
 });

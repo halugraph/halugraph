@@ -234,7 +234,7 @@ describe('AgentPanel — timeline', () => {
     unmount();
     setServer({
       log: [
-        log('1', 1, { source: 'server', text: 'vibegraph started' }),
+        log('1', 1, { source: 'server', text: 'halugraph started' }),
         log('2', 2, { source: 'user', text: 'Make it purple' }),
         log('3', 3, { source: 'agent', text: 'On it!' }),
         log('4', 5, { source: 'agent', level: 'error', text: 'npm failed' }),
@@ -466,7 +466,7 @@ describe('AgentPanel — composer', () => {
 
   it('quick prompts fill the box (not send)', async () => {
     const send = vi.fn(async () => {});
-    useStore.setState({ sendAgentMessage: send, vg: { vibegraph: '0.1.0', name: 'x', description: '', main: 'main' } });
+    useStore.setState({ sendAgentMessage: send, hlg: { halugraph: '0.1.0', name: 'x', description: '', main: 'main' } });
     const user = userEvent.setup();
     renderPanel();
     await user.click(screen.getByRole('button', { name: 'Explain this graph' }));

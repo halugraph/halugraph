@@ -14,8 +14,8 @@
  *    from PATH (PowerShell 7).
  *  - A kind this system does not have → StoreError 400 naming the ones it has (`availableShells`).
  *
- * `terminalEnv` builds the environment: the server's own + VIBEGRAPH_URL / VIBEGRAPH_ROOT, TERM
- * xterm-256color, COLORTERM truecolor, TERM_PROGRAM vibegraph, the shell's own variables, and on POSIX
+ * `terminalEnv` builds the environment: the server's own + HALUGRAPH_URL / HALUGRAPH_ROOT, TERM
+ * xterm-256color, COLORTERM truecolor, TERM_PROGRAM halugraph, the shell's own variables, and on POSIX
  * LANG=C.UTF-8 when no locale is set (else unicode would not survive readline).
  */
 import fs from 'node:fs';
@@ -196,12 +196,12 @@ export function resolveShell(kind: TerminalShellKind | undefined, sys: ShellSyst
 export function terminalEnv(base: NodeJS.ProcessEnv, shell: ResolvedShell, vars: { url: string; root: string }, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
   // test-only switches of the server process must not leak into the user's shell
-  delete env.VIBEGRAPH_E2E_ORPHAN_RM;
+  delete env.HALUGRAPH_E2E_ORPHAN_RM;
   env.TERM = 'xterm-256color';
   env.COLORTERM = 'truecolor';
-  env.TERM_PROGRAM = 'vibegraph';
-  env.VIBEGRAPH_URL = vars.url;
-  env.VIBEGRAPH_ROOT = vars.root;
+  env.TERM_PROGRAM = 'halugraph';
+  env.HALUGRAPH_URL = vars.url;
+  env.HALUGRAPH_ROOT = vars.root;
   if (platform !== 'win32' && !env.LC_ALL && !env.LC_CTYPE && !env.LANG) env.LANG = 'C.UTF-8';
   Object.assign(env, shell.env ?? {});
   return env;

@@ -12,7 +12,7 @@ import {
   makeNode,
   makeNodeType,
   makeServerState,
-  makeVg,
+  makeHlg,
 } from '../test/fixtures';
 import { onUiEvent } from './events';
 import { createAppStore, type StoreDeps } from './store';
@@ -78,8 +78,8 @@ describe('init', () => {
     expect(s.graphs.main).toMatchObject({ name: 'main', dirty: false, conflict: false, past: [], future: [] });
     expect(s.graphs.main.doc).toBe(s.graphs.main.base);
     expect(Object.keys(s.nodeTypes).sort()).toEqual(['ui/button', 'ui/label']);
-    expect(s.vg).toEqual(makeVg());
-    expect(s.vgDirty).toBe(false);
+    expect(s.hlg).toEqual(makeHlg());
+    expect(s.hlgDirty).toBe(false);
     expect(s.history).toHaveLength(1);
     expect(s.server?.head).toBe('fff');
     expect(api.getAll).toHaveBeenCalledTimes(1);
@@ -100,7 +100,7 @@ describe('init', () => {
     const { store, api } = setup({
       api: {
         getAll: async () => {
-          if (fail) throw new ApiRequestError(0, { error: 'cannot reach the vibegraph server' });
+          if (fail) throw new ApiRequestError(0, { error: 'cannot reach the halugraph server' });
           return makeAll();
         },
       },
@@ -126,9 +126,9 @@ describe('init', () => {
   it.each([
     ['an empty object', {}],
     ['null', null],
-    ['graphs not an object', { vg: makeVg(), graphs: [], nodes: {} }],
-    ['a graph entry without a graph', { vg: makeVg(), graphs: { main: { file: 'graphs/main.yml', text: '' } }, nodes: {} }],
-    ['no vg', { graphs: {}, nodes: {} }],
+    ['graphs not an object', { hlg: makeHlg(), graphs: [], nodes: {} }],
+    ['a graph entry without a graph', { hlg: makeHlg(), graphs: { main: { file: 'graphs/main.yml', text: '' } }, nodes: {} }],
+    ['no hlg', { graphs: {}, nodes: {} }],
   ])('a malformed /api/all (%s) sets loadError instead of hanging, and can be retried', async (_label, body) => {
     let bad = true;
     const { store, connectWs } = setup({ api: { getAll: async () => (bad ? body : makeAll()) } });
@@ -370,11 +370,11 @@ describe('graph create / delete / rename', () => {
     off();
   });
 
-  it('renaming the main graph updates .vg main', async () => {
+  it('renaming the main graph updates .hlg main', async () => {
     const { store } = await ready();
     expect(store.getState().renameGraph('main', 'start')).toBe(true);
-    expect(store.getState().vg!.main).toBe('start');
-    expect(store.getState().vgDirty).toBe(true);
+    expect(store.getState().hlg!.main).toBe('start');
+    expect(store.getState().hlgDirty).toBe(true);
   });
 
   it('renameGraph rejects unknown source, invalid / existing / identical target', async () => {
@@ -444,24 +444,24 @@ describe('node types', () => {
   });
 });
 
-describe('vg', () => {
-  it('setVg patches and tracks dirty against the loaded version', async () => {
+describe('hlg', () => {
+  it('setHlg patches and tracks dirty against the loaded version', async () => {
     const { store } = await ready();
-    store.getState().setVg({ description: 'new' });
-    expect(store.getState().vg!.description).toBe('new');
-    expect(store.getState().vgDirty).toBe(true);
-    store.getState().setVg({ description: 'A demo project' });
-    expect(store.getState().vgDirty).toBe(false);
+    store.getState().setHlg({ description: 'new' });
+    expect(store.getState().hlg!.description).toBe('new');
+    expect(store.getState().hlgDirty).toBe(true);
+    store.getState().setHlg({ description: 'A demo project' });
+    expect(store.getState().hlgDirty).toBe(false);
   });
 });
 
 describe('save', () => {
-  it('sends dirty docs, pending deletes, vg and the message; marks everything clean', async () => {
+  it('sends dirty docs, pending deletes, hlg and the message; marks everything clean', async () => {
     const { store, api } = await ready({ api: { getAll: async () => all2() } });
     store.getState().updateGraph('main', setDesc('m'));
     store.getState().updateNodeType('ui/label', (d) => ({ ...d, color: '#fff' }));
     store.getState().deleteNodeType('ui/button');
-    store.getState().setVg({ description: 'v' });
+    store.getState().setHlg({ description: 'v' });
     const res = await store.getState().save('my message');
     expect(res.commit).toBe('c0ffee');
     expect(api.save).toHaveBeenCalledTimes(1);
@@ -471,14 +471,14 @@ describe('save', () => {
       graphs: { main: store.getState().graphs.main.doc },
       nodes: { 'ui/label': store.getState().nodeTypes['ui/label'].doc },
       deleted: { nodes: ['ui/button'] },
-      vg: store.getState().vg,
+      hlg: store.getState().hlg,
     });
     const s = store.getState();
     expect(s.graphs.main.dirty).toBe(false);
     expect(s.graphs.main.base).toBe(s.graphs.main.doc);
     expect(s.nodeTypes['ui/label'].dirty).toBe(false);
     expect(s.pendingDeletes).toEqual({ graphs: [], nodes: [] });
-    expect(s.vgDirty).toBe(false);
+    expect(s.hlgDirty).toBe(false);
     expect(s.isDirty()).toBe(false);
     expect(api.history).toHaveBeenCalledTimes(2); // init + after save
   });
@@ -825,13 +825,13 @@ describe('websocket messages', () => {
     expect(store.getState().pendingDeletes.graphs).toEqual([]);
   });
 
-  it('files: project (.vg) reloads when clean', async () => {
+  it('files: project (.hlg) reloads when clean', async () => {
     const { store, ws, api } = await ready();
-    api.getProject.mockImplementation(async () => ({ ...(await makeFakeApi().getProject()), vg: makeVg({ name: 'renamed' }) }));
+    api.getProject.mockImplementation(async () => ({ ...(await makeFakeApi().getProject()), hlg: makeHlg({ name: 'renamed' }) }));
     ws.emit({ type: 'files', changes: [{ kind: 'project', name: '', event: 'change' }] });
     await flushPromises(20);
-    expect(store.getState().vg!.name).toBe('renamed');
-    expect(store.getState().vgDirty).toBe(false);
+    expect(store.getState().hlg!.name).toBe('renamed');
+    expect(store.getState().hlgDirty).toBe(false);
   });
 
   it('conflict toast actions report failures as an error toast (no unhandled rejection)', async () => {
@@ -847,7 +847,7 @@ describe('websocket messages', () => {
     const [, , opts] = notify.mock.calls[0] as unknown as [string, string, { actions: { label: string; run: () => void }[] }];
     failReload = true;
     api.getGraph.mockImplementation(async () => {
-      if (failReload) throw new ApiRequestError(0, { error: 'cannot reach the vibegraph server' });
+      if (failReload) throw new ApiRequestError(0, { error: 'cannot reach the halugraph server' });
       return { name: 'main', file: '', text: '', graph: disk, diagnostics: [] };
     });
     opts.actions[0].run(); // Reload

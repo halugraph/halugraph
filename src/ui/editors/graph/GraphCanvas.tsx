@@ -74,8 +74,8 @@ import {
 import { DRAG_THRESHOLD_PX, startsBulkGesture, type Point } from './bulkRewire';
 import { CanvasContextMenu, type MenuActions, type MenuRequest, type MenuTarget } from './ContextMenu';
 import { UNKNOWN_TYPE_COLOR, nodeTypeColor } from './colors';
-import { createEdgeConverter, createNodeConverter, nodeIndex, type Size, type VgFlowEdge, type VgFlowNode } from './convert';
-import { EDGE_TYPES } from './edges/VgEdge';
+import { createEdgeConverter, createNodeConverter, nodeIndex, type Size, type HlgFlowEdge, type HlgFlowNode } from './convert';
+import { EDGE_TYPES } from './edges/HlgEdge';
 import { GraphEditorContext, type EditorUiState, type GraphEditorContextValue } from './editorContext';
 import { GhostWires } from './GhostWires';
 import { graphCanvasStyles } from './graphStyles';
@@ -188,7 +188,7 @@ export interface GraphCanvasProps {
 /** The canvas of one graph (needs a ReactFlowProvider and the per-editor UI store). */
 export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(function GraphCanvas({ graph, ui }, ref) {
   const theme = useTheme();
-  const rf = useReactFlow<VgFlowNode, VgFlowEdge>();
+  const rf = useReactFlow<HlgFlowNode, HlgFlowEdge>();
   const rootRef = useRef<HTMLDivElement>(null);
   const doc = useStore((s) => s.graphs[graph]?.doc);
   const selection = useStore((s) => s.selection);
@@ -322,7 +322,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   );
 
   const onNodesChange = useCallback(
-    (changes: NodeChange<VgFlowNode>[]) => {
+    (changes: NodeChange<HlgFlowNode>[]) => {
       const positions: Record<string, Position> = {};
       const resized = new Map<string, { size?: Size; position?: Position }>();
       // NodeResizer reports a resize as dimensions(resizing, setAttributes) + position of the node
@@ -372,8 +372,8 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   );
 
   const onEdgesChange = useCallback(
-    (changes: EdgeChange<VgFlowEdge>[]) => {
-      const selects = changes.filter((c): c is Extract<EdgeChange<VgFlowEdge>, { type: 'select' }> => c.type === 'select');
+    (changes: EdgeChange<HlgFlowEdge>[]) => {
+      const selects = changes.filter((c): c is Extract<EdgeChange<HlgFlowEdge>, { type: 'select' }> => c.type === 'select');
       if (selects.length) applySelection('edges', selects.map((c) => ({ id: c.id, selected: c.selected })));
     },
     [applySelection],
@@ -381,7 +381,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
 
   // ---- wiring -----------------------------------------------------------------
   const isValidConnection = useCallback(
-    (c: Connection | VgFlowEdge) => {
+    (c: Connection | HlgFlowEdge) => {
       const current = docOf(graph);
       if (!current) return false;
       // a `+` handle takes any wire from the other side (spec §7.3): the port is created on drop
@@ -454,7 +454,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   );
 
   const onReconnectStart = useCallback(
-    (_e: unknown, edge: VgFlowEdge) => {
+    (_e: unknown, edge: HlgFlowEdge) => {
       const e = findEdge(graph, edge.id);
       reconnecting.current = e ? { edge: e, done: false } : null;
     },
@@ -462,7 +462,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   );
 
   const onReconnect = useCallback(
-    (oldEdge: VgFlowEdge, c: Connection) => {
+    (oldEdge: HlgFlowEdge, c: Connection) => {
       const r = reconnecting.current;
       if (!r) return;
       r.done = true;
@@ -479,7 +479,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   );
 
   const onReconnectEnd = useCallback(
-    (_e: unknown, edge: VgFlowEdge, _type: unknown, state: FinalConnectionState) => {
+    (_e: unknown, edge: HlgFlowEdge, _type: unknown, state: FinalConnectionState) => {
       const r = reconnecting.current;
       reconnecting.current = null;
       if (!r || r.done) return;
@@ -782,7 +782,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
       last = { x: ev.clientX, y: ev.clientY };
       if (!panned) {
         panned = true;
-        rootRef.current?.classList.add('vg-panning');
+        rootRef.current?.classList.add('hlg-panning');
       }
     };
     const onUp = (ev: PointerEvent) => {
@@ -798,7 +798,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
       cleanup: () => {
         window.removeEventListener('pointermove', onMove, true);
         window.removeEventListener('pointerup', onUp, true);
-        rootRef.current?.classList.remove('vg-panning');
+        rootRef.current?.classList.remove('hlg-panning');
         if (rightGesture.current === g) rightGesture.current = null;
       },
     };
@@ -1157,7 +1157,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     [graph, menu, openQuickAdd, centerClient, clipboard, fitView, tidy, ui],
   );
 
-  const miniMapColor = useCallback((n: VgFlowNode) => colorOf(n.id), [colorOf]);
+  const miniMapColor = useCallback((n: HlgFlowNode) => colorOf(n.id), [colorOf]);
   const dropTarget = dropHint?.kind === 'files' ? dropHint.target : null;
   const dropNodeName = dropTarget?.kind === 'node' ? doc?.nodes.find((n) => n.id === dropTarget.nodeId)?.label?.trim() || undefined : undefined;
   const savedViewport = viewports.get(graph);
@@ -1188,7 +1188,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
         data-file-drop={dropHint?.kind === 'files' ? dropHint.target.kind : undefined}
         data-framing={framing ? 'true' : undefined}
       >
-        <ReactFlow<VgFlowNode, VgFlowEdge>
+        <ReactFlow<HlgFlowNode, HlgFlowEdge>
           nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
@@ -1233,7 +1233,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
           <Background variant={BackgroundVariant.Dots} gap={GRID} size={1.2} color={theme.palette.mode === 'dark' ? '#3a3a3a' : '#cfcfcf'} />
           <Controls position="bottom-left" showInteractive={false} fitViewOptions={{ padding: fitViewPadding(minimap && !empty, 0.15), duration: 250, maxZoom: 1.25 }} aria-label="Zoom controls" />
           {minimap && !empty && (
-            <MiniMap<VgFlowNode>
+            <MiniMap<HlgFlowNode>
               position="bottom-right"
               pannable
               zoomable
@@ -1248,17 +1248,17 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
         {bulk.ghost && <GhostWires peers={bulk.ghost.peers} pointer={bulk.ghost.pointer} side={bulk.ghost.side} valid={bulk.ghost.valid} />}
         {quickAdd?.pending && <GhostWires peers={[quickAdd.pending.from]} pointer={quickAdd.pending.to} side={quickAdd.pending.side} valid={false} />}
         {dropHint?.kind === 'add' && (
-          <Box className="vg-drop-hint" aria-hidden>
+          <Box className="hlg-drop-hint" aria-hidden>
             Drop to add it here
           </Box>
         )}
         {dropHint?.kind === 'files' && dropHint.target.kind === 'canvas' && (
-          <Box className="vg-drop-hint vg-drop-hint--files" aria-hidden data-testid="file-drop-hint">
+          <Box className="hlg-drop-hint hlg-drop-hint--files" aria-hidden data-testid="file-drop-hint">
             {fileDropLabel(dropHint.target)}
           </Box>
         )}
         {dropHint?.kind === 'files' && dropHint.target.kind === 'node' && (
-          <Box className="vg-drop-hint vg-drop-hint--attach" aria-hidden data-testid="file-drop-hint">
+          <Box className="hlg-drop-hint hlg-drop-hint--attach" aria-hidden data-testid="file-drop-hint">
             <span>{fileDropLabel(dropHint.target, dropNodeName)}</span>
           </Box>
         )}

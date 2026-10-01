@@ -1,5 +1,5 @@
 /**
- * Typed REST client for the vibegraph HTTP API (see src/shared/api.ts and docs/spec.md §5.4).
+ * Typed REST client for the halugraph HTTP API (see src/shared/api.ts and docs/spec.md §5.4).
  *
  * - Every endpoint of the contract has one method (the UI uses a subset; agent endpoints exist for
  *   tests, fake agents and tooling).
@@ -9,7 +9,7 @@
  * - Failures throw {@link ApiRequestError} with the HTTP status (0 = network error) and the ApiError body.
  * - Endpoints whose response body the contract leaves unspecified resolve to `void`.
  * - *(M5)* Terminal routes (`/api/terminals*`, `/api/agents/*`) also send the per-launch terminal token
- *   (`x-vibegraph-terminal-token`, read from the page's `<meta>` tag by default — spec §11 Security).
+ *   (`x-halugraph-terminal-token`, read from the page's `<meta>` tag by default — spec §11 Security).
  */
 import {
   AGENT_CLIENT_HEADER,
@@ -103,7 +103,7 @@ export interface ApiClientOptions {
   xhr?: () => XMLHttpRequest;
   /**
    * *(M5)* The terminal token for terminal routes, read before every such request (null = none: the
-   * server then answers 403). Default: the page's `<meta name="vibegraph-terminal-token">`.
+   * server then answers 403). Default: the page's `<meta name="halugraph-terminal-token">`.
    */
   terminalToken?: () => string | null;
   /**
@@ -180,8 +180,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     if (isAbortError(e)) return new ApiRequestError(0, { error: 'request aborted' }, true);
     const msg = e instanceof Error ? e.message : String(e);
     return new ApiRequestError(0, {
-      error: `cannot reach the vibegraph server: ${msg}`,
-      hint: 'Is vibegraph still running? Start it again with: vibegraph <project folder>',
+      error: `cannot reach the halugraph server: ${msg}`,
+      hint: 'Is halugraph still running? Start it again with: halugraph <project folder>',
     });
   };
 

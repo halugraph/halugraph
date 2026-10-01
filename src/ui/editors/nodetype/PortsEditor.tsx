@@ -117,7 +117,7 @@ export function PortsEditor({ side, ports, diagnostics, onRename, onDescribe, on
                 borderRadius: 1,
                 outline: dragOver === i && dragFrom !== i ? `1px dashed ${t.palette.primary.main}` : 'none',
                 bgcolor: dragFrom === i ? alpha(t.palette.primary.main, 0.08) : 'transparent',
-                '&:hover .vg-port-actions, &:focus-within .vg-port-actions': { opacity: 1 },
+                '&:hover .hlg-port-actions, &:focus-within .hlg-port-actions': { opacity: 1 },
               })}
             >
               <Box
@@ -172,7 +172,7 @@ export function PortsEditor({ side, ports, diagnostics, onRename, onDescribe, on
                 // drop it so the row lines up with the one-line name field next to it.
                 sx={{ '& .MuiInputBase-multiline': { py: 0 }, '& textarea': { fontSize: 12.5, lineHeight: 1.45 } }}
               />
-              <Box className="vg-port-actions" sx={{ display: 'flex', alignItems: 'center', height: 30, opacity: { xs: 1, md: 0.55 }, transition: 'opacity 0.1s' }}>
+              <Box className="hlg-port-actions" sx={{ display: 'flex', alignItems: 'center', height: 30, opacity: { xs: 1, md: 0.55 }, transition: 'opacity 0.1s' }}>
                 <Tooltip title="Move up (Alt+↑)">
                   <span>
                     <IconButton aria-label={`Move ${noun} ${i + 1} up`} disabled={i === 0} onClick={() => move(i, i - 1)}>

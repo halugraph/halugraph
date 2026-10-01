@@ -1,6 +1,6 @@
-# AGENTS.md — working on the vibegraph codebase
+# AGENTS.md — working on the halugraph codebase
 
-You are working on **vibegraph itself** (the tool), not on a vibegraph *project*. (Projects get their own
+You are working on **halugraph itself** (the tool), not on a halugraph *project*. (Projects get their own
 AGENTS.md from `templates/project/AGENTS.md`.)
 
 ## Read first
@@ -23,14 +23,14 @@ AGENTS.md from `templates/project/AGENTS.md`.)
 | `src/ui/terminal/` | *(M5)* terminal tabs: the tab manager (`terminals.ts`, `openTerminal`, `launchAgentTerminal`), `TerminalView` (xterm.js 6, lazy chunk, modal key scope), connection (256 KiB input frames, reconnect, debounced resize), replay gate, keys, links, theme, token | [README](src/ui/terminal/README.md) · [PROCESS](src/ui/terminal/PROCESS.md) |
 | `src/ui/launcher/` | *(M5)* the agent launcher ("Start agent": Claude Code / Codex / Manual) in the Agent panel, Welcome, Preview, status bar and tutorial step 10 | [README](src/ui/launcher/README.md) |
 | `templates/project/` | files seeded into new projects (AGENTS.md, process/, tools/, nodes/, graphs/, assets/ …) — product content | [README](templates/README.md) · [AGENTS](templates/AGENTS.md) · [PROCESS](templates/PROCESS.md) |
-| `templates/project/tools/cmd/vibegraph-client` | the agent client (python ≥ 3.8, stdlib only; its first lines are its own sh launcher) + `vibegraph-client.cmd` (cmd.exe / PowerShell); its reference is `tools/doc/vibegraph-client.md` | [client/tests/README](client/tests/README.md) |
+| `templates/project/tools/cmd/halugraph-client` | the agent client (python ≥ 3.8, stdlib only; its first lines are its own sh launcher) + `halugraph-client.cmd` (cmd.exe / PowerShell); its reference is `tools/doc/halugraph-client.md` | [client/tests/README](client/tests/README.md) |
 | `templates/*.test.ts`, `templates/tsconfig.json`, `templates/example-assets.ts` | template tests (never inside `project/`, which is copied verbatim); `example-assets.ts` regenerates the seeded example's `assets/` files deterministically (`npx tsx templates/example-assets.ts`) | [templates/README](templates/README.md) |
 | `client/tests/` | python unittest suite for the client + `client-server.test.ts` (real server) | [README](client/tests/README.md) |
 | `client/client.integration.test.ts` | every client command against an in-process server | — |
 | `e2e/` | Playwright end-to-end tests (real server + real UI build + python client as the fake agent); `parent-watch.mjs` stops servers whose runner died (main thread only); the leftover guard fails a run that leaves processes behind | [README](e2e/README.md) · [AGENTS](e2e/AGENTS.md) |
 | `e2e/fake-agents/` | *(M5)* fake `claude` / `codex` CLIs (Node + sh / `.cmd` wrappers) for the launcher tests: `startProject({ fakeAgents })` / `test.use({ fakeAgents })` | [README](e2e/fake-agents/README.md) |
 | `docs/` | `spec.md`, `architecture.md`, user docs (`docs/user/*.md`, bundled into the UI) | — |
-| `bin/vibegraph.js`, `bin/vibegraph.cmd` | launcher: bundled `dist/server/cli.mjs`, else the sources through tsx; the `.cmd` runs it from cmd.exe / PowerShell | — |
+| `bin/halugraph.js`, `bin/halugraph.cmd` | launcher: bundled `dist/server/cli.mjs`, else the sources through tsx; the `.cmd` runs it from cmd.exe / PowerShell | — |
 | `scripts/` | `build.mjs` (UI + server bundle; *(M5)* + the PTY packages for six platforms in `dist/server/node_modules/`, `--no-pty`), `dev.mjs` (dev mode; `viteTerminalToken.mjs` gives Vite's page the terminal token), `make-wip.mjs` (wip builds), `screenshots.mjs` (visual QA: every panel / state / tutorial step, dark + light, real server), `win-test.mjs` (run a command on real Windows from WSL), `test-py.mjs` (`npm run test:py`), `repo-hygiene.test.ts` (names, case collisions, line endings) | — |
 | `.gitattributes` | LF everywhere, CRLF for `*.cmd` / `*.bat`, binary media — checked by `scripts/repo-hygiene.test.ts` | — |
 | `wip/<timestamp>/` | work-in-progress builds for the user to try (each has a README.md; index in `wip/README.md`) | — |
@@ -53,9 +53,9 @@ node scripts/screenshots.mjs <outDir> [--theme dark|light|both] [--size 1600x100
                                   # visual QA screenshots against a real server (builds the UI unless --ui-dir)
 npx vitest run scripts/repo-hygiene.test.ts   # repository hygiene (case collisions, Windows names, line endings)
 
-# REAL WINDOWS from WSL (spec §10): syncs the tree to %USERPROFILE%\vibegraph-win-<key>, npm ci with Windows Node
+# REAL WINDOWS from WSL (spec §10): syncs the tree to %USERPROFILE%\halugraph-win-<key>, npm ci with Windows Node
 node scripts/win-test.mjs --key <key> -- npx vitest run src/server           # cmd.exe
-node scripts/win-test.mjs --key <key> --shell bash -- 'templates/project/tools/cmd/vibegraph-client --help'   # Git Bash
+node scripts/win-test.mjs --key <key> --shell bash -- 'templates/project/tools/cmd/halugraph-client --help'   # Git Bash
 node scripts/win-test.mjs --key <key> -- npm run test:py                     # python client tests
 node scripts/win-test.mjs --key <key> --playwright -- npx playwright test e2e/smoke.spec.ts --workers=2 --output test-results-<key>
 ```
@@ -76,7 +76,7 @@ Typecheck only your paths while others work in parallel:
   graph file that cannot be parsed, an upload still in flight (spec §12).
 * Don't add dependencies casually; if you must, say why in the commit message.
 * Tests must be parallel-safe: temp dirs via `fs.mkdtemp(os.tmpdir())`, ephemeral ports (`--port 0`),
-  `VIBEGRAPH_HOME` pointed at a temp dir, no shared global state. Nothing a test spawns may outlive it —
+  `HALUGRAPH_HOME` pointed at a temp dir, no shared global state. Nothing a test spawns may outlive it —
   not even a killed runner: spawn servers with `spawnNodeWatched` (`src/server/testSpawn.ts`; e2e: `launchServer`).
 * **Seeded randomness only.** Randomized / property tests use `makeRng(seed)` from
   `src/shared/testHelpers.ts` and name the seed on failure — never `Math.random` in tests. Library code

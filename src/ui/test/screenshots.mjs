@@ -3,8 +3,8 @@
  * Screenshot a UI build against the mock server in several scenarios (dark/light, menus, palette,
  * busy status bar, agent dialog). For eyeballing visual changes — see src/ui/PROCESS.md.
  *
- *   npx vite build --outDir /tmp/vg-ui-xyz
- *   node src/ui/test/screenshots.mjs /tmp/vg-ui-xyz /tmp/vg-shots
+ *   npx vite build --outDir /tmp/hlg-ui-xyz
+ *   node src/ui/test/screenshots.mjs /tmp/hlg-ui-xyz /tmp/hlg-shots
  */
 import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
@@ -57,15 +57,15 @@ await withServer('basic', async (url) => {
   await page.screenshot({ path: `${outDir}/palette.png` });
   await page.keyboard.press('Escape');
   await page.evaluate(() => {
-    const vg = window.__vibegraph;
-    vg.workbench.openGraph('main');
-    vg.store.getState().createGraph('draft');
-    vg.workbench.openGraph('draft');
-    vg.notify('Build 20260928-120000 ready', 'success', { title: 'Compile' });
+    const hlg = window.__halugraph;
+    hlg.workbench.openGraph('main');
+    hlg.store.getState().createGraph('draft');
+    hlg.workbench.openGraph('draft');
+    hlg.notify('Build 20260928-120000 ready', 'success', { title: 'Compile' });
   });
   await page.waitForTimeout(250);
   await page.screenshot({ path: `${outDir}/editors.png` });
-  await page.evaluate(() => window.__vibegraph.ui.getState().toggleTheme());
+  await page.evaluate(() => window.__halugraph.ui.getState().toggleTheme());
   await page.waitForTimeout(250);
   await page.screenshot({ path: `${outDir}/light.png` });
   await page.close();

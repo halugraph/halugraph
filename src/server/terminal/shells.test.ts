@@ -130,9 +130,9 @@ describe('Windows', () => {
 
 describe('terminalEnv', () => {
   const sh = { kind: 'sh' as const, file: '/bin/sh', args: ['-l'], title: 'sh' };
-  it('adds the vibegraph variables and TERM; keeps the rest', () => {
-    const env = terminalEnv({ PATH: '/bin', LANG: 'de_DE.UTF-8', TERM: 'dumb', VIBEGRAPH_E2E_ORPHAN_RM: '/tmp/x' }, sh, { url: 'http://127.0.0.1:1/', root: '/p' }, 'linux');
-    expect(env).toEqual({ PATH: '/bin', LANG: 'de_DE.UTF-8', TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'vibegraph', VIBEGRAPH_URL: 'http://127.0.0.1:1/', VIBEGRAPH_ROOT: '/p' });
+  it('adds the halugraph variables and TERM; keeps the rest', () => {
+    const env = terminalEnv({ PATH: '/bin', LANG: 'de_DE.UTF-8', TERM: 'dumb', HALUGRAPH_E2E_ORPHAN_RM: '/tmp/x' }, sh, { url: 'http://127.0.0.1:1/', root: '/p' }, 'linux');
+    expect(env).toEqual({ PATH: '/bin', LANG: 'de_DE.UTF-8', TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'halugraph', HALUGRAPH_URL: 'http://127.0.0.1:1/', HALUGRAPH_ROOT: '/p' });
   });
   it('POSIX without a locale → LANG=C.UTF-8; LC_ALL / LC_CTYPE count as a locale; never on Windows', () => {
     expect(terminalEnv({}, sh, { url: 'u', root: 'r' }, 'linux').LANG).toBe('C.UTF-8');
@@ -152,7 +152,7 @@ describe('this machine', () => {
     expect(path.isAbsolute(shell.file)).toBe(true);
     if (WIN) expect(['gitbash', 'powershell', 'cmd']).toContain(shell.kind);
   });
-  it.runIf(WIN)('Windows: finds Git Bash (Git for Windows is required by vibegraph)', () => {
+  it.runIf(WIN)('Windows: finds Git Bash (Git for Windows is required by halugraph)', () => {
     expect(findGitBash(currentShellSystem())).toMatch(/\\bin\\bash\.exe$/i);
   });
 });

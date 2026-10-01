@@ -9,7 +9,7 @@ import * as attach from '../state/attachments';
 import { onUiEvent, type UiEvents } from '../state/events';
 import { useStore } from '../state/store';
 import { useUi } from '../state/ui';
-import { makeGraph, makeNode, makeServerState, makeVg } from '../test/fixtures';
+import { makeGraph, makeNode, makeServerState, makeHlg } from '../test/fixtures';
 import { attachmentTarget, cleanupUnusedAttachments } from './actions';
 import { beginUpload, endUpload, resetUploadsForTests } from './uploads';
 import { useCapture } from './capture/captureState';
@@ -25,8 +25,8 @@ function seed(opts: { selection?: string[]; active?: string | null; nodes?: Retu
       ...initial,
       ready: true,
       server: makeServerState(),
-      vg: makeVg(),
-      vgBase: makeVg(),
+      hlg: makeHlg(),
+      hlgBase: makeHlg(),
       graphs: { main: graphState('main', doc) },
       activeGraph: opts.active === undefined ? 'main' : opts.active,
       selection: { graph: 'main', nodes: opts.selection ?? ['btn'], edges: [] },

@@ -1,5 +1,5 @@
 /**
- * Transport security for the vibegraph server (spec §5.3). The server only ever listens on this machine,
+ * Transport security for the halugraph server (spec §5.3). The server only ever listens on this machine,
  * but a browser on it may visit hostile pages, so:
  *
  *  - Mutating requests (POST/PUT/PATCH/DELETE) must be `Content-Type: application/json` → else 415.
@@ -159,7 +159,7 @@ function hostRejection(): SecurityRejection {
   return {
     status: 403,
     error: 'forbidden: unexpected Host header',
-    hint: 'Open vibegraph via http://localhost:<port>/ or http://127.0.0.1:<port>/ (or the --host it was started with).',
+    hint: 'Open halugraph via http://localhost:<port>/ or http://127.0.0.1:<port>/ (or the --host it was started with).',
   };
 }
 
@@ -167,7 +167,7 @@ function originRejection(origin: string): SecurityRejection {
   return {
     status: 403,
     error: `forbidden: requests from origin ${JSON.stringify(origin)} are not allowed`,
-    hint: 'Only the vibegraph UI itself may call this API. Open the UI from the URL vibegraph printed.',
+    hint: 'Only the halugraph UI itself may call this API. Open the UI from the URL halugraph printed.',
   };
 }
 
@@ -245,7 +245,7 @@ export function checkFetchMetadata(req: Pick<IncomingMessage, 'headers'>): Secur
   return {
     status: 403,
     error: 'forbidden: request from another origin (a cross-origin subresource request)',
-    hint: 'Only the vibegraph UI itself may call this server. Pages of other origins — including generated apps on the preview origin — cannot use it.',
+    hint: 'Only the halugraph UI itself may call this server. Pages of other origins — including generated apps on the preview origin — cannot use it.',
   };
 }
 

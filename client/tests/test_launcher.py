@@ -1,12 +1,12 @@
 """The launchers of the client (spec §10 "Launchers").
 
-* ``tools/cmd/vibegraph-client`` is a sh/python polyglot. Its first lines are a POSIX-sh launcher that finds
-  a WORKING python >= 3.8 (``$VIBEGRAPH_PYTHON``, else ``python3``, ``python``, ``py -3`` — each one probed,
+* ``tools/cmd/halugraph-client`` is a sh/python polyglot. Its first lines are a POSIX-sh launcher that finds
+  a WORKING python >= 3.8 (``$HALUGRAPH_PYTHON``, else ``python3``, ``python``, ``py -3`` — each one probed,
   which skips the Microsoft Store stubs Windows puts on the PATH) and runs the same file with it; python
   reads those lines as a string. With a Windows python it converts the path arguments itself and switches
   MSYS's argument conversion off (Git Bash would turn "/preview/latest is ready" into "C:/Program
   Files/Git/preview/latest is ready").
-* ``tools/cmd/vibegraph-client.cmd`` does the same for cmd.exe / PowerShell (``py -3``, ``python``, ``python3``).
+* ``tools/cmd/halugraph-client.cmd`` does the same for cmd.exe / PowerShell (``py -3``, ``python``, ``python3``).
 
 The fake-interpreter tests run the real launcher with a PATH of scripted stand-ins — through /bin/sh on
 POSIX and through Git Bash on Windows (never the ``bash.exe`` on the Windows PATH, which is WSL's). The
@@ -23,20 +23,20 @@ import tempfile
 import unittest
 import warnings
 
-from vgclient_support import (CMD_SCRIPT, IS_WINDOWS, SCRIPT, TempProject, clean_env, decode, git_bash_candidates,
+from hlgclient_support import (CMD_SCRIPT, IS_WINDOWS, SCRIPT, TempProject, clean_env, decode, git_bash_candidates,
                               load_client, parse_json, posix_shell, shell_path)
 
-vg = load_client()
+hlg = load_client()
 SHELL = posix_shell()
 NO_SHELL = 'no POSIX shell: Windows without Git for Windows (Git Bash)'
-RECORDED_ENV = ('MSYS_NO_PATHCONV', 'MSYS2_ARG_CONV_EXCL', 'VIBEGRAPH_ROOT')
+RECORDED_ENV = ('MSYS_NO_PATHCONV', 'MSYS2_ARG_CONV_EXCL', 'HALUGRAPH_ROOT')
 WINDOWS_ONLY = 'cmd.exe / PowerShell exist only on Windows; CmdFileTest checks the .cmd file on every platform'
 
-# Runs `tools/cmd/vibegraph-client ARGS…` from the project root. The arguments travel in environment
-# variables (VG_ARG_1…): a Windows command line through MSYS would be re-quoted and globbed on the way.
-RUNNER = ('PATH="$VG_PATH"; export PATH; set --; i=1; '
-          'while [ "$i" -le "$VG_ARGC" ]; do eval "set -- \\"\\$@\\" \\"\\$VG_ARG_$i\\""; i=$((i+1)); done; '
-          'exec "$VG_SELF" "$@"')
+# Runs `tools/cmd/halugraph-client ARGS…` from the project root. The arguments travel in environment
+# variables (HLG_ARG_1…): a Windows command line through MSYS would be re-quoted and globbed on the way.
+RUNNER = ('PATH="$HLG_PATH"; export PATH; set --; i=1; '
+          'while [ "$i" -le "$HLG_ARGC" ]; do eval "set -- \\"\\$@\\" \\"\\$HLG_ARG_$i\\""; i=$((i+1)); done; '
+          'exec "$HLG_SELF" "$@"')
 
 
 def write_script(path, text):
@@ -59,9 +59,9 @@ class Sandbox(object):
         self.root = self.project.root
         cmd = os.path.join(self.root, 'tools', 'cmd')
         os.makedirs(cmd)
-        self.script = os.path.join(cmd, 'vibegraph-client')
+        self.script = os.path.join(cmd, 'halugraph-client')
         shutil.copy2(SCRIPT, self.script)
-        shutil.copy2(CMD_SCRIPT, os.path.join(cmd, 'vibegraph-client.cmd'))
+        shutil.copy2(CMD_SCRIPT, os.path.join(cmd, 'halugraph-client.cmd'))
         self.bin = os.path.join(self.project.base, 'fake bin')
         os.makedirs(self.bin)
         self.log = os.path.join(self.project.base, 'calls.log')
@@ -76,20 +76,20 @@ class Sandbox(object):
 
     def real(self, name):
         """``name`` → the real python, logging every call as '<name> <args>'."""
-        self.fake(name, 'printf "%%s\\n" "%s $*" >> "$VG_LOG"\nexec "$VG_REAL_PYTHON" "$@"\n' % name)
+        self.fake(name, 'printf "%%s\\n" "%s $*" >> "$HLG_LOG"\nexec "$HLG_REAL_PYTHON" "$@"\n' % name)
 
     def store_stub(self, name):
         """What Windows puts on the PATH as python3 / python when Python is not installed from the Store."""
         self.fake(name, 'echo "Python was not found; run without arguments to install from the Microsoft Store, '
                         'or disable this shortcut from Settings > Manage App Execution Aliases." >&2\n'
-                        'printf "%%s\\n" "%s-stub $*" >> "$VG_LOG"\nexit 9009\n' % name)
+                        'printf "%%s\\n" "%s-stub $*" >> "$HLG_LOG"\nexit 9009\n' % name)
 
     def recorder(self, name, platform):
         """``name`` answers the launcher's probe as a python on ``platform`` and records (in sh, so nothing
         converts anything on the way) the arguments and environment it is run with."""
         env = ''.join('[ -n "${%s+x}" ] && printf "ENV %s=%%s\\n" "$%s"\n' % (v, v, v) for v in RECORDED_ENV)
-        self.fake(name, 'case "$1 $2" in "-S -c") echo "vibegraph-python %s"; exit 0;; esac\n'
-                        '{\n%s  for a in "$@"; do printf "ARG %%s\\n" "$a"; done\n} > "$VG_RECORD"\n'
+        self.fake(name, 'case "$1 $2" in "-S -c") echo "halugraph-python %s"; exit 0;; esac\n'
+                        '{\n%s  for a in "$@"; do printf "ARG %%s\\n" "$a"; done\n} > "$HLG_RECORD"\n'
                         % (platform, env))
 
     def fake_cygpath(self):
@@ -111,18 +111,18 @@ class Sandbox(object):
                 env[k] = v
         return {'argv': argv, 'env': env}
 
-    def run(self, argv, env=None, path=None, self_path='tools/cmd/vibegraph-client', cwd=None):
+    def run(self, argv, env=None, path=None, self_path='tools/cmd/halugraph-client', cwd=None):
         """Run the launcher in the POSIX shell. PATH: ``None`` = only the fake bin folder, ``False`` = the
         shell's own (Git Bash builds it from the Windows PATH), else that string."""
-        full = clean_env({'VG_LOG': self.log, 'VG_RECORD': self.record, 'VG_REAL_PYTHON': shell_path(sys.executable),
-                          'VG_PATH': shell_path(self.bin) if path is None else (path or ''), 'VG_SELF': self_path,
-                          'VG_ARGC': str(len(argv))})
+        full = clean_env({'HLG_LOG': self.log, 'HLG_RECORD': self.record, 'HLG_REAL_PYTHON': shell_path(sys.executable),
+                          'HLG_PATH': shell_path(self.bin) if path is None else (path or ''), 'HLG_SELF': self_path,
+                          'HLG_ARGC': str(len(argv))})
         for i, a in enumerate(argv):
-            full['VG_ARG_%d' % (i + 1)] = a
-        for k in ('VIBEGRAPH_PYTHON', 'MSYS_NO_PATHCONV', 'MSYS2_ARG_CONV_EXCL'):
+            full['HLG_ARG_%d' % (i + 1)] = a
+        for k in ('HALUGRAPH_PYTHON', 'MSYS_NO_PATHCONV', 'MSYS2_ARG_CONV_EXCL'):
             full.pop(k, None)
         full.update(env or {})
-        runner = RUNNER if path is not False else RUNNER.replace('PATH="$VG_PATH"; export PATH; ', '')
+        runner = RUNNER if path is not False else RUNNER.replace('PATH="$HLG_PATH"; export PATH; ', '')
         return subprocess.run([SHELL, '-c', runner], cwd=cwd or self.root, env=full, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, timeout=60)
 
@@ -136,15 +136,15 @@ class FakeInterpreterTest(unittest.TestCase):
 
     def assert_ran(self, call, interpreter):
         # MSYS (Git Bash) hands a script its absolute path as $0, /bin/sh the path it was called with
-        self.assertRegex(call, '^%s (/.*/)?tools/cmd/vibegraph-client --version$' % re.escape(interpreter))
+        self.assertRegex(call, '^%s (/.*/)?tools/cmd/halugraph-client --version$' % re.escape(interpreter))
 
     def assert_self(self, argv0, converted):
-        self.assertTrue(argv0.endswith('tools/cmd/vibegraph-client'), argv0)
+        self.assertTrue(argv0.endswith('tools/cmd/halugraph-client'), argv0)
         self.assertEqual(argv0.startswith('W:'), converted, argv0)
 
     def ok_version(self, res):
         self.assertEqual(res.returncode, 0, decode(res.stderr))
-        self.assertEqual(decode(res.stdout).strip(), 'vibegraph-client %s' % vg.CLIENT_VERSION)
+        self.assertEqual(decode(res.stdout).strip(), 'halugraph-client %s' % hlg.CLIENT_VERSION)
 
     def test_store_stub_python3_is_skipped_for_python(self):
         self.s.store_stub('python3')
@@ -165,19 +165,19 @@ class FakeInterpreterTest(unittest.TestCase):
         self.s.store_stub('python3')
         self.s.store_stub('python')
         self.s.fake('py', '[ "$1" = "-3" ] || { echo "py: expected -3, got $1" >&2; exit 2; }\nshift\n'
-                          'printf "%s\\n" "py -3 $*" >> "$VG_LOG"\nexec "$VG_REAL_PYTHON" "$@"\n')
+                          'printf "%s\\n" "py -3 $*" >> "$HLG_LOG"\nexec "$HLG_REAL_PYTHON" "$@"\n')
         self.ok_version(self.s.run(['--version']))
         self.assert_ran(self.s.calls()[-1], 'py -3')
 
     def test_a_python_that_does_not_answer_the_probe_is_skipped(self):
         # a python 2 prints nothing for the probe (version too old); other impostors print something else
-        self.s.fake('python3', 'printf "%s\\n" "python3-old $*" >> "$VG_LOG"\nexit 0\n')
+        self.s.fake('python3', 'printf "%s\\n" "python3-old $*" >> "$HLG_LOG"\nexit 0\n')
         self.s.fake('python', 'echo "Python 2.7.18"\nexit 0\n')
-        self.s.fake('py', 'echo "vibegraph-python"\nexit 0\n')
+        self.s.fake('py', 'echo "halugraph-python"\nexit 0\n')
         res = self.s.run(['--version'])
         self.assertEqual(res.returncode, 127, decode(res.stderr))
         self.assertEqual(self.s.calls(), ['python3-old -S -c import sys; sys.version_info[:2] >= (3, 8) and '
-                                          'print("vibegraph-python " + sys.platform)'])
+                                          'print("halugraph-python " + sys.platform)'])
 
     def test_no_python_at_all_exits_127_with_json(self):
         res = self.s.run(['ping'])
@@ -186,21 +186,21 @@ class FakeInterpreterTest(unittest.TestCase):
         payload = parse_json(res.stderr)
         self.assertIn('python', payload['error'])
         self.assertIn('3.8', payload['error'])
-        self.assertIn('VIBEGRAPH_PYTHON', payload['hint'])
+        self.assertIn('HALUGRAPH_PYTHON', payload['hint'])
         self.assertIn('python.org', payload['hint'])
 
-    def test_vibegraph_python_overrides_the_search(self):
+    def test_halugraph_python_overrides_the_search(self):
         self.s.real('python3')
-        self.ok_version(self.s.run(['--version'], env={'VIBEGRAPH_PYTHON': sys.executable}))
+        self.ok_version(self.s.run(['--version'], env={'HALUGRAPH_PYTHON': sys.executable}))
         self.assertEqual(self.s.calls(), [], 'python3 must not even be probed')
 
-    def test_a_broken_vibegraph_python_is_an_error_not_a_fallback(self):
+    def test_a_broken_halugraph_python_is_an_error_not_a_fallback(self):
         self.s.real('python3')
         missing = os.path.join(self.s.project.base, 'no such python')
-        res = self.s.run(['--version'], env={'VIBEGRAPH_PYTHON': missing})
+        res = self.s.run(['--version'], env={'HALUGRAPH_PYTHON': missing})
         self.assertEqual(res.returncode, 127)
         payload = parse_json(res.stderr)
-        self.assertIn('VIBEGRAPH_PYTHON', payload['error'])
+        self.assertIn('HALUGRAPH_PYTHON', payload['error'])
         self.assertEqual(self.s.calls(), [])
 
     def test_exit_codes_pass_through(self):
@@ -215,14 +215,14 @@ class FakeInterpreterTest(unittest.TestCase):
         self.s.fake_cygpath()
         argv = ['--root', '/proj/a b', 'dialog', '--title', '/not a path', '--file', '/tmp/plan ü.md',
                 '--root=/other', '--file=/f.md', '--markdown', '/preview/latest is ready', 'x/y', '-', '']
-        res = self.s.run(argv, env={'VIBEGRAPH_ROOT': '/r oot', 'MSYSTEM': 'MINGW64'})
+        res = self.s.run(argv, env={'HALUGRAPH_ROOT': '/r oot', 'MSYSTEM': 'MINGW64'})
         self.assertEqual(res.returncode, 0, decode(res.stderr))
         rec = self.s.recorded()
         self.assert_self(rec['argv'][0], IS_WINDOWS)  # a relative $0 stays relative (only MSYS makes it absolute)
         self.assertEqual(rec['argv'][1:], ['--root', 'W:/proj/a b', 'dialog', '--title',
                                        '/not a path', '--file', 'W:/tmp/plan ü.md', '--root=W:/other', '--file=W:/f.md',
                                        '--markdown', '/preview/latest is ready', 'x/y', '-', ''])
-        self.assertEqual(rec['env'], {'MSYS_NO_PATHCONV': '1', 'MSYS2_ARG_CONV_EXCL': '*', 'VIBEGRAPH_ROOT': 'W:/r oot'})
+        self.assertEqual(rec['env'], {'MSYS_NO_PATHCONV': '1', 'MSYS2_ARG_CONV_EXCL': '*', 'HALUGRAPH_ROOT': 'W:/r oot'})
 
     def test_an_absolute_script_path_is_converted_too(self):
         self.s.recorder('python3', 'win32')
@@ -238,19 +238,19 @@ class FakeInterpreterTest(unittest.TestCase):
     def test_relative_paths_and_windows_paths_are_left_alone(self):
         self.s.recorder('python3', 'win32')
         self.s.fake_cygpath()
-        self.s.run(['--root', '../proj', 'dialog', '--file', 'C:\\notes\\a.md'], env={'VIBEGRAPH_ROOT': 'D:\\x'})
+        self.s.run(['--root', '../proj', 'dialog', '--file', 'C:\\notes\\a.md'], env={'HALUGRAPH_ROOT': 'D:\\x'})
         rec = self.s.recorded()
         self.assertEqual(rec['argv'][1:], ['--root', '../proj', 'dialog', '--file', 'C:\\notes\\a.md'])
-        self.assertEqual(rec['env']['VIBEGRAPH_ROOT'], 'D:\\x')
+        self.assertEqual(rec['env']['HALUGRAPH_ROOT'], 'D:\\x')
 
     def test_a_posix_python_gets_the_arguments_untouched(self):
         self.s.recorder('python3', 'linux')
         self.s.fake_cygpath()
-        self.s.run(['--root', '/proj', 'log', '/x'], env={'VIBEGRAPH_ROOT': '/r'})
+        self.s.run(['--root', '/proj', 'log', '/x'], env={'HALUGRAPH_ROOT': '/r'})
         rec = self.s.recorded()
         self.assert_self(rec['argv'][0], False)
         self.assertEqual(rec['argv'][1:], ['--root', '/proj', 'log', '/x'])
-        self.assertEqual(rec['env'], {'MSYS_NO_PATHCONV': None, 'MSYS2_ARG_CONV_EXCL': None, 'VIBEGRAPH_ROOT': '/r'})
+        self.assertEqual(rec['env'], {'MSYS_NO_PATHCONV': None, 'MSYS2_ARG_CONV_EXCL': None, 'HALUGRAPH_ROOT': '/r'})
 
     def test_windows_python_without_cygpath_keeps_msys_conversion_on(self):
         # no cygpath to convert with: better let MSYS convert everything than pass /c/… paths to python
@@ -265,7 +265,7 @@ class FakeInterpreterTest(unittest.TestCase):
 @unittest.skipIf(SHELL is None, NO_SHELL)
 class RealShellTest(unittest.TestCase):
     """The launcher with this machine's own PATH and python — on Windows through Git Bash, exactly as
-    Claude Code runs `tools/cmd/vibegraph-client …` there."""
+    Claude Code runs `tools/cmd/halugraph-client …` there."""
 
     def setUp(self):
         self.s = Sandbox(self, tcp=True)
@@ -280,19 +280,19 @@ class RealShellTest(unittest.TestCase):
         self.assertEqual(self.s.tcp.last.json, {'text': text})
 
     def test_unicode_output_is_utf8(self):
-        from vgclient_support import Reply
+        from hlgclient_support import Reply
         self.s.tcp.script('GET', '/api/agent/events', Reply(body={'text': 'ünï 🎛 日本 — €'}))
         res = self.run_real(['events'])
         self.assertEqual(res.returncode, 0, decode(res.stderr))
         self.assertEqual(parse_json(res.stdout), {'text': 'ünï 🎛 日本 — €'})
 
     def test_root_in_shell_form_from_another_folder(self):
-        outside = tempfile.mkdtemp(prefix='vgc-outside-')
+        outside = tempfile.mkdtemp(prefix='hlgc-outside-')
         self.addCleanup(shutil.rmtree, outside, True)
         for argv in (['--root', shell_path(self.s.root), 'events'], ['--root=' + shell_path(self.s.root), 'events']):
             res = self.run_real(argv, cwd=outside, self_path=shell_path(self.s.script))
             self.assertEqual(res.returncode, 0, (argv, decode(res.stderr)))
-        res = self.run_real(['events'], env={'VIBEGRAPH_ROOT': shell_path(self.s.root)}, cwd=outside,
+        res = self.run_real(['events'], env={'HALUGRAPH_ROOT': shell_path(self.s.root)}, cwd=outside,
                             self_path=shell_path(self.s.script))
         self.assertEqual(res.returncode, 0, decode(res.stderr))
         self.assertEqual(len(self.s.tcp.requests), 3)
@@ -307,23 +307,23 @@ class RealShellTest(unittest.TestCase):
         self.assertEqual(self.s.tcp.last.json['markdown'], '# Plan ✨\n')
 
     def test_backslashes_are_eaten_by_the_shell_as_the_troubleshooting_table_says(self):
-        # tools/doc/vibegraph-client.md, Troubleshooting: the symptom of `tools\cmd\vibegraph-client` in Git Bash
-        res = subprocess.run([SHELL, '-c', 'tools\\cmd\\vibegraph-client ping'], cwd=self.s.root, env=clean_env(),
+        # tools/doc/halugraph-client.md, Troubleshooting: the symptom of `tools\cmd\halugraph-client` in Git Bash
+        res = subprocess.run([SHELL, '-c', 'tools\\cmd\\halugraph-client ping'], cwd=self.s.root, env=clean_env(),
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         self.assertEqual(res.returncode, 127, decode(res.stderr))
-        self.assertIn('toolscmdvibegraph-client', decode(res.stderr))
-        with open(vg_doc_path(), encoding='utf-8') as f:
-            self.assertIn('`toolscmdvibegraph-client: command not found`', f.read())
+        self.assertIn('toolscmdhalugraph-client', decode(res.stderr))
+        with open(hlg_doc_path(), encoding='utf-8') as f:
+            self.assertIn('`toolscmdhalugraph-client: command not found`', f.read())
 
     def test_not_running_exit_code_passes_through(self):
         with TempProject(name='idle') as idle:
             res = self.run_real(['--root', shell_path(idle.root), 'ping'])
             self.assertEqual(res.returncode, 3)
-            self.assertIn('vibegraph is not running for', parse_json(res.stderr)['hint'])
+            self.assertIn('halugraph is not running for', parse_json(res.stderr)['hint'])
 
 
-def vg_doc_path():
-    return os.path.join(os.path.dirname(SCRIPT), '..', 'doc', 'vibegraph-client.md')
+def hlg_doc_path():
+    return os.path.join(os.path.dirname(SCRIPT), '..', 'doc', 'halugraph-client.md')
 
 
 def cmd_line(script, argv):
@@ -333,18 +333,18 @@ def cmd_line(script, argv):
 
 @unittest.skipUnless(IS_WINDOWS, WINDOWS_ONLY)
 class CmdLauncherTest(unittest.TestCase):
-    """tools\\cmd\\vibegraph-client.cmd under cmd.exe and PowerShell."""
+    """tools\\cmd\\halugraph-client.cmd under cmd.exe and PowerShell."""
 
     def setUp(self):
         self.s = Sandbox(self, tcp=True)
-        self.cmd = os.path.join(self.s.root, 'tools', 'cmd', 'vibegraph-client.cmd')
+        self.cmd = os.path.join(self.s.root, 'tools', 'cmd', 'halugraph-client.cmd')
         system32 = os.path.join(os.environ.get('SystemRoot', 'C:\\Windows'), 'System32')
         self.no_python_path = os.pathsep.join([self.s.bin, system32])
         self.python_path = os.pathsep.join([self.s.bin, os.path.dirname(sys.executable), system32])
 
     def run_cmd(self, argv, env=None):
         full = clean_env(env)
-        full.pop('VIBEGRAPH_PYTHON', None)
+        full.pop('HALUGRAPH_PYTHON', None)
         full.update(env or {})
         return subprocess.run(cmd_line(self.cmd, argv), cwd=self.s.root, env=full, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, timeout=60)
@@ -352,7 +352,7 @@ class CmdLauncherTest(unittest.TestCase):
     def test_version_and_unicode_arguments(self):
         res = self.run_cmd(['--version'])
         self.assertEqual(res.returncode, 0, decode(res.stderr))
-        self.assertIn(vg.CLIENT_VERSION, decode(res.stdout))
+        self.assertIn(hlg.CLIENT_VERSION, decode(res.stdout))
         res = self.run_cmd(['log', 'gráfico ✨ 日本 /preview/latest'])
         self.assertEqual(res.returncode, 0, decode(res.stderr))
         self.assertEqual(self.s.tcp.last.json, {'text': 'gráfico ✨ 日本 /preview/latest'})
@@ -369,7 +369,7 @@ class CmdLauncherTest(unittest.TestCase):
                     '@exit /b 9009\r\n')
         res = self.run_cmd(['--version'], env={'PATH': self.python_path})
         self.assertEqual(res.returncode, 0, decode(res.stderr))
-        self.assertIn(vg.CLIENT_VERSION, decode(res.stdout))
+        self.assertIn(hlg.CLIENT_VERSION, decode(res.stdout))
 
     def test_a_bat_shim_python_works(self):
         # pyenv-win and similar put python.bat shims on the PATH; without `call` the probe would never return
@@ -384,14 +384,14 @@ class CmdLauncherTest(unittest.TestCase):
         self.assertEqual(res.returncode, 127, decode(res.stdout))
         payload = parse_json(res.stderr)
         self.assertIn('python', payload['error'])
-        self.assertIn('VIBEGRAPH_PYTHON', payload['hint'])
+        self.assertIn('HALUGRAPH_PYTHON', payload['hint'])
 
-    def test_vibegraph_python(self):
-        res = self.run_cmd(['--version'], env={'PATH': self.no_python_path, 'VIBEGRAPH_PYTHON': sys.executable})
+    def test_halugraph_python(self):
+        res = self.run_cmd(['--version'], env={'PATH': self.no_python_path, 'HALUGRAPH_PYTHON': sys.executable})
         self.assertEqual(res.returncode, 0, decode(res.stderr))
-        res = self.run_cmd(['--version'], env={'VIBEGRAPH_PYTHON': os.path.join(self.s.bin, 'nope.exe')})
+        res = self.run_cmd(['--version'], env={'HALUGRAPH_PYTHON': os.path.join(self.s.bin, 'nope.exe')})
         self.assertEqual(res.returncode, 127)
-        self.assertIn('VIBEGRAPH_PYTHON', parse_json(res.stderr)['error'])
+        self.assertIn('HALUGRAPH_PYTHON', parse_json(res.stderr)['error'])
 
     def test_powershell_sees_the_exit_code(self):
         ps = shutil.which('powershell') or shutil.which('pwsh')
@@ -412,9 +412,9 @@ class CmdLauncherTest(unittest.TestCase):
     def run_ps(self, ps, script, env=None):
         full = clean_env(env)
         full.update(env or {})
-        full['VG_WROOT'] = self.s.root
+        full['HLG_WROOT'] = self.s.root
         return subprocess.run([ps, '-NoProfile', '-NonInteractive', '-Command',
-                               'Set-Location -LiteralPath $env:VG_WROOT; ' + script],
+                               'Set-Location -LiteralPath $env:HLG_WROOT; ' + script],
                               env=full, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
 
     def powershells(self):
@@ -424,31 +424,31 @@ class CmdLauncherTest(unittest.TestCase):
         return found
 
     def test_powershell_runs_the_documented_posix_spelling(self):
-        # Claude Code's PowerShell tool (Windows): `tools/cmd/vibegraph-client …` as AGENTS.md writes it resolves
-        # to tools\cmd\vibegraph-client.cmd through PATHEXT — the .claude/settings.json PowerShell rules rely on it
+        # Claude Code's PowerShell tool (Windows): `tools/cmd/halugraph-client …` as AGENTS.md writes it resolves
+        # to tools\cmd\halugraph-client.cmd through PATHEXT — the .claude/settings.json PowerShell rules rely on it
         for ps in self.powershells():
-            for spelling in ('tools/cmd/vibegraph-client', 'tools\\cmd\\vibegraph-client'):
+            for spelling in ('tools/cmd/halugraph-client', 'tools\\cmd\\halugraph-client'):
                 res = self.run_ps(ps, "%s log 'from %s ✨ /preview/latest'; exit $LASTEXITCODE" % (spelling, spelling))
                 self.assertEqual(res.returncode, 0, (ps, spelling, decode(res.stderr)))
                 self.assertEqual(self.s.tcp.last.json, {'text': 'from %s ✨ /preview/latest' % spelling})
 
     def test_powershell_parses_utf8_json_with_the_documented_output_encoding(self):
-        # tools/doc/vibegraph-client.md: Windows PowerShell 5.1 decodes captured output with the console code
+        # tools/doc/halugraph-client.md: Windows PowerShell 5.1 decodes captured output with the console code
         # page unless [Console]::OutputEncoding is UTF-8 — the documented line must make ConvertFrom-Json exact
-        from vgclient_support import Reply
+        from hlgclient_support import Reply
         text = 'ünï 🎛 日本 — € ✨'
         for ps in self.powershells():
             self.s.tcp.script('GET', '/api/agent/events', Reply(body={'text': text}))
             res = self.run_ps(ps, "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
-                                  "$j = tools\\cmd\\vibegraph-client.cmd events | ConvertFrom-Json; "
-                                  "if ($j.text -ceq $env:VG_EXPECT) { 'same' } else { 'different: ' + $j.text }",
-                              env={'VG_EXPECT': text})
+                                  "$j = tools\\cmd\\halugraph-client.cmd events | ConvertFrom-Json; "
+                                  "if ($j.text -ceq $env:HLG_EXPECT) { 'same' } else { 'different: ' + $j.text }",
+                              env={'HLG_EXPECT': text})
             self.assertEqual(res.returncode, 0, (ps, decode(res.stderr)))
             self.assertEqual(decode(res.stdout).strip(), 'same', ps)
 
 
 class PolyglotFileTest(unittest.TestCase):
-    """tools/cmd/vibegraph-client: one file that is both a POSIX-sh script and a python program."""
+    """tools/cmd/halugraph-client: one file that is both a POSIX-sh script and a python program."""
 
     def setUp(self):
         with open(SCRIPT, 'rb') as f:
@@ -477,17 +477,17 @@ class PolyglotFileTest(unittest.TestCase):
             compile(self.text, SCRIPT, 'exec')
 
     def test_the_probe_is_the_one_the_tests_expect(self):
-        self.assertIn("'import sys; sys.version_info[:2] >= (3, 8) and print(\"vibegraph-python \" + sys.platform)'",
+        self.assertIn("'import sys; sys.version_info[:2] >= (3, 8) and print(\"halugraph-python \" + sys.platform)'",
                       self.text)
 
     def test_probe_order(self):
         sh_part = self.text[:self.text.index('\n"""\n')]
-        order = [sh_part.index(k) for k in ('VIBEGRAPH_PYTHON', 'vg_probe python3', 'vg_probe python;', 'vg_probe py -3')]
+        order = [sh_part.index(k) for k in ('HALUGRAPH_PYTHON', 'hlg_probe python3', 'hlg_probe python;', 'hlg_probe py -3')]
         self.assertEqual(order, sorted(order))
 
 
 class CmdFileTest(unittest.TestCase):
-    """tools/cmd/vibegraph-client.cmd, checked on every platform (it runs only on Windows)."""
+    """tools/cmd/halugraph-client.cmd, checked on every platform (it runs only on Windows)."""
 
     def setUp(self):
         with open(CMD_SCRIPT, 'rb') as f:
@@ -504,10 +504,10 @@ class CmdFileTest(unittest.TestCase):
         self.assertIn('setlocal', self.lines)
 
     def test_runs_the_python_file_next_to_it(self):
-        self.assertIn('%~dp0vibegraph-client', self.text)
+        self.assertIn('%~dp0halugraph-client', self.text)
 
     def test_probe_order_py_python_python3(self):
-        order = [self.text.index(k) for k in ('VIBEGRAPH_PYTHON', 'py -3 -S -c', 'python -S -c', 'python3 -S -c')]
+        order = [self.text.index(k) for k in ('HALUGRAPH_PYTHON', 'py -3 -S -c', 'python -S -c', 'python3 -S -c')]
         self.assertEqual(order, sorted(order))
 
     def test_every_goto_has_its_label(self):
@@ -525,7 +525,7 @@ class CmdFileTest(unittest.TestCase):
         self.assertIn('exit /b 127', self.lines)
 
     def test_exit_code_of_python_is_passed_on(self):
-        runs = [l for l in self.lines if '"%VG_SELF%" %*' in l]
+        runs = [l for l in self.lines if '"%HLG_SELF%" %*' in l]
         self.assertGreaterEqual(len(runs), 4)
         for i, l in enumerate(self.lines):
             if l in runs:

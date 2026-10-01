@@ -99,7 +99,7 @@ function shellLabel(shell: string): string {
 /** The status text of a session. */
 export function statusText(o: { exit: ExitInfo | null; running: boolean | undefined; link: TerminalLinkState; ended: string | undefined; loading: boolean; failed: string | null }): string {
   if (o.failed) return 'Could not load the terminal';
-  if (o.ended === 'server-restarted') return 'Ended — the vibegraph server restarted';
+  if (o.ended === 'server-restarted') return 'Ended — the halugraph server restarted';
   if (o.ended) return 'Ended';
   if (o.exit || o.running === false) {
     const code = o.exit?.code ?? null;
@@ -425,7 +425,7 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
       {...MODAL_KEYSCOPE_PROPS}
       data-tour={`terminal:${id}`}
       onKeyDown={onRootKeyDown}
-      sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: 'vg.sidebar', minHeight: 0 }}
+      sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: 'hlg.sidebar', minHeight: 0 }}
     >
       <Box sx={{ position: 'relative', flex: 1, minHeight: 0 }}>
         <Box
@@ -471,8 +471,8 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
               py: 0.25,
               borderRadius: 1,
               fontSize: 12,
-              bgcolor: t.palette.vg.widget,
-              border: `1px solid ${t.palette.vg.widgetBorder}`,
+              bgcolor: t.palette.hlg.widget,
+              border: `1px solid ${t.palette.hlg.widgetBorder}`,
               color: 'text.secondary',
               display: 'flex',
               alignItems: 'center',
@@ -545,7 +545,7 @@ function StatusStrip(props: { id: string; agent: boolean; label: string; status:
         alignItems: 'center',
         gap: 1,
         px: 1,
-        borderTop: `1px solid ${t.palette.vg.border}`,
+        borderTop: `1px solid ${t.palette.hlg.border}`,
         fontSize: 12,
         color: 'text.secondary',
         userSelect: 'none',
@@ -654,8 +654,8 @@ function SearchBox(props: {
         px: 0.75,
         py: 0.25,
         borderRadius: 1,
-        bgcolor: t.palette.vg.widget,
-        border: `1px solid ${t.palette.vg.widgetBorder}`,
+        bgcolor: t.palette.hlg.widget,
+        border: `1px solid ${t.palette.hlg.widgetBorder}`,
         boxShadow: t.shadows[4],
       })}
     >

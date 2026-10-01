@@ -30,19 +30,19 @@ import {
 
 const tmpDirs: string[] = [];
 const servers: http.Server[] = [];
-async function tmp(prefix = 'vg-inst-'): Promise<string> {
+async function tmp(prefix = 'hlg-inst-'): Promise<string> {
   const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
   tmpDirs.push(dir);
   return dir;
 }
 
-const savedHome = process.env.VIBEGRAPH_HOME;
+const savedHome = process.env.HALUGRAPH_HOME;
 beforeEach(async () => {
-  process.env.VIBEGRAPH_HOME = await tmp('vg-inst-home-');
+  process.env.HALUGRAPH_HOME = await tmp('hlg-inst-home-');
 });
 afterAll(async () => {
-  if (savedHome === undefined) delete process.env.VIBEGRAPH_HOME;
-  else process.env.VIBEGRAPH_HOME = savedHome;
+  if (savedHome === undefined) delete process.env.HALUGRAPH_HOME;
+  else process.env.HALUGRAPH_HOME = savedHome;
   for (const s of servers) {
     s.closeAllConnections();
     s.close();
@@ -52,7 +52,7 @@ afterAll(async () => {
 
 const sha = (s: string) => createHash('sha1').update(s).digest('hex');
 
-/** A fake vibegraph server answering GET /api/project. */
+/** A fake halugraph server answering GET /api/project. */
 async function fakeServer(handler: (req: http.IncomingMessage, res: http.ServerResponse) => void): Promise<string> {
   const server = http.createServer(handler);
   servers.push(server);
@@ -96,27 +96,27 @@ function info(root: string, url: string, pid = process.pid): InstanceInfo {
 
 describe('chooseSocketPath', () => {
   // roots are resolved first: on Windows "/home/…" becomes "C:\\home\\…", so expectations resolve too
-  it('uses util/vibegraph.sock for short roots', () => {
+  it('uses util/halugraph.sock for short roots', () => {
     const root = '/home/artist/projects/synth';
-    expect(chooseSocketPath(root, 'linux')).toBe(path.join(path.resolve(root), 'util', 'vibegraph.sock'));
+    expect(chooseSocketPath(root, 'linux')).toBe(path.join(path.resolve(root), 'util', 'halugraph.sock'));
     expect(unixSocketPath(root)).toBe(chooseSocketPath(root, 'darwin'));
   });
 
   it('falls back to a hashed tmp path when the socket path is longer than 100 bytes', () => {
     expect(SOCKET_PATH_LIMIT).toBe(100);
-    const suffix = path.join('util', 'vibegraph.sock');
+    const suffix = path.join('util', 'halugraph.sock');
     const base = path.resolve('/'); // "/" (POSIX) or "C:\\" (Windows)
     const exact = base + 'a'.repeat(100 - base.length - 1 - suffix.length); // base + "aaa…" + sep + suffix = 100 bytes
     expect(Buffer.byteLength(path.join(exact, suffix))).toBe(100);
     expect(chooseSocketPath(exact, 'linux')).toBe(path.join(exact, suffix));
     const longer = exact + 'b';
-    expect(chooseSocketPath(longer, 'linux')).toBe(path.join(os.tmpdir(), `vibegraph-${sha(longer).slice(0, 12)}.sock`));
+    expect(chooseSocketPath(longer, 'linux')).toBe(path.join(os.tmpdir(), `halugraph-${sha(longer).slice(0, 12)}.sock`));
   });
 
   it('counts bytes, not characters (unicode roots)', () => {
     const root = path.resolve('/' + 'ü'.repeat(45)); // 45 chars, 90 bytes
     expect(root.length + 20).toBeLessThan(100);
-    expect(chooseSocketPath(root, 'linux')).toBe(path.join(os.tmpdir(), `vibegraph-${sha(root).slice(0, 12)}.sock`));
+    expect(chooseSocketPath(root, 'linux')).toBe(path.join(os.tmpdir(), `halugraph-${sha(root).slice(0, 12)}.sock`));
   });
 
   it('is stable for equivalent spellings of the root', () => {
@@ -127,7 +127,7 @@ describe('chooseSocketPath', () => {
   it('(M4) Windows: the named pipe of the root, whatever its length (no 100-byte rule), any letter case', () => {
     const root = path.resolve('/home/artist/projects/synth');
     expect(chooseSocketPath(root, 'win32')).toBe(pipePath(root));
-    expect(chooseSocketPath(root, 'win32')).toMatch(/^\\\\\.\\pipe\\vibegraph-[0-9a-f]{12}$/);
+    expect(chooseSocketPath(root, 'win32')).toMatch(/^\\\\\.\\pipe\\halugraph-[0-9a-f]{12}$/);
     const long = path.resolve('/' + 'x'.repeat(200));
     expect(chooseSocketPath(long, 'win32')).toBe(pipePath(long));
     expect(chooseSocketPath(long, 'win32').length).toBeLessThan(40);
@@ -144,7 +144,7 @@ describe('sameRoot', () => {
   it('POSIX: letter case matters, trailing slashes and dot segments do not', () => {
     expect(sameRoot('/home/a/Synth', '/home/a/Synth/', 'linux')).toBe(true);
     expect(sameRoot('/home/a/x/../Synth', '/home/a/Synth', 'linux')).toBe(true);
-    expect(sameRoot('/nonexistent-vg/Synth', '/nonexistent-vg/synth', 'linux')).toBe(false);
+    expect(sameRoot('/nonexistent-hlg/Synth', '/nonexistent-hlg/synth', 'linux')).toBe(false);
   });
 
   it('(M4) Windows: one folder, however its letters and separators are spelled', () => {
@@ -155,7 +155,7 @@ describe('sameRoot', () => {
 
 describe('instance.json', () => {
   it('writes and reads util/instance.json', async () => {
-    const root = await tmp('vg inst ü-');
+    const root = await tmp('hlg inst ü-');
     const i = info(root, 'http://127.0.0.1:4747/');
     expect(instanceFile(root)).toBe(path.join(root, 'util', 'instance.json'));
     expect(await readInstance(root)).toBeNull();
@@ -258,7 +258,7 @@ describe('isAlive', () => {
   });
 
   it.runIf(process.platform === 'win32')('(M4, Windows only: case-insensitive file names) accepts the root in another letter case', async () => {
-    const root = await tmp('vg-inst-Case-');
+    const root = await tmp('hlg-inst-Case-');
     const url = await projectServer(root);
     expect(await isAlive(info(root.toUpperCase(), url))).toBe(true);
     expect(await isAlive(info(root.toLowerCase(), url))).toBe(true);
@@ -286,7 +286,7 @@ describe('isAlive', () => {
   });
 });
 
-describe('local-only liveness probes (a committed instance.json must never make vibegraph contact another host)', () => {
+describe('local-only liveness probes (a committed instance.json must never make halugraph contact another host)', () => {
   it.each([
     ['127.0.0.1', true],
     ['127.3.4.5', true],
@@ -354,7 +354,7 @@ describe('local-only liveness probes (a committed instance.json must never make 
       calls.push(String(input));
       return new Response(JSON.stringify({ root }), { status: 200 });
     }) as typeof fetch;
-    await writeInstance({ ...info(root, 'http://127.0.0.1:1/', 1), url: 'http://vibegraph.attacker.example:4747/' });
+    await writeInstance({ ...info(root, 'http://127.0.0.1:1/', 1), url: 'http://halugraph.attacker.example:4747/' });
     expect(await detectRunningInstance(root, { fetch: spy })).toEqual({ running: null, stale: true });
     expect(fs.existsSync(instanceFile(root))).toBe(false);
     expect(calls).toEqual([]);
@@ -394,14 +394,14 @@ describe('detectRunningInstance', () => {
 });
 
 describe('registry', () => {
-  it('lives in $VIBEGRAPH_HOME/instances (default ~/.vibegraph)', () => {
-    expect(registryDir()).toBe(path.join(process.env.VIBEGRAPH_HOME!, 'instances'));
-    const saved = process.env.VIBEGRAPH_HOME;
-    delete process.env.VIBEGRAPH_HOME;
+  it('lives in $HALUGRAPH_HOME/instances (default ~/.halugraph)', () => {
+    expect(registryDir()).toBe(path.join(process.env.HALUGRAPH_HOME!, 'instances'));
+    const saved = process.env.HALUGRAPH_HOME;
+    delete process.env.HALUGRAPH_HOME;
     try {
-      expect(registryDir()).toBe(path.join(os.homedir(), '.vibegraph', 'instances'));
+      expect(registryDir()).toBe(path.join(os.homedir(), '.halugraph', 'instances'));
     } finally {
-      process.env.VIBEGRAPH_HOME = saved;
+      process.env.HALUGRAPH_HOME = saved;
     }
     expect(registryFile('/some/root')).toBe(path.join(registryDir(), `${sha(path.resolve('/some/root')).slice(0, 16)}.json`));
   });
@@ -422,7 +422,7 @@ describe('registry', () => {
   });
 
   it('listInstances returns live instances sorted by root and prunes dead / malformed entries', async () => {
-    const [a, b, dead] = await Promise.all([tmp('vg-reg-b-'), tmp('vg-reg-a-'), tmp('vg-reg-dead-')]);
+    const [a, b, dead] = await Promise.all([tmp('hlg-reg-b-'), tmp('hlg-reg-a-'), tmp('hlg-reg-dead-')]);
     const ia = info(a, await projectServer(a));
     const ib = info(b, await projectServer(b));
     const idead = info(dead, await closedPortUrl(), await deadPid());

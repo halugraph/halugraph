@@ -39,4 +39,4 @@ export const ATTACHMENT_KEYS = ['file', 'name', 'role', 'mime', 'description'] a
 /** Keys of a node type's attachment hint (`attachments` mapping), in serialization order. */
 export const ATTACHMENT_HINT_KEYS = ['accepts', 'role', 'hint'] as const;
 
-export const VG_KEYS = ['vibegraph', 'name', 'description', 'main', 'created'] as const;
+export const HLG_KEYS = ['halugraph', 'name', 'description', 'main', 'created'] as const;

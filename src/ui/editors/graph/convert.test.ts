@@ -25,16 +25,16 @@ const noSizes = new Map<string, { width: number; height: number }>();
 
 describe('nodeKind', () => {
   it.each([
-    ['output', 'vgOutput'],
-    ['subgraph', 'vgSubgraph'],
-    ['comment', 'vgComment'],
-    ['graph-input', 'vgGraphInput'],
-    ['graph-output', 'vgGraphOutput'],
-    ['freeform', 'vgFreeform'],
-    ['ui/slider', 'vg'],
-    ['unknown/type', 'vg'],
-    ['__proto__', 'vg'],
-    ['constructor', 'vg'],
+    ['output', 'hlgOutput'],
+    ['subgraph', 'hlgSubgraph'],
+    ['comment', 'hlgComment'],
+    ['graph-input', 'hlgGraphInput'],
+    ['graph-output', 'hlgGraphOutput'],
+    ['freeform', 'hlgFreeform'],
+    ['ui/slider', 'hlg'],
+    ['unknown/type', 'hlg'],
+    ['__proto__', 'hlg'],
+    ['constructor', 'hlg'],
   ])('%s → %s', (type, kind) => expect(nodeKind(type)).toBe(kind));
 });
 
@@ -44,8 +44,8 @@ describe('createNodeConverter', () => {
     const g = graph(node('a'), node('b', 'output', { position: { x: 5, y: 6 } }));
     const out = conv(g, { graph: 'main', selected: new Set(['b']), measured: noSizes });
     expect(out).toHaveLength(2);
-    expect(out[0]).toMatchObject({ id: 'a', type: 'vg', position: { x: 10, y: 20 }, data: { graph: 'main', nodeId: 'a' }, selected: false });
-    expect(out[1]).toMatchObject({ id: 'b', type: 'vgOutput', position: { x: 5, y: 6 }, selected: true });
+    expect(out[0]).toMatchObject({ id: 'a', type: 'hlg', position: { x: 10, y: 20 }, data: { graph: 'main', nodeId: 'a' }, selected: false });
+    expect(out[1]).toMatchObject({ id: 'b', type: 'hlgOutput', position: { x: 5, y: 6 }, selected: true });
     expect(Object.keys(out[0].data).sort()).toEqual(['graph', 'nodeId']);
   });
 
@@ -62,7 +62,7 @@ describe('createNodeConverter', () => {
   it('skips duplicate ids (xyflow needs unique ids)', () => {
     const conv = createNodeConverter();
     const out = conv(graph(node('a'), node('a', 'output')), { graph: 'g', selected: none, measured: noSizes });
-    expect(out.map((n) => n.type)).toEqual(['vg']);
+    expect(out.map((n) => n.type)).toEqual(['hlg']);
   });
 
   it('reuses node objects whose inputs did not change (drag perf)', () => {
@@ -165,7 +165,7 @@ describe('createEdgeConverter', () => {
     expect(out).toHaveLength(2);
     expect(out[0]).toMatchObject({
       id: 'a.0->b.1',
-      type: 'vg',
+      type: 'hlg',
       source: 'a',
       target: 'b',
       sourceHandle: 'out:0',
@@ -196,10 +196,10 @@ describe('createEdgeConverter', () => {
     const conv = createEdgeConverter();
     const g = base();
     const out = conv(g, { selected: none, colorOf: () => '#fff', pickedUp: { node: 'b', side: 'input', index: 1 } });
-    expect(out.find((e) => e.id === 'a.0->b.1')?.className).toBe('vg-picked');
+    expect(out.find((e) => e.id === 'a.0->b.1')?.className).toBe('hlg-picked');
     expect(out.find((e) => e.id === 'a.1->b.0')?.className).toBeUndefined();
     const out2 = conv(g, { selected: none, colorOf: () => '#fff', pickedUp: { node: 'a', side: 'output', index: 1 } });
-    expect(out2.find((e) => e.id === 'a.1->b.0')?.className).toBe('vg-picked');
+    expect(out2.find((e) => e.id === 'a.1->b.0')?.className).toBe('hlg-picked');
     expect(out2.find((e) => e.id === 'a.0->b.1')?.className).toBeUndefined();
   });
 

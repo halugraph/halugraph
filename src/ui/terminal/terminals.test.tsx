@@ -125,7 +125,7 @@ afterEach(() => vi.restoreAllMocks());
 describe('displayTitle', () => {
   const t = (title: string, patch: Partial<TerminalInfo> = {}) => displayTitle({ title, kind: 'shell', ...patch });
   it.each([
-    ['MINGW64:/tmp/vg-e2e-x/e2e project ✨', 'e2e project ✨'],
+    ['MINGW64:/tmp/hlg-e2e-x/e2e project ✨', 'e2e project ✨'],
     ['MINGW64:/c/Users/me/proj', 'proj'],
     ['UCRT64:/c/x/', 'x'],
     ['C:\\Program Files\\Git\\bin\\bash.exe', 'bash.exe'],
@@ -257,7 +257,7 @@ describe('new / show / toggle', () => {
     expect(toast.message).toContain('no PTY backend');
   });
 
-  it('a 403 on a page without the terminal token explains where to open vibegraph', async () => {
+  it('a 403 on a page without the terminal token explains where to open halugraph', async () => {
     await renderWorkbench();
     setState([]);
     fakeApi.createTerminal.mockRejectedValueOnce(new ApiRequestError(403, { error: 'terminal token missing or wrong' }));
@@ -491,7 +491,7 @@ describe('restart', () => {
   it('a failed restart keeps the old tab', async () => {
     await renderWorkbench();
     setState([info('t1', { running: false })]);
-    fakeApi.createTerminal.mockRejectedValueOnce(new ApiRequestError(0, { error: 'cannot reach the vibegraph server' }));
+    fakeApi.createTerminal.mockRejectedValueOnce(new ApiRequestError(0, { error: 'cannot reach the halugraph server' }));
     await act(async () => void (await restartTerminal('t1')));
     expect(tabIds()).toEqual(['terminal:t1']);
   });

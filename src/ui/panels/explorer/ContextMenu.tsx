@@ -59,7 +59,7 @@ export function ContextMenu(props: ContextMenuProps) {
         data-entry={e.id}
         disabled={e.disabled}
         onClick={() => pick(e)}
-        sx={(t) => (e.dividerBefore ? { position: 'relative', mt: 1, '&::before': { content: '""', position: 'absolute', top: -4.5, left: 4, right: 4, borderTop: `1px solid ${t.palette.vg.widgetBorder}` } } : {})}
+        sx={(t) => (e.dividerBefore ? { position: 'relative', mt: 1, '&::before': { content: '""', position: 'absolute', top: -4.5, left: 4, right: 4, borderTop: `1px solid ${t.palette.hlg.widgetBorder}` } } : {})}
       >
         {e.icon && <ListItemIcon sx={{ '& svg': { fontSize: 16 } }}>{e.icon}</ListItemIcon>}
         <ListItemText

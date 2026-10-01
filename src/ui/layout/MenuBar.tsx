@@ -130,7 +130,7 @@ function Menus() {
               <Paper
                 sx={(t) => ({
                   mt: 0.25,
-                  border: `1px solid ${t.palette.vg.widgetBorder}`,
+                  border: `1px solid ${t.palette.hlg.widgetBorder}`,
                   boxShadow: t.palette.mode === 'dark' ? '0 6px 20px rgba(0,0,0,0.5)' : '0 6px 20px rgba(0,0,0,0.15)',
                 })}
               >
@@ -230,8 +230,8 @@ function ThemeToggle() {
 }
 
 export function MenuBar() {
-  const projectName = useStore((s) => s.vg?.name || s.server?.project.vg.name || '');
-  const description = useStore((s) => s.vg?.description || '');
+  const projectName = useStore((s) => s.hlg?.name || s.server?.project.hlg.name || '');
+  const description = useStore((s) => s.hlg?.description || '');
   return (
     <Box
       component="header"
@@ -243,14 +243,14 @@ export function MenuBar() {
         alignItems: 'center',
         gap: 0.75,
         px: 1,
-        bgcolor: t.palette.vg.sidebar,
-        borderBottom: `1px solid ${t.palette.vg.border}`,
+        bgcolor: t.palette.hlg.sidebar,
+        borderBottom: `1px solid ${t.palette.hlg.border}`,
         userSelect: 'none',
       })}
     >
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, pl: 0.5, pr: 0.5 }}>
         <Logo size={18} />
-        <Typography sx={{ fontWeight: 700, fontSize: 13.5, letterSpacing: '-0.01em' }}>vibegraph</Typography>
+        <Typography sx={{ fontWeight: 700, fontSize: 13.5, letterSpacing: '-0.01em' }}>halugraph</Typography>
       </Box>
       {projectName && (
         <Tooltip title={description || projectName}>
@@ -263,7 +263,7 @@ export function MenuBar() {
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
               pl: 1,
-              borderLeft: `1px solid ${t.palette.vg.border}`,
+              borderLeft: `1px solid ${t.palette.hlg.border}`,
             })}
           >
             {projectName}

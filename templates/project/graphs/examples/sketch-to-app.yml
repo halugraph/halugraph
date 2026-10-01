@@ -89,7 +89,7 @@ nodes:
         connection: ""
     outputs: []
     attachments:
-      - file: assets/73e5787d6f709f9a-tap-the-bell.sketch.png
+      - file: assets/3cc0cd5b86f24ceb-tap-the-bell.sketch.png
         name: layout sketch
         role: reference
         mime: image/png

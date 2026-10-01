@@ -65,8 +65,8 @@ export function GraphInspector({ graph }: { graph: string }) {
     const d = docOf(s);
     return d ? structureKey(d) : '';
   });
-  const main = useStore((s) => s.vg?.main ?? null);
-  const hasVg = useStore((s) => s.vg !== null);
+  const main = useStore((s) => s.hlg?.main ?? null);
+  const hasVg = useStore((s) => s.hlg !== null);
   const problems = useScopedProblems(graph);
   const stats = useMemo(() => {
     // Re-derived when the structure changes (`structure` is the trigger).
@@ -107,7 +107,7 @@ export function GraphInspector({ graph }: { graph: string }) {
               </Box>
             </Tooltip>
           ) : (
-            <Button size="small" variant="outlined" startIcon={<StarOutlineRounded />} disabled={!hasVg} onClick={() => useStore.getState().setVg({ main: graph })}>
+            <Button size="small" variant="outlined" startIcon={<StarOutlineRounded />} disabled={!hasVg} onClick={() => useStore.getState().setHlg({ main: graph })}>
               Set as main graph
             </Button>
           )}

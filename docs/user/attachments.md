@@ -74,17 +74,17 @@ While you drag files over the canvas, it shows where they will go:
 | MIDI, AIFF, a font, a 3D model | `data/file` | embed |
 | anything else (PDF, text, markdown, zip …) | a `comment` sticky holding it | reference |
 
-A file dropped anywhere else (a panel, the status bar) is never opened by the browser — vibegraph
+A file dropped anywhere else (a panel, the status bar) is never opened by the browser — halugraph
 stays where it is and says *Drop files on a node or on the canvas*.
 
 ### Pasting a screenshot
 
-Take a screenshot (it lands on the clipboard), click into vibegraph and press `Ctrl+V`:
+Take a screenshot (it lands on the clipboard), click into halugraph and press `Ctrl+V`:
 
 * **nothing selected** on the canvas → a **sticky note** showing the picture, sized to fit it, at the
   pointer — a reference the agent sees with the rest of the graph;
 * **one node selected** → the picture is attached to that node;
-* **several nodes selected** → vibegraph asks you to select one node (or none);
+* **several nodes selected** → halugraph asks you to select one node (or none);
 * in the **Inspector** (anywhere in the node's view) → attached to that node. In a text field, text on
   the clipboard is pasted as text, as usual.
 
@@ -97,14 +97,14 @@ pasting them still works as before: `Ctrl+V` pastes nodes when the clipboard hol
 level meter. **Stop** ends it (it stops by itself after 5 minutes). Listen to the take, give it a name
 and a description, then **Attach** — or **Record again** / **Discard**. The recording is a WebM file
 (Opus) — or OGG / M4A in a browser that cannot record WebM. Starting a recording stops any sound that
-is playing in vibegraph.
+is playing in halugraph.
 
 ### Taking a photo
 
 **Take photo…** shows the camera; **Take photo** freezes the picture, **Retake** tries again, the
 switch button changes camera when you have several. **Attach** adds it as a JPEG.
 
-Both need a microphone or camera and the browser's permission (vibegraph on `localhost` or `https`);
+Both need a microphone or camera and the browser's permission (halugraph on `localhost` or `https`);
 when the browser blocks it, the dialog says how to allow it.
 
 ## The sketch pad
@@ -266,20 +266,20 @@ path (see [File formats](file-formats.md#attachments)). Copying, pasting, duplic
 [extracting a subgraph](subgraphs.md) keeps their attachments — they point at the same files.
 
 Never rename, edit or move files in `assets/` by hand: the graphs point at these exact names. Attach
-files through vibegraph, and use **Replace file…** or **Edit sketch** to change one.
+files through halugraph, and use **Replace file…** or **Edit sketch** to change one.
 
 ## Size, git and Git LFS
 
 * A single attachment can be up to **50 MB**. A bigger file is refused before it is uploaded, with the
-  limit in the message. To allow bigger files start vibegraph with `--max-attachment-mb 200` (or set
-  `VIBEGRAPH_MAX_ATTACHMENT_MB=200`).
+  limit in the message. To allow bigger files start halugraph with `--max-attachment-mb 200` (or set
+  `HALUGRAPH_MAX_ATTACHMENT_MB=200`).
 * **Saving commits** the attached files together with the graph, so they are part of your project's
   history. Files you attached but never saved in a graph are not committed.
 * **Every saved version stays in git.** Each re-recorded take or edited sketch is a new file; the old
-  ones you saved stay in the history for good, so big files make the repository grow. Above 10 MB vibegraph warns you.
+  ones you saved stay in the history for good, so big files make the repository grow. Above 10 MB halugraph warns you.
   Keep recordings and videos short (compress them), and scale big pictures down.
 * For many big files, use [Git LFS](https://git-lfs.com/): install it once, then in the project
-  folder run `git lfs install` and `git lfs track "assets/*.wav" "assets/*.mp4"`, and save. vibegraph's
+  folder run `git lfs install` and `git lfs track "assets/*.wav" "assets/*.mp4"`, and save. halugraph's
   saves then store those files in LFS. Everyone who clones the project needs Git LFS too.
 
 ## Cleaning up unused files
@@ -301,24 +301,24 @@ graph cannot bring cleaned-up files back.
 | ⛔ *the file … is missing from assets/* | the graph points at a file that is not there (deleted, not pulled) | **Open** → **Replace file…**, or remove the attachment |
 | ⚠ *… is embedded in node …, but … takes …* | an embed the node cannot use (e.g. a PDF on `media/audio`), or an embed on a comment, which is never built into the app | make it a **Reference**, or use a node type that takes it |
 | ⛔ *Node … has two attachments named …* | two attachments of a node share a name (letter case does not count) | rename one |
-| ⛔ *… points to …, which is not a file in assets/* | a hand-edited graph file points outside `assets/`; the agent never opens it | attach the file again through vibegraph |
+| ⛔ *… points to …, which is not a file in assets/* | a hand-edited graph file points outside `assets/`; the agent never opens it | attach the file again through halugraph |
 | ℹ *… is not attached to any node* | a file nothing uses | **Clean up…** |
 
 ## Troubleshooting
 
 * **The PDF preview is blank** — use **Open in new tab** or **Download** above it; some browsers do not
-  show PDFs inside vibegraph.
+  show PDFs inside halugraph.
 * **A sound does not play** (*could not be played*) — browsers play WAV, MP3, OGG, WebM, FLAC, AAC
   and M4A; AIFF plays in Safari only. MIDI files are notes, not sound, so they have no ▶ at all (the
   agent can still use them in a `data/file` node). Convert the file to WAV or MP3, or describe it.
 * **A picture shows as broken** — the browser cannot show this format (TIFF, HEIC on most browsers);
   export it as PNG or JPEG.
 * **A file is missing after cloning or pulling** — the project uses Git LFS and `git lfs pull` has not
-  run, or the file was never committed (the graph was edited or committed outside vibegraph). The
+  run, or the file was never committed (the graph was edited or committed outside halugraph). The
   problem's **Open** → **Replace file…** fixes a single one.
 * **"… is larger than the attachment limit"** — see [Size, git and Git LFS](#size-git-and-git-lfs).
 * **The microphone or camera does not start** — allow it in the address bar (the icon at its left),
-  close other apps that use it, and open vibegraph as `localhost` or `127.0.0.1` (a network address
+  close other apps that use it, and open halugraph as `localhost` or `127.0.0.1` (a network address
   like `http://192.168…` blocks both).
 * **Dropping a file on a panel does nothing** — drop it on a node or on the canvas, or on the
   Inspector's Attachments section.

@@ -25,7 +25,7 @@ export interface TerminalsView {
   reason?: string;
 }
 
-const GENERIC_UNAVAILABLE = 'This vibegraph server cannot open terminals.';
+const GENERIC_UNAVAILABLE = 'This halugraph server cannot open terminals.';
 
 /** Whether the server can open terminals (`ProjectInfo.terminal`); absent = a server without terminals. */
 export function terminalsOf(project: { terminal?: TerminalAvailability } | null | undefined): TerminalsView {
@@ -50,8 +50,8 @@ export function cliStatus(info: AgentCliInfo | undefined, loading: boolean): Cli
 }
 
 /**
- * The command that installs (missing) or updates (outdated) a CLI. npm works on every OS vibegraph
- * runs on — vibegraph itself runs on Node. The outdated-Codex command is the one of spec §11.
+ * The command that installs (missing) or updates (outdated) a CLI. npm works on every OS halugraph
+ * runs on — halugraph itself runs on Node. The outdated-Codex command is the one of spec §11.
  */
 export function installCommand(id: AgentCli, status: 'missing' | 'outdated'): string {
   if (id === 'codex') return 'npm i -g @openai/codex@latest';
@@ -99,7 +99,7 @@ export function autoChoice(remembered: LauncherChoice | null, agents: readonly A
  * the Agent panel's launcher, which shows what to do. null = it can start (or is still being checked).
  */
 export function quickStartBlocker(choice: LauncherChoice, status: CliStatus | null, terminalsAvailable: boolean): string | null {
-  if (!terminalsAvailable) return 'vibegraph cannot open a terminal here. The Agent panel shows how to start the agent yourself.';
+  if (!terminalsAvailable) return 'halugraph cannot open a terminal here. The Agent panel shows how to start the agent yourself.';
   if (choice === 'manual') return 'You chose to start the agent yourself. The Agent panel shows how.';
   switch (status) {
     case 'missing':
@@ -107,7 +107,7 @@ export function quickStartBlocker(choice: LauncherChoice, status: CliStatus | nu
     case 'outdated':
       return `${AGENT_LABEL[choice]} needs an update first. The Agent panel shows how.`;
     case 'unknown':
-      return 'vibegraph could not check which agents are installed. The Agent panel has more.';
+      return 'halugraph could not check which agents are installed. The Agent panel has more.';
     default:
       return null;
   }
@@ -117,7 +117,7 @@ export function quickStartBlocker(choice: LauncherChoice, status: CliStatus | nu
 // The remembered choice (per project root, per browser)
 // ---------------------------------------------------------------------------
 
-export const LAUNCHER_KEY = 'vibegraph.launcher.v1';
+export const LAUNCHER_KEY = 'halugraph.launcher.v1';
 /** Projects remembered at most (the least recently chosen are forgotten). */
 export const CHOICE_LIMIT = 50;
 

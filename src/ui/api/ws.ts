@@ -103,7 +103,7 @@ export function connectWs(options: WsOptions = {}): WsConnection {
     try {
       fn(arg);
     } catch (e) {
-      console.error('vibegraph ws handler failed', e);
+      console.error('halugraph ws handler failed', e);
     }
   };
 

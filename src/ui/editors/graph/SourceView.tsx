@@ -29,21 +29,21 @@ function yamlHighlighting(dark: boolean): Extension {
 }
 
 function editorTheme(theme: Theme): Extension {
-  const vg = theme.palette.vg;
+  const hlg = theme.palette.hlg;
   const dark = theme.palette.mode === 'dark';
   return EditorView.theme(
     {
-      '&': { height: '100%', fontSize: '12.5px', backgroundColor: vg.editor, color: theme.palette.text.primary },
+      '&': { height: '100%', fontSize: '12.5px', backgroundColor: hlg.editor, color: theme.palette.text.primary },
       '.cm-scroller': { fontFamily: monoFont, lineHeight: 1.55 },
       '.cm-content': { caretColor: theme.palette.primary.main, padding: '8px 0' },
-      '.cm-gutters': { backgroundColor: vg.editor, color: vg.textMuted, border: 'none', paddingRight: '4px' },
+      '.cm-gutters': { backgroundColor: hlg.editor, color: hlg.textMuted, border: 'none', paddingRight: '4px' },
       '.cm-activeLine': { backgroundColor: alpha(theme.palette.text.primary, dark ? 0.04 : 0.035) },
       '.cm-activeLineGutter': { backgroundColor: 'transparent', color: theme.palette.text.primary },
       '&.cm-focused': { outline: 'none' },
       '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': { backgroundColor: `${alpha(theme.palette.primary.main, dark ? 0.35 : 0.22)} !important` },
       '.cm-cursor': { borderLeftColor: theme.palette.primary.main },
-      '.cm-foldPlaceholder': { backgroundColor: 'transparent', border: `1px solid ${vg.widgetBorder}`, color: vg.textMuted },
-      '.cm-panels': { backgroundColor: vg.sidebar, color: theme.palette.text.primary },
+      '.cm-foldPlaceholder': { backgroundColor: 'transparent', border: `1px solid ${hlg.widgetBorder}`, color: hlg.textMuted },
+      '.cm-panels': { backgroundColor: hlg.sidebar, color: theme.palette.text.primary },
       '.cm-searchMatch': { backgroundColor: alpha(theme.palette.warning.main, 0.3) },
     },
     { dark },
@@ -147,8 +147,8 @@ export function SourceView({ graph }: SourceViewProps) {
           flex: 'none',
           fontSize: 12,
           color: 'text.secondary',
-          borderBottom: `1px solid ${t.palette.vg.border}`,
-          bgcolor: t.palette.vg.sidebar,
+          borderBottom: `1px solid ${t.palette.hlg.border}`,
+          bgcolor: t.palette.hlg.sidebar,
         })}
       >
         <Typography variant="caption" sx={{ color: 'text.secondary' }}>
@@ -191,7 +191,7 @@ export function SourceView({ graph }: SourceViewProps) {
             flex: 'none',
             maxHeight: 120,
             overflowY: 'auto',
-            borderTop: `1px solid ${t.palette.vg.border}`,
+            borderTop: `1px solid ${t.palette.hlg.border}`,
             bgcolor: alpha(errors.length ? t.palette.error.main : t.palette.warning.main, 0.08),
             px: 1.5,
             py: 0.75,

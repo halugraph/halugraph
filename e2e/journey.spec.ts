@@ -6,14 +6,14 @@
  * (busy status bar, Compiles, Preview on its own origin) → an agent question answered in the UI → an
  * agent error in Problems that reveals its node → Quick open a node type, edit and save it → History.
  *
- * `window.__vibegraph` is used for ASSERTIONS only; every user action goes through the real UI.
+ * `window.__halugraph` is used for ASSERTIONS only; every user action goes through the real UI.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { parseGraphYaml, parseNodeTypeYaml } from '../src/shared/yaml';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
 type Pt = { x: number; y: number };
 
@@ -51,7 +51,7 @@ async function drag(page: Page, from: Pt, to: Pt, button: 'left' | 'right' = 'le
 
 /** The graph in the page's store (assertions only). */
 function doc(page: Page, graph: string) {
-  return page.evaluate((g) => window.__vibegraph!.store.getState().graphs[g]?.doc ?? null, graph);
+  return page.evaluate((g) => window.__halugraph!.store.getState().graphs[g]?.doc ?? null, graph);
 }
 
 async function nodeIdsOfType(page: Page, graph: string, type: string): Promise<string[]> {
@@ -104,21 +104,21 @@ async function emptySpot(page: Page, canvas: Locator, where: { fx: number; fy: n
   return spot;
 }
 
-function git(vg: VgProject, args: string[]): string {
-  return execFileSync('git', args, { cwd: vg.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+function git(hlg: HlgProject, args: string[]): string {
+  return execFileSync('git', args, { cwd: hlg.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 // ---- the journey ----------------------------------------------------------------------------------
 
-test('the artist journey: patch → save → compile → preview → talk with the agent → edit a node type → history', async ({ page, vg }) => {
+test('the artist journey: patch → save → compile → preview → talk with the agent → edit a node type → history', async ({ page, hlg }) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1920, height: 1200 });
 
   // A fresh project: the UI loads.
-  await page.goto(vg.url);
+  await page.goto(hlg.url);
   await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
   await expect(page.locator('[data-tour="statusbar"]')).toBeVisible();
-  const commitsAtStart = git(vg, ['rev-list', '--count', 'HEAD']).trim();
+  const commitsAtStart = git(hlg, ['rev-list', '--count', 'HEAD']).trim();
 
   // Open the main graph from the Explorer (double-click its row).
   await viewPanel(page, 'Explorer');
@@ -165,8 +165,8 @@ test('the artist journey: patch → save → compile → preview → talk with t
   await expect(canvas.locator('.react-flow__edge')).toHaveCount(2);
 
   // Select the label and write its action in the Inspector.
-  await nodeEl(canvas, label).locator('.vg-node__header').click();
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection)).toMatchObject({ graph: 'main', nodes: [label] });
+  await nodeEl(canvas, label).locator('.hlg-node__header').click();
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection)).toMatchObject({ graph: 'main', nodes: [label] });
   const inspector = page.locator('[data-tour="inspector"]');
   const action = inspector.locator('[data-tour="inspector-action"]').getByRole('textbox', { name: 'Action' });
   await action.click();
@@ -180,13 +180,13 @@ test('the artist journey: patch → save → compile → preview → talk with t
   await expect.poll(() => links(page, 'main', 'app', 'inputs', 'title')).toEqual([`${label}.element`]);
   expect(await links(page, 'main', 'app', 'inputs', 'content')).toEqual([]);
   await expect(page.getByRole('menu')).toHaveCount(0); // a right-DRAG opens no menu
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual([label]); // a port gesture leaves the selection alone
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual([label]); // a port gesture leaves the selection alone
   await page.keyboard.down('Shift');
   await drag(page, await center(handle(canvas, 'app', 'in:1')), await center(handle(canvas, 'app', 'in:0')));
   await page.keyboard.up('Shift');
   await expect.poll(() => links(page, 'main', 'app', 'inputs', 'content')).toEqual([`${label}.element`]);
   expect(await links(page, 'main', 'app', 'inputs', 'title')).toEqual([]);
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual([label]); // a port gesture leaves the selection alone
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual([label]); // a port gesture leaves the selection alone
 
   // Undo / redo with the keyboard: Ctrl+Z puts the wire back on title, Ctrl+Shift+Z on content again.
   await expect(canvas).toBeFocused();
@@ -203,10 +203,10 @@ test('the artist journey: patch → save → compile → preview → talk with t
   await page.keyboard.press('Control+s');
   await expect(page.getByText(/Saved — commit [0-9a-f]{7}/).first()).toBeVisible();
   await expect(toolbar.getByTestId('graph-dirty')).toHaveAttribute('data-dirty', 'false');
-  expect(Number(git(vg, ['rev-list', '--count', 'HEAD']))).toBe(Number(commitsAtStart) + 1);
-  expect(git(vg, ['log', '-1', '--name-only', '--format=%s'])).toContain('graphs/main.yml');
-  expect(git(vg, ['status', '--porcelain', '--', 'graphs'])).toBe('');
-  const onDisk = parseGraphYaml(readFileSync(join(vg.root, 'graphs', 'main.yml'), 'utf8')).value!;
+  expect(Number(git(hlg, ['rev-list', '--count', 'HEAD']))).toBe(Number(commitsAtStart) + 1);
+  expect(git(hlg, ['log', '-1', '--name-only', '--format=%s'])).toContain('graphs/main.yml');
+  expect(git(hlg, ['status', '--porcelain', '--', 'graphs'])).toBe('');
+  const onDisk = parseGraphYaml(readFileSync(join(hlg.root, 'graphs', 'main.yml'), 'utf8')).value!;
   const saved = (id: string) => onDisk.nodes.find((n) => n.id === id)!;
   expect(saved(button).type).toBe('ui/button');
   expect(saved(label).action).toBe(LABEL_ACTION);
@@ -214,11 +214,11 @@ test('the artist journey: patch → save → compile → preview → talk with t
   expect(saved('app').inputs.find((p) => p.name === 'content')!.connection).toEqual([`${label}.element`]);
 
   // F5 → the fake agent (the project's python client) runs the compile.
-  const hello = await vg.client(['hello', '--name', 'Journey agent']);
+  const hello = await hlg.client(['hello', '--name', 'Journey agent']);
   expect(hello.code, hello.stderr).toBe(0);
   const statusbar = page.locator('[data-tour="statusbar"]');
   await expect(statusbar).toContainText('Journey agent');
-  const waiting = vg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
+  const waiting = hlg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
   await expect(statusbar).toHaveAttribute('data-busy', 'false');
   await page.keyboard.press('F5');
   const ev = await waiting;
@@ -227,13 +227,13 @@ test('the artist journey: patch → save → compile → preview → talk with t
   const id: string = ev.json.compileId;
   await expect(statusbar).toHaveAttribute('data-busy', 'true');
   await expect(statusbar.getByTestId('busy-bar')).toBeVisible();
-  expect((await vg.client(['compile', 'start', id])).code).toBe(0);
-  expect((await vg.client(['compile', 'progress', id, 'Writing the counter ✨', '--progress', '0.5'])).code).toBe(0);
+  expect((await hlg.client(['compile', 'start', id])).code).toBe(0);
+  expect((await hlg.client(['compile', 'progress', id, 'Writing the counter ✨', '--progress', '0.5'])).code).toBe(0);
   await expect(statusbar).toContainText('Writing the counter ✨');
-  const buildDir = join(vg.root, ev.json.paths.build);
+  const buildDir = join(hlg.root, ev.json.paths.build);
   mkdirSync(buildDir, { recursive: true });
   writeFileSync(join(buildDir, 'index.html'), '<!doctype html><title>Clicker</title><button>Click me</button><h1 id="count">0</h1>');
-  const done = await vg.client(['compile', 'done', id, '--summary', 'a click counter']);
+  const done = await hlg.client(['compile', 'done', id, '--summary', 'a click counter']);
   expect(done.code, done.stderr).toBe(0);
   await expect(page.getByText(`Build ${id} ready — a click counter`).first()).toBeVisible();
   await expect(statusbar).toHaveAttribute('data-busy', 'false');
@@ -249,13 +249,13 @@ test('the artist journey: patch → save → compile → preview → talk with t
   // The Preview (its own origin) shows the build.
   const iframe = page.locator('[data-tour="preview"] iframe[title="App preview"]');
   await expect(iframe).toBeVisible();
-  const src = new URL((await iframe.getAttribute('src'))!, vg.url);
-  expect(src.origin).not.toBe(new URL(vg.url).origin);
-  expect(src.origin).toBe(new URL(vg.previewBaseUrl).origin);
+  const src = new URL((await iframe.getAttribute('src'))!, hlg.url);
+  expect(src.origin).not.toBe(new URL(hlg.url).origin);
+  expect(src.origin).toBe(new URL(hlg.previewBaseUrl).origin);
   await expect(page.frameLocator('[data-tour="preview"] iframe[title="App preview"]').locator('h1#count')).toHaveText('0');
 
   // The agent asks a question (in the background); the answer given in the UI comes back to it.
-  const asking = vg.client(['ask', 'Which **glow** should the counter have?', '--choice', 'Pink', '--choice', 'Blue', '--title', 'Glow colour', '--timeout', '60'], { timeoutMs: 90_000 });
+  const asking = hlg.client(['ask', 'Which **glow** should the counter have?', '--choice', 'Pink', '--choice', 'Blue', '--title', 'Glow colour', '--timeout', '60'], { timeoutMs: 90_000 });
   const dialog = page.getByRole('dialog', { name: 'Glow colour' });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('Which glow should the counter have?');
@@ -267,7 +267,7 @@ test('the artist journey: patch → save → compile → preview → talk with t
 
   // An agent error on the label shows in Problems; clicking it reveals and selects the node.
   await canvas.click({ position: { x: 5, y: 5 } }); // clear the selection (click the empty pane corner)
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual([]);
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual([]);
   const inView = async (id: string) => {
     const n = await nodeEl(canvas, id).boundingBox();
     const c = (await canvas.boundingBox())!;
@@ -276,13 +276,13 @@ test('the artist journey: patch → save → compile → preview → talk with t
   const spot = await emptySpot(page, canvas, { fx: 0.05, fy: 0.1 }, 20, 20);
   await drag(page, spot, { x: spot.x + 800, y: spot.y + 600 }, 'right'); // pan the label out of view
   await expect.poll(() => inView(label)).toBe(false);
-  const err = await vg.client(['error', 'The counter never resets ✨', '--graph', 'main', '--node', label]);
+  const err = await hlg.client(['error', 'The counter never resets ✨', '--graph', 'main', '--node', label]);
   expect(err.code, err.stderr).toBe(0);
   await viewPanel(page, 'Problems');
   const problem = page.locator('[data-tour="problems"]').getByRole('treeitem').filter({ hasText: 'The counter never resets ✨' });
   await expect(problem).toBeVisible();
   await problem.click();
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection)).toMatchObject({ graph: 'main', nodes: [label] });
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection)).toMatchObject({ graph: 'main', nodes: [label] });
   await expect.poll(() => inView(label)).toBe(true);
   await expect(nodeEl(canvas, label)).toHaveClass(/selected/);
 
@@ -299,8 +299,8 @@ test('the artist journey: patch → save → compile → preview → talk with t
   await expect(typeEditor.getByText('Unsaved', { exact: true })).toBeVisible();
   await page.keyboard.press('Control+s');
   await expect(typeEditor.getByText('Unsaved', { exact: true })).toBeHidden();
-  await expect.poll(() => parseNodeTypeYaml(readFileSync(join(vg.root, 'nodes', 'ui', 'label.yaml'), 'utf8'), 'ui/label').value?.description).toBe('Shows text, a value or a click count ✨');
-  expect(git(vg, ['log', '-1', '--name-only', '--format=%s'])).toContain('nodes/ui/label.yaml');
+  await expect.poll(() => parseNodeTypeYaml(readFileSync(join(hlg.root, 'nodes', 'ui', 'label.yaml'), 'utf8'), 'ui/label').value?.description).toBe('Shows text, a value or a click count ✨');
+  expect(git(hlg, ['log', '-1', '--name-only', '--format=%s'])).toContain('nodes/ui/label.yaml');
 
   // History lists the commits: the node type save, the graph save and the initial commit.
   await viewPanel(page, 'History');
@@ -308,8 +308,8 @@ test('the artist journey: patch → save → compile → preview → talk with t
   await expect(rows.first()).toContainText('ui/label');
   await expect(rows.first()).toContainText('HEAD');
   await expect(rows.filter({ hasText: /graphs.*main/ })).toHaveCount(1);
-  await expect(rows.last()).toContainText('vibegraph: initialize project');
-  const total = Number(git(vg, ['rev-list', '--count', 'HEAD']));
+  await expect(rows.last()).toContainText('halugraph: initialize project');
+  const total = Number(git(hlg, ['rev-list', '--count', 'HEAD']));
   await expect(rows).toHaveCount(total);
 });
 
@@ -353,16 +353,16 @@ nodes:
         connection: ""
 `;
 
-test('a port under a raised wire can still be wired (press on the port, not the wire); Shift+drag there carries its wires', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=crossing', { text: CROSSING }); // setup: the graph under test
-  await page.goto(vg.url);
+test('a port under a raised wire can still be wired (press on the port, not the wire); Shift+drag there carries its wires', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=crossing', { text: CROSSING }); // setup: the graph under test
+  await page.goto(hlg.url);
   await viewPanel(page, 'Explorer');
   await explorer(page).getByRole('tree', { name: 'Graphs' }).locator('[data-path="crossing"][data-kind="leaf"]').dblclick();
   const canvas = canvasOf(page, 'crossing');
   await expect(canvas.locator('.react-flow__edge')).toHaveCount(1);
   // select `a`: its wire is raised above `b`
-  await nodeEl(canvas, 'a').locator('.vg-node__header').click();
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual(['a']);
+  await nodeEl(canvas, 'a').locator('.hlg-node__header').click();
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual(['a']);
   const port = await center(handle(canvas, 'b', 'in:0'));
   // precondition: the wire really is on top of b's port
   await expect
@@ -373,7 +373,7 @@ test('a port under a raised wire can still be wired (press on the port, not the 
   await expect.poll(() => links(page, 'crossing', 'a', 'outputs', 'pressed')).toEqual(['b.text']);
   expect(await links(page, 'crossing', 'a', 'outputs', 'element')).toEqual(['c.text']);
   // Shift+drag from that port (still under the raised wire) carries its wire to c.text
-  await nodeEl(canvas, 'a').locator('.vg-node__header').click();
+  await nodeEl(canvas, 'a').locator('.hlg-node__header').click();
   await page.keyboard.down('Shift');
   await drag(page, port, await center(handle(canvas, 'c', 'in:0')));
   await page.keyboard.up('Shift');
@@ -381,11 +381,11 @@ test('a port under a raised wire can still be wired (press on the port, not the 
   expect(await links(page, 'crossing', 'b', 'inputs', 'text')).toEqual([]);
 });
 
-test('a node added from the Library on a small canvas lands fully in view, clear of the minimap; so does Fit view', async ({ page, vg }) => {
+test('a node added from the Library on a small canvas lands fully in view, clear of the minimap; so does Fit view', async ({ page, hlg }) => {
   const corner = (id: string, x: number, y: number) => ({ id, type: 'ui/slider', position: { x, y }, inputs: [], outputs: [] });
-  await vg.api.put('/api/graph?name=corners', { graph: { description: 'four corners', nodes: [corner('nw', 0, 0), corner('ne', 1400, 0), corner('sw', 0, 900), corner('se', 1400, 900)] } }); // setup
+  await hlg.api.put('/api/graph?name=corners', { graph: { description: 'four corners', nodes: [corner('nw', 0, 0), corner('ne', 1400, 0), corner('sw', 0, 900), corner('se', 1400, 900)] } }); // setup
   await page.setViewportSize({ width: 1280, height: 760 });
-  await page.goto(vg.url);
+  await page.goto(hlg.url);
   await viewPanel(page, 'Explorer');
   await explorer(page).getByRole('tree', { name: 'Graphs' }).locator('[data-path="main"][data-kind="leaf"]').dblclick();
   const canvas = canvasOf(page, 'main');

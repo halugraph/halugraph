@@ -175,7 +175,7 @@ export function latestBuildStamp(list: CompileRecord[]): string {
 // Seeded compile folders + deleting compiles (spec §5.6)
 // ---------------------------------------------------------------------------
 
-/** Queued while vibegraph copies the previous compile's app into it (its agent event comes after). */
+/** Queued while halugraph copies the previous compile's app into it (its agent event comes after). */
 export function isPreparingCompile(c: CompileRecord): boolean {
   return c.state === 'queued' && typeof c.preparingFrom === 'string' && c.preparingFrom !== '';
 }

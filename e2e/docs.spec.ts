@@ -3,16 +3,16 @@
  * back / forward and search navigate inside the panel; the generated node reference opens node types.
  */
 import type { Page } from '@playwright/test';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
-interface VgWindow {
-  __vibegraph: { store: { getState(): { ready: boolean } } };
+interface HlgWindow {
+  __halugraph: { store: { getState(): { ready: boolean } } };
 }
 
-async function openApp(page: Page, vg: VgProject) {
-  await page.goto(vg.url);
+async function openApp(page: Page, hlg: HlgProject) {
+  await page.goto(hlg.url);
   await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
-  await page.waitForFunction(() => (window as unknown as Partial<VgWindow>).__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => (window as unknown as Partial<HlgWindow>).__halugraph?.store.getState().ready === true);
 }
 
 async function openDocsFromHelp(page: Page) {
@@ -23,12 +23,12 @@ async function openDocsFromHelp(page: Page) {
   return docs;
 }
 
-test('Help → Documentation opens the guide; links, anchors and back / forward stay in the panel', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('Help → Documentation opens the guide; links, anchors and back / forward stay in the panel', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   const docs = await openDocsFromHelp(page);
   const article = docs.getByRole('article');
   const title = article.getByRole('heading', { level: 1 });
-  await expect(title).toHaveText('Welcome to vibegraph');
+  await expect(title).toHaveText('Welcome to halugraph');
 
   // A plain page link.
   await article.getByRole('link', { name: 'Getting started' }).first().click();
@@ -43,7 +43,7 @@ test('Help → Documentation opens the guide; links, anchors and back / forward 
   await docs.getByRole('button', { name: 'Back' }).click();
   await expect(title).toHaveText('Getting started');
   await docs.getByRole('button', { name: 'Back' }).click();
-  await expect(title).toHaveText('Welcome to vibegraph');
+  await expect(title).toHaveText('Welcome to halugraph');
   await docs.getByRole('button', { name: 'Forward' }).click();
   await expect(title).toHaveText('Getting started');
 
@@ -54,12 +54,12 @@ test('Help → Documentation opens the guide; links, anchors and back / forward 
   await expect(title).toHaveText('Troubleshooting');
   await expect(article.locator('[id="a-compile-seems-stuck"]')).toBeInViewport();
 
-  // The editor tab's title follows the page (vg-tab-title is vibegraph's own tab markup).
-  await expect(page.locator('.vg-tab-title', { hasText: /^Troubleshooting$/ })).toBeVisible();
+  // The editor tab's title follows the page (hlg-tab-title is halugraph's own tab markup).
+  await expect(page.locator('.hlg-tab-title', { hasText: /^Troubleshooting$/ })).toBeVisible();
 });
 
-test('searching the docs jumps to the matching section', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('searching the docs jumps to the matching section', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   const docs = await openDocsFromHelp(page);
   const search = docs.getByLabel('Search documentation');
   await search.fill('bulk rewire');
@@ -74,8 +74,8 @@ test('searching the docs jumps to the matching section', async ({ page, vg }) =>
   await expect(docs.getByRole('list', { name: 'Pages' })).toBeVisible();
 });
 
-test('the node reference lists the project node types and opens the node type editor', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('the node reference lists the project node types and opens the node type editor', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   const docs = await openDocsFromHelp(page);
   await docs.getByRole('list', { name: 'Pages' }).getByRole('button', { name: 'Node reference' }).click();
   const article = docs.getByRole('article');
@@ -86,12 +86,12 @@ test('the node reference lists the project node types and opens the node type ed
   await expect(page.locator('[data-tour="node:audio/dac"]')).toBeVisible();
 });
 
-test('the docs work from the keyboard: Ctrl+F searches, Enter opens the best match, Alt+← goes back', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('the docs work from the keyboard: Ctrl+F searches, Enter opens the best match, Alt+← goes back', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   const docs = await openDocsFromHelp(page);
   const article = docs.getByRole('article');
   const title = article.getByRole('heading', { level: 1 });
-  await expect(title).toHaveText('Welcome to vibegraph');
+  await expect(title).toHaveText('Welcome to halugraph');
   // Click into the text (not a link): the page keeps the keyboard.
   await article.getByText(/Patch your app as a graph/).click();
   await page.keyboard.press('Control+f');
@@ -106,7 +106,7 @@ test('the docs work from the keyboard: Ctrl+F searches, Enter opens the best mat
 
   await article.getByText(/Everything you can do with the keyboard/).click();
   await page.keyboard.press('Alt+ArrowLeft');
-  await expect(title).toHaveText('Welcome to vibegraph');
+  await expect(title).toHaveText('Welcome to halugraph');
   await page.keyboard.press('Alt+ArrowRight');
   await expect(title).toHaveText('Keyboard and mouse');
   // "/" also opens the search.

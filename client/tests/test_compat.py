@@ -5,7 +5,7 @@ import re
 import sys
 import unittest
 
-from vgclient_support import SCRIPT, TOOLS_DIR
+from hlgclient_support import SCRIPT, TOOLS_DIR
 
 with open(SCRIPT, encoding='utf-8') as _f:
     SOURCE = _f.read()
@@ -88,7 +88,7 @@ class CompatTest(unittest.TestCase):
     def test_single_file_no_py_extension(self):
         # the client is one python file (its first lines are its own sh launcher) plus the cmd.exe launcher
         self.assertFalse(SCRIPT.endswith('.py'))
-        self.assertEqual(sorted(os.listdir(os.path.join(TOOLS_DIR, 'cmd'))), ['vibegraph-client', 'vibegraph-client.cmd'])
+        self.assertEqual(sorted(os.listdir(os.path.join(TOOLS_DIR, 'cmd'))), ['halugraph-client', 'halugraph-client.cmd'])
 
 
 if __name__ == '__main__':

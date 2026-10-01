@@ -56,7 +56,7 @@ function git(ctx: GitCtx, args: string[], input?: string): string {
 /** A git context for `root`: its own repository, or a throw-away one when `root` has no `.git`. */
 export function gitContext(root: string): GitCtx {
   if (fs.existsSync(path.join(root, '.git'))) return { args: [], root, cleanup: () => {} };
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-hygiene-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg-hygiene-'));
   execFileSync('git', ['init', '-q', tmp], { stdio: 'ignore' });
   return {
     args: ['--git-dir', path.join(tmp, '.git'), '--work-tree', root, '-c', 'core.quotepath=off'],
@@ -251,7 +251,7 @@ afterAll(() => {
 });
 
 function fixtureRepo(): GitCtx {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-hygiene-fx-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg-hygiene-fx-'));
   tmpDirs.push(root);
   execFileSync('git', ['init', '-q', root], { stdio: 'ignore' });
   // a clone with autocrlf must still see the repository's rules (they come from .gitattributes)
@@ -277,7 +277,7 @@ function writeFile(ctx: GitCtx, rel: string, content: string | Uint8Array): void
 // tests
 // ---------------------------------------------------------------------------------------------------
 
-describe('the vibegraph repository', () => {
+describe('the halugraph repository', () => {
   const ctx = gitContext(REPO);
   afterAll(() => ctx.cleanup());
   const files = listRepoFiles(ctx);
@@ -509,7 +509,7 @@ describe('mutation check: fixture repositories', () => {
   });
 
   it('works on a checkout without .git (the Windows-side copy of scripts/win-test.mjs)', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-hygiene-nogit-'));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg-hygiene-nogit-'));
     tmpDirs.push(root);
     const plain: GitCtx = { args: [], root, cleanup: () => {} };
     writeFile(plain, '.gitignore', 'node_modules/\n');

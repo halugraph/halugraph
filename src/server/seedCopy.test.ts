@@ -9,7 +9,7 @@ import { SEED_COPY_CONCURRENCY, copySeed, isSeedExcluded } from './seedCopy';
 import { rmrf } from './fsutil';
 
 const tmpDirs: string[] = [];
-async function tmp(prefix = 'vg-seed-'): Promise<string> {
+async function tmp(prefix = 'hlg-seed-'): Promise<string> {
   const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
   tmpDirs.push(dir);
   return dir;
@@ -23,7 +23,7 @@ const IS_ROOT = typeof process.getuid === 'function' && process.getuid() === 0;
 
 /** Whether this process may create symlinks: always on POSIX; on Windows only with Developer Mode / elevated. */
 function canSymlink(): boolean {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-symprobe-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg-symprobe-'));
   try {
     fs.writeFileSync(path.join(dir, 't'), '');
     fs.symlinkSync(path.join(dir, 't'), path.join(dir, 'l'), 'file');
@@ -70,7 +70,7 @@ async function listing(dir: string): Promise<string[]> {
 }
 
 async function seedTree(): Promise<{ src: string; dst: string; outside: string }> {
-  const base = await tmp('vg seed ✨ ');
+  const base = await tmp('hlg seed ✨ ');
   const src = path.join(base, 'prev app — 音');
   const dst = path.join(base, 'next', 'app');
   const outside = path.join(base, 'outside');
@@ -296,7 +296,7 @@ describe('copySeed', () => {
     const { src, dst } = await seedTree();
     const fifo = spawnSync('mkfifo', [path.join(src, 'src', 'pipe')]);
     const hasFifo = fifo.status === 0;
-    const sockDir = await tmp('vgs-');
+    const sockDir = await tmp('hlgs-');
     const sockPath = path.join(sockDir, 's.sock');
     const server = net.createServer();
     await new Promise<void>((resolve) => server.listen(sockPath, resolve));

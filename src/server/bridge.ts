@@ -67,7 +67,7 @@ export type NewAgentEvent = DistributiveOmit<AgentEvent, 'id' | 'createdAt'>;
 export type BridgeState = Pick<ServerState, 'agent' | 'statuses' | 'diagnostics' | 'dialogs' | 'notifications' | 'log' | 'pendingEvents'>;
 
 export interface BridgeOptions {
-  /** Project root, used in instruction texts (e.g. how to restart vibegraph). */
+  /** Project root, used in instruction texts (e.g. how to restart halugraph). */
   root?: string;
   /** An agent request within this many ms counts as connected (default 90 000). */
   presenceWindowMs?: number;

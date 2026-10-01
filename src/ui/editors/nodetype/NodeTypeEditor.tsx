@@ -86,13 +86,13 @@ import { YamlTab } from './YamlTab';
 
 const NAME_HELP = 'Letters, digits, `_`, `-` and `.`; use `/` for folders (e.g. `effects/wobble`).';
 
-/** What vibegraph does specially with the six built-in types (spec §3.4). */
+/** What halugraph does specially with the six built-in types (spec §3.4). */
 const SPECIAL_NOTES: Record<string, string> = {
-  output: 'This is the app itself: everything wired into its `content` becomes the page. vibegraph treats this type specially — keep its name `output`.',
+  output: 'This is the app itself: everything wired into its `content` becomes the page. halugraph treats this type specially — keep its name `output`.',
   freeform:
     'Freeform nodes carry their own function, approach, deliverables and preconditions on each instance (written in the Inspector). This file only describes the type in general.',
-  'graph-input': 'Each graph-input node becomes an input port of its graph when the graph is used as a subgraph. vibegraph handles its port specially.',
-  'graph-output': 'Each graph-output node becomes an output port of its graph when the graph is used as a subgraph. vibegraph handles its port specially.',
+  'graph-input': 'Each graph-input node becomes an input port of its graph when the graph is used as a subgraph. halugraph handles its port specially.',
+  'graph-output': 'Each graph-output node becomes an output port of its graph when the graph is used as a subgraph. halugraph handles its port specially.',
   subgraph: 'Subgraph nodes call another graph; their ports mirror that graph’s inputs and outputs, so default ports here are ignored.',
   comment: 'Comments are sticky notes on the canvas. The compiler reads them for intent but never builds them.',
 };
@@ -114,7 +114,7 @@ export function NodeTypeEditor({ name }: { name: string }) {
   return (
     <Box
       data-tour={`node:${name}`}
-      sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: 'vg.editor', color: 'text.primary', minHeight: 0 }}
+      sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: 'hlg.editor', color: 'text.primary', minHeight: 0 }}
     >
       {entry ? <Editor name={name} entry={entry} /> : <NotFound name={name} ready={ready} pendingDelete={pendingDelete} />}
     </Box>
@@ -439,7 +439,7 @@ function Header({ name, entry, color, category, usageCount, onShowUsages, tab, o
       component="header"
       sx={(t) => ({
         flexShrink: 0,
-        borderBottom: `1px solid ${t.palette.vg.border}`,
+        borderBottom: `1px solid ${t.palette.hlg.border}`,
         background: `linear-gradient(180deg, ${tint(color, t.palette.mode === 'dark' ? 0.16 : 0.1)} 0%, ${tint(color, 0)} 100%)`,
       })}
     >
@@ -549,7 +549,7 @@ function Header({ name, entry, color, category, usageCount, onShowUsages, tab, o
 /** "Add to graph" split button: the active graph (or the main graph), any graph from the menu. */
 function AddToGraphButton({ name }: { name: string }) {
   const activeGraph = useStore((s) => s.activeGraph);
-  const main = useStore((s) => s.vg?.main ?? null);
+  const main = useStore((s) => s.hlg?.main ?? null);
   const graphNames = useStore((s) => s.graphs);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const names = useMemo(() => Object.keys(graphNames).sort((a, b) => a.localeCompare(b)), [graphNames]);
@@ -740,7 +740,7 @@ function MoreMenu({ name, entry, usageCount }: { name: string; entry: DocState<N
 function Section({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   return (
     <Box component="section" aria-label={title} sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-      <Box sx={(t) => ({ borderBottom: `1px solid ${t.palette.vg.border}`, pb: 0.75 })}>
+      <Box sx={(t) => ({ borderBottom: `1px solid ${t.palette.hlg.border}`, pb: 0.75 })}>
         <Typography variant="overline" component="h2" sx={{ color: 'text.primary', fontSize: 11.5 }}>
           {title}
         </Typography>

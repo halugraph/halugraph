@@ -13,7 +13,7 @@ import { AssetIndex, DEFAULT_MAX_ATTACHMENT_BYTES, UPLOAD_TMP_DIR, clearFactsCac
 import { isStoreError } from './paths';
 
 const tmpDirs: string[] = [];
-async function tmp(prefix = 'vg assets ü-'): Promise<string> {
+async function tmp(prefix = 'hlg assets ü-'): Promise<string> {
   const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
   tmpDirs.push(dir);
   return dir;
@@ -202,7 +202,7 @@ describe('upload', () => {
       spy.mockRestore();
     }
     const tmpDir = path.join(root, UPLOAD_TMP_DIR);
-    expect(fs.existsSync(tmpDir) ? fs.readdirSync(tmpDir).filter((f) => f.startsWith('.vg-upload')) : []).toEqual([]);
+    expect(fs.existsSync(tmpDir) ? fs.readdirSync(tmpDir).filter((f) => f.startsWith('.hlg-upload')) : []).toEqual([]);
     expect(await index.list()).toEqual([]);
   });
 
@@ -303,9 +303,9 @@ describe('sweepStaleUploads', () => {
     const { root, index } = await project();
     const dir = path.join(root, UPLOAD_TMP_DIR);
     await fsp.mkdir(dir, { recursive: true });
-    const dead = '.vg-upload-2147483646-0a0b0c0d0e0f.tmp';
-    const mine = `.vg-upload-${process.pid}-0a0b0c0d0e0f.tmp`;
-    const parent = `.vg-upload-${process.ppid}-0a0b0c0d0e0f.tmp`;
+    const dead = '.hlg-upload-2147483646-0a0b0c0d0e0f.tmp';
+    const mine = `.hlg-upload-${process.pid}-0a0b0c0d0e0f.tmp`;
+    const parent = `.hlg-upload-${process.ppid}-0a0b0c0d0e0f.tmp`;
     for (const f of [dead, mine, parent, 'README.md', 'agent-notes.txt']) await fsp.writeFile(path.join(dir, f), 'x');
     expect(await index.sweepStaleUploads()).toEqual([dead]);
     expect(fs.readdirSync(dir).sort()).toEqual([mine, parent, 'README.md', 'agent-notes.txt'].sort());

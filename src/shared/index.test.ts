@@ -10,9 +10,9 @@ describe('public API (src/shared/index.ts)', () => {
       // links
       'parseLink', 'formatLink', 'resolvePortIndex',
       // coerce (JSON boundary)
-      'coerceGraphDoc', 'coerceGraphNode', 'coerceNodeTypeDef', 'coerceVgFile',
+      'coerceGraphDoc', 'coerceGraphNode', 'coerceNodeTypeDef', 'coerceHlgFile',
       // yaml
-      'parseGraphYaml', 'serializeGraphYaml', 'parseNodeTypeYaml', 'serializeNodeTypeYaml', 'parseVgYaml', 'serializeVgYaml', 'emptyGraph', 'emptyNodeType',
+      'parseGraphYaml', 'serializeGraphYaml', 'parseNodeTypeYaml', 'serializeNodeTypeYaml', 'parseHlgYaml', 'serializeHlgYaml', 'emptyGraph', 'emptyNodeType',
       // graph
       'createNode', 'findNode', 'addNode', 'removeNodes', 'updateNode', 'moveNodes', 'renameNode', 'getEdges', 'edgeId', 'canConnect', 'connect',
       'disconnect', 'removeEdges', 'disconnectPort', 'moveConnections', 'reconnectEdge', 'addPort', 'removePort', 'renamePort', 'movePort',
@@ -29,9 +29,9 @@ describe('public API (src/shared/index.ts)', () => {
     ];
     const api = shared as unknown as Record<string, unknown>;
     for (const name of expected) expect(typeof api[name], name).toBe('function');
-    expect(shared.VIBEGRAPH_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(shared.HALUGRAPH_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
     expect(shared.SPECIAL_TYPES).toContain('output');
-    expect(shared.AGENT_CLIENT_HEADER).toBe('x-vibegraph-client');
+    expect(shared.AGENT_CLIENT_HEADER).toBe('x-halugraph-client');
     expect(shared.MAX_EXTRA_DEPTH).toBeGreaterThan(0);
     expect(shared.ASSETS_DIR).toBe('assets');
   });

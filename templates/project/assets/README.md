@@ -1,6 +1,6 @@
 # assets/ — the files attached to your nodes
 
-Everything you attach to a node in vibegraph lives here: sketches, screenshots, photos, recorded sounds,
+Everything you attach to a node in halugraph lives here: sketches, screenshots, photos, recorded sounds,
 samples, videos, CSV or JSON data. You attach them in the **Inspector → Attachments** (browse, drag and
 drop, paste a screenshot with Ctrl+V, record audio, take a photo, or draw with **Sketch…**) or by
 dropping files on the canvas. The graph file only stores the path of the file; the bytes are here.
@@ -21,7 +21,7 @@ So:
   as a missing attachment; an edited one no longer matches its fingerprint. To change a sketch, use
   **Edit sketch** in the Inspector; to change any other file, attach the new version (or use
   **Replace file…**).
-* **never add files by hand** — they are not attached to anything. Attach them through vibegraph instead.
+* **never add files by hand** — they are not attached to anything. Attach them through halugraph instead.
 
 ## Cleaning up
 
@@ -38,4 +38,4 @@ videos short, and for many big files set up [Git LFS](https://git-lfs.com/) (`gi
 The compiler agent reads these files but never changes them. Files with a `reference` role only guide
 it; `embed` files are copied into the app it builds.
 
-This README is not an attachment: vibegraph ignores every file here whose name is not `<hash>-<name>`.
+This README is not an attachment: halugraph ignores every file here whose name is not `<hash>-<name>`.

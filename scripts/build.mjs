@@ -14,8 +14,8 @@
 // (src/server/paths.ts), so `<app>/bin`, `<app>/dist`, `<app>/templates` is a complete installation.
 //
 // PTY packages: the exact versions of package-lock.json. The ones installed in node_modules (this OS's) are
-// copied; the others are fetched with `npm pack` into a cache (node_modules/.cache/vibegraph-node-pty, or
-// $VIBEGRAPH_PTY_CACHE), checked against the lockfile's sha512 integrity, and extracted — so repeated builds
+// copied; the others are fetched with `npm pack` into a cache (node_modules/.cache/halugraph-node-pty, or
+// $HALUGRAPH_PTY_CACHE), checked against the lockfile's sha512 integrity, and extracted — so repeated builds
 // are offline and fast. Windows debug symbols (*.pdb, ~20 MB) are dropped; file modes are kept (macOS needs
 // its spawn-helper executable). A package that cannot be had (offline, empty cache) is reported and left
 // out: the build still succeeds and that OS falls back (spec §11); make-wip.mjs refuses such a build.
@@ -34,7 +34,7 @@ import { gunzipSync } from 'node:zlib';
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Defines `require` for bundled CommonJS dependencies (express & co.) inside the ESM bundle. */
-const REQUIRE_BANNER = "import { createRequire as __vgCreateRequire } from 'node:module';\nconst require = __vgCreateRequire(import.meta.url);";
+const REQUIRE_BANNER = "import { createRequire as __hlgCreateRequire } from 'node:module';\nconst require = __hlgCreateRequire(import.meta.url);";
 
 /** esbuild options for the server bundle (exported for tests). */
 export function serverBuildOptions(outdir) {
@@ -68,7 +68,7 @@ export const PTY_PACKAGES = [PTY_PACKAGE, ...PTY_PLATFORMS.map((p) => `${PTY_PAC
 
 /** Where fetched tarballs are kept between builds. */
 export function ptyCacheDir(env = process.env) {
-  return env.VIBEGRAPH_PTY_CACHE ? resolve(env.VIBEGRAPH_PTY_CACHE) : join(REPO, 'node_modules', '.cache', 'vibegraph-node-pty');
+  return env.HALUGRAPH_PTY_CACHE ? resolve(env.HALUGRAPH_PTY_CACHE) : join(REPO, 'node_modules', '.cache', 'halugraph-node-pty');
 }
 
 /** version / integrity of each PTY package from package-lock.json (`lock`: its parsed JSON). */

@@ -17,7 +17,7 @@ import type { Locator, Page } from '@playwright/test';
 import { makeRng } from '../src/shared/testHelpers';
 import { expect, test } from './fixtures';
 
-const SKETCH_KEYWORD = 'vibegraph-sketch';
+const SKETCH_KEYWORD = 'halugraph-sketch';
 
 const board = (attachments = '') => `description: Sketch board
 nodes:
@@ -32,11 +32,11 @@ ${attachments}`;
 
 async function openApp(page: Page, url: string) {
   await page.goto(url);
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
   await page.evaluate(() => {
-    const vg = window.__vibegraph!;
-    vg.workbench.openGraph('board');
-    vg.store.getState().setSelection({ graph: 'board', nodes: ['player'], edges: [] });
+    const hlg = window.__halugraph!;
+    hlg.workbench.openGraph('board');
+    hlg.store.getState().setSelection({ graph: 'board', nodes: ['player'], edges: [] });
   });
 }
 
@@ -177,7 +177,7 @@ function colourNear(d: Decoded, x: number, y: number, rgb: number[], r = 4): boo
 type SketchJson = { format: string; version: number; width: number; height: number; paper: string; strokes: { id: string; kind: string; color: string; text?: string; from?: number[]; to?: number[]; points?: number[][] }[] };
 
 async function attachmentsOf(page: Page) {
-  return page.evaluate(() => window.__vibegraph!.store.getState().graphs.board.doc.nodes.find((n) => n.id === 'player')?.attachments ?? []);
+  return page.evaluate(() => window.__halugraph!.store.getState().graphs.board.doc.nodes.find((n) => n.id === 'player')?.attachments ?? []);
 }
 
 async function fetchAsset(page: Page, url: string, file: string): Promise<Buffer> {
@@ -234,10 +234,10 @@ function iTxt(text: string, compressed: boolean): Buffer {
 
 // ------------------------------------------------------------------------------------------------
 
-test('every tool by its key, one undo step per gesture; the attached PNG decodes independently; reopening gives the same strokes', async ({ page, vg }) => {
+test('every tool by its key, one undo step per gesture; the attached PNG decodes independently; reopening gives the same strokes', async ({ page, hlg }) => {
   test.slow();
-  await vg.api.put('/api/graph?name=board', { text: board() });
-  await openApp(page, vg.url);
+  await hlg.api.put('/api/graph?name=board', { text: board() });
+  await openApp(page, hlg.url);
   const dialog = await openNewPad(page);
 
   // tool keys (and the key in the tooltip)
@@ -327,13 +327,13 @@ test('every tool by its key, one undo step per gesture; the attached PNG decodes
   await dialog.getByRole('button', { name: 'Attach sketch' }).click();
   await expect(dialog).toHaveCount(0);
   const [att] = await attachmentsOf(page);
-  const bytes = await fetchAsset(page, vg.url, att.file);
+  const bytes = await fetchAsset(page, hlg.url, att.file);
   const d = decodePng(bytes);
   expect(d.types.slice(-2)).toEqual(['iTXt', 'IEND']);
   expect(d.types[0]).toBe('IHDR');
   expect({ width: d.width, height: d.height }).toEqual(LANDSCAPE);
   const json = JSON.parse(d.text.get(SKETCH_KEYWORD)!) as SketchJson;
-  expect(json).toMatchObject({ format: 'vibegraph-sketch', version: 1, width: 1280, height: 800, paper: 'white' });
+  expect(json).toMatchObject({ format: 'halugraph-sketch', version: 1, width: 1280, height: 800, paper: 'white' });
   expect(json.strokes.map((s) => s.kind)).toEqual(['pen', 'marker', 'line', 'arrow', 'rect', 'ellipse', 'text']);
   const [pen, , line, , rect, ellipse, text] = json.strokes;
   expect(text.text).toBe('Play ▶ ünïcødé\nline two!');
@@ -361,14 +361,14 @@ test('every tool by its key, one undo step per gesture; the attached PNG decodes
   await edit.getByRole('button', { name: 'Save changes' }).click();
   await expect(edit).toHaveCount(0);
   const [edited] = await attachmentsOf(page);
-  const again = JSON.parse(decodePng(await fetchAsset(page, vg.url, edited.file)).text.get(SKETCH_KEYWORD)!) as SketchJson;
+  const again = JSON.parse(decodePng(await fetchAsset(page, hlg.url, edited.file)).text.get(SKETCH_KEYWORD)!) as SketchJson;
   expect(again.strokes.slice(0, 7)).toEqual(json.strokes);
   expect(again.strokes).toHaveLength(8);
 });
 
-test('a stroke can start beside the paper; dragging there never selects the pad\'s text', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: board() });
-  await openApp(page, vg.url);
+test('a stroke can start beside the paper; dragging there never selects the pad\'s text', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: board() });
+  await openApp(page, hlg.url);
   await openNewPad(page);
   const stage = (await page.getByTestId('sketch-stage').boundingBox())!;
   const b = (await paper(page).boundingBox())!;
@@ -384,9 +384,9 @@ test('a stroke can start beside the paper; dragging there never selects the pad\
   await expect(page.getByTestId('sketch-text')).toHaveCount(0);
 });
 
-test('a stylus draws with pressure; touch is ignored after the pen (palm rejection)', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: board() });
-  await openApp(page, vg.url);
+test('a stylus draws with pressure; touch is ignored after the pen (palm rejection)', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: board() });
+  await openApp(page, hlg.url);
   const dialog = await openNewPad(page);
   const at = await toScreen(page, LANDSCAPE);
   const cdp = await page.context().newCDPSession(page);
@@ -417,28 +417,28 @@ test('a stylus draws with pressure; touch is ignored after the pen (palm rejecti
   await dialog.getByRole('button', { name: 'Attach sketch' }).click();
   await expect(dialog).toHaveCount(0);
   const [att] = await attachmentsOf(page);
-  const json = JSON.parse(decodePng(await fetchAsset(page, vg.url, att.file)).text.get(SKETCH_KEYWORD)!) as SketchJson;
+  const json = JSON.parse(decodePng(await fetchAsset(page, hlg.url, att.file)).text.get(SKETCH_KEYWORD)!) as SketchJson;
   const pressures = json.strokes[1].points!.map((p) => p[2]);
   expect(Math.min(...pressures)).toBeLessThan(0.35);
   expect(Math.max(...pressures)).toBeGreaterThan(0.65);
   expect(new Set(json.strokes[0].points!.map((p) => p[2]))).toEqual(new Set([0.5])); // touch = constant
 });
 
-test('files from elsewhere open: a compressed chunk, unreadable sketch data, a sketch that lost its chunk', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: board() });
-  await openApp(page, vg.url);
+test('files from elsewhere open: a compressed chunk, unreadable sketch data, a sketch that lost its chunk', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: board() });
+  await openApp(page, hlg.url);
   const picture = await browserPng(page);
-  const sketch = { format: 'vibegraph-sketch', version: 1, width: 640, height: 400, paper: 'white', strokes: [{ id: 's1', kind: 'line', color: '#e5484d', width: 4, from: [10, 10], to: [300, 200] }] };
+  const sketch = { format: 'halugraph-sketch', version: 1, width: 640, height: 400, paper: 'white', strokes: [{ id: 's1', kind: 'line', color: '#e5484d', width: 4, from: [10, 10], to: [300, 200] }] };
   const files = {
     compressed: await uploadAsset(page, 'compressed.sketch.png', withChunkBeforeIend(picture, 'iTXt', iTxt(JSON.stringify(sketch), true))),
-    garbled: await uploadAsset(page, 'garbled.sketch.png', withChunkBeforeIend(picture, 'iTXt', iTxt('{"format":"vibegraph-sketch","width":"x"', false))),
+    garbled: await uploadAsset(page, 'garbled.sketch.png', withChunkBeforeIend(picture, 'iTXt', iTxt('{"format":"halugraph-sketch","width":"x"', false))),
     plain: await uploadAsset(page, 'plain.sketch.png', picture),
   };
   const yaml = `    attachments:\n${Object.entries(files)
     .map(([name, file]) => `      - { file: ${file}, name: ${name}, role: reference, mime: image/png }\n`)
     .join('')}`;
-  await vg.api.put('/api/graph?name=board', { text: board(yaml) });
-  await openApp(page, vg.url);
+  await hlg.api.put('/api/graph?name=board', { text: board(yaml) });
+  await openApp(page, hlg.url);
 
   let dialog = await openEditPad(page, 'compressed');
   await expect.poll(() => strokes(page)).toBe(1);
@@ -456,13 +456,13 @@ test('files from elsewhere open: a compressed chunk, unreadable sketch data, a s
   }
 });
 
-test('background to trace: choose a file, or one of the node\'s pictures; opacity drag = one undo step; fit the paper; remove', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: board() });
-  await openApp(page, vg.url);
+test('background to trace: choose a file, or one of the node\'s pictures; opacity drag = one undo step; fit the paper; remove', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: board() });
+  await openApp(page, hlg.url);
   const picture = await browserPng(page); // 64 × 40
   const shot = await uploadAsset(page, 'shot.png', picture);
-  await vg.api.put('/api/graph?name=board', { text: board(`    attachments:\n      - { file: ${shot}, name: shot, role: reference, mime: image/png }\n`) });
-  await openApp(page, vg.url);
+  await hlg.api.put('/api/graph?name=board', { text: board(`    attachments:\n      - { file: ${shot}, name: shot, role: reference, mime: image/png }\n`) });
+  await openApp(page, hlg.url);
   const dialog = await openNewPad(page);
 
   // a file from disk: a fresh sketch takes the picture's shape
@@ -507,10 +507,10 @@ test('background to trace: choose a file, or one of the node\'s pictures; opacit
   await expect(opacity).toHaveCount(0);
 });
 
-test('2000 strokes: drawing, undo and erasing stay responsive', async ({ page, vg }) => {
+test('2000 strokes: drawing, undo and erasing stay responsive', async ({ page, hlg }) => {
   test.slow();
-  await vg.api.put('/api/graph?name=board', { text: board() });
-  await openApp(page, vg.url);
+  await hlg.api.put('/api/graph?name=board', { text: board() });
+  await openApp(page, hlg.url);
   const { next: rng } = makeRng(20260930);
   const strokesJson = Array.from({ length: 2000 }, (_, i) => {
     let x = rng() * 1200 + 40;
@@ -522,10 +522,10 @@ test('2000 strokes: drawing, undo and erasing stay responsive', async ({ page, v
     });
     return { id: `s${i + 1}`, kind: 'pen', color: '#1d1d1f', width: 4, points };
   });
-  const json = JSON.stringify({ format: 'vibegraph-sketch', version: 1, width: 1280, height: 800, paper: 'white', strokes: strokesJson });
+  const json = JSON.stringify({ format: 'halugraph-sketch', version: 1, width: 1280, height: 800, paper: 'white', strokes: strokesJson });
   const file = await uploadAsset(page, 'busy.sketch.png', withChunkBeforeIend(await browserPng(page), 'iTXt', iTxt(json, false)));
-  await vg.api.put('/api/graph?name=board', { text: board(`    attachments:\n      - { file: ${file}, name: busy, role: reference, mime: image/png }\n`) });
-  await openApp(page, vg.url);
+  await hlg.api.put('/api/graph?name=board', { text: board(`    attachments:\n      - { file: ${file}, name: busy, role: reference, mime: image/png }\n`) });
+  await openApp(page, hlg.url);
   const dialog = await openEditPad(page, 'busy');
   await expect.poll(() => strokes(page)).toBe(2000);
   await page.waitForTimeout(300); // the first full paint is not what we measure
@@ -597,10 +597,10 @@ test('2000 strokes: drawing, undo and erasing stay responsive', async ({ page, v
 test.describe('a phone-sized window', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-  test('the pad fits: no sideways scrolling, Close and the tools reachable, a finger draws', async ({ page, vg }) => {
-    await vg.api.put('/api/graph?name=board', { text: board() });
-    await openApp(page, vg.url);
-    await page.evaluate(() => window.__vibegraph!.workbench.showPanel('inspector'));
+  test('the pad fits: no sideways scrolling, Close and the tools reachable, a finger draws', async ({ page, hlg }) => {
+    await hlg.api.put('/api/graph?name=board', { text: board() });
+    await openApp(page, hlg.url);
+    await page.evaluate(() => window.__halugraph!.workbench.showPanel('inspector'));
     const dialog = await openNewPad(page);
     const overflow = await dialog.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, title: el.querySelector('.MuiDialogTitle-root')!.scrollWidth - el.querySelector('.MuiDialogTitle-root')!.clientWidth }));
     expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);

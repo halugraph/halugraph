@@ -1,10 +1,10 @@
 # Concepts
 
-vibegraph has only a handful of ideas. Once they click, everything else is details.
+halugraph has only a handful of ideas. Once they click, everything else is details.
 
 ## The big picture
 
-In a classic patcher every node is a finished piece of code. In vibegraph a node is a **promise**:
+In a classic patcher every node is a finished piece of code. In halugraph a node is a **promise**:
 its type says what kind of thing it is (a slider, an oscillator, a shader), and its **action** says,
 in your words, what this one should do. The AI agent turns the whole graph into a working web app —
 it is the compiler, and your actions are the source code.
@@ -19,13 +19,13 @@ made, and asks when it cannot decide.
 
 ## Projects
 
-A **project** is a folder with a `.vg` file in it. It holds your graphs (`graphs/`), the node types
+A **project** is a folder with a `.hlg` file in it. It holds your graphs (`graphs/`), the node types
 (`nodes/`), the files attached to nodes (`assets/`), the agent's workspace (`agents/`) and its manual
 (`AGENTS.md`). The folder is a git
-repository: every save is a commit. One vibegraph server runs per project; open it in the browser at
+repository: every save is a commit. One halugraph server runs per project; open it in the browser at
 the address it prints.
 
-The `.vg` file names the project, describes it in one sentence and says which graph is the **main**
+The `.hlg` file names the project, describes it in one sentence and says which graph is the **main**
 graph — the one **Compile** builds by default. Set another one with **Set as main graph** (Explorer
 or Inspector); the Explorer marks the main graph with ★.
 
@@ -88,7 +88,7 @@ text:
 | **preconditions** | What must be true for it to work — and what to report otherwise? |
 
 Plus a one-line **description** (shown in the Library), a **category**, a **colour**, an **icon** and
-the **default ports** that new nodes of this type start with. vibegraph ships 75 types (the
+the **default ports** that new nodes of this type start with. halugraph ships 75 types (the
 [node library](node-library.md)); you can edit them and make your own in the node type editor.
 
 The type says what *kind* of node it is; the action says what *this* node does. A `ui/slider` type
@@ -140,7 +140,7 @@ Many outputs have an `element` port: the thing you see (a button, a canvas). Wir
 For fan-in **the order of the wires matters** where it can: elements appear on the page in the order
 they were wired. The Inspector lists the wires of each port, in order.
 
-Wires are stored on **both** ends in the files; vibegraph keeps them in sync. Feedback loops (an
+Wires are stored on **both** ends in the files; halugraph keeps them in sync. Feedback loops (an
 output wired back into its own node) are allowed — the agent decides how to make them work (e.g.
 a delay line).
 
@@ -171,7 +171,7 @@ Details: [Compiling and preview](compiling-and-preview.md).
 
 ## Problems
 
-vibegraph checks your graphs while you patch: unknown node types, wires to ports that do not exist,
+halugraph checks your graphs while you patch: unknown node types, wires to ports that do not exist,
 duplicate ids, an App with nothing wired into it, a subgraph that calls itself… These show up in the
 **Problems** panel, as badges on the nodes and in the status bar (⛔ errors, ⚠ warnings). The agent
 adds its own findings when it compiles — contradictions ("the slider goes 0–1 but the action says

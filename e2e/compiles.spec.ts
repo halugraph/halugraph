@@ -6,42 +6,42 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
 async function showPanel(page: Page, id: string) {
-  await page.evaluate((panel) => (window as unknown as { __vibegraph: { workbench: { showPanel(id: string): void } } }).__vibegraph.workbench.showPanel(panel), id);
+  await page.evaluate((panel) => (window as unknown as { __halugraph: { workbench: { showPanel(id: string): void } } }).__halugraph.workbench.showPanel(panel), id);
 }
 
 /** Queue a compile from the API side and let the fake agent pick it up; returns the compile event. */
-async function requestAndPickUp(vg: VgProject) {
-  const { compile } = await vg.api.post('/api/compile', {});
-  const got = await vg.client(['wait', '--timeout', '10']);
+async function requestAndPickUp(hlg: HlgProject) {
+  const { compile } = await hlg.api.post('/api/compile', {});
+  const got = await hlg.client(['wait', '--timeout', '10']);
   expect(got.code, got.stderr).toBe(0);
   expect(got.json).toMatchObject({ type: 'compile', compileId: compile.id });
   return got.json as { compileId: string; paths: { build: string } };
 }
 
-test('a compile the agent finishes shows as succeeded and previews from the panel', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('a compile the agent finishes shows as succeeded and previews from the panel', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await showPanel(page, 'compiles');
   const panel = page.locator('[data-tour="compiles"]');
   await expect(panel.getByTestId('compiles-empty')).toBeVisible();
 
-  const ev = await requestAndPickUp(vg);
+  const ev = await requestAndPickUp(hlg);
   const id = ev.compileId;
   const row = panel.getByTestId(`compile-row-${id}`);
   await expect(row).toContainText('Queued');
 
-  expect((await vg.client(['compile', 'start', id])).code).toBe(0);
-  expect((await vg.client(['compile', 'progress', id, 'Writing node modules ✨', '--progress', '0.4'])).code).toBe(0);
+  expect((await hlg.client(['compile', 'start', id])).code).toBe(0);
+  expect((await hlg.client(['compile', 'progress', id, 'Writing node modules ✨', '--progress', '0.4'])).code).toBe(0);
   await expect(row).toContainText('Running');
   await expect(row).toContainText('Writing node modules ✨');
   await expect(row).toContainText('40%');
 
-  const build = join(vg.root, ev.paths.build);
+  const build = join(hlg.root, ev.paths.build);
   mkdirSync(build, { recursive: true });
   writeFileSync(join(build, 'index.html'), '<!doctype html><title>built</title><h1>Hello from compiles ✨</h1>');
-  const done = await vg.client(['compile', 'done', id, '--summary', 'the compiles test app']);
+  const done = await hlg.client(['compile', 'done', id, '--summary', 'the compiles test app']);
   expect(done.code, done.stderr).toBe(0);
 
   await expect(row).toContainText('Succeeded');
@@ -51,7 +51,7 @@ test('a compile the agent finishes shows as succeeded and previews from the pane
   const preview = page.locator('[data-tour="preview"]');
   await expect(preview).toBeVisible();
   await expect(preview.getByRole('combobox', { name: 'Build' })).toContainText(id);
-  const project = await vg.api.get('/api/project');
+  const project = await hlg.api.get('/api/project');
   const expected = new URL(`/preview/${id}/`, project.previewBaseUrl).href;
   await expect(preview.getByRole('textbox', { name: 'Preview URL' })).toHaveValue(expected);
   await expect(page.frameLocator('[data-tour="preview"] iframe[title="App preview"]').locator('h1')).toHaveText('Hello from compiles ✨');
@@ -66,29 +66,29 @@ test('a compile the agent finishes shows as succeeded and previews from the pane
   expect(tab.url()).toBe(expected);
 });
 
-test('the newest build is marked as the one the Preview shows while it follows "latest"', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('the newest build is marked as the one the Preview shows while it follows "latest"', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await showPanel(page, 'compiles');
   const panel = page.locator('[data-tour="compiles"]');
   const ids: string[] = [];
   for (const title of ['one', 'two']) {
-    const ev = await requestAndPickUp(vg);
-    const build = join(vg.root, ev.paths.build);
+    const ev = await requestAndPickUp(hlg);
+    const build = join(hlg.root, ev.paths.build);
     mkdirSync(build, { recursive: true });
     writeFileSync(join(build, 'index.html'), `<!doctype html><h1>${title}</h1>`);
-    expect((await vg.client(['compile', 'done', ev.compileId])).code).toBe(0);
+    expect((await hlg.client(['compile', 'done', ev.compileId])).code).toBe(0);
     ids.push(ev.compileId);
   }
   await expect(panel.getByTestId(`compile-row-${ids[1]}`)).toHaveAttribute('data-previewing', 'true');
   await expect(panel.getByTestId(`compile-row-${ids[0]}`)).toHaveAttribute('data-previewing', 'false');
 });
 
-test('Cancel in the Compiles panel asks first and reaches the agent as a cancel event', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('Cancel in the Compiles panel asks first and reaches the agent as a cancel event', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await showPanel(page, 'compiles');
   const panel = page.locator('[data-tour="compiles"]');
-  const ev = await requestAndPickUp(vg);
-  expect((await vg.client(['compile', 'start', ev.compileId])).code).toBe(0);
+  const ev = await requestAndPickUp(hlg);
+  expect((await hlg.client(['compile', 'start', ev.compileId])).code).toBe(0);
   const row = panel.getByTestId(`compile-row-${ev.compileId}`);
   await expect(row).toContainText('Running');
 
@@ -97,19 +97,19 @@ test('Cancel in the Compiles panel asks first and reaches the agent as a cancel 
   await expect(confirm).toContainText(`Cancel compile ${ev.compileId}?`);
   await confirm.getByRole('button', { name: 'Cancel compile' }).click();
 
-  const cancel = await vg.client(['wait', '--timeout', '10']);
+  const cancel = await hlg.client(['wait', '--timeout', '10']);
   expect(cancel.json).toMatchObject({ type: 'cancel', compileId: ev.compileId });
   await expect(row).toContainText('Cancelled');
   await expect(row.getByRole('button', { name: `Cancel compile ${ev.compileId}` })).toHaveCount(0);
 });
 
-test('a problem\'s compile chip opens Compiles at that compile, even when a filter hid it', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('a problem\'s compile chip opens Compiles at that compile, even when a filter hid it', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await showPanel(page, 'compiles');
   const panel = page.locator('[data-tour="compiles"]');
-  const ev = await requestAndPickUp(vg);
-  expect((await vg.client(['error', 'The oscillator module did not typecheck', '--graph', 'main', '--compile', ev.compileId])).code).toBe(0);
-  expect((await vg.client(['compile', 'done', ev.compileId, '--failed', '--summary', 'type errors'])).code).toBe(0);
+  const ev = await requestAndPickUp(hlg);
+  expect((await hlg.client(['error', 'The oscillator module did not typecheck', '--graph', 'main', '--compile', ev.compileId])).code).toBe(0);
+  expect((await hlg.client(['compile', 'done', ev.compileId, '--failed', '--summary', 'type errors'])).code).toBe(0);
   const row = panel.getByTestId(`compile-row-${ev.compileId}`);
   await expect(row).toContainText('Failed');
   await panel.getByRole('group', { name: 'Filter compiles by state' }).getByRole('button', { name: /Succeeded/ }).click();
@@ -123,13 +123,13 @@ test('a problem\'s compile chip opens Compiles at that compile, even when a filt
   await expect(row).toHaveAttribute('data-focused', 'false'); // the highlight fades after a moment
 });
 
-test('filters and the folder path', async ({ page, vg, context }) => {
+test('filters and the folder path', async ({ page, hlg, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.goto(vg.url);
+  await page.goto(hlg.url);
   await showPanel(page, 'compiles');
   const panel = page.locator('[data-tour="compiles"]');
-  const ev = await requestAndPickUp(vg);
-  expect((await vg.client(['compile', 'done', ev.compileId, '--failed', '--summary', 'tsc exploded'])).code).toBe(0);
+  const ev = await requestAndPickUp(hlg);
+  expect((await hlg.client(['compile', 'done', ev.compileId, '--failed', '--summary', 'tsc exploded'])).code).toBe(0);
   const row = panel.getByTestId(`compile-row-${ev.compileId}`);
   await expect(row).toContainText('Failed');
   await expect(row).toContainText('tsc exploded');
@@ -143,7 +143,7 @@ test('filters and the folder path', async ({ page, vg, context }) => {
   await row.getByRole('button', { name: `Copy folder path of ${ev.compileId}` }).click();
   const copied = await page.evaluate(() => navigator.clipboard.readText());
   // the server's own separator (the server runs on this machine): backslashes on Windows, / elsewhere
-  expect(copied).toBe(join(vg.root, 'agents', 'compiles', ev.compileId));
+  expect(copied).toBe(join(hlg.root, 'agents', 'compiles', ev.compileId));
 });
 
 /** True when a click at the centre of `button` would really land on it (nothing floats over it). */
@@ -159,18 +159,18 @@ for (const viewport of [
   { width: 1600, height: 1000 },
   { width: 1280, height: 760 },
 ]) {
-  test(`success toasts never cover the row actions (${viewport.width}×${viewport.height})`, async ({ page, vg }) => {
+  test(`success toasts never cover the row actions (${viewport.width}×${viewport.height})`, async ({ page, hlg }) => {
     await page.setViewportSize(viewport);
-    await page.goto(vg.url);
+    await page.goto(hlg.url);
     await showPanel(page, 'compiles');
     const panel = page.locator('[data-tour="compiles"]');
     const ids: string[] = [];
     for (let i = 0; i < 4; i++) {
-      const ev = await requestAndPickUp(vg);
-      const build = join(vg.root, ev.paths.build);
+      const ev = await requestAndPickUp(hlg);
+      const build = join(hlg.root, ev.paths.build);
       mkdirSync(build, { recursive: true });
       writeFileSync(join(build, 'index.html'), `<!doctype html><h1>build ${i}</h1>`);
-      expect((await vg.client(['compile', 'done', ev.compileId, '--summary', `build ${i}`])).code).toBe(0);
+      expect((await hlg.client(['compile', 'done', ev.compileId, '--summary', `build ${i}`])).code).toBe(0);
       ids.push(ev.compileId);
       await expect(panel.getByTestId(`compile-row-${ev.compileId}`)).toContainText('Succeeded');
     }
@@ -186,16 +186,16 @@ for (const viewport of [
   });
 }
 
-test('Delete compile removes an old compile (its row and folders); the latest build cannot be deleted', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('Delete compile removes an old compile (its row and folders); the latest build cannot be deleted', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await showPanel(page, 'compiles');
   const panel = page.locator('[data-tour="compiles"]');
   const ids: string[] = [];
   for (const title of ['old', 'new']) {
-    const ev = await requestAndPickUp(vg);
-    mkdirSync(join(vg.root, ev.paths.build), { recursive: true });
-    writeFileSync(join(vg.root, ev.paths.build, 'index.html'), `<!doctype html><h1>${title}</h1>`);
-    expect((await vg.client(['compile', 'done', ev.compileId])).code).toBe(0);
+    const ev = await requestAndPickUp(hlg);
+    mkdirSync(join(hlg.root, ev.paths.build), { recursive: true });
+    writeFileSync(join(hlg.root, ev.paths.build, 'index.html'), `<!doctype html><h1>${title}</h1>`);
+    expect((await hlg.client(['compile', 'done', ev.compileId])).code).toBe(0);
     ids.push(ev.compileId);
   }
   const [oldId, newId] = ids;
@@ -210,9 +210,9 @@ test('Delete compile removes an old compile (its row and folders); the latest bu
   await confirm.getByRole('button', { name: 'Delete compile' }).click();
   await expect(oldRow).toHaveCount(0);
   await expect(newRow).toBeVisible();
-  expect(existsSync(join(vg.root, 'agents/compiles', oldId))).toBe(false);
-  expect(existsSync(join(vg.root, 'agents/compiles/build', oldId))).toBe(false);
-  expect((await vg.api.get('/api/compiles')).compiles.map((c: { id: string }) => c.id)).toEqual([newId]);
+  expect(existsSync(join(hlg.root, 'agents/compiles', oldId))).toBe(false);
+  expect(existsSync(join(hlg.root, 'agents/compiles/build', oldId))).toBe(false);
+  expect((await hlg.api.get('/api/compiles')).compiles.map((c: { id: string }) => c.id)).toEqual([newId]);
   // a reload shows the same (the server forgot it, not just the page)
   await page.reload();
   await showPanel(page, 'compiles');
@@ -220,16 +220,16 @@ test('Delete compile removes an old compile (its row and folders); the latest bu
   await expect(panel.getByTestId(`compile-row-${oldId}`)).toHaveCount(0);
 });
 
-test('Delete old compiles… lists what goes and deletes exactly that', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('Delete old compiles… lists what goes and deletes exactly that', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await showPanel(page, 'compiles');
   const panel = page.locator('[data-tour="compiles"]');
-  const failed = await requestAndPickUp(vg);
-  expect((await vg.client(['compile', 'done', failed.compileId, '--failed', '--summary', 'broke'])).code).toBe(0);
-  const ok = await requestAndPickUp(vg);
-  mkdirSync(join(vg.root, ok.paths.build), { recursive: true });
-  writeFileSync(join(vg.root, ok.paths.build, 'index.html'), '<!doctype html><h1>ok</h1>');
-  expect((await vg.client(['compile', 'done', ok.compileId])).code).toBe(0);
+  const failed = await requestAndPickUp(hlg);
+  expect((await hlg.client(['compile', 'done', failed.compileId, '--failed', '--summary', 'broke'])).code).toBe(0);
+  const ok = await requestAndPickUp(hlg);
+  mkdirSync(join(hlg.root, ok.paths.build), { recursive: true });
+  writeFileSync(join(hlg.root, ok.paths.build, 'index.html'), '<!doctype html><h1>ok</h1>');
+  expect((await hlg.client(['compile', 'done', ok.compileId])).code).toBe(0);
   await expect(panel.getByTestId(`compile-row-${ok.compileId}`)).toContainText('Succeeded');
 
   // the rendered label reads as words (a flex item used to swallow the space: "Delete oldcompiles…")
@@ -242,6 +242,6 @@ test('Delete old compiles… lists what goes and deletes exactly that', async ({
   await confirm.getByRole('button', { name: 'Delete 1 compile' }).click();
   await expect(panel.getByTestId(`compile-row-${failed.compileId}`)).toHaveCount(0);
   await expect(panel.getByTestId(`compile-row-${ok.compileId}`)).toBeVisible();
-  expect(existsSync(join(vg.root, 'agents/compiles', failed.compileId))).toBe(false);
+  expect(existsSync(join(hlg.root, 'agents/compiles', failed.compileId))).toBe(false);
   await expect(panel.getByRole('button', { name: 'Delete old compiles…' })).toBeDisabled();
 });

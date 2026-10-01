@@ -41,7 +41,7 @@ export const PANEL_COMPONENTS: Record<PanelId, ComponentType> = {
 function PanelFrame({ id, surface, label, children }: { id: string; surface: 'editor' | 'sidebar'; label: string; children: ReactNode }) {
   return (
     <Box
-      className="vg-panel"
+      className="hlg-panel"
       data-panel={id}
       sx={{
         height: '100%',
@@ -49,7 +49,7 @@ function PanelFrame({ id, surface, label, children }: { id: string; surface: 'ed
         overflow: 'hidden',
         display: 'flex',
         flexDirection: 'column',
-        bgcolor: surface === 'editor' ? 'vg.editor' : 'vg.sidebar',
+        bgcolor: surface === 'editor' ? 'hlg.editor' : 'hlg.sidebar',
         color: 'text.primary',
         '& > *': { flex: 1, minHeight: 0 },
       }}
@@ -123,7 +123,7 @@ export function Watermark(_props: IWatermarkPanelProps) {
         height: '100%',
         display: 'grid',
         placeItems: 'center',
-        bgcolor: 'vg.editor',
+        bgcolor: 'hlg.editor',
         color: 'text.secondary',
         userSelect: 'none',
       }}

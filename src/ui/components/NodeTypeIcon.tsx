@@ -503,7 +503,7 @@ export function NodeTypeIcon({ type, def, size = 16, color, title, sx }: NodeTyp
   const tint = color ?? readableTint(nodeTypeColor(type, def), theme.palette.mode);
   return (
     <Icon
-      className="vg-node-type-icon"
+      className="hlg-node-type-icon"
       {...(title ? { titleAccess: title } : { 'aria-hidden': true })}
       sx={[{ fontSize: size, color: tint, flexShrink: 0 }, ...(Array.isArray(sx) ? sx : [sx])]}
     />

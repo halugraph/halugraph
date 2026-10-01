@@ -1,6 +1,6 @@
 import { useId } from 'react';
 
-/** vibegraph mark: three patched nodes with a wire (inline SVG, scales with `size`). */
+/** halugraph mark: three patched nodes with a wire (inline SVG, scales with `size`). */
 export function Logo({ size = 18 }: { size?: number }) {
   const gid = useId();
   return (

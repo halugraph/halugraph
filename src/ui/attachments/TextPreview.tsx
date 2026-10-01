@@ -78,16 +78,16 @@ export function TextPreview({ url, mime, name }: TextPreviewProps) {
               fontSize: 12.5,
               fontFamily: monoFont,
               minWidth: '100%',
-              '& th, & td': { border: `1px solid ${t.palette.vg.border}`, px: 1, py: 0.375, textAlign: 'left', whiteSpace: 'nowrap', maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis' },
-              '& th': { position: 'sticky', top: 0, bgcolor: t.palette.vg.sidebar, fontWeight: 600, zIndex: 1 },
+              '& th, & td': { border: `1px solid ${t.palette.hlg.border}`, px: 1, py: 0.375, textAlign: 'left', whiteSpace: 'nowrap', maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis' },
+              '& th': { position: 'sticky', top: 0, bgcolor: t.palette.hlg.sidebar, fontWeight: 600, zIndex: 1 },
               '& tbody tr:nth-of-type(even)': { bgcolor: t.palette.action.hover },
               // as narrow as its numbers (the table is at least 100% wide: without this the row numbers got a data column's width)
-              '& td.vg-rownum, & th.vg-rownum': { color: 'text.secondary', textAlign: 'right', userSelect: 'none', width: '1%' },
+              '& td.hlg-rownum, & th.hlg-rownum': { color: 'text.secondary', textAlign: 'right', userSelect: 'none', width: '1%' },
             })}
           >
             <thead>
               <tr>
-                <th className="vg-rownum" scope="col" aria-label="Row" />
+                <th className="hlg-rownum" scope="col" aria-label="Row" />
                 {Array.from({ length: cols }, (_, i) => (
                   <th key={i} scope="col">
                     {head[i] ?? ''}
@@ -98,7 +98,7 @@ export function TextPreview({ url, mime, name }: TextPreviewProps) {
             <tbody>
               {body.map((r, ri) => (
                 <tr key={ri}>
-                  <td className="vg-rownum">{ri + 1}</td>
+                  <td className="hlg-rownum">{ri + 1}</td>
                   {Array.from({ length: cols }, (_, i) => (
                     <td key={i} title={r[i] ?? ''}>
                       {r[i] ?? ''}

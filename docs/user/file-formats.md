@@ -1,14 +1,14 @@
 # File formats
 
-Everything in a vibegraph project is a plain text file — YAML for graphs and node types, markdown
+Everything in a halugraph project is a plain text file — YAML for graphs and node types, markdown
 for the agent's manual and plans. You never *have* to edit them by hand, but you can: with any text
-editor, with scripts, through git. vibegraph notices changes and reloads them.
+editor, with scripts, through git. halugraph notices changes and reloads them.
 
 ## The project folder
 
 ```
 my-project/
-  .vg                    project marker: name, description, main graph
+  .hlg                   project marker: name, description, main graph
   AGENTS.md              the agent's operating manual        CLAUDE.md   makes Claude Code read it
   README.md              what this folder is
   graphs/                your graphs (*.yml), folders allowed
@@ -20,7 +20,7 @@ my-project/
   assets/                files attached to nodes: <fingerprint>-<name> (sketches, screenshots, sounds …)
   agents/                the agent's workspace: memory.md, notes/, tmp/, compiles/
   process/               how the agent works: compile.md, review.md, node-authoring.md, templates/
-  tools/                 the agent's command-line client (cmd/; vibegraph-client.cmd for Windows) and its documentation (doc/)
+  tools/                 the agent's command-line client (cmd/; halugraph-client.cmd for Windows) and its documentation (doc/)
   util/                  files of the running server (socket, instance.json) — not in git
   .gitignore  .gitattributes  .claude/settings.json
 ```
@@ -32,7 +32,7 @@ my-project/
 * Each part of a name uses letters, digits, `_`, `-` and `.` (not starting with `.` or `-`); `/`
   separates folders. No spaces — a file like `My Synth.yml` is ignored and reported in the Problems
   panel.
-* vibegraph refuses to create or save a name that differs from an existing one **only in letter
+* halugraph refuses to create or save a name that differs from an existing one **only in letter
   case** — `Main` next to `main`, or `Synth/pad` next to `synth/voice` — because on macOS and Windows
   they would be the same file or folder.
 * It also refuses a **new** name Windows cannot store: a part that is a reserved device name — `con`,
@@ -44,11 +44,11 @@ my-project/
   (dots separate node and port in links).
 * Graphs are written as `.yml`, node types as `.yaml`; both extensions are read.
 
-## `.vg`
+## `.hlg`
 
 ```yaml
-# vibegraph project marker
-vibegraph: 0.1.0
+# halugraph project marker
+halugraph: 0.1.0
 name: my-project
 description: A reactive synth with a psychedelic visualizer
 main: main
@@ -133,7 +133,7 @@ A node's files ([Attachments](attachments.md)) are listed under `attachments`, a
     action: A calm, dark one-screen toy laid out like the attached sketch
     outputs: []
     attachments:
-      - file: assets/73e5787d6f709f9a-tap-the-bell.sketch.png
+      - file: assets/3cc0cd5b86f24ceb-tap-the-bell.sketch.png
         name: layout sketch            # unique on the node (letter case does not count)
         role: reference                # reference (guides the agent) | embed (shipped in the app)
         mime: image/png
@@ -145,7 +145,7 @@ A node's files ([Attachments](attachments.md)) are listed under `attachments`, a
 | `file` | the file, always `assets/<fingerprint>-<name>` |
 | `name` | how the node, the agent and the app's code (`ctx.attachment("chime")`) call it; when missing, the file's name without the fingerprint |
 | `role` | `reference` (the default) or `embed` |
-| `mime` | the file type, as vibegraph detected it when you attached it |
+| `mime` | the file type, as halugraph detected it when you attached it |
 | `description` | optional: what it shows or how it sounds — the agent reads it |
 
 An item may also be just a path (`- assets/3f9a2c1be07d44aa-mood.png`): a reference named after the
@@ -233,19 +233,19 @@ outputs:
 
 * Text with several lines uses a block: `action: |` followed by indented lines.
 * Quote values YAML could misread: `"yes"`, `"no"`, `"on"`, `"1.0"`, `"#7e57c2"` (a `#` starts a
-  comment otherwise). vibegraph quotes them when it writes.
+  comment otherwise). halugraph quotes them when it writes.
 * Indent with spaces, never tabs.
-* vibegraph writes files in a fixed, tidy form (fixed key order, positions rounded). Editing a file
-  by hand and saving it from vibegraph may reformat it — the content stays the same.
+* halugraph writes files in a fixed, tidy form (fixed key order, positions rounded). Editing a file
+  by hand and saving it from halugraph may reformat it — the content stays the same.
 
 ## Editing files by hand
 
 * Clean documents reload silently when the file changes on disk.
-* If you have **unsaved** changes in the same document, vibegraph asks: **Reload** (take the file's
+* If you have **unsaved** changes in the same document, halugraph asks: **Reload** (take the file's
   version) or **Keep mine** (your version is written on the next save — Save then asks once more
   before overwriting).
 * A file that is not valid YAML is shown with its errors (line and column) in the Problems panel; the
   rest of the project keeps working. In the graph editor's **Source** view and the node type editor's
   **YAML** tab you get the same checks while you type.
-* Nothing is committed until you save in vibegraph — or commit with git yourself (see
+* Nothing is committed until you save in halugraph — or commit with git yourself (see
   [Git and history](git-and-history.md)).

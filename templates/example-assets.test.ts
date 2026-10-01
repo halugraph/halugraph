@@ -1,7 +1,7 @@
 /**
  * The attachment files of the seeded example graph `graphs/examples/sketch-to-app.yml` (spec §4.3, §12):
  * they are exactly what `example-assets.ts` generates, content-addressed like uploads, a PNG any decoder
- * reads (checked with zlib, independent of the encoder) whose `vibegraph-sketch` iTXt chunk the sketch pad
+ * reads (checked with zlib, independent of the encoder) whose `halugraph-sketch` iTXt chunk the sketch pad
  * reopens without a warning, and a small, click-free WAV.
  */
 import { createHash } from 'node:crypto';
@@ -117,12 +117,12 @@ describe('committed files = generator output (npx tsx templates/example-assets.t
     expect(refs).toEqual(ASSETS.map((a) => a.file).sort());
   });
 
-  it('vibegraph init copies them verbatim (binary files get no placeholder substitution)', () => {
+  it('halugraph init copies them verbatim (binary files get no placeholder substitution)', () => {
     for (const a of ASSETS) expect(isTextTemplate(a.file), a.file).toBe(false);
   });
 });
 
-describe('the layout sketch (PNG + vibegraph-sketch iTXt)', () => {
+describe('the layout sketch (PNG + halugraph-sketch iTXt)', () => {
   const png = generated.sketch.bytes;
 
   it('is a valid RGB PNG with correct CRCs: IHDR, iTXt, IDAT, IEND', () => {
@@ -172,7 +172,7 @@ describe('the layout sketch (PNG + vibegraph-sketch iTXt)', () => {
   });
 
   it('the sketch pad reopens it: readITxt + parseSketch without a single warning, and re-serializes it byte for byte', () => {
-    const json = readITxt(png, 'vibegraph-sketch');
+    const json = readITxt(png, 'halugraph-sketch');
     expect(json).toBe(sketchJson(buildSketch()));
     const parsed = parseSketch(json);
     expect(parsed.warnings).toEqual([]);
@@ -248,7 +248,7 @@ describe('the chime (WAV)', () => {
 describe('writeExampleAssets (the regeneration command)', () => {
   let tmp: string;
   beforeEach(() => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vg assets ✨ '));
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg assets ✨ '));
   });
   afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
 

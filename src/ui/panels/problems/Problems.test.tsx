@@ -58,7 +58,7 @@ function seedDocsNow() {
   const nodeTypes = Object.fromEntries(
     Object.entries(all.nodes).map(([name, n]) => [name, { name, doc: n.nodeType, base: n.nodeType, dirty: false, diagnostics: [], conflict: false, onDisk: true, file: n.file }]),
   );
-  useStore.setState({ graphs, nodeTypes, vg: all.vg });
+  useStore.setState({ graphs, nodeTypes, hlg: all.hlg });
 }
 
 function setProblems(validation: Diagnostic[], server: Diagnostic[] = [], connected = false) {
@@ -150,7 +150,7 @@ describe('Problems — navigation', () => {
     expect(reveal).toHaveBeenCalledWith('main', 'osc1');
   });
 
-  it('graph-level problems open the graph; node types open their editor; .vg shows the welcome page', async () => {
+  it('graph-level problems open the graph; node types open their editor; .hlg shows the welcome page', async () => {
     const openGraph = vi.spyOn(workbench, 'openGraph').mockImplementation(() => {});
     const openNodeType = vi.spyOn(workbench, 'openNodeType').mockImplementation(() => {});
     const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});

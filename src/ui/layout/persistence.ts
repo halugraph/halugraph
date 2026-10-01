@@ -1,12 +1,12 @@
 /**
- * Workbench layout persistence in localStorage (`vibegraph.layout.v1`). Anything unreadable,
+ * Workbench layout persistence in localStorage (`halugraph.layout.v1`). Anything unreadable,
  * structurally invalid or referencing unknown components falls back to the default layout.
  */
 import type { DockviewApi, SerializedDockview } from 'dockview-react';
 import { KNOWN_COMPONENTS, TERMINAL_COMPONENT, isPanelId, isTerminalPanelId, parseEditorId } from './panelIds';
 import { buildDefaultLayout } from './placement';
 
-export const LAYOUT_STORAGE_KEY = 'vibegraph.layout.v1';
+export const LAYOUT_STORAGE_KEY = 'halugraph.layout.v1';
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -72,7 +72,7 @@ export function restoreLayout(api: DockviewApi): 'restored' | 'default' {
       api.fromJSON(saved);
       if (api.panels.length > 0) return 'restored';
     } catch (e) {
-      console.warn('vibegraph: saved layout could not be restored; using the default layout', e);
+      console.warn('halugraph: saved layout could not be restored; using the default layout', e);
     }
     clearLayout();
   }

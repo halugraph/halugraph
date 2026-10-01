@@ -10,10 +10,10 @@ import tempfile
 import time
 import unittest
 
-from vgclient_support import (HAS_UNIX_SOCKETS, IS_WINDOWS, SCRIPT, FakeServer, Reply, TempProject, clean_env, decode,
+from hlgclient_support import (HAS_UNIX_SOCKETS, IS_WINDOWS, SCRIPT, FakeServer, Reply, TempProject, clean_env, decode,
                               load_client, parse_json, run_script)
 
-vg = load_client()
+hlg = load_client()
 
 SUBCOMMANDS = [
     ['hello'], ['wait'], ['ask'], ['dialog'], ['dialog-wait'], ['dialog-cancel'], ['notify'], ['status'],
@@ -33,7 +33,7 @@ class HelpTest(unittest.TestCase):
                     'ping'):
             self.assertIn(cmd, text)
         self.assertIn('exit codes', text.lower())
-        self.assertIn('tools/doc/vibegraph-client.md', text)
+        self.assertIn('tools/doc/halugraph-client.md', text)
 
     def test_every_subcommand_has_help_with_examples(self):
         for argv in SUBCOMMANDS:
@@ -45,7 +45,7 @@ class HelpTest(unittest.TestCase):
             self.assertEqual(decode(res.stderr), '', argv)
 
     def test_help_works_outside_a_project(self):
-        tmp = tempfile.mkdtemp(prefix='vgc-help-')
+        tmp = tempfile.mkdtemp(prefix='hlgc-help-')
         self.addCleanup(shutil.rmtree, tmp, True)
         res = run_script(['wait', '-h'], cwd=tmp)
         self.assertEqual(res.returncode, 0)
@@ -72,12 +72,12 @@ class ExitCodeTest(unittest.TestCase):
             res = run_script(['--root', p.root, 'ping'])
             self.assertEqual(res.returncode, 3)
             payload = parse_json(res.stderr)
-            self.assertIn('vibegraph is not running for ' + p.root, payload['hint'])
-            self.assertIn('Ask the user to start it: vibegraph %s' % vg.shell_quote(p.root), payload['hint'])
+            self.assertIn('halugraph is not running for ' + p.root, payload['hint'])
+            self.assertIn('Ask the user to start it: halugraph %s' % hlg.shell_quote(p.root), payload['hint'])
             if not IS_WINDOWS:
-                self.assertIn("Ask the user to start it: vibegraph '%s'" % p.root, payload['hint'])
+                self.assertIn("Ask the user to start it: halugraph '%s'" % p.root, payload['hint'])
             else:  # cmd.exe, PowerShell and Git Bash all read "…"
-                self.assertIn('Ask the user to start it: vibegraph "%s"' % p.root, payload['hint'])
+                self.assertIn('Ask the user to start it: halugraph "%s"' % p.root, payload['hint'])
 
     def test_server_error_exit_2(self):
         with TempProject(tcp=True) as p:
@@ -97,7 +97,7 @@ class ExitCodeTest(unittest.TestCase):
     def test_version(self):
         res = run_script(['--version'])
         self.assertEqual(res.returncode, 0)
-        self.assertIn(vg.CLIENT_VERSION, decode(res.stdout))
+        self.assertIn(hlg.CLIENT_VERSION, decode(res.stdout))
 
 
 class ProjectCopyTest(unittest.TestCase):
@@ -112,9 +112,9 @@ class ProjectCopyTest(unittest.TestCase):
         self.addCleanup(self.p.cleanup)
         cmd_dir = os.path.join(self.p.root, 'tools', 'cmd')
         os.makedirs(cmd_dir)
-        self.script = os.path.join(cmd_dir, 'vibegraph-client')
+        self.script = os.path.join(cmd_dir, 'halugraph-client')
         shutil.copy2(SCRIPT, self.script)
-        self.outside = tempfile.mkdtemp(prefix='vgc-outside-')
+        self.outside = tempfile.mkdtemp(prefix='hlgc-outside-')
         self.addCleanup(shutil.rmtree, self.outside, True)
 
     def test_runs_from_unrelated_cwd_over_unix_socket(self):
@@ -123,7 +123,7 @@ class ProjectCopyTest(unittest.TestCase):
         req = self.server.last
         self.assertEqual(req.path, '/api/agent/notify')
         self.assertEqual(req.json, {'message': 'Build ready 🎉', 'level': 'success'})
-        self.assertEqual(req.headers['x-vibegraph-client'], 'agent')
+        self.assertEqual(req.headers['x-halugraph-client'], 'agent')
 
     @unittest.skipIf(IS_WINDOWS, 'Windows cannot exec a script by its shebang; test_launcher.py runs it through Git '
                                  'Bash and cmd.exe instead')
@@ -134,7 +134,7 @@ class ProjectCopyTest(unittest.TestCase):
 
     def test_env_root_overrides_script_location(self):
         with TempProject(tcp=True) as other:
-            res = run_script(['events'], cwd=self.outside, script=self.script, env_extra={'VIBEGRAPH_ROOT': other.root})
+            res = run_script(['events'], cwd=self.outside, script=self.script, env_extra={'HALUGRAPH_ROOT': other.root})
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(len(other.tcp.requests), 1)
             self.assertEqual(self.server.requests, [])
@@ -288,7 +288,7 @@ class ScriptFileTest(unittest.TestCase):
     @unittest.skipIf(IS_WINDOWS, 'Windows has no exec bit (chmod is a no-op); counterpart: test_git_bash_sees_it_as_executable')
     def test_template_script_is_executable(self):
         mode = os.stat(SCRIPT).st_mode
-        self.assertTrue(mode & stat.S_IXUSR, 'chmod +x templates/project/tools/cmd/vibegraph-client')
+        self.assertTrue(mode & stat.S_IXUSR, 'chmod +x templates/project/tools/cmd/halugraph-client')
 
     def test_git_bash_sees_it_as_executable(self):
         # Git Bash (MSYS) treats a file as executable when it starts with "#!" — the Windows counterpart

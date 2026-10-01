@@ -14,10 +14,10 @@ keys (newer versions select *No, exit* first: `Enter` alone then closes it). See
 for the launcher's own problems (terminal not available, *Not installed*, Codex's sandbox). Then:
 
 1. Is the agent running **in the project folder**? `pwd` in its terminal must print the folder
-   that contains `.vg` and `AGENTS.md`. (**Start agent** always starts it there.)
+   that contains `.hlg` and `AGENTS.md`. (**Start agent** always starts it there.)
 2. Did you tell it **"Read AGENTS.md and strictly follow it."**? Without that it is just a chat.
-3. Is vibegraph running for **this** project? The agent's first command (`tools/cmd/vibegraph-client
-   hello`) fails with *vibegraph not running* otherwise — start `vibegraph <folder>` and tell the
+3. Is halugraph running for **this** project? The agent's first command (`tools/cmd/halugraph-client
+   hello`) fails with *halugraph not running* otherwise — start `halugraph <folder>` and tell the
    agent to try again.
 4. Is Python installed? The client needs Python 3.8 or newer (`python3 --version`; on Windows
    `python --version`). Without one the agent reports exit code 127 — see
@@ -25,7 +25,7 @@ for the launcher's own problems (terminal not available, *Not installed*, Codex'
 5. Did the agent ask for permission in its terminal? `.claude/settings.json` (Claude Code) and
    `.codex/rules/` (Codex, once you trusted the folder) pre-approve the client, but if you changed them
    the agent may be waiting for you to allow a command.
-6. On Windows: does Claude Code have Git Bash? It runs vibegraph's commands with it — see
+6. On Windows: does Claude Code have Git Bash? It runs halugraph's commands with it — see
    [The agent runs its commands in PowerShell](#the-agent-runs-its-commands-in-powershell).
 
 The agent counts as connected once it said hello — while it is waiting for work, and for 90 seconds
@@ -47,42 +47,42 @@ The agent's tool ends with exit code **127** and *no python 3.8 or newer found (
 and py -3)*. Install Python 3.8 or newer — on Windows from [python.org](https://www.python.org/downloads/windows/)
 with *Add python.exe to PATH* ticked — then **restart Claude Code** (it only sees programs installed
 before it started) and tell it to continue. If Python is installed somewhere unusual, point the tool at
-it before you start `claude`: `export VIBEGRAPH_PYTHON=/opt/python3.12/bin/python3` (Linux, macOS, Git
-Bash), `$env:VIBEGRAPH_PYTHON = 'C:\Python312\python.exe'` (PowerShell) or
-`set VIBEGRAPH_PYTHON=C:\Python312\python.exe` (Command Prompt). The Windows form also works for the
+it before you start `claude`: `export HALUGRAPH_PYTHON=/opt/python3.12/bin/python3` (Linux, macOS, Git
+Bash), `$env:HALUGRAPH_PYTHON = 'C:\Python312\python.exe'` (PowerShell) or
+`set HALUGRAPH_PYTHON=C:\Python312\python.exe` (Command Prompt). The Windows form also works for the
 agent's Git Bash.
 
 ## "Port busy" or the wrong port
 
-vibegraph uses port **4747**. When it is taken (another project, another program), it tries 4748,
+halugraph uses port **4747**. When it is taken (another project, another program), it tries 4748,
 4749 … up to 4767 and prints the one it got — always use the URL it prints. Previews use the next
-free port after that (the startup line `vibegraph: previews on …` says which). To choose yourself:
-`vibegraph <folder> --port 5000 --preview-port 5001` (an explicit port is not changed: if it is busy,
-vibegraph stops with an error). `--port 0` picks any free ports.
+free port after that (the startup line `halugraph: previews on …` says which). To choose yourself:
+`halugraph <folder> --port 5000 --preview-port 5001` (an explicit port is not changed: if it is busy,
+halugraph stops with an error). `--port 0` picks any free ports.
 
 On Windows a port also counts as busy when another program listens on it for the whole network, and
-vibegraph skips the ports Windows reserves for itself — see
+halugraph skips the ports Windows reserves for itself — see
 [Port … is reserved by Windows](#port--is-reserved-by-windows).
 
 ## "Already running"
 
 ```
-vibegraph: already running for /home/you/art/my-first-app at http://127.0.0.1:4747/ (pid 12345)
+halugraph: already running for /home/you/art/my-first-app at http://127.0.0.1:4747/ (pid 12345)
 ```
 
-Only one vibegraph runs per project. Use the running one (the URL is printed, and the browser opens
-there), or stop it first: `vibegraph stop <folder>` (or `Ctrl+C` in its terminal). `vibegraph list`
+Only one halugraph runs per project. Use the running one (the URL is printed, and the browser opens
+there), or stop it first: `halugraph stop <folder>` (or `Ctrl+C` in its terminal). `halugraph list`
 shows every running server. If the process is gone but the message stays, a stale
 `util/instance.json` is cleaned up automatically on the next start.
 
 ## The page says "UI not built"
 
-The server runs, but it cannot find the web interface. In the vibegraph checkout run `npm run build`
-and start vibegraph again.
+The server runs, but it cannot find the web interface. In the halugraph checkout run `npm run build`
+and start halugraph again.
 
 ## "git is not installed"
 
-vibegraph needs git for saving. Install it (`sudo apt install git`, `brew install git`, on Windows
+halugraph needs git for saving. Install it (`sudo apt install git`, `brew install git`, on Windows
 **Git for Windows** — `winget install Git.Git` or [git-scm.com](https://git-scm.com/)) and start again
 from a **new** terminal.
 
@@ -96,14 +96,14 @@ from a **new** terminal.
 * **The project folder is ignored by an enclosing repository** — e.g. a dotfiles repo in your home
   folder ignoring everything. Run `git init` in the project folder, then save again.
 * **"… another program is holding the file"** — an editor, a sync client or a virus scan kept the file
-  open for longer than vibegraph waits. Close it and save again; see
+  open for longer than halugraph waits. Close it and save again; see
   [below](#another-program-is-holding-the-file-antivirus-editors-sync).
 
 ## A compile seems stuck
 
 The status bar says *Waiting for agent…* or the progress does not move.
 
-* **Preparing … from …** — vibegraph is copying the previous app into the new compile first. That
+* **Preparing … from …** — halugraph is copying the previous app into the new compile first. That
   usually takes a moment; an app with many libraries (a big `node_modules`) takes longer on disks
   without copy-on-write. You can cancel it like any compile.
 * **Waiting for agent…** — no agent picked it up. Is one connected (see above)? Is it busy with an
@@ -114,7 +114,7 @@ The status bar says *Waiting for agent…* or the progress does not move.
 * **Really stuck** — **Run → Cancel compile**, then compile again. If the agent's session died,
   restart it; the compile stays queued until an agent takes it.
 
-A compile that was running (or being prepared) when vibegraph stopped is marked *failed —
+A compile that was running (or being prepared) when halugraph stopped is marked *failed —
 interrupted (server restarted)*; just compile again.
 
 ## The disk is filling up
@@ -171,8 +171,8 @@ Read the error notification (the agent's summary) and the **Problems** panel. Co
 ## Attachments
 
 * **A dropped file does nothing** — drop it on a node, on empty canvas or on the Inspector's
-  Attachments section; elsewhere vibegraph only says *Drop files on a node or on the canvas*.
-* **"… is larger than the attachment limit"** — 50 MB per file by default; start vibegraph with
+  Attachments section; elsewhere halugraph only says *Drop files on a node or on the canvas*.
+* **"… is larger than the attachment limit"** — 50 MB per file by default; start halugraph with
   `--max-attachment-mb 200` for bigger ones, or make the file smaller.
 * **A missing file** (*… is missing from assets/*) — click **Open** on the problem, then **Replace
   file…**. After cloning a project that uses Git LFS, run `git lfs pull`.
@@ -180,7 +180,7 @@ Read the error notification (the agent's summary) and the **Problems** panel. Co
 * **A sound has no ▶ or does not play** — MIDI files cannot be played in a browser; convert other
   formats to WAV or MP3.
 * **Record audio / Take photo fails** — allow the microphone or camera in the address bar and open
-  vibegraph on `localhost` / `127.0.0.1`.
+  halugraph on `localhost` / `127.0.0.1`.
 * **The project grows** — every version of an attached file stays in git; see
   [Size, git and Git LFS](attachments.md#size-git-and-git-lfs) and
   [Cleaning up unused files](attachments.md#cleaning-up-unused-files).
@@ -190,7 +190,7 @@ More in [Attachments › Troubleshooting](attachments.md#troubleshooting).
 ## The terminal is not available
 
 The terminal tab says *The terminal is not available*, with the reason; the agent card then offers only
-the manual instructions. The usual reasons — vibegraph started with `--no-terminal` or with `--host` —
+the manual instructions. The usual reasons — halugraph started with `--no-terminal` or with `--host` —
 and what to do are in
 [Terminal and agent launcher › When something does not work](terminal-and-agents.md#the-terminal-is-not-available).
 
@@ -206,11 +206,11 @@ and what to do are in
 
 ## Files changed on disk but the editor does not update
 
-vibegraph watches `graphs/`, `nodes/`, `assets/` and `.vg`. On network drives and in virtual machines
-(WSL's `/mnt/c`, shared folders) file events do not arrive, so vibegraph polls those folders instead.
+halugraph watches `graphs/`, `nodes/`, `assets/` and `.hlg`. On network drives and in virtual machines
+(WSL's `/mnt/c`, shared folders) file events do not arrive, so halugraph polls those folders instead.
 It detects this by itself on Linux, and on Windows for network shares, mapped network drives and WSL
 folders (`\\wsl$\…`, `\\wsl.localhost\…`); the startup output then says *watching files by
-polling*. Force it with `vibegraph <folder> --poll` (or `VIBEGRAPH_POLL=1`), switch it off with
+polling*. Force it with `halugraph <folder> --poll` (or `HALUGRAPH_POLL=1`), switch it off with
 `--no-poll`. Reloading the page always shows the files as they are on disk (unsaved edits are lost
 then).
 
@@ -229,14 +229,14 @@ Windows both spellings are the same file or folder, so the save could lose it. R
 
 ## Windows
 
-vibegraph runs natively on Windows 10 and 11; [Getting started › Windows](getting-started.md#windows)
+halugraph runs natively on Windows 10 and 11; [Getting started › Windows](getting-started.md#windows)
 covers the installs and the shells. These are the Windows-only surprises.
 
 ### "running scripts is disabled on this system"
 
-PowerShell says this when you type `npm`, `claude` or `vibegraph`: Node.js and the programs installed
+PowerShell says this when you type `npm`, `claude` or `halugraph`: Node.js and the programs installed
 with npm come with a small PowerShell script, PowerShell prefers it, and on many computers (Windows'
-default setting) PowerShell refuses to run scripts. Type `npm.cmd` / `claude.cmd` / `vibegraph.cmd`
+default setting) PowerShell refuses to run scripts. Type `npm.cmd` / `claude.cmd` / `halugraph.cmd`
 instead (same program, no script), or use Command Prompt —
 pick **cmd** in the Agent panel's connect card. (Allowing scripts for your user,
 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, also works, if you are comfortable changing
@@ -244,7 +244,7 @@ that setting.)
 
 ### `python3` opens the Microsoft Store
 
-That is a Windows shortcut (an *app execution alias*), not Python. vibegraph's agent tool notices and
+That is a Windows shortcut (an *app execution alias*), not Python. halugraph's agent tool notices and
 uses `python` or `py -3` instead, so you only need a real Python: install it from
 [python.org](https://www.python.org/downloads/windows/) and tick *Add python.exe to PATH*. To make
 `python3` stop opening the Store, switch its aliases off in **Settings → Apps → Advanced app settings →
@@ -254,14 +254,14 @@ App execution aliases** (*python.exe* and *python3.exe*, the ones for *App Insta
 
 On a computer with WSL, typing `bash` in PowerShell or Command Prompt starts **WSL's** Linux shell (its
 folders look like `/mnt/c/Users/you`, and it has its own Node and Python). That is a different computer
-as far as vibegraph is concerned. Open **Git Bash** from the Start menu (or its profile in Windows
+as far as halugraph is concerned. Open **Git Bash** from the Start menu (or its profile in Windows
 Terminal) instead; `uname -s` prints `MINGW64_NT-…` there and `Linux` in WSL. Claude Code picks Git
-Bash by itself. Running everything in WSL works too — then run vibegraph *and* Claude Code there.
+Bash by itself. Running everything in WSL works too — then run halugraph *and* Claude Code there.
 
 ### The agent runs its commands in PowerShell
 
 Claude Code on Windows runs commands in Git Bash (its *Bash tool*); some versions also have a
-*PowerShell tool*. vibegraph's procedures are shell commands (`cp`, `diff`, `grep`) that fail in
+*PowerShell tool*. halugraph's procedures are shell commands (`cp`, `diff`, `grep`) that fail in
 PowerShell, so `AGENTS.md` tells the agent to use the Bash tool. If its terminal shows these commands
 failing in PowerShell, tell it: *"Use your Bash tool for AGENTS.md and process/."* If it has no Bash
 tool, install **Git for Windows**, then restart Claude Code; if it still cannot find Git Bash, set
@@ -270,7 +270,7 @@ tool, install **Git for Windows**, then restart Claude Code; if it still cannot 
 ### Another program is holding the file (antivirus, editors, sync)
 
 Virus scanners (Windows Security too), the search indexer and sync clients open new files for a moment.
-vibegraph retries for about three seconds; if the file is still held, the save fails with
+halugraph retries for about three seconds; if the file is still held, the save fails with
 *cannot write graphs/main.yml: another program is holding the file (EBUSY)* and the hint to close it.
 Your edits stay in the editor: close the program that has the file open (an editor, OneDrive or
 Dropbox, a running scan) and save again. The same goes for **Delete old compiles**: a compile folder
@@ -288,12 +288,12 @@ synced `Documents` or `Desktop`. A sync client holds files while it uploads them
 uploads every compile's libraries (tens of thousands of files), can turn files into online-only
 placeholders, and on a sync conflict adds copies like `main-DESKTOP-4F2.yml` that show up as new
 graphs. Worst of all, syncing a git repository between two computers can damage it. Share projects
-with git instead ([Git and history](git-and-history.md#sharing-a-project)). To move one, stop vibegraph,
-move the folder, and start vibegraph on the new place.
+with git instead ([Git and history](git-and-history.md#sharing-a-project)). To move one, stop halugraph,
+move the folder, and start halugraph on the new place.
 
 ### Long paths: "Filename too long"
 
-Windows limits paths to 260 characters unless long paths are switched on. vibegraph and git handle
+Windows limits paths to 260 characters unless long paths are switched on. halugraph and git handle
 longer paths themselves, but a compile's library folders are deep, and some programs (Explorer, zip
 tools, older editors) fail there with *Filename too long* or `ENAMETOOLONG`. Keep the project folder
 short — `C:\Users\you\art\synth` rather than a folder five levels deep — or switch long paths on
@@ -306,36 +306,36 @@ New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name
 ### A firewall or SmartScreen prompt
 
 * **Windows Defender Firewall** normally asks *whether Node.js may communicate on networks* only when
-  a program listens beyond this computer. vibegraph listens on `127.0.0.1` unless you start it with
+  a program listens beyond this computer. halugraph listens on `127.0.0.1` unless you start it with
   `--host 0.0.0.0` (to open previews on your phone); then allow **private** networks only.
 * **SmartScreen** (*Windows protected your PC*) warns about programs downloaded from the internet that
-  it does not know. vibegraph itself is not an `.exe` — it runs with Node — so you only meet SmartScreen
+  it does not know. halugraph itself is not an `.exe` — it runs with Node — so you only meet SmartScreen
   when installing Node.js, Git or Python. Their official installers are signed; if SmartScreen warns
   about one, download it again from the official site.
 
 ### "Port … is reserved by Windows"
 
-Hyper-V, WSL and Docker reserve blocks of ports that no program may use. vibegraph skips them when it
+Hyper-V, WSL and Docker reserve blocks of ports that no program may use. halugraph skips them when it
 looks for a free port, but a port you give yourself fails with
 *port 4747 is reserved by Windows (an excluded port range, e.g. for Hyper-V, WSL or Docker)*. See the
 reserved ranges with `netsh interface ipv4 show excludedportrange protocol=tcp` and pick a port
-outside them: `vibegraph <folder> --port 5555`. vibegraph also treats a port as busy when another
+outside them: `halugraph <folder> --port 5555`. halugraph also treats a port as busy when another
 program already listens on it for the whole network, so it never takes that program's traffic.
 
 ### Names Windows refuses
 
 Windows cannot store files named after its old devices: `con`, `prn`, `aux`, `nul`, `com0`–`com9` and
 `lpt0`–`lpt9`, in any letter case and also with an extension (`aux.v2`), nor a name that ends with a
-dot. vibegraph refuses them for new graphs and node types **on every computer**, so a project made on
+dot. halugraph refuses them for new graphs and node types **on every computer**, so a project made on
 Linux or macOS always opens on Windows. The app says, for example:
 
 > “con” is a reserved device name on Windows — pick another name, so the project also opens there.
 
-A project from an older vibegraph may already contain such a name; it still works on Linux and macOS,
+A project from an older halugraph may already contain such a name; it still works on Linux and macOS,
 but git on Windows cannot check it out. Rename it there before you move the project to Windows.
 
 ### "Terminate batch job (Y/N)?"
 
-After `Ctrl+C` in Command Prompt (vibegraph started through `vibegraph.cmd` or `bin\vibegraph.cmd`, or
-`tools\cmd\vibegraph-client.cmd` run by hand), cmd asks this. The program has already stopped;
+After `Ctrl+C` in Command Prompt (halugraph started through `halugraph.cmd` or `bin\halugraph.cmd`, or
+`tools\cmd\halugraph-client.cmd` run by hand), cmd asks this. The program has already stopped;
 answer `Y` or `N`, it makes no difference.

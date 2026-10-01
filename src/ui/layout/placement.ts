@@ -229,7 +229,7 @@ export function buildDefaultLayout(api: DockviewApi): void {
     try {
       fn(api);
     } catch (e) {
-      console.error('vibegraph: default layout hook failed', e);
+      console.error('halugraph: default layout hook failed', e);
     }
   }
 }

@@ -88,7 +88,7 @@ function ProgressCell({ rec }: { rec: CompileRecord }) {
     return (
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
         <LinearProgress aria-label={`Preparing ${rec.id}`} color="warning" sx={{ width: 64, flexShrink: 0, height: 4, borderRadius: 2 }} />
-        <Tooltip title="vibegraph copies the previous compile's app (with its node_modules) so the agent only changes what changed. The agent gets this compile right after.">
+        <Tooltip title="halugraph copies the previous compile's app (with its node_modules) so the agent only changes what changed. The agent gets this compile right after.">
           <Typography variant="body2" noWrap sx={{ minWidth: 0, color: 'text.secondary', fontStyle: 'italic' }}>
             {text}
           </Typography>
@@ -326,7 +326,7 @@ export function CompilesPanel() {
           gap: 0.5,
           px: 1,
           minHeight: 32,
-          borderBottom: `1px solid ${t.palette.vg.border}`,
+          borderBottom: `1px solid ${t.palette.hlg.border}`,
           flexShrink: 0,
           overflowX: 'auto',
         })}
@@ -346,7 +346,7 @@ export function CompilesPanel() {
                   fontSize: 12,
                   color: on ? 'text.primary' : 'text.secondary',
                   bgcolor: on ? alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.25 : 0.12) : 'transparent',
-                  '&:hover': { bgcolor: on ? alpha(t.palette.primary.main, 0.3) : t.palette.vg.hover },
+                  '&:hover': { bgcolor: on ? alpha(t.palette.primary.main, 0.3) : t.palette.hlg.hover },
                 })}
               >
                 {f.label}{' '}
@@ -400,8 +400,8 @@ export function CompilesPanel() {
               stickyHeader
               aria-label="Compiles"
               sx={(t) => ({
-                '& th, & td': { borderColor: t.palette.vg.border, py: 0.25, px: 1, fontSize: 12, height: 30 },
-                '& th': { bgcolor: t.palette.vg.sidebar, color: 'text.secondary', fontWeight: 600, fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em', height: 26 },
+                '& th, & td': { borderColor: t.palette.hlg.border, py: 0.25, px: 1, fontSize: 12, height: 30 },
+                '& th': { bgcolor: t.palette.hlg.sidebar, color: 'text.secondary', fontWeight: 600, fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em', height: 26 },
               })}
             >
               <TableHead>

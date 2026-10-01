@@ -6,9 +6,9 @@ import type { AllResponse } from '../../shared/api';
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** True when `value` has the structure of GET /api/all (vg object, graph docs with node arrays, node types). */
+/** True when `value` has the structure of GET /api/all (hlg object, graph docs with node arrays, node types). */
 export function isAllResponse(value: unknown): value is AllResponse {
-  if (!isRecord(value) || !isRecord(value.vg) || !isRecord(value.graphs) || !isRecord(value.nodes)) return false;
+  if (!isRecord(value) || !isRecord(value.hlg) || !isRecord(value.graphs) || !isRecord(value.nodes)) return false;
   for (const entry of Object.values(value.graphs)) {
     if (!isRecord(entry) || !isRecord(entry.graph) || !Array.isArray(entry.graph.nodes)) return false;
   }

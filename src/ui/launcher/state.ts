@@ -237,7 +237,7 @@ export async function startAgent(agent: AgentCli): Promise<void> {
   try {
     info = await launchAgentTerminal(agent);
   } catch (e) {
-    console.error('vibegraph: agent launch failed', e); // launchAgentTerminal reports its own errors
+    console.error('halugraph: agent launch failed', e); // launchAgentTerminal reports its own errors
   }
   // Hidden meanwhile, or a newer launch: this answer is not the one shown any more.
   if (useLauncher.getState().pending?.startedAt !== pending.startedAt || useLauncher.getState().pending?.agent !== agent) return;

@@ -2,18 +2,18 @@
  * Running-instance bookkeeping (spec §5.2): one server per project, many per machine.
  *
  *  - `<root>/util/instance.json` — `InstanceInfo` of the server running for that project.
- *  - Socket (POSIX): `<root>/util/vibegraph.sock`, or `<tmpdir>/vibegraph-<sha1(root)[0:12]>.sock` when
+ *  - Socket (POSIX): `<root>/util/halugraph.sock`, or `<tmpdir>/halugraph-<sha1(root)[0:12]>.sock` when
  *    that absolute path would be longer than 100 bytes (unix socket paths are limited to ~104–108 bytes).
- *    Windows *(M4)*: the named pipe `\\.\pipe\vibegraph-<sha1(root)[0:12]>` (platform.ts `pipePath`, root
+ *    Windows *(M4)*: the named pipe `\\.\pipe\halugraph-<sha1(root)[0:12]>` (platform.ts `pipePath`, root
  *    case-folded). A pipe disappears with the process listening on it, so it is never deleted.
- *  - Registry: `$VIBEGRAPH_HOME/instances/<sha1(root)[0:16]>.json` (default `~/.vibegraph`), same content,
- *    for `vibegraph list`.
+ *  - Registry: `$HALUGRAPH_HOME/instances/<sha1(root)[0:16]>.json` (default `~/.halugraph`), same content,
+ *    for `halugraph list`.
  *
  * Roots are used as given (resolved to absolute); pass a canonical root (paths.canonicalRoot) so the
  * same folder always hashes the same.
  *
  * Liveness probes only ever go to this machine (`isLocalUrl`): instance.json may come from a cloned
- * repository, and its `url` must never make vibegraph contact another host (a remote url counts as
+ * repository, and its `url` must never make halugraph contact another host (a remote url counts as
  * stale). Accepted: `localhost`, loopback / unspecified addresses, addresses of local interfaces, and
  * this machine's own host name when it resolves to local addresses only.
  */
@@ -44,7 +44,7 @@ export interface InstanceInfo {
   previewPort: number | null;
   /** Unix socket path (Windows: named pipe path), or null when TCP only. */
   socket: string | null;
-  /** vibegraph version of the server. */
+  /** halugraph version of the server. */
   version: string;
   /** ISO timestamp. */
   startedAt: string;
@@ -59,7 +59,7 @@ export function unixSocketPath(root: string): string {
   const abs = absRoot(root);
   const preferred = path.join(abs, ...SOCKET_FILE.split('/'));
   if (Buffer.byteLength(preferred, 'utf8') <= SOCKET_PATH_LIMIT) return preferred;
-  return path.join(os.tmpdir(), `vibegraph-${sha1(abs).slice(0, 12)}.sock`);
+  return path.join(os.tmpdir(), `halugraph-${sha1(abs).slice(0, 12)}.sock`);
 }
 
 /** The agent socket of a project: the unix socket path, or on Windows the named pipe (spec §10). */
@@ -113,7 +113,7 @@ export async function writeInstance(info: InstanceInfo): Promise<void> {
 }
 
 /**
- * Remove the project's instance.json and its socket file. Only the two unix socket paths vibegraph itself
+ * Remove the project's instance.json and its socket file. Only the two unix socket paths halugraph itself
  * uses for this root are ever deleted — never an arbitrary path read from instance.json, never a pipe
  * (a Windows named pipe is gone with its process; a socket file left by a WSL / POSIX run of the same
  * folder is still removed).
@@ -275,9 +275,9 @@ export async function detectRunningInstance(root: string, opts: AliveOptions = {
 // Registry
 // ---------------------------------------------------------------------------
 
-/** `$VIBEGRAPH_HOME/instances` (default `~/.vibegraph/instances`), read from the env on every call. */
+/** `$HALUGRAPH_HOME/instances` (default `~/.halugraph/instances`), read from the env on every call. */
 export function registryDir(): string {
-  const home = process.env.VIBEGRAPH_HOME || path.join(os.homedir(), '.vibegraph');
+  const home = process.env.HALUGRAPH_HOME || path.join(os.homedir(), '.halugraph');
   return path.join(path.resolve(home), 'instances');
 }
 

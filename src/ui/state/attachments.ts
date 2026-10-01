@@ -75,7 +75,7 @@ function uploadLimit(): number | undefined {
 function tooBig(size: number, max: number): ApiRequestError {
   return new ApiRequestError(413, {
     error: `the file (${formatBytes(size)}) is larger than the attachment limit of ${formatBytes(max)}`,
-    hint: 'Attach a smaller file (compress the audio / video, scale the image down), or start vibegraph with a higher limit: --max-attachment-mb <n> (or VIBEGRAPH_MAX_ATTACHMENT_MB).',
+    hint: 'Attach a smaller file (compress the audio / video, scale the image down), or start halugraph with a higher limit: --max-attachment-mb <n> (or HALUGRAPH_MAX_ATTACHMENT_MB).',
   });
 }
 

@@ -7,9 +7,9 @@ the toolbar, quick-add, context menus, bulk rewire, clipboard, YAML source view 
 GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on tab activation and on re-open from code
  ├ GraphToolbar        name + dirty dot, Undo/Redo, Add node, Fit, Tidy up, Snap, MiniMap, thumbnails, Source, problems, Compile this graph
  ├ GraphCanvas         ReactFlow + everything xyflow does not do (see the mouse map in its header)
- │  ├ nodes/*          VgNode (+ output / subgraph / freeform looks), CommentNode, IoNode (graph-input/-output pills)
+ │  ├ nodes/*          HlgNode (+ output / subgraph / freeform looks), CommentNode, IoNode (graph-input/-output pills)
  │  ├ nodes/Attachments  paperclip badge, thumbnail + hover preview, inline audio, sticky image (M3)
- │  ├ edges/VgEdge     bezier colored like the source node
+ │  ├ edges/HlgEdge    bezier colored like the source node
  │  ├ QuickAdd         fuzzy node-type picker (+ graph picker for subgraph nodes)
  │  ├ ContextMenu      canvas / node / wire / port menus
  │  ├ GhostWires       bulk-rewire overlay (useBulkRewire)
@@ -35,7 +35,7 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
 | `colors.ts` | node color = the shared `nodeTypeColor` (components/NodeTypeIcon.tsx, same as Library / Inspector) + canvas fallbacks (special types without a file, grey for unknown types), text color on it, `withAlpha` |
 | `selectionRemap.ts` | keeps `store.selection` on existing ids when the doc changes under it (undo / redo of a rename, agent edits, undoing an add) |
 | `commands.ts` | the "Graph" commands for the palette (canvas-scoped keys), registered while an editor is mounted |
-| `prefs.ts` | MiniMap / snap / attachment thumbnail preferences (`vibegraph.graph.minimap`, `vibegraph.graph.snap`, `vibegraph.graph.thumbnails` — default on) |
+| `prefs.ts` | MiniMap / snap / attachment thumbnail preferences (`halugraph.graph.minimap`, `halugraph.graph.snap`, `halugraph.graph.thumbnails` — default on) |
 | `nodes/Attachments.tsx` | *(M3)* `AttachmentBadge` (paperclip + count in the header; tooltip = names + roles; click opens the only one, or a menu), `AttachmentImage` (`thumb` under the action / `sticky` in a comment: lazy, async, size attributes from `store.assets`, hover → larger preview, double-click → viewer, a missing file → a calm placeholder), `AudioRow` (inline play / pause), `NodeAttachments` (the strip under the action) |
 | `attachmentsView.ts` | *(M3)* pure: `canvasAttachmentView` (count, first image / sketch, ≤ 2 inline audio rows; memoized per attachments array), `attachmentSummary`, `roleLabel`, `formatDuration`, `assetInfoOf` (`store.assets`), `audioKey`, `fileDropTargetAt` (node / canvas / nothing under a file drag) |
 | `attachmentActions.ts` | *(M3)* where files go: `dropFilesOnNode` (attachFiles + select), `dropFilesOnCanvas` (createNodesForFiles + select the new nodes), `filePasteTarget` (1 selected → attach, 0 → sticky, more → node paste), `clipboardImageFiles` (Clipboard API images for the menu Paste), `attachmentCommand` (the `attachments.*` commands of the node menu) |
@@ -43,7 +43,7 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
 | `test-attachments.ts` | *(M3)* test doubles: `fakeUiAttachments()` for `vi.mock('…/state/attachments')`, `fileTransfer` (a DataTransfer with files), `testFile`, `att` |
 | `editorContext.ts` | per-editor UI store (inline editing, reveal pulse, picked-up port) + context for nodes |
 | `nodes/hooks.ts` | store selectors of node components; `useGraphNode` ignores position-only changes, so dragging (even 200 selected nodes) never re-renders node bodies |
-| `graphStyles.ts` | one stylesheet (`.vg-*` classes, xyflow overrides, CSS variables) applied on the canvas root; `graphStyles.test.ts` guards it (idle `+` handles are dimmed through colours, never `opacity` — two per node, a layer each) |
+| `graphStyles.ts` | one stylesheet (`.hlg-*` classes, xyflow overrides, CSS variables) applied on the canvas root; `graphStyles.test.ts` guards it (idle `+` handles are dimmed through colours, never `opacity` — two per node, a layer each) |
 
 ## Contracts with the rest of the UI
 
@@ -52,8 +52,8 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
   spot nearest the viewport center that is fully in view and clear of the minimap / zoom controls — when none
   is, the view pans just enough to show the node; the new node is selected) and `revealNode` (`takePendingReveal`; centers,
   selects, pulses). Emits `focusInspector` (`id` on F2, `action` on Enter) after `workbench.showPanel('inspector')`.
-* **Drops**: `application/x-vibegraph-node-type` (a node type, created at the drop point; `subgraph` asks for
-  the graph) and `application/x-vibegraph-graph` (a graph name → a `subgraph` node calling it) — both defined
+* **Drops**: `application/x-halugraph-node-type` (a node type, created at the drop point; `subgraph` asks for
+  the graph) and `application/x-halugraph-graph` (a graph name → a `subgraph` node calling it) — both defined
   once in `state/dnd.ts` (the Library and Explorer set them). While such a
   drag is over the canvas it shows a dashed "Drop to add it here" frame (`data-drop-target="true"` on the root).
 * **Icons / colors** come from the shared `components/NodeTypeIcon.tsx` (`nodeTypeIcon`, `nodeTypeColor`), so a
@@ -108,7 +108,7 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
   * The first image or sketch shows as a thumbnail under the action while **Show attachment thumbnails** is on
     (toolbar, palette `graph.toggleThumbnails`, remembered per browser). The `<img>` is `loading="lazy"`,
     `decoding="async"`, carries the asset's size from `store.assets` (≤ 320 px wide) so loading never resizes the
-    node, and never widens the node (`.vg-thumb`: `width: 0; min-width: 100%`). Hover → a larger preview (name,
+    node, and never widens the node (`.hlg-thumb`: `width: 0; min-width: 100%`). Hover → a larger preview (name,
     role, pixel size, description); double-click → the viewer (`openAttachment`); a missing file → "<name> is
     missing".
   * Audio attachments get inline play rows (at most 2, then "+N more audio"); one audio plays at a time across
@@ -121,11 +121,11 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
     node is selected; on empty canvas → `createNodesForFiles` at the drop point (snapped when snapping is on) and
     the new nodes are selected. Every file drag is `preventDefault`ed on the canvas, also over the minimap /
     controls (`dropEffect: none` there), so the browser never opens a dropped file and leaves the app.
-  * **Ctrl+V** (and the menu's Paste): vibegraph nodes on the clipboard paste as nodes, as before. Otherwise
+  * **Ctrl+V** (and the menu's Paste): halugraph nodes on the clipboard paste as nodes, as before. Otherwise
     pasted files / images: exactly one node selected → attached to it; nothing selected → a `comment` holding it
     as a reference at the pointer (`asReference`), offset on repeats; several selected → a hint what to select
     (never the in-memory clipboard: files on the system clipboard mean it was overwritten after the last copy in
-    vibegraph, so its nodes are stale). Pasted files are named like the Inspector names them (`namePastedFile`
+    halugraph, so its nodes are stale). Pasted files are named like the Inspector names them (`namePastedFile`
     from `attachments/model.ts`: Chrome's "image.png" → "screenshot.png"). The menu's Paste reads images with
     `navigator.clipboard.read()`.
   * **Missing audio file** (the asset list is known and lacks it): no play button — a dashed `missing` row
@@ -151,7 +151,7 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
 * Wire ends are grabbed on xyflow's reconnect anchors, just **outside** the port; the handle hit area is
   enlarged towards the node only so the anchors stay reachable.
 * A right-DRAG pans wherever it starts: xyflow pans those that start on the empty pane; nodes, wires and the
-  selection box are `nopan` for it, so `trackRightClick` pans them itself (`vg-panning` cursor class).
+  selection box are `nopan` for it, so `trackRightClick` pans them itself (`hlg-panning` cursor class).
 * A right button press on the backdrop of an open context menu closes it; a click (no travel) then opens the
   menu of whatever is under the pointer (VS Code behaviour) — before, the menu stayed and Esc stopped working.
 * Undo steps of pointer gestures are per gesture, not per time window: the store's 500 ms coalesce window would
@@ -175,7 +175,7 @@ npx playwright test e2e/graph-editor.spec.ts e2e/graph-rewire.spec.ts e2e/graph-
 ```
 
 The e2e specs drive a real mouse (`page.mouse` with left / middle / right buttons and Shift) and assert
-through `window.__vibegraph.store`. `test-utils.ts` seeds the store for unit tests.
+through `window.__halugraph.store`. `test-utils.ts` seeds the store for unit tests.
 
 Attachment tests replace the upload module at its boundary:
 `vi.mock('../../state/attachments', async () => (await import('./test-attachments')).fakeUiAttachments())` and read

@@ -195,7 +195,7 @@ function ViewerDialog({ target, attachment, index, count, onGo, onClose }: Viewe
         transition: { timeout: { enter: 120, exit: 80 } },
       }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.75, borderBottom: 1, borderColor: 'vg.border', flexShrink: 0, minHeight: 44 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.75, borderBottom: 1, borderColor: 'hlg.border', flexShrink: 0, minHeight: 44 }}>
         <Box sx={{ display: 'flex', color: 'text.secondary' }} aria-hidden>
           {kindIcon(kind, attachment.mime, 18)}
         </Box>
@@ -273,7 +273,7 @@ function ViewerDialog({ target, attachment, index, count, onGo, onClose }: Viewe
           </IconButton>
         </Tooltip>
       </Box>
-      <Box sx={{ position: 'relative', flex: 1, minHeight: 0, bgcolor: 'vg.editor' }}>
+      <Box sx={{ position: 'relative', flex: 1, minHeight: 0, bgcolor: 'hlg.editor' }}>
         {body}
         {count > 1 && (
           <>
@@ -283,7 +283,7 @@ function ViewerDialog({ target, attachment, index, count, onGo, onClose }: Viewe
         )}
       </Box>
       {attachment.description?.trim() && (
-        <Box sx={{ px: 1.5, py: 0.75, borderTop: 1, borderColor: 'vg.border', flexShrink: 0, maxHeight: 96, overflow: 'auto' }}>
+        <Box sx={{ px: 1.5, py: 0.75, borderTop: 1, borderColor: 'hlg.border', flexShrink: 0, maxHeight: 96, overflow: 'auto' }}>
           <Typography variant="body2" sx={{ fontSize: 12.5, whiteSpace: 'pre-wrap', color: 'text.secondary' }} data-testid="viewer-description">
             {attachment.description}
           </Typography>
@@ -307,10 +307,10 @@ function NavButton({ side, onClick }: { side: 'left' | 'right'; onClick(): void 
           transform: 'translateY(-50%)',
           width: 36,
           height: 36,
-          bgcolor: t.palette.vg.widget,
-          border: `1px solid ${t.palette.vg.widgetBorder}`,
+          bgcolor: t.palette.hlg.widget,
+          border: `1px solid ${t.palette.hlg.widgetBorder}`,
           boxShadow: '0 2px 8px rgba(0,0,0,0.25)',
-          '&:hover': { bgcolor: t.palette.vg.hover },
+          '&:hover': { bgcolor: t.palette.hlg.hover },
           zIndex: 2,
         })}
       >
@@ -353,7 +353,7 @@ function PdfBody({ url, name, downloadName }: { url: string; name: string; downl
     <Box sx={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' }}>
       <Box
         data-testid="viewer-pdf-actions"
-        sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.75, borderBottom: 1, borderColor: 'vg.border', bgcolor: 'vg.sidebar', flexWrap: 'wrap' }}
+        sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.75, borderBottom: 1, borderColor: 'hlg.border', bgcolor: 'hlg.sidebar', flexWrap: 'wrap' }}
       >
         <Typography variant="body2" sx={{ fontSize: 12.5, color: 'text.secondary', flex: 1, minWidth: 200 }}>
           If the page below stays blank, your browser does not show PDFs here — open it in a new tab or download it.

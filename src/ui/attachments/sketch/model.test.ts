@@ -458,7 +458,7 @@ describe('JSON', () => {
     expect((sketch.strokes[0] as FreehandStroke).points).toEqual([[0, 0, 1], [1, 1, 0.5]]);
     expect(sketch.strokes[3]).not.toHaveProperty('fill');
     expect(sketch.strokes[2]).toHaveProperty('fill', true);
-    expect(warnings.join('\n')).toMatch(/newer vibegraph/);
+    expect(warnings.join('\n')).toMatch(/newer halugraph/);
     expect(warnings.join('\n')).toMatch(/limited to 4096 × 800/);
     expect(warnings.join('\n')).toMatch(/Unknown paper/);
     expect(warnings.join('\n')).toMatch(/background image was unreadable/);

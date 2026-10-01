@@ -61,7 +61,7 @@ export function MarkdownDialog(props: MarkdownDialogProps) {
     >
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, pr: 1 }}>
         {source !== 'local' && (
-          <Chip icon={<SmartToyOutlined />} label={source === 'agent' ? 'Agent asks' : 'vibegraph'} color="primary" variant="outlined" />
+          <Chip icon={<SmartToyOutlined />} label={source === 'agent' ? 'Agent asks' : 'halugraph'} color="primary" variant="outlined" />
         )}
         <Box component="span" id={titleId} sx={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
           {title}

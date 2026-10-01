@@ -6,12 +6,12 @@ function: |
   Shows information: a value, a status, a heading, a counter. The action decides how incoming values
   are presented ("Show the frequency in Hz", "Show how many times the button was clicked").
 approach: |
-  A `<p class="vg-label">` (or a heading element when the action calls it a title/heading), with
+  A `<p class="hlg-label">` (or a heading element when the action calls it a title/heading), with
   `aria-live="polite"` when it shows changing values. Default behaviour: render the incoming `text`
   value as text — numbers with sensible rounding (≤ 3 decimals), booleans as on/off, arrays/objects as
   compact JSON, bangs as nothing. The action can change that completely: e.g. "show how many times the
   button was clicked" means COUNT incoming values (bangs included) and render the count.
-  Use `vg-label--big` for prominent readouts.
+  Use `hlg-label--big` for prominent readouts.
 deliverables: |
   - `element`: the label element, emitted once at creation with an initial text (from the action, or
     empty/"–" until a value arrives, or "0" for counters).

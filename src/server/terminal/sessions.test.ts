@@ -28,7 +28,7 @@ let root: string;
 let home: string;
 
 beforeAll(async () => {
-  const base = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'vg-term-')));
+  const base = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-term-')));
   tmpDirs.push(base);
   root = path.join(base, 'my project ✨');
   home = path.join(base, 'home');
@@ -96,10 +96,10 @@ describe.each(BACKENDS)('real PTY — $name', ({ name, backend }) => {
       expect(info.running).toBe(true);
       type(d.echo42);
       await rec.waitText(/hi_42/);
-      type(d.printEnv('VIBEGRAPH_URL'));
-      await rec.waitText(/VIBEGRAPH_URL=http:\/\/127\.0\.0\.1:4747\//);
-      type(d.printEnv('VIBEGRAPH_ROOT'));
-      await rec.waitText(/VIBEGRAPH_ROOT=.*my project ✨/);
+      type(d.printEnv('HALUGRAPH_URL'));
+      await rec.waitText(/HALUGRAPH_URL=http:\/\/127\.0\.0\.1:4747\//);
+      type(d.printEnv('HALUGRAPH_ROOT'));
+      await rec.waitText(/HALUGRAPH_ROOT=.*my project ✨/);
       type(d.pwd);
       const cwd = await rec.waitText(/cwd=\[([^\]%$]*)\]/);
       if (d.kind === 'gitbash') expect(cwd[1]).toMatch(/\/my project ✨$/);
@@ -172,8 +172,8 @@ describe.each(BACKENDS)('real PTY — $name', ({ name, backend }) => {
       const m = manager(backend);
       const { rec, type, info } = await open(m, { shell: d.kind });
       type(d.setTitle!);
-      await rec.waitControl((c) => c.type === 'title' && c.title === 'vg title ✓', 'the title');
-      await waitFor(() => m.list().some((t) => t.id === info.id && (t.title === 'vg title ✓' || t.title !== info.title)), 'the new title in the info');
+      await rec.waitControl((c) => c.type === 'title' && c.title === 'hlg title ✓', 'the title');
+      await waitFor(() => m.list().some((t) => t.id === info.id && (t.title === 'hlg title ✓' || t.title !== info.title)), 'the new title in the info');
     }, T);
 
     it('replay after reattach: a new client gets the history between replay start / end, then live output', async () => {
@@ -182,7 +182,7 @@ describe.each(BACKENDS)('real PTY — $name', ({ name, backend }) => {
       type(d.echo42);
       await rec.waitText(/hi_42/);
       session.detach(rec);
-      type(d.printEnv('VIBEGRAPH_URL')); // while nobody is attached
+      type(d.printEnv('HALUGRAPH_URL')); // while nobody is attached
       await new Promise((r) => setTimeout(r, WIN ? 1500 : 300));
       const late = new Recorder();
       session.attach(late);
@@ -192,7 +192,7 @@ describe.each(BACKENDS)('real PTY — $name', ({ name, backend }) => {
       const endIndex = late.frames.findIndex((f) => typeof f === 'string' && f.includes('"end"'));
       const replayed = Buffer.concat(late.frames.slice(1, endIndex) as Buffer[]).toString('utf8');
       expect(replayed).toContain('hi_42');
-      expect(replayed).toMatch(/VIBEGRAPH_URL=http/);
+      expect(replayed).toMatch(/HALUGRAPH_URL=http/);
       type(d.pwd);
       await late.waitText(/cwd=\[[^\]%$]/);
       expect(late.frames.slice(1, endIndex).every((f) => Buffer.isBuffer(f) && f.length <= REPLAY_FRAME_BYTES)).toBe(true);
@@ -270,11 +270,11 @@ describe.each(BACKENDS)('real PTY — $name', ({ name, backend }) => {
   // installed — cmd / PowerShell prompts start no process). PROMPT_COMMAND stands in for __git_ps1.
   const PROMPT_SHELL: TerminalShellKind | undefined = WIN ? DIALECTS.find((x) => x.kind === 'gitbash')?.kind : 'bash';
   it.runIf(PROMPT_SHELL)('delete while the prompt is still starting programs (Git Bash: git) leaves none of them behind', async () => {
-    const marker = `vgprompt${process.pid}n${Date.now() % 1_000_000}`;
+    const marker = `hlgprompt${process.pid}n${Date.now() % 1_000_000}`;
     // like __git_ps1: a command substitution in PS1 (a subshell that starts git), set after the system profile
     const promptHome = path.join(path.dirname(home), `prompt-home-${marker}`);
     await fsp.mkdir(promptHome, { recursive: true });
-    await fsp.writeFile(path.join(promptHome, '.bash_profile'), `PS1='\`git -c vg.marker=${marker} version\`$ '\n`);
+    await fsp.writeFile(path.join(promptHome, '.bash_profile'), `PS1='\`git -c hlg.marker=${marker} version\`$ '\n`);
     const m = manager(backend, {
       env: () => {
         const env: NodeJS.ProcessEnv = { ...testEnv(), HOME: promptHome };
@@ -598,14 +598,14 @@ function fakeBackend() {
 describe('fake backend — rules', () => {
   afterEach(() => vi.useRealTimers());
 
-  it('spawns the resolved shell in the project root with the vibegraph environment', () => {
+  it('spawns the resolved shell in the project root with the halugraph environment', () => {
     const f = fakeBackend();
     const m = manager(f.backend, { platform: 'linux', shellSystem: { platform: 'linux', env: { SHELL: '/bin/zsh', PATH: '/bin' }, exists: (p) => ['/bin/zsh', '/bin/sh'].includes(p) } });
     const info = m.createSession({ cols: 80, rows: 24 });
     expect(info).toMatchObject({ shell: 'zsh', title: 'zsh', kind: 'shell', running: true, cols: 80, rows: 24 });
     expect(info.id).toMatch(/^t1-[0-9a-f]{6}$/);
     expect(f.spawns[0]).toMatchObject({ file: '/bin/zsh', args: ['-l'], cwd: root });
-    expect(f.spawns[0].env).toMatchObject({ VIBEGRAPH_URL: 'http://127.0.0.1:4747/', VIBEGRAPH_ROOT: root, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'vibegraph', HOME: home });
+    expect(f.spawns[0].env).toMatchObject({ HALUGRAPH_URL: 'http://127.0.0.1:4747/', HALUGRAPH_ROOT: root, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'halugraph', HOME: home });
     expect(m.createSession({ cols: 80, rows: 24 }).id).toMatch(/^t2-/);
   });
 

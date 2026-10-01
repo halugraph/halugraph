@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
-    <title>vibegraph</title>
+    <title>halugraph</title>
     <link
       rel="icon"
       type="image/svg+xml"
@@ -13,7 +13,7 @@
     <script>
       // Paint the right background before React mounts (no white flash in dark mode).
       try {
-        document.documentElement.style.background = localStorage.getItem('vibegraph.theme') === 'light' ? '#ffffff' : '#1f1f1f';
+        document.documentElement.style.background = localStorage.getItem('halugraph.theme') === 'light' ? '#ffffff' : '#1f1f1f';
       } catch (e) {
         document.documentElement.style.background = '#1f1f1f';
       }

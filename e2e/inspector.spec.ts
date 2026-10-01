@@ -3,13 +3,13 @@
  * ports, a subgraph's target ("New graph…"), graph properties and a multiple selection — then save and
  * check the YAML files (and the git commit) in the temp project.
  *
- * Nodes are selected through the debug handle (`__vibegraph.store.setSelection`) so these tests do not
+ * Nodes are selected through the debug handle (`__halugraph.store.setSelection`) so these tests do not
  * depend on the graph canvas.
  */
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { parseGraphYaml, parseVgYaml } from '../src/shared';
+import { parseGraphYaml, parseHlgYaml } from '../src/shared';
 import { expect, test } from './fixtures';
 
 const SYNTH = `description: A tiny synth
@@ -53,15 +53,15 @@ nodes:
 
 async function openApp(page: Page, url: string) {
   await page.goto(url);
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
 }
 
 async function select(page: Page, graph: string, nodes: string[]) {
   await page.evaluate(
     ({ graph, nodes }) => {
-      const vg = window.__vibegraph!;
-      vg.workbench.openGraph(graph);
-      vg.store.getState().setSelection({ graph, nodes, edges: [] });
+      const hlg = window.__halugraph!;
+      hlg.workbench.openGraph(graph);
+      hlg.store.getState().setSelection({ graph, nodes, edges: [] });
     },
     { graph, nodes },
   );
@@ -78,9 +78,9 @@ const graphOnDisk = (root: string, name: string) => {
   return parsed.value;
 };
 
-test('edit action, id, label and ports of a node, save → YAML on disk + git commit', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=synth', { text: SYNTH });
-  await openApp(page, vg.url);
+test('edit action, id, label and ports of a node, save → YAML on disk + git commit', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=synth', { text: SYNTH });
+  await openApp(page, hlg.url);
   await select(page, 'synth', ['osc1']);
 
   const insp = page.locator('[data-tour="inspector"]');
@@ -115,7 +115,7 @@ test('edit action, id, label and ports of a node, save → YAML on disk + git co
 
   await save(page);
 
-  const doc = graphOnDisk(vg.root, 'synth');
+  const doc = graphOnDisk(hlg.root, 'synth');
   const lead = doc.nodes.find((n) => n.id === 'lead')!;
   expect(lead).toMatchObject({
     type: 'audio/oscillator',
@@ -132,13 +132,13 @@ test('edit action, id, label and ports of a node, save → YAML on disk + git co
   expect(doc.nodes.find((n) => n.id === 'dac1')!.inputs[0].connection).toEqual(['lead.signal']);
   expect(doc.nodes.some((n) => n.id === 'osc1')).toBe(false);
 
-  const history = (await vg.api.get('/api/history')) as { commits: { message: string }[] };
+  const history = (await hlg.api.get('/api/history')) as { commits: { message: string }[] };
   expect(history.commits[0].message).toContain('synth');
 });
 
-test('subgraph node: "New graph…" creates, links and opens a graph; saved with the parent', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=synth', { text: SYNTH });
-  await openApp(page, vg.url);
+test('subgraph node: "New graph…" creates, links and opens a graph; saved with the parent', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=synth', { text: SYNTH });
+  await openApp(page, hlg.url);
   await select(page, 'synth', ['voices']);
 
   const insp = page.locator('[data-tour="inspector"]');
@@ -155,9 +155,9 @@ test('subgraph node: "New graph…" creates, links and opens a graph; saved with
   await expect(iface.getByText('out', { exact: true })).toBeVisible();
 
   await save(page);
-  const child = graphOnDisk(vg.root, 'lib/voice');
+  const child = graphOnDisk(hlg.root, 'lib/voice');
   expect(child.nodes.map((n) => n.type)).toEqual(['graph-input', 'graph-output']);
-  const parent = graphOnDisk(vg.root, 'synth');
+  const parent = graphOnDisk(hlg.root, 'synth');
   expect(parent.nodes.find((n) => n.id === 'voices')).toMatchObject({
     graph: 'lib/voice',
     inputs: [{ name: 'in', connection: [] }],
@@ -165,10 +165,10 @@ test('subgraph node: "New graph…" creates, links and opens a graph; saved with
   });
 });
 
-test('graph properties: description and "Set as main graph" are saved', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=synth', { text: SYNTH });
-  await openApp(page, vg.url);
-  await page.evaluate(() => window.__vibegraph!.workbench.openGraph('synth'));
+test('graph properties: description and "Set as main graph" are saved', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=synth', { text: SYNTH });
+  await openApp(page, hlg.url);
+  await page.evaluate(() => window.__halugraph!.workbench.openGraph('synth'));
 
   const insp = page.locator('[data-tour="inspector"]');
   await expect(insp.getByRole('heading', { name: 'synth' })).toBeVisible();
@@ -179,13 +179,13 @@ test('graph properties: description and "Set as main graph" are saved', async ({
   await expect(insp.getByRole('button', { name: 'Compile this graph' })).toBeDisabled();
 
   await save(page);
-  expect(graphOnDisk(vg.root, 'synth').description).toBe('Tiny synth — now with a lead ✨');
-  expect(parseVgYaml(readFileSync(join(vg.root, '.vg'), 'utf8')).value.main).toBe('synth');
+  expect(graphOnDisk(hlg.root, 'synth').description).toBe('Tiny synth — now with a lead ✨');
+  expect(parseHlgYaml(readFileSync(join(hlg.root, '.hlg'), 'utf8')).value.main).toBe('synth');
 });
 
-test('multiple selection: delete; a wired port asks before it is removed', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=synth', { text: SYNTH });
-  await openApp(page, vg.url);
+test('multiple selection: delete; a wired port asks before it is removed', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=synth', { text: SYNTH });
+  await openApp(page, hlg.url);
 
   const insp = page.locator('[data-tour="inspector"]');
   await select(page, 'synth', ['osc1']);
@@ -201,30 +201,30 @@ test('multiple selection: delete; a wired port asks before it is removed', async
   await expect(insp.getByTestId('graph-inspector')).toBeVisible();
 
   await save(page);
-  const doc = graphOnDisk(vg.root, 'synth');
+  const doc = graphOnDisk(hlg.root, 'synth');
   expect(doc.nodes.map((n) => n.id)).toEqual(['osc1', 'voices']);
   const osc = doc.nodes[0];
   expect(osc.inputs[0].connection).toEqual([]);
   expect(osc.outputs[0].connection).toEqual([]);
-  expect(existsSync(join(vg.root, 'graphs', 'synth.yml'))).toBe(true);
+  expect(existsSync(join(hlg.root, 'graphs', 'synth.yml'))).toBe(true);
 });
 
 /** Open `graph` in its editor and return the canvas (the `role="application"` element). */
 async function openCanvas(page: Page, graph: string) {
-  await page.evaluate((g) => window.__vibegraph!.workbench.openGraph(g), graph);
+  await page.evaluate((g) => window.__halugraph!.workbench.openGraph(g), graph);
   const canvas = page.locator(`[data-tour="graph:${graph}"] [data-testid="graph-canvas"]`);
   await expect(canvas.locator('.react-flow__node').first()).toBeVisible();
   return canvas;
 }
 
-test('keyboard with the real canvas: click → Enter writes the action, Esc returns, F2 renames, Delete + Ctrl+Z', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=synth', { text: SYNTH });
-  await openApp(page, vg.url);
+test('keyboard with the real canvas: click → Enter writes the action, Esc returns, F2 renames, Delete + Ctrl+Z', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=synth', { text: SYNTH });
+  await openApp(page, hlg.url);
   const canvas = await openCanvas(page, 'synth');
   const insp = page.locator('[data-tour="inspector"]');
 
   // click a node on the canvas → the Inspector shows it
-  const header = canvas.locator('.react-flow__node[data-id="osc1"] .vg-node__header');
+  const header = canvas.locator('.react-flow__node[data-id="osc1"] .hlg-node__header');
   const b = (await header.boundingBox())!;
   await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
   await expect(insp.getByRole('heading', { name: 'osc1' })).toBeVisible();
@@ -234,7 +234,7 @@ test('keyboard with the real canvas: click → Enter writes the action, Esc retu
   const action = insp.getByLabel('Action', { exact: true });
   await expect(action).toBeFocused();
   await page.keyboard.type('Buzzy saw ✨');
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().graphs.synth.doc.nodes[1].action)).toBe('Buzzy saw ✨');
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().graphs.synth.doc.nodes[1].action)).toBe('Buzzy saw ✨');
 
   // Esc → back on the canvas; F2 → the id, all selected
   await page.keyboard.press('Escape');
@@ -256,13 +256,13 @@ test('keyboard with the real canvas: click → Enter writes the action, Esc retu
   await expect(canvas).toBeFocused();
   await page.keyboard.press('Control+z');
   await expect(canvas.locator('.react-flow__node[data-id="lead"]')).toBeVisible();
-  const slider = await page.evaluate(() => window.__vibegraph!.store.getState().graphs.synth.doc.nodes.find((n) => n.id === 'slider1')!.outputs[0].connection);
+  const slider = await page.evaluate(() => window.__halugraph!.store.getState().graphs.synth.doc.nodes.find((n) => n.id === 'slider1')!.outputs[0].connection);
   expect(slider).toEqual(['lead.frequency']);
 });
 
-test('"Ask the agent about this node" reaches the waiting agent with the node as context', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=synth', { text: SYNTH });
-  await openApp(page, vg.url);
+test('"Ask the agent about this node" reaches the waiting agent with the node as context', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=synth', { text: SYNTH });
+  await openApp(page, hlg.url);
   await select(page, 'synth', ['osc1']);
   const insp = page.locator('[data-tour="inspector"]');
   const box = insp.getByLabel('Question for the agent');
@@ -271,15 +271,15 @@ test('"Ask the agent about this node" reaches the waiting agent with the node as
   await expect(box).toHaveValue('');
   await expect(page.getByText('Message about osc1 queued — it is delivered when an agent connects')).toBeVisible();
 
-  const got = await vg.client(['wait', '--timeout', '5']);
+  const got = await hlg.client(['wait', '--timeout', '5']);
   expect(got.code, got.stderr).toBe(0);
   expect(got.json).toMatchObject({ type: 'message', text: 'Why is it so quiet? 🔈', context: { graph: 'synth', nodes: ['osc1'] } });
 });
 
-test('one-click fixes: "Use …" for a taken id and × for a dangling link, saved to disk', async ({ page, vg }) => {
+test('one-click fixes: "Use …" for a taken id and × for a dangling link, saved to disk', async ({ page, hlg }) => {
   const dangling = SYNTH.replace('      - name: detune\n        connection: ""', '      - name: detune\n        connection: ghost.x');
-  await vg.api.put('/api/graph?name=synth', { text: dangling });
-  await openApp(page, vg.url);
+  await hlg.api.put('/api/graph?name=synth', { text: dangling });
+  await openApp(page, hlg.url);
   await select(page, 'synth', ['osc1']);
   const insp = page.locator('[data-tour="inspector"]');
 
@@ -297,7 +297,7 @@ test('one-click fixes: "Use …" for a taken id and × for a dangling link, save
   await expect(chip).toHaveCount(0);
 
   await save(page);
-  const doc = graphOnDisk(vg.root, 'synth');
+  const doc = graphOnDisk(hlg.root, 'synth');
   const osc = doc.nodes.find((n) => n.id === 'dac2')!;
   expect(osc.type).toBe('audio/oscillator');
   expect(osc.inputs[1]).toEqual({ name: 'detune', connection: [] });

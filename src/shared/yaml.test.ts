@@ -3,12 +3,12 @@ import {
   emptyNodeType,
   parseGraphYaml,
   parseNodeTypeYaml,
-  parseVgYaml,
+  parseHlgYaml,
   serializeGraphYaml,
   serializeNodeTypeYaml,
-  serializeVgYaml,
+  serializeHlgYaml,
 } from './yaml';
-import type { Attachment, AttachmentHint, GraphDoc, GraphNode, NodeTypeDef, Port, VgFile } from './types';
+import type { Attachment, AttachmentHint, GraphDoc, GraphNode, NodeTypeDef, Port, HlgFile } from './types';
 import { TRICKY_STRINGS, makeRng, type Rng } from './testHelpers';
 
 const SPEC_EXAMPLE = `description: Tiny synth with a frequency slider
@@ -955,12 +955,12 @@ describe('serializeNodeTypeYaml', () => {
 });
 
 // ---------------------------------------------------------------------------
-// .vg
+// .hlg
 // ---------------------------------------------------------------------------
 
-describe('.vg', () => {
-  const SPEC_VG = `# vibegraph project marker
-vibegraph: 0.1.0
+describe('.hlg', () => {
+  const SPEC_HLG = `# halugraph project marker
+halugraph: 0.1.0
 name: my-project
 description: A reactive synth with a psychedelic visualizer
 main: main
@@ -968,10 +968,10 @@ created: 2026-09-28T18:00:00.000Z
 `;
 
   it('parses the spec example', () => {
-    const r = parseVgYaml(SPEC_VG);
+    const r = parseHlgYaml(SPEC_HLG);
     expect(r.diagnostics).toEqual([]);
     expect(r.value).toEqual({
-      vibegraph: '0.1.0',
+      halugraph: '0.1.0',
       name: 'my-project',
       description: 'A reactive synth with a psychedelic visualizer',
       main: 'main',
@@ -980,59 +980,59 @@ created: 2026-09-28T18:00:00.000Z
   });
 
   it('fills defaults for missing fields', () => {
-    expect(parseVgYaml('').value).toEqual({ vibegraph: '0.0.0', name: '', description: '', main: 'main' });
-    expect(parseVgYaml('name: x\nmain: null\n').value).toEqual({ vibegraph: '0.0.0', name: 'x', description: '', main: 'main' });
+    expect(parseHlgYaml('').value).toEqual({ halugraph: '0.0.0', name: '', description: '', main: 'main' });
+    expect(parseHlgYaml('name: x\nmain: null\n').value).toEqual({ halugraph: '0.0.0', name: 'x', description: '', main: 'main' });
   });
 
   it('stringifies version numbers with their source text', () => {
-    expect(parseVgYaml('vibegraph: 1.0\n').value.vibegraph).toBe('1.0');
+    expect(parseHlgYaml('halugraph: 1.0\n').value.halugraph).toBe('1.0');
   });
 
   it('keeps unknown keys and matches keys case-insensitively', () => {
-    const r = parseVgYaml('Name: p\nMAIN: entry\ntheme: dark\n');
-    expect(r.value).toEqual({ vibegraph: '0.0.0', name: 'p', description: '', main: 'entry', extra: { theme: 'dark' } });
+    const r = parseHlgYaml('Name: p\nMAIN: entry\ntheme: dark\n');
+    expect(r.value).toEqual({ halugraph: '0.0.0', name: 'p', description: '', main: 'entry', extra: { theme: 'dark' } });
   });
 
-  it('reports malformed .vg files with file ".vg"', () => {
-    const r = parseVgYaml('- a\n');
-    expect(r.diagnostics[0]).toMatchObject({ code: 'yaml-not-a-mapping', file: '.vg', source: 'yaml' });
-    expect(parseVgYaml('name: "x\n').diagnostics[0]).toMatchObject({ code: 'yaml-syntax', file: '.vg' });
+  it('reports malformed .hlg files with file ".hlg"', () => {
+    const r = parseHlgYaml('- a\n');
+    expect(r.diagnostics[0]).toMatchObject({ code: 'yaml-not-a-mapping', file: '.hlg', source: 'yaml' });
+    expect(parseHlgYaml('name: "x\n').diagnostics[0]).toMatchObject({ code: 'yaml-syntax', file: '.hlg' });
   });
 
   it('serializes with the marker comment first and a stable key order', () => {
-    const vg: VgFile = {
+    const hlg: HlgFile = {
       extra: { theme: 'dark' },
       created: '2026-09-28T18:00:00.000Z',
       main: 'main',
       description: 'A reactive synth',
       name: 'my-project',
-      vibegraph: '0.1.0',
+      halugraph: '0.1.0',
     };
-    const text = serializeVgYaml(vg);
+    const text = serializeHlgYaml(hlg);
     expect(text).toBe(
-      '# vibegraph project marker\nvibegraph: 0.1.0\nname: my-project\ndescription: A reactive synth\nmain: main\ncreated: "2026-09-28T18:00:00.000Z"\ntheme: dark\n',
+      '# halugraph project marker\nhalugraph: 0.1.0\nname: my-project\ndescription: A reactive synth\nmain: main\ncreated: "2026-09-28T18:00:00.000Z"\ntheme: dark\n',
     );
-    expect(parseVgYaml(text).value).toEqual(vg);
+    expect(parseHlgYaml(text).value).toEqual(hlg);
   });
 
   it('omits created when undefined', () => {
-    expect(serializeVgYaml({ vibegraph: '0.1.0', name: 'n', description: '', main: 'main' })).not.toContain('created');
+    expect(serializeHlgYaml({ halugraph: '0.1.0', name: 'n', description: '', main: 'main' })).not.toContain('created');
   });
 
-  it('round-trips 100 generated .vg files', () => {
+  it('round-trips 100 generated .hlg files', () => {
     for (let seed = 1; seed <= 100; seed++) {
       const rng = makeRng(seed * 31);
-      const vg: VgFile = {
-        vibegraph: rng.pick(['0.1.0', '1.0', '2', 'yes']),
+      const hlg: HlgFile = {
+        halugraph: rng.pick(['0.1.0', '1.0', '2', 'yes']),
         name: randomText(rng),
         description: randomText(rng),
         main: rng.pick(['main', 'synth/voice', 'yes', '']),
       };
-      if (rng.chance(0.5)) vg.created = '2026-01-02T03:04:05.000Z';
-      if (rng.chance(0.3)) vg.extra = { x: randomExtra(rng) };
-      const back = parseVgYaml(serializeVgYaml(vg));
+      if (rng.chance(0.5)) hlg.created = '2026-01-02T03:04:05.000Z';
+      if (rng.chance(0.3)) hlg.extra = { x: randomExtra(rng) };
+      const back = parseHlgYaml(serializeHlgYaml(hlg));
       expect(back.diagnostics).toEqual([]);
-      expect(back.value).toEqual(vg);
+      expect(back.value).toEqual(hlg);
     }
   });
 });
@@ -1054,11 +1054,11 @@ describe('shadowed case-variant keys (a known key written twice with different c
     expect(back.diagnostics.map((d) => d.code)).toEqual(['yaml-duplicate-key', 'yaml-duplicate-key', 'yaml-duplicate-key']);
   });
 
-  it('works for node types and .vg too', () => {
+  it('works for node types and .hlg too', () => {
     const def: NodeTypeDef = { ...emptyNodeType(), extra: { Color: 'red', Inputs: ['x'], ICON: 'i' } };
     expect(parseNodeTypeYaml(serializeNodeTypeYaml(def)).value).toEqual(def);
-    const vg: VgFile = { vibegraph: '0.1.0', name: 'n', description: '', main: 'main', extra: { Created: 'later' } };
-    expect(parseVgYaml(serializeVgYaml(vg)).value).toEqual(vg);
+    const hlg: HlgFile = { halugraph: '0.1.0', name: 'n', description: '', main: 'main', extra: { Created: 'later' } };
+    expect(parseHlgYaml(serializeHlgYaml(hlg)).value).toEqual(hlg);
   });
 
   it('writes no placeholder when there is no case-variant in extra', () => {

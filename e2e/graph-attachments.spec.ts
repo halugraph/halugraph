@@ -12,7 +12,7 @@
  * real File objects (built in the page); everything else uses the real mouse and keyboard.
  */
 import type { Locator, Page } from '@playwright/test';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
 const GRAPH = `description: attachments e2e
 nodes:
@@ -48,11 +48,11 @@ nodes:
 
 type Doc = { nodes: { id: string; type: string; attachments?: { file: string; name: string; role: string; mime?: string }[] }[] };
 
-async function openGraph(page: Page, vg: VgProject, name = 'att'): Promise<Locator> {
-  await vg.api.put(`/api/graph?name=${encodeURIComponent(name)}`, { text: GRAPH });
-  await page.goto(vg.url);
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
-  await page.evaluate((n) => window.__vibegraph!.workbench.openGraph(n), name);
+async function openGraph(page: Page, hlg: HlgProject, name = 'att'): Promise<Locator> {
+  await hlg.api.put(`/api/graph?name=${encodeURIComponent(name)}`, { text: GRAPH });
+  await page.goto(hlg.url);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
+  await page.evaluate((n) => window.__halugraph!.workbench.openGraph(n), name);
   const canvas = page.locator(`[data-tour="graph:${name}"] [data-testid="graph-canvas"]`);
   await expect(canvas.locator('.react-flow__node[data-id="knob"]')).toBeVisible();
   await page.waitForTimeout(150);
@@ -60,7 +60,7 @@ async function openGraph(page: Page, vg: VgProject, name = 'att'): Promise<Locat
 }
 
 function docOf(page: Page, name = 'att'): Promise<Doc> {
-  return page.evaluate((n) => window.__vibegraph!.store.getState().graphs[n]!.doc as unknown as Doc, name);
+  return page.evaluate((n) => window.__halugraph!.store.getState().graphs[n]!.doc as unknown as Doc, name);
 }
 
 /**
@@ -126,10 +126,10 @@ async function emptySpot(canvas: Locator): Promise<{ x: number; y: number }> {
   return { x: b.x + b.width * 0.35, y: b.y + b.height * 0.72 };
 }
 
-test('an image dropped on a node attaches it: badge, thumbnail from /api/assets, one undo step', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('an image dropped on a node attaches it: badge, thumbnail from /api/assets, one undo step', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   const knob = canvas.locator('.react-flow__node[data-id="knob"]');
-  await dropFiles(page, await centerOf(knob.locator('.vg-node__title')), [{ kind: 'png', name: 'layout sketch.png' }]);
+  await dropFiles(page, await centerOf(knob.locator('.hlg-node__title')), [{ kind: 'png', name: 'layout sketch.png' }]);
 
   await expect(knob.getByTestId('node-attachments')).toHaveText('1');
   await expect(knob.getByTestId('node-attachments')).toHaveAccessibleName('1 attachment: layout sketch.png (reference)');
@@ -140,7 +140,7 @@ test('an image dropped on a node attaches it: badge, thumbnail from /api/assets,
   expect(att).toHaveLength(1);
   expect(att[0]).toMatchObject({ name: 'layout sketch.png', role: 'reference', mime: 'image/png' });
   expect(att[0].file).toMatch(/^assets\/[0-9a-f]{16}-layout-sketch\.png$/);
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual(['knob']);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual(['knob']);
 
   // hover → the larger preview
   await img.hover();
@@ -154,20 +154,20 @@ test('an image dropped on a node attaches it: badge, thumbnail from /api/assets,
   await expect(knob.getByTestId('node-thumbnail')).toHaveCount(0);
 });
 
-test('an audio file dropped on empty canvas becomes a media/audio node holding it as an embed', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('an audio file dropped on empty canvas becomes a media/audio node holding it as an embed', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await dropFiles(page, await emptySpot(canvas), [{ kind: 'wav', name: 'kick.wav' }]);
 
   await expect.poll(async () => (await docOf(page)).nodes.filter((n) => n.type === 'media/audio').length).toBe(1);
   const node = (await docOf(page)).nodes.find((n) => n.type === 'media/audio')!;
   expect(node.attachments).toEqual([expect.objectContaining({ name: 'kick.wav', role: 'embed', mime: expect.stringMatching(/^audio\/(wav|x-wav|wave)$/) })]);
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual([node.id]);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual([node.id]);
   const el = canvas.locator(`.react-flow__node[data-id="${node.id}"]`);
   await expect(el.getByTestId('node-audio')).toHaveAccessibleName('Play kick.wav');
 });
 
-test('several files dropped on the canvas: one node each, all selected, one undo step', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('several files dropped on the canvas: one node each, all selected, one undo step', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await dropFiles(page, await emptySpot(canvas), [
     { kind: 'png', name: 'a.png' },
     { kind: 'wav', name: 'b.wav' },
@@ -175,7 +175,7 @@ test('several files dropped on the canvas: one node each, all selected, one undo
   await expect.poll(async () => (await docOf(page)).nodes.length).toBe(4);
   const types = (await docOf(page)).nodes.slice(2).map((n) => n.type);
   expect(types.sort()).toEqual(['media/audio', 'media/image']);
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes.length)).toBe(2);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().selection.nodes.length)).toBe(2);
   await canvas.focus();
   await page.keyboard.press('Control+z');
   await expect.poll(async () => (await docOf(page)).nodes.length).toBe(2);
@@ -198,8 +198,8 @@ async function copyScreenshot(page: Page): Promise<void> {
   });
 }
 
-test('Ctrl+V of a screenshot with nothing selected makes a comment sticky showing it', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('Ctrl+V of a screenshot with nothing selected makes a comment sticky showing it', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await copyScreenshot(page);
   const spot = await emptySpot(canvas);
   await page.mouse.click(spot.x, spot.y); // focus the canvas, clear the selection
@@ -215,10 +215,10 @@ test('Ctrl+V of a screenshot with nothing selected makes a comment sticky showin
   await expect.poll(() => img.evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth)).toBe(320);
 });
 
-test('Ctrl+V of a screenshot with one node selected attaches it to that node', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('Ctrl+V of a screenshot with one node selected attaches it to that node', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   await copyScreenshot(page);
-  await canvas.locator('.react-flow__node[data-id="app"] .vg-node__title').click();
+  await canvas.locator('.react-flow__node[data-id="app"] .hlg-node__title').click();
   await page.keyboard.press('Control+v');
   const app = canvas.locator('.react-flow__node[data-id="app"]');
   await expect(app.getByTestId('node-attachments')).toHaveText('1');
@@ -227,9 +227,9 @@ test('Ctrl+V of a screenshot with one node selected attaches it to that node', a
   expect((await docOf(page)).nodes.find((n) => n.id === 'app')!.attachments).toEqual([expect.objectContaining({ name: 'screenshot.png' })]);
 });
 
-test('Ctrl+V of a screenshot with several nodes selected: a hint, and nodes copied earlier are NOT pasted', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
-  await canvas.locator('.react-flow__node[data-id="knob"] .vg-node__title').click();
+test('Ctrl+V of a screenshot with several nodes selected: a hint, and nodes copied earlier are NOT pasted', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
+  await canvas.locator('.react-flow__node[data-id="knob"] .hlg-node__title').click();
   await page.keyboard.press('Control+c'); // nodes on the clipboard (and in the in-memory one) …
   await copyScreenshot(page); // … then a screenshot replaces them
   await page.keyboard.press('Control+a');
@@ -238,9 +238,9 @@ test('Ctrl+V of a screenshot with several nodes selected: a hint, and nodes copi
   expect((await docOf(page)).nodes.map((n) => n.id).sort()).toEqual(['app', 'knob']);
 });
 
-test('inline audio: play and pause with the mouse; starting another one stops the first', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
-  await dropFiles(page, await centerOf(canvas.locator('.react-flow__node[data-id="knob"] .vg-node__title')), [
+test('inline audio: play and pause with the mouse; starting another one stops the first', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
+  await dropFiles(page, await centerOf(canvas.locator('.react-flow__node[data-id="knob"] .hlg-node__title')), [
     { kind: 'wav', name: 'one.wav' },
     { kind: 'wav', name: 'two.wav' },
   ]);
@@ -267,10 +267,10 @@ test('inline audio: play and pause with the mouse; starting another one stops th
   await expect(rows.nth(0)).toBeFocused();
 });
 
-test('"Show attachment thumbnails" hides them and is remembered across reloads', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('"Show attachment thumbnails" hides them and is remembered across reloads', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   const knob = canvas.locator('.react-flow__node[data-id="knob"]');
-  await dropFiles(page, await centerOf(knob.locator('.vg-node__title')), [{ kind: 'png', name: 'p.png' }]);
+  await dropFiles(page, await centerOf(knob.locator('.hlg-node__title')), [{ kind: 'png', name: 'p.png' }]);
   await expect(knob.getByTestId('node-thumbnail')).toBeVisible();
   // save, so the attachment survives the reload
   await page.keyboard.press('Control+s');
@@ -284,8 +284,8 @@ test('"Show attachment thumbnails" hides them and is remembered across reloads',
   await expect(knob.getByTestId('node-attachments')).toHaveText('1'); // the badge stays
 
   await page.reload();
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
-  await page.evaluate(() => window.__vibegraph!.workbench.openGraph('att'));
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
+  await page.evaluate(() => window.__halugraph!.workbench.openGraph('att'));
   const knob2 = page.locator('[data-tour="graph:att"] .react-flow__node[data-id="knob"]');
   await expect(knob2.getByTestId('node-attachments')).toHaveText('1');
   await expect(knob2.getByTestId('node-thumbnail')).toHaveCount(0);
@@ -294,12 +294,12 @@ test('"Show attachment thumbnails" hides them and is remembered across reloads',
   await expect(knob2.getByTestId('node-thumbnail').locator('img')).toBeVisible();
 });
 
-test('the node menu opens an attachment in the viewer and offers the capture commands', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('the node menu opens an attachment in the viewer and offers the capture commands', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   const knob = canvas.locator('.react-flow__node[data-id="knob"]');
-  await dropFiles(page, await centerOf(knob.locator('.vg-node__title')), [{ kind: 'png', name: 'look.png' }]);
+  await dropFiles(page, await centerOf(knob.locator('.hlg-node__title')), [{ kind: 'png', name: 'look.png' }]);
   await expect(knob.getByTestId('node-attachments')).toHaveText('1');
-  const title = await centerOf(knob.locator('.vg-node__title'));
+  const title = await centerOf(knob.locator('.hlg-node__title'));
   await page.mouse.click(title.x, title.y, { button: 'right' });
   const menu = page.getByRole('menu', { name: 'Node knob' });
   await expect(menu.getByRole('menuitem', { name: 'Attach file…' })).toBeVisible();
@@ -310,10 +310,10 @@ test('the node menu opens an attachment in the viewer and offers the capture com
   await expect(page.getByRole('dialog').locator('img').first()).toBeVisible();
 });
 
-test('node menu capture items act on THAT node, even when another one was selected', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
-  await canvas.locator('.react-flow__node[data-id="knob"] .vg-node__title').click();
-  const title = await centerOf(canvas.locator('.react-flow__node[data-id="app"] .vg-node__title'));
+test('node menu capture items act on THAT node, even when another one was selected', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
+  await canvas.locator('.react-flow__node[data-id="knob"] .hlg-node__title').click();
+  const title = await centerOf(canvas.locator('.react-flow__node[data-id="app"] .hlg-node__title'));
   await page.mouse.click(title.x, title.y, { button: 'right' });
   await page.getByRole('menu', { name: 'Node app' }).getByRole('menuitem', { name: 'Record audio…' }).click();
   const rec = page.getByRole('dialog', { name: /Record audio/ });
@@ -325,5 +325,5 @@ test('node menu capture items act on THAT node, even when another one was select
   await page.mouse.click(title.x, title.y, { button: 'right' });
   await page.getByRole('menu', { name: 'Node app' }).getByRole('menuitem', { name: 'Sketch…' }).click();
   await expect(page.locator('[data-keyscope="modal"] [role="dialog"]')).toBeVisible();
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual(['app']);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual(['app']);
 });

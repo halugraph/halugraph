@@ -109,7 +109,7 @@ describe('fileDropTargetAt', () => {
     const root = document.createElement('div');
     root.innerHTML = `
       <div class="react-flow__pane"></div>
-      <div class="react-flow__node" data-id="knob 1"><div class="vg-node"><span class="inner">x</span></div></div>
+      <div class="react-flow__node" data-id="knob 1"><div class="hlg-node"><span class="inner">x</span></div></div>
       <div class="react-flow__panel"><button class="btn">+</button></div>`;
     document.body.append(root);
     const outside = document.createElement('div');

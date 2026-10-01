@@ -5,12 +5,12 @@
  * python client blocking in `wait`), F5, and let the fake agent build both the main graph and the
  * tutorial graph so the Preview shows the result.
  *
- * `window.__vibegraph` is used for ASSERTIONS only.
+ * `window.__halugraph` is used for ASSERTIONS only.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
 test.use({ tutorialInvitation: true });
 
@@ -31,7 +31,7 @@ async function expectStep(page: Page, id: string, n: number) {
 
 /** The tutorial graph in the page's store (assertions only). */
 function tutorialDoc(page: Page) {
-  return page.evaluate(() => window.__vibegraph!.store.getState().graphs.tutorial?.doc ?? null);
+  return page.evaluate(() => window.__halugraph!.store.getState().graphs.tutorial?.doc ?? null);
 }
 
 async function idOfType(page: Page, type: string): Promise<string | undefined> {
@@ -106,14 +106,14 @@ async function dropSpot(page: Page): Promise<Pt> {
 }
 
 /** Run one compile as the fake agent: the event from `waiting`, start, progress, a build, done. */
-async function buildAsAgent(vg: VgProject, ev: { compileId: string; paths: { build: string } }, html: string, summary: string) {
+async function buildAsAgent(hlg: HlgProject, ev: { compileId: string; paths: { build: string } }, html: string, summary: string) {
   const id = ev.compileId;
-  expect((await vg.client(['compile', 'start', id])).code).toBe(0);
-  expect((await vg.client(['compile', 'progress', id, 'Programming the counter', '--progress', '0.6'])).code).toBe(0);
-  const dir = join(vg.root, ev.paths.build);
+  expect((await hlg.client(['compile', 'start', id])).code).toBe(0);
+  expect((await hlg.client(['compile', 'progress', id, 'Programming the counter', '--progress', '0.6'])).code).toBe(0);
+  const dir = join(hlg.root, ev.paths.build);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'index.html'), html);
-  const done = await vg.client(['compile', 'done', id, '--summary', summary]);
+  const done = await hlg.client(['compile', 'done', id, '--summary', summary]);
   expect(done.code, done.stderr).toBe(0);
 }
 
@@ -122,12 +122,12 @@ const SCREENS = [
   { name: 'laptop', width: 1280, height: 760 },
 ];
 
-for (const screen of SCREENS) test(`the whole tutorial with the real Library, canvas, Inspector, keyboard and a scripted agent (${screen.name} ${screen.width}×${screen.height})`, async ({ page, vg }) => {
+for (const screen of SCREENS) test(`the whole tutorial with the real Library, canvas, Inspector, keyboard and a scripted agent (${screen.name} ${screen.width}×${screen.height})`, async ({ page, hlg }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: screen.width, height: screen.height });
-  const mainBefore = (await vg.api.get('/api/graph?name=main')).text;
-  await page.goto(vg.url);
-  await page.getByRole('region', { name: 'New to vibegraph?' }).getByRole('button', { name: 'Start the tour' }).click();
+  const mainBefore = (await hlg.api.get('/api/graph?name=main')).text;
+  await page.goto(hlg.url);
+  await page.getByRole('region', { name: 'New to halugraph?' }).getByRole('button', { name: 'Start the tour' }).click();
 
   // 1 welcome → 2 explorer
   await expectStep(page, 'welcome', 1);
@@ -165,8 +165,8 @@ for (const screen of SCREENS) test(`the whole tutorial with the real Library, ca
 
   // 6 — select the label on the canvas and type its action in the Inspector
   await expectStep(page, 'label-action', 6);
-  await nodeEl(page, label).locator('.vg-node__header').click();
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual([label]);
+  await nodeEl(page, label).locator('.hlg-node__header').click();
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual([label]);
   const action = page.locator('[data-tour="inspector-action"]').getByRole('textbox', { name: 'Action' });
   await action.click();
   await page.keyboard.type(LABEL_ACTION);
@@ -190,11 +190,11 @@ for (const screen of SCREENS) test(`the whole tutorial with the real Library, ca
   await expectStep(page, 'save', 9);
   await page.keyboard.press('Control+s');
   await expectStep(page, 'agent', 10);
-  const saved = await vg.api.get('/api/graph?name=tutorial');
+  const saved = await hlg.api.get('/api/graph?name=tutorial');
   expect(saved.graph.nodes.map((n: { id: string }) => n.id).sort()).toEqual(['app', button, label].sort());
 
   // 10 — the agent attaches: it blocks in `wait`, as AGENTS.md tells it to; the step goes on by itself
-  const firstWait = vg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
+  const firstWait = hlg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
   await expectStep(page, 'compile', 11);
   await expect(card(page).getByTestId('tutorial-done')).toHaveCount(0);
 
@@ -208,14 +208,14 @@ for (const screen of SCREENS) test(`the whole tutorial with the real Library, ca
   await expectStep(page, 'watch', 12);
   const statusbar = page.locator('[data-tour="statusbar"]');
   await expect(statusbar).toHaveAttribute('data-busy', 'true');
-  await buildAsAgent(vg, mainEvent.json, '<!doctype html><h1 id="what">The main app</h1>', 'the main graph');
+  await buildAsAgent(hlg, mainEvent.json, '<!doctype html><h1 id="what">The main app</h1>', 'the main graph');
   await expect(statusbar).toHaveAttribute('data-busy', 'false');
   await expect(card(page)).toContainText('main graph');
-  const secondWait = vg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
+  const secondWait = hlg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
   await card(page).getByRole('button', { name: 'Compile the tutorial graph' }).click();
   const tutEvent = await secondWait;
   expect(tutEvent.json).toMatchObject({ type: 'compile', graph: 'tutorial' });
-  await buildAsAgent(vg, tutEvent.json, '<!doctype html><button>Click me</button><h1 id="what">Clicks: 0</h1>', 'the click counter');
+  await buildAsAgent(hlg, tutEvent.json, '<!doctype html><button>Click me</button><h1 id="what">Clicks: 0</h1>', 'the click counter');
   await expect(card(page).getByRole('button', { name: 'Compile the tutorial graph' })).toHaveCount(0);
   await expect(card(page)).toContainText('Click that button');
   await expect(page.frameLocator('[data-tour="preview"] iframe[title="App preview"]').locator('#what')).toHaveText('Clicks: 0');
@@ -225,13 +225,13 @@ for (const screen of SCREENS) test(`the whole tutorial with the real Library, ca
   await expectStep(page, 'finish', 13);
   await card(page).getByRole('button', { name: 'Keep the tutorial graph' }).click();
   await expect(card(page)).toHaveCount(0);
-  expect(await page.evaluate(() => localStorage.getItem('vibegraph.tutorial.v1'))).toBe('done');
+  expect(await page.evaluate(() => localStorage.getItem('halugraph.tutorial.v1'))).toBe('done');
 
   // The main graph is untouched; the tutorial graph on disk is the patch built above.
-  expect((await vg.api.get('/api/graph?name=main')).text).toBe(mainBefore);
-  const final = (await vg.api.get('/api/graph?name=tutorial')).graph as { nodes: Array<{ id: string; action?: string; inputs: Array<{ name: string; connection: string[] }> }> };
+  expect((await hlg.api.get('/api/graph?name=main')).text).toBe(mainBefore);
+  const final = (await hlg.api.get('/api/graph?name=tutorial')).graph as { nodes: Array<{ id: string; action?: string; inputs: Array<{ name: string; connection: string[] }> }> };
   expect(final.nodes.find((n) => n.id === label)?.action).toBe(LABEL_ACTION);
   expect(final.nodes.find((n) => n.id === 'app')?.inputs.find((p) => p.name === 'content')?.connection).toEqual([`${label}.element`, `${button}.element`]);
-  const { compiles } = await vg.api.get('/api/compiles');
+  const { compiles } = await hlg.api.get('/api/compiles');
   expect(compiles.map((c: { graph: string; state: string }) => `${c.graph}:${c.state}`).sort()).toEqual(['main:succeeded', 'tutorial:succeeded']);
 });

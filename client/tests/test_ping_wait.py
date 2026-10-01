@@ -1,7 +1,7 @@
-"""``ping --wait S``: poll until vibegraph answers or S seconds pass (exit 3 on timeout).
+"""``ping --wait S``: poll until halugraph answers or S seconds pass (exit 3 on timeout).
 
-The agent uses it instead of ``sleep`` loops when vibegraph is not running (AGENTS.md §9): the user is
-asked to start vibegraph and the agent blocks in ``ping --wait 540`` until the server answers. The fake
+The agent uses it instead of ``sleep`` loops when halugraph is not running (AGENTS.md §9): the user is
+asked to start halugraph and the agent blocks in ``ping --wait 540`` until the server answers. The fake
 servers here "start late" (a unix socket or a TCP port + util/instance.json appearing after a delay).
 """
 import json
@@ -14,11 +14,11 @@ import threading
 import time
 import unittest
 
-from vgclient_support import (DOC, HAS_UNIX_SOCKETS, IS_WINDOWS, SCRIPT, FakeServer, Reply, TempProject, clean_env,
+from hlgclient_support import (DOC, HAS_UNIX_SOCKETS, IS_WINDOWS, SCRIPT, FakeServer, Reply, TempProject, clean_env,
                               closed_port, load_client, make_stale_socket, parse_json, requires_unix, run_inproc,
                               run_script)
 
-vg = load_client()
+hlg = load_client()
 
 
 def later(seconds, fn):
@@ -31,7 +31,7 @@ def later(seconds, fn):
 
 class PingWaitPlanTest(unittest.TestCase):
     def plan(self, *argv):
-        return vg.plan(vg.build_parser().parse_args(list(argv)))
+        return hlg.plan(hlg.build_parser().parse_args(list(argv)))
 
     def test_without_wait_it_is_a_single_attempt(self):
         plan = self.plan('ping')
@@ -44,7 +44,7 @@ class PingWaitPlanTest(unittest.TestCase):
         self.assertEqual(self.plan('ping', '--wait', '0').poll, 0)
 
     def test_wait_is_capped_like_every_other_wait(self):
-        self.assertEqual(self.plan('ping', '--wait', '1e9').poll, vg.MAX_WAIT)
+        self.assertEqual(self.plan('ping', '--wait', '1e9').poll, hlg.MAX_WAIT)
 
     def test_other_commands_never_poll(self):
         for argv in (['wait'], ['info'], ['graphs'], ['hello'], ['events']):
@@ -71,7 +71,7 @@ class PingWaitUsageTest(unittest.TestCase):
 
 
 class PingWaitTest(unittest.TestCase):
-    def test_answers_immediately_when_vibegraph_is_up(self):
+    def test_answers_immediately_when_halugraph_is_up(self):
         with TempProject(tcp=True) as p:
             started = time.monotonic()
             code, out, err = run_inproc(['--root', p.root, 'ping', '--wait', '30'])
@@ -157,8 +157,8 @@ class PingWaitTest(unittest.TestCase):
             self.assertLess(elapsed, 4.0)
             payload = parse_json(err)
             self.assertIn('did not answer within 0.6 s', payload['error'])
-            self.assertIn('cannot reach vibegraph', payload['error'], 'names the last reason')
-            self.assertIn('Ask the user to start it: vibegraph %s' % vg.shell_quote(p.root), payload['hint'])
+            self.assertIn('cannot reach halugraph', payload['error'], 'names the last reason')
+            self.assertIn('Ask the user to start it: halugraph %s' % hlg.shell_quote(p.root), payload['hint'])
 
     def test_wait_zero_is_one_attempt(self):
         with TempProject() as p:
@@ -176,7 +176,7 @@ class PingWaitTest(unittest.TestCase):
             self.assertEqual(code, 2, err)
             self.assertLess(time.monotonic() - started, 2.0)
             self.assertEqual(parse_json(err)['error'], 'boom')
-            self.assertEqual(len(p.tcp.requests), 1, 'no retry once vibegraph answered')
+            self.assertEqual(len(p.tcp.requests), 1, 'no retry once halugraph answered')
 
     def test_a_hanging_server_does_not_stretch_the_wait(self):
         with TempProject(tcp=True) as p:
@@ -186,8 +186,8 @@ class PingWaitTest(unittest.TestCase):
             self.assertEqual(code, 3, err)
             self.assertLess(time.monotonic() - started, 5.0, 'each attempt is bounded by the time left (min 1 s)')
 
-    def test_a_dropped_connection_is_retried_until_vibegraph_answers(self):
-        # while vibegraph starts or restarts, the port may accept and drop connections
+    def test_a_dropped_connection_is_retried_until_halugraph_answers(self):
+        # while halugraph starts or restarts, the port may accept and drop connections
         with TempProject(tcp=True) as p:
             p.tcp.script('GET', '/api/project', Reply(close=True), Reply(close=True), Reply(body=p.tcp.project))
             code, out, err = run_inproc(['--root', p.root, 'ping', '--wait', '10'])
@@ -197,7 +197,7 @@ class PingWaitTest(unittest.TestCase):
 
     def test_a_usage_problem_is_not_retried(self):
         with TempProject() as p:
-            os.unlink(os.path.join(p.root, '.vg'))
+            os.unlink(os.path.join(p.root, '.hlg'))
             started = time.monotonic()
             code, _, err = run_inproc(['--root', p.root, 'ping', '--wait', '10'])
             self.assertEqual(code, 1, err)
@@ -218,7 +218,7 @@ class PollLoopTest(unittest.TestCase):
             self.timeouts.append(timeout)
             if self.now[0] >= self.answer_after:
                 return {'root': self.root}
-            raise vg.not_running(self.root, 'cannot reach vibegraph: no live socket')
+            raise hlg.not_running(self.root, 'cannot reach halugraph: no live socket')
 
     def run_loop(self, poll, answer_after):
         now = [0.0]
@@ -229,25 +229,25 @@ class PollLoopTest(unittest.TestCase):
             now[0] += seconds
 
         client = self.FakeClient(answer_after, now)
-        plan = vg.Plan('GET', '/api/project', poll=poll)
+        plan = hlg.Plan('GET', '/api/project', poll=poll)
         try:
-            result = vg.request_until_up(client, plan, clock=lambda: now[0], sleep=sleep)
-        except vg.ClientError as exc:
+            result = hlg.request_until_up(client, plan, clock=lambda: now[0], sleep=sleep)
+        except hlg.ClientError as exc:
             result = exc
         return result, sleeps, client
 
     def test_backoff_starts_small_and_is_capped(self):
         result, sleeps, client = self.run_loop(poll=30, answer_after=10)
         self.assertEqual(result, {'root': '/fake/root'})
-        self.assertEqual(sleeps[:4], [vg.POLL_FIRST, vg.POLL_FIRST * 2, vg.POLL_FIRST * 4, vg.POLL_MAX])
-        self.assertTrue(all(s <= vg.POLL_MAX for s in sleeps))
-        self.assertLessEqual(sum(sleeps), 10 + vg.POLL_MAX)
-        self.assertEqual(client.waited, vg._number(round(sum(sleeps), 1)))
+        self.assertEqual(sleeps[:4], [hlg.POLL_FIRST, hlg.POLL_FIRST * 2, hlg.POLL_FIRST * 4, hlg.POLL_MAX])
+        self.assertTrue(all(s <= hlg.POLL_MAX for s in sleeps))
+        self.assertLessEqual(sum(sleeps), 10 + hlg.POLL_MAX)
+        self.assertEqual(client.waited, hlg._number(round(sum(sleeps), 1)))
 
     def test_never_sleeps_past_the_deadline(self):
         result, sleeps, _ = self.run_loop(poll=2.5, answer_after=999)
-        self.assertIsInstance(result, vg.ClientError)
-        self.assertEqual(result.exit_code, vg.EXIT_NOT_RUNNING)
+        self.assertIsInstance(result, hlg.ClientError)
+        self.assertEqual(result.exit_code, hlg.EXIT_NOT_RUNNING)
         self.assertAlmostEqual(sum(sleeps), 2.5, places=6)
 
     def test_attempt_timeouts_are_bounded_by_the_time_left(self):
@@ -255,11 +255,11 @@ class PollLoopTest(unittest.TestCase):
         self.assertEqual(client.timeouts[0], 2.5)
         self.assertTrue(all(1.0 <= t <= 2.5 for t in client.timeouts), client.timeouts)
         _, _, client = self.run_loop(poll=600, answer_after=999)
-        self.assertEqual(client.timeouts[0], vg.DEFAULT_TIMEOUT, 'never longer than an ordinary request')
+        self.assertEqual(client.timeouts[0], hlg.DEFAULT_TIMEOUT, 'never longer than an ordinary request')
 
 
 class PingWaitDocTest(unittest.TestCase):
-    """The examples in tools/doc/vibegraph-client.md are what the client really prints."""
+    """The examples in tools/doc/halugraph-client.md are what the client really prints."""
 
     def section(self):
         with open(DOC, encoding='utf-8') as f:
@@ -269,8 +269,8 @@ class PingWaitDocTest(unittest.TestCase):
 
     def test_synopsis_and_flag(self):
         section = self.section()
-        self.assertIn('tools/cmd/vibegraph-client ping [--wait S]', section)
-        self.assertIn('tools/cmd/vibegraph-client ping --wait 540', section)
+        self.assertIn('tools/cmd/halugraph-client ping [--wait S]', section)
+        self.assertIn('tools/cmd/halugraph-client ping --wait 540', section)
 
     def test_output_examples_have_the_real_keys(self):
         blocks = [json.loads(b) for b in re.findall(r'```json\n(.*?)```', self.section(), re.S)]
@@ -287,7 +287,7 @@ class PingWaitDocTest(unittest.TestCase):
         self.assertEqual(code, 3)
         real = parse_json(err)
         self.assertEqual(example['error'], real['error'].replace('within 0 s', 'within 540 s'))
-        self.assertEqual(example['hint'], vg.not_running_hint('/home/ada/art/synth'))
+        self.assertEqual(example['hint'], hlg.not_running_hint('/home/ada/art/synth'))
 
 
 class PingWaitCliTest(unittest.TestCase):
@@ -322,7 +322,7 @@ class PingWaitCliTest(unittest.TestCase):
 
     def interrupt_while_retrying(self, interrupt, popen_kwargs):
         with TempProject(tcp=True) as p:
-            # vibegraph is "restarting": every attempt is dropped, so the client keeps retrying
+            # halugraph is "restarting": every attempt is dropped, so the client keeps retrying
             p.tcp.script('GET', '/api/project', Reply(close=True))
             proc = subprocess.Popen([sys.executable, SCRIPT, '--root', p.root, 'ping', '--wait', '30'],
                                     env=clean_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_kwargs)

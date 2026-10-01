@@ -1,5 +1,5 @@
 /**
- * vibegraph shared data model.
+ * halugraph shared data model.
  *
  * This file is THE contract between the shared model library, the server, the UI and
  * (via JSON) the python agent client. See docs/spec.md for the prose version.
@@ -10,10 +10,10 @@
 // Project files
 // ---------------------------------------------------------------------------
 
-/** Contents of the `.vg` marker file at the project root (YAML). */
-export interface VgFile {
-  /** vibegraph version that created / last migrated the project, e.g. "0.1.0". */
-  vibegraph: string;
+/** Contents of the `.hlg` marker file at the project root (YAML). */
+export interface HlgFile {
+  /** halugraph version that created / last migrated the project, e.g. "0.1.0". */
+  halugraph: string;
   /** Human project name. */
   name: string;
   /** Free-form description of what the user is building. */
@@ -103,7 +103,7 @@ export type AttachmentRole = 'reference' | 'embed';
  */
 export interface Attachment {
   /**
-   * Project-relative path of the file, directly under `assets/` (e.g. "assets/73e5787d6f709f9a-layout.sketch.png").
+   * Project-relative path of the file, directly under `assets/` (e.g. "assets/3cc0cd5b86f24ceb-layout.sketch.png").
    * A path that fails `isAssetPath` is reported (`invalid-attachment-path`) and never opened.
    */
   file: string;
@@ -181,7 +181,7 @@ export interface NodeTypeDef {
   deliverables: string;
   /** What this node requires in order to be valid. */
   preconditions: string;
-  // ---- optional vibegraph extensions (UI hints / defaults) ----
+  // ---- optional halugraph extensions (UI hints / defaults) ----
   /** One-line summary shown in the library palette. */
   description?: string;
   /** Palette category, e.g. "Audio". Defaults to the first folder segment, title-cased, or "Core". */
@@ -249,7 +249,7 @@ export interface GraphInterface {
 export interface ProjectContext {
   graphs: Record<string, GraphDoc>;
   nodeTypes: Record<string, NodeTypeDef>;
-  /** Entry graph name (from .vg). */
+  /** Entry graph name (from .hlg). */
   main?: string;
   /**
    * *(M3)* Files present in `assets/`, keyed by project-relative path. When absent the validator skips
@@ -364,7 +364,7 @@ export interface AgentEventBase {
 export interface CompilePaths {
   /** agents/compiles/<id> */
   root: string;
-  /** agents/compiles/<id>/input  (snapshot of .vg, graphs/, nodes/ — read-only) */
+  /** agents/compiles/<id>/input  (snapshot of .hlg, graphs/, nodes/ — read-only) */
   input: string;
   /** agents/compiles/<id>/app    (generated Vite project incl. per-node source code) */
   app: string;
@@ -391,7 +391,7 @@ export interface CompileEvent extends AgentEventBase {
    */
   previous?: string;
   /**
-   * *(M2 addendum)* Set when `paths.app` is **pre-seeded**: vibegraph copied that compile's `app/`
+   * *(M2 addendum)* Set when `paths.app` is **pre-seeded**: halugraph copied that compile's `app/`
    * (sources, config, node_modules, caches — not dist/ or logs) into this compile's `app/` before queueing
    * the event. Always equal to `previous` when present. Absent → `app/` does not exist yet (copy the
    * template).
@@ -535,8 +535,8 @@ export interface ProjectInfo {
    * upper-case drive letter (a subst / mapped drive keeps its letter), e.g. `C:\Users\Ada\My Synth`.
    */
   root: string;
-  vg: VgFile;
-  /** Server (vibegraph) version. */
+  hlg: HlgFile;
+  /** Server (halugraph) version. */
   version: string;
   /** Base URL of the UI, e.g. http://127.0.0.1:4747/ */
   url: string;
@@ -544,7 +544,7 @@ export interface ProjectInfo {
   previewBaseUrl: string;
   /**
    * The agent socket: a unix socket path, *(M4)* on Windows a named pipe path
-   * (`\\.\pipe\vibegraph-<hash>`, informative — the python client uses TCP there), or null when only
+   * (`\\.\pipe\halugraph-<hash>`, informative — the python client uses TCP there), or null when only
    * TCP is available.
    */
   socket: string | null;
@@ -591,7 +591,7 @@ export type FileKind = 'graph' | 'node' | 'project';
 
 export interface FileChange {
   kind: FileKind;
-  /** Graph / node type name; "" for project (.vg). */
+  /** Graph / node type name; "" for project (.hlg). */
   name: string;
   event: 'add' | 'change' | 'unlink';
 }

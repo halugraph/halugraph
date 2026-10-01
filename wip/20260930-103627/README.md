@@ -1,4 +1,4 @@
-# vibegraph wip build 20260930-103627 — M3 node attachments
+# halugraph wip build 20260930-103627 — M3 node attachments
 
 Built from commit `ad7fde5` (+ uncommitted changes) on 2026-09-30T07:36:27.315Z.
 
@@ -7,14 +7,14 @@ Built from commit `ad7fde5` (+ uncommitted changes) on 2026-09-30T07:36:27.315Z.
 Requirements: Node ≥ 22, git, python3 ≥ 3.8. No `npm install` needed — the server is a single bundled file.
 
 ```bash
-node wip/20260930-103627/vibegraph/bin/vibegraph.js ~/vibegraph-test/my-project
+node wip/20260930-103627/halugraph/bin/halugraph.js ~/halugraph-test/my-project
 # optional flags: --port 4747 --host 127.0.0.1 --no-open
 ```
 
 Then open the printed URL. To attach the AI compiler, in another terminal:
 
 ```bash
-cd ~/vibegraph-test/my-project && claude
+cd ~/halugraph-test/my-project && claude
 > Read AGENTS.md and strictly follow it.
 ```
 
@@ -59,13 +59,13 @@ cd ~/vibegraph-test/my-project && claude
 
 ### Try this
 
-1. `node wip/20260930-103627/vibegraph/bin/vibegraph.js ~/vibegraph-test/m3`, then open the printed URL.
+1. `node wip/20260930-103627/halugraph/bin/halugraph.js ~/halugraph-test/m3`, then open the printed URL.
 2. Open `examples/sketch-to-app`. Click the App node's thumbnail (the viewer opens), then **Edit sketch**
    in the Inspector and add something. Press ▶ on the chime node.
 3. In `main`, select the App node, choose **Sketch…** and draw the layout you want. Drop a sound file on
    the canvas, then paste a screenshot of an app you like with nothing selected.
 4. Save (Ctrl+S): `git show --stat` in the project lists the `assets/` files.
-5. Attach Claude (`cd ~/vibegraph-test/m3 && claude`, then "Read AGENTS.md and strictly follow it.") and
+5. Attach Claude (`cd ~/halugraph-test/m3 && claude`, then "Read AGENTS.md and strictly follow it.") and
    press F5. The agent opens your sketch and screenshot with its Read tool and ships the sound in the app.
    Watch plan.md say how it read the sketch.
 

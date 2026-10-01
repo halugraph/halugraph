@@ -7,7 +7,7 @@
  *   /api/agents/*                   the agent launcher (agents.ts) plugs in through `TerminalRoutePlugin`
  *
  * Every one of them, in this order: only over TCP — the agent's unix socket / named pipe never has them
- * (404, as if absent; `isTcpRequest` fails closed); the terminal token (`x-vibegraph-terminal-token`,
+ * (404, as if absent; `isTcpRequest` fails closed); the terminal token (`x-halugraph-terminal-token`,
  * constant-time; 403); `/api/terminals*` additionally 503 with the reason when terminals are unavailable
  * (--no-terminal, a non-loopback --host, no PTY backend). The global security guard (Host / Origin /
  * Fetch Metadata / JSON bodies, security.ts) has run before. The preview listener has no API at all.
@@ -69,7 +69,7 @@ export function terminalGuard(access: TerminalAccess, opts: { requireAvailable: 
       return;
     }
     if (!tokenMatches(access.token, req.get(TERMINAL_TOKEN_HEADER))) {
-      res.status(403).json({ error: 'forbidden: missing or wrong terminal token', hint: `Terminals can only be used from the vibegraph UI (it sends the ${TERMINAL_TOKEN_HEADER} header). The token changes with every server start — reload the page.` });
+      res.status(403).json({ error: 'forbidden: missing or wrong terminal token', hint: `Terminals can only be used from the halugraph UI (it sends the ${TERMINAL_TOKEN_HEADER} header). The token changes with every server start — reload the page.` });
       return;
     }
     const availability = access.manager.availability;
@@ -136,7 +136,7 @@ export function attachTerminalWebSocket(server: http.Server, opts: { access: Ter
   const onUpgrade = (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     let url: URL;
     try {
-      url = new URL(req.url ?? '', 'http://vibegraph.invalid');
+      url = new URL(req.url ?? '', 'http://halugraph.invalid');
     } catch {
       return;
     }

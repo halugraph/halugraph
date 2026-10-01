@@ -88,7 +88,7 @@ export async function createGraphForSubgraph(graph: string, node: GraphNode): Pr
  */
 function FolderHeader({ folder }: { folder: string }) {
   return (
-    <ListSubheader role="presentation" sx={{ lineHeight: '26px', fontSize: 11, bgcolor: 'vg.widget' }}>
+    <ListSubheader role="presentation" sx={{ lineHeight: '26px', fontSize: 11, bgcolor: 'hlg.widget' }}>
       {folder}/
     </ListSubheader>
   );
@@ -160,7 +160,7 @@ export function SubgraphFields({ graph, node }: { graph: string; node: GraphNode
               No other graphs yet
             </MenuItem>
           )}
-          <MenuItem value={NEW_GRAPH_OPTION} sx={{ borderTop: 1, borderColor: 'vg.border', mt: 0.5, fontSize: 12.5, gap: 0.75 }}>
+          <MenuItem value={NEW_GRAPH_OPTION} sx={{ borderTop: 1, borderColor: 'hlg.border', mt: 0.5, fontSize: 12.5, gap: 0.75 }}>
             <AddIcon sx={{ fontSize: 16 }} />
             New graph…
           </MenuItem>

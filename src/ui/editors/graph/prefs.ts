@@ -5,9 +5,9 @@
 import { create } from 'zustand';
 
 export const PREF_KEYS = {
-  minimap: 'vibegraph.graph.minimap',
-  snap: 'vibegraph.graph.snap',
-  thumbnails: 'vibegraph.graph.thumbnails',
+  minimap: 'halugraph.graph.minimap',
+  snap: 'halugraph.graph.snap',
+  thumbnails: 'halugraph.graph.thumbnails',
 } as const;
 
 /** Grid size used for snapping (and the background dots). */

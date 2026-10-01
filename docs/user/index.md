@@ -1,15 +1,15 @@
-# Welcome to vibegraph
+# Welcome to halugraph
 
 **Patch your app as a graph. Let an AI be the compiler.**
 
-vibegraph is a visual patching environment — in the spirit of VVVV, Max or plugdata — for building
+halugraph is a visual patching environment — in the spirit of VVVV, Max or plugdata — for building
 web apps: interactive toys, synths, visualizers, generative art, little tools. You place **nodes**,
 wire them together and write in plain words what each node should do. An AI coding agent (Claude
 Code or Codex) reads your graph and writes a real web app from it, which you try right away in the
-**Preview**. vibegraph starts the agent for you, in a terminal inside the app.
+**Preview**. halugraph starts the agent for you, in a terminal inside the app.
 
 ```
-   you                          vibegraph                     the agent (Claude Code or Codex)
+   you                          halugraph                     the agent (Claude Code or Codex)
  ┌──────────────┐  save  ┌──────────────────────┐  compile  ┌──────────────────────────┐
  │ patch nodes, │ ─────▶ │ keeps your files,    │ ────────▶ │ reads the graph, writes  │
  │ write actions│        │ commits them to git, │           │ one module per node,     │
@@ -25,7 +25,7 @@ right on your nodes.
 
 | if you want to… | read |
 |---|---|
-| install vibegraph and build your first app | [Getting started](getting-started.md) |
+| install halugraph and build your first app | [Getting started](getting-started.md) |
 | run it on Windows (PowerShell, Command Prompt or Git Bash) | [Getting started › Windows](getting-started.md#windows) |
 | understand graphs, nodes, ports and actions | [Concepts](concepts.md) |
 | find your way around the window | [The editor](editor.md) |
@@ -48,7 +48,7 @@ right on your nodes.
 
 | word | meaning |
 |---|---|
-| **project** | a folder with a `.vg` file; everything lives in it, under git |
+| **project** | a folder with a `.hlg` file; everything lives in it, under git |
 | **graph** | one patch (a YAML file in `graphs/`); `main` is the one compiled by default |
 | **node** | one box in a graph: an instance of a node type, with an id, ports and an action |
 | **node type** | what kind of node it is — `ui/slider`, `audio/oscillator`, … (a YAML file in `nodes/`) |
@@ -56,8 +56,8 @@ right on your nodes.
 | **port**, **wire** | inputs on the left, outputs on the right; wires carry values and events between them |
 | **attachment** | a file on a node: a *reference* (a sketch, a screenshot — guides the agent) or an *embed* (a sample, a picture — shipped in the app) |
 | **compile** | one agent run that turns a graph into an app build |
-| **preview** | the built app, served by vibegraph so you can try it |
-| **terminal** | a command window inside vibegraph, in your project folder; the agent runs in one |
+| **preview** | the built app, served by halugraph so you can try it |
+| **terminal** | a command window inside halugraph, in your project folder; the agent runs in one |
 
 ## Getting help inside the app
 

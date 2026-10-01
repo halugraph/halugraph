@@ -73,7 +73,7 @@ const TRUST_NOTE: Record<AgentCli, ReactNode> = {
   codex: (
     <>
       <b>The first time only:</b> Codex asks <i>Trust this folder?</i> It is your project, so in its terminal tab choose{' '}
-      <b>1. Trust and continue</b> — that also turns on vibegraph&rsquo;s settings for Codex.
+      <b>1. Trust and continue</b> — that also turns on halugraph&rsquo;s settings for Codex.
     </>
   ),
 };
@@ -133,10 +133,10 @@ function OptionRow({ choice, selected, status, info, onSelect, onKeyDown, button
         py: 0.75,
         borderRadius: 1.25,
         textAlign: 'left',
-        border: `1px solid ${selected ? t.palette.primary.main : t.palette.vg.border}`,
+        border: `1px solid ${selected ? t.palette.primary.main : t.palette.hlg.border}`,
         bgcolor: selected ? alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.12 : 0.06) : 'transparent',
         transition: 'border-color 120ms, background-color 120ms',
-        '&:hover': { bgcolor: selected ? alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.16 : 0.09) : t.palette.vg.hover },
+        '&:hover': { bgcolor: selected ? alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.16 : 0.09) : t.palette.hlg.hover },
         '&.Mui-focusVisible': { outline: `2px solid ${t.palette.primary.main}`, outlineOffset: 1 },
       })}
     >
@@ -183,7 +183,7 @@ function OptionRow({ choice, selected, status, info, onSelect, onKeyDown, button
           height: 16,
           borderRadius: '50%',
           flexShrink: 0,
-          border: `2px solid ${selected ? t.palette.primary.main : t.palette.vg.widgetBorder}`,
+          border: `2px solid ${selected ? t.palette.primary.main : t.palette.hlg.widgetBorder}`,
           display: 'grid',
           placeItems: 'center',
           '&::after': selected ? { content: '""', width: 6, height: 6, borderRadius: '50%', bgcolor: 'primary.main' } : undefined,
@@ -206,8 +206,8 @@ function CommandLine({ command }: { command: string }) {
         pr: 0.25,
         py: 0.25,
         borderRadius: 1,
-        bgcolor: t.palette.vg.editor,
-        border: `1px solid ${t.palette.vg.border}`,
+        bgcolor: t.palette.hlg.editor,
+        border: `1px solid ${t.palette.hlg.border}`,
       })}
     >
       <Box component="code" sx={{ flex: 1, minWidth: 0, fontFamily: monoFont, fontSize: 12, overflowWrap: 'anywhere', userSelect: 'all' }}>
@@ -260,7 +260,7 @@ function InstallHelp({ agent, status, info }: { agent: AgentCli; status: 'missin
         <Typography variant="body2" sx={{ color: 'text.secondary' }}>
           {status === 'outdated'
             ? `This is the old 2025 Codex${info?.version ? ` (${info.version})` : ''}: it cannot follow AGENTS.md. Update it in a terminal:`
-            : `Install it in a terminal (it uses Node.js, which vibegraph already needs):`}
+            : `Install it in a terminal (it uses Node.js, which halugraph already needs):`}
         </Typography>
       </Box>
       <CommandLine command={command} />
@@ -271,7 +271,7 @@ function InstallHelp({ agent, status, info }: { agent: AgentCli; status: 'missin
       )}
       {status === 'missing' && (
         <Typography variant="caption" component="p" sx={{ color: 'text.secondary', m: 0 }}>
-          Then press <b>Check again</b>. Still not found? Quit vibegraph and start it again from a new terminal window, so it can find
+          Then press <b>Check again</b>. Still not found? Quit halugraph and start it again from a new terminal window, so it can find
           what you installed.
         </Typography>
       )}
@@ -374,7 +374,7 @@ function LaunchProgress({ onManual }: { onManual(): void }) {
   const steps: [StepState, string][] = [
     [s1, 'Open a terminal tab'],
     [s2, `Start ${name}`],
-    [s3, 'Connect to vibegraph'],
+    [s3, 'Connect to halugraph'],
   ];
   const busy = p.phase === 'opening' || p.phase === 'starting' || p.phase === 'started';
   return (
@@ -389,7 +389,7 @@ function LaunchProgress({ onManual }: { onManual(): void }) {
         gap: 1,
         p: 1.25,
         borderRadius: 1.25,
-        border: `1px solid ${p.phase === 'connected' ? alpha(t.palette.success.main, 0.45) : p.phase === 'exited' || p.phase === 'failed' ? alpha(t.palette.error.main, 0.45) : t.palette.vg.border}`,
+        border: `1px solid ${p.phase === 'connected' ? alpha(t.palette.success.main, 0.45) : p.phase === 'exited' || p.phase === 'failed' ? alpha(t.palette.error.main, 0.45) : t.palette.hlg.border}`,
         bgcolor: p.phase === 'connected' ? alpha(t.palette.success.main, t.palette.mode === 'dark' ? 0.07 : 0.05) : 'transparent',
       })}
     >
@@ -507,7 +507,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
         (t) => ({
           p: dense ? 1.25 : 1.75,
           borderRadius: 1.5,
-          border: `1px solid ${t.palette.vg.border}`,
+          border: `1px solid ${t.palette.hlg.border}`,
           bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.02) : alpha(t.palette.common.black, 0.015),
           display: 'flex',
           flexDirection: 'column',
@@ -541,7 +541,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
           {(!dense || !terminals.available) && (
             <Typography variant="body2" sx={{ color: 'text.secondary' }}>
               {terminals.available
-                ? 'An AI coding agent turns your graph into a real app. Pick one — vibegraph starts it for you in a terminal tab.'
+                ? 'An AI coding agent turns your graph into a real app. Pick one — halugraph starts it for you in a terminal tab.'
                 : 'An AI coding agent turns your graph into a real app. Start it in your own terminal:'}
             </Typography>
           )}
@@ -551,7 +551,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
       {!terminals.available && (
         <Note tone="info" icon={<InfoOutlined />} testId="launcher-unavailable">
           <span>
-            vibegraph cannot open a terminal here: {terminals.reason}
+            halugraph cannot open a terminal here: {terminals.reason}
           </span>
         </Note>
       )}

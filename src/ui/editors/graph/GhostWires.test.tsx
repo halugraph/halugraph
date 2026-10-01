@@ -28,7 +28,7 @@ describe('GhostWires', () => {
     );
     expect(container.querySelectorAll('path')).toHaveLength(2);
     expect(container.querySelector('circle')).not.toBeNull();
-    expect(container.querySelector('svg')!.getAttribute('class')).toContain('vg-ghosts--valid');
+    expect(container.querySelector('svg')!.getAttribute('class')).toContain('hlg-ghosts--valid');
     expect(getByText('2 wires')).toBeInTheDocument();
   });
   it('puts the count on the free side of the target port (left of an input, right of an output)', () => {

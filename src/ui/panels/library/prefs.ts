@@ -1,8 +1,8 @@
 /**
- * Library view state remembered per browser (localStorage `vibegraph.library.v1`): the collapsed
+ * Library view state remembered per browser (localStorage `halugraph.library.v1`): the collapsed
  * sections (`cat:<lower-cased category>`, or "recent"). Tolerates garbage and missing storage.
  */
-export const LIBRARY_PREFS_KEY = 'vibegraph.library.v1';
+export const LIBRARY_PREFS_KEY = 'halugraph.library.v1';
 
 /** Collapsed section keys. */
 export function loadLibraryCollapsed(): string[] {

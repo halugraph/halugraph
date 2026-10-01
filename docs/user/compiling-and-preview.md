@@ -1,6 +1,6 @@
 # Compiling and preview
 
-A **compile** turns one graph into a web app. vibegraph prepares it and keeps records; the agent
+A **compile** turns one graph into a web app. halugraph prepares it and keeps records; the agent
 does the actual work; the **Preview** shows the result.
 
 ## What happens when you press Compile
@@ -29,19 +29,19 @@ does the actual work; the **Preview** shows the result.
  done ──────────────▶ build/<id>/ is copied to build/latest/ ──▶ the Preview reloads
 ```
 
-1. **Save.** If anything is unsaved, vibegraph saves (and commits) first.
-2. **Snapshot.** It copies `.vg`, `graphs/` and `nodes/` into `agents/compiles/<id>/input/`, plus
+1. **Save.** If anything is unsaved, halugraph saves (and commits) first.
+2. **Snapshot.** It copies `.hlg`, `graphs/` and `nodes/` into `agents/compiles/<id>/input/`, plus
    the [attached files](attachments.md) the graph uses (`input/assets/`). The agent compiles exactly
    this snapshot, so you can keep patching while it works. The **id** is the
    time you pressed Compile: `20260928-181500` (with `-2`, `-3` for several in the same second).
    The compile is recorded in `agents/compiles/<id>/compile.json`.
-3. **Prepare.** If an earlier compile succeeded, vibegraph copies its app — the code, the settings
+3. **Prepare.** If an earlier compile succeeded, halugraph copies its app — the code, the settings
    and the installed libraries (`node_modules`), but not its old build output — into the new
    compile's `app/` folder, so the agent can start from it. It takes the last successful compile of
    the same graph, else the build the Preview shows as *latest*. While it copies, the status bar says
    *Preparing 20260928-181500 from 20260928-175900…*; you can keep working (or cancel). On disks that
    support it (APFS on a Mac, btrfs, XFS, ReFS) the copy takes almost no extra space.
-4. **Queue.** vibegraph checks the snapshot (the same checks as the Problems panel) and queues a
+4. **Queue.** halugraph checks the snapshot (the same checks as the Problems panel) and queues a
    *compile* event for the agent. The status bar says *Waiting for agent…* until the agent picks it
    up.
 5. **The agent compiles** (the steps are in `process/compile.md` in your project):
@@ -52,7 +52,7 @@ does the actual work; the **Preview** shows the result.
    * writes the app — **one TypeScript module per node**;
    * type-checks and builds it with Vite, fixes errors, and checks the result;
    * finishes with a summary ("Built synth: 9 nodes (7 reused), 2 assumptions — see plan.md").
-6. **Done.** vibegraph copies the build to `agents/compiles/build/latest/`, notifies you
+6. **Done.** halugraph copies the build to `agents/compiles/build/latest/`, notifies you
    ("Build … ready") and the Preview reloads.
 
 **Which graph?** `F5` and the Compile button build the **main** graph. **Run → Compile active graph**
@@ -65,14 +65,14 @@ needs an App node).
 agents/compiles/
   <id>/
     input/                    the snapshot the agent compiles — read-only
-      .vg  graphs/…  nodes/…  assets/… (the attached files the graph uses)
+      .hlg  graphs/…  nodes/…  assets/… (the attached files the graph uses)
     compile.json              the record: graph, state, times, summary, git commit
     plan.md                   the agent's plan: reading, node → module map, assumptions, questions
     app/                      the generated app: a Vite + TypeScript project
                               (it starts as a copy of the previous compile's app)
       index.html  vite.config.ts  tsconfig.json  package.json
       src/main.ts                   starts the graph and mounts the page
-      src/vg-runtime.ts             the small dataflow runtime every app shares
+      src/hlg-runtime.ts            the small dataflow runtime every app shares
       src/style.css                 the look (colours, fonts, layout)
       src/graphs/<graph>.ts         the wiring of each graph (subgraphs too)
       src/nodes/<graph>/<id>.ts     ONE MODULE PER NODE — the "source code" of that node
@@ -105,7 +105,7 @@ count. `plan.md` lists for every node whether it was
 
 Because the new compile starts from a copy of the previous app (see *Prepare* above), the agent only
 rewrites the nodes that changed and deletes the code of nodes you removed; the libraries it installed
-are already there, and the app keeps its look. When vibegraph's app template itself changed (after an
+are already there, and the app keeps its look. When halugraph's app template itself changed (after an
 update), the agent refreshes the template files too.
 
 ## Attachments in a compile
@@ -188,12 +188,12 @@ The **Preview** panel shows your app in a frame, exactly as it would run in its 
   of its panel group.
 * Before the first successful compile it explains how to get one.
 
-Previews are served on **their own port** — by default the next free one after vibegraph's (4747 →
-4748). That keeps generated apps apart from vibegraph itself: an app (or a library it uses) can never
+Previews are served on **their own port** — by default the next free one after halugraph's (4747 →
+4748). That keeps generated apps apart from halugraph itself: an app (or a library it uses) can never
 talk to your project's files. Old `…:4747/preview/…` links are redirected. Choose the port with
 `--preview-port <n>`.
 
-To try an app on your phone, start vibegraph with `--host 0.0.0.0` and open the editor by your
+To try an app on your phone, start halugraph with `--host 0.0.0.0` and open the editor by your
 computer's network address (`http://192.168.1.20:4747/`): the Preview's links then use that address
 too. Camera, microphone and MIDI need a secure page, which such an address is not (see
 [Troubleshooting](troubleshooting.md#camera-microphone-or-midi-do-not-work)).

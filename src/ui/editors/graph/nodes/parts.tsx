@@ -1,6 +1,6 @@
 /**
  * Building blocks of the canvas nodes. Styling lives in one stylesheet on the canvas root
- * (graphStyles.ts, `.vg-*` classes) so hundreds of nodes don't each generate emotion classes; the
+ * (graphStyles.ts, `.hlg-*` classes) so hundreds of nodes don't each generate emotion classes; the
  * per-node color travels as the CSS variable `--c` (and `--on-c` for text on it).
  */
 import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
@@ -37,7 +37,7 @@ export const ACTION_PLACEHOLDER = 'Describe what this node should do…';
 export function NodeIcon({ type, def }: { type: string; def: NodeTypeDef | undefined }) {
   const Icon = nodeTypeIcon(type, def);
   return (
-    <span className="vg-node__icon" aria-hidden>
+    <span className="hlg-node__icon" aria-hidden>
       <Icon />
     </span>
   );
@@ -46,11 +46,11 @@ export function NodeIcon({ type, def }: { type: string; def: NodeTypeDef | undef
 /** Colored node header: icon, title, subtitle, extras and the problems badge. */
 export function NodeHeader({ title, subtitle, type, def, problems, extra }: { title: string; subtitle: string; type: string; def: NodeTypeDef | undefined; problems: Diagnostic[]; extra?: ReactNode }) {
   return (
-    <div className="vg-node__header">
+    <div className="hlg-node__header">
       <NodeIcon type={type} def={def} />
-      <div className="vg-node__titles">
-        <div className="vg-node__title">{title}</div>
-        <div className="vg-node__type">{subtitle}</div>
+      <div className="hlg-node__titles">
+        <div className="hlg-node__title">{title}</div>
+        <div className="hlg-node__type">{subtitle}</div>
       </div>
       {extra}
       <ProblemsBadge problems={problems} />
@@ -96,7 +96,7 @@ export const ProblemsBadge = memo(function ProblemsBadge({ problems }: { problem
         </Box>
       }
     >
-      <span className={`vg-badge vg-badge--${severity}`} role="status" aria-label={label} data-testid="node-problems">
+      <span className={`hlg-badge hlg-badge--${severity}`} role="status" aria-label={label} data-testid="node-problems">
         <Icon />
         {count}
       </span>
@@ -113,7 +113,7 @@ function PortLabel({ port, side, def, custom, onEdit }: { port: Port; side: 'inp
   const description = portDescription(def, side, port.name, port.description);
   const label = (
     <span
-      className="vg-port__name"
+      className="hlg-port__name"
       onDoubleClick={
         onEdit
           ? (e) => {
@@ -149,7 +149,7 @@ export function PortHandle({ side, index, connected, name, custom = false }: { s
       type={side === 'input' ? 'target' : 'source'}
       position={side === 'input' ? Position.Left : Position.Right}
       id={handleId(side, index)}
-      className={`vg-handle${connected ? ' vg-handle--wired' : ''}${custom ? ' vg-handle--custom' : ''}`}
+      className={`hlg-handle${connected ? ' hlg-handle--wired' : ''}${custom ? ' hlg-handle--custom' : ''}`}
       aria-label={`${side === 'input' ? 'Input' : 'Output'} ${name.trim() || `#${index}`}${custom ? ' (custom)' : ''}`}
     />
   );
@@ -169,7 +169,7 @@ export function PlusHandle({ side, nodeId }: { side: 'input' | 'output'; nodeId:
         position={side === 'input' ? Position.Left : Position.Right}
         id={plusHandleId(side)}
         isConnectableStart={false}
-        className={`vg-handle vg-plus vg-plus--${side === 'input' ? 'in' : 'out'}`}
+        className={`hlg-handle hlg-plus hlg-plus--${side === 'input' ? 'in' : 'out'}`}
         role="button"
         aria-label={`Add ${word} to ${nodeId}`}
         onClick={(e: MouseEvent) => {
@@ -211,11 +211,11 @@ export function PortRows({ node, def, connected, custom, plus = false }: PortRow
   const cell = (side: 'input' | 'output', i: number): ReactNode => {
     const ports = side === 'input' ? node.inputs : node.outputs;
     const port = ports[i];
-    const cls = side === 'input' ? 'vg-port--in' : 'vg-port--out';
+    const cls = side === 'input' ? 'hlg-port--in' : 'hlg-port--out';
     if (!port) {
       if (plus && i === ports.length) {
         return (
-          <div className={`vg-port ${cls} vg-port--plus`} key={side}>
+          <div className={`hlg-port ${cls} hlg-port--plus`} key={side}>
             <PlusHandle side={side} nodeId={node.id} />
           </div>
         );
@@ -225,7 +225,7 @@ export function PortRows({ node, def, connected, custom, plus = false }: PortRow
     const isCustom = (side === 'input' ? custom?.inputs : custom?.outputs)?.[i] ?? false;
     const wired = connected.has(handleId(side, i));
     const isFresh = fresh !== null && fresh.side === side && fresh.index === i;
-    const classes = ['vg-port', cls, wired ? 'vg-port--wired' : '', port.name.trim() ? '' : 'vg-port--unnamed', isCustom ? 'vg-port--custom' : '', isFresh ? 'vg-port--fresh' : ''].filter(Boolean).join(' ');
+    const classes = ['hlg-port', cls, wired ? 'hlg-port--wired' : '', port.name.trim() ? '' : 'hlg-port--unnamed', isCustom ? 'hlg-port--custom' : '', isFresh ? 'hlg-port--fresh' : ''].filter(Boolean).join(' ');
     // custom ports, and the port a drop on `+` just made (on a subgraph node it is defined: mirrored)
     const edit = isCustom || isFresh ? () => editPortInline(ui, { node: node.id, side, index: i }) : undefined;
     const handle = <PortHandle side={side} index={i} connected={wired} name={port.name} custom={isCustom} />;
@@ -251,14 +251,14 @@ export function PortRows({ node, def, connected, custom, plus = false }: PortRow
     const editing = editor && editor.index === i ? editor : null;
     const editPort = editing ? (editing.side === 'input' ? node.inputs : node.outputs)[i] : undefined;
     out.push(
-      <div className={`vg-port-row${onlyPlus ? ' vg-port-row--plus' : ''}`} key={i}>
+      <div className={`hlg-port-row${onlyPlus ? ' hlg-port-row--plus' : ''}`} key={i}>
         {cell('input', i)}
         {cell('output', i)}
         {editing && editPort && <PortEditor key={`${editing.side}:${editing.index}`} request={editing} port={editPort} />}
       </div>,
     );
   }
-  return <div className="vg-node__ports">{out}</div>;
+  return <div className="hlg-node__ports">{out}</div>;
 }
 
 // ---------------------------------------------------------------------------
@@ -266,7 +266,7 @@ export function PortRows({ node, def, connected, custom, plus = false }: PortRow
 // ---------------------------------------------------------------------------
 
 /** First lines of the action (or a placeholder); double-click edits. */
-export function ActionPreview({ text, placeholder = ACTION_PLACEHOLDER, onEdit, className = 'vg-node__action' }: { text: string; placeholder?: string; onEdit?: () => void; className?: string }) {
+export function ActionPreview({ text, placeholder = ACTION_PLACEHOLDER, onEdit, className = 'hlg-node__action' }: { text: string; placeholder?: string; onEdit?: () => void; className?: string }) {
   const empty = text.trim() === '';
   return (
     <div
@@ -281,7 +281,7 @@ export function ActionPreview({ text, placeholder = ACTION_PLACEHOLDER, onEdit, 
       }
       title={onEdit ? 'Double-click to edit' : undefined}
     >
-      <div className="vg-clamp">{empty ? placeholder : text}</div>
+      <div className="hlg-clamp">{empty ? placeholder : text}</div>
     </div>
   );
 }
@@ -291,7 +291,7 @@ export function ActionPreview({ text, placeholder = ACTION_PLACEHOLDER, onEdit, 
  * Inspector follows live, but the whole session is ONE undo step (first edit records it, later ones
  * don't). Ctrl/Cmd+Enter or blur commits; Esc restores the text from before the session.
  */
-export function InlineActionEditor({ nodeId, initial, onDone, className = 'vg-node__editor', placeholder = ACTION_PLACEHOLDER }: { nodeId: string; initial: string; onDone: () => void; className?: string; placeholder?: string }) {
+export function InlineActionEditor({ nodeId, initial, onDone, className = 'hlg-node__editor', placeholder = ACTION_PLACEHOLDER }: { nodeId: string; initial: string; onDone: () => void; className?: string; placeholder?: string }) {
   const { graph, focusCanvas } = useGraphEditor();
   const [value, setValue] = useState(initial);
   const ref = useRef<HTMLTextAreaElement>(null);

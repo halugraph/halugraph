@@ -1,9 +1,9 @@
 # client/tests — tests for the python agent client
 
-These tests cover `templates/project/tools/cmd/vibegraph-client`, the python client that the AI agent
-uses to talk to the vibegraph server (spec §6), and its launchers (spec §10): the file's own `sh` part
-and `tools/cmd/vibegraph-client.cmd`. New projects receive a verbatim copy of both (`tools/cmd/*` is
-copied and chmod 755 on init). Its user-facing reference is `templates/project/tools/doc/vibegraph-client.md`.
+These tests cover `templates/project/tools/cmd/halugraph-client`, the python client that the AI agent
+uses to talk to the halugraph server (spec §6), and its launchers (spec §10): the file's own `sh` part
+and `tools/cmd/halugraph-client.cmd`. New projects receive a verbatim copy of both (`tools/cmd/*` is
+copied and chmod 755 on init). Its user-facing reference is `templates/project/tools/doc/halugraph-client.md`.
 
 ## Running
 
@@ -20,7 +20,7 @@ node scripts/win-test.mjs --key client -- npm run test:py
 
 `npm run test:py` is `scripts/test-py.mjs` and works on every platform: it runs unittest with the first
 python ≥ 3.8 that answers a probe — `python3`, `python`, then (Windows) `py -3` — so the Microsoft Store
-stub that a fresh Windows has as `python3` is skipped; `VIBEGRAPH_TEST_PYTHON` picks one explicitly. It
+stub that a fresh Windows has as `python3` is skipped; `HALUGRAPH_TEST_PYTHON` picks one explicitly. It
 sets `PYTHONDONTWRITEBYTECODE=1`. Typed by hand on Windows, use `python` (Python 3.11 here), never
 `python3`.
 
@@ -62,19 +62,19 @@ reference's `attachments` example parses).
 
 | file | what it covers |
 |---|---|
-| `vgclient_support.py` | shared helpers (not a test): `load_client()`, `FakeServer`, `Reply`, `TempProject`, `run_inproc()`, `run_script()` |
-| `test_discovery.py` | project root discovery: `--root`, `VIBEGRAPH_ROOT`, the script's own location, cwd walk-up, spaces/unicode, symlinks |
+| `hlgclient_support.py` | shared helpers (not a test): `load_client()`, `FakeServer`, `Reply`, `TempProject`, `run_inproc()`, `run_script()` |
+| `test_discovery.py` | project root discovery: `--root`, `HALUGRAPH_ROOT`, the script's own location, cwd walk-up, spaces/unicode, symlinks |
 | `test_transport.py` | unix socket first, TCP fallback via `util/instance.json`, stale socket/instance → exit 3, an `instance.json` of another root (copied project) or without `root` is refused, TCP only to local addresses, headers, HTTP error mapping and per-status hints (exit 2), socket timeout = wait + 30 s (capped at 3600 + 30), Ctrl+C → 130 |
 | `test_commands.py` | every command: HTTP method, path, query, JSON body, printed output; usage errors; edge cases; review regressions (`ReviewRegressionTest`); concurrency |
 | `test_cli.py` | the script as a real subprocess: `--help` for every command, exit codes, a copy inside a project (unix socket, or TCP on Windows), shebang execution, unicode/C locale/ASCII stdout, `--file -`, broken pipe, SIGINT (Ctrl+Break on Windows), closed stdin/stdout/stderr (`<&-`, `>&-`, `2>&-`), non-UTF-8 argv bytes and project paths |
 | `test_compat.py` | python 3.8 syntax (`ast.parse(feature_version=(3, 8))`) for the client and this suite, no 3.9+ APIs (banned-name scan of the python part, after the sh launcher; no `\|` operator), stdlib-only imports, `tools/cmd/` = the client + its `.cmd` |
-| `test_launcher.py` | *(M4)* the launchers: the sh part picks `$VIBEGRAPH_PYTHON`, `python3`, `python`, `py -3` — skipping a Microsoft Store stub, a python 2 or a silent impostor (fake interpreters on a PATH of stand-ins, through /bin/sh or Git Bash); exit 127 + JSON without python; for a Windows python it converts `$0` / `--root` / `--file` / `$VIBEGRAPH_ROOT` with `cygpath` and turns MSYS conversion off (a recorder shows exactly what python receives); with the real PATH: text starting with `/` arrives verbatim, UTF-8 output, `/c/…` roots and files; cmd.exe (probe order, a `py` stub, a `.bat` shim, no python → 127, `VIBEGRAPH_PYTHON`) and PowerShell on real Windows (exit codes; the documented `tools/cmd/vibegraph-client` spelling resolving to the `.cmd` — what the `.claude/settings.json` PowerShell rules rely on; `ConvertFrom-Json` exact with the documented `[Console]::OutputEncoding` line); the shell eating `tools\cmd\…` backslashes as the troubleshooting row says; the file formats (LF polyglot that compiles without warnings, CRLF `.cmd`, labels, JSON error lines) everywhere |
+| `test_launcher.py` | *(M4)* the launchers: the sh part picks `$HALUGRAPH_PYTHON`, `python3`, `python`, `py -3` — skipping a Microsoft Store stub, a python 2 or a silent impostor (fake interpreters on a PATH of stand-ins, through /bin/sh or Git Bash); exit 127 + JSON without python; for a Windows python it converts `$0` / `--root` / `--file` / `$HALUGRAPH_ROOT` with `cygpath` and turns MSYS conversion off (a recorder shows exactly what python receives); with the real PATH: text starting with `/` arrives verbatim, UTF-8 output, `/c/…` roots and files; cmd.exe (probe order, a `py` stub, a `.bat` shim, no python → 127, `HALUGRAPH_PYTHON`) and PowerShell on real Windows (exit codes; the documented `tools/cmd/halugraph-client` spelling resolving to the `.cmd` — what the `.claude/settings.json` PowerShell rules rely on; `ConvertFrom-Json` exact with the documented `[Console]::OutputEncoding` line); the shell eating `tools\cmd\…` backslashes as the troubleshooting row says; the file formats (LF polyglot that compiles without warnings, CRLF `.cmd`, labels, JSON error lines) everywhere |
 | `test_platform.py` | *(M4)* platform behaviour of the client with the platform as a parameter: no unix sockets on Windows, named pipes are never socket candidates (an instance.json with `\\.\pipe\…` goes over TCP), UTF-8 stdout/stderr on a legacy (ASCII / cp1252) console unless `PYTHONIOENCODING` is set, `interruptible()` (requests in a worker thread on Windows: Ctrl+C lands at once), Ctrl+Break → KeyboardInterrupt, MSYS drive paths (`/c/…`) → `C:\…`, the start hint quoted for the platform's shell, the stale-pid probe (`OpenProcess` on Windows — `os.kill(pid, 0)` would kill); real Windows: every spelling of a root, walk-up, case-insensitive `instance.json` roots |
 | `test_spec.py` | parses the command table of `docs/spec.md` §6.1: every spec command and flag exists in the parser, every implemented command is in the spec, defaults (540 s, +30 s, header) and exit codes match |
-| `test_ping_wait.py` | `ping --wait S`: polls until vibegraph answers — servers that start late (unix socket appearing, TCP port + `instance.json` written late, a stale socket replaced, connections dropped while it restarts), exit 3 with the last reason when the time is up, `--wait 0` = one attempt, an HTTP error answers at once, a hanging server cannot stretch the wait, bounded backoff (`request_until_up` with a fake clock), SIGINT while retrying → 130 (synchronised on the fake server's requests, no sleeps) |
-| `test_sandbox.py` | *(M5)* inside Codex's network sandbox (`CODEX_SANDBOX_NETWORK_DISABLED=1`, measured with codex-cli 0.159.2: its own PID namespace, loopback and unix sockets blocked) every "not running" conclusion becomes exit 2 `cannot reach vibegraph from inside the Codex sandbox (<reason>)` with the trust-the-folder hint, `ping --wait` stops at once, a reachable server still works, the marker `0` / empty / absent changes nothing; in-process and as a real process |
-| `test_docs.py` | `tools/doc/vibegraph-client.md` documents every command, flag (backticked, in the command's own section), exit code and event type; its JSON examples parse; every example command line in the doc and in every `--help` epilog parses with the real parser; no help text tells the agent to read the long reference first (AGENTS.md §8 is the everyday table); `tools/README.md` explains the convention |
-| `fake-agents.test.ts` | *(M5)* vitest: the e2e harness's fake `claude` / `codex` CLIs (`e2e/fake-agents/`, `startProject({ fakeAgents })`): file formats, `--version` answers (defaults, overrides, the obsolete Codex), the launch log; against a real server: the launcher sees exactly the fakes (`VIBEGRAPH_AGENT_PATH`: a CLI left out is missing although a real one is installed), and **Start agent** runs the fake in a real PTY tab with the prompt as one argument, it connects through this client (`hello` + `wait`) and answers a message (Linux and real Windows; on Windows it needs `e2e/parent-watch.mjs` to leave worker threads alone — it does, `isMainThread` — and would skip with that reason named if the guard went away) |
+| `test_ping_wait.py` | `ping --wait S`: polls until halugraph answers — servers that start late (unix socket appearing, TCP port + `instance.json` written late, a stale socket replaced, connections dropped while it restarts), exit 3 with the last reason when the time is up, `--wait 0` = one attempt, an HTTP error answers at once, a hanging server cannot stretch the wait, bounded backoff (`request_until_up` with a fake clock), SIGINT while retrying → 130 (synchronised on the fake server's requests, no sleeps) |
+| `test_sandbox.py` | *(M5)* inside Codex's network sandbox (`CODEX_SANDBOX_NETWORK_DISABLED=1`, measured with codex-cli 0.159.2: its own PID namespace, loopback and unix sockets blocked) every "not running" conclusion becomes exit 2 `cannot reach halugraph from inside the Codex sandbox (<reason>)` with the trust-the-folder hint, `ping --wait` stops at once, a reachable server still works, the marker `0` / empty / absent changes nothing; in-process and as a real process |
+| `test_docs.py` | `tools/doc/halugraph-client.md` documents every command, flag (backticked, in the command's own section), exit code and event type; its JSON examples parse; every example command line in the doc and in every `--help` epilog parses with the real parser; no help text tells the agent to read the long reference first (AGENTS.md §8 is the everyday table); `tools/README.md` explains the convention |
+| `fake-agents.test.ts` | *(M5)* vitest: the e2e harness's fake `claude` / `codex` CLIs (`e2e/fake-agents/`, `startProject({ fakeAgents })`): file formats, `--version` answers (defaults, overrides, the obsolete Codex), the launch log; against a real server: the launcher sees exactly the fakes (`HALUGRAPH_AGENT_PATH`: a CLI left out is missing although a real one is installed), and **Start agent** runs the fake in a real PTY tab with the prompt as one argument, it connects through this client (`hello` + `wait`) and answers a message (Linux and real Windows; on Windows it needs `e2e/parent-watch.mjs` to leave worker threads alone — it does, `isMainThread` — and would skip with that reason named if the guard went away) |
 | `client-server.test.ts` | vitest: the python client against the **real** server (`tsx src/server/cli.ts <tmp> --port 0`): hello, wait, messages, dialogs answered from the UI, problems, statuses, a full compile, `ping --wait` against a server that starts late, shutdown |
 | `../client.integration.test.ts` | vitest: every client command against an in-process server (see Running) |
 
@@ -94,26 +94,26 @@ reference's `attachments` example parses).
   without the symlink privilege. **`posix_shell()`** is `/bin/sh`, or Git Bash on Windows (found via
   `git --exec-path`; `bash` on the Windows PATH is WSL's — never use it); **`shell_path()`** spells a
   Windows path the Git Bash way (`/c/…`).
-* **`TempProject(name, tcp=True, unix=True)`** creates `<tmp>/<name>/.vg` + `util/`, starts the
-  requested fake servers (unix at `util/vibegraph.sock`) and writes `util/instance.json` pointing at
+* **`TempProject(name, tcp=True, unix=True)`** creates `<tmp>/<name>/.hlg` + `util/`, starts the
+  requested fake servers (unix at `util/halugraph.sock`) and writes `util/instance.json` pointing at
   them. Always use it as a context manager or call `cleanup()`.
 * **`run_inproc(argv, env=…, cwd=…)`** calls `client.run()` in-process with captured stdout/stderr and a
-  clean environment (`env={}` by default, so the developer's `VIBEGRAPH_ROOT` never leaks in). Use it for
-  fast tests and to patch internals (`mock.patch.object(vg, 'TCPConnection', …)`).
-* **`run_script(argv, …)`** runs the script as a subprocess with `VIBEGRAPH_ROOT` removed. Use it for
+  clean environment (`env={}` by default, so the developer's `HALUGRAPH_ROOT` never leaks in). Use it for
+  fast tests and to patch internals (`mock.patch.object(hlg, 'TCPConnection', …)`).
+* **`run_script(argv, …)`** runs the script as a subprocess with `HALUGRAPH_ROOT` removed. Use it for
   true CLI behaviour: exit codes, signals, encodings.
 
 ## Rules for this suite
 
 * **TDD.** Add the failing test first (usually in `test_commands.py` for a new command or flag), then
-  change the client, then update `tools/doc/vibegraph-client.md`. `test_docs.py` fails if a command or flag
+  change the client, then update `tools/doc/halugraph-client.md`. `test_docs.py` fails if a command or flag
   is missing from the doc.
 * **Parallel-safe and hermetic.** Use temp dirs from `tempfile.mkdtemp`, port 0, unix sockets inside the
   temp project, and no fixed global paths. Never depend on the developer's environment.
 * **Fast.** The whole python suite takes about 16–25 s (the `ping --wait` timing tests are most of it);
   keep it under 30 s. Scripted delays are fractions of a second, and long waits are cut short by stopping
   the fake server.
-* **No bytecode in the template.** `vgclient_support` sets `sys.dont_write_bytecode` before it loads the
+* **No bytecode in the template.** `hlgclient_support` sets `sys.dont_write_bytecode` before it loads the
   client, so no `__pycache__` ever appears in `templates/project/tools/cmd/` (that folder is copied into
   every project). `test_compat.py` checks that the folder holds exactly one file.
 
@@ -122,20 +122,20 @@ reference's `attachments` example parses).
 * One file, no extension, stdlib only, python ≥ 3.8. Keep it importable: logic in functions, `main()`
   behind `if __name__ == '__main__':`.
 * *(M4)* It is a **sh/python polyglot**: `#!/bin/sh`, then `"""":` (sh: the no-op `:`; python: a string
-  that runs to the closing `"""`), then the launcher — probe `$VIBEGRAPH_PYTHON` / `python3` / `python` /
-  `py -3` with `-c` printing `vibegraph-python <sys.platform>` (the Store stub, python 2 and impostors
+  that runs to the closing `"""`), then the launcher — probe `$HALUGRAPH_PYTHON` / `python3` / `python` /
+  `py -3` with `-c` printing `halugraph-python <sys.platform>` (the Store stub, python 2 and impostors
   fail it), and for a `win32` python with `cygpath` around convert `$0`, `--root X`, `--root=X`,
-  `--file X`, `--file=X`, `$VIBEGRAPH_ROOT` (only values starting with `/`) and export
+  `--file X`, `--file=X`, `$HALUGRAPH_ROOT` (only values starting with `/`) and export
   `MSYS_NO_PATHCONV=1` / `MSYS2_ARG_CONV_EXCL=*`; then `exec`. No `"""` and no backslash inside that block
   (`test_launcher.py` checks), and every path ends in `exec` or `exit` (127 + JSON when nothing works).
-  `vibegraph-client.cmd` (CRLF) mirrors it for cmd.exe / PowerShell with `call` for the probes.
+  `halugraph-client.cmd` (CRLF) mirrors it for cmd.exe / PowerShell with `call` for the probes.
 * *(M4)* Windows: `unix_sockets_available()` is False (TCP only, spec §10) and named-pipe paths are never
   socket candidates; `main()` switches stdout/stderr to UTF-8 unless `PYTHONIOENCODING` is set
   (`utf8_output`), installs Ctrl+Break → KeyboardInterrupt, and `Client.request` runs through
   `interruptible()` — a worker thread while the main thread waits in 0.1 s slices, because Windows only
   delivers Ctrl+C to a blocked `recv` when it returns. `pid_is_dead()` uses `OpenProcess` /
   `GetExitCodeProcess` via ctypes there (`os.kill(pid, 0)` terminates a process on Windows!).
-  `native_path()` maps `/c/…` for `--root`, `VIBEGRAPH_ROOT` and `--file`; `shell_quote()` quotes the start
+  `native_path()` maps `/c/…` for `--root`, `HALUGRAPH_ROOT` and `--file`; `shell_quote()` quotes the start
   hint with `"…"` on Windows.
 * Pipeline: `build_parser()` → `plan(args)` returns a `Plan(method, path, query, body, timeout,
   transform)` → `find_root()` → `Client(root).request()` → optional `transform` (`ask`, `ping`) →
@@ -144,7 +144,7 @@ reference's `attachments` example parses).
   never call `sys.exit` or swap `sys.stdout` (see `_Parser`). Help text is written to the stream given to
   `run()`, so concurrent in-process runs are safe.
 * Exit codes: 0 ok · 1 usage (incl. empty ids, a body over 10 MB) · 2 request failed (HTTP ≥ 400,
-  timeout, invalid JSON, or an unexpected client exception reported as `vibegraph-client internal error`)
+  timeout, invalid JSON, or an unexpected client exception reported as `halugraph-client internal error`)
   · 3 not running (no socket/instance, connection refused, stale pid, foreign instance.json, connection
   dropped) · 130 interrupted. `run()` answers every failure in JSON; only a broken stdout pipe escapes it
   (to `main()`, which exits quietly). A closed stdout/stderr (`None` streams) never changes the exit code.
@@ -152,7 +152,7 @@ reference's `attachments` example parses).
   a port that another project's server has since taken.
 * `instance.json` is ignored unless its `root` is this project (`os.path.samefile`, so symlinks and
   case-insensitive filesystems are fine; a missing `root` is not trusted, spec §5.2 always writes it).
-  A project copied while vibegraph runs would otherwise talk to the original project's server, over TCP
+  A project copied while halugraph runs would otherwise talk to the original project's server, over TCP
   or over its temp-dir socket.
 * The TCP fallback only connects to this machine (`is_local_address`: `localhost`, loopback, or an
   address a socket can bind to locally). An `instance.json` committed into a cloned repo therefore

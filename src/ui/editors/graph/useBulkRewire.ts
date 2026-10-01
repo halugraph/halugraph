@@ -124,17 +124,17 @@ export function useBulkRewire({ graph, rootRef, ui, onPortMenu, onMoved, onRight
     let hoverEl: Element | null = null;
     const setHover = (el: Element | null) => {
       if (hoverEl === el) return;
-      hoverEl?.classList.remove('vg-bulk-hover');
+      hoverEl?.classList.remove('hlg-bulk-hover');
       hoverEl = el;
-      hoverEl?.classList.add('vg-bulk-hover');
+      hoverEl?.classList.add('hlg-bulk-hover');
     };
     const show = (s: BulkState) => {
       if (!isBulkDragging(s)) return;
       const rr = root.getBoundingClientRect();
       const points = peers.current.map(handleCenter).filter((p): p is Point => p !== null);
       setGhost({ peers: points, pointer: { x: s.pointer.x - rr.left, y: s.pointer.y - rr.top }, side: s.port.side, valid: s.target !== null && s.wires > 0 });
-      if (!root.classList.contains('vg-bulk-active')) {
-        root.classList.add('vg-bulk-active', `vg-bulk-${s.port.side}`);
+      if (!root.classList.contains('hlg-bulk-active')) {
+        root.classList.add('hlg-bulk-active', `hlg-bulk-${s.port.side}`);
         ui.setState({ pickedUp: s.port });
       }
     };
@@ -144,7 +144,7 @@ export function useBulkRewire({ graph, rootRef, ui, onPortMenu, onMoved, onRight
       window.removeEventListener('pointercancel', onCancel, true);
       window.removeEventListener('blur', onCancel);
       setHover(null);
-      root.classList.remove('vg-bulk-active', 'vg-bulk-input', 'vg-bulk-output');
+      root.classList.remove('hlg-bulk-active', 'hlg-bulk-input', 'hlg-bulk-output');
       setGhost(null);
       ui.setState({ pickedUp: null });
       cleanupRef.current = null;

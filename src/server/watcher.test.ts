@@ -9,7 +9,7 @@ import { rmrf } from './fsutil';
 
 const tmpDirs: string[] = [];
 const watchers: ProjectWatcher[] = [];
-async function tmp(prefix = 'vg-watch-'): Promise<string> {
+async function tmp(prefix = 'hlg-watch-'): Promise<string> {
   const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
   tmpDirs.push(dir);
   return dir;
@@ -59,8 +59,8 @@ interface Harness {
 let sentinelCounter = 0;
 
 async function harness(debounceMs = 60): Promise<Harness> {
-  const root = await tmp('vg watch proj ü-');
-  await put(root, '.vg', 'name: x\nmain: main\n');
+  const root = await tmp('hlg watch proj ü-');
+  await put(root, '.hlg', 'name: x\nmain: main\n');
   await put(root, 'graphs/main.yml', 'description: main\nnodes: []\n');
   await put(root, 'nodes/a/b.yaml', 'function: f\n');
   await put(root, 'agents/notes/x.md', 'x');
@@ -89,7 +89,7 @@ async function harness(debounceMs = 60): Promise<Harness> {
 describe('classifyProjectPath', () => {
   const root = path.join(os.tmpdir(), 'r o');
   it.each([
-    ['.vg', { kind: 'project', name: '' }],
+    ['.hlg', { kind: 'project', name: '' }],
     ['graphs/main.yml', { kind: 'graph', name: 'main' }],
     ['graphs/a/b/c.yaml', { kind: 'graph', name: 'a/b/c' }],
     ['nodes/audio/dac.yaml', { kind: 'node', name: 'audio/dac' }],
@@ -103,7 +103,7 @@ describe('classifyProjectPath', () => {
     ['graphs', null],
     ['agents/x.yml', null],
     ['main.yml', null],
-    ['.vg.tmp', null],
+    ['.hlg.tmp', null],
     ['../graphs/x.yml', null],
   ])('%j → %j', (rel, expected) => {
     expect(classifyProjectPath(root, path.join(root, rel))).toEqual(expected);
@@ -179,7 +179,7 @@ describe('pollingFilesystem', () => {
 });
 
 describe('watchProject', () => {
-  it('reports external adds, changes and deletes of graphs, node types and .vg', async () => {
+  it('reports external adds, changes and deletes of graphs, node types and .hlg', async () => {
     const h = await harness();
     await put(h.root, 'graphs/new/deep.yml', 'description: d\n');
     await waitFor(() => h.has({ kind: 'graph', name: 'new/deep', event: 'add' }), 'add');
@@ -189,8 +189,8 @@ describe('watchProject', () => {
     await waitFor(() => h.has({ kind: 'graph', name: 'new/deep', event: 'unlink' }), 'unlink');
     await put(h.root, 'nodes/a/b.yaml', 'function: g\n');
     await waitFor(() => h.has({ kind: 'node', name: 'a/b', event: 'change' }), 'node change');
-    await put(h.root, '.vg', 'name: y\nmain: main\n');
-    await waitFor(() => h.has({ kind: 'project', name: '', event: 'change' }), '.vg change');
+    await put(h.root, '.hlg', 'name: y\nmain: main\n');
+    await waitFor(() => h.has({ kind: 'project', name: '', event: 'change' }), '.hlg change');
   });
 
   it('suppresses the echo of the store’s own writes and deletes', async () => {
@@ -198,7 +198,7 @@ describe('watchProject', () => {
     await h.store.writeGraph('own', { description: 'mine', nodes: [] });
     await h.store.writeGraph('main', { description: 'mine too', nodes: [] });
     await h.store.writeNode('own/type', { function: 'f', approach: '', deliverables: '', preconditions: '' });
-    await h.store.writeVg({ vibegraph: '0.1.0', name: 'n', description: '', main: 'main' });
+    await h.store.writeHlg({ halugraph: '0.1.0', name: 'n', description: '', main: 'main' });
     await h.store.deleteNode('a/b');
     await h.barrier();
     expect(h.all().filter((c) => !c.name.startsWith('zz-sentinel'))).toEqual([]);
@@ -466,7 +466,7 @@ describe('watchProject', () => {
   });
 
   it('polling mode: reports external edits and still suppresses own writes', async () => {
-    const root = await tmp('vg watch poll ü-');
+    const root = await tmp('hlg watch poll ü-');
     await put(root, 'graphs/main.yml', 'description: m\nnodes: []\n');
     const store = new ProjectStore(root);
     const batches: FileChange[][] = [];
@@ -491,8 +491,8 @@ describe('watchProject', () => {
 
 describe('assets/ (attachments, spec §12)', () => {
   async function assetHarness(debounceMs = 40): Promise<{ root: string; calls: () => number; barrier: () => Promise<void>; has: Harness['has'] }> {
-    const root = await tmp('vg watch assets ü-');
-    await put(root, '.vg', 'name: x\nmain: main\n');
+    const root = await tmp('hlg watch assets ü-');
+    await put(root, '.hlg', 'name: x\nmain: main\n');
     await put(root, 'graphs/main.yml', 'description: main\nnodes: []\n');
     const store = new ProjectStore(root);
     let n = 0;
@@ -530,7 +530,7 @@ describe('assets/ (attachments, spec §12)', () => {
     await put(h.root, 'assets/.gitkeep', '');
     await put(h.root, 'assets/0123456789abcdef-x.png.tmp', 'x');
     await put(h.root, 'assets/sub/0123456789abcdef-deep.png', 'x');
-    await put(h.root, 'agents/tmp/.vg-upload-1-ab.tmp', 'x');
+    await put(h.root, 'agents/tmp/.hlg-upload-1-ab.tmp', 'x');
     await h.barrier();
     expect(h.calls()).toBe(0);
   });

@@ -1,7 +1,7 @@
 /**
  * Whether this server offers terminals (spec §11 "Security"), decided once at startup:
  *
- *   --no-terminal / VIBEGRAPH_NO_TERMINAL=1      → off ("turned off …"), no backend is loaded at all
+ *   --no-terminal / HALUGRAPH_NO_TERMINAL=1      → off ("turned off …"), no backend is loaded at all
  *   a non-loopback --host (0.0.0.0, a LAN name…) → off unless --allow-remote-terminal (then on, `remote`
  *                                                  true: the CLI prints a warning)
  *   otherwise                                     → the PTY backend loader (backend.ts) decides
@@ -17,7 +17,7 @@ import type { TerminalAvailability } from '../../shared/types';
 import { isLoopbackHost } from '../security';
 import { loadPtyBackend, type LoadedBackend, type PtyBackend } from './backend';
 
-export const TERMINAL_OFF_REASON = 'terminals are turned off (--no-terminal / VIBEGRAPH_NO_TERMINAL)';
+export const TERMINAL_OFF_REASON = 'terminals are turned off (--no-terminal / HALUGRAPH_NO_TERMINAL)';
 
 export interface TerminalConfig {
   /** false: --no-terminal (default true). */
@@ -34,7 +34,7 @@ const defaultLookup = (host: string) => dns.promises.lookup(host, { all: true, v
 
 /** null when `host` is a loopback-only bind (see the module header), else why not. */
 async function remoteReason(host: string, lookup: NonNullable<TerminalConfig['lookup']>): Promise<string | null> {
-  const remote = (why: string) => `the server listens on ${host}${why}, which other machines can reach — start vibegraph with --allow-remote-terminal to allow terminals anyway`;
+  const remote = (why: string) => `the server listens on ${host}${why}, which other machines can reach — start halugraph with --allow-remote-terminal to allow terminals anyway`;
   if (!isLoopbackHost(host)) return remote('');
   const bare = host.trim().replace(/^\[(.*)\]$/, '$1');
   if (net.isIP(bare)) return null;

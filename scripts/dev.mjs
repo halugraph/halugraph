@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Development mode (npm run dev): the vibegraph server from source (tsx, no build needed) on a
+// Development mode (npm run dev): the halugraph server from source (tsx, no build needed) on a
 // project folder + the Vite dev server (HMR) proxying /api, /preview and /ws to it.
 //
 //   node scripts/dev.mjs [project] [--port <server port>] [--ui-port <vite port>]
@@ -91,7 +91,7 @@ server.stdout.setEncoding('utf8').on('data', (chunk) => {
     backendUrl = backend;
     const vite = spawn(process.execPath, [join(REPO, 'node_modules', 'vite', 'bin', 'vite.js'), '--port', uiPort, '--strictPort'], {
       cwd: REPO,
-      env: { ...process.env, VIBEGRAPH_BACKEND: backend },
+      env: { ...process.env, HALUGRAPH_BACKEND: backend },
       // a terminal's stdin is shared (Vite's keyboard shortcuts); a pipe is not: on Windows a second
       // process opening a pipe that another one is reading hangs at startup (Node queries the handle)
       stdio: [process.stdin.isTTY ? 'inherit' : 'ignore', 'inherit', 'inherit'],

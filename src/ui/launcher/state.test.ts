@@ -281,7 +281,7 @@ describe('startAgent', () => {
   });
   it('a refused launch fails at once (the reason is reported) and re-checks the CLIs without the server cache', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(7000);
-    fakeLaunch(() => Promise.reject(new ApiRequestError(409, { error: 'Claude Code (`claude`) was not found on the PATH of the vibegraph server', hint: 'Install it' })));
+    fakeLaunch(() => Promise.reject(new ApiRequestError(409, { error: 'Claude Code (`claude`) was not found on the PATH of the halugraph server', hint: 'Install it' })));
     const urls: string[] = [];
     setLauncherFetchForTests((url) => {
       urls.push(url);
@@ -409,6 +409,6 @@ describe('quickStartAgent (status bar, tutorial "Do it for me")', () => {
 });
 
 it('storage key is namespaced and versioned', () => {
-  expect(LAUNCHER_KEY).toBe('vibegraph.launcher.v1');
+  expect(LAUNCHER_KEY).toBe('halugraph.launcher.v1');
   expect(useUi.getState()).toBeDefined();
 });

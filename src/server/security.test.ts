@@ -168,7 +168,7 @@ describe('securityGuard + jsonBody over TCP', () => {
 
   // A page of another origin (the preview origin is "same-site": same host, other port) can still make
   // no-cors GETs — <img>, <script>, fetch(…, {mode: 'no-cors'}) — without an Origin header. Browsers
-  // label them with Fetch Metadata; such requests never come from the vibegraph UI itself.
+  // label them with Fetch Metadata; such requests never come from the halugraph UI itself.
   it.each([
     ['same-site', 'no-cors', 'empty'], // fetch(api, { mode: 'no-cors' }) from the preview origin
     ['same-site', 'no-cors', 'image'], // <img src="http://127.0.0.1:4747/api/state">
@@ -189,7 +189,7 @@ describe('securityGuard + jsonBody over TCP', () => {
     [{ 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' }], // the UI's own fetch
     [{ 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' }], // the UI's own <img>
     [{ 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }], // typed into the address bar
-    [{ 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }], // "Open vibegraph" link on the preview index
+    [{ 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }], // "Open halugraph" link on the preview index
     [{ 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }], // a link from anywhere
     [{ 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'iframe' }], // framed: the framing page cannot read it
     [{ 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'nested-navigate', 'sec-fetch-dest': 'iframe' }], // older Chromium spelling
@@ -236,7 +236,7 @@ describe('securityGuard + jsonBody over TCP', () => {
 
 describe('over the agent socket (unix socket; Windows: named pipe)', () => {
   it('skips the Host check but still enforces content type and Origin', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-sec-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg-sec-'));
     const sock = testSocketPath(dir, 's.sock');
     const server = http.createServer(makeApp(opts()));
     await new Promise<void>((r) => server.listen(sock, r));
@@ -261,7 +261,7 @@ describe('over the agent socket (unix socket; Windows: named pipe)', () => {
   });
 
   it('isUnixSocketRequest tells the transports apart — also once the connection is gone (fail closed)', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-sec-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg-sec-'));
     const sock = testSocketPath(dir, 's.sock');
     const seen: { live: boolean; destroyed: boolean }[] = [];
     const handler = (req: http.IncomingMessage, res: http.ServerResponse) => {
@@ -381,7 +381,7 @@ describe('the attachment upload exception (PUT /api/assets, spec §12)', () => {
 
 describe('(M5) isTcpRequest — terminal routes only over TCP (fail closed)', () => {
   it('true for TCP (also once the connection is gone), false for the unix socket / named pipe and unknown sockets', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-sec-tcp-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg-sec-tcp-'));
     const sock = testSocketPath(dir, 't.sock');
     const seen: { live: boolean; destroyed: boolean }[] = [];
     const handler = (req: http.IncomingMessage, res: http.ServerResponse) => {

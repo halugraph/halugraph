@@ -13,7 +13,7 @@ approach: |
   action says "always listening". Recognition stops by itself after silence — restart in `onend`
   while listen is true. On `result` emit the final transcript (trimmed) on `text`.
   Start only after a user gesture (`ctx.app.requireUserGesture({ text: 'Click to start listening' })`).
-  Unsupported (Firefox) or denied microphone → a `vg-message` in the page and `ctx.error`.
+  Unsupported (Firefox) or denied microphone → a `hlg-message` in the page and `ctx.error`.
 deliverables: |
   - `text`: each recognised phrase (string), emitted as it is finalised.
   - Clear feedback when speech recognition is unavailable.

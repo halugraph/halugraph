@@ -1,14 +1,14 @@
 {
   "permissions": {
     "allow": [
-      "Bash(tools/cmd/vibegraph-client *)",
-      "Bash(./tools/cmd/vibegraph-client *)",
-      "Bash(python3 tools/cmd/vibegraph-client *)",
-      "Bash(python tools/cmd/vibegraph-client *)",
-      "PowerShell(tools/cmd/vibegraph-client *)",
-      "PowerShell(tools\\cmd\\vibegraph-client *)",
-      "PowerShell(tools\\cmd\\vibegraph-client.cmd *)",
-      "PowerShell(.\\tools\\cmd\\vibegraph-client.cmd *)",
+      "Bash(tools/cmd/halugraph-client *)",
+      "Bash(./tools/cmd/halugraph-client *)",
+      "Bash(python3 tools/cmd/halugraph-client *)",
+      "Bash(python tools/cmd/halugraph-client *)",
+      "PowerShell(tools/cmd/halugraph-client *)",
+      "PowerShell(tools\\cmd\\halugraph-client *)",
+      "PowerShell(tools\\cmd\\halugraph-client.cmd *)",
+      "PowerShell(.\\tools\\cmd\\halugraph-client.cmd *)",
       "Bash(npm install)",
       "Bash(npm install *)",
       "Bash(npm ci)",

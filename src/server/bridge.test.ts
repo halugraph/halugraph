@@ -189,7 +189,7 @@ describe('event queue', () => {
     expect(e1.type).toBe('shutdown');
     expect(e2.type).toBe('shutdown');
     expect(e1.id).not.toBe(e2.id);
-    expect(e1.instructions).toContain('vibegraph');
+    expect(e1.instructions).toContain('halugraph');
     expect((await b.wait(60_000).promise).type).toBe('shutdown');
     expect(b.closed).toBe(true);
     b.shutdown(); // idempotent

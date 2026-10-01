@@ -13,14 +13,14 @@ describe('isAllResponse', () => {
     ['a string', 'oops'],
     ['an array', []],
     ['an empty object', {}],
-    ['vg missing', { graphs: {}, nodes: {} }],
-    ['vg not an object', { vg: 'x', graphs: {}, nodes: {} }],
-    ['graphs an array', { vg: {}, graphs: [], nodes: {} }],
-    ['nodes missing', { vg: {}, graphs: {} }],
-    ['graph entry without graph', { vg: {}, graphs: { main: { file: 'graphs/main.yml' } }, nodes: {} }],
-    ['graph without a nodes array', { vg: {}, graphs: { main: { graph: { description: '' } } }, nodes: {} }],
-    ['node entry without nodeType', { vg: {}, graphs: {}, nodes: { x: { file: 'nodes/x.yaml' } } }],
-    ['node entry null', { vg: {}, graphs: {}, nodes: { x: null } }],
+    ['hlg missing', { graphs: {}, nodes: {} }],
+    ['hlg not an object', { hlg: 'x', graphs: {}, nodes: {} }],
+    ['graphs an array', { hlg: {}, graphs: [], nodes: {} }],
+    ['nodes missing', { hlg: {}, graphs: {} }],
+    ['graph entry without graph', { hlg: {}, graphs: { main: { file: 'graphs/main.yml' } }, nodes: {} }],
+    ['graph without a nodes array', { hlg: {}, graphs: { main: { graph: { description: '' } } }, nodes: {} }],
+    ['node entry without nodeType', { hlg: {}, graphs: {}, nodes: { x: { file: 'nodes/x.yaml' } } }],
+    ['node entry null', { hlg: {}, graphs: {}, nodes: { x: null } }],
   ])('rejects %s', (_label, value) => {
     expect(isAllResponse(value)).toBe(false);
   });

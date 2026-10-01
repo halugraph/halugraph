@@ -1,9 +1,9 @@
 /**
- * startServer — composition of the vibegraph server for one project (spec §5.2–§5.5):
+ * startServer — composition of the halugraph server for one project (spec §5.2–§5.5):
  *
  *   1. canonical root; git must be installed (StartupError with an install hint)
  *   2. under a per-project start lock (a temp-dir file, so two starts never race):
- *      initialize the folder when it has no `.vg` (init.ts), then detectRunningInstance →
+ *      initialize the folder when it has no `.hlg` (init.ts), then detectRunningInstance →
  *      a live server → AlreadyRunningError (url, pid); leftovers of a dead one are removed
  *   3. ProjectStore, CompileManager.load() (interrupted compiles → failed), AgentBridge, HeadTracker
  *   4. listen on TCP (port, +1 … +20 when busy unless explicit; 0 = ephemeral; every listen goes through
@@ -19,7 +19,7 @@
  *      `/ws/terminal/<id>` upgrade handler on the main TCP server only
  *   5. wire broadcasts: bridge → state / notification, compiles → compile + state (a deleted compile →
  *      state), store → files /
- *      saved (+ HEAD refresh), watcher → files (+ `.vg` refresh), HEAD → state, the asset listing
+ *      saved (+ HEAD refresh), watcher → files (+ `.hlg` refresh), HEAD → state, the asset listing
  *      (uploads, cleanups; the watcher's `assets/` events → a re-read) → state (`ServerState.assets`),
  *      terminal sessions → state (`ServerState.terminals`)
  *   6. start the watcher, then write `util/instance.json` + the registry entry (after listening — the
@@ -36,8 +36,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { SaveResponse } from '../shared/api';
-import type { CompileRecord, FileChange, NotificationEntry, ProjectInfo, VgFile } from '../shared/types';
-import { VIBEGRAPH_VERSION } from '../shared/version';
+import type { CompileRecord, FileChange, NotificationEntry, ProjectInfo, HlgFile } from '../shared/types';
+import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_MAX_ATTACHMENT_BYTES } from './assets';
 import { AgentBridge } from './bridge';
 import { CompileManager } from './compiles';
@@ -73,7 +73,7 @@ const START_LOCK_TIMEOUT_MS = 20_000;
 const WATCHER_READY_TIMEOUT_MS = 10_000;
 
 export interface StartOptions {
-  /** Project folder (created and initialized when it has no `.vg`). */
+  /** Project folder (created and initialized when it has no `.hlg`). */
   root: string;
   /** TCP port (default 4747; 0 = ephemeral). */
   port?: number;
@@ -126,7 +126,7 @@ export interface RunningServer {
   previewBaseUrl: string;
   /** Unix socket path (Windows: named pipe path), or null (TCP only). */
   socket: string | null;
-  /** Why the file watcher polls (e.g. "--poll / VIBEGRAPH_POLL", "the project is on a 9p file system"), or null (native events). */
+  /** Why the file watcher polls (e.g. "--poll / HALUGRAPH_POLL", "the project is on a 9p file system"), or null (native events). */
   polling: string | null;
   /** ProjectInfo at the time of the call. */
   info(): ProjectInfo;
@@ -153,7 +153,7 @@ export class AlreadyRunningError extends Error {
   readonly pid: number;
 
   constructor(root: string, url: string, pid: number) {
-    super(`vibegraph: already running for ${root} at ${url} (pid ${pid})`);
+    super(`halugraph: already running for ${root} at ${url} (pid ${pid})`);
     this.name = 'AlreadyRunningError';
     this.root = root;
     this.url = url;
@@ -205,7 +205,7 @@ function pidAlive(pid: number): boolean {
  */
 async function withStartLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
   // rootKey: on Windows every letter case of one folder shares the lock (file names ignore case there)
-  const lock = path.join(os.tmpdir(), `vibegraph-${sha1(rootKey(root)).slice(0, 12)}.starting.lock`);
+  const lock = path.join(os.tmpdir(), `halugraph-${sha1(rootKey(root)).slice(0, 12)}.starting.lock`);
   const deadline = Date.now() + START_LOCK_TIMEOUT_MS;
   for (;;) {
     try {
@@ -281,7 +281,7 @@ function addressInUse(port: number, host: string): NodeJS.ErrnoException {
  * Listen on host:port — only when no other program already serves that port there. POSIX refuses such a
  * bind (EADDRINUSE). Windows does not: without SO_EXCLUSIVEADDRUSE (which Node never sets) a socket may
  * bind 127.0.0.1:P while another program's socket holds 0.0.0.0:P or [::]:P, and the connections to
- * 127.0.0.1 then silently go to the newcomer — vibegraph would shadow that program (and its own preview
+ * 127.0.0.1 then silently go to the newcomer — halugraph would shadow that program (and its own preview
  * port could shadow one). So on win32 a port on which something answers counts as busy (EADDRINUSE).
  */
 async function claimTcp(server: http.Server, port: number, host: string, platform: NodeJS.Platform = process.platform): Promise<number> {
@@ -306,7 +306,7 @@ async function listenPreview(server: http.Server, mainPort: number, requestedMai
       return await claimTcp(server, explicit, host);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'EADDRINUSE') throw new StartupError(`preview port ${explicit} is already in use on ${host}`, 'Start vibegraph with another preview port: --preview-port <n> (or leave it out: the first free port after --port is used).');
+      if (code === 'EADDRINUSE') throw new StartupError(`preview port ${explicit} is already in use on ${host}`, 'Start halugraph with another preview port: --preview-port <n> (or leave it out: the first free port after --port is used).');
       if (code === 'EACCES') {
         const problem = deniedPortProblem(explicit, 'preview port');
         throw new StartupError(problem.message, problem.hint);
@@ -358,7 +358,7 @@ async function listenWithRetry(server: http.Server, port: number, host: string, 
       if (code === 'EADDRINUSE' || (searching && reservedPort(code))) {
         const what = skipped ? 'already in use or reserved by Windows' : 'already in use';
         const range = candidate !== port ? `ports ${port}–${candidate} are ${what}` : `port ${port} is ${what}`;
-        throw new StartupError(`${range} on ${host}`, `Start vibegraph with another port: --port <n> (or --port 0 for any free port).`);
+        throw new StartupError(`${range} on ${host}`, `Start halugraph with another port: --port <n> (or --port 0 for any free port).`);
       }
       if (code === 'EACCES') {
         const problem = deniedPortProblem(candidate, 'port');
@@ -402,7 +402,7 @@ function listenPath(server: http.Server, socketPath: string): Promise<void> {
  * a live process (pipes vanish with their process — nothing stale to remove): another server for this
  * folder (normally caught by instance.json first) or a squatter; either way this server goes TCP-only.
  * Access: the default security descriptor of a named pipe — full control for the user who started
- * vibegraph, SYSTEM and administrators; everyone else may at most open it for reading, which cannot send a
+ * halugraph, SYSTEM and administrators; everyone else may at most open it for reading, which cannot send a
  * request (the counterpart of the unix socket's 0600; the same rules apply to a connection over SMB).
  */
 async function listenPipe(server: http.Server, pipe: string, log: (line: string) => void): Promise<string | null> {
@@ -411,8 +411,8 @@ async function listenPipe(server: http.Server, pipe: string, log: (line: string)
     return pipe;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'EADDRINUSE') log(`vibegraph: ${pipe} is in use by another process — the agent will connect over TCP`);
-    else log(`vibegraph: cannot listen on ${pipe} (${(err as Error).message}) — the agent will connect over TCP`);
+    if (code === 'EADDRINUSE') log(`halugraph: ${pipe} is in use by another process — the agent will connect over TCP`);
+    else log(`halugraph: cannot listen on ${pipe} (${(err as Error).message}) — the agent will connect over TCP`);
     return null;
   }
 }
@@ -425,7 +425,7 @@ async function listenSocket(server: http.Server, socketPath: string, log: (line:
     await fsp.mkdir(path.dirname(socketPath), { recursive: true });
     if (fs.existsSync(socketPath)) {
       if (await socketAnswers(socketPath)) {
-        log(`vibegraph: ${socketPath} is in use by another process — the agent will connect over TCP`);
+        log(`halugraph: ${socketPath} is in use by another process — the agent will connect over TCP`);
         return null;
       }
       await fsp.rm(socketPath, { force: true });
@@ -434,7 +434,7 @@ async function listenSocket(server: http.Server, socketPath: string, log: (line:
     await fsp.chmod(socketPath, 0o600).catch(() => undefined);
     return socketPath;
   } catch (err) {
-    log(`vibegraph: cannot listen on ${socketPath} (${(err as Error).message}) — the agent will connect over TCP`);
+    log(`halugraph: cannot listen on ${socketPath} (${(err as Error).message}) — the agent will connect over TCP`);
     return null;
   }
 }
@@ -447,17 +447,17 @@ function closeHttpServer(server: http.Server): Promise<void> {
   });
 }
 
-/** Start the vibegraph server for a project. See the module header for the steps. */
+/** Start the halugraph server for a project. See the module header for the steps. */
 export async function startServer(opts: StartOptions): Promise<RunningServer> {
   const log = opts.log ?? (() => undefined);
   const root = canonicalRoot(opts.root);
   const host = opts.host ?? DEFAULT_HOST;
   const git = new Git(root, opts.git);
   if (!(await git.isAvailable())) {
-    throw new StartupError('git is not installed (or not on PATH)', 'vibegraph commits every save with git. Install git (https://git-scm.com/downloads) and start vibegraph again.');
+    throw new StartupError('git is not installed (or not on PATH)', 'halugraph commits every save with git. Install git (https://git-scm.com/downloads) and start halugraph again.');
   }
   const st = await fsp.stat(root).catch(() => null);
-  if (st && !st.isDirectory()) throw new StartupError(`${root} is not a folder`, 'Give vibegraph a folder path (it is created when missing).');
+  if (st && !st.isDirectory()) throw new StartupError(`${root} is not a folder`, 'Give halugraph a folder path (it is created when missing).');
 
   return withStartLock(root, async () => {
     let initialized: InitResult | null = null;
@@ -480,12 +480,12 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   await compiles.load();
   const head = new HeadTracker(git);
   await head.refresh();
-  let vg: VgFile = await store.readVg();
+  let hlg: HlgFile = await store.readHlg();
   await store.assets.sweepStaleUploads(); // half-written uploads of a server that crashed
   await store.assets.list(); // the asset listing is part of the state from the first broadcast on
   const bridge = new AgentBridge({ root });
   const pollingFs = opts.poll === undefined ? pollingFilesystem(root) : null;
-  const polling: string | null = opts.poll === true ? 'forced by --poll / VIBEGRAPH_POLL' : pollingFs ? `the project is on a ${pollingFs} file system` : null;
+  const polling: string | null = opts.poll === true ? 'forced by --poll / HALUGRAPH_POLL' : pollingFs ? `the project is on a ${pollingFs} file system` : null;
 
   let port: number | null = null;
   let previewPort: number | null = null;
@@ -497,7 +497,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   const prepared = await prepareTerminals(host, opts.terminal);
   const terminals = new TerminalManager({ root, url: () => url, backend: prepared.backend, availability: prepared.availability, maxSessions: opts.maxTerminals, reaper: true });
   const terminalAccess: TerminalAccess = { manager: terminals, token: createTerminalToken() };
-  const info = (): ProjectInfo => ({ root, vg, version: VIBEGRAPH_VERSION, url, previewBaseUrl, socket, maxAttachmentBytes, pid: process.pid, platform: process.platform, terminal: terminals.availability });
+  const info = (): ProjectInfo => ({ root, hlg, version: HALUGRAPH_VERSION, url, previewBaseUrl, socket, maxAttachmentBytes, pid: process.pid, platform: process.platform, terminal: terminals.availability });
   const security: SecurityOptions = { host, port: () => port, allowOrigins: opts.allowOrigins ?? [] };
 
   let requestShutdown: () => void = () => undefined;
@@ -524,7 +524,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
       root,
       compiles,
       security: { host, port: () => previewPort },
-      projectName: () => vg.name,
+      projectName: () => hlg.name,
       uiUrl: () => url,
     }),
   );
@@ -558,18 +558,18 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     previewBaseUrl = `http://${urlHost(host)}:${previewPort}/preview/`;
     if (opts.socket !== false) socket = await listenSocket(unix, chooseSocketPath(root), log);
 
-    const refreshVg = (): void => {
+    const refreshHlg = (): void => {
       store
-        .readVg()
+        .readHlg()
         .then((next) => {
-          vg = next;
+          hlg = next;
           hub.scheduleState();
         })
         .catch(() => undefined);
     };
     const onFiles = (changes: FileChange[]): void => {
       hub.broadcast({ type: 'files', changes });
-      if (changes.some((c) => c.kind === 'project')) refreshVg();
+      if (changes.some((c) => c.kind === 'project')) refreshHlg();
     };
     bridge.on('change', () => hub.scheduleState());
     bridge.on('notification', (notification: NotificationEntry) => hub.broadcast({ type: 'notification', notification }));
@@ -584,7 +584,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     store.on('files', onFiles);
     store.on('saved', (res: SaveResponse) => {
       hub.broadcast({ type: 'saved', commit: res.commit, message: res.message });
-      refreshVg();
+      refreshHlg();
       void head.refresh();
     });
 
@@ -597,13 +597,13 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
       },
       {
         usePolling: polling !== null,
-        onError: (err) => log(`vibegraph: file watcher error: ${err.message}`),
+        onError: (err) => log(`halugraph: file watcher error: ${err.message}`),
         onAssets: () => void store.assets.refresh().catch(() => undefined),
       },
     );
     await withTimeout(watcher.ready, WATCHER_READY_TIMEOUT_MS);
 
-    const instance: InstanceInfo = { pid: process.pid, root, url, host, port, previewPort, socket, version: VIBEGRAPH_VERSION, startedAt: new Date().toISOString() };
+    const instance: InstanceInfo = { pid: process.pid, root, url, host, port, previewPort, socket, version: HALUGRAPH_VERSION, startedAt: new Date().toISOString() };
     await writeInstance(instance);
     await register(instance);
   } catch (err) {
@@ -611,7 +611,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     await removeInstance(root).catch(() => undefined);
     throw err;
   }
-  bridge.log({ source: 'server', text: `vibegraph ${VIBEGRAPH_VERSION} started at ${url} (previews on ${previewBaseUrl})` });
+  bridge.log({ source: 'server', text: `halugraph ${HALUGRAPH_VERSION} started at ${url} (previews on ${previewBaseUrl})` });
 
   let resolveClosed!: () => void;
   const closed = new Promise<void>((r) => (resolveClosed = r));

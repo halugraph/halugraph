@@ -5,10 +5,10 @@ import os
 import unittest
 from unittest import mock
 
-from vgclient_support import (HAS_UNIX_SOCKETS, IS_WINDOWS, FakeServer, Reply, TempProject, closed_port, dead_pid,
+from hlgclient_support import (HAS_UNIX_SOCKETS, IS_WINDOWS, FakeServer, Reply, TempProject, closed_port, dead_pid,
                               load_client, make_stale_socket, parse_json, requires_unix, run_inproc, symlink_or_skip)
 
-vg = load_client()
+hlg = load_client()
 
 
 class InstanceFileTest(unittest.TestCase):
@@ -21,52 +21,52 @@ class InstanceFileTest(unittest.TestCase):
             f.write(text)
 
     def test_missing(self):
-        self.assertIsNone(vg.read_instance(self.p.root))
+        self.assertIsNone(hlg.read_instance(self.p.root))
 
     def test_malformed_json(self):
         self.write('{not json')
-        self.assertIsNone(vg.read_instance(self.p.root))
+        self.assertIsNone(hlg.read_instance(self.p.root))
 
     def test_not_an_object(self):
         self.write('[1, 2, 3]')
-        self.assertIsNone(vg.read_instance(self.p.root))
+        self.assertIsNone(hlg.read_instance(self.p.root))
 
     def test_empty_file(self):
         self.write('')
-        self.assertIsNone(vg.read_instance(self.p.root))
+        self.assertIsNone(hlg.read_instance(self.p.root))
 
     def test_valid(self):
         data = self.p.write_instance(port=1234)
-        self.assertEqual(vg.read_instance(self.p.root), data)
+        self.assertEqual(hlg.read_instance(self.p.root), data)
 
     def test_socket_candidates_prefer_instance_socket_then_default(self):
-        inst = {'socket': '/tmp/vibegraph-abc.sock'}
-        self.assertEqual(vg.socket_candidates(self.p.root, inst),  # (on Windows the join adds the drive)
-                         [os.path.join(self.p.root, '/tmp/vibegraph-abc.sock'), self.p.default_socket])
+        inst = {'socket': '/tmp/halugraph-abc.sock'}
+        self.assertEqual(hlg.socket_candidates(self.p.root, inst),  # (on Windows the join adds the drive)
+                         [os.path.join(self.p.root, '/tmp/halugraph-abc.sock'), self.p.default_socket])
 
     def test_socket_candidates_dedupe_and_null(self):
-        self.assertEqual(vg.socket_candidates(self.p.root, {'socket': self.p.default_socket}),
+        self.assertEqual(hlg.socket_candidates(self.p.root, {'socket': self.p.default_socket}),
                          [self.p.default_socket])
-        self.assertEqual(vg.socket_candidates(self.p.root, {'socket': None}), [self.p.default_socket])
-        self.assertEqual(vg.socket_candidates(self.p.root, None), [self.p.default_socket])
-        self.assertEqual(vg.socket_candidates(self.p.root, {'socket': 42}), [self.p.default_socket])
+        self.assertEqual(hlg.socket_candidates(self.p.root, {'socket': None}), [self.p.default_socket])
+        self.assertEqual(hlg.socket_candidates(self.p.root, None), [self.p.default_socket])
+        self.assertEqual(hlg.socket_candidates(self.p.root, {'socket': 42}), [self.p.default_socket])
 
     def test_tcp_target_from_url_or_host_port(self):
-        self.assertEqual(vg.tcp_target({'url': 'http://127.0.0.1:4800/'}), ('127.0.0.1', 4800))
-        self.assertEqual(vg.tcp_target({'host': 'localhost', 'port': 4801}), ('localhost', 4801))
-        self.assertEqual(vg.tcp_target({'url': 'http://[::1]:4802/'}), ('::1', 4802))
-        self.assertEqual(vg.tcp_target({'url': 'http://0.0.0.0:4803/'}), ('127.0.0.1', 4803))
-        self.assertIsNone(vg.tcp_target({'url': 'garbage'}))
-        self.assertIsNone(vg.tcp_target({}))
-        self.assertIsNone(vg.tcp_target(None))
-        self.assertIsNone(vg.tcp_target({'host': '127.0.0.1', 'port': 'abc'}))
+        self.assertEqual(hlg.tcp_target({'url': 'http://127.0.0.1:4800/'}), ('127.0.0.1', 4800))
+        self.assertEqual(hlg.tcp_target({'host': 'localhost', 'port': 4801}), ('localhost', 4801))
+        self.assertEqual(hlg.tcp_target({'url': 'http://[::1]:4802/'}), ('::1', 4802))
+        self.assertEqual(hlg.tcp_target({'url': 'http://0.0.0.0:4803/'}), ('127.0.0.1', 4803))
+        self.assertIsNone(hlg.tcp_target({'url': 'garbage'}))
+        self.assertIsNone(hlg.tcp_target({}))
+        self.assertIsNone(hlg.tcp_target(None))
+        self.assertIsNone(hlg.tcp_target({'host': '127.0.0.1', 'port': 'abc'}))
 
     def test_not_running_hint_quotes_root(self):
-        hint = vg.not_running_hint('/tmp/my project')
-        self.assertEqual(hint, 'vibegraph is not running for /tmp/my project. Ask the user to start it: '
-                               'vibegraph ' + vg.shell_quote('/tmp/my project'))
+        hint = hlg.not_running_hint('/tmp/my project')
+        self.assertEqual(hint, 'halugraph is not running for /tmp/my project. Ask the user to start it: '
+                               'halugraph ' + hlg.shell_quote('/tmp/my project'))
         if not IS_WINDOWS:
-            self.assertTrue(hint.endswith("vibegraph '/tmp/my project'"))
+            self.assertTrue(hint.endswith("halugraph '/tmp/my project'"))
 
 
 class SocketPreferenceTest(unittest.TestCase):
@@ -116,7 +116,7 @@ class SocketPreferenceTest(unittest.TestCase):
     def test_platform_without_af_unix_uses_tcp(self):
         # patch the client's probe instead of deleting socket.AF_UNIX from the shared socket module
         with TempProject(tcp=True, unix=True) as p:
-            with mock.patch.object(vg, 'unix_sockets_available', lambda: False):
+            with mock.patch.object(hlg, 'unix_sockets_available', lambda: False):
                 code, out, err = run_inproc(['--root', p.root, 'events'])
             self.assertEqual(code, 0, err)
             self.assertEqual(p.unix.requests, [])
@@ -139,7 +139,7 @@ class SocketPreferenceTest(unittest.TestCase):
 
 
 class ForeignInstanceTest(unittest.TestCase):
-    """util/instance.json copied along with a project (cp -r while vibegraph runs) must never route the
+    """util/instance.json copied along with a project (cp -r while halugraph runs) must never route the
     agent to the ORIGINAL project's server."""
 
     def test_instance_of_another_root_is_not_used_for_tcp(self):
@@ -152,7 +152,7 @@ class ForeignInstanceTest(unittest.TestCase):
             self.assertEqual(code, 3, out)
             payload = parse_json(err)
             self.assertIn(original.root, payload['error'])
-            self.assertEqual(payload['hint'], vg.not_running_hint(copy.root))
+            self.assertEqual(payload['hint'], hlg.not_running_hint(copy.root))
             self.assertEqual(original.tcp.requests, [])
 
     @requires_unix
@@ -179,7 +179,7 @@ class ForeignInstanceTest(unittest.TestCase):
             self.assertEqual(len(p.tcp.requests), 1)
 
     def test_instance_without_root_is_not_trusted(self):
-        # spec §5.2: instance.json always carries `root`; a file without it was not written by vibegraph
+        # spec §5.2: instance.json always carries `root`; a file without it was not written by halugraph
         with TempProject(tcp=True) as p:
             data = p.write_instance()
             del data['root']
@@ -191,15 +191,15 @@ class ForeignInstanceTest(unittest.TestCase):
 
     def test_instance_matches_helper(self):
         with TempProject() as p:
-            self.assertTrue(vg.instance_matches(p.root, {'root': p.root}))
-            self.assertTrue(vg.instance_matches(p.root, {'root': p.root + os.sep}))
-            self.assertFalse(vg.instance_matches(p.root, {}))
-            self.assertFalse(vg.instance_matches(p.root, {'root': None}))
-            self.assertFalse(vg.instance_matches(p.root, {'root': ''}))
-            self.assertFalse(vg.instance_matches(p.root, {'root': 42}))
-            self.assertFalse(vg.instance_matches(p.root, {'root': p.base}))
-            self.assertFalse(vg.instance_matches(p.root, {'root': os.path.join(p.base, 'gone')}))
-            self.assertFalse(vg.instance_matches(p.root, None))
+            self.assertTrue(hlg.instance_matches(p.root, {'root': p.root}))
+            self.assertTrue(hlg.instance_matches(p.root, {'root': p.root + os.sep}))
+            self.assertFalse(hlg.instance_matches(p.root, {}))
+            self.assertFalse(hlg.instance_matches(p.root, {'root': None}))
+            self.assertFalse(hlg.instance_matches(p.root, {'root': ''}))
+            self.assertFalse(hlg.instance_matches(p.root, {'root': 42}))
+            self.assertFalse(hlg.instance_matches(p.root, {'root': p.base}))
+            self.assertFalse(hlg.instance_matches(p.root, {'root': os.path.join(p.base, 'gone')}))
+            self.assertFalse(hlg.instance_matches(p.root, None))
 
 
 class LocalHostOnlyTest(unittest.TestCase):
@@ -216,16 +216,16 @@ class LocalHostOnlyTest(unittest.TestCase):
             self.assertEqual(rec.timeouts, [], 'no connection may even be attempted')
 
     def test_is_local_address(self):
-        self.assertTrue(vg.is_local_address('127.0.0.1'))
-        self.assertTrue(vg.is_local_address('127.3.4.5'))
-        self.assertTrue(vg.is_local_address('localhost'))
-        self.assertFalse(vg.is_local_address('203.0.113.5'))
-        self.assertFalse(vg.is_local_address('198.51.100.7'))
-        self.assertFalse(vg.is_local_address(''))
+        self.assertTrue(hlg.is_local_address('127.0.0.1'))
+        self.assertTrue(hlg.is_local_address('127.3.4.5'))
+        self.assertTrue(hlg.is_local_address('localhost'))
+        self.assertFalse(hlg.is_local_address('203.0.113.5'))
+        self.assertFalse(hlg.is_local_address('198.51.100.7'))
+        self.assertFalse(hlg.is_local_address(''))
 
     def test_wildcard_bind_addresses_map_to_loopback(self):
-        self.assertEqual(vg.tcp_target({'url': 'http://0.0.0.0:4803/'}), ('127.0.0.1', 4803))
-        self.assertEqual(vg.tcp_target({'host': '::', 'port': 4804}), ('127.0.0.1', 4804))
+        self.assertEqual(hlg.tcp_target({'url': 'http://0.0.0.0:4803/'}), ('127.0.0.1', 4803))
+        self.assertEqual(hlg.tcp_target({'host': '::', 'port': 4804}), ('127.0.0.1', 4804))
 
 
 class NotRunningTest(unittest.TestCase):
@@ -234,7 +234,7 @@ class NotRunningTest(unittest.TestCase):
         self.assertEqual(code, 3, err)
         self.assertEqual(out, '')
         payload = parse_json(err)
-        self.assertEqual(payload['hint'], vg.not_running_hint(p.root))
+        self.assertEqual(payload['hint'], hlg.not_running_hint(p.root))
         self.assertTrue(payload['error'])
         return payload
 
@@ -295,19 +295,19 @@ class HeadersTest(unittest.TestCase):
 
     def test_get_has_agent_header_but_no_content_type(self):
         req = self.run_ok('events')
-        self.assertEqual(req.headers.get('x-vibegraph-client'), 'agent')
+        self.assertEqual(req.headers.get('x-halugraph-client'), 'agent')
         self.assertNotIn('content-type', req.headers)
 
     def test_post_has_agent_header_and_json_content_type(self):
         req = self.run_ok('log', 'hi')
-        self.assertEqual(req.headers.get('x-vibegraph-client'), 'agent')
+        self.assertEqual(req.headers.get('x-halugraph-client'), 'agent')
         self.assertEqual(req.headers.get('content-type'), 'application/json')
         self.assertEqual(int(req.headers.get('content-length')), len(req.body))
 
     def test_delete_has_json_content_type(self):
         req = self.run_ok('dialog-cancel', 'd1')
         self.assertEqual(req.method, 'DELETE')
-        self.assertEqual(req.headers.get('x-vibegraph-client'), 'agent')
+        self.assertEqual(req.headers.get('x-halugraph-client'), 'agent')
         self.assertEqual(req.headers.get('content-type'), 'application/json')
 
     def test_body_is_utf8_json(self):
@@ -372,7 +372,7 @@ class ResponseMappingTest(unittest.TestCase):
 
     def test_status_specific_hints_when_the_server_gives_none(self):
         cases = [(400, 'arguments'), (404, 'graphs, nodes'), (409, 'no longer open'), (413, '10 MB'),
-                 (415, 'bug'), (500, 'Tell the user'), (503, 'Tell the user'), (418, 'vibegraph-client.md')]
+                 (415, 'bug'), (500, 'Tell the user'), (503, 'Tell the user'), (418, 'halugraph-client.md')]
         for status, needle in cases:
             self.p.tcp.script('GET', '/api/agent/events', Reply(status, {'error': 'nope'}))
             code, out, err = self.invoke('events')
@@ -402,8 +402,8 @@ class ResponseMappingTest(unittest.TestCase):
 
     def test_socket_timeout_is_request_failure(self):
         self.p.tcp.script('GET', '/api/agent/events', Reply(delay=3))
-        client = vg.Client(self.p.root)
-        with self.assertRaises(vg.ClientError) as ctx:
+        client = hlg.Client(self.p.root)
+        with self.assertRaises(hlg.ClientError) as ctx:
             client.request('GET', '/api/agent/events', timeout=0.2)
         self.assertEqual(ctx.exception.exit_code, 2)
         self.assertIn('timed out', ctx.exception.error)
@@ -416,17 +416,17 @@ class RecordingConnections(object):
         self.timeouts = []
         recorder = self
 
-        class Tcp(vg.TCPConnection):
+        class Tcp(hlg.TCPConnection):
             def __init__(self, *args, **kwargs):
                 super(Tcp, self).__init__(*args, **kwargs)
                 recorder.timeouts.append(self.timeout)
 
-        class Unix(vg.UnixHTTPConnection):
+        class Unix(hlg.UnixHTTPConnection):
             def __init__(self, *args, **kwargs):
                 super(Unix, self).__init__(*args, **kwargs)
                 recorder.timeouts.append(self.timeout)
 
-        self.patches = [mock.patch.object(vg, 'TCPConnection', Tcp), mock.patch.object(vg, 'UnixHTTPConnection', Unix)]
+        self.patches = [mock.patch.object(hlg, 'TCPConnection', Tcp), mock.patch.object(hlg, 'UnixHTTPConnection', Unix)]
 
     def __enter__(self):
         for p in self.patches:
@@ -477,23 +477,23 @@ class TimeoutPropagationTest(unittest.TestCase):
                     self.assertEqual(rec.timeouts, [expected], argv)
 
     def test_unix_sockets_available_probe(self):
-        self.assertEqual(vg.unix_sockets_available(), hasattr(vg.socket, 'AF_UNIX') and not IS_WINDOWS)
+        self.assertEqual(hlg.unix_sockets_available(), hasattr(hlg.socket, 'AF_UNIX') and not IS_WINDOWS)
 
     def test_plan_exposes_timeout(self):
-        args = vg.build_parser().parse_args(['wait', '--timeout', '100'])
-        self.assertEqual(vg.plan(args).timeout, 130)
-        args = vg.build_parser().parse_args(['log', 'x'])
-        self.assertEqual(vg.plan(args).timeout, vg.DEFAULT_TIMEOUT)
+        args = hlg.build_parser().parse_args(['wait', '--timeout', '100'])
+        self.assertEqual(hlg.plan(args).timeout, 130)
+        args = hlg.build_parser().parse_args(['log', 'x'])
+        self.assertEqual(hlg.plan(args).timeout, hlg.DEFAULT_TIMEOUT)
 
 
 class InterruptTest(unittest.TestCase):
     def test_keyboard_interrupt_exits_130_quietly(self):
         with TempProject(tcp=True) as p:
-            class Boom(vg.TCPConnection):
+            class Boom(hlg.TCPConnection):
                 def getresponse(self, *a, **k):
                     raise KeyboardInterrupt()
 
-            with mock.patch.object(vg, 'TCPConnection', Boom):
+            with mock.patch.object(hlg, 'TCPConnection', Boom):
                 code, out, err = run_inproc(['--root', p.root, 'wait'])
             self.assertEqual(code, 130)
             self.assertEqual(out, '')

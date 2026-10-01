@@ -118,7 +118,7 @@ describe('docs/user/terminal-and-agents.md (M5)', () => {
   it("uses the launcher's own words for each state of a CLI and for the install tip", () => {
     const launcher = plain(source('src/ui/launcher/AgentLauncher.tsx'));
     const text = plain(page());
-    for (const words of ['Ready', 'Not installed', 'Needs an update', 'Unknown — could not check', 'Check again', 'Open a terminal', 'Open its terminal', 'Try again', 'Quit vibegraph and start it again from a new terminal window']) {
+    for (const words of ['Ready', 'Not installed', 'Needs an update', 'Unknown — could not check', 'Check again', 'Open a terminal', 'Open its terminal', 'Try again', 'Quit halugraph and start it again from a new terminal window']) {
       expect(launcher, words).toContain(words);
       expect(text, words).toContain(words);
     }
@@ -165,7 +165,7 @@ describe('docs/user/terminal-and-agents.md (M5)', () => {
     // Linux / macOS: the login shell ($SHELL), else /bin/sh
     expect(resolveShell('default', { platform: 'linux', env: { SHELL: '/bin/zsh' }, exists: exists(['/bin/zsh', '/bin/sh']) }).file).toBe('/bin/zsh');
     expect(resolveShell('default', { platform: 'linux', env: {}, exists: exists(['/bin/sh']) }).file).toBe('/bin/sh');
-    for (const s of ['$SHELL', '/bin/sh', 'VIBEGRAPH_URL', 'VIBEGRAPH_ROOT']) expect(codeTexts(t), s).toContain(s);
+    for (const s of ['$SHELL', '/bin/sh', 'HALUGRAPH_URL', 'HALUGRAPH_ROOT']) expect(codeTexts(t), s).toContain(s);
   });
 
   it('documents the terminal keys and commands of the registry', () => {
@@ -187,8 +187,8 @@ describe('docs/user/terminal-and-agents.md (M5)', () => {
     const view = source('src/ui/terminal/TerminalView.tsx');
     expect(manager).toContain("title: 'Close terminal?'");
     expect(text).toContain('Close terminal?');
-    expect(view).toContain('Ended — the vibegraph server restarted');
-    expect(text).toContain('Ended — the vibegraph server restarted');
+    expect(view).toContain('Ended — the halugraph server restarted');
+    expect(text).toContain('Ended — the halugraph server restarted');
     expect(text).toContain('Restart');
   });
 
@@ -209,7 +209,7 @@ describe('docs/user/terminal-and-agents.md (M5)', () => {
   it('explains the switches in the security section, and they exist', () => {
     const safety = section(page(), /^Safety$/);
     const cli = source('src/server/cli.ts');
-    for (const flag of ['--no-terminal', '--allow-remote-terminal', 'VIBEGRAPH_NO_TERMINAL']) {
+    for (const flag of ['--no-terminal', '--allow-remote-terminal', 'HALUGRAPH_NO_TERMINAL']) {
       expect(cli, flag).toContain(flag);
       expect(safety, flag).toContain(flag);
     }
@@ -230,8 +230,8 @@ describe('the other pages know about Codex and the launcher (M5)', () => {
   it('agent.md: Codex is an option, registers as Codex, and the launcher starts it', () => {
     const agent = md('agent').markdown;
     expect(agent).toMatch(/Codex/);
-    expect(codeTexts(agent)).toContain('tools/cmd/vibegraph-client hello --name Codex');
-    expect(source('templates/project/AGENTS.md')).toContain('tools/cmd/vibegraph-client hello --name Codex');
+    expect(codeTexts(agent)).toContain('tools/cmd/halugraph-client hello --name Codex');
+    expect(source('templates/project/AGENTS.md')).toContain('tools/cmd/halugraph-client hello --name Codex');
     expect(agent).toContain('**Start agent**');
   });
 
@@ -243,7 +243,7 @@ describe('the other pages know about Codex and the launcher (M5)', () => {
   });
 
   it('faq.md: the agent can be Claude Code or Codex', () => {
-    expect(section(md('faq').markdown, /^Which AI does vibegraph use\?$/)).toMatch(/Codex/);
+    expect(section(md('faq').markdown, /^Which AI does halugraph use\?$/)).toMatch(/Codex/);
   });
 
   it('no page still calls Ctrl+` the Agent panel key', () => {

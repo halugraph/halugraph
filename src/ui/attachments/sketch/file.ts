@@ -1,5 +1,5 @@
 /**
- * Sketch files (spec §12): a PNG named `<name>.sketch.png` whose iTXt chunk `vibegraph-sketch` holds the
+ * Sketch files (spec §12): a PNG named `<name>.sketch.png` whose iTXt chunk `halugraph-sketch` holds the
  * sketch JSON. Pure byte-level helpers; the pixels come from dom.ts (canvas.toBlob).
  */
 import { SketchFormatError, parseSketch, serializeSketch, type ParsedSketch, type Sketch } from './model';

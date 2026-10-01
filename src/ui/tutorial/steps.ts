@@ -165,10 +165,10 @@ const key = (binding: string) => `**${formatKeybinding(binding, IS_MAC)}**`;
 export const TUTORIAL_STEPS: TutorialStep[] = [
   {
     id: 'welcome',
-    title: 'Welcome to vibegraph',
+    title: 'Welcome to halugraph',
     placement: 'center',
     body:
-      'vibegraph is a patcher for apps. You **wire nodes** together and **describe in plain words** what each one ' +
+      'halugraph is a patcher for apps. You **wire nodes** together and **describe in plain words** what each one ' +
       'should do — an AI agent (Claude Code) is the compiler that turns your patch into a real web app.\n\n' +
       "In about three minutes you'll patch a tiny click counter. It lives in a scratch graph called **tutorial**, " +
       'so your own graphs stay untouched.',
@@ -307,7 +307,7 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
       if (terminalsOf(s.server?.project).available) {
         return (
           'The compiler is an AI coding agent — **Claude Code** or **Codex** — running in your project folder.\n\n' +
-          'In the **Agent** panel, pick one and press Start: it opens in a terminal tab here, and vibegraph tells it ' +
+          'In the **Agent** panel, pick one and press Start: it opens in a terminal tab here, and halugraph tells it ' +
           `*${AGENT_PROMPT}*\n\n` +
           '**The first time only**, it asks whether you trust this folder. It is your project, so choose yes in that tab ' +
           '(the Agent panel shows the exact words).\n\n' +

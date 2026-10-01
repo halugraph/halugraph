@@ -8,8 +8,8 @@ import { PIPE_PREFIX } from './platform';
 
 let counter = 0;
 
-/** `<dir>/<name>` on POSIX; `\\.\pipe\vibegraph-test-<pid>-<n>-<name>` on Windows (unique per process). */
+/** `<dir>/<name>` on POSIX; `\\.\pipe\halugraph-test-<pid>-<n>-<name>` on Windows (unique per process). */
 export function testSocketPath(dir: string, name: string, platform: NodeJS.Platform = process.platform): string {
-  if (platform === 'win32') return `${PIPE_PREFIX}vibegraph-test-${process.pid}-${++counter}-${name}`;
+  if (platform === 'win32') return `${PIPE_PREFIX}halugraph-test-${process.pid}-${++counter}-${name}`;
   return path.join(dir, name);
 }

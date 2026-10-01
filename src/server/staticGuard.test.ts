@@ -28,7 +28,7 @@ describe('aliasSegmentProblem (pure)', () => {
 describe('isCanonicalRequest (real files)', () => {
   let root = '';
   beforeAll(async () => {
-    root = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'vg static guard ü-')));
+    root = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg static guard ü-')));
     await fsp.writeFile(path.join(root, '.gitignore'), 'SECRET-gitignore');
     await fsp.mkdir(path.join(root, '.git'));
     await fsp.writeFile(path.join(root, '.git', 'config'), 'SECRET-config');
@@ -78,7 +78,7 @@ describe('isCanonicalRequest (real files)', () => {
   });
 
   it.runIf(WIN)('(Windows) a junction inside the served folder is not followed (its real path is elsewhere)', async () => {
-    const outside = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'vg guard outside-')));
+    const outside = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg guard outside-')));
     try {
       await fsp.writeFile(path.join(outside, 'secret.txt'), 'SECRET-outside');
       await fsp.symlink(outside, path.join(root, 'link'), 'junction');

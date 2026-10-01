@@ -1,5 +1,5 @@
 /**
- * Welcome page visuals (inline SVG / CSS, no images): the "How vibegraph works" three steps and the
+ * Welcome page visuals (inline SVG / CSS, no images): the "How halugraph works" three steps and the
  * tiny graph thumbnails of the examples gallery. Colors come from the theme so both modes look right.
  */
 import { useMemo } from 'react';
@@ -49,7 +49,7 @@ function SaveArt() {
     <svg viewBox="0 0 120 64" width="100%" height="64" aria-hidden="true">
       <line x1="14" y1="32" x2="106" y2="32" stroke={line} strokeWidth="2" />
       {dots.map((x, i) => (
-        <circle key={x} cx={x} cy="32" r={i === dots.length - 1 ? 7 : 5} fill={i === dots.length - 1 ? t.palette.success.main : t.palette.vg.editor} stroke={i === dots.length - 1 ? t.palette.success.main : line} strokeWidth="2" />
+        <circle key={x} cx={x} cy="32" r={i === dots.length - 1 ? 7 : 5} fill={i === dots.length - 1 ? t.palette.success.main : t.palette.hlg.editor} stroke={i === dots.length - 1 ? t.palette.success.main : line} strokeWidth="2" />
       ))}
       <path d="M88.5 32 l2.5 2.5 l5 -5" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
       <text x="92" y="54" textAnchor="middle" fontSize="8" fill={alpha(t.palette.text.primary, 0.55)} fontFamily="monospace">
@@ -97,8 +97,8 @@ export function HowItWorks() {
             p: 1.5,
             pt: 1.25,
             borderRadius: 2,
-            border: `1px solid ${t.palette.vg.border}`,
-            bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.02) : t.palette.vg.sidebar,
+            border: `1px solid ${t.palette.hlg.border}`,
+            bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.02) : t.palette.hlg.sidebar,
             overflow: 'hidden',
           })}
         >

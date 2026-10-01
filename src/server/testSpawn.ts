@@ -31,7 +31,7 @@
  * (Windows: antivirus, indexers and just-exited processes hold handles for a moment → EBUSY / EPERM /
  * ENOTEMPTY).
  * `pythonCommand`: the python that runs the agent client in tests (`python3`; on Windows `python`,
- * because `python3` there may be the Microsoft Store stub; VIBEGRAPH_TEST_PYTHON overrides both).
+ * because `python3` there may be the Microsoft Store stub; HALUGRAPH_TEST_PYTHON overrides both).
  *
  * Used by every test that starts a real server: src/server/cli.test.ts, src/server/scripts.test.ts,
  * src/server/testSpawn.test.ts, client/tests/client-server.test.ts, e2e/project.ts.
@@ -67,8 +67,8 @@ export interface WatchedSpawnOptions {
 /** `node --import parent-watch <args…>` with stdio pipes (stdin: the parent-death signal, never written). */
 export function spawnNodeWatched(args: readonly string[], opts: WatchedSpawnOptions = {}): ChildProcess {
   const env = { ...(opts.env ?? process.env) };
-  if (opts.removeOnOrphan) env.VIBEGRAPH_E2E_ORPHAN_RM = opts.removeOnOrphan;
-  else delete env.VIBEGRAPH_E2E_ORPHAN_RM;
+  if (opts.removeOnOrphan) env.HALUGRAPH_E2E_ORPHAN_RM = opts.removeOnOrphan;
+  else delete env.HALUGRAPH_E2E_ORPHAN_RM;
   const win = process.platform === 'win32';
   if (opts.detached && win) throw new Error('spawnNodeWatched: detached (a process group to signal) is POSIX only — use signals: true on Windows');
   const child = spawn(process.execPath, ['--import', PARENT_WATCH_URL, ...args], {
@@ -105,7 +105,7 @@ export function consoleCtrlScript(pid: number, events: readonly number[]): strin
   if (!events.length || events.some((e) => e !== 0 && e !== 1)) throw new Error(`consoleCtrlScript: events must be 0 (Ctrl+C) or 1 (Ctrl+Break), got ${events.join(',')}`);
   const cs = [
     'using System; using System.Runtime.InteropServices;',
-    'public static class VgConsoleCtrl {',
+    'public static class HlgConsoleCtrl {',
     '  public delegate bool Handler(uint ctrlType);',
     '  static readonly Handler Swallow = t => true;',
     '  [DllImport("kernel32.dll")] static extern bool FreeConsole();',
@@ -122,7 +122,7 @@ export function consoleCtrlScript(pid: number, events: readonly number[]): strin
     '  }',
     '}',
   ].join('\n');
-  return `Add-Type -TypeDefinition @'\n${cs}\n'@\nexit [VgConsoleCtrl]::Send(${pid}, [uint32[]]@(${events.join(',')}))`;
+  return `Add-Type -TypeDefinition @'\n${cs}\n'@\nexit [HlgConsoleCtrl]::Send(${pid}, [uint32[]]@(${events.join(',')}))`;
 }
 
 /**
@@ -242,7 +242,7 @@ export function removeTreeSync(dir: string, opts: RemoveTreeOptions<void> = {}):
   }
 }
 
-/** The python that runs the agent client in tests: VIBEGRAPH_TEST_PYTHON, else python3 (Windows: python). */
+/** The python that runs the agent client in tests: HALUGRAPH_TEST_PYTHON, else python3 (Windows: python). */
 export function pythonCommand(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
-  return env.VIBEGRAPH_TEST_PYTHON || (platform === 'win32' ? 'python' : 'python3');
+  return env.HALUGRAPH_TEST_PYTHON || (platform === 'win32' ? 'python' : 'python3');
 }

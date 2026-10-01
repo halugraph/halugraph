@@ -46,7 +46,7 @@ export function EditorTab({ api }: IDockviewPanelHeaderProps) {
   return (
     <Tooltip title={tooltip} placement="bottom-start" enterDelay={700}>
       <Box
-        className="vg-tab vg-editor-tab"
+        className="hlg-tab hlg-editor-tab"
         data-dirty={dirty || undefined}
         onMouseUp={closeOnMiddleClick(api)}
         sx={{
@@ -60,18 +60,18 @@ export function EditorTab({ api }: IDockviewPanelHeaderProps) {
           whiteSpace: 'nowrap',
           userSelect: 'none',
           // VS Code behaviour: close button on the active/hovered tab; a dirty dot turns into it on hover.
-          '& .vg-tab-close': { opacity: 0 },
-          '.dv-active-tab & .vg-tab-close': { opacity: dirty || conflict ? 0 : 1 },
-          '&:hover .vg-tab-close': { opacity: 1 },
-          '&:hover .vg-tab-dirty': { opacity: 0 },
+          '& .hlg-tab-close': { opacity: 0 },
+          '.dv-active-tab & .hlg-tab-close': { opacity: dirty || conflict ? 0 : 1 },
+          '&:hover .hlg-tab-close': { opacity: 1 },
+          '&:hover .hlg-tab-dirty': { opacity: 0 },
         }}
       >
         <Icon sx={{ fontSize: 15, color: ed?.kind === 'graph' ? 'primary.main' : ed?.kind === 'node' ? 'secondary.main' : 'text.secondary' }} />
-        <span className="vg-tab-title">{title}</span>
+        <span className="hlg-tab-title">{title}</span>
         <Box sx={{ position: 'relative', width: 18, height: 18, flexShrink: 0 }}>
           {(dirty || conflict) && (
             <Box
-              className="vg-tab-dirty"
+              className="hlg-tab-dirty"
               aria-label={conflict ? 'changed on disk' : 'unsaved changes'}
               sx={{
                 position: 'absolute',
@@ -87,7 +87,7 @@ export function EditorTab({ api }: IDockviewPanelHeaderProps) {
           )}
           <Box
             component="button"
-            className="vg-tab-close"
+            className="hlg-tab-close"
             aria-label={`Close ${title}`}
             onClick={(e: MouseEvent) => {
               e.stopPropagation();
@@ -125,7 +125,7 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
   const title = useTitle(api);
   return (
     <Box
-      className="vg-tab vg-panel-tab"
+      className="hlg-tab hlg-panel-tab"
       title="Middle-click or right-click to close · reopen from the View menu"
       onMouseUp={closeOnMiddleClick(api)}
       sx={{
@@ -141,7 +141,7 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
         userSelect: 'none',
       }}
     >
-      <span className="vg-tab-title">{title}</span>
+      <span className="hlg-tab-title">{title}</span>
     </Box>
   );
 }

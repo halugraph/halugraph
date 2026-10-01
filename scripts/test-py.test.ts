@@ -2,10 +2,10 @@
 import { candidates, findPython } from './test-py.mjs';
 
 describe('scripts/test-py.mjs', () => {
-  it('tries python3, python, and on Windows py -3; VIBEGRAPH_TEST_PYTHON overrides', () => {
+  it('tries python3, python, and on Windows py -3; HALUGRAPH_TEST_PYTHON overrides', () => {
     expect(candidates({}, 'linux')).toEqual([['python3'], ['python']]);
     expect(candidates({}, 'win32')).toEqual([['python3'], ['python'], ['py', '-3']]);
-    expect(candidates({ VIBEGRAPH_TEST_PYTHON: 'C:\\Py\\python.exe' }, 'win32')).toEqual([['C:\\Py\\python.exe']]);
+    expect(candidates({ HALUGRAPH_TEST_PYTHON: 'C:\\Py\\python.exe' }, 'win32')).toEqual([['C:\\Py\\python.exe']]);
   });
 
   it('skips interpreters whose probe fails (e.g. the Windows Store stub exits 9009)', () => {

@@ -8,11 +8,11 @@ import { WINDOWS_SHELLS, cdCommand, startAgentCommand } from '../src/shared/shel
 import { expect, test } from './fixtures';
 
 async function showPanel(page: Page, id: string) {
-  await page.evaluate((panel) => (window as unknown as { __vibegraph: { workbench: { showPanel(id: string): void } } }).__vibegraph.workbench.showPanel(panel), id);
+  await page.evaluate((panel) => (window as unknown as { __halugraph: { workbench: { showPanel(id: string): void } } }).__halugraph.workbench.showPanel(panel), id);
 }
 
-test('a message typed in the Agent panel reaches the waiting agent', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('a message typed in the Agent panel reaches the waiting agent', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await showPanel(page, 'agent');
   const agent = page.locator('[data-tour="agent"]');
   await expect(agent.getByTestId('agent-presence')).toContainText('No agent connected');
@@ -25,15 +25,15 @@ test('a message typed in the Agent panel reaches the waiting agent', async ({ pa
 
   // the message waits in the queue until an agent asks for work
   await expect(agent.getByTestId('agent-pending')).toContainText('1 request waiting for the agent');
-  const got = await vg.client(['wait', '--timeout', '5']);
+  const got = await hlg.client(['wait', '--timeout', '5']);
   expect(got.code, got.stderr).toBe(0);
   expect(got.json).toMatchObject({ type: 'message', text: 'Make the button glow ✨' });
   await expect(agent.getByRole('log', { name: 'Agent timeline' }).getByTestId('timeline-user')).toContainText('Make the button glow ✨');
   await expect(agent.getByTestId('agent-pending')).toHaveCount(0);
 });
 
-test('Shift+Enter makes a new line and quick prompts fill the box', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('Shift+Enter makes a new line and quick prompts fill the box', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await showPanel(page, 'agent');
   const agent = page.locator('[data-tour="agent"]');
   const box = agent.getByRole('textbox', { name: 'Message to the agent' });
@@ -44,13 +44,13 @@ test('Shift+Enter makes a new line and quick prompts fill the box', async ({ pag
   await box.pressSequentially('Keep it short.');
   await expect(box).toHaveValue(/in plain language\.\nKeep it short\.$/);
   await box.press('Enter');
-  const got = await vg.client(['wait', '--timeout', '5']);
+  const got = await hlg.client(['wait', '--timeout', '5']);
   expect(got.json.type).toBe('message');
   expect(got.json.text).toMatch(/\nKeep it short\.$/);
 });
 
-test('an unsent draft survives a page reload', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('an unsent draft survives a page reload', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await showPanel(page, 'agent');
   const box = page.locator('[data-tour="agent"]').getByRole('textbox', { name: 'Message to the agent' });
   await box.fill('Half a thought about the glow…');
@@ -59,45 +59,45 @@ test('an unsent draft survives a page reload', async ({ page, vg }) => {
   await expect(page.locator('[data-tour="agent"]').getByRole('textbox', { name: 'Message to the agent' })).toHaveValue('Half a thought about the glow…');
 });
 
-test('presence, statuses and notifications from the client show in the panel', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('presence, statuses and notifications from the client show in the panel', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await showPanel(page, 'agent');
   const agent = page.locator('[data-tour="agent"]');
 
-  expect((await vg.client(['hello', '--name', 'Fake agent'])).code).toBe(0);
+  expect((await hlg.client(['hello', '--name', 'Fake agent'])).code).toBe(0);
   await expect(agent.getByTestId('agent-presence')).toContainText('Fake agent');
   await expect(agent.getByTestId('agent-connect-card')).toHaveCount(0);
 
-  expect((await vg.client(['status', 'plan', 'Planning the modules', '--progress', '0.25'])).code).toBe(0);
+  expect((await hlg.client(['status', 'plan', 'Planning the modules', '--progress', '0.25'])).code).toBe(0);
   const status = agent.getByTestId('agent-status-plan');
   await expect(status).toContainText('Planning the modules');
   await expect(status).toContainText('25%');
-  expect((await vg.client(['status', 'plan', 'Plan ready', '--state', 'done'])).code).toBe(0);
+  expect((await hlg.client(['status', 'plan', 'Plan ready', '--state', 'done'])).code).toBe(0);
   await expect(status).toHaveAttribute('data-state', 'done');
-  expect((await vg.client(['status', 'plan', '--clear'])).code).toBe(0);
+  expect((await hlg.client(['status', 'plan', '--clear'])).code).toBe(0);
   await expect(status).toHaveCount(0);
 
-  expect((await vg.client(['notify', 'All wired up', '--level', 'success', '--title', 'Done'])).code).toBe(0);
-  expect((await vg.client(['log', 'Reading the graph…'])).code).toBe(0);
+  expect((await hlg.client(['notify', 'All wired up', '--level', 'success', '--title', 'Done'])).code).toBe(0);
+  expect((await hlg.client(['log', 'Reading the graph…'])).code).toBe(0);
   const timeline = agent.getByRole('log', { name: 'Agent timeline' });
   await expect(timeline.getByTestId('timeline-notification').filter({ hasText: 'All wired up' })).toBeVisible();
   await expect(timeline.getByTestId('timeline-agent').filter({ hasText: 'Reading the graph…' })).toBeVisible();
 
   // blocked in wait → "ready"
-  const waiting = vg.client(['wait', '--timeout', '6'], { timeoutMs: 30_000 });
+  const waiting = hlg.client(['wait', '--timeout', '6'], { timeoutMs: 30_000 });
   await expect(agent.getByTestId('agent-presence')).toHaveAttribute('data-presence', 'waiting');
   await expect(agent.getByTestId('agent-presence')).toContainText('Fake agent is ready');
   await waiting;
 });
 
-test('client commands before hello do not show an agent; hello → working, wait → ready (§6.4)', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('client commands before hello do not show an agent; hello → working, wait → ready (§6.4)', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   const welcome = page.locator('[data-tour="welcome"]');
   await expect(welcome.getByTestId('agent-launcher')).toBeVisible();
 
   // the artist tries the client in a terminal: ping, graphs, a log line — none of that is an agent
   for (const args of [['ping'], ['graphs'], ['log', 'just trying the client']]) {
-    const res = await vg.client(args);
+    const res = await hlg.client(args);
     expect(res.code, `${args.join(' ')}: ${res.stderr}`).toBe(0);
   }
   await showPanel(page, 'agent');
@@ -112,24 +112,24 @@ test('client commands before hello do not show an agent; hello → working, wait
   await expect(welcome.getByTestId('welcome-agent')).toHaveCount(0);
 
   // a real agent says hello → working; its requests queue
-  expect((await vg.client(['hello', '--name', 'Claude'])).code).toBe(0);
+  expect((await hlg.client(['hello', '--name', 'Claude'])).code).toBe(0);
   await expect(welcome.getByTestId('welcome-agent')).toContainText('Claude is working');
   await expect(welcome.getByTestId('welcome-agent')).toContainText('Your requests wait in its queue.');
   await expect(welcome.getByTestId('agent-launcher')).toHaveCount(0);
 
   // blocked in wait → ready
-  const waiting = vg.client(['wait', '--timeout', '6'], { timeoutMs: 30_000 });
+  const waiting = hlg.client(['wait', '--timeout', '6'], { timeoutMs: 30_000 });
   await expect(welcome.getByTestId('welcome-agent')).toContainText('Claude is ready');
   await showPanel(page, 'agent');
   await expect(agent.getByTestId('agent-presence')).toHaveAttribute('data-presence', 'waiting');
   await waiting;
 });
 
-test('a question postponed with Later is listed and can be answered from the Agent panel', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('a question postponed with Later is listed and can be answered from the Agent panel', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await showPanel(page, 'agent');
   const agent = page.locator('[data-tour="agent"]');
-  const res = await vg.client(['dialog', '--title', 'Which glow color?', '--markdown', 'Pick one', '--action', 'Blue', '--action', 'Pink', '--no-wait']);
+  const res = await hlg.client(['dialog', '--title', 'Which glow color?', '--markdown', 'Pick one', '--action', 'Blue', '--action', 'Pink', '--no-wait']);
   expect(res.code, res.stderr).toBe(0);
   const dialogId: string = res.json.dialog.id;
 
@@ -145,13 +145,13 @@ test('a question postponed with Later is listed and can be answered from the Age
   await expect(questions).toHaveCount(0);
 
   await expect(agent.getByRole('log', { name: 'Agent timeline' }).getByTestId('timeline-dialog')).toContainText('You answered Pink');
-  const answered = await vg.client(['dialog-wait', dialogId, '--timeout', '1']);
+  const answered = await hlg.client(['dialog-wait', dialogId, '--timeout', '1']);
   expect(answered.json.dialog).toMatchObject({ state: 'answered', answer: { action: 'Pink' } });
 });
 
-test('the connect card writes the commands for the shell of the server (M4: PowerShell / cmd / Git Bash on Windows)', async ({ page, vg, context }) => {
+test('the connect card writes the commands for the shell of the server (M4: PowerShell / cmd / Git Bash on Windows)', async ({ page, hlg, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.goto(vg.url);
+  await page.goto(hlg.url);
   await showPanel(page, 'agent');
   // *(M5)* the launcher's "Manual instructions" option is the connect card
   await page.locator('[data-tour="agent"]').getByRole('radio', { name: /Manual instructions/ }).click();
@@ -163,27 +163,27 @@ test('the connect card writes the commands for the shell of the server (M4: Powe
     return page.evaluate(() => navigator.clipboard.readText());
   };
   // the server's own "Start your agent:" line (spec §5.1) is written by the same helpers as the card
-  const startLine = vg.output().split(/\r?\n/).find((l) => /^Start your agent( \([^)]*\))?:/.test(l)); // Windows names the shell: "Start your agent (PowerShell):"
-  expect(startLine, vg.output()).toBeDefined();
+  const startLine = hlg.output().split(/\r?\n/).find((l) => /^Start your agent( \([^)]*\))?:/.test(l)); // Windows names the shell: "Start your agent (PowerShell):"
+  expect(startLine, hlg.output()).toBeDefined();
   if (process.platform === 'win32') {
     // one of the card's Windows shells, command for command (the server cannot know which one the user opens)
-    const offered = WINDOWS_SHELLS.map((s) => cdCommand(s, vg.root));
+    const offered = WINDOWS_SHELLS.map((s) => cdCommand(s, hlg.root));
     expect(
       offered.some((cd) => startLine!.includes(cd)),
       `the server's start line must use src/shared/shellCommands.ts (one of ${JSON.stringify(offered)}), got: ${startLine}`,
     ).toBe(true);
   } else {
-    expect(startLine).toContain(startAgentCommand('posix', vg.root));
+    expect(startLine).toContain(startAgentCommand('posix', hlg.root));
   }
   if (process.platform === 'win32') {
     // the server runs on Windows: three shells, PowerShell first; the choice survives a reload
     await expect(shells.getByRole('button', { name: 'PowerShell' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(cd).toContainText(cdCommand('powershell', vg.root));
+    await expect(cd).toContainText(cdCommand('powershell', hlg.root));
     await shells.getByRole('button', { name: 'Command Prompt' }).click();
-    await expect(cd).toContainText(cdCommand('cmd', vg.root));
+    await expect(cd).toContainText(cdCommand('cmd', hlg.root));
     await shells.getByRole('button', { name: 'Git Bash' }).click();
-    await expect(cd).toContainText(cdCommand('gitbash', vg.root));
-    expect(await copyBoth()).toBe(startAgentCommand('gitbash', vg.root));
+    await expect(cd).toContainText(cdCommand('gitbash', hlg.root));
+    expect(await copyBoth()).toBe(startAgentCommand('gitbash', hlg.root));
     await page.reload();
     await showPanel(page, 'agent');
     await expect(shells.getByRole('button', { name: 'Git Bash' })).toHaveAttribute('aria-pressed', 'true');
@@ -191,7 +191,7 @@ test('the connect card writes the commands for the shell of the server (M4: Powe
     // Linux / macOS: one POSIX shell, no chooser
     await expect(card).toBeVisible();
     await expect(shells).toHaveCount(0);
-    await expect(cd).toContainText(cdCommand('posix', vg.root));
-    expect(await copyBoth()).toBe(startAgentCommand('posix', vg.root));
+    await expect(cd).toContainText(cdCommand('posix', hlg.root));
+    expect(await copyBoth()).toBe(startAgentCommand('posix', hlg.root));
   }
 });

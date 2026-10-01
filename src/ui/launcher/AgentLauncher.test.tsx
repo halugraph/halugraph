@@ -149,7 +149,7 @@ describe('AgentLauncher — availability', () => {
     serve([
       cli('claude', {
         found: false,
-        hint: 'Install Claude Code (https://docs.anthropic.com/en/docs/claude-code/setup), e.g. `npm install -g @anthropic-ai/claude-code`. Still not found afterwards? Restart vibegraph from a new terminal, so it sees the new PATH.',
+        hint: 'Install Claude Code (https://docs.anthropic.com/en/docs/claude-code/setup), e.g. `npm install -g @anthropic-ai/claude-code`. Still not found afterwards? Restart halugraph from a new terminal, so it sees the new PATH.',
       }),
       cli('codex'),
     ]);
@@ -162,10 +162,10 @@ describe('AgentLauncher — availability', () => {
   });
 
   it('a server hint that says more than the command is shown too', async () => {
-    serve([cli('claude', { found: false, hint: 'Install Claude Code, then restart vibegraph if PATH changed.' }), cli('codex')]);
+    serve([cli('claude', { found: false, hint: 'Install Claude Code, then restart halugraph if PATH changed.' }), cli('codex')]);
     saveChoice(ROOT, 'claude');
     renderLauncher();
-    await waitFor(() => expect(screen.getByTestId('launcher-install')).toHaveTextContent('restart vibegraph if PATH changed'));
+    await waitFor(() => expect(screen.getByTestId('launcher-install')).toHaveTextContent('restart halugraph if PATH changed'));
   });
 
   it('the check failed: says why, offers Try again, and Start stays possible', async () => {
@@ -324,7 +324,7 @@ describe('AgentLauncher — launching', () => {
     serve(() => ok({ agents: [cli('claude', { found: installed }), cli('codex')] }));
     fakeLaunch(() => {
       installed = false;
-      return Promise.reject(new ApiRequestError(409, { error: 'Claude Code (`claude`) was not found on the PATH of the vibegraph server' }));
+      return Promise.reject(new ApiRequestError(409, { error: 'Claude Code (`claude`) was not found on the PATH of the halugraph server' }));
     });
     renderLauncher();
     await user.click(await screen.findByRole('button', { name: 'Start Claude Code' }));

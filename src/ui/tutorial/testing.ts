@@ -5,7 +5,7 @@
 import type { GraphDoc, NodeTypeDef } from '../../shared/types';
 import type { DocState, GraphState, Store } from '../state/store';
 import { useStore } from '../state/store';
-import { makeGraph, makeNode, makeNodeType, makeServerState, makeVg } from '../test/fixtures';
+import { makeGraph, makeNode, makeNodeType, makeServerState, makeHlg } from '../test/fixtures';
 
 export const BUTTON_DEF: NodeTypeDef = makeNodeType({
   inputs: [{ name: 'label' }, { name: 'enabled' }],
@@ -35,8 +35,8 @@ export function loadProject(patch: Partial<Store> = {}): void {
   useStore.setState({
     ready: true,
     loadError: null,
-    vg: makeVg(),
-    vgBase: makeVg(),
+    hlg: makeHlg(),
+    hlgBase: makeHlg(),
     graphs: { main: graphState('main', MAIN_DOC) },
     nodeTypes: {
       output: docState('output', OUTPUT_DEF),

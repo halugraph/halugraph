@@ -10,7 +10,7 @@
  * teardown would send (SIGTERM on POSIX; the CLI's SIGINT / SIGBREAK handler on Windows, where no
  * process can signal another one gracefully — so the handler is called in-process, not through
  * `process.kill`, which would terminate the process there). Forced after 10 s. A server that is still
- * starting (no stop handler yet) exits at once. If `VIBEGRAPH_E2E_ORPHAN_RM` names a folder
+ * starting (no stop handler yet) exits at once. If `HALUGRAPH_E2E_ORPHAN_RM` names a folder
  * (startProject's temp world), that folder is removed on the way out (with retries: Windows keeps
  * handles of just-closed files for a moment).
  *
@@ -19,8 +19,8 @@
 import { rmSync } from 'node:fs';
 import { isMainThread } from 'node:worker_threads';
 
-const orphanRm = process.env.VIBEGRAPH_E2E_ORPHAN_RM;
-delete process.env.VIBEGRAPH_E2E_ORPHAN_RM; // not for git or anything else the server spawns
+const orphanRm = process.env.HALUGRAPH_E2E_ORPHAN_RM;
+delete process.env.HALUGRAPH_E2E_ORPHAN_RM; // not for git or anything else the server spawns
 let orphaned = false;
 
 /** Stop handlers in order of preference (SIGTERM: POSIX servers; SIGINT / SIGBREAK: Windows servers). */

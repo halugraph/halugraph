@@ -203,7 +203,7 @@ export function YamlTab({ name, doc, showDiskText = false, onApply }: YamlTabPro
           focused.current = false;
         }}
         sx={(t) => ({
-          border: `1px solid ${errors ? t.palette.error.main : t.palette.vg.inputBorder}`,
+          border: `1px solid ${errors ? t.palette.error.main : t.palette.hlg.inputBorder}`,
           borderRadius: 1,
           overflow: 'hidden',
           '&:focus-within': { borderColor: errors ? t.palette.error.main : t.palette.primary.main },

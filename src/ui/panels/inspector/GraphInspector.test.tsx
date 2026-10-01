@@ -74,8 +74,8 @@ describe('graph properties', () => {
     const user = userEvent.setup();
     show();
     await user.click(screen.getByRole('button', { name: 'Set as main graph' }));
-    expect(useStore.getState().vg?.main).toBe('synth/voice');
-    expect(useStore.getState().vgDirty).toBe(true);
+    expect(useStore.getState().hlg?.main).toBe('synth/voice');
+    expect(useStore.getState().hlgDirty).toBe(true);
     expect(screen.getByTestId('main-badge')).toHaveTextContent('Main graph');
     expect(screen.queryByRole('button', { name: 'Set as main graph' })).toBeNull();
   });

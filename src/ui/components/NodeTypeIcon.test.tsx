@@ -4,7 +4,7 @@ import { parseNodeTypeYaml } from '../../shared';
 import { entityNameFromRelPath } from '../../shared/names';
 import type { NodeTypeDef } from '../../shared/types';
 import { makeNodeType } from '../test/fixtures';
-import { createAppTheme, vgTokens } from '../theme';
+import { createAppTheme, hlgTokens } from '../theme';
 import { hashedHueColor } from './cssColor';
 import {
   CATEGORY_COLORS,
@@ -220,7 +220,7 @@ describe('colors', () => {
   // WCAG 1.4.11: graphical objects need 3:1 against the surfaces they sit on (rows: sidebar, hover, editor).
   it.each(['dark', 'light'] as const)('readableTint gives every seeded / category color 3:1 contrast on the %s theme', (mode) => {
     const colors = new Set([...Object.values(CATEGORY_COLORS), ...templates.flatMap(([, def]) => (def.color ? [def.color] : [])), '#ffffff', '#000000', '#808080']);
-    const t = vgTokens[mode];
+    const t = hlgTokens[mode];
     const low: string[] = [];
     for (const c of colors) {
       const tint = readableTint(c, mode);
@@ -241,13 +241,13 @@ describe('colors', () => {
   it('readableTint analyzes color keywords too (tomato is too light for the light theme as is)', () => {
     const t = readableTint('tomato', 'light');
     expect(t).not.toBe('tomato');
-    expect(getContrastRatio(t, vgTokens.light.hover)).toBeGreaterThanOrEqual(3);
+    expect(getContrastRatio(t, hlgTokens.light.hover)).toBeGreaterThanOrEqual(3);
     expect(readableTint('tomato', 'dark')).toBe('tomato'); // already readable: unchanged, as written
     expect(readableTint('nonsense', 'light')).toBe('nonsense');
   });
 
   it.each(['dark', 'light'] as const)('readableTint gives hashed category hues 3:1 contrast on the %s theme', (mode) => {
-    const t = vgTokens[mode];
+    const t = hlgTokens[mode];
     for (const cat of ['My stuff', 'Sensors', 'Robots', 'Shaders', 'Network', 'Games', 'Z', 'Ünïcödé']) {
       const tint = readableTint(categoryColor(cat), mode);
       for (const bg of [t.sidebar, t.hover, t.editor]) expect(getContrastRatio(tint, bg), `${cat} on ${bg}`).toBeGreaterThanOrEqual(3);

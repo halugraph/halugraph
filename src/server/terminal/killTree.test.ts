@@ -72,7 +72,7 @@ describe('the real process table', () => {
   });
 
   it('a missing /proc → empty (never throws)', async () => {
-    expect(await listProcesses('linux', path.join(os.tmpdir(), 'vg-no-such-proc'))).toEqual([]);
+    expect(await listProcesses('linux', path.join(os.tmpdir(), 'hlg-no-such-proc'))).toEqual([]);
   });
 
   it.runIf(process.platform === 'linux')('Linux: signalAll ends a detached process group (group and member pids)', async () => {
@@ -175,7 +175,7 @@ describe('suspendedOrphanScript (Windows orphan sweep)', () => {
     const images = [path.dirname(pingExe)];
     const cmds = [`"${pingExe}" -n ${tag} 127.0.0.1`, `"${pingExe}" -n ${tag + 1} 127.0.0.1`];
     const early = { since: Date.now() - 2000 };
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-sweep-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg-sweep-'));
     const script = path.join(dir, 'create.ps1');
     fs.writeFileSync(script, createProcessScript([
       { cmd: cmds[0], suspended: true },

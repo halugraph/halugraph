@@ -4,7 +4,7 @@
  * sessions through `createSession` too.
  *
  *  - A session runs a shell (shells.ts `resolveShell`: the login shell / Git Bash / PowerShell, or the kind
- *    asked for) in the project root, with VIBEGRAPH_URL / VIBEGRAPH_ROOT in its environment.
+ *    asked for) in the project root, with HALUGRAPH_URL / HALUGRAPH_ROOT in its environment.
  *    `initialCommand` is TYPED into that shell once its prompt appeared (the first output, then 200 ms of
  *    quiet; at most 4 s after the start) — so the shell stays usable after e.g. the agent CLI exits.
  *  - Output is framed in whole UTF-8 characters (stream.ts), kept in a replay ring buffer (~1 MiB) and
@@ -108,7 +108,7 @@ export interface CreateSessionOptions {
 
 export interface TerminalManagerOptions {
   root: string;
-  /** The server's base URL (VIBEGRAPH_URL; read when a session starts). */
+  /** The server's base URL (HALUGRAPH_URL; read when a session starts). */
   url: () => string;
   backend: PtyBackend | null;
   availability: TerminalAvailability;

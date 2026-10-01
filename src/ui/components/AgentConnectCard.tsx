@@ -54,8 +54,8 @@ function CopyLine({ text, label, prompt, testId }: { text: string; label: string
         pr: 0.25,
         py: 0.25,
         borderRadius: 1,
-        bgcolor: t.palette.vg.editor,
-        border: `1px solid ${t.palette.vg.border}`,
+        bgcolor: t.palette.hlg.editor,
+        border: `1px solid ${t.palette.hlg.border}`,
       })}
     >
       {prompt && (
@@ -148,7 +148,7 @@ export function AgentConnectCard({ root, variant = 'full', embedded = false, sx 
             : {
                 p: full ? 1.75 : 1.25,
                 borderRadius: 1.5,
-                border: `1px solid ${t.palette.vg.border}`,
+                border: `1px solid ${t.palette.hlg.border}`,
                 bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.02) : alpha(t.palette.common.black, 0.015),
               }),
           display: 'flex',

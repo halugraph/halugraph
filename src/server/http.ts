@@ -1,10 +1,10 @@
 /**
- * The vibegraph HTTP API (spec §5.4) and the UI, as one Express app. The same app is served over TCP
+ * The halugraph HTTP API (spec §5.4) and the UI, as one Express app. The same app is served over TCP
  * (browser, tests) and the unix socket (python agent client); see server.ts.
  *
  * Layers, in order: security guard (§5.3: Host / Origin / Fetch Metadata / JSON content type — except
  * the raw attachment upload `PUT /api/assets`, §12; CORP same-origin) → JSON body parser (10 MB; skipped
- * for that upload) → agent presence (`x-vibegraph-client: agent` →
+ * for that upload) → agent presence (`x-halugraph-client: agent` →
  * bridge.touch()) → `/api/*` routes → `/preview/*` → 302 to the preview origin (previews are served by
  * their own listener, preview.ts, so generated apps cannot call this API) → no framing by other origins
  * (clickjacking) → the UI build (SPA fallback; deep paths → 302 `/`; the page carries the terminal token as
@@ -75,7 +75,7 @@ export interface AppContext {
   git: Git;
   compiles: CompileManager;
   bridge: AgentBridge;
-  /** Current ProjectInfo (called per request: `.vg` and the URL may change). */
+  /** Current ProjectInfo (called per request: `.hlg` and the URL may change). */
   info: () => ProjectInfo;
   /** Built UI (`dist/ui`), or null → "UI not built" page. */
   uiDir: string | null;
@@ -159,8 +159,8 @@ function cancelOnClose(res: Response, cancel: () => void): void {
 
 const UI_NOT_BUILT_PAGE = htmlPage(
   'UI not built — run npm run build',
-  `<p>The vibegraph server is running, but it found no built web UI (<code>dist/ui/index.html</code>).</p>
-<p>In the vibegraph checkout run <code>npm run build</code> and reload this page — or start the server with <code>--ui-dir &lt;folder&gt;</code>. The API is available under <code>/api/</code>.</p>`,
+  `<p>The halugraph server is running, but it found no built web UI (<code>dist/ui/index.html</code>).</p>
+<p>In the halugraph checkout run <code>npm run build</code> and reload this page — or start the server with <code>--ui-dir &lt;folder&gt;</code>. The API is available under <code>/api/</code>.</p>`,
 );
 
 // ---------------------------------------------------------------------------
@@ -390,7 +390,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     };
     bridge.log({ source: 'server', text: `Compile ${record.id} of ${record.graph} requested${result.seed !== undefined ? ` (preparing it from ${result.seed})` : ''}` });
     if (result.preparing) {
-      result.ready.then(queueEvent).catch((err: unknown) => console.error('vibegraph: could not queue the compile event:', err));
+      result.ready.then(queueEvent).catch((err: unknown) => console.error('halugraph: could not queue the compile event:', err));
     } else {
       queueEvent(await result.ready);
     }
@@ -707,7 +707,7 @@ function previewRedirect(ctx: AppContext): RequestHandler {
     const origin = previewOriginFor(req, ctx.info().previewBaseUrl);
     res.setHeader('Cache-Control', 'no-cache');
     if (!origin) {
-      res.status(404).type('html').send(htmlPage('No preview server', '<p>This vibegraph server has no separate preview origin configured.</p>'));
+      res.status(404).type('html').send(htmlPage('No preview server', '<p>This halugraph server has no separate preview origin configured.</p>'));
       return;
     }
     res.redirect(302, `${origin}${req.originalUrl}`);
@@ -720,7 +720,7 @@ function previewRedirect(ctx: AppContext): RequestHandler {
 
 /**
  * The UI may only be framed by itself: a generated app (preview origin) or any web page must not put
- * the vibegraph UI in a transparent frame and trick the user into clicking it (clickjacking).
+ * the halugraph UI in a transparent frame and trick the user into clicking it (clickjacking).
  */
 const noFraming: RequestHandler = (_req, res, next) => {
   res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
@@ -734,7 +734,7 @@ function isUiPath(req: Request): boolean {
 }
 
 /**
- * The UI's index.html; with a terminal token (§11) the token goes in as `<meta name="vibegraph-terminal-token">`
+ * The UI's index.html; with a terminal token (§11) the token goes in as `<meta name="halugraph-terminal-token">`
  * and the page is never stored by caches (the token changes with every start). Only over TCP: the page
  * fetched through the agent's unix socket / named pipe never carries it (no browser uses those).
  */
@@ -823,6 +823,6 @@ const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
     res.status(status).json({ error: e.message ?? 'bad request' });
     return;
   }
-  console.error(`vibegraph: internal error on ${req.method} ${req.originalUrl}:`, err);
-  res.status(500).json({ error: `internal error: ${e.message ?? String(err)}`, hint: 'This is a vibegraph bug — the server log has details.' });
+  console.error(`halugraph: internal error on ${req.method} ${req.originalUrl}:`, err);
+  res.status(500).json({ error: `internal error: ${e.message ?? String(err)}`, hint: 'This is a halugraph bug — the server log has details.' });
 };

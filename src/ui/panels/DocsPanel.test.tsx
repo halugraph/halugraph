@@ -518,7 +518,7 @@ describe('DocsPanel — the bundled documentation', () => {
         <DocsPanel />
       </ThemeProvider>,
     );
-    expect(h1()).toHaveTextContent('Welcome to vibegraph');
+    expect(h1()).toHaveTextContent('Welcome to halugraph');
     await user.click(within(article()).getAllByRole('link', { name: 'Getting started' })[0]);
     expect(h1()).toHaveTextContent('Getting started');
     expect(within(screen.getByRole('list', { name: 'Pages' })).getAllByRole('button').length).toBeGreaterThan(12);

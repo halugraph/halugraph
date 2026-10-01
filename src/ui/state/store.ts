@@ -1,7 +1,7 @@
 /**
  * The UI store (zustand) — contract in docs/spec.md §7.2.
  *
- * Holds the in-memory project (graphs, node types, .vg) with per-doc dirty tracking against the
+ * Holds the in-memory project (graphs, node types, .hlg) with per-doc dirty tracking against the
  * last known disk version (`base`), per-graph undo/redo with coalescing, pending deletes, the live
  * ServerState pushed over the WebSocket, validation of the in-memory docs and git history.
  *
@@ -29,7 +29,7 @@ import type {
   NodeTypeDef,
   ProjectContext,
   ServerState,
-  VgFile,
+  HlgFile,
 } from '../../shared/types';
 import { api as defaultApi, ApiRequestError, type ApiClient } from '../api/client';
 import { connectWs as defaultConnectWs, type WsConnection } from '../api/ws';
@@ -90,10 +90,10 @@ export interface Store {
   loadError: string | null;
   wsConnected: boolean;
   server: ServerState | null;
-  vg: VgFile | null;
-  vgDirty: boolean;
-  /** .vg as last loaded/saved (what vgDirty compares against). */
-  vgBase: VgFile | null;
+  hlg: HlgFile | null;
+  hlgDirty: boolean;
+  /** .hlg as last loaded/saved (what hlgDirty compares against). */
+  hlgBase: HlgFile | null;
   graphs: Record<string, GraphState>;
   nodeTypes: Record<string, DocState<NodeTypeDef>>;
   pendingDeletes: { graphs: string[]; nodes: string[] };
@@ -129,7 +129,7 @@ export interface Store {
   createNodeType(name: string, def?: NodeTypeDef): boolean;
   deleteNodeType(name: string): void;
   renameNodeType(from: string, to: string): boolean;
-  setVg(patch: Partial<VgFile>): void;
+  setHlg(patch: Partial<HlgFile>): void;
   /**
    * Ctrl+G: create graph `child` (content `childDoc`) and replace `parent`'s doc with `next` as ONE
    * undo step of `parent` — undoing it also removes the child (stashed with its edits and history),
@@ -527,18 +527,18 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       }
     };
 
-    const reloadVg = async () => {
+    const reloadHlg = async () => {
       const project = await api.getProject();
-      if (get().vgDirty) {
-        if (!deepEqual(project.vg, get().vgBase)) {
-          set({ vgBase: project.vg, vgDirty: !deepEqual(get().vg, project.vg) });
-          deps.notify('The project file (.vg) changed on disk while you have unsaved project settings. Saving will overwrite it.', 'warning', {
+      if (get().hlgDirty) {
+        if (!deepEqual(project.hlg, get().hlgBase)) {
+          set({ hlgBase: project.hlg, hlgDirty: !deepEqual(get().hlg, project.hlg) });
+          deps.notify('The project file (.hlg) changed on disk while you have unsaved project settings. Saving will overwrite it.', 'warning', {
             title: 'External change',
           });
         }
         return;
       }
-      set({ vg: project.vg, vgBase: project.vg, vgDirty: false });
+      set({ hlg: project.hlg, hlgBase: project.hlg, hlgDirty: false });
     };
 
     const handleFileChanges = async (changes: FileChange[]) => {
@@ -548,7 +548,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       for (const c of latest.values()) {
         try {
           if (c.kind === 'project') {
-            await reloadVg();
+            await reloadHlg();
             continue;
           }
           if (c.kind !== 'graph' && c.kind !== 'node') continue; // unknown kind from a newer server
@@ -557,7 +557,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
           const disk = c.event === 'unlink' ? null : await fetchDisk(kind, c.name);
           applyDiskVersion(kind, c.name, disk);
         } catch (e) {
-          console.warn(`vibegraph: could not reload ${c.kind} "${c.name}"`, e);
+          console.warn(`halugraph: could not reload ${c.kind} "${c.name}"`, e);
         }
       }
     };
@@ -570,7 +570,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         if (!isAllResponse(res)) throw new Error('unexpected /api/all response');
         all = res;
       } catch (e) {
-        console.warn('vibegraph: resync failed', e);
+        console.warn('halugraph: resync failed', e);
         return;
       }
       for (const [name, g] of Object.entries(all.graphs)) {
@@ -581,7 +581,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       }
       for (const [name, g] of Object.entries(get().graphs)) if (g.onDisk && !all.graphs[name]) applyDiskVersion('graph', name, null);
       for (const [name, n] of Object.entries(get().nodeTypes)) if (n.onDisk && !all.nodes[name]) applyDiskVersion('node', name, null);
-      if (!get().vgDirty) set({ vg: all.vg, vgBase: all.vg });
+      if (!get().hlgDirty) set({ hlg: all.hlg, hlgBase: all.hlg });
       if (Array.isArray(all.assets)) set((s) => ({ assets: assetRecord(all.assets ?? [], s.assets) }));
       void get().refreshHistory();
     };
@@ -625,7 +625,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         ws = deps.connectWs({ onReconnect: () => void resync() });
       } catch (e) {
         // No WebSocket (very old browser / blocked): the UI works, just without live updates.
-        console.warn('vibegraph: live updates unavailable', e);
+        console.warn('halugraph: live updates unavailable', e);
         ws = null;
       }
       if (!ws) return;
@@ -638,7 +638,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       let all: AllResponse;
       try {
         const res: unknown = await api.getAll();
-        if (!isAllResponse(res)) throw new Error('unexpected response from /api/all (is this a vibegraph server of the same version?)');
+        if (!isAllResponse(res)) throw new Error('unexpected response from /api/all (is this a halugraph server of the same version?)');
         all = res;
       } catch (e) {
         set({ ready: false, loadError: errorMessage(e) });
@@ -649,9 +649,9 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       set({
         graphs,
         nodeTypes,
-        vg: all.vg,
-        vgBase: all.vg,
-        vgDirty: false,
+        hlg: all.hlg,
+        hlgBase: all.hlg,
+        hlgDirty: false,
         pendingDeletes: { graphs: [], nodes: [] },
         ready: true,
         ...(Array.isArray(all.assets) ? { assets: assetRecord(all.assets, get().assets) } : {}),
@@ -673,9 +673,9 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       loadError: null,
       wsConnected: false,
       server: null,
-      vg: null,
-      vgDirty: false,
-      vgBase: null,
+      hlg: null,
+      hlgDirty: false,
+      hlgBase: null,
       graphs: {},
       nodeTypes: {},
       pendingDeletes: { graphs: [], nodes: [] },
@@ -814,7 +814,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         for (const [name, next] of rewrites) applyGraphEdit(name, next);
         for (const link of extractLinks.values()) if (link.child === from) link.child = to;
         for (const step of new Set(linkedSteps.values())) for (const m of step.members) if (m.name === from) m.name = to;
-        if (get().vg?.main === from) get().setVg({ main: to });
+        if (get().hlg?.main === from) get().setHlg({ main: to });
         emitUiEvent('docRenamed', { kind: 'graph', from, to });
         return true;
       },
@@ -861,11 +861,11 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         return true;
       },
 
-      setVg(patch) {
-        const cur = get().vg;
+      setHlg(patch) {
+        const cur = get().hlg;
         if (!cur) return;
-        const vg = { ...cur, ...patch };
-        set({ vg, vgDirty: !deepEqual(vg, get().vgBase) });
+        const hlg = { ...cur, ...patch };
+        set({ hlg, hlgDirty: !deepEqual(hlg, get().hlgBase) });
       },
 
       extractGraph(parent, next, child, childDoc) {
@@ -896,7 +896,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
           try {
             f();
           } catch (e) {
-            console.error('vibegraph: a beforeSave flusher failed', e);
+            console.error('halugraph: a beforeSave flusher failed', e);
           }
         }
       },
@@ -904,7 +904,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       isDirty() {
         const s = get();
         return (
-          s.vgDirty ||
+          s.hlgDirty ||
           s.pendingDeletes.graphs.length > 0 ||
           s.pendingDeletes.nodes.length > 0 ||
           Object.values(s.graphs).some((g) => g.dirty) ||
@@ -922,7 +922,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
           for (const [name, n] of Object.entries(s.nodeTypes)) if (n.dirty) nodes[name] = n.doc;
           const deletedGraphs = [...s.pendingDeletes.graphs];
           const deletedNodes = [...s.pendingDeletes.nodes];
-          const vg = s.vgDirty && s.vg ? s.vg : null;
+          const hlg = s.hlgDirty && s.hlg ? s.hlg : null;
           const req: SaveRequest = {};
           if (message && message.trim()) req.message = message.trim();
           if (Object.keys(graphs).length) req.graphs = graphs;
@@ -932,7 +932,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
             if (deletedGraphs.length) req.deleted.graphs = deletedGraphs;
             if (deletedNodes.length) req.deleted.nodes = deletedNodes;
           }
-          if (vg) req.vg = vg;
+          if (hlg) req.hlg = hlg;
 
           set({ saving: true });
           let res: SaveResponse;
@@ -963,9 +963,9 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
                 nodes: st.pendingDeletes.nodes.filter((n) => !deletedNodes.includes(n)),
               },
             };
-            if (vg) {
-              patch.vgBase = vg;
-              patch.vgDirty = !deepEqual(st.vg, vg);
+            if (hlg) {
+              patch.hlgBase = hlg;
+              patch.hlgDirty = !deepEqual(st.hlg, hlg);
             }
             return patch;
           });
@@ -1100,7 +1100,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
     const ctx: ProjectContext = {
       graphs: Object.fromEntries(Object.entries(s.graphs).map(([n, g]) => [n, g.doc])),
       nodeTypes: Object.fromEntries(Object.entries(s.nodeTypes).map(([n, d]) => [n, d.doc])),
-      ...(s.vg ? { main: s.vg.main } : {}),
+      ...(s.hlg ? { main: s.hlg.main } : {}),
       ...(s.assets ? { assets: s.assets } : {}),
     };
     let computed: Diagnostic[];
@@ -1117,7 +1117,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         computed = computed.filter((d) => !(d.code === 'unused-asset' && d.file && !unusedOnDisk.has(d.file)));
       }
     } catch (e) {
-      if (!validatorWarned) console.warn('vibegraph: validation failed', e);
+      if (!validatorWarned) console.warn('halugraph: validation failed', e);
       validatorWarned = true;
       return;
     }
@@ -1138,7 +1138,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
   }
 
   store.subscribe((s, prev) => {
-    if (s.graphs === prev.graphs && s.nodeTypes === prev.nodeTypes && s.vg?.main === prev.vg?.main && s.assets === prev.assets) return;
+    if (s.graphs === prev.graphs && s.nodeTypes === prev.nodeTypes && s.hlg?.main === prev.hlg?.main && s.assets === prev.assets) return;
     scheduleValidation();
   });
 

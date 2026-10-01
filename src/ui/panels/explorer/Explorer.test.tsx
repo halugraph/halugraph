@@ -587,7 +587,7 @@ describe('Explorer — context menu', () => {
     renderExplorer();
     await openMenu(item(graphsTree(), 'zeta'));
     await pick('Set as main graph');
-    expect(S().vg?.main).toBe('zeta');
+    expect(S().hlg?.main).toBe('zeta');
     expect(within(item(graphsTree(), 'zeta')).getByTestId('main-star')).toBeInTheDocument();
     await openMenu(item(graphsTree(), 'zeta'));
     expect(screen.getByRole('menuitem', { name: 'Main graph' })).toHaveAttribute('aria-disabled', 'true');
@@ -755,7 +755,7 @@ describe('Explorer — built-in node types', () => {
     act(() => tree.focus());
     await userEvent.keyboard('{F2}');
     expect(screen.queryByRole('textbox')).toBeNull();
-    expect(useUi.getState().toasts.at(-1)?.message).toMatch(/“output” is built into vibegraph/);
+    expect(useUi.getState().toasts.at(-1)?.message).toMatch(/“output” is built into halugraph/);
     await userEvent.keyboard('{Delete}');
     expect(useUi.getState().localDialogs).toEqual([]);
     const dt = makeDataTransfer();

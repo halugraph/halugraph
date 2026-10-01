@@ -17,7 +17,7 @@ import {
   SOCKET_FILE,
   StoreError,
   UTIL_DIR,
-  VG_FILE,
+  HLG_FILE,
   WINDOWS_RESERVED_NAMES,
   canonicalRoot,
   entityFile,
@@ -39,7 +39,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..', '..');
 
 const tmpDirs: string[] = [];
-async function tmp(prefix = 'vg-paths-'): Promise<string> {
+async function tmp(prefix = 'hlg-paths-'): Promise<string> {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
   tmpDirs.push(dir);
   return dir;
@@ -55,7 +55,7 @@ async function touch(file: string, content = ''): Promise<void> {
 
 describe('constants', () => {
   it('match the project layout of the spec (§2)', () => {
-    expect(VG_FILE).toBe('.vg');
+    expect(HLG_FILE).toBe('.hlg');
     expect(GRAPHS_DIR).toBe('graphs');
     expect(NODES_DIR).toBe('nodes');
     expect(AGENTS_DIR).toBe('agents');
@@ -64,7 +64,7 @@ describe('constants', () => {
     expect(UTIL_DIR).toBe('util');
     expect(LATEST_BUILD).toBe('latest');
     expect(INSTANCE_FILE).toBe('util/instance.json');
-    expect(SOCKET_FILE).toBe('util/vibegraph.sock');
+    expect(SOCKET_FILE).toBe('util/halugraph.sock');
   });
 });
 
@@ -87,12 +87,12 @@ describe('findTemplatesDir', () => {
   it('finds templates/project of this repo from the source tree', () => {
     const dir = findTemplatesDir();
     expect(dir).toBe(path.join(REPO, 'templates', 'project'));
-    expect(fs.existsSync(path.join(dir, '_vg'))).toBe(true);
+    expect(fs.existsSync(path.join(dir, '_hlg'))).toBe(true);
   });
 
   it('searches upward from a given start directory (bundled dist/server layout)', async () => {
-    const app = await tmp('vg app with spaces ü-');
-    await touch(path.join(app, 'templates', 'project', '_vg'), 'x');
+    const app = await tmp('hlg app with spaces ü-');
+    await touch(path.join(app, 'templates', 'project', '_hlg'), 'x');
     await fsp.mkdir(path.join(app, 'dist', 'server'), { recursive: true });
     expect(findTemplatesDir(path.join(app, 'dist', 'server'))).toBe(path.join(app, 'templates', 'project'));
   });
@@ -100,7 +100,7 @@ describe('findTemplatesDir', () => {
   it('ignores a templates/project that is a file, not a directory', async () => {
     const app = await tmp();
     await touch(path.join(app, 'inner', 'templates', 'project'), 'not a dir');
-    await touch(path.join(app, 'templates', 'project', '_vg'), 'x');
+    await touch(path.join(app, 'templates', 'project', '_hlg'), 'x');
     expect(findTemplatesDir(path.join(app, 'inner', 'deeper'))).toBe(path.join(app, 'templates', 'project'));
   });
 
@@ -111,7 +111,7 @@ describe('findTemplatesDir', () => {
   });
 
   it('works from an esbuild bundle placed at <app>/dist/server/cli.mjs', async () => {
-    const app = await tmp('vg-bundle-');
+    const app = await tmp('hlg-bundle-');
     const entry = path.join(app, 'entry.ts');
     await fsp.writeFile(entry, `import { findTemplatesDir } from ${JSON.stringify(path.join(HERE, 'paths'))};\nconsole.log(findTemplatesDir());\n`);
     const outfile = path.join(app, 'dist', 'server', 'cli.mjs');
@@ -123,16 +123,16 @@ describe('findTemplatesDir', () => {
 });
 
 describe('findUiDir', () => {
-  const saved = process.env.VIBEGRAPH_UI_DIR;
+  const saved = process.env.HALUGRAPH_UI_DIR;
   afterEach(() => {
-    if (saved === undefined) delete process.env.VIBEGRAPH_UI_DIR;
-    else process.env.VIBEGRAPH_UI_DIR = saved;
+    if (saved === undefined) delete process.env.HALUGRAPH_UI_DIR;
+    else process.env.HALUGRAPH_UI_DIR = saved;
   });
 
   it('prefers an explicit override that contains index.html', async () => {
-    const ui = await tmp('vg ui ü-');
+    const ui = await tmp('hlg ui ü-');
     await touch(path.join(ui, 'index.html'), '<html>');
-    process.env.VIBEGRAPH_UI_DIR = '/nonexistent/elsewhere';
+    process.env.HALUGRAPH_UI_DIR = '/nonexistent/elsewhere';
     expect(findUiDir(ui)).toBe(ui);
   });
 
@@ -142,17 +142,17 @@ describe('findUiDir', () => {
     expect(findUiDir(path.join(ui, 'missing'))).toBeNull();
   });
 
-  it('uses VIBEGRAPH_UI_DIR when no override is given', async () => {
+  it('uses HALUGRAPH_UI_DIR when no override is given', async () => {
     const ui = await tmp();
     await touch(path.join(ui, 'index.html'), '<html>');
-    process.env.VIBEGRAPH_UI_DIR = ui;
+    process.env.HALUGRAPH_UI_DIR = ui;
     expect(findUiDir()).toBe(ui);
     expect(findUiDir('')).toBe(ui);
   });
 
   it('searches upward for dist/ui/index.html from a start directory', async () => {
     const app = await tmp();
-    delete process.env.VIBEGRAPH_UI_DIR;
+    delete process.env.HALUGRAPH_UI_DIR;
     await touch(path.join(app, 'dist', 'ui', 'index.html'), '<html>');
     await fsp.mkdir(path.join(app, 'dist', 'server'), { recursive: true });
     expect(findUiDir(undefined, path.join(app, 'dist', 'server'))).toBe(path.join(app, 'dist', 'ui'));
@@ -160,13 +160,13 @@ describe('findUiDir', () => {
 
   it('returns null when no UI build exists anywhere up the tree', async () => {
     const dir = await tmp();
-    delete process.env.VIBEGRAPH_UI_DIR;
+    delete process.env.HALUGRAPH_UI_DIR;
     expect(findUiDir(undefined, dir)).toBeNull();
   });
 });
 
 describe('safeJoin', () => {
-  const root = path.join(os.tmpdir(), 'vg root with space');
+  const root = path.join(os.tmpdir(), 'hlg root with space');
 
   it('joins relative paths inside the root', () => {
     expect(safeJoin(root, 'graphs/main.yml')).toBe(path.join(root, 'graphs', 'main.yml'));
@@ -253,14 +253,14 @@ describe('isInside / stripWin32Prefix (pure, both platforms tested everywhere)',
     expect(stripWin32Prefix('\\\\.\\D:\\x')).toBe('D:\\x');
     expect(stripWin32Prefix('\\\\?\\UNC\\srv\\share\\x')).toBe('\\\\srv\\share\\x');
     expect(stripWin32Prefix('\\\\?\\unc\\srv\\share')).toBe('\\\\srv\\share');
-    expect(stripWin32Prefix('\\\\.\\pipe\\vibegraph-abc')).toBe('\\\\.\\pipe\\vibegraph-abc'); // not a drive / UNC path
+    expect(stripWin32Prefix('\\\\.\\pipe\\halugraph-abc')).toBe('\\\\.\\pipe\\halugraph-abc'); // not a drive / UNC path
     expect(stripWin32Prefix('C:\\x')).toBe('C:\\x');
     expect(stripWin32Prefix('\\\\srv\\share')).toBe('\\\\srv\\share');
     expect(stripWin32Prefix('/home/a')).toBe('/home/a');
   });
 
   it('the real platform: a temp folder and its children', async () => {
-    const dir = await tmp('vg inside ü-');
+    const dir = await tmp('hlg inside ü-');
     expect(isInside(path.join(dir, 'a', 'b'), dir)).toBe(true);
     expect(isInside(path.dirname(dir), dir)).toBe(false);
     // Windows: the same folder spelled in another case is the same folder
@@ -448,7 +448,7 @@ describe('relPath / canonicalRoot', () => {
   });
 
   it.runIf(process.platform === 'win32')('Windows (real disk): a root typed in another case gets the on-disk case', async () => {
-    const real = fs.realpathSync.native(await tmp('vg-paths-Case Ü-'));
+    const real = fs.realpathSync.native(await tmp('hlg-paths-Case Ü-'));
     const typed = real.toLowerCase();
     expect(typed).not.toBe(real);
     expect(canonicalRoot(typed)).toBe(real);
@@ -459,7 +459,7 @@ describe('relPath / canonicalRoot', () => {
   // Windows (real subst drive): a free letter is claimed atomically by `subst` itself (it fails when the
   // letter is taken), and released in finally.
   it.runIf(process.platform === 'win32')('Windows (real subst drive): the drive letter is kept, the folders get the on-disk case', async () => {
-    const base = fs.realpathSync.native(await tmp('vg-paths-subst-'));
+    const base = fs.realpathSync.native(await tmp('hlg-paths-subst-'));
     await fsp.mkdir(path.join(base, 'My Synth ü'));
     let letter: string | null = null;
     for (const l of 'PONMLKJIHG') {

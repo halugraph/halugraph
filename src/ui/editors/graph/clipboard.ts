@@ -1,6 +1,6 @@
 /**
  * Clipboard of the graph canvas (spec §7.3): copied nodes live in an in-memory clipboard AND on the
- * system clipboard as YAML text (a graph document marked `vibegraphClipboard: 1`), so they can be
+ * system clipboard as YAML text (a graph document marked `halugraphClipboard: 1`), so they can be
  * pasted into another tab / project or read and edited as text.
  *
  * Paste accepts that YAML, the JSON form of ClipboardData, or any graph YAML with nodes (e.g. copied
@@ -18,11 +18,11 @@ import {
 /** Largest clipboard text we try to parse (bigger pastes are ignored). */
 export const MAX_CLIPBOARD_TEXT = 5_000_000;
 
-const HEADER = '# vibegraph nodes — paste into a vibegraph graph (Ctrl+V on the canvas)\n';
+const HEADER = '# halugraph nodes — paste into a halugraph graph (Ctrl+V on the canvas)\n';
 
 /** YAML text for the system clipboard. */
 export function clipboardToText(data: ClipboardData): string {
-  return HEADER + serializeGraphYaml({ description: '', nodes: data.nodes, extra: { vibegraphClipboard: 1 } });
+  return HEADER + serializeGraphYaml({ description: '', nodes: data.nodes, extra: { halugraphClipboard: 1 } });
 }
 
 function isNodeLike(v: unknown): boolean {
@@ -30,7 +30,7 @@ function isNodeLike(v: unknown): boolean {
 }
 
 /**
- * Parse clipboard text into ClipboardData, or null when it is not vibegraph nodes. Never throws.
+ * Parse clipboard text into ClipboardData, or null when it is not halugraph nodes. Never throws.
  * JSON must be ClipboardData; YAML must be a graph document without errors that has ≥ 1 node.
  */
 export function parseClipboardText(text: unknown): ClipboardData | null {
@@ -40,7 +40,7 @@ export function parseClipboardText(text: unknown): ClipboardData | null {
   if (trimmed.startsWith('{')) {
     try {
       const value: unknown = JSON.parse(trimmed);
-      if (isClipboardData(value) && value.nodes.some(isNodeLike)) return { vibegraphClipboard: 1, nodes: value.nodes };
+      if (isClipboardData(value) && value.nodes.some(isNodeLike)) return { halugraphClipboard: 1, nodes: value.nodes };
     } catch {
       // not JSON — maybe YAML flow style; fall through
     }
@@ -48,11 +48,11 @@ export function parseClipboardText(text: unknown): ClipboardData | null {
   const parsed = parseGraphYaml(trimmed);
   if (parsed.diagnostics.some((d) => d.severity === 'error')) return null;
   // A clipboard of another (future) format version: don't guess.
-  const marker = parsed.value.extra?.vibegraphClipboard;
+  const marker = parsed.value.extra?.halugraphClipboard;
   if (marker !== undefined && marker !== 1) return null;
   const nodes = parsed.value.nodes.filter((n: GraphNode) => n.id !== '' && n.type !== '');
   if (nodes.length === 0) return null;
-  return { vibegraphClipboard: 1, nodes };
+  return { halugraphClipboard: 1, nodes };
 }
 
 /** Top-left of the clipboard's nodes (missing positions count as 0,0). */

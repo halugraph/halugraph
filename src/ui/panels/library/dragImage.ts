@@ -29,7 +29,7 @@ export function createDragImage({ title, folder, color, icon }: DragImageOptions
   const fg = textOn(color);
   const el = document.createElement('div');
   el.setAttribute('aria-hidden', 'true');
-  el.className = 'vg-drag-image';
+  el.className = 'hlg-drag-image';
   Object.assign(el.style, {
     position: 'fixed',
     top: '-400px',

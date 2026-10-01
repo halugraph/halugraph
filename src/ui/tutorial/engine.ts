@@ -6,13 +6,13 @@
  * (controller.ts) executes the effects against the real store / workbench / localStorage; tests drive
  * the reducer directly.
  *
- * Progress is persisted in localStorage `vibegraph.tutorial.v1` as `done`, `dismissed` or the id of
+ * Progress is persisted in localStorage `halugraph.tutorial.v1` as `done`, `dismissed` or the id of
  * the current step, so a reload resumes where the user was.
  */
 import type { AppStore, Store } from '../state/store';
 import type { Workbench } from '../state/workbench';
 
-export const PROGRESS_KEY = 'vibegraph.tutorial.v1';
+export const PROGRESS_KEY = 'halugraph.tutorial.v1';
 export const PROGRESS_DONE = 'done';
 export const PROGRESS_DISMISSED = 'dismissed';
 

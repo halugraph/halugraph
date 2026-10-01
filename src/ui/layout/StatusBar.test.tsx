@@ -142,9 +142,9 @@ describe('StatusBar', () => {
     const r = renderBar();
     expect(bar()).toHaveTextContent(/Reconnecting/);
     r.unmount();
-    useStore.setState({ ready: false, loadError: 'cannot reach the vibegraph server', server: null });
+    useStore.setState({ ready: false, loadError: 'cannot reach the halugraph server', server: null });
     renderBar();
-    expect(bar()).toHaveTextContent(/Cannot reach the vibegraph server/i);
+    expect(bar()).toHaveTextContent(/Cannot reach the halugraph server/i);
   });
 
   it('shows saving and unsaved indicators', () => {

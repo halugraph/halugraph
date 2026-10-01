@@ -152,7 +152,7 @@ export function AttachmentThumb({ attachment, size = 44, missing = false }: Atta
         position: 'relative',
         color: t.palette[tone].main,
         bgcolor: failed ? alpha(t.palette.error.main, 0.08) : alpha(t.palette[tone].main, t.palette.mode === 'dark' ? 0.12 : 0.08),
-        border: `1px solid ${failed ? alpha(t.palette.error.main, 0.5) : t.palette.vg.border}`,
+        border: `1px solid ${failed ? alpha(t.palette.error.main, 0.5) : t.palette.hlg.border}`,
       })}
     >
       {content}

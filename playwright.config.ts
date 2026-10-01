@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 import { BROWSER_ARGS } from './e2e/project';
 
 // End-to-end tests drive the real built app (dist/) against throwaway projects.
-// Each test file starts its own vibegraph server on a free port via e2e/fixtures.ts,
+// Each test file starts its own halugraph server on a free port via e2e/fixtures.ts,
 // so files run fully in parallel.
 export default defineConfig({
   testDir: 'e2e',

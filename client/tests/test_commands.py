@@ -2,9 +2,9 @@
 import os
 import unittest
 
-from vgclient_support import Reply, TempProject, load_client, parse_json, requires_unix, run_inproc
+from hlgclient_support import Reply, TempProject, load_client, parse_json, requires_unix, run_inproc
 
-vg = load_client()
+hlg = load_client()
 
 
 class CommandTestCase(unittest.TestCase):
@@ -451,7 +451,7 @@ class GlobalOptionsTest(CommandTestCase):
         self.assertEqual(self.server.last.path, '/api/compiles')
 
     def test_env_root(self):
-        code, out, err = run_inproc(['events'], env={'VIBEGRAPH_ROOT': self.p.root})
+        code, out, err = run_inproc(['events'], env={'HALUGRAPH_ROOT': self.p.root})
         self.assertEqual(code, 0, err)
 
     def test_cwd_root(self):
@@ -474,7 +474,7 @@ class GlobalOptionsTest(CommandTestCase):
     def test_version(self):
         code, out, err = run_inproc(['--version'])
         self.assertEqual(code, 0)
-        self.assertIn(vg.CLIENT_VERSION, out + err)
+        self.assertIn(hlg.CLIENT_VERSION, out + err)
 
     def test_every_request_is_idempotent_in_shape(self):
         # the same command twice sends byte-identical requests (no hidden state between runs)
@@ -595,7 +595,7 @@ class ReviewRegressionTest(CommandTestCase):
         def broken(args):
             raise RuntimeError('kaboom')
 
-        with mock.patch.object(vg, 'plan_events', broken):
+        with mock.patch.object(hlg, 'plan_events', broken):
             code, out, err = run_inproc(['--root', self.p.root, 'events'])
         self.assertEqual(code, 2)
         self.assertEqual(out, '')
@@ -612,7 +612,7 @@ class ReviewRegressionTest(CommandTestCase):
             def flush(self):
                 pass
 
-        mod = vg
+        mod = hlg
         with self.assertRaises(BrokenPipeError):
             mod.run(['--root', self.p.root, 'events'], env={}, cwd=self.p.root, stdout=Closed(),
                     stderr=__import__('io').StringIO())

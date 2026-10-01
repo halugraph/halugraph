@@ -46,7 +46,7 @@ const PREV = '20260928-170000';
 const CMD = {
   cpMkdir: 'mkdir -p agents/compiles/<id>/app/src',
   cpTop: 'cp process/templates/vite-app/index.html process/templates/vite-app/package.json process/templates/vite-app/tsconfig.json process/templates/vite-app/vite.config.ts agents/compiles/<id>/app/',
-  cpSrc: 'cp process/templates/vite-app/src/main.ts process/templates/vite-app/src/style.css process/templates/vite-app/src/vg-runtime.ts process/templates/vite-app/src/vite-env.d.ts agents/compiles/<id>/app/src/',
+  cpSrc: 'cp process/templates/vite-app/src/main.ts process/templates/vite-app/src/style.css process/templates/vite-app/src/hlg-runtime.ts process/templates/vite-app/src/vite-env.d.ts agents/compiles/<id>/app/src/',
   diffQuick: 'diff -rq agents/compiles/<prev>/input agents/compiles/<id>/input',
   diffGraphs: 'diff -r  agents/compiles/<prev>/input/graphs agents/compiles/<id>/input/graphs',
   reuseMkdir: 'mkdir -p agents/compiles/<id>/app/src/nodes/<graph>',
@@ -61,10 +61,10 @@ const CMD = {
   verifyRefs: `grep -oE '(src|href)="[^"]*"' agents/compiles/build/<id>/index.html`,
   verifyConnects: 'grep -c "g.connect(" agents/compiles/<id>/app/src/graphs/<graph>.ts',
   // seeded compiles (Step 7, "Seeded")
-  stale: `tools/cmd/vibegraph-client graph <graph> --resolved --compile <id> | node -e 'const fs=require("fs"),app=process.argv[1],g=JSON.parse(fs.readFileSync(0,"utf8")),keep=new Set();let n=0;for(const x of [g,...Object.values(g.subgraphs||{})]){keep.add("src/graphs/"+x.name+".ts");for(const v of x.nodes)if(!["comment","graph-input","graph-output","subgraph"].includes(v.type)){keep.add("src/nodes/"+x.name+"/"+v.id+".ts");for(const a of v.attachments||[])if(a.role==="embed")keep.add("public/assets/"+v.id+"/"+a.file.split("/").pop())}}const sweep=d=>{if(!fs.existsSync(app+"/"+d))return;for(const e of fs.readdirSync(app+"/"+d,{withFileTypes:true})){const f=d+"/"+e.name;if(e.isDirectory())sweep(f);else if(!keep.has(f)){fs.rmSync(app+"/"+f);n++;console.log("deleted "+app+"/"+f)}}if(d.split("/").length>2&&fs.readdirSync(app+"/"+d).length===0)fs.rmdirSync(app+"/"+d)};sweep("src/nodes");sweep("src/graphs");sweep("public/assets");console.log(n+" stale file(s) deleted")' agents/compiles/<id>/app`,
-  versionGrep: 'grep -h "VG_RUNTIME_VERSION =" process/templates/vite-app/src/vg-runtime.ts agents/compiles/<id>/app/src/vg-runtime.ts',
+  stale: `tools/cmd/halugraph-client graph <graph> --resolved --compile <id> | node -e 'const fs=require("fs"),app=process.argv[1],g=JSON.parse(fs.readFileSync(0,"utf8")),keep=new Set();let n=0;for(const x of [g,...Object.values(g.subgraphs||{})]){keep.add("src/graphs/"+x.name+".ts");for(const v of x.nodes)if(!["comment","graph-input","graph-output","subgraph"].includes(v.type)){keep.add("src/nodes/"+x.name+"/"+v.id+".ts");for(const a of v.attachments||[])if(a.role==="embed")keep.add("public/assets/"+v.id+"/"+a.file.split("/").pop())}}const sweep=d=>{if(!fs.existsSync(app+"/"+d))return;for(const e of fs.readdirSync(app+"/"+d,{withFileTypes:true})){const f=d+"/"+e.name;if(e.isDirectory())sweep(f);else if(!keep.has(f)){fs.rmSync(app+"/"+f);n++;console.log("deleted "+app+"/"+f)}}if(d.split("/").length>2&&fs.readdirSync(app+"/"+d).length===0)fs.rmdirSync(app+"/"+d)};sweep("src/nodes");sweep("src/graphs");sweep("public/assets");console.log(n+" stale file(s) deleted")' agents/compiles/<id>/app`,
+  versionGrep: 'grep -h "HLG_RUNTIME_VERSION =" process/templates/vite-app/src/hlg-runtime.ts agents/compiles/<id>/app/src/hlg-runtime.ts',
   refreshTop: 'cp process/templates/vite-app/tsconfig.json agents/compiles/<id>/app/',
-  refreshSrc: 'cp process/templates/vite-app/src/main.ts process/templates/vite-app/src/vg-runtime.ts process/templates/vite-app/src/vite-env.d.ts agents/compiles/<id>/app/src/',
+  refreshSrc: 'cp process/templates/vite-app/src/main.ts process/templates/vite-app/src/hlg-runtime.ts process/templates/vite-app/src/vite-env.d.ts agents/compiles/<id>/app/src/',
   // embedded attachments (Step 7 item 3, Step 11)
   embedMkdir: 'mkdir -p agents/compiles/<id>/app/public/assets/<nodeId>',
   embedCp: 'cp agents/compiles/<id>/input/<file> agents/compiles/<id>/app/public/assets/<nodeId>/',
@@ -119,10 +119,10 @@ function tscErrors(out: string): string[] {
  */
 function writeGeneratedModules(app: string) {
   write(`${app}/src/nodes/examples/lib/voice/osc-1.ts`, `/**
- * vibegraph node  osc-1
+ * halugraph node  osc-1
  * type            audio/oscillator
  */
-import { toNumber, type NodeContext, type NodeInstance } from '../../../../vg-runtime.ts';
+import { toNumber, type NodeContext, type NodeInstance } from '../../../../hlg-runtime.ts';
 
 type Inputs = { frequency: unknown };
 type Outputs = { signal: number };
@@ -131,7 +131,7 @@ export default function node_osc_1(ctx: NodeContext<Outputs>): NodeInstance<Inpu
   return { inputs: { frequency(v) { ctx.emit('signal', toNumber(v, 440) * 2); } } };
 }
 `);
-  write(`${app}/src/graphs/examples/lib/voice.ts`, `import { createGraph, graphInput, graphOutput, type Graph, type GraphDeps } from '../../../vg-runtime.ts';
+  write(`${app}/src/graphs/examples/lib/voice.ts`, `import { createGraph, graphInput, graphOutput, type Graph, type GraphDeps } from '../../../hlg-runtime.ts';
 import node_osc_1 from '../../../nodes/examples/lib/voice/osc-1.ts';
 
 export default function graph_examples_lib_voice({ app }: GraphDeps): Graph {
@@ -144,23 +144,23 @@ export default function graph_examples_lib_voice({ app }: GraphDeps): Graph {
   return g;
 }
 `);
-  write(`${app}/src/nodes/examples/poly/switch.ts`, `import { h, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+  write(`${app}/src/nodes/examples/poly/switch.ts`, `import { h, type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';
 
 type Inputs = { value: unknown };
 type Outputs = { element: HTMLParagraphElement };
 
 export default function node_switch(ctx: NodeContext<Outputs>): NodeInstance<Inputs> {
-  const el = h('p', { class: 'vg-label' }, 'ready');
+  const el = h('p', { class: 'hlg-label' }, 'ready');
   ctx.emit('element', el);
   return { inputs: { value(v) { el.textContent = String(v); } } };
 }
 `);
-  write(`${app}/src/nodes/examples/poly/app.ts`, `import { h, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+  write(`${app}/src/nodes/examples/poly/app.ts`, `import { h, type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';
 
 type Inputs = { content: unknown };
 
 export default function node_app(ctx: NodeContext): NodeInstance<Inputs> {
-  const root = h('main', { class: 'vg-output' });
+  const root = h('main', { class: 'hlg-output' });
   const slots: Array<Node | null> = [];
   let unmount: (() => void) | null = null;
   return {
@@ -175,7 +175,7 @@ export default function node_app(ctx: NodeContext): NodeInstance<Inputs> {
   };
 }
 `);
-  write(`${app}/src/graphs/examples/poly.ts`, `import { createGraph, subgraph, type Graph, type GraphDeps } from '../../vg-runtime.ts';
+  write(`${app}/src/graphs/examples/poly.ts`, `import { createGraph, subgraph, type Graph, type GraphDeps } from '../../hlg-runtime.ts';
 import node_switch from '../../nodes/examples/poly/switch.ts';
 import node_app from '../../nodes/examples/poly/app.ts';
 import graph_examples_lib_voice from './lib/voice.ts';
@@ -205,7 +205,7 @@ function pointMainAtPoly(app: string) {
 }
 
 beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vg compile ✨ '));
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg compile ✨ '));
   project = path.join(tmp, 'my project — 音');
   fs.mkdirSync(path.join(project, 'agents', 'compiles', ID), { recursive: true });
   copyDir(path.join(TEMPLATE_ROOT, 'process'), path.join(project, 'process'));
@@ -276,7 +276,7 @@ describe('Step 5 — toolchain', () => {
 });
 
 describe('Step 7 — copying the template', () => {
-  const expected = ['index.html', 'package.json', 'tsconfig.json', 'vite.config.ts', 'src/main.ts', 'src/style.css', 'src/vg-runtime.ts', 'src/vite-env.d.ts'];
+  const expected = ['index.html', 'package.json', 'tsconfig.json', 'vite.config.ts', 'src/main.ts', 'src/style.css', 'src/hlg-runtime.ts', 'src/vite-env.d.ts'];
   const app = `agents/compiles/${ID}/app`;
 
   it('the documented cp commands copy every file the template has outside the reference compile, verbatim', () => {
@@ -309,7 +309,7 @@ describe('Step 7 — copying the template', () => {
 describe('Step 6 — incremental reuse commands', () => {
   it('diff lists changed graphs and node types; reusable modules are copied by the documented cp', () => {
     for (const id of [PREV, ID]) {
-      write(`agents/compiles/${id}/input/.vg`, 'vibegraph: 0.1.0\nname: x\ndescription: ""\nmain: main\n');
+      write(`agents/compiles/${id}/input/.hlg`, 'halugraph: 0.1.0\nname: x\ndescription: ""\nmain: main\n');
       write(`agents/compiles/${id}/input/nodes/ui/slider.yaml`, 'function: f\n');
     }
     write(`agents/compiles/${PREV}/input/graphs/main.yml`, 'description: a\nnodes: []\n');
@@ -360,7 +360,7 @@ describe('Step 8 — type-checking from the project root', () => {
     writeGeneratedModules(app);
     write(
       `${app}/src/nodes/examples/poly/switch.ts`,
-      `import { h, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+      `import { h, type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';
 
 type Outputs = { element: HTMLParagraphElement };
 
@@ -400,18 +400,18 @@ export default function node_switch(ctx: NodeContext<Outputs>): NodeInstance {
       ["import helper from './missing.ts';\nexport default function node_switch(): unknown { return helper; }\n", 'TS2307'],
       ["import * as THREE from 'three';\nexport default function node_switch(): unknown { return THREE; }\n", 'TS2307'],
       ["import lib from 'untyped-lib';\nexport default function node_switch(): unknown { return lib; }\n", 'TS7016'],
-      ["import { h, NodeContext } from '../../../vg-runtime.ts';\nexport default function node_switch(ctx: NodeContext): unknown { return [h, ctx]; }\n", 'TS1484'],
-      ["import { toNumbr } from '../../../vg-runtime.ts';\nexport default function node_switch(): unknown { return toNumbr; }\n", 'TS2724'],
+      ["import { h, NodeContext } from '../../../hlg-runtime.ts';\nexport default function node_switch(ctx: NodeContext): unknown { return [h, ctx]; }\n", 'TS1484'],
+      ["import { toNumbr } from '../../../hlg-runtime.ts';\nexport default function node_switch(): unknown { return toNumbr; }\n", 'TS2724'],
       ['export default function node_switch(ctx) { return ctx; }\n', 'TS7006'],
       ["export default function node_switch(): void { const c = document.querySelector('canvas'); c.width = 2; }\n", 'TS18047'],
-      ["import type { NodeContext } from '../../../vg-runtime.ts';\nexport default function node_switch(ctx: NodeContext<{ n: number }>): void { ctx.emit('n', 'x'); }\n", 'TS2345'],
+      ["import type { NodeContext } from '../../../hlg-runtime.ts';\nexport default function node_switch(ctx: NodeContext<{ n: number }>): void { ctx.emit('n', 'x'); }\n", 'TS2345'],
       ['export default function node_switch(): void { const n: number = "x"; void n; }\n', 'TS2322'],
       [
-        "import type { NodeContext, NodeInstance } from '../../../vg-runtime.ts';\nexport default function node_switch(_ctx: NodeContext): NodeInstance<{ value: unknown }> { return { inputs: { bogus() {} } }; }\n",
+        "import type { NodeContext, NodeInstance } from '../../../hlg-runtime.ts';\nexport default function node_switch(_ctx: NodeContext): NodeInstance<{ value: unknown }> { return { inputs: { bogus() {} } }; }\n",
         'TS2353',
       ],
       [
-        "import type { NodeContext, NodeInstance } from '../../../vg-runtime.ts';\nexport default function node_switch(_ctx: NodeContext): NodeInstance<{ value: unknown }> { return { inputs: { valeu() {} } }; }\n",
+        "import type { NodeContext, NodeInstance } from '../../../hlg-runtime.ts';\nexport default function node_switch(_ctx: NodeContext): NodeInstance<{ value: unknown }> { return { inputs: { valeu() {} } }; }\n",
         'TS2561',
       ],
       ['export default function node_switch(): unknown { return window.webkitSpeechRecognition; }\n', 'TS2339'],
@@ -475,7 +475,7 @@ describe('§4.4 / Step 10 — TypeScript pitfalls of Web APIs', () => {
   const section44 = COMPILE_MD.slice(COMPILE_MD.indexOf('### 4.4'), COMPILE_MD.indexOf('### 4.5'));
 
   /** A node using Web Speech recognition the way text/speech-recognition.yaml describes it. */
-  const LISTENER = `import { type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+  const LISTENER = `import { type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';
 
 type Outputs = { text: string };
 
@@ -612,7 +612,7 @@ describe('Steps 9–11 — building from the project root', () => {
     copyTemplate();
     writeGeneratedModules(app);
     const cases: Array<[string, string]> = [
-      ["import { nope } from '../../../vg-runtime.ts';\nexport default function node_switch(): unknown { return nope; }\n", '[MISSING_EXPORT]'],
+      ["import { nope } from '../../../hlg-runtime.ts';\nexport default function node_switch(): unknown { return nope; }\n", '[MISSING_EXPORT]'],
       ['export default function switch(ctx: unknown): void {}\n', '[builtin:vite-transform] Expected'],
       ["import * as THREE from 'three-not-installed';\nexport default function node_switch(): unknown { return THREE; }\n", 'failed to resolve import "three-not-installed"'],
     ];
@@ -695,19 +695,19 @@ describe('Steps 6–7 — a seeded compile (seededFrom), end to end', () => {
     write(`${prevApp}/public/assets/note/dddddddddddddddd-idea.png`, 'idea');
     write(`${prevApp}/public/favicon.svg`, '<svg/>');
     write(`${prevApp}/npm-debug.log`, 'log');
-    // what vibegraph does before the event reaches the agent (src/server/seedCopy.ts, spec §5.6)
+    // what halugraph does before the event reaches the agent (src/server/seedCopy.ts, spec §5.6)
     await copySeed(path.join(project, prevApp), path.join(project, app));
   }
 
-  /** `tools/cmd/vibegraph-client` of the simulated project: answers exactly the documented call with the resolved snapshot. */
+  /** `tools/cmd/halugraph-client` of the simulated project: answers exactly the documented call with the resolved snapshot. */
   function stubClient() {
     const json = path.join(tmp, 'resolved.json');
     fs.writeFileSync(json, JSON.stringify(resolveProjectGraph('examples/poly', CTX), null, 2));
     write(
-      'tools/cmd/vibegraph-client',
+      'tools/cmd/halugraph-client',
       `#!/bin/sh\nif [ "$*" != "graph examples/poly --resolved --compile ${ID}" ]; then echo "unexpected call: $*" >&2; exit 2; fi\ncat '${json.replace(/'/g, `'\\''`)}'\n`,
     );
-    fs.chmodSync(path.join(project, 'tools/cmd/vibegraph-client'), 0o755);
+    fs.chmodSync(path.join(project, 'tools/cmd/halugraph-client'), 0o755);
   }
 
   const files = (rel: string): string[] =>
@@ -725,9 +725,9 @@ describe('Steps 6–7 — a seeded compile (seededFrom), end to end', () => {
     expect(step7).toMatch(/\*\*Not seeded\*\*/);
     expect(step7).toMatch(/\*\*Seeded\*\*/);
     expect(step7).toMatch(/Do not copy the template\s+over it/);
-    expect(step7).toContain('VG_RUNTIME_VERSION');
+    expect(step7).toContain('HLG_RUNTIME_VERSION');
     expect(step7).toContain('seed-copy-failed');
-    for (const f of ['tsconfig.json', 'main.ts', 'vg-runtime.ts', 'vite-env.d.ts']) expect(CMD.refreshTop + CMD.refreshSrc).toContain(f);
+    for (const f of ['tsconfig.json', 'main.ts', 'hlg-runtime.ts', 'vite-env.d.ts']) expect(CMD.refreshTop + CMD.refreshSrc).toContain(f);
   });
 
   it('the seed holds the previous app without dist/ or logs; the stale-file command deletes exactly what this compile no longer has', async () => {
@@ -768,7 +768,7 @@ describe('Steps 6–7 — a seeded compile (seededFrom), end to end', () => {
         'nodes/examples/poly/app.ts',
         'nodes/examples/poly/switch.ts',
         'style.css',
-        'vg-runtime.ts',
+        'hlg-runtime.ts',
         'vite-env.d.ts',
       ].sort(),
     );
@@ -780,8 +780,8 @@ describe('Steps 6–7 — a seeded compile (seededFrom), end to end', () => {
 
   it('a failing client deletes nothing', async () => {
     await previousApp();
-    write('tools/cmd/vibegraph-client', '#!/bin/sh\necho \'{"error": "vibegraph is not running"}\' >&2\nexit 3\n');
-    fs.chmodSync(path.join(project, 'tools/cmd/vibegraph-client'), 0o755);
+    write('tools/cmd/halugraph-client', '#!/bin/sh\necho \'{"error": "halugraph is not running"}\' >&2\nexit 3\n');
+    fs.chmodSync(path.join(project, 'tools/cmd/halugraph-client'), 0o755);
     const r = sh(project, documented(CMD.stale, { '<graph>': 'examples/poly' }));
     expect(r.status).not.toBe(0);
     expect(exists(`${app}/src/nodes/examples/poly/old-node.ts`)).toBe(true);
@@ -791,30 +791,30 @@ describe('Steps 6–7 — a seeded compile (seededFrom), end to end', () => {
     await previousApp();
     const same = sh(project, documented(CMD.versionGrep)).out.trim().split('\n');
     expect(same).toHaveLength(2);
-    expect(same[0]).toMatch(/VG_RUNTIME_VERSION = '\d+\.\d+\.\d+'/);
+    expect(same[0]).toMatch(/HLG_RUNTIME_VERSION = '\d+\.\d+\.\d+'/);
     expect(same[1]).toBe(same[0]);
 
-    const runtime = `${app}/src/vg-runtime.ts`;
-    write(runtime, read(runtime).replace(/VG_RUNTIME_VERSION = '[^']+'/, "VG_RUNTIME_VERSION = '1.9.0'"));
+    const runtime = `${app}/src/hlg-runtime.ts`;
+    write(runtime, read(runtime).replace(/HLG_RUNTIME_VERSION = '[^']+'/, "HLG_RUNTIME_VERSION = '1.9.0'"));
     write(`${app}/tsconfig.json`, '{ "compilerOptions": { "strict": false } }\n');
     const older = sh(project, documented(CMD.versionGrep)).out.trim().split('\n');
     expect(older[0]).not.toBe(older[1]);
     expect(sh(project, documented(CMD.refreshTop)).status).toBe(0);
     expect(sh(project, documented(CMD.refreshSrc)).status).toBe(0);
-    for (const f of ['tsconfig.json', 'src/vg-runtime.ts', 'src/vite-env.d.ts', 'src/main.ts']) {
+    for (const f of ['tsconfig.json', 'src/hlg-runtime.ts', 'src/vite-env.d.ts', 'src/main.ts']) {
       expect(read(`${app}/${f}`), f).toBe(fs.readFileSync(path.join(TEMPLATE_ROOT, 'process/templates/vite-app', f), 'utf8'));
     }
     const after = sh(project, documented(CMD.versionGrep)).out.trim().split('\n');
     expect(after[1]).toBe(after[0]);
   });
 
-  it('an app from before TypeScript has no src/vg-runtime.ts: the check prints one line (→ refresh)', async () => {
+  it('an app from before TypeScript has no src/hlg-runtime.ts: the check prints one line (→ refresh)', async () => {
     await previousApp();
-    fs.rmSync(path.join(project, app, 'src/vg-runtime.ts'));
+    fs.rmSync(path.join(project, app, 'src/hlg-runtime.ts'));
     
     const r = sh(project, documented(CMD.versionGrep));
-    expect(r.out).toContain('VG_RUNTIME_VERSION =');
-    expect(r.out.split('\n').filter((l) => l.includes('VG_RUNTIME_VERSION =')).length).toBe(1);
+    expect(r.out).toContain('HLG_RUNTIME_VERSION =');
+    expect(r.out.split('\n').filter((l) => l.includes('HLG_RUNTIME_VERSION =')).length).toBe(1);
   });
 
   it('seed → delete stale → keep the template → type-check and build with the documented commands', async () => {
@@ -827,13 +827,13 @@ describe('Steps 6–7 — a seeded compile (seededFrom), end to end', () => {
     const reused = read(`${app}/src/nodes/examples/lib/voice/osc-1.ts`);
     write(
       `${app}/src/nodes/examples/poly/switch.ts`,
-      `import { h, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+      `import { h, type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';
 
 type Inputs = { value: unknown };
 type Outputs = { element: HTMLParagraphElement };
 
 export default function node_switch(ctx: NodeContext<Outputs>): NodeInstance<Inputs> {
-  const el = h('p', { class: 'vg-label' }, 'rewritten');
+  const el = h('p', { class: 'hlg-label' }, 'rewritten');
   ctx.emit('element', el);
   return { inputs: { value(v) { el.textContent = String(v); } } };
 }
@@ -862,7 +862,7 @@ describe('attachments (spec §12) — a compile with a reference sketch and an e
   const GRAPH = 'examples/sketch-to-app';
   const { sketch, chime } = exampleAssets();
 
-  /** The snapshot vibegraph makes (spec §5.6): the seeded example graph, its node types, its attached files. */
+  /** The snapshot halugraph makes (spec §5.6): the seeded example graph, its node types, its attached files. */
   function snapshot(): ProjectContext {
     const input = `agents/compiles/${ID}/input`;
     const graphText = fs.readFileSync(path.join(TEMPLATE_ROOT, 'graphs', `${GRAPH}.yml`), 'utf8');
@@ -886,16 +886,16 @@ describe('attachments (spec §12) — a compile with a reference sketch and an e
     write(
       `${app}/src/nodes/${GRAPH}/bell.ts`,
       `/**
- * vibegraph node  bell
+ * halugraph node  bell
  * type            ui/button
  * graph           ${GRAPH}
  */
-import { BANG, h, type Bang, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+import { BANG, h, type Bang, type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';
 
 type Outputs = { element: HTMLButtonElement; clicked: Bang; pressed: boolean };
 
 export default function node_bell(ctx: NodeContext<Outputs>): NodeInstance {
-  const button = h('button', { class: 'vg-button vg-button--big', 'aria-label': 'Ring the bell' }, '🔔');
+  const button = h('button', { class: 'hlg-button hlg-button--big', 'aria-label': 'Ring the bell' }, '🔔');
   ctx.listen(button, 'click', () => ctx.emit('clicked', BANG, { replay: false }));
   ctx.emit('element', button);
   ctx.emit('pressed', false);
@@ -906,12 +906,12 @@ export default function node_bell(ctx: NodeContext<Outputs>): NodeInstance {
     write(
       `${app}/src/nodes/${GRAPH}/chime.ts`,
       `/**
- * vibegraph node  chime
+ * halugraph node  chime
  * type            media/audio
  * graph           ${GRAPH}
  * Attachments: chime (embed, audio/wav)
  */
-import { type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+import { type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';
 
 type Inputs = { source: unknown; play: unknown; loop: unknown; rate: unknown };
 type Outputs = { signal: AudioNode; playing: boolean };
@@ -944,13 +944,13 @@ export default function node_chime(ctx: NodeContext<Outputs>): NodeInstance<Inpu
     );
     write(
       `${app}/src/nodes/${GRAPH}/status.ts`,
-      `import { h, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+      `import { h, type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';
 
 type Inputs = { text: unknown };
 type Outputs = { element: HTMLParagraphElement };
 
 export default function node_status(ctx: NodeContext<Outputs>): NodeInstance<Inputs> {
-  const el = h('p', { class: 'vg-label' }, 'Tap the bell');
+  const el = h('p', { class: 'hlg-label' }, 'Tap the bell');
   ctx.emit('element', el);
   return { inputs: { text: (v) => (el.textContent = v === true ? 'Ringing…' : 'Tap the bell') } };
 }
@@ -958,7 +958,7 @@ export default function node_status(ctx: NodeContext<Outputs>): NodeInstance<Inp
     );
     write(
       `${app}/src/nodes/${GRAPH}/dac.ts`,
-      `import { type NodeInstance } from '../../../vg-runtime.ts';
+      `import { type NodeInstance } from '../../../hlg-runtime.ts';
 
 type Inputs = { left: unknown; right: unknown; volume: unknown };
 
@@ -969,12 +969,12 @@ export default function node_dac(): NodeInstance<Inputs> {
     );
     write(
       `${app}/src/nodes/${GRAPH}/app.ts`,
-      `import { h, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+      `import { h, type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';
 
 type Inputs = { content: unknown; title: unknown; style: unknown };
 
 export default function node_app(ctx: NodeContext): NodeInstance<Inputs> {
-  const root = h('main', { class: 'vg-output vg-output--centered' }, h('h1', { class: 'vg-title' }, 'Tap the bell'));
+  const root = h('main', { class: 'hlg-output hlg-output--centered' }, h('h1', { class: 'hlg-title' }, 'Tap the bell'));
   const slots: Array<Node | null> = [];
   let unmount: (() => void) | null = null;
   return {
@@ -994,7 +994,7 @@ export default function node_app(ctx: NodeContext): NodeInstance<Inputs> {
     );
     write(
       `${app}/src/graphs/${GRAPH}.ts`,
-      `import { createGraph, type Graph, type GraphDeps } from '../../vg-runtime.ts';
+      `import { createGraph, type Graph, type GraphDeps } from '../../hlg-runtime.ts';
 import node_bell from '../../nodes/${GRAPH}/bell.ts';
 import node_chime from '../../nodes/${GRAPH}/chime.ts';
 import node_status from '../../nodes/${GRAPH}/status.ts';
@@ -1125,12 +1125,12 @@ export default function graph_examples_sketch_to_app({ app }: GraphDeps): Graph 
     expect(detail.out).toMatch(new RegExp(`^< +- file: ${chime.file}$`, 'm'));
     expect(detail.out).toMatch(new RegExp(`^> +- file: ${newFile}$`, 'm'));
 
-    // Step 7, seeded: vibegraph copied the previous app; the documented sweep removes the old embed
+    // Step 7, seeded: halugraph copied the previous app; the documented sweep removes the old embed
     await copySeed(path.join(project, prevApp), path.join(project, app));
     const json = path.join(tmp, 'resolved-replaced.json');
     fs.writeFileSync(json, JSON.stringify(resolveProjectGraph(GRAPH, { graphs: { [GRAPH]: graph }, nodeTypes, main: GRAPH })));
-    write('tools/cmd/vibegraph-client', `#!/bin/sh\n[ "$*" = "graph ${GRAPH} --resolved --compile ${ID}" ] || { echo "unexpected call: $*" >&2; exit 2; }\ncat '${json.replace(/'/g, `'\\''`)}'\n`);
-    fs.chmodSync(path.join(project, 'tools/cmd/vibegraph-client'), 0o755);
+    write('tools/cmd/halugraph-client', `#!/bin/sh\n[ "$*" = "graph ${GRAPH} --resolved --compile ${ID}" ] || { echo "unexpected call: $*" >&2; exit 2; }\ncat '${json.replace(/'/g, `'\\''`)}'\n`);
+    fs.chmodSync(path.join(project, 'tools/cmd/halugraph-client'), 0o755);
     const swept = sh(project, documented(CMD.stale, { '<graph>': GRAPH }));
     expect(swept.status, swept.out).toBe(0);
     expect(swept.out).toContain(`deleted ${app}/public/assets/chime/${oldName}`);
@@ -1199,13 +1199,13 @@ export default function graph_examples_sketch_to_app({ app }: GraphDeps): Graph 
       const onDisk = path.join(project, buildDir, decodeURIComponent(url.pathname.slice(`/preview/${ID}/`.length)));
       expect(fs.existsSync(onDisk), onDisk).toBe(true);
       // tapping the bell: the gesture overlay (first tap) unlocks, the chime plays from the attachment URL
-      const button = window.document.querySelector('.vg-button') as HTMLButtonElement;
+      const button = window.document.querySelector('.hlg-button') as HTMLButtonElement;
       expect(button).not.toBeNull();
       button.click();
       // the play() runs after the gesture overlay's async unlock: wait for it (bounded by the test timeout)
-      while (!played.length && !window.document.querySelector('.vg-error')) await new Promise((r) => setTimeout(r, 5));
+      while (!played.length && !window.document.querySelector('.hlg-error')) await new Promise((r) => setTimeout(r, 5));
       expect(played).toEqual([`${base}assets/chime/${fileName}`]);
-      expect(window.document.querySelector('.vg-error')).toBeNull();
+      expect(window.document.querySelector('.hlg-error')).toBeNull();
     } finally {
       window.close();
     }

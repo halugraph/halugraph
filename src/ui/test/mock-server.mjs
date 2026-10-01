@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Mock vibegraph server for eyeballing a UI build without the real server/agent.
+ * Mock halugraph server for eyeballing a UI build without the real server/agent.
  *
- *   npx vite build --outDir /tmp/vg-ui-xyz
- *   node src/ui/test/mock-server.mjs /tmp/vg-ui-xyz [basic|busy|dialog|empty] [--port 0]
+ *   npx vite build --outDir /tmp/hlg-ui-xyz
+ *   node src/ui/test/mock-server.mjs /tmp/hlg-ui-xyz [basic|busy|dialog|empty] [--port 0]
  *
  * Serves the build at "/", fake /api/* responses and a /ws that sends one `state` message.
  * Prints "PORT <n>" once listening. Not used by unit tests; see src/ui/PROCESS.md.
@@ -24,7 +24,7 @@ const now = new Date().toISOString();
 const port_ = (name, connection = []) => ({ name, connection });
 const node = (id, type, action = '', extra = {}) => ({ id, type, action, inputs: [], outputs: [], position: { x: 0, y: 0 }, ...extra });
 
-const vg = { vibegraph: '0.1.0', name: 'space-synth', description: 'A reactive synth with a psychedelic visualizer', main: 'main' };
+const hlg = { halugraph: '0.1.0', name: 'space-synth', description: 'A reactive synth with a psychedelic visualizer', main: 'main' };
 const graphs =
   scenario === 'empty'
     ? {}
@@ -45,7 +45,7 @@ const nodes = {
   output: { function: 'The app', approach: '', deliverables: '', preconditions: '' },
 };
 const all = {
-  vg,
+  hlg,
   graphs: Object.fromEntries(Object.entries(graphs).map(([n, g]) => [n, { file: `graphs/${n}.yml`, text: '', graph: g, diagnostics: [] }])),
   nodes: Object.fromEntries(Object.entries(nodes).map(([n, d]) => [n, { file: `nodes/${n}.yaml`, text: '', nodeType: d, diagnostics: [] }])),
 };
@@ -53,7 +53,7 @@ const all = {
 const state = {
   project: {
     root: '/home/artist/art/space-synth',
-    vg,
+    hlg,
     version: '0.1.0',
     url: 'http://127.0.0.1:4747/',
     previewBaseUrl: 'http://127.0.0.1:4747/preview/',
@@ -90,7 +90,7 @@ app.use(express.json());
 app.get('/api/all', (_req, res) => res.json(all));
 app.get('/api/state', (_req, res) => res.json(state));
 app.get('/api/project', (_req, res) => res.json(state.project));
-app.get('/api/history', (_req, res) => res.json({ commits: [{ sha: 'a1b2c3d4', short: 'a1b2c3d', message: 'vibegraph: initialize project', author: 'vibegraph', date: now }] }));
+app.get('/api/history', (_req, res) => res.json({ commits: [{ sha: 'a1b2c3d4', short: 'a1b2c3d', message: 'halugraph: initialize project', author: 'halugraph', date: now }] }));
 app.post('/api/save', (_req, res) => res.json({ commit: 'deadbeefcafe', message: 'Save', written: [], deleted: [] }));
 app.post('/api/compile', (req, res) => res.json({ compile: { id: '20260928-120001', graph: req.body?.graph ?? 'main', state: 'queued', requestedAt: new Date().toISOString() } }));
 app.post('/api/dialogs/:id/answer', (_req, res) => res.json({}));

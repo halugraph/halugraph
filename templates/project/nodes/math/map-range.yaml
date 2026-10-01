@@ -6,7 +6,7 @@ function: |
   Rescales values: a 0..1 slider to 200..2000 Hz, mouse x to hue 0..360, audio level to size.
 approach: |
   `out = out-min + (value - in-min) / (in-max - in-min) * (out-max - out-min)` via `mapRange` from
-  vg-runtime.ts. Defaults: in 0..1 → out 0..1; ranges may be given by the action ("0..1 to
+  hlg-runtime.ts. Defaults: in 0..1 → out 0..1; ranges may be given by the action ("0..1 to
   50..5000 Hz, exponential") instead of wires. Clamp to the output range by default (the action may
   say "unclamped"). Curves from the action: "exponential"/"logarithmic" (for frequencies:
   `outMin * (outMax / outMin) ** t`), "ease-in", "inverted" (swap out bounds).

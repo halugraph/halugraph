@@ -5,9 +5,9 @@
  *   node scripts/screenshots.mjs <outDir> [--theme dark|light|both] [--size 1600x1000,1280x800]
  *                                         [--ui-dir <built ui>] [--only <regex>] [--jobs <n>]
  *
- *   node scripts/screenshots.mjs /tmp/vg-shots                      # everything, 2 themes × 2 sizes
- *   node scripts/screenshots.mjs /tmp/vg-shots --theme light --size 1280x800 --only 'inspector|menu'
- *   npm run build && node scripts/screenshots.mjs /tmp/vg-shots --ui-dir dist/ui   # reuse a build
+ *   node scripts/screenshots.mjs /tmp/hlg-shots                      # everything, 2 themes × 2 sizes
+ *   node scripts/screenshots.mjs /tmp/hlg-shots --theme light --size 1280x800 --only 'inspector|menu'
+ *   npm run build && node scripts/screenshots.mjs /tmp/hlg-shots --ui-dir dist/ui   # reuse a build
  *
  * Output: `<outDir>/<theme>-<W>x<H>/<nn>-<scene>.png` (plus `<outDir>/index.md`, a list of every file).
  * Open the folders side by side to compare dark / light and the two sizes.
@@ -21,12 +21,12 @@
  *   `npx vite build --outDir <dir>`) to skip the build (a few seconds).
  * - **Server + project.** Every theme × size combination gets its own temp project and real server
  *   (`startProject` from e2e/project.ts: `node --import tsx src/server/cli.ts <tmp> --port 0 --no-open
- *   --ui-dir <build>`, a private VIBEGRAPH_HOME and git config), removed afterwards. Combinations run
+ *   --ui-dir <build>`, a private HALUGRAPH_HOME and git config), removed afterwards. Combinations run
  *   in parallel (`--jobs`, default: all of them).
- * - **The agent** is the project's own python client (`tools/cmd/vibegraph-client`), scripted: it says
+ * - **The agent** is the project's own python client (`tools/cmd/halugraph-client`), scripted: it says
  *   hello, reports statuses / problems, asks questions and "compiles" by writing a small HTML build.
  * - **Scenes.** Each scene gets a fresh browser context (clean localStorage → default layout; theme and
- *   "tutorial invitation dismissed" preset), drives the UI through `window.__vibegraph` and real mouse /
+ *   "tutorial invitation dismissed" preset), drives the UI through `window.__halugraph` and real mouse /
  *   keyboard input, and writes one or more PNGs. Server state (commits, compiles, problems) builds up
  *   across scenes in the order below, so empty states come first. A scene that fails is reported and
  *   the rest still run; the exit code is 1 when any scene failed.
@@ -183,7 +183,7 @@ const SCENES = [
     tutorial: true,
     async run(s) {
       await s.open();
-      await s.page.getByRole('region', { name: 'New to vibegraph?' }).waitFor({ timeout: 5000 }).catch(() => {});
+      await s.page.getByRole('region', { name: 'New to halugraph?' }).waitFor({ timeout: 5000 }).catch(() => {});
       await s.shot();
     },
   },
@@ -325,7 +325,7 @@ const SCENES = [
       await menu.first().waitFor({ state: 'hidden' });
       await s.page.locator('.MuiBackdrop-root').waitFor({ state: 'detached' }).catch(() => {});
       // node
-      const header = canvas.locator('.react-flow__node[data-id="filter"] .vg-node__header');
+      const header = canvas.locator('.react-flow__node[data-id="filter"] .hlg-node__header');
       const hb = await header.boundingBox();
       await s.page.mouse.click(hb.x + hb.width / 2, hb.y + hb.height / 2, { button: 'right' });
       await menu.first().waitFor();
@@ -400,7 +400,7 @@ const SCENES = [
     name: 'nodetype-editor',
     async run(s) {
       await s.open();
-      await s.vg((vg) => vg.workbench.openNodeType('audio/filter'));
+      await s.hlg((hlg) => hlg.workbench.openNodeType('audio/filter'));
       const editor = s.page.locator('[data-tour="node:audio/filter"]');
       await editor.getByRole('heading', { level: 1 }).waitFor();
       await s.settle(300);
@@ -409,7 +409,7 @@ const SCENES = [
       await editor.locator('.cm-content').waitFor();
       await s.settle(300);
       await s.shot('yaml');
-      await s.vg((vg) => vg.workbench.openNodeType('ui/button'));
+      await s.hlg((hlg) => hlg.workbench.openNodeType('ui/button'));
       await s.page.locator('[data-tour="node:ui/button"]').getByRole('heading', { level: 1 }).waitFor();
       await s.settle(300);
       await s.shot('button-form');
@@ -419,15 +419,15 @@ const SCENES = [
     name: 'docs',
     async run(s) {
       await s.open();
-      await s.vg((vg) => vg.workbench.openDocs());
+      await s.hlg((hlg) => hlg.workbench.openDocs());
       await s.page.locator('[data-tour="docs:index"]').getByRole('article').waitFor();
       await s.settle(300);
       await s.shot('index');
-      await s.vg((vg) => vg.workbench.openDocs('editor'));
+      await s.hlg((hlg) => hlg.workbench.openDocs('editor'));
       await s.page.locator('[data-tour="docs:editor"]').getByRole('article').waitFor();
       await s.settle(300);
       await s.shot('editor-page');
-      await s.vg((vg) => vg.workbench.openDocs('node-reference'));
+      await s.hlg((hlg) => hlg.workbench.openDocs('node-reference'));
       await s.page.locator('[data-tour="docs:node-reference"]').getByRole('article').waitFor();
       await s.settle(400);
       await s.shot('node-reference');
@@ -485,10 +485,10 @@ const SCENES = [
     async run(s) {
       await s.open();
       await s.openGraph('main');
-      await s.vg((vg) => {
-        vg.notify('Saved — commit 1a2b3c4', 'success');
-        vg.notify('The agent is not connected yet. Start Claude Code in the project folder.', 'warning', { title: 'Compile queued' });
-        vg.notify('vite build failed: see Problems', 'error', { title: 'Build 20260929-101500 failed' });
+      await s.hlg((hlg) => {
+        hlg.notify('Saved — commit 1a2b3c4', 'success');
+        hlg.notify('The agent is not connected yet. Start Claude Code in the project folder.', 'warning', { title: 'Compile queued' });
+        hlg.notify('vite build failed: see Problems', 'error', { title: 'Build 20260929-101500 failed' });
       });
       await s.settle(400);
       await s.shot();
@@ -642,8 +642,8 @@ const SCENES = [
     async run(s) {
       await s.open();
       const canvas = await s.openGraph('sketches/ideas');
-      await s.vg((vg) =>
-        vg.store.getState().updateGraph('sketches/ideas', (doc) => ({ ...doc, description: `${doc.description} (edited here)` })),
+      await s.hlg((hlg) =>
+        hlg.store.getState().updateGraph('sketches/ideas', (doc) => ({ ...doc, description: `${doc.description} (edited here)` })),
       );
       const file = join(s.root, 'graphs', 'sketches', 'ideas.yml');
       writeFileSync(file, readFileSync(file, 'utf8').replace('Ideas board', 'Ideas board (edited on disk)'));
@@ -675,7 +675,7 @@ const SCENES = [
     tutorial: true,
     async run(s) {
       await s.open();
-      const inv = s.page.getByRole('region', { name: 'New to vibegraph?' });
+      const inv = s.page.getByRole('region', { name: 'New to halugraph?' });
       await inv.waitFor();
       await s.settle(300);
       await s.shot('00-invitation');
@@ -730,36 +730,36 @@ const SCENES = [
 
 // -------------------------------------------------------------------------------------------- runner
 
-function makeScene({ page, vgp, dir, index, name, errors, written }) {
+function makeScene({ page, hlgp, dir, index, name, errors, written }) {
   const s = {
     page,
-    root: vgp.root,
-    api: vgp.api,
+    root: hlgp.root,
+    api: hlgp.api,
     async open() {
-      await page.goto(vgp.url);
-      await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true, null, { timeout: 20_000 });
+      await page.goto(hlgp.url);
+      await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true, null, { timeout: 20_000 });
       await page.evaluate(() => document.fonts.ready);
       await s.settle(400);
     },
     settle: (ms = 300) => page.waitForTimeout(ms),
-    vg: (fn, arg) => page.evaluate(`(${fn.toString()})(window.__vibegraph, ${JSON.stringify(arg ?? null)})`),
+    hlg: (fn, arg) => page.evaluate(`(${fn.toString()})(window.__halugraph, ${JSON.stringify(arg ?? null)})`),
     async command(id) {
-      await page.evaluate((cid) => void window.__vibegraph.runCommand(cid), id);
+      await page.evaluate((cid) => void window.__halugraph.runCommand(cid), id);
     },
     async showPanel(id) {
-      await page.evaluate((pid) => window.__vibegraph.workbench.showPanel(pid), id);
+      await page.evaluate((pid) => window.__halugraph.workbench.showPanel(pid), id);
       await page.locator(`[data-tour="${id}"]`).first().waitFor();
     },
     panel: (id) => page.locator(`[data-tour="${id}"]`).first(),
     async openGraph(graph) {
-      await page.evaluate((g) => window.__vibegraph.workbench.openGraph(g), graph);
+      await page.evaluate((g) => window.__halugraph.workbench.openGraph(g), graph);
       const canvas = page.locator(`[data-tour="graph:${graph}"] [data-testid="graph-canvas"]`);
       await canvas.locator('.react-flow__node').first().waitFor();
       await s.settle(500);
       return canvas;
     },
     async select(graph, nodes) {
-      await page.evaluate(([g, n]) => window.__vibegraph.store.getState().setSelection({ graph: g, nodes: n, edges: [] }), [graph, nodes]);
+      await page.evaluate(([g, n]) => window.__halugraph.store.getState().setSelection({ graph: g, nodes: n, edges: [] }), [graph, nodes]);
     },
     handle: (canvas, node, id) => canvas.locator(`.react-flow__node[data-id="${node}"] .react-flow__handle[data-handleid="${id}"]`),
     async center(l) {
@@ -797,13 +797,13 @@ function makeScene({ page, vgp, dir, index, name, errors, written }) {
       return spot;
     },
     async client(args, opts) {
-      const res = await runClient(vgp.root, args, opts);
-      if (res.code !== 0 && args[0] !== 'wait' && args[0] !== 'ask') throw new Error(`vibegraph-client ${args.join(' ')} → ${res.code}: ${res.stderr}`);
+      const res = await runClient(hlgp.root, args, opts);
+      if (res.code !== 0 && args[0] !== 'wait' && args[0] !== 'ask') throw new Error(`halugraph-client ${args.join(' ')} → ${res.code}: ${res.stderr}`);
       return res;
     },
     /** Queue a compile (POST /api/compile), take it as the agent, mark it started; resolves with its id. */
     async startCompile() {
-      const { compile } = await vgp.api.post('/api/compile', {});
+      const { compile } = await hlgp.api.post('/api/compile', {});
       await s.client(['wait', '--timeout', '2']);
       await s.client(['compile', 'start', compile.id]);
       return compile.id;
@@ -817,7 +817,7 @@ function makeScene({ page, vgp, dir, index, name, errors, written }) {
       await s.client(['compile', 'start', id]);
       await s.client(['compile', 'progress', id, 'Generating modules', '--progress', '0.5']);
       await sleep(1200);
-      const build = join(vgp.root, got.json.paths.build);
+      const build = join(hlgp.root, got.json.paths.build);
       mkdirSync(build, { recursive: true });
       writeFileSync(join(build, 'index.html'), BUILD_HTML);
       await s.client(['compile', 'done', id, '--summary', 'button + label']);
@@ -846,7 +846,7 @@ async function runCombo({ browser, uiDir, theme, size, outDir, only }) {
   const [width, height] = size.split('x').map(Number);
   const dir = join(outDir, `${theme}-${size}`);
   mkdirSync(dir, { recursive: true });
-  const vgp = await startProject({ uiDir, name: 'Neon Garden ✨' });
+  const hlgp = await startProject({ uiDir, name: 'Neon Garden ✨' });
   const failures = [];
   const written = [];
   try {
@@ -857,11 +857,11 @@ async function runCombo({ browser, uiDir, theme, size, outDir, only }) {
         ({ theme, key, tutorial, origin }) => {
           if (location.origin !== origin) return;
           try {
-            localStorage.setItem('vibegraph.theme', theme);
+            localStorage.setItem('halugraph.theme', theme);
             if (!tutorial && localStorage.getItem(key) === null) localStorage.setItem(key, 'dismissed');
           } catch {}
         },
-        { theme, key: TUTORIAL_STORAGE_KEY, tutorial: !!scene.tutorial, origin: new URL(vgp.url).origin },
+        { theme, key: TUTORIAL_STORAGE_KEY, tutorial: !!scene.tutorial, origin: new URL(hlgp.url).origin },
       );
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
@@ -871,7 +871,7 @@ async function runCombo({ browser, uiDir, theme, size, outDir, only }) {
         if (m.type() === 'error') errors.push(`console: ${m.text()}`);
       });
       try {
-        await scene.run(makeScene({ page, vgp, dir, index: i + 1, name: scene.name, errors, written }));
+        await scene.run(makeScene({ page, hlgp, dir, index: i + 1, name: scene.name, errors, written }));
       } catch (err) {
         failures.push(`${theme}-${size} ${scene.name}: ${err.message.split('\n')[0]}`);
         await page.screenshot({ path: join(dir, `${String(i + 1).padStart(2, '0')}-${scene.name}-FAILED.png`) }).catch(() => {});
@@ -880,7 +880,7 @@ async function runCombo({ browser, uiDir, theme, size, outDir, only }) {
       await context.close();
     }
   } finally {
-    await vgp.dispose();
+    await hlgp.dispose();
   }
   return { failures, written };
 }
@@ -908,7 +908,7 @@ let builtDir = null;
 if (uiDir) {
   if (!existsSync(join(uiDir, 'index.html'))) fail(`--ui-dir ${uiDir} has no index.html (build it first: npm run build)`);
 } else {
-  builtDir = mkdtempSync(join(tmpdir(), 'vg-shots-ui-'));
+  builtDir = mkdtempSync(join(tmpdir(), 'hlg-shots-ui-'));
   console.log(`building the UI into ${builtDir} …`);
   execFileSync(process.execPath, [join(REPO, 'node_modules', 'vite', 'bin', 'vite.js'), 'build', '--outDir', builtDir, '--emptyOutDir', '--logLevel', 'warn'], {
     cwd: REPO,
@@ -940,7 +940,7 @@ const written = results.flatMap((r) => r.written).sort();
 const failures = results.flatMap((r) => r.failures);
 writeFileSync(
   join(opts.outDir, 'index.md'),
-  `# vibegraph screenshots\n\n${new Date().toISOString()} · ${written.length} files\n\n${written.map((f) => `- ${relative(opts.outDir, f)}`).join('\n')}\n` +
+  `# halugraph screenshots\n\n${new Date().toISOString()} · ${written.length} files\n\n${written.map((f) => `- ${relative(opts.outDir, f)}`).join('\n')}\n` +
     (failures.length ? `\n## Failed scenes\n\n${failures.map((f) => `- ${f}`).join('\n')}\n` : ''),
 );
 console.log(`\n${written.length} screenshots in ${opts.outDir} (${Math.round((Date.now() - started) / 1000)} s)`);

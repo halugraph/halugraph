@@ -1,8 +1,8 @@
 /**
- * Every literal `tools/cmd/vibegraph-client …` command line in the template's markdown (AGENTS.md,
+ * Every literal `tools/cmd/halugraph-client …` command line in the template's markdown (AGENTS.md,
  * process/*.md, agents/**) must be accepted by the REAL client's argument parser. The client runs
- * against a temp project where vibegraph is not running, so a valid command line ends with exit 3
- * ("vibegraph not running") and an invalid one with a usage error.
+ * against a temp project where halugraph is not running, so a valid command line ends with exit 3
+ * ("halugraph not running") and an invalid one with a usage error.
  *
  * Runs the client with a working python ≥ 3.8 (templates/testPlatform.ts: python3 / python / py -3, probed —
  * on Windows `python3` may be the Microsoft Store stub). Skipped only when there is none.
@@ -22,7 +22,7 @@ vi.setConfig({ testTimeout: 180000, hookTimeout: 60000 });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, 'project');
-const CLIENT = path.join(ROOT, 'tools', 'cmd', 'vibegraph-client');
+const CLIENT = path.join(ROOT, 'tools', 'cmd', 'halugraph-client');
 
 /** Placeholders used in the docs → concrete values. */
 const SUBSTITUTIONS: Record<string, string> = {
@@ -67,7 +67,7 @@ function documentedCommands(): Array<{ file: string; line: string }> {
   const out: Array<{ file: string; line: string }> = [];
   for (const file of markdownFiles()) {
     const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
-    for (const m of text.matchAll(/tools\/cmd\/vibegraph-client\s+([^\n`]*)/g)) {
+    for (const m of text.matchAll(/tools\/cmd\/halugraph-client\s+([^\n`]*)/g)) {
       let line = m[1].split(/\s+\|\s+|\s+&&\s+|\s{2,}#/)[0].trim();
       if (!/^[a-z]/.test(line)) continue;
       if (/\b[A-Z]{2,}\b|…\]|\[--/.test(line)) continue;
@@ -87,9 +87,9 @@ describe.skipIf(!available)('documented client commands parse with the real clie
   let fakeRoot: string;
 
   beforeAll(() => {
-    fakeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vg docs client ✨ '));
+    fakeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg docs client ✨ '));
     fs.mkdirSync(path.join(fakeRoot, 'util'));
-    fs.writeFileSync(path.join(fakeRoot, '.vg'), 'vibegraph: 0.1.0\nname: docs-check\ndescription: ""\nmain: main\n');
+    fs.writeFileSync(path.join(fakeRoot, '.hlg'), 'halugraph: 0.1.0\nname: docs-check\ndescription: ""\nmain: main\n');
   });
   afterAll(() => {
     fs.rmSync(fakeRoot, { recursive: true, force: true });
@@ -99,7 +99,7 @@ describe.skipIf(!available)('documented client commands parse with the real clie
     expect(documentedCommands().length).toBeGreaterThan(30);
   });
 
-  it('every documented command line is accepted (exit 3 = parsed, vibegraph not running)', () => {
+  it('every documented command line is accepted (exit 3 = parsed, halugraph not running)', () => {
     const problems: string[] = [];
     const markdown = path.join(fakeRoot, 'reply.md');
     fs.writeFileSync(markdown, '# Reply\n');
@@ -110,7 +110,7 @@ describe.skipIf(!available)('documented client commands parse with the real clie
         const i = args.indexOf('--file');
         if (i >= 0) args[i + 1] = markdown;
       }
-      // `ping --wait S` really waits S seconds for vibegraph: one attempt is enough to prove it parses.
+      // `ping --wait S` really waits S seconds for halugraph: one attempt is enough to prove it parses.
       if (args[0] === 'ping') {
         const i = args.indexOf('--wait');
         if (i >= 0) args[i + 1] = '0';
@@ -133,7 +133,7 @@ function shellCommandLines(): Array<{ file: string; line: string }> {
   const out: Array<{ file: string; line: string }> = [];
   for (const file of markdownFiles()) {
     const text = fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/\\\n\s*/g, ' ');
-    for (const m of text.matchAll(/(?:^|[\s`(])tools\/cmd\/vibegraph-client\s+([^\n`]*)/g)) {
+    for (const m of text.matchAll(/(?:^|[\s`(])tools\/cmd\/halugraph-client\s+([^\n`]*)/g)) {
       let line = m[1].split(/\s+\|\s+|\s+&&\s+/)[0].trim();
       if (!/^[a-z]/.test(line)) continue;
       if (/\b[A-Z]{2,}\b|…\]|\[--|\(--/.test(line)) continue; // synopsis lines (NAME, [--flag], (--a | --b))
@@ -148,13 +148,13 @@ function shellCommandLines(): Array<{ file: string; line: string }> {
 }
 
 describe.skipIf(!available)('documented client commands run verbatim in the agent shell (Git Bash on Windows) through the launcher', () => {
-  it('every one reaches the client and ends with exit 3 (parsed; vibegraph not running)', () => {
+  it('every one reaches the client and ends with exit 3 (parsed; halugraph not running)', () => {
     posixShell(); // throws with a clear message on a Windows without Git Bash
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'vg docs shell ✨ '));
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg docs shell ✨ '));
     try {
       const root = path.join(base, 'my project — 音');
       fs.mkdirSync(path.join(root, 'util'), { recursive: true });
-      fs.writeFileSync(path.join(root, '.vg'), 'vibegraph: 0.1.0\nname: docs-check\ndescription: ""\nmain: main\n');
+      fs.writeFileSync(path.join(root, '.hlg'), 'halugraph: 0.1.0\nname: docs-check\ndescription: ""\nmain: main\n');
       copyDir(path.join(ROOT, 'tools'), path.join(root, 'tools'));
       const lines = shellCommandLines();
       expect(lines.length).toBeGreaterThan(30);
@@ -168,7 +168,7 @@ describe.skipIf(!available)('documented client commands run verbatim in the agen
           fs.writeFileSync(path.join(root, m[1]), '# Plan ✨\n');
         }
         // each line runs exactly as written (a trailing `# comment` included), its exit code tagged with its index
-        script.push(`{ tools/cmd/vibegraph-client ${line}\n} </dev/null >/dev/null 2>&1; echo "@@${i} $?"`);
+        script.push(`{ tools/cmd/halugraph-client ${line}\n} </dev/null >/dev/null 2>&1; echo "@@${i} $?"`);
       });
       const r = sh(root, script.join('\n'), 290000); // ~1 s a line through Git Bash + launcher on Windows
       const codes = new Map([...r.out.matchAll(/^@@(\d+) (\d+)\r?$/gm)].map((m) => [Number(m[1]), Number(m[2])]));
@@ -183,8 +183,8 @@ describe.skipIf(!available)('documented client commands run verbatim in the agen
   }, 300000);
 });
 
-describe('tools/doc/vibegraph-client.md examples match what vibegraph really prints', () => {
-  const doc = fs.readFileSync(path.join(ROOT, 'tools', 'doc', 'vibegraph-client.md'), 'utf8');
+describe('tools/doc/halugraph-client.md examples match what halugraph really prints', () => {
+  const doc = fs.readFileSync(path.join(ROOT, 'tools', 'doc', 'halugraph-client.md'), 'utf8');
   const section = (heading: string) => {
     const start = doc.indexOf(heading);
     expect(start, heading).toBeGreaterThanOrEqual(0);
@@ -214,9 +214,9 @@ describe('tools/doc/vibegraph-client.md examples match what vibegraph really pri
     }
   });
 
-  it('`ping --wait` is documented as the way to wait for vibegraph (no sleep loops anywhere in the agent docs)', () => {
-    expect(section('### `ping`')).toContain('tools/cmd/vibegraph-client ping [--wait S]');
-    for (const f of markdownFiles().concat(['tools/doc/vibegraph-client.md', 'tools/README.md'])) {
+  it('`ping --wait` is documented as the way to wait for halugraph (no sleep loops anywhere in the agent docs)', () => {
+    expect(section('### `ping`')).toContain('tools/cmd/halugraph-client ping [--wait S]');
+    for (const f of markdownFiles().concat(['tools/doc/halugraph-client.md', 'tools/README.md'])) {
       const text = fs.readFileSync(path.join(ROOT, f), 'utf8');
       expect(text, f).not.toMatch(/\bsleep \d+/);
     }
@@ -224,12 +224,12 @@ describe('tools/doc/vibegraph-client.md examples match what vibegraph really pri
 });
 
 // Previews are served on their OWN origin (spec §5.3: same host, the next port — 4748 next to the
-// default 4747), not on the vibegraph UI's origin; all builds of a project share that preview origin.
+// default 4747), not on the halugraph UI's origin; all builds of a project share that preview origin.
 describe('the template docs describe the preview origin as the server serves it', () => {
-  const all = markdownFiles().concat(['tools/doc/vibegraph-client.md', 'tools/README.md']).filter((f) => fs.existsSync(path.join(ROOT, f)));
+  const all = markdownFiles().concat(['tools/doc/halugraph-client.md', 'tools/README.md']).filter((f) => fs.existsSync(path.join(ROOT, f)));
   const read = (f: string) => fs.readFileSync(path.join(ROOT, f), 'utf8');
 
-  it('no doc or node type says the preview shares its origin with the vibegraph UI', () => {
+  it('no doc or node type says the preview shares its origin with the halugraph UI', () => {
     const nodeTypes: string[] = [];
     const walk = (dir: string) => {
       for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
@@ -240,8 +240,8 @@ describe('the template docs describe the preview origin as the server serves it'
     };
     walk('nodes');
     expect(nodeTypes.length).toBeGreaterThan(50);
-    for (const f of [...all, ...nodeTypes, 'process/templates/vite-app/src/vg-runtime.ts']) {
-      expect(read(f), f).not.toMatch(/shares? (its|the) origin with the vibegraph UI|same origin as the vibegraph UI|\*\*Shared origin\.\*\*|previews share the vibegraph origin/i);
+    for (const f of [...all, ...nodeTypes, 'process/templates/vite-app/src/hlg-runtime.ts']) {
+      expect(read(f), f).not.toMatch(/shares? (its|the) origin with the halugraph UI|same origin as the halugraph UI|\*\*Shared origin\.\*\*|previews share the halugraph origin/i);
     }
   });
 
@@ -263,7 +263,7 @@ describe('the template docs describe the preview origin as the server serves it'
   });
 
   it('the client reference explains that previewUrl is a path on the preview origin (previewBaseUrl)', () => {
-    const doc = read('tools/doc/vibegraph-client.md');
+    const doc = read('tools/doc/halugraph-client.md');
     expect(doc).toMatch(/previewBaseUrl[\s\S]{0,120}(own origin|another port|preview origin)/i);
   });
 });

@@ -1,10 +1,10 @@
-"""Shared helpers for the vibegraph-client test-suite.
+"""Shared helpers for the halugraph-client test-suite.
 
-* ``load_client()``   — imports ``templates/project/tools/cmd/vibegraph-client`` as a module
+* ``load_client()``   — imports ``templates/project/tools/cmd/halugraph-client`` as a module
                          (it has no ``.py`` extension, so it goes through SourceFileLoader).
 * ``FakeServer``      — a scripted HTTP server on 127.0.0.1:0 (``kind='tcp'``) or on a unix socket
                          (``kind='unix'``) that records every request.
-* ``TempProject``     — a throw-away project folder (``.vg`` + ``util/``) with optional fake servers and
+* ``TempProject``     — a throw-away project folder (``.hlg`` + ``util/``) with optional fake servers and
                          ``util/instance.json``.
 * ``run_inproc`` / ``run_script`` — run the client in-process (fast, patchable) or as a subprocess
                          (true end-to-end CLI behaviour).
@@ -13,7 +13,7 @@
                          the launcher (/bin/sh, or Git Bash on Windows — never the WSL ``bash.exe`` on its PATH).
 
 Everything is parallel-safe: temp dirs from ``tempfile.mkdtemp``, ephemeral ports, no global paths, and
-``VIBEGRAPH_ROOT`` is always removed from the environment unless a test sets it on purpose.
+``HALUGRAPH_ROOT`` is always removed from the environment unless a test sets it on purpose.
 """
 import importlib.machinery
 import importlib.util
@@ -38,9 +38,9 @@ sys.dont_write_bytecode = True
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 TOOLS_DIR = os.path.join(REPO, 'templates', 'project', 'tools')
-SCRIPT = os.path.join(TOOLS_DIR, 'cmd', 'vibegraph-client')
-CMD_SCRIPT = os.path.join(TOOLS_DIR, 'cmd', 'vibegraph-client.cmd')
-DOC = os.path.join(TOOLS_DIR, 'doc', 'vibegraph-client.md')
+SCRIPT = os.path.join(TOOLS_DIR, 'cmd', 'halugraph-client')
+CMD_SCRIPT = os.path.join(TOOLS_DIR, 'cmd', 'halugraph-client.cmd')
+DOC = os.path.join(TOOLS_DIR, 'doc', 'halugraph-client.md')
 TOOLS_README = os.path.join(TOOLS_DIR, 'README.md')
 
 IS_WINDOWS = sys.platform == 'win32'
@@ -59,8 +59,8 @@ def load_client():
     """Import the client script once and return the module object."""
     global _client_module
     if _client_module is None:
-        loader = importlib.machinery.SourceFileLoader('vibegraph_client', SCRIPT)
-        spec = importlib.util.spec_from_loader('vibegraph_client', loader)
+        loader = importlib.machinery.SourceFileLoader('halugraph_client', SCRIPT)
+        spec = importlib.util.spec_from_loader('halugraph_client', loader)
         module = importlib.util.module_from_spec(spec)
         loader.exec_module(module)
         _client_module = module
@@ -169,7 +169,7 @@ else:
 
 DEFAULT_PROJECT = {
     'root': '/fake/root',
-    'vg': {'vibegraph': '0.1.0', 'name': 'fake', 'description': '', 'main': 'main'},
+    'hlg': {'halugraph': '0.1.0', 'name': 'fake', 'description': '', 'main': 'main'},
     'version': '0.1.0',
     'url': 'http://127.0.0.1:4747/',
     'previewBaseUrl': 'http://127.0.0.1:4747/preview/',
@@ -315,19 +315,19 @@ def make_stale_socket(path):
 
 
 class TempProject(object):
-    """A temporary vibegraph project. ``name`` may contain spaces / unicode.
+    """A temporary halugraph project. ``name`` may contain spaces / unicode.
 
     Pass ``tcp=True`` and/or ``unix=True`` to start fake servers; ``instance.json`` is written to point
     at them (unless ``write_instance=False``).
     """
 
-    def __init__(self, name='proj', tcp=False, unix=False, write_instance=True, vg=True):
-        self.base = os.path.realpath(tempfile.mkdtemp(prefix='vgc-'))
+    def __init__(self, name='proj', tcp=False, unix=False, write_instance=True, hlg=True):
+        self.base = os.path.realpath(tempfile.mkdtemp(prefix='hlgc-'))
         self.root = os.path.join(self.base, name)
         os.makedirs(os.path.join(self.root, 'util'))
-        if vg:
-            with open(os.path.join(self.root, '.vg'), 'w') as f:
-                f.write('vibegraph: 0.1.0\nname: test\ndescription: ""\nmain: main\n')
+        if hlg:
+            with open(os.path.join(self.root, '.hlg'), 'w') as f:
+                f.write('halugraph: 0.1.0\nname: test\ndescription: ""\nmain: main\n')
         self.tcp = FakeServer('tcp', name='tcp').start() if tcp else None
         self.unix = FakeServer('unix', socket_path=self.default_socket, name='unix').start() if unix else None
         for server in (self.tcp, self.unix):
@@ -339,7 +339,7 @@ class TempProject(object):
 
     @property
     def default_socket(self):
-        return os.path.join(self.root, 'util', 'vibegraph.sock')
+        return os.path.join(self.root, 'util', 'halugraph.sock')
 
     @property
     def instance_path(self):
@@ -391,7 +391,7 @@ def run_inproc(argv, env=None, cwd=None, script_path=None):
 
 def clean_env(extra=None):
     env = dict(os.environ)
-    env.pop('VIBEGRAPH_ROOT', None)
+    env.pop('HALUGRAPH_ROOT', None)
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     if extra:
         env.update(extra)
@@ -426,7 +426,7 @@ def symlink_or_skip(test, target, link):
 
 
 # ---------------------------------------------------------------------------
-# Shells (the launcher part of tools/cmd/vibegraph-client, spec §10)
+# Shells (the launcher part of tools/cmd/halugraph-client, spec §10)
 # ---------------------------------------------------------------------------
 
 
@@ -455,7 +455,7 @@ _posix_shell = []
 
 
 def posix_shell():
-    """The POSIX shell that runs ``tools/cmd/vibegraph-client`` like the agent's shell does: /bin/sh, or on
+    """The POSIX shell that runs ``tools/cmd/halugraph-client`` like the agent's shell does: /bin/sh, or on
     Windows Git Bash (found through ``git --exec-path`` — ``bash`` on the Windows PATH is WSL's). None
     when Windows has no Git Bash."""
     if not IS_WINDOWS:

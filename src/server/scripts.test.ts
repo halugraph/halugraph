@@ -1,6 +1,6 @@
 /**
  * The shipping pieces around the server: scripts/build.mjs (self-contained esbuild bundle),
- * bin/vibegraph.js (bundle first, sources via tsx otherwise) and scripts/dev.mjs (server + Vite dev
+ * bin/halugraph.js (bundle first, sources via tsx otherwise) and scripts/dev.mjs (server + Vite dev
  * server proxy). Everything runs as real processes in temp folders outside the repository, so a
  * bundle that silently needed node_modules would fail here.
  */
@@ -16,7 +16,7 @@ import { gzipSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
 import { TERMINAL_TOKEN_HEADER, TERMINAL_TOKEN_META } from '../shared/api';
-import { VIBEGRAPH_VERSION } from '../shared/version';
+import { HALUGRAPH_VERSION } from '../shared/version';
 import { forceKill, removeTree, signalChild, spawnNodeWatched } from './testSpawn';
 
 const WIN = process.platform === 'win32';
@@ -34,11 +34,11 @@ let env: NodeJS.ProcessEnv;
 const children: ChildProcess[] = [];
 const groups: number[] = [];
 beforeAll(async () => {
-  const home = await tmp('vg-scripts-home-');
+  const home = await tmp('hlg-scripts-home-');
   const cfg = path.join(home, 'gitconfig');
   await fsp.writeFile(cfg, '');
-  env = { ...process.env, VIBEGRAPH_HOME: path.join(home, 'vghome'), GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: home, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
-  for (const k of ['VIBEGRAPH_PORT', 'VIBEGRAPH_UI_DIR', 'VIBEGRAPH_FROM_SOURCE', 'GIT_DIR', 'GIT_WORK_TREE']) delete env[k];
+  env = { ...process.env, HALUGRAPH_HOME: path.join(home, 'hlghome'), GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: home, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
+  for (const k of ['HALUGRAPH_PORT', 'HALUGRAPH_UI_DIR', 'HALUGRAPH_FROM_SOURCE', 'GIT_DIR', 'GIT_WORK_TREE']) delete env[k];
 });
 afterAll(async () => {
   for (const pid of groups) {
@@ -230,7 +230,7 @@ describe('scripts/build.mjs — PTY packages (unit)', () => {
 
   it('unpacks the real platform tarballs of the cache (when a build already fetched them)', async () => {
     const b = await loadBuild();
-    const cache = path.join(REPO, 'node_modules', '.cache', 'vibegraph-node-pty');
+    const cache = path.join(REPO, 'node_modules', '.cache', 'halugraph-node-pty');
     const tarballs = fs.existsSync(cache) ? fs.readdirSync(cache).filter((f) => f.endsWith('.tgz')) : [];
     for (const t of tarballs) {
       const files = b.untarPackage(fs.readFileSync(path.join(cache, t)));
@@ -242,7 +242,7 @@ describe('scripts/build.mjs — PTY packages (unit)', () => {
 
   it('fetchTarball: fills the cache once, reuses it offline, refetches a corrupt file, never caches a bad download', async () => {
     const b = await loadBuild();
-    const cache = path.join(await tmp('vg-ptycache-'), 'cache ✨');
+    const cache = path.join(await tmp('hlg-ptycache-'), 'cache ✨');
     const good = tgz(tarEntry('package/package.json', '{}'));
     const entry = { version: '1.2.3', integrity: sri(good) };
     let packs = 0;
@@ -274,7 +274,7 @@ describe('scripts/build.mjs — PTY packages (unit)', () => {
 
   it('shipPty: installed packages are copied, others unpacked; .pdb dropped; modes kept; stale files removed; missing ones reported', async () => {
     const b = await loadBuild();
-    const base = await tmp('vg-shippty-');
+    const base = await tmp('hlg-shippty-');
     const outdir = path.join(base, 'dist ✨');
     const nodeModules = path.join(base, 'node_modules');
     const names = b.PTY_PACKAGES;
@@ -344,7 +344,7 @@ describe('scripts/build.mjs — PTY packages (unit)', () => {
 
   it('(review) shipPty offline: after the first failed download it stops downloading (one timeout, not one per package) but still uses the cache', async () => {
     const b = await loadBuild();
-    const base = await tmp('vg-shippty-offline-');
+    const base = await tmp('hlg-shippty-offline-');
     const names = b.PTY_PACKAGES;
     const lock = { packages: Object.fromEntries(names.map((n) => [`node_modules/${n}`, { version: '1.0.0', integrity: null }])) };
     const cacheDir = path.join(base, 'cache');
@@ -367,7 +367,7 @@ describe('scripts/build.mjs — PTY packages (unit)', () => {
 
   it('shipPty: a lockfile without the packages ships nothing and says why', async () => {
     const b = await loadBuild();
-    const r = await b.shipPty(path.join(await tmp('vg-shippty-none-'), 'dist'), { lock: {}, fetch: async () => Buffer.alloc(0) });
+    const r = await b.shipPty(path.join(await tmp('hlg-shippty-none-'), 'dist'), { lock: {}, fetch: async () => Buffer.alloc(0) });
     expect(r.shipped).toEqual([]);
     expect(r.missing.map((m) => m.reason)).toEqual(Array(7).fill('not in package-lock.json'));
   });
@@ -397,15 +397,15 @@ setTimeout(() => p.write(win ? 'echo PTY_%OS%\\r' : 'echo PTY_$((40+2))\\r'), 30
 setTimeout(() => { console.log('PTY-TIMEOUT ' + JSON.stringify(out)); p.kill(); process.exit(1); }, 15000);
 `;
 
-describe('scripts/build.mjs + bin/vibegraph.js (installed layout)', () => {
+describe('scripts/build.mjs + bin/halugraph.js (installed layout)', () => {
   let app: string;
   beforeAll(async () => {
-    app = path.join(await tmp('vg-app-'), 'vibegraph app');
+    app = path.join(await tmp('hlg-app-'), 'halugraph app');
     const build = run([path.join(REPO, 'scripts', 'build.mjs'), '--server-only', '--outdir', path.join(app, 'dist')]);
     expect(await build.exit, build.output()).toBe(0);
     await fsp.mkdir(path.join(app, 'bin'), { recursive: true });
-    await fsp.copyFile(path.join(REPO, 'bin', 'vibegraph.js'), path.join(app, 'bin', 'vibegraph.js'));
-    await fsp.copyFile(path.join(REPO, 'bin', 'vibegraph.cmd'), path.join(app, 'bin', 'vibegraph.cmd'));
+    await fsp.copyFile(path.join(REPO, 'bin', 'halugraph.js'), path.join(app, 'bin', 'halugraph.js'));
+    await fsp.copyFile(path.join(REPO, 'bin', 'halugraph.cmd'), path.join(app, 'bin', 'halugraph.cmd'));
     await fsp.cp(path.join(REPO, 'templates', 'project'), path.join(app, 'templates', 'project'), { recursive: true });
     await fsp.mkdir(path.join(app, 'dist', 'ui'), { recursive: true });
     await fsp.writeFile(path.join(app, 'dist', 'ui', 'index.html'), '<!doctype html><p>bundled ui ✨</p>');
@@ -413,7 +413,7 @@ describe('scripts/build.mjs + bin/vibegraph.js (installed layout)', () => {
 
   it('produces one ESM file whose only imports are node built-ins', async () => {
     const code = await fsp.readFile(path.join(app, 'dist', 'server', 'cli.mjs'), 'utf8');
-    expect(code.startsWith("import { createRequire as __vgCreateRequire } from 'node:module';")).toBe(true);
+    expect(code.startsWith("import { createRequire as __hlgCreateRequire } from 'node:module';")).toBe(true);
     const specifiers = [...code.matchAll(/^\s*import\s[^'"]*?from\s*["']([^"']+)["']/gm)].map((m) => m[1]);
     for (const s of specifiers) expect(s, s).toMatch(/^node:|^(fs|path|os|url|http|https|net|events|stream|crypto|util|child_process|zlib|buffer|querystring|string_decoder|tty|assert|fs\/promises|timers|worker_threads|readline|dns|async_hooks|perf_hooks|module|process)$/);
   });
@@ -442,7 +442,7 @@ describe('scripts/build.mjs + bin/vibegraph.js (installed layout)', () => {
   it('ptyShipProblems (what make-wip.mjs checks): none for this build; names a missing package or a wrong version', async () => {
     const b = await loadBuild();
     expect(b.ptyShipProblems(path.join(app, 'dist'))).toEqual([]);
-    const copy = path.join(await tmp('vg-ptyproblems-'), 'dist');
+    const copy = path.join(await tmp('hlg-ptyproblems-'), 'dist');
     await fsp.cp(path.join(app, 'dist', 'server'), path.join(copy, 'server'), { recursive: true });
     const nm = path.join(copy, 'server', 'node_modules', '@lydell');
     await removeTree(path.join(nm, 'node-pty-win32-arm64'));
@@ -454,7 +454,7 @@ describe('scripts/build.mjs + bin/vibegraph.js (installed layout)', () => {
 
   it('(review) ptyShipProblems also refuses debug symbols and (checked where modes exist) a macOS spawn-helper that lost its executable bit', async () => {
     const b = await loadBuild();
-    const copy = path.join(await tmp('vg-ptyproblems2-'), 'dist');
+    const copy = path.join(await tmp('hlg-ptyproblems2-'), 'dist');
     await fsp.cp(path.join(app, 'dist', 'server'), path.join(copy, 'server'), { recursive: true });
     const nm = path.join(copy, 'server', 'node_modules', '@lydell');
     expect(b.ptyShipProblems(copy)).toEqual([]);
@@ -468,7 +468,7 @@ describe('scripts/build.mjs + bin/vibegraph.js (installed layout)', () => {
   });
 
   it('the shipped packages open a PTY from a folder with no other node_modules, and fail cleanly without them', async () => {
-    const lonely = path.join(await tmp('vg-ptyship-'), 'app ✨');
+    const lonely = path.join(await tmp('hlg-ptyship-'), 'app ✨');
     await fsp.cp(path.join(app, 'dist', 'server'), path.join(lonely, 'server'), { recursive: true });
     const probe = path.join(lonely, 'server', 'pty-probe.mjs');
     await fsp.writeFile(probe, PTY_PROBE);
@@ -483,11 +483,11 @@ describe('scripts/build.mjs + bin/vibegraph.js (installed layout)', () => {
   }, 60_000);
 
   it('the bundled server reports its terminal backend: @lydell/node-pty when shipped, a clean fallback when the folder is gone', async () => {
-    const copy = path.join(await tmp('vg-ptyserver-'), 'vibegraph app');
+    const copy = path.join(await tmp('hlg-ptyserver-'), 'halugraph app');
     await fsp.cp(app, copy, { recursive: true });
     const info = async (): Promise<{ terminal?: { available: boolean; backend?: string; reason?: string } }> => {
-      const project = path.join(await tmp('vg-ptyserver-proj-'), 'proj');
-      const p = run([path.join(copy, 'bin', 'vibegraph.js'), project, '--port', '0', '--no-open'], { cwd: copy });
+      const project = path.join(await tmp('hlg-ptyserver-proj-'), 'proj');
+      const p = run([path.join(copy, 'bin', 'halugraph.js'), project, '--port', '0', '--no-open'], { cwd: copy });
       const url = await waitFor(() => /listening on (http:\/\/\S+)/.exec(p.output())?.[1], 30_000, () => `the bundled server\n${p.output()}`);
       const json = await (await fetch(`${url}api/project`)).json();
       await fetch(`${url}api/shutdown`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
@@ -503,16 +503,16 @@ describe('scripts/build.mjs + bin/vibegraph.js (installed layout)', () => {
   }, 90_000);
 
   it('bin runs the bundle (--version) from a folder without node_modules', async () => {
-    const p = run([path.join(app, 'bin', 'vibegraph.js'), '--version'], { cwd: app });
+    const p = run([path.join(app, 'bin', 'halugraph.js'), '--version'], { cwd: app });
     expect(await p.exit).toBe(0);
-    expect(p.output().trim()).toBe(`vibegraph ${VIBEGRAPH_VERSION}`);
+    expect(p.output().trim()).toBe(`halugraph ${HALUGRAPH_VERSION}`);
   });
 
   it('the bundled server initializes a project, serves the UI next to it (dist/ui) and the API, and stops', async () => {
-    const project = path.join(await tmp('vg-bundle-proj-'), 'bundled project ✨');
-    const p = run([path.join(app, 'bin', 'vibegraph.js'), project, '--port', '0', '--no-open'], { cwd: app });
+    const project = path.join(await tmp('hlg-bundle-proj-'), 'bundled project ✨');
+    const p = run([path.join(app, 'bin', 'halugraph.js'), project, '--port', '0', '--no-open'], { cwd: app });
     const url = await waitFor(() => /listening on (http:\/\/\S+)/.exec(p.output())?.[1], 30_000, () => `the bundled server\n${p.output()}`);
-    expect(fs.existsSync(path.join(project, '.vg'))).toBe(true);
+    expect(fs.existsSync(path.join(project, '.hlg'))).toBe(true);
     expect(await (await fetch(url)).text()).toContain('bundled ui ✨');
     expect((await (await fetch(`${url}api/project`)).json()).root).toBe(project);
     const ws = await (await fetch(`${url}api/graphs`)).json();
@@ -533,63 +533,63 @@ function runCmd(cmdFile: string, args: string[], opts: { cwd: string }): Proc {
   return { child, output: () => out, exit: new Promise((r) => child.on('close', (code) => r(code))) };
 }
 
-describe('bin/vibegraph.cmd (the Windows launcher, spec §10)', () => {
-  it('is a CRLF batch file that runs node "%~dp0vibegraph.js" %* and passes the exit code through', async () => {
-    const text = await fsp.readFile(path.join(REPO, 'bin', 'vibegraph.cmd'), 'utf8');
+describe('bin/halugraph.cmd (the Windows launcher, spec §10)', () => {
+  it('is a CRLF batch file that runs node "%~dp0halugraph.js" %* and passes the exit code through', async () => {
+    const text = await fsp.readFile(path.join(REPO, 'bin', 'halugraph.cmd'), 'utf8');
     expect(text.startsWith('@echo off\r\n')).toBe(true);
     expect(text.split('\r\n').every((line, i, all) => i === all.length - 1 || !line.includes('\n'))).toBe(true); // CRLF only
-    expect(text).toContain('node "%~dp0vibegraph.js" %*\r\n');
+    expect(text).toContain('node "%~dp0halugraph.js" %*\r\n');
     expect(text.trimEnd().endsWith('exit /b %ERRORLEVEL%')).toBe(true);
   });
 
   // Windows only: needs cmd.exe (the file's content is checked on every OS above)
   it.runIf(WIN)('(Windows) runs the bundle from an installed folder with a space in its path: --version, exit codes, arguments with spaces and unicode', async () => {
-    const app = path.join(await tmp('vg-cmd-'), 'vibegraph app ✨');
+    const app = path.join(await tmp('hlg-cmd-'), 'halugraph app ✨');
     const build = run([path.join(REPO, 'scripts', 'build.mjs'), '--server-only', '--outdir', path.join(app, 'dist')]);
     expect(await build.exit, build.output()).toBe(0);
     await fsp.mkdir(path.join(app, 'bin'), { recursive: true });
-    for (const f of ['vibegraph.js', 'vibegraph.cmd']) await fsp.copyFile(path.join(REPO, 'bin', f), path.join(app, 'bin', f));
+    for (const f of ['halugraph.js', 'halugraph.cmd']) await fsp.copyFile(path.join(REPO, 'bin', f), path.join(app, 'bin', f));
     await fsp.cp(path.join(REPO, 'templates', 'project'), path.join(app, 'templates', 'project'), { recursive: true });
-    const cmd = path.join(app, 'bin', 'vibegraph.cmd');
+    const cmd = path.join(app, 'bin', 'halugraph.cmd');
     const version = runCmd(cmd, ['--version'], { cwd: app });
     expect(await version.exit, version.output()).toBe(0);
-    expect(version.output().trim()).toBe(`vibegraph ${VIBEGRAPH_VERSION}`);
+    expect(version.output().trim()).toBe(`halugraph ${HALUGRAPH_VERSION}`);
     const usage = runCmd(cmd, ['--definitely-not-an-option'], { cwd: app });
     expect(await usage.exit).toBe(1);
-    const project = path.join(await tmp('vg-cmd-proj-'), 'my project ✨');
+    const project = path.join(await tmp('hlg-cmd-proj-'), 'my project ✨');
     const init = runCmd(cmd, ['init', project, '--name', 'Cmd Synth'], { cwd: app });
     expect(await init.exit, init.output()).toBe(0);
-    expect(fs.readFileSync(path.join(project, '.vg'), 'utf8')).toContain('Cmd Synth');
-    expect(init.output()).toContain(`Start it with:  vibegraph "${project}"`);
+    expect(fs.readFileSync(path.join(project, '.hlg'), 'utf8')).toContain('Cmd Synth');
+    expect(init.output()).toContain(`Start it with:  halugraph "${project}"`);
   }, 90_000);
 });
 
-describe('bin/vibegraph.js fallbacks', () => {
-  it('runs the TypeScript sources through tsx in a checkout (VIBEGRAPH_FROM_SOURCE forces it)', async () => {
-    const p = run([path.join(REPO, 'bin', 'vibegraph.js'), '--version'], { env: { VIBEGRAPH_FROM_SOURCE: '1' } });
+describe('bin/halugraph.js fallbacks', () => {
+  it('runs the TypeScript sources through tsx in a checkout (HALUGRAPH_FROM_SOURCE forces it)', async () => {
+    const p = run([path.join(REPO, 'bin', 'halugraph.js'), '--version'], { env: { HALUGRAPH_FROM_SOURCE: '1' } });
     expect(await p.exit, p.output()).toBe(0);
-    expect(p.output().trim()).toBe(`vibegraph ${VIBEGRAPH_VERSION}`);
+    expect(p.output().trim()).toBe(`halugraph ${HALUGRAPH_VERSION}`);
   });
 
   it('explains an incomplete installation', async () => {
-    const lonely = path.join(await tmp('vg-lonely-'), 'bin');
+    const lonely = path.join(await tmp('hlg-lonely-'), 'bin');
     await fsp.mkdir(lonely);
-    await fsp.copyFile(path.join(REPO, 'bin', 'vibegraph.js'), path.join(lonely, 'vibegraph.js'));
-    const p = run([path.join(lonely, 'vibegraph.js'), '--version'], { cwd: lonely });
+    await fsp.copyFile(path.join(REPO, 'bin', 'halugraph.js'), path.join(lonely, 'halugraph.js'));
+    const p = run([path.join(lonely, 'halugraph.js'), '--version'], { cwd: lonely });
     expect(await p.exit).toBe(1);
     expect(p.output()).toMatch(/incomplete/);
   });
 
   it('is executable with a node shebang', async () => {
-    const text = await fsp.readFile(path.join(REPO, 'bin', 'vibegraph.js'), 'utf8');
+    const text = await fsp.readFile(path.join(REPO, 'bin', 'halugraph.js'), 'utf8');
     expect(text.startsWith('#!/usr/bin/env node\n')).toBe(true);
-    if (process.platform !== 'win32') expect(fs.statSync(path.join(REPO, 'bin', 'vibegraph.js')).mode & 0o111).not.toBe(0);
+    if (process.platform !== 'win32') expect(fs.statSync(path.join(REPO, 'bin', 'halugraph.js')).mode & 0o111).not.toBe(0);
   });
 });
 
 describe('scripts/dev.mjs', () => {
   it('starts the server from source plus the Vite dev server proxying the API; Ctrl+C stops both', async () => {
-    const project = path.join(await tmp('vg-dev-'), 'dev project');
+    const project = path.join(await tmp('hlg-dev-'), 'dev project');
     const uiPort = await freePort();
     const group = !WIN;
     const p = run([path.join(REPO, 'scripts', 'dev.mjs'), project, '--port', '0', '--ui-port', String(uiPort)], { detached: group, signals: WIN });
@@ -646,7 +646,7 @@ describe('scripts/dev.mjs', () => {
     expect(await p.exit).toBe(0);
     await waitFor(() => !fs.existsSync(path.join(project, 'util', 'instance.json')) || undefined, 10_000, 'server shutdown');
     expect(p.output()).not.toMatch(/exiting immediately/); // the doubled signal must not skip the cleanup
-    const registry = path.join(env.VIBEGRAPH_HOME!, 'instances');
+    const registry = path.join(env.HALUGRAPH_HOME!, 'instances');
     expect(fs.existsSync(registry) ? fs.readdirSync(registry) : []).toEqual([]);
   }, 60_000);
 });

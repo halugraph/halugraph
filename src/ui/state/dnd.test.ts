@@ -6,10 +6,10 @@ import * as explorer from '../panels/explorer/ExplorerSection';
 
 describe('dnd MIME types (one definition shared by Library, Explorer and the canvas)', () => {
   it('has the spec §7.5 strings', () => {
-    expect(dnd.NODE_TYPE_MIME).toBe('application/x-vibegraph-node-type');
-    expect(dnd.GRAPH_MIME).toBe('application/x-vibegraph-graph');
-    expect(dnd.explorerMime('graph')).toBe('application/x-vibegraph-explorer-graph');
-    expect(dnd.explorerMime('node')).toBe('application/x-vibegraph-explorer-node');
+    expect(dnd.NODE_TYPE_MIME).toBe('application/x-halugraph-node-type');
+    expect(dnd.GRAPH_MIME).toBe('application/x-halugraph-graph');
+    expect(dnd.explorerMime('graph')).toBe('application/x-halugraph-explorer-graph');
+    expect(dnd.explorerMime('node')).toBe('application/x-halugraph-explorer-node');
   });
 
   it('is the very same binding everywhere (no re-definitions that can drift)', () => {

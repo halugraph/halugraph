@@ -25,7 +25,7 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
 | move focus into the Inspector | `workbench.showPanel('inspector')`, then `emitUiEvent('focusInspector', { field })`. `'action'` puts the caret at the END (switching Preview → Write); `'id'` / `'label'` select all. Requests are held `FOCUS_REQUEST_TTL_MS` (1.5 s), so the event may arrive before the node view mounts |
 | a docs tab should show a page again | `workbench.openDocs(page)` — an open docs tab gets the `openDocs { panelId, page }` event |
 | keyboard focus of an editor tab | `useFocusOnActivate(panelId, rootRef[, withinRef])` from `editors/nodetype/useFocusOnActivate.ts` — focuses on open and every activation, never from inside the editor or from dialogs / menus (`mayTakeFocus(within, { keepTextFields? })`). Quick open / palette / reveal leave focus to you. *(M3)* Opening the **already active** editor from code re-renders its dockview panel without an activation event: listen to `onEditorOpened(panelId, fn)` from `state/workbench.ts` too (the graph editor and `useFocusOnActivate` do) |
-| drag and drop types | `NODE_TYPE_MIME` (`application/x-vibegraph-node-type`, a type name), `GRAPH_MIME` (`application/x-vibegraph-graph`, a graph name → subgraph node), `explorerMime(kind)` (moves inside the Explorer) from `state/dnd.ts` — never redefine them |
+| drag and drop types | `NODE_TYPE_MIME` (`application/x-halugraph-node-type`, a type name), `GRAPH_MIME` (`application/x-halugraph-graph`, a graph name → subgraph node), `explorerMime(kind)` (moves inside the Explorer) from `state/dnd.ts` — never redefine them |
 | compile a specific graph from a button | `compileGraph(graph)` from `commands/builtin.ts` — the same conflict prompt and no-agent warning as F5, errors become toasts, never throws. F5 / `run.compile` stays the MAIN graph |
 | a new graph with an App node | `newAppGraph()` from `commands/builtin.ts` (File menu, Welcome) |
 | preview URLs | `previewBaseOf(server)` / `latestPreviewUrl(server)` from `state/selectors.ts` + `compilePreviewUrl(record, base)` from `panels/compiles/model.ts` — never build `/preview/...` by hand. Previews are another origin: the frame is cross-origin (no DOM access; postMessage if ever needed); requests from it to `/api` or `/ws` get 403 |
@@ -38,7 +38,7 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
 | *(M5)* start the agent from code | `startAgent(cli)` (`launcher/state.ts`, `Promise<void>`: calls the terminal feature's `launchAgentTerminal` and keeps its explicit result in `useLauncher.pending`), `quickStartAgent({ explain? })` (one click: the remembered choice; shows an agent terminal that is already running instead of starting a second agent; `explain` notifies why it cannot start), `quickStartBlocker(choice, status, terminalsAvailable)` (`launcher/model.ts`, the plain-words reason). Never `POST /api/agents/launch` yourself: the launch phase (`launchPhase`) is shared by every placement |
 | *(M5)* which agent CLIs exist | `useAgentsAvailable(enabled)` / `refreshAgents({ force? })` (`launcher/state.ts`; `force` sends `?refresh=1`, past the server's 10 s cache); install / update commands only from `installCommand(cli, status)` (`launcher/model.ts`) — the user docs quote them (`panels/docs/terminal.test.ts`) |
 | *(M5)* open or show a terminal | `emitUiEvent('openTerminal', {})` (a shell), `{ agent }` (launch an agent), `{ id }` (show that session), or `newTerminal({ shell? })` / `launchAgentTerminal(agent)` / `showTerminal(id)` / `toggleTerminal()` / `closeTerminal(id)` / `restartTerminal(id)` from `terminal/terminals.ts`; whether terminals work: `terminalAvailability(server)` (or `terminalsOf(project)` in `launcher/model.ts`). See [`terminal/README.md`](terminal/README.md) |
-| *(M5)* terminal REST calls | `api.listTerminals` / `createTerminal` / `deleteTerminal` / `agentsAvailable` / `launchAgent` (`api/client.ts`) — they send the page's token (`x-vibegraph-terminal-token`, from `<meta name="vibegraph-terminal-token">`) and, on a 403, read `GET /` again for a restarted server's token and retry once (`refreshTerminalToken` option of `createApiClient`; tests inject it or pass `null`) |
+| *(M5)* terminal REST calls | `api.listTerminals` / `createTerminal` / `deleteTerminal` / `agentsAvailable` / `launchAgent` (`api/client.ts`) — they send the page's token (`x-halugraph-terminal-token`, from `<meta name="halugraph-terminal-token">`) and, on a 403, read `GET /` again for a restarted server's token and retry once (`refreshTerminalToken` option of `createApiClient`; tests inject it or pass `null`) |
 | *(M5)* xterm.js | only through `loadXterm()` (`terminal/loadXterm.ts`, the lazy chunk); `terminal/xtermBundle.ts` is the one module that imports `@xterm/*` (`terminal/bundle.test.ts` guards the main bundle) |
 | *(M4)* a command for the user's terminal | `useTerminalShell()` (`state/terminalShell.ts`) for the shell, then `cdCommand(shell, root)` / `startAgentCommand(shell, root)` / `andThen` from `src/shared/shellCommands.ts` — never build `cd …` by hand: Windows servers get PowerShell / cmd / Git Bash with their own quoting (`%` in cmd, `’` in PowerShell) |
 | *(M4)* an absolute path on the server's disk | `joinNativePath(osFamilyOf(project), root, …parts)` (`\` on Windows) — project-relative paths (`agents/compiles/x`, entity names) stay `/`-separated |
@@ -90,12 +90,12 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
 * **Selection follows renames**: while a graph editor is mounted, `store.selection` follows node
   renames of that graph across undo / redo (`editors/graph/selectionRemap.ts`) and drops vanished ids.
 * *(M5)* **Terminal and launcher test ids** (e2e): `terminal-status`, `terminal-state`, `terminal-host`
-  (`[data-terminal-id]`), `terminal-unavailable-reason`, the tab class `.vg-terminal-tab`;
+  (`[data-terminal-id]`), `terminal-unavailable-reason`, the tab class `.hlg-terminal-tab`;
   `agent-launcher` (`data-choice`), option rows `[role=radio][data-choice][data-status]`,
   `launcher-progress` (`data-phase`), `launcher-install`, `launcher-trust`, `launcher-running`,
   `launcher-unavailable`, `agent-terminal-button`, `status-start-agent`, `agent-connect-card`
   (`data-embedded`), `agent-connect-codex`.
-* `window.__vibegraph = { store, ui, workbench, runCommand, notify }` (set by `bootstrap()`) — e2e
+* `window.__halugraph = { store, ui, workbench, runCommand, notify }` (set by `bootstrap()`) — e2e
   tests and humans drive the UI from it; not a public API for projects.
 
 Panels render inside a frame that fills the dock area (flex column, `overflow: hidden`, sidebar or
@@ -114,7 +114,7 @@ editor background) and an error boundary — make your root `height: 100%` and s
 * No `any`; no `as` casts without a reason in a comment. JSDoc on exported functions.
 * UI code must not import `node:*`. Relative imports, no extensions. `src/shared` is imported via
   `'../../shared'` (or deeper relative paths).
-* **Styling**: theme tokens (`bgcolor: 'vg.sidebar'`, `theme.palette.vg.border`, `monoFont`), compact
+* **Styling**: theme tokens (`bgcolor: 'hlg.sidebar'`, `theme.palette.hlg.border`, `monoFont`), compact
   sizes (12–13 px text, 22–30 px rows), `sx` only. Both themes must look right — check light mode
   (`node scripts/screenshots.mjs`). Status colours (`error/warning/info/success.main`) are text-grade
   in both themes (≥ 4.5:1 on editor, sidebar and widget backgrounds; `theme.test.ts`); single-line

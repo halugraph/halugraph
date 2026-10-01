@@ -1,30 +1,30 @@
 /**
  * Library panel (spec §7.5) in the real app: search, add with double-click / Enter (into the open
- * graph), the Recent section, and dragging a node type (dataTransfer `application/x-vibegraph-node-type`)
+ * graph), the Recent section, and dragging a node type (dataTransfer `application/x-halugraph-node-type`)
  * onto the graph canvas.
  */
 import type { Page } from '@playwright/test';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
-async function openApp(page: Page, vg: VgProject) {
-  await page.goto(vg.url);
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+async function openApp(page: Page, hlg: HlgProject) {
+  await page.goto(hlg.url);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
 }
 
 async function openGraphAndLibrary(page: Page, graph = 'main') {
-  await page.evaluate((g) => window.__vibegraph!.workbench.openGraph(g), graph);
+  await page.evaluate((g) => window.__halugraph!.workbench.openGraph(g), graph);
   await expect(page.locator(`[data-tour="graph:${graph}"]`)).toBeVisible();
-  await page.evaluate(() => window.__vibegraph!.workbench.showPanel('library'));
+  await page.evaluate(() => window.__halugraph!.workbench.showPanel('library'));
   await expect(page.locator('[data-tour="library"]')).toBeVisible();
 }
 
 const library = (page: Page) => page.locator('[data-tour="library"]');
 const searchBox = (page: Page) => library(page).getByRole('combobox', { name: 'Search node types' });
 const nodeTypesIn = (page: Page, graph: string) =>
-  page.evaluate((g) => window.__vibegraph!.store.getState().graphs[g]?.doc.nodes.map((n) => n.type) ?? [], graph);
+  page.evaluate((g) => window.__halugraph!.store.getState().graphs[g]?.doc.nodes.map((n) => n.type) ?? [], graph);
 
-test('search + double-click adds a node to the open graph', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('search + double-click adds a node to the open graph', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   await openGraphAndLibrary(page);
   await searchBox(page).fill('slider');
   const entry = library(page).locator('[data-type="ui/slider"]');
@@ -34,12 +34,12 @@ test('search + double-click adds a node to the open graph', async ({ page, vg })
   await expect.poll(() => nodeTypesIn(page, 'main')).toContain('ui/slider');
   // the new node is selected
   await expect
-    .poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection))
+    .poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection))
     .toMatchObject({ graph: 'main', nodes: [expect.stringMatching(/^slider\d+$/)] });
 });
 
-test('Enter adds the best match; the type shows up under Recent', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('Enter adds the best match; the type shows up under Recent', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   await openGraphAndLibrary(page);
   await searchBox(page).fill('button');
   await searchBox(page).press('Enter');
@@ -50,18 +50,18 @@ test('Enter adds the best match; the type shows up under Recent', async ({ page,
   await expect(library(page).locator('[data-item="e:recent:ui/button"]')).toBeVisible();
 });
 
-test('adding without an open graph opens the main graph first', async ({ page, vg }) => {
-  await openApp(page, vg);
-  await page.evaluate(() => window.__vibegraph!.workbench.showPanel('library'));
+test('adding without an open graph opens the main graph first', async ({ page, hlg }) => {
+  await openApp(page, hlg);
+  await page.evaluate(() => window.__halugraph!.workbench.showPanel('library'));
   await searchBox(page).fill('knob');
   await library(page).locator('[data-type="ui/knob"]').dblclick();
   await expect(page.locator('[data-tour="graph:main"]')).toBeVisible();
   await expect.poll(() => nodeTypesIn(page, 'main')).toContain('ui/knob');
 });
 
-test('dragging an entry carries the node type (dataTransfer)', async ({ page, vg }) => {
-  await openApp(page, vg);
-  await page.evaluate(() => window.__vibegraph!.workbench.showPanel('library'));
+test('dragging an entry carries the node type (dataTransfer)', async ({ page, hlg }) => {
+  await openApp(page, hlg);
+  await page.evaluate(() => window.__halugraph!.workbench.showPanel('library'));
   await expect(library(page).locator('[data-type="audio/oscillator"]')).toBeVisible();
   const data = await page.evaluate(() => {
     const el = document.querySelector('[data-tour="library"] [data-type="audio/oscillator"]');
@@ -69,13 +69,13 @@ test('dragging an entry carries the node type (dataTransfer)', async ({ page, vg
     const dt = new DataTransfer();
     el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
     el.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
-    return { type: dt.getData('application/x-vibegraph-node-type'), text: dt.getData('text/plain') };
+    return { type: dt.getData('application/x-halugraph-node-type'), text: dt.getData('text/plain') };
   });
   expect(data).toEqual({ type: 'audio/oscillator', text: 'audio/oscillator' });
 });
 
-test('drag from the library onto the canvas creates the node', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('drag from the library onto the canvas creates the node', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   await openGraphAndLibrary(page);
   const before = (await nodeTypesIn(page, 'main')).length;
   const canvas = page.locator('[data-tour="graph:main"]');
@@ -109,10 +109,10 @@ function activeItemVisible(page: Page, treeSelector: string) {
   }, treeSelector);
 }
 
-test('keyboard navigation keeps the active entry visible below the sticky category headers', async ({ page, vg }) => {
+test('keyboard navigation keeps the active entry visible below the sticky category headers', async ({ page, hlg }) => {
   await page.setViewportSize({ width: 1280, height: 640 });
-  await openApp(page, vg);
-  await page.evaluate(() => window.__vibegraph!.workbench.showPanel('library'));
+  await openApp(page, hlg);
+  await page.evaluate(() => window.__halugraph!.workbench.showPanel('library'));
   const list = library(page).getByRole('tree', { name: 'Node library' });
   await list.focus();
   await page.keyboard.press('End');
@@ -127,8 +127,8 @@ test('keyboard navigation keeps the active entry visible below the sticky catego
   }
 });
 
-test('keyboard: arrows from the search box, Left/Right collapse a category (remembered), typing in the list searches', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('keyboard: arrows from the search box, Left/Right collapse a category (remembered), typing in the list searches', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   await openGraphAndLibrary(page);
   const list = library(page).getByRole('tree', { name: 'Node library' });
   // From the search box: ↓ moves into the list, Enter adds the entry (the search box keeps focus).
@@ -159,14 +159,14 @@ test('keyboard: arrows from the search box, Left/Right collapse a category (reme
   await expect.poll(() => nodeTypesIn(page, 'main')).toContain('audio/gain');
 
   await page.reload();
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
-  await page.evaluate(() => window.__vibegraph!.workbench.showPanel('library'));
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
+  await page.evaluate(() => window.__halugraph!.workbench.showPanel('library'));
   await expect(library(page).locator('[data-item="h:cat:core"]')).toHaveAttribute('aria-expanded', 'false');
   await expect(library(page).locator('[data-item="e:recent:audio/gain"]')).toBeVisible();
 });
 
-test('right-click an entry: Open definition opens the node type editor, Add adds it', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('right-click an entry: Open definition opens the node type editor, Add adds it', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   await openGraphAndLibrary(page);
   await searchBox(page).fill('toggle');
   const entry = library(page).locator('[data-type="ui/toggle"]');

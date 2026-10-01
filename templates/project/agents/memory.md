@@ -7,7 +7,7 @@
 ## Project understanding
 
 - What the user is building: {{PROJECT_DESCRIPTION}}
-- Entry graph: `main` (see `.vg`)
+- Entry graph: `main` (see `.hlg`)
 - Important graphs and what they are for:
   - (none yet)
 

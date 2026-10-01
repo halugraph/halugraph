@@ -5,7 +5,7 @@ import type { GraphDoc } from '../../../shared/types';
 import { useStore, type GraphState } from '../../state/store';
 import { resetUiForTests, useUi } from '../../state/ui';
 import { resetWorkbenchForTests, workbench } from '../../state/workbench';
-import { makeCompile, makeGraph, makeNode, makeNodeType, makeProject, makeServerState, makeVg } from '../../test/fixtures';
+import { makeCompile, makeGraph, makeNode, makeNodeType, makeProject, makeServerState, makeHlg } from '../../test/fixtures';
 import { createAppTheme } from '../../theme';
 import { WelcomePanel } from '../WelcomePanel';
 import { resetPreviewUiForTests, usePreviewUi } from '../preview/previewState';
@@ -45,13 +45,13 @@ function seed() {
     'examples/hello-button': makeGraph([makeNode('app', 'output'), makeNode('btn', 'ui/button'), makeNode('n', 'comment')], 'A button that counts clicks'),
     'examples/lib/voice': makeGraph([makeNode('in', 'graph-input')], 'One synth voice'),
   };
-  const vg = makeVg({ name: 'My Synth ✨', description: 'A reactive synth' });
+  const hlg = makeHlg({ name: 'My Synth ✨', description: 'A reactive synth' });
   useStore.setState({
-    vg,
-    vgBase: vg,
+    hlg,
+    hlgBase: hlg,
     graphs: Object.fromEntries(Object.entries(graphs).map(([n, g]) => [n, graphState(n, g)])),
     nodeTypes: { 'ui/button': { name: 'ui/button', doc: makeNodeType({ color: '#ff0000' }), base: makeNodeType(), dirty: false, diagnostics: [], conflict: false, onDisk: true } },
-    server: makeServerState({ project: makeProject({ root: '/home/ada/my synth', vg }) }),
+    server: makeServerState({ project: makeProject({ root: '/home/ada/my synth', hlg }) }),
   });
 }
 
@@ -82,7 +82,7 @@ describe('WelcomePanel — project', () => {
     expect(screen.getByText('/home/ada/my synth')).toBeInTheDocument();
   });
 
-  it('renames the project inline (Enter commits → setVg, unsaved hint)', async () => {
+  it('renames the project inline (Enter commits → setHlg, unsaved hint)', async () => {
     const user = userEvent.setup();
     renderPanel();
     await user.click(screen.getByRole('button', { name: 'Edit project name' }));
@@ -90,8 +90,8 @@ describe('WelcomePanel — project', () => {
     expect(input).toHaveFocus();
     await user.clear(input);
     await user.type(input, 'Moon Synth{Enter}');
-    expect(useStore.getState().vg?.name).toBe('Moon Synth');
-    expect(useStore.getState().vgDirty).toBe(true);
+    expect(useStore.getState().hlg?.name).toBe('Moon Synth');
+    expect(useStore.getState().hlgDirty).toBe(true);
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Moon Synth');
     expect(screen.getByTestId('welcome-unsaved')).toBeInTheDocument();
   });
@@ -101,11 +101,11 @@ describe('WelcomePanel — project', () => {
     renderPanel();
     await user.click(screen.getByRole('button', { name: 'Edit project name' }));
     await user.type(screen.getByRole('textbox', { name: 'Project name' }), ' changed{Escape}');
-    expect(useStore.getState().vg?.name).toBe('My Synth ✨');
+    expect(useStore.getState().hlg?.name).toBe('My Synth ✨');
     await user.click(screen.getByRole('button', { name: 'Edit project name' }));
     await user.clear(screen.getByRole('textbox', { name: 'Project name' }));
     await user.keyboard('{Enter}');
-    expect(useStore.getState().vg?.name).toBe('My Synth ✨');
+    expect(useStore.getState().hlg?.name).toBe('My Synth ✨');
   });
 
   it('edits the description (Enter commits, Shift+Enter new line, blur commits)', async () => {
@@ -116,7 +116,7 @@ describe('WelcomePanel — project', () => {
     await user.clear(input);
     await user.type(input, 'Line one{Shift>}{Enter}{/Shift}line two');
     await user.click(document.body);
-    expect(useStore.getState().vg?.description).toBe('Line one\nline two');
+    expect(useStore.getState().hlg?.description).toBe('Line one\nline two');
   });
 
   it('keyboard: after Enter or Esc the focus goes back to the edit button (not lost to the page)', async () => {
@@ -127,7 +127,7 @@ describe('WelcomePanel — project', () => {
     await user.keyboard('{Enter}');
     expect(screen.getByRole('textbox', { name: 'Project name' })).toHaveFocus();
     await user.keyboard(' 2{Enter}');
-    expect(useStore.getState().vg?.name).toBe('My Synth ✨ 2');
+    expect(useStore.getState().hlg?.name).toBe('My Synth ✨ 2');
     expect(screen.getByRole('button', { name: 'Edit project name' })).toHaveFocus();
     await user.keyboard('{Enter}');
     await user.keyboard('{Escape}');
@@ -135,7 +135,7 @@ describe('WelcomePanel — project', () => {
   });
 
   it('offers to add a description when there is none', () => {
-    useStore.setState({ vg: makeVg({ name: 'x', description: '' }) });
+    useStore.setState({ hlg: makeHlg({ name: 'x', description: '' }) });
     renderPanel();
     expect(screen.getByText(/Add a description/)).toBeInTheDocument();
   });
@@ -199,7 +199,7 @@ describe('WelcomePanel — quick actions', () => {
 
   it('shows the three-step explainer', () => {
     renderPanel();
-    const how = screen.getByRole('region', { name: 'How vibegraph works' });
+    const how = screen.getByRole('region', { name: 'How halugraph works' });
     expect(within(how).getByText('Patch')).toBeInTheDocument();
     expect(within(how).getByText('Save')).toBeInTheDocument();
     expect(within(how).getByText('Compile')).toBeInTheDocument();
@@ -346,9 +346,9 @@ describe('WelcomePanel — agent & compiles', () => {
 
 describe('WelcomePanel — robustness', () => {
   it('renders before the project is loaded, and in the light theme', () => {
-    useStore.setState({ vg: null, server: null, graphs: {} });
+    useStore.setState({ hlg: null, server: null, graphs: {} });
     renderPanel('light');
     expect(document.querySelector('[data-tour="welcome"]')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('vibegraph');
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('halugraph');
   });
 });

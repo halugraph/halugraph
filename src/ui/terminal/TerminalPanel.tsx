@@ -94,7 +94,7 @@ export function TerminalTab({ api }: IDockviewPanelHeaderProps) {
   return (
     <Tooltip title={tooltip} placement="bottom-start" enterDelay={700}>
       <Box
-        className="vg-tab vg-terminal-tab"
+        className="hlg-tab hlg-terminal-tab"
         data-exited={exited || undefined}
         onMouseUp={(e: MouseEvent) => {
           if (e.button === 1) {
@@ -112,17 +112,17 @@ export function TerminalTab({ api }: IDockviewPanelHeaderProps) {
           fontSize: 12,
           whiteSpace: 'nowrap',
           userSelect: 'none',
-          '& .vg-tab-close': { opacity: 0 },
-          '.dv-active-tab & .vg-tab-close, &:hover .vg-tab-close, &:focus-within .vg-tab-close': { opacity: 1 },
+          '& .hlg-tab-close': { opacity: 0 },
+          '.dv-active-tab & .hlg-tab-close, &:hover .hlg-tab-close, &:focus-within .hlg-tab-close': { opacity: 1 },
         }}
       >
         <Icon sx={{ fontSize: 14, color: exited ? 'text.disabled' : info?.kind === 'agent' ? 'primary.main' : 'text.secondary' }} />
-        <Box component="span" className="vg-tab-title" sx={{ color: exited ? 'text.secondary' : undefined, fontStyle: exited ? 'italic' : undefined, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        <Box component="span" className="hlg-tab-title" sx={{ color: exited ? 'text.secondary' : undefined, fontStyle: exited ? 'italic' : undefined, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' }}>
           {title}
         </Box>
         <Box
           component="button"
-          className="vg-tab-close"
+          className="hlg-tab-close"
           aria-label={`Close ${title}`}
           onClick={(e: MouseEvent) => {
             e.stopPropagation();

@@ -6,7 +6,7 @@ function: |
   Emits particles (sparks, snow, confetti, smoke, fireflies) that move, fade and die — triggered by
   events or flowing continuously.
 approach: |
-  Its own `<canvas class="vg-canvas">` (2D context; switch to WebGL points above ~5000 live
+  Its own `<canvas class="hlg-canvas">` (2D context; switch to WebGL points above ~5000 live
   particles). Particles live in a pooled array (no per-frame allocation): position, velocity, life,
   size, colour. Physics and look from the action (gravity, wind, swirl, fade, glow via
   `globalCompositeOperation = 'lighter'`). Update and draw with `ctx.onFrame` using `dt`.

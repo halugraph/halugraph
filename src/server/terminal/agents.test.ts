@@ -46,7 +46,7 @@ import { currentShellSystem, findGitBash, type ResolvedShell } from './shells';
 
 const WIN = process.platform === 'win32';
 const tmpDirs: string[] = [];
-async function tmp(prefix = 'vg-agents-'): Promise<string> {
+async function tmp(prefix = 'hlg-agents-'): Promise<string> {
   const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
   tmpDirs.push(dir);
   return dir;
@@ -193,7 +193,7 @@ describe('findExecutable — Windows rules (simulated on every OS)', () => {
 
   it('an empty PATH, missing folders and unreadable entries find nothing', async () => {
     expect(await findExecutable('claude', win({ PATH: '' }))).toBeNull();
-    expect(await findExecutable('claude', win({ PATH: path.join(os.tmpdir(), 'vg-no-such-dir-⌘') }))).toBeNull();
+    expect(await findExecutable('claude', win({ PATH: path.join(os.tmpdir(), 'hlg-no-such-dir-⌘') }))).toBeNull();
   });
 
   it.runIf(WIN)('(Windows) finds cmd.exe in System32 like `where cmd`', async () => {
@@ -323,7 +323,7 @@ describe('probeVersion (real processes)', () => {
   });
 
   it('a missing file answers with an error, never throws', async () => {
-    const out = await probeVersion(path.join(os.tmpdir(), 'vg-surely-missing-⌘', WIN ? 'claude.exe' : 'claude'));
+    const out = await probeVersion(path.join(os.tmpdir(), 'hlg-surely-missing-⌘', WIN ? 'claude.exe' : 'claude'));
     expect(out.code).toBeNull();
     expect(out.error ?? '').not.toBe('');
   });
@@ -431,7 +431,7 @@ describe('detectAgent', () => {
   });
 });
 
-describe('VIBEGRAPH_AGENT_PATH (detection-only PATH, for tests)', () => {
+describe('HALUGRAPH_AGENT_PATH (detection-only PATH, for tests)', () => {
   it('replaces PATH for detection only, so a real CLI further down PATH can count as missing', async () => {
     const real = await tmp();
     const only = await tmp();
@@ -439,11 +439,11 @@ describe('VIBEGRAPH_AGENT_PATH (detection-only PATH, for tests)', () => {
     await bin(real, 'codex');
     await bin(only, 'codex');
     const { probe } = probeFor({ codex: { output: 'codex-cli 0.159.2' } });
-    const env = { PATH: `${only}${path.delimiter}${real}`, VIBEGRAPH_AGENT_PATH: only };
+    const env = { PATH: `${only}${path.delimiter}${real}`, HALUGRAPH_AGENT_PATH: only };
     expect(await detectAgent('claude', { env, probe })).toMatchObject({ found: false });
     expect(await detectAgent('codex', { env, probe })).toMatchObject({ found: true, path: path.join(only, WIN ? 'codex.exe' : 'codex') });
-    expect(await detectAgent('claude', { env: { ...env, VIBEGRAPH_AGENT_PATH: '' }, probe })).toMatchObject({ found: false });
-    const { VIBEGRAPH_AGENT_PATH: _unused, ...plain } = env;
+    expect(await detectAgent('claude', { env: { ...env, HALUGRAPH_AGENT_PATH: '' }, probe })).toMatchObject({ found: false });
+    const { HALUGRAPH_AGENT_PATH: _unused, ...plain } = env;
     expect(await detectAgent('claude', { env: plain, probe })).toMatchObject({ found: true });
   });
 });
@@ -619,7 +619,7 @@ describe('launch command', () => {
   }, 60_000);
 
   it.runIf(WIN)('(Windows) the prompt reaches a program unchanged through real cmd.exe and PowerShell', () => {
-    const script = path.join(os.tmpdir(), `vg-argv-${process.pid}.js`);
+    const script = path.join(os.tmpdir(), `hlg-argv-${process.pid}.js`);
     fs.writeFileSync(script, 'process.stdout.write(JSON.stringify(process.argv.slice(2)))');
     try {
       const node = `"${process.execPath}"`;
@@ -795,34 +795,34 @@ async function fakeAgentCli(dir: string, agent: 'claude' | 'codex', version: str
 describe('agentLauncher() in a real server (real PTY, real shell, fake CLIs on PATH)', () => {
   const running: RunningServer[] = [];
   const sockets: WebSocket[] = [];
-  const savedPath = { PATH: process.env.PATH, Path: process.env.Path, home: process.env.VIBEGRAPH_HOME };
+  const savedPath = { PATH: process.env.PATH, Path: process.env.Path, home: process.env.HALUGRAPH_HOME };
   let s: RunningServer;
   let token: string;
 
   beforeAll(async () => {
-    const base = await tmp('vg-agents-srv-');
+    const base = await tmp('hlg-agents-srv-');
     const fakes = path.join(base, 'fake agents ✨');
     await fakeAgentCli(fakes, 'claude', '2.1.285 (Claude Code)');
     await fakeAgentCli(fakes, 'codex', '0.1.2504251709');
     // the server's PATH (detection) is the shells' PATH too: prepend the fakes for this worker only
     const key = WIN ? Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'Path' : 'PATH';
     process.env[key] = `${fakes}${path.delimiter}${process.env[key] ?? ''}`;
-    process.env.VIBEGRAPH_HOME = path.join(base, 'vghome');
+    process.env.HALUGRAPH_HOME = path.join(base, 'hlghome');
     const cfg = path.join(base, 'gitconfig');
     await fsp.writeFile(cfg, '');
     const env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: base, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
     const uiDir = path.join(base, 'ui');
-    await file(path.join(uiDir, 'index.html'), '<!doctype html><html><head><title>vibegraph</title></head><body></body></html>', 0o644);
+    await file(path.join(uiDir, 'index.html'), '<!doctype html><html><head><title>halugraph</title></head><body></body></html>', 0o644);
     s = await startServer({ root: path.join(base, 'proj ✨'), port: 0, uiDir, git: { env }, terminalPlugins: [agentLauncher()] });
     running.push(s);
     const html = await (await fetch(s.url)).text();
-    token = /<meta name="vibegraph-terminal-token" content="([^"]+)">/.exec(html)![1];
+    token = /<meta name="halugraph-terminal-token" content="([^"]+)">/.exec(html)![1];
   }, 60_000);
 
   afterAll(async () => {
     for (const ws of sockets) ws.terminate();
     await Promise.all(running.map((r) => r.close()));
-    for (const [k, v] of [['PATH', savedPath.PATH], ['Path', savedPath.Path], ['VIBEGRAPH_HOME', savedPath.home]] as const) {
+    for (const [k, v] of [['PATH', savedPath.PATH], ['Path', savedPath.Path], ['HALUGRAPH_HOME', savedPath.home]] as const) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }

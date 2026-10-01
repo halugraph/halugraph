@@ -154,7 +154,7 @@ export function ExplorerSection({ kind, expanded, onExpandedChange, collapsed, o
   const names = useStore(useShallow((s) => entityNames(s, kind)));
   const dirtyNames = useStore(useShallow((s) => Object.values(kind === 'graph' ? s.graphs : s.nodeTypes).filter((d) => d.dirty).map((d) => d.name)));
   const conflictNames = useStore(useShallow((s) => Object.values(kind === 'graph' ? s.graphs : s.nodeTypes).filter((d) => d.conflict).map((d) => d.name)));
-  const main = useStore((s) => (kind === 'graph' ? (s.vg?.main ?? null) : null));
+  const main = useStore((s) => (kind === 'graph' ? (s.hlg?.main ?? null) : null));
   const appNames = useStore(
     useShallow((s) => (kind === 'graph' ? Object.values(s.graphs).filter((g) => g.doc.nodes.some((n) => n.type === OUTPUT_TYPE)).map((g) => g.name) : [])),
   );
@@ -770,10 +770,10 @@ export function ExplorerSection({ kind, expanded, onExpandedChange, collapsed, o
           alignItems: 'center',
           height: SECTION_HEADER_HEIGHT,
           pr: 0.5,
-          bgcolor: t.palette.vg.sidebar,
-          borderTop: kind === 'node' ? `1px solid ${t.palette.vg.border}` : 'none',
-          '& .vg-section-actions': { opacity: 0.85, transition: 'opacity 0.1s' },
-          '&:hover .vg-section-actions, &:focus-within .vg-section-actions': { opacity: 1 },
+          bgcolor: t.palette.hlg.sidebar,
+          borderTop: kind === 'node' ? `1px solid ${t.palette.hlg.border}` : 'none',
+          '& .hlg-section-actions': { opacity: 0.85, transition: 'opacity 0.1s' },
+          '&:hover .hlg-section-actions, &:focus-within .hlg-section-actions': { opacity: 1 },
         })}
       >
         <ButtonBase
@@ -804,7 +804,7 @@ export function ExplorerSection({ kind, expanded, onExpandedChange, collapsed, o
             {names.length}
           </Box>
         </ButtonBase>
-        <Box className="vg-section-actions" sx={{ display: 'flex', alignItems: 'center' }}>
+        <Box className="hlg-section-actions" sx={{ display: 'flex', alignItems: 'center' }}>
           {headerActions}
         </Box>
       </Box>

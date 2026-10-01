@@ -8,5 +8,5 @@ import { bootstrap } from './bootstrap';
 bootstrap();
 
 const root = document.getElementById('root');
-if (!root) throw new Error('vibegraph: #root element missing from index.html');
+if (!root) throw new Error('halugraph: #root element missing from index.html');
 createRoot(root).render(<App />);

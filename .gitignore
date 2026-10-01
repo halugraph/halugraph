@@ -6,7 +6,7 @@ playwright-report/
 *.log
 .DS_Store
 # wip builds are for the user to try; keep their READMEs but not the heavy payloads
-wip/*/vibegraph/
+wip/*/halugraph/
 wip/*/*.tgz
 __pycache__/
 *.pyc

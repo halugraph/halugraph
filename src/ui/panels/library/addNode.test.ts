@@ -33,7 +33,7 @@ describe('targetGraph', () => {
     expect(targetGraph(S())).toBe('other');
     S().setActiveGraph('gone');
     expect(targetGraph(S())).toBe('main');
-    useStore.setState({ vg: { ...S().vg!, main: 'missing' } });
+    useStore.setState({ hlg: { ...S().hlg!, main: 'missing' } });
     expect(targetGraph(S())).toBe('a/b');
   });
 

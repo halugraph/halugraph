@@ -1,7 +1,7 @@
 /**
  * The built-in sketch pad (spec §12 "Sketch…") against a real server, with the real mouse and keyboard:
  * open it from the Inspector, draw (pen, rectangle, text), undo / redo, attach → the node has a
- * `*.sketch.png` whose bytes are a PNG with the `vibegraph-sketch` iTXt chunk; Save commits it; "Edit
+ * `*.sketch.png` whose bytes are a PNG with the `halugraph-sketch` iTXt chunk; Save commits it; "Edit
  * sketch" reopens the strokes and saving replaces the file. Plus: a pasted screenshot as the background
  * to trace over, and closing with unsaved changes.
  *
@@ -33,14 +33,14 @@ const git = (root: string, args: string[]) => execFileSync('git', args, { cwd: r
 
 async function openApp(page: Page, url: string) {
   await page.goto(url);
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
 }
 
 async function selectPlayer(page: Page) {
   await page.evaluate(() => {
-    const vg = window.__vibegraph!;
-    vg.workbench.openGraph('board');
-    vg.store.getState().setSelection({ graph: 'board', nodes: ['player'], edges: [] });
+    const hlg = window.__halugraph!;
+    hlg.workbench.openGraph('board');
+    hlg.store.getState().setSelection({ graph: 'board', nodes: ['player'], edges: [] });
   });
 }
 
@@ -85,7 +85,7 @@ function inkedPixels(page: Page, file: string) {
 
 /** The node's attachments in the in-memory graph. */
 function attachmentsOf(page: Page) {
-  return page.evaluate(() => window.__vibegraph!.store.getState().graphs.board.doc.nodes.find((n) => n.id === 'player')?.attachments ?? []);
+  return page.evaluate(() => window.__halugraph!.store.getState().graphs.board.doc.nodes.find((n) => n.id === 'player')?.attachments ?? []);
 }
 
 /** GET the asset from the server and decode the sketch JSON in its iTXt chunk. */
@@ -113,9 +113,9 @@ function attachmentRow(page: Page, name: string): Locator {
   return inspector(page).locator(`[data-testid="attachment-row"][data-name="${name}"]`);
 }
 
-test('draw a sketch (pen, rectangle, text, undo / redo) → attached PNG with strokes; Save commits; Edit sketch replaces it', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
-  await openApp(page, vg.url);
+test('draw a sketch (pen, rectangle, text, undo / redo) → attached PNG with strokes; Save commits; Edit sketch replaces it', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
+  await openApp(page, hlg.url);
   await selectPlayer(page);
 
   await inspector(page).getByRole('button', { name: 'Sketch…' }).click();
@@ -161,8 +161,8 @@ test('draw a sketch (pen, rectangle, text, undo / redo) → attached PNG with st
 
   const [att] = await attachmentsOf(page);
   expect(att).toMatchObject({ name: 'sketch', role: 'reference', mime: 'image/png', file: expect.stringMatching(/^assets\/[0-9a-f]{16}-sketch\.sketch\.png$/) });
-  const first = await fetchSketch(page, vg.url, att.file);
-  expect(first.json).toMatchObject({ format: 'vibegraph-sketch', version: 1, width: 1280, height: 800 });
+  const first = await fetchSketch(page, hlg.url, att.file);
+  expect(first.json).toMatchObject({ format: 'halugraph-sketch', version: 1, width: 1280, height: 800 });
   expect(first.json.strokes.map((s) => s.kind)).toEqual(['pen', 'rect', 'text']);
   expect(first.json.strokes[2].text).toBe('Big play button ▶');
   // the pixels are the drawing itself (white paper, the paper size), so the agent sees it as a picture
@@ -170,11 +170,11 @@ test('draw a sketch (pen, rectangle, text, undo / redo) → attached PNG with st
   expect(await inkedPixels(page, att.file)).toBeGreaterThan(2000);
 
   // one graph undo step: Ctrl+Z on the canvas would remove it (not tested here), the YAML after Save has it
-  await save(page, vg.root);
-  const onDisk = parseGraphYaml(readFileSync(join(vg.root, 'graphs', 'board.yml'), 'utf8')).value.nodes.find((n) => n.id === 'player')!;
+  await save(page, hlg.root);
+  const onDisk = parseGraphYaml(readFileSync(join(hlg.root, 'graphs', 'board.yml'), 'utf8')).value.nodes.find((n) => n.id === 'player')!;
   expect(onDisk.attachments).toEqual([{ file: att.file, name: 'sketch', role: 'reference', mime: 'image/png' }]);
-  expect(readFileSync(join(vg.root, att.file))).toEqual(Buffer.from(first.bytes));
-  expect(git(vg.root, ['ls-files', 'assets']).split('\n')).toContain(att.file);
+  expect(readFileSync(join(hlg.root, att.file))).toEqual(Buffer.from(first.bytes));
+  expect(git(hlg.root, ['ls-files', 'assets']).split('\n')).toContain(att.file);
 
   // reopen from the Inspector: "Edit sketch" brings the strokes back
   const row = attachmentRow(page, 'sketch');
@@ -197,20 +197,20 @@ test('draw a sketch (pen, rectangle, text, undo / redo) → attached PNG with st
   expect(edited).toMatchObject({ name: 'sketch', role: 'reference' });
   expect(edited.file).not.toBe(att.file);
   expect(edited.file).toMatch(/^assets\/[0-9a-f]{16}-sketch\.sketch\.png$/);
-  const second = await fetchSketch(page, vg.url, edited.file);
+  const second = await fetchSketch(page, hlg.url, edited.file);
   expect(second.json.strokes.map((s) => s.kind)).toEqual(['pen', 'rect', 'text', 'arrow']);
   expect(second.json.strokes[3]).toMatchObject({ color: '#0090ff' });
 
-  await save(page, vg.root);
-  expect(git(vg.root, ['ls-files', 'assets']).split('\n')).toContain(edited.file);
+  await save(page, hlg.root);
+  expect(git(hlg.root, ['ls-files', 'assets']).split('\n')).toContain(edited.file);
 });
 
 test.describe('background and closing', () => {
   test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
 
-  test('Ctrl+V a screenshot → background to trace over (paper takes its shape), opacity; closing asks first', async ({ page, vg }) => {
-    await vg.api.put('/api/graph?name=board', { text: BOARD });
-    await openApp(page, vg.url);
+  test('Ctrl+V a screenshot → background to trace over (paper takes its shape), opacity; closing asks first', async ({ page, hlg }) => {
+    await hlg.api.put('/api/graph?name=board', { text: BOARD });
+    await openApp(page, hlg.url);
     await selectPlayer(page);
     await inspector(page).getByRole('button', { name: 'Sketch…' }).click();
     const dialog = pad(page, 'New sketch');

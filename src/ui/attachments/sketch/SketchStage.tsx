@@ -499,7 +499,7 @@ export function SketchStage({ state, dispatch, background, onDropImages, busyRef
         minWidth: 0,
         minHeight: 0,
         overflow: 'hidden',
-        bgcolor: 'vg.editor',
+        bgcolor: 'hlg.editor',
         backgroundImage: `radial-gradient(${theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)'} 1px, transparent 1px)`,
         backgroundSize: '18px 18px',
       }}

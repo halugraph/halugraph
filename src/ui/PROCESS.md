@@ -40,7 +40,7 @@ both themes after any visual change and compare before / after. Emoji need a col
 
 The older `test/mock-server.mjs` + `test/screenshots.mjs` (canned `/api/*` data, a few scenes) still
 work without a server. For the real thing by hand: `npm run build` then
-`node bin/vibegraph.js /tmp/some-project --ui-dir dist/ui`.
+`node bin/halugraph.js /tmp/some-project --ui-dir dist/ui`.
 
 ## Test patterns
 
@@ -122,7 +122,7 @@ Windows through `scripts/win-test.mjs`) added:
 | *(M4 review)* label in name | the shell chooser's visible `cmd` was not part of its accessible name `Command Prompt` (voice control “click cmd” failed) — now `Command Prompt (cmd)` | `components/AgentConnectCard.test.tsx` |
 | *(M4 review)* UI vs server | the server's `Start your agent:` line on Windows (`pushd "…"`, its own quoting: `%` expands in cmd) differed from every command the card offers — the e2e check failed on real Windows until the server switched to `src/shared/shellCommands.ts` (`Start your agent (Command Prompt):  cd /d "…" && claude`) | e2e `agent.spec.ts` › connect card (Windows: one of the card's shells; Linux: equal to the POSIX line) |
 
-| *(M4 docs review)* docs vs product | the user docs still said *Windows support is planned; use WSL* (getting started, FAQ), showed a stale startup line (115 files), said file-watch polling is detected on Linux only and `python3 --version` was the only Python check — none of it tested. Now `docs/user` has a Windows part written from the code and checked on real Windows (the three shells' startup lines were captured from `vibegraph` started in cmd, PowerShell and Git Bash; PowerShell preferring an npm `.ps1` shim over the `.cmd` and refusing it under the Restricted policy was reproduced with stand-in shims) | `panels/docs/windows.test.ts`: the start lines (`agentStartLine` per shell), the card's commands (`startAgentCommand`) and labels (`SHELL_INFO`), the name / held-file / reserved-port messages (`portableNameProblem`, `fileAccessProblem`, `deniedPortProblem`) must appear verbatim; mutation-checked (the old `pushd` start line and a reworded name message each turn it red) |
+| *(M4 docs review)* docs vs product | the user docs still said *Windows support is planned; use WSL* (getting started, FAQ), showed a stale startup line (115 files), said file-watch polling is detected on Linux only and `python3 --version` was the only Python check — none of it tested. Now `docs/user` has a Windows part written from the code and checked on real Windows (the three shells' startup lines were captured from `halugraph` started in cmd, PowerShell and Git Bash; PowerShell preferring an npm `.ps1` shim over the `.cmd` and refusing it under the Restricted policy was reproduced with stand-in shims) | `panels/docs/windows.test.ts`: the start lines (`agentStartLine` per shell), the card's commands (`startAgentCommand`) and labels (`SHELL_INFO`), the name / held-file / reserved-port messages (`portableNameProblem`, `fileAccessProblem`, `deniedPortProblem`) must appear verbatim; mutation-checked (the old `pushd` start line and a reworded name message each turn it red) |
 
 Screenshots of the connect card with a forced `win32` server (PowerShell / cmd / Git Bash, dark and light)
 were reviewed in the M4 review: the chooser reads as a segmented control in both themes, long paths wrap

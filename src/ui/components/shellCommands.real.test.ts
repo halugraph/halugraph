@@ -67,8 +67,8 @@ let base = '';
 let probe = '';
 let out = '';
 beforeAll(() => {
-  base = fs.mkdtempSync(path.join(os.tmpdir(), 'vg shell ✨ '));
-  const tools = fs.mkdtempSync(path.join(os.tmpdir(), 'vgprobe'));
+  base = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg shell ✨ '));
+  const tools = fs.mkdtempSync(path.join(os.tmpdir(), 'hlgprobe'));
   out = path.join(tools, 'cwd.json');
   probe = path.join(tools, 'probe.cjs');
   fs.writeFileSync(probe, `require('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(process.cwd()));\n`);

@@ -1,6 +1,6 @@
 /**
  * xterm colours from the MUI theme (spec §11: dark and light, live). The background and text follow
- * the dock panels (`vg.sidebar`, `text.primary`); the 16 ANSI colours are VS Code's terminal palettes
+ * the dock panels (`hlg.sidebar`, `text.primary`); the 16 ANSI colours are VS Code's terminal palettes
  * for dark and light backgrounds. `TERMINAL_MIN_CONTRAST` makes xterm lighten / darken any foreground
  * that would be hard to read on its background (a program's yellow-on-white stays legible).
  */
@@ -73,7 +73,7 @@ export const ANSI_LIGHT: Required<Ansi> = {
 /** The xterm theme for a MUI theme. */
 export function terminalTheme(theme: Theme): ITheme {
   const dark = theme.palette.mode === 'dark';
-  const background = theme.palette.vg.sidebar;
+  const background = theme.palette.hlg.sidebar;
   const foreground = theme.palette.text.primary;
   return {
     ...(dark ? ANSI_DARK : ANSI_LIGHT),
@@ -86,7 +86,7 @@ export function terminalTheme(theme: Theme): ITheme {
     scrollbarSliderBackground: alpha(dark ? '#797979' : '#646464', 0.4),
     scrollbarSliderHoverBackground: alpha(dark ? '#646464' : '#646464', 0.7),
     scrollbarSliderActiveBackground: alpha(dark ? '#bfbfbf' : '#000000', 0.4),
-    overviewRulerBorder: theme.palette.vg.border,
+    overviewRulerBorder: theme.palette.hlg.border,
   };
 }
 

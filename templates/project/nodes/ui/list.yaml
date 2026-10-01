@@ -5,7 +5,7 @@ icon: list
 function: |
   Displays a list (files, presets, search results, rows of a CSV) and lets the user select an item.
 approach: |
-  `<ul class="vg-list" role="listbox" tabindex="0">` with one `<li role="option">` per item.
+  `<ul class="hlg-list" role="listbox" tabindex="0">` with one `<li role="option">` per item.
   `items` accepts an array (strings, numbers, or objects — show `label`/`name`/`title` or the first
   string field; the action can say which), a single value (one item) or text (split by lines).
   Click or Enter selects: set `aria-selected="true"` and emit `selected` with the ORIGINAL item.

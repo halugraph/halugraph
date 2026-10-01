@@ -56,7 +56,7 @@ export function emitUiEvent<K extends keyof UiEvents>(type: K, payload: UiEvents
     try {
       h(payload);
     } catch (e) {
-      console.error(`vibegraph: ${type} handler failed`, e);
+      console.error(`halugraph: ${type} handler failed`, e);
     }
   }
 }

@@ -43,7 +43,7 @@ graph's interface when nothing is selected.
 * Add a **`subgraph`** node and pick the graph in the Inspector's target dropdown (or *New graph…*).
   Its ports appear, mirroring the target's graph-inputs and graph-outputs. Quicker: drag the graph
   from the Explorer onto the canvas.
-* Need another input or output? Click the **+** on the subgraph node (or drop a wire on it): vibegraph
+* Need another input or output? Click the **+** on the subgraph node (or drop a wire on it): halugraph
   adds the port *and* a matching `graph-input` / `graph-output` to the graph it calls, as one undo step
   (see [Adding your own ports](editor.md#adding-your-own-ports)). Other subgraph nodes calling the same
   graph then show the port mismatch below.
@@ -55,7 +55,7 @@ own oscillator and envelope.
 ## Extract to subgraph
 
 Select some nodes and press **Ctrl+G** ([all shortcuts](keyboard-and-mouse.md)) (or right-click → **Extract to subgraph**, or the button in the
-Inspector for a multiple selection). vibegraph:
+Inspector for a multiple selection). halugraph:
 
 1. moves the selected nodes into a **new graph** (you choose its name);
 2. adds a `graph-input` for every wire that came *into* the selection and a `graph-output` for every

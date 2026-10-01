@@ -57,15 +57,15 @@ const PDF = Buffer.from(
 
 async function openApp(page: Page, url: string) {
   await page.goto(url);
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
 }
 
 async function select(page: Page, graph: string, nodes: string[]) {
   await page.evaluate(
     ({ graph, nodes }) => {
-      const vg = window.__vibegraph!;
-      vg.workbench.openGraph(graph);
-      vg.store.getState().setSelection({ graph, nodes, edges: [] });
+      const hlg = window.__halugraph!;
+      hlg.workbench.openGraph(graph);
+      hlg.store.getState().setSelection({ graph, nodes, edges: [] });
     },
     { graph, nodes },
   );
@@ -74,17 +74,17 @@ async function select(page: Page, graph: string, nodes: string[]) {
 const section = (page: Page): Locator => page.locator('[data-tour="inspector"]').getByTestId('attachments-section');
 const row = (page: Page, name: string): Locator => section(page).locator(`[data-testid="attachment-row"][data-name="${name}"]`);
 const attachmentsOf = (page: Page, node: string) =>
-  page.evaluate((node) => window.__vibegraph!.store.getState().graphs.board.doc.nodes.find((n) => n.id === node)?.attachments ?? [], node);
+  page.evaluate((node) => window.__halugraph!.store.getState().graphs.board.doc.nodes.find((n) => n.id === node)?.attachments ?? [], node);
 
 test('a file over the upload limit is refused with the limit and a hint; nothing is attached', async ({ page }) => {
-  const vg = await startProject({ uiDir: process.env.VIBEGRAPH_E2E_UI_DIR!, extraArgs: ['--max-attachment-mb', '1'] });
+  const hlg = await startProject({ uiDir: process.env.HALUGRAPH_E2E_UI_DIR!, extraArgs: ['--max-attachment-mb', '1'] });
   try {
-    await vg.api.put('/api/graph?name=board', { text: BOARD });
+    await hlg.api.put('/api/graph?name=board', { text: BOARD });
     const puts: string[] = [];
     page.on('request', (r) => {
       if (r.method() === 'PUT' && new URL(r.url()).pathname === '/api/assets') puts.push(r.url());
     });
-    await openApp(page, vg.url);
+    await openApp(page, hlg.url);
     await select(page, 'board', ['btn']);
     await section(page).getByTestId('attachment-input').setInputFiles([{ name: 'huge.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(2 * 1024 * 1024, 7) }]);
     const toast = page.getByRole('alert').filter({ hasText: 'huge.bin' });
@@ -92,16 +92,16 @@ test('a file over the upload limit is refused with the limit and a hint; nothing
     await expect(toast).toContainText('--max-attachment-mb');
     expect(await attachmentsOf(page, 'btn')).toEqual([]);
     // when the server tells the UI its limit, the file is refused before a single byte is sent
-    const known = await page.evaluate(() => window.__vibegraph!.store.getState().server?.project.maxAttachmentBytes);
+    const known = await page.evaluate(() => window.__halugraph!.store.getState().server?.project.maxAttachmentBytes);
     if (known !== undefined) expect(puts).toEqual([]);
   } finally {
-    await vg.dispose();
+    await hlg.dispose();
   }
 });
 
-test('a slow upload shows progress and can be cancelled: nothing attached, no error', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
-  await openApp(page, vg.url);
+test('a slow upload shows progress and can be cancelled: nothing attached, no error', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
+  await openApp(page, hlg.url);
   await select(page, 'board', ['btn']);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Network.enable');
@@ -115,12 +115,12 @@ test('a slow upload shows progress and can be cancelled: nothing attached, no er
   await expect(page.getByTestId('upload-progress')).toHaveCount(0);
   await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   expect(await attachmentsOf(page, 'btn')).toEqual([]);
-  expect(await page.evaluate(() => window.__vibegraph!.ui.getState().notifications.filter((n) => n.level === 'error').map((n) => n.message))).toEqual([]);
+  expect(await page.evaluate(() => window.__halugraph!.ui.getState().notifications.filter((n) => n.level === 'error').map((n) => n.message))).toEqual([]);
 });
 
-test('Clean up unused attachments… never deletes a file that only an unsaved graph uses', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
-  await openApp(page, vg.url);
+test('Clean up unused attachments… never deletes a file that only an unsaved graph uses', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
+  await openApp(page, hlg.url);
   await select(page, 'board', ['btn']);
   await section(page).getByTestId('attachment-input').setInputFiles([{ name: 'fresh.png', mimeType: 'image/png', buffer: PNG }]);
   await expect(row(page, 'fresh.png')).toBeVisible();
@@ -129,18 +129,18 @@ test('Clean up unused attachments… never deletes a file that only an unsaved g
   await page.locator('[data-tour="menubar"]').getByRole('button', { name: 'File' }).click();
   await page.getByRole('menuitem', { name: /Clean up unused attachments/ }).click();
   await expect(page.getByText(/No unused attachments\. 1 file is only used by unsaved changes/)).toBeVisible();
-  const listing = (await vg.api.get('/api/assets')) as { assets: { file: string }[] };
+  const listing = (await hlg.api.get('/api/assets')) as { assets: { file: string }[] };
   expect(listing.assets.map((a) => a.file)).toContain(att.file);
 });
 
-test('Problems: a missing attachment opens in the viewer, which replaces the file', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', {
+test('Problems: a missing attachment opens in the viewer, which replaces the file', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', {
     text: BOARD.replace(
       '    action: A big play button\n',
       '    action: A big play button\n    attachments:\n      - file: assets/0123456789abcdef-gone.png\n        name: layout\n        mime: image/png\n        description: Two knobs\n',
     ),
   });
-  await openApp(page, vg.url);
+  await openApp(page, hlg.url);
   const problems = page.locator('[data-tour="problems"]');
   const missing = problems.locator('[role="treeitem"]').filter({ hasText: /Attachment "layout" of node "btn"/ });
   await missing.hover();
@@ -156,9 +156,9 @@ test('Problems: a missing attachment opens in the viewer, which replaces the fil
   await expect(missing).toHaveCount(0);
 });
 
-test('Problems: unused-asset → Clean up… opens the cleanup dialog', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
-  await openApp(page, vg.url);
+test('Problems: unused-asset → Clean up… opens the cleanup dialog', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
+  await openApp(page, hlg.url);
   await page.evaluate(async (b64) => {
     const body = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     const r = await fetch('/api/assets?name=orphan.png', { method: 'PUT', headers: { 'Content-Type': 'image/png' }, body });
@@ -174,9 +174,9 @@ test('Problems: unused-asset → Clean up… opens the cleanup dialog', async ({
   await expect(unused).toHaveCount(0);
 });
 
-test('keyboard reorder keeps the focus on the moved attachment; Ctrl+Z undoes it', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
-  await openApp(page, vg.url);
+test('keyboard reorder keeps the focus on the moved attachment; Ctrl+Z undoes it', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
+  await openApp(page, hlg.url);
   await select(page, 'board', ['btn']);
   await section(page).getByTestId('attachment-input').setInputFiles([
     { name: 'a.png', mimeType: 'image/png', buffer: PNG },
@@ -191,9 +191,9 @@ test('keyboard reorder keeps the focus on the moved attachment; Ctrl+Z undoes it
   await expect.poll(async () => (await attachmentsOf(page, 'btn')).map((a) => a.name)).toEqual(['a.png', 'b.csv']);
 });
 
-test('PDF viewer: “Open in new tab” and “Download” are right above the frame', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
-  await openApp(page, vg.url);
+test('PDF viewer: “Open in new tab” and “Download” are right above the frame', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
+  await openApp(page, hlg.url);
   await select(page, 'board', ['btn']);
   await section(page).getByTestId('attachment-input').setInputFiles([{ name: 'spec.pdf', mimeType: 'application/pdf', buffer: PDF }]);
   await row(page, 'spec.pdf').getByRole('button', { name: 'Open spec.pdf' }).click();
@@ -204,14 +204,14 @@ test('PDF viewer: “Open in new tab” and “Download” are right above the f
   await expect(openTab).toHaveAttribute('target', '_blank');
   const href = (await openTab.getAttribute('href'))!;
   expect(href).toMatch(/^\/api\/assets\/[0-9a-f]{16}-spec\.pdf$/);
-  const res = await page.request.get(new URL(href, vg.url).toString());
+  const res = await page.request.get(new URL(href, hlg.url).toString());
   expect(res.headers()['content-type']).toMatch(/^application\/pdf/);
   await expect(bar.getByRole('link', { name: /Download/ })).toHaveAttribute('download', 'spec.pdf');
 });
 
-test('one sound at a time: the viewer player stops the Inspector’s inline audio', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
-  await openApp(page, vg.url);
+test('one sound at a time: the viewer player stops the Inspector’s inline audio', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
+  await openApp(page, hlg.url);
   await select(page, 'board', ['snd']);
   await section(page).getByTestId('attachment-input').setInputFiles([{ name: 'loop.wav', mimeType: 'audio/wav', buffer: wav(80_000) }]);
   const r = row(page, 'loop.wav');

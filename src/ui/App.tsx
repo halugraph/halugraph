@@ -19,14 +19,14 @@ import { useUi } from './state/ui';
 import { createAppTheme, dockviewGlobalStyles } from './theme';
 import { TutorialOverlay } from './tutorial';
 
-/** Browser tab title: "● project — vibegraph" (dot = unsaved changes). */
+/** Browser tab title: "● project — halugraph" (dot = unsaved changes). */
 export function documentTitle(projectName: string, dirty: boolean): string {
   const name = projectName.trim();
-  return `${dirty ? '● ' : ''}${name ? `${name} — vibegraph` : 'vibegraph'}`;
+  return `${dirty ? '● ' : ''}${name ? `${name} — halugraph` : 'halugraph'}`;
 }
 
 function useDocumentTitle() {
-  const name = useStore((s) => s.vg?.name ?? '');
+  const name = useStore((s) => s.hlg?.name ?? '');
   const dirty = useStore((s) => s.isDirty());
   useEffect(() => {
     document.title = documentTitle(name, dirty);
@@ -50,7 +50,7 @@ function ConnectionBanner() {
         </Button>
       }
     >
-      Cannot load the project: {loadError}. Is vibegraph still running?
+      Cannot load the project: {loadError}. Is halugraph still running?
     </Alert>
   );
 }
@@ -62,7 +62,7 @@ export function App() {
   useDocumentTitle();
   useEffect(() => {
     // index.html paints the initial background before React mounts; keep it in sync with the theme.
-    document.documentElement.style.background = theme.palette.vg.editor;
+    document.documentElement.style.background = theme.palette.hlg.editor;
   }, [theme]);
 
   return (
@@ -71,7 +71,7 @@ export function App() {
       <GlobalStyles styles={dockStyles} />
       <Box
         data-theme={mode}
-        sx={{ height: '100vh', display: 'flex', flexDirection: 'column', bgcolor: 'vg.editor', color: 'text.primary', overflow: 'hidden' }}
+        sx={{ height: '100vh', display: 'flex', flexDirection: 'column', bgcolor: 'hlg.editor', color: 'text.primary', overflow: 'hidden' }}
       >
         <MenuBar />
         <ConnectionBanner />

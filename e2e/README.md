@@ -14,7 +14,7 @@ npx playwright test e2e/x.spec.ts --workers=3 --output <private dir>   # while o
 
 `global-setup.ts` (registered in `playwright.config.ts` as `globalSetup`) builds the UI **once per run**
 into a unique temp folder (`vite build --outDir <tmp>`), exposes it to the workers as
-`VIBEGRAPH_E2E_UI_DIR` and deletes it at the end.
+`HALUGRAPH_E2E_UI_DIR` and deletes it at the end.
 
 **Parallel runs in one checkout need their own output folder.** Playwright empties its output folder
 (traces, screenshots of failures; default `test-results/`) when a run starts, so two runs sharing it
@@ -25,12 +25,12 @@ private folder — `--output <dir>` on the command line, or `PW_OUTPUT_DIR=<dir>
 To iterate quickly, build once and reuse it (the setup then skips building and keeps the folder):
 
 ```bash
-npx vite build --outDir /tmp/vg-ui
-VIBEGRAPH_E2E_UI_DIR=/tmp/vg-ui npx playwright test
+npx vite build --outDir /tmp/hlg-ui
+HALUGRAPH_E2E_UI_DIR=/tmp/hlg-ui npx playwright test
 ```
 
 Requirements: `npx playwright install chromium` (already done on the dev machine), python3 (Windows:
-`python`; `VIBEGRAPH_TEST_PYTHON` overrides), git. No prior `npm run build` is needed — the server runs
+`python`; `HALUGRAPH_TEST_PYTHON` overrides), git. No prior `npm run build` is needed — the server runs
 from source (`node --import tsx src/server/cli.ts`).
 
 ### Windows *(M4)*
@@ -59,14 +59,14 @@ for terminal children also processes whose parent is gone — a headless `conhos
 only thread is *Suspended* (`(Get-Process -Id <pid>).Threads | ft ThreadState, WaitReason`) is an orphan
 of a killed Git Bash.
 
-## The `vg` fixture (`fixtures.ts`, helpers in `project.ts`)
+## The `hlg` fixture (`fixtures.ts`, helpers in `project.ts`)
 
 ```ts
 import { test, expect } from './fixtures';
 
-test('the agent can talk to the user', async ({ page, vg }) => {
-  await page.goto(vg.url);
-  const res = await vg.client(['notify', 'Hello ✨']);   // the project's tools/cmd/vibegraph-client
+test('the agent can talk to the user', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
+  const res = await hlg.client(['notify', 'Hello ✨']);   // the project's tools/cmd/halugraph-client
   expect(res.code).toBe(0);
   await expect(page.getByText('Hello ✨')).toBeVisible();
 });
@@ -75,7 +75,7 @@ test('the agent can talk to the user', async ({ page, vg }) => {
 | member | what |
 |---|---|
 | `url` | server base URL (UI + API), e.g. `http://127.0.0.1:41234/` (parsed from the `listening on` line) |
-| `previewBaseUrl` | previews — **their own origin** (another port), e.g. `http://127.0.0.1:41235/preview/` (from `GET /api/project`). `${previewBaseUrl}latest/` is the newest build; resolve a record's `previewUrl` path with `new URL(record.previewUrl, vg.previewBaseUrl)` |
+| `previewBaseUrl` | previews — **their own origin** (another port), e.g. `http://127.0.0.1:41235/preview/` (from `GET /api/project`). `${previewBaseUrl}latest/` is the newest build; resolve a record's `previewUrl` path with `new URL(record.previewUrl, hlg.previewBaseUrl)` |
 | `root` | absolute project root — `<tmp>/e2e project ✨` (space + unicode on purpose) |
 | `name` | project name given at init (`E2E Project ✨`) |
 | `client(args, { timeoutMs?, stdin? })` | run the project's python client (cwd = root) → `{ code, stdout, stderr, json }`; `json` is parsed stdout on success, parsed stderr (`{error, hint, status}`) on failure |
@@ -93,17 +93,17 @@ answers messages):
 test.use({ fakeAgents: {} });                            // both, default versions (2.1.285 (Claude Code), codex-cli 0.159.2)
 test.use({ fakeAgents: { claude: false } });             // Claude Code missing — even when one is installed for real
 test.use({ fakeAgents: { codex: '0.1.2504251709' } });   // the obsolete Codex: the launcher refuses it (409 + update hint)
-// in the test: expect(vg.fakeAgents!.launches()).toEqual([{ agent: 'claude', args: ['Read AGENTS.md and strictly follow it.'], cwd: vg.root }])
+// in the test: expect(hlg.fakeAgents!.launches()).toEqual([{ agent: 'claude', args: ['Read AGENTS.md and strictly follow it.'], cwd: hlg.root }])
 ```
 
 The fakes' folder goes first on the server's PATH (so a terminal's shell runs them) and into
-`VIBEGRAPH_AGENT_PATH`, the PATH the server uses only to *find* agent CLIs — a CLI left out is missing
+`HALUGRAPH_AGENT_PATH`, the PATH the server uses only to *find* agent CLIs — a CLI left out is missing
 although a real one is installed further down PATH. Without the option the server sees the machine's
 real CLIs (`launcher.spec.ts` checks it reports them, and never starts one).
 
 **No tutorial invitation by default.** The fixture's browser context runs an init script
 (`dismissTutorialInvitation` in `project.ts`) that marks the first-visit tutorial invitation as dismissed
-(`localStorage['vibegraph.tutorial.v1'] = 'dismissed'`) — on the UI origin only, and only when nothing is
+(`localStorage['halugraph.tutorial.v1'] = 'dismissed'`) — on the UI origin only, and only when nothing is
 stored yet, so a tour started in a test survives reloads and the preview origin's storage stays the
 builds'. It applies to every page of the context (also `page.context().newPage()`), not to contexts a
 test creates itself with `browser.newContext()`. Specs do not set the key themselves. Specs about the
@@ -119,15 +119,15 @@ docs — not `/api/*`, `/ws`, other origins, nor loads a navigation aborted) fai
 lists them (`uiLoadProblem` in `project.ts`): a stylesheet that never arrived renders no layout, and the
 test then fails far away (seen once on real Windows: `/assets/index-….css (net::ERR_NO_BUFFER_SPACE)`,
 then a menu click timed out 60 s later). `ERR_NO_BUFFER_SPACE` / `ERR_INSUFFICIENT_RESOURCES` are marked
-as a machine running out of socket buffers — an environment problem, not a vibegraph bug. Passing tests
+as a machine running out of socket buffers — an environment problem, not a halugraph bug. Passing tests
 are never failed by it.
 
-Per test the fixture creates a temp base folder with the project, a private `VIBEGRAPH_HOME`, an empty
+Per test the fixture creates a temp base folder with the project, a private `HALUGRAPH_HOME`, an empty
 `GIT_CONFIG_GLOBAL` (deterministic git, no user identity needed) and starts
 `node --import tsx src/server/cli.ts <root> --port 0 --no-open --ui-dir <ui build> --name "E2E Project ✨"`
-(with `--port 0` the preview port is ephemeral too; `VIBEGRAPH_PORT`, `VIBEGRAPH_PREVIEW_PORT`,
-`VIBEGRAPH_POLL`, `VIBEGRAPH_MAX_ATTACHMENT_MB`, `VIBEGRAPH_UI_DIR`, *(M5)* `VIBEGRAPH_NO_TERMINAL`,
-`VIBEGRAPH_AGENT_PATH`, `GIT_DIR`, `GIT_WORK_TREE` and `BROWSER` are removed from the environment, so
+(with `--port 0` the preview port is ephemeral too; `HALUGRAPH_PORT`, `HALUGRAPH_PREVIEW_PORT`,
+`HALUGRAPH_POLL`, `HALUGRAPH_MAX_ATTACHMENT_MB`, `HALUGRAPH_UI_DIR`, *(M5)* `HALUGRAPH_NO_TERMINAL`,
+`HALUGRAPH_AGENT_PATH`, `GIT_DIR`, `GIT_WORK_TREE` and `BROWSER` are removed from the environment, so
 terminals are on unless a test passes `--no-terminal`).
 Teardown stops the server and deletes the folder. `startProject({ uiDir, name?, extraArgs?, tmpRoot?,
 startTimeoutMs?, extraPath?, env?, fakeAgents?, ledger?, label? })` is exported for tests that need a
@@ -142,10 +142,10 @@ gets a stdin pipe the harness never writes and the preload `parent-watch.mjs` (`
 the pipe ends, the server stops itself (its own stop handler, called in-process — the same graceful stop
 as SIGTERM, also on Windows; exit forced after 10 s; at once while still starting) and removes
 startProject's temp world (`removeOnOrphan`). Only the global setup's UI build
-folder (`vg-e2e-ui-*`) stays behind when the Playwright runner itself is SIGKILLed.
+folder (`hlg-e2e-ui-*`) stays behind when the Playwright runner itself is SIGKILLed.
 
 **The leftover guard *(M5)***: every server `launchServer` starts is recorded in the run's ledger
-(`VIBEGRAPH_E2E_LEDGER`, set by `global-setup.ts`: pid, temp world, the test's title). When the run ends,
+(`HALUGRAPH_E2E_LEDGER`, set by `global-setup.ts`: pid, temp world, the test's title). When the run ends,
 anything still alive that belongs to one of those worlds fails the run, named with its test, after a 10 s
 grace (servers still ending their terminals), and is ended: a process whose command line names a world;
 on Linux also one whose environment points into it (the server gives `HOME=<world>` to everything it
@@ -166,10 +166,10 @@ The process handling (`spawnNodeWatched`, `forceKill`, `pythonCommand`) is share
 
 * Use stable hooks from the UI contract (spec §7.1): `data-tour="menubar" | "statusbar" |
   "compile-button" | "save-button"` and the panel ids; avoid CSS classes of MUI / dockview.
-* Drive the agent side only through `vg.client([...])` — exactly what a real agent can do. A scripted
-  fake agent: `await vg.client(['wait', '--timeout', '10'])` returns the next event; follow its fields
-  (`compileId`, `paths.build`…), write the build files into `vg.root`, then `compile done`.
-* Use `vg.api` for UI-side shortcuts that are not under test (e.g. seeding a graph with `PUT
+* Drive the agent side only through `hlg.client([...])` — exactly what a real agent can do. A scripted
+  fake agent: `await hlg.client(['wait', '--timeout', '10'])` returns the next event; follow its fields
+  (`compileId`, `paths.build`…), write the build files into `hlg.root`, then `compile done`.
+* Use `hlg.api` for UI-side shortcuts that are not under test (e.g. seeding a graph with `PUT
   /api/graph`), never to fake what the test claims to check in the UI.
 * Wait with `expect(...).toBeVisible()` / `expect.poll`, never with fixed sleeps.
 * **Real drags.** `locator.dragTo(canvas, { targetPosition })` does native HTML5 drag and drop from a
@@ -180,11 +180,11 @@ The process handling (`spawnNodeWatched`, `forceKill`, `pythonCommand`) is share
 * **Is the active row really visible?** `elementFromPoint` at the row's centre must land inside the
   row — this also catches sticky headers covering it (`activeRowVisible` in `explorer.spec.ts`,
   `activeItemVisible` in `library.spec.ts`).
-* **Previews are another origin.** Load builds from `vg.previewBaseUrl` (the UI's Preview panel does the
-  same). `${vg.url}preview/…` still works but is a 302 to the preview origin. A frame showing a build is
+* **Previews are another origin.** Load builds from `hlg.previewBaseUrl` (the UI's Preview panel does the
+  same). `${hlg.url}preview/…` still works but is a 302 to the preview origin. A frame showing a build is
   cross-origin to the UI page: reach into it with `page.frameLocator(...)` / `frame.evaluate(...)`, not
   through `page.evaluate`. Requests the browser blocks by CORS show up as `requestfailed`, not `response`.
-* Nothing global: no fixed ports, no shared folders, no `~/.vibegraph` — the fixture handles all of it.
+* Nothing global: no fixed ports, no shared folders, no `~/.halugraph` — the fixture handles all of it.
 * **OS files** (attachments): Playwright cannot start a drag from the desktop — dispatch a synthetic
   `DragEvent` whose `DataTransfer` carries real `File`s on the target (`graph-attachments.spec.ts`).
   Pastes use the real clipboard: grant `clipboard-read` / `clipboard-write` (`test.use({ permissions })`
@@ -220,8 +220,8 @@ Harness:
 
 | file | what |
 |---|---|
-| `global-setup.ts` | UI build once per run → `VIBEGRAPH_E2E_UI_DIR`, removed afterwards; the leftover ledger (`VIBEGRAPH_E2E_LEDGER`) and the end-of-run leftover check |
-| `fixtures.ts` | `test` with the `vg` fixture and the `tutorialInvitation` option, `expect`, `startProject()` (Playwright wiring only) |
+| `global-setup.ts` | UI build once per run → `HALUGRAPH_E2E_UI_DIR`, removed afterwards; the leftover ledger (`HALUGRAPH_E2E_LEDGER`) and the end-of-run leftover check |
+| `fixtures.ts` | `test` with the `hlg` fixture and the `tutorialInvitation` option, `expect`, `startProject()` (Playwright wiring only) |
 | `project.ts` | the harness: `startProject`, `launchServer`, `runClient`, `makeApi`, `dismissTutorialInvitation`, `uiLoadProblem`, `BROWSER_ARGS`, the leftover guard (`readLedger`, `findLeftovers`, `assertNoLeftovers`) (plain Node, unit-tested in `src/server/e2e-project.test.ts`) |
 | `parent-watch.mjs` | preload of every server `launchServer` starts: it stops (and removes `removeOnOrphan`) when the launching process dies, even by SIGKILL. *(M5)* Only the **main thread** watches (`isMainThread`): worker threads inherit `--import`, and node-pty reads ConPTY output in a worker on Windows — a watching worker exited and left every Windows terminal blank |
 | `fake-agents/` | *(M5)* fake `claude` / `codex` CLIs (`fake-agent.mjs` + sh and `.cmd` wrappers) for the `fakeAgents` option — see [`fake-agents/README.md`](fake-agents/README.md); tested by `client/tests/fake-agents.test.ts` |
@@ -256,7 +256,7 @@ Attachments and the sketch pad (spec §12):
 | `attachments-finish.spec.ts` | the M3 finish: a file dropped outside every drop target (dock panels, status bar) is kept from the browser and shows the hint, node drops still attach; *0.5 s* on the canvas chip, in the Inspector and in the viewer; a missing audio file has a dashed *missing* row that opens the viewer; *Draw over it…* from the Inspector and the node menu attaches a NEW sketch and keeps the picture; no `unused-asset` flash during a slow multi-file upload (CDP-throttled); Clean up skips a file a broken graph file may still use (409) and removes the rest; Explorer `Enter` / `Ctrl+P` on the already-open graph keeps the keyboard on its canvas (`Ctrl+Z` works at once) |
 | `graph-attachments.spec.ts` | attachments on the canvas: an image dropped on a node → paperclip + thumbnail from `/api/assets`, one undo step; a WAV dropped on empty canvas → a `media/audio` embed; several files → one node each, all selected, one undo step; a real `Ctrl+V` of a clipboard PNG → a sticky (nothing selected) / attached (one selected) / a hint and no stale nodes pasted (several selected); inline audio play / pause, one at a time, `Enter` / `Space` on a play row; *Show attachment thumbnails* remembered across reloads; the node menu opens the viewer and its capture items act on THAT node (Record audio… dialog, Sketch… pad). Drops are synthetic `DragEvent`s carrying real `File`s |
 | `server-assets.spec.ts` | upload and serving security (§12, §5.3): the UI origin uploads raw bytes and reads them back (`<img>` shows, `<audio>` knows its duration and seeks with Range); a CORS-safelisted content type → 415 even from the UI; a page on the preview origin or a foreign site cannot upload, list or read attachments (statuses read over CDP: OPTIONS / GET / POST 403, no CORS headers); SVG / HTML / XHTML / XML attachments with a script, a declared `text/html` and a PNG-headed HTML polyglot never run it, framed by the UI or opened directly; the browser's own MediaRecorder / canvas output is sniffed right (`audio/webm`, `video/webm`, PNG / JPEG / WebP with their size) |
-| `sketch.spec.ts` | the sketch pad with the real mouse / keyboard / clipboard: Inspector *Sketch…* → pen, rectangle (+ fill), text, `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` → *Attach sketch* → `assets/<hash>-sketch.sketch.png` served as a 1280×800 PNG with the drawing in its pixels and the strokes in the `vibegraph-sketch` iTXt chunk; Save commits it; *Edit sketch* reopens the strokes, an arrow is added, *Save changes* replaces the file (name and role kept). A real clipboard screenshot → the background (the paper takes its shape), opacity; closing with changes asks *Keep this sketch?* |
+| `sketch.spec.ts` | the sketch pad with the real mouse / keyboard / clipboard: Inspector *Sketch…* → pen, rectangle (+ fill), text, `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` → *Attach sketch* → `assets/<hash>-sketch.sketch.png` served as a 1280×800 PNG with the drawing in its pixels and the strokes in the `halugraph-sketch` iTXt chunk; Save commits it; *Edit sketch* reopens the strokes, an arrow is added, *Save changes* replaces the file (name and role kept). A real clipboard screenshot → the background (the paper takes its shape), opacity; closing with changes asks *Keep this sketch?* |
 | `sketch-keys.spec.ts` | the pad as a modal key scope: `Ctrl+S` / `F5` / `Ctrl+Enter` / `Ctrl+P` never save, compile or open anything behind the pad (paper, margin after a stray click, Background menu, paper-size list, prompt); `Ctrl+Z` undoes a stroke; `Ctrl+S` attaches the sketch; after a stray click beside the pad its tool letters and `Ctrl+Z` still work |
 | `sketch-tools.spec.ts` | every tool by its key with one undo step per gesture; select / move / recolour / delete; double-click text; the attached PNG checked by an independent decoder (`node:zlib`: CRCs, iTXt before IEND, pixels); reopening gives the same strokes; stylus pressure + palm rejection (CDP); strokes from the margin; background from a file or the node's picture, opacity drag = one undo step, fit, remove; compressed / garbled / chunk-less sketch files open; 2000 strokes stay responsive (main-thread CPU per pointer event and per undo, not frame times); a phone-sized window (no sideways scroll, a finger draws) |
 
@@ -271,7 +271,7 @@ Panels (spec §7.5) and help (spec §7.7, §7.8):
 | `agent.spec.ts` | Agent panel: message → the waiting agent, Shift+Enter and quick prompts, draft kept over a reload, presence / statuses / notifications, client commands before hello (ping, graphs, log) show no agent while hello → working and wait → ready (Welcome card and panel), a question postponed with Later answered from the panel |
 | `compiles.spec.ts` | Compiles panel: a finished compile and its Preview action, the build the Preview follows, Cancel (asks first) → cancel event, a problem's compile chip opens that compile (even when filtered out), filters and the folder path, success toasts never cover the row actions (1600×1000 and 1280×760); Delete compile (row and folders gone, the latest build refused) and Delete old compiles… (lists what goes, deletes exactly that; the rendered label) |
 | `preview.spec.ts` | Preview panel: empty state → first build → auto-reload on the next, pinning an older build, device presets without a reload, the testing URL (copy / open) on the preview origin |
-| `welcome.spec.ts` | Welcome page: quick actions, inline project rename (saved into `.vg`, focus returns), example cards, New app graph, recent compiles |
+| `welcome.spec.ts` | Welcome page: quick actions, inline project rename (saved into `.hlg`, focus returns), example cards, New app graph, recent compiles |
 | `docs.spec.ts` | Documentation panel: Help → Documentation, links / anchors / back / forward inside the panel, search, the node reference opening node types, keyboard (Ctrl+F, Enter, Alt+←) |
 | `shortcuts.spec.ts` | shortcuts dialog (Ctrl+/, Help menu): commands, canvas keys, mouse gestures, search, “Full reference” → docs |
 | `tutorial.spec.ts` | the tutorial (opts into the invitation): first-visit invitation and “Not now”, the whole 13-step walk with real Ctrl+S / F5 in a scratch graph (graph edits through the store), resume after reload, Esc and Help → Tutorial, “Do it for me” / “Delete it”, card placement on a laptop screen, a user graph named `tutorial` left alone |
@@ -284,7 +284,7 @@ Terminal and agent launcher *(M5; real server PTYs — Linux: the user's shell, 
 | `terminal-real-use.spec.ts` | the terminal in real use: fast typing (checksum), a 2 MiB paste in ≤ 256 KiB frames (300 KiB on Windows: ConPTY takes pastes at ~7 KB/s), vim and less, mouse reporting, a splitter-drag resize storm (debounced), a reload during heavy output, two browser tabs on one session, Ctrl+C / Ctrl+D / Ctrl+Z (never an editor undo), copy / menu paste, no leaks after 50 terminals (sockets, observers, listeners, heap), a server restart with the page open (the stale token is refreshed; Restart works), screen reader mode |
 | `launcher.spec.ts` | the agent launcher: `--no-terminal` → only Manual, with the reason; the CLIs the server really found; with fake `claude` / `codex` on the PATH (`fakeAgents`): Start → a terminal tab runs the CLI with the prompt → hello → connected (Agent panel, status bar, the Preview's empty state); a refused launch (the 8-terminal cap) fails at once and says why; *Check again* bypasses the cache; an outdated Codex shows the update command; no CLI → install hints + manual card |
 
-Journeys (the whole thing with the real mouse and keyboard; `window.__vibegraph` only for assertions):
+Journeys (the whole thing with the real mouse and keyboard; `window.__halugraph` only for assertions):
 
 | file | what |
 |---|---|

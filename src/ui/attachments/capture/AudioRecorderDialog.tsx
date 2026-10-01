@@ -253,7 +253,7 @@ export function AudioRecorderDialog({ graph, nodeId, onClose }: AudioRecorderDia
                 px: 1,
                 borderRadius: 1,
                 bgcolor: alpha(t.palette.text.primary, 0.04),
-                border: `1px solid ${t.palette.vg.border}`,
+                border: `1px solid ${t.palette.hlg.border}`,
               })}
             >
               {levels.map((l, i) => (

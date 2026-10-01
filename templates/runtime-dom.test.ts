@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 /**
- * DOM-facing parts of vg-runtime.ts (h, mount, containers, start overlay, error banner) and the
+ * DOM-facing parts of hlg-runtime.ts (h, mount, containers, start overlay, error banner) and the
  * vite-app template's example app (the reference compile of graphs/examples/hello-button.yml),
  * exercised in jsdom.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp, createGraph, h, svg } from './project/process/templates/vite-app/src/vg-runtime.ts';
+import { createApp, createGraph, h, svg } from './project/process/templates/vite-app/src/hlg-runtime.ts';
 
 class FakeAudioContext {
   state = 'suspended';
@@ -103,7 +103,7 @@ describe('app DOM services', () => {
     const a = app.container('overlay');
     const b = app.container('overlay');
     expect(a).toBe(b);
-    expect(a.dataset.vgContainer).toBe('overlay');
+    expect(a.dataset.hlgContainer).toBe('overlay');
     expect(app.root.contains(a)).toBe(true);
   });
 
@@ -128,7 +128,7 @@ describe('user gesture overlay', () => {
     const ctx = app.audioContext() as unknown as FakeAudioContext;
     const p1 = app.requireUserGesture({ title: 'My synth', text: 'Click to start the sound' });
     const p2 = app.requireUserGesture();
-    const overlays = document.querySelectorAll('.vg-start-overlay');
+    const overlays = document.querySelectorAll('.hlg-start-overlay');
     expect(overlays).toHaveLength(1);
     expect(overlays[0].textContent).toContain('My synth');
     expect(overlays[0].textContent).toContain('Click to start the sound');
@@ -136,10 +136,10 @@ describe('user gesture overlay', () => {
     await expect(p1).resolves.toBeUndefined();
     await expect(p2).resolves.toBeUndefined();
     await flush();
-    expect(document.querySelector('.vg-start-overlay')).toBeNull();
+    expect(document.querySelector('.hlg-start-overlay')).toBeNull();
     expect(ctx.state).toBe('running');
     await app.requireUserGesture();
-    expect(document.querySelector('.vg-start-overlay')).toBeNull();
+    expect(document.querySelector('.hlg-start-overlay')).toBeNull();
   });
 
   it('any pointerdown/keydown on the page counts as the gesture', async () => {
@@ -150,13 +150,13 @@ describe('user gesture overlay', () => {
     document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
     await p;
     expect(fn).toHaveBeenCalledTimes(1);
-    expect(document.querySelector('.vg-start-overlay')).toBeNull();
+    expect(document.querySelector('.hlg-start-overlay')).toBeNull();
   });
 
   it('the overlay button is keyboard accessible (focused, labelled)', () => {
     const app = createApp();
     void app.requireUserGesture();
-    const button = document.querySelector('.vg-start-overlay button') as HTMLButtonElement;
+    const button = document.querySelector('.hlg-start-overlay button') as HTMLButtonElement;
     expect(button).not.toBeNull();
     expect(button.textContent?.trim().length).toBeGreaterThan(0);
     expect(document.activeElement).toBe(button);
@@ -169,20 +169,20 @@ describe('error banner', () => {
     const app = createApp();
     app.reportError(new Error('Shader failed to compile'), { node: 'shader1' });
     app.reportError(new Error('second'), { node: 'x' });
-    const banner = document.querySelector('.vg-error') as HTMLElement;
+    const banner = document.querySelector('.hlg-error') as HTMLElement;
     expect(banner).not.toBeNull();
     expect(banner.textContent).toContain('Shader failed to compile');
     expect(banner.textContent).toContain('shader1');
     expect(banner.textContent).toContain('second');
     (banner.querySelector('button') as HTMLButtonElement).click();
-    expect(document.querySelector('.vg-error')).toBeNull();
+    expect(document.querySelector('.hlg-error')).toBeNull();
   });
 
   it('can be disabled', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const app = createApp({ errorOverlay: false });
     app.reportError(new Error('quiet'));
-    expect(document.querySelector('.vg-error')).toBeNull();
+    expect(document.querySelector('.hlg-error')).toBeNull();
   });
 });
 
@@ -198,7 +198,7 @@ describe('template example app (reference compile of examples/hello-button)', ()
     const button = root.querySelector('button') as HTMLButtonElement;
     expect(button).not.toBeNull();
     expect(button.textContent).toMatch(/click/i);
-    const label = root.querySelector('.vg-label') as HTMLElement;
+    const label = root.querySelector('.hlg-label') as HTMLElement;
     expect(label).not.toBeNull();
     expect(label.textContent).toMatch(/0/);
     button.click();
@@ -229,7 +229,7 @@ describe('review fixes: user activation on touch devices', () => {
     document.body.dispatchEvent(pointer('pointerdown', 'touch'));
     await flush();
     expect(app.hadUserGesture).toBe(false);
-    expect(document.querySelector('.vg-start-overlay')).not.toBeNull();
+    expect(document.querySelector('.hlg-start-overlay')).not.toBeNull();
     document.body.dispatchEvent(new Event('touchend', { bubbles: true }));
     await p;
     expect(app.hadUserGesture).toBe(true);
@@ -276,7 +276,7 @@ describe('review fixes: error banner', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const app = createApp();
     for (let i = 0; i < 120; i++) app.reportError(new Error('frame failed'), { node: 'viz' });
-    const items = document.querySelectorAll('.vg-error li');
+    const items = document.querySelectorAll('.hlg-error li');
     expect(items).toHaveLength(1);
     expect(items[0].textContent).toContain('frame failed');
     expect(items[0].textContent).toContain('120');
@@ -286,7 +286,7 @@ describe('review fixes: error banner', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const app = createApp();
     for (let i = 0; i < 30; i++) app.reportError(new Error(`problem ${i}`));
-    const banner = document.querySelector('.vg-error') as HTMLElement;
+    const banner = document.querySelector('.hlg-error') as HTMLElement;
     expect(banner.querySelectorAll('li').length).toBeLessThanOrEqual(11);
     expect(banner.textContent).toContain('problem 0');
     expect(banner.textContent).toMatch(/more/);
@@ -296,9 +296,9 @@ describe('review fixes: error banner', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const app = createApp();
     app.reportError(new Error('once'));
-    (document.querySelector('.vg-error button') as HTMLButtonElement).click();
+    (document.querySelector('.hlg-error button') as HTMLButtonElement).click();
     app.reportError(new Error('once'));
-    const items = document.querySelectorAll('.vg-error li');
+    const items = document.querySelectorAll('.hlg-error li');
     expect(items).toHaveLength(1);
     expect(items[0].textContent).not.toMatch(/×\s*2|2×/);
   });
@@ -309,11 +309,11 @@ describe('review fixes: SVG', () => {
 
   it('svg() creates SVG elements with case-sensitive attributes and classes', () => {
     const circle = svg('circle', { cx: 50, cy: 50, r: 40, class: 'dot', 'stroke-width': 2 });
-    const root = svg('svg', { viewBox: '0 0 100 100', class: 'vg-knob__svg', 'aria-hidden': 'true' }, circle);
+    const root = svg('svg', { viewBox: '0 0 100 100', class: 'hlg-knob__svg', 'aria-hidden': 'true' }, circle);
     expect(root.namespaceURI).toBe(SVG_NS);
     expect(circle.namespaceURI).toBe(SVG_NS);
     expect(root.getAttribute('viewBox')).toBe('0 0 100 100');
-    expect(root.getAttribute('class')).toBe('vg-knob__svg');
+    expect(root.getAttribute('class')).toBe('hlg-knob__svg');
     expect(circle.getAttribute('class')).toBe('dot');
     expect(circle.getAttribute('r')).toBe('40');
     expect(root.firstChild).toBe(circle);
@@ -343,30 +343,30 @@ describe('review fixes: app.dispose() cleans up the page', () => {
     void app.requireUserGesture();
     app.reportError(new Error('oops'));
     app.dispose();
-    expect(document.querySelector('.vg-container')).toBeNull();
-    expect(document.querySelector('.vg-start-overlay')).toBeNull();
-    expect(document.querySelector('.vg-error')).toBeNull();
+    expect(document.querySelector('.hlg-container')).toBeNull();
+    expect(document.querySelector('.hlg-start-overlay')).toBeNull();
+    expect(document.querySelector('.hlg-error')).toBeNull();
     document.body.dispatchEvent(new Event('click', { bubbles: true }));
     expect(app.hadUserGesture).toBe(false);
   });
 });
 
 describe('review fixes: reference output node theming', () => {
-  it('a style object themes the whole page through the --vg-* variables; CSS text becomes a <style>', async () => {
+  it('a style object themes the whole page through the --hlg-* variables; CSS text becomes a <style>', async () => {
     const { default: outputNode } = await import('./project/process/templates/vite-app/src/nodes/examples/hello-button/app.ts');
     const app = createApp();
     const g = createGraph({ app });
     g.add('app', outputNode, { type: 'output' });
     g.start();
-    g.send('app', 'style', { accent: '#ff00aa', '--vg-bg': '#000000', 'text-muted': 'gray' });
+    g.send('app', 'style', { accent: '#ff00aa', '--hlg-bg': '#000000', 'text-muted': 'gray' });
     const rootStyle = document.documentElement.style;
-    expect(rootStyle.getPropertyValue('--vg-accent')).toBe('#ff00aa');
-    expect(rootStyle.getPropertyValue('--vg-bg')).toBe('#000000');
-    expect(rootStyle.getPropertyValue('--vg-text-muted')).toBe('gray');
+    expect(rootStyle.getPropertyValue('--hlg-accent')).toBe('#ff00aa');
+    expect(rootStyle.getPropertyValue('--hlg-bg')).toBe('#000000');
+    expect(rootStyle.getPropertyValue('--hlg-text-muted')).toBe('gray');
     g.send('app', 'style', 'body { letter-spacing: 1px; }');
     expect([...document.head.querySelectorAll('style')].some((s) => s.textContent?.includes('letter-spacing'))).toBe(true);
     g.dispose();
-    expect(rootStyle.getPropertyValue('--vg-accent')).toBe('');
+    expect(rootStyle.getPropertyValue('--hlg-accent')).toBe('');
     expect([...document.head.querySelectorAll('style')].some((s) => s.textContent?.includes('letter-spacing'))).toBe(false);
   });
 });
@@ -375,13 +375,13 @@ describe('review fixes: src/main.ts bootstrap', () => {
   it('builds the entry graph into #app and shows uncaught errors in the page', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     await import('./project/process/templates/vite-app/src/main.ts');
-    const vg = (window as unknown as { __vg: { graph: { nodeIds(): string[]; dispose(): void }; app: { dispose(): void } } }).__vg;
-    expect(vg.graph.nodeIds()).toEqual(['button1', 'label1', 'app']);
-    expect(document.querySelector('#app .vg-button')).not.toBeNull();
+    const hlg = (window as unknown as { __hlg: { graph: { nodeIds(): string[]; dispose(): void }; app: { dispose(): void } } }).__hlg;
+    expect(hlg.graph.nodeIds()).toEqual(['button1', 'label1', 'app']);
+    expect(document.querySelector('#app .hlg-button')).not.toBeNull();
     window.dispatchEvent(new ErrorEvent('error', { error: new Error('uncaught boom'), message: 'uncaught boom' }));
-    expect(document.querySelector('.vg-error')?.textContent).toContain('uncaught boom');
-    vg.graph.dispose();
-    vg.app.dispose();
+    expect(document.querySelector('.hlg-error')?.textContent).toContain('uncaught boom');
+    hlg.graph.dispose();
+    hlg.app.dispose();
   });
 });
 
@@ -409,7 +409,7 @@ describe('attachments (2.1.0) in a page served from a sub-path', () => {
     expect(img!.getAttribute('src')).toBe('assets/picture/0123456789abcdef-logo.png');
     expect(img!.src).toBe(new URL('assets/picture/0123456789abcdef-logo.png', document.baseURI).href);
     expect(errors).toEqual([expect.stringMatching(/node "picture" has no attachment "nope" — its attachments: "logo" @picture/)]);
-    expect(document.querySelector('.vg-error')?.textContent ?? '').toMatch(/picture/);
+    expect(document.querySelector('.hlg-error')?.textContent ?? '').toMatch(/picture/);
     app.dispose();
   });
 });

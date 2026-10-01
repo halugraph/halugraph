@@ -98,9 +98,9 @@ function SeverityToggle({ severity, count, on, onToggle }: { severity: Severity;
           fontVariantNumeric: 'tabular-nums',
           color: on ? 'text.primary' : 'text.disabled',
           bgcolor: on ? alpha(t.palette.text.primary, t.palette.mode === 'dark' ? 0.08 : 0.05) : 'transparent',
-          border: `1px solid ${on ? t.palette.vg.border : 'transparent'}`,
+          border: `1px solid ${on ? t.palette.hlg.border : 'transparent'}`,
           '& svg': { opacity: on ? 1 : 0.45 },
-          '&:hover': { bgcolor: t.palette.vg.hover },
+          '&:hover': { bgcolor: t.palette.hlg.hover },
         })}
       >
         <LevelIcon level={severity} sx={{ fontSize: 14 }} />
@@ -155,7 +155,7 @@ export function Problems() {
   // name → file of every loaded doc (shallow-compared: graph edits that keep the set of docs don't re-render)
   const graphFiles = useStore(useShallow((s) => fileMap(s.graphs)));
   const nodeTypeFiles = useStore(useShallow((s) => fileMap(s.nodeTypes)));
-  const main = useStore((s) => s.vg?.main);
+  const main = useStore((s) => s.hlg?.main);
   const agentConnected = !!server?.agent.connected;
 
   const [filters, setFiltersState] = useState<ProblemFilters>(loadFilters);
@@ -371,7 +371,7 @@ export function Problems() {
           px: 0.75,
           minHeight: 32,
           flexShrink: 0,
-          borderBottom: `1px solid ${t.palette.vg.border}`,
+          borderBottom: `1px solid ${t.palette.hlg.border}`,
         })}
       >
         <Box
@@ -387,8 +387,8 @@ export function Problems() {
             pl: 0.75,
             pr: 0.25,
             borderRadius: 1,
-            bgcolor: t.palette.vg.input,
-            border: `1px solid ${t.palette.vg.inputBorder}`,
+            bgcolor: t.palette.hlg.input,
+            border: `1px solid ${t.palette.hlg.inputBorder}`,
             '&:focus-within': { borderColor: t.palette.primary.main },
           })}
         >
@@ -486,7 +486,7 @@ export function Problems() {
               No problems — nice patching!
             </Typography>
             <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.25 }}>
-              vibegraph checks your graphs as you patch; the agent's findings show up here too.
+              halugraph checks your graphs as you patch; the agent's findings show up here too.
             </Typography>
           </Box>
         </Box>

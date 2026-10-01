@@ -3,7 +3,7 @@
  * and function, with highlighted matches), collapsible category sections with counts, a "Recent"
  * section (last 8 used types), rich hover cards. Double-click / Enter / "+" add the type to the
  * active graph (or the main graph, opened first); drag onto a graph canvas (dataTransfer
- * `application/x-vibegraph-node-type` = type name, plus text/plain) with a custom drag image.
+ * `application/x-halugraph-node-type` = type name, plus text/plain) with a custom drag image.
  *
  * Keyboard: the search box drives the list (↑/↓/PageUp/PageDown move, Enter adds, Esc clears);
  * the list itself is a tree (arrows, Home/End, ←/→ collapse/expand, Enter adds / toggles, typing
@@ -284,7 +284,7 @@ export function Library() {
         title: entry.title,
         folder: entry.folder,
         color: readableTint(nodeTypeColor(entry.name, entry.def), theme.palette.mode),
-        icon: rowEl?.querySelector('.vg-type-badge svg'),
+        icon: rowEl?.querySelector('.hlg-type-badge svg'),
       });
       dt.setDragImage(img, 14, 14);
       setTimeout(() => img.remove(), 0);
@@ -310,7 +310,7 @@ export function Library() {
   );
 
   return (
-    <Box data-tour="library" sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: 'vg.sidebar', minHeight: 0 }}>
+    <Box data-tour="library" sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: 'hlg.sidebar', minHeight: 0 }}>
       <Box sx={{ px: 1, pt: 1, pb: 0.75, flexShrink: 0 }}>
         <InputBase
           inputRef={inputRef}
@@ -346,8 +346,8 @@ export function Library() {
             px: 1,
             fontSize: 13,
             borderRadius: 1,
-            bgcolor: t.palette.vg.input,
-            border: `1px solid ${t.palette.vg.inputBorder}`,
+            bgcolor: t.palette.hlg.input,
+            border: `1px solid ${t.palette.hlg.inputBorder}`,
             '&.Mui-focused': { borderColor: t.palette.primary.main },
           })}
         />

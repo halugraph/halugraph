@@ -8,7 +8,7 @@ import { onUiEvent } from '../../../state/events';
 import { useStore } from '../../../state/store';
 import { createAppTheme } from '../../../theme';
 import { __setAudioFactoryForTests, stopAudio, useAudioPlayback } from '../audioPlayback';
-import { createNodeConverter, type VgFlowNode } from '../convert';
+import { createNodeConverter, type HlgFlowNode } from '../convert';
 import { GraphEditorContext, createEditorUiStore } from '../editorContext';
 import { useGraphPrefs } from '../prefs';
 import { att, fakeAssetUrl } from '../test-attachments';
@@ -22,8 +22,8 @@ vi.mock('../../../state/attachments', async () => (await import('../test-attachm
 const renderCounts = new Map<string, number>();
 const COUNTED: NodeTypes = Object.fromEntries(
   Object.entries(NODE_TYPES).map(([k, C]) => {
-    const Inner = C as ComponentType<NodeProps<VgFlowNode>>;
-    const Wrapped = (props: NodeProps<VgFlowNode>) => (
+    const Inner = C as ComponentType<NodeProps<HlgFlowNode>>;
+    const Wrapped = (props: NodeProps<HlgFlowNode>) => (
       <Profiler id={props.id} onRender={() => renderCounts.set(props.id, (renderCounts.get(props.id) ?? 0) + 1)}>
         <Inner {...props} />
       </Profiler>
@@ -89,7 +89,7 @@ describe('the paperclip badge', () => {
     expect(badge).toHaveAccessibleName('2 attachments: layout (reference), kick (embed)');
     expect(within(nodeEl('b')).queryByTestId('node-attachments')).toBeNull();
     // it sits in the header, before the problem badge
-    expect(nodeEl('a').querySelector('.vg-node__header [data-testid="node-attachments"]')).not.toBeNull();
+    expect(nodeEl('a').querySelector('.hlg-node__header [data-testid="node-attachments"]')).not.toBeNull();
   });
 
   it('a click opens the only attachment', async () => {
@@ -152,7 +152,7 @@ describe('thumbnails', () => {
     expect(img).toHaveAttribute('alt', 'Sketch: layout');
     expect(img).toHaveAttribute('draggable', 'false');
     // after the action
-    const action = nodeEl('a').querySelector('.vg-node__action')!;
+    const action = nodeEl('a').querySelector('.hlg-node__action')!;
     expect(action.compareDocumentPosition(thumb) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -188,7 +188,7 @@ describe('thumbnails', () => {
 
   it('no strip at all for nodes without images or audio', () => {
     renderGraph({ description: '', nodes: [gnode('a', 'ui/slider', { attachments: [att('spec', 'application/pdf')] })] });
-    expect(nodeEl('a').querySelector('.vg-node__attachments')).toBeNull();
+    expect(nodeEl('a').querySelector('.hlg-node__attachments')).toBeNull();
     expect(within(nodeEl('a')).getByTestId('node-attachments')).toHaveTextContent('1');
   });
 
@@ -222,7 +222,7 @@ describe('thumbnails', () => {
     const thumb = within(nodeEl('a')).getByTestId('node-thumbnail');
     expect(thumb.querySelector('img')).toBeNull();
     expect(thumb).toHaveTextContent('mood photo is missing');
-    expect(thumb).toHaveClass('vg-thumb--broken');
+    expect(thumb).toHaveClass('hlg-thumb--broken');
   });
 
   it('a new file for the same attachment (an edited sketch) loads again after a broken one', () => {
@@ -328,12 +328,12 @@ describe('inline audio', () => {
 describe('comment stickies with an image (spec §12: "a sticky with a screenshot")', () => {
   it('shows the image as the main content, the text as its caption', () => {
     renderGraph({ description: '', nodes: [gnode('c', 'comment', { inputs: [], outputs: [], action: 'like **this**', size: { width: 320, height: 240 }, attachments: [photo] })] });
-    const note = nodeEl('c').querySelector('.vg-comment')!;
-    expect(note).toHaveClass('vg-comment--image');
+    const note = nodeEl('c').querySelector('.hlg-comment')!;
+    expect(note).toHaveClass('hlg-comment--image');
     const img = within(nodeEl('c')).getByTestId('sticky-image').querySelector('img')!;
     expect(img).toHaveAttribute('src', fakeAssetUrl(photo.file));
     expect(img).toHaveAttribute('loading', 'lazy');
-    expect(nodeEl('c').querySelector('.vg-comment__caption')).toHaveTextContent('like this');
+    expect(nodeEl('c').querySelector('.hlg-comment__caption')).toHaveTextContent('like this');
   });
 
   it('with an image and no text, no placeholder text is shown', () => {
@@ -353,14 +353,14 @@ describe('comment stickies with an image (spec §12: "a sticky with a screenshot
     fireEvent.doubleClick(within(nodeEl('c')).getByTestId('sticky-image'));
     expect(opened).toEqual([{ graph: 'main', nodeId: 'c', name: 'mood photo' }]);
     expect(ui.getState().editing).toBeNull();
-    fireEvent.doubleClick(nodeEl('c').querySelector('.vg-comment__caption')!);
+    fireEvent.doubleClick(nodeEl('c').querySelector('.hlg-comment__caption')!);
     expect(ui.getState().editing).toBe('c');
     off();
   });
 
   it('a comment without an image keeps the plain note look; audio gets play rows', () => {
     renderGraph({ description: '', nodes: [gnode('c', 'comment', { inputs: [], outputs: [], action: 'hear this', attachments: [kick] })] });
-    expect(nodeEl('c').querySelector('.vg-comment')).not.toHaveClass('vg-comment--image');
+    expect(nodeEl('c').querySelector('.hlg-comment')).not.toHaveClass('hlg-comment--image');
     expect(within(nodeEl('c')).getByTestId('node-audio')).toHaveAccessibleName('Play kick');
   });
 });
@@ -369,12 +369,12 @@ describe('file drop highlight', () => {
   it('marks the node under a drag of OS files', () => {
     const { ui } = renderGraph({ description: '', nodes: [gnode('a'), gnode('c', 'comment', { inputs: [], outputs: [] }), gnode('i', 'graph-input', { inputs: [], outputs: [port('x')] })] });
     act(() => ui.setState({ fileDrop: 'a' }));
-    expect(nodeEl('a').querySelector('.vg-node')).toHaveClass('vg-file-drop');
+    expect(nodeEl('a').querySelector('.hlg-node')).toHaveClass('hlg-file-drop');
     act(() => ui.setState({ fileDrop: 'c' }));
-    expect(nodeEl('a').querySelector('.vg-node')).not.toHaveClass('vg-file-drop');
-    expect(nodeEl('c').querySelector('.vg-comment')).toHaveClass('vg-file-drop');
+    expect(nodeEl('a').querySelector('.hlg-node')).not.toHaveClass('hlg-file-drop');
+    expect(nodeEl('c').querySelector('.hlg-comment')).toHaveClass('hlg-file-drop');
     act(() => ui.setState({ fileDrop: 'i' }));
-    expect(nodeEl('i').querySelector('.vg-io')).toHaveClass('vg-file-drop');
+    expect(nodeEl('i').querySelector('.hlg-io')).toHaveClass('hlg-file-drop');
   });
 });
 

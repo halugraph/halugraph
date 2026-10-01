@@ -3,7 +3,7 @@
  * palette and the global keyboard shortcuts. `registerBuiltinCommands()` is called once at startup.
  */
 import { createNode, OUTPUT_TYPE, type GraphDoc } from '../../shared';
-import { VIBEGRAPH_VERSION } from '../../shared/version';
+import { HALUGRAPH_VERSION } from '../../shared/version';
 import { attachmentTarget, cleanupUnusedAttachments, runForSelected } from '../attachments/actions';
 import { openShortcuts } from '../help/ShortcutsDialog';
 import { PANEL_IDS, PANEL_META, type PanelId } from '../layout/panelIds';
@@ -205,16 +205,16 @@ async function about() {
   const s = useStore.getState();
   const project = s.server?.project;
   const lines = [
-    `**vibegraph** ${project?.version ?? VIBEGRAPH_VERSION} — patch your app as a graph; an AI agent is the compiler.`,
+    `**halugraph** ${project?.version ?? HALUGRAPH_VERSION} — patch your app as a graph; an AI agent is the compiler.`,
     '',
     `| | |`,
     `|---|---|`,
-    `| Project | ${mdCell(s.vg?.name || '—')} |`,
+    `| Project | ${mdCell(s.hlg?.name || '—')} |`,
     `| Folder | ${project?.root ? mdCodeCell(project.root) : '—'} |`,
     `| Server | ${mdCell(project?.url ?? '—')} |`,
-    `| Main graph | ${s.vg?.main ? mdCodeCell(s.vg.main) : '—'} |`,
+    `| Main graph | ${s.hlg?.main ? mdCodeCell(s.hlg.main) : '—'} |`,
   ];
-  await showDialog({ title: 'About vibegraph', markdown: lines.join('\n'), actions: ['OK'] });
+  await showDialog({ title: 'About halugraph', markdown: lines.join('\n'), actions: ['OK'] });
 }
 
 async function messageAgent() {
@@ -269,8 +269,8 @@ export function builtinCommands(): Command[] {
       id: 'file.openMain',
       title: 'Open main graph',
       category: 'File',
-      when: () => !!useStore.getState().vg?.main,
-      run: () => workbench.openGraph(useStore.getState().vg!.main),
+      when: () => !!useStore.getState().hlg?.main,
+      run: () => workbench.openGraph(useStore.getState().hlg!.main),
     },
     { id: 'file.save', title: 'Save', category: 'File', keys: 'Ctrl+S', run: () => save() },
     { id: 'file.saveWithMessage', title: 'Save with message…', category: 'File', keys: 'Ctrl+Shift+S', run: saveWithMessage },
@@ -380,7 +380,7 @@ export function builtinCommands(): Command[] {
     { id: 'help.tutorial', title: 'Tutorial', category: 'Help', run: () => startTutorial() },
     { id: 'help.docs', title: 'Documentation', category: 'Help', run: () => workbench.openDocs() },
     { id: 'help.shortcuts', title: 'Keyboard shortcuts', category: 'Help', keys: 'Ctrl+/', run: openShortcuts },
-    { id: 'help.about', title: 'About vibegraph', category: 'Help', run: about },
+    { id: 'help.about', title: 'About halugraph', category: 'Help', run: about },
   ];
 }
 

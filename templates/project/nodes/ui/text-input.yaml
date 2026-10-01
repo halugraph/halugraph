@@ -6,8 +6,8 @@ function: |
   Lets the user type text: a name, a prompt, a search term, a message to speak — sent live while
   typing and as a separate event when submitted.
 approach: |
-  `<input type="text" class="vg-input">` (or `<textarea>` when the action asks for multi-line text) in
-  a `vg-field` with a caption from the action. Emit `text` on `input` (debounced ~150 ms when it drives
+  `<input type="text" class="hlg-input">` (or `<textarea>` when the action asks for multi-line text) in
+  a `hlg-field` with a caption from the action. Emit `text` on `input` (debounced ~150 ms when it drives
   something expensive such as fetches or speech). On Enter (Ctrl/Cmd+Enter for a textarea) emit
   `submitted` with the current text. `placeholder` sets the placeholder; incoming `value` replaces the
   text (without emitting `submitted`).

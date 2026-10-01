@@ -384,7 +384,7 @@ describe('NodeTypeEditor — more actions', () => {
     expect(reload).toHaveBeenCalledWith('node', 'audio/dac');
   });
 
-  // Like the Explorer (panels/explorer/actions.ts lockedReason): vibegraph and the compiler rely on
+  // Like the Explorer (panels/explorer/actions.ts lockedReason): halugraph and the compiler rely on
   // the six special types by name, so they can be edited and duplicated but never renamed or deleted.
   it.each(['output', 'comment', 'subgraph'])('built-in %s cannot be renamed or deleted (both say why)', async (name) => {
     const user = setupUser();

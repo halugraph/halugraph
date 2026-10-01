@@ -1,6 +1,6 @@
-# templates/ — what `vibegraph init` seeds into every project
+# templates/ — what `halugraph init` seeds into every project
 
-`templates/project/` is copied into a new project by `vibegraph init` (`src/server/init.ts` +
+`templates/project/` is copied into a new project by `halugraph init` (`src/server/init.ts` +
 `src/server/templates.ts`, spec §2). Everything in it is read by one of three audiences, so treat it as
 product content, not scaffolding:
 
@@ -8,36 +8,36 @@ product content, not scaffolding:
 |---|---|
 | the **compiler agent** (Claude Code or Codex) | `AGENTS.md`, `process/*.md`, `nodes/**` (via `graph --resolved`), `process/templates/vite-app/**`, `tools/doc/**` (on demand) |
 | the **artist** | `README.md`, `graphs/**` (in the editor), `agents/compiles/<id>/plan.md` and the generated `app/` |
-| the **vibegraph server** | `_vg` (→ `.vg`), `graphs/`, `nodes/`, `_gitignore`, `_gitattributes` |
+| the **halugraph server** | `_hlg` (→ `.hlg`), `graphs/`, `nodes/`, `_gitignore`, `_gitattributes` |
 
 The rest of this folder (`*.test.ts`, `example-assets.ts`, `testPlatform.ts`, `tsconfig.json`, this README, `AGENTS.md`,
-`PROCESS.md`) is for vibegraph developers and is **never** copied. Tests never go inside `project/` — everything there ends
+`PROCESS.md`) is for halugraph developers and is **never** copied. Tests never go inside `project/` — everything there ends
 up in users' projects.
 
 ## Layout of `project/`
 
 ```
-_vg                    → .vg          project marker (vibegraph, name, description, main, created)
+_hlg                   → .hlg         project marker (halugraph, name, description, main, created)
 _gitignore             → .gitignore   spec §2 list + OS noise
 _gitattributes         → .gitattributes  LF everywhere (also on Windows with core.autocrlf), CRLF for *.cmd,
                                       assets/ and every binary type never converted (spec §10)
 _claude/settings.json  → .claude/…    pre-approved Claude Code permissions for the compiler agent
 _codex/config.toml     → .codex/…     (M5) Codex settings: workspace-write sandbox, no network, on-request
-_codex/rules/vibegraph.rules          (M5) lets Codex run the client outside its sandbox (loopback); both load
+_codex/rules/halugraph.rules          (M5) lets Codex run the client outside its sandbox (loopback); both load
                                       only once the user trusted the folder in Codex
 CLAUDE.md                             "@AGENTS.md" + one line, so Claude Code loads the manual
 AGENTS.md                             THE operating manual of the compiler agent (startup, loop, events,
                                       compact client command table — loaded every session, keep it lean)
-README.md                             for the artist: what the folder is, how to start vibegraph + agent
+README.md                             for the artist: what the folder is, how to start halugraph + agent
 process/compile.md                    the compile procedure (spec §8): TypeScript app, type-check, build
 process/review.md                     how to sanity-check a graph; severities; exact `error` commands
 process/node-authoring.md             creating/editing node types and graphs on request
 process/templates/vite-app/           starting point of every generated app (Vite + TypeScript, no JS)
   index.html, vite.config.ts          loads /src/main.ts; base './' (works under /preview/<id>/)
   tsconfig.json, package.json         strict type check of src/; toolchain = agents/compiles
-  src/vg-runtime.ts                   the typed dataflow runtime (zero dependencies), API in the README next to it
+  src/hlg-runtime.ts                  the typed dataflow runtime (zero dependencies), API in the README next to it
   src/main.ts, src/vite-env.d.ts      bootstrap; Vite client types
-  src/style.css                       default look (vg-* classes, --vg-* theme variables)
+  src/style.css                       default look (hlg-* classes, --hlg-* theme variables)
   src/graphs/examples/hello-button.ts + src/nodes/examples/hello-button/*.ts
                                       reference compile of graphs/examples/hello-button.yml
 agents/                               the agent's workspace (memory.md template, notes/, tmp/, compiles/)
@@ -49,32 +49,32 @@ assets/                               the attachment files of graphs/examples/sk
                                       README.md for the artist (not an asset: no <hash>- name)
 nodes/**                              69 library node types (spec §4) + 6 special types (spec §3.4)
 util/README.md                        explains the server's runtime files
-tools/cmd/vibegraph-client            the python agent client (stdlib only, tests in ../client/tests/); its first
+tools/cmd/halugraph-client            the python agent client (stdlib only, tests in ../client/tests/); its first
                                       lines are its own sh launcher (finds python3 / python / py -3, skips the
                                       Microsoft Store stub, Git Bash path handling) — keep it LF
-tools/cmd/vibegraph-client.cmd        the same client for cmd.exe / PowerShell (CRLF; py -3, python, python3)
-tools/doc/vibegraph-client.md         its full reference (the agent opens it on demand)
+tools/cmd/halugraph-client.cmd        the same client for cmd.exe / PowerShell (CRLF; py -3, python, python3)
+tools/doc/halugraph-client.md         its full reference (the agent opens it on demand)
 tools/README.md                       the tools/doc/<name>.md ↔ tools/cmd/<name> convention
 ```
 
 ## How init treats these files (spec §2)
 
-* **`_` → `.`**: a path segment starting with `_` becomes a leading dot (`_vg` → `.vg`,
-  `_claude/` → `.claude/`, `_codex/` → `.codex/`). The only such paths are `_vg`, `_gitignore`, `_gitattributes`,
+* **`_` → `.`**: a path segment starting with `_` becomes a leading dot (`_hlg` → `.hlg`,
+  `_claude/` → `.claude/`, `_codex/` → `.codex/`). The only such paths are `_hlg`, `_gitignore`, `_gitattributes`,
   `_claude/` and `_codex/`. Never name any
   other file or folder with a leading `_` (it would become a dotfile), and never put real dotfiles here.
-* **Placeholders** are substituted only in text files (`.md .yml .yaml .json _vg _gitignore`):
-  `{{PROJECT_NAME}}`, `{{PROJECT_DESCRIPTION}}`, `{{VIBEGRAPH_VERSION}}`, `{{CREATED}}`. No other
+* **Placeholders** are substituted only in text files (`.md .yml .yaml .json _hlg _gitignore`):
+  `{{PROJECT_NAME}}`, `{{PROJECT_DESCRIPTION}}`, `{{HALUGRAPH_VERSION}}`, `{{CREATED}}`. No other
   `{{…}}` may appear anywhere. `.ts`, `.css` and `.html` files are copied verbatim, so they contain
   no placeholders; JSON files contain none either (a name with a quote would break them) — that includes
   the vite-app `package.json`/`tsconfig.json`.
-* `_vg` writes `name`/`description` as folded block scalars (`>-`), so raw substitution stays valid
+* `_hlg` writes `name`/`description` as folded block scalars (`>-`), so raw substitution stays valid
   YAML for any single-line value (colons, `#`, quotes, `yes`, numbers, unicode, leading `@`/`` ` ``).
   Values with **newlines** would break it — init must strip them first.
 * Existing files are never overwritten; `tools/cmd/*` is copied verbatim and made executable (755).
   Dev noise (`node_modules/`, `__pycache__/`, `.DS_Store`) is skipped by the copier.
 * `_gitattributes` gets no placeholder substitution (not a text-template name) and needs none.
-  `tools/cmd/vibegraph-client.cmd` is the only CRLF file (cmd.exe needs it; the repo's own
+  `tools/cmd/halugraph-client.cmd` is the only CRLF file (cmd.exe needs it; the repo's own
   `.gitattributes` keeps it CRLF in every checkout); everything else is LF.
 
 ## The node library
@@ -141,7 +141,7 @@ input; `output` says its reference attachments are the design brief.
 4. **Make it canonical** (byte-identical to `serializeNodeTypeYaml`) — the one-liner is in
    `AGENTS.md` here; `seed.test.ts` checks it.
 
-## vg-runtime.ts in one paragraph
+## hlg-runtime.ts in one paragraph
 
 `createApp()` gives shared services (`AppServices`: DOM mount/containers, one animation-frame loop, a
 state store, namespaced storage, one AudioContext with user-activation unlocking, error banner).
@@ -182,13 +182,13 @@ and includes `src/` only (`vite.config.ts` has no imports and is not type-checke
 The agent's commands must run **verbatim in Git Bash** (what Claude Code uses on Windows) with Windows
 Node, and on Linux / macOS. What that takes, and what checks it:
 
-* **The client**: `tools/cmd/vibegraph-client` is a sh/python polyglot — `#!/bin/sh`, then `"""":` (a no-op
-  for sh, a string for python) and a launcher that probes `$VIBEGRAPH_PYTHON`, `python3`, `python`,
+* **The client**: `tools/cmd/halugraph-client` is a sh/python polyglot — `#!/bin/sh`, then `"""":` (a no-op
+  for sh, a string for python) and a launcher that probes `$HALUGRAPH_PYTHON`, `python3`, `python`,
   `py -3` (the Store stub fails the probe) and re-runs the file with the winner. For a Windows python it
-  converts `$0`, `--root`, `--file` and `$VIBEGRAPH_ROOT` with `cygpath -w` and exports
+  converts `$0`, `--root`, `--file` and `$HALUGRAPH_ROOT` with `cygpath -w` and exports
   `MSYS_NO_PATHCONV=1` / `MSYS2_ARG_CONV_EXCL=*` (Git Bash would otherwise turn a message such as
   `"/preview/latest"` into `C:/Program Files/Git/preview/latest`). No python → exit 127 + JSON.
-  `tools/cmd/vibegraph-client.cmd` does the same for cmd.exe / PowerShell (`call` for the probes, so
+  `tools/cmd/halugraph-client.cmd` does the same for cmd.exe / PowerShell (`call` for the probes, so
   `.bat` shims return). Tests: `client/tests/test_launcher.py` (fake interpreters on every OS; Git Bash,
   cmd.exe and PowerShell on real Windows); `docs-client.test.ts` runs every documented client command line
   verbatim through the launcher in the agent's shell (Git Bash on Windows). Claude Code on Windows also has a
@@ -227,18 +227,18 @@ The template ships a complete compile of `graphs/examples/hello-button.yml` (`sr
   (temp path with spaces and unicode, `agents/compiles/node_modules` → this repo's `node_modules`),
   runs the documented `tsc --noEmit -p .` (must print nothing) and the documented Vite build, checks the
   built `index.html` (relative `./assets/…` URLs only), then evaluates the bundle in jsdom: the button
-  and label render, three clicks read "Clicked 3 times", the title and `window.__vg` are set, no errors.
+  and label render, three clicks read "Clicked 3 times", the title and `window.__hlg` are set, no errors.
   It also type-checks every example in the vite-app README (and checks they would run: wires only name
   nodes the example adds, every import is used), proves `tsc` rejects typical mistakes (wrong emit type,
   unknown port, bang on a non-bang port, async factory, unknown input handler) and that `ctx.listen`
   types the events of non-DOM targets (MIDI, WebSocket, media queries, audio, speech, files) without casts.
 * `runtime-dom.test.ts` — the reference modules and `main.ts` in jsdom (clicks, theming via
-  `--vg-*`, error banner for uncaught errors).
+  `--hlg-*`, error banner for uncaught errors).
 * `compile-procedure.test.ts` — the commands of `process/compile.md`, verbatim, on a generated compile
   with nested graph names, a subgraph and awkward ids (copy, reuse, type-check, build, failures, reading
   a failed build's error without the stack trace); a **seeded compile** (spec §5.6): the previous app is
   copied with the server's real `copySeed`, then Step 7's stale-module one-liner (fed by a stub client
-  serving the resolved snapshot), the `VG_RUNTIME_VERSION` grep and the template refresh run as written,
+  serving the resolved snapshot), the `HLG_RUNTIME_VERSION` grep and the template refresh run as written,
   and the updated app type-checks and builds; the error codes and markers in the Step 10 tables
   (tsc codes, Vite's import/syntax/CSS markers, the typed-array message) are produced for real and
   compared with what tsc/Vite print; the §4.4 declaration of a Web API missing from the DOM types
@@ -259,7 +259,7 @@ npx tsx templates/example-assets.ts    # rewrites project/assets/* and the file 
 The generator is deterministic on any machine (Taylor-series sines, a fixed-seed PRNG and its own
 fixed-Huffman DEFLATE instead of zlib), so the content-addressed names never drift;
 `example-assets.test.ts` fails when the committed files differ from its output. The PNG is RGB with a
-`vibegraph-sketch` iTXt chunk in the sketch pad's format (`src/ui/attachments/sketch/model.ts`) — pen
+`halugraph-sketch` iTXt chunk in the sketch pad's format (`src/ui/attachments/sketch/model.ts`) — pen
 strokes (the labels are handwritten with the pen), shapes and a filled ellipse — so **Edit sketch**
 reopens it without a warning. To change the picture, edit `buildSketch()` and regenerate; look at the
 result (`Read` the PNG) before committing. Artists meet the example in `docs/user/getting-started.md` (*Where to go next*) and
@@ -288,17 +288,17 @@ project. The python client has its own suite in `client/tests/` (see its README)
 
 | file | covers |
 |---|---|
-| `templates.test.ts` | file tree (no JS left, no doc/help pointing at a `src/….js` file), placeholders, `.vg` (also via the real `parseVgYaml`), `.gitignore` (real `git check-ignore`, incl. `app/dist/` of `npm run build`), *(M4)* `.gitattributes` (real `git check-attr`; a commit + checkout with `core.autocrlf=true` gives back every byte: LF text, CRLF `.cmd`, untouched attachments), AGENTS.md §11 Windows, settings, node types = the `SPEC_TYPES` mirror (ports, fields, palette), graphs (links symmetric, examples; layout: no two nodes closer than 24 px at their rendered size — 320 px wide, 120 + 24 px per port row tall, so examples open clean), doc consistency guards (events, commands, AGENTS.md size and command table, compile/review/authoring rules, step order, custom ports — `"custom": true` — in AGENTS.md / compile.md / node-authoring.md), the vite-app files (`tsconfig.json`, scripts, reference compile); *(M3)* the attachment hints (`ATTACHMENT_HINTS`, key order, texts), the example's attachments (both roles, key order), attachments in AGENTS.md / review.md / node-authoring.md / the client reference, `.claude/settings.json` keeps `assets/` read-only, binary files skipped by the placeholder checks |
-| `seed.test.ts` | the final integration check: seeds `project/` like `vibegraph init` into a temp path with spaces and unicode, loads it like the server (names from paths, `assets/` with size, sha256, MIME, PNG size and WAV duration), then with the real `src/shared`: zero YAML diagnostics, `validateProject` = zero errors and only the `ALLOWED` findings (so no `missing-attachment` / `unused-asset`), canonical `serialize(parse(x)) === x`, normalized links, `resolveProjectGraph` for every graph (the example's attachments with their file facts), poly-synth ports = `graphInterface(examples/lib/voice)`, the default roles and canvas drop targets of the seeded hints; plus the spec tables §3.4/§4/§4.3/§6.1/§6.2 parsed from `docs/spec.md` itself and every validator code covered by `process/review.md` |
-| `runtime.test.ts` | `vg-runtime.ts` in Node with stubbed browser APIs: delivery, replay, feedback, lifecycle, errors, subgraphs, services, audio unlocking, async mistakes, `ctx.attachment` / `ctx.attachments` (lookup, case, unicode, unknown names, malformed meta, subgraphs); every export and exported type documented in the README; TSDoc on every export and interface member; no `any` |
-| `runtime-dom.test.ts` | `vg-runtime.ts` in jsdom: `h`/`svg`, mount/containers, start overlay and touch activation, error banner, dispose cleanup, the reference compile, `main.ts`, attachment URLs resolved against the page |
+| `templates.test.ts` | file tree (no JS left, no doc/help pointing at a `src/….js` file), placeholders, `.hlg` (also via the real `parseHlgYaml`), `.gitignore` (real `git check-ignore`, incl. `app/dist/` of `npm run build`), *(M4)* `.gitattributes` (real `git check-attr`; a commit + checkout with `core.autocrlf=true` gives back every byte: LF text, CRLF `.cmd`, untouched attachments), AGENTS.md §11 Windows, settings, node types = the `SPEC_TYPES` mirror (ports, fields, palette), graphs (links symmetric, examples; layout: no two nodes closer than 24 px at their rendered size — 320 px wide, 120 + 24 px per port row tall, so examples open clean), doc consistency guards (events, commands, AGENTS.md size and command table, compile/review/authoring rules, step order, custom ports — `"custom": true` — in AGENTS.md / compile.md / node-authoring.md), the vite-app files (`tsconfig.json`, scripts, reference compile); *(M3)* the attachment hints (`ATTACHMENT_HINTS`, key order, texts), the example's attachments (both roles, key order), attachments in AGENTS.md / review.md / node-authoring.md / the client reference, `.claude/settings.json` keeps `assets/` read-only, binary files skipped by the placeholder checks |
+| `seed.test.ts` | the final integration check: seeds `project/` like `halugraph init` into a temp path with spaces and unicode, loads it like the server (names from paths, `assets/` with size, sha256, MIME, PNG size and WAV duration), then with the real `src/shared`: zero YAML diagnostics, `validateProject` = zero errors and only the `ALLOWED` findings (so no `missing-attachment` / `unused-asset`), canonical `serialize(parse(x)) === x`, normalized links, `resolveProjectGraph` for every graph (the example's attachments with their file facts), poly-synth ports = `graphInterface(examples/lib/voice)`, the default roles and canvas drop targets of the seeded hints; plus the spec tables §3.4/§4/§4.3/§6.1/§6.2 parsed from `docs/spec.md` itself and every validator code covered by `process/review.md` |
+| `runtime.test.ts` | `hlg-runtime.ts` in Node with stubbed browser APIs: delivery, replay, feedback, lifecycle, errors, subgraphs, services, audio unlocking, async mistakes, `ctx.attachment` / `ctx.attachments` (lookup, case, unicode, unknown names, malformed meta, subgraphs); every export and exported type documented in the README; TSDoc on every export and interface member; no `any` |
+| `runtime-dom.test.ts` | `hlg-runtime.ts` in jsdom: `h`/`svg`, mount/containers, start overlay and touch activation, error banner, dispose cleanup, the reference compile, `main.ts`, attachment URLs resolved against the page |
 | `vite-app.test.ts` | the template type-checks with its own `tsconfig.json` and builds with the documented commands; the built bundle runs in jsdom; README examples type-check and are consistent; tsc rejects typical mistakes; `ctx.listen` event types for non-DOM targets |
 | `compile-procedure.test.ts` | runs the shell commands of `process/compile.md` verbatim in a simulated project (copy, diff, reuse, type-check and build from the project root, failure markers and the failure read-out, the tsc/Vite error tables, the §4.4 Web API declaration, the seeded Steps 6–7 on an app seeded by the real `copySeed` incl. the stale sweep of `public/assets/`); *(M3)* a compile of `examples/sketch-to-app` from a snapshot with its real attachment files: the embed is copied with the documented `mkdir`/`cp`, the app type-checks and builds, the build ships the sound under `assets/<nodeId>/` and never the sketch, and in jsdom `ctx.attachment` resolves under `/preview/<id>/` and the bell plays it |
 | `example-assets.ts` / `example-assets.test.ts` | the generator of the example's attachment files; the test: committed files = generator output byte for byte, content-addressed names (`assetFileName`), the PNG decoded independently (zlib + unfilter) equals the rendering, the sketch pad's `readITxt` + `parseSketch` read it without warnings and `serializeSketch` reproduces it, the WAV header/size/level/pitch, seeded DEFLATE round trips, the regeneration command |
-| `toolchain-install.test.ts` | *opt-in, needs the network* (`VIBEGRAPH_TEST_NPM_INSTALL=1`): the documented `npm install --prefix agents/compiles` really installs vite + typescript with its native `@typescript/typescript-<platform>-<arch>` package, and the documented copy / tsc / Vite commands build the template app with it — run it on Windows through `scripts/win-test.mjs` when the toolchain pin changes |
+| `toolchain-install.test.ts` | *opt-in, needs the network* (`HALUGRAPH_TEST_NPM_INSTALL=1`): the documented `npm install --prefix agents/compiles` really installs vite + typescript with its native `@typescript/typescript-<platform>-<arch>` package, and the documented copy / tsc / Vite commands build the template app with it — run it on Windows through `scripts/win-test.mjs` when the toolchain pin changes |
 | `testPlatform.ts` / `testPlatform.test.ts` | the cross-platform helpers of these tests (Git Bash via `git --exec-path`, `sh()` that passes the command verbatim, `findPython()` probing like the launchers, junction links, `copyDir`) and the Git Bash argument-conversion trap |
-| `codex.test.ts` | *(M5)* the Codex side of the template: `.codex/config.toml` (workspace-write sandbox, no network, on-request approvals; the trust question and the network fallback only as comments), `.codex/rules/vibegraph.rules` (only allow rules, each naming the client; every client command line of AGENTS.md and the client reference is allowed, nothing else — checked with a small prefix matcher, and with a current Codex through the real `codex execpolicy check` when `VIBEGRAPH_TEST_CODEX=<path to codex>` is set or a current `codex` is on PATH, else that one test is skipped and says why), AGENTS.md §12 Codex, the per-agent wait table and the sandbox row of the client reference, the README's launcher / trust notes |
-| `docs-client.test.ts` | every literal `tools/cmd/vibegraph-client …` line in the markdown parses with the real python client (a python found by `findPython()`; skips only without any python 3.8+); the client reference's `validate` example equals what the real validator reports; `ask` documents all three results; no `sleep` loops (use `ping --wait`); previews are described as their own origin (no doc, node type or runtime comment says they share the UI's origin; absolute preview URLs use the preview port `:4748`) |
+| `codex.test.ts` | *(M5)* the Codex side of the template: `.codex/config.toml` (workspace-write sandbox, no network, on-request approvals; the trust question and the network fallback only as comments), `.codex/rules/halugraph.rules` (only allow rules, each naming the client; every client command line of AGENTS.md and the client reference is allowed, nothing else — checked with a small prefix matcher, and with a current Codex through the real `codex execpolicy check` when `HALUGRAPH_TEST_CODEX=<path to codex>` is set or a current `codex` is on PATH, else that one test is skipped and says why), AGENTS.md §12 Codex, the per-agent wait table and the sandbox row of the client reference, the README's launcher / trust notes |
+| `docs-client.test.ts` | every literal `tools/cmd/halugraph-client …` line in the markdown parses with the real python client (a python found by `findPython()`; skips only without any python 3.8+); the client reference's `validate` example equals what the real validator reports; `ask` documents all three results; no `sleep` loops (use `ping --wait`); previews are described as their own origin (no doc, node type or runtime comment says they share the UI's origin; absolute preview URLs use the preview port `:4748`) |
 
 ```bash
 npx vitest run templates/                    # all of the above, in parallel (the slash keeps src/server/templates.test.ts out)

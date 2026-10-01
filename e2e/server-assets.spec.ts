@@ -14,11 +14,11 @@ import http from 'node:http';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CDPSession, Page } from '@playwright/test';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
-function assetFiles(vg: VgProject): string[] {
+function assetFiles(hlg: HlgProject): string[] {
   try {
-    return readdirSync(join(vg.root, 'assets')).filter((f) => /^[0-9a-f]{16}-/.test(f));
+    return readdirSync(join(hlg.root, 'assets')).filter((f) => /^[0-9a-f]{16}-/.test(f));
   } catch {
     return [];
   }
@@ -56,7 +56,7 @@ function wav(seconds: number, rate = 8000): Buffer {
   return b;
 }
 
-/** A tiny page of a FOREIGN site (another host name → cross-site to the vibegraph origin). */
+/** A tiny page of a FOREIGN site (another host name → cross-site to the halugraph origin). */
 async function foreignSite(): Promise<{ url: string; close: () => Promise<void> }> {
   const server = http.createServer((_req, res) => {
     res.setHeader('content-type', 'text/html');
@@ -74,10 +74,10 @@ async function foreignSite(): Promise<{ url: string; close: () => Promise<void> 
   };
 }
 
-test('the UI origin uploads raw bytes and reads them back: <img> shows, <audio> knows its duration and seeks (Range)', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('the UI origin uploads raw bytes and reads them back: <img> shows, <audio> knows its duration and seeks (Range)', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
-  const before = assetFiles(vg);
+  const before = assetFiles(hlg);
   const sound = [...wav(2)];
   const result = await page.evaluate(async (bytes) => {
     // a 3×2 PNG drawn on a canvas
@@ -113,13 +113,13 @@ test('the UI origin uploads raw bytes and reads them back: <img> shows, <audio> 
   expect(result.size).toEqual([3, 2]);
   expect(result.duration).toBeCloseTo(2, 1);
   expect(result.seekedTo).toBeCloseTo(1.5, 1);
-  expect(assetFiles(vg).length).toBe(before.length + 2);
+  expect(assetFiles(hlg).length).toBe(before.length + 2);
 });
 
-test('a CORS-safelisted content type is refused (415) even from the UI origin', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('a CORS-safelisted content type is refused (415) even from the UI origin', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
-  const before = assetFiles(vg);
+  const before = assetFiles(hlg);
   const statuses = await page.evaluate(async () => {
     const out: Record<string, number> = {};
     for (const type of ['text/plain', 'application/x-www-form-urlencoded']) {
@@ -132,14 +132,14 @@ test('a CORS-safelisted content type is refused (415) even from the UI origin', 
     return out;
   });
   expect(statuses).toEqual({ 'text/plain': 415, 'application/x-www-form-urlencoded': 415, multipart: 415 });
-  expect(assetFiles(vg)).toEqual(before);
+  expect(assetFiles(hlg)).toEqual(before);
 });
 
-test('a page on the preview origin cannot upload, list or read attachments', async ({ page, vg }) => {
-  const before = assetFiles(vg);
-  const up = await vg.api.get('/api/assets');
+test('a page on the preview origin cannot upload, list or read attachments', async ({ page, hlg }) => {
+  const before = assetFiles(hlg);
+  const up = await hlg.api.get('/api/assets');
   const known = up.assets[0]?.file as string | undefined;
-  const previewOrigin = new URL(vg.previewBaseUrl).origin;
+  const previewOrigin = new URL(hlg.previewBaseUrl).origin;
   await page.goto(`${previewOrigin}/`); // the preview origin's build index: a page of that origin
   const { answered } = await watchStatuses(page, 'from=preview');
   const results = await page.evaluate(
@@ -175,7 +175,7 @@ test('a page on the preview origin cannot upload, list or read attachments', asy
       }
       return out;
     },
-    { api: vg.url, file: known },
+    { api: hlg.url, file: known },
   );
   expect(results.cors).toBe('blocked');
   expect(results.noCors).toBe('blocked');
@@ -184,13 +184,13 @@ test('a page on the preview origin cannot upload, list or read attachments', asy
   const expected = ['GET /api/assets 403', 'OPTIONS /api/assets 403', 'POST /api/assets 403'];
   if (known) expected.push(`GET /api/${known} 403`);
   await expect.poll(answered).toEqual(expected.sort());
-  expect(assetFiles(vg)).toEqual(before);
+  expect(assetFiles(hlg)).toEqual(before);
 });
 
-test('a page of a foreign site cannot upload (preflight refused, no CORS headers)', async ({ page, vg }) => {
+test('a page of a foreign site cannot upload (preflight refused, no CORS headers)', async ({ page, hlg }) => {
   const site = await foreignSite();
   try {
-    const before = assetFiles(vg);
+    const before = assetFiles(hlg);
     await page.goto(site.url);
     await expect(page.locator('h1')).toHaveText('another site');
     const { answered } = await watchStatuses(page, 'from=foreign');
@@ -201,12 +201,12 @@ test('a page of a foreign site cannot upload (preflight refused, no CORS headers
       } catch {
         return 'blocked';
       }
-    }, vg.url);
+    }, hlg.url);
     expect(out).toBe('blocked');
     await expect.poll(answered).toEqual(['OPTIONS /api/assets 403']);
-    expect(assetFiles(vg)).toEqual(before);
+    expect(assetFiles(hlg)).toEqual(before);
     // and the server itself answers such a request without any CORS header
-    const replay = await fetch(`${vg.url}api/assets?name=x.png`, { method: 'PUT', headers: { origin: new URL(site.url).origin, 'content-type': 'image/png' }, body: new Uint8Array([1]) });
+    const replay = await fetch(`${hlg.url}api/assets?name=x.png`, { method: 'PUT', headers: { origin: new URL(site.url).origin, 'content-type': 'image/png' }, body: new Uint8Array([1]) });
     expect(replay.status).toBe(403);
     expect(replay.headers.get('access-control-allow-origin')).toBeNull();
   } finally {
@@ -214,8 +214,8 @@ test('a page of a foreign site cannot upload (preflight refused, no CORS headers
   }
 });
 
-test('an SVG or HTML attachment with a script is sandboxed: framed by the UI or opened directly, the script never runs', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('an SVG or HTML attachment with a script is sandboxed: framed by the UI or opened directly, the script never runs', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
   // the script would mark the UI window, change its title, call the API and raise a dialog
   const payload = `
@@ -239,7 +239,7 @@ test('an SVG or HTML attachment with a script is sandboxed: framed by the UI or 
     { svg, html },
   );
   for (const file of [uploaded.svg, uploaded.html]) {
-    const res = await page.request.get(`${vg.url}api/${file}`);
+    const res = await page.request.get(`${hlg.url}api/${file}`);
     expect(res.headers()['content-security-policy'], file).toBe("sandbox; frame-ancestors 'self'");
     expect(res.headers()['x-content-type-options'], file).toBe('nosniff');
   }
@@ -270,7 +270,7 @@ test('an SVG or HTML attachment with a script is sandboxed: framed by the UI or 
     void d.dismiss();
   });
   for (const f of [uploaded.svg, uploaded.html]) {
-    await direct.goto(`${vg.url}api/${f}`);
+    await direct.goto(`${hlg.url}api/${f}`);
     expect(await direct.title(), f).not.toBe('ran');
   }
   await direct.close();
@@ -279,13 +279,13 @@ test('an SVG or HTML attachment with a script is sandboxed: framed by the UI or 
   expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
   expect(await page.title()).not.toBe('pwned');
   expect(dialogs + directDialogs).toBe(0);
-  const state = await vg.api.get('/api/state');
+  const state = await hlg.api.get('/api/state');
   expect(state.notifications.map((n: { message: string }) => n.message)).not.toContain('pwned by an attachment');
 });
 
-test('XHTML / XML, a declared text/html type and a PNG-headed HTML polyglot never run script (framed or opened directly)', async ({ page, vg }) => {
+test('XHTML / XML, a declared text/html type and a PNG-headed HTML polyglot never run script (framed or opened directly)', async ({ page, hlg }) => {
   // review M3: the sandbox rule must hold for every type a browser could execute, not just .svg / .html
-  await page.goto(vg.url);
+  await page.goto(hlg.url);
   await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
   const payload = `try { window.top.__pwned = (window.top.__pwned || 0) + 1; } catch (e) {} try { document.title = 'ran'; } catch (e) {} try { fetch('/api/agent/notify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"message":"pwned by an attachment"}' }); } catch (e) {}`;
   const xhtml = `<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>x</title></head><body><p>xhtml</p><script>${payload}</script></body></html>`;
@@ -314,7 +314,7 @@ test('XHTML / XML, a declared text/html type and a PNG-headed HTML polyglot neve
     ] as [string, string, string][],
   );
   for (const f of files) {
-    const res = await page.request.get(`${vg.url}api/${f.file}`);
+    const res = await page.request.get(`${hlg.url}api/${f.file}`);
     const type = res.headers()['content-type'];
     expect(res.headers()['x-content-type-options'], f.file).toBe('nosniff');
     // anything a browser could run as a document is sandboxed
@@ -335,19 +335,19 @@ test('XHTML / XML, a declared text/html type and a PNG-headed HTML polyglot neve
     void d.dismiss();
   });
   for (const f of files) {
-    await direct.goto(`${vg.url}api/${f.file}`);
+    await direct.goto(`${hlg.url}api/${f.file}`);
     expect(await direct.evaluate(() => document.title), f.file).not.toBe('ran');
   }
   await direct.close();
   await page.waitForLoadState('networkidle');
   expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
   expect(dialogs).toBe(0);
-  const state = await vg.api.get('/api/state');
+  const state = await hlg.api.get('/api/state');
   expect(state.notifications.map((n: { message: string }) => n.message)).not.toContain('pwned by an attachment');
 });
 
-test("the browser's own recordings are sniffed right: MediaRecorder WebM/Opus → audio/webm, canvas video → video/webm, canvas stills", async ({ page, vg }) => {
-  await page.goto(vg.url);
+test("the browser's own recordings are sniffed right: MediaRecorder WebM/Opus → audio/webm, canvas video → video/webm, canvas stills", async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
   const results = await page.evaluate(async () => {
     const record = async (stream: MediaStream, mimeType: string, ms: number) => {

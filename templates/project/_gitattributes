@@ -1,9 +1,9 @@
-# Line endings (vibegraph, spec §10): every text file of this project is LF — in git AND in the working
-# tree, on every platform, also on Windows with core.autocrlf=true — so vibegraph, the agent's tools and
+# Line endings (halugraph, spec §10): every text file of this project is LF — in git AND in the working
+# tree, on every platform, also on Windows with core.autocrlf=true — so halugraph, the agent's tools and
 # git always see the same bytes, and a commit never rewrites every line.
 * text=auto eol=lf
 
-# cmd.exe needs CRLF in batch files (tools/cmd/vibegraph-client.cmd). Any letter case: git matches patterns
+# cmd.exe needs CRLF in batch files (tools/cmd/halugraph-client.cmd). Any letter case: git matches patterns
 # case-sensitively on Linux / macOS but not on Windows, so SETUP.BAT would otherwise differ between them.
 *.[cC][mM][dD] text eol=crlf
 *.[bB][aA][tT] text eol=crlf

@@ -1,13 +1,13 @@
 /**
- * Harness helpers behind the Playwright `vg` fixture (fixtures.ts) — plain Node, no Playwright import, so
+ * Harness helpers behind the Playwright `hlg` fixture (fixtures.ts) — plain Node, no Playwright import, so
  * vitest can test them too (src/server/e2e-project.test.ts).
  *
  * `startProject` gives a test its own world: a temp project folder (with a space and unicode in its
- * path), a temp `VIBEGRAPH_HOME`, a deterministic git environment and a real server process
+ * path), a temp `HALUGRAPH_HOME`, a deterministic git environment and a real server process
  * (`node --import tsx src/server/cli.ts <dir> --port 0 --no-open --ui-dir <ui build>`) whose previews live
  * on their own origin (`previewBaseUrl`, another port). Nothing leaks:
  * a start that fails or times out kills the process and removes the temp folder; `dispose()` stops the
- * server (POSIX: SIGTERM; Windows, which has no SIGTERM: `POST /api/shutdown` like `vibegraph stop`;
+ * server (POSIX: SIGTERM; Windows, which has no SIGTERM: `POST /api/shutdown` like `halugraph stop`;
  * forced after 5 s — SIGKILL, on Windows `taskkill /T /F` of the whole tree) and removes the folder
  * (with retries: Windows keeps handles of just-closed files for a moment). When the process running the
  * harness dies without any teardown (a SIGKILLed Playwright worker), the server stops by itself and
@@ -16,7 +16,7 @@
  *
  * *(M5)* `fakeAgents` puts fake `claude` / `codex` CLIs (e2e/fake-agents/) first on the server's PATH —
  * so the agent launcher finds them and the terminal session's shell runs them — and points
- * `VIBEGRAPH_AGENT_PATH` (detection only, src/server/terminal/agents.ts) at them, so a CLI left out
+ * `HALUGRAPH_AGENT_PATH` (detection only, src/server/terminal/agents.ts) at them, so a CLI left out
  * (`claude: false`) counts as missing even when a real one is installed. `extraPath` / `env` are the
  * general form (folders prepended to PATH, extra variables).
  */
@@ -43,14 +43,14 @@ export interface ClientResult {
   json: any;
 }
 
-export interface VgApi {
+export interface HlgApi {
   get(path: string): Promise<any>;
   post(path: string, body?: unknown): Promise<any>;
   put(path: string, body?: unknown): Promise<any>;
   delete(path: string): Promise<any>;
 }
 
-export interface VgProject {
+export interface HlgProject {
   /** Base URL of the server (UI + API), e.g. http://127.0.0.1:43123/ */
   url: string;
   /**
@@ -62,10 +62,10 @@ export interface VgProject {
   root: string;
   /** Project name given at init. */
   name: string;
-  /** Run the project's `tools/cmd/vibegraph-client` with python3 (Windows: python) (cwd = project root). */
+  /** Run the project's `tools/cmd/halugraph-client` with python3 (Windows: python) (cwd = project root). */
   client(args: string[], opts?: { timeoutMs?: number; stdin?: string }): Promise<ClientResult>;
   /** JSON calls as the UI makes them (throw on HTTP errors, with the body in the message). */
-  api: VgApi;
+  api: HlgApi;
   /** Everything the server printed so far. */
   output(): string;
   /** Stop the server (SIGTERM; Windows: POST /api/shutdown) and resolve with its exit code. Idempotent. */
@@ -99,20 +99,20 @@ export interface FakeAgents {
 
 /**
  * Put the fake CLIs into `<dir>` (created) and return the environment for the server: `dir` first on PATH,
- * `VIBEGRAPH_AGENT_PATH=dir`, the versions, the launch log and the node to run them with.
+ * `HALUGRAPH_AGENT_PATH=dir`, the versions, the launch log and the node to run them with.
  */
 export function installFakeAgents(dir: string, opts: FakeAgentsOptions = {}, baseEnv: NodeJS.ProcessEnv = process.env): { env: NodeJS.ProcessEnv; agents: FakeAgents } {
   mkdirSync(dir, { recursive: true });
   copyFileSync(join(FAKE_AGENTS_DIR, 'fake-agent.mjs'), join(dir, 'fake-agent.mjs'));
-  const env: NodeJS.ProcessEnv = { VG_FAKE_NODE: process.execPath, VIBEGRAPH_AGENT_PATH: dir, VG_FAKE_AGENT_LOG: join(dir, 'launches.jsonl') };
+  const env: NodeJS.ProcessEnv = { HLG_FAKE_NODE: process.execPath, HALUGRAPH_AGENT_PATH: dir, HLG_FAKE_AGENT_LOG: join(dir, 'launches.jsonl') };
   for (const agent of ['claude', 'codex'] as const) {
     const version = opts[agent];
     if (version === false) continue;
     for (const f of [agent, `${agent}.cmd`]) copyFileSync(join(FAKE_AGENTS_DIR, f), join(dir, f)); // copyFile keeps the sh wrapper's mode
-    if (version !== undefined) env[`VG_FAKE_${agent.toUpperCase()}_VERSION`] = version;
+    if (version !== undefined) env[`HLG_FAKE_${agent.toUpperCase()}_VERSION`] = version;
   }
   Object.assign(env, withPath(baseEnv, [dir]));
-  const log = env.VG_FAKE_AGENT_LOG!;
+  const log = env.HLG_FAKE_AGENT_LOG!;
   return {
     env,
     agents: {
@@ -160,7 +160,7 @@ function parse(text: string): unknown {
 export const BROWSER_ARGS: readonly string[] = ['--disable-audio-output'];
 
 /** localStorage key of the UI's tutorial progress (src/ui/tutorial: absent = first visit → invitation). */
-export const TUTORIAL_STORAGE_KEY = 'vibegraph.tutorial.v1';
+export const TUTORIAL_STORAGE_KEY = 'halugraph.tutorial.v1';
 
 /** What `dismissTutorialInvitation` touches — `globalThis` in the page, a fake in unit tests. */
 export interface TutorialScriptEnv {
@@ -169,7 +169,7 @@ export interface TutorialScriptEnv {
 }
 
 /**
- * Browser init script of the `vg` fixture (`context.addInitScript(dismissTutorialInvitation, arg)`):
+ * Browser init script of the `hlg` fixture (`context.addInitScript(dismissTutorialInvitation, arg)`):
  * on the UI origin only, a first visit counts as "tutorial invitation dismissed", so the bottom-left
  * invitation card does not sit over the Explorer / Library in tests that are not about it. It never
  * overwrites a stored value (a started tour survives reloads) and never touches other origins (the
@@ -203,7 +203,7 @@ const RESOURCE_ERRORS: Record<string, string> = {
 };
 
 /**
- * Why a page ran without the app's own files, or null. The `vg` fixture collects the browser's failed
+ * Why a page ran without the app's own files, or null. The `hlg` fixture collects the browser's failed
  * requests and, when a test failed, adds this as a second error — a page whose stylesheet or script never
  * arrived renders no layout, and the test then fails far away (a click that times out 60 s later).
  * Counted: requests to the UI origin (`uiUrl`) for the app's files. Not counted: loads a navigation or
@@ -226,13 +226,13 @@ export function uiLoadProblem(uiUrl: string, failed: FailedRequest[]): string | 
     const u = new URL(f.url);
     const failure = f.failure ?? 'unknown error';
     const why = RESOURCE_ERRORS[failure];
-    return `  ${u.pathname}${u.search} (${failure})${why ? ` — ${why}: an environment problem, not a vibegraph bug` : ''}`;
+    return `  ${u.pathname}${u.search} (${failure})${why ? ` — ${why}: an environment problem, not a halugraph bug` : ''}`;
   });
   return `the page ran without the app's own files, so the failure above may only be its consequence:\n${lines.join('\n')}`;
 }
 
 /** JSON helpers for `url` (mutations send `Content-Type: application/json`, like the UI). */
-export function makeApi(url: string): VgApi {
+export function makeApi(url: string): HlgApi {
   const call = async (method: string, path: string, body?: unknown) => {
     const res = await fetch(url + path.replace(/^\//, ''), {
       method,
@@ -252,15 +252,15 @@ export function makeApi(url: string): VgApi {
 }
 
 /**
- * Run `<root>/tools/cmd/vibegraph-client` with python3 — on Windows `python` (`python3` there may be the
- * Microsoft Store stub); VIBEGRAPH_TEST_PYTHON overrides (testSpawn.ts `pythonCommand`). Killed after
+ * Run `<root>/tools/cmd/halugraph-client` with python3 — on Windows `python` (`python3` there may be the
+ * Microsoft Store stub); HALUGRAPH_TEST_PYTHON overrides (testSpawn.ts `pythonCommand`). Killed after
  * `timeoutMs` (default 30 s).
  */
 export function runClient(root: string, args: string[], opts: { timeoutMs?: number; stdin?: string } = {}): Promise<ClientResult> {
   return new Promise((resolvePromise, reject) => {
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
-    delete env.VIBEGRAPH_ROOT;
-    const proc = spawn(pythonCommand(), [join(root, 'tools', 'cmd', 'vibegraph-client'), ...args], { cwd: root, env, windowsHide: true });
+    delete env.HALUGRAPH_ROOT;
+    const proc = spawn(pythonCommand(), [join(root, 'tools', 'cmd', 'halugraph-client'), ...args], { cwd: root, env, windowsHide: true });
     let stdout = '';
     let stderr = '';
     proc.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));
@@ -268,7 +268,7 @@ export function runClient(root: string, args: string[], opts: { timeoutMs?: numb
     proc.stdin.end(opts.stdin ?? '');
     const timer = setTimeout(() => {
       forceKill(proc);
-      reject(new Error(`vibegraph-client ${args.join(' ')} timed out\n${stderr}`));
+      reject(new Error(`halugraph-client ${args.join(' ')} timed out\n${stderr}`));
     }, opts.timeoutMs ?? 30_000);
     proc.on('error', (err) => {
       clearTimeout(timer);
@@ -309,7 +309,7 @@ export interface LaunchOptions {
   removeOnOrphan?: string;
   /**
    * The run's leftover ledger (global-setup.ts): the server's pid, its temp world (`removeOnOrphan`) and
-   * `label` are appended for the leftover check at the end of the run. Default `VIBEGRAPH_E2E_LEDGER`;
+   * `label` are appended for the leftover check at the end of the run. Default `HALUGRAPH_E2E_LEDGER`;
    * '' = none.
    */
   ledger?: string;
@@ -329,7 +329,7 @@ export function launchServer(opts: LaunchOptions): Promise<{ child: ChildProcess
   // so a killed worker lets the server stop gracefully and remove its temp world (testSpawn.ts)
   const child = spawnNodeWatched(opts.args, { cwd: opts.cwd ?? REPO, env: opts.env, removeOnOrphan: opts.removeOnOrphan });
   opts.onSpawn?.(child);
-  recordServer(opts.ledger ?? process.env.VIBEGRAPH_E2E_LEDGER, child.pid, opts.removeOnOrphan, opts.label);
+  recordServer(opts.ledger ?? process.env.HALUGRAPH_E2E_LEDGER, child.pid, opts.removeOnOrphan, opts.label);
   let output = '';
   const timeoutMs = opts.startTimeoutMs ?? START_TIMEOUT_MS;
   return new Promise((resolvePromise, reject) => {
@@ -342,7 +342,7 @@ export function launchServer(opts: LaunchOptions): Promise<{ child: ChildProcess
     };
     const timer = setTimeout(() => {
       forceKill(child);
-      fail(`vibegraph did not start within ${timeoutMs} ms`);
+      fail(`halugraph did not start within ${timeoutMs} ms`);
     }, timeoutMs);
     const onData = (d: Buffer) => {
       output += d.toString('utf8');
@@ -355,8 +355,8 @@ export function launchServer(opts: LaunchOptions): Promise<{ child: ChildProcess
     };
     child.stdout!.on('data', onData);
     child.stderr!.on('data', onData);
-    child.once('error', (err) => fail(`vibegraph could not be spawned (${err.message})`));
-    child.once('exit', (code) => fail(`vibegraph exited early (${code})`));
+    child.once('error', (err) => fail(`halugraph could not be spawned (${err.message})`));
+    child.once('exit', (code) => fail(`halugraph exited early (${code})`));
   });
 }
 
@@ -382,21 +382,21 @@ export interface StartProjectOptions {
 }
 
 /** Start a server for a fresh temp project; resolves once "listening on <url>" was printed. */
-export async function startProject(opts: StartProjectOptions): Promise<VgProject & { dispose(): Promise<void> }> {
-  const base = realpathSync(mkdtempSync(join(opts.tmpRoot ?? tmpdir(), 'vg-e2e-')));
+export async function startProject(opts: StartProjectOptions): Promise<HlgProject & { dispose(): Promise<void> }> {
+  const base = realpathSync(mkdtempSync(join(opts.tmpRoot ?? tmpdir(), 'hlg-e2e-')));
   const root = join(base, 'e2e project ✨');
   const name = opts.name ?? 'E2E Project ✨';
   const gitconfig = join(base, 'gitconfig');
   writeFileSync(gitconfig, '');
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    VIBEGRAPH_HOME: join(base, 'home'),
+    HALUGRAPH_HOME: join(base, 'home'),
     GIT_CONFIG_GLOBAL: gitconfig,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()),
     HOME: base,
   };
-  for (const k of ['VIBEGRAPH_PORT', 'VIBEGRAPH_PREVIEW_PORT', 'VIBEGRAPH_POLL', 'VIBEGRAPH_MAX_ATTACHMENT_MB', 'VIBEGRAPH_NO_TERMINAL', 'VIBEGRAPH_UI_DIR', 'VIBEGRAPH_AGENT_PATH', 'GIT_DIR', 'GIT_WORK_TREE', 'BROWSER']) delete env[k];
+  for (const k of ['HALUGRAPH_PORT', 'HALUGRAPH_PREVIEW_PORT', 'HALUGRAPH_POLL', 'HALUGRAPH_MAX_ATTACHMENT_MB', 'HALUGRAPH_NO_TERMINAL', 'HALUGRAPH_UI_DIR', 'HALUGRAPH_AGENT_PATH', 'GIT_DIR', 'GIT_WORK_TREE', 'BROWSER']) delete env[k];
   Object.assign(env, withPath(env, opts.extraPath ?? []), opts.env ?? {});
   let fakeAgents: FakeAgents | undefined;
   if (opts.fakeAgents) {
@@ -455,7 +455,7 @@ export async function startProject(opts: StartProjectOptions): Promise<VgProject
 
 /**
  * Ask a launched server to stop gracefully: SIGTERM (POSIX); on Windows — no SIGTERM, and the harness's
- * servers have no console for a Ctrl+Break — `POST /api/shutdown`, like `vibegraph stop`. A server that
+ * servers have no console for a Ctrl+Break — `POST /api/shutdown`, like `halugraph stop`. A server that
  * cannot be reached is left to waitForExit's forced kill.
  */
 export function requestStop(child: ChildProcess, url: string, platform: NodeJS.Platform = process.platform): void {

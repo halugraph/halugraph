@@ -6,7 +6,7 @@ function: |
   A square pad the user drags a point across — two parameters controlled at once (filter cutoff ×
   resonance, position of a light, hue × brightness).
 approach: |
-  `<div class="vg-xy-pad" tabindex="0" role="application">` containing a dot/crosshair element.
+  `<div class="hlg-xy-pad" tabindex="0" role="application">` containing a dot/crosshair element.
   Pointer events with `setPointerCapture`: on down/move compute x, y ∈ [0, 1] from the pad's
   `getBoundingClientRect()` (x left→right, y bottom→top, like a graph — unless the action says
   screen-style top→bottom), clamp, move the dot, emit `x` and `y`. Arrow keys nudge by 0.01.

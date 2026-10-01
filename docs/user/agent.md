@@ -1,43 +1,43 @@
 # The AI agent
 
-The agent is **Claude Code** or **Codex**, running in your project folder next to vibegraph —
-usually in a terminal tab that vibegraph opens for it. It is your compiler: it turns graphs into apps. It is also a collaborator: it answers questions about your patch, edits
+The agent is **Claude Code** or **Codex**, running in your project folder next to halugraph —
+usually in a terminal tab that halugraph opens for it. It is your compiler: it turns graphs into apps. It is also a collaborator: it answers questions about your patch, edits
 graphs and node types when you ask, and tells you when something does not add up.
 
 ## How it connects
 
 ```
-  your browser                 vibegraph (server)                  terminal: claude
+  your browser                 halugraph (server)                  terminal: claude
  ┌────────────┐   Compile   ┌─────────────────────┐   wait    ┌─────────────────────────┐
  │ the editor │ ──────────▶ │ event queue         │ ◀──────── │ follows AGENTS.md       │
  │            │ ◀────────── │ statuses, dialogs,  │ ────────▶ │ tools/cmd/              │
- └────────────┘  live state │ problems, previews  │  event    │   vibegraph-client …    │
+ └────────────┘  live state │ problems, previews  │  event    │   halugraph-client …    │
                             └─────────────────────┘           └─────────────────────────┘
 ```
 
 1. Pick **Claude Code** or **Codex** on the **Start the compiler agent** card — in the Agent panel or on
    the Welcome page — and press **Start Claude Code** (or **Start Codex**); or use **Start agent** at the
-   left of the status bar. vibegraph opens a terminal tab in the project folder and
+   left of the status bar. halugraph opens a terminal tab in the project folder and
    starts the agent there with **"Read AGENTS.md and strictly follow it."** The first time, answer its
    trust question in that tab. See [Terminal and agent launcher](terminal-and-agents.md).
    Or start it yourself (**Manual instructions**): in the project folder run `claude` (or `codex`) and
-   say the same sentence. vibegraph prints this line when it starts, and the card has copy buttons for
+   say the same sentence. halugraph prints this line when it starts, and the card has copy buttons for
    it — on Windows for the shell you pick: PowerShell, Command Prompt or Git Bash; see
    [Getting started › Windows](getting-started.md#connect-claude-code-on-windows).
 2. `AGENTS.md` is the agent's operating manual, created with your project. It tells the agent how
-   to talk to vibegraph — only through the small command-line tool `tools/cmd/vibegraph-client` —
+   to talk to halugraph — only through the small command-line tool `tools/cmd/halugraph-client` —
    and what it may touch.
 3. The agent says hello with its name, reads its memory (`agents/memory.md`), sets its status to
    *Ready* and starts **the wait loop**. Codex introduces itself with
-   `tools/cmd/vibegraph-client hello --name Codex` (`AGENTS.md` tells it to); the name tells vibegraph
+   `tools/cmd/halugraph-client hello --name Codex` (`AGENTS.md` tells it to); the name tells halugraph
    how to explain the waiting to this agent.
 
 **On Windows** Claude Code runs the same commands in **Git Bash** — its *Bash tool*, which
 needs Git for Windows. `AGENTS.md` tells it to use that tool rather than its PowerShell tool, where
-the procedures' commands break. Each call of `tools/cmd/vibegraph-client` takes 0.6 to 1 second there
-(Git Bash and Python starting up); setting `VIBEGRAPH_PYTHON` to your `python.exe` saves a little.
-To run the tool yourself, use `tools/cmd/vibegraph-client ping` in Git Bash and
-`tools\cmd\vibegraph-client.cmd ping` in Command Prompt or PowerShell (in the project folder). If you
+the procedures' commands break. Each call of `tools/cmd/halugraph-client` takes 0.6 to 1 second there
+(Git Bash and Python starting up); setting `HALUGRAPH_PYTHON` to your `python.exe` saves a little.
+To run the tool yourself, use `tools/cmd/halugraph-client ping` in Git Bash and
+`tools\cmd\halugraph-client.cmd ping` in Command Prompt or PowerShell (in the project folder). If you
 read its output into Windows PowerShell 5.1 (`… | ConvertFrom-Json`), run
 `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first, or names with letters like `é` arrive
 garbled.
@@ -47,13 +47,13 @@ garbled.
 The agent spends its time waiting for the next **event**:
 
 ```
- ┌─▶ vibegraph-client wait ──▶ an event arrives ──▶ handle it ──▶ status "Ready" ─┐
+ ┌─▶ halugraph-client wait ──▶ an event arrives ──▶ handle it ──▶ status "Ready" ─┐
  └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 A `wait` blocks for up to nine minutes; if nothing happened it returns a *timeout* and the agent
 simply waits again. (Codex waits in shorter steps, under five minutes each, because of how it runs
-commands — you don't notice the difference.) It never stops on its own — only when vibegraph shuts down (or you tell it to stop
+commands — you don't notice the difference.) It never stops on its own — only when halugraph shuts down (or you tell it to stop
 in its terminal).
 
 | event | when | what the agent does |
@@ -63,7 +63,7 @@ in its terminal).
 | **answer** | you answered a question after it stopped waiting for you | continues the task that needed the answer |
 | **cancel** | you cancelled a compile | stops working on it right away |
 | **timeout** | nothing happened for a while | waits again |
-| **shutdown** | vibegraph is stopping | leaves the loop and tells you in its terminal |
+| **shutdown** | halugraph is stopping | leaves the loop and tells you in its terminal |
 
 Events queue up while the agent is busy — you can press Compile twice or send three messages; they
 are handled one after the other. The Agent panel shows how many are waiting.
@@ -76,13 +76,13 @@ The **agent chip** in the menu bar and the dot at the left of the status bar tel
 |---|---|
 | ● **waiting** (green) — *Claude Code is ready* (or *Codex is ready*) in the Agent panel | connected and idle — ready for work |
 | ● **connected** (blue) — *Claude Code is working* | connected and working on something (see its status) |
-| ○ **no agent** | no agent has talked to vibegraph in the last 90 seconds |
+| ○ **no agent** | no agent has talked to halugraph in the last 90 seconds |
 
-Only an agent that introduced itself counts: its first `hello` (or, after a restart of vibegraph, its
-first `wait`). Running `vibegraph-client ping` or `graphs` yourself in a terminal does not make an
+Only an agent that introduced itself counts: its first `hello` (or, after a restart of halugraph, its
+first `wait`). Running `halugraph-client ping` or `graphs` yourself in a terminal does not make an
 agent appear.
 
-With no agent, vibegraph still works: you can patch, save and even press Compile — the compile waits
+With no agent, halugraph still works: you can patch, save and even press Compile — the compile waits
 in the queue until an agent connects. The Agent panel then shows the **Start the compiler agent** card,
 and the status bar has **Start agent**.
 
@@ -138,7 +138,7 @@ Things you can ask:
 
 When the agent changes a file, the editor reloads it by itself and the agent tells you what it
 changed. Nothing is committed until **you** save — look at the change, keep it with `Ctrl+S`, or undo
-it with `Ctrl+Z`. If you had unsaved edits in the same graph, vibegraph asks whether to **Reload**
+it with `Ctrl+Z`. If you had unsaved edits in the same graph, halugraph asks whether to **Reload**
 (take the agent's version) or **Keep mine**.
 
 The agent cannot press Compile for you — if you ask it to build, it will ask you to press `F5`.
@@ -200,22 +200,22 @@ You can dismiss problems yourself, or clear all of the agent's problems at once.
 | path | owner | the agent… |
 |---|---|---|
 | `graphs/`, `nodes/` | you | edits them **only when you ask** in a message |
-| `assets/` | you (vibegraph adds the files you attach) | reads them; never changes, renames or deletes them |
-| `.vg`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/` | you | reads them; changes them only when asked |
-| `agents/compiles/<id>/input/` | vibegraph | never touches it (the compile's snapshot) |
+| `assets/` | you (halugraph adds the files you attach) | reads them; never changes, renames or deletes them |
+| `.hlg`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/` | you | reads them; changes them only when asked |
+| `agents/compiles/<id>/input/` | halugraph | never touches it (the compile's snapshot) |
 | `agents/compiles/<id>/plan.md`, `app/`, `build.log` | the agent | writes them during a compile |
 | `agents/compiles/build/<id>/` | the agent's build | written by the build |
-| `agents/compiles/build/latest/` | vibegraph | never touches it |
+| `agents/compiles/build/latest/` | halugraph | never touches it |
 | `agents/memory.md`, `agents/notes/`, `agents/tmp/` | the agent | its memory, notes and scratch space |
 | `process/` | you | follows it — change it to change how the agent works |
-| `tools/cmd/vibegraph-client` | vibegraph | uses it, never changes it |
-| `util/` | vibegraph | never touches it |
+| `tools/cmd/halugraph-client` | halugraph | uses it, never changes it |
+| `util/` | halugraph | never touches it |
 
 The agent **never runs git commits**: saving is yours. `.claude/settings.json` pre-approves the
-commands Claude Code needs (the vibegraph client, npm, node, reading files), so it can work without
+commands Claude Code needs (the halugraph client, npm, node, reading files), so it can work without
 asking your permission for every step in its terminal. For Codex, `.codex/config.toml` keeps it in its
 sandbox (it may change files in the project; its commands have no network) and `.codex/rules/` lets
-the vibegraph client out of the sandbox; anything else that needs more, Codex asks you first. Codex
+the halugraph client out of the sandbox; anything else that needs more, Codex asks you first. Codex
 reads both only after you trusted the folder
 ([more](terminal-and-agents.md#the-first-time-trust-the-folder)).
 
@@ -246,9 +246,9 @@ running agent to re-read `AGENTS.md` afterwards.
 * If the agent's session ends (you closed its terminal, the context filled up), press **Start agent**
   again — or **Restart** in its ended tab, or start `claude` / `codex` yourself and say the same
   sentence. Queued events are not lost.
-* If vibegraph stops, an agent running in one of **its** terminals stops too: the terminals end with
-  vibegraph. Start vibegraph again and press **Start agent**. An agent in a terminal window of your own
-  tells you in its terminal and retries for a couple of minutes; start vibegraph again and tell it to
+* If halugraph stops, an agent running in one of **its** terminals stops too: the terminals end with
+  halugraph. Start halugraph again and press **Start agent**. An agent in a terminal window of your own
+  tells you in its terminal and retries for a couple of minutes; start halugraph again and tell it to
   continue.
 
 Trouble connecting? See [Troubleshooting](troubleshooting.md#the-agent-does-not-connect).

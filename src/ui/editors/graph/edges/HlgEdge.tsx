@@ -4,15 +4,15 @@
  */
 import { memo, type CSSProperties } from 'react';
 import { BaseEdge, getBezierPath, type EdgeProps, type EdgeTypes } from '@xyflow/react';
-import type { VgFlowEdge } from '../convert';
+import type { HlgFlowEdge } from '../convert';
 
-/** The `vg` edge type. */
-export const VgEdge = memo(function VgEdge(props: EdgeProps<VgFlowEdge>) {
+/** The `hlg` edge type. */
+export const HlgEdge = memo(function HlgEdge(props: EdgeProps<HlgFlowEdge>) {
   const { sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data } = props;
   const [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, curvature: 0.3 });
   // a CSS custom property (not part of React's CSSProperties type)
-  const style = { '--wire': data?.color ?? 'var(--vg-wire-default)' } as CSSProperties;
-  return <BaseEdge path={path} interactionWidth={18} className="vg-wire" style={style} />;
+  const style = { '--wire': data?.color ?? 'var(--hlg-wire-default)' } as CSSProperties;
+  return <BaseEdge path={path} interactionWidth={18} className="hlg-wire" style={style} />;
 });
 
-export const EDGE_TYPES: EdgeTypes = { vg: VgEdge };
+export const EDGE_TYPES: EdgeTypes = { hlg: HlgEdge };

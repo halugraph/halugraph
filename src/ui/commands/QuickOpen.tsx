@@ -24,7 +24,7 @@ export function QuickOpen() {
   const close = useUi((s) => s.closeOverlay);
   const graphs = useStore((s) => s.graphs);
   const nodeTypes = useStore((s) => s.nodeTypes);
-  const main = useStore((s) => s.vg?.main);
+  const main = useStore((s) => s.hlg?.main);
   const [query, setQuery] = useState('');
 
   useEffect(() => {

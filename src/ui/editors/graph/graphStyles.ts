@@ -1,5 +1,5 @@
 /**
- * The graph canvas stylesheet: CSS variables from the theme + every `.vg-*` class of the nodes,
+ * The graph canvas stylesheet: CSS variables from the theme + every `.hlg-*` class of the nodes,
  * wires, ghost wires and xyflow overrides, applied once on the canvas root (sx) instead of per node.
  */
 import type { SystemStyleObject } from '@mui/system';
@@ -14,7 +14,7 @@ export const THUMB_MAX_HEIGHT = 140;
 /** sx styles of the canvas root for a theme (memoize per theme). */
 export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
   const dark = theme.palette.mode === 'dark';
-  const vg = theme.palette.vg;
+  const hlg = theme.palette.hlg;
   const primary = theme.palette.primary.main;
   const nodeBg = dark ? '#262626' : '#ffffff';
   const nodeBorder = dark ? '#3a3a3a' : '#d6d6d6';
@@ -25,69 +25,69 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
   const shadow = dark ? '0 1px 2px rgba(0,0,0,.45), 0 6px 16px rgba(0,0,0,.28)' : '0 1px 2px rgba(0,0,0,.08), 0 4px 14px rgba(0,0,0,.08)';
 
   return {
-    '--vg-node-bg': nodeBg,
-    '--vg-node-border': nodeBorder,
-    '--vg-node-text': text,
-    '--vg-node-muted': muted,
-    '--vg-node-divider': dark ? '#333' : '#ececec',
-    '--vg-primary': primary,
-    '--vg-wire-default': muted,
-    '--xy-background-color': vg.editor,
+    '--hlg-node-bg': nodeBg,
+    '--hlg-node-border': nodeBorder,
+    '--hlg-node-text': text,
+    '--hlg-node-muted': muted,
+    '--hlg-node-divider': dark ? '#333' : '#ececec',
+    '--hlg-primary': primary,
+    '--hlg-wire-default': muted,
+    '--xy-background-color': hlg.editor,
     '--xy-edge-stroke-default': muted,
     '--xy-connectionline-stroke-default': primary,
     '--xy-minimap-background-color-default': dark ? '#181818' : '#f3f3f3',
     '--xy-minimap-mask-background-color-default': dark ? 'rgba(10,10,10,.55)' : 'rgba(240,240,240,.65)',
     '--xy-minimap-node-background-color-default': dark ? '#3a3a3a' : '#d0d0d0',
-    '--xy-controls-button-background-color-default': vg.widget,
-    '--xy-controls-button-background-color-hover-default': vg.hover,
+    '--xy-controls-button-background-color-default': hlg.widget,
+    '--xy-controls-button-background-color-hover-default': hlg.hover,
     '--xy-controls-button-color-default': text,
     '--xy-controls-button-color-hover-default': text,
-    '--xy-controls-button-border-color-default': vg.widgetBorder,
+    '--xy-controls-button-border-color-default': hlg.widgetBorder,
     '--xy-controls-box-shadow-default': dark ? '0 2px 8px rgba(0,0,0,.45)' : '0 2px 8px rgba(0,0,0,.12)',
     '--xy-selection-background-color-default': alpha(primary, 0.08),
     '--xy-selection-border-default': `1px solid ${alpha(primary, 0.7)}`,
     '--xy-attribution-background-color-default': 'transparent',
 
-    '& .react-flow': { backgroundColor: vg.editor },
+    '& .react-flow': { backgroundColor: hlg.editor },
     // first open: hidden for the frame or two until firstViewport placed it
     '&[data-framing="true"] .react-flow__viewport': { opacity: 0 },
     '& .react-flow__pane': { cursor: 'default' },
     '& .react-flow__pane.dragging': { cursor: 'grabbing' },
     '& .react-flow__renderer, & .react-flow__pane': { outline: 'none' },
     '& .react-flow__node': { fontFamily: theme.typography.fontFamily, borderRadius: 8 },
-    '& .react-flow__node.dragging .vg-node, & .react-flow__node.dragging .vg-io': { boxShadow: dark ? '0 10px 30px rgba(0,0,0,.55)' : '0 10px 30px rgba(0,0,0,.18)' },
-    '& .react-flow__controls': { borderRadius: '6px', overflow: 'hidden', border: `1px solid ${vg.widgetBorder}` },
-    '& .react-flow__controls-button': { width: 26, height: 26, borderBottom: `1px solid ${vg.widgetBorder}`, '& svg': { fill: 'currentColor' } },
+    '& .react-flow__node.dragging .hlg-node, & .react-flow__node.dragging .hlg-io': { boxShadow: dark ? '0 10px 30px rgba(0,0,0,.55)' : '0 10px 30px rgba(0,0,0,.18)' },
+    '& .react-flow__controls': { borderRadius: '6px', overflow: 'hidden', border: `1px solid ${hlg.widgetBorder}` },
+    '& .react-flow__controls-button': { width: 26, height: 26, borderBottom: `1px solid ${hlg.widgetBorder}`, '& svg': { fill: 'currentColor' } },
     '& .react-flow__controls-button:last-of-type': { borderBottom: 0 },
-    '& .react-flow__minimap': { borderRadius: '6px', overflow: 'hidden', border: `1px solid ${vg.widgetBorder}`, boxShadow: dark ? '0 2px 10px rgba(0,0,0,.4)' : '0 2px 10px rgba(0,0,0,.1)' },
+    '& .react-flow__minimap': { borderRadius: '6px', overflow: 'hidden', border: `1px solid ${hlg.widgetBorder}`, boxShadow: dark ? '0 2px 10px rgba(0,0,0,.4)' : '0 2px 10px rgba(0,0,0,.1)' },
 
     // ---- nodes ---------------------------------------------------------------
-    '& .vg-node': {
+    '& .hlg-node': {
       minWidth: 190,
       maxWidth: 320,
-      background: 'var(--vg-node-bg)',
-      border: '1px solid var(--vg-node-border)',
+      background: 'var(--hlg-node-bg)',
+      border: '1px solid var(--hlg-node-border)',
       borderRadius: '8px',
       boxShadow: shadow,
-      color: 'var(--vg-node-text)',
+      color: 'var(--hlg-node-text)',
       fontSize: 12,
       position: 'relative',
       transition: 'box-shadow .15s ease, border-color .15s ease',
     },
-    '& .react-flow__node:hover > .vg-node:not(.vg-node--selected):not(.vg-node--output)': { borderColor: dark ? '#5a5a5a' : '#b8b8b8' },
-    '& .vg-node--selected': { borderColor: primary, boxShadow: `0 0 0 1.5px ${primary}, ${shadow}` },
-    '& .vg-node--freeform': { borderStyle: 'dashed', borderWidth: '1.5px' },
-    '& .vg-node--freeform.vg-node--selected': { borderStyle: 'dashed' },
-    '& .vg-node--output': {
+    '& .react-flow__node:hover > .hlg-node:not(.hlg-node--selected):not(.hlg-node--output)': { borderColor: dark ? '#5a5a5a' : '#b8b8b8' },
+    '& .hlg-node--selected': { borderColor: primary, boxShadow: `0 0 0 1.5px ${primary}, ${shadow}` },
+    '& .hlg-node--freeform': { borderStyle: 'dashed', borderWidth: '1.5px' },
+    '& .hlg-node--freeform.hlg-node--selected': { borderStyle: 'dashed' },
+    '& .hlg-node--output': {
       borderColor: 'var(--c)',
       borderWidth: '1.5px',
       boxShadow: `0 0 0 1px ${mix('var(--c)', 25)}, 0 8px 28px ${mix('var(--c)', dark ? 18 : 22)}`,
       minWidth: 220,
     },
-    '& .vg-node--output.vg-node--selected': { boxShadow: `0 0 0 2px ${primary}, 0 8px 28px ${mix('var(--c)', 22)}` },
-    '& .vg-node--unknown .vg-node__header': { background: dark ? '#303030' : '#f0f0f0' },
-    '& .vg-node--unknown .vg-node__type': { color: theme.palette.warning.main },
-    '& .vg-node__header': {
+    '& .hlg-node--output.hlg-node--selected': { boxShadow: `0 0 0 2px ${primary}, 0 8px 28px ${mix('var(--c)', 22)}` },
+    '& .hlg-node--unknown .hlg-node__header': { background: dark ? '#303030' : '#f0f0f0' },
+    '& .hlg-node--unknown .hlg-node__type': { color: theme.palette.warning.main },
+    '& .hlg-node__header': {
       display: 'flex',
       alignItems: 'center',
       gap: '8px',
@@ -96,7 +96,7 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       background: `linear-gradient(180deg, ${mix('var(--c)', dark ? 32 : 26)}, ${mix('var(--c)', dark ? 12 : 9)})`,
       borderBottom: `1px solid ${mix('var(--c)', dark ? 30 : 35)}`,
     },
-    '& .vg-node__icon': {
+    '& .hlg-node__icon': {
       width: 22,
       height: 22,
       flex: 'none',
@@ -108,10 +108,10 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       boxShadow: `inset 0 0 0 1px ${dark ? 'rgba(255,255,255,.12)' : 'rgba(0,0,0,.08)'}`,
       '& svg': { fontSize: 15 },
     },
-    '& .vg-node__titles': { minWidth: 0, flex: 1 },
-    '& .vg-node__title': { fontWeight: 600, fontSize: 12.5, lineHeight: '16px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-    '& .vg-node__type': { fontFamily: monoFont, fontSize: 10.5, lineHeight: '13px', color: 'var(--vg-node-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-    '& .vg-chip': {
+    '& .hlg-node__titles': { minWidth: 0, flex: 1 },
+    '& .hlg-node__title': { fontWeight: 600, fontSize: 12.5, lineHeight: '16px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+    '& .hlg-node__type': { fontFamily: monoFont, fontSize: 10.5, lineHeight: '13px', color: 'var(--hlg-node-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+    '& .hlg-chip': {
       flex: 'none',
       fontSize: 9.5,
       fontWeight: 700,
@@ -119,26 +119,26 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       textTransform: 'uppercase',
       padding: '1px 5px',
       borderRadius: '4px',
-      color: 'var(--vg-node-muted)',
-      border: '1px solid var(--vg-node-border)',
+      color: 'var(--hlg-node-muted)',
+      border: '1px solid var(--hlg-node-border)',
     },
-    '& .vg-chip--app': { color: 'var(--on-c)', background: 'var(--c)', borderColor: 'transparent' },
-    '& .vg-node__ports': { padding: '4px 0' },
-    '& .vg-port-row': { position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 22, gap: '8px' },
-    '& .vg-port': { position: 'relative', display: 'flex', alignItems: 'center', height: '100%', minWidth: 0, maxWidth: '60%', padding: '0 12px', fontSize: 11.5, color: 'var(--vg-node-muted)' },
-    '& .vg-port--out': { marginLeft: 'auto', justifyContent: 'flex-end', textAlign: 'right' },
-    '& .vg-port--wired': { color: 'var(--vg-node-text)' },
-    '& .vg-port--unnamed .vg-port__name': { opacity: 0.6, fontWeight: 700 },
-    '& .vg-port__name': { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-    '& .vg-port--in .react-flow__handle': { left: 0 },
-    '& .vg-port--out .react-flow__handle': { right: 0, left: 'auto' },
-    '& .react-flow__handle.vg-handle': {
+    '& .hlg-chip--app': { color: 'var(--on-c)', background: 'var(--c)', borderColor: 'transparent' },
+    '& .hlg-node__ports': { padding: '4px 0' },
+    '& .hlg-port-row': { position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 22, gap: '8px' },
+    '& .hlg-port': { position: 'relative', display: 'flex', alignItems: 'center', height: '100%', minWidth: 0, maxWidth: '60%', padding: '0 12px', fontSize: 11.5, color: 'var(--hlg-node-muted)' },
+    '& .hlg-port--out': { marginLeft: 'auto', justifyContent: 'flex-end', textAlign: 'right' },
+    '& .hlg-port--wired': { color: 'var(--hlg-node-text)' },
+    '& .hlg-port--unnamed .hlg-port__name': { opacity: 0.6, fontWeight: 700 },
+    '& .hlg-port__name': { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+    '& .hlg-port--in .react-flow__handle': { left: 0 },
+    '& .hlg-port--out .react-flow__handle': { right: 0, left: 'auto' },
+    '& .react-flow__handle.hlg-handle': {
       width: 11,
       height: 11,
       minWidth: 0,
       minHeight: 0,
       border: '2px solid var(--c)',
-      background: 'var(--vg-node-bg)',
+      background: 'var(--hlg-node-bg)',
       transition: 'transform .12s ease, background-color .12s ease, box-shadow .12s ease',
       // bigger hit area, mostly towards the node: the outer side stays free for grabbing wire ends
       '&::after': { content: '""', position: 'absolute', top: -6, bottom: -6, borderRadius: '6px' },
@@ -146,12 +146,12 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       '&.react-flow__handle-right::after': { right: -2, left: -9 },
       '&:hover': { transform: 'translate(-50%, -50%) scale(1.35)', boxShadow: `0 0 0 3px ${mix('var(--c)', 30)}` },
     },
-    '& .vg-port--out .react-flow__handle.vg-handle:hover, & .vg-io--input .react-flow__handle.vg-handle:hover': { transform: 'translate(50%, -50%) scale(1.35)' },
-    '& .react-flow__handle.vg-handle--wired': { background: 'var(--c)' },
+    '& .hlg-port--out .react-flow__handle.hlg-handle:hover, & .hlg-io--input .react-flow__handle.hlg-handle:hover': { transform: 'translate(50%, -50%) scale(1.35)' },
+    '& .react-flow__handle.hlg-handle--wired': { background: 'var(--c)' },
     '& .react-flow__handle.connectingto, & .react-flow__handle.valid': { boxShadow: `0 0 0 4px ${alpha(primary, 0.45)}`, background: primary, borderColor: primary },
 
     // ---- custom ports (spec §7.3): dashed ring, the + handle, the new-port pulse, the inline editor ----
-    '& .react-flow__handle.vg-handle--custom::before': {
+    '& .react-flow__handle.hlg-handle--custom::before': {
       content: '""',
       position: 'absolute',
       inset: -5,
@@ -160,10 +160,10 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       opacity: 0.85,
       pointerEvents: 'none',
     },
-    '& .vg-port--custom .vg-port__name': { fontStyle: 'italic' },
-    '& .vg-port-row--plus': { height: 18 },
-    '& .vg-port--plus': { padding: 0 },
-    '& .react-flow__handle.vg-plus': {
+    '& .hlg-port--custom .hlg-port__name': { fontStyle: 'italic' },
+    '& .hlg-port-row--plus': { height: 18 },
+    '& .hlg-port--plus': { padding: 0 },
+    '& .react-flow__handle.hlg-plus': {
       width: 13,
       height: 13,
       display: 'grid',
@@ -181,26 +181,26 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       '&.react-flow__handle-left::after': { left: -5, right: -5 },
       '&.react-flow__handle-right::after': { left: -5, right: -5 },
     },
-    '& .react-flow__node:hover .react-flow__handle.vg-plus, & .vg-node--selected .react-flow__handle.vg-plus': {
-      background: 'var(--vg-node-bg)',
+    '& .react-flow__node:hover .react-flow__handle.hlg-plus, & .hlg-node--selected .react-flow__handle.hlg-plus': {
+      background: 'var(--hlg-node-bg)',
       borderColor: mix('var(--c)', 70),
       color: 'var(--c)',
     },
-    '& .react-flow__handle.vg-plus:hover': { background: 'var(--c)', borderColor: 'var(--c)', color: 'var(--on-c)', boxShadow: `0 0 0 3px ${mix('var(--c)', 28)}` },
+    '& .react-flow__handle.hlg-plus:hover': { background: 'var(--c)', borderColor: 'var(--c)', color: 'var(--on-c)', boxShadow: `0 0 0 3px ${mix('var(--c)', 28)}` },
     // while a wire (new, re-assigned end) is dragged, every + that can take it is a drop target
-    '& .react-flow__handle.vg-plus.connectionindicator': { background: 'var(--vg-node-bg)', borderColor: primary, color: primary, boxShadow: `0 0 0 3px ${alpha(primary, 0.22)}` },
-    '& .react-flow__handle.vg-plus.connectingto, & .react-flow__handle.vg-plus.valid': { background: primary, borderColor: primary, color: theme.palette.primary.contrastText, boxShadow: `0 0 0 5px ${alpha(primary, 0.35)}` },
-    '&.vg-bulk-input .react-flow__handle.vg-plus--in, &.vg-bulk-output .react-flow__handle.vg-plus--out': { background: 'var(--vg-node-bg)', borderColor: theme.palette.secondary.main, color: theme.palette.secondary.main },
-    '@keyframes vg-port-pulse': {
+    '& .react-flow__handle.hlg-plus.connectionindicator': { background: 'var(--hlg-node-bg)', borderColor: primary, color: primary, boxShadow: `0 0 0 3px ${alpha(primary, 0.22)}` },
+    '& .react-flow__handle.hlg-plus.connectingto, & .react-flow__handle.hlg-plus.valid': { background: primary, borderColor: primary, color: theme.palette.primary.contrastText, boxShadow: `0 0 0 5px ${alpha(primary, 0.35)}` },
+    '&.hlg-bulk-input .react-flow__handle.hlg-plus--in, &.hlg-bulk-output .react-flow__handle.hlg-plus--out': { background: 'var(--hlg-node-bg)', borderColor: theme.palette.secondary.main, color: theme.palette.secondary.main },
+    '@keyframes hlg-port-pulse': {
       '0%': { boxShadow: `0 0 0 0 ${alpha(primary, 0.8)}` },
       '100%': { boxShadow: `0 0 0 10px ${alpha(primary, 0)}` },
     },
-    '& .vg-port--fresh .react-flow__handle.vg-handle': { animation: 'vg-port-pulse 0.8s ease-out 3', borderColor: primary },
-    '& .vg-port--fresh .vg-port__name': { color: primary, fontWeight: 600 },
+    '& .hlg-port--fresh .react-flow__handle.hlg-handle': { animation: 'hlg-port-pulse 0.8s ease-out 3', borderColor: primary },
+    '& .hlg-port--fresh .hlg-port__name': { color: primary, fontWeight: 600 },
     // the card hangs below its node: lift that node over its neighbours while it is open (xyflow sets
     // each node's z-index inline; a node opened from the port menu is not even selected / elevated)
-    '& .react-flow__node:has(.vg-port-editor)': { zIndex: '2000 !important' },
-    '& .vg-port-editor': {
+    '& .react-flow__node:has(.hlg-port-editor)': { zIndex: '2000 !important' },
+    '& .hlg-port-editor': {
       position: 'absolute',
       top: 'calc(100% + 2px)',
       zIndex: 20,
@@ -210,48 +210,48 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       flexDirection: 'column',
       gap: '5px',
       padding: '8px',
-      background: vg.widget,
-      border: `1px solid ${vg.widgetBorder}`,
+      background: hlg.widget,
+      border: `1px solid ${hlg.widgetBorder}`,
       borderRadius: '6px',
       boxShadow: dark ? '0 8px 24px rgba(0,0,0,.55)' : '0 8px 24px rgba(0,0,0,.16)',
-      color: 'var(--vg-node-text)',
+      color: 'var(--hlg-node-text)',
       fontSize: 12,
       cursor: 'default',
     },
-    '& .vg-port-editor--input': { left: 4 },
-    '& .vg-port-editor--output': { right: 4 },
-    '& .vg-port-editor__label': { fontSize: 10, fontWeight: 700, letterSpacing: '.06em', textTransform: 'uppercase', color: 'var(--vg-node-muted)' },
-    '& .vg-port-editor__name, & .vg-port-editor__description': {
+    '& .hlg-port-editor--input': { left: 4 },
+    '& .hlg-port-editor--output': { right: 4 },
+    '& .hlg-port-editor__label': { fontSize: 10, fontWeight: 700, letterSpacing: '.06em', textTransform: 'uppercase', color: 'var(--hlg-node-muted)' },
+    '& .hlg-port-editor__name, & .hlg-port-editor__description': {
       boxSizing: 'border-box',
       width: '100%',
       font: 'inherit',
       fontSize: 12,
-      color: 'var(--vg-node-text)',
-      background: vg.input,
-      border: `1px solid ${vg.widgetBorder}`,
+      color: 'var(--hlg-node-text)',
+      background: hlg.input,
+      border: `1px solid ${hlg.widgetBorder}`,
       borderRadius: '4px',
       padding: '3px 6px',
       outline: 'none',
       '&:focus': { borderColor: primary, boxShadow: `0 0 0 2px ${alpha(primary, 0.2)}` },
     },
-    '& .vg-port-editor__name': { fontFamily: monoFont, fontWeight: 600 },
-    '& .vg-port-editor__name--error, & .vg-port-editor__name--error:focus': { borderColor: theme.palette.error.main, boxShadow: `0 0 0 2px ${alpha(theme.palette.error.main, 0.2)}` },
-    '& .vg-port-editor__problem': { fontSize: 11, color: theme.palette.error.main, lineHeight: 1.3 },
-    '& .vg-port-editor__description': { resize: 'none', lineHeight: 1.4, minHeight: 40 },
-    '& .vg-port-editor__hint': { fontSize: 10.5, color: 'var(--vg-node-muted)' },
-    '& .vg-node__action': {
+    '& .hlg-port-editor__name': { fontFamily: monoFont, fontWeight: 600 },
+    '& .hlg-port-editor__name--error, & .hlg-port-editor__name--error:focus': { borderColor: theme.palette.error.main, boxShadow: `0 0 0 2px ${alpha(theme.palette.error.main, 0.2)}` },
+    '& .hlg-port-editor__problem': { fontSize: 11, color: theme.palette.error.main, lineHeight: 1.3 },
+    '& .hlg-port-editor__description': { resize: 'none', lineHeight: 1.4, minHeight: 40 },
+    '& .hlg-port-editor__hint': { fontSize: 10.5, color: 'var(--hlg-node-muted)' },
+    '& .hlg-node__action': {
       padding: '7px 10px 8px',
       fontSize: 11.5,
       lineHeight: 1.45,
-      borderTop: '1px solid var(--vg-node-divider)',
+      borderTop: '1px solid var(--hlg-node-divider)',
       whiteSpace: 'pre-wrap',
       wordBreak: 'break-word',
       cursor: 'text',
       // clamp an inner box: overflow on the padded box would show a sliver of line 4
-      '& .vg-clamp': { display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' },
+      '& .hlg-clamp': { display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' },
     },
-    '& .vg-node__action--empty': { color: 'var(--vg-node-muted)', fontStyle: 'italic', opacity: 0.85 },
-    '& .vg-node__editor, & .vg-comment__editor': {
+    '& .hlg-node__action--empty': { color: 'var(--hlg-node-muted)', fontStyle: 'italic', opacity: 0.85 },
+    '& .hlg-node__editor, & .hlg-comment__editor': {
       display: 'block',
       boxSizing: 'border-box',
       width: 'calc(100% - 12px)',
@@ -262,14 +262,14 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       font: 'inherit',
       fontSize: 12,
       lineHeight: 1.45,
-      color: 'var(--vg-node-text)',
-      background: vg.input,
+      color: 'var(--hlg-node-text)',
+      background: hlg.input,
       border: `1px solid ${primary}`,
       borderRadius: '5px',
       outline: 'none',
       boxShadow: `0 0 0 3px ${alpha(primary, 0.2)}`,
     },
-    '& .vg-badge': {
+    '& .hlg-badge': {
       flex: 'none',
       display: 'inline-flex',
       alignItems: 'center',
@@ -282,13 +282,13 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       cursor: 'default',
       '& svg': { fontSize: 14 },
     },
-    '& .vg-badge--error': { color: '#fff', background: theme.palette.error.main },
-    '& .vg-badge--warning': { color: dark ? '#1f1f1f' : '#fff', background: theme.palette.warning.main },
-    '& .vg-badge--info': { color: '#fff', background: theme.palette.info.main },
+    '& .hlg-badge--error': { color: '#fff', background: theme.palette.error.main },
+    '& .hlg-badge--warning': { color: dark ? '#1f1f1f' : '#fff', background: theme.palette.warning.main },
+    '& .hlg-badge--info': { color: '#fff', background: theme.palette.info.main },
 
     // ---- attachments (M3, spec §12 Canvas) ----------------------------------------
     // calm on purpose: a muted paperclip, a framed thumbnail, slim audio pills in the node colour
-    '& .vg-attach': {
+    '& .hlg-attach': {
       flex: 'none',
       display: 'inline-flex',
       alignItems: 'center',
@@ -298,21 +298,21 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       border: 0,
       borderRadius: '9px',
       background: 'transparent',
-      color: 'var(--vg-node-muted)',
+      color: 'var(--hlg-node-muted)',
       font: 'inherit',
       fontSize: 11,
       fontWeight: 600,
       fontVariantNumeric: 'tabular-nums',
       cursor: 'pointer',
       '& svg': { fontSize: 13, transform: 'rotate(45deg)' },
-      '&:hover': { color: 'var(--vg-node-text)', background: mix(muted, 16) },
+      '&:hover': { color: 'var(--hlg-node-text)', background: mix(muted, 16) },
       '&:focus-visible': { outline: `2px solid ${primary}`, outlineOffset: 1 },
     },
-    '& .vg-node__attachments': { display: 'flex', flexDirection: 'column', gap: '4px', padding: '0 8px 8px' },
+    '& .hlg-node__attachments': { display: 'flex', flexDirection: 'column', gap: '4px', padding: '0 8px 8px' },
     // width 0 + min-width 100%: fills the node without adding to its intrinsic width (a big image never
     // widens the node); the image keeps its own ratio inside (no letterbox bars), its size is known before
     // it loads (width / height attributes), so loading never resizes the node
-    '& .vg-thumb': {
+    '& .hlg-thumb': {
       position: 'relative',
       width: 0,
       minWidth: '100%',
@@ -326,13 +326,13 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
         maxWidth: '100%',
         maxHeight: THUMB_MAX_HEIGHT,
         borderRadius: '4px',
-        outline: '1px solid var(--vg-node-divider)',
+        outline: '1px solid var(--hlg-node-divider)',
         outlineOffset: -1,
         background: dark ? '#1c1c1c' : '#f5f5f5',
       },
     },
-    '& .vg-thumb--broken, & .vg-sticky-image--broken': { cursor: 'default', height: 30, minHeight: 30, borderRadius: '4px', boxShadow: 'inset 0 0 0 1px var(--vg-node-divider)' },
-    '& .vg-thumb__missing, & .vg-sticky-image__missing': {
+    '& .hlg-thumb--broken, & .hlg-sticky-image--broken': { cursor: 'default', height: 30, minHeight: 30, borderRadius: '4px', boxShadow: 'inset 0 0 0 1px var(--hlg-node-divider)' },
+    '& .hlg-thumb__missing, & .hlg-sticky-image__missing': {
       position: 'absolute',
       inset: 0,
       display: 'flex',
@@ -340,12 +340,12 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       justifyContent: 'center',
       gap: '5px',
       fontSize: 11,
-      color: 'var(--vg-node-muted)',
+      color: 'var(--hlg-node-muted)',
       padding: '0 6px',
       whiteSpace: 'nowrap',
       overflow: 'hidden',
     },
-    '& .vg-audio': {
+    '& .hlg-audio': {
       display: 'flex',
       alignItems: 'center',
       gap: '6px',
@@ -353,10 +353,10 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       height: 24,
       boxSizing: 'border-box',
       padding: '0 8px 0 3px',
-      border: '1px solid var(--vg-node-divider)',
+      border: '1px solid var(--hlg-node-divider)',
       borderRadius: '12px',
       background: 'transparent',
-      color: 'var(--vg-node-text)',
+      color: 'var(--hlg-node-text)',
       font: 'inherit',
       fontSize: 11.5,
       textAlign: 'left',
@@ -365,44 +365,44 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       '&:hover': { borderColor: mix('var(--c)', 55), background: mix('var(--c)', 7) },
       '&:focus-visible': { outline: `2px solid ${primary}`, outlineOffset: 1 },
     },
-    '& .vg-audio--playing': { borderColor: 'var(--c)', background: mix('var(--c)', dark ? 14 : 10) },
+    '& .hlg-audio--playing': { borderColor: 'var(--c)', background: mix('var(--c)', dark ? 14 : 10) },
     // a missing file (spec §12): nothing to play — a dashed, muted row; a click opens the viewer (Replace file…)
-    '& .vg-audio--missing': { borderStyle: 'dashed', color: 'var(--vg-node-muted)', '&:hover': { borderColor: 'var(--vg-node-muted)', background: 'transparent' } },
-    '& .vg-audio--missing .vg-audio__button': { background: 'transparent', color: 'var(--vg-node-muted)', '& svg': { fontSize: 14 } },
-    '& .vg-audio__button': { flex: 'none', width: 18, height: 18, borderRadius: '50%', display: 'grid', placeItems: 'center', background: 'var(--c)', color: 'var(--on-c)', '& svg': { fontSize: 15 } },
-    '& .vg-audio__name': { flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-    '& .vg-audio__time': { flex: 'none', fontFamily: monoFont, fontSize: 10.5, color: 'var(--vg-node-muted)' },
-    '& .vg-audio__eq': {
+    '& .hlg-audio--missing': { borderStyle: 'dashed', color: 'var(--hlg-node-muted)', '&:hover': { borderColor: 'var(--hlg-node-muted)', background: 'transparent' } },
+    '& .hlg-audio--missing .hlg-audio__button': { background: 'transparent', color: 'var(--hlg-node-muted)', '& svg': { fontSize: 14 } },
+    '& .hlg-audio__button': { flex: 'none', width: 18, height: 18, borderRadius: '50%', display: 'grid', placeItems: 'center', background: 'var(--c)', color: 'var(--on-c)', '& svg': { fontSize: 15 } },
+    '& .hlg-audio__name': { flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+    '& .hlg-audio__time': { flex: 'none', fontFamily: monoFont, fontSize: 10.5, color: 'var(--hlg-node-muted)' },
+    '& .hlg-audio__eq': {
       flex: 'none',
       display: 'inline-flex',
       alignItems: 'flex-end',
       gap: '1.5px',
       height: 10,
-      '& i': { width: 2, height: '100%', borderRadius: 1, background: 'var(--c)', transformOrigin: 'bottom', animation: 'vg-eq .9s ease-in-out infinite' },
+      '& i': { width: 2, height: '100%', borderRadius: 1, background: 'var(--c)', transformOrigin: 'bottom', animation: 'hlg-eq .9s ease-in-out infinite' },
       '& i:nth-of-type(2)': { animationDelay: '-.3s' },
       '& i:nth-of-type(3)': { animationDelay: '-.6s' },
     },
-    '@keyframes vg-eq': { '0%, 100%': { transform: 'scaleY(.3)' }, '50%': { transform: 'scaleY(1)' } },
-    '& .vg-audio-more': { fontSize: 10.5, color: 'var(--vg-node-muted)', paddingLeft: '4px' },
+    '@keyframes hlg-eq': { '0%, 100%': { transform: 'scaleY(.3)' }, '50%': { transform: 'scaleY(1)' } },
+    '& .hlg-audio-more': { fontSize: 10.5, color: 'var(--hlg-node-muted)', paddingLeft: '4px' },
     // a node under a drag of OS files: dropping attaches them
-    '& .vg-file-drop': { outline: `2px dashed ${primary}`, outlineOffset: 3 },
-    '& .vg-file-drop.vg-node, & .vg-file-drop.vg-io': { boxShadow: `0 0 0 4px ${alpha(primary, 0.18)}, ${shadow}` },
-    '& .vg-drop-hint.vg-drop-hint--attach': { inset: 'auto', top: 10, left: '50%', transform: 'translateX(-50%)', border: 0, background: 'transparent', padding: 0, whiteSpace: 'nowrap' },
-    '& .vg-drop-hint--attach > span': {
+    '& .hlg-file-drop': { outline: `2px dashed ${primary}`, outlineOffset: 3 },
+    '& .hlg-file-drop.hlg-node, & .hlg-file-drop.hlg-io': { boxShadow: `0 0 0 4px ${alpha(primary, 0.18)}, ${shadow}` },
+    '& .hlg-drop-hint.hlg-drop-hint--attach': { inset: 'auto', top: 10, left: '50%', transform: 'translateX(-50%)', border: 0, background: 'transparent', padding: 0, whiteSpace: 'nowrap' },
+    '& .hlg-drop-hint--attach > span': {
       padding: '3px 10px',
       borderRadius: '12px',
-      background: vg.widget,
-      border: `1px solid ${vg.widgetBorder}`,
+      background: hlg.widget,
+      border: `1px solid ${hlg.widgetBorder}`,
       boxShadow: dark ? '0 2px 8px rgba(0,0,0,.4)' : '0 2px 8px rgba(0,0,0,.1)',
     },
 
     // ---- subgraph ------------------------------------------------------------
-    '& .vg-subgraph': { display: 'flex', alignItems: 'center', gap: '6px', padding: '4px 6px 4px 10px', borderBottom: '1px solid var(--vg-node-divider)' },
-    '& .vg-subgraph__arrow': { color: 'var(--c)', fontWeight: 700 },
-    '& .vg-subgraph__name': { flex: 1, minWidth: 0, fontFamily: monoFont, fontSize: 11.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-    '& .vg-subgraph__name--none': { color: 'var(--vg-node-muted)', fontStyle: 'italic' },
-    '& .vg-subgraph__open': { padding: '2px' },
-    '& .vg-subgraph__warning': {
+    '& .hlg-subgraph': { display: 'flex', alignItems: 'center', gap: '6px', padding: '4px 6px 4px 10px', borderBottom: '1px solid var(--hlg-node-divider)' },
+    '& .hlg-subgraph__arrow': { color: 'var(--c)', fontWeight: 700 },
+    '& .hlg-subgraph__name': { flex: 1, minWidth: 0, fontFamily: monoFont, fontSize: 11.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+    '& .hlg-subgraph__name--none': { color: 'var(--hlg-node-muted)', fontStyle: 'italic' },
+    '& .hlg-subgraph__open': { padding: '2px' },
+    '& .hlg-subgraph__warning': {
       display: 'flex',
       alignItems: 'center',
       gap: '8px',
@@ -410,9 +410,9 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       fontSize: 11,
       color: theme.palette.warning.main,
       background: alpha(theme.palette.warning.main, 0.1),
-      borderBottom: '1px solid var(--vg-node-divider)',
+      borderBottom: '1px solid var(--hlg-node-divider)',
     },
-    '& .vg-link': {
+    '& .hlg-link': {
       display: 'inline-flex',
       alignItems: 'center',
       gap: '3px',
@@ -430,7 +430,7 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
     },
 
     // ---- graph-input / graph-output pills -------------------------------------
-    '& .vg-io': {
+    '& .hlg-io': {
       position: 'relative',
       display: 'flex',
       alignItems: 'center',
@@ -441,30 +441,30 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       background: `linear-gradient(90deg, ${mix('var(--c)', dark ? 22 : 16, nodeBg)}, ${nodeBg})`,
       border: '1.5px solid var(--c)',
       boxShadow: shadow,
-      color: 'var(--vg-node-text)',
+      color: 'var(--hlg-node-text)',
       fontSize: 12,
       whiteSpace: 'nowrap',
     },
-    '& .vg-io--output': { background: `linear-gradient(270deg, ${mix('var(--c)', dark ? 22 : 16, nodeBg)}, ${nodeBg})` },
-    '& .vg-io--selected': { boxShadow: `0 0 0 2px ${primary}, ${shadow}` },
-    '& .vg-io__icon': { fontSize: 16, color: 'var(--c)' },
-    '& .vg-io__name': { fontFamily: monoFont, fontWeight: 600 },
-    '& .vg-io__name--empty': { fontStyle: 'italic', opacity: 0.7 },
-    '& .vg-io__input': {
+    '& .hlg-io--output': { background: `linear-gradient(270deg, ${mix('var(--c)', dark ? 22 : 16, nodeBg)}, ${nodeBg})` },
+    '& .hlg-io--selected': { boxShadow: `0 0 0 2px ${primary}, ${shadow}` },
+    '& .hlg-io__icon': { fontSize: 16, color: 'var(--c)' },
+    '& .hlg-io__name': { fontFamily: monoFont, fontWeight: 600 },
+    '& .hlg-io__name--empty': { fontStyle: 'italic', opacity: 0.7 },
+    '& .hlg-io__input': {
       fontFamily: monoFont,
       fontWeight: 600,
       fontSize: 12,
-      color: 'var(--vg-node-text)',
-      background: vg.input,
+      color: 'var(--hlg-node-text)',
+      background: hlg.input,
       border: `1px solid ${primary}`,
       borderRadius: '4px',
       padding: '1px 4px',
       outline: 'none',
     },
-    '& .vg-io .react-flow__handle.vg-handle': { top: '50%' },
+    '& .hlg-io .react-flow__handle.hlg-handle': { top: '50%' },
 
     // ---- comments -------------------------------------------------------------
-    '& .vg-comment': {
+    '& .hlg-comment': {
       position: 'relative',
       width: '100%',
       height: '100%',
@@ -480,7 +480,7 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       display: 'flex',
       flexDirection: 'column',
     },
-    '& .vg-comment::after': {
+    '& .hlg-comment::after': {
       content: '""',
       position: 'absolute',
       right: 0,
@@ -490,17 +490,17 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       background: `linear-gradient(135deg, ${noteBg} 50%, ${noteBorder} 50%)`,
       borderTopLeftRadius: '4px',
     },
-    '& .vg-comment--selected': { borderColor: primary, boxShadow: `0 0 0 1.5px ${primary}` },
-    '& .vg-comment__text': { flex: '1 1 auto', minHeight: 0, overflow: 'hidden', '& .vg-markdown code': { background: alpha(dark ? '#fff' : '#000', 0.08) } },
-    '& .vg-comment__text--empty': { fontStyle: 'italic', opacity: 0.6 },
-    '& .vg-comment__badge': { position: 'absolute', top: 6, right: 6, zIndex: 1, display: 'flex', alignItems: 'center', gap: '4px' },
-    '& .vg-comment__editor': { width: '100%', flex: '1 1 auto', height: 'auto', margin: 0, minHeight: 0 },
+    '& .hlg-comment--selected': { borderColor: primary, boxShadow: `0 0 0 1.5px ${primary}` },
+    '& .hlg-comment__text': { flex: '1 1 auto', minHeight: 0, overflow: 'hidden', '& .hlg-markdown code': { background: alpha(dark ? '#fff' : '#000', 0.08) } },
+    '& .hlg-comment__text--empty': { fontStyle: 'italic', opacity: 0.6 },
+    '& .hlg-comment__badge': { position: 'absolute', top: 6, right: 6, zIndex: 1, display: 'flex', alignItems: 'center', gap: '4px' },
+    '& .hlg-comment__editor': { width: '100%', flex: '1 1 auto', height: 'auto', margin: 0, minHeight: 0 },
     // *(M3)* a sticky with a screenshot: the image fills the note, the text is its caption
-    '& .vg-comment--image': { padding: '6px', gap: '5px' },
-    '& .vg-comment--image .vg-comment__caption': { flex: '0 1 auto', maxHeight: '38%', padding: '0 4px 2px', fontSize: 12 },
-    '& .vg-comment--image .vg-comment__editor': { flex: '0 0 64px' },
-    '& .vg-comment--image .vg-comment__badge .vg-attach': { background: mix(noteBg, 88), boxShadow: `0 0 0 1px ${mix(noteBorder, 70)}` },
-    '& .vg-sticky-image': {
+    '& .hlg-comment--image': { padding: '6px', gap: '5px' },
+    '& .hlg-comment--image .hlg-comment__caption': { flex: '0 1 auto', maxHeight: '38%', padding: '0 4px 2px', fontSize: 12 },
+    '& .hlg-comment--image .hlg-comment__editor': { flex: '0 0 64px' },
+    '& .hlg-comment--image .hlg-comment__badge .hlg-attach': { background: mix(noteBg, 88), boxShadow: `0 0 0 1px ${mix(noteBorder, 70)}` },
+    '& .hlg-sticky-image': {
       position: 'relative',
       flex: '1 1 auto',
       minHeight: 32,
@@ -509,32 +509,32 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       cursor: 'zoom-in',
       '& img': { position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', display: 'block' },
     },
-    '& .vg-comment__audio': { flex: 'none', display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' },
-    '& .vg-comment__audio .vg-audio': { borderColor: mix(noteBorder, 80), '--c': dark ? '#c9b458' : '#a08a1c', '--on-c': dark ? '#1f1f1f' : '#fff' },
-    '& .vg-resize-line': { borderColor: `${primary} !important` },
-    '& .vg-resize-handle': { width: '8px !important', height: '8px !important', borderRadius: '2px', background: `${primary} !important`, border: `1px solid ${nodeBg} !important` },
+    '& .hlg-comment__audio': { flex: 'none', display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' },
+    '& .hlg-comment__audio .hlg-audio': { borderColor: mix(noteBorder, 80), '--c': dark ? '#c9b458' : '#a08a1c', '--on-c': dark ? '#1f1f1f' : '#fff' },
+    '& .hlg-resize-line': { borderColor: `${primary} !important` },
+    '& .hlg-resize-handle': { width: '8px !important', height: '8px !important', borderRadius: '2px', background: `${primary} !important`, border: `1px solid ${nodeBg} !important` },
 
     // ---- wires -----------------------------------------------------------------
-    '& .react-flow__edge-path.vg-wire': { stroke: mix('var(--wire)', 72), strokeWidth: 2, transition: 'stroke-width .1s ease' },
-    '& .react-flow__edge:hover .react-flow__edge-path.vg-wire': { stroke: 'var(--wire)', strokeWidth: 3 },
-    '& .react-flow__edge.selected .react-flow__edge-path.vg-wire': { stroke: primary, strokeWidth: 3, filter: `drop-shadow(0 0 3px ${alpha(primary, 0.6)})` },
-    '& .react-flow__edge.vg-picked .react-flow__edge-path.vg-wire': { opacity: 0.22, strokeDasharray: '5 5' },
+    '& .react-flow__edge-path.hlg-wire': { stroke: mix('var(--wire)', 72), strokeWidth: 2, transition: 'stroke-width .1s ease' },
+    '& .react-flow__edge:hover .react-flow__edge-path.hlg-wire': { stroke: 'var(--wire)', strokeWidth: 3 },
+    '& .react-flow__edge.selected .react-flow__edge-path.hlg-wire': { stroke: primary, strokeWidth: 3, filter: `drop-shadow(0 0 3px ${alpha(primary, 0.6)})` },
+    '& .react-flow__edge.hlg-picked .react-flow__edge-path.hlg-wire': { opacity: 0.22, strokeDasharray: '5 5' },
     '& .react-flow__connection-path': { stroke: primary, strokeWidth: 2, strokeDasharray: '6 4' },
     '& .react-flow__edge.updating .react-flow__edge-path': { stroke: primary },
 
     // ---- bulk rewire -------------------------------------------------------------
-    '& .vg-ghosts': { position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', overflow: 'visible', zIndex: 10 },
-    '& .vg-ghosts path': { fill: 'none', stroke: theme.palette.secondary.main, strokeWidth: 2.5, strokeDasharray: '7 5', opacity: 0.9 },
-    '& .vg-ghosts circle': { fill: theme.palette.secondary.main },
-    '& .vg-ghosts--valid path': { stroke: theme.palette.success.main, strokeDasharray: 'none' },
-    '& .vg-ghosts--valid circle': { fill: theme.palette.success.main },
-    '& .vg-ghosts text': { fill: text, fontSize: 11, fontWeight: 600, paintOrder: 'stroke', stroke: vg.editor, strokeWidth: 3 },
-    '&.vg-bulk-input .react-flow__handle.target, &.vg-bulk-output .react-flow__handle.source': { boxShadow: `0 0 0 3px ${alpha(theme.palette.secondary.main, 0.35)}` },
-    '& .react-flow__handle.vg-bulk-hover': { background: theme.palette.success.main, borderColor: theme.palette.success.main, boxShadow: `0 0 0 5px ${alpha(theme.palette.success.main, 0.35)}` },
-    '&.vg-bulk-active, &.vg-bulk-active *, &.vg-panning, &.vg-panning *': { cursor: 'grabbing !important' },
+    '& .hlg-ghosts': { position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', overflow: 'visible', zIndex: 10 },
+    '& .hlg-ghosts path': { fill: 'none', stroke: theme.palette.secondary.main, strokeWidth: 2.5, strokeDasharray: '7 5', opacity: 0.9 },
+    '& .hlg-ghosts circle': { fill: theme.palette.secondary.main },
+    '& .hlg-ghosts--valid path': { stroke: theme.palette.success.main, strokeDasharray: 'none' },
+    '& .hlg-ghosts--valid circle': { fill: theme.palette.success.main },
+    '& .hlg-ghosts text': { fill: text, fontSize: 11, fontWeight: 600, paintOrder: 'stroke', stroke: hlg.editor, strokeWidth: 3 },
+    '&.hlg-bulk-input .react-flow__handle.target, &.hlg-bulk-output .react-flow__handle.source': { boxShadow: `0 0 0 3px ${alpha(theme.palette.secondary.main, 0.35)}` },
+    '& .react-flow__handle.hlg-bulk-hover': { background: theme.palette.success.main, borderColor: theme.palette.success.main, boxShadow: `0 0 0 5px ${alpha(theme.palette.success.main, 0.35)}` },
+    '&.hlg-bulk-active, &.hlg-bulk-active *, &.hlg-panning, &.hlg-panning *': { cursor: 'grabbing !important' },
 
     // ---- library drop target -----------------------------------------------------------
-    '& .vg-drop-hint': {
+    '& .hlg-drop-hint': {
       position: 'absolute',
       inset: 6,
       zIndex: 5,
@@ -552,16 +552,16 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
     },
 
     // ---- reveal pulse ------------------------------------------------------------
-    '@keyframes vg-pulse': {
+    '@keyframes hlg-pulse': {
       '0%': { boxShadow: `0 0 0 0 ${alpha(primary, 0.75)}` },
       '100%': { boxShadow: `0 0 0 18px ${alpha(primary, 0)}` },
     },
-    '& .vg-pulse': { animation: 'vg-pulse 0.9s ease-out 3' },
+    '& .hlg-pulse': { animation: 'hlg-pulse 0.9s ease-out 3' },
     '@media (prefers-reduced-motion: reduce)': {
-      '& .vg-pulse': { animation: 'none', outline: `3px solid ${primary}` },
-      '& .vg-port--fresh .react-flow__handle.vg-handle': { animation: 'none', boxShadow: `0 0 0 3px ${alpha(primary, 0.5)}` },
-      '& .react-flow__handle.vg-handle': { transition: 'none' },
-      '& .vg-audio__eq i': { animation: 'none', transform: 'scaleY(.7)' },
+      '& .hlg-pulse': { animation: 'none', outline: `3px solid ${primary}` },
+      '& .hlg-port--fresh .react-flow__handle.hlg-handle': { animation: 'none', boxShadow: `0 0 0 3px ${alpha(primary, 0.5)}` },
+      '& .react-flow__handle.hlg-handle': { transition: 'none' },
+      '& .hlg-audio__eq i': { animation: 'none', transform: 'scaleY(.7)' },
     },
   };
 }

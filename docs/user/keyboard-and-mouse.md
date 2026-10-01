@@ -45,7 +45,7 @@ your back). Only these keys belong to the terminal itself:
 | `` Ctrl+` `` | Back to the editor |
 | `` Ctrl+Shift+` `` | Another terminal |
 
-When the vibegraph server runs on **Windows**, `Ctrl+V` pastes too, and `Ctrl+C` copies while text is
+When the halugraph server runs on **Windows**, `Ctrl+V` pastes too, and `Ctrl+C` copies while text is
 selected (without a selection it stops the running program, as usual). The right-click menu has
 **Copy**, **Paste**, **Select all**, **Clear** and **Find…**. Web addresses in the output open in a new
 browser tab when you click them; a path like `graphs/main.yml` or `nodes/ui/button.yaml` of this project
@@ -61,7 +61,7 @@ Some keys never reach a web page, whatever it does — the browser keeps them (c
 `Ctrl+W` and `Ctrl+Shift+W` (close the tab / window), `Ctrl+T`, `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+Tab`,
 `Ctrl+Shift+Tab`, `Ctrl+PageUp` and `Ctrl+PageDown`. Shells use `Ctrl+W` to delete a word — use
 `Alt+Backspace` instead. If you press `Ctrl+W` anyway while a terminal has the keyboard, the browser asks
-before it closes vibegraph; and even if the tab closes, the terminals keep running: open vibegraph again and
+before it closes halugraph; and even if the tab closes, the terminals keep running: open halugraph again and
 they come back with their output.
 
 ## Graph canvas — keyboard
@@ -251,5 +251,5 @@ Text fields and the definition editors have their own undo (`Ctrl+Z` while typin
 ## Keyboard layouts and macOS
 
 * Letters are matched by what is printed on the key: `Ctrl+Z` is Undo on a German keyboard too.
-* On keyboards without a Latin layout, vibegraph falls back to the physical key position.
+* On keyboards without a Latin layout, halugraph falls back to the physical key position.
 * On macOS menus show ⌘ ⇧ ⌥ instead of Ctrl, Shift, Alt.

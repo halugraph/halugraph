@@ -34,7 +34,7 @@ The overlay is **non-blocking**: a dimming SVG mask with rounded cutouts around 
   store change and on the UI events `saved` / `compileRequested`. When one becomes met the card shows
   its `doneText` and moves on after `ADVANCE_DELAY_MS`; undoing during that pause cancels it. A step
   already met when entered only enables Next. Completed steps stay completed for Back / Next.
-* **Progress** is persisted in `localStorage["vibegraph.tutorial.v1"]`: `done`, `dismissed` or the id
+* **Progress** is persisted in `localStorage["halugraph.tutorial.v1"]`: `done`, `dismissed` or the id
   of the current step. A reload resumes there — rewinding to the first graph step whose result is
   gone (the unsaved scratch graph is lost with the page). An unknown id invites again.
 * **Where to look**: the add steps ring the Library, the canvas **and the type's row in the Library**

@@ -15,7 +15,7 @@ function setMeta(content: string | null, name = TERMINAL_TOKEN_META): HTMLMetaEl
 afterEach(() => setMeta(null));
 
 describe('readTerminalToken', () => {
-  it('reads the <meta name="vibegraph-terminal-token"> content', () => {
+  it('reads the <meta name="halugraph-terminal-token"> content', () => {
     setMeta('s3cr3t-Token_value');
     expect(readTerminalToken()).toBe('s3cr3t-Token_value');
   });
@@ -26,7 +26,7 @@ describe('readTerminalToken', () => {
     expect(readTerminalToken()).toBeNull();
     setMeta('   ');
     expect(readTerminalToken()).toBeNull();
-    setMeta('x', 'vibegraph-terminal-token-2');
+    setMeta('x', 'halugraph-terminal-token-2');
     expect(readTerminalToken()).toBeNull();
   });
 

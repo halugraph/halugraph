@@ -347,7 +347,7 @@ describe('patchUnixWriteStream — a blocked PTY input backs off instead of spin
     ws.write('abc');
     ws.write(Buffer.alloc(1000));
     ws._writeQueue[0].offset = 1;
-    expect((ws as unknown as { vgPendingBytes(): number }).vgPendingBytes()).toBe(1002);
+    expect((ws as unknown as { hlgPendingBytes(): number }).hlgPendingBytes()).toBe(1002);
   });
 
   it('another error (EIO / EBADF: the PTY closed) drops the queue quietly; dispose() stops pending retries', async () => {
@@ -409,7 +409,7 @@ describe('probePython', () => {
     expect(await probePython('python3')).toBeNull();
   });
   it('a missing interpreter → "not found"', async () => {
-    expect(await probePython('vg-no-such-python-xyz')).toBe('vg-no-such-python-xyz: not found');
+    expect(await probePython('hlg-no-such-python-xyz')).toBe('hlg-no-such-python-xyz: not found');
   });
   it('an interpreter that fails the import → the exit code', async () => {
     // node as "python": `-c` is not a node flag → exit 9
@@ -440,12 +440,12 @@ describe.runIf(!WIN)('the python helper directly (POSIX)', () => {
   });
 
   it('a program that cannot be started → exit 127 and a message', async () => {
-    const p = helper('/nonexistent/vg-shell', []);
+    const p = helper('/nonexistent/hlg-shell', []);
     let out = '';
     p.onData((d) => (out += d.toString()));
     const exit = await new Promise((r) => p.onExit(r));
     expect(exit).toEqual({ exitCode: 127, signal: null });
-    expect(out).toContain('vibegraph: cannot start /nonexistent/vg-shell');
+    expect(out).toContain('halugraph: cannot start /nonexistent/hlg-shell');
   });
 
   it('reports the pid, relays both ways, resizes, and reports a signal death by name', async () => {
@@ -496,7 +496,7 @@ describe.runIf(!WIN)('the python helper directly (POSIX)', () => {
 
 describe('the esbuild bundle finds @lydell/node-pty in dist/server/node_modules (the shipped layout)', () => {
   it('a bundle outside the repo, with only dist/server/node_modules, loads the real backend and runs a shell', async () => {
-    const base = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'vg-pty-bundle-')));
+    const base = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-pty-bundle-')));
     tmpDirs.push(base);
     const server = path.join(base, 'dist', 'server');
     await fsp.mkdir(path.join(server, 'node_modules', '@lydell'), { recursive: true });
@@ -525,7 +525,7 @@ setTimeout(() => { console.log('TIMEOUT ' + JSON.stringify(out)); p.kill(); proc
       format: 'esm',
       target: 'node20',
       outfile: path.join(server, 'cli.mjs'),
-      banner: { js: "import { createRequire as __vgCreateRequire } from 'node:module';\nconst require = __vgCreateRequire(import.meta.url);" },
+      banner: { js: "import { createRequire as __hlgCreateRequire } from 'node:module';\nconst require = __hlgCreateRequire(import.meta.url);" },
       logLevel: 'silent',
     });
     // run it from the bundle folder with NODE_PATH unset — only dist/server/node_modules can satisfy it

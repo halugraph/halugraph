@@ -50,8 +50,8 @@ export function PresenceCard({ agent, pendingEvents, now, onToggleHelp, helpOpen
               border: '2px solid',
               borderColor: 'success.main',
               opacity: 0.5,
-              animation: 'vg-agent-pulse 2s ease-out infinite',
-              '@keyframes vg-agent-pulse': { '0%': { transform: 'scale(0.6)', opacity: 0.7 }, '100%': { transform: 'scale(1.6)', opacity: 0 } },
+              animation: 'hlg-agent-pulse 2s ease-out infinite',
+              '@keyframes hlg-agent-pulse': { '0%': { transform: 'scale(0.6)', opacity: 0.7 }, '100%': { transform: 'scale(1.6)', opacity: 0 } },
               '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
             }}
           />

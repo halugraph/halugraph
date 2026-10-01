@@ -6,10 +6,10 @@
  * arrays / objects and keeps untouched strokes shared, so the undo stack stays cheap and per-stroke
  * caches (bounds) can live in WeakMaps.
  *
- * Stored as JSON (`serializeSketch` / `parseSketch`) inside the PNG's iTXt chunk `vibegraph-sketch`:
+ * Stored as JSON (`serializeSketch` / `parseSketch`) inside the PNG's iTXt chunk `halugraph-sketch`:
  *
  * ```json
- * { "format": "vibegraph-sketch", "version": 1, "width": 1280, "height": 800, "paper": "white",
+ * { "format": "halugraph-sketch", "version": 1, "width": 1280, "height": 800, "paper": "white",
  *   "background": { "src": "data:image/jpeg;base64,…", "x": 0, "y": 0, "width": 1280, "height": 800, "opacity": 0.5 },
  *   "strokes": [
  *     { "id": "s1", "kind": "pen", "color": "#1d1d1f", "width": 4, "points": [[10, 20, 0.5], [12, 24, 0.61]] },
@@ -18,7 +18,7 @@
  * ```
  */
 
-export const SKETCH_FORMAT = 'vibegraph-sketch';
+export const SKETCH_FORMAT = 'halugraph-sketch';
 export const SKETCH_VERSION = 1;
 
 /** Paper sizes are clamped to this range (pixels). */
@@ -737,13 +737,13 @@ export function parseSketch(input: unknown): ParsedSketch {
     }
   }
   if (!isRecord(value)) throw new SketchFormatError('the sketch data is not an object');
-  if (value.format !== SKETCH_FORMAT) throw new SketchFormatError('this is not vibegraph sketch data');
+  if (value.format !== SKETCH_FORMAT) throw new SketchFormatError('this is not halugraph sketch data');
   if (!isNum(value.width) || !isNum(value.height) || value.width <= 0 || value.height <= 0) {
     throw new SketchFormatError('the sketch has no valid size');
   }
   const warnings: string[] = [];
   if (!isNum(value.version) || value.version > SKETCH_VERSION) {
-    warnings.push('This sketch was made by a newer vibegraph; some parts may be missing.');
+    warnings.push('This sketch was made by a newer halugraph; some parts may be missing.');
   }
   const width = clampSize(value.width);
   const height = clampSize(value.height);

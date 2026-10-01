@@ -1,6 +1,6 @@
 /**
  * A tiny PNG chunk reader / writer — just enough to keep a sketch's editable data inside the PNG it
- * renders to (spec §12: an `iTXt` chunk with the keyword `vibegraph-sketch`, uncompressed UTF-8 JSON).
+ * renders to (spec §12: an `iTXt` chunk with the keyword `halugraph-sketch`, uncompressed UTF-8 JSON).
  * Pixels come from `canvas.toBlob('image/png')`; this module never decodes image data.
  *
  * Layout (PNG spec §5): an 8-byte signature, then chunks of `length (u32 BE) · type (4 ASCII letters) ·
@@ -13,7 +13,7 @@
 export const PNG_SIGNATURE: Uint8Array = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
 
 /** The iTXt keyword under which the sketch pad stores its JSON. */
-export const SKETCH_KEYWORD = 'vibegraph-sketch';
+export const SKETCH_KEYWORD = 'halugraph-sketch';
 
 /** A chunk as stored in the file (without length and CRC). */
 export interface PngChunk {

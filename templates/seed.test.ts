@@ -1,12 +1,12 @@
 /**
- * Final integration check of what `vibegraph init` seeds, against the REAL shared model library
+ * Final integration check of what `halugraph init` seeds, against the REAL shared model library
  * (src/shared) and against docs/spec.md itself.
  *
  * The template is first seeded into a temp project exactly as spec §2 describes (`_` segments become
  * dots, placeholders substituted in text files), into a path with spaces and unicode. Then the files
  * are loaded the way the server does (names from paths, `.yml`/`.yaml`, dotfiles ignored) and checked:
  *
- *  - zero YAML diagnostics for every graph, node type and `.vg`;
+ *  - zero YAML diagnostics for every graph, node type and `.hlg`;
  *  - `validateProject` → zero errors, and warnings/infos exactly the ALLOWED list below (each with a reason);
  *  - canonical form: `serialize(parse(x)) === x` (the first save produces no noisy diff), links normalized;
  *  - `resolveProjectGraph` works for every graph (what `graph NAME --resolved` hands the compiler agent);
@@ -31,12 +31,12 @@ import {
   normalizeGraph,
   parseGraphYaml,
   parseNodeTypeYaml,
-  parseVgYaml,
+  parseHlgYaml,
   resolveGraph,
   resolveProjectGraph,
   serializeGraphYaml,
   serializeNodeTypeYaml,
-  serializeVgYaml,
+  serializeHlgYaml,
   syncSubgraphPorts,
   typesUsedBy,
   validateGraph,
@@ -44,7 +44,7 @@ import {
   validateProject,
 } from '../src/shared/index';
 import { acceptsMime, assetFileName, defaultAttachmentRole, isAssetPath, nodeTypeForMime, referencedAssets, unusedAssets } from '../src/shared/attachments';
-import { SPECIAL_TYPES, type AssetInfo, type Diagnostic, type GraphDoc, type NodeTypeDef, type ProjectContext, type VgFile } from '../src/shared/types';
+import { SPECIAL_TYPES, type AssetInfo, type Diagnostic, type GraphDoc, type NodeTypeDef, type ProjectContext, type HlgFile } from '../src/shared/types';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATE = path.join(HERE, 'project');
@@ -80,20 +80,20 @@ const ALLOWED: AllowedFinding[] = [
 // Seeding (spec §2), simulated
 // ---------------------------------------------------------------------------
 
-type Placeholders = Record<'PROJECT_NAME' | 'PROJECT_DESCRIPTION' | 'VIBEGRAPH_VERSION' | 'CREATED', string>;
+type Placeholders = Record<'PROJECT_NAME' | 'PROJECT_DESCRIPTION' | 'HALUGRAPH_VERSION' | 'CREATED', string>;
 
 const SAMPLE: Placeholders = {
   PROJECT_NAME: 'Kλang — "wobbly" synth: #1',
   PROJECT_DESCRIPTION: 'A reactive synth with a psychedelic visualizer ✨ (yes: really)',
-  VIBEGRAPH_VERSION: '0.1.0',
+  HALUGRAPH_VERSION: '0.1.0',
   CREATED: '2026-09-28T18:00:00.000Z',
 };
 
 /** Awkward values that must not change graph or node files (they get substitution too: .yml/.yaml). */
 const AWKWARD: Placeholders[] = [
   SAMPLE,
-  { PROJECT_NAME: '{{CREATED}}', PROJECT_DESCRIPTION: '$& $1 $$', VIBEGRAPH_VERSION: '9.9.9-beta', CREATED: '' },
-  { PROJECT_NAME: '', PROJECT_DESCRIPTION: 'x'.repeat(2000), VIBEGRAPH_VERSION: '0.1.0', CREATED: 'yes' },
+  { PROJECT_NAME: '{{CREATED}}', PROJECT_DESCRIPTION: '$& $1 $$', HALUGRAPH_VERSION: '9.9.9-beta', CREATED: '' },
+  { PROJECT_NAME: '', PROJECT_DESCRIPTION: 'x'.repeat(2000), HALUGRAPH_VERSION: '0.1.0', CREATED: 'yes' },
 ];
 
 /** Relative template paths (forward slashes), tools/** included — init copies everything. */
@@ -118,18 +118,18 @@ function seededPath(rel: string): string {
     .join('/');
 }
 
-/** spec §2: `.md .yml .yaml .json _vg _gitignore` get placeholder substitution. */
+/** spec §2: `.md .yml .yaml .json _hlg _gitignore` get placeholder substitution. */
 function isTextTemplate(rel: string): boolean {
   const base = rel.split('/').pop() ?? '';
-  return /\.(md|ya?ml|json)$/.test(base) || base === '_vg' || base === '_gitignore';
+  return /\.(md|ya?ml|json)$/.test(base) || base === '_hlg' || base === '_gitignore';
 }
 
 /** Single-pass substitution (a value containing `{{…}}` or `$&` is inserted literally). */
 function substitute(text: string, values: Placeholders): string {
-  return text.replace(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|VIBEGRAPH_VERSION|CREATED)\}\}/g, (_m, key: keyof Placeholders) => values[key]);
+  return text.replace(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|HALUGRAPH_VERSION|CREATED)\}\}/g, (_m, key: keyof Placeholders) => values[key]);
 }
 
-/** Seeds the template into `dest` like `vibegraph init` does (spec §2). */
+/** Seeds the template into `dest` like `halugraph init` does (spec §2). */
 function seedProject(dest: string, values: Placeholders): void {
   for (const rel of templateFiles()) {
     const target = path.join(dest, ...seededPath(rel).split('/'));
@@ -159,7 +159,7 @@ interface Loaded<T> {
 
 interface SeededProject {
   root: string;
-  vg: Loaded<VgFile>;
+  hlg: Loaded<HlgFile>;
   graphs: Record<string, Loaded<GraphDoc>>;
   nodes: Record<string, Loaded<NodeTypeDef>>;
   /** Every file under graphs/ and nodes/ (project-relative), including ones the loader skipped. */
@@ -219,19 +219,19 @@ function loadAssets(root: string): Record<string, AssetInfo> {
 }
 
 function loadProject(root: string): SeededProject {
-  const vgText = fs.readFileSync(path.join(root, '.vg'), 'utf8');
-  const vgParsed = parseVgYaml(vgText);
+  const hlgText = fs.readFileSync(path.join(root, '.hlg'), 'utf8');
+  const hlgParsed = parseHlgYaml(hlgText);
   const graphs = loadEntities(root, 'graphs', parseGraphYaml);
   const nodes = loadEntities(root, 'nodes', parseNodeTypeYaml);
   const ctx: ProjectContext = {
     graphs: Object.fromEntries(Object.entries(graphs).map(([k, v]) => [k, v.value])),
     nodeTypes: Object.fromEntries(Object.entries(nodes).map(([k, v]) => [k, v.value])),
-    main: vgParsed.value.main,
+    main: hlgParsed.value.main,
     assets: loadAssets(root),
   };
   return {
     root,
-    vg: { file: '.vg', text: vgText, ...vgParsed },
+    hlg: { file: '.hlg', text: hlgText, ...hlgParsed },
     graphs,
     nodes,
     allFiles: [...filesBelow(root, 'graphs'), ...filesBelow(root, 'nodes')],
@@ -316,7 +316,7 @@ let tmp: string;
 let project: SeededProject;
 
 beforeAll(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vg seed ✨ '));
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg seed ✨ '));
   const root = path.join(tmp, 'my project — Kλang');
   seedProject(root, SAMPLE);
   project = loadProject(root);
@@ -335,11 +335,11 @@ const TEMPLATE_NODES = templateFiles().filter((f) => f.startsWith('nodes/'));
 const GRAPH_NAMES = TEMPLATE_GRAPHS.map((f) => entityNameFromRelPath(f.slice('graphs/'.length))!).sort();
 const NODE_NAMES = TEMPLATE_NODES.map((f) => entityNameFromRelPath(f.slice('nodes/'.length))!).sort();
 
-describe('seeding like vibegraph init (spec §2)', () => {
-  it('only _vg, _gitignore, _gitattributes, _claude/ and _codex/ become dotfiles — no graph or node path starts with "_"', () => {
+describe('seeding like halugraph init (spec §2)', () => {
+  it('only _hlg, _gitignore, _gitattributes, _claude/ and _codex/ become dotfiles — no graph or node path starts with "_"', () => {
     const underscored = templateFiles().filter((f) => f.split('/').some((seg) => seg.startsWith('_')));
     const roots = new Set(underscored.map((f) => f.split('/')[0]));
-    expect([...roots].sort()).toEqual(['_claude', '_codex', '_gitattributes', '_gitignore', '_vg']);
+    expect([...roots].sort()).toEqual(['_claude', '_codex', '_gitattributes', '_gitignore', '_hlg']);
     for (const f of underscored) expect(f.split('/').slice(1).some((seg) => seg.startsWith('_')), f).toBe(false);
   });
 
@@ -347,15 +347,15 @@ describe('seeding like vibegraph init (spec §2)', () => {
     const same = (rel: string, seeded: string) =>
       expect(fs.readFileSync(path.join(project.root, seeded)).equals(fs.readFileSync(path.join(TEMPLATE, rel))), seeded).toBe(true);
     same('_gitattributes', '.gitattributes');
-    same('tools/cmd/vibegraph-client', 'tools/cmd/vibegraph-client');
-    same('tools/cmd/vibegraph-client.cmd', 'tools/cmd/vibegraph-client.cmd');
-    const cmd = fs.readFileSync(path.join(project.root, 'tools/cmd/vibegraph-client.cmd'), 'latin1');
+    same('tools/cmd/halugraph-client', 'tools/cmd/halugraph-client');
+    same('tools/cmd/halugraph-client.cmd', 'tools/cmd/halugraph-client.cmd');
+    const cmd = fs.readFileSync(path.join(project.root, 'tools/cmd/halugraph-client.cmd'), 'latin1');
     expect(cmd.replace(/\r\n/g, '')).not.toContain('\n');
-    expect(fs.readFileSync(path.join(project.root, 'tools/cmd/vibegraph-client'), 'latin1')).not.toContain('\r');
+    expect(fs.readFileSync(path.join(project.root, 'tools/cmd/halugraph-client'), 'latin1')).not.toContain('\r');
   });
 
-  it('seeds .vg, graphs/ and nodes/ into a project path with spaces and unicode', () => {
-    expect(fs.existsSync(path.join(project.root, '.vg'))).toBe(true);
+  it('seeds .hlg, graphs/ and nodes/ into a project path with spaces and unicode', () => {
+    expect(fs.existsSync(path.join(project.root, '.hlg'))).toBe(true);
     expect(graphNames()).toEqual(GRAPH_NAMES);
     expect(nodeNames()).toEqual(NODE_NAMES);
   });
@@ -386,25 +386,25 @@ describe('seeding like vibegraph init (spec §2)', () => {
   );
 });
 
-describe('.vg after substitution', () => {
+describe('.hlg after substitution', () => {
   it('parses without diagnostics to the substituted values; main names a seeded graph', () => {
-    expect(project.vg.diagnostics).toEqual([]);
-    expect(project.vg.value).toEqual({
-      vibegraph: SAMPLE.VIBEGRAPH_VERSION,
+    expect(project.hlg.diagnostics).toEqual([]);
+    expect(project.hlg.value).toEqual({
+      halugraph: SAMPLE.HALUGRAPH_VERSION,
       name: SAMPLE.PROJECT_NAME,
       description: SAMPLE.PROJECT_DESCRIPTION,
       main: 'main',
       created: SAMPLE.CREATED,
     });
-    expect(project.graphs[project.vg.value.main]).toBeDefined();
+    expect(project.graphs[project.hlg.value.main]).toBeDefined();
   });
 
-  it('round-trips through serializeVgYaml (the seeded file is folded-scalar, not byte-canonical, by design)', () => {
-    // `_vg` writes name/description as `>-` blocks so raw substitution stays valid YAML for any
-    // single-line value; the server's first `.vg` write (e.g. "Set as main graph") reformats it.
-    const again = parseVgYaml(serializeVgYaml(project.vg.value));
+  it('round-trips through serializeHlgYaml (the seeded file is folded-scalar, not byte-canonical, by design)', () => {
+    // `_hlg` writes name/description as `>-` blocks so raw substitution stays valid YAML for any
+    // single-line value; the server's first `.hlg` write (e.g. "Set as main graph") reformats it.
+    const again = parseHlgYaml(serializeHlgYaml(project.hlg.value));
     expect(again.diagnostics).toEqual([]);
-    expect(again.value).toEqual(project.vg.value);
+    expect(again.value).toEqual(project.hlg.value);
   });
 });
 
@@ -471,7 +471,7 @@ describe('canonical form (the first save produces no noisy diff)', () => {
   });
 });
 
-describe('resolution (what `vibegraph-client graph NAME --resolved` hands the compiler agent)', () => {
+describe('resolution (what `halugraph-client graph NAME --resolved` hands the compiler agent)', () => {
   it.each(GRAPH_NAMES)('%s resolves to plain data with every node definition inlined', (name) => {
     const ctx = project.ctx;
     const resolved = resolveProjectGraph(name, ctx);
@@ -684,7 +684,7 @@ describe('docs/spec.md tables (parsed from the spec itself)', () => {
     const docs = templateFiles().filter((f) => f.endsWith('.md'));
     for (const f of docs) {
       const text = fs.readFileSync(path.join(TEMPLATE, f), 'utf8');
-      for (const m of text.matchAll(/tools\/cmd\/vibegraph-client\s+([a-z][a-z-]*)([^\n`]*)/g)) {
+      for (const m of text.matchAll(/tools\/cmd\/halugraph-client\s+([a-z][a-z-]*)([^\n`]*)/g)) {
         const flags = commands[m[1]];
         if (!flags) {
           problems.push(`${f}: "${m[1]}" is not a spec §6.1 command`);
@@ -712,7 +712,7 @@ describe('docs/spec.md tables (parsed from the spec itself)', () => {
   it('§6.1: AGENTS.md names every spec command', () => {
     const agents = fs.readFileSync(path.join(TEMPLATE, 'AGENTS.md'), 'utf8');
     for (const command of Object.keys(specClientCommands())) {
-      expect(agents, command).toMatch(new RegExp(`vibegraph-client ${command}(\\s|\`|$)`, 'm'));
+      expect(agents, command).toMatch(new RegExp(`halugraph-client ${command}(\\s|\`|$)`, 'm'));
     }
   });
 

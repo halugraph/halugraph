@@ -6,7 +6,7 @@ function: |
   Brings the user's own files into the app — a photo to filter, a song to visualise, a CSV to chart,
   a JSON config — or loads a file from a URL.
 approach: |
-  Element: a drop zone `<label class="vg-dropzone">` containing a visually hidden
+  Element: a drop zone `<label class="hlg-dropzone">` containing a visually hidden
   `<input type="file">` and a prompt from the action ("Drop an image or click to choose"). Support
   drag & drop (`dragover`/`drop`, set `data-over="true"` while hovering) and keyboard (the label is
   focusable). After a pick, show the file name in the zone.

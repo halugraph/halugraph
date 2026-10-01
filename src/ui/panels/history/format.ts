@@ -55,7 +55,7 @@ export type CommitKind = 'save' | 'init' | 'other';
 /** What kind of commit a message describes (UI saves, project init, anything else). */
 export function commitKind(message: string): CommitKind {
   if (/^save\b/i.test(message.trim())) return 'save';
-  if (/^vibegraph: initialize project/i.test(message.trim())) return 'init';
+  if (/^halugraph: initialize project/i.test(message.trim())) return 'init';
   return 'other';
 }
 

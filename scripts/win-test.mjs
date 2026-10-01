@@ -5,7 +5,7 @@
  *   node scripts/win-test.mjs [--key K] [--shell cmd|bash] [--no-sync] [--playwright] -- <command…>
  *
  * 1. Syncs the working tree (tracked + untracked, honouring .gitignore; never .git, wip/, node_modules)
- *    to a Windows-side checkout %USERPROFILE%\vibegraph-win[-K] with rsync --delete. The Windows
+ *    to a Windows-side checkout %USERPROFILE%\halugraph-win[-K] with rsync --delete. The Windows
  *    checkout's own node_modules survives (excluded paths are never deleted).
  * 2. Runs `npm ci` there with the WINDOWS Node when package-lock.json changed since the last run
  *    (stamp file .win-test-lock.sha256) or node_modules is missing. `--playwright` also makes sure
@@ -16,7 +16,7 @@
  * Use a distinct --key per engineer / parallel run so checkouts never clash. Examples:
  *   node scripts/win-test.mjs --key server -- npx vitest run --project node src/server
  *   node scripts/win-test.mjs --key client -- python -m unittest discover -s client/tests -p "test_*.py"
- *   node scripts/win-test.mjs --key tpl --shell bash -- 'templates/project/tools/cmd/vibegraph-client --help'
+ *   node scripts/win-test.mjs --key tpl --shell bash -- 'templates/project/tools/cmd/halugraph-client --help'
  *
  * Only works inside WSL with Windows interop (cmd.exe reachable under /mnt/c).
  */
@@ -63,7 +63,7 @@ export function quoteArg(shell, a) {
 
 /** Folder name of the Windows checkout for a key. */
 export function checkoutName(key) {
-  return key ? `vibegraph-win-${key}` : 'vibegraph-win';
+  return key ? `halugraph-win-${key}` : 'halugraph-win';
 }
 
 /** "C:\Users\me\x" → "/c/Users/me/x" (Git Bash path). */

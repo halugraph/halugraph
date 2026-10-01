@@ -1,7 +1,7 @@
 /**
  * CompileManager — the server side of the compile pipeline (spec §5.6).
  *
- * A compile is a folder `agents/compiles/<id>/` holding `input/` (a snapshot of `.vg`, `graphs/`,
+ * A compile is a folder `agents/compiles/<id>/` holding `input/` (a snapshot of `.hlg`, `graphs/`,
  * `nodes/` taken at request time, plus `assets/` with the attachment files the compiled graph and the
  * graphs it calls reference — same relative paths, so `<paths.input>/<attachment file>` works; spec §12)
  * and `compile.json` (the CompileRecord). The agent builds into
@@ -56,7 +56,7 @@ import { validateProject } from '../shared/validate';
 import { Mutex, atomicWrite, copyDir, isTempFile, renameRetrying, rmrf } from './fsutil';
 import { copySeed, type SeedCopyOptions } from './seedCopy';
 import type { Git } from './git';
-import { BUILDS_DIR, COMPILES_DIR, GRAPHS_DIR, LATEST_BUILD, NODES_DIR, StoreError, VG_FILE, assertEntityName, entityFile } from './paths';
+import { BUILDS_DIR, COMPILES_DIR, GRAPHS_DIR, LATEST_BUILD, NODES_DIR, StoreError, HLG_FILE, assertEntityName, entityFile } from './paths';
 import { ProjectStore, diagnosticsForGraph, graphClosure } from './store';
 import { compareCompileIds, compileId, isCompileId } from './timestamp';
 
@@ -335,8 +335,8 @@ export class CompileManager extends EventEmitter {
   }
 
   /**
-   * Request a compile of `graph` (default: `.vg` main — also for a blank name): unknown / invalid graph
-   * → 400; allocate the id, snapshot `.vg`, `graphs/`, `nodes/` into `input/`, write compile.json
+   * Request a compile of `graph` (default: `.hlg` main — also for a blank name): unknown / invalid graph
+   * → 400; allocate the id, snapshot `.hlg`, `graphs/`, `nodes/` into `input/`, write compile.json
    * (queued, HEAD commit), start seeding `app/` from `previous` (see the module header) and validate the
    * snapshot. The caller queues the agent's event once `ready` settles with outcome `ready`.
    */
@@ -613,7 +613,7 @@ export class CompileManager extends EventEmitter {
   /** 409 while the compile is being deleted (an interrupted compile the agent tries to resume). */
   private assertNotDeleting(r: CompileRecord): void {
     if (!this.deleting.has(r.id)) return;
-    throw new StoreError(409, `compile ${r.id} is being deleted`, `The user deleted it: stop working on compile ${r.id} and run tools/cmd/vibegraph-client wait for the next event.`);
+    throw new StoreError(409, `compile ${r.id} is being deleted`, `The user deleted it: stop working on compile ${r.id} and run tools/cmd/halugraph-client wait for the next event.`);
   }
 
   /** 409 while the compile's app is still being seeded (its event has not been queued yet). */
@@ -623,7 +623,7 @@ export class CompileManager extends EventEmitter {
     throw new StoreError(
       409,
       `compile ${r.id} is still being prepared`,
-      `vibegraph is copying the app of compile ${prep.from} into ${compilePaths(r.id).app}/. Its compile event arrives through tools/cmd/vibegraph-client wait once the copy is done — wait for it.`,
+      `halugraph is copying the app of compile ${prep.from} into ${compilePaths(r.id).app}/. Its compile event arrives through tools/cmd/halugraph-client wait once the copy is done — wait for it.`,
     );
   }
 
@@ -678,9 +678,9 @@ export class CompileManager extends EventEmitter {
     if (r.state === 'queued' || r.state === 'running' || isInterrupted(r)) return;
     // (the client command is spelled out here: instructions.ts imports this module)
     if (r.state === 'cancelled') {
-      throw new StoreError(409, `compile ${r.id} was cancelled`, `The user cancelled it: stop working on compile ${r.id} and run tools/cmd/vibegraph-client wait for the next event.`);
+      throw new StoreError(409, `compile ${r.id} was cancelled`, `The user cancelled it: stop working on compile ${r.id} and run tools/cmd/halugraph-client wait for the next event.`);
     }
-    throw new StoreError(409, `compile ${r.id} already finished (${r.state})`, 'Run tools/cmd/vibegraph-client wait for the next event.');
+    throw new StoreError(409, `compile ${r.id} already finished (${r.state})`, 'Run tools/cmd/halugraph-client wait for the next event.');
   }
 
   /** Set the final state of a compile (the caller persists it). */
@@ -703,9 +703,9 @@ export class CompileManager extends EventEmitter {
 
   private async mainGraph(): Promise<string> {
     try {
-      return (await this.store.readVg()).main;
+      return (await this.store.readHlg()).main;
     } catch {
-      throw new StoreError(400, 'no graph given and the project has no .vg main graph', 'Pass the graph name to compile.');
+      throw new StoreError(400, 'no graph given and the project has no .hlg main graph', 'Pass the graph name to compile.');
     }
   }
 
@@ -728,14 +728,14 @@ export class CompileManager extends EventEmitter {
   }
 
   /**
-   * Copy `.vg`, `graphs/`, `nodes/` (without dotfiles / temp files) into `input`, then the attachment
+   * Copy `.hlg`, `graphs/`, `nodes/` (without dotfiles / temp files) into `input`, then the attachment
    * files referenced by `graph` and the graphs it calls (read from the copied graphs) into `input/assets/`.
    */
   private async snapshot(input: string, graph: string): Promise<{ reference: number; embed: number }> {
     await fsp.mkdir(input, { recursive: true });
     const skipNoise = (rel: string) => !rel.split('/').some((s) => s.startsWith('.') || isTempFile(s));
-    const vg = path.join(this.root, VG_FILE);
-    if (fs.existsSync(vg)) await fsp.copyFile(vg, path.join(input, VG_FILE));
+    const hlg = path.join(this.root, HLG_FILE);
+    if (fs.existsSync(hlg)) await fsp.copyFile(hlg, path.join(input, HLG_FILE));
     for (const dir of [GRAPHS_DIR, NODES_DIR]) {
       const src = path.join(this.root, dir);
       if (fs.existsSync(src)) await copyDir(src, path.join(input, dir), { filter: skipNoise });

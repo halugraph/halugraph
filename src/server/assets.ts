@@ -248,7 +248,7 @@ export class AssetIndex extends EventEmitter {
       throw new StoreError(400, 'the upload needs the original file name', `Pass it as ?name=<file name> (1–${MAX_ORIGINAL_NAME} characters), e.g. PUT /api/assets?name=layout.png.`);
     }
     const tmpDir = path.join(this.root, UPLOAD_TMP_DIR);
-    const tmp = path.join(tmpDir, `.vg-upload-${process.pid}-${randomBytes(6).toString('hex')}.tmp`);
+    const tmp = path.join(tmpDir, `.hlg-upload-${process.pid}-${randomBytes(6).toString('hex')}.tmp`);
     const probe = new StreamProbe();
     let placed = false;
     let handle: fsp.FileHandle;
@@ -266,7 +266,7 @@ export class AssetIndex extends EventEmitter {
             throw new StoreError(
               413,
               `the file is larger than the attachment limit of ${formatMb(opts.maxBytes)} (${opts.maxBytes} bytes)`,
-              'Attach a smaller file (compress the audio / video, scale the image down), or start vibegraph with a higher limit: --max-attachment-mb <n> (or VIBEGRAPH_MAX_ATTACHMENT_MB). Files above 10 MB grow the git history; see the docs about Git LFS.',
+              'Attach a smaller file (compress the audio / video, scale the image down), or start halugraph with a higher limit: --max-attachment-mb <n> (or HALUGRAPH_MAX_ATTACHMENT_MB). Files above 10 MB grow the git history; see the docs about Git LFS.',
             );
           }
           probe.push(chunk);
@@ -278,7 +278,7 @@ export class AssetIndex extends EventEmitter {
       }
       const facts = probe.facts(originalName, opts.declared);
       let file = assetFileName(facts.sha256, originalName);
-      if (!isAssetPath(file)) throw new StoreError(500, `internal error: ${JSON.stringify(file)} is not an asset path`, 'This is a vibegraph bug — the server log has details.');
+      if (!isAssetPath(file)) throw new StoreError(500, `internal error: ${JSON.stringify(file)} is not an asset path`, 'This is a halugraph bug — the server log has details.');
       const existed = await this.placeLock.run(async () => {
         // the same bytes under a name that differs only in case: keep the existing spelling (on macOS /
         // Windows both are one file; on Linux two spellings would collide in a clone there)
@@ -324,7 +324,7 @@ export class AssetIndex extends EventEmitter {
   }
 
   /**
-   * Remove upload temp files (`agents/tmp/.vg-upload-<pid>-….tmp`) whose process is gone — left behind by
+   * Remove upload temp files (`agents/tmp/.hlg-upload-<pid>-….tmp`) whose process is gone — left behind by
    * a server that crashed or was killed mid-upload. Files of this process and of live processes stay.
    * Returns the removed file names.
    */
@@ -333,7 +333,7 @@ export class AssetIndex extends EventEmitter {
     const names = await fsp.readdir(dir).catch(() => [] as string[]);
     const removed: string[] = [];
     for (const name of names.sort(compareStrings)) {
-      const m = /^\.vg-upload-(\d+)-[0-9a-f]+\.tmp$/.exec(name);
+      const m = /^\.hlg-upload-(\d+)-[0-9a-f]+\.tmp$/.exec(name);
       if (!m) continue;
       const pid = Number(m[1]);
       if (pid === process.pid || processAlive(pid)) continue;

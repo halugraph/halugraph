@@ -1,6 +1,6 @@
 # Architecture
 
-How the pieces of vibegraph fit together. The binding contracts are in [`spec.md`](spec.md); each area has
+How the pieces of halugraph fit together. The binding contracts are in [`spec.md`](spec.md); each area has
 its own `README.md` (what it does), `AGENTS.md` (rules for changing it) and `PROCESS.md` (how work on it is
 done) — linked from the repository map in [`../AGENTS.md`](../AGENTS.md). This page describes the state
 after milestone M5 (M2: web UI, TypeScript app template, separate preview origin, seeded compile folders;
@@ -10,7 +10,7 @@ see [Terminal layer](#terminal-layer-m5)).
 
 ```
         ┌─────────────────────────────────── browser ──────────────────────────────────────────────┐
-        │ vibegraph UI (src/ui) on http://127.0.0.1:4747/         Preview iframe / new tab         │
+        │ halugraph UI (src/ui) on http://127.0.0.1:4747/         Preview iframe / new tab         │
         │  zustand store ── REST (/api/*) ─┐   ┌─ WebSocket (/ws) ◀─┐   generated app on           │
         │  dockview workbench, graph       │   │ state/files/saved/ │   http://127.0.0.1:4748/     │
         │  editor, panels, commands,       │   │ notification/      │   (its OWN origin: no        │
@@ -19,10 +19,10 @@ see [Terminal layer](#terminal-layer-m5)).
         │  agent launcher                  │   │  /api/terminals*, /api/agents/* + token header    │
         └──────────────────────────────────┼───┼────────────────────┼───────┬──────────────────────┘
                                            ▼   │                    │       ▼
-┌───────────────────────── vibegraph server (src/server, one process per project) ──────────────────────┐
+┌───────────────────────── halugraph server (src/server, one process per project) ──────────────────────┐
 │ API listener :4747 (TCP) + agent socket (unix socket; Windows: named pipe) — the same Express app:    │
 │   security guard (Host / Origin / Fetch Metadata / JSON; CORP; no framing of the UI)                  │
-│   ├─ ProjectStore: graphs/, nodes/, .vg (atomic writes, own-write bookkeeping, save lock, case check) │
+│   ├─ ProjectStore: graphs/, nodes/, .hlg (atomic writes, own-write tracking, save lock, case check)   │
 │   ├─ AssetIndex (assets.ts): assets/ — streamed uploads, sniffing, listing; /api/assets routes        │
 │   ├─ watcher: chokidar on the root (filtered), echo-suppressed, coalesced → 'files'                   │
 │   ├─ Git: execFile only; add/commit/log scoped to the project folder when nested; commitPaths (init)  │
@@ -35,10 +35,10 @@ see [Terminal layer](#terminal-layer-m5)).
 │   │            root, replay, kill trees; agent launcher (detect claude / codex, type the prompt)      │
 │   └─ / (dist/ui, SPA; the page carries the terminal token) · /preview/* → 302 to the preview origin   │
 │ preview listener :4748 (TCP, preview.ts): /preview/<id>/ and /preview/latest/ (agents/compiles/build) │
-│ instance.json + $VIBEGRAPH_HOME registry · start lock in the temp dir · graceful close                │
+│ instance.json + $HALUGRAPH_HOME registry · start lock in the temp dir · graceful close                │
 └───────────────────────────────────────────────▲───────────────────────────────────────────────────────┘
                                                 │ HTTP over the unix socket, or TCP to this machine (always on Windows)
-                             tools/cmd/vibegraph-client (python ≥ 3.8, stdlib only; sh launcher / .cmd)
+                             tools/cmd/halugraph-client (python ≥ 3.8, stdlib only; sh launcher / .cmd)
                                                 ▲
                 Claude Code or Codex agent (follows AGENTS.md, process/compile.md) — in a terminal tab
                 of the UI (a PTY of the server) or in the user's own terminal
@@ -55,12 +55,12 @@ Pure TypeScript (no `node:*`, no DOM, only the `yaml` dependency), used by the s
 
 | file | role |
 |---|---|
-| `types.ts`, `api.ts`, `version.ts` | the data model, the HTTP/WS contract (typed additive responses), `VIBEGRAPH_VERSION` |
+| `types.ts`, `api.ts`, `version.ts` | the data model, the HTTP/WS contract (typed additive responses), `HALUGRAPH_VERSION` |
 | `names.ts` | name / node-id rules, id suggestions, `entityNameFromRelPath`, `defaultCategory`; *(M4)* `WINDOWS_RESERVED_NAMES` / `nonPortableNameProblem` (names Windows cannot store — the one rule of the server's 400 and every UI dialog) |
 | `shellCommands.ts` | *(M4)* terminal commands per shell: `osFamilyOf(project, browserPlatform)`, the shells to offer, `quotePosix` / `quoteCmd` / `quotePowerShell`, `toGitBashPath`, `cdCommand`, `startAgentCommand`, `joinNativePath` — used by the UI's connect card and the server's “Start your agent” line |
 | `links.ts` | `parseLink`, `formatLink` (canonical spelling), `resolvePortIndex` |
-| `coerce.ts` | the JSON boundary: `coerceGraphDoc` / `coerceGraphNode` / `coerceNodeTypeDef` / `coerceVgFile` |
-| `yaml.ts` + internal `yamlRead.ts`, `yamlWrite.ts`, `fields.ts` | parse (never throws, diagnostics) / serialize (deterministic) graphs, node types, `.vg` |
+| `coerce.ts` | the JSON boundary: `coerceGraphDoc` / `coerceGraphNode` / `coerceNodeTypeDef` / `coerceHlgFile` |
+| `yaml.ts` + internal `yamlRead.ts`, `yamlWrite.ts`, `fields.ts` | parse (never throws, diagnostics) / serialize (deterministic) graphs, node types, `.hlg` |
 | `graph.ts` + `graphQuery.ts`, `graphClipboard.ts`, `graphExtract.ts`, internal `graphDraft.ts` | immutable graph operations (symmetric, canonical links), queries, copy/paste, extract-to-subgraph; `graphDraft` is the copy-on-write working copy behind every op |
 | `customPorts.ts` | custom (per-instance) ports, spec §7.3: defined vs custom (derived from the node type / subgraph interface), generated names and descriptions, `addDescribedPort` / `editPort` / `setPortDescription` / `addWiredPort` |
 | internal `subgraphs.ts` | the project call graph: reachability, users, cycles, dependencies |
@@ -80,11 +80,11 @@ Two layers. Details: [`src/server/README.md`](../src/server/README.md).
 | core | `fsutil.ts` | `atomicWrite` (*(M4)* rename / mkdir retried on Windows — `transientRetryDelay`; read-only attribute replaced like a 0444 file), `copyDir` (never `fs.cp`), `walkFiles`, `rmrf` (whole-tree bounded retry), `sha1`, temp-file detection, `Mutex` |
 | core | `templates.ts`, `init.ts` | seed `templates/project` into a folder; git policy and initial commit (only the created files, `Git.commitPaths`) |
 | core | `git.ts` | `Git`: init / commitAll (`removed` paths dropped from the index first; *(M3)* `leaveUntracked` keeps unreferenced uploads out) / commitPaths / tracked / head / log / toplevel / isIgnored via `execFile`; *(M4)* every call with `PORTABLE_CONFIG` (`core.safecrlf=false`, `core.longpaths=true`, `core.quotepath=false`), `executable` paths committed as 100755 |
-| core | `store.ts` | `ProjectStore`: read / write / list / delete graphs, node types, `.vg`; validate (with the asset listing as `ProjectContext.assets`); save (deletes → writes → partial `.vg` merge → commit of the referenced assets, unreferenced uploads left untracked) under a lock shared with PUT / DELETE and asset clean-up; case-only collision 409s; own-write bookkeeping (`isLatestOwnWrite`, `isWriting`, `ownWriteVersion`); `removedSinceCommit`; `assetList` / `cleanupAssets` (conservative: loose matching, graph files with errors); server diagnostics |
+| core | `store.ts` | `ProjectStore`: read / write / list / delete graphs, node types, `.hlg`; validate (with the asset listing as `ProjectContext.assets`); save (deletes → writes → partial `.hlg` merge → commit of the referenced assets, unreferenced uploads left untracked) under a lock shared with PUT / DELETE and asset clean-up; case-only collision 409s; own-write bookkeeping (`isLatestOwnWrite`, `isWriting`, `ownWriteVersion`); `removedSinceCommit`; `assetList` / `cleanupAssets` (conservative: loose matching, graph files with errors); server diagnostics |
 | core | `assets.ts` | *(M3)* `AssetIndex`: `assets/` — uploads streamed to `agents/tmp/` while hashed, renamed into place under a lock (dedup, case-insensitive reuse), 413 / 507, the listing of content-addressed files with a facts cache, `pausePlacements` (a save's commit window), `remove`, `sweepStaleUploads` |
 | core | `assetSniff.ts` | *(M3)* pure MIME sniffing from magic bytes (images, SVG / HTML / XML, PDF, fonts, archives, audio, video; text by extension), image size and audio / video duration; `isPassiveType` (served without the CSP sandbox) |
 | core | `watcher.ts` | `watchProject`: chokidar → coalesced `FileChange[]`, own writes suppressed with an in-flight-aware re-check, polling on network / VM mounts (*(M4)* Windows: UNC / mapped / WSL paths, `windowsPollingReason`) or when forced; *(M3)* files directly in `assets/` → `onAssets` (the listing is re-read) |
-| core | `instance.ts` | `util/instance.json` (incl. `previewPort`), socket path rule (`chooseSocketPath`: unix socket, *(M4)* Windows named pipe), `sameRoot` (case-insensitive on Windows), local-only liveness probe (`isLocalUrl`), `$VIBEGRAPH_HOME` registry |
+| core | `instance.ts` | `util/instance.json` (incl. `previewPort`), socket path rule (`chooseSocketPath`: unix socket, *(M4)* Windows named pipe), `sameRoot` (case-insensitive on Windows), local-only liveness probe (`isLocalUrl`), `$HALUGRAPH_HOME` registry |
 | core | `timestamp.ts`, `compiles.ts` | compile ids; `CompileManager` (snapshot incl. the referenced attachment files in `input/assets/`, records, lifecycle, `build/latest`, `latestBuild()`, `previousFor()`, seeded app folders — preparing / cancel / `close()`, `remove()`) |
 | core | `seedCopy.ts` | `copySeed`: the previous compile's `app/` → the new compile's `app/` (copy-on-write clone, symlinks as symlinks — *(M4)* without the Windows symlink privilege: file links copied, folder links as junctions, dangling ones skipped, reported in `unlinked` —, exclusions, a bounded worker pool, abortable) |
 | server | `bridge.ts` | `AgentBridge`: event queue + waiters, presence (counts only after hello / wait), statuses, notifications, log, agent diagnostics, dialogs |
@@ -99,13 +99,13 @@ Two layers. Details: [`src/server/README.md`](../src/server/README.md).
 | server | `html.ts` | small self-contained HTML pages (UI not built, preview index and 404s), dark and light; *(M5)* `injectMeta` |
 | server | `ws.ts` | `attachWebSocket`: `/ws` hub (leaves `/ws/terminal/*` upgrades to `terminal/routes.ts`) |
 | server | `server.ts` | `startServer`: composition root — lock, init, instance detection, stale upload sweep, API + socket + preview listeners (*(M4)* `claimTcp`: an answering port is busy on Windows; excluded ranges skipped; the agent socket or named pipe), wiring (`ProjectInfo.maxAttachmentBytes`, `platform`, *(M5)* `terminal`; `prepareTerminals`, the `TerminalManager` with the reaper, the token, the terminal WebSocket on the TCP server only, session changes → state broadcasts), watcher, `close()` |
-| server | `cli.ts`, `open.ts` | the `vibegraph` command line (signal handlers before the first line; *(M4)* `stopSignals`, the per-shell start line; *(M5)* `--no-terminal`, `--allow-remote-terminal`, `VIBEGRAPH_NO_TERMINAL`, `terminalLines` on stderr), opening the browser (*(M4)* `$BROWSER` `;` lists on Windows, `%` escaped for cmd.exe) |
+| server | `cli.ts`, `open.ts` | the `halugraph` command line (signal handlers before the first line; *(M4)* `stopSignals`, the per-shell start line; *(M5)* `--no-terminal`, `--allow-remote-terminal`, `HALUGRAPH_NO_TERMINAL`, `terminalLines` on stderr), opening the browser (*(M4)* `$BROWSER` `;` lists on Windows, `%` escaped for cmd.exe) |
 | terminal | `terminal/` | *(M5)* integrated terminals and the agent launcher (spec §11; [README](../src/server/terminal/README.md)): `backend.ts` (PTY backend loader: `@lydell/node-pty` → `node-pty` → `pyhelper.ts` → unavailable; input back-pressure hooks), `shells.ts` (which shell, its environment), `stream.ts` (UTF-8 framing, OSC titles, replay ring buffer), `sessions.ts` (`TerminalManager`: sessions, replay, flow control, typed `initialCommand`, caps, kill), `killTree.ts` (process trees per OS, the Windows orphan sweep), `reaper.ts` (POSIX: ends the trees when the server is killed hard), `token.ts`, `config.ts` (on / off at startup), `routes.ts` (REST + `/ws/terminal/<id>`, the guard, `TerminalRoutePlugin`), `agents.ts` (CLI detection, the per-shell launch line, `agentLauncher()`) |
 | tests | `testSpawn.ts` | test-only `spawnNodeWatched`: a spawned server stops when the test runner dies (parent-watch); *(M4)* Windows: detached by default, `signalChild` sends a real Ctrl+C / Ctrl+Break, `forceKill` = `taskkill /T /F`, `removeTree` (≤ 10 s), `pythonCommand` |
 | tests | `testSocket.ts`, `testWindows.ts` | *(M4)* test-only: a socket address per platform (a unique named pipe on Windows); 8.3 short names of real files (`shortNameOf`) for the static-guard tests |
 
-Around it: `bin/vibegraph.js` (launcher: bundled `dist/server/cli.mjs`, else sources via tsx),
-*(M4)* `bin/vibegraph.cmd` (the same for cmd.exe / PowerShell), `scripts/build.mjs` (Vite UI build +
+Around it: `bin/halugraph.js` (launcher: bundled `dist/server/cli.mjs`, else sources via tsx),
+*(M4)* `bin/halugraph.cmd` (the same for cmd.exe / PowerShell), `scripts/build.mjs` (Vite UI build +
 self-contained esbuild server bundle — built on Linux, it runs on Windows Node), `scripts/dev.mjs` (server
 from source + Vite dev server with proxy, project `.dev-project/`; on Windows it stops the server with
 `POST /api/shutdown`), `scripts/make-wip.mjs` (wip builds, with the Windows launcher and README lines; *(M5)* refuses a build
@@ -125,7 +125,7 @@ panels and editors: [`src/ui/AGENTS.md`](../src/ui/AGENTS.md).
 
 | path | role |
 |---|---|
-| `main.tsx`, `bootstrap.ts`, `App.tsx` | entry, startup side effects (commands, keybindings, `store.init()`, dialog tracking, unsaved-changes guard, `window.__vibegraph`), shell |
+| `main.tsx`, `bootstrap.ts`, `App.tsx` | entry, startup side effects (commands, keybindings, `store.init()`, dialog tracking, unsaved-changes guard, `window.__halugraph`), shell |
 | `theme.ts` | MUI themes (VS Code Dark / Light Modern tokens, text-grade status colours), dockview theme variables |
 | `api/client.ts`, `api/ws.ts` | typed REST client (`ApiRequestError`; *(M3)* `uploadAsset` with progress / abort over XHR and a non-safelisted content type, `listAssets`, `cleanupAssets`, `assetFileUrl`; *(M5)* `listTerminals` / `createTerminal` / `deleteTerminal` / `agentsAvailable` / `launchAgent` with the token header — a 403 re-reads the token from the server's page and retries once), `/ws` client with backoff reconnect |
 | `state/store.ts`, `history.ts`, `equal.ts`, `guards.ts` | the zustand store (spec §7.2: per-graph undo, multi-graph steps `updateGraphs`, `extractGraph`, `markForRewrite`, beforeSave flush), undo helpers, deep equality, response shape checks |
@@ -153,27 +153,27 @@ User documentation lives in `docs/user/*.md` (an index and 14 pages, *(M5)* `ter
 
 | path | role |
 |---|---|
-| `templates/project/` | seeded into every project: agent manual (*(M5)* §12 Codex), `process/*.md`, 75 node types (8 with an attachment hint), 9 graphs, `assets/` (the example's sketch PNG and WAV + a README for artists), the Vite + TypeScript app template (`process/templates/vite-app`, typed `vg-runtime.ts` 2.1.0 with `ctx.attachment`), `.claude/settings.json`, *(M5)* `.codex/config.toml` + `.codex/rules/vibegraph.rules` ([`templates/README.md`](../templates/README.md)) |
+| `templates/project/` | seeded into every project: agent manual (*(M5)* §12 Codex), `process/*.md`, 75 node types (8 with an attachment hint), 9 graphs, `assets/` (the example's sketch PNG and WAV + a README for artists), the Vite + TypeScript app template (`process/templates/vite-app`, typed `hlg-runtime.ts` 2.1.0 with `ctx.attachment`), `.claude/settings.json`, *(M5)* `.codex/config.toml` + `.codex/rules/halugraph.rules` ([`templates/README.md`](../templates/README.md)) |
 | `templates/example-assets.ts` | *(M3)* deterministic generator of the seeded example's `assets/` files (a sketch-pad PNG with its iTXt chunk, a WAV) — `npx tsx templates/example-assets.ts` |
-| `templates/project/tools/cmd/vibegraph-client` | the agent client (python ≥ 3.8, stdlib only); *(M4)* its first lines are its own sh launcher (finds a working python, converts Git Bash paths), `vibegraph-client.cmd` next to it for cmd.exe / PowerShell; reference doc `tools/doc/vibegraph-client.md` |
+| `templates/project/tools/cmd/halugraph-client` | the agent client (python ≥ 3.8, stdlib only); *(M4)* its first lines are its own sh launcher (finds a working python, converts Git Bash paths), `halugraph-client.cmd` next to it for cmd.exe / PowerShell; reference doc `tools/doc/halugraph-client.md` |
 | `templates/testPlatform.ts` | *(M4)* test helpers for the template tests on both OSes: Git Bash via `git --exec-path`, a command-verbatim `sh()`, `findPython()`, junctions, a `copyDir` that avoids `fs.cpSync` |
 | `templates/*.test.ts` | template tests (seeding like init, validation against `src/shared`, spec tables, runtime, a real tsc + vite build, the compile procedure's commands and error tables — run through Git Bash on Windows; *(M4)* opt-in `toolchain-install.test.ts`: a real `npm install` of the agent toolchain) |
 | `client/tests/` | python unittest suite of the client (*(M4)* `test_launcher.py`: the sh / `.cmd` launchers with fake and real interpreters, real Git Bash / cmd.exe / PowerShell on Windows; `test_platform.py`) + `client-server.test.ts` (vitest, real server) ([`client/tests/README.md`](../client/tests/README.md)) |
 | `client/client.integration.test.ts` | every client command against an in-process server, incl. a scripted fake-agent compile loop |
-| `e2e/` | Playwright: `global-setup.ts` (UI build once per run; *(M5)* the leftover guard at teardown), `fixtures.ts` (`vg` fixture, tutorial invitation dismissed, *(M5)* `fakeAgents`), `project.ts` (harness, unit-tested in `src/server/e2e-project.test.ts`), `parent-watch.mjs` (servers stop when their runner dies; main thread only), *(M5)* `fake-agents/` (fake `claude` / `codex` CLIs), one spec per panel plus `journey.spec.ts` / `tutorial-real.spec.ts` / *(M5)* `terminal.spec.ts`, `terminal-real-use.spec.ts`, `launcher.spec.ts` ([`e2e/README.md`](../e2e/README.md)) |
+| `e2e/` | Playwright: `global-setup.ts` (UI build once per run; *(M5)* the leftover guard at teardown), `fixtures.ts` (`hlg` fixture, tutorial invitation dismissed, *(M5)* `fakeAgents`), `project.ts` (harness, unit-tested in `src/server/e2e-project.test.ts`), `parent-watch.mjs` (servers stop when their runner dies; main thread only), *(M5)* `fake-agents/` (fake `claude` / `codex` CLIs), one spec per panel plus `journey.spec.ts` / `tutorial-real.spec.ts` / *(M5)* `terminal.spec.ts`, `terminal-real-use.spec.ts`, `launcher.spec.ts` ([`e2e/README.md`](../e2e/README.md)) |
 
 ## Platform layer (M4)
 
-vibegraph runs on Linux, Windows and (untested) macOS from one code base. Platform differences are kept in
+halugraph runs on Linux, Windows and (untested) macOS from one code base. Platform differences are kept in
 a few pure helpers that take the platform as an argument, so both variants are unit-tested on every OS;
 everything else calls them. Binding details: [spec §10](spec.md#10-platform-support).
 
 | concern | POSIX | Windows | where |
 |---|---|---|---|
-| agent socket | unix socket `util/vibegraph.sock` (or the tmp socket), 0600 | named pipe `\\.\pipe\vibegraph-<sha1(lower-cased root)[0:12]>`; nothing stale to delete | `platform.ts` `pipePath`, `instance.ts` `chooseSocketPath`, `server.ts` `listenSocket` |
-| python client transport | the unix socket, else TCP | TCP only (a pipe `socket` is skipped); requests in a worker thread so Ctrl+C / Ctrl+Break interrupt `wait` | `tools/cmd/vibegraph-client` |
-| launching the client | `tools/cmd/vibegraph-client` (its sh part picks python3 / python / py -3) | the same file in Git Bash (paths converted with `cygpath`, MSYS argument conversion off), `vibegraph-client.cmd` in cmd.exe / PowerShell | template `tools/cmd/` |
-| launching vibegraph | `node bin/vibegraph.js` (shebang) | `bin\vibegraph.cmd` | `bin/` |
+| agent socket | unix socket `util/halugraph.sock` (or the tmp socket), 0600 | named pipe `\\.\pipe\halugraph-<sha1(lower-cased root)[0:12]>`; nothing stale to delete | `platform.ts` `pipePath`, `instance.ts` `chooseSocketPath`, `server.ts` `listenSocket` |
+| python client transport | the unix socket, else TCP | TCP only (a pipe `socket` is skipped); requests in a worker thread so Ctrl+C / Ctrl+Break interrupt `wait` | `tools/cmd/halugraph-client` |
+| launching the client | `tools/cmd/halugraph-client` (its sh part picks python3 / python / py -3) | the same file in Git Bash (paths converted with `cygpath`, MSYS argument conversion off), `halugraph-client.cmd` in cmd.exe / PowerShell | template `tools/cmd/` |
+| launching halugraph | `node bin/halugraph.js` (shebang) | `bin\halugraph.cmd` | `bin/` |
 | ports | EADDRINUSE → next port | also “something answers” → busy (no shadowing of wildcard listeners); excluded ranges (EACCES) skipped | `server.ts` `claimTcp`, `platform.ts` `reservedPort` |
 | stopping | SIGINT / SIGTERM / SIGHUP | SIGINT (Ctrl+C) / SIGBREAK / SIGHUP (console closed); other processes use `POST /api/shutdown` | `platform.ts` `stopSignals`, `cli.ts` |
 | commands for the user | `cd '<root>' && claude` | PowerShell / cmd.exe / Git Bash forms, quoted per shell | `src/shared/shellCommands.ts`, `platform.ts` `agentStartLine`, `AgentConnectCard` |
@@ -200,12 +200,12 @@ launcher starts Claude Code or Codex in one. A terminal is code execution as the
 guarded several times. Binding details: [spec §11](spec.md#11-integrated-terminal--agent-launcher-m5--implemented).
 
 ```
- browser (UI origin only)                                 vibegraph server (one process)
+ browser (UI origin only)                                 halugraph server (one process)
  ┌───────────────────────────────┐                        ┌─────────────────────────────────────────────────┐
  │ terminal/terminals.ts         │ POST /api/terminals    │ security guard (Host / Origin / Fetch Metadata) │
  │  tab manager ◀── state.       │ DELETE /api/terminals/ │ terminalGuard: TCP only (404) → token (403) →   │
  │  terminals (/ws state)        │ ──────────────────────▶│   available? (503; not for /api/agents/*)       │
- │ launcher/ ── POST /api/agents/│ x-vibegraph-terminal-  │ agents.ts: find claude / codex (PATH, --version,│
+ │ launcher/ ── POST /api/agents/│ x-halugraph-terminal-  │ agents.ts: find claude / codex (PATH, --version,│
  │  launch, GET …/available      │ token (from the page's │   10 s cache) → createSession({initialCommand}) │
  │ TerminalView (xterm, lazy)    │ <meta>; 403 → re-read) │ TerminalManager (sessions.ts) ── 'change' ──▶   │
  │  connection.ts ◀────────────▶ │ /ws/terminal/<id>      │   state broadcast (ServerState.terminals)       │
@@ -254,7 +254,7 @@ guarded several times. Binding details: [spec §11](spec.md#11-integrated-termin
 ## Key flows
 
 * **Startup** (`server.ts`, `cli.ts`): canonical root → git available? → under the start lock: init when
-  there is no `.vg` → detect a running instance (local-only probe; exit 3) or clean a stale one → load
+  there is no `.hlg` → detect a running instance (local-only probe; exit 3) or clean a stale one → load
   compile records (queued / running ones — and ones interrupted mid seed copy, whose partial `app/` is
   removed — become failed “interrupted”; `.deleted-*` leftovers are removed) → `createApp` on TCP (port retry,
   skipping an explicit preview port; on Windows an answering port counts as busy and excluded ranges are
@@ -272,11 +272,11 @@ guarded several times. Binding details: [spec §11](spec.md#11-integrated-termin
   Panels that add nodes emit `requestAddNode`; the graph editor places the node in view.
 * **Save**: `file.save` command → `flushPendingEdits()` (editors apply buffered text) → Overwrite / Cancel for
   docs in conflict → `store.save()` → `POST /api/save` with dirty docs (and docs marked for rewrite),
-  pending deletes and a partial `vg` (or `{}`) → `ProjectStore.save` checks everything first (names,
+  pending deletes and a partial `hlg` (or `{}`) → `ProjectStore.save` checks everything first (names,
   shapes, case collisions), deletes, writes changed files atomically (recording each write for echo
-  suppression), merges `.vg` → `git rm --cached` of files removed since the last commit, `git add -A -- .` +
+  suppression), merges `.hlg` → `git rm --cached` of files removed since the last commit, `git add -A -- .` +
   commit (pathspec on commit only when nested) → response `{commit, message, written, deleted}` → the UI
-  marks the docs clean; the server broadcasts `{type:'saved'}` and refreshes HEAD / `.vg` → History refreshes.
+  marks the docs clean; the server broadcasts `{type:'saved'}` and refreshes HEAD / `.hlg` → History refreshes.
 * **Compile**: F5 (`run.compile`, the main graph) or “Compile this graph” (`compileGraph(name)`) → flush,
   conflict prompt, save → `POST /api/compile` → `CompileManager.request` (id, snapshot into
   `agents/compiles/<id>/input`, `compile.json`, snapshot validation narrowed to the graph; `previous` =
@@ -289,7 +289,7 @@ guarded several times. Binding details: [spec §11](spec.md#11-integrated-termin
   order; a warning toast when no agent is connected) → `compile` status “Waiting for agent…” → the agent's
   `wait` returns it → the agent runs `process/compile.md` (generate the
   TypeScript app — or update the seeded one in place: keep reused modules, delete stale ones, refresh the
-  template files only for a new `VG_RUNTIME_VERSION` — `tsc --noEmit`, `vite build`; `compile start` /
+  template files only for a new `HLG_RUNTIME_VERSION` — `tsc --noEmit`, `vite build`; `compile start` /
   `progress` update the record and the
   derived status) → `compile done` → the server checks `build/<id>/index.html`, copies it to `build/latest`,
   notifies → WS `compile` + `state` + `notification` (success toast, placed clear of the Compiles row
@@ -308,7 +308,7 @@ guarded several times. Binding details: [spec §11](spec.md#11-integrated-termin
      placement paused, the store lists the unreferenced uploads (loose matching; files mentioned by graph
      files with errors count as used) → `git add -A`, then `git rm --cached` of the unreferenced, untracked
      uploads → one commit with the graph and its referenced assets.
-  3. *Compile*: `CompileManager` snapshots `.vg`, `graphs/`, `nodes/`, then copies the files the compiled
+  3. *Compile*: `CompileManager` snapshots `.hlg`, `graphs/`, `nodes/`, then copies the files the compiled
      graph's closure references into `input/assets/` → the snapshot is validated against them
      (`missing-attachment`) → the `compile` event's instructions mention references vs embeds → the agent
      reads `graph --resolved --compile` (attachments with file facts), opens references with its Read tool,
@@ -323,7 +323,7 @@ guarded several times. Binding details: [spec §11](spec.md#11-integrated-termin
      `state` → `store.forgetAssets`. External changes in `assets/` reach the UI through the watcher
      (`onAssets` → listing re-read → `state`).
 * **Sketch**: `openSketch {graph, nodeId, name?}` → `SketchPadHost` loads the pad (lazy) → a new sketch, a
-  `*.sketch.png` read back from its `vibegraph-sketch` iTXt chunk, or "Draw over it…" (a picture as the
+  `*.sketch.png` read back from its `halugraph-sketch` iTXt chunk, or "Draw over it…" (a picture as the
   background of a new sketch) → the pad (a modal key scope) → `exportSketchPng` (canvas `toBlob` + iTXt) →
   `attachFiles` (new, reference) or `replaceAttachmentFile` (edit) → the canvas gets the keyboard back.
 * **Cancel**: `POST /api/compile/cancel` → record cancelled → a still-undelivered `compile` event is

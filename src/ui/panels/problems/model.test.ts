@@ -99,7 +99,7 @@ describe('entityFromFile', () => {
     ['graphs\\synth\\voice.yml', { kind: 'graph', name: 'synth/voice' }],
     ['./graphs/main.yml', { kind: 'graph', name: 'main' }],
     ['nodes/ui/slider.yaml', { kind: 'nodeType', name: 'ui/slider' }],
-    ['.vg', { kind: 'project' }],
+    ['.hlg', { kind: 'project' }],
     ['graphs/readme.md', null],
     ['agents/compiles/x/app/src/main.ts', null],
     ['', null],
@@ -123,10 +123,10 @@ describe('problemTarget', () => {
     expect(problemTarget(d('a', { nodeType: 'ui/slider' }), known)).toEqual({ kind: 'nodeType', name: 'ui/slider' });
   });
 
-  it('file of a graph / node type / .vg', () => {
+  it('file of a graph / node type / .hlg', () => {
     expect(problemTarget(d('a', { file: 'graphs/main.yml' }), known)).toEqual({ kind: 'graph', graph: 'main' });
     expect(problemTarget(d('a', { file: 'nodes/ui/slider.yaml' }), known)).toEqual({ kind: 'nodeType', name: 'ui/slider' });
-    expect(problemTarget(d('a', { file: '.vg' }), known)).toEqual({ kind: 'project' });
+    expect(problemTarget(d('a', { file: '.hlg' }), known)).toEqual({ kind: 'project' });
   });
 
   it('unknown graphs / node types / other files → nowhere to go', () => {
@@ -236,7 +236,7 @@ describe('fix request', () => {
 
   it('lists every problem with severity, location, code and source', () => {
     const text = fixRequestMessage(list);
-    expect(text).toMatch(/^Please fix these 3 problems from the vibegraph Problems panel \(2 errors, 1 warning\):/);
+    expect(text).toMatch(/^Please fix these 3 problems from the halugraph Problems panel \(2 errors, 1 warning\):/);
     expect(text).toContain('1. [error] graph `main` › node `osc1` › input `frequency`: dangling link "x.y" (dangling-link, validator)');
     expect(text).toContain('2. [warning] node type `ui/slider`: no function (node-type-no-function, validator)');
     expect(text).toContain('3. [error] `agents/compiles/c1/app/src/main.ts:12`: TS2322 (tsc, agent, compile c1)');
@@ -244,7 +244,7 @@ describe('fix request', () => {
   });
 
   it('one problem reads naturally', () => {
-    expect(fixRequestMessage([list[1]])).toMatch(/^Please fix this problem from the vibegraph Problems panel \(1 warning\):/);
+    expect(fixRequestMessage([list[1]])).toMatch(/^Please fix this problem from the halugraph Problems panel \(1 warning\):/);
   });
 
   it('caps long lists', () => {

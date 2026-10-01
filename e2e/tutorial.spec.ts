@@ -16,7 +16,7 @@ const TOTAL = 13;
 const LABEL_ACTION = 'Show how many times the button was clicked';
 
 const card = (page: Page) => page.getByTestId('tutorial-card');
-const invitation = (page: Page) => page.getByRole('region', { name: 'New to vibegraph?' });
+const invitation = (page: Page) => page.getByRole('region', { name: 'New to halugraph?' });
 /** A node on the tutorial canvas (xyflow's test id). */
 const canvasNode = (page: Page, id: string) => page.locator(`[data-tour="graph:tutorial"] [data-testid="rf__node-${id}"]`);
 
@@ -85,26 +85,26 @@ async function expectStep(page: Page, id: string, n: number) {
 }
 
 async function progress(page: Page): Promise<string | null> {
-  return page.evaluate(() => localStorage.getItem('vibegraph.tutorial.v1'));
+  return page.evaluate(() => localStorage.getItem('halugraph.tutorial.v1'));
 }
 
 async function waitForProject(page: Page) {
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
 }
 
 async function tutorialDoc(page: Page): Promise<GraphDoc | null> {
-  return page.evaluate(() => window.__vibegraph?.store.getState().graphs.tutorial?.doc ?? null);
+  return page.evaluate(() => window.__halugraph?.store.getState().graphs.tutorial?.doc ?? null);
 }
 
 /** Edit the tutorial graph in the page's store with a pure op computed here (shared graph ops). */
 async function editTutorial(page: Page, fn: (g: GraphDoc, defs: Record<string, NodeTypeDef | undefined>) => GraphDoc) {
   const { doc, defs } = await page.evaluate(() => {
-    const s = window.__vibegraph!.store.getState();
+    const s = window.__halugraph!.store.getState();
     const pick = (name: string) => s.nodeTypes[name]?.doc;
     return { doc: s.graphs.tutorial.doc, defs: { 'ui/button': pick('ui/button'), 'ui/label': pick('ui/label') } };
   });
   const next = fn(doc, defs);
-  await page.evaluate((d) => window.__vibegraph!.store.getState().updateGraph('tutorial', () => d), next);
+  await page.evaluate((d) => window.__halugraph!.store.getState().updateGraph('tutorial', () => d), next);
 }
 
 /** Port address by name. */
@@ -115,8 +115,8 @@ function port(g: GraphDoc, node: string, side: 'inputs' | 'outputs', name: strin
   return { node, index };
 }
 
-test('first visit: a non-modal invitation; "Not now" dismisses it for good', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('first visit: a non-modal invitation; "Not now" dismisses it for good', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await expect(invitation(page)).toBeVisible();
   await expect(invitation(page)).toContainText('Take the 3-minute tour');
   // non-modal: the app stays usable and nothing was focused
@@ -132,9 +132,9 @@ test('first visit: a non-modal invitation; "Not now" dismisses it for good', asy
   await expect(card(page)).toHaveCount(0);
 });
 
-test('the whole tutorial in a scratch graph, with real Ctrl+S and F5; the main graph stays untouched', async ({ page, vg }) => {
-  const mainBefore = await vg.api.get('/api/graph?name=main');
-  await page.goto(vg.url);
+test('the whole tutorial in a scratch graph, with real Ctrl+S and F5; the main graph stays untouched', async ({ page, hlg }) => {
+  const mainBefore = await hlg.api.get('/api/graph?name=main');
+  await page.goto(hlg.url);
   await invitation(page).getByRole('button', { name: 'Start the tour' }).click();
 
   // 1 — welcome; the scratch graph exists with an App node and is open
@@ -211,12 +211,12 @@ test('the whole tutorial in a scratch graph, with real Ctrl+S and F5; the main g
   await expectStep(page, 'save', 9);
   await page.keyboard.press('Control+s');
   await expectStep(page, 'agent', 10);
-  const saved = await vg.api.get('/api/graph?name=tutorial');
+  const saved = await hlg.api.get('/api/graph?name=tutorial');
   expect(saved.graph.nodes.map((n: { id: string }) => n.id).sort()).toEqual(['app', 'button1', 'label1']);
 
   // 10 — connect the agent: the step goes on by itself
   await expect(card(page)).toContainText('Read AGENTS.md and strictly follow it.');
-  const hello = await vg.client(['hello', '--name', 'Tutorial agent ✨']);
+  const hello = await hlg.client(['hello', '--name', 'Tutorial agent ✨']);
   expect(hello.code, hello.stderr).toBe(0);
 
   // 11 — compile with F5 (it builds the main graph)
@@ -228,7 +228,7 @@ test('the whole tutorial in a scratch graph, with real Ctrl+S and F5; the main g
   await expect(page.getByTestId('tutorial-cutout')).toHaveCount(3);
   await expect(card(page)).toContainText('main graph');
   await card(page).getByRole('button', { name: 'Compile the tutorial graph' }).click();
-  await expect.poll(async () => (await vg.api.get('/api/compiles')).compiles.map((c: { graph: string }) => c.graph)).toContain('tutorial');
+  await expect.poll(async () => (await hlg.api.get('/api/compiles')).compiles.map((c: { graph: string }) => c.graph)).toContain('tutorial');
   await expect(card(page).getByRole('button', { name: 'Compile the tutorial graph' })).toHaveCount(0);
   await expect(card(page)).toContainText('Click that button');
   await card(page).getByRole('button', { name: 'Next' }).click();
@@ -242,21 +242,21 @@ test('the whole tutorial in a scratch graph, with real Ctrl+S and F5; the main g
   expect(await progress(page)).toBe('done');
 
   // compiles were requested for real: F5 → main, the card's button → the tutorial graph
-  const { compiles } = await vg.api.get('/api/compiles');
+  const { compiles } = await hlg.api.get('/api/compiles');
   expect(compiles.map((c: { graph: string }) => c.graph).sort()).toEqual(['main', 'tutorial']);
   // the main graph is untouched; the tutorial graph is kept
-  const mainAfter = await vg.api.get('/api/graph?name=main');
+  const mainAfter = await hlg.api.get('/api/graph?name=main');
   expect(mainAfter.text).toBe(mainBefore.text);
-  expect((await vg.api.get('/api/graph?name=tutorial')).graph.nodes).toHaveLength(3);
+  expect((await hlg.api.get('/api/graph?name=tutorial')).graph.nodes).toHaveLength(3);
   await page.reload();
   await waitForProject(page);
   await expect(invitation(page)).toBeHidden();
   await expect(card(page)).toHaveCount(0);
 });
 
-test('a reload resumes the tutorial (rewinding when the unsaved scratch graph was lost)', async ({ page, vg }) => {
+test('a reload resumes the tutorial (rewinding when the unsaved scratch graph was lost)', async ({ page, hlg }) => {
   page.on('dialog', (d) => void d.accept()); // "leave with unsaved changes?"
-  await page.goto(vg.url);
+  await page.goto(hlg.url);
   await invitation(page).getByRole('button', { name: 'Start the tour' }).click();
   await card(page).getByRole('button', { name: "Let's go" }).click();
   await expectStep(page, 'explorer', 2);
@@ -278,8 +278,8 @@ test('a reload resumes the tutorial (rewinding when the unsaved scratch graph wa
   expect((await tutorialDoc(page))?.nodes.map((n) => n.id)).toEqual(['app']);
 });
 
-test('Esc dismisses without asking; Help → Tutorial starts it again', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('Esc dismisses without asking; Help → Tutorial starts it again', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await invitation(page).getByRole('button', { name: 'Start the tour' }).click();
   await card(page).getByRole('button', { name: "Let's go" }).click();
   await expectStep(page, 'explorer', 2);
@@ -300,9 +300,9 @@ test('Esc dismisses without asking; Help → Tutorial starts it again', async ({
   expect(await progress(page)).toBe('welcome');
 });
 
-test('"Do it for me" builds the patch; "Delete it" removes the saved scratch graph with a commit', async ({ page, vg }) => {
-  const mainBefore = await vg.api.get('/api/graph?name=main');
-  await page.goto(vg.url);
+test('"Do it for me" builds the patch; "Delete it" removes the saved scratch graph with a commit', async ({ page, hlg }) => {
+  const mainBefore = await hlg.api.get('/api/graph?name=main');
+  await page.goto(hlg.url);
   await invitation(page).getByRole('button', { name: 'Start the tour' }).click();
   await card(page).getByRole('button', { name: "Let's go" }).click();
   await card(page).getByRole('button', { name: 'Next' }).click();
@@ -331,27 +331,27 @@ test('"Do it for me" builds the patch; "Delete it" removes the saved scratch gra
   await expectStep(page, 'compile', 11);
   await card(page).getByRole('button', { name: 'Compile this graph' }).click();
   await expectStep(page, 'watch', 12);
-  expect((await vg.api.get('/api/compiles')).compiles.map((c: { graph: string }) => c.graph)).toEqual(['tutorial']);
+  expect((await hlg.api.get('/api/compiles')).compiles.map((c: { graph: string }) => c.graph)).toEqual(['tutorial']);
   await expect(card(page).getByRole('button', { name: 'Compile the tutorial graph' })).toHaveCount(0);
   await card(page).getByRole('button', { name: 'Next' }).click();
   await expectStep(page, 'finish', 13);
   await card(page).getByRole('button', { name: 'Delete it' }).click();
   await expect(card(page)).toHaveCount(0);
 
-  await expect.poll(async () => (await vg.api.get('/api/graphs')).graphs.map((g: { name: string }) => g.name)).not.toContain('tutorial');
+  await expect.poll(async () => (await hlg.api.get('/api/graphs')).graphs.map((g: { name: string }) => g.name)).not.toContain('tutorial');
   // the graph leaves the server's list when its file is removed, a moment before the commit lands
   // (git is slower on Windows): poll the history too
-  await expect.poll(async () => (await vg.api.get('/api/history')).commits[0]?.message ?? '').toContain('Remove the tutorial graph');
-  expect((await vg.api.get('/api/graph?name=main')).text).toBe(mainBefore.text);
+  await expect.poll(async () => (await hlg.api.get('/api/history')).commits[0]?.message ?? '').toContain('Remove the tutorial graph');
+  expect((await hlg.api.get('/api/graph?name=main')).text).toBe(mainBefore.text);
   expect(await progress(page)).toBe('done');
 });
 
 test('on a laptop screen with the real Library: the card never hides the nodes to wire, rings stay in their panel, focus stays in the card', async ({
   page,
-  vg,
+  hlg,
 }) => {
   await page.setViewportSize({ width: 1280, height: 760 });
-  await page.goto(vg.url);
+  await page.goto(hlg.url);
   await invitation(page).getByRole('button', { name: 'Start the tour' }).click();
   await card(page).getByRole('button', { name: "Let's go" }).click();
   await expectStep(page, 'explorer', 2);
@@ -410,11 +410,11 @@ test('on a laptop screen with the real Library: the card never hides the nodes t
   expect(doc.nodes.find((n) => n.id === 'app')?.inputs[0].connection).toHaveLength(2);
 });
 
-test('a graph of the user called "tutorial" is left alone: the tour patches in "tutorial-2"', async ({ page, vg }) => {
+test('a graph of the user called "tutorial" is left alone: the tour patches in "tutorial-2"', async ({ page, hlg }) => {
   const mine = { description: 'My workshop notes', nodes: [{ id: 'note', type: 'comment', action: 'Hello class', inputs: [], outputs: [] }] };
-  await vg.api.put('/api/graph?name=tutorial', { graph: mine });
-  const before = (await vg.api.get('/api/graph?name=tutorial')).text;
-  await page.goto(vg.url);
+  await hlg.api.put('/api/graph?name=tutorial', { graph: mine });
+  const before = (await hlg.api.get('/api/graph?name=tutorial')).text;
+  await page.goto(hlg.url);
   await invitation(page).getByRole('button', { name: 'Start the tour' }).click();
   await expectStep(page, 'welcome', 1);
   await expect(page.locator('[data-tour="graph:tutorial-2"]')).toBeVisible();
@@ -423,12 +423,12 @@ test('a graph of the user called "tutorial" is left alone: the tour patches in "
   await expectStep(page, 'add-button', 3);
   await card(page).getByRole('button', { name: 'Do it for me' }).click();
   await expectStep(page, 'add-label', 4);
-  const scratch = await page.evaluate(() => window.__vibegraph!.store.getState().graphs['tutorial-2']?.doc.nodes.map((n) => n.type).sort());
+  const scratch = await page.evaluate(() => window.__halugraph!.store.getState().graphs['tutorial-2']?.doc.nodes.map((n) => n.type).sort());
   expect(scratch).toEqual(['output', 'ui/button']);
-  const own = await page.evaluate(() => window.__vibegraph!.store.getState().graphs.tutorial);
+  const own = await page.evaluate(() => window.__halugraph!.store.getState().graphs.tutorial);
   expect(own.dirty).toBe(false);
   expect(own.doc.nodes.map((n) => n.id)).toEqual(['note']);
   await page.keyboard.press('Control+s');
-  await expect.poll(async () => (await vg.api.get('/api/graphs')).graphs.map((g: { name: string }) => g.name)).toContain('tutorial-2');
-  expect((await vg.api.get('/api/graph?name=tutorial')).text).toBe(before);
+  await expect.poll(async () => (await hlg.api.get('/api/graphs')).graphs.map((g: { name: string }) => g.name)).toContain('tutorial-2');
+  expect((await hlg.api.get('/api/graph?name=tutorial')).text).toBe(before);
 });

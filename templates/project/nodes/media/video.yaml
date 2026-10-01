@@ -6,7 +6,7 @@ function: |
   Plays a video (file, URL or MediaStream) for display, or as a moving texture for shaders, canvases
   and filters.
 approach: |
-  A `<video class="vg-media" playsinline>` element. `source`: URL string, File/Blob (object URL,
+  A `<video class="hlg-media" playsinline>` element. `source`: URL string, File/Blob (object URL,
   revoke the previous) or a MediaStream (`srcObject`). `play`: true plays, false pauses, a bang
   restarts. Default: muted autoplay + loop for visual loops (browsers allow muted autoplay); with
   sound (the action wants audio), start muted=false only after `ctx.app.requireUserGesture()`.

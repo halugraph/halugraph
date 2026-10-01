@@ -217,7 +217,7 @@ export function AttachmentsSection({ graph, node, def }: AttachmentsSectionProps
             alignItems: 'center',
             py: list.length ? 0.75 : 1.5,
             px: 1,
-            border: `1px dashed ${over ? t.palette.primary.main : t.palette.vg.inputBorder}`,
+            border: `1px dashed ${over ? t.palette.primary.main : t.palette.hlg.inputBorder}`,
             borderRadius: 1,
             color: over ? 'primary.main' : 'text.secondary',
             fontSize: 12,
@@ -240,7 +240,7 @@ function UploadRow({ upload }: { upload: UploadEntry }) {
   const cancellable = canCancelUpload(upload.id);
   return (
     <Box role="listitem" data-testid="attachment-uploading" sx={{ display: 'grid', gridTemplateColumns: '44px minmax(0,1fr) auto', columnGap: 1, alignItems: 'center', py: 0.5 }}>
-      <Box sx={{ width: 44, height: 44, borderRadius: 1, border: 1, borderColor: 'vg.border', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'text.secondary' }}>
+      <Box sx={{ width: 44, height: 44, borderRadius: 1, border: 1, borderColor: 'hlg.border', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'text.secondary' }}>
         <UploadFileOutlinedIcon sx={{ fontSize: 20 }} />
       </Box>
       <Box sx={{ minWidth: 0 }}>
@@ -372,7 +372,7 @@ function AttachmentRow({ graph, node, def, attachment: a, index, count, onRemove
         mx: -0.5,
         borderRadius: 1,
         '&:hover, &:focus-within': { bgcolor: 'action.hover' },
-        '&:hover .vg-att-more, &:focus-within .vg-att-more': { opacity: 1 },
+        '&:hover .hlg-att-more, &:focus-within .hlg-att-more': { opacity: 1 },
       }}
     >
       <ButtonBase
@@ -389,13 +389,13 @@ function AttachmentRow({ graph, node, def, attachment: a, index, count, onRemove
           borderRadius: 1,
           position: 'relative',
           '&.Mui-focusVisible': { outline: `2px solid ${t.palette.primary.main}`, outlineOffset: 1 },
-          '&:hover .vg-att-play': { opacity: 1 },
+          '&:hover .hlg-att-play': { opacity: 1 },
         })}
       >
         <AttachmentThumb attachment={a} missing={missing} />
         {kind === 'audio' && !missing && (
           <Box
-            className="vg-att-play"
+            className="hlg-att-play"
             aria-hidden
             sx={(t) => ({
               position: 'absolute',
@@ -409,7 +409,7 @@ function AttachmentRow({ graph, node, def, attachment: a, index, count, onRemove
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              bgcolor: playing ? t.palette.success.main : alpha(t.palette.vg.editor, 0.8),
+              bgcolor: playing ? t.palette.success.main : alpha(t.palette.hlg.editor, 0.8),
               color: playing ? t.palette.getContrastText(t.palette.success.main) : 'text.primary',
               boxShadow: '0 1px 4px rgba(0,0,0,0.3)',
               opacity: playing ? 1 : 0.9,
@@ -432,7 +432,7 @@ function AttachmentRow({ graph, node, def, attachment: a, index, count, onRemove
       </Box>
       <Box sx={{ gridColumn: 3, gridRow: 1, display: 'flex', alignItems: 'center' }}>
         <Tooltip title={kind === 'audio' && !missing ? 'Open in the viewer' : 'Open'}>
-          <IconButton className="vg-att-more" aria-label={`View ${a.name}`} onClick={open} sx={{ opacity: 0, transition: 'opacity 100ms' }}>
+          <IconButton className="hlg-att-more" aria-label={`View ${a.name}`} onClick={open} sx={{ opacity: 0, transition: 'opacity 100ms' }}>
             <OpenInFullIcon sx={{ fontSize: 14 }} />
           </IconButton>
         </Tooltip>

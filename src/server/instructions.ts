@@ -16,13 +16,13 @@ import type { CompileEvent, Diagnostic, MessageEvent, AnswerEvent, ProjectInfo, 
 import { compilePaths } from './compiles';
 
 /** How the agent invokes the client (relative to the project root). */
-export const CLIENT = 'tools/cmd/vibegraph-client';
+export const CLIENT = 'tools/cmd/halugraph-client';
 /** Default maximum number of diagnostics listed in a compile instruction. */
 export const MAX_LISTED_DIAGNOSTICS = 30;
 
 /** Optional context shared by the builders. */
 export interface InstructionContext {
-  /** Absolute project root (for "restart with: vibegraph <root>"). */
+  /** Absolute project root (for "restart with: halugraph <root>"). */
   root?: string;
   /** Base URL of the UI, e.g. `http://127.0.0.1:4747/` (makes preview URLs absolute when no previewBaseUrl). */
   url?: string;
@@ -138,7 +138,7 @@ export function compileInstructions(
     `1. Start now: ${CLIENT} compile start ${id}`,
     `   then: ${CLIENT} status agent "Compiling ${graph}" --state busy`,
     `2. Read the snapshot (read-only, do not edit it): ${CLIENT} graph ${graph} --resolved --compile ${id}`,
-    `   The raw files are in ${paths.input}/ (.vg, graphs/, nodes/). Do not edit graphs/ or nodes/ during a compile.`,
+    `   The raw files are in ${paths.input}/ (.hlg, graphs/, nodes/). Do not edit graphs/ or nodes/ during a compile.`,
     ...attachmentLines(ctx.attachments, paths),
   ];
   if (e.diagnostics.length === 0) {
@@ -157,7 +157,7 @@ export function compileInstructions(
   if (e.seededFrom) {
     const prev = compilePaths(e.seededFrom);
     lines.push(
-      `5. The app is pre-seeded: vibegraph already copied the app of compile ${e.seededFrom} into ${paths.app}/ (sources, config, node_modules and caches — not dist/ or logs). Do not copy the template over it. Update it in place (process/compile.md Steps 6–7): diff ${prev.input}/ against ${paths.input}/, KEEP the modules of unchanged nodes where they are, rewrite the changed ones, delete the modules and wiring files of nodes and graphs that no longer exist (Step 7's stale-module command), and re-copy the template files only when the template's VG_RUNTIME_VERSION differs from the app's. Write ${paths.plan} fresh.`,
+      `5. The app is pre-seeded: halugraph already copied the app of compile ${e.seededFrom} into ${paths.app}/ (sources, config, node_modules and caches — not dist/ or logs). Do not copy the template over it. Update it in place (process/compile.md Steps 6–7): diff ${prev.input}/ against ${paths.input}/, KEEP the modules of unchanged nodes where they are, rewrite the changed ones, delete the modules and wiring files of nodes and graphs that no longer exist (Step 7's stale-module command), and re-copy the template files only when the template's HLG_RUNTIME_VERSION differs from the app's. Write ${paths.plan} fresh.`,
     );
   } else if (e.previous) {
     const prev = compilePaths(e.previous);
@@ -176,7 +176,7 @@ export function compileInstructions(
     `   Then build it with the shared toolchain in agents/compiles/ into ${paths.build}/ (vite build --base ./), writing the output to ${paths.log}. Fix type and build errors.`,
     `8. Check that ${paths.build}/index.html exists, then finish: ${CLIENT} compile done ${id} --summary "<one line: what you built>"`,
     `   If you cannot produce a working build: ${CLIENT} compile done ${id} --failed --summary "<why>"`,
-    `9. The build will be served at ${preview} (and as the latest build at ${latest}); vibegraph copies it to ${paths.latest}/ itself.`,
+    `9. The build will be served at ${preview} (and as the latest build at ${latest}); halugraph copies it to ${paths.latest}/ itself.`,
     `10. Update agents/memory.md, run ${CLIENT} status agent "Ready" --state idle, then call ${CLIENT} wait again.`,
     `If ${CLIENT} events shows a cancel event for ${id}, stop immediately and do not call compile done.`,
   );
@@ -241,10 +241,10 @@ export function timeoutInstructions(agentName?: string): string {
 
 /** Instructions of a `shutdown` event. */
 export function shutdownInstructions(ctx: InstructionContext = {}): string {
-  const restart = ctx.root ? `vibegraph ${shellQuote(ctx.root)}` : 'vibegraph <project folder>';
+  const restart = ctx.root ? `halugraph ${shellQuote(ctx.root)}` : 'halugraph <project folder>';
   return [
-    `vibegraph is shutting down (the user stopped the server). Stop your event loop: do not call wait again.`,
-    `Tell the user in the terminal that vibegraph stopped, and that when they restart it (${restart}) they should ask you to "Read AGENTS.md and strictly follow it." again.`,
+    `halugraph is shutting down (the user stopped the server). Stop your event loop: do not call wait again.`,
+    `Tell the user in the terminal that halugraph stopped, and that when they restart it (${restart}) they should ask you to "Read AGENTS.md and strictly follow it." again.`,
   ].join('\n');
 }
 
@@ -270,7 +270,7 @@ function helloWaitLines(family: AgentFamily): string[] {
 export function helloInstructions(p: { project: ProjectInfo; pendingEvents: number; openDialogs?: number; agentName?: string }): string {
   const { project } = p;
   const lines = [
-    `Connected to vibegraph ${project.version} for project "${project.vg.name}" (${project.root}); the user's UI is at ${project.url}.`,
+    `Connected to halugraph ${project.version} for project "${project.hlg.name}" (${project.root}); the user's UI is at ${project.url}.`,
     `You are this project's compiler. Run the loop from AGENTS.md §2 and never leave it unless a shutdown event arrives:`,
     `1. ${CLIENT} status agent "Ready" --state idle`,
     ...helloWaitLines(agentFamily(p.agentName)),

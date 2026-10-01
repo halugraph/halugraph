@@ -108,7 +108,7 @@ function isUnixWriteStream(ws: unknown): ws is UnixWriteStream {
 
 /**
  * Make node-pty's POSIX write queue back off on EAGAIN (see the module header) and count its bytes
- * (`vgPendingBytes()`). false (nothing changed) for any other shape. Other write errors (EIO / EBADF: the
+ * (`hlgPendingBytes()`). false (nothing changed) for any other shape. Other write errors (EIO / EBADF: the
  * PTY closed) drop the queue quietly instead of logging.
  */
 export function patchUnixWriteStream(ws: unknown, fsWrite: typeof fs.write = fs.write): boolean {
@@ -146,15 +146,15 @@ export function patchUnixWriteStream(ws: unknown, fsWrite: typeof fs.write = fs.
     });
   };
   ws._processWriteQueue = process;
-  (ws as UnixWriteStream & { vgPendingBytes(): number }).vgPendingBytes = () => ws._writeQueue.reduce((n, t) => n + t.buffer.byteLength - t.offset, 0);
+  (ws as UnixWriteStream & { hlgPendingBytes(): number }).hlgPendingBytes = () => ws._writeQueue.reduce((n, t) => n + t.buffer.byteLength - t.offset, 0);
   return true;
 }
 
 /** Bytes node-pty holds for the PTY's input (POSIX: the patched write queue; Windows: the input pipe). */
 function nodePtyPendingInput(p: unknown): number {
-  const t = p as { _writeStream?: { vgPendingBytes?: () => number }; _agent?: { inSocket?: { writableLength?: number } } };
+  const t = p as { _writeStream?: { hlgPendingBytes?: () => number }; _agent?: { inSocket?: { writableLength?: number } } };
   const ws = t._writeStream;
-  if (ws && typeof ws.vgPendingBytes === 'function') return ws.vgPendingBytes();
+  if (ws && typeof ws.hlgPendingBytes === 'function') return ws.hlgPendingBytes();
   const len = t._agent?.inSocket?.writableLength;
   return typeof len === 'number' ? len : 0;
 }

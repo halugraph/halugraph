@@ -4,8 +4,8 @@
  * Windows Node: typescript 7 pulls its native `@typescript/typescript-<platform>-<arch>` package).
  *
  * Opt-in because it needs the network (every other test is offline):
- *   VIBEGRAPH_TEST_NPM_INSTALL=1 npx vitest run templates/toolchain-install.test.ts
- *   node scripts/win-test.mjs --key tpl -- "set VIBEGRAPH_TEST_NPM_INSTALL=1&& npx vitest run --project node templates/toolchain-install.test.ts"
+ *   HALUGRAPH_TEST_NPM_INSTALL=1 npx vitest run templates/toolchain-install.test.ts
+ *   node scripts/win-test.mjs --key tpl -- "set HALUGRAPH_TEST_NPM_INSTALL=1&& npx vitest run --project node templates/toolchain-install.test.ts"
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,19 +17,19 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATE_ROOT = path.join(HERE, 'project');
 const COMPILE_MD = fs.readFileSync(path.join(TEMPLATE_ROOT, 'process', 'compile.md'), 'utf8');
 const ID = '20260930-120000';
-const ENABLED = process.env.VIBEGRAPH_TEST_NPM_INSTALL === '1';
+const ENABLED = process.env.HALUGRAPH_TEST_NPM_INSTALL === '1';
 
 const documented = (cmd: string) => {
   expect(COMPILE_MD, `compile.md no longer documents: ${cmd}`).toContain(cmd);
   return cmd.split('<id>').join(ID);
 };
 
-describe.skipIf(!ENABLED)('agents/compiles toolchain: a real npm install (opt-in: VIBEGRAPH_TEST_NPM_INSTALL=1, needs the network)', () => {
+describe.skipIf(!ENABLED)('agents/compiles toolchain: a real npm install (opt-in: HALUGRAPH_TEST_NPM_INSTALL=1, needs the network)', () => {
   let tmp: string;
   let project: string;
 
   beforeAll(() => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vg npm ✨ '));
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg npm ✨ '));
     project = path.join(tmp, 'my project — 音');
     fs.mkdirSync(path.join(project, 'agents', 'compiles'), { recursive: true });
     fs.copyFileSync(path.join(TEMPLATE_ROOT, 'agents', 'compiles', 'package.json'), path.join(project, 'agents', 'compiles', 'package.json'));
@@ -53,7 +53,7 @@ describe.skipIf(!ENABLED)('agents/compiles toolchain: a real npm install (opt-in
     for (const cmd of [
       'mkdir -p agents/compiles/<id>/app/src',
       'cp process/templates/vite-app/index.html process/templates/vite-app/package.json process/templates/vite-app/tsconfig.json process/templates/vite-app/vite.config.ts agents/compiles/<id>/app/',
-      'cp process/templates/vite-app/src/main.ts process/templates/vite-app/src/style.css process/templates/vite-app/src/vg-runtime.ts process/templates/vite-app/src/vite-env.d.ts agents/compiles/<id>/app/src/',
+      'cp process/templates/vite-app/src/main.ts process/templates/vite-app/src/style.css process/templates/vite-app/src/hlg-runtime.ts process/templates/vite-app/src/vite-env.d.ts agents/compiles/<id>/app/src/',
     ]) {
       const r = sh(project, documented(cmd));
       expect(r.status, `${cmd}\n${r.out}`).toBe(0);

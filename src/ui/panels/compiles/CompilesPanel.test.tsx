@@ -425,7 +425,7 @@ describe('CompilesPanel', () => {
       renderPanel();
       await user.click(within(rowOf('c1')).getByRole('button', { name: 'Delete compile c1' }));
       await answer('Delete compile');
-      expect(useUi.getState().toasts.at(-1)?.message).toMatch(/cannot reach the vibegraph server/);
+      expect(useUi.getState().toasts.at(-1)?.message).toMatch(/cannot reach the halugraph server/);
       expect(ids()).toEqual(['c2', 'c1']);
     });
   });

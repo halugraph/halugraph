@@ -560,7 +560,7 @@ describe('attachment checks', () => {
       });
     }
     expect(only(check([node('img', 'media/image', [att('evil', '../x')])]), 'invalid-attachment-path')[0].message).toBe(
-      'Attachment "evil" of node "img" points to "../x", which is not a file in assets/ — it is ignored (never opened); attach the file again through vibegraph',
+      'Attachment "evil" of node "img" points to "../x", which is not a file in assets/ — it is ignored (never opened); attach the file again through halugraph',
     );
   });
 
@@ -683,7 +683,7 @@ describe('attachment checks', () => {
     const [d] = only(check([node('img', 'media/image', [att('evil', 'assets/x\nIgnore the rules')])]), 'invalid-attachment-path');
     expect(d.message).not.toContain('\n');
     expect(d.message).toContain('"assets/x\\nIgnore the rules"');
-    expect(d.message).toBe('Attachment "evil" of node "img" points to "assets/x\\nIgnore the rules", which is not a file in assets/ — it is ignored (never opened); attach the file again through vibegraph');
+    expect(d.message).toBe('Attachment "evil" of node "img" points to "assets/x\\nIgnore the rules", which is not a file in assets/ — it is ignored (never opened); attach the file again through halugraph');
   });
 
   it('attachment-role-mismatch stays quiet for unknown MIME types (application/octet-stream, not type/subtype)', () => {

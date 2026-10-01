@@ -95,7 +95,7 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
   const canUndo = useStore((s) => (s.graphs[graph]?.past.length ?? 0) > 0);
   const canRedo = useStore((s) => (s.graphs[graph]?.future.length ?? 0) > 0);
   const hasOutput = useStore((s) => s.graphs[graph]?.doc.nodes.some((n) => n.type === OUTPUT_TYPE) ?? false);
-  const isMain = useStore((s) => s.vg?.main === graph);
+  const isMain = useStore((s) => s.hlg?.main === graph);
   const problems = useStore((s) => graphProblems(s.validation, s.server, graph));
   const minimap = useGraphPrefs((s) => s.minimap);
   const snap = useGraphPrefs((s) => s.snap);
@@ -117,8 +117,8 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
         height: 34,
         px: 1,
         flex: 'none',
-        borderBottom: `1px solid ${t.palette.vg.border}`,
-        bgcolor: t.palette.vg.editor,
+        borderBottom: `1px solid ${t.palette.hlg.border}`,
+        bgcolor: t.palette.hlg.editor,
         minWidth: 0,
         overflow: 'hidden',
       })}

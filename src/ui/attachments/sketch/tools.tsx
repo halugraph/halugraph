@@ -92,7 +92,7 @@ export function ToolRail({ tool, dispatch }: { tool: Tool; dispatch: Dispatch<Ed
       role="toolbar"
       aria-label="Drawing tools"
       aria-orientation="vertical"
-      sx={{ width: 52, flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.5, py: 1, bgcolor: 'vg.sidebar', borderRight: 1, borderColor: 'divider', overflowY: 'auto' }}
+      sx={{ width: 52, flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.5, py: 1, bgcolor: 'hlg.sidebar', borderRight: 1, borderColor: 'divider', overflowY: 'auto' }}
     >
       {RAIL_GROUPS.map((group, gi) => (
         <Box key={gi} sx={{ display: 'contents' }}>
@@ -116,7 +116,7 @@ export function ToolRail({ tool, dispatch }: { tool: Tool; dispatch: Dispatch<Ed
                     bgcolor: active ? 'primary.main' : 'transparent',
                     boxShadow: active ? `0 2px 8px ${theme.palette.mode === 'dark' ? 'rgba(0,0,0,0.5)' : 'rgba(0,95,184,0.35)'}` : 'none',
                     transition: 'background-color 120ms, transform 120ms',
-                    '&:hover': { bgcolor: active ? 'primary.main' : 'vg.hover', transform: 'translateY(-1px)' },
+                    '&:hover': { bgcolor: active ? 'primary.main' : 'hlg.hover', transform: 'translateY(-1px)' },
                     '&:active': { transform: 'scale(0.94)' },
                   }}
                 >
@@ -280,7 +280,7 @@ export function BrushBar({ state, dispatch, backgroundControl, onClear, onOpacit
     <Box
       role="toolbar"
       aria-label="Brush"
-      sx={{ display: 'flex', alignItems: 'center', gap: 1.25, px: 1.5, minHeight: 44, flexShrink: 0, bgcolor: 'vg.sidebar', borderBottom: 1, borderColor: 'divider', overflowX: 'auto', position: 'relative' }}
+      sx={{ display: 'flex', alignItems: 'center', gap: 1.25, px: 1.5, minHeight: 44, flexShrink: 0, bgcolor: 'hlg.sidebar', borderBottom: 1, borderColor: 'divider', overflowX: 'auto', position: 'relative' }}
     >
       {showBrush && <Colors state={state} dispatch={dispatch} />}
       {showBrush && <Divider orientation="vertical" flexItem sx={{ my: 1 }} />}

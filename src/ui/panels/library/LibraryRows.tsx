@@ -84,7 +84,7 @@ export function TypeBadge({ entry, size = 26 }: { entry: LibraryEntry; size?: nu
   }
   return (
     <Box
-      className="vg-type-badge"
+      className="hlg-type-badge"
       aria-hidden
       sx={{ width: size, height: size, flexShrink: 0, borderRadius: 1.5, display: 'grid', placeItems: 'center', bgcolor: bg, border: `1px solid ${border}` }}
     >
@@ -109,7 +109,7 @@ function PortList({ label, ports }: { label: string; ports: Array<{ name: string
             px: 0.625,
             lineHeight: '18px',
             borderRadius: 0.75,
-            border: `1px solid ${t.palette.vg.widgetBorder}`,
+            border: `1px solid ${t.palette.hlg.widgetBorder}`,
             color: p.name ? 'text.primary' : 'text.secondary',
             fontFamily: monoFont,
           })}
@@ -161,7 +161,7 @@ export function TypeCard({ entry }: { entry: LibraryEntry }) {
           <PortList label="Outputs" ports={entry.def.outputs} />
         </Box>
       )}
-      <Typography sx={{ fontSize: 11, color: 'text.secondary', borderTop: (t) => `1px solid ${t.palette.vg.widgetBorder}`, pt: 0.75 }}>
+      <Typography sx={{ fontSize: 11, color: 'text.secondary', borderTop: (t) => `1px solid ${t.palette.hlg.widgetBorder}`, pt: 0.75 }}>
         Double-click or Enter to add · drag onto a graph · right-click for more
       </Typography>
     </Box>
@@ -213,9 +213,9 @@ function EntryRowImpl({ entry, hit, domId, itemKey, level, active, listFocused, 
           outlineOffset: -1,
           bgcolor: active ? (listFocused ? alpha(t.palette.primary.main, dark ? 0.3 : 0.15) : alpha(t.palette.text.primary, dark ? 0.09 : 0.06)) : 'transparent',
           outline: active && listFocused ? `1px solid ${t.palette.primary.main}` : 'none',
-          '&:hover': active ? {} : { bgcolor: t.palette.vg.hover },
-          '& .vg-add': { opacity: active ? 1 : 0, transition: 'opacity 0.1s' },
-          '&:hover .vg-add': { opacity: 1 },
+          '&:hover': active ? {} : { bgcolor: t.palette.hlg.hover },
+          '& .hlg-add': { opacity: active ? 1 : 0, transition: 'opacity 0.1s' },
+          '&:hover .hlg-add': { opacity: 1 },
           '&:active': { cursor: 'grabbing' },
         };
       }}
@@ -240,7 +240,7 @@ function EntryRowImpl({ entry, hit, domId, itemKey, level, active, listFocused, 
         </Box>
       </Box>
       <IconButton
-        className="vg-add"
+        className="hlg-add"
         tabIndex={-1}
         aria-label={target ? `Add ${entry.name} to ${target}` : `Add ${entry.name}`}
         disabled={!target}
@@ -264,9 +264,9 @@ function EntryRowImpl({ entry, hit, domId, itemKey, level, active, listFocused, 
       slotProps={{
         tooltip: {
           sx: (t) => ({
-            bgcolor: t.palette.vg.widget,
+            bgcolor: t.palette.hlg.widget,
             color: t.palette.text.primary,
-            border: `1px solid ${t.palette.vg.widgetBorder}`,
+            border: `1px solid ${t.palette.hlg.widgetBorder}`,
             boxShadow: t.palette.mode === 'dark' ? '0 8px 24px rgba(0,0,0,0.5)' : '0 8px 24px rgba(0,0,0,0.15)',
             p: 1.25,
             maxWidth: 344,
@@ -324,7 +324,7 @@ function HeaderRowImpl({ label, count, expanded, domId, itemKey, active, listFoc
         letterSpacing: '0.05em',
         textTransform: 'uppercase',
         color: 'text.secondary',
-        bgcolor: t.palette.vg.sidebar,
+        bgcolor: t.palette.hlg.sidebar,
         outlineOffset: -1,
         outline: active && listFocused ? `1px solid ${t.palette.primary.main}` : 'none',
         backgroundImage: active ? `linear-gradient(${alpha(t.palette.primary.main, 0.12)}, ${alpha(t.palette.primary.main, 0.12)})` : 'none',

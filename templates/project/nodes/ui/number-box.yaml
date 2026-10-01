@@ -6,7 +6,7 @@ function: |
   Shows and edits an exact number — BPM, step count, seed. Like the number box in Max/Pd: type a value
   or drag up/down to change it.
 approach: |
-  `<input type="number" class="vg-input vg-number">` in a `vg-field` with a caption from the action.
+  `<input type="number" class="hlg-input hlg-number">` in a `hlg-field` with a caption from the action.
   Emit `value` on `change` and on Enter (not on every keystroke while the text is invalid). Vertical
   drag on the box (pointer capture) changes the value by the step (integer by default, 0.01 when the
   action implies decimals). Honour min/max/step mentioned in the action. Incoming `value` updates the

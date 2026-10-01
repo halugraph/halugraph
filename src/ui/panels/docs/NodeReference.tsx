@@ -59,7 +59,7 @@ export const NodeReference = memo(function NodeReference({ nodeTypes, onOpenType
   const count = Object.keys(nodeTypes).length;
 
   return (
-    <Box className="vg-doc" sx={docSx}>
+    <Box className="hlg-doc" sx={docSx}>
       <h1 id="node-reference">{NODE_REFERENCE_TITLE}</h1>
       <p>
         Every node type in this project — the standard library and your own — generated from <code>nodes/</code>
@@ -94,7 +94,7 @@ export const NodeReference = memo(function NodeReference({ nodeTypes, onOpenType
                 data-node-type={name}
                 sx={(t) => ({
                   scrollMarginTop: 16,
-                  border: `1px solid ${t.palette.vg.border}`,
+                  border: `1px solid ${t.palette.hlg.border}`,
                   borderLeft: `3px solid ${nodeTypeColor(name, def)}`,
                   borderRadius: 1.5,
                   px: 1.75,
@@ -124,7 +124,7 @@ export const NodeReference = memo(function NodeReference({ nodeTypes, onOpenType
                   <Ports label="OUT" ports={def.outputs} />
                 </Box>
                 {def.function.trim() && (
-                  <Box sx={{ mt: 1, color: 'text.secondary', '& .vg-markdown': { fontSize: 12.5, color: 'text.secondary' } }}>
+                  <Box sx={{ mt: 1, color: 'text.secondary', '& .hlg-markdown': { fontSize: 12.5, color: 'text.secondary' } }}>
                     <Markdown>{def.function}</Markdown>
                   </Box>
                 )}

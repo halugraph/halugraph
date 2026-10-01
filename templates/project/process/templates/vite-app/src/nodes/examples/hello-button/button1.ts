@@ -1,12 +1,12 @@
 /**
- * vibegraph node  button1
+ * halugraph node  button1
  * type            ui/button
  * graph           examples/hello-button
  * action          A big friendly “Click me” button
  *
  * Ports: in label (text), enabled (bool) · out element (HTMLButtonElement), clicked (bang), pressed (bool)
  */
-import { h, type Bang, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+import { h, type Bang, type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';
 
 /** Input ports. Wires are not type-checked at run time, so inputs arrive as `unknown` and are coerced. */
 type Inputs = { label: unknown; enabled: unknown };
@@ -14,7 +14,7 @@ type Inputs = { label: unknown; enabled: unknown };
 type Outputs = { element: HTMLButtonElement; clicked: Bang; pressed: boolean };
 
 export default function node_button1(ctx: NodeContext<Outputs>): NodeInstance<Inputs> {
-  const el = h('button', { class: 'vg-button vg-button--primary vg-button--big', type: 'button' }, 'Click me');
+  const el = h('button', { class: 'hlg-button hlg-button--primary hlg-button--big', type: 'button' }, 'Click me');
 
   const setPressed = (down: boolean): void => {
     if (ctx.lastValue('pressed') !== down) ctx.emit('pressed', down);

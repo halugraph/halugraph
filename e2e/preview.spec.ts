@@ -5,50 +5,50 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
 /** Run one full fake compile that writes `html` as the build. Returns the compile id. */
-async function fakeCompile(vg: VgProject, html: string): Promise<string> {
-  const { compile } = await vg.api.post('/api/compile', {});
-  const ev = await vg.client(['wait', '--timeout', '10']);
+async function fakeCompile(hlg: HlgProject, html: string): Promise<string> {
+  const { compile } = await hlg.api.post('/api/compile', {});
+  const ev = await hlg.client(['wait', '--timeout', '10']);
   expect(ev.json).toMatchObject({ type: 'compile', compileId: compile.id });
-  expect((await vg.client(['compile', 'start', compile.id])).code).toBe(0);
-  const build = join(vg.root, ev.json.paths.build);
+  expect((await hlg.client(['compile', 'start', compile.id])).code).toBe(0);
+  const build = join(hlg.root, ev.json.paths.build);
   mkdirSync(build, { recursive: true });
   writeFileSync(join(build, 'index.html'), html);
-  const done = await vg.client(['compile', 'done', compile.id, '--summary', 'preview test']);
+  const done = await hlg.client(['compile', 'done', compile.id, '--summary', 'preview test']);
   expect(done.code, done.stderr).toBe(0);
   return compile.id;
 }
 
 const frame = (page: import('@playwright/test').Page) => page.frameLocator('[data-tour="preview"] iframe[title="App preview"]');
 
-test('empty state → first build appears → next build reloads automatically', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('empty state → first build appears → next build reloads automatically', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   const preview = page.locator('[data-tour="preview"]');
   await expect(preview.getByText('Nothing to preview yet')).toBeVisible();
   // *(M5)* no agent: the agent launcher (start Claude Code / Codex here; Manual = the connect card)
   await expect(preview.getByTestId('agent-launcher')).toBeVisible();
 
-  await fakeCompile(vg, '<!doctype html><title>one</title><h1>Build one ✨</h1>');
+  await fakeCompile(hlg, '<!doctype html><title>one</title><h1>Build one ✨</h1>');
   await expect(frame(page).locator('h1')).toHaveText('Build one ✨');
 
-  const project = await vg.api.get('/api/project');
+  const project = await hlg.api.get('/api/project');
   const latest = `${project.previewBaseUrl.replace(/\/*$/, '/')}latest/`;
   await expect(preview.getByRole('textbox', { name: 'Preview URL' })).toHaveValue(latest);
   await expect(preview.locator('iframe[title="App preview"]')).toHaveAttribute('allow', 'autoplay; microphone; camera; midi; fullscreen; clipboard-read; clipboard-write');
   expect(await preview.locator('iframe[title="App preview"]').getAttribute('sandbox')).toBeNull();
 
-  const second = await fakeCompile(vg, '<!doctype html><title>two</title><h1>Build two 🎛</h1>');
+  const second = await fakeCompile(hlg, '<!doctype html><title>two</title><h1>Build two 🎛</h1>');
   await expect(frame(page).locator('h1')).toHaveText('Build two 🎛');
   await expect(preview.getByTestId('preview-updated')).toContainText(second);
 });
 
-test('build selector pins an older build; reload and device presets', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('build selector pins an older build; reload and device presets', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   const preview = page.locator('[data-tour="preview"]');
-  const first = await fakeCompile(vg, '<!doctype html><h1>First</h1>');
-  await fakeCompile(vg, '<!doctype html><h1>Second</h1>');
+  const first = await fakeCompile(hlg, '<!doctype html><h1>First</h1>');
+  await fakeCompile(hlg, '<!doctype html><h1>Second</h1>');
   await expect(frame(page).locator('h1')).toHaveText('Second');
 
   await preview.getByRole('combobox', { name: 'Build' }).click();
@@ -70,10 +70,10 @@ test('build selector pins an older build; reload and device presets', async ({ p
   await expect(frame(page).locator('h1')).toHaveText('Second');
 });
 
-test('switching device presets keeps the running app (no reload)', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('switching device presets keeps the running app (no reload)', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   const preview = page.locator('[data-tour="preview"]');
-  await fakeCompile(vg, '<!doctype html><h1 id="h">fresh</h1><button onclick="document.getElementById(\'h\').textContent=\'played with\'">poke</button>');
+  await fakeCompile(hlg, '<!doctype html><h1 id="h">fresh</h1><button onclick="document.getElementById(\'h\').textContent=\'played with\'">poke</button>');
   await frame(page).getByRole('button', { name: 'poke' }).click();
   await expect(frame(page).locator('#h')).toHaveText('played with');
   for (const device of ['Phone', 'Desktop', 'Responsive']) {
@@ -84,12 +84,12 @@ test('switching device presets keeps the running app (no reload)', async ({ page
   }
 });
 
-test('the testing URL can be copied and opened in a new tab', async ({ page, vg, context }) => {
+test('the testing URL can be copied and opened in a new tab', async ({ page, hlg, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.goto(vg.url);
+  await page.goto(hlg.url);
   const preview = page.locator('[data-tour="preview"]');
-  await fakeCompile(vg, '<!doctype html><h1>Tab me</h1>');
-  const latest = `${vg.previewBaseUrl.replace(/\/*$/, '/')}latest/`;
+  await fakeCompile(hlg, '<!doctype html><h1>Tab me</h1>');
+  const latest = `${hlg.previewBaseUrl.replace(/\/*$/, '/')}latest/`;
   await expect(preview.getByRole('textbox', { name: 'Preview URL' })).toHaveValue(latest);
 
   await preview.getByRole('button', { name: 'Copy preview URL' }).click();

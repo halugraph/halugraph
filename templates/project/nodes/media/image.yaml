@@ -15,8 +15,8 @@ approach: |
   - Embedded picture: a node that carries an `embed` attachment (an image) shows it while `source` is
     unwired — load `ctx.attachment('<name>')` (a URL relative to the app) like a URL `source`. A wired
     `source` replaces it.
-  The display `element` is a `<figure>` with an `<img class="vg-media">` (or a `<canvas
-  class="vg-media">` for drawable sources), `object-fit: contain`, max-width 100 %, with a subtle
+  The display `element` is a `<figure>` with an `<img class="hlg-media">` (or a `<canvas
+  class="hlg-media">` for drawable sources), `object-fit: contain`, max-width 100 %, with a subtle
   empty state ("No image yet") until something loads and a readable message when loading fails.
 deliverables: |
   - `image`: a CanvasImageSource (HTMLImageElement once decoded, or the incoming drawable), emitted on

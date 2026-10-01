@@ -33,15 +33,15 @@ nodes:
 
 async function openApp(page: Page, url: string) {
   await page.goto(url);
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
 }
 
 async function select(page: Page, graph: string, node: string) {
   await page.evaluate(
     ({ graph, node }) => {
-      const vg = window.__vibegraph!;
-      vg.workbench.openGraph(graph);
-      vg.store.getState().setSelection({ graph, nodes: [node], edges: [] });
+      const hlg = window.__halugraph!;
+      hlg.workbench.openGraph(graph);
+      hlg.store.getState().setSelection({ graph, nodes: [node], edges: [] });
     },
     { graph, node },
   );
@@ -53,9 +53,9 @@ function section(page: Page): Locator {
 
 const nodeOnDisk = (root: string, graph: string, id: string) => parseGraphYaml(readFileSync(join(root, 'graphs', `${graph}.yml`), 'utf8')).value.nodes.find((n) => n.id === id)!;
 
-test('Record audio: meter, stop, review, attach → an embedded WebM on media/audio that plays inline', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
-  await openApp(page, vg.url);
+test('Record audio: meter, stop, review, attach → an embedded WebM on media/audio that plays inline', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
+  await openApp(page, hlg.url);
   await select(page, 'board', 'snd');
   await section(page).getByRole('button', { name: 'Record audio…' }).click();
   const dialog = page.getByTestId('audio-recorder');
@@ -81,17 +81,17 @@ test('Record audio: meter, stop, review, attach → an embedded WebM on media/au
 
   await page.locator('[data-tour="save-button"]').click();
   await expect(page.getByText(/^Saved — commit [0-9a-f]{7}$/).first()).toBeVisible();
-  await expect.poll(() => nodeOnDisk(vg.root, 'board', 'snd').attachments?.length ?? 0).toBe(1);
-  const att = nodeOnDisk(vg.root, 'board', 'snd').attachments![0];
+  await expect.poll(() => nodeOnDisk(hlg.root, 'board', 'snd').attachments?.length ?? 0).toBe(1);
+  const att = nodeOnDisk(hlg.root, 'board', 'snd').attachments![0];
   expect(att).toMatchObject({ name: 'voice memo.webm', role: 'embed', mime: expect.stringMatching(/^(audio|video)\/webm/), description: 'Me humming the melody' });
   expect(att.file).toMatch(/^assets\/[0-9a-f]{16}-voice-memo\.webm$/);
   // a WebM (EBML) file
-  expect(readFileSync(join(vg.root, att.file)).subarray(0, 4)).toEqual(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+  expect(readFileSync(join(hlg.root, att.file)).subarray(0, 4)).toEqual(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
 });
 
-test('Take photo: live preview, shutter, review, attach → a JPEG reference shown in the viewer', async ({ page, vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
-  await openApp(page, vg.url);
+test('Take photo: live preview, shutter, review, attach → a JPEG reference shown in the viewer', async ({ page, hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
+  await openApp(page, hlg.url);
   await select(page, 'board', 'look');
   await section(page).getByRole('button', { name: 'Take photo…' }).click();
   const dialog = page.getByTestId('photo-capture');

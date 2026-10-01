@@ -3,7 +3,7 @@
  * Shift+left-drag from a port), pan with middle / right drag, right-click vs right-drag.
  */
 import type { Locator, Page } from '@playwright/test';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
 const GRAPH = `description: rewire
 nodes:
@@ -55,14 +55,14 @@ nodes:
     outputs: []
 `;
 
-async function openGraph(page: Page, vg: VgProject): Promise<Locator> {
-  await vg.api.put('/api/graph?name=rewire', { text: GRAPH });
-  await page.goto(vg.url);
+async function openGraph(page: Page, hlg: HlgProject): Promise<Locator> {
+  await hlg.api.put('/api/graph?name=rewire', { text: GRAPH });
+  await page.goto(hlg.url);
   if (await page.getByRole('heading', { name: /UI not built/ }).count()) {
-    throw new Error(`the test server found no UI build — server output:\n${vg.output().slice(-2000)}`);
+    throw new Error(`the test server found no UI build — server output:\n${hlg.output().slice(-2000)}`);
   }
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
-  await page.evaluate(() => window.__vibegraph!.workbench.openGraph('rewire'));
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
+  await page.evaluate(() => window.__halugraph!.workbench.openGraph('rewire'));
   const canvas = page.locator('[data-tour="graph:rewire"] [data-testid="graph-canvas"]');
   await expect(canvas.locator('.react-flow__edge').first()).toBeAttached();
   await page.waitForTimeout(150);
@@ -71,7 +71,7 @@ async function openGraph(page: Page, vg: VgProject): Promise<Locator> {
 
 function links(page: Page, node: string, side: 'inputs' | 'outputs', index: number): Promise<string[]> {
   return page.evaluate(
-    ({ node, side, index }) => window.__vibegraph!.store.getState().graphs.rewire.doc.nodes.find((n) => n.id === node)![side][index].connection,
+    ({ node, side, index }) => window.__halugraph!.store.getState().graphs.rewire.doc.nodes.find((n) => n.id === node)![side][index].connection,
     { node, side, index },
   );
 }
@@ -121,8 +121,8 @@ async function dragPath(page: Page, from: { x: number; y: number }, to: { x: num
   await page.mouse.up({ button });
 }
 
-test('right-drag from a port with 2 wires onto another input moves both', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('right-drag from a port with 2 wires onto another input moves both', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   const from = await center(handle(canvas, 'app', 'in:0'));
   const to = await center(handle(canvas, 'panel', 'in:0'));
   await page.mouse.move(from.x, from.y);
@@ -146,8 +146,8 @@ test('right-drag from a port with 2 wires onto another input moves both', async 
   await expect.poll(() => links(page, 'app', 'inputs', 0)).toEqual(['s1.element', 's2.element']);
 });
 
-test('Shift+left-drag from a port moves all its wires (outputs too)', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('Shift+left-drag from a port moves all its wires (outputs too)', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   // input side: app.content → app.title
   await page.keyboard.down('Shift');
   await dragPath(page, await center(handle(canvas, 'app', 'in:0')), await center(handle(canvas, 'app', 'in:1')), 'left');
@@ -164,8 +164,8 @@ test('Shift+left-drag from a port moves all its wires (outputs too)', async ({ p
   expect(await links(page, 's1', 'outputs', 1)).toEqual([]);
 });
 
-test('a bulk drag dropped on the wrong side, on nothing, or cancelled with Esc changes nothing', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('a bulk drag dropped on the wrong side, on nothing, or cancelled with Esc changes nothing', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   const before = await links(page, 'app', 'inputs', 0);
   // onto an output (wrong side)
   await dragPath(page, await center(handle(canvas, 'app', 'in:0')), await center(handle(canvas, 'panel', 'out:0')), 'right');
@@ -188,8 +188,8 @@ test('a bulk drag dropped on the wrong side, on nothing, or cancelled with Esc c
   await expect(page.getByRole('menu')).toHaveCount(0);
 });
 
-test('right-click on a port (no movement) opens the port menu', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('right-click on a port (no movement) opens the port menu', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   const p = await center(handle(canvas, 'app', 'in:0'));
   await page.mouse.click(p.x, p.y, { button: 'right' });
   const menu = page.getByRole('menu', { name: 'Input port' });
@@ -199,8 +199,8 @@ test('right-click on a port (no movement) opens the port menu', async ({ page, v
   await expect.poll(() => links(page, 'app', 'inputs', 0)).toEqual([]);
 });
 
-test('middle-drag and right-drag on the empty canvas pan; right-drag does not open the menu, right-click does', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('middle-drag and right-drag on the empty canvas pan; right-drag does not open the menu, right-click does', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   const spot = await emptySpot(page, canvas);
   const t0 = await viewportTransform(canvas);
   await dragPath(page, spot, { x: spot.x - 120, y: spot.y - 80 }, 'middle');
@@ -230,10 +230,10 @@ test('middle-drag and right-drag on the empty canvas pan; right-drag does not op
   expect(prevented).toBe(true);
 });
 
-test('a right-drag that starts ON a node or a wire pans too (no menu, nothing changes), like a middle-drag', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
-  const before = await page.evaluate(() => window.__vibegraph!.store.getState().graphs.rewire.doc.nodes.find((n) => n.id === 'panel')!.position);
-  const on = await center(canvas.locator('.react-flow__node[data-id="panel"] .vg-node__header'));
+test('a right-drag that starts ON a node or a wire pans too (no menu, nothing changes), like a middle-drag', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
+  const before = await page.evaluate(() => window.__halugraph!.store.getState().graphs.rewire.doc.nodes.find((n) => n.id === 'panel')!.position);
+  const on = await center(canvas.locator('.react-flow__node[data-id="panel"] .hlg-node__header'));
   const box0 = (await canvas.locator('.react-flow__node[data-id="panel"]').boundingBox())!;
   await dragPath(page, on, { x: on.x - 150, y: on.y - 90 }, 'right');
   const box1 = (await canvas.locator('.react-flow__node[data-id="panel"]').boundingBox())!;
@@ -242,8 +242,8 @@ test('a right-drag that starts ON a node or a wire pans too (no menu, nothing ch
   expect(box1.y - box0.y).toBeCloseTo(-90, -1);
   await page.waitForTimeout(300); // a (Windows-order) contextmenu event would arrive by now
   await expect(page.getByRole('menu')).toHaveCount(0);
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().graphs.rewire.doc.nodes.find((n) => n.id === 'panel')!.position)).toEqual(before);
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().graphs.rewire.past.length)).toBe(0);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().graphs.rewire.doc.nodes.find((n) => n.id === 'panel')!.position)).toEqual(before);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().graphs.rewire.past.length)).toBe(0);
   // …and so does one that starts on a wire
   const onWire = await page.evaluate(() => {
     const p = document.querySelector<SVGPathElement>('[data-tour="graph:rewire"] .react-flow__edge path.react-flow__edge-path')!;
@@ -256,16 +256,16 @@ test('a right-drag that starts ON a node or a wire pans too (no menu, nothing ch
   await expect.poll(() => viewportTransform(canvas)).not.toBe(t0);
   await page.waitForTimeout(300);
   await expect(page.getByRole('menu')).toHaveCount(0);
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().graphs.rewire.past.length)).toBe(0);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().graphs.rewire.past.length)).toBe(0);
   // a plain right-click on the node still opens its menu
-  const on2 = await center(canvas.locator('.react-flow__node[data-id="panel"] .vg-node__header'));
+  const on2 = await center(canvas.locator('.react-flow__node[data-id="panel"] .hlg-node__header'));
   await page.mouse.click(on2.x, on2.y, { button: 'right' });
   await expect(page.getByRole('menu', { name: 'Node panel' })).toBeVisible();
 });
 
-test('a right-click elsewhere while a menu is open moves the menu there', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
-  const on = await center(canvas.locator('.react-flow__node[data-id="panel"] .vg-node__header'));
+test('a right-click elsewhere while a menu is open moves the menu there', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
+  const on = await center(canvas.locator('.react-flow__node[data-id="panel"] .hlg-node__header'));
   await page.mouse.click(on.x, on.y, { button: 'right' });
   await expect(page.getByRole('menu', { name: 'Node panel' })).toBeVisible();
   const spot = await page.evaluate(() => {
@@ -289,8 +289,8 @@ test('a right-click elsewhere while a menu is open moves the menu there', async 
   await expect(canvas).toBeFocused();
 });
 
-test('wheel zooms the canvas', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('wheel zooms the canvas', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   const spot = await emptySpot(page, canvas);
   const t0 = await viewportTransform(canvas);
   await page.mouse.move(spot.x, spot.y);
@@ -300,20 +300,20 @@ test('wheel zooms the canvas', async ({ page, vg }) => {
   expect(scale(await viewportTransform(canvas))).toBeGreaterThan(scale(t0));
 });
 
-test('box select on an empty drag; Shift adds to the selection', async ({ page, vg }) => {
-  const canvas = await openGraph(page, vg);
+test('box select on an empty drag; Shift adds to the selection', async ({ page, hlg }) => {
+  const canvas = await openGraph(page, hlg);
   const s1 = (await canvas.locator('.react-flow__node[data-id="s1"]').boundingBox())!;
   const s2 = (await canvas.locator('.react-flow__node[data-id="s2"]').boundingBox())!;
   const app = (await canvas.locator('.react-flow__node[data-id="app"]').boundingBox())!;
   // box around s1 only (start left/above of it on the empty pane)
   await dragPath(page, { x: s1.x - 20, y: s1.y - 20 }, { x: s1.x + s1.width + 10, y: s1.y + s1.height + 10 }, 'left');
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual(['s1']);
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual(['s1']);
   // Shift + box around s2 adds it
   await page.keyboard.down('Shift');
   await dragPath(page, { x: s2.x - 20, y: s2.y + s2.height + 20 }, { x: s2.x + s2.width + 10, y: s2.y - 10 }, 'left');
   await page.keyboard.up('Shift');
-  await expect.poll(async () => [...(await page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes))].sort()).toEqual(['s1', 's2']);
+  await expect.poll(async () => [...(await page.evaluate(() => window.__halugraph!.store.getState().selection.nodes))].sort()).toEqual(['s1', 's2']);
   // a plain box replaces it
   await dragPath(page, { x: app.x + app.width + 20, y: app.y - 20 }, { x: app.x - 10, y: app.y + app.height + 10 }, 'left');
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual(['app']);
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual(['app']);
 });

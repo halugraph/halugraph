@@ -1,12 +1,12 @@
 /**
- * Tests for vg-runtime.ts — the tiny typed dataflow runtime every compiled vibegraph app uses
- * (templates/project/process/templates/vite-app/src/vg-runtime.ts). Node environment:
+ * Tests for hlg-runtime.ts — the tiny typed dataflow runtime every compiled halugraph app uses
+ * (templates/project/process/templates/vite-app/src/hlg-runtime.ts). Node environment:
  * browser APIs (requestAnimationFrame, AudioContext, localStorage) are stubbed per test.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BANG,
-  VG_RUNTIME_VERSION,
+  HLG_RUNTIME_VERSION,
   clamp,
   createApp,
   createGraph,
@@ -18,7 +18,7 @@ import {
   mtof,
   subgraph,
   toNumber,
-} from './project/process/templates/vite-app/src/vg-runtime.ts';
+} from './project/process/templates/vite-app/src/hlg-runtime.ts';
 
 type Info = { from: string | null; port: string | null; slot: number; event: boolean };
 type Ctx = {
@@ -67,7 +67,7 @@ afterEach(() => {
 
 describe('module surface', () => {
   it('exports a version and BANG', () => {
-    expect(typeof VG_RUNTIME_VERSION).toBe('string');
+    expect(typeof HLG_RUNTIME_VERSION).toBe('string');
     expect(isBang(BANG)).toBe(true);
     expect(isBang({ bang: true })).toBe(false);
     expect(isBang(undefined)).toBe(false);
@@ -75,22 +75,22 @@ describe('module surface', () => {
   });
 
   it('every export is documented in the vite-app README (the agent reads that, not the source)', async () => {
-    const runtime = await import('./project/process/templates/vite-app/src/vg-runtime.ts');
+    const runtime = await import('./project/process/templates/vite-app/src/hlg-runtime.ts');
     const fs = await import('node:fs');
     const readme = fs.readFileSync(new URL('./project/process/templates/vite-app/README.md', import.meta.url), 'utf8');
-    expect(VG_RUNTIME_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(HLG_RUNTIME_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
     // 1.1.0 added svg(), node-scoped frame/listener errors, touch activation; 2.0.0 is the TypeScript port
     // (same behaviour, typed API) — node modules of 1.x compiles are JavaScript and are not reused.
-    expect(Number(VG_RUNTIME_VERSION.split('.')[0])).toBeGreaterThanOrEqual(2);
+    expect(Number(HLG_RUNTIME_VERSION.split('.')[0])).toBeGreaterThanOrEqual(2);
     for (const name of Object.keys(runtime)) {
-      if (name === 'VG_RUNTIME_VERSION') continue;
+      if (name === 'HLG_RUNTIME_VERSION') continue;
       expect(readme, `README does not document ${name}`).toMatch(new RegExp(`\`${name}[(\`]`));
     }
   });
 
   it('every exported type is documented in the vite-app README, and the runtime has no `any`', async () => {
     const fs = await import('node:fs');
-    const source = fs.readFileSync(new URL('./project/process/templates/vite-app/src/vg-runtime.ts', import.meta.url), 'utf8');
+    const source = fs.readFileSync(new URL('./project/process/templates/vite-app/src/hlg-runtime.ts', import.meta.url), 'utf8');
     const readme = fs.readFileSync(new URL('./project/process/templates/vite-app/README.md', import.meta.url), 'utf8');
     const types = [...source.matchAll(/^export (?:type|interface) (\w+)/gm)].map((m) => m[1]);
     expect(types).toEqual(expect.arrayContaining(['NodeFactory', 'NodeContext', 'NodeInstance', 'AppServices', 'Graph', 'GraphFactory', 'DeliveryInfo', 'Bang']));
@@ -102,7 +102,7 @@ describe('module surface', () => {
 
   it('every exported declaration and every member of an exported interface has TSDoc (editor hovers)', async () => {
     const fs = await import('node:fs');
-    const lines = fs.readFileSync(new URL('./project/process/templates/vite-app/src/vg-runtime.ts', import.meta.url), 'utf8').split('\n');
+    const lines = fs.readFileSync(new URL('./project/process/templates/vite-app/src/hlg-runtime.ts', import.meta.url), 'utf8').split('\n');
     const undocumented: string[] = [];
     const documented = (i: number) => {
       let j = i - 1;
@@ -609,7 +609,7 @@ describe('subgraphs', () => {
 describe('createApp: services', () => {
   it('works without a DOM', () => {
     const app = createApp();
-    expect(app.name).toBe('vibegraph-app');
+    expect(app.name).toBe('halugraph-app');
     expect(() => app.dispose()).not.toThrow();
   });
 
@@ -650,10 +650,10 @@ describe('createApp: services', () => {
     });
     const app = createApp({ name: 'My App' });
     app.storage.set('score', 3);
-    expect([...store.keys()]).toEqual(['vgapp:My App:score']);
+    expect([...store.keys()]).toEqual(['hlgapp:My App:score']);
     expect(app.storage.get('score')).toBe(3);
     expect(() => app.storage.set('big', 'x'.repeat(2000))).not.toThrow();
-    store.set('vgapp:My App:broken', '{not json');
+    store.set('hlgapp:My App:broken', '{not json');
     expect(app.storage.get('broken', 'fb')).toBe('fb');
   });
 
@@ -1038,7 +1038,7 @@ describe('attachments (2.1.0): ctx.attachment(name) / ctx.attachments — embedd
   }
 
   it('the version is at least 2.1.0 (the release that added attachments)', () => {
-    const [major, minor] = VG_RUNTIME_VERSION.split('.').map(Number);
+    const [major, minor] = HLG_RUNTIME_VERSION.split('.').map(Number);
     expect(major > 2 || (major === 2 && minor >= 1)).toBe(true);
   });
 

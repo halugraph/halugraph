@@ -9,7 +9,7 @@ import { useStore } from '../../../state/store';
 import { workbench } from '../../../state/workbench';
 import { createAppTheme } from '../../../theme';
 import { createEdgeConverter, createNodeConverter } from '../convert';
-import { EDGE_TYPES } from '../edges/VgEdge';
+import { EDGE_TYPES } from '../edges/HlgEdge';
 import { GraphEditorContext, createEditorUiStore } from '../editorContext';
 import { TEST_TYPES, docNow, gnode, port, seedStore, typeDef } from '../test-utils';
 import { NODE_TYPES } from './index';
@@ -60,7 +60,7 @@ describe('standard node', () => {
     expect(n.querySelector('[data-handleid="in:0"]')).toHaveAttribute('aria-label', 'Input min');
     expect(n.querySelector('[data-handleid="in:1"]')).toHaveAttribute('aria-label', 'Input #1 (custom)'); // ui/slider declares min, max
     expect(n.querySelector('[data-handleid="out:0"]')).toHaveAttribute('aria-label', 'Output value');
-    expect(n.querySelector('.vg-node__icon svg')).not.toBeNull();
+    expect(n.querySelector('.hlg-node__icon svg')).not.toBeNull();
   });
 
   it('shows the label as title (id · type below) and the action text', () => {
@@ -75,15 +75,15 @@ describe('standard node', () => {
     let doc: GraphDoc = { description: '', nodes: [gnode('a'), gnode('b')] };
     doc = connect(doc, { node: 'a', index: 0 }, { node: 'b', index: 1 });
     renderGraph(doc);
-    expect(nodeEl('a').querySelector('[data-handleid="out:0"]')).toHaveClass('vg-handle--wired');
-    expect(nodeEl('a').querySelector('[data-handleid="out:1"]')).not.toHaveClass('vg-handle--wired');
-    expect(nodeEl('b').querySelector('[data-handleid="in:1"]')).toHaveClass('vg-handle--wired');
-    expect(nodeEl('b').querySelector('.vg-port--in.vg-port--wired')).toHaveTextContent('max');
+    expect(nodeEl('a').querySelector('[data-handleid="out:0"]')).toHaveClass('hlg-handle--wired');
+    expect(nodeEl('a').querySelector('[data-handleid="out:1"]')).not.toHaveClass('hlg-handle--wired');
+    expect(nodeEl('b').querySelector('[data-handleid="in:1"]')).toHaveClass('hlg-handle--wired');
+    expect(nodeEl('b').querySelector('.hlg-port--in.hlg-port--wired')).toHaveTextContent('max');
   });
 
   it('shows the node color from the type definition', () => {
     renderGraph({ description: '', nodes: [gnode('a', 'audio/dac', { inputs: [port('left')], outputs: [] })] });
-    expect(nodeEl('a').querySelector<HTMLElement>('.vg-node')!.style.getPropertyValue('--c')).toBe('#7e57c2');
+    expect(nodeEl('a').querySelector<HTMLElement>('.hlg-node')!.style.getPropertyValue('--c')).toBe('#7e57c2');
   });
 
   it('uses the shared node type icon (definition icon › special type › category › generic)', () => {
@@ -98,7 +98,7 @@ describe('standard node', () => {
         ],
       },
     );
-    const icon = (id: string) => nodeEl(id).querySelector('.vg-node__icon svg')?.getAttribute('data-testid');
+    const icon = (id: string) => nodeEl(id).querySelector('.hlg-node__icon svg')?.getAttribute('data-testid');
     expect(icon('a')).toBe('TuneIcon');
     expect(icon('b')).toBe('TouchAppIcon');
     expect(icon('c')).toBe('WebIcon');
@@ -111,7 +111,7 @@ describe('standard node', () => {
       { description: '', nodes: [gnode('app', 'output', { inputs: [port('content')], outputs: [] }), gnode('sub', 'subgraph', { inputs: [], outputs: [] }), gnode('ff', 'freeform', { inputs: [], outputs: [] })] },
       { types: rest },
     );
-    const icon = (id: string) => nodeEl(id).querySelector('.vg-node__icon svg')?.getAttribute('data-testid');
+    const icon = (id: string) => nodeEl(id).querySelector('.hlg-node__icon svg')?.getAttribute('data-testid');
     expect(icon('app')).toBe('WebIcon');
     expect(icon('sub')).toBe('AccountTreeIcon');
     expect(icon('ff')).toBe('EditNoteIcon');
@@ -120,7 +120,7 @@ describe('standard node', () => {
   it('matches the Library / Inspector color of the type (shared nodeTypeColor)', () => {
     const types: Record<string, NodeTypeDef> = { ...TEST_TYPES, 'fx/named': typeDef({ color: 'tomato' }), 'math/plain': typeDef({}) };
     renderGraph({ description: '', nodes: [gnode('a', 'fx/named'), gnode('b', 'math/plain'), gnode('c', 'input/mouse', { inputs: [], outputs: [port('x')] })] }, { types });
-    const c = (id: string) => nodeEl(id).querySelector<HTMLElement>('.vg-node')!.style.getPropertyValue('--c');
+    const c = (id: string) => nodeEl(id).querySelector<HTMLElement>('.hlg-node')!.style.getPropertyValue('--c');
     expect(c('a')).toBe(sharedNodeTypeColor('fx/named', types['fx/named']));
     expect(c('a')).toBe('tomato');
     expect(c('b')).toBe(sharedNodeTypeColor('math/plain', types['math/plain']));
@@ -130,7 +130,7 @@ describe('standard node', () => {
   it('marks unknown types', () => {
     renderGraph({ description: '', nodes: [gnode('a', 'nope/thing')] });
     const n = nodeEl('a');
-    expect(n.querySelector('.vg-node')).toHaveClass('vg-node--unknown');
+    expect(n.querySelector('.hlg-node')).toHaveClass('hlg-node--unknown');
     expect(within(n).getByText('nope/thing · unknown type')).toBeInTheDocument();
   });
 
@@ -149,9 +149,9 @@ describe('standard node', () => {
     );
     const a = within(nodeEl('a')).getByTestId('node-problems');
     expect(a).toHaveTextContent('1');
-    expect(a).toHaveClass('vg-badge--error');
+    expect(a).toHaveClass('hlg-badge--error');
     expect(a).toHaveAttribute('aria-label', '1 error, 1 warning');
-    expect(within(nodeEl('b')).getByTestId('node-problems')).toHaveClass('vg-badge--warning');
+    expect(within(nodeEl('b')).getByTestId('node-problems')).toHaveClass('hlg-badge--warning');
     expect(within(nodeEl('c')).queryByTestId('node-problems')).toBeNull();
     await user.hover(a);
     expect(await screen.findByText('Broken wire')).toBeInTheDocument();
@@ -162,7 +162,7 @@ describe('standard node', () => {
     renderGraph({ description: '', nodes: [gnode('a')] });
     await settleValidation();
     act(() => useStore.setState((s) => ({ server: { ...s.server!, diagnostics: [diag('agent-1', { source: 'agent', severity: 'warning' })] } })));
-    expect(within(nodeEl('a')).getByTestId('node-problems')).toHaveClass('vg-badge--warning');
+    expect(within(nodeEl('a')).getByTestId('node-problems')).toHaveClass('hlg-badge--warning');
   });
 
   it('shows port descriptions from the type definition in a tooltip', async () => {
@@ -213,7 +213,7 @@ describe('inline action editing', () => {
 
   it('blur commits', async () => {
     renderGraph({ description: '', nodes: [gnode('a')] });
-    fireEvent.doubleClick(nodeEl('a').querySelector('.vg-node')!);
+    fireEvent.doubleClick(nodeEl('a').querySelector('.hlg-node')!);
     const box = screen.getByRole('textbox', { name: 'Action of a' });
     fireEvent.change(box, { target: { value: 'typed' } });
     fireEvent.blur(box);
@@ -226,7 +226,7 @@ describe('special nodes', () => {
   it('output: App title, APP chip, gold styling and its own placeholder', () => {
     renderGraph({ description: '', nodes: [gnode('app', 'output', { inputs: [port('content')], outputs: [] })] });
     const n = nodeEl('app');
-    expect(n.querySelector('.vg-node')).toHaveClass('vg-node--output');
+    expect(n.querySelector('.hlg-node')).toHaveClass('hlg-node--output');
     expect(within(n).getByText('App')).toBeInTheDocument();
     expect(within(n).getByText('APP')).toBeInTheDocument();
     expect(within(n).getByText(/Describe the whole app/)).toBeInTheDocument();
@@ -234,8 +234,8 @@ describe('special nodes', () => {
 
   it('freeform: dashed look + chip', () => {
     renderGraph({ description: '', nodes: [gnode('ff', 'freeform', { inputs: [], outputs: [] })] });
-    expect(nodeEl('ff').querySelector('.vg-node')).toHaveClass('vg-node--freeform');
-    expect(nodeEl('ff').querySelector('.vg-chip')).toHaveTextContent('freeform');
+    expect(nodeEl('ff').querySelector('.hlg-node')).toHaveClass('hlg-node--freeform');
+    expect(nodeEl('ff').querySelector('.hlg-chip')).toHaveTextContent('freeform');
   });
 
   describe('subgraph', () => {
@@ -249,11 +249,11 @@ describe('special nodes', () => {
       const { user } = renderGraph({ description: '', nodes: [gnode('v', 'subgraph', { graph: 'voice', inputs: [port('freq')], outputs: [port('signal')] })] }, { graphs: { voice: child } });
       const n = nodeEl('v');
       expect(within(n).getByText('voice')).toBeInTheDocument();
-      expect(n.querySelector('.vg-subgraph__warning')).toBeNull();
+      expect(n.querySelector('.hlg-subgraph__warning')).toBeNull();
       await user.click(within(n).getByRole('button', { name: 'Open graph voice' }));
       expect(open).toHaveBeenCalledWith('voice');
       open.mockClear();
-      fireEvent.doubleClick(n.querySelector('.vg-node__header')!);
+      fireEvent.doubleClick(n.querySelector('.hlg-node__header')!);
       expect(open).toHaveBeenCalledWith('voice');
       open.mockRestore();
     });
@@ -289,7 +289,7 @@ describe('special nodes', () => {
     it('placeholder + double-click edit', async () => {
       const { user } = renderGraph({ description: '', nodes: [gnode('c', 'comment', { inputs: [], outputs: [] })] });
       expect(within(nodeEl('c')).getByText('Double-click to write a note…')).toBeInTheDocument();
-      fireEvent.doubleClick(nodeEl('c').querySelector('.vg-comment')!);
+      fireEvent.doubleClick(nodeEl('c').querySelector('.hlg-comment')!);
       const box = screen.getByRole('textbox', { name: 'Action of c' });
       await user.type(box, 'Remember');
       await user.keyboard('{Control>}{Enter}{/Control}');
@@ -304,23 +304,23 @@ describe('special nodes', () => {
         nodes: [gnode('i', 'graph-input', { inputs: [], outputs: [port('freq')] }), gnode('o', 'graph-output', { inputs: [port('signal')], outputs: [] })],
       });
       const i = nodeEl('i');
-      expect(i.querySelector('.vg-io--input')).not.toBeNull();
+      expect(i.querySelector('.hlg-io--input')).not.toBeNull();
       expect(within(i).getByText('freq')).toBeInTheDocument();
       expect(i.querySelectorAll('.react-flow__handle')).toHaveLength(1);
       expect(i.querySelector('[data-handleid="out:0"]')).not.toBeNull();
       const o = nodeEl('o');
-      expect(o.querySelector('.vg-io--output')).not.toBeNull();
+      expect(o.querySelector('.hlg-io--output')).not.toBeNull();
       expect(o.querySelector('[data-handleid="in:0"]')).not.toBeNull();
     });
 
     it('double-click renames the port (Enter commits, Esc cancels)', async () => {
       const { user } = renderGraph({ description: '', nodes: [gnode('i', 'graph-input', { inputs: [], outputs: [port('freq')] })] });
-      fireEvent.doubleClick(nodeEl('i').querySelector('.vg-io')!);
+      fireEvent.doubleClick(nodeEl('i').querySelector('.hlg-io')!);
       const input = screen.getByRole('textbox', { name: 'Port name' });
       await user.clear(input);
       await user.type(input, 'pitch{Enter}');
       expect(docNow().nodes[0].outputs[0].name).toBe('pitch');
-      fireEvent.doubleClick(nodeEl('i').querySelector('.vg-io')!);
+      fireEvent.doubleClick(nodeEl('i').querySelector('.hlg-io')!);
       await user.type(screen.getByRole('textbox', { name: 'Port name' }), 'zzz{Escape}');
       expect(docNow().nodes[0].outputs[0].name).toBe('pitch');
       expect(screen.queryByRole('textbox', { name: 'Port name' })).toBeNull();
@@ -328,7 +328,7 @@ describe('special nodes', () => {
 
     it('a Save / Compile while renaming the port commits the typed name first (store flush)', async () => {
       const { user } = renderGraph({ description: '', nodes: [gnode('i', 'graph-input', { inputs: [], outputs: [port('freq')] })] });
-      fireEvent.doubleClick(nodeEl('i').querySelector('.vg-io')!);
+      fireEvent.doubleClick(nodeEl('i').querySelector('.hlg-io')!);
       const input = screen.getByRole('textbox', { name: 'Port name' });
       await user.clear(input);
       await user.type(input, 'pitch');
@@ -338,8 +338,8 @@ describe('special nodes', () => {
 
     it('falls back to the standard look for hand-edited nodes with extra ports', () => {
       renderGraph({ description: '', nodes: [gnode('i', 'graph-input', { inputs: [port('x')], outputs: [port('a'), port('b')] })] });
-      expect(nodeEl('i').querySelector('.vg-io')).toBeNull();
-      expect(nodeEl('i').querySelector('.vg-node')).not.toBeNull();
+      expect(nodeEl('i').querySelector('.hlg-io')).toBeNull();
+      expect(nodeEl('i').querySelector('.hlg-node')).not.toBeNull();
     });
   });
 
@@ -351,7 +351,7 @@ describe('special nodes', () => {
   it('renders nothing for a node that disappeared from the store', () => {
     renderGraph({ description: '', nodes: [gnode('a')] });
     act(() => useStore.getState().updateGraph('main', (g) => ({ ...g, nodes: [] })));
-    expect(nodeEl('a')?.querySelector('.vg-node') ?? null).toBeNull();
+    expect(nodeEl('a')?.querySelector('.hlg-node') ?? null).toBeNull();
   });
 
   it('does not re-render a node whose position alone changed (a drag frame), but does for real changes', async () => {
@@ -392,19 +392,19 @@ describe('custom ports: the + handles and the inline port editor (spec §7.3)', 
     expect(plus('a', 'in')).toHaveAttribute('aria-label', 'Add input to a');
     expect(plus('a', 'out')).toHaveAttribute('aria-label', 'Add output to a');
     expect(plus('app', 'in')).not.toBeNull();
-    for (const id of ['note', 'gi', 'go']) expect(nodeEl(id).querySelector('.vg-plus'), id).toBeNull();
+    for (const id of ['note', 'gi', 'go']) expect(nodeEl(id).querySelector('.hlg-plus'), id).toBeNull();
     // the input + sits in the row after `max`; the output + in the row after `value` (next to `max`)
-    const rows = nodeEl('a').querySelectorAll('.vg-port-row');
+    const rows = nodeEl('a').querySelectorAll('.hlg-port-row');
     expect(rows).toHaveLength(3);
     expect(rows[1].querySelector('[data-handleid="out:+"]')).not.toBeNull();
     expect(rows[2].querySelector('[data-handleid="in:+"]')).not.toBeNull();
-    expect(rows[2]).toHaveClass('vg-port-row--plus');
+    expect(rows[2]).toHaveClass('hlg-port-row--plus');
   });
 
-  it('custom ports get a dashed ring (vg-handle--custom); defined ports do not', () => {
+  it('custom ports get a dashed ring (hlg-handle--custom); defined ports do not', () => {
     renderGraph({ description: '', nodes: [gnode('a', 'ui/slider', { inputs: [port('min'), port('wobble')], outputs: [port('value')] })] });
-    expect(nodeEl('a').querySelector('[data-handleid="in:0"]')).not.toHaveClass('vg-handle--custom');
-    expect(nodeEl('a').querySelector('[data-handleid="in:1"]')).toHaveClass('vg-handle--custom');
+    expect(nodeEl('a').querySelector('[data-handleid="in:0"]')).not.toHaveClass('hlg-handle--custom');
+    expect(nodeEl('a').querySelector('[data-handleid="in:1"]')).toHaveClass('hlg-handle--custom');
     expect(nodeEl('a').querySelector('[data-handleid="in:1"]')).toHaveAttribute('aria-label', 'Input wobble (custom)');
   });
 
@@ -497,7 +497,7 @@ describe('custom ports: the + handles and the inline port editor (spec §7.3)', 
     await user.keyboard('gate{Enter}');
     expect(docNow().nodes[0].inputs.map((p) => p.name)).toEqual(['freq', 'gate']);
     expect(docNow('voice').nodes[1]).toMatchObject({ type: 'graph-input', outputs: [{ name: 'gate' }] });
-    expect(nodeEl('v').querySelector('.vg-subgraph__warning')).toBeNull(); // still in sync
+    expect(nodeEl('v').querySelector('.hlg-subgraph__warning')).toBeNull(); // still in sync
     useStore.getState().undo('main');
     expect(docNow('voice').nodes).toHaveLength(1);
   });
@@ -505,15 +505,15 @@ describe('custom ports: the + handles and the inline port editor (spec §7.3)', 
   it('double-clicking the label of the port a drop just created edits it, even when it is defined (a subgraph’s mirrored port)', () => {
     const child: GraphDoc = { description: '', nodes: [gnode('gi', 'graph-input', { inputs: [], outputs: [port('freq')] })] };
     const { ui } = renderGraph({ description: '', nodes: [gnode('v', 'subgraph', { graph: 'voice', inputs: [port('freq')], outputs: [] })] }, { graphs: { voice: child } });
-    expect(nodeEl('v').querySelector('[data-handleid="in:0"]')).not.toHaveClass('vg-handle--custom');
+    expect(nodeEl('v').querySelector('[data-handleid="in:0"]')).not.toHaveClass('hlg-handle--custom');
     act(() => ui.setState({ freshPort: { node: 'v', side: 'input', index: 0 } }));
     fireEvent.doubleClick(within(nodeEl('v')).getByText('freq'));
     expect(ui.getState().portEditor).toMatchObject({ node: 'v', side: 'input', index: 0, fresh: false });
   });
 
-  it('a port created by a drop pulses (vg-port--fresh)', () => {
+  it('a port created by a drop pulses (hlg-port--fresh)', () => {
     const { ui } = renderGraph({ description: '', nodes: [gnode('a', 'ui/slider', { inputs: [port('min'), port('x')], outputs: [] })] });
     act(() => ui.setState({ freshPort: { node: 'a', side: 'input', index: 1 } }));
-    expect(nodeEl('a').querySelector('[data-handleid="in:1"]')!.closest('.vg-port')).toHaveClass('vg-port--fresh');
+    expect(nodeEl('a').querySelector('[data-handleid="in:1"]')!.closest('.hlg-port')).toHaveClass('hlg-port--fresh');
   });
 });

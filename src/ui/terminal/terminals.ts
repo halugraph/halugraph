@@ -37,7 +37,7 @@ export const AGENT_NAMES: Record<AgentCli, string> = { claude: 'Claude Code', co
 
 /** Why a terminal request was refused when the page carries no terminal token. */
 export const NO_TOKEN_HINT =
-  'This page has no terminal token: open vibegraph from the address the vibegraph server printed (not a saved copy of the page; with npm run dev, reload once the vibegraph server runs), then try again.';
+  'This page has no terminal token: open halugraph from the address the halugraph server printed (not a saved copy of the page; with npm run dev, reload once the halugraph server runs), then try again.';
 
 /** Default terminal size before the first fit. */
 export const DEFAULT_SIZE = { cols: 80, rows: 24 } as const;
@@ -50,7 +50,7 @@ export const STATUS_STRIP_HEIGHT = 26;
 export type EndedReason = 'server-restarted' | 'gone';
 
 /** localStorage key of the screen reader mode (a per-browser choice, JSON boolean). */
-export const SCREEN_READER_KEY = 'vibegraph.terminal.screenReader.v1';
+export const SCREEN_READER_KEY = 'halugraph.terminal.screenReader.v1';
 
 /** The stored screen reader mode (false when unset, unreadable or blocked). */
 export function readScreenReaderSetting(): boolean {
@@ -145,8 +145,8 @@ export function terminalInfo(id: string): TerminalInfo | undefined {
 /** Whether this server can open terminals, and why not. */
 export function terminalAvailability(server: ServerState | null = useStore.getState().server): { available: boolean; reason?: string } {
   const t = server?.project.terminal;
-  if (!server) return { available: false, reason: 'Not connected to the vibegraph server yet.' };
-  if (!t) return { available: false, reason: 'This vibegraph server has no terminal support.' };
+  if (!server) return { available: false, reason: 'Not connected to the halugraph server yet.' };
+  if (!t) return { available: false, reason: 'This halugraph server has no terminal support.' };
   return t.available ? { available: true } : { available: false, reason: t.reason || 'Terminals are turned off on this server.' };
 }
 
@@ -180,7 +180,7 @@ function requestFocus(id: string): void {
     try {
       fn();
     } catch (e) {
-      console.error('vibegraph: terminal focus failed', e);
+      console.error('halugraph: terminal focus failed', e);
     }
   }
 }
@@ -365,7 +365,7 @@ async function createSession(run: (size: { cols: number; rows: number }) => Prom
     return info;
   } catch (e) {
     if (e instanceof ApiRequestError && e.status === 403 && readTerminalToken() === null) {
-      // The page did not come from the vibegraph server (a saved copy; a dev server that could not reach it): no token.
+      // The page did not come from the halugraph server (a saved copy; a dev server that could not reach it): no token.
       notify(`${e.message}\n${NO_TOKEN_HINT}`, 'error', { title: errorTitle });
     } else reportError(e, errorTitle);
     return null;
@@ -438,7 +438,7 @@ function leaveTerminal(api: DockviewApi): void {
     return;
   }
   target.api.setActive();
-  const root = [...document.querySelectorAll<HTMLElement>('.vg-panel')].find((el) => el.getAttribute('data-panel') === target.id);
+  const root = [...document.querySelectorAll<HTMLElement>('.hlg-panel')].find((el) => el.getAttribute('data-panel') === target.id);
   const focusable = root?.querySelector<HTMLElement>('[role="application"], [tabindex="0"], button, input, textarea, [href]');
   (focusable ?? root)?.focus?.();
   if (document.activeElement && focusedTerminal() !== null) (document.activeElement as HTMLElement).blur?.();

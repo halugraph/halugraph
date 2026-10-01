@@ -13,7 +13,7 @@ approach: |
   (`voiceschanged`) — pick the best match once available, fall back to the default voice.
   Speech needs a user gesture in most browsers: gate the first `speak()` behind
   `ctx.app.requireUserGesture({ text: 'Click to enable speech' })`. Emit `speaking` from the utterance
-  `start`/`end`/`error` events. Unsupported browser → a `vg-message` explaining it.
+  `start`/`end`/`error` events. Unsupported browser → a `hlg-message` explaining it.
 deliverables: |
   - Audible speech of the text on each trigger.
   - `speaking`: boolean, true while speaking (emitted at creation as false).

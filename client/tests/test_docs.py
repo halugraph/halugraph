@@ -1,13 +1,13 @@
-"""The agent reads tools/doc/vibegraph-client.md instead of the source: keep it complete and in sync."""
+"""The agent reads tools/doc/halugraph-client.md instead of the source: keep it complete and in sync."""
 import io
 import os
 import re
 import shlex
 import unittest
 
-from vgclient_support import DOC, TOOLS_DIR, TOOLS_README, load_client
+from hlgclient_support import DOC, TOOLS_DIR, TOOLS_README, load_client
 
-vg = load_client()
+hlg = load_client()
 
 with open(DOC, encoding='utf-8') as _f:
     DOC_TEXT = _f.read()
@@ -16,7 +16,7 @@ with open(DOC, encoding='utf-8') as _f:
 def command_names():
     """All (sub)command names the parser accepts, e.g. 'wait', 'errors list', 'info'/'project'."""
     import argparse
-    parser = vg.build_parser()
+    parser = hlg.build_parser()
     names = []
 
     def walk(p, prefix):
@@ -43,7 +43,7 @@ def all_parsers():
                 for sub in set(action.choices.values()):
                     walk(sub)
 
-    walk(vg.build_parser(out=io.StringIO()))
+    walk(hlg.build_parser(out=io.StringIO()))
     return found
 
 
@@ -58,14 +58,14 @@ def command_sections():
 
 
 def doc_examples():
-    """Every `tools/cmd/vibegraph-client …` invocation in the doc's ```bash blocks (continuations joined)."""
+    """Every `tools/cmd/halugraph-client …` invocation in the doc's ```bash blocks (continuations joined)."""
     lines = []
     for block in re.findall(r'```bash\n(.*?)```', DOC_TEXT, re.S):
         block = block.replace('\\\n', ' ')
         for line in block.splitlines():
             line = line.strip()
-            if line.startswith('tools/cmd/vibegraph-client '):
-                lines.append(line[len('tools/cmd/vibegraph-client '):])
+            if line.startswith('tools/cmd/halugraph-client '):
+                lines.append(line[len('tools/cmd/halugraph-client '):])
     return lines
 
 
@@ -78,7 +78,7 @@ class DocTest(unittest.TestCase):
 
     def test_every_flag_is_documented(self):
         import argparse
-        parser = vg.build_parser()
+        parser = hlg.build_parser()
 
         def walk(p):
             for action in p._actions:
@@ -110,7 +110,7 @@ class DocTest(unittest.TestCase):
                     if not re.search(r'`%s[`\s]' % re.escape(opt), section):
                         problems.append('%s %s' % (prefix, opt))
 
-        walk(vg.build_parser(out=io.StringIO()), '')
+        walk(hlg.build_parser(out=io.StringIO()), '')
         self.assertEqual(problems, [])
 
     def test_exit_codes_documented(self):
@@ -120,8 +120,8 @@ class DocTest(unittest.TestCase):
     def test_documents_the_launchers_and_windows(self):
         section = DOC_TEXT[DOC_TEXT.index('## Python, shells and Windows'):]
         section = section[:section.index('\n## ', 1)]
-        for needle in ('python3', 'py -3', 'Microsoft Store', 'VIBEGRAPH_PYTHON', 'Git Bash',
-                       'tools\\cmd\\vibegraph-client.cmd', 'PowerShell', 'TCP', 'UTF-8', 'Ctrl+Break', '127',
+        for needle in ('python3', 'py -3', 'Microsoft Store', 'HALUGRAPH_PYTHON', 'Git Bash',
+                       'tools\\cmd\\halugraph-client.cmd', 'PowerShell', 'TCP', 'UTF-8', 'Ctrl+Break', '127',
                        'Bash tool', 'PowerShell tool', '[Console]::OutputEncoding = [Text.Encoding]::UTF8'):
             self.assertIn(needle, section)
         self.assertIn('[Python, shells and Windows](#python-shells-and-windows)', DOC_TEXT)
@@ -131,8 +131,8 @@ class DocTest(unittest.TestCase):
             self.assertRegex(DOC_TEXT, r'#{2,4} `%s`' % event)
 
     def test_mentions_discovery_and_transport(self):
-        for needle in ('VIBEGRAPH_ROOT', '--root', 'util/instance.json', 'util/vibegraph.sock',
-                       'x-vibegraph-client', 'Ask the user to start it'):
+        for needle in ('HALUGRAPH_ROOT', '--root', 'util/instance.json', 'util/halugraph.sock',
+                       'x-halugraph-client', 'Ask the user to start it'):
             self.assertIn(needle, DOC_TEXT)
 
     def test_json_examples_parse(self):
@@ -149,8 +149,8 @@ class DocTest(unittest.TestCase):
         for line in examples:
             argv = shlex.split(line, comments=True)
             try:
-                vg.build_parser(out=io.StringIO()).parse_args(argv)
-            except vg.ClientError as exc:
+                hlg.build_parser(out=io.StringIO()).parse_args(argv)
+            except hlg.ClientError as exc:
                 self.fail('doc example does not parse: %s\n  %s' % (line, exc.error))
 
     def test_every_help_example_is_a_valid_command_line(self):
@@ -158,13 +158,13 @@ class DocTest(unittest.TestCase):
         for parser in all_parsers():
             for line in (parser.epilog or '').splitlines():
                 line = line.strip()
-                if not line.startswith(vg.PROG + ' ') or '<command>' in line:
+                if not line.startswith(hlg.PROG + ' ') or '<command>' in line:
                     continue
                 count += 1
-                argv = shlex.split(line[len(vg.PROG):], comments=True)
+                argv = shlex.split(line[len(hlg.PROG):], comments=True)
                 try:
-                    vg.build_parser(out=io.StringIO()).parse_args(argv)
-                except vg.ClientError as exc:
+                    hlg.build_parser(out=io.StringIO()).parse_args(argv)
+                except hlg.ClientError as exc:
                     self.fail('--help example does not parse: %s\n  %s' % (line, exc.error))
         self.assertGreater(count, 30)
 
@@ -172,11 +172,11 @@ class DocTest(unittest.TestCase):
         # AGENTS.md §8 is the everyday command table; the ~35 KB reference is opened on demand (it costs
         # context on every read), so no help text may tell the agent to read it first.
         out = io.StringIO()
-        vg.build_parser(out=out).print_help()
+        hlg.build_parser(out=out).print_help()
         top = out.getvalue()
-        self.assertNotRegex(top, r'read [^\n]*vibegraph-client\.md first')
+        self.assertNotRegex(top, r'read [^\n]*halugraph-client\.md first')
         self.assertIn('AGENTS.md', top)
-        self.assertIn(vg.DOC_PATH, top)
+        self.assertIn(hlg.DOC_PATH, top)
         for parser in all_parsers():
             text = (parser.description or '') + (parser.epilog or '')
             self.assertNotRegex(text, r'read [^\n]*first', parser.prog)
@@ -186,7 +186,7 @@ class DocTest(unittest.TestCase):
             text = f.read()
         self.assertIn('tools/doc/<name>.md', text)
         self.assertIn('tools/cmd/<name>', text)
-        self.assertIn('vibegraph-client', text)
+        self.assertIn('halugraph-client', text)
 
     def test_every_tool_has_a_doc(self):
         for name in os.listdir(os.path.join(TOOLS_DIR, 'cmd')):

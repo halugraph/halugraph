@@ -1,5 +1,5 @@
 /**
- * ProjectStore — the server's owner of `graphs/`, `nodes/` and `.vg` (spec §5.5).
+ * ProjectStore — the server's owner of `graphs/`, `nodes/` and `.hlg` (spec §5.5).
  *
  *  - Reads never throw on malformed YAML: they return the best-effort document plus `yaml` diagnostics.
  *  - Writes are atomic (temp file + rename), validate names (StoreError 400) and never escape the root.
@@ -7,7 +7,7 @@
  *    ignore changes the server made itself.
  *
  * Events:
- *  - `'files'` (changes: FileChange[]) — after a direct write / delete (writeGraph, writeNode, writeVg,
+ *  - `'files'` (changes: FileChange[]) — after a direct write / delete (writeGraph, writeNode, writeHlg,
  *    deleteGraph, deleteNode). The server broadcasts these (e.g. for agent PUTs); the watcher does not,
  *    because it suppresses the server's own writes.
  *  - `'saved'` (response: SaveResponse, changes: FileChange[]) — after save(); save emits no `'files'`.
@@ -15,7 +15,7 @@
  * Server diagnostics produced here (source "server", id `server:<code>:<file>`):
  *  - `invalid-file-name` (warning): a .yml/.yaml file whose path is not a valid name; it is ignored.
  *  - `duplicate-file` (warning): both `x.yml` and `x.yaml` exist; the non-preferred one is ignored.
- *  - `missing-vg` (error): the project has no `.vg`.
+ *  - `missing-hlg` (error): the project has no `.hlg`.
  *  - `read-error` (error): a file could not be read.
  * `duplicate-file` and `read-error` also carry `graph` / `nodeType`, so they narrow like validator ones.
  *
@@ -24,7 +24,7 @@
  * but one on macOS / Windows). Writes, deletes and saves that could create names are serialized, so two
  * concurrent creations of `dup` and `Dup` cannot both pass the check.
  *
- * `.vg` in a save is merged into the existing file: only the fields given change.
+ * `.hlg` in a save is merged into the existing file: only the fields given change.
  *
  * Attachments (M3, spec §12): `assets` (AssetIndex) owns `assets/`. The context (`loadContext`) and
  * `loadAll` carry the asset listing, so the validator checks attachments (missing-attachment,
@@ -41,18 +41,18 @@ import path from 'node:path';
 import type { AllResponse, AssetCleanupResponse, AssetListResponse, EntryInfo, GraphResponse, NodeResponse, SaveRequest, SaveResponse } from '../shared/api';
 import { isAssetPath, looseAssetKey, referencedAssets, unusedAssets } from '../shared/attachments';
 import { defaultCategory, entityNameFromRelPath, isValidEntityName } from '../shared/names';
-import { SUBGRAPH_TYPE, type Diagnostic, type FileChange, type GraphDoc, type NodeTypeDef, type ProjectContext, type VgFile } from '../shared/types';
+import { SUBGRAPH_TYPE, type Diagnostic, type FileChange, type GraphDoc, type NodeTypeDef, type ProjectContext, type HlgFile } from '../shared/types';
 import { compareStrings, getOwn } from '../shared/util';
 import { validateProject } from '../shared/validate';
-import { VIBEGRAPH_VERSION } from '../shared/version';
-import { parseGraphYaml, parseNodeTypeYaml, parseVgYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeVgYaml, type ParseResult } from '../shared/yaml';
+import { HALUGRAPH_VERSION } from '../shared/version';
+import { parseGraphYaml, parseNodeTypeYaml, parseHlgYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeHlgYaml, type ParseResult } from '../shared/yaml';
 import { AssetIndex } from './assets';
 import { Mutex, atomicWrite, readTextIfExists, retryTransient, sha1, walkFiles } from './fsutil';
 import type { Git } from './git';
 import {
   GRAPHS_DIR,
   StoreError,
-  VG_FILE,
+  HLG_FILE,
   assertEntityName,
   entityDir,
   entityExtensions,
@@ -95,8 +95,8 @@ export interface WriteResult {
   changed: boolean;
 }
 
-export interface VgFileResult {
-  vg: VgFile;
+export interface HlgFileResult {
+  hlg: HlgFile;
   text: string;
   diagnostics: Diagnostic[];
 }
@@ -168,7 +168,7 @@ export function fileAccessProblem(
     };
   }
   if (code === 'EACCES' || code === 'EPERM') {
-    return { status: 500, message: `${what}: permission denied (${code})`, hint: 'vibegraph needs write permission for the project folder and its files — check their owner and permissions.' };
+    return { status: 500, message: `${what}: permission denied (${code})`, hint: 'halugraph needs write permission for the project folder and its files — check their owner and permissions.' };
   }
   if (code === 'EROFS') return { status: 500, message: `${what}: the project is on a read-only file system`, hint: 'Copy the project to a writable folder, or mount this one writable.' };
   return null;
@@ -206,7 +206,7 @@ export function saveMessage(req: SaveRequest): string {
   if (nodes.length) parts.push(`nodes ${listNames(nodes)}`);
   if (delGraphs.length) parts.push(`deleted graphs ${listNames(delGraphs)}`);
   if (delNodes.length) parts.push(`deleted nodes ${listNames(delNodes)}`);
-  if (req.vg) parts.push('project settings');
+  if (req.hlg) parts.push('project settings');
   return parts.length ? `Save: ${parts.join('; ')}` : 'Save';
 }
 
@@ -301,7 +301,7 @@ export class ProjectStore extends EventEmitter {
     try {
       return await op();
     } catch (err) {
-      // another program holds the file / no permission: the user's environment, not a vibegraph bug
+      // another program holds the file / no permission: the user's environment, not a halugraph bug
       const problem = fileAccessProblem((err as NodeJS.ErrnoException | null)?.code, relPath(this.root, absPath), content === null ? 'delete' : 'write');
       if (problem) throw new StoreError(problem.status, problem.message, problem.hint);
       throw err;
@@ -355,25 +355,25 @@ export class ProjectStore extends EventEmitter {
   }
 
   // -------------------------------------------------------------------------
-  // .vg
+  // .hlg
   // -------------------------------------------------------------------------
 
-  /** `.vg` with its text and yaml diagnostics. Missing → StoreError 404. */
-  async readVgFile(): Promise<VgFileResult> {
-    const text = await readTextIfExists(path.join(this.root, VG_FILE));
-    if (text === null) throw new StoreError(404, `${this.root} has no .vg file`, 'Run "vibegraph init" in the project folder.');
-    const parsed = parseVgYaml(text);
-    return { vg: parsed.value, text, diagnostics: parsed.diagnostics };
+  /** `.hlg` with its text and yaml diagnostics. Missing → StoreError 404. */
+  async readHlgFile(): Promise<HlgFileResult> {
+    const text = await readTextIfExists(path.join(this.root, HLG_FILE));
+    if (text === null) throw new StoreError(404, `${this.root} has no .hlg file`, 'Run "halugraph init" in the project folder.');
+    const parsed = parseHlgYaml(text);
+    return { hlg: parsed.value, text, diagnostics: parsed.diagnostics };
   }
 
-  /** The parsed `.vg` (missing fields defaulted). Missing file → StoreError 404. */
-  async readVg(): Promise<VgFile> {
-    return (await this.readVgFile()).vg;
+  /** The parsed `.hlg` (missing fields defaulted). Missing file → StoreError 404. */
+  async readHlg(): Promise<HlgFile> {
+    return (await this.readHlgFile()).hlg;
   }
 
-  /** Write `.vg` (coerced + serialized). Emits `'files'` when the content changed. */
-  async writeVg(vg: VgFile): Promise<{ file: string; text: string; changed: boolean }> {
-    const res = await this.writeVgQuiet(vg);
+  /** Write `.hlg` (coerced + serialized). Emits `'files'` when the content changed. */
+  async writeHlg(hlg: HlgFile): Promise<{ file: string; text: string; changed: boolean }> {
+    const res = await this.writeHlgQuiet(hlg);
     if (res.changed) this.emit('files', [{ kind: 'project', name: '', event: 'change' }] satisfies FileChange[]);
     return res;
   }
@@ -445,16 +445,16 @@ export class ProjectStore extends EventEmitter {
 
   /**
    * Everything the validator / resolver needs, read from disk, plus yaml diagnostics of every file and
-   * server diagnostics (ignored files, missing .vg). Never throws on content problems.
+   * server diagnostics (ignored files, missing .hlg). Never throws on content problems.
    */
   async loadContext(): Promise<{ ctx: ProjectContext; diagnostics: Diagnostic[] }> {
-    const [vg, graphs, nodes, assets] = await Promise.all([this.loadVgTolerant(), this.loadKind('graph'), this.loadKind('node'), this.assets.record()]);
+    const [hlg, graphs, nodes, assets] = await Promise.all([this.loadHlgTolerant(), this.loadKind('graph'), this.loadKind('node'), this.assets.record()]);
     const ctx: ProjectContext = { graphs: {}, nodeTypes: {}, assets };
     for (const g of graphs.loaded) ctx.graphs[g.name] = g.value as GraphDoc;
     for (const n of nodes.loaded) ctx.nodeTypes[n.name] = n.value as NodeTypeDef;
-    if (vg.exists) ctx.main = vg.vg.main;
+    if (hlg.exists) ctx.main = hlg.hlg.main;
     const diagnostics = [
-      ...vg.diagnostics,
+      ...hlg.diagnostics,
       ...graphs.diagnostics,
       ...nodes.diagnostics,
       ...graphs.loaded.flatMap((g) => g.diagnostics),
@@ -463,10 +463,10 @@ export class ProjectStore extends EventEmitter {
     return { ctx, diagnostics };
   }
 
-  /** GET /api/all: `.vg` (defaults when missing) + every graph and node type with text and yaml diagnostics. */
+  /** GET /api/all: `.hlg` (defaults when missing) + every graph and node type with text and yaml diagnostics. */
   async loadAll(): Promise<AllResponse> {
-    const [vg, graphs, nodes, assets] = await Promise.all([this.loadVgTolerant(), this.loadKind('graph'), this.loadKind('node'), this.assets.list()]);
-    const all: AllResponse = { vg: vg.vg, assets, graphs: {}, nodes: {} };
+    const [hlg, graphs, nodes, assets] = await Promise.all([this.loadHlgTolerant(), this.loadKind('graph'), this.loadKind('node'), this.assets.list()]);
+    const all: AllResponse = { hlg: hlg.hlg, assets, graphs: {}, nodes: {} };
     for (const g of graphs.loaded) all.graphs[g.name] = { file: g.file, text: g.text, graph: g.value as GraphDoc, diagnostics: g.diagnostics };
     for (const n of nodes.loaded) all.nodes[n.name] = { file: n.file, text: n.text, nodeType: n.value as NodeTypeDef, diagnostics: n.diagnostics };
     return all;
@@ -488,7 +488,7 @@ export class ProjectStore extends EventEmitter {
 
   /**
    * POST /api/save: validate the whole request (StoreError 400 before anything is written), delete the
-   * listed entities (a name that is also written is kept), write graphs / node types / `.vg` whose
+   * listed entities (a name that is also written is kept), write graphs / node types / `.hlg` whose
    * content changed, then `git add -A` + commit (message: see saveMessage). Saves are serialized.
    * Deletes run before writes, so a case-only rename (write `Foo`, delete `foo`) cannot delete the file
    * it just wrote on a case-insensitive disk (both spellings are one file there); the deleted files are
@@ -519,8 +519,8 @@ export class ProjectStore extends EventEmitter {
           }
         }
       }
-      if (plan.vg) {
-        const res = await this.writeVgQuiet(await this.mergeVg(plan.vg));
+      if (plan.hlg) {
+        const res = await this.writeHlgQuiet(await this.mergeHlg(plan.hlg));
         if (res.changed) {
           written.push(res.file);
           changes.push({ kind: 'project', name: '', event: 'change' });
@@ -662,7 +662,7 @@ export class ProjectStore extends EventEmitter {
   // internals
   // -------------------------------------------------------------------------
 
-  private planSave(req: SaveRequest): { graphs: [string, string][]; nodes: [string, string][]; deleteGraphs: string[]; deleteNodes: string[]; vg: Partial<VgFile> | null } {
+  private planSave(req: SaveRequest): { graphs: [string, string][]; nodes: [string, string][]; deleteGraphs: string[]; deleteNodes: string[]; hlg: Partial<HlgFile> | null } {
     if (!isPlainObject(req)) throw new StoreError(400, 'save request must be a JSON object');
     const docs = (kind: EntityKind, value: unknown): [string, string][] => {
       if (value === undefined) return [];
@@ -691,16 +691,16 @@ export class ProjectStore extends EventEmitter {
     };
     const deleteGraphs = deletions('graph', req.deleted?.graphs, graphs);
     const deleteNodes = deletions('node', req.deleted?.nodes, nodes);
-    if (req.vg !== undefined && req.vg !== null && !isPlainObject(req.vg)) throw new StoreError(400, '"vg" must be an object');
-    return { graphs, nodes, deleteGraphs, deleteNodes, vg: (req.vg ?? null) as Partial<VgFile> | null };
+    if (req.hlg !== undefined && req.hlg !== null && !isPlainObject(req.hlg)) throw new StoreError(400, '"hlg" must be an object');
+    return { graphs, nodes, deleteGraphs, deleteNodes, hlg: (req.hlg ?? null) as Partial<HlgFile> | null };
   }
 
-  /** `.vg` fields given in a save (undefined = not given) over the current file (or its defaults). */
-  private async mergeVg(given: Partial<VgFile>): Promise<VgFile> {
-    const current = (await this.loadVgTolerant()).vg;
+  /** `.hlg` fields given in a save (undefined = not given) over the current file (or its defaults). */
+  private async mergeHlg(given: Partial<HlgFile>): Promise<HlgFile> {
+    const current = (await this.loadHlgTolerant()).hlg;
     const merged: Record<string, unknown> = { ...current };
     for (const [key, value] of Object.entries(given)) if (value !== undefined) merged[key] = value;
-    return merged as unknown as VgFile;
+    return merged as unknown as HlgFile;
   }
 
   /**
@@ -783,13 +783,13 @@ export class ProjectStore extends EventEmitter {
     return { name, file: target.rel, text, created: before === null, changed: true };
   }
 
-  private async writeVgQuiet(vg: VgFile): Promise<{ file: string; text: string; changed: boolean }> {
-    if (!isPlainObject(vg)) throw new StoreError(400, '"vg" must be an object');
-    const file = path.join(this.root, VG_FILE);
-    const text = serializeVgYaml(vg);
-    if ((await readTextIfExists(file)) === text) return { file: VG_FILE, text, changed: false };
+  private async writeHlgQuiet(hlg: HlgFile): Promise<{ file: string; text: string; changed: boolean }> {
+    if (!isPlainObject(hlg)) throw new StoreError(400, '"hlg" must be an object');
+    const file = path.join(this.root, HLG_FILE);
+    const text = serializeHlgYaml(hlg);
+    if ((await readTextIfExists(file)) === text) return { file: HLG_FILE, text, changed: false };
     await this.ownWrite(file, text, () => atomicWrite(file, text));
-    return { file: VG_FILE, text, changed: true };
+    return { file: HLG_FILE, text, changed: true };
   }
 
   /** writeGraph / writeNode: case check + write under the save lock, then `'files'`. */
@@ -907,15 +907,15 @@ export class ProjectStore extends EventEmitter {
     return { loaded, diagnostics };
   }
 
-  private async loadVgTolerant(): Promise<{ vg: VgFile; exists: boolean; diagnostics: Diagnostic[] }> {
+  private async loadHlgTolerant(): Promise<{ hlg: HlgFile; exists: boolean; diagnostics: Diagnostic[] }> {
     try {
-      const res = await this.readVgFile();
-      return { vg: res.vg, exists: true, diagnostics: res.diagnostics };
+      const res = await this.readHlgFile();
+      return { hlg: res.hlg, exists: true, diagnostics: res.diagnostics };
     } catch {
       return {
-        vg: { vibegraph: VIBEGRAPH_VERSION, name: path.basename(this.root), description: '', main: 'main' },
+        hlg: { halugraph: HALUGRAPH_VERSION, name: path.basename(this.root), description: '', main: 'main' },
         exists: false,
-        diagnostics: [serverDiagnostic('missing-vg', 'error', VG_FILE, 'The project has no .vg file — run "vibegraph init" in the project folder')],
+        diagnostics: [serverDiagnostic('missing-hlg', 'error', HLG_FILE, 'The project has no .hlg file — run "halugraph init" in the project folder')],
       };
     }
   }

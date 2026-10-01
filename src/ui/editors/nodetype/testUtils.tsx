@@ -71,7 +71,7 @@ export function seed(opts: { types?: Record<string, NodeTypeDef | DocState<NodeT
   useStore.setState({
     ...initial,
     ready: true,
-    vg: { vibegraph: '0.1.0', name: 'demo', description: '', main: 'main' },
+    hlg: { halugraph: '0.1.0', name: 'demo', description: '', main: 'main' },
     server: makeServerState(),
     nodeTypes: Object.fromEntries(Object.entries(types).map(([n, d]) => [n, 'doc' in d && 'base' in d ? (d as DocState<NodeTypeDef>) : docState(n, d as NodeTypeDef)])),
     graphs: Object.fromEntries(Object.entries(graphs).map(([n, g]) => [n, graphState(n, g)])),

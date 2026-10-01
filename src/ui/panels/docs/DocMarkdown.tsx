@@ -49,7 +49,7 @@ export function splitKeys(text: string): string[] {
 function Keycaps({ text }: { text: string }) {
   const keys = splitKeys(text);
   return (
-    <Box component="span" className="vg-keys" sx={{ whiteSpace: 'nowrap' }}>
+    <Box component="span" className="hlg-keys" sx={{ whiteSpace: 'nowrap' }}>
       {keys.map((k, i) => (
         <Box component="span" key={i}>
           {i > 0 && (
@@ -84,14 +84,14 @@ function CodeBlock({ children }: { children?: ReactNode }) {
     );
   };
   return (
-    <Box className="vg-codeblock" sx={{ position: 'relative', '&:hover .vg-copy, & .vg-copy:focus-visible': { opacity: 1 } }}>
+    <Box className="hlg-codeblock" sx={{ position: 'relative', '&:hover .hlg-copy, & .hlg-copy:focus-visible': { opacity: 1 } }}>
       <pre ref={ref}>{children}</pre>
       <Tooltip title={copied ? 'Copied' : 'Copy'}>
         <IconButton
-          className="vg-copy"
+          className="hlg-copy"
           aria-label={copied ? 'Copied' : 'Copy code'}
           onClick={copy}
-          sx={(t) => ({ position: 'absolute', top: 6, right: 6, opacity: 0, transition: 'opacity 0.12s', bgcolor: t.palette.vg.widget, border: `1px solid ${t.palette.vg.border}` })}
+          sx={(t) => ({ position: 'absolute', top: 6, right: 6, opacity: 0, transition: 'opacity 0.12s', bgcolor: t.palette.hlg.widget, border: `1px solid ${t.palette.hlg.border}` })}
         >
           {copied ? <CheckIcon sx={{ fontSize: 14, color: 'success.main' }} /> : <ContentCopyOutlined sx={{ fontSize: 14 }} />}
         </IconButton>
@@ -112,19 +112,19 @@ export const docSx: SxProps<Theme> = (t) => ({
   color: 'text.primary',
   overflowWrap: 'break-word',
   '& > :first-of-type': { mt: 0 },
-  '& p, & ul, & ol, & pre, & blockquote, & .vg-table': { my: 1.5 },
+  '& p, & ul, & ol, & pre, & blockquote, & .hlg-table': { my: 1.5 },
   '& h1, & h2, & h3, & h4, & h5, & h6': {
     position: 'relative',
     fontWeight: 650,
     lineHeight: 1.3,
     scrollMarginTop: 16,
-    '&:hover .vg-anchor, & .vg-anchor:focus-visible': { opacity: 1 },
+    '&:hover .hlg-anchor, & .hlg-anchor:focus-visible': { opacity: 1 },
   },
   '& h1': { fontSize: 28, mt: 0, mb: 2, letterSpacing: '-0.01em' },
-  '& h2': { fontSize: 20, mt: 4.5, mb: 1.25, pb: 0.75, borderBottom: `1px solid ${t.palette.vg.border}` },
+  '& h2': { fontSize: 20, mt: 4.5, mb: 1.25, pb: 0.75, borderBottom: `1px solid ${t.palette.hlg.border}` },
   '& h3': { fontSize: 16, mt: 3, mb: 1 },
   '& h4, & h5, & h6': { fontSize: 14, mt: 2.5, mb: 0.75 },
-  '& .vg-anchor': {
+  '& .hlg-anchor': {
     position: 'absolute',
     left: -22,
     width: 18,
@@ -140,7 +140,7 @@ export const docSx: SxProps<Theme> = (t) => ({
   '& li + li': { mt: 0.5 },
   '& li > p': { my: 0.5 },
   '& a': { color: t.palette.mode === 'dark' ? '#4daafc' : '#005fb8', textDecoration: 'none', '&:hover': { textDecoration: 'underline' } },
-  '& .vg-broken-link': { textDecoration: `underline dotted ${t.palette.error.main}`, cursor: 'help' },
+  '& .hlg-broken-link': { textDecoration: `underline dotted ${t.palette.error.main}`, cursor: 'help' },
   '& code': {
     fontFamily: monoFont,
     fontSize: '0.86em',
@@ -154,7 +154,7 @@ export const docSx: SxProps<Theme> = (t) => ({
     borderRadius: 1.5,
     overflowX: 'auto',
     bgcolor: t.palette.mode === 'dark' ? '#181818' : '#f6f8fa',
-    border: `1px solid ${t.palette.vg.border}`,
+    border: `1px solid ${t.palette.hlg.border}`,
     lineHeight: 1.45,
   },
   '& pre code': { p: 0, bgcolor: 'transparent', fontSize: 12.5, whiteSpace: 'pre' },
@@ -165,9 +165,9 @@ export const docSx: SxProps<Theme> = (t) => ({
     px: 0.75,
     py: 0.2,
     borderRadius: 0.75,
-    border: `1px solid ${t.palette.vg.widgetBorder}`,
+    border: `1px solid ${t.palette.hlg.widgetBorder}`,
     borderBottomWidth: 2,
-    bgcolor: t.palette.vg.widget,
+    bgcolor: t.palette.hlg.widget,
     color: 'text.primary',
     whiteSpace: 'nowrap',
   },
@@ -181,11 +181,11 @@ export const docSx: SxProps<Theme> = (t) => ({
     '& > :first-of-type': { mt: 0 },
     '& > :last-child': { mb: 0 },
   },
-  '& .vg-table': { overflowX: 'auto', maxWidth: '100%' },
+  '& .hlg-table': { overflowX: 'auto', maxWidth: '100%' },
   '& table': { borderCollapse: 'collapse', fontSize: 13.5, minWidth: '50%' },
-  '& th, & td': { border: `1px solid ${t.palette.vg.border}`, px: 1.25, py: 0.6, textAlign: 'left', verticalAlign: 'top' },
+  '& th, & td': { border: `1px solid ${t.palette.hlg.border}`, px: 1.25, py: 0.6, textAlign: 'left', verticalAlign: 'top' },
   '& th': { bgcolor: alpha(t.palette.text.primary, 0.05), fontWeight: 600 },
-  '& hr': { border: 0, borderTop: `1px solid ${t.palette.vg.border}`, my: 3 },
+  '& hr': { border: 0, borderTop: `1px solid ${t.palette.hlg.border}`, my: 3 },
   '& img': { maxWidth: '100%' },
   '& input[type=checkbox]': { mr: 0.75, verticalAlign: 'middle' },
 });
@@ -203,7 +203,7 @@ export const DocMarkdown = memo(function DocMarkdown({ page, pageIds, onLink }: 
           <Tag id={id}>
             {id && level > 1 && (
               <a
-                className="vg-anchor"
+                className="hlg-anchor"
                 href={`#${id}`}
                 aria-label={`Link to section ${textOf(children)}`}
                 onClick={(e: MouseEvent) => {
@@ -237,7 +237,7 @@ export const DocMarkdown = memo(function DocMarkdown({ page, pageIds, onLink }: 
         }
         if (link.kind === 'unknown') {
           return (
-            <span className="vg-broken-link" title={`Link target not found: ${link.href}`}>
+            <span className="hlg-broken-link" title={`Link target not found: ${link.href}`}>
               {children}
             </span>
           );
@@ -263,7 +263,7 @@ export const DocMarkdown = memo(function DocMarkdown({ page, pageIds, onLink }: 
       },
       pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
       table: ({ children }) => (
-        <div className="vg-table">
+        <div className="hlg-table">
           <table>{children}</table>
         </div>
       ),
@@ -271,7 +271,7 @@ export const DocMarkdown = memo(function DocMarkdown({ page, pageIds, onLink }: 
   }, [page, pageIds, onLink]);
 
   return (
-    <Box className="vg-doc" sx={docSx}>
+    <Box className="hlg-doc" sx={docSx}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={docUrlTransform}>
         {page.markdown}
       </ReactMarkdown>

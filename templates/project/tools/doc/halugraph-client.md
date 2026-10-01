@@ -1,7 +1,7 @@
-# vibegraph-client — reference
+# halugraph-client — reference
 
-`tools/cmd/vibegraph-client` is how you, the AI agent, talk to the vibegraph server of this project.
-The user patches graphs in the vibegraph web UI; the server turns their actions (Compile, chat messages,
+`tools/cmd/halugraph-client` is how you, the AI agent, talk to the halugraph server of this project.
+The user patches graphs in the halugraph web UI; the server turns their actions (Compile, chat messages,
 answers to your questions) into **events** that you receive with `wait`. You answer with commands that
 show up in the UI: statuses, notifications, dialogs, problems, compile progress.
 
@@ -13,11 +13,11 @@ session.
 
 * Python ≥ 3.8, standard library only, a single executable file that finds a working python by itself
   (see [Python, shells and Windows](#python-shells-and-windows)).
-* Run it from the project root: `tools/cmd/vibegraph-client <command> [options]` — in every POSIX shell,
+* Run it from the project root: `tools/cmd/halugraph-client <command> [options]` — in every POSIX shell,
   including Git Bash on Windows.
 * Every command prints **pretty JSON on stdout**. Failures print JSON `{"error", "hint"}` on **stderr**
   and exit non-zero (see [Exit codes](#exit-codes)). Read the `hint`: it tells you what to do.
-* `tools/cmd/vibegraph-client --help` and `tools/cmd/vibegraph-client <command> --help` print usage with
+* `tools/cmd/halugraph-client --help` and `tools/cmd/halugraph-client <command> --help` print usage with
   examples.
 
 ## Contents
@@ -34,8 +34,8 @@ session.
 ## Quick start
 
 ```bash
-tools/cmd/vibegraph-client hello --name "Claude Code"   # once, when you start
-tools/cmd/vibegraph-client wait                         # blocks up to 540 s → prints the next event
+tools/cmd/halugraph-client hello --name "Claude Code"   # once, when you start
+tools/cmd/halugraph-client wait                         # blocks up to 540 s → prints the next event
 # … do what the event's "instructions" say, then wait again …
 ```
 
@@ -56,39 +56,39 @@ a `wait` is cut short or times out: undelivered events stay queued for the next 
 
 **Project root.** The first match wins:
 
-1. `--root DIR`. It must be the project root itself (the folder containing `.vg`). It may come before or
+1. `--root DIR`. It must be the project root itself (the folder containing `.hlg`). It may come before or
    after the command.
-2. The `VIBEGRAPH_ROOT` environment variable (same rule).
-3. The script's own location: `tools/cmd/vibegraph-client` → `../..`, if that folder contains `.vg`.
+2. The `HALUGRAPH_ROOT` environment variable (same rule).
+3. The script's own location: `tools/cmd/halugraph-client` → `../..`, if that folder contains `.hlg`.
    This is the normal case: the client always finds its own project, whatever your current folder.
-4. The current folder or the nearest parent folder that contains `.vg`.
+4. The current folder or the nearest parent folder that contains `.hlg`.
 
 If none of these finds a project, the client exits 1 with a hint.
 
 **Transport.** The server listens on a unix socket and on TCP (for the browser); on Windows the client
 always uses TCP (step 2):
 
-1. The unix socket named in `util/instance.json` (`"socket"`), then `util/vibegraph.sock`. The socket
+1. The unix socket named in `util/instance.json` (`"socket"`), then `util/halugraph.sock`. The socket
    moves to the temp folder when the project path is very long; `instance.json` then has the path.
 2. If no socket answers, TCP at the `url` from `util/instance.json` (for example
    `http://127.0.0.1:4747/`). A stale `instance.json` whose process is gone is not used.
 
-`util/instance.json` is only trusted when its `root` is this project. A folder copied while vibegraph
+`util/instance.json` is only trusted when its `root` is this project. A folder copied while halugraph
 was running carries the original's file; the client refuses it rather than talk to the other project's
 server. TCP only ever goes to this machine (loopback or a local interface address), never to a remote
 host named in `instance.json`.
 
 If neither works, the client exits **3** with the hint
-`vibegraph is not running for <root>. Ask the user to start it: vibegraph <root>`.
+`halugraph is not running for <root>. Ask the user to start it: halugraph <root>`.
 
-**Requests.** Every request carries the header `x-vibegraph-client: agent`. The server uses it to show
+**Requests.** Every request carries the header `x-halugraph-client: agent`. The server uses it to show
 you as *connected* in the UI. POST/PUT/DELETE requests send `Content-Type: application/json` and a JSON
 body.
 
 **Timeouts.** Ordinary requests time out after 30 s. `wait`, `ask`, `dialog` and `dialog-wait` use the
 requested wait time plus 30 s, so the server always answers first. Waits are capped at 3600 s (the
 server's limit); a larger `--timeout` is sent as 3600. `ping --wait S` retries every 0.2–1 s until
-vibegraph answers or `S` seconds pass (also capped at 3600).
+halugraph answers or `S` seconds pass (also capped at 3600).
 
 **Limits and text.** Request bodies are limited to 10 MB (checked before anything is sent). Arguments
 that are not valid UTF-8 (bytes from a non-UTF-8 terminal) are sent with U+FFFD `�` in their place.
@@ -96,28 +96,28 @@ Output is always UTF-8 (whatever the console code page), unless `PYTHONIOENCODIN
 
 ## Python, shells and Windows
 
-`tools/cmd/vibegraph-client` is its own launcher: its first lines are a small `sh` script that picks a
-python and runs the same file with it. The first that works wins: `$VIBEGRAPH_PYTHON` (a path to a
+`tools/cmd/halugraph-client` is its own launcher: its first lines are a small `sh` script that picks a
+python and runs the same file with it. The first that works wins: `$HALUGRAPH_PYTHON` (a path to a
 python executable, if set), `python3`, `python`, `py -3`. Each is tried with a tiny probe first, so a
 `python3` that is only the **Microsoft Store** stub (Windows puts one on the PATH) or a python older
 than 3.8 is skipped. No working python → exit **127** with `{"error", "hint"}` on stderr; ask the user
 to install Python 3.8+ (python.org; on Windows tick *Add python.exe to PATH*) or to set
-`VIBEGRAPH_PYTHON`. `python3 tools/cmd/vibegraph-client …` still works where `python3` is a real python.
+`HALUGRAPH_PYTHON`. `python3 tools/cmd/halugraph-client …` still works where `python3` is a real python.
 
 **Windows.**
 
 * **Git Bash** — Claude Code's **Bash tool** on Windows: run exactly the commands of this reference, with
-  `/` in paths. The launcher turns `--root`, `--file` and `$VIBEGRAPH_ROOT` given as `/c/Users/…` into
+  `/` in paths. The launcher turns `--root`, `--file` and `$HALUGRAPH_ROOT` given as `/c/Users/…` into
   Windows paths itself and keeps Git Bash from rewriting other arguments — text such as
   `notify "Open /preview/latest/"` arrives unchanged. Claude Code may also offer a **PowerShell tool**;
   run the commands of `AGENTS.md` and `process/` with the Bash tool (they are POSIX shell commands).
-* **cmd.exe / PowerShell**: `tools\cmd\vibegraph-client.cmd` with the same arguments, output and exit
-  codes (it tries `py -3`, `python`, `python3`). PowerShell also runs `tools/cmd/vibegraph-client …` as
+* **cmd.exe / PowerShell**: `tools\cmd\halugraph-client.cmd` with the same arguments, output and exit
+  codes (it tries `py -3`, `python`, `python3`). PowerShell also runs `tools/cmd/halugraph-client …` as
   written (it finds the `.cmd`); cmd.exe needs the backslashes. Windows PowerShell 5.1 decodes captured
   output with the console code page: run `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first when you
   pipe the JSON on (`| ConvertFrom-Json`), or non-ASCII text arrives garbled. After Ctrl+C, cmd.exe may ask
   *Terminate batch job (Y/N)?*: the client has already stopped (exit 130), answer either way.
-* The client talks **TCP** to the `url` in `util/instance.json` (vibegraph listens on a named pipe
+* The client talks **TCP** to the `url` in `util/instance.json` (halugraph listens on a named pipe
   instead of a unix socket there); the same trust rules apply: only this project's file, only this
   machine.
 * Output is UTF-8 even on a `cp1252` / `cp437` console. Ctrl+C — or **Ctrl+Break** — ends a blocking
@@ -129,9 +129,9 @@ to install Python 3.8+ (python.org; on Windows tick *Add python.exe to PATH*) or
 |---|---|---|
 | `0` | success; the JSON result is on stdout | continue |
 | `1` | usage error: bad command or flag, empty id/name, unreadable `--file`, request over 10 MB, no project found | fix the command (see `hint`, `--help`) |
-| `2` | request failed: the server answered 4xx/5xx (its `error`/`hint` and `status` are printed), timed out, or sent invalid JSON; the Codex sandbox blocked the connection (`cannot reach vibegraph from inside the Codex sandbox`); also an internal client error (`vibegraph-client internal error: …`) | read `error`/`hint`; fix and retry, or tell the user |
-| `3` | vibegraph is not running for this project (or the connection dropped) | ask the user to start it: `vibegraph <root>`; do not start it yourself |
-| `127` | no working python 3.8+ found by the launcher (JSON on stderr, see [Python, shells and Windows](#python-shells-and-windows)) | ask the user to install Python 3.8+ or to set `VIBEGRAPH_PYTHON` |
+| `2` | request failed: the server answered 4xx/5xx (its `error`/`hint` and `status` are printed), timed out, or sent invalid JSON; the Codex sandbox blocked the connection (`cannot reach halugraph from inside the Codex sandbox`); also an internal client error (`halugraph-client internal error: …`) | read `error`/`hint`; fix and retry, or tell the user |
+| `3` | halugraph is not running for this project (or the connection dropped) | ask the user to start it: `halugraph <root>`; do not start it yourself |
+| `127` | no working python 3.8+ found by the launcher (JSON on stderr, see [Python, shells and Windows](#python-shells-and-windows)) | ask the user to install Python 3.8+ or to set `HALUGRAPH_PYTHON` |
 | `130` | interrupted (Ctrl+C / SIGINT; Ctrl+Break on Windows); nothing printed | just run the command again |
 
 Error output (stderr) example, exit code 2:
@@ -148,8 +148,8 @@ Exit code 3:
 
 ```json
 {
-  "error": "cannot reach vibegraph: no live socket and util/instance.json is missing",
-  "hint": "vibegraph is not running for /home/ada/art/synth. Ask the user to start it: vibegraph /home/ada/art/synth"
+  "error": "cannot reach halugraph: no live socket and util/instance.json is missing",
+  "hint": "halugraph is not running for /home/ada/art/synth. Ask the user to start it: halugraph /home/ada/art/synth"
 }
 ```
 
@@ -180,7 +180,7 @@ exit code. An empty response body prints `{"ok": true}`.
 | [`errors list` / `errors clear`](#errors-list--errors-clear--list-or-clear-reported-problems) | GET/DELETE /api/diagnostics | list/clear your problems |
 | [`compile start/progress/done/list`](#compile-start--compile-progress--compile-done--compile-list--compile-lifecycle) | /api/compile/* | compile lifecycle |
 | [`info` / `project`](#info--project--project-info) | GET /api/project | project info |
-| [`ping`](#ping--is-vibegraph-reachable) | GET /api/project | reachability check; `--wait S` blocks until vibegraph answers (exit 3 when `S` seconds pass) |
+| [`ping`](#ping--is-halugraph-reachable) | GET /api/project | reachability check; `--wait S` blocks until halugraph answers (exit 3 when `S` seconds pass) |
 | [`graphs` / `nodes`](#graphs--nodes--list-graphs-and-node-types) | GET /api/graphs, /api/nodes | lists |
 | [`graph`](#graph--read-a-graph) | GET /api/graph, /api/resolved | read a graph (resolved for compiling) |
 | [`node`](#node--read-a-node-type) | GET /api/node | read a node type |
@@ -189,7 +189,7 @@ exit code. An empty response body prints `{"ok": true}`.
 ### `hello` — announce yourself
 
 ```
-tools/cmd/vibegraph-client hello [--name N]
+tools/cmd/halugraph-client hello [--name N]
 ```
 
 `POST /api/agent/hello {"name"?}`. Marks you as connected in the UI (agent chip, Agent panel). Prints the
@@ -203,21 +203,21 @@ own origin (the same host on another port), so a compile's `previewUrl` path res
 | `--name N` | your name as shown in the UI: `"Claude Code"`, or `Codex` — the name also picks how the `instructions` tell you to wait (Codex: `wait --timeout 280`) |
 
 ```bash
-tools/cmd/vibegraph-client hello --name "Claude Code"
+tools/cmd/halugraph-client hello --name "Claude Code"
 ```
 
 ```json
 {
   "project": {
     "root": "/home/ada/art/synth",
-    "vg": { "vibegraph": "0.1.0", "name": "synth", "description": "A reactive synth", "main": "main" },
+    "hlg": { "halugraph": "0.1.0", "name": "synth", "description": "A reactive synth", "main": "main" },
     "version": "0.1.0",
     "url": "http://127.0.0.1:4747/",
     "previewBaseUrl": "http://127.0.0.1:4748/preview/",
-    "socket": "/home/ada/art/synth/util/vibegraph.sock",
+    "socket": "/home/ada/art/synth/util/halugraph.sock",
     "pid": 41235
   },
-  "instructions": "You are connected to vibegraph. Call `tools/cmd/vibegraph-client wait` and follow each event's instructions …",
+  "instructions": "You are connected to halugraph. Call `tools/cmd/halugraph-client wait` and follow each event's instructions …",
   "pendingEvents": 1
 }
 ```
@@ -225,7 +225,7 @@ tools/cmd/vibegraph-client hello --name "Claude Code"
 ### `wait` — block until the next event
 
 ```
-tools/cmd/vibegraph-client wait [--timeout S]
+tools/cmd/halugraph-client wait [--timeout S]
 ```
 
 `POST /api/agent/wait {"timeout": S}`. Blocks until an event is queued, then removes it from the queue
@@ -237,8 +237,8 @@ event. The event types are described in [Events returned by `wait`](#events-retu
 | `--timeout S` | seconds to block; default `540`, at most `3600` (larger values are capped). The socket timeout is S + 30 s |
 
 ```bash
-tools/cmd/vibegraph-client wait
-tools/cmd/vibegraph-client wait --timeout 100    # when your shell tool allows only ~2 minutes
+tools/cmd/halugraph-client wait
+tools/cmd/halugraph-client wait --timeout 100    # when your shell tool allows only ~2 minutes
 ```
 
 ```json
@@ -246,14 +246,14 @@ tools/cmd/vibegraph-client wait --timeout 100    # when your shell tool allows o
   "id": "ev-7",
   "type": "timeout",
   "createdAt": "2026-09-28T18:09:00.000Z",
-  "instructions": "Nothing happened. Call `tools/cmd/vibegraph-client wait` again immediately."
+  "instructions": "Nothing happened. Call `tools/cmd/halugraph-client wait` again immediately."
 }
 ```
 
 ### `events` — peek at the queue
 
 ```
-tools/cmd/vibegraph-client events
+tools/cmd/halugraph-client events
 ```
 
 `GET /api/agent/events`. Lists the queued events **without** consuming them. Handy for debugging; for
@@ -276,7 +276,7 @@ normal work use `wait`.
 ### `ask` — ask the user a question
 
 ```
-tools/cmd/vibegraph-client ask QUESTION [--title T] [--choice C]… [--input | --no-input] [--timeout S]
+tools/cmd/halugraph-client ask QUESTION [--title T] [--choice C]… [--input | --no-input] [--timeout S]
 ```
 
 `POST /api/dialogs {"title", "markdown": QUESTION, "actions", "input", "wait": S}`. Opens a dialog in the
@@ -294,8 +294,8 @@ question aside and answer later.
 | `--timeout S` | seconds to wait for the answer (default `540`) |
 
 ```bash
-tools/cmd/vibegraph-client ask "The slider has no range. What should it control?"
-tools/cmd/vibegraph-client ask "Which look?" --choice Minimal --choice Psychedelic --title "Visual style"
+tools/cmd/halugraph-client ask "The slider has no range. What should it control?"
+tools/cmd/halugraph-client ask "Which look?" --choice Minimal --choice Psychedelic --title "Visual style"
 ```
 
 The output is always one of three shapes:
@@ -333,7 +333,7 @@ with `dialog-cancel d-3f2a`.
 ### `dialog` — show a markdown dialog
 
 ```
-tools/cmd/vibegraph-client dialog --title T (--markdown M | --file F) [--action A]… [--input] [--no-wait] [--timeout S]
+tools/cmd/halugraph-client dialog --title T (--markdown M | --file F) [--action A]… [--input] [--no-wait] [--timeout S]
 ```
 
 `POST /api/dialogs {"title", "markdown", "actions", "input", "wait"}`. For longer content such as a plan,
@@ -351,7 +351,7 @@ rendered. The last action is the primary button.
 | `--timeout S` | seconds to wait for the answer (default `540`) |
 
 ```bash
-tools/cmd/vibegraph-client dialog --title "Compile plan" --file agents/compiles/20260928-180000/plan.md \
+tools/cmd/halugraph-client dialog --title "Compile plan" --file agents/compiles/20260928-180000/plan.md \
   --action "Stop" --action "Build it"
 ```
 
@@ -377,7 +377,7 @@ answered; it arrives via `wait` as an `answer` event) or `cancelled`.
 ### `dialog-wait` — wait for a dialog's answer
 
 ```
-tools/cmd/vibegraph-client dialog-wait ID [--timeout S]
+tools/cmd/halugraph-client dialog-wait ID [--timeout S]
 ```
 
 `GET /api/dialogs/<ID>?wait=S`. Blocks until the dialog is answered or cancelled, or `S` seconds pass
@@ -388,7 +388,7 @@ tools/cmd/vibegraph-client dialog-wait ID [--timeout S]
 | `--timeout S` | seconds to wait (default `540`) |
 
 ```bash
-tools/cmd/vibegraph-client dialog-wait d-3f2a --timeout 60
+tools/cmd/halugraph-client dialog-wait d-3f2a --timeout 60
 ```
 
 ```json
@@ -409,14 +409,14 @@ tools/cmd/vibegraph-client dialog-wait d-3f2a --timeout 60
 ### `dialog-cancel` — close a dialog
 
 ```
-tools/cmd/vibegraph-client dialog-cancel ID
+tools/cmd/halugraph-client dialog-cancel ID
 ```
 
 `DELETE /api/dialogs/<ID>`. Withdraws a question you no longer need answered. The dialog disappears from
 the UI and its state becomes `cancelled`.
 
 ```bash
-tools/cmd/vibegraph-client dialog-cancel d-3f2a
+tools/cmd/halugraph-client dialog-cancel d-3f2a
 ```
 
 ```json
@@ -437,7 +437,7 @@ tools/cmd/vibegraph-client dialog-cancel d-3f2a
 ### `notify` — toast notification
 
 ```
-tools/cmd/vibegraph-client notify MESSAGE [--level info|success|warning|error] [--title T]
+tools/cmd/halugraph-client notify MESSAGE [--level info|success|warning|error] [--title T]
 ```
 
 `POST /api/agent/notify {"message", "level"?, "title"?}`. A toast in the UI's corner, also kept in the
@@ -450,7 +450,7 @@ Errors stay on screen until dismissed.
 | `--title T` | optional title |
 
 ```bash
-tools/cmd/vibegraph-client notify "Build ready — try it in the Preview panel" --level success
+tools/cmd/halugraph-client notify "Build ready — try it in the Preview panel" --level success
 ```
 
 ```json
@@ -468,8 +468,8 @@ tools/cmd/vibegraph-client notify "Build ready — try it in the Preview panel" 
 ### `status` — status line with progress
 
 ```
-tools/cmd/vibegraph-client status KEY TEXT [--state idle|busy|done|error] [--progress P]
-tools/cmd/vibegraph-client status KEY --clear
+tools/cmd/halugraph-client status KEY TEXT [--state idle|busy|done|error] [--progress P]
+tools/cmd/halugraph-client status KEY --clear
 ```
 
 `POST /api/agent/status {"key", "text", "state"?, "progress"?}` (create or replace the status with that
@@ -485,8 +485,8 @@ Clear statuses you set when you are done.
 | `--clear` | remove the status (no TEXT) |
 
 ```bash
-tools/cmd/vibegraph-client status build "Installing the toolchain (first time only)…" --state busy
-tools/cmd/vibegraph-client status build --clear
+tools/cmd/halugraph-client status build "Installing the toolchain (first time only)…" --state busy
+tools/cmd/halugraph-client status build --clear
 ```
 
 ```json
@@ -503,7 +503,7 @@ tools/cmd/vibegraph-client status build --clear
 ### `log` — agent log line
 
 ```
-tools/cmd/vibegraph-client log TEXT [--level debug|info|warning|error]
+tools/cmd/halugraph-client log TEXT [--level debug|info|warning|error]
 ```
 
 `POST /api/agent/log {"text", "level"?}`. Appends a line to the timeline in the Agent panel. Log what you
@@ -514,7 +514,7 @@ are doing at a useful granularity: one line per step, not per file.
 | `--level L` | `debug`, `info` (default), `warning`, `error` |
 
 ```bash
-tools/cmd/vibegraph-client log "Reviewed graph main: 7 nodes, 1 warning"
+tools/cmd/halugraph-client log "Reviewed graph main: 7 nodes, 1 warning"
 ```
 
 ```json
@@ -529,7 +529,7 @@ tools/cmd/vibegraph-client log "Reviewed graph main: 7 nodes, 1 warning"
 ### `error` — report a problem
 
 ```
-tools/cmd/vibegraph-client error MESSAGE [--severity error|warning|info] [--code C] [--graph G] [--node N]
+tools/cmd/halugraph-client error MESSAGE [--severity error|warning|info] [--code C] [--graph G] [--node N]
     [--port P] [--side input|output] [--node-type T] [--file F] [--line L] [--compile ID]
 ```
 
@@ -552,7 +552,7 @@ fix it. Tag problems found during a compile with `--compile ID`.
 | `--compile ID` | `compileId` | the compile this problem belongs to |
 
 ```bash
-tools/cmd/vibegraph-client error "The filter cutoff is wired to a colour; connect a number (Hz) instead" \
+tools/cmd/halugraph-client error "The filter cutoff is wired to a colour; connect a number (Hz) instead" \
   --severity warning --code type-mismatch --graph main --node filter1 --port cutoff --compile 20260928-180000
 ```
 
@@ -598,8 +598,8 @@ Output (the stored diagnostics):
 ### `errors list` / `errors clear` — list or clear reported problems
 
 ```
-tools/cmd/vibegraph-client errors list
-tools/cmd/vibegraph-client errors clear [--compile ID]
+tools/cmd/halugraph-client errors list
+tools/cmd/halugraph-client errors clear [--compile ID]
 ```
 
 `GET /api/diagnostics` lists the agent- and server-reported problems. The UI computes validator problems
@@ -611,7 +611,7 @@ of them or only one compile's. Clear a compile's old problems before you report 
 | `--compile ID` | (clear) only this compile's problems. An empty ID is a usage error, never "clear everything" |
 
 ```bash
-tools/cmd/vibegraph-client errors clear --compile 20260928-180000
+tools/cmd/halugraph-client errors clear --compile 20260928-180000
 ```
 
 ```json
@@ -623,10 +623,10 @@ tools/cmd/vibegraph-client errors clear --compile 20260928-180000
 ### `compile start` / `compile progress` / `compile done` / `compile list` — compile lifecycle
 
 ```
-tools/cmd/vibegraph-client compile start ID
-tools/cmd/vibegraph-client compile progress ID TEXT [--progress P]
-tools/cmd/vibegraph-client compile done ID [--failed] [--summary S]
-tools/cmd/vibegraph-client compile list
+tools/cmd/halugraph-client compile start ID
+tools/cmd/halugraph-client compile progress ID TEXT [--progress P]
+tools/cmd/halugraph-client compile done ID [--failed] [--summary S]
+tools/cmd/halugraph-client compile list
 ```
 
 The compile procedure lives in `process/compile.md`; these commands report its lifecycle:
@@ -648,9 +648,9 @@ The compile procedure lives in `process/compile.md`; these commands report its l
 | `--summary S` | (done) one line for the user: what was built, or why it failed |
 
 ```bash
-tools/cmd/vibegraph-client compile start 20260928-180000
-tools/cmd/vibegraph-client compile progress 20260928-180000 "Generating node modules (3/7)" --progress 0.4
-tools/cmd/vibegraph-client compile done 20260928-180000 --summary "Synth with 7 nodes; the knob controls cutoff"
+tools/cmd/halugraph-client compile start 20260928-180000
+tools/cmd/halugraph-client compile progress 20260928-180000 "Generating node modules (3/7)" --progress 0.4
+tools/cmd/halugraph-client compile done 20260928-180000 --summary "Synth with 7 nodes; the knob controls cutoff"
 ```
 
 ```json
@@ -682,8 +682,8 @@ tools/cmd/vibegraph-client compile done 20260928-180000 --summary "Synth with 7 
 ### `info` / `project` — project info
 
 ```
-tools/cmd/vibegraph-client info
-tools/cmd/vibegraph-client project
+tools/cmd/halugraph-client info
+tools/cmd/halugraph-client project
 ```
 
 `GET /api/project`. The two names do the same thing.
@@ -691,34 +691,34 @@ tools/cmd/vibegraph-client project
 ```json
 {
   "root": "/home/ada/art/synth",
-  "vg": { "vibegraph": "0.1.0", "name": "synth", "description": "A reactive synth", "main": "main" },
+  "hlg": { "halugraph": "0.1.0", "name": "synth", "description": "A reactive synth", "main": "main" },
   "version": "0.1.0",
   "url": "http://127.0.0.1:4747/",
   "previewBaseUrl": "http://127.0.0.1:4748/preview/",
-  "socket": "/home/ada/art/synth/util/vibegraph.sock",
+  "socket": "/home/ada/art/synth/util/halugraph.sock",
   "pid": 41235
 }
 ```
 
-### `ping` — is vibegraph reachable?
+### `ping` — is halugraph reachable?
 
 ```
-tools/cmd/vibegraph-client ping [--wait S]
+tools/cmd/halugraph-client ping [--wait S]
 ```
 
 `GET /api/project`, summarised. `via` says how the client connected (`unix` or `tcp`). Without
-`--wait` it is one attempt: exit 0 when vibegraph answers, exit 3 when it is not running.
+`--wait` it is one attempt: exit 0 when halugraph answers, exit 3 when it is not running.
 
 | flag | meaning |
 |---|---|
-| `--wait S` | keep trying for up to `S` seconds (at most `3600`) until vibegraph answers: retries every 0.2–1 s while it is not running (or not answering yet). Exit 0 as soon as it answers, with `waited` (seconds) in the output; exit **3** when the time is up (`vibegraph did not answer within S s (…last reason…)`). An HTTP error is an answer: exit 2 at once. |
+| `--wait S` | keep trying for up to `S` seconds (at most `3600`) until halugraph answers: retries every 0.2–1 s while it is not running (or not answering yet). Exit 0 as soon as it answers, with `waited` (seconds) in the output; exit **3** when the time is up (`halugraph did not answer within S s (…last reason…)`). An HTTP error is an answer: exit 2 at once. |
 
-Use `ping --wait` instead of `sleep` loops when vibegraph is not running: ask the user to start it,
+Use `ping --wait` instead of `sleep` loops when halugraph is not running: ask the user to start it,
 then block until it is up (give the shell tool a 10-minute timeout for `--wait 540`).
 
 ```bash
-tools/cmd/vibegraph-client ping
-tools/cmd/vibegraph-client ping --wait 540    # after asking the user to start vibegraph
+tools/cmd/halugraph-client ping
+tools/cmd/halugraph-client ping --wait 540    # after asking the user to start halugraph
 ```
 
 ```json
@@ -746,16 +746,16 @@ Exit code 3 after `--wait 540`:
 
 ```json
 {
-  "error": "vibegraph did not answer within 540 s (cannot reach vibegraph: no live socket and util/instance.json is missing)",
-  "hint": "vibegraph is not running for /home/ada/art/synth. Ask the user to start it: vibegraph /home/ada/art/synth"
+  "error": "halugraph did not answer within 540 s (cannot reach halugraph: no live socket and util/instance.json is missing)",
+  "hint": "halugraph is not running for /home/ada/art/synth. Ask the user to start it: halugraph /home/ada/art/synth"
 }
 ```
 
 ### `graphs` / `nodes` — list graphs and node types
 
 ```
-tools/cmd/vibegraph-client graphs
-tools/cmd/vibegraph-client nodes
+tools/cmd/halugraph-client graphs
+tools/cmd/halugraph-client nodes
 ```
 
 `GET /api/graphs` / `GET /api/nodes`, sorted by name.
@@ -781,7 +781,7 @@ tools/cmd/vibegraph-client nodes
 ### `graph` — read a graph
 
 ```
-tools/cmd/vibegraph-client graph NAME [--resolved] [--compile ID]
+tools/cmd/halugraph-client graph NAME [--resolved] [--compile ID]
 ```
 
 * Without flags: `GET /api/graph?name=NAME` returns the raw YAML `text`, the parsed `graph` and its
@@ -808,7 +808,7 @@ tools/cmd/vibegraph-client graph NAME [--resolved] [--compile ID]
 | `--compile ID` | from that compile's snapshot (implies `--resolved`; an empty ID is a usage error) |
 
 ```bash
-tools/cmd/vibegraph-client graph main --resolved --compile 20260928-180000
+tools/cmd/halugraph-client graph main --resolved --compile 20260928-180000
 ```
 
 ```json
@@ -866,13 +866,13 @@ tools/cmd/vibegraph-client graph main --resolved --compile 20260928-180000
 ### `node` — read a node type
 
 ```
-tools/cmd/vibegraph-client node NAME
+tools/cmd/halugraph-client node NAME
 ```
 
 `GET /api/node?name=NAME` returns `text` (YAML), the parsed `nodeType` and `diagnostics`.
 
 ```bash
-tools/cmd/vibegraph-client node audio/oscillator
+tools/cmd/halugraph-client node audio/oscillator
 ```
 
 ```json
@@ -897,7 +897,7 @@ tools/cmd/vibegraph-client node audio/oscillator
 ### `validate` — check graphs and node types
 
 ```
-tools/cmd/vibegraph-client validate [--graph G]
+tools/cmd/halugraph-client validate [--graph G]
 ```
 
 `GET /api/validate[?graph=G]` returns the validator and YAML diagnostics computed from the files on disk.
@@ -939,7 +939,7 @@ The user pressed Compile. Run `compile start <compileId>`, follow `process/compi
 `error … --compile <compileId>`, finish with `compile done`, then `wait` again. `previous` is the
 successful compile this one builds on (the one of the same graph that finished last, else the one of
 any graph that finished last), which you can reuse for an incremental build. When `seededFrom` is set,
-vibegraph already copied that compile's `app/` (sources, config, `node_modules`, caches — not `dist/` or
+halugraph already copied that compile's `app/` (sources, config, `node_modules`, caches — not `dist/` or
 logs) into `paths.app`: update it in place instead of copying the template (process/compile.md
 Steps 6–7). `diagnostics` are the validator's findings on the snapshot (plus a `seed-copy-failed`
 warning when that copy failed — then `app/` does not exist and you start from the template).
@@ -949,7 +949,7 @@ warning when that copy failed — then `app/` does not exist and you start from 
   "id": "ev-3",
   "type": "compile",
   "createdAt": "2026-09-28T18:00:00.000Z",
-  "instructions": "Compile graph \"main\" (compile 20260928-180000). Run `tools/cmd/vibegraph-client compile start 20260928-180000`, then follow process/compile.md …",
+  "instructions": "Compile graph \"main\" (compile 20260928-180000). Run `tools/cmd/halugraph-client compile start 20260928-180000`, then follow process/compile.md …",
   "compileId": "20260928-180000",
   "graph": "main",
   "paths": {
@@ -1027,13 +1027,13 @@ Nothing happened within the wait time. Call `wait` again immediately.
   "id": "ev-7",
   "type": "timeout",
   "createdAt": "2026-09-28T18:09:00.000Z",
-  "instructions": "Nothing happened. Call `tools/cmd/vibegraph-client wait` again immediately."
+  "instructions": "Nothing happened. Call `tools/cmd/halugraph-client wait` again immediately."
 }
 ```
 
 #### `shutdown`
 
-vibegraph is stopping. Stop the loop and tell the user in your terminal that vibegraph stopped. Further
+halugraph is stopping. Stop the loop and tell the user in your terminal that halugraph stopped. Further
 commands would exit 3.
 
 ```json
@@ -1041,7 +1041,7 @@ commands would exit 3.
   "id": "ev-8",
   "type": "shutdown",
   "createdAt": "2026-09-28T19:00:00.000Z",
-  "instructions": "vibegraph is shutting down. Stop the loop and tell the user that vibegraph stopped."
+  "instructions": "halugraph is shutting down. Stop the loop and tell the user that halugraph stopped."
 }
 ```
 
@@ -1051,7 +1051,7 @@ commands would exit 3.
 hello --name "Claude Code"                       # once; read "instructions" and "pendingEvents"
 loop:
     event = wait                                  # shell tool timeout 10 min (or wait --timeout 100)
-    exit code 3?  → tell the user "vibegraph is not running — please start it: vibegraph <root>",
+    exit code 3?  → tell the user "halugraph is not running — please start it: halugraph <root>",
                     then ping --wait 540 (shell tool timeout 10 min) and start over with hello
     switch event.type:
         compile  → compile start ID → process/compile.md → compile done ID [--failed] --summary …
@@ -1059,7 +1059,7 @@ loop:
         answer   → continue the task that asked
         cancel   → stop that compile's work now
         timeout  → (nothing)
-        shutdown → tell the user vibegraph stopped; stop the loop
+        shutdown → tell the user halugraph stopped; stop the loop
     (always follow event.instructions; they win over this sketch)
 ```
 
@@ -1077,21 +1077,21 @@ Good habits:
 
 | symptom | cause and fix |
 |---|---|
-| exit 3, `vibegraph is not running for …` | The server is not started for this project, or it stopped. Ask the user to run the command in the hint (`vibegraph <root>`), then `ping --wait 540` (shell tool timeout 10 min) — it returns as soon as vibegraph answers. Do not `sleep` in a loop. |
-| exit 3, `vibegraph did not answer within … s` | `ping --wait` gave up: vibegraph was not started in time. Tell the user again (in the terminal) and wait once more, or stop and ask them to tell you when it runs. |
-| exit 3 while `util/vibegraph.sock` exists | A stale socket from a crashed server. The client already tried TCP too. Ask the user to restart vibegraph, which cleans up. |
-| exit 1, `no vibegraph project found` | You are outside the project and the client is not the project's own copy. `cd` to the project root, or pass `--root <project>`. |
-| exit 1, `--root … is not a vibegraph project` | `--root` / `VIBEGRAPH_ROOT` must be the folder that contains `.vg`, not a subfolder. |
-| exit 1, `the request is … MB; vibegraph accepts at most 10 MB` | Your `dialog --file` (or other text) is too big. Show a summary and point to the file instead. |
-| exit 3, `util/instance.json belongs to another project` / `has no "root"` / `is not an address of this machine` | The file was not written by vibegraph for this folder (a copied project, or a file committed by someone else). Ask the user to start vibegraph for this folder (`vibegraph <root>`); that rewrites it. |
-| exit 2, `cannot reach vibegraph from inside the Codex sandbox (…)` | **Codex sandbox.** Codex runs commands in a sandbox without network, which also blocks vibegraph on this computer (the client sees `CODEX_SANDBOX_NETWORK_DISABLED=1`). The project's `.codex/rules/vibegraph.rules` lets the client out, but Codex loads it only for a trusted folder. Ask the user to quit Codex, start it again in the project folder and answer its "trust this folder" question with yes. Do not `ping --wait`: it cannot succeed until then. |
-| exit 2, `vibegraph-client internal error: …` | A bug in the client, not in your command. Tell the user and include the error. |
+| exit 3, `halugraph is not running for …` | The server is not started for this project, or it stopped. Ask the user to run the command in the hint (`halugraph <root>`), then `ping --wait 540` (shell tool timeout 10 min) — it returns as soon as halugraph answers. Do not `sleep` in a loop. |
+| exit 3, `halugraph did not answer within … s` | `ping --wait` gave up: halugraph was not started in time. Tell the user again (in the terminal) and wait once more, or stop and ask them to tell you when it runs. |
+| exit 3 while `util/halugraph.sock` exists | A stale socket from a crashed server. The client already tried TCP too. Ask the user to restart halugraph, which cleans up. |
+| exit 1, `no halugraph project found` | You are outside the project and the client is not the project's own copy. `cd` to the project root, or pass `--root <project>`. |
+| exit 1, `--root … is not a halugraph project` | `--root` / `HALUGRAPH_ROOT` must be the folder that contains `.hlg`, not a subfolder. |
+| exit 1, `the request is … MB; halugraph accepts at most 10 MB` | Your `dialog --file` (or other text) is too big. Show a summary and point to the file instead. |
+| exit 3, `util/instance.json belongs to another project` / `has no "root"` / `is not an address of this machine` | The file was not written by halugraph for this folder (a copied project, or a file committed by someone else). Ask the user to start halugraph for this folder (`halugraph <root>`); that rewrites it. |
+| exit 2, `cannot reach halugraph from inside the Codex sandbox (…)` | **Codex sandbox.** Codex runs commands in a sandbox without network, which also blocks halugraph on this computer (the client sees `CODEX_SANDBOX_NETWORK_DISABLED=1`). The project's `.codex/rules/halugraph.rules` lets the client out, but Codex loads it only for a trusted folder. Ask the user to quit Codex, start it again in the project folder and answer its "trust this folder" question with yes. Do not `ping --wait`: it cannot succeed until then. |
+| exit 2, `halugraph-client internal error: …` | A bug in the client, not in your command. Tell the user and include the error. |
 | `wait` / `ask` killed by your tool after ~2 min | Your shell tool's timeout is shorter than the wait. Raise it to 10 min, or pass `--timeout 100`. No event is lost. |
-| exit 2, `request timed out` | The server did not answer within the wait time + 30 s. Retry; if it persists, ask the user whether vibegraph hangs. |
+| exit 2, `request timed out` | The server did not answer within the wait time + 30 s. Retry; if it persists, ask the user whether halugraph hangs. |
 | exit 2, HTTP 400 on `compile done` | `agents/compiles/build/<ID>/index.html` is missing. Build with `--base ./` into that folder first, or report `--failed`. |
 | exit 2, HTTP 404 | Wrong graph/node/compile/dialog name or id. List them with `graphs`, `nodes`, `compile list`. |
 | exit 2, HTTP 409 on a dialog | The dialog is no longer open: it was already answered or cancelled. |
 | output looks escaped (`é`) | stdout is not UTF-8 (e.g. `PYTHONIOENCODING=ascii`). It is still valid JSON; any JSON parser decodes it. |
-| exit 127, `no python 3.8 or newer found` | The launcher found no working python (a `python3` that is only the Microsoft Store stub does not count). Ask the user to install Python 3.8+ from python.org (Windows: tick *Add python.exe to PATH*) or to set `VIBEGRAPH_PYTHON` to a python executable. |
-| Windows: `toolscmdvibegraph-client: command not found` (exit 127, no JSON) | Backslashes are escapes in Git Bash. Write `tools/cmd/vibegraph-client`; `tools\cmd\vibegraph-client.cmd` is for cmd.exe / PowerShell. |
+| exit 127, `no python 3.8 or newer found` | The launcher found no working python (a `python3` that is only the Microsoft Store stub does not count). Ask the user to install Python 3.8+ from python.org (Windows: tick *Add python.exe to PATH*) or to set `HALUGRAPH_PYTHON` to a python executable. |
+| Windows: `toolscmdhalugraph-client: command not found` (exit 127, no JSON) | Backslashes are escapes in Git Bash. Write `tools/cmd/halugraph-client`; `tools\cmd\halugraph-client.cmd` is for cmd.exe / PowerShell. |
 | names with `/` or spaces | Pass them as they are (`graph "my graphs/über synth"`); the client URL-encodes them. |

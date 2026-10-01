@@ -10,7 +10,7 @@ import { OUTPUT_TYPE } from '../../shared/types';
 /** Name of the scratch graph the tutorial patches in (the user's graphs stay untouched). */
 export const TUTORIAL_GRAPH = 'tutorial';
 /** Description of a fresh scratch graph — how the tutorial recognizes its own graph. */
-export const SCRATCH_DESCRIPTION = 'Scratch graph of the vibegraph tutorial — safe to delete.';
+export const SCRATCH_DESCRIPTION = 'Scratch graph of the halugraph tutorial — safe to delete.';
 /** Id of the output node in a fresh tutorial graph. */
 export const APP_NODE_ID = 'app';
 export const BUTTON_TYPE = 'ui/button';

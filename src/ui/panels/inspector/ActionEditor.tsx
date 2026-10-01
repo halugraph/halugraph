@@ -92,7 +92,7 @@ export function ActionEditor({ value, onChange, label, hint, placeholder, focusa
               textTransform: 'none',
               lineHeight: 1,
               color: 'text.secondary',
-              borderColor: t.palette.vg.inputBorder,
+              borderColor: t.palette.hlg.inputBorder,
             },
             '& .MuiToggleButton-root.Mui-selected, & .MuiToggleButton-root.Mui-selected:hover': {
               color: 'text.primary',
@@ -147,8 +147,8 @@ export function ActionEditor({ value, onChange, label, hint, placeholder, focusa
             p: 1.25,
             borderRadius: 1.5,
             border: 1,
-            borderColor: 'vg.inputBorder',
-            bgcolor: 'vg.input',
+            borderColor: 'hlg.inputBorder',
+            bgcolor: 'hlg.input',
             cursor: 'text',
             '&:focus-visible': { outline: 1, outlineColor: 'primary.main' },
           }}

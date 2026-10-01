@@ -15,7 +15,7 @@ import path from 'node:path';
 import request from 'supertest';
 import type { AssetListResponse, AssetUploadResponse } from '../shared/api';
 import type { GraphDoc, ProjectInfo, ServerState } from '../shared/types';
-import { VIBEGRAPH_VERSION } from '../shared/version';
+import { HALUGRAPH_VERSION } from '../shared/version';
 import { AgentBridge } from './bridge';
 import { CompileManager } from './compiles';
 import { Git } from './git';
@@ -33,7 +33,7 @@ async function tmp(prefix: string): Promise<string> {
 
 let env: NodeJS.ProcessEnv;
 beforeAll(async () => {
-  const home = await tmp('vg-assets-http-home-');
+  const home = await tmp('hlg-assets-http-home-');
   const cfg = path.join(home, 'gitconfig');
   await fsp.writeFile(cfg, '');
   env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: home, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
@@ -59,7 +59,7 @@ afterAll(async () => {
 });
 
 async function setup(opts: { maxAttachmentBytes?: number } = {}): Promise<Harness> {
-  const root = path.join(await tmp('vg assets http ü-'), 'my project ✨');
+  const root = path.join(await tmp('hlg assets http ü-'), 'my project ✨');
   await initProject(root, { name: 'Assets ✨', git: { env } });
   const git = new Git(root, { env });
   const store = new ProjectStore(root);
@@ -71,8 +71,8 @@ async function setup(opts: { maxAttachmentBytes?: number } = {}): Promise<Harnes
   let port = 0;
   const info = (): ProjectInfo => ({
     root,
-    vg: { vibegraph: VIBEGRAPH_VERSION, name: 'Assets ✨', description: '', main: 'main' },
-    version: VIBEGRAPH_VERSION,
+    hlg: { halugraph: HALUGRAPH_VERSION, name: 'Assets ✨', description: '', main: 'main' },
+    version: HALUGRAPH_VERSION,
     url: `http://127.0.0.1:${port}/`,
     previewBaseUrl: `http://127.0.0.1:${port + 1}/preview/`,
     socket: null,
@@ -252,7 +252,7 @@ describe('PUT /api/assets', () => {
     const chunked = await raw(h, 'PUT', '/api/assets?name=big2.bin', { headers: { 'content-type': 'application/octet-stream' }, body: stream() });
     expect(chunked.status).toBe(413);
     expect(assetsOnDisk(h)).toEqual([]);
-    expect(fs.readdirSync(path.join(h.root, 'agents/tmp')).filter((f) => f.startsWith('.vg-upload'))).toEqual([]);
+    expect(fs.readdirSync(path.join(h.root, 'agents/tmp')).filter((f) => f.startsWith('.hlg-upload'))).toEqual([]);
     // the server keeps working
     const ok = await upload(h, 'ok.bin', Buffer.alloc(1000, 2));
     expect(ok.status).toBe(200);
@@ -344,11 +344,11 @@ describe('PUT /api/assets', () => {
     req.on('error', () => undefined);
     req.write(Buffer.alloc(1000, 1));
     // barriers, no wall-clock windows: the upload has started (its temp file exists), then it is gone
-    const tmpFiles = () => (fs.existsSync(path.join(h.root, 'agents/tmp')) ? fs.readdirSync(path.join(h.root, 'agents/tmp')).filter((f) => f.startsWith('.vg-upload')) : []);
+    const tmpFiles = () => (fs.existsSync(path.join(h.root, 'agents/tmp')) ? fs.readdirSync(path.join(h.root, 'agents/tmp')).filter((f) => f.startsWith('.hlg-upload')) : []);
     while (!tmpFiles().length) await new Promise((r) => setTimeout(r, 5));
     req.destroy();
     while (tmpFiles().length) await new Promise((r) => setTimeout(r, 5));
-    expect(fs.readdirSync(path.join(h.root, 'agents/tmp')).filter((f) => f.startsWith('.vg-upload'))).toEqual([]);
+    expect(fs.readdirSync(path.join(h.root, 'agents/tmp')).filter((f) => f.startsWith('.hlg-upload'))).toEqual([]);
     expect(assetsOnDisk(h)).toEqual([]);
   });
 });
@@ -365,7 +365,7 @@ describe('GET /api/assets', () => {
     const main = (await h.api.get('/api/graph?name=main')).body.graph as GraphDoc;
     const withRef: GraphDoc = { ...main, nodes: main.nodes.map((n, i) => (i === 0 ? { ...n, attachments: [{ file: used.file, name: 'layout', role: 'reference' }] } : n)) };
     expect((await h.api.put('/api/graph?name=main').set('content-type', 'application/json').send({ graph: withRef })).status).toBe(200);
-    const list = (await h.api.get('/api/assets').set('x-vibegraph-client', 'agent')).body as AssetListResponse;
+    const list = (await h.api.get('/api/assets').set('x-halugraph-client', 'agent')).body as AssetListResponse;
     expect(list.assets.filter(notSeeded(h)).map((a) => a.file)).toEqual([used.file, unused.file].sort());
     expect(list.assets.find((a) => a.file === used.file)).toMatchObject({ mime: 'image/png', width: 4, height: 4, referencedBy: [{ graph: 'main', node: withRef.nodes[0].id, name: 'layout' }] });
     expect(list.assets.find((a) => a.file === unused.file)?.referencedBy).toEqual([]);
@@ -404,7 +404,7 @@ describe('GET /api/assets/<file>', () => {
     expect(res.headers['cross-origin-resource-policy']).toBe('same-origin');
     expect(res.headers['content-security-policy']).toBe("frame-ancestors 'self'");
     // the agent may read it too
-    expect((await raw(h, 'GET', `/api/${up.file}`, { headers: { 'x-vibegraph-client': 'agent' } })).status).toBe(200);
+    expect((await raw(h, 'GET', `/api/${up.file}`, { headers: { 'x-halugraph-client': 'agent' } })).status).toBe(200);
   });
 
   it('SVG, HTML, XML, PDF and text are served with a CSP sandbox', async () => {
@@ -477,22 +477,22 @@ describe('GET /api/assets/<file>', () => {
     const h = await setup();
     const up = (await upload(h, 'ok.txt', 'ok')).body as AssetUploadResponse;
     const name = path.basename(up.file);
-    const secret = fs.readFileSync(path.join(h.root, '.vg'), 'utf8');
+    const secret = fs.readFileSync(path.join(h.root, '.hlg'), 'utf8');
     fs.writeFileSync(path.join(h.root, 'assets', 'README.md'), '# not an asset');
-    fs.symlinkSync(path.join(h.root, '.vg'), path.join(h.root, 'assets', `${'a'.repeat(16)}-link.txt`));
+    fs.symlinkSync(path.join(h.root, '.hlg'), path.join(h.root, 'assets', `${'a'.repeat(16)}-link.txt`));
     fs.mkdirSync(path.join(h.root, 'assets', 'sub'));
     fs.writeFileSync(path.join(h.root, 'assets', 'sub', `${'b'.repeat(16)}-deep.txt`), secret);
     const bad = [
-      '/api/assets/..%2f.vg',
-      '/api/assets/%2e%2e%2f.vg',
-      '/api/assets/%2E%2E%2F.vg',
-      '/api/assets/..%5c.vg',
+      '/api/assets/..%2f.hlg',
+      '/api/assets/%2e%2e%2f.hlg',
+      '/api/assets/%2E%2E%2F.hlg',
+      '/api/assets/..%5c.hlg',
       '/api/assets/%2e%2e',
       '/api/assets/..',
       '/api/assets/.',
-      '/api/assets/%252e%252e%252f.vg',
-      '/api/assets/../.vg',
-      '/api/assets/..;/.vg',
+      '/api/assets/%252e%252e%252f.hlg',
+      '/api/assets/../.hlg',
+      '/api/assets/..;/.hlg',
       `/api/assets/${name}%00`,
       `/api/assets/${name}%2f`,
       `/api/assets/sub%2f${'b'.repeat(16)}-deep.txt`,
@@ -573,7 +573,7 @@ describe('POST /api/assets/cleanup', () => {
     const conflict = await h.api.post('/api/assets/cleanup').set('content-type', 'application/json').send({ files: [a.file] });
     expect(conflict.status).toBe(409);
     expect(conflict.body.hint).toContain('main');
-    for (const body of [[], { files: 'x' }, { files: [1] }, { files: ['../.vg'] }]) {
+    for (const body of [[], { files: 'x' }, { files: [1] }, { files: ['../.hlg'] }]) {
       const res = await h.api.post('/api/assets/cleanup').set('content-type', 'application/json').send(body);
       expect(res.status, JSON.stringify(body)).toBe(400);
     }
@@ -613,7 +613,7 @@ describe('compile with attachments', () => {
     const event = h.bridge.peek().find((e) => e.type === 'compile' && e.compileId === id);
     expect(event?.instructions).toContain('1 reference attachment and 1 embedded attachment');
     expect(event?.instructions).toContain(`agents/compiles/${id}/app/public/assets/<nodeId>/<file name>`);
-    const resolved = (await h.api.get(`/api/resolved?name=main&compile=${id}`).set('x-vibegraph-client', 'agent')).body;
+    const resolved = (await h.api.get(`/api/resolved?name=main&compile=${id}`).set('x-halugraph-client', 'agent')).body;
     const node = resolved.nodes.find((n: { id: string }) => n.id === nodeId);
     expect(node.attachments).toEqual([
       { file: img.file, name: 'layout', role: 'reference', description: 'Two knobs on top', mime: 'image/png', size: img.size, width: 640, height: 360 },

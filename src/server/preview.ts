@@ -1,7 +1,7 @@
 /**
  * The preview listener's app (spec §5.3 / §5.4): generated apps are served from their OWN origin — a
  * second TCP listener of the same server (server.ts) — so a build, and every npm package it bundles,
- * cannot call the vibegraph API (the API refuses its Origin, and there is no API, UI or WebSocket here).
+ * cannot call the halugraph API (the API refuses its Origin, and there is no API, UI or WebSocket here).
  *
  *   GET /preview/<id>/…      static files of agents/compiles/build/<id>/ (directories → index.html,
  *                            /preview/<id> → /preview/<id>/, dotfiles hidden, no-cache, traversal-safe)
@@ -12,7 +12,7 @@
  *   anything else            404 page; methods other than GET / HEAD → 405
  *
  * Every request passes the same Host / Origin checks as the API (DNS-rebinding guard). The served build
- * id is exposed in the `X-Vibegraph-Build` header (`latest` when the build/latest folder was used).
+ * id is exposed in the `X-Halugraph-Build` header (`latest` when the build/latest folder was used).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,7 +26,7 @@ import { isCanonicalRequest } from './staticGuard';
 import { compareCompileIds, isCompileId } from './timestamp';
 
 /** Response header naming the build that was served (`<compile id>` or `latest`). */
-export const PREVIEW_BUILD_HEADER = 'x-vibegraph-build';
+export const PREVIEW_BUILD_HEADER = 'x-halugraph-build';
 
 export interface PreviewContext {
   /** Absolute project root. */
@@ -36,7 +36,7 @@ export interface PreviewContext {
   security?: Partial<SecurityOptions>;
   /** Project name for the index page. */
   projectName?: () => string;
-  /** The vibegraph UI (a plain link on the index page). */
+  /** The halugraph UI (a plain link on the index page). */
   uiUrl?: () => string;
 }
 
@@ -58,14 +58,14 @@ function resolveBuild(ctx: PreviewContext, id: string): { dir: string; build: st
   return isDir(dir) ? { dir, build: id } : null;
 }
 
-/** Links out of a 404 page: the build's start page (when it exists), all builds, vibegraph. */
+/** Links out of a 404 page: the build's start page (when it exists), all builds, halugraph. */
 function pageLinks(ctx: PreviewContext, build: string | null): string {
   const links: string[] = [];
   if (build) links.push(`<a href="/preview/${escapeHtml(build)}/">Start page of this build</a>`);
   else links.push('<a href="/preview/latest/">The latest build</a>');
   links.push('<a href="/">All builds</a>');
   const ui = ctx.uiUrl?.();
-  if (ui) links.push(`<a href="${escapeHtml(ui)}">Open vibegraph</a>`);
+  if (ui) links.push(`<a href="${escapeHtml(ui)}">Open halugraph</a>`);
   return `<p>${links.join(' · ')}</p>`;
 }
 
@@ -79,7 +79,7 @@ function notFound(ctx: PreviewContext, res: Response, id: string, what: string):
   } else if (id === LATEST_BUILD) {
     title = 'Nothing built yet';
     const ui = ctx.uiUrl?.();
-    body = `<p>Press <b>Compile</b> (F5) in ${ui ? `<a href="${escapeHtml(ui)}">vibegraph</a>` : 'vibegraph'}; once your agent finishes the build it appears here.</p>`;
+    body = `<p>Press <b>Compile</b> (F5) in ${ui ? `<a href="${escapeHtml(ui)}">halugraph</a>` : 'halugraph'}; once your agent finishes the build it appears here.</p>`;
   } else {
     title = 'Preview not found';
     body = `<p>There is no build <code>${escapeHtml(id)}</code>. Compile again, or open another build.</p>${pageLinks(ctx, null)}`;
@@ -119,8 +119,8 @@ function formatTime(iso: string | undefined): string {
 function indexPage(ctx: PreviewContext): string {
   const name = ctx.projectName?.() ?? path.basename(ctx.root);
   const ui = ctx.uiUrl?.();
-  const intro = `<p class="muted">Builds of <b>${escapeHtml(name)}</b>, compiled by your agent. This origin only serves previews — it cannot reach the vibegraph API.${
-    ui ? ` <a href="${escapeHtml(ui)}">Open vibegraph</a>` : ''
+  const intro = `<p class="muted">Builds of <b>${escapeHtml(name)}</b>, compiled by your agent. This origin only serves previews — it cannot reach the halugraph API.${
+    ui ? ` <a href="${escapeHtml(ui)}">Open halugraph</a>` : ''
   }</p>`;
   const builds = path.join(ctx.root, ...BUILDS_DIR.split('/'));
   const built: CompileRecord[] = ctx.compiles
@@ -129,7 +129,7 @@ function indexPage(ctx: PreviewContext): string {
     .sort((a, b) => compareCompileIds(b.id, a.id));
   const latest = resolveBuild(ctx, LATEST_BUILD);
   if (!latest && !built.length) {
-    return htmlPage(`Previews — ${name}`, `${intro}<p>Nothing has been built yet. Press <b>Compile</b> (F5) in vibegraph; once your agent finishes the build it appears here.</p>`, { wide: true });
+    return htmlPage(`Previews — ${name}`, `${intro}<p>Nothing has been built yet. Press <b>Compile</b> (F5) in halugraph; once your agent finishes the build it appears here.</p>`, { wide: true });
   }
   const latestRecord = latest && latest.build !== LATEST_BUILD ? built.find((r) => r.id === latest.build) : undefined;
   const latestLine = latest
@@ -164,7 +164,7 @@ export function createPreviewApp(ctx: PreviewContext): Express {
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.status(405).setHeader('Allow', 'GET, HEAD');
-      res.json({ error: `${req.method} is not supported here`, hint: 'This origin only serves previews (GET). The vibegraph API is on the main port.' });
+      res.json({ error: `${req.method} is not supported here`, hint: 'This origin only serves previews (GET). The halugraph API is on the main port.' });
       return;
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');

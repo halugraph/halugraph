@@ -2,7 +2,7 @@
  * Vite dev-server plugin (vite.config.ts; `npm run dev`, `npm run dev:ui`): the terminal token (spec §11
  * Security) for Vite's own index.html.
  *
- * The vibegraph server embeds a per-launch token as `<meta name="vibegraph-terminal-token">` in the page it
+ * The halugraph server embeds a per-launch token as `<meta name="halugraph-terminal-token">` in the page it
  * serves and requires it on every terminal route. In dev mode the browser loads Vite's index.html instead,
  * which has no token — every terminal request answered 403. This plugin copies the tag from the backend's
  * page (`GET <backend>/`; the server adds it to its "UI not built" page too) into Vite's page:
@@ -19,7 +19,7 @@
 // nothing TypeScript-only: Vite's native config loader handles it too.
 
 /** = TERMINAL_TOKEN_META of src/shared/api.ts (viteTerminalToken.test.ts checks they agree). */
-export const TERMINAL_TOKEN_META = 'vibegraph-terminal-token';
+export const TERMINAL_TOKEN_META = 'halugraph-terminal-token';
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,512}$/;
 
@@ -32,7 +32,7 @@ function decodeEntities(s) {
 }
 
 /**
- * The `content` of every `<meta name="vibegraph-terminal-token">` in a page.
+ * The `content` of every `<meta name="halugraph-terminal-token">` in a page.
  * @param {string} html
  * @returns {string[]}
  */
@@ -96,7 +96,7 @@ export function terminalTokenPlugin(opts) {
   };
 
   return {
-    name: 'vibegraph-terminal-token',
+    name: 'halugraph-terminal-token',
     apply: 'serve',
     configResolved(config) {
       logger = config.logger;
@@ -111,7 +111,7 @@ export function terminalTokenPlugin(opts) {
           failing = false;
         } catch (e) {
           if (!failing) {
-            logger.warn(`vibegraph: could not read the terminal token from ${backend} (${e instanceof Error ? e.message : String(e)}) — terminals answer 403 until the page is reloaded with the server running`);
+            logger.warn(`halugraph: could not read the terminal token from ${backend} (${e instanceof Error ? e.message : String(e)}) — terminals answer 403 until the page is reloaded with the server running`);
           }
           failing = true;
           return html;

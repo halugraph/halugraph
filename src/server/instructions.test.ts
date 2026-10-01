@@ -114,7 +114,7 @@ describe('compile instructions', () => {
     expect(text).toContain(`${compilePaths(PREV).input}/ against ${compilePaths(ID).input}/`);
     expect(text).toMatch(/KEEP the modules of unchanged nodes where they are/);
     expect(text).toMatch(/delete the modules and wiring files of nodes and graphs that no longer exist/);
-    expect(text).toContain('VG_RUNTIME_VERSION');
+    expect(text).toContain('HLG_RUNTIME_VERSION');
     expect(text).toContain(`Write ${compilePaths(ID).plan} fresh`);
     expect(text).toMatch(/Do not copy the template over it/);
     expect(text).toMatch(/6\. Update the Vite app/);
@@ -278,15 +278,15 @@ describe('other event instructions', () => {
     const text = shutdownInstructions({ root: '/home/artist/my synth' });
     expect(text).toMatch(/stop/i);
     expect(text).toMatch(/do not call .*wait/i);
-    expect(text).toContain("vibegraph '/home/artist/my synth'");
-    expect(shutdownInstructions()).toContain('vibegraph');
+    expect(text).toContain("halugraph '/home/artist/my synth'");
+    expect(shutdownInstructions()).toContain('halugraph');
   });
 });
 
 describe('hello instructions', () => {
   const project: ProjectInfo = {
     root: '/home/artist/synth',
-    vg: { vibegraph: '0.1.0', name: 'space-synth', description: 'A synth', main: 'main' },
+    hlg: { halugraph: '0.1.0', name: 'space-synth', description: 'A synth', main: 'main' },
     version: '0.1.0',
     url: 'http://127.0.0.1:4747/',
     previewBaseUrl: 'http://127.0.0.1:4747/preview/',
@@ -361,15 +361,15 @@ describe('(M5) agent-aware instructions reach the agent (server wiring)', () => 
   });
 
   it('POST /api/agent/hello answers with the instructions for the name it was given (a blank name keeps the previous one)', async () => {
-    const base = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'vg-instr-')));
+    const base = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-instr-')));
     const env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(base, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', HOME: base, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
     await fsp.writeFile(env.GIT_CONFIG_GLOBAL, '');
-    const saved = process.env.VIBEGRAPH_HOME;
-    process.env.VIBEGRAPH_HOME = path.join(base, 'home');
+    const saved = process.env.HALUGRAPH_HOME;
+    process.env.HALUGRAPH_HOME = path.join(base, 'home');
     const s = await startServer({ root: path.join(base, 'proj ✨'), port: 0, uiDir: null, open: false, git: { env }, terminal: { enabled: false } });
     try {
       const hello = async (body: object) =>
-        ((await (await fetch(`${s.url}api/agent/hello`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-vibegraph-client': 'agent' }, body: JSON.stringify(body) })).json()) as { instructions: string }).instructions;
+        ((await (await fetch(`${s.url}api/agent/hello`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-halugraph-client': 'agent' }, body: JSON.stringify(body) })).json()) as { instructions: string }).instructions;
       expect(await hello({})).toMatch(/Claude Code[^\n]*600000/);
       const codex = await hello({ name: 'Codex' });
       expect(codex).toContain(`${CLIENT} wait --timeout 280`);
@@ -378,8 +378,8 @@ describe('(M5) agent-aware instructions reach the agent (server wiring)', () => 
       expect(await hello({ name: 'Claude Code' })).toContain(`${CLIENT} wait   (Bash tool timeout 600000 ms)`);
     } finally {
       await s.close();
-      if (saved === undefined) delete process.env.VIBEGRAPH_HOME;
-      else process.env.VIBEGRAPH_HOME = saved;
+      if (saved === undefined) delete process.env.HALUGRAPH_HOME;
+      else process.env.HALUGRAPH_HOME = saved;
       await removeTree(base);
     }
   }, 30_000);

@@ -315,7 +315,7 @@ describe('Library — drag & drop', () => {
   it('removes the drag image again', async () => {
     renderLibrary();
     fireEvent.dragStart(entry('audio/oscillator'), { dataTransfer: makeDataTransfer() });
-    await waitFor(() => expect(document.querySelector('.vg-drag-image')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.hlg-drag-image')).toBeNull());
   });
 
   it('headers are not draggable payloads', () => {

@@ -45,7 +45,7 @@ function CommitRow({ commit, head, now, last }: { commit: CommitInfo; head: bool
       role="listitem"
       data-sha={commit.sha}
       aria-label={`${subject}, ${commit.short}, ${commit.author}, ${timeAgo(commit.date, now)}`}
-      sx={{ display: 'flex', gap: 1, px: 1.25, '&:hover': { bgcolor: 'vg.hover' } }}
+      sx={{ display: 'flex', gap: 1, px: 1.25, '&:hover': { bgcolor: 'hlg.hover' } }}
     >
       {/* timeline */}
       <Box aria-hidden sx={{ position: 'relative', width: 18, flexShrink: 0, display: 'flex', justifyContent: 'center' }}>
@@ -61,7 +61,7 @@ function CommitRow({ commit, head, now, last }: { commit: CommitInfo; head: bool
             borderRadius: '50%',
             display: 'grid',
             placeItems: 'center',
-            bgcolor: head ? t.palette.primary.main : t.palette.vg.sidebar,
+            bgcolor: head ? t.palette.primary.main : t.palette.hlg.sidebar,
             color: head ? t.palette.primary.contrastText : t.palette.text.secondary,
             border: `2px solid ${head ? t.palette.primary.main : alpha(t.palette.text.secondary, 0.45)}`,
           })}
@@ -92,7 +92,7 @@ function CommitRow({ commit, head, now, last }: { commit: CommitInfo; head: bool
                 lineHeight: '16px',
                 px: 0.625,
                 borderRadius: 0.75,
-                border: `1px solid ${t.palette.vg.widgetBorder}`,
+                border: `1px solid ${t.palette.hlg.widgetBorder}`,
                 bgcolor: 'transparent',
                 color: t.palette.text.primary,
                 cursor: 'pointer',
@@ -184,8 +184,8 @@ export function HistoryPanel() {
   const baseId = useId();
 
   return (
-    <Box data-tour="history" sx={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, bgcolor: 'vg.sidebar' }}>
-      <Box sx={(t) => ({ display: 'flex', alignItems: 'center', gap: 1, px: 1.25, height: 30, flexShrink: 0, borderBottom: `1px solid ${t.palette.vg.border}` })}>
+    <Box data-tour="history" sx={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, bgcolor: 'hlg.sidebar' }}>
+      <Box sx={(t) => ({ display: 'flex', alignItems: 'center', gap: 1, px: 1.25, height: 30, flexShrink: 0, borderBottom: `1px solid ${t.palette.hlg.border}` })}>
         <Typography sx={{ fontSize: 12, color: 'text.secondary', flex: 1 }} aria-live="polite">
           {history.length ? `${history.length}${history.length >= HISTORY_LIMIT ? '+' : ''} commit${history.length === 1 ? '' : 's'} · every save is a commit` : 'Git history'}
         </Typography>
@@ -195,8 +195,8 @@ export function HistoryPanel() {
               <RefreshRounded
                 sx={{
                   fontSize: 17,
-                  animation: refreshing ? 'vg-history-spin 0.8s linear infinite' : 'none',
-                  '@keyframes vg-history-spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } },
+                  animation: refreshing ? 'hlg-history-spin 0.8s linear infinite' : 'none',
+                  '@keyframes hlg-history-spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } },
                 }}
               />
             </IconButton>
@@ -245,7 +245,7 @@ export function HistoryPanel() {
                     letterSpacing: '0.05em',
                     textTransform: 'uppercase',
                     color: 'text.secondary',
-                    bgcolor: 'vg.sidebar',
+                    bgcolor: 'hlg.sidebar',
                   }}
                 >
                   {dayLabel(day.commits[0].date, now)}

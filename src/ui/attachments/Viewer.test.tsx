@@ -5,7 +5,7 @@ import { api } from '../api/client';
 import { graphState, renderWithTheme, resetAll } from '../panels/inspector/testUtils';
 import { emitUiEvent, onUiEvent, type UiEvents } from '../state/events';
 import { useStore } from '../state/store';
-import { makeGraph, makeNode, makeServerState, makeVg } from '../test/fixtures';
+import { makeGraph, makeNode, makeServerState, makeHlg } from '../test/fixtures';
 import { __setAudioFactoryForTests, stopAudio, toggleAudio, useAudioPlayback } from '../editors/graph/audioPlayback';
 import { AttachmentViewer } from './Viewer';
 
@@ -28,8 +28,8 @@ function seedNode(attachments: Attachment[], assets: Attachment[] = attachments)
       ...initial,
       ready: true,
       server: makeServerState(),
-      vg: makeVg(),
-      vgBase: makeVg(),
+      hlg: makeHlg(),
+      hlgBase: makeHlg(),
       graphs: { main: graphState('main', doc) },
       nodeTypes: {},
       assets: Object.fromEntries(assets.map((a): [string, AssetInfo] => [a.file, { file: a.file, size: 1234, mime: a.mime ?? '', sha256: 'ab'.repeat(32) }])),

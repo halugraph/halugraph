@@ -33,19 +33,19 @@ async function tmp(prefix: string): Promise<string> {
 
 let env: NodeJS.ProcessEnv;
 let uiDir: string;
-const savedHome = process.env.VIBEGRAPH_HOME;
+const savedHome = process.env.HALUGRAPH_HOME;
 const running: RunningServer[] = [];
 const sockets: WebSocket[] = [];
 
 beforeAll(async () => {
-  const home = await tmp('vg-termroutes-home-');
-  process.env.VIBEGRAPH_HOME = path.join(home, 'vghome');
+  const home = await tmp('hlg-termroutes-home-');
+  process.env.HALUGRAPH_HOME = path.join(home, 'hlghome');
   const cfg = path.join(home, 'gitconfig');
   await fsp.writeFile(cfg, '');
   env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: home, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
   for (const k of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_DIR', 'GIT_WORK_TREE']) delete env[k];
-  uiDir = await tmp('vg-termroutes-ui-');
-  await fsp.writeFile(path.join(uiDir, 'index.html'), '<!doctype html>\n<html><head>\n<meta charset="utf-8"><title>vibegraph</title></head><body><div id="root"></div></body></html>');
+  uiDir = await tmp('hlg-termroutes-ui-');
+  await fsp.writeFile(path.join(uiDir, 'index.html'), '<!doctype html>\n<html><head>\n<meta charset="utf-8"><title>halugraph</title></head><body><div id="root"></div></body></html>');
   await fsp.mkdir(path.join(uiDir, 'assets'));
   await fsp.writeFile(path.join(uiDir, 'assets', 'app.js'), 'console.log(1)');
 });
@@ -56,13 +56,13 @@ afterEach(() => {
 
 afterAll(async () => {
   await Promise.all(running.map((s) => s.close()));
-  if (savedHome === undefined) delete process.env.VIBEGRAPH_HOME;
-  else process.env.VIBEGRAPH_HOME = savedHome;
+  if (savedHome === undefined) delete process.env.HALUGRAPH_HOME;
+  else process.env.HALUGRAPH_HOME = savedHome;
   for (const d of tmpDirs) await fsp.rm(d, { recursive: true, force: true }).catch(() => undefined);
 });
 
 async function start(extra: Partial<StartOptions> = {}): Promise<RunningServer> {
-  const root = path.join(await tmp('vg termroutes ü-'), 'proj ✨');
+  const root = path.join(await tmp('hlg termroutes ü-'), 'proj ✨');
   const s = await startServer({ root, port: 0, uiDir, git: { env }, ...extra });
   running.push(s);
   return s;
@@ -70,7 +70,7 @@ async function start(extra: Partial<StartOptions> = {}): Promise<RunningServer> 
 
 async function tokenOf(s: RunningServer): Promise<string> {
   const html = await (await fetch(s.url)).text();
-  const m = /<meta name="vibegraph-terminal-token" content="([^"]+)">/.exec(html);
+  const m = /<meta name="halugraph-terminal-token" content="([^"]+)">/.exec(html);
   if (!m) throw new Error(`no token in ${html}`);
   return m[1];
 }
@@ -168,7 +168,7 @@ describe('the token in the served UI', () => {
     for (const p of ['', 'index.html', 'some-route']) {
       const res = await fetch(new URL(p, a.url));
       const html = await res.text();
-      expect(html, p).toContain(`<head><meta name="vibegraph-terminal-token" content="${token}">`);
+      expect(html, p).toContain(`<head><meta name="halugraph-terminal-token" content="${token}">`);
       expect(res.headers.get('cache-control'), p).toBe('no-cache, no-store');
       expect(res.headers.get('content-type'), p).toMatch(/^text\/html/);
     }
@@ -181,15 +181,15 @@ describe('the token in the served UI', () => {
     const s = await start({ uiDir: null });
     const html = await (await fetch(s.url)).text();
     expect(html).toContain('UI not built');
-    expect(html).toMatch(/<head><meta name="vibegraph-terminal-token" content="[A-Za-z0-9_-]{43}">/);
+    expect(html).toMatch(/<head><meta name="halugraph-terminal-token" content="[A-Za-z0-9_-]{43}">/);
   });
 
   it('never on the preview origin', async () => {
     const s = await start();
     const res = await fetch(s.previewBaseUrl);
-    expect(await res.text()).not.toContain('vibegraph-terminal-token');
+    expect(await res.text()).not.toContain('halugraph-terminal-token');
     const root = await fetch(new URL('/', s.previewBaseUrl));
-    expect(await root.text()).not.toContain('vibegraph-terminal-token');
+    expect(await root.text()).not.toContain('halugraph-terminal-token');
   });
 });
 
@@ -252,7 +252,7 @@ describe('REST security', () => {
 
   it('the agent socket / named pipe never has terminal routes — not even with the token (404)', async () => {
     expect(s.socket).toBeTruthy();
-    const headers = { [TERMINAL_TOKEN_HEADER]: token, 'content-type': 'application/json', 'x-vibegraph-client': 'agent' };
+    const headers = { [TERMINAL_TOKEN_HEADER]: token, 'content-type': 'application/json', 'x-halugraph-client': 'agent' };
     expect((await socketRequest(s.socket!, 'GET', '/api/terminals', headers)).status).toBe(404);
     expect((await socketRequest(s.socket!, 'POST', '/api/terminals', headers, '{"cols":80,"rows":24}')).status).toBe(404);
     expect((await socketRequest(s.socket!, 'DELETE', '/api/terminals/x', headers, '{}')).status).toBe(404);
@@ -265,7 +265,7 @@ describe('REST security', () => {
     for (const p of ['/', '/index.html', '/graphs/x']) {
       const r = await socketRequest(s.socket!, 'GET', p, {});
       expect(r.text, p).not.toContain(token);
-      expect(r.text, p).not.toContain('vibegraph-terminal-token');
+      expect(r.text, p).not.toContain('halugraph-terminal-token');
     }
     const home = await socketRequest(s.socket!, 'GET', '/', {});
     expect(home.status).toBe(200);
@@ -481,7 +481,7 @@ describe('agent launcher plugins', () => {
     expect(await avail.json()).toEqual({ agents: [], available: false });
     const launch = await api(s, token, 'api/agents/launch', { method: 'POST', body: '{}' });
     expect(launch.status).toBe(503); // createSession answers for itself
-    const headers = { [TERMINAL_TOKEN_HEADER]: token, 'x-vibegraph-client': 'agent' };
+    const headers = { [TERMINAL_TOKEN_HEADER]: token, 'x-halugraph-client': 'agent' };
     expect((await socketRequest(s.socket!, 'GET', '/api/agents/available', headers)).status).toBe(404);
   });
 

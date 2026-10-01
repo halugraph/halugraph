@@ -8,10 +8,10 @@ describe('terminalTheme', () => {
     const t = terminalTheme(theme);
 
     it(`${mode}: background and text follow the dock panels`, () => {
-      expect(t.background).toBe(theme.palette.vg.sidebar);
+      expect(t.background).toBe(theme.palette.hlg.sidebar);
       expect(t.foreground).toBe(theme.palette.text.primary);
       expect(t.cursor).toBe(theme.palette.text.primary);
-      expect(t.cursorAccent).toBe(theme.palette.vg.sidebar);
+      expect(t.cursorAccent).toBe(theme.palette.hlg.sidebar);
     });
 
     it(`${mode}: the default text is text-grade (≥ ${TERMINAL_MIN_CONTRAST}:1)`, () => {

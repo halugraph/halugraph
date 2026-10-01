@@ -13,11 +13,11 @@ const row = (page: Page, title: string) =>
 
 async function ready(page: Page, url: string) {
   await page.goto(url);
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
 }
 
-test('Ctrl+/ lists the global commands, canvas keys and mouse gestures', async ({ page, vg }) => {
-  await ready(page, vg.url);
+test('Ctrl+/ lists the global commands, canvas keys and mouse gestures', async ({ page, hlg }) => {
+  await ready(page, hlg.url);
   await page.keyboard.press('Control+/');
   await expect(dialog(page)).toBeVisible();
   await expect(dialog(page).getByRole('textbox', { name: 'Search shortcuts' })).toBeFocused();
@@ -39,8 +39,8 @@ test('Ctrl+/ lists the global commands, canvas keys and mouse gestures', async (
   await expect(dialog(page)).toBeHidden();
 });
 
-test('search filters as you type; Help → Keyboard shortcuts opens it too', async ({ page, vg }) => {
-  await ready(page, vg.url);
+test('search filters as you type; Help → Keyboard shortcuts opens it too', async ({ page, hlg }) => {
+  await ready(page, hlg.url);
   await page.locator('[data-tour="menubar"]').getByRole('button', { name: 'Help' }).click();
   await page.getByRole('menuitem', { name: /Keyboard shortcuts/ }).click();
   await expect(dialog(page)).toBeVisible();
@@ -69,8 +69,8 @@ test('search filters as you type; Help → Keyboard shortcuts opens it too', asy
   await expect(dialog(page)).toBeHidden();
 });
 
-test('"Full reference" opens the keyboard & mouse page of the docs', async ({ page, vg }) => {
-  await ready(page, vg.url);
+test('"Full reference" opens the keyboard & mouse page of the docs', async ({ page, hlg }) => {
+  await ready(page, hlg.url);
   await page.keyboard.press('Control+/');
   await dialog(page).getByRole('button', { name: 'Full reference' }).click();
   await expect(dialog(page)).toBeHidden();

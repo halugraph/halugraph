@@ -10,13 +10,13 @@ import type { NodeProps } from '@xyflow/react';
 import { useBeforeSave } from '../../../state/useBeforeSave';
 import { renamePortOf } from '../actions';
 import { nodeTypeColor } from '../colors';
-import type { VgFlowNode } from '../convert';
+import type { HlgFlowNode } from '../convert';
 import { useEditorUi, useGraphEditor } from '../editorContext';
 import { handleId } from '../handles';
 import { useConnectedHandles, useGraphNode, useNodeProblems, useNodeTypeDef } from './hooks';
 import { AttachmentBadge } from './Attachments';
 import { PortHandle, ProblemsBadge, colorVars } from './parts';
-import { NodeBody, sameNodeProps } from './VgNode';
+import { NodeBody, sameNodeProps } from './HlgNode';
 
 function PortNameEditor({ initial, onCommit, onCancel }: { initial: string; onCommit: (name: string) => void; onCancel: () => void }) {
   const [value, setValue] = useState(initial);
@@ -46,7 +46,7 @@ function PortNameEditor({ initial, onCommit, onCancel }: { initial: string; onCo
   return (
     <input
       ref={ref}
-      className="vg-io__input nodrag nopan"
+      className="hlg-io__input nodrag nopan"
       value={value}
       size={Math.max(4, value.length + 1)}
       aria-label="Port name"
@@ -84,7 +84,7 @@ function IoBody({ graph, id, selected, side }: { graph: string; id: string; sele
   const wired = connected.has(handleId(portSide, 0));
   return (
     <div
-      className={`vg-io vg-io--${side}${selected ? ' vg-io--selected' : ''}${pulse ? ' vg-pulse' : ''}${fileDrop ? ' vg-file-drop' : ''}`}
+      className={`hlg-io hlg-io--${side}${selected ? ' hlg-io--selected' : ''}${pulse ? ' hlg-pulse' : ''}${fileDrop ? ' hlg-file-drop' : ''}`}
       style={colorVars(color)}
       data-node-id={id}
       title={side === 'input' ? 'Graph input — double-click to rename' : 'Graph output — double-click to rename'}
@@ -95,7 +95,7 @@ function IoBody({ graph, id, selected, side }: { graph: string; id: string; sele
       }}
     >
       {portSide === 'input' && <PortHandle side="input" index={0} connected={wired} name={port.name} />}
-      <Icon className="vg-io__icon" />
+      <Icon className="hlg-io__icon" />
       {editing ? (
         <PortNameEditor
           initial={port.name}
@@ -106,7 +106,7 @@ function IoBody({ graph, id, selected, side }: { graph: string; id: string; sele
           onCancel={stop}
         />
       ) : (
-        <span className={`vg-io__name${port.name.trim() ? '' : ' vg-io__name--empty'}`}>{port.name.trim() || node.label?.trim() || node.id}</span>
+        <span className={`hlg-io__name${port.name.trim() ? '' : ' hlg-io__name--empty'}`}>{port.name.trim() || node.label?.trim() || node.id}</span>
       )}
       <AttachmentBadge graph={graph} nodeId={id} attachments={node.attachments} />
       <ProblemsBadge problems={problems} />
@@ -116,11 +116,11 @@ function IoBody({ graph, id, selected, side }: { graph: string; id: string; sele
 }
 
 /** xyflow node component of `graph-input` nodes. */
-export const GraphInputNode = memo(function GraphInputNode({ data, selected }: NodeProps<VgFlowNode>) {
+export const GraphInputNode = memo(function GraphInputNode({ data, selected }: NodeProps<HlgFlowNode>) {
   return <IoBody graph={data.graph} id={data.nodeId} selected={!!selected} side="input" />;
 }, sameNodeProps);
 
 /** xyflow node component of `graph-output` nodes. */
-export const GraphOutputNode = memo(function GraphOutputNode({ data, selected }: NodeProps<VgFlowNode>) {
+export const GraphOutputNode = memo(function GraphOutputNode({ data, selected }: NodeProps<HlgFlowNode>) {
   return <IoBody graph={data.graph} id={data.nodeId} selected={!!selected} side="output" />;
 }, sameNodeProps);

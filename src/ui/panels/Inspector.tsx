@@ -101,7 +101,7 @@ export function Inspector() {
       // focusable from code only: it keeps the keyboard when what was focused in it goes away
       tabIndex={-1}
       onKeyDown={onKeyDown}
-      sx={{ height: '100%', overflowY: 'auto', overflowX: 'hidden', bgcolor: 'vg.sidebar', color: 'text.primary', '&:focus': { outline: 'none' } }}
+      sx={{ height: '100%', overflowY: 'auto', overflowX: 'hidden', bgcolor: 'hlg.sidebar', color: 'text.primary', '&:focus': { outline: 'none' } }}
     >
       {view.kind === 'loading' && <LoadingInspector />}
       {view.kind === 'none' && <EmptyInspector />}

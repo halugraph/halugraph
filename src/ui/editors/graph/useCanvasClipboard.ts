@@ -4,10 +4,10 @@
  * permission prompt; the in-memory clipboard is the fallback (and what a paste of empty text uses).
  * Menus and the palette go through the async Clipboard API instead.
  *
- * *(M3, spec §12)* Files / images on the clipboard (a screenshot) that are not vibegraph nodes go to
+ * *(M3, spec §12)* Files / images on the clipboard (a screenshot) that are not halugraph nodes go to
  * `pasteFiles` (attach to the one selected node, or a new sticky); it answers false when it does not take
  * them (several nodes selected): then a hint explains what to select — the in-memory clipboard is NOT
- * pasted, because files on the system clipboard mean it was overwritten after the last copy in vibegraph
+ * pasted, because files on the system clipboard mean it was overwritten after the last copy in halugraph
  * (its nodes are stale). Pasted files are named like the Inspector names them (`namePastedFile`:
  * "image.png" → "screenshot.png").
  */
@@ -88,7 +88,7 @@ export function useCanvasClipboard(graph: string, rootRef: RefObject<HTMLElement
         pasteRef.current(nodes);
         return;
       }
-      // a screenshot / files (and no vibegraph nodes): attach, or a sticky holding it
+      // a screenshot / files (and no halugraph nodes): attach, or a sticky holding it
       const files = filesFromDataTransfer(e.clipboardData).map(namePastedFile);
       if (files.length) {
         if (!pasteFilesRef.current?.(files)) hintFilePaste();
@@ -96,7 +96,7 @@ export function useCanvasClipboard(graph: string, rootRef: RefObject<HTMLElement
       }
       const data = text.trim() === '' ? getInternalClipboard() : null;
       if (!data) {
-        notify('The clipboard does not contain vibegraph nodes.', 'info', { title: 'Paste' });
+        notify('The clipboard does not contain halugraph nodes.', 'info', { title: 'Paste' });
         return;
       }
       pasteRef.current(data);
@@ -148,7 +148,7 @@ export function useCanvasClipboard(graph: string, rootRef: RefObject<HTMLElement
     if (!data) return;
     setInternalClipboard(data);
     navigator.clipboard?.writeText(clipboardToText(data)).catch(() => {
-      // no permission: the in-memory clipboard still works inside vibegraph
+      // no permission: the in-memory clipboard still works inside halugraph
     });
   }, [graph]);
 

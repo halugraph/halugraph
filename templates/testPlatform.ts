@@ -54,11 +54,11 @@ export function posixShell(): string {
  * environment variable: a Windows command line would be re-quoted and globbed on its way into MSYS.
  */
 export function sh(cwd: string, command: string, timeout = 120000): { status: number | null; out: string } {
-  const r = spawnSync(posixShell(), ['-c', 'eval "$VG_TEST_COMMAND"'], {
+  const r = spawnSync(posixShell(), ['-c', 'eval "$HLG_TEST_COMMAND"'], {
     cwd,
     encoding: 'utf8',
     timeout,
-    env: { ...process.env, VG_TEST_COMMAND: command, NO_COLOR: '1', FORCE_COLOR: '0' },
+    env: { ...process.env, HLG_TEST_COMMAND: command, NO_COLOR: '1', FORCE_COLOR: '0' },
   });
   if (r.error) throw r.error;
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
@@ -69,17 +69,17 @@ export function pythonCandidates(platform: NodeJS.Platform): string[][] {
   return platform === 'win32' ? [['py', '-3'], ['python'], ['python3']] : [['python3'], ['python']];
 }
 
-const PROBE = 'import sys; sys.version_info[:2] >= (3, 8) and print("vibegraph-python " + sys.platform)';
+const PROBE = 'import sys; sys.version_info[:2] >= (3, 8) and print("halugraph-python " + sys.platform)';
 let cachedPython: string[] | null | undefined;
 
 /** A working python ≥ 3.8 as `[command, ...args]`, or null. */
 export function findPython(): string[] | null {
   if (cachedPython === undefined) {
     cachedPython = null;
-    const override = process.env.VIBEGRAPH_PYTHON;
+    const override = process.env.HALUGRAPH_PYTHON;
     for (const cand of override ? [[override]] : pythonCandidates(process.platform)) {
       const r = spawnSync(cand[0], [...cand.slice(1), '-c', PROBE], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] });
-      if (r.status === 0 && /^vibegraph-python /.test(r.stdout ?? '')) {
+      if (r.status === 0 && /^halugraph-python /.test(r.stdout ?? '')) {
         cachedPython = cand;
         break;
       }

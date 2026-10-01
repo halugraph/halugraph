@@ -10,7 +10,7 @@ import type { GraphDoc, GraphNode, Position, Side } from './types';
 
 /** Serializable clipboard payload for copy/paste. */
 export interface ClipboardData {
-  vibegraphClipboard: 1;
+  halugraphClipboard: 1;
   nodes: GraphNode[];
 }
 
@@ -49,12 +49,12 @@ export function copyNodes(graph: GraphDoc, ids: string[]): ClipboardData {
     });
     nodes.push(coerceGraphNode(inside)!);
   });
-  return { vibegraphClipboard: 1, nodes };
+  return { halugraphClipboard: 1, nodes };
 }
 
 /** True when `value` looks like a ClipboardData payload. */
 export function isClipboardData(value: unknown): value is ClipboardData {
-  return isRecord(value) && value.vibegraphClipboard === 1 && Array.isArray(value.nodes);
+  return isRecord(value) && value.halugraphClipboard === 1 && Array.isArray(value.nodes);
 }
 
 function finiteOr0(n: unknown): number {

@@ -32,7 +32,7 @@ interface DomWindow {
   document: Document;
   eval(code: string): unknown;
   close(): void;
-  __vg?: { graph: { nodeIds(): string[]; lastValue(id: string, port: string): unknown }; app: { name: string } };
+  __hlg?: { graph: { nodeIds(): string[]; lastValue(id: string, port: string): unknown }; app: { name: string } };
 }
 type JsdomCtor = new (html: string, options: Record<string, unknown>) => { window: DomWindow };
 const { JSDOM } = createRequire(import.meta.url)('jsdom') as { JSDOM: JsdomCtor };
@@ -50,7 +50,7 @@ afterAll(() => {
 
 /** A simulated project with the template copied to agents/compiles/<id>/app and the shared toolchain linked. */
 function newCompile(): Compile {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vg vite ✨ '));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg vite ✨ '));
   temps.push(tmp);
   const project = path.join(tmp, 'my project — 音');
   const compiles = path.join(project, 'agents', 'compiles');
@@ -120,7 +120,7 @@ describe('vite-app template: type-check and build (TypeScript)', () => {
     expect(assets.some((f) => f.endsWith('.css'))).toBe(true);
     const js = builtScripts(c.out);
     // The runtime and the reference node modules are bundled; TypeScript syntax is gone.
-    expect(js).toMatch(/vg-start-overlay/);
+    expect(js).toMatch(/hlg-start-overlay/);
     expect(js).toContain('Click me');
     expect(js).not.toMatch(/\bimport\s+type\b|:\s*NodeContext\b/);
   });
@@ -139,8 +139,8 @@ describe('vite-app template: type-check and build (TypeScript)', () => {
         console.error = origError;
       }
       const doc = window.document;
-      const button = doc.querySelector('#app main.vg-output .vg-button') as HTMLButtonElement;
-      const label = doc.querySelector('#app main.vg-output .vg-label') as HTMLElement;
+      const button = doc.querySelector('#app main.hlg-output .hlg-button') as HTMLButtonElement;
+      const label = doc.querySelector('#app main.hlg-output .hlg-label') as HTMLElement;
       expect(button, doc.body.innerHTML).not.toBeNull();
       expect(button.textContent).toBe('Click me');
       expect(label.textContent).toBe('Clicked 0 times');
@@ -152,9 +152,9 @@ describe('vite-app template: type-check and build (TypeScript)', () => {
       // content order follows the wire order: button before label
       expect(button.compareDocumentPosition(label) & 4 /* DOCUMENT_POSITION_FOLLOWING */).toBeTruthy();
       expect(doc.title).toBe('Hello button');
-      expect(window.__vg?.graph.nodeIds()).toEqual(['button1', 'label1', 'app']);
-      expect(window.__vg?.app.name).toBe('examples/hello-button');
-      expect(doc.querySelector('.vg-error')).toBeNull();
+      expect(window.__hlg?.graph.nodeIds()).toEqual(['button1', 'label1', 'app']);
+      expect(window.__hlg?.app.name).toBe('examples/hello-button');
+      expect(doc.querySelector('.hlg-error')).toBeNull();
       expect(errors).toEqual([]);
     } finally {
       dom.window.close();
@@ -222,7 +222,7 @@ describe('vite-app template: rebuilds', () => {
 });
 
 describe('vite-app template: the type check catches typical mistakes of generated code', () => {
-  const MISTAKES = `import { createApp, createGraph, h, type Bang, type NodeContext, type NodeInstance } from '../../vg-runtime.ts';
+  const MISTAKES = `import { createApp, createGraph, h, type Bang, type NodeContext, type NodeInstance } from '../../hlg-runtime.ts';
 
 type Outputs = { element: HTMLDivElement; clicked: Bang; value: number };
 type Inputs = { amount: unknown };
@@ -274,7 +274,7 @@ createGraph({ app: createApp() }).add('a', node_async);
     fs.mkdirSync(path.join(c.app, 'src', 'nodes', 'ok'), { recursive: true });
     fs.writeFileSync(
       path.join(c.app, 'src', 'nodes', 'ok', 'fine.ts'),
-      `import { createApp, createGraph, graphInput, graphOutput, h, subgraph, svg, toNumber, type Graph, type GraphDeps } from '../../vg-runtime.ts';
+      `import { createApp, createGraph, graphInput, graphOutput, h, subgraph, svg, toNumber, type Graph, type GraphDeps } from '../../hlg-runtime.ts';
 
 function graph_inner({ app }: GraphDeps): Graph {
   const g = createGraph({ app, name: 'inner' });
@@ -314,7 +314,7 @@ describe('vite-app template: ctx.listen types the events of every Web API target
     fs.mkdirSync(path.join(c.app, 'src', 'nodes', 'ok'), { recursive: true });
     fs.writeFileSync(
       path.join(c.app, 'src', 'nodes', 'ok', 'events.ts'),
-      `import { createApp, createGraph, type EventFor } from '../../vg-runtime.ts';
+      `import { createApp, createGraph, type EventFor } from '../../hlg-runtime.ts';
 
 const take = <T,>(value: T): T => value;
 createGraph({ app: createApp() }).add('events', (ctx) => {
@@ -358,7 +358,7 @@ createGraph({ app: createApp() }).add('events', (ctx) => {
     fs.mkdirSync(path.join(c.app, 'src', 'nodes', 'mistakes'), { recursive: true });
     fs.writeFileSync(
       path.join(c.app, rel),
-      `import { createApp, createGraph } from '../../vg-runtime.ts';
+      `import { createApp, createGraph } from '../../hlg-runtime.ts';
 
 createGraph({ app: createApp() }).add('events', (ctx) => {
   const ws = new WebSocket('ws://127.0.0.1:1/');

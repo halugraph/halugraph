@@ -25,12 +25,12 @@ const git = (root: string, args: string[]) => execFileSync('git', args, { cwd: r
 /** Open the app with an UNSAVED edit on the board, the node selected, and the pad open. */
 async function openPadOverUnsavedGraph(page: Page, url: string): Promise<Locator> {
   await page.goto(url);
-  await page.waitForFunction(() => window.__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
   await page.evaluate(() => {
-    const vg = window.__vibegraph!;
-    vg.workbench.openGraph('board');
-    vg.store.getState().setSelection({ graph: 'board', nodes: ['player'], edges: [] });
-    vg.store.getState().updateGraph('board', (g) => ({ ...g, nodes: g.nodes.map((n) => (n.id === 'player' ? { ...n, label: 'Unsaved label' } : n)) }));
+    const hlg = window.__halugraph!;
+    hlg.workbench.openGraph('board');
+    hlg.store.getState().setSelection({ graph: 'board', nodes: ['player'], edges: [] });
+    hlg.store.getState().updateGraph('board', (g) => ({ ...g, nodes: g.nodes.map((n) => (n.id === 'player' ? { ...n, label: 'Unsaved label' } : n)) }));
   });
   await page.locator('[data-tour="inspector"]').getByRole('button', { name: 'Sketch…' }).click();
   const dialog = page.getByRole('dialog', { name: 'New sketch' });
@@ -40,7 +40,7 @@ async function openPadOverUnsavedGraph(page: Page, url: string): Promise<Locator
 
 const paper = (page: Page) => page.getByTestId('sketch-canvas');
 const strokes = (page: Page) => paper(page).getAttribute('data-strokes').then(Number);
-const boardDirty = (page: Page) => page.evaluate(() => window.__vibegraph!.store.getState().graphs.board.dirty);
+const boardDirty = (page: Page) => page.evaluate(() => window.__halugraph!.store.getState().graphs.board.dirty);
 
 async function drawLine(page: Page) {
   const box = (await paper(page).boundingBox())!;
@@ -68,45 +68,45 @@ async function pressGlobalKeys(page: Page, root: string, head: string, keys: str
   await expect(page.getByPlaceholder(/Go to graph or node type/i)).toHaveCount(0);
 }
 
-test.beforeEach(async ({ vg }) => {
-  await vg.api.put('/api/graph?name=board', { text: BOARD });
+test.beforeEach(async ({ hlg }) => {
+  await hlg.api.put('/api/graph?name=board', { text: BOARD });
 });
 
-test('global keys never save, compile or open anything behind the pad (paper, menus, prompt); Ctrl+Z undoes a stroke; Ctrl+S attaches the sketch', async ({ page, vg }) => {
-  const dialog = await openPadOverUnsavedGraph(page, vg.url);
-  const head = git(vg.root, ['rev-parse', 'HEAD']);
+test('global keys never save, compile or open anything behind the pad (paper, menus, prompt); Ctrl+Z undoes a stroke; Ctrl+S attaches the sketch', async ({ page, hlg }) => {
+  const dialog = await openPadOverUnsavedGraph(page, hlg.url);
+  const head = git(hlg.root, ['rev-parse', 'HEAD']);
 
   // focus on the paper, nothing drawn yet: Ctrl+S has nothing to save and must not save the project
-  await pressGlobalKeys(page, vg.root, head, ALL);
+  await pressGlobalKeys(page, hlg.root, head, ALL);
 
   // the Background menu (a popup outside the pad's element)
   await dialog.getByRole('button', { name: 'Background' }).click();
   await expect(page.getByRole('menu')).toBeVisible();
-  await pressGlobalKeys(page, vg.root, head, IN_MENU);
+  await pressGlobalKeys(page, hlg.root, head, IN_MENU);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('menu')).toHaveCount(0);
 
   // the paper-size list
   await dialog.getByRole('combobox', { name: 'Paper size' }).click();
   await expect(page.getByRole('listbox')).toBeVisible();
-  await pressGlobalKeys(page, vg.root, head, IN_MENU);
+  await pressGlobalKeys(page, hlg.root, head, IN_MENU);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('listbox')).toHaveCount(0);
 
   await drawLine(page);
   await drawLine(page);
   await expect.poll(() => strokes(page)).toBe(2);
-  await pressGlobalKeys(page, vg.root, head, NO_SAVE);
+  await pressGlobalKeys(page, hlg.root, head, NO_SAVE);
   await page.keyboard.press('Control+z');
   await expect.poll(() => strokes(page)).toBe(1);
   // the graph's own undo did not run behind the pad
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().graphs.board.doc.nodes[0].label)).toBe('Unsaved label');
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().graphs.board.doc.nodes[0].label)).toBe('Unsaved label');
 
   // the unsaved-changes prompt
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   const ask = page.getByRole('dialog', { name: 'Keep this sketch?' });
   await expect(ask).toBeVisible();
-  await pressGlobalKeys(page, vg.root, head, NO_SAVE);
+  await pressGlobalKeys(page, hlg.root, head, NO_SAVE);
   await ask.getByRole('button', { name: 'Keep drawing' }).click();
   await expect(ask).toHaveCount(0);
   await expect(dialog).toBeVisible();
@@ -116,18 +116,18 @@ test('global keys never save, compile or open anything behind the pad (paper, me
   await page.keyboard.press('Control+s');
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText('Attached the sketch “sketch” on Unsaved label.')).toBeVisible();
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().graphs.board.doc.nodes[0].attachments?.map((a) => a.name))).toEqual(['sketch']);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().graphs.board.doc.nodes[0].attachments?.map((a) => a.name))).toEqual(['sketch']);
   expect(await boardDirty(page)).toBe(true);
-  expect(git(vg.root, ['rev-parse', 'HEAD'])).toBe(head);
+  expect(git(hlg.root, ['rev-parse', 'HEAD'])).toBe(head);
 });
 
-test('a stray click beside the pad keeps its keys: tool letters and Ctrl+Z work, global keys stay off', async ({ page, vg }) => {
-  const dialog = await openPadOverUnsavedGraph(page, vg.url);
-  const head = git(vg.root, ['rev-parse', 'HEAD']);
+test('a stray click beside the pad keeps its keys: tool letters and Ctrl+Z work, global keys stay off', async ({ page, hlg }) => {
+  const dialog = await openPadOverUnsavedGraph(page, hlg.url);
+  const head = git(hlg.root, ['rev-parse', 'HEAD']);
 
   await page.mouse.click(4, 4); // the dimmed backdrop: never closes the pad
   await expect(dialog).toBeVisible();
-  await pressGlobalKeys(page, vg.root, head, ALL);
+  await pressGlobalKeys(page, hlg.root, head, ALL);
   await page.keyboard.press('r');
   await expect(paper(page)).toHaveAttribute('data-tool', 'rect');
   await drawLine(page);
@@ -137,5 +137,5 @@ test('a stray click beside the pad keeps its keys: tool letters and Ctrl+Z work,
   await expect.poll(() => strokes(page)).toBe(0);
   await page.keyboard.press('Control+Shift+z');
   await expect.poll(() => strokes(page)).toBe(1);
-  await pressGlobalKeys(page, vg.root, head, NO_SAVE);
+  await pressGlobalKeys(page, hlg.root, head, NO_SAVE);
 });

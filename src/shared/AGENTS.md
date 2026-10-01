@@ -26,7 +26,7 @@ loop, property-testing techniques and the review checklist are in [`PROCESS.md`]
    - the generators in `yaml.test.ts`, so the property tests cover it.
 8. **JSON boundary.** Data that did not come from the YAML reader or from an op, such as request bodies,
    clipboard payloads or agent output, goes through `coerceGraphDoc` / `coerceNodeTypeDef` /
-   `coerceVgFile` before any other function sees it. The serializers do this themselves and never throw.
+   `coerceHlgFile` before any other function sees it. The serializers do this themselves and never throw.
    Ops, the validator and the resolver assume well-formed data.
 9. **No op adds a dangling link**, and a dangling link that starts to resolve becomes a real wire. When an
    op creates a node id or a port name, finish it with `settleLinks(ids)` (node level);

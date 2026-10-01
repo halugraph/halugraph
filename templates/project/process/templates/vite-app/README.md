@@ -9,9 +9,9 @@ vite.config.ts        base './' (the app works under /preview/<id>/); no imports
 tsconfig.json         strict type check of src/ (noEmit, verbatimModuleSyntax, .ts import extensions)
 package.json          private ESM package; scripts dev / typecheck / build; list extra libraries under "dependencies"
 src/main.ts           bootstrap: createApp → entry graph → graph.start()
-src/vg-runtime.ts     the typed dataflow runtime (copy verbatim, never edit inside a compile)
+src/hlg-runtime.ts    the typed dataflow runtime (copy verbatim, never edit inside a compile)
 src/vite-env.d.ts     Vite's client types (import.meta.hot, CSS and asset imports)
-src/style.css         default look: dark/light, responsive, vg-* classes
+src/style.css         default look: dark/light, responsive, hlg-* classes
 src/graphs/examples/hello-button.ts          reference compile: wiring of graphs/examples/hello-button.yml
 src/nodes/examples/hello-button/*.ts         reference compile: one module per node
 ```
@@ -33,13 +33,13 @@ reload re-runs `main.ts`; it keeps running, so start it in the background and st
 
 ---
 
-## Runtime API (`src/vg-runtime.ts`)
+## Runtime API (`src/hlg-runtime.ts`)
 
 Import values and types from the runtime with the `.ts` extension; types need the `type` modifier:
 
 ```ts
 // in src/nodes/examples/synth/osc.ts (one ../ per folder of nodes/<graph>/)
-import { h, toNumber, type Bang, type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+import { h, toNumber, type Bang, type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';
 ```
 
 ### Nodes
@@ -53,13 +53,13 @@ an error); `start()` and input handlers may be `async` — a rejected promise is
 
 ```ts
 // src/nodes/main/slider1.ts — node slider1 of graph main
-import { h, type NodeContext, type NodeInstance } from '../../vg-runtime.ts';
+import { h, type NodeContext, type NodeInstance } from '../../hlg-runtime.ts';
 
 type Inputs = { min: unknown; max: unknown; value: unknown };
 type Outputs = { element: HTMLInputElement; value: number };
 
 export default function node_slider1(ctx: NodeContext<Outputs>): NodeInstance<Inputs> {
-  const input = h('input', { type: 'range', class: 'vg-slider', min: 0, max: 1, step: 'any' });
+  const input = h('input', { type: 'range', class: 'hlg-slider', min: 0, max: 1, step: 'any' });
   ctx.listen(input, 'input', () => ctx.emit('value', input.valueAsNumber));
   ctx.emit('element', input);              // values are replayed to wires connected later
   ctx.emit('value', input.valueAsNumber);
@@ -103,13 +103,13 @@ A second node for the wiring example — a label showing the slider value:
 
 ```ts
 // src/nodes/main/label1.ts — node label1 of graph main
-import { h, toNumber, type NodeContext, type NodeInstance } from '../../vg-runtime.ts';
+import { h, toNumber, type NodeContext, type NodeInstance } from '../../hlg-runtime.ts';
 
 type Inputs = { text: unknown };
 type Outputs = { element: HTMLParagraphElement };
 
 export default function node_label1(ctx: NodeContext<Outputs>): NodeInstance<Inputs> {
-  const el = h('p', { class: 'vg-label' }, '–');
+  const el = h('p', { class: 'hlg-label' }, '–');
   ctx.emit('element', el);
   return { inputs: { text: (v) => (el.textContent = toNumber(v).toFixed(2)) } };
 }
@@ -119,7 +119,7 @@ The graph's wiring file adds every node (in YAML order) and connects every wire 
 
 ```ts
 // src/graphs/main.ts — the wiring of graph main
-import { createGraph, type Graph, type GraphDeps } from '../vg-runtime.ts';
+import { createGraph, type Graph, type GraphDeps } from '../hlg-runtime.ts';
 import node_slider1 from '../nodes/main/slider1.ts';
 import node_label1 from '../nodes/main/label1.ts';
 
@@ -142,7 +142,7 @@ Subgraphs (`graphInput`, `graphOutput`, `subgraph`, one wiring file per graph): 
 | `g.disconnect(fromId, outPort, toId, inPort)` | remove a wire |
 | `g.send(toId, inPort, value, { event })` | push a value into a node input from outside |
 | `g.start()` / `g.dispose()` | start nodes (add order) / dispose them (reverse order); both idempotent |
-| `g.lastValue(id, port)`, `g.nodeIds()` | inspection (also handy in the browser console via `__vg.graph`) |
+| `g.lastValue(id, port)`, `g.nodeIds()` | inspection (also handy in the browser console via `__hlg.graph`) |
 | `g.interface`, `g.input(name, value)`, `g.onOutput(fn)` | subgraph interface (`GraphInterface`, `GraphOutputListener`; used by the runtime) |
 | `graphInput(name)` / `graphOutput(name)` | factories for graph-input / graph-output nodes |
 | `subgraph(graphFactory)` | explicit wrapper to use a graph factory as a node |
@@ -170,7 +170,7 @@ banner (`message (×120)`); the banner lists at most ten distinct messages.
 | `svg(tag, props, …children)` (exported) | the same for SVG elements — use it for everything inside an `<svg>` (`h('circle')` would not render) |
 | `app.onFrame(fn)` → unsubscribe | the shared requestAnimationFrame loop |
 | `app.state.get/set/has/delete/subscribe/snapshot` | tiny in-memory key/value store shared by all nodes (`StateStore`; `state.get<number>('k')`, `state.get('k', 0)`) |
-| `app.storage.get(key, fallback)/set/remove` | persistent JSON storage, namespaced per app (`vgapp:<name>:`) (`AppStorage`) |
+| `app.storage.get(key, fallback)/set/remove` | persistent JSON storage, namespaced per app (`hlgapp:<name>:`) (`AppStorage`) |
 | `app.audioContext()` | the shared `AudioContext` (lazy; one per app) |
 | `app.requireUserGesture({ title, text, button })` | shows a "click to start" overlay until the first user gesture; resolves after it (and resumes audio) |
 | `app.onUserGesture(fn)`, `app.hadUserGesture`, `app.unlockAudio()`, `app.audioRunning` | gesture/audio helpers |
@@ -207,7 +207,7 @@ immediately.
 ### Helpers
 
 `BANG`, `isBang(v)` (a type guard), `toNumber(v, fallback)`, `clamp(v, min, max)`, `lerp(a, b, t)`,
-`mapRange(v, inMin, inMax, outMin, outMax, clamp?)`, `mtof(note)`, `h`, `svg`. `VG_RUNTIME_VERSION`
+`mapRange(v, inMin, inMax, outMin, outMax, clamp?)`, `mtof(note)`, `h`, `svg`. `HLG_RUNTIME_VERSION`
 is the runtime's version (the API only grows, so node modules reused from older TypeScript compiles
 keep working; 2.0.0 is the first TypeScript version, 2.1.0 added `ctx.attachment` / `ctx.attachments`).
 
@@ -219,18 +219,18 @@ Naming in generated code (`process/compile.md` §4.3): node factories are `node_
 
 ## Styles (`src/style.css`)
 
-Theme variables on `:root` (`--vg-bg`, `--vg-surface`, `--vg-text`, `--vg-accent`, `--vg-radius`, …) with a
+Theme variables on `:root` (`--hlg-bg`, `--hlg-surface`, `--hlg-text`, `--hlg-accent`, `--hlg-radius`, …) with a
 light variant under `prefers-color-scheme: light`. The output node's `style` input may override them:
-an object `{ accent: '#ff3d7f', bg: '#000' }` sets `--vg-accent`/`--vg-bg` on `<html>` (keys starting
+an object `{ accent: '#ff3d7f', bg: '#000' }` sets `--hlg-accent`/`--hlg-bg` on `<html>` (keys starting
 with `--` are used as they are). Classes the node modules use:
 
-- page: `vg-output` (+ `vg-output--centered`, `vg-output--full`), `vg-title`, `vg-text`
-- layout: `vg-row`, `vg-col`, `vg-grid`, `vg-panel` (+ `vg-panel__title`), `vg-field` (+ `__label`, `__value`)
-- controls: `vg-button` (+ `--primary`, `--big`), `vg-slider`, `vg-knob`, `vg-toggle`, `vg-input`,
-  `vg-number`, `vg-select`, `vg-color`, `vg-xy-pad`, `vg-label` (+ `--big`), `vg-list`, `vg-keyboard`
+- page: `hlg-output` (+ `hlg-output--centered`, `hlg-output--full`), `hlg-title`, `hlg-text`
+- layout: `hlg-row`, `hlg-col`, `hlg-grid`, `hlg-panel` (+ `hlg-panel__title`), `hlg-field` (+ `__label`, `__value`)
+- controls: `hlg-button` (+ `--primary`, `--big`), `hlg-slider`, `hlg-knob`, `hlg-toggle`, `hlg-input`,
+  `hlg-number`, `hlg-select`, `hlg-color`, `hlg-xy-pad`, `hlg-label` (+ `--big`), `hlg-list`, `hlg-keyboard`
   (+ `__key`, `__key--black`)
-- visuals: `vg-canvas` (+ `--full`), `vg-media`, `vg-dropzone`, `vg-message` (+ `--warning`)
-- runtime: `vg-start-overlay`, `vg-error`
+- visuals: `hlg-canvas` (+ `--full`), `hlg-media`, `hlg-dropzone`, `hlg-message` (+ `--warning`)
+- runtime: `hlg-start-overlay`, `hlg-error`
 
 Extend the file per app (the output node's action is the design brief); keep the variables so the
 light/dark switch keeps working.
@@ -251,7 +251,7 @@ example sounds — guide the compiler and are never copied into the app.)
 
 ```ts
 // src/graphs/examples/sketch-to-app.ts (excerpt) — node chime carries one embedded sound
-import { createGraph, type Graph, type GraphDeps } from '../../vg-runtime.ts';
+import { createGraph, type Graph, type GraphDeps } from '../../hlg-runtime.ts';
 import node_chime from '../../nodes/examples/sketch-to-app/chime.ts';
 
 export default function graph_examples_sketch_to_app({ app }: GraphDeps): Graph {
@@ -269,7 +269,7 @@ export default function graph_examples_sketch_to_app({ app }: GraphDeps): Graph 
 
 ```ts
 // src/nodes/examples/sketch-to-app/chime.ts — plays the node's embedded sound
-import { type NodeContext, type NodeInstance } from '../../../vg-runtime.ts';
+import { type NodeContext, type NodeInstance } from '../../../hlg-runtime.ts';
 
 type Inputs = { play: unknown };
 type Outputs = { playing: boolean };

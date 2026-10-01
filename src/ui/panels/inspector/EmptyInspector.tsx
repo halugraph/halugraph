@@ -10,7 +10,7 @@ import { workbench } from '../../state/workbench';
 
 /** Nothing open: explain what the Inspector is for and offer a way in. */
 export function EmptyInspector() {
-  const main = useStore((s) => s.vg?.main ?? null);
+  const main = useStore((s) => s.hlg?.main ?? null);
   const mainExists = useStore((s) => main !== null && Object.hasOwn(s.graphs, main));
   return (
     <Box data-testid="inspector-empty" sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', px: 3, pt: 6, pb: 3, gap: 1 }}>

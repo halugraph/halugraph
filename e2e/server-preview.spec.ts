@@ -1,6 +1,6 @@
 /**
  * Security: previews are served from their OWN origin (a second listener of the server on another port),
- * so a generated app — and every npm package it bundles — cannot call the vibegraph API.
+ * so a generated app — and every npm package it bundles — cannot call the halugraph API.
  *
  * In a real browser: the preview origin differs from the UI origin, an iframe in the UI page still loads
  * the build (relative module scripts included), and requests from a preview page to the API origin are
@@ -11,24 +11,24 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
 const TITLE = 'Hello from the preview origin ✨';
 
 /** The scripted fake agent builds a tiny app (index.html + a relative module script) → compile id. */
-async function buildApp(vg: VgProject): Promise<string> {
-  const { compile } = await vg.api.post('/api/compile', {});
-  const event = await vg.client(['wait', '--timeout', '10']);
+async function buildApp(hlg: HlgProject): Promise<string> {
+  const { compile } = await hlg.api.post('/api/compile', {});
+  const event = await hlg.client(['wait', '--timeout', '10']);
   expect(event.json).toMatchObject({ type: 'compile', compileId: compile.id });
-  expect((await vg.client(['compile', 'start', compile.id])).code).toBe(0);
-  const build = join(vg.root, event.json.paths.build);
+  expect((await hlg.client(['compile', 'start', compile.id])).code).toBe(0);
+  const build = join(hlg.root, event.json.paths.build);
   mkdirSync(join(build, 'assets'), { recursive: true });
   writeFileSync(
     join(build, 'index.html'),
     `<!doctype html><html><head><meta charset="utf-8"><title>built</title><script type="module" crossorigin src="./assets/app.js"></script></head><body><h1>${TITLE}</h1></body></html>`,
   );
   writeFileSync(join(build, 'assets', 'app.js'), `document.body.dataset.ready = 'yes';`);
-  const done = await vg.client(['compile', 'done', compile.id, '--summary', 'preview origin test']);
+  const done = await hlg.client(['compile', 'done', compile.id, '--summary', 'preview origin test']);
   expect(done.code, done.stderr).toBe(0);
   return compile.id;
 }
@@ -37,52 +37,52 @@ async function buildApp(vg: VgProject): Promise<string> {
 async function embed(page: Page, src: string) {
   await page.evaluate((url) => {
     const frame = document.createElement('iframe');
-    frame.id = 'vg-test-preview';
+    frame.id = 'hlg-test-preview';
     frame.src = url;
     frame.allow = 'autoplay; microphone; camera; midi; fullscreen; clipboard-read; clipboard-write';
     frame.style.cssText = 'position:fixed;right:8px;bottom:40px;width:420px;height:280px;z-index:99999;background:#fff';
     document.body.appendChild(frame);
   }, src);
-  const locator = page.frameLocator('#vg-test-preview');
+  const locator = page.frameLocator('#hlg-test-preview');
   await expect(locator.locator('h1')).toHaveText(TITLE);
   const frame = page.frames().find((f) => f.url().startsWith(src));
   expect(frame, 'the preview frame').toBeTruthy();
   return { locator, frame: frame! };
 }
 
-test('previews have their own origin, and an iframe in the UI still loads the build', async ({ page, vg }) => {
-  const project = await vg.api.get('/api/project');
-  expect(project.previewBaseUrl).toBe(vg.previewBaseUrl);
-  const uiOrigin = new URL(vg.url).origin;
-  const previewOrigin = new URL(vg.previewBaseUrl).origin;
+test('previews have their own origin, and an iframe in the UI still loads the build', async ({ page, hlg }) => {
+  const project = await hlg.api.get('/api/project');
+  expect(project.previewBaseUrl).toBe(hlg.previewBaseUrl);
+  const uiOrigin = new URL(hlg.url).origin;
+  const previewOrigin = new URL(hlg.previewBaseUrl).origin;
   expect(previewOrigin).not.toBe(uiOrigin);
-  expect(new URL(vg.previewBaseUrl).hostname).toBe(new URL(vg.url).hostname); // same host, other port
+  expect(new URL(hlg.previewBaseUrl).hostname).toBe(new URL(hlg.url).hostname); // same host, other port
 
-  const id = await buildApp(vg);
-  await page.goto(vg.url);
+  const id = await buildApp(hlg);
+  await page.goto(hlg.url);
   await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
 
-  const { locator, frame } = await embed(page, `${vg.previewBaseUrl}latest/`);
+  const { locator, frame } = await embed(page, `${hlg.previewBaseUrl}latest/`);
   await expect(locator.locator('body')).toHaveAttribute('data-ready', 'yes'); // ./assets/app.js (module, crossorigin) ran
   expect(await frame.evaluate(() => location.origin)).toBe(previewOrigin);
   expect(await page.evaluate(() => location.origin)).toBe(uiOrigin);
 
   // the record's previewUrl is a path: resolved against previewBaseUrl it is the build's own URL
-  const compiles = await vg.api.get('/api/compiles');
+  const compiles = await hlg.api.get('/api/compiles');
   const record = compiles.compiles.find((c: { id: string }) => c.id === id);
-  const own = new URL(record.previewUrl, vg.previewBaseUrl).href;
-  expect(own).toBe(`${vg.previewBaseUrl}${id}/`);
+  const own = new URL(record.previewUrl, hlg.previewBaseUrl).href;
+  expect(own).toBe(`${hlg.previewBaseUrl}${id}/`);
   const direct = await page.context().newPage();
   await direct.goto(own);
   await expect(direct.locator('h1')).toHaveText(TITLE);
   await expect(direct.locator('body')).toHaveAttribute('data-ready', 'yes');
 });
 
-test('a page on the preview origin cannot use the API: reads, writes and the WebSocket are refused', async ({ page, vg }) => {
-  await buildApp(vg);
-  await page.goto(vg.url);
+test('a page on the preview origin cannot use the API: reads, writes and the WebSocket are refused', async ({ page, hlg }) => {
+  await buildApp(hlg);
+  await page.goto(hlg.url);
   await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
-  const { frame } = await embed(page, `${vg.previewBaseUrl}latest/`);
+  const { frame } = await embed(page, `${hlg.previewBaseUrl}latest/`);
 
   // What the SERVER answered to the preview's requests (they carry ?from=preview). Chromium drops
   // responses it blocks (CORS, Cross-Origin-Resource-Policy) before Playwright sees them, so read the
@@ -146,7 +146,7 @@ test('a page on the preview origin cannot use the API: reads, writes and the Web
       setTimeout(() => resolve('timeout'), 5000);
     });
     return out;
-  }, vg.url);
+  }, hlg.url);
 
   expect(results.read).toBe('blocked');
   expect(results.write).toBe('blocked');
@@ -164,29 +164,29 @@ test('a page on the preview origin cannot use the API: reads, writes and the Web
   await expect
     .poll(fromPreviewAnswered)
     .toEqual(['GET /api/history 403', 'GET /api/project 403', 'GET /api/state 403', 'OPTIONS /api/agent/notify 403', 'POST /api/agent/notify 403', 'POST /api/shutdown 403']);
-  const previewOrigin = new URL(vg.previewBaseUrl).origin;
-  const replay = await fetch(`${vg.url}api/project`, { headers: { origin: previewOrigin } });
+  const previewOrigin = new URL(hlg.previewBaseUrl).origin;
+  const replay = await fetch(`${hlg.url}api/project`, { headers: { origin: previewOrigin } });
   expect(replay.status).toBe(403);
   expect(replay.headers.get('access-control-allow-origin')).toBeNull();
   // nothing happened: no notification, the server still runs
-  const state = await vg.api.get('/api/state');
+  const state = await hlg.api.get('/api/state');
   expect(state.notifications.map((n: { message: string }) => n.message)).not.toEqual(expect.arrayContaining([expect.stringContaining('pwned')]));
-  expect((await vg.api.get('/api/project')).root).toBe(vg.root);
+  expect((await hlg.api.get('/api/project')).root).toBe(hlg.root);
   // the UI page itself (its own origin) still talks to the API
   expect(await page.evaluate(async () => (await fetch('api/project')).status)).toBe(200);
 });
 
-test('old links on the UI origin redirect to the preview origin; the preview origin has no API, only builds', async ({ page, vg }) => {
-  const id = await buildApp(vg);
-  const previewOrigin = new URL(vg.previewBaseUrl).origin;
+test('old links on the UI origin redirect to the preview origin; the preview origin has no API, only builds', async ({ page, hlg }) => {
+  const id = await buildApp(hlg);
+  const previewOrigin = new URL(hlg.previewBaseUrl).origin;
 
-  await page.goto(`${vg.url}preview/latest/`);
+  await page.goto(`${hlg.url}preview/latest/`);
   expect(new URL(page.url()).origin).toBe(previewOrigin);
   await expect(page.locator('h1')).toHaveText(TITLE);
 
   const api = await page.goto(`${previewOrigin}/api/project`);
   expect(api?.status()).toBe(404);
-  expect(await page.content()).not.toContain(vg.root);
+  expect(await page.content()).not.toContain(hlg.root);
 
   await page.goto(`${previewOrigin}/`);
   await expect(page.getByRole('link', { name: id })).toBeVisible();
@@ -195,33 +195,33 @@ test('old links on the UI origin redirect to the preview origin; the preview ori
   await expect(page.locator('h1')).toHaveText(TITLE);
   expect(new URL(page.url()).pathname).toBe(`/preview/${id}/`);
 
-  // a missing page links back; "Open vibegraph" is a navigation (allowed across origins) → a working UI
-  await page.goto(`${vg.previewBaseUrl}${id}/no/such/page`);
+  // a missing page links back; "Open halugraph" is a navigation (allowed across origins) → a working UI
+  await page.goto(`${hlg.previewBaseUrl}${id}/no/such/page`);
   await expect(page.getByRole('heading', { name: 'Not part of this build' })).toBeVisible();
   await page.getByRole('link', { name: 'All builds' }).click();
-  await page.getByRole('link', { name: 'Open vibegraph' }).click();
-  expect(new URL(page.url()).origin).toBe(new URL(vg.url).origin);
+  await page.getByRole('link', { name: 'Open halugraph' }).click();
+  expect(new URL(page.url()).origin).toBe(new URL(hlg.url).origin);
   await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
-  await expect(page.getByText(vg.name).first()).toBeVisible(); // the UI loaded its project over the API
+  await expect(page.getByText(hlg.name).first()).toBeVisible(); // the UI loaded its project over the API
 });
 
-test('a preview page cannot frame the vibegraph UI (clickjacking); the UI can frame previews', async ({ page, vg }) => {
-  await buildApp(vg);
-  await page.goto(`${vg.previewBaseUrl}latest/`);
+test('a preview page cannot frame the halugraph UI (clickjacking); the UI can frame previews', async ({ page, hlg }) => {
+  await buildApp(hlg);
+  await page.goto(`${hlg.previewBaseUrl}latest/`);
   await expect(page.locator('h1')).toHaveText(TITLE);
   await page.evaluate((ui) => {
     const frame = document.createElement('iframe');
     frame.id = 'ui';
     frame.src = ui;
     document.body.appendChild(frame);
-  }, vg.url);
+  }, hlg.url);
   // the browser refuses to render the framed UI (frame-ancestors 'self'): the frame shows an error page
   await expect.poll(() => page.frames().find((f) => f !== page.mainFrame())?.url() ?? '').toMatch(/^chrome-error:/);
   const inner = page.frames().find((f) => f !== page.mainFrame())!;
   expect(await inner.locator('[data-tour="menubar"]').count()).toBe(0);
 
   // the UI itself still embeds previews (the other direction)
-  await page.goto(vg.url);
+  await page.goto(hlg.url);
   await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
-  await embed(page, `${vg.previewBaseUrl}latest/`);
+  await embed(page, `${hlg.previewBaseUrl}latest/`);
 });

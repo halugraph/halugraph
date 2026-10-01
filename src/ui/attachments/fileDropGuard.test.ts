@@ -83,7 +83,7 @@ describe('installFileDropGuard (a file dropped outside every drop target never l
   });
 
   it('ignores drags without files: text, node types, graphs, dockview tabs', () => {
-    for (const types of [['text/plain'], ['application/x-vibegraph-node-type'], ['application/x-vibegraph-graph'], ['text/uri-list', 'text/html'], []]) {
+    for (const types of [['text/plain'], ['application/x-halugraph-node-type'], ['application/x-halugraph-graph'], ['text/uri-list', 'text/html'], []]) {
       expect(drag('dragover', host.querySelector('#row')!, types).ev.defaultPrevented, types.join()).toBe(false);
       expect(drag('drop', host.querySelector('#row')!, types).ev.defaultPrevented, types.join()).toBe(false);
     }

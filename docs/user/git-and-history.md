@@ -1,6 +1,6 @@
 # Git and history
 
-Your project is a **git repository**. You don't need to know git to use vibegraph — saving does
+Your project is a **git repository**. You don't need to know git to use halugraph — saving does
 everything — but it means nothing you save is ever lost, and every version of your patch can be
 brought back.
 
@@ -27,7 +27,7 @@ id (e.g. `a1b2c3d`), and so does the status bar.
 
 Lists the latest 50 commits of the project, newest first and grouped by day: message (hover for the
 whole message), author, time and short id — click the id to copy the full one. It refreshes after
-every save. Commits made with git outside vibegraph show up here as well.
+every save. Commits made with git outside halugraph show up here as well.
 
 ## Undo and redo
 
@@ -50,9 +50,9 @@ git checkout a1b2c3d -- graphs/main.yml   # bring that version of main.yml back
 git revert a1b2c3d                        # undo everything one save did, as a new commit
 ```
 
-vibegraph notices the files changing and reloads them (if you have unsaved edits in the same graph
+halugraph notices the files changing and reloads them (if you have unsaved edits in the same graph
 it asks first — see [File formats](file-formats.md#editing-files-by-hand)). After `git checkout … -- <file>` the old version is on disk but not yet committed —
-**Save** in vibegraph commits it.
+**Save** in halugraph commits it.
 
 Prefer not to touch the terminal? Ask the agent in the Agent panel: *"Show me what changed in main
 since yesterday"* or *"Bring back the synth graph from the save before the reverb"*. It can read the
@@ -60,7 +60,7 @@ git history (it will not commit — you save).
 
 ## What is in git and what is not
 
-Committed: `.vg`, `graphs/`, `nodes/`, `AGENTS.md`, `process/`, `tools/`, the agent's memory and
+Committed: `.hlg`, `graphs/`, `nodes/`, `AGENTS.md`, `process/`, `tools/`, the agent's memory and
 notes, and each compile's snapshot, plan and generated source code (`agents/compiles/<id>/`).
 
 Not committed (listed in `.gitignore`): `node_modules/`, the built apps (`agents/compiles/build/`),
@@ -74,13 +74,13 @@ other way round) shows no changes it did not have.
 
 ## Existing repositories
 
-* A new folder becomes its own repository with a first commit `vibegraph: initialize project`.
+* A new folder becomes its own repository with a first commit `halugraph: initialize project`.
 * A project created **inside** another repository (for example in a folder of a bigger project) does
   not get a repository of its own: saves commit only the project folder in the enclosing repository,
   and the History panel shows only commits touching it.
 * A project at the top of an existing repository simply commits there.
 * Your git identity (`user.name`, `user.email`) is used for commits; when none is configured,
-  vibegraph commits as `vibegraph <vibegraph@localhost>`.
+  halugraph commits as `halugraph <halugraph@localhost>`.
 * git hooks and commit signing you configured are respected — a failing hook makes the save fail
   with the hook's message (your files are written, only the commit is missing).
 
@@ -93,6 +93,6 @@ git remote add origin git@github.com:you/night-synth.git
 git push -u origin main
 ```
 
-Whoever clones it — on Linux, macOS or Windows — runs `vibegraph <folder>` and their own agent. Built apps are not in the
+Whoever clones it — on Linux, macOS or Windows — runs `halugraph <folder>` and their own agent. Built apps are not in the
 repository; compile once (`F5`) to get one. A build folder (`agents/compiles/build/latest/`) is a
 static website: copy it to any web host to publish your app.

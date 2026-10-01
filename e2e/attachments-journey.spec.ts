@@ -8,7 +8,7 @@
  * embedding it) → play it inline and in the viewer (only one plays) → give it an `element` output with
  * the `+` handle and wire it into App.content → describe the sketch in the Inspector → an upload attached
  * and removed again → Ctrl+S (the commit holds the graph YAML with the attachments AND the referenced
- * assets/ files; the removed upload stays untracked) → F5: a scripted fake agent (`vg.client wait`) gets
+ * assets/ files; the removed upload stays untracked) → F5: a scripted fake agent (`hlg.client wait`) gets
  * the compile, whose snapshot has both files in input/assets/ and whose resolved graph lists them with
  * role / mime / size / dimensions / duration → the agent ships the WAV under app/public/assets/<node>/
  * and a page with an <audio> using it → the Preview (its own origin) loads the file → "Edit sketch",
@@ -19,14 +19,14 @@
  *
  * Playwright cannot start an OS file drag, so the WAV drop is a synthetic DragEvent sequence carrying a
  * DataTransfer with a real File (e2e/README.md). The screenshot goes through the real clipboard and a
- * real Ctrl+V. `window.__vibegraph` is used for ASSERTIONS only.
+ * real Ctrl+V. `window.__halugraph` is used for ASSERTIONS only.
  */
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { parseGraphYaml } from '../src/shared/yaml';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
 type Pt = { x: number; y: number };
 
@@ -69,8 +69,8 @@ const attachmentRow = (page: Page, name: string) => inspector(page).locator(`[da
 const paper = (page: Page) => page.getByTestId('sketch-canvas');
 const strokes = (page: Page) => paper(page).getAttribute('data-strokes').then(Number);
 
-function git(vg: VgProject, args: string[]): string {
-  return execFileSync('git', args, { cwd: vg.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+function git(hlg: HlgProject, args: string[]): string {
+  return execFileSync('git', args, { cwd: hlg.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 async function viewPanel(page: Page, title: string) {
@@ -98,7 +98,7 @@ async function drag(page: Page, from: Pt, to: Pt) {
 type Att = { file: string; name: string; role: string; mime?: string; description?: string };
 type DocNode = { id: string; type: string; attachments?: Att[]; inputs: { name: string; connection: string[] }[]; outputs: { name: string; connection: string[] }[] };
 function doc(page: Page, graph: string): Promise<{ nodes: DocNode[] } | null> {
-  return page.evaluate((g) => (window.__vibegraph!.store.getState().graphs[g]?.doc as unknown as { nodes: DocNode[] }) ?? null, graph);
+  return page.evaluate((g) => (window.__halugraph!.store.getState().graphs[g]?.doc as unknown as { nodes: DocNode[] }) ?? null, graph);
 }
 async function nodesOfType(page: Page, graph: string, type: string): Promise<DocNode[]> {
   return ((await doc(page, graph))?.nodes ?? []).filter((n) => n.type === type);
@@ -238,7 +238,7 @@ async function recordValidation(page: Page, graph: string, node: string) {
       const w = window as unknown as { __snapshots: Snapshot[]; __stopSnapshots?: () => void };
       w.__stopSnapshots?.();
       w.__snapshots = [];
-      const st = window.__vibegraph!.store;
+      const st = window.__halugraph!.store;
       w.__stopSnapshots = st.subscribe((s, prev) => {
         if (s.validation === prev.validation) return;
         const g = s.graphs[graph];
@@ -253,14 +253,14 @@ const unusedRow = (page: Page, file: string) => page.locator('[data-tour="proble
 
 /** Select a node the way an artist does: click its title on the canvas. */
 async function clickNode(page: Page, canvas: Locator, id: string) {
-  await nodeEl(canvas, id).locator('.vg-node__title').first().click();
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual([id]);
+  await nodeEl(canvas, id).locator('.hlg-node__title').first().click();
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual([id]);
 }
 
 /** Wait for a new commit after a save gesture; returns its sha. */
-async function nextCommit(vg: VgProject, before: string): Promise<string> {
+async function nextCommit(hlg: HlgProject, before: string): Promise<string> {
   let sha = before;
-  await expect.poll(() => (sha = git(vg, ['rev-parse', 'HEAD']).trim()), { timeout: 15_000 }).not.toBe(before);
+  await expect.poll(() => (sha = git(hlg, ['rev-parse', 'HEAD']).trim()), { timeout: 15_000 }).not.toBe(before);
   return sha;
 }
 
@@ -272,14 +272,14 @@ async function clickNativePlay(page: Page, audio: Locator) {
 
 // ---- the journey ----------------------------------------------------------------------------------
 
-test('attachments journey: screenshot → sketch → embedded sound → save → compile (snapshot, resolved, build) → preview → edit sketch + undo → clean up', async ({ page, vg }) => {
+test('attachments journey: screenshot → sketch → embedded sound → save → compile (snapshot, resolved, build) → preview → edit sketch + undo → clean up', async ({ page, hlg }) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1920, height: 1200 });
   const wavBytes = wav(SOUND_SECONDS);
   await recordMedia(page);
 
   // A fresh project; open the main graph from the Explorer.
-  await page.goto(vg.url);
+  await page.goto(hlg.url);
   await expect(page.locator('[data-tour="statusbar"]')).toBeVisible();
   await viewPanel(page, 'Explorer');
   const mainRow = page.locator('[data-tour="explorer"]').getByRole('tree', { name: 'Graphs' }).locator('[data-path="main"][data-kind="leaf"]');
@@ -294,7 +294,7 @@ test('attachments journey: screenshot → sketch → embedded sound → save →
   await copyScreenshot(page);
   const pasteAt = await emptySpot(page, canvas, { fx: 0.3, fy: 0.8 }, 260, 180);
   await page.mouse.click(pasteAt.x, pasteAt.y); // focus the canvas, nothing selected
-  await expect.poll(() => page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual([]);
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual([]);
   await page.keyboard.press('Control+v');
   await expect.poll(async () => (await nodesOfType(page, 'main', 'comment')).length).toBe(2); // the "Start here" note + the sticky
   const sticky = (await nodesOfType(page, 'main', 'comment')).find((n) => n.id !== 'start')!;
@@ -347,7 +347,7 @@ test('attachments journey: screenshot → sketch → embedded sound → save →
   expect(audioNode.attachments).toEqual([expect.objectContaining({ name: 'kick loop.wav', role: 'embed', mime: expect.stringMatching(/^audio\/(wav|x-wav|wave)$/) })]);
   const wavFile = audioNode.attachments![0].file;
   expect(wavFile).toMatch(/^assets\/[0-9a-f]{16}-kick-loop\.wav$/);
-  expect(await page.evaluate(() => window.__vibegraph!.store.getState().selection.nodes)).toEqual([snd]);
+  expect(await page.evaluate(() => window.__halugraph!.store.getState().selection.nodes)).toEqual([snd]);
 
   // ── 4. Play it inline, then in the viewer: only one plays ──
   const inline = nodeEl(canvas, snd).getByTestId('node-audio');
@@ -413,32 +413,32 @@ test('attachments journey: screenshot → sketch → embedded sound → save →
   await expect(moodRow).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect((await attachmentsOf(page, 'main', 'app')).map((a) => a.name)).toEqual(['sketch']);
-  expect(existsSync(join(vg.root, moodFile))).toBe(true);
+  expect(existsSync(join(hlg.root, moodFile))).toBe(true);
 
   // ── 8. Ctrl+S → one commit: the graph YAML with the attachments AND the referenced assets ──
   await clickNode(page, canvas, 'app'); // keyboard back on the canvas
-  const beforeSave = git(vg, ['rev-parse', 'HEAD']).trim();
+  const beforeSave = git(hlg, ['rev-parse', 'HEAD']).trim();
   await page.keyboard.press('Control+s');
-  const saved = await nextCommit(vg, beforeSave);
+  const saved = await nextCommit(hlg, beforeSave);
   await expect(page.getByRole('toolbar', { name: 'Graph main' }).getByTestId('graph-dirty')).toHaveAttribute('data-dirty', 'false');
-  const committed = git(vg, ['show', '--name-only', '--format=', saved]).trim().split('\n');
+  const committed = git(hlg, ['show', '--name-only', '--format=', saved]).trim().split('\n');
   expect(committed).toEqual(expect.arrayContaining(['graphs/main.yml', sketch.file, wavFile, screenshotFile]));
   expect(committed).not.toContain(moodFile);
-  expect(git(vg, ['ls-files', '--', moodFile]).trim()).toBe('');
-  expect(git(vg, ['status', '--porcelain', '--', moodFile]).trim()).toBe(`?? ${moodFile}`);
-  const onDisk = parseGraphYaml(readFileSync(join(vg.root, 'graphs', 'main.yml'), 'utf8')).value!;
+  expect(git(hlg, ['ls-files', '--', moodFile]).trim()).toBe('');
+  expect(git(hlg, ['status', '--porcelain', '--', moodFile]).trim()).toBe(`?? ${moodFile}`);
+  const onDisk = parseGraphYaml(readFileSync(join(hlg.root, 'graphs', 'main.yml'), 'utf8')).value!;
   expect(onDisk.nodes.find((n) => n.id === 'app')!.attachments).toEqual([
     { file: sketch.file, name: 'sketch', role: 'reference', mime: 'image/png', description: SKETCH_DESCRIPTION },
   ]);
   expect(onDisk.nodes.find((n) => n.id === snd)!.attachments).toEqual([expect.objectContaining({ file: wavFile, name: 'kick loop.wav', role: 'embed' })]);
-  expect(readFileSync(join(vg.root, wavFile))).toEqual(wavBytes);
+  expect(readFileSync(join(hlg.root, wavFile))).toEqual(wavBytes);
 
   // ── 9. F5 → the fake agent gets the compile ──
-  const hello = await vg.client(['hello', '--name', 'Attachments agent']);
+  const hello = await hlg.client(['hello', '--name', 'Attachments agent']);
   expect(hello.code, hello.stderr).toBe(0);
   const statusbar = page.locator('[data-tour="statusbar"]');
   await expect(statusbar).toContainText('Attachments agent');
-  const waiting = vg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
+  const waiting = hlg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
   await expect(statusbar).toHaveAttribute('data-busy', 'false');
   await page.keyboard.press('F5');
   const ev = await waiting;
@@ -448,35 +448,35 @@ test('attachments journey: screenshot → sketch → embedded sound → save →
   const paths = ev.json.paths as { input: string; app: string; build: string };
 
   // the snapshot has both files (and not the removed upload)
-  const snapAssets = readdirSync(join(vg.root, paths.input, 'assets'));
+  const snapAssets = readdirSync(join(hlg.root, paths.input, 'assets'));
   expect(snapAssets).toEqual(expect.arrayContaining([sketch.file.slice('assets/'.length), wavFile.slice('assets/'.length)]));
   expect(snapAssets).not.toContain(moodFile.slice('assets/'.length));
-  expect(readFileSync(join(vg.root, paths.input, wavFile))).toEqual(wavBytes);
+  expect(readFileSync(join(hlg.root, paths.input, wavFile))).toEqual(wavBytes);
 
   // the resolved graph lists both attachments with their facts
-  const resolved = await vg.client(['graph', 'main', '--resolved', '--compile', id]);
+  const resolved = await hlg.client(['graph', 'main', '--resolved', '--compile', id]);
   expect(resolved.code, resolved.stderr).toBe(0);
   const rNodes = resolved.json.nodes as { id: string; attachments?: Record<string, unknown>[] }[];
   const rSketch = rNodes.find((n) => n.id === 'app')!.attachments!;
   expect(rSketch).toEqual([
     expect.objectContaining({ file: sketch.file, name: 'sketch', role: 'reference', mime: 'image/png', description: SKETCH_DESCRIPTION, width: 1280, height: 800, size: expect.any(Number) }),
   ]);
-  expect(rSketch[0].size).toBe(readFileSync(join(vg.root, sketch.file)).length);
+  expect(rSketch[0].size).toBe(readFileSync(join(hlg.root, sketch.file)).length);
   const rSound = rNodes.find((n) => n.id === snd)!.attachments!;
   expect(rSound).toEqual([expect.objectContaining({ file: wavFile, name: 'kick loop.wav', role: 'embed', mime: expect.stringMatching(/^audio\//), size: wavBytes.length })]);
   expect(rSound[0].duration as number).toBeCloseTo(SOUND_SECONDS, 1);
 
   // ── 10. The agent ships the embed under app/public/assets/<node>/ and a page playing it ──
-  expect((await vg.client(['compile', 'start', id])).code).toBe(0);
-  const publicDir = join(vg.root, paths.app, 'public', 'assets', snd);
+  expect((await hlg.client(['compile', 'start', id])).code).toBe(0);
+  const publicDir = join(hlg.root, paths.app, 'public', 'assets', snd);
   mkdirSync(publicDir, { recursive: true });
-  copyFileSync(join(vg.root, paths.input, wavFile), join(publicDir, 'kick loop.wav'));
-  const buildDir = join(vg.root, paths.build);
+  copyFileSync(join(hlg.root, paths.input, wavFile), join(publicDir, 'kick loop.wav'));
+  const buildDir = join(hlg.root, paths.build);
   mkdirSync(join(buildDir, 'assets', snd), { recursive: true });
   copyFileSync(join(publicDir, 'kick loop.wav'), join(buildDir, 'assets', snd, 'kick loop.wav')); // what `vite build` copies from public/
   const assetUrl = `assets/${snd}/kick%20loop.wav`;
   writeFileSync(join(buildDir, 'index.html'), `<!doctype html><title>Kick</title><h1>Tap the kick</h1><audio id="kick" controls preload="auto" src="${assetUrl}"></audio>`);
-  const done = await vg.client(['compile', 'done', id, '--summary', 'a kick player']);
+  const done = await hlg.client(['compile', 'done', id, '--summary', 'a kick player']);
   expect(done.code, done.stderr).toBe(0);
   await expect(page.getByText(`Build ${id} ready — a kick player`).first()).toBeVisible();
 
@@ -484,14 +484,14 @@ test('attachments journey: screenshot → sketch → embedded sound → save →
   await viewPanel(page, 'Preview');
   const iframe = page.locator('[data-tour="preview"] iframe[title="App preview"]');
   await expect(iframe).toBeVisible();
-  const src = new URL((await iframe.getAttribute('src'))!, vg.url);
-  expect(src.origin).toBe(new URL(vg.previewBaseUrl).origin);
-  expect(src.origin).not.toBe(new URL(vg.url).origin);
+  const src = new URL((await iframe.getAttribute('src'))!, hlg.url);
+  expect(src.origin).toBe(new URL(hlg.previewBaseUrl).origin);
+  expect(src.origin).not.toBe(new URL(hlg.url).origin);
   const frame = page.frameLocator('[data-tour="preview"] iframe[title="App preview"]');
   const audio = frame.locator('audio#kick');
   await expect(audio).toHaveAttribute('src', assetUrl);
   await expect.poll(() => audio.evaluate((a: HTMLAudioElement) => (a.readyState >= 1 ? Math.round(a.duration) : -1)), { timeout: 15_000 }).toBe(SOUND_SECONDS);
-  expect(await audio.evaluate((a: HTMLAudioElement) => a.currentSrc.startsWith(location.origin) && location.origin)).toBe(new URL(vg.previewBaseUrl).origin);
+  expect(await audio.evaluate((a: HTMLAudioElement) => a.currentSrc.startsWith(location.origin) && location.origin)).toBe(new URL(hlg.previewBaseUrl).origin);
 
   // ── 12. "Edit sketch" from the Inspector, one more stroke, save → a new file; Undo restores the old ──
   await clickNode(page, canvas, 'app');
@@ -518,10 +518,10 @@ test('attachments journey: screenshot → sketch → embedded sound → save →
   // save the edit (the new file is committed), then undo it and save again: the new file is an orphan.
   // Straight from the pad, no click: "Edit sketch" was a menu item (gone), yet the keyboard is on the canvas.
   await expect(canvas).toBeFocused();
-  const beforeEditSave = git(vg, ['rev-parse', 'HEAD']).trim();
+  const beforeEditSave = git(hlg, ['rev-parse', 'HEAD']).trim();
   await page.keyboard.press('Control+s');
-  await nextCommit(vg, beforeEditSave);
-  expect(git(vg, ['ls-files', '--', edited.file]).trim()).toBe(edited.file);
+  await nextCommit(hlg, beforeEditSave);
+  expect(git(hlg, ['ls-files', '--', edited.file]).trim()).toBe(edited.file);
   await expect(unusedRow(page, sketch.file)).toBeVisible(); // saved without it: now it is unused
   await recordValidation(page, 'main', 'app');
   await page.keyboard.press('Control+z');
@@ -531,14 +531,14 @@ test('attachments journey: screenshot → sketch → embedded sound → save →
   expect((await snapshots(page)).filter((v) => v.file === sketch.file && v.dirty).flatMap((v) => v.unused)).not.toContain(edited.file);
   await expect(thumb).toHaveAttribute('src', showing(sketch.file)); // and the old one again
   await expect.poll(() => thumb.evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth)).toBeGreaterThan(0);
-  const beforeUndoSave = git(vg, ['rev-parse', 'HEAD']).trim();
+  const beforeUndoSave = git(hlg, ['rev-parse', 'HEAD']).trim();
   await page.keyboard.press('Control+s');
-  await nextCommit(vg, beforeUndoSave);
+  await nextCommit(hlg, beforeUndoSave);
   await expect(unusedRow(page, edited.file)).toBeVisible();
-  expect(parseGraphYaml(readFileSync(join(vg.root, 'graphs', 'main.yml'), 'utf8')).value!.nodes.find((n) => n.id === 'app')!.attachments![0].file).toBe(sketch.file);
+  expect(parseGraphYaml(readFileSync(join(hlg.root, 'graphs', 'main.yml'), 'utf8')).value!.nodes.find((n) => n.id === 'app')!.attachments![0].file).toBe(sketch.file);
 
   // ── 13. "Clean up unused attachments…" removes the orphans in one commit ──
-  const beforeCleanup = git(vg, ['rev-parse', 'HEAD']).trim();
+  const beforeCleanup = git(hlg, ['rev-parse', 'HEAD']).trim();
   await page.locator('[data-tour="menubar"]').getByRole('button', { name: 'File' }).click();
   await page.getByRole('menuitem', { name: /Clean up unused attachments/ }).click();
   const cleanup = page.getByRole('dialog', { name: 'Clean up unused attachments' });
@@ -548,22 +548,22 @@ test('attachments journey: screenshot → sketch → embedded sound → save →
   await expect(cleanup).not.toContainText(wavFile.slice('assets/'.length));
   await cleanup.getByRole('button', { name: 'Remove 2 files' }).click();
   await expect(page.getByText(/^Removed 2 unused files .* — commit [0-9a-f]{7}/)).toBeVisible();
-  const cleaned = await nextCommit(vg, beforeCleanup);
-  expect(git(vg, ['show', '--name-status', '--format=%s', cleaned]).trim().split('\n')).toEqual([
+  const cleaned = await nextCommit(hlg, beforeCleanup);
+  expect(git(hlg, ['show', '--name-status', '--format=%s', cleaned]).trim().split('\n')).toEqual([
     expect.stringMatching(/^Clean up unused attachments: /),
     '',
     `D\t${edited.file}`,
   ]);
-  expect(existsSync(join(vg.root, edited.file))).toBe(false);
-  expect(existsSync(join(vg.root, moodFile))).toBe(false);
-  for (const f of [sketch.file, wavFile, screenshotFile]) expect(existsSync(join(vg.root, f)), f).toBe(true);
-  expect(git(vg, ['status', '--porcelain']).trim()).toBe('');
+  expect(existsSync(join(hlg.root, edited.file))).toBe(false);
+  expect(existsSync(join(hlg.root, moodFile))).toBe(false);
+  for (const f of [sketch.file, wavFile, screenshotFile]) expect(existsSync(join(hlg.root, f)), f).toBe(true);
+  expect(git(hlg, ['status', '--porcelain']).trim()).toBe('');
 });
 
-test('examples/sketch-to-app: opens, its sketch opens in the pad, its chime plays in the Inspector', async ({ page, vg }) => {
+test('examples/sketch-to-app: opens, its sketch opens in the pad, its chime plays in the Inspector', async ({ page, hlg }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await recordMedia(page);
-  await page.goto(vg.url);
+  await page.goto(hlg.url);
   const card = page.locator('[data-tour="welcome"]').getByRole('region', { name: 'Examples' }).locator('[data-graph="examples/sketch-to-app"]');
   await expect(card).toBeVisible();
   await card.click();

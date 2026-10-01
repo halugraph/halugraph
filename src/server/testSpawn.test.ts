@@ -103,7 +103,7 @@ describe('spawnNodeWatched', () => {
     // @lydell/node-pty reads ConPTY output in a worker_threads Worker on Windows; the Worker inherits
     // execArgv (--import parent-watch.mjs), and a Worker's process.stdin ends at once — the preload must not
     // take that for the runner's death and exit the Worker (terminals would never print anything)
-    const dir = await tmp('vg-spawn-worker-');
+    const dir = await tmp('hlg-spawn-worker-');
     const script = path.join(dir, 'worker-probe.mjs'); // files, not -e: a Worker inherits -e too
     await fsp.writeFile(path.join(dir, 'worker.cjs'), "const { parentPort } = require('node:worker_threads');\nsetTimeout(() => parentPort.postMessage('alive'), 1500);\n");
     await fsp.writeFile(
@@ -201,8 +201,8 @@ describe('spawnNodeWatched', () => {
   });
 
   it('does not pass the e2e orphan-removal variable on unless asked', async () => {
-    const env = { ...process.env, VIBEGRAPH_E2E_ORPHAN_RM: '/nope' };
-    const child = spawnNodeWatched(['-e', 'console.log("rm=" + (process.env.VIBEGRAPH_E2E_ORPHAN_RM ?? "none"))'], { cwd: REPO, env });
+    const env = { ...process.env, HALUGRAPH_E2E_ORPHAN_RM: '/nope' };
+    const child = spawnNodeWatched(['-e', 'console.log("rm=" + (process.env.HALUGRAPH_E2E_ORPHAN_RM ?? "none"))'], { cwd: REPO, env });
     kids.push(child);
     const { out, exit } = collect(child);
     await exit;
@@ -210,7 +210,7 @@ describe('spawnNodeWatched', () => {
   });
 
   it('removeOnOrphan: the folder is removed when the runner dies', async () => {
-    const dir = await tmp('vg-testspawn-orphan-');
+    const dir = await tmp('hlg-testspawn-orphan-');
     const src =
       `const { spawnNodeWatched } = await import(${JSON.stringify(HELPER)});\n` +
       `const c = spawnNodeWatched(['-e', 'console.log("ready"); setInterval(() => {}, 1000)'], { cwd: ${JSON.stringify(REPO)}, removeOnOrphan: ${JSON.stringify(dir)} });\n` +
@@ -238,7 +238,7 @@ describe('helpers', () => {
     const ps = consoleCtrlScript(1234, [0, 1]);
     expect(ps).toContain('AttachConsole(pid)');
     expect(ps).toContain('GenerateConsoleCtrlEvent(e, 0)');
-    expect(ps).toContain('[VgConsoleCtrl]::Send(1234, [uint32[]]@(0,1))');
+    expect(ps).toContain('[HlgConsoleCtrl]::Send(1234, [uint32[]]@(0,1))');
     expect(() => consoleCtrlScript(0, [0])).toThrow(/bad pid/);
     expect(() => consoleCtrlScript(1.5, [0])).toThrow(/bad pid/);
     expect(() => consoleCtrlScript(12, [])).toThrow(/events/);
@@ -249,12 +249,12 @@ describe('helpers', () => {
     expect(taskkillArgs(4242)).toEqual(['/PID', '4242', '/T', '/F']);
   });
 
-  it('pythonCommand: python3; on Windows python (python3 may be the Microsoft Store stub); VIBEGRAPH_TEST_PYTHON wins', () => {
+  it('pythonCommand: python3; on Windows python (python3 may be the Microsoft Store stub); HALUGRAPH_TEST_PYTHON wins', () => {
     expect(pythonCommand({}, 'linux')).toBe('python3');
     expect(pythonCommand({}, 'darwin')).toBe('python3');
     expect(pythonCommand({}, 'win32')).toBe('python');
-    expect(pythonCommand({ VIBEGRAPH_TEST_PYTHON: 'C:\\Python311\\python.exe' }, 'win32')).toBe('C:\\Python311\\python.exe');
-    expect(pythonCommand({ VIBEGRAPH_TEST_PYTHON: '' }, 'linux')).toBe('python3');
+    expect(pythonCommand({ HALUGRAPH_TEST_PYTHON: 'C:\\Python311\\python.exe' }, 'win32')).toBe('C:\\Python311\\python.exe');
+    expect(pythonCommand({ HALUGRAPH_TEST_PYTHON: '' }, 'linux')).toBe('python3');
   });
 
   it('forceKill ends a process that ignores every stop signal (Windows: with its whole tree)', async () => {
@@ -274,7 +274,7 @@ describe('helpers', () => {
   }, 30_000);
 
   it('removeTree removes nested folders and tolerates a missing one', async () => {
-    const dir = await tmp('vg-testspawn-rm-');
+    const dir = await tmp('hlg-testspawn-rm-');
     await fsp.mkdir(path.join(dir, 'a', 'b ✨'), { recursive: true });
     await fsp.writeFile(path.join(dir, 'a', 'b ✨', 'f.txt'), 'x');
     await removeTree(dir);
@@ -327,7 +327,7 @@ describe('helpers', () => {
     ).toThrow(busy);
     expect(clock).toBeLessThanOrEqual(REMOVE_TREE_BUDGET_MS);
     expect(clock).toBeGreaterThan(REMOVE_TREE_BUDGET_MS / 2);
-    const dir = await tmp('vg-testspawn-rmsync-');
+    const dir = await tmp('hlg-testspawn-rmsync-');
     await fsp.mkdir(path.join(dir, 'a', 'b ✨'), { recursive: true });
     await fsp.writeFile(path.join(dir, 'a', 'b ✨', 'f.txt'), 'x');
     removeTreeSync(dir);
@@ -382,13 +382,13 @@ describe('a test-spawned server never outlives its runner, even when the runner 
     await waitFor(() => !pidAlive(pid), 15_000, `pid ${pid} to exit`);
   }, 40_000);
 
-  it('the real vibegraph server (as cli.test.ts / client-server.test.ts start it) stops and releases its instance', async () => {
-    const home = await tmp('vg-testspawn-home-');
-    const root = path.join(await tmp('vg-testspawn-proj-'), 'my project');
+  it('the real halugraph server (as cli.test.ts / client-server.test.ts start it) stops and releases its instance', async () => {
+    const home = await tmp('hlg-testspawn-home-');
+    const root = path.join(await tmp('hlg-testspawn-proj-'), 'my project');
     const cfg = path.join(home, 'gitconfig');
     await fsp.writeFile(cfg, '');
-    const env: NodeJS.ProcessEnv = { ...process.env, VIBEGRAPH_HOME: path.join(home, 'vghome'), GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: home };
-    delete env.VIBEGRAPH_PORT;
+    const env: NodeJS.ProcessEnv = { ...process.env, HALUGRAPH_HOME: path.join(home, 'hlghome'), GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: home };
+    delete env.HALUGRAPH_PORT;
     const { runner, pid } = await spawnRunner(['--import', 'tsx', CLI, root, '--port', '0', '--no-open'], env, 'listening on');
     const instance = instanceFile(root);
     expect(fs.existsSync(instance)).toBe(true);

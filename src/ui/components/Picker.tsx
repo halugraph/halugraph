@@ -141,7 +141,7 @@ export function Picker(props: PickerProps) {
             py: 0.25,
             fontSize: 13,
             borderRadius: 0.5,
-            bgcolor: t.palette.vg.input,
+            bgcolor: t.palette.hlg.input,
             border: `1px solid ${t.palette.primary.main}`,
           })}
         />
@@ -193,7 +193,7 @@ export function Picker(props: PickerProps) {
                   fontSize: 11,
                   px: 0.625,
                   borderRadius: 0.5,
-                  border: `1px solid ${t.palette.vg.widgetBorder}`,
+                  border: `1px solid ${t.palette.hlg.widgetBorder}`,
                   color: 'text.secondary',
                   whiteSpace: 'nowrap',
                 })}

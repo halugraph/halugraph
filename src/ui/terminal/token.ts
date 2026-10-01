@@ -1,7 +1,7 @@
 /**
  * The per-launch terminal token (spec §11 Security): the server embeds it in the UI's index.html as
- * `<meta name="vibegraph-terminal-token" content="…">`; REST terminal routes get it as the
- * `x-vibegraph-terminal-token` header (api/client.ts), the terminal WebSocket as `?token=`.
+ * `<meta name="halugraph-terminal-token" content="…">`; REST terminal routes get it as the
+ * `x-halugraph-terminal-token` header (api/client.ts), the terminal WebSocket as `?token=`.
  *
  * A restarted server has a new token while an open page keeps the old one: on a 403 the api client reads
  * the page again (`tokenFromHtml`) and puts the fresh token into this document (`setTerminalToken`).

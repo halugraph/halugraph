@@ -18,7 +18,7 @@ terminal window, no commands to copy.
 
 | file | what |
 |---|---|
-| `model.ts` | **pure**: options and labels, `terminalsOf(project)`, `cliStatus`, `installCommand` (npm; the outdated-Codex command of spec §11), `parseAgentsAvailable` (defensive), `autoChoice`, `quickStartBlocker` (why one click cannot start it, in plain words), the remembered choice (`loadChoice` / `saveChoice`, localStorage `vibegraph.launcher.v1`: `[root, choice]` pairs, least recent first, at most 50), `agentTerminals`, and `launchPhase` |
+| `model.ts` | **pure**: options and labels, `terminalsOf(project)`, `cliStatus`, `installCommand` (npm; the outdated-Codex command of spec §11), `parseAgentsAvailable` (defensive), `autoChoice`, `quickStartBlocker` (why one click cannot start it, in plain words), the remembered choice (`loadChoice` / `saveChoice`, localStorage `halugraph.launcher.v1`: `[root, choice]` pairs, least recent first, at most 50), `agentTerminals`, and `launchPhase` |
 | `state.ts` | zustand `useLauncher`: the CLIs found (`refreshAgents`, `useAgentsAvailable`), the per-project pick (`useLauncherChoice`, `chooseLauncherOption`), the launch in progress (`startAgent`, `dismissLaunch`, `quickStartAgent`), `openAgentTerminal`, `useAgentTerminals` |
 | `AgentLauncher.tsx` | `<AgentLauncher dense? />` (the card) and `<AgentTerminalButton />` |
 
@@ -31,7 +31,7 @@ terminal window, no commands to copy.
   are unavailable (the route answers 503). Each CLI: *Checking…*, *Ready · 2.1.285*, *Not installed*,
   *Needs an update · 0.1.…* or *Unknown — could not check* (Start stays possible: the server re-checks).
 * **Missing / outdated**: the npm command to install / update (copyable), **Open a terminal** (a plain shell
-  tab to paste it into: `openTerminal {}`), **Check again**, and the tip to restart vibegraph from a new terminal
+  tab to paste it into: `openTerminal {}`), **Check again**, and the tip to restart halugraph from a new terminal
   window when it is still not found (worded without "PATH"). A server hint that says more
   than the command is shown under it.
 * **Choice**: remembered per project root (localStorage, per browser) as soon as it is picked, shared by all

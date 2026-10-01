@@ -188,7 +188,7 @@ describe('Inspector → Attachments section', () => {
 
   it('drags without files (a node type from the Library) are not taken', () => {
     show();
-    const ev = fireEvent.dragOver(section(), { dataTransfer: { types: ['application/x-vibegraph-node-type'], files: [], items: [] } });
+    const ev = fireEvent.dragOver(section(), { dataTransfer: { types: ['application/x-halugraph-node-type'], files: [], items: [] } });
     expect(ev).toBe(true); // not prevented
     expect(section()).not.toHaveAttribute('data-drop-target');
   });

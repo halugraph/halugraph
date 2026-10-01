@@ -1,7 +1,7 @@
 # Authoring node types (and editing graphs) on request
 
 `nodes/` and `graphs/` belong to the user. Edit them **only when a `message` event asks you to**
-("make me a node that…", "add a delay after the filter", "fix the problems in synth"). vibegraph
+("make me a node that…", "add a delay after the filter", "fix the problems in synth"). halugraph
 watches both folders: the UI reloads changed files by itself, and the user's next save (Ctrl+S)
 commits them to git. Never commit yourself.
 
@@ -76,7 +76,7 @@ menu has **Add to node type defaults**.) Existing instances keep their ports; th
 stop being custom.
 
 **Attachment hint.** Artists can attach files to any node (Inspector → Attachments). The optional
-`attachments` key (after `outputs`; keys `accepts`, `role`, `hint`) tells vibegraph what makes sense
+`attachments` key (after `outputs`; keys `accepts`, `role`, `hint`) tells halugraph what makes sense
 on this type: with `role: embed`, a dropped file whose MIME type matches `accepts` (`audio/*`, exact
 types like `text/csv`) becomes an **embed** — shipped in the app, read with `ctx.attachment(name)` —
 and dropping such a file on empty canvas creates this type; everything else becomes a **reference**
@@ -111,15 +111,15 @@ their exact names and roles; change their text only when the user asks.
 
 ### Steps
 
-1. `tools/cmd/vibegraph-client status agent "Creating node type fx/tape-echo" --state busy`
-2. Look at similar types first (`tools/cmd/vibegraph-client nodes`, then read a few `nodes/…yaml`) and
+1. `tools/cmd/halugraph-client status agent "Creating node type fx/tape-echo" --state busy`
+2. Look at similar types first (`tools/cmd/halugraph-client nodes`, then read a few `nodes/…yaml`) and
    match their depth and style.
 3. Write the file. Changing an existing type? Keep existing port names unless asked — graphs use them;
    if you must rename a port, update every graph that uses the type (keep links symmetric, §2).
-4. Check it: `tools/cmd/vibegraph-client node fx/tape-echo` (parses, shows diagnostics) and
-   `tools/cmd/vibegraph-client validate`.
+4. Check it: `tools/cmd/halugraph-client node fx/tape-echo` (parses, shows diagnostics) and
+   `tools/cmd/halugraph-client validate`.
 5. Tell the user what you made and how to use it:
-   `tools/cmd/vibegraph-client notify "New node type fx/tape-echo is in the Library (Audio). Save with Ctrl+S to keep it." --level success`
+   `tools/cmd/halugraph-client notify "New node type fx/tape-echo is in the Library (Audio). Save with Ctrl+S to keep it." --level success`
    — use a `dialog` for a longer explanation (ports, typical wiring).
 6. Note the decision in `agents/memory.md`, then `status agent "Ready" --state idle` and `wait`.
 
@@ -171,7 +171,7 @@ Rules:
 - **Links are symmetric**: every wire appears on the output port (pointing at `<node>.<input>`) *and*
   on the input port (pointing back at `<node>.<output>`). Adding, removing or renaming anything means
   updating both ends.
-- **Write vibegraph's own format**, so the user's next save does not reformat the file: node keys in
+- **Write halugraph's own format**, so the user's next save does not reformat the file: node keys in
   the order `id`, `type`, `label`, `graph`, `action`, `function`, `approach`, `deliverables`,
   `preconditions`, `position`, `size`, `inputs`, `outputs`, `attachments` (leave out optional keys you do not need);
   every port has `name` and `connection` — `connection: ""` for no wire, a plain string for one wire,
@@ -208,5 +208,5 @@ Rules:
   in `assets/` (they are content-addressed: the name contains a hash of the bytes). To add a new file,
   ask the user to attach it in the Inspector (drag and drop, paste, or **Sketch…**).
 - Keep the user's ids, actions and layout unless the request is about them.
-- After editing: `tools/cmd/vibegraph-client validate --graph <name>` — fix everything it reports
+- After editing: `tools/cmd/halugraph-client validate --graph <name>` — fix everything it reports
   about your change. Then tell the user what changed (and that Ctrl+S saves it).

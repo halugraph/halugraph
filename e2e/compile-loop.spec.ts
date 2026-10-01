@@ -14,15 +14,15 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from './fixtures';
 
-test('Compile in the UI → fake agent builds → success toast → preview serves the build', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('Compile in the UI → fake agent builds → success toast → preview serves the build', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   const compileButton = page.locator('[data-tour="compile-button"]');
   await expect(compileButton).toHaveText(/Compile/);
 
   // the agent connects and blocks in wait, as AGENTS.md tells it to
-  const hello = await vg.client(['hello', '--name', 'Fake agent ✨']);
+  const hello = await hlg.client(['hello', '--name', 'Fake agent ✨']);
   expect(hello.code, hello.stderr).toBe(0);
-  const waiting = vg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
+  const waiting = hlg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
 
   await compileButton.click();
   const got = await waiting;
@@ -31,20 +31,20 @@ test('Compile in the UI → fake agent builds → success toast → preview serv
   const id: string = got.json.compileId;
   expect(got.json.instructions).toContain(`compile start ${id}`);
 
-  const start = await vg.client(['compile', 'start', id]);
+  const start = await hlg.client(['compile', 'start', id]);
   expect(start.code, start.stderr).toBe(0);
   await expect(compileButton).toHaveText(/Compiling/);
 
-  const progress = await vg.client(['compile', 'progress', id, 'Generating modules ✨', '--progress', '0.5']);
+  const progress = await hlg.client(['compile', 'progress', id, 'Generating modules ✨', '--progress', '0.5']);
   expect(progress.code, progress.stderr).toBe(0);
   await expect(page.locator('[data-tour="statusbar"]')).toContainText('Generating modules ✨');
 
   // "vite build": the agent writes agents/compiles/build/<id>/index.html
-  const build = join(vg.root, got.json.paths.build);
+  const build = join(hlg.root, got.json.paths.build);
   mkdirSync(build, { recursive: true });
   writeFileSync(join(build, 'index.html'), '<!doctype html><title>built</title><h1>Hello from build ✨</h1>');
 
-  const done = await vg.client(['compile', 'done', id, '--summary', 'a tiny test app']);
+  const done = await hlg.client(['compile', 'done', id, '--summary', 'a tiny test app']);
   expect(done.code, done.stderr).toBe(0);
   expect(done.json.compile).toMatchObject({ state: 'succeeded', previewUrl: `/preview/${id}/` });
 
@@ -53,43 +53,43 @@ test('Compile in the UI → fake agent builds → success toast → preview serv
   await expect(page.locator('[data-tour="statusbar"]')).not.toContainText('Generating modules ✨');
 
   const preview = await page.context().newPage();
-  await preview.goto(`${vg.url}preview/latest/`);
+  await preview.goto(`${hlg.url}preview/latest/`);
   await expect(preview.locator('h1')).toHaveText('Hello from build ✨');
-  await preview.goto(`${vg.url}preview/${id}`); // no trailing slash → redirected (relative asset URLs)
+  await preview.goto(`${hlg.url}preview/${id}`); // no trailing slash → redirected (relative asset URLs)
   expect(new URL(preview.url()).pathname).toBe(`/preview/${id}/`);
   await expect(preview.locator('h1')).toHaveText('Hello from build ✨');
 });
 
-test('Cancelling from the UI side reaches the waiting agent as a cancel event', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('Cancelling from the UI side reaches the waiting agent as a cancel event', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
-  const { compile } = await vg.api.post('/api/compile', {});
+  const { compile } = await hlg.api.post('/api/compile', {});
   await expect(page.locator('[data-tour="compile-button"]')).toHaveText(/Queued/);
-  const first = await vg.client(['wait', '--timeout', '5']);
+  const first = await hlg.client(['wait', '--timeout', '5']);
   expect(first.json).toMatchObject({ type: 'compile', compileId: compile.id });
-  expect((await vg.client(['compile', 'start', compile.id])).code).toBe(0);
-  await vg.api.post('/api/compile/cancel', { id: compile.id });
-  const cancel = await vg.client(['wait', '--timeout', '5']);
+  expect((await hlg.client(['compile', 'start', compile.id])).code).toBe(0);
+  await hlg.api.post('/api/compile/cancel', { id: compile.id });
+  const cancel = await hlg.client(['wait', '--timeout', '5']);
   expect(cancel.json).toMatchObject({ type: 'cancel', compileId: compile.id });
   await expect(page.locator('[data-tour="compile-button"]')).toHaveText(/^\s*Compile\s*$/);
 });
 
-test('the next compile is seeded: its app/ holds the previous app (node_modules too, no dist/) before the agent gets the event', async ({ page, vg }) => {
-  await page.goto(vg.url);
+test('the next compile is seeded: its app/ holds the previous app (node_modules too, no dist/) before the agent gets the event', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
   const compileButton = page.locator('[data-tour="compile-button"]');
-  expect((await vg.client(['hello', '--name', 'Fake agent ✨'])).code).toBe(0);
+  expect((await hlg.client(['hello', '--name', 'Fake agent ✨'])).code).toBe(0);
 
   // compile A: nothing to seed from — the agent copies the template and builds
-  const waitA = vg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
+  const waitA = hlg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
   await compileButton.click();
   const a = await waitA;
   expect(a.code, a.stderr).toBe(0);
   expect(a.json).toMatchObject({ type: 'compile', graph: 'main' });
   expect(a.json.seededFrom).toBeUndefined();
   const idA: string = a.json.compileId;
-  expect(existsSync(join(vg.root, a.json.paths.app))).toBe(false);
-  expect((await vg.client(['compile', 'start', idA])).code).toBe(0);
-  const appA = join(vg.root, a.json.paths.app);
+  expect(existsSync(join(hlg.root, a.json.paths.app))).toBe(false);
+  expect((await hlg.client(['compile', 'start', idA])).code).toBe(0);
+  const appA = join(hlg.root, a.json.paths.app);
   const files: Record<string, string> = {
     'index.html': '<!doctype html><title>A ✨</title>',
     'src/main.ts': "import entry from './graphs/main.ts';",
@@ -102,13 +102,13 @@ test('the next compile is seeded: its app/ holds the previous app (node_modules 
     mkdirSync(join(appA, rel, '..'), { recursive: true });
     writeFileSync(join(appA, rel), content);
   }
-  mkdirSync(join(vg.root, a.json.paths.build), { recursive: true });
-  writeFileSync(join(vg.root, a.json.paths.build, 'index.html'), '<!doctype html><h1>A</h1>');
-  expect((await vg.client(['compile', 'done', idA, '--summary', 'first build'])).code).toBe(0);
+  mkdirSync(join(hlg.root, a.json.paths.build), { recursive: true });
+  writeFileSync(join(hlg.root, a.json.paths.build, 'index.html'), '<!doctype html><h1>A</h1>');
+  expect((await hlg.client(['compile', 'done', idA, '--summary', 'first build'])).code).toBe(0);
   await expect(page.getByText(`Build ${idA} ready — first build`).first()).toBeVisible();
 
   // compile B: the agent's event arrives only once A's app was copied into B's app/
-  const waitB = vg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
+  const waitB = hlg.client(['wait', '--timeout', '60'], { timeoutMs: 90_000 });
   await compileButton.click();
   const b = await waitB;
   expect(b.code, b.stderr).toBe(0);
@@ -117,16 +117,16 @@ test('the next compile is seeded: its app/ holds the previous app (node_modules 
   expect(b.json).toMatchObject({ type: 'compile', previous: idA, seededFrom: idA });
   expect(b.json.instructions).toContain('pre-seeded');
   expect(b.json.instructions).toContain(`copied the app of compile ${idA}`);
-  const appB = join(vg.root, b.json.paths.app);
+  const appB = join(hlg.root, b.json.paths.app);
   expect(readFileSync(join(appB, 'node_modules/x/index.js'), 'utf8')).toBe('module.exports = "installed once";');
   expect(readFileSync(join(appB, 'src/nodes/main/app.ts'), 'utf8')).toBe(files['src/nodes/main/app.ts']);
   expect(readFileSync(join(appB, 'index.html'), 'utf8')).toBe(files['index.html']);
   expect(existsSync(join(appB, 'dist'))).toBe(false);
   expect(existsSync(join(appB, 'npm-debug.log'))).toBe(false);
   // the record says where it came from; A is untouched
-  const listed = await vg.client(['compile', 'list']);
+  const listed = await hlg.client(['compile', 'list']);
   expect(listed.json.compiles.find((c: { id: string }) => c.id === idB)).toMatchObject({ seededFrom: idA, state: 'queued' });
   expect(existsSync(join(appA, 'dist/index.html'))).toBe(true);
-  expect((await vg.client(['compile', 'start', idB])).code).toBe(0);
+  expect((await hlg.client(['compile', 'start', idB])).code).toBe(0);
   await expect(compileButton).toHaveText(/Compiling/);
 });

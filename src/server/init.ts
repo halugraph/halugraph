@@ -20,15 +20,15 @@
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { VIBEGRAPH_VERSION } from '../shared/version';
-import { parseVgYaml, serializeVgYaml } from '../shared/yaml';
+import { HALUGRAPH_VERSION } from '../shared/version';
+import { parseHlgYaml, serializeHlgYaml } from '../shared/yaml';
 import { atomicWrite } from './fsutil';
 import { Git, type GitOptions } from './git';
-import { StoreError, VG_FILE, findTemplatesDir, sameFolder } from './paths';
+import { StoreError, HLG_FILE, findTemplatesDir, sameFolder } from './paths';
 import { EXECUTABLE_DIR, materializeTemplate } from './templates';
 
 const GITIGNORE = '.gitignore';
-export const INIT_COMMIT_MESSAGE = 'vibegraph: initialize project';
+export const INIT_COMMIT_MESSAGE = 'halugraph: initialize project';
 /** Ignore rules every project's `.gitignore` must contain (spec §2), in order. */
 export const REQUIRED_GITIGNORE: readonly string[] = [
   'node_modules/',
@@ -40,14 +40,14 @@ export const REQUIRED_GITIGNORE: readonly string[] = [
   'agents/compiles/node_modules/',
 ];
 /** Name used when neither an explicit name nor a folder name is available (e.g. root "/"). */
-const FALLBACK_PROJECT_NAME = 'vibegraph-project';
+const FALLBACK_PROJECT_NAME = 'halugraph-project';
 
 export interface InitOptions {
   /** Project name (default: the folder name). */
   name?: string;
   /** What the user is building (default ""). */
   description?: string;
-  /** Creation time written to `.vg` (default: now). */
+  /** Creation time written to `.hlg` (default: now). */
   now?: Date;
   /** Template folder (default: findTemplatesDir()). */
   templateDir?: string;
@@ -73,10 +73,10 @@ export function oneLine(text: string): string {
   return text.replace(/\s*[\r\n]+\s*/g, ' ').trim();
 }
 
-/** True when `root/.vg` exists and is a file. */
+/** True when `root/.hlg` exists and is a file. */
 export async function isProject(root: string): Promise<boolean> {
   try {
-    return (await fsp.stat(path.join(root, VG_FILE))).isFile();
+    return (await fsp.stat(path.join(root, HLG_FILE))).isFile();
   } catch {
     return false;
   }
@@ -85,7 +85,7 @@ export async function isProject(root: string): Promise<boolean> {
 
 /**
  * Initialize (or complete) a project at `root`: create the folder, seed missing template files
- * (never overwriting), fix up `.vg` if placeholder substitution could not express the values, and
+ * (never overwriting), fix up `.hlg` if placeholder substitution could not express the values, and
  * commit per the git policy in the module header. Throws StoreError 500 when git is not installed
  * (before touching anything) and 400 when `root` is a file.
  */
@@ -93,11 +93,11 @@ export async function initProject(root: string, opts: InitOptions = {}): Promise
   const abs = path.resolve(root);
   const st = await fsp.stat(abs).catch(() => null);
   if (st && !st.isDirectory()) {
-    throw new StoreError(400, `${abs} is not a folder`, 'Give vibegraph a folder path (it is created when missing).');
+    throw new StoreError(400, `${abs} is not a folder`, 'Give halugraph a folder path (it is created when missing).');
   }
   const git = new Git(abs, opts.git);
   if (!(await git.isAvailable())) {
-    throw new StoreError(500, 'git is not installed (or not on PATH)', 'vibegraph commits every save with git. Install git (https://git-scm.com/downloads) and try again.');
+    throw new StoreError(500, 'git is not installed (or not on PATH)', 'halugraph commits every save with git. Install git (https://git-scm.com/downloads) and try again.');
   }
   const templateDir = opts.templateDir ?? findTemplatesDir();
   await fsp.mkdir(abs, { recursive: true });
@@ -108,10 +108,10 @@ export async function initProject(root: string, opts: InitOptions = {}): Promise
   const result = await materializeTemplate(templateDir, abs, {
     PROJECT_NAME: name,
     PROJECT_DESCRIPTION: description,
-    VIBEGRAPH_VERSION,
+    HALUGRAPH_VERSION,
     CREATED: created,
   });
-  if (result.created.includes(VG_FILE)) await repairVg(path.join(abs, VG_FILE), { name, description, created });
+  if (result.created.includes(HLG_FILE)) await repairHlg(path.join(abs, HLG_FILE), { name, description, created });
   const amendedGitignore = await ensureGitignoreRules(path.join(abs, GITIGNORE));
 
   const toplevel = await git.toplevel();
@@ -145,26 +145,26 @@ export async function ensureGitignoreRules(file: string): Promise<boolean> {
   if (missing.length === 0) return false;
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const separator = text === '' || text.endsWith('\n') ? '' : eol;
-  const block = ['# vibegraph: runtime files, dependencies and build outputs (added by vibegraph init)', ...missing].join(eol);
+  const block = ['# halugraph: runtime files, dependencies and build outputs (added by halugraph init)', ...missing].join(eol);
   await atomicWrite(file, `${text}${separator}${text === '' ? '' : eol}${block}${eol}`);
   return true;
 }
 
-/** Rewrite a freshly seeded `.vg` with the serializer when it does not read back as intended. */
-async function repairVg(file: string, want: { name: string; description: string; created: string }): Promise<void> {
+/** Rewrite a freshly seeded `.hlg` with the serializer when it does not read back as intended. */
+async function repairHlg(file: string, want: { name: string; description: string; created: string }): Promise<void> {
   const text = await fsp.readFile(file, 'utf8');
-  const parsed = parseVgYaml(text);
-  const vg = parsed.value;
-  const ok = !parsed.diagnostics.some((d) => d.severity === 'error') && vg.name === want.name && vg.description === want.description;
+  const parsed = parseHlgYaml(text);
+  const hlg = parsed.value;
+  const ok = !parsed.diagnostics.some((d) => d.severity === 'error') && hlg.name === want.name && hlg.description === want.description;
   if (ok) return;
   await atomicWrite(
     file,
-    serializeVgYaml({
-      ...vg,
-      vibegraph: VIBEGRAPH_VERSION,
+    serializeHlgYaml({
+      ...hlg,
+      halugraph: HALUGRAPH_VERSION,
       name: want.name,
       description: want.description,
-      main: vg.main || 'main',
+      main: hlg.main || 'main',
       created: want.created,
     }),
   );

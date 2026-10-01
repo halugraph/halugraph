@@ -1,96 +1,96 @@
 # Getting started
 
-This page takes you from nothing to a running app: install vibegraph, start a project, connect the
+This page takes you from nothing to a running app: install halugraph, start a project, connect the
 AI agent, patch a first graph, save, compile and try the result.
 
 ## What you need
 
 | | why | check with |
 |---|---|---|
-| **Node.js 22** or newer | runs vibegraph and builds your apps | `node --version` |
+| **Node.js 22** or newer | runs halugraph and builds your apps | `node --version` |
 | **git** | every save is a git commit | `git --version` |
-| **Python 3.8** or newer | the agent talks to vibegraph through a small python tool | `python3 --version` (Windows: `python --version`) |
-| **Claude Code** or **Codex** | the AI agent that compiles your graphs (vibegraph shows how to install it) | `claude --version` or `codex --version` |
+| **Python 3.8** or newer | the agent talks to halugraph through a small python tool | `python3 --version` (Windows: `python --version`) |
+| **Claude Code** or **Codex** | the AI agent that compiles your graphs (halugraph shows how to install it) | `claude --version` or `codex --version` |
 | a modern browser | Chrome or Edge recommended (Web MIDI, camera, microphone); Firefox and Safari work for most apps | |
 
-vibegraph runs on **Linux, macOS and Windows 10 / 11**. On Windows you also need **Git for Windows**
-(it brings Git Bash, the shell Claude Code runs its commands in and vibegraph's terminals use) — see [Windows](#windows) below for
+halugraph runs on **Linux, macOS and Windows 10 / 11**. On Windows you also need **Git for Windows**
+(it brings Git Bash, the shell Claude Code runs its commands in and halugraph's terminals use) — see [Windows](#windows) below for
 the installs and the three Windows shells. The first compile of a project downloads the build tools
 (Vite) with npm, so you need an internet connection once.
 
-## Install vibegraph
+## Install halugraph
 
-From a checkout of the vibegraph repository:
+From a checkout of the halugraph repository:
 
 ```bash
 npm install
 npm run build
-npm link            # optional: makes the `vibegraph` command available everywhere
+npm link            # optional: makes the `halugraph` command available everywhere
 ```
 
-Without `npm link`, run it as `node /path/to/vibegraph/bin/vibegraph.js` instead of `vibegraph`
-(on Windows also `C:\path\to\vibegraph\bin\vibegraph.cmd` from Command Prompt or PowerShell).
-Work-in-progress builds (`wip/<timestamp>/vibegraph/`) need no install at all:
-`node wip/<timestamp>/vibegraph/bin/vibegraph.js <folder>`.
+Without `npm link`, run it as `node /path/to/halugraph/bin/halugraph.js` instead of `halugraph`
+(on Windows also `C:\path\to\halugraph\bin\halugraph.cmd` from Command Prompt or PowerShell).
+Work-in-progress builds (`wip/<timestamp>/halugraph/`) need no install at all:
+`node wip/<timestamp>/halugraph/bin/halugraph.js <folder>`.
 
 ## Start a project
 
-Pick a folder for your project — it does not have to exist yet — and start vibegraph on it:
+Pick a folder for your project — it does not have to exist yet — and start halugraph on it:
 
 ```bash
-vibegraph ~/art/my-first-app
+halugraph ~/art/my-first-app
 ```
 
-The first time, vibegraph **initializes** the folder: it creates the project files (graphs, the node
+The first time, halugraph **initializes** the folder: it creates the project files (graphs, the node
 library, the agent's manual and tools), makes it a git repository and commits everything. Then it
 starts the server and prints:
 
 ```
-vibegraph 0.1.0 — project "my-first-app" at /home/you/art/my-first-app
-vibegraph: listening on http://127.0.0.1:4747/
-vibegraph: agent socket /home/you/art/my-first-app/util/vibegraph.sock
+halugraph 0.1.0 — project "my-first-app" at /home/you/art/my-first-app
+halugraph: listening on http://127.0.0.1:4747/
+halugraph: agent socket /home/you/art/my-first-app/util/halugraph.sock
 Start your agent:  cd /home/you/art/my-first-app && claude   then say: "Read AGENTS.md and strictly follow it."
-vibegraph: previews on http://127.0.0.1:4748/preview/
-vibegraph: initialized a new project (121 files, committed 3f2a9c1)
+halugraph: previews on http://127.0.0.1:4748/preview/
+halugraph: initialized a new project (121 files, committed 3f2a9c1)
 ```
 
 The last line appears only the first time. (On Windows the socket line names a *named pipe* and the
-start line names your shell — see [Start vibegraph on Windows](#start-vibegraph-on-windows).) The *previews* line is where your built apps are served —
-on a port of their own, next to vibegraph's (see [Compiling and preview](compiling-and-preview.md#the-preview)).
+start line names your shell — see [Start halugraph on Windows](#start-halugraph-on-windows).) The *previews* line is where your built apps are served —
+on a port of their own, next to halugraph's (see [Compiling and preview](compiling-and-preview.md#the-preview)).
 
-Open the URL in your browser (vibegraph opens it for you when you start it from a terminal). Keep
-this terminal running — stopping it (`Ctrl+C`) stops vibegraph. Next time, run the same command:
+Open the URL in your browser (halugraph opens it for you when you start it from a terminal). Keep
+this terminal running — stopping it (`Ctrl+C`) stops halugraph. Next time, run the same command:
 the project is only initialized once.
 
 Good to know:
 
-* One vibegraph runs **per project**. Several projects can run side by side; each gets its own ports
+* One halugraph runs **per project**. Several projects can run side by side; each gets its own ports
   (the first one 4747 for the editor and 4748 for previews, the next one the free ports after that).
-  `vibegraph list` shows what is running, `vibegraph stop <folder>` stops one.
-* `vibegraph init <folder> --name "Night Synth" --description "A dreamy synth"` only creates the
-  project, without starting it. `vibegraph --help` lists every option.
-* Starting vibegraph in a folder that is already running just tells you where it runs (and opens the
+  `halugraph list` shows what is running, `halugraph stop <folder>` stops one.
+* `halugraph init <folder> --name "Night Synth" --description "A dreamy synth"` only creates the
+  project, without starting it. `halugraph --help` lists every option.
+* Starting halugraph in a folder that is already running just tells you where it runs (and opens the
   browser there).
 
 ## Connect the agent
 
-The agent is Claude Code or Codex, running **in your project folder**. vibegraph starts it for you:
+The agent is Claude Code or Codex, running **in your project folder**. halugraph starts it for you:
 the Welcome page shows the **Start the compiler agent** card (so do the Agent panel and **Start agent**
 in the status bar).
 
 1. Pick **Claude Code** or **Codex**. Not installed yet? The card shows the command that installs it,
    and **Open a terminal** opens a terminal for it ([more](terminal-and-agents.md#install-claude-code-or-codex)).
 2. Press **Start Claude Code** (or **Start Codex**). A terminal tab opens at the bottom of the window,
-   and vibegraph starts the agent there with the words *Read AGENTS.md and strictly follow it.*
+   and halugraph starts the agent there with the words *Read AGENTS.md and strictly follow it.*
 3. **The first time only,** the agent asks in that tab whether you trust this folder. It is your
    project, so say yes: in Claude Code select **Yes, I trust this folder** with the arrow keys, then
    press `Enter` (newer versions select *No, exit* first, so `Enter` alone may close it); in Codex choose **1. Trust and continue**. The very
    first time on this computer it also asks you to sign in.
 
-`AGENTS.md` is the agent's operating manual — vibegraph put it into your project. The agent
-introduces itself to vibegraph and then *waits for work*. In the browser the agent chip in the menu
+`AGENTS.md` is the agent's operating manual — halugraph put it into your project. The agent
+introduces itself to halugraph and then *waits for work*. In the browser the agent chip in the menu
 bar turns green, and the **Agent** panel shows it as connected. From now on you don't need to watch
-its terminal: everything it has to say appears in vibegraph (status bar, notifications, questions,
+its terminal: everything it has to say appears in halugraph (status bar, notifications, questions,
 the Problems panel). See [The AI agent](agent.md) for the details, and
 [Terminal and agent launcher](terminal-and-agents.md) for the terminal and the launcher.
 
@@ -109,7 +109,7 @@ claude
 
 ## Your first patch
 
-vibegraph opens with the **Welcome** page. Click **Open main graph** (or double-click `main` in the
+halugraph opens with the **Welcome** page. Click **Open main graph** (or double-click `main` in the
 Explorer). The main graph starts with two nodes: a comment with hints and the **App** node — the
 `output` node that *is* your app.
 
@@ -148,7 +148,7 @@ their tab and in the Explorer; the Save button in the menu bar shows one too.
 
 ## Compile
 
-Press **F5** (or click **Compile** in the menu bar). vibegraph saves first, takes a snapshot of your
+Press **F5** (or click **Compile** in the menu bar). halugraph saves first, takes a snapshot of your
 graphs and sends a *compile* to the agent. While it works you see its progress in the status bar
 and the **Compiles** panel. It may ask you a question in a dialog — answer it, or click **Later** and
 answer when you are ready. Problems it finds (a contradiction, a missing wire) show up in the
@@ -161,7 +161,7 @@ installs the build tools.
 
 When the build is ready you get a notification and the **Preview** panel reloads with your app.
 Click the button! The URL bar at the top of the Preview is a real address
-(`…/preview/latest/`) — open it in its own tab. To open it on your phone, start vibegraph with
+(`…/preview/latest/`) — open it in its own tab. To open it on your phone, start halugraph with
 `--host 0.0.0.0` (see [Compiling and preview](compiling-and-preview.md#the-preview)).
 
 Not what you imagined? Change an action ("make the count huge and pink"), save, compile again. The
@@ -169,7 +169,7 @@ agent reuses the code of nodes you did not change, so later compiles are faster.
 
 ## Windows
 
-vibegraph runs natively on Windows 10 and 11 — no WSL needed. Everything on this page works the same
+halugraph runs natively on Windows 10 and 11 — no WSL needed. Everything on this page works the same
 there; this section covers what is different: the installs, the three Windows shells, and how Claude
 Code fits in. Keyboard shortcuts use `Ctrl`, as on Linux.
 
@@ -184,45 +184,45 @@ Code fits in. Keyboard shortcuts use `Ctrl`, as on Linux.
 
 Open a **new** terminal afterwards (a terminal only sees programs installed before it started) and
 check `node --version`, `git --version`, `python --version` and `claude --version`. Then install
-vibegraph as [above](#install-vibegraph) — `npm install`, `npm run build` and `npm link` work in every
+halugraph as [above](#install-halugraph) — `npm install`, `npm run build` and `npm link` work in every
 Windows shell; in PowerShell type `npm.cmd` instead of `npm` if it answers *running scripts is
 disabled* ([more](troubleshooting.md#running-scripts-is-disabled-on-this-system)).
 
 Two things that look broken but are not:
 
 * Typing `python3` may open the **Microsoft Store**. That is a Windows shortcut, not Python —
-  vibegraph's agent tool skips it and uses `python` or `py` ([more](troubleshooting.md#python3-opens-the-microsoft-store)).
+  halugraph's agent tool skips it and uses `python` or `py` ([more](troubleshooting.md#python3-opens-the-microsoft-store)).
 * Typing `bash` in PowerShell or Command Prompt may start **WSL's Linux** shell instead of Git Bash.
   Open Git Bash from the Start menu ([more](troubleshooting.md#bash-starts-linux-wsl-instead-of-git-bash)).
 
 Keep projects in a short folder on a local disk, **outside OneDrive** — `C:\Users\you\art\my first app`
 is fine; the synced `Documents` or `Desktop` folders are not ([why](troubleshooting.md#projects-in-a-onedrive-folder)).
 
-### Start vibegraph on Windows
+### Start halugraph on Windows
 
 Use the shell you like:
 
 | shell | start the project in `C:\Users\you\art\my first app` |
 |---|---|
-| **PowerShell** | `vibegraph.cmd "$env:USERPROFILE\art\my first app"` |
-| **Command Prompt** | `vibegraph "%USERPROFILE%\art\my first app"` |
-| **Git Bash** | `vibegraph "$HOME/art/my first app"` |
+| **PowerShell** | `halugraph.cmd "$env:USERPROFILE\art\my first app"` |
+| **Command Prompt** | `halugraph "%USERPROFILE%\art\my first app"` |
+| **Git Bash** | `halugraph "$HOME/art/my first app"` |
 
-In PowerShell type `vibegraph.cmd`: `npm link` also installs a `vibegraph.ps1`, which PowerShell prefers,
+In PowerShell type `halugraph.cmd`: `npm link` also installs a `halugraph.ps1`, which PowerShell prefers,
 and on many computers PowerShell refuses to run scripts ([more](troubleshooting.md#running-scripts-is-disabled-on-this-system)).
-Without `npm link`, use `C:\path\to\vibegraph\bin\vibegraph.cmd` (PowerShell, Command Prompt) or
-`node /c/path/to/vibegraph/bin/vibegraph.js` (Git Bash).
+Without `npm link`, use `C:\path\to\halugraph\bin\halugraph.cmd` (PowerShell, Command Prompt) or
+`node /c/path/to/halugraph/bin/halugraph.js` (Git Bash).
 
-vibegraph prints the same lines as on Linux. The agent socket is a Windows *named pipe*, and the start
-line is written for the shell you started vibegraph from, and names it:
+halugraph prints the same lines as on Linux. The agent socket is a Windows *named pipe*, and the start
+line is written for the shell you started halugraph from, and names it:
 
 ```
-vibegraph 0.1.0 — project "my first app" at C:\Users\you\art\my first app
-vibegraph: listening on http://127.0.0.1:4747/
-vibegraph: agent socket \\.\pipe\vibegraph-2829bab67a9f
+halugraph 0.1.0 — project "my first app" at C:\Users\you\art\my first app
+halugraph: listening on http://127.0.0.1:4747/
+halugraph: agent socket \\.\pipe\halugraph-2829bab67a9f
 Start your agent (PowerShell):  Set-Location -LiteralPath 'C:\Users\you\art\my first app'; claude   then say: "Read AGENTS.md and strictly follow it."
-vibegraph: previews on http://127.0.0.1:4748/preview/
-vibegraph: initialized a new project (121 files, committed 3f2a9c1)
+halugraph: previews on http://127.0.0.1:4748/preview/
+halugraph: initialized a new project (121 files, committed 3f2a9c1)
 ```
 
 Started from Command Prompt or Git Bash, the fourth line reads:
@@ -232,30 +232,30 @@ Start your agent (Command Prompt):  cd /d "C:\Users\you\art\my first app" && cla
 Start your agent (Git Bash):  cd '/c/Users/you/art/my first app' && claude   then say: "Read AGENTS.md and strictly follow it."
 ```
 
-To stop vibegraph press `Ctrl+C` (or `Ctrl+Break`), or close its window — all three stop it cleanly —
-or run `vibegraph stop` with the folder. After `Ctrl+C`, Command Prompt may ask *Terminate batch job
-(Y/N)?*: vibegraph has already stopped, answer either way.
+To stop halugraph press `Ctrl+C` (or `Ctrl+Break`), or close its window — all three stop it cleanly —
+or run `halugraph stop` with the folder. After `Ctrl+C`, Command Prompt may ask *Terminate batch job
+(Y/N)?*: halugraph has already stopped, answer either way.
 
-vibegraph only listens on `127.0.0.1` (this computer), so Windows normally does not ask about the
+halugraph only listens on `127.0.0.1` (this computer), so Windows normally does not ask about the
 firewall. With `--host 0.0.0.0` (to open previews on your phone) it may ask whether Node.js may use
 networks — allow **private** networks only ([more](troubleshooting.md#a-firewall-or-smartscreen-prompt)).
 
 ### Connect Claude Code on Windows
 
-With **Start agent** there is nothing to type: vibegraph starts Claude Code (or Codex) in a terminal
+With **Start agent** there is nothing to type: halugraph starts Claude Code (or Codex) in a terminal
 tab running Git Bash — PowerShell when Git for Windows is missing ([more](terminal-and-agents.md#what-runs-in-it)).
 The rest of this section is for starting it in a terminal window of your own (**Manual instructions**).
 
 Start Claude Code in the project folder from any of the three shells. Whichever you use, Claude Code
 runs its own commands in **Git Bash** (its *Bash tool*) — that is why it needs Git for Windows. Some
 Claude Code versions also offer a *PowerShell tool*; the project's `AGENTS.md` tells the agent to use
-the Bash tool for everything vibegraph asks of it, because the build steps are shell commands that
+the Bash tool for everything halugraph asks of it, because the build steps are shell commands that
 break in PowerShell. Without Git for Windows the agent asks you to install it.
 
 The manual instructions — choose **Manual instructions** on the **Start the compiler agent** card (it
-shows only those when terminals are off) — show three buttons above the commands when vibegraph runs on
+shows only those when terminals are off) — show three buttons above the commands when halugraph runs on
 Windows: **PowerShell** (the default),
-**cmd** (Command Prompt) and **Git Bash**. Pick the shell you opened; vibegraph remembers the choice in
+**cmd** (Command Prompt) and **Git Bash**. Pick the shell you opened; halugraph remembers the choice in
 this browser, and the tutorial's connect step follows it. The card shows the folder command and `claude`
 as two steps; its *Copy both terminal commands* button copies them as one line — for
 `C:\Users\you\art\my first app`:
@@ -275,8 +275,8 @@ installed with npm), type `claude.cmd` instead, or use Command Prompt — the ca
 the PowerShell commands ([more](troubleshooting.md#running-scripts-is-disabled-on-this-system)).
 
 **WSL instead?** You can also run everything inside WSL and follow the Linux instructions. Keep
-vibegraph and Claude Code on the same side — both in WSL or both on Windows: the agent's tool finds
-vibegraph through the project folder, which has a different name on each side.
+halugraph and Claude Code on the same side — both in WSL or both on Windows: the agent's tool finds
+halugraph through the project folder, which has a different name on each side.
 
 ## Where to go next
 

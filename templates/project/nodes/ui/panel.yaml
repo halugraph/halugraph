@@ -5,10 +5,10 @@ icon: dashboard
 function: |
   A visual group with a title — "Filter", "Envelope", "Colours" — to structure a control surface.
 approach: |
-  `<section class="vg-panel">` with a heading `<h2 class="vg-panel__title">` (from `title`, else from
+  `<section class="hlg-panel">` with a heading `<h2 class="hlg-panel__title">` (from `title`, else from
   the action, else the node label) and a body that holds `children` in wire order (index by
   `info.slot`, re-render with `replaceChildren`). Body layout: column by default; the action may ask
-  for a row/grid (reuse the `vg-row`/`vg-grid` classes). Optionally collapsible when the action says
+  for a row/grid (reuse the `hlg-row`/`hlg-grid` classes). Optionally collapsible when the action says
   so (`<details>`/`<summary>`).
 deliverables: |
   - `element`: the panel, emitted once at creation, with its title and every child element.

@@ -1,7 +1,7 @@
-import { MAX_EXTRA_DEPTH, coerceGraphDoc, coerceGraphNode, coerceNodeTypeDef, coerceVgFile } from './coerce';
-import type { GraphDoc, NodeTypeDef, VgFile } from './types';
+import { MAX_EXTRA_DEPTH, coerceGraphDoc, coerceGraphNode, coerceNodeTypeDef, coerceHlgFile } from './coerce';
+import type { GraphDoc, NodeTypeDef, HlgFile } from './types';
 import { deepFreeze, makeRng, type Rng } from './testHelpers';
-import { parseGraphYaml, parseNodeTypeYaml, parseVgYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeVgYaml } from './yaml';
+import { parseGraphYaml, parseNodeTypeYaml, parseHlgYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeHlgYaml } from './yaml';
 
 const WELL_FORMED: GraphDoc = {
   description: 'Tiny synth',
@@ -259,15 +259,15 @@ describe('coerceNodeTypeDef', () => {
   });
 });
 
-describe('coerceVgFile', () => {
-  it('applies the parseVgYaml defaults', () => {
-    expect(coerceVgFile(undefined)).toEqual({ vibegraph: '0.0.0', name: '', description: '', main: 'main' });
-    expect(coerceVgFile({ vibegraph: 0.1, name: 5, main: null, created: null })).toEqual({ vibegraph: '0.1', name: '5', description: '', main: 'main' });
+describe('coerceHlgFile', () => {
+  it('applies the parseHlgYaml defaults', () => {
+    expect(coerceHlgFile(undefined)).toEqual({ halugraph: '0.0.0', name: '', description: '', main: 'main' });
+    expect(coerceHlgFile({ halugraph: 0.1, name: 5, main: null, created: null })).toEqual({ halugraph: '0.1', name: '5', description: '', main: 'main' });
   });
 
-  it('is the identity for a well-formed .vg', () => {
-    const vg: VgFile = { vibegraph: '0.1.0', name: 'p', description: 'd', main: 'lib/main', created: '2026-09-28T18:00:00.000Z', extra: { k: [1] } };
-    expect(coerceVgFile(vg)).toEqual(vg);
+  it('is the identity for a well-formed .hlg', () => {
+    const hlg: HlgFile = { halugraph: '0.1.0', name: 'p', description: 'd', main: 'lib/main', created: '2026-09-28T18:00:00.000Z', extra: { k: [1] } };
+    expect(coerceHlgFile(hlg)).toEqual(hlg);
   });
 });
 
@@ -304,13 +304,13 @@ describe('serializers accept untrusted JSON (they coerce first and never throw)'
     expect(() => serializeGraphYaml(v as unknown as GraphDoc)).not.toThrow();
   });
 
-  it('node type and .vg: mistyped fields do not throw and round-trip through the reader', () => {
+  it('node type and .hlg: mistyped fields do not throw and round-trip through the reader', () => {
     const nt = serializeNodeTypeYaml({ function: 5, inputs: 'x', outputs: ['a'], extra: 3 } as unknown as NodeTypeDef);
     expect(parseNodeTypeYaml(nt).value).toEqual({ function: '5', approach: '', deliverables: '', preconditions: '', inputs: [], outputs: [{ name: 'a' }] });
-    const vg = serializeVgYaml({ vibegraph: 1, name: 5, main: null } as unknown as VgFile);
-    expect(parseVgYaml(vg).value).toEqual({ vibegraph: '1', name: '5', description: '', main: 'main' });
+    const hlg = serializeHlgYaml({ halugraph: 1, name: 5, main: null } as unknown as HlgFile);
+    expect(parseHlgYaml(hlg).value).toEqual({ halugraph: '1', name: '5', description: '', main: 'main' });
     expect(() => serializeNodeTypeYaml(null as unknown as NodeTypeDef)).not.toThrow();
-    expect(() => serializeVgYaml(null as unknown as VgFile)).not.toThrow();
+    expect(() => serializeHlgYaml(null as unknown as HlgFile)).not.toThrow();
   });
 });
 

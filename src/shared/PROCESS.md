@@ -78,7 +78,7 @@ These are the bug classes found in earlier reviews. Check each one when touching
   keep their slot, on both the parent and the child side of an extraction.
 - **JSON boundary.** Data that did not come from the YAML reader or from an op can be any shape: a request
   body, a clipboard payload, agent output. Pass it through `coerceGraphDoc` / `coerceNodeTypeDef` /
-  `coerceVgFile`. The serializers already do.
+  `coerceHlgFile`. The serializers already do.
 - **Prototype keys.** Names end up as keys of plain-object records (`graphs[name]`, `positions[id]`).
   `__proto__` is reserved; use `getOwn` / `defineKey`; never read fields through the prototype chain.
 - **Non-finite numbers.** NaN or Infinity in positions or offsets must never be stored; they would not

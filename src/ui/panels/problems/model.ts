@@ -18,10 +18,10 @@ export const SOURCE_LABEL: Record<DiagnosticSource, string> = {
 };
 
 export const SOURCE_DESCRIPTION: Record<DiagnosticSource, string> = {
-  validator: 'Found by vibegraph while you patch',
+  validator: 'Found by halugraph while you patch',
   yaml: 'The file could not be read as YAML',
   agent: 'Reported by the agent',
-  server: 'Reported by the vibegraph server',
+  server: 'Reported by the halugraph server',
 };
 
 export interface ProblemFilters {
@@ -37,7 +37,7 @@ export const DEFAULT_FILTERS: ProblemFilters = {
   query: '',
 };
 
-export const FILTERS_STORAGE_KEY = 'vibegraph.problems.filters.v1';
+export const FILTERS_STORAGE_KEY = 'halugraph.problems.filters.v1';
 
 const SEVERITY_RANK: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
 
@@ -98,7 +98,7 @@ export function problemLocation(d: Diagnostic, opts: { inGroup: boolean; graph?:
 /** Graph / node type / project for a project-relative file path (null for other files). */
 export function entityFromFile(file: string): { kind: 'graph' | 'nodeType'; name: string } | { kind: 'project' } | null {
   const f = file.replace(/\\/g, '/').replace(/^\.\//, '');
-  if (f === '.vg') return { kind: 'project' };
+  if (f === '.hlg') return { kind: 'project' };
   const m = /^(graphs|nodes)\/(.+)\.ya?ml$/i.exec(f);
   if (!m) return null;
   return { kind: m[1].toLowerCase() === 'graphs' ? 'graph' : 'nodeType', name: m[2] };
@@ -206,7 +206,7 @@ export function groupProblems(list: Diagnostic[], opts: GroupOptions): ProblemGr
     if (g.kind === 'graph') file = opts.files?.graphs[g.name] ?? `graphs/${g.name}.yml`;
     else if (g.kind === 'nodeType') file = opts.files?.nodeTypes[g.name] ?? `nodes/${g.name}.yaml`;
     else if (g.kind === 'file') file = g.name;
-    else file = '.vg';
+    else file = '.hlg';
     return { key, kind: g.kind, name: g.name, file, problems, counts: problemCounts(problems) };
   });
   return groups.sort((a, b) => {
@@ -256,8 +256,8 @@ export function fixRequestMessage(list: Diagnostic[], max = 40): string {
   ].join(', ');
   const head =
     list.length === 1
-      ? `Please fix this problem from the vibegraph Problems panel (${tally}):`
-      : `Please fix these ${list.length} problems from the vibegraph Problems panel (${tally}):`;
+      ? `Please fix this problem from the halugraph Problems panel (${tally}):`
+      : `Please fix these ${list.length} problems from the halugraph Problems panel (${tally}):`;
   const lines = list.slice(0, max).map((d, i) => {
     const meta = [d.code, d.source, ...(d.compileId ? [`compile ${d.compileId}`] : [])].join(', ');
     return `${i + 1}. [${d.severity}] ${fullLocation(d)}: ${oneLine(d.message)} (${meta})`;
@@ -268,7 +268,7 @@ export function fixRequestMessage(list: Diagnostic[], max = 40): string {
     '',
     ...lines,
     '',
-    'Edit the graph / node type files where needed (vibegraph reloads them). Tell me what you changed, and ask me when a fix needs a decision.',
+    'Edit the graph / node type files where needed (halugraph reloads them). Tell me what you changed, and ask me when a fix needs a decision.',
   ].join('\n');
 }
 

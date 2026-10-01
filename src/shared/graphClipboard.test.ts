@@ -18,7 +18,7 @@ function fixture(): GraphDoc {
 describe('copyNodes', () => {
   it('copies the selected nodes in graph order', () => {
     const clip = copyNodes(fixture(), ['osc1', 'slider1']);
-    expect(clip.vibegraphClipboard).toBe(1);
+    expect(clip.halugraphClipboard).toBe(1);
     expect(clip.nodes.map((n) => n.id)).toEqual(['slider1', 'osc1']);
   });
 
@@ -86,7 +86,7 @@ describe('pasteNodes', () => {
 
   it('numbers ids from the base without trailing digits and avoids every existing id', () => {
     const g = mkGraph([mkNode('slider1', 't'), mkNode('slider2', 't'), mkNode('x9', 't')]);
-    const clip: ClipboardData = { vibegraphClipboard: 1, nodes: [mkNode('slider7', 't'), mkNode('slider1', 't'), mkNode('x9', 't')] };
+    const clip: ClipboardData = { halugraphClipboard: 1, nodes: [mkNode('slider7', 't'), mkNode('slider1', 't'), mkNode('x9', 't')] };
     const { ids } = pasteNodes(g, clip, { x: 0, y: 0 });
     expect(ids).toEqual(['slider3', 'slider4', 'x1']);
   });
@@ -109,14 +109,14 @@ describe('pasteNodes', () => {
   });
 
   it('treats a missing position as the origin', () => {
-    const clip: ClipboardData = { vibegraphClipboard: 1, nodes: [mkNode('a', 't')] };
+    const clip: ClipboardData = { halugraphClipboard: 1, nodes: [mkNode('a', 't')] };
     expect(pasteNodes(mkGraph([]), clip, { x: 5, y: 7 }).graph.nodes[0].position).toEqual({ x: 5, y: 7 });
   });
 
   it('drops links to nodes that are not in the clipboard (hand-written clipboard data)', () => {
     const n = mkNode('a1', 't', ['in'], []);
     n.inputs[0].connection = ['ghost.out', 'garbage', 'b1.out'];
-    const clip: ClipboardData = { vibegraphClipboard: 1, nodes: [n, mkNode('b1', 't', [], ['out'])] };
+    const clip: ClipboardData = { halugraphClipboard: 1, nodes: [n, mkNode('b1', 't', [], ['out'])] };
     const { graph } = pasteNodes(mkGraph([]), clip, { x: 0, y: 0 });
     expect(graph.nodes[0].inputs[0].connection).toEqual(['b1.out']);
     expect(graph.nodes[1].outputs[0].connection).toEqual(['a1.in']); // back-link completed
@@ -124,7 +124,7 @@ describe('pasteNodes', () => {
 
   it('ignores malformed clipboard payloads', () => {
     const g = fixture();
-    for (const bad of [null, undefined, 42, 'text', {}, { vibegraphClipboard: 2, nodes: [] }, { vibegraphClipboard: 1, nodes: 'x' }]) {
+    for (const bad of [null, undefined, 42, 'text', {}, { halugraphClipboard: 2, nodes: [] }, { halugraphClipboard: 1, nodes: 'x' }]) {
       const r = pasteNodes(g, bad as unknown as ClipboardData, { x: 0, y: 0 });
       expect(r.graph).toBe(g);
       expect(r.ids).toEqual([]);
@@ -133,7 +133,7 @@ describe('pasteNodes', () => {
 
   it('skips entries without a string id and coerces the rest like the YAML reader (see coerce.ts)', () => {
     const clip = {
-      vibegraphClipboard: 1,
+      halugraphClipboard: 1,
       nodes: [
         null,
         5,
@@ -162,7 +162,7 @@ describe('pasteNodes', () => {
   it('drops pasted links that do not resolve among the pasted nodes (unknown port / wrong direction)', () => {
     const a = mkNode('a1', 't', ['in'], ['out']);
     a.inputs[0].connection = ['b1.nope', 'b1.out', 'b1.in', 'a1.out'];
-    const clip: ClipboardData = { vibegraphClipboard: 1, nodes: [a, mkNode('b1', 't', ['in'], ['out'])] };
+    const clip: ClipboardData = { halugraphClipboard: 1, nodes: [a, mkNode('b1', 't', ['in'], ['out'])] };
     const { graph } = pasteNodes(mkGraph([]), clip, { x: 0, y: 0 });
     expect(graph.nodes[0].inputs[0].connection).toEqual(['b1.out', 'a1.out']);
     expect(invariantProblems(graph, new Set())).toEqual([]);
@@ -172,7 +172,7 @@ describe('pasteNodes', () => {
   it('respells hand-written links canonically', () => {
     const a = mkNode('a1', 't', ['in'], []);
     a.inputs[0].connection = ['b1.#0'];
-    const { graph } = pasteNodes(mkGraph([]), { vibegraphClipboard: 1, nodes: [a, mkNode('b1', 't', [], ['out'])] }, { x: 0, y: 0 });
+    const { graph } = pasteNodes(mkGraph([]), { halugraphClipboard: 1, nodes: [a, mkNode('b1', 't', [], ['out'])] }, { x: 0, y: 0 });
     expect(graph.nodes[0].inputs[0].connection).toEqual(['b1.out']);
     expect(normalizeGraph(graph)).toBe(graph);
   });
@@ -180,26 +180,26 @@ describe('pasteNodes', () => {
   it('dangling links in the target graph that name a pasted id become real, canonical wires', () => {
     const g = mkGraph([mkNode('x', 't', ['i'], [])]);
     g.nodes[0].inputs[0].connection.push('osc1.#0');
-    const { graph } = pasteNodes(deepFreeze(g), { vibegraphClipboard: 1, nodes: [mkNode('osc1', 't', [], ['signal'])] }, { x: 0, y: 0 });
+    const { graph } = pasteNodes(deepFreeze(g), { halugraphClipboard: 1, nodes: [mkNode('osc1', 't', [], ['signal'])] }, { x: 0, y: 0 });
     expect(graph.nodes[0].inputs[0].connection).toEqual(['osc1.signal']);
     expect(graph.nodes[1].outputs[0].connection).toEqual(['x.i']);
     expect(normalizeGraph(graph)).toBe(graph);
   });
 
   it('ignores a non-finite offset component', () => {
-    const clip: ClipboardData = { vibegraphClipboard: 1, nodes: [mkNode('a', 't', [], [], { position: { x: 1, y: 2 } })] };
+    const clip: ClipboardData = { halugraphClipboard: 1, nodes: [mkNode('a', 't', [], [], { position: { x: 1, y: 2 } })] };
     expect(pasteNodes(mkGraph([]), clip, { x: Number.NaN, y: 3 }).graph.nodes[0].position).toEqual({ x: 1, y: 5 });
   });
 
   it('sanitizes invalid ids into valid ones', () => {
-    const clip: ClipboardData = { vibegraphClipboard: 1, nodes: [mkNode('1 bad.id', 't'), mkNode('', 't')] };
+    const clip: ClipboardData = { halugraphClipboard: 1, nodes: [mkNode('1 bad.id', 't'), mkNode('', 't')] };
     const { ids } = pasteNodes(mkGraph([]), clip, { x: 0, y: 0 });
     expect(ids).toEqual(['n1_bad_id1', 'node1']);
   });
 
   it('an empty clipboard is a no-op', () => {
     const g = fixture();
-    expect(pasteNodes(g, { vibegraphClipboard: 1, nodes: [] }, { x: 0, y: 0 }).graph).toBe(g);
+    expect(pasteNodes(g, { halugraphClipboard: 1, nodes: [] }, { x: 0, y: 0 }).graph).toBe(g);
   });
 
   it('pasted graphs serialize and parse back identically', () => {
@@ -231,8 +231,8 @@ describe('paste performance', () => {
 
 describe('isClipboardData', () => {
   it('recognizes payloads', () => {
-    expect(isClipboardData({ vibegraphClipboard: 1, nodes: [] })).toBe(true);
-    expect(isClipboardData({ vibegraphClipboard: 1 })).toBe(false);
+    expect(isClipboardData({ halugraphClipboard: 1, nodes: [] })).toBe(true);
+    expect(isClipboardData({ halugraphClipboard: 1 })).toBe(false);
     expect(isClipboardData([])).toBe(false);
   });
 });
@@ -267,7 +267,7 @@ describe('copy / paste carries attachments (by reference: the same asset files)'
   });
 
   it('a pasted payload is untrusted: attachments are coerced (junk dropped, names derived, roles normalized)', () => {
-    const clip = { vibegraphClipboard: 1, nodes: [{ id: 'n1', type: 't', attachments: ['assets/3f9a2c1be07d44aa-a.png', { file: 'x', role: 'weird' }, { name: 'no file' }, 7] }] } as unknown as ClipboardData;
+    const clip = { halugraphClipboard: 1, nodes: [{ id: 'n1', type: 't', attachments: ['assets/3f9a2c1be07d44aa-a.png', { file: 'x', role: 'weird' }, { name: 'no file' }, 7] }] } as unknown as ClipboardData;
     const { graph, ids } = pasteNodes(fixture(), clip, { x: 0, y: 0 });
     expect(graph.nodes.find((n) => n.id === ids[0])!.attachments).toEqual([
       { file: 'assets/3f9a2c1be07d44aa-a.png', name: 'a.png', role: 'reference' },

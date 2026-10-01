@@ -551,7 +551,7 @@ function SketchEditor({ target, opened, onClose, io, titleId, handlersRef }: Ske
           )}
         </Box>
         {editing ? (
-          <Typography sx={{ fontSize: 13, fontWeight: 500, px: 1, py: 0.25, borderRadius: 1, bgcolor: 'vg.hover', maxWidth: 260, order: { xs: 2, sm: 0 } }} noWrap title={opened.name}>
+          <Typography sx={{ fontSize: 13, fontWeight: 500, px: 1, py: 0.25, borderRadius: 1, bgcolor: 'hlg.hover', maxWidth: 260, order: { xs: 2, sm: 0 } }} noWrap title={opened.name}>
             {opened.name}
           </Typography>
         ) : (
@@ -637,7 +637,7 @@ function SketchEditor({ target, opened, onClose, io, titleId, handlersRef }: Ske
         </Box>
       </Box>
 
-      <DialogActions sx={{ px: 1.5, py: 1, gap: 1, borderTop: 1, borderColor: 'divider', bgcolor: 'vg.sidebar' }}>
+      <DialogActions sx={{ px: 1.5, py: 1, gap: 1, borderTop: 1, borderColor: 'divider', bgcolor: 'hlg.sidebar' }}>
         <Box sx={{ flex: 1, minWidth: 0 }}>{footerNote}</Box>
         <Button onClick={requestClose} disabled={saving} sx={{ textTransform: 'none' }}>
           Cancel

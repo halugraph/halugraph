@@ -9,9 +9,9 @@ import os
 import re
 import unittest
 
-from vgclient_support import REPO, load_client
+from hlgclient_support import REPO, load_client
 
-vg = load_client()
+hlg = load_client()
 
 SPEC = os.path.join(REPO, 'docs', 'spec.md')
 
@@ -43,7 +43,7 @@ def subparsers(parser):
 
 def resolve(form):
     """Return (parser for the command named by ``form``, command words)."""
-    parser = vg.build_parser(out=io.StringIO())
+    parser = hlg.build_parser(out=io.StringIO())
     words = []
     for token in form.split():
         choices = subparsers(parser)
@@ -91,22 +91,22 @@ class SpecTableTest(unittest.TestCase):
                 else:
                     self.assertIn(full, spec_words, 'command %r is not in spec §6.1' % full)
 
-        walk(vg.build_parser(out=io.StringIO()), '')
+        walk(hlg.build_parser(out=io.StringIO()), '')
 
     def test_spec_defaults(self):
         section = spec_section()
         self.assertIn('default 540', section)
-        self.assertEqual(vg.DEFAULT_WAIT, 540)
+        self.assertEqual(hlg.DEFAULT_WAIT, 540)
         self.assertIn('socket timeout = S+30', section)
-        self.assertEqual(vg.TIMEOUT_MARGIN, 30)
+        self.assertEqual(hlg.TIMEOUT_MARGIN, 30)
         self.assertIn('default action "OK"', section)
-        self.assertIn('x-vibegraph-client: agent', section)
-        self.assertEqual((vg.AGENT_HEADER, vg.AGENT_VALUE), ('x-vibegraph-client', 'agent'))
+        self.assertIn('x-halugraph-client: agent', section)
+        self.assertEqual((hlg.AGENT_HEADER, hlg.AGENT_VALUE), ('x-halugraph-client', 'agent'))
 
     def test_spec_exit_codes(self):
         section = spec_section()
-        for code, const in (('0 ok', vg.EXIT_OK), ('1 usage error', vg.EXIT_USAGE),
-                            ('2 request failed', vg.EXIT_REQUEST), ('3 vibegraph not running', vg.EXIT_NOT_RUNNING)):
+        for code, const in (('0 ok', hlg.EXIT_OK), ('1 usage error', hlg.EXIT_USAGE),
+                            ('2 request failed', hlg.EXIT_REQUEST), ('3 halugraph not running', hlg.EXIT_NOT_RUNNING)):
             self.assertIn(code, section)
             self.assertEqual(int(code.split()[0]), const)
 

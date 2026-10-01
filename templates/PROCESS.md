@@ -13,14 +13,14 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
    - the python client in `project/tools/cmd/` → `client/tests/test_*.py`;
    - a new/changed shell command in `process/compile.md` → the `CMD` table in `compile-procedure.test.ts`
      (run through Git Bash on Windows; the `/`-argument guard covers it automatically);
-   - the launchers (`tools/cmd/vibegraph-client` sh part, `vibegraph-client.cmd`) → `client/tests/test_launcher.py`;
+   - the launchers (`tools/cmd/halugraph-client` sh part, `halugraph-client.cmd`) → `client/tests/test_launcher.py`;
    - `.gitattributes` → the `check-attr` / `autocrlf` tests in `templates.test.ts`;
    - structure/content rules (files, node types, graphs, doc consistency) → `templates.test.ts`;
    - anything the real `src/shared` or the spec tables decide (YAML diagnostics, validator findings,
      canonical format, resolution, subgraph interfaces, spec §3.4/§4/§4.3/§6.1/§6.2) → `seed.test.ts`.
    Cover empty and malformed input, unicode and spaces in paths, repeats (idempotency), timing
    (microtasks, frames, timers) and the browser realities (user activation, permissions denied).
-3. **Green** — implement. Keep `vg-runtime.ts` dependency-free, `any`-free and its API additive.
+3. **Green** — implement. Keep `hlg-runtime.ts` dependency-free, `any`-free and its API additive.
 4. **Refactor** — then re-read what you changed **as its reader**: as a Claude Code agent that has only
    `AGENTS.md`, the procedures and a compile event; as an artist who never saw the code.
 5. **Verify**
@@ -32,7 +32,7 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
    node scripts/win-test.mjs --key tpl -- npx vitest run --project node templates/
    node scripts/win-test.mjs --key tpl -- npm run test:py
    # when agents/compiles/package.json changed (needs the network; also run it through win-test):
-   VIBEGRAPH_TEST_NPM_INSTALL=1 npx vitest run templates/toolchain-install.test.ts
+   HALUGRAPH_TEST_NPM_INSTALL=1 npx vitest run templates/toolchain-install.test.ts
    ```
 6. **Docs** — keep the pairs listed in `AGENTS.md` rule 7 in sync, update `README.md` here when the
    layout or the tests change, and add a CHANGELOG line.
@@ -40,11 +40,11 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
 ## Content review checklist (before calling a change done)
 
 - [ ] No contradiction between `project/AGENTS.md`, `process/*.md`, `tools/README.md`,
-      `tools/doc/vibegraph-client.md`, the node texts and the spec (event table §6.2, client commands
+      `tools/doc/halugraph-client.md`, the node texts and the spec (event table §6.2, client commands
       §6.1, server notifications §5.6, folders §8).
 - [ ] Nothing the server already does is repeated by the agent (toasts on `compile done`, git commits).
 - [ ] Every event outcome has an instruction: compile/cancel races (a compile cancelled while queued),
-      `ask` answered / pending / cancelled, `wait` killed or failing, vibegraph stopped.
+      `ask` answered / pending / cancelled, `wait` killed or failing, halugraph stopped.
 - [ ] Seeded graphs: `seed.test.ts` passes with no new `ALLOWED` entry (fix the content instead).
 - [ ] Every command shown to the agent is runnable from the project root as written — in bash on
       Linux / macOS and in Git Bash with Windows Node (tests cover this; run them on Windows too).
@@ -69,9 +69,9 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
 The automated tests cannot run a real Claude Code agent. Once the server exists:
 
 ```bash
-vibegraph init /tmp/vg-manual --name "manual check" --description "templates smoke test"
-vibegraph /tmp/vg-manual                  # opens the UI
-cd /tmp/vg-manual && claude               # say: Read AGENTS.md and strictly follow it.
+halugraph init /tmp/hlg-manual --name "manual check" --description "templates smoke test"
+halugraph /tmp/hlg-manual                 # opens the UI
+cd /tmp/hlg-manual && claude              # say: Read AGENTS.md and strictly follow it.
 ```
 
 Compile `examples/hello-button`, then `examples/synth` (audio unlock on the first click, also on a
@@ -80,9 +80,9 @@ phone or with touch emulation), then change one action and compile again (increm
 
 **Codex (M5).** Repeat with `codex "Read AGENTS.md and strictly follow it."` (a current `@openai/codex`,
 `codex --version` → `codex-cli X.Y.Z`; answer the trust question). Check that `hello --name Codex` and every
-client command run without an approval prompt (`.codex/rules/vibegraph.rules`), that `wait --timeout 280`
+client command run without an approval prompt (`.codex/rules/halugraph.rules`), that `wait --timeout 280`
 is polled through "Process running with session ID N" without a second `wait`, and that an untrusted
-folder gives the client's *Codex sandbox* error (exit 2), not "vibegraph is not running".
+folder gives the client's *Codex sandbox* error (exit 2), not "halugraph is not running".
 
 Without a model account, the `.codex/` files can still be checked end to end with a mock model (how M5
 verified them, codex-cli 0.159.2): a scratch `CODEX_HOME/config.toml` with a `[model_providers.mock]`
@@ -91,13 +91,13 @@ pointing at a tiny local Responses-API server that scripts `exec_command` calls,
 says `sandbox: workspace-write` (config.toml loaded), `hello` and `notify` succeed and the Agent panel shows
 *Codex* connected; with the rules file removed the client reports the Codex sandbox (exit 2); untrusted, the
 header says `sandbox: read-only` and the client is blocked. `templates/codex.test.ts` runs
-`codex execpolicy check` on the rules when `VIBEGRAPH_TEST_CODEX=<path to codex>` is set.
+`codex execpolicy check` on the rules when `HALUGRAPH_TEST_CODEX=<path to codex>` is set.
 
 ## Review log
 
 - **2026-09-30, M5 agents-pack adversarial review (key `review-agents-pack`; Linux + real Windows).**
   Codex template: `codex execpolicy check` with the real codex-cli 0.159.2 (research copy,
-  `VIBEGRAPH_TEST_CODEX=…`) accepts `.codex/rules/vibegraph.rules` and decides every inline example
+  `HALUGRAPH_TEST_CODEX=…`) accepts `.codex/rules/halugraph.rules` and decides every inline example
   as written. Found: the hello instructions told every agent "Bash tool timeout 600000 ms" and the
   timeout event repeated it, contradicting AGENTS.md §12 for Codex. Decided: the hello **name** picks the
   wait rule (no new client flag, spec §6.1 unchanged) — `src/server/instructions.ts` `agentFamily`
@@ -108,14 +108,14 @@ header says `sandbox: read-only` and the client is blocked. `templates/codex.tes
   `templates/codex.test.ts` ties the template names to `agentFamily`. Detection / packaging fixes are in
   `src/server/PROCESS.md`. Every fix test-first and mutation-checked (undo → red → restore → diff).
 - **M4 adversarial review (client + template, real Windows).** Launched the client for real on Windows
-  against a running vibegraph in `C:\Users\skmp\vg test ✨ NNNN` from Git Bash (`-c` and login `-l`),
+  against a running halugraph in `C:\Users\skmp\hlg test ✨ NNNN` from Git Bash (`-c` and login `-l`),
   cmd.exe (also after `chcp 1252`) and Windows PowerShell 5.1 / pwsh 7: every spelling, `/preview/…` text,
   `--root` from another folder and UTF-8 output work. Findings, each with a test first:
   (1) **Claude Code on Windows also has a PowerShell tool — on by default and treated as the primary shell**
   (Claude Code docs, tools-reference). In PowerShell `cp a b dir/`, `diff -rq` and `grep` fail and PS 5.1
   mangles the quotes of `node -e '…"…"…'` (checked on real Windows), so AGENTS.md §11 and compile.md now
   say to run everything with the **Bash tool**; `.claude/settings.json` also pre-approves the client in
-  the PowerShell tool (it resolves `tools/cmd/vibegraph-client` to the `.cmd` there — a real-Windows test).
+  the PowerShell tool (it resolves `tools/cmd/halugraph-client` to the `.cmd` there — a real-Windows test).
   (2) PS 5.1 decodes captured output with the OEM code page, so `… | ConvertFrom-Json` garbled non-ASCII:
   the reference documents `[Console]::OutputEncoding = [Text.Encoding]::UTF8` (a real-Windows test, red
   without it). (3) Nothing ran the documented command lines *through a shell*: `docs-client.test.ts` now
@@ -127,7 +127,7 @@ header says `sandbox: read-only` and the client is blocked. `templates/codex.tes
   carries the exit status. Under a fully loaded Windows machine these toolchain tests took up to 36 s,
   over the 30 s default: the three files now set 180 s (they check behaviour, not speed). (5) The
   troubleshooting row for `tools\cmd\…` in Git Bash quoted a message bash never prints (it is
-  `toolscmdvibegraph-client: command not found`, exit 127). (6) `_gitattributes` matched `*.cmd` / `*.bat`
+  `toolscmdhalugraph-client: command not found`, exit 127). (6) `_gitattributes` matched `*.cmd` / `*.bat`
   case-sensitively (a `SETUP.BAT` stayed LF on Linux). Ctrl+C: a real console Ctrl+C ends a `wait`
   through the `.cmd` (then cmd asks *Terminate batch job*, documented) and python directly with 130 in
   0.1 s; through a non-interactive Git Bash no native program receives it (a plain python sleep neither),
@@ -142,7 +142,7 @@ header says `sandbox: read-only` and the client is blocked. `templates/codex.tes
   stub, and it rewrites any argument that starts with `/` for a Windows program (`notify
   "/preview/latest …"` arrived as `C:/Program Files/Git/preview/latest …`); it also hands a script its
   absolute path as `$0`. Fixed with the sh/python polyglot launcher (probes interpreters, converts only
-  the path arguments with `cygpath`, switches MSYS conversion off), `vibegraph-client.cmd` (`call` for
+  the path arguments with `cygpath`, switches MSYS conversion off), `halugraph-client.cmd` (`call` for
   probes — a `.bat` shim otherwise never returns), TCP-only + named-pipe-aware transport, UTF-8 output on
   any code page, Ctrl+Break → 130 and requests in a worker thread (a blocked `recv` on Windows ignores
   Ctrl+C for up to 570 s), a stale-pid check via `OpenProcess` (`os.kill(pid, 0)` would *kill* the

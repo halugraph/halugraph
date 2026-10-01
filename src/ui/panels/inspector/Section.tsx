@@ -7,7 +7,7 @@ import { useId, useState, type ReactNode } from 'react';
 import { Box, ButtonBase, Collapse, Typography } from '@mui/material';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 
-export const SECTIONS_STORAGE_KEY = 'vibegraph.inspector.sections';
+export const SECTIONS_STORAGE_KEY = 'halugraph.inspector.sections';
 
 function readSections(): Record<string, boolean> {
   try {
@@ -58,8 +58,8 @@ export function Section({ id, title, count, defaultOpen = true, actions, childre
     storeSection(id, true);
   };
   return (
-    <Box component="section" aria-label={title} data-section={id} sx={{ borderTop: 1, borderColor: 'vg.border' }}>
-      <Box sx={{ display: 'flex', alignItems: 'center', minHeight: 28, pr: 0.75, '&:hover .vg-section-actions, &:focus-within .vg-section-actions': { opacity: 1 } }}>
+    <Box component="section" aria-label={title} data-section={id} sx={{ borderTop: 1, borderColor: 'hlg.border' }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', minHeight: 28, pr: 0.75, '&:hover .hlg-section-actions, &:focus-within .hlg-section-actions': { opacity: 1 } }}>
         <ButtonBase
           onClick={toggle}
           aria-expanded={open}
@@ -89,7 +89,7 @@ export function Section({ id, title, count, defaultOpen = true, actions, childre
           )}
         </ButtonBase>
         {actions && (
-          <Box className="vg-section-actions" onClickCapture={openForAction} sx={{ display: 'flex', gap: 0.25, opacity: open ? 1 : 0.6, transition: 'opacity 120ms' }}>
+          <Box className="hlg-section-actions" onClickCapture={openForAction} sx={{ display: 'flex', gap: 0.25, opacity: open ? 1 : 0.6, transition: 'opacity 120ms' }}>
             {actions}
           </Box>
         )}

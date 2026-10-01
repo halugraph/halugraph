@@ -7,13 +7,13 @@
  * Everything else stays as is.
  */
 import './style.css';
-import { createApp, type AppServices, type Graph } from './vg-runtime.ts';
+import { createApp, type AppServices, type Graph } from './hlg-runtime.ts';
 import entry from './graphs/examples/hello-button.ts'; // ← the compiled entry graph
 
 declare global {
   interface Window {
-    /** Debug handle for the browser console: `__vg.graph.lastValue('slider1', 'value')`, `__vg.app.state.snapshot()` … */
-    __vg?: { app: AppServices; graph: Graph };
+    /** Debug handle for the browser console: `__hlg.graph.lastValue('slider1', 'value')`, `__hlg.app.state.snapshot()` … */
+    __hlg?: { app: AppServices; graph: Graph };
   }
 }
 
@@ -28,7 +28,7 @@ window.addEventListener('unhandledrejection', onRejection);
 const graph = entry({ app });
 graph.start();
 
-window.__vg = { app, graph };
+window.__hlg = { app, graph };
 
 // Vite dev server: this module accepts hot updates, so editing a node module re-runs the bootstrap
 // after tearing the old app down (no full page reload, no duplicated listeners or elements).

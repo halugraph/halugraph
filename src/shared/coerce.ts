@@ -32,9 +32,9 @@ import {
   OPTIONAL_NODE_TEXT,
   PORT_KEYS,
   PORT_SPEC_KEYS,
-  VG_KEYS,
+  HLG_KEYS,
 } from './fields';
-import type { Attachment, AttachmentHint, GraphDoc, GraphNode, NodeTypeDef, Port, PortSpec, VgFile } from './types';
+import type { Attachment, AttachmentHint, GraphDoc, GraphNode, NodeTypeDef, Port, PortSpec, HlgFile } from './types';
 import { defineKey } from './util';
 
 /** Deepest nesting kept inside `extra` values (deeper values become null; keeps writers off the stack limit). */
@@ -256,18 +256,18 @@ export function coerceNodeTypeDef(value: unknown): NodeTypeDef {
   return def;
 }
 
-/** Coerce `.vg` contents with the parseVgYaml defaults (vibegraph "0.0.0", name "", description "", main "main"). */
-export function coerceVgFile(value: unknown): VgFile {
+/** Coerce `.hlg` contents with the parseHlgYaml defaults (halugraph "0.0.0", name "", description "", main "main"). */
+export function coerceHlgFile(value: unknown): HlgFile {
   const r = isRecord(value) ? value : {};
-  const vg: VgFile = {
-    vibegraph: text(own(r, 'vibegraph')) ?? '0.0.0',
+  const hlg: HlgFile = {
+    halugraph: text(own(r, 'halugraph')) ?? '0.0.0',
     name: text(own(r, 'name')) ?? '',
     description: text(own(r, 'description')) ?? '',
     main: text(own(r, 'main')) ?? 'main',
   };
   const created = text(own(r, 'created'));
-  if (created !== undefined) vg.created = created;
-  const extra = extraOf(r, VG_KEYS);
-  if (extra) vg.extra = extra;
-  return vg;
+  if (created !== undefined) hlg.created = created;
+  const extra = extraOf(r, HLG_KEYS);
+  if (extra) hlg.extra = extra;
+  return hlg;
 }

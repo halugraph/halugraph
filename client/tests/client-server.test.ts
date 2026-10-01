@@ -1,15 +1,15 @@
 /**
- * python client ↔ REAL vibegraph server (spec §9 "python client ↔ real server tests").
+ * python client ↔ REAL halugraph server (spec §9 "python client ↔ real server tests").
  *
  * Starts `tsx src/server/cli.ts <tmp project> --port 0 --no-open` (which initializes the project and seeds
- * tools/cmd/vibegraph-client from templates/project) and drives it with the project's own copy of the
+ * tools/cmd/halugraph-client from templates/project) and drives it with the project's own copy of the
  * client, exactly like an agent would. UI-side actions (answering dialogs, sending messages, requesting a
  * compile) are done over TCP with fetch. Only spec-defined behaviour is asserted.
  *
  * Skipped only when python (python3; Windows: python — testSpawn.ts `pythonCommand`) or tsx /
  * src/server/cli.ts is missing. Runs on Linux and on real Windows, where the client connects over TCP
  * (spec §10: no AF_UNIX client there; the server's named pipe is for Node-based consumers).
- * Parallel-safe: temp project + temp VIBEGRAPH_HOME, ephemeral port. Servers start through
+ * Parallel-safe: temp project + temp HALUGRAPH_HOME, ephemeral port. Servers start through
  * spawnNodeWatched (src/server/testSpawn.ts): they stop when this runner dies, even by SIGKILL.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -57,8 +57,8 @@ function parse(text: string): unknown {
 function client(root: string, args: string[], timeoutMs = 25000): Promise<ClientResult> {
   return new Promise((resolvePromise, reject) => {
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
-    delete env.VIBEGRAPH_ROOT;
-    const proc = spawn(PYTHON, [join(root, 'tools', 'cmd', 'vibegraph-client'), ...args], { cwd: root, env, windowsHide: true });
+    delete env.HALUGRAPH_ROOT;
+    const proc = spawn(PYTHON, [join(root, 'tools', 'cmd', 'halugraph-client'), ...args], { cwd: root, env, windowsHide: true });
     let stdout = '';
     let stderr = '';
     proc.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));
@@ -81,8 +81,8 @@ async function ok(root: string, args: string[]): Promise<any> {
 }
 
 function startServer(root: string, home: string): Promise<{ proc: ChildProcess; url: string }> {
-  const env: NodeJS.ProcessEnv = { ...process.env, VIBEGRAPH_HOME: home };
-  delete env.VIBEGRAPH_PORT;
+  const env: NodeJS.ProcessEnv = { ...process.env, HALUGRAPH_HOME: home };
+  delete env.HALUGRAPH_PORT;
   const proc = spawnNodeWatched(['--import', 'tsx', CLI, root, '--port', '0', '--no-open'], { cwd: REPO, env });
   return new Promise((resolvePromise, reject) => {
     let output = '';
@@ -107,7 +107,7 @@ function startServer(root: string, home: string): Promise<{ proc: ChildProcess; 
   });
 }
 
-/** Stop gracefully: SIGTERM; on Windows (no SIGTERM) POST /api/shutdown like `vibegraph stop`. Forced after 5 s. */
+/** Stop gracefully: SIGTERM; on Windows (no SIGTERM) POST /api/shutdown like `halugraph stop`. Forced after 5 s. */
 function stopServer(server: { proc: ChildProcess; url: string }): Promise<void> {
   const { proc } = server;
   return new Promise((resolvePromise) => {
@@ -122,7 +122,7 @@ function stopServer(server: { proc: ChildProcess; url: string }): Promise<void> 
   });
 }
 
-describe.skipIf(!enabled)('vibegraph-client ↔ real server', () => {
+describe.skipIf(!enabled)('halugraph-client ↔ real server', () => {
   let base: string;
   let root: string;
   let server: { proc: ChildProcess; url: string };
@@ -145,7 +145,7 @@ describe.skipIf(!enabled)('vibegraph-client ↔ real server', () => {
   }
 
   beforeAll(async () => {
-    base = mkdtempSync(join(tmpdir(), 'vgc-real-'));
+    base = mkdtempSync(join(tmpdir(), 'hlgc-real-'));
     root = join(base, 'my project ✨');
     const home = join(base, 'home');
     mkdirSync(home);
@@ -158,13 +158,13 @@ describe.skipIf(!enabled)('vibegraph-client ↔ real server', () => {
   });
 
   it('seeds the client into the project as an executable (Windows: the exec bit lives in git\'s index)', () => {
-    const script = join(root, 'tools', 'cmd', 'vibegraph-client');
+    const script = join(root, 'tools', 'cmd', 'halugraph-client');
     expect(existsSync(script)).toBe(true);
     // Windows file systems have no exec bit (stat reports 0o666): the committed mode is what a clone or
     // Git Bash on another machine sees
-    if (WIN) expect(spawnSync('git', ['ls-files', '-s', 'tools/cmd/vibegraph-client'], { cwd: root, encoding: 'utf8' }).stdout).toMatch(/^100755 /);
+    if (WIN) expect(spawnSync('git', ['ls-files', '-s', 'tools/cmd/halugraph-client'], { cwd: root, encoding: 'utf8' }).stdout).toMatch(/^100755 /);
     else expect(statSync(script).mode & 0o111).not.toBe(0);
-    expect(existsSync(join(root, 'tools', 'doc', 'vibegraph-client.md'))).toBe(true);
+    expect(existsSync(join(root, 'tools', 'doc', 'halugraph-client.md'))).toBe(true);
   });
 
   it('ping connects over the agent socket (Windows: over TCP, spec §10)', async () => {
@@ -295,9 +295,9 @@ describe.skipIf(!enabled)('vibegraph-client ↔ real server', () => {
     const copy = join(base, 'copy of project');
     mkdirSync(join(copy, 'util'), { recursive: true });
     mkdirSync(join(copy, 'tools', 'cmd'), { recursive: true });
-    writeFileSync(join(copy, '.vg'), 'vibegraph: 0.1.0\nname: copy\ndescription: ""\nmain: main\n');
+    writeFileSync(join(copy, '.hlg'), 'halugraph: 0.1.0\nname: copy\ndescription: ""\nmain: main\n');
     writeFileSync(join(copy, 'util', 'instance.json'), readFileSync(join(root, 'util', 'instance.json')));
-    copyFileSync(join(root, 'tools', 'cmd', 'vibegraph-client'), join(copy, 'tools', 'cmd', 'vibegraph-client'));
+    copyFileSync(join(root, 'tools', 'cmd', 'halugraph-client'), join(copy, 'tools', 'cmd', 'halugraph-client'));
     const res = await client(copy, ['ping']);
     expect(res.code, res.stdout).toBe(3);
     expect(res.json.error).toContain('another project');
@@ -339,22 +339,22 @@ describe.skipIf(!enabled)('vibegraph-client ↔ real server', () => {
     expect(res.json.type).toBe('shutdown');
     const after = await client(root, ['ping']);
     expect(after.code).toBe(3);
-    expect(after.json.hint).toContain('Ask the user to start it: vibegraph');
+    expect(after.json.hint).toContain('Ask the user to start it: halugraph');
   });
 });
 
-describe.skipIf(!enabled)('vibegraph-client ping --wait ↔ real server (the agent waiting for vibegraph to start)', () => {
+describe.skipIf(!enabled)('halugraph-client ping --wait ↔ real server (the agent waiting for halugraph to start)', () => {
   let base: string;
   let root: string;
   let home: string;
   let server: { proc: ChildProcess; url: string } | undefined;
 
   beforeAll(async () => {
-    base = mkdtempSync(join(tmpdir(), 'vgc-wait-'));
+    base = mkdtempSync(join(tmpdir(), 'hlgc-wait-'));
     root = join(base, 'late start ✨');
     home = join(base, 'home');
     mkdirSync(home);
-    // First start initializes the project (seeds the client); then vibegraph stops, as if the user quit it.
+    // First start initializes the project (seeds the client); then halugraph stops, as if the user quit it.
     const first = await startServer(root, home);
     await stopServer(first);
   }, 30000);
@@ -364,14 +364,14 @@ describe.skipIf(!enabled)('vibegraph-client ping --wait ↔ real server (the age
     if (base) await removeTree(base);
   });
 
-  it('gives up with exit 3 when vibegraph is not started in time', async () => {
+  it('gives up with exit 3 when halugraph is not started in time', async () => {
     const res = await client(root, ['ping', '--wait', '1']);
     expect(res.code, res.stderr).toBe(3);
     expect(res.json.error).toContain('did not answer within 1 s');
-    expect(res.json.hint).toContain('Ask the user to start it: vibegraph');
+    expect(res.json.hint).toContain('Ask the user to start it: halugraph');
   });
 
-  it('returns as soon as the user starts vibegraph', async () => {
+  it('returns as soon as the user starts halugraph', async () => {
     const waiting = client(root, ['ping', '--wait', '60'], 70000);
     await new Promise((r) => setTimeout(r, 800));
     server = await startServer(root, home);

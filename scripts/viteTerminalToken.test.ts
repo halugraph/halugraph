@@ -1,5 +1,5 @@
 /**
- * The dev-server plugin that copies the terminal token (spec §11 Security) from the vibegraph server's page
+ * The dev-server plugin that copies the terminal token (spec §11 Security) from the halugraph server's page
  * into Vite's own index.html (`npm run dev` / `npm run dev:ui`): without it every terminal route answers
  * 403 in dev mode. Tested against a fake backend (a real HTTP server on an ephemeral port).
  */
@@ -9,7 +9,7 @@ import type { IndexHtmlTransformHook, IndexHtmlTransformResult, Plugin } from 'v
 import { TERMINAL_TOKEN_META } from '../src/shared/api';
 import { TERMINAL_TOKEN_META as PLUGIN_META, terminalTokenPlugin } from './viteTerminalToken.mjs';
 
-const VITE_HTML = '<!doctype html>\n<html lang="en">\n  <head>\n    <meta charset="UTF-8" />\n    <title>vibegraph</title>\n  </head>\n  <body><div id="root"></div></body>\n</html>\n';
+const VITE_HTML = '<!doctype html>\n<html lang="en">\n  <head>\n    <meta charset="UTF-8" />\n    <title>halugraph</title>\n  </head>\n  <body><div id="root"></div></body>\n</html>\n';
 const TOKEN_A = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const TOKEN_B = 'bbbbbbbbbbbbbbbbbbbbbbbb-_bbbbbbbbbbbbbbbbb';
 
@@ -98,7 +98,7 @@ describe('terminalTokenPlugin', () => {
   it('only runs in the dev server (a production build must never carry a token) and before other transforms', () => {
     const p = plugin(b.url);
     expect(p.apply).toBe('serve');
-    expect(p.name).toBe('vibegraph-terminal-token');
+    expect(p.name).toBe('halugraph-terminal-token');
     expect(hookOf(p).order).toBe('pre');
   });
 

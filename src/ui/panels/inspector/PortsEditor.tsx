@@ -238,7 +238,7 @@ function PortRow(props: PortRowProps) {
         mx: -0.5,
         borderRadius: 1,
         '&:hover, &:focus-within': { bgcolor: 'action.hover' },
-        '&:hover .vg-port-actions, &:focus-within .vg-port-actions': { opacity: 1 },
+        '&:hover .hlg-port-actions, &:focus-within .hlg-port-actions': { opacity: 1 },
       }}
     >
       <Box
@@ -275,7 +275,7 @@ function PortRow(props: PortRowProps) {
         )}
       </Box>
       {editable && (
-        <Box className="vg-port-actions" sx={{ display: 'flex', opacity: 0, transition: 'opacity 100ms', mt: '1px' }}>
+        <Box className="hlg-port-actions" sx={{ display: 'flex', opacity: 0, transition: 'opacity 100ms', mt: '1px' }}>
           <Tooltip title="Move up">
             <span>
               <IconButton ref={upRef} aria-label={`Move ${display} up`} disabled={prev === null} onClick={() => prev !== null && onMove(index, prev, 'up')}>

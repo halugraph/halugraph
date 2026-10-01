@@ -20,13 +20,13 @@ export { NODE_TYPE_MIME } from '../../state/dnd';
 /** How long a request may wait for a graph editor before it is applied directly. */
 export const ADD_FALLBACK_MS = 1500;
 
-type GraphsView = Pick<Store, 'graphs' | 'pendingDeletes' | 'activeGraph' | 'vg'>;
+type GraphsView = Pick<Store, 'graphs' | 'pendingDeletes' | 'activeGraph' | 'hlg'>;
 
 /** Where a new node goes: the active graph, else the main graph, else the first graph (null: none). */
 export function targetGraph(s: GraphsView): string | null {
   const live = (n: string | null | undefined): n is string => !!n && Object.hasOwn(s.graphs, n) && !s.pendingDeletes.graphs.includes(n);
   if (live(s.activeGraph)) return s.activeGraph;
-  if (live(s.vg?.main)) return s.vg.main;
+  if (live(s.hlg?.main)) return s.hlg.main;
   const names = Object.keys(s.graphs)
     .filter((n) => live(n))
     .sort();

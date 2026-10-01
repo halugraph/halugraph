@@ -13,7 +13,7 @@ approach: |
     gate, last-note priority: re-emit `note` of a still-held key).
   - Control change (0xBn): emit `cc` as `{ controller, value, channel }` with value 0..1. When the
     action names one controller ("mod wheel", "CC 74"), emit only its value as a plain number.
-  Unsupported (e.g. Safari) or permission denied: a `vg-message` in the page and `ctx.error`.
+  Unsupported (e.g. Safari) or permission denied: a `hlg-message` in the page and `ctx.error`.
 deliverables: |
   - `note`, `velocity`, `gate` as with ui/keyboard (so they are interchangeable).
   - `cc`: controller changes as described.

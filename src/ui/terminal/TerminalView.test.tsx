@@ -97,7 +97,7 @@ describe('TerminalView — xterm setup', () => {
     renderView('dark');
     const term = await ready();
     expect(term.element?.isConnected).toBe(true);
-    expect(term.options.theme).toMatchObject({ background: createAppTheme('dark').palette.vg.sidebar });
+    expect(term.options.theme).toMatchObject({ background: createAppTheme('dark').palette.hlg.sidebar });
     expect(term.options.allowProposedApi).toBe(true);
     expect(term.options.minimumContrastRatio).toBe(4.5);
     expect(term.unicode.activeVersion).toBe('11');
@@ -117,7 +117,7 @@ describe('TerminalView — xterm setup', () => {
     const term = await ready();
     rerenderMode('light');
     expect(FakeTerminal.instances).toHaveLength(1);
-    expect(term.options.theme).toMatchObject({ background: createAppTheme('light').palette.vg.sidebar, yellow: ANSI_LIGHT.yellow });
+    expect(term.options.theme).toMatchObject({ background: createAppTheme('light').palette.hlg.sidebar, yellow: ANSI_LIGHT.yellow });
   });
 
   it('is a modal key scope and names the session', async () => {
@@ -427,7 +427,7 @@ describe('TerminalView — status strip and menu', () => {
     await ready();
     act(() => useTerminalUi.setState({ ended: { t1: 'server-restarted' } }));
     expect(fake.sockets[0].closed).toBe(true);
-    expect(screen.getByTestId('terminal-state')).toHaveTextContent('Ended — the vibegraph server restarted');
+    expect(screen.getByTestId('terminal-state')).toHaveTextContent('Ended — the halugraph server restarted');
     expect(screen.getByRole('button', { name: 'Restart' })).toBeInTheDocument();
   });
 

@@ -143,9 +143,9 @@ export function DocsPanel({ page, pages = DOC_PAGES }: DocsPanelProps) {
       const target = findById(el, loc.anchor);
       if (target) {
         target.scrollIntoView?.({ block: 'start' });
-        target.classList.remove('vg-flash');
+        target.classList.remove('hlg-flash');
         void target.offsetWidth; // restart the highlight animation
-        target.classList.add('vg-flash');
+        target.classList.add('hlg-flash');
         return;
       }
     }
@@ -254,7 +254,7 @@ export function DocsPanel({ page, pages = DOC_PAGES }: DocsPanelProps) {
       ref={rootRef}
       data-tour={`docs:${start}`}
       onKeyDown={onKeyDown}
-      sx={{ height: '100%', display: 'flex', minHeight: 0, bgcolor: 'vg.editor', color: 'text.primary', position: 'relative' }}
+      sx={{ height: '100%', display: 'flex', minHeight: 0, bgcolor: 'hlg.editor', color: 'text.primary', position: 'relative' }}
     >
       {showNav && (
         <Box
@@ -266,8 +266,8 @@ export function DocsPanel({ page, pages = DOC_PAGES }: DocsPanelProps) {
             display: 'flex',
             flexDirection: 'column',
             minHeight: 0,
-            bgcolor: 'vg.sidebar',
-            borderRight: `1px solid ${t.palette.vg.border}`,
+            bgcolor: 'hlg.sidebar',
+            borderRight: `1px solid ${t.palette.hlg.border}`,
             ...(compact ? { position: 'absolute', top: 34, bottom: 0, left: 0, zIndex: 3, boxShadow: '0 8px 24px rgba(0,0,0,0.35)' } : {}),
           })}
         >
@@ -315,7 +315,7 @@ export function DocsPanel({ page, pages = DOC_PAGES }: DocsPanelProps) {
             px: 1,
             height: 34,
             flexShrink: 0,
-            borderBottom: `1px solid ${t.palette.vg.border}`,
+            borderBottom: `1px solid ${t.palette.hlg.border}`,
           })}
         >
           <Tooltip title={showNav ? 'Hide page list' : 'Show page list'}>
@@ -370,8 +370,8 @@ export function DocsPanel({ page, pages = DOC_PAGES }: DocsPanelProps) {
             overflow: 'auto',
             outline: 'none',
             '&:focus-visible': { boxShadow: `inset 0 0 0 1px ${t.palette.primary.main}` },
-            '& .vg-flash': { animation: 'vgDocFlash 1.6s ease-out' },
-            '@keyframes vgDocFlash': {
+            '& .hlg-flash': { animation: 'hlgDocFlash 1.6s ease-out' },
+            '@keyframes hlgDocFlash': {
               '0%': { backgroundColor: alpha(t.palette.primary.main, 0.28) },
               '100%': { backgroundColor: 'transparent' },
             },
@@ -383,7 +383,7 @@ export function DocsPanel({ page, pages = DOC_PAGES }: DocsPanelProps) {
               aria-label={title}
               data-compact={compact || undefined}
               // A narrow panel gets smaller headings, so a title never breaks in the middle of a word.
-              sx={{ flex: '1 1 auto', minWidth: 0, maxWidth: 800, ...(compact ? { '& .vg-doc h1': { fontSize: 22 }, '& .vg-doc h2': { fontSize: 17 } } : {}) }}
+              sx={{ flex: '1 1 auto', minWidth: 0, maxWidth: 800, ...(compact ? { '& .hlg-doc h1': { fontSize: 22 }, '& .hlg-doc h2': { fontSize: 17 } } : {}) }}
             >
               {loc.page === NODE_REFERENCE_PAGE ? (
                 <NodeReference nodeTypes={nodeTypes} onOpenType={(n) => workbench.openNodeType(n)} onAnchor={(a) => navigate({ page: NODE_REFERENCE_PAGE, anchor: a })} />
@@ -450,8 +450,8 @@ function SearchBox(props: { inputRef: RefObject<HTMLInputElement | null>; value:
       sx={(t) => ({
         width: '100%',
         fontSize: 12.5,
-        bgcolor: t.palette.vg.input,
-        border: `1px solid ${t.palette.vg.inputBorder}`,
+        bgcolor: t.palette.hlg.input,
+        border: `1px solid ${t.palette.hlg.inputBorder}`,
         borderRadius: 1,
         '&.Mui-focused': { borderColor: t.palette.primary.main },
         '& input': { py: 0.6 },
@@ -475,7 +475,7 @@ function navItemSx(active: boolean) {
     color: active ? t.palette.text.primary : t.palette.text.secondary,
     fontWeight: active ? 600 : 400,
     bgcolor: active ? alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.14 : 0.08) : 'transparent',
-    '&:hover': { bgcolor: active ? undefined : t.palette.vg.hover, color: t.palette.text.primary },
+    '&:hover': { bgcolor: active ? undefined : t.palette.hlg.hover, color: t.palette.text.primary },
     '&:focus-visible': { outline: `1px solid ${t.palette.primary.main}`, outlineOffset: -1 },
   });
 }
@@ -588,7 +588,7 @@ function Outline({ headings, onJump }: { headings: Array<{ id: string; text: str
       <Typography variant="overline" color="text.secondary" component="div" sx={{ fontSize: 10.5, mb: 0.5 }}>
         On this page
       </Typography>
-      <Box component="ul" sx={(t) => ({ m: 0, p: 0, borderLeft: `1px solid ${t.palette.vg.border}` })}>
+      <Box component="ul" sx={(t) => ({ m: 0, p: 0, borderLeft: `1px solid ${t.palette.hlg.border}` })}>
         {headings.map((h) => (
           <Box component="li" key={h.id} sx={{ listStyle: 'none' }}>
             <Box
@@ -629,7 +629,7 @@ function PrevNext({ dir, title, onClick }: { dir: 'prev' | 'next'; title: string
         boxSizing: 'border-box',
         cursor: 'pointer',
         flex: 1,
-        border: `1px solid ${t.palette.vg.border}`,
+        border: `1px solid ${t.palette.hlg.border}`,
         borderRadius: 1.5,
         px: 2,
         py: 1.25,

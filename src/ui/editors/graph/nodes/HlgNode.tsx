@@ -11,7 +11,7 @@ import { useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
 import { acceptsCustomPorts, type GraphNode } from '../../../../shared';
 import { openNodeTarget, syncSubgraph, type SubgraphStatus } from '../actions';
 import { nodeTypeColor } from '../colors';
-import type { VgFlowNode } from '../convert';
+import type { HlgFlowNode } from '../convert';
 import { useEditorUi, useGraphEditor } from '../editorContext';
 import { useConnectedHandles, useCustomPorts, useGraphNode, useNodeProblems, useNodeTypeDef, useSubgraphStatus, useTypeKnown } from './hooks';
 import { AttachmentBadge, NodeAttachments } from './Attachments';
@@ -47,26 +47,26 @@ function SubgraphTarget({ graph, node }: { graph: string; node: GraphNode }) {
   };
   return (
     <>
-      <div className="vg-subgraph">
-        <span className="vg-subgraph__arrow" aria-hidden>
+      <div className="hlg-subgraph">
+        <span className="hlg-subgraph__arrow" aria-hidden>
           ↳
         </span>
-        <span className={`vg-subgraph__name${target ? '' : ' vg-subgraph__name--none'}`}>{target || 'no graph'}</span>
+        <span className={`hlg-subgraph__name${target ? '' : ' hlg-subgraph__name--none'}`}>{target || 'no graph'}</span>
         <Tooltip title={target ? `Open ${target}` : 'No graph to open'}>
           <span>
-            <IconButton size="small" className="nodrag nopan vg-subgraph__open" aria-label={`Open graph ${target}`} disabled={status === 'none' || status === 'missing'} onClick={open} onDoubleClick={(e) => e.stopPropagation()}>
+            <IconButton size="small" className="nodrag nopan hlg-subgraph__open" aria-label={`Open graph ${target}`} disabled={status === 'none' || status === 'missing'} onClick={open} onDoubleClick={(e) => e.stopPropagation()}>
               <OpenInNew sx={{ fontSize: 14 }} />
             </IconButton>
           </span>
         </Tooltip>
       </div>
       {status !== 'ok' && (
-        <div className="vg-subgraph__warning" role="note">
+        <div className="hlg-subgraph__warning" role="note">
           <span>{SUBGRAPH_MESSAGES[status]}</span>
           {status === 'mismatch' && (
             <button
               type="button"
-              className="vg-link nodrag nopan"
+              className="hlg-link nodrag nopan"
               onClick={(e) => {
                 e.stopPropagation();
                 syncSubgraph(graph, node.id);
@@ -111,8 +111,8 @@ export function NodeBody({ graph, id, selected, variant }: { graph: string; id: 
     else startEdit();
   };
 
-  const classes = ['vg-node', `vg-node--${variant}`, known ? '' : 'vg-node--unknown', selected ? 'vg-node--selected' : '', pulse ? 'vg-pulse' : '', fileDrop ? 'vg-file-drop' : ''].filter(Boolean).join(' ');
-  const chip = variant === 'output' ? <span className="vg-chip vg-chip--app">APP</span> : variant === 'freeform' ? <span className="vg-chip">freeform</span> : null;
+  const classes = ['hlg-node', `hlg-node--${variant}`, known ? '' : 'hlg-node--unknown', selected ? 'hlg-node--selected' : '', pulse ? 'hlg-pulse' : '', fileDrop ? 'hlg-file-drop' : ''].filter(Boolean).join(' ');
+  const chip = variant === 'output' ? <span className="hlg-chip hlg-chip--app">APP</span> : variant === 'freeform' ? <span className="hlg-chip">freeform</span> : null;
 
   return (
     <div className={classes} style={colorVars(color)} onDoubleClick={onDoubleClick} data-node-id={id}>
@@ -148,26 +148,26 @@ export function NodeBody({ graph, id, selected, variant }: { graph: string; id: 
 }
 
 /** Node props that matter for rendering (positions change every drag frame and are ignored). */
-export function sameNodeProps(a: NodeProps<VgFlowNode>, b: NodeProps<VgFlowNode>): boolean {
+export function sameNodeProps(a: NodeProps<HlgFlowNode>, b: NodeProps<HlgFlowNode>): boolean {
   return a.id === b.id && a.data === b.data && a.selected === b.selected;
 }
 
 /** xyflow node component of ordinary nodes. */
-export const VgNode = memo(function VgNode({ data, selected }: NodeProps<VgFlowNode>) {
+export const HlgNode = memo(function HlgNode({ data, selected }: NodeProps<HlgFlowNode>) {
   return <NodeBody graph={data.graph} id={data.nodeId} selected={!!selected} variant="standard" />;
 }, sameNodeProps);
 
 /** xyflow node component of the `output` (App) node. */
-export const OutputNode = memo(function OutputNode({ data, selected }: NodeProps<VgFlowNode>) {
+export const OutputNode = memo(function OutputNode({ data, selected }: NodeProps<HlgFlowNode>) {
   return <NodeBody graph={data.graph} id={data.nodeId} selected={!!selected} variant="output" />;
 }, sameNodeProps);
 
 /** xyflow node component of `subgraph` nodes. */
-export const SubgraphNode = memo(function SubgraphNode({ data, selected }: NodeProps<VgFlowNode>) {
+export const SubgraphNode = memo(function SubgraphNode({ data, selected }: NodeProps<HlgFlowNode>) {
   return <NodeBody graph={data.graph} id={data.nodeId} selected={!!selected} variant="subgraph" />;
 }, sameNodeProps);
 
 /** xyflow node component of `freeform` nodes. */
-export const FreeformNode = memo(function FreeformNode({ data, selected }: NodeProps<VgFlowNode>) {
+export const FreeformNode = memo(function FreeformNode({ data, selected }: NodeProps<HlgFlowNode>) {
   return <NodeBody graph={data.graph} id={data.nodeId} selected={!!selected} variant="freeform" />;
 }, sameNodeProps);

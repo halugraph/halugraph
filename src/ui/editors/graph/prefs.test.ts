@@ -15,7 +15,7 @@ describe('graph prefs', () => {
   it('persists the attachment thumbnails toggle (M3)', () => {
     useGraphPrefs.getState().setThumbnails(false);
     expect(localStorage.getItem(PREF_KEYS.thumbnails)).toBe('0');
-    expect(PREF_KEYS.thumbnails).toBe('vibegraph.graph.thumbnails');
+    expect(PREF_KEYS.thumbnails).toBe('halugraph.graph.thumbnails');
     resetGraphPrefsForTests();
     expect(useGraphPrefs.getState().thumbnails).toBe(false);
     useGraphPrefs.getState().setThumbnails(true);

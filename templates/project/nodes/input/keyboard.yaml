@@ -17,7 +17,7 @@ deliverables: |
   - `down`: boolean per key event (true on press, false on release).
 preconditions: |
   - At least one output must be wired (warning otherwise).
-  - The page must have focus; inside the vibegraph preview the user clicks into the app first.
+  - The page must have focus; inside the halugraph preview the user clicks into the app first.
 inputs: []
 outputs:
   - name: key

@@ -23,7 +23,7 @@ import { GRAPH_EXTENSIONS, NODE_EXTENSIONS, isValidEntityName } from '../shared/
 // Layout (spec §2). All project-relative, posix separators.
 // ---------------------------------------------------------------------------
 
-export const VG_FILE = '.vg';
+export const HLG_FILE = '.hlg';
 export const GRAPHS_DIR = 'graphs';
 export const NODES_DIR = 'nodes';
 export const AGENTS_DIR = 'agents';
@@ -33,7 +33,7 @@ export const BUILDS_DIR = 'agents/compiles/build';
 export const LATEST_BUILD = 'latest';
 export const UTIL_DIR = 'util';
 export const INSTANCE_FILE = 'util/instance.json';
-export const SOCKET_FILE = 'util/vibegraph.sock';
+export const SOCKET_FILE = 'util/halugraph.sock';
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -105,18 +105,18 @@ function searchUpward(start: string, rel: string, test: (candidate: string) => b
 export function findTemplatesDir(from: string = moduleDir()): string {
   const found = searchUpward(from, path.join('templates', 'project'), isDir);
   if (!found) {
-    throw new Error(`vibegraph: cannot find templates/project above ${from} — the installation is incomplete`);
+    throw new Error(`halugraph: cannot find templates/project above ${from} — the installation is incomplete`);
   }
   return found;
 }
 
 /**
- * Directory of the built web UI: `override` (e.g. `--ui-dir`), else `$VIBEGRAPH_UI_DIR`, else the first
+ * Directory of the built web UI: `override` (e.g. `--ui-dir`), else `$HALUGRAPH_UI_DIR`, else the first
  * `dist/ui` containing `index.html` found upward from `from` (default: this module's directory).
  * An override / env dir without `index.html` yields null (the server then serves a "UI not built" page).
  */
 export function findUiDir(override?: string, from: string = moduleDir()): string | null {
-  const explicit = override || process.env.VIBEGRAPH_UI_DIR;
+  const explicit = override || process.env.HALUGRAPH_UI_DIR;
   if (explicit) {
     const dir = path.resolve(explicit);
     return isFile(path.join(dir, 'index.html')) ? dir : null;

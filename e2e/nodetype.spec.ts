@@ -7,11 +7,11 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { parseNodeTypeYaml } from '../src/shared/yaml';
-import { expect, test, type VgProject } from './fixtures';
+import { expect, test, type HlgProject } from './fixtures';
 
 /** The debug handle the UI installs (spec §7.1) — just what these tests use. */
-interface VgWindow {
-  __vibegraph: {
+interface HlgWindow {
+  __halugraph: {
     store: {
       getState(): {
         ready: boolean;
@@ -23,21 +23,21 @@ interface VgWindow {
   };
 }
 
-const openNodeType = (page: Page, name: string) => page.evaluate((n) => (window as unknown as VgWindow).__vibegraph.workbench.openNodeType(n), name);
+const openNodeType = (page: Page, name: string) => page.evaluate((n) => (window as unknown as HlgWindow).__halugraph.workbench.openNodeType(n), name);
 
-async function openApp(page: Page, vg: VgProject) {
-  await page.goto(vg.url);
+async function openApp(page: Page, hlg: HlgProject) {
+  await page.goto(hlg.url);
   await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
-  await page.waitForFunction(() => (window as unknown as Partial<VgWindow>).__vibegraph?.store.getState().ready === true);
+  await page.waitForFunction(() => (window as unknown as Partial<HlgWindow>).__halugraph?.store.getState().ready === true);
 }
 
-async function readNodeType(vg: VgProject, name: string) {
-  const text = await readFile(join(vg.root, 'nodes', `${name}.yaml`), 'utf8');
+async function readNodeType(hlg: HlgProject, name: string) {
+  const text = await readFile(join(hlg.root, 'nodes', `${name}.yaml`), 'utf8');
   return { text, def: parseNodeTypeYaml(text, name).value };
 }
 
-test('quick open a node type, edit the form, save → YAML on disk and a git commit', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('quick open a node type, edit the form, save → YAML on disk and a git commit', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   await page.keyboard.press('Control+p');
   await page.keyboard.type('audio/dac');
   await page.keyboard.press('Enter');
@@ -61,18 +61,18 @@ test('quick open a node type, edit the form, save → YAML on disk and a git com
   await expect(page.getByText(/Saved — commit [0-9a-f]{7}/)).toBeVisible();
   await expect(editor.getByText('Unsaved', { exact: true })).toBeHidden();
 
-  const { def } = await readNodeType(vg, 'audio/dac');
+  const { def } = await readNodeType(hlg, 'audio/dac');
   expect(def.description).toBe('Speakers — now in stereo ✨');
   expect(def.color).toBe('#ff7043');
   expect(def.function.trim()).toBe('Plays everything wired into it, loudly.');
   expect(def.outputs).toEqual([{ name: 'meter', description: 'Current level 0..1' }]);
   expect(def.inputs?.map((p) => p.name)).toEqual(['left', 'right', 'volume']);
-  const history = (await vg.api.get('/api/history')) as { commits: Array<{ message: string }> };
+  const history = (await hlg.api.get('/api/history')) as { commits: Array<{ message: string }> };
   expect(history.commits[0].message).toContain('nodes audio/dac');
 });
 
-test('the YAML tab applies valid edits, refuses broken YAML, and saves', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('the YAML tab applies valid edits, refuses broken YAML, and saves', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   await openNodeType(page, 'math/math');
   const editor = page.locator('[data-tour="node:math/math"]');
   await expect(editor).toBeVisible();
@@ -94,13 +94,13 @@ test('the YAML tab applies valid edits, refuses broken YAML, and saves', async (
 
   await page.keyboard.press('Control+s');
   await expect(page.getByText(/Saved — commit/)).toBeVisible();
-  const { def } = await readNodeType(vg, 'math/math');
+  const { def } = await readNodeType(hlg, 'math/math');
   expect(def).toMatchObject({ description: 'Adds things up', category: 'Math', function: 'Sums a and b.\n', inputs: [{ name: 'a' }, { name: 'b' }], outputs: [{ name: 'sum' }] });
   expect(def.approach).toBe('');
 });
 
-test('File → New node type creates a type that is written on save', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('File → New node type creates a type that is written on save', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   await page.getByRole('navigation', { name: 'Main menu' }).getByRole('button', { name: 'File' }).click();
   await page.getByRole('menuitem', { name: /New node type/ }).click();
   const dialog = page.getByRole('dialog');
@@ -120,13 +120,13 @@ test('File → New node type creates a type that is written on save', async ({ p
 
   await page.keyboard.press('Control+s');
   await expect(page.getByText(/Saved — commit/)).toBeVisible();
-  const { def } = await readNodeType(vg, 'fx/wobble');
+  const { def } = await readNodeType(hlg, 'fx/wobble');
   expect(def.function).toBe('Makes everything wobble.');
   expect(def.inputs).toEqual([{ name: 'signal' }]);
 });
 
-test('usages reveal nodes in their graph, and "Add to" puts a node into a graph', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('usages reveal nodes in their graph, and "Add to" puts a node into a graph', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   await openNodeType(page, 'ui/button');
   const editor = page.locator('[data-tour="node:ui/button"]');
   await expect(editor).toBeVisible();
@@ -135,7 +135,7 @@ test('usages reveal nodes in their graph, and "Add to" puts a node into a graph'
   await usages.getByRole('button', { name: 'Reveal node button1 in examples/hello-button' }).click();
   await expect(page.locator('[data-tour="graph:examples/hello-button"]')).toBeVisible();
   await expect
-    .poll(() => page.evaluate(() => (window as unknown as VgWindow).__vibegraph.store.getState().selection))
+    .poll(() => page.evaluate(() => (window as unknown as HlgWindow).__halugraph.store.getState().selection))
     .toMatchObject({ graph: 'examples/hello-button', nodes: ['button1'] });
 
   // Back to the type: add one to the graph we just looked at.
@@ -144,13 +144,13 @@ test('usages reveal nodes in their graph, and "Add to" puts a node into a graph'
   await expect(page.locator('[data-tour="graph:examples/hello-button"]')).toBeVisible();
   await expect
     .poll(() =>
-      page.evaluate(() => (window as unknown as VgWindow).__vibegraph.store.getState().graphs['examples/hello-button'].doc.nodes.filter((n) => n.type === 'ui/button').length),
+      page.evaluate(() => (window as unknown as HlgWindow).__halugraph.store.getState().graphs['examples/hello-button'].doc.nodes.filter((n) => n.type === 'ui/button').length),
     )
     .toBe(2);
 });
 
-test('the editor has the keyboard: Ctrl+Z right after quick open and after switching tabs', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('the editor has the keyboard: Ctrl+Z right after quick open and after switching tabs', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   await page.keyboard.press('Control+p');
   await page.keyboard.type('audio/dac');
   await page.keyboard.press('Enter');
@@ -172,10 +172,10 @@ test('the editor has the keyboard: Ctrl+Z right after quick open and after switc
   await expect(color).toHaveValue('#ff7043');
 });
 
-test('a node type file with broken YAML is fixed in the YAML tab and saved', async ({ page, vg }) => {
-  await openApp(page, vg);
+test('a node type file with broken YAML is fixed in the YAML tab and saved', async ({ page, hlg }) => {
+  await openApp(page, hlg);
   const broken = 'description: Adds things up\nfunction: |\n  Sums a and b.\ninputs: [a, b\noutputs:\n  - name: sum\n';
-  await writeFile(join(vg.root, 'nodes', 'math', 'math.yaml'), broken);
+  await writeFile(join(hlg.root, 'nodes', 'math', 'math.yaml'), broken);
   await openNodeType(page, 'math/math');
   const editor = page.locator('[data-tour="node:math/math"]');
   // The watcher reloads the file: the form says it is broken and points to the YAML tab.
@@ -200,8 +200,8 @@ test('a node type file with broken YAML is fixed in the YAML tab and saved', asy
   await editor.getByRole('tab', { name: /Definition/ }).click();
   await expect(editor.getByRole('button', { name: 'Fix it in the YAML tab' })).toBeHidden();
   // Committed: git has nothing left to commit for the file.
-  expect(execFileSync('git', ['status', '--porcelain', '--', 'nodes/math/math.yaml'], { cwd: vg.root, encoding: 'utf8' })).toBe('');
-  const { text, def } = await readNodeType(vg, 'math/math');
+  expect(execFileSync('git', ['status', '--porcelain', '--', 'nodes/math/math.yaml'], { cwd: hlg.root, encoding: 'utf8' })).toBe('');
+  const { text, def } = await readNodeType(hlg, 'math/math');
   expect(parseNodeTypeYaml(text, 'math/math').diagnostics).toEqual([]);
   expect(def).toMatchObject({ description: 'Adds things up', function: 'Sums a and b.\n', inputs: [{ name: 'a' }, { name: 'b' }], outputs: [{ name: 'sum' }] });
 });

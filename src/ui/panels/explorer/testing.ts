@@ -4,7 +4,7 @@
  */
 import type { GraphDoc, NodeTypeDef } from '../../../shared/types';
 import { useStore, type DocState, type GraphState } from '../../state/store';
-import { makeServerState, makeVg } from '../../test/fixtures';
+import { makeServerState, makeHlg } from '../../test/fixtures';
 
 /** A graph as loaded from disk (clean). */
 export function graphState(name: string, doc: GraphDoc, patch: Partial<GraphState> = {}): GraphState {
@@ -31,12 +31,12 @@ export function nodeTypeState(name: string, doc: NodeTypeDef, patch: Partial<Doc
 
 /** Replace the store's docs (ready, main = `main`). */
 export function seedStore(opts: { graphs?: Record<string, GraphDoc>; nodes?: Record<string, NodeTypeDef>; main?: string }): void {
-  const vg = makeVg({ main: opts.main ?? 'main' });
+  const hlg = makeHlg({ main: opts.main ?? 'main' });
   useStore.setState({
     ready: true,
-    vg,
-    vgBase: vg,
-    vgDirty: false,
+    hlg,
+    hlgBase: hlg,
+    hlgDirty: false,
     server: makeServerState(),
     graphs: Object.fromEntries(Object.entries(opts.graphs ?? {}).map(([n, d]) => [n, graphState(n, d)])),
     nodeTypes: Object.fromEntries(Object.entries(opts.nodes ?? {}).map(([n, d]) => [n, nodeTypeState(n, d)])),

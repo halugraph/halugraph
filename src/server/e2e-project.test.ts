@@ -67,7 +67,7 @@ describe('launchServer', () => {
   it('the parent watch never keeps a server alive by itself: a server that is done exits on its own (both platforms)', async () => {
     // a ref'd stdin pipe would keep it alive until the forced kill (which would give a non-zero code)
     const launched = await launchServer({
-      args: ['-e', 'const t = setInterval(() => {}, 1000); setTimeout(() => clearInterval(t), 300); console.log("vibegraph: listening on http://127.0.0.1:1")'],
+      args: ['-e', 'const t = setInterval(() => {}, 1000); setTimeout(() => clearInterval(t), 300); console.log("halugraph: listening on http://127.0.0.1:1")'],
     });
     const code = await waitForExit(launched.child, 5000);
     expect({ code, signal: launched.child.signalCode }).toEqual({ code: 0, signal: null });
@@ -79,7 +79,7 @@ describe('launchServer', () => {
     // exits naturally once its interval is cleared; a ref'd stdin pipe would keep it alive until SIGKILL
     const launched = await launchServer({
       // the handler is installed BEFORE "listening" is printed: the SIGTERM may follow right away
-      args: ['-e', 'const t = setInterval(() => {}, 1000); process.on("SIGTERM", () => clearInterval(t)); console.log("vibegraph: listening on http://127.0.0.1:1")'],
+      args: ['-e', 'const t = setInterval(() => {}, 1000); process.on("SIGTERM", () => clearInterval(t)); console.log("halugraph: listening on http://127.0.0.1:1")'],
     });
     launched.child.kill('SIGTERM');
     const code = await waitForExit(launched.child, 5000);
@@ -87,7 +87,7 @@ describe('launchServer', () => {
   });
 
   it('resolves with the URL (always with a trailing slash)', async () => {
-    const launched = await launchServer({ args: ['-e', 'console.log("vibegraph: listening on http://127.0.0.1:1234"); setInterval(() => {}, 1000)'] });
+    const launched = await launchServer({ args: ['-e', 'console.log("halugraph: listening on http://127.0.0.1:1234"); setInterval(() => {}, 1000)'] });
     try {
       expect(launched.url).toBe('http://127.0.0.1:1234/');
     } finally {
@@ -129,42 +129,42 @@ describe('launchServer', () => {
 
 describe('startProject', () => {
   it('a failed start leaves no temp project behind', async () => {
-    const tmpRoot = await tmp('vg-e2e-harness-');
+    const tmpRoot = await tmp('hlg-e2e-harness-');
     const err = await startProject({ uiDir: tmpRoot, tmpRoot, extraArgs: ['--port', 'not-a-port'] }).catch((e: Error) => e);
     expect((err as Error).message).toMatch(/exited early/);
     expect(fs.readdirSync(tmpRoot)).toEqual([]);
   }, 30_000);
 
   it.skipIf(!hasPython)('starts a real server for a fresh project; client + api work; dispose stops it and removes everything', async () => {
-    const tmpRoot = await tmp('vg-e2e-harness-');
+    const tmpRoot = await tmp('hlg-e2e-harness-');
     const ui = path.join(tmpRoot, 'ui');
     await fsp.mkdir(ui);
-    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><title>vibegraph test ui</title>');
-    const vg = await startProject({ uiDir: ui, tmpRoot, name: 'Harness ✨' });
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><title>halugraph test ui</title>');
+    const hlg = await startProject({ uiDir: ui, tmpRoot, name: 'Harness ✨' });
     let disposed = false;
     try {
-      expect(vg.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
-      expect(vg.root).toContain('e2e project ✨');
-      expect((await vg.api.get('/api/project')).vg.name).toBe('Harness ✨');
-      expect(await (await fetch(vg.url)).text()).toContain('vibegraph test ui');
+      expect(hlg.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
+      expect(hlg.root).toContain('e2e project ✨');
+      expect((await hlg.api.get('/api/project')).hlg.name).toBe('Harness ✨');
+      expect(await (await fetch(hlg.url)).text()).toContain('halugraph test ui');
       // previews live on their own origin
-      expect(vg.previewBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/preview\/$/);
-      expect(new URL(vg.previewBaseUrl).origin).not.toBe(new URL(vg.url).origin);
-      expect(vg.previewBaseUrl).toBe((await vg.api.get('/api/project')).previewBaseUrl);
-      expect((await fetch(`${vg.previewBaseUrl}latest/`)).status).toBe(404); // nothing built yet
-      expect(vg.output()).toContain(`vibegraph: previews on ${vg.previewBaseUrl}`);
-      const ping = await vg.client(['ping']);
+      expect(hlg.previewBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/preview\/$/);
+      expect(new URL(hlg.previewBaseUrl).origin).not.toBe(new URL(hlg.url).origin);
+      expect(hlg.previewBaseUrl).toBe((await hlg.api.get('/api/project')).previewBaseUrl);
+      expect((await fetch(`${hlg.previewBaseUrl}latest/`)).status).toBe(404); // nothing built yet
+      expect(hlg.output()).toContain(`halugraph: previews on ${hlg.previewBaseUrl}`);
+      const ping = await hlg.client(['ping']);
       expect(ping.code, ping.stderr).toBe(0);
-      expect(ping.json).toMatchObject({ ok: true, root: vg.root });
-      await expect(vg.api.get('/api/graph?name=nope')).rejects.toThrow(/HTTP 404/);
-      const previewBaseUrl = vg.previewBaseUrl;
-      await vg.dispose();
+      expect(ping.json).toMatchObject({ ok: true, root: hlg.root });
+      await expect(hlg.api.get('/api/graph?name=nope')).rejects.toThrow(/HTTP 404/);
+      const previewBaseUrl = hlg.previewBaseUrl;
+      await hlg.dispose();
       disposed = true;
-      expect(await vg.stop()).toBe(0);
+      expect(await hlg.stop()).toBe(0);
       await expect(fetch(previewBaseUrl)).rejects.toThrow();
       expect(fs.readdirSync(tmpRoot)).toEqual(['ui']);
     } finally {
-      if (!disposed) await vg.dispose();
+      if (!disposed) await hlg.dispose();
     }
   }, 60_000);
 });
@@ -199,7 +199,7 @@ function spawnWorker(code: string): Promise<{ worker: ReturnType<typeof spawn>; 
 describe('a server outlives nothing: when the process that launched it dies (even by SIGKILL)', () => {
   it('launchServer: the server stops', async () => {
     const { worker, ready } = await spawnWorker(
-      `const l = await harness.launchServer({ args: ['-e', 'console.log("vibegraph: listening on http://127.0.0.1:1"); setInterval(() => {}, 1000)'] });\n` +
+      `const l = await harness.launchServer({ args: ['-e', 'console.log("halugraph: listening on http://127.0.0.1:1"); setInterval(() => {}, 1000)'] });\n` +
         `console.log('READY ' + JSON.stringify({ pid: l.child.pid }));`,
     );
     try {
@@ -213,7 +213,7 @@ describe('a server outlives nothing: when the process that launched it dies (eve
   }, 30_000);
 
   it('a server still starting (no SIGTERM handler yet) exits too and removes its folder', async () => {
-    const dir = await tmp('vg-e2e-orphan-');
+    const dir = await tmp('hlg-e2e-orphan-');
     await fsp.writeFile(path.join(dir, 'gitconfig'), '');
     const { worker, ready } = await spawnWorker(
       `harness.launchServer({ args: ['-e', 'setInterval(() => {}, 1000)'], removeOnOrphan: ${JSON.stringify(dir)}, ` +
@@ -229,20 +229,20 @@ describe('a server outlives nothing: when the process that launched it dies (eve
     }
   }, 30_000);
 
-  it('startProject: the real server stops and its temp world (project, VIBEGRAPH_HOME) is removed', async () => {
-    const tmpRoot = await tmp('vg-e2e-harness-');
+  it('startProject: the real server stops and its temp world (project, HALUGRAPH_HOME) is removed', async () => {
+    const tmpRoot = await tmp('hlg-e2e-harness-');
     const ui = path.join(tmpRoot, 'ui');
     await fsp.mkdir(ui);
-    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><title>vibegraph test ui</title>');
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><title>halugraph test ui</title>');
     const { worker, ready } = await spawnWorker(
-      `const vg = await harness.startProject({ uiDir: ${JSON.stringify(ui)}, tmpRoot: ${JSON.stringify(tmpRoot)} });\n` +
-        `const { pid } = JSON.parse((await import('node:fs')).readFileSync(vg.root + '/util/instance.json', 'utf8'));\n` +
-        `console.log('READY ' + JSON.stringify({ url: vg.url, pid }));`,
+      `const hlg = await harness.startProject({ uiDir: ${JSON.stringify(ui)}, tmpRoot: ${JSON.stringify(tmpRoot)} });\n` +
+        `const { pid } = JSON.parse((await import('node:fs')).readFileSync(hlg.root + '/util/instance.json', 'utf8'));\n` +
+        `console.log('READY ' + JSON.stringify({ url: hlg.url, pid }));`,
     );
     const pid: number = ready.pid;
     try {
       expect(pidAlive(pid)).toBe(true);
-      expect(fs.readdirSync(tmpRoot).sort()).toHaveLength(2); // ui + the vg-e2e-* world
+      expect(fs.readdirSync(tmpRoot).sort()).toHaveLength(2); // ui + the hlg-e2e-* world
       worker.kill('SIGKILL');
       await waitFor(() => fs.readdirSync(tmpRoot).length === 1, 15_000);
       expect(fs.readdirSync(tmpRoot)).toEqual(['ui']);
@@ -256,10 +256,10 @@ describe('a server outlives nothing: when the process that launched it dies (eve
 });
 
 describe('the leftover guard (global-setup.ts teardown): nothing an e2e run starts outlives it', () => {
-  const LISTEN = 'console.log("vibegraph: listening on http://127.0.0.1:1"); setInterval(() => {}, 1000)';
+  const LISTEN = 'console.log("halugraph: listening on http://127.0.0.1:1"); setInterval(() => {}, 1000)';
 
   it('launchServer records each server — pid, temp world, label — in the ledger; nothing without one', async () => {
-    const dir = await tmp('vg-e2e-ledger-');
+    const dir = await tmp('hlg-e2e-ledger-');
     const ledger = path.join(dir, 'servers.jsonl');
     const world = path.join(dir, 'world ✨');
     const a = await launchServer({ args: ['-e', LISTEN], removeOnOrphan: world, ledger, label: 'spec › test ✨' });
@@ -273,7 +273,7 @@ describe('the leftover guard (global-setup.ts teardown): nothing an e2e run star
   });
 
   it('readLedger: skips garbage lines; a missing ledger is empty', async () => {
-    const dir = await tmp('vg-e2e-ledger-');
+    const dir = await tmp('hlg-e2e-ledger-');
     const ledger = path.join(dir, 'servers.jsonl');
     expect(readLedger(ledger)).toEqual([]);
     await fsp.writeFile(ledger, ['{"pid":12,"base":"/tmp/x"}', 'garbage', '{"pid":"13","base":"/tmp/y"}', '{"pid":14}', '', '{"pid":15,"base":"/tmp/z","label":"t"}'].join('\n'));
@@ -284,8 +284,8 @@ describe('the leftover guard (global-setup.ts teardown): nothing an e2e run star
   });
 
   it('findLeftovers: a process whose command line names a recorded world is found; a neighbour folder is not', async () => {
-    const dir = await tmp('vg-e2e-left-');
-    const world = path.join(dir, 'vg-e2e-abc');
+    const dir = await tmp('hlg-e2e-left-');
+    const world = path.join(dir, 'hlg-e2e-abc');
     const inside = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', path.join(world, 'e2e project ✨')], { stdio: 'ignore', windowsHide: true });
     const neighbour = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', `${world}-other`], { stdio: 'ignore', windowsHide: true });
     try {
@@ -306,8 +306,8 @@ describe('the leftover guard (global-setup.ts teardown): nothing an e2e run star
   // inherit HOME=<world> from the server — even when their command line names nothing. Windows cannot read
   // another process's environment: its counterpart is the pseudo-console check in the real-server test below.
   it.runIf(process.platform === 'linux')('Linux: a process whose ENVIRONMENT points into a recorded world is found (a terminal child)', async () => {
-    const dir = await tmp('vg-e2e-left-');
-    const world = path.join(dir, 'vg-e2e-env');
+    const dir = await tmp('hlg-e2e-left-');
+    const world = path.join(dir, 'hlg-e2e-env');
     const child = spawn('sleep', ['30'], { stdio: 'ignore', env: { ...process.env, HOME: world } });
     const other = spawn('sleep', ['30'], { stdio: 'ignore', env: { ...process.env, HOME: `${world}-other` } });
     try {
@@ -322,17 +322,17 @@ describe('the leftover guard (global-setup.ts teardown): nothing an e2e run star
   });
 
   it('a real server with a terminal open: server, shell (and on Windows its pseudo console) are found; after dispose nothing is', async () => {
-    const tmpRoot = await tmp('vg-e2e-harness-');
+    const tmpRoot = await tmp('hlg-e2e-harness-');
     const ledger = path.join(tmpRoot, 'servers.jsonl');
     const ui = path.join(tmpRoot, 'ui');
     await fsp.mkdir(ui);
-    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><title>vibegraph test ui</title>');
-    const vg = await startProject({ uiDir: ui, tmpRoot, ledger, label: 'harness test' });
+    await fsp.writeFile(path.join(ui, 'index.html'), '<!doctype html><title>halugraph test ui</title>');
+    const hlg = await startProject({ uiDir: ui, tmpRoot, ledger, label: 'harness test' });
     try {
-      const html = await (await fetch(vg.url)).text();
-      const token = /name="vibegraph-terminal-token" content="([^"]+)"/.exec(html)?.[1];
+      const html = await (await fetch(hlg.url)).text();
+      const token = /name="halugraph-terminal-token" content="([^"]+)"/.exec(html)?.[1];
       expect(token, 'the terminal token in the page').toBeTruthy();
-      const res = await fetch(new URL('api/terminals', vg.url), { method: 'POST', headers: { 'content-type': 'application/json', 'x-vibegraph-terminal-token': token! }, body: JSON.stringify({ cols: 80, rows: 24 }) });
+      const res = await fetch(new URL('api/terminals', hlg.url), { method: 'POST', headers: { 'content-type': 'application/json', 'x-halugraph-terminal-token': token! }, body: JSON.stringify({ cols: 80, rows: 24 }) });
       expect(res.status, await res.clone().text()).toBe(200);
       const entries = readLedger(ledger);
       expect(entries).toHaveLength(1);
@@ -345,15 +345,15 @@ describe('the leftover guard (global-setup.ts teardown): nothing an e2e run star
       expect(found.map((l) => `${l.name}: ${l.why}`).join('\n')).toMatch(WIN ? /conhost|OpenConsole/i : /environment/);
       expect(found.some((l) => l.pid === entries[0].pid), 'the server itself').toBe(true);
     } finally {
-      await vg.dispose();
+      await hlg.dispose();
     }
     await assertNoLeftovers(ledger, { graceMs: 10_000 });
   }, 90_000);
 
   it('assertNoLeftovers: gives stragglers the grace period, then ends what is left and throws naming it and its test', async () => {
-    const dir = await tmp('vg-e2e-left-');
+    const dir = await tmp('hlg-e2e-left-');
     const ledger = path.join(dir, 'servers.jsonl');
-    const world = path.join(dir, 'vg-e2e-late');
+    const world = path.join(dir, 'hlg-e2e-late');
     await fsp.writeFile(ledger, `${JSON.stringify({ pid: 999_999_999, base: world, label: 'spec › the leaky test' })}\n`);
     // ends by itself within the grace period: no error
     const quick = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 700)', world], { stdio: 'ignore', windowsHide: true });
@@ -394,7 +394,7 @@ describe('dismissTutorialInvitation (the fixture\'s browser init script)', () =>
   const arg = { origin: 'http://127.0.0.1:41234', key: TUTORIAL_STORAGE_KEY };
 
   it('uses the UI\'s tutorial key', () => {
-    expect(TUTORIAL_STORAGE_KEY).toBe('vibegraph.tutorial.v1');
+    expect(TUTORIAL_STORAGE_KEY).toBe('halugraph.tutorial.v1');
   });
 
   it('marks the invitation dismissed on a first visit to the UI origin', () => {
@@ -444,7 +444,7 @@ describe('uiLoadProblem (the fixture names a page that ran without the app\'s ow
     // seen on real Windows: the stylesheet failed, the page rendered without layout, a click timed out 60 s later
     const problem = uiLoadProblem(ui, [{ url: 'http://127.0.0.1:64667/assets/index-Z9sNIp69.css', failure: 'net::ERR_NO_BUFFER_SPACE' }]);
     expect(problem).toContain('/assets/index-Z9sNIp69.css (net::ERR_NO_BUFFER_SPACE)');
-    expect(problem).toMatch(/not a vibegraph bug/);
+    expect(problem).toMatch(/not a halugraph bug/);
     expect(problem).toMatch(/WSAENOBUFS/);
   });
 
@@ -488,8 +488,8 @@ describe('playwright.config.ts', () => {
   }
 
   it('writes artifacts to PW_OUTPUT_DIR when set (parallel runs in one checkout must not share test-results/)', async () => {
-    process.env.PW_OUTPUT_DIR = path.join(os.tmpdir(), 'vg pw ✨ out');
-    expect((await load()).outputDir).toBe(path.join(os.tmpdir(), 'vg pw ✨ out'));
+    process.env.PW_OUTPUT_DIR = path.join(os.tmpdir(), 'hlg pw ✨ out');
+    expect((await load()).outputDir).toBe(path.join(os.tmpdir(), 'hlg pw ✨ out'));
   });
 
   it('defaults to test-results (also for an empty PW_OUTPUT_DIR)', async () => {

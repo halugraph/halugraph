@@ -21,7 +21,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error(`vibegraph: ${this.props.label} crashed`, error, info.componentStack);
+    console.error(`halugraph: ${this.props.label} crashed`, error, info.componentStack);
   }
 
   render() {

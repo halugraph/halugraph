@@ -8,23 +8,23 @@ function: |
   Everything wired into `content` becomes the page, in wire order. A graph needs exactly one output
   node to be compiled as an app; graphs used as subgraphs have none.
 approach: |
-  Module `src/nodes/<graph>/<id>.ts` creates a root element (`<main class="vg-output">`), keeps
+  Module `src/nodes/<graph>/<id>.ts` creates a root element (`<main class="hlg-output">`), keeps
   incoming `content` values in an array indexed by `info.slot` (the wire order) and re-renders with
   `root.replaceChildren(...)` whenever one arrives. It mounts the root with `ctx.app.mount(root)` in
   `start()` and unmounts in `dispose()`.
-  - `content` values: DOM elements are placed as-is; strings/numbers become `<p class="vg-text">`.
-    Canvases/videos that should fill the screen get `vg-canvas--full` when the action says so.
+  - `content` values: DOM elements are placed as-is; strings/numbers become `<p class="hlg-text">`.
+    Canvases/videos that should fill the screen get `hlg-canvas--full` when the action says so.
   - `title` sets `document.title` (and a visible heading only if the action asks for one).
   - `style` accepts CSS text (inserted as a `<style>` element) or an object of theme variables set
-    on `<html>`: `{ accent: '#ff0', bg: '#000' }` → `--vg-accent`, `--vg-bg` (the variables of
+    on `<html>`: `{ accent: '#ff0', bg: '#000' }` → `--hlg-accent`, `--hlg-bg` (the variables of
     style.css); keys starting with `--` are used as they are. Remove both in `dispose()`.
   The reference attachments of this node (sketches, mock-ups, screenshots of apps the artist likes) are
   the visual design brief: look at every one before writing the page and follow its layout,
   proportions, colours and typography; the action and the attachment descriptions win where they
   differ, and plan.md says how each picture was read. They are never shipped in the app.
-  Layout comes from the action: default is a centred single column (`vg-output--centered` when there
-  are few elements, a responsive `vg-grid` when there are many). Use the variables in style.css
-  (`--vg-accent`, `--vg-bg`…) to theme instead of hard-coding colours all over the node modules.
+  Layout comes from the action: default is a centred single column (`hlg-output--centered` when there
+  are few elements, a responsive `hlg-grid` when there are many). Use the variables in style.css
+  (`--hlg-accent`, `--hlg-bg`…) to theme instead of hard-coding colours all over the node modules.
 deliverables: |
   - A mounted page containing every `content` element in wire order, laid out as the action says.
   - `document.title` set from `title` (or from the action / graph description when unwired).
@@ -45,7 +45,7 @@ inputs:
   - name: title
     description: Page title text (document.title)
   - name: style
-    description: CSS text, or theme variables such as { accent, bg } (→ --vg-accent, --vg-bg)
+    description: CSS text, or theme variables such as { accent, bg } (→ --hlg-accent, --hlg-bg)
 outputs: []
 attachments:
   role: reference

@@ -8,7 +8,7 @@ import { rmrf } from './fsutil';
 const WIN = process.platform === 'win32';
 
 const tmpDirs: string[] = [];
-async function tmp(prefix = 'vg-tpl-'): Promise<string> {
+async function tmp(prefix = 'hlg-tpl-'): Promise<string> {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
   tmpDirs.push(dir);
   return dir;
@@ -23,14 +23,14 @@ async function write(file: string, content: string | Buffer, mode?: number): Pro
   if (mode !== undefined) await fsp.chmod(file, mode);
 }
 
-const VARS = { PROJECT_NAME: 'My Proj ü', PROJECT_DESCRIPTION: 'desc: with # and "quotes"', VIBEGRAPH_VERSION: '0.1.0', CREATED: '2026-09-28T18:00:00.000Z' };
+const VARS = { PROJECT_NAME: 'My Proj ü', PROJECT_DESCRIPTION: 'desc: with # and "quotes"', HALUGRAPH_VERSION: '0.1.0', CREATED: '2026-09-28T18:00:00.000Z' };
 
 /** A small template exercising every rule. */
 async function makeTemplate(): Promise<string> {
-  const t = await tmp('vg tpl src ü-');
-  await write(path.join(t, '_vg'), 'name: {{PROJECT_NAME}}\nversion: {{VIBEGRAPH_VERSION}}\n');
+  const t = await tmp('hlg tpl src ü-');
+  await write(path.join(t, '_hlg'), 'name: {{PROJECT_NAME}}\nversion: {{HALUGRAPH_VERSION}}\n');
   await write(path.join(t, '_gitignore'), '# {{PROJECT_NAME}}\nnode_modules/\n');
-  await write(path.join(t, '_claude', 'settings.json'), '{"x": "{{VIBEGRAPH_VERSION}}"}\n');
+  await write(path.join(t, '_claude', 'settings.json'), '{"x": "{{HALUGRAPH_VERSION}}"}\n');
   await write(path.join(t, 'README.md'), '# {{PROJECT_NAME}}\n{{PROJECT_DESCRIPTION}}\ncreated {{CREATED}} {{UNKNOWN}}\n');
   await write(path.join(t, 'graphs', 'main.yml'), 'description: {{PROJECT_NAME}}\n');
   await write(path.join(t, 'nodes', 'a', 'b.yaml'), 'function: {{PROJECT_NAME}}\n');
@@ -46,12 +46,12 @@ async function makeTemplate(): Promise<string> {
 
 describe('targetRelPath', () => {
   it.each([
-    ['_vg', '.vg'],
+    ['_hlg', '.hlg'],
     ['_gitignore', '.gitignore'],
     ['_claude/settings.json', '.claude/settings.json'],
     ['a/_b/_c.md', 'a/.b/.c.md'],
     ['plain/file_name.md', 'plain/file_name.md'],
-    ['tools/cmd/vibegraph-client', 'tools/cmd/vibegraph-client'],
+    ['tools/cmd/halugraph-client', 'tools/cmd/halugraph-client'],
   ])('%j → %j', (from, to) => {
     expect(targetRelPath(from)).toBe(to);
   });
@@ -63,13 +63,13 @@ describe('isTextTemplate', () => {
     ['graphs/main.yml', true],
     ['nodes/x.yaml', true],
     ['_claude/settings.json', true],
-    ['_vg', true],
+    ['_hlg', true],
     ['_gitignore', true],
-    ['a/b/_vg', true],
+    ['a/b/_hlg', true],
     ['app/main.js', false],
     ['app/style.css', false],
     ['index.html', false],
-    ['tools/cmd/vibegraph-client', false],
+    ['tools/cmd/halugraph-client', false],
     ['img.png', false],
     ['NOTES.MD', true],
   ])('%j → %s', (rel, ok) => {
@@ -95,7 +95,7 @@ describe('materializeTemplate', () => {
     expect(res.created).toEqual([
       '.claude/settings.json',
       '.gitignore',
-      '.vg',
+      '.hlg',
       'README.md',
       'app/main.js',
       'graphs/main.yml',
@@ -104,7 +104,7 @@ describe('materializeTemplate', () => {
       'scripts/run.sh',
       'tools/cmd/client',
     ]);
-    expect(await fsp.readFile(path.join(target, '.vg'), 'utf8')).toBe('name: My Proj ü\nversion: 0.1.0\n');
+    expect(await fsp.readFile(path.join(target, '.hlg'), 'utf8')).toBe('name: My Proj ü\nversion: 0.1.0\n');
     expect(await fsp.readFile(path.join(target, '.gitignore'), 'utf8')).toBe('# My Proj ü\nnode_modules/\n');
     expect(await fsp.readFile(path.join(target, '.claude', 'settings.json'), 'utf8')).toBe('{"x": "0.1.0"}\n');
     expect(await fsp.readFile(path.join(target, 'README.md'), 'utf8')).toBe(
@@ -131,9 +131,9 @@ describe('materializeTemplate', () => {
     const t = await makeTemplate();
     const target = await tmp();
     await write(path.join(target, 'README.md'), 'my own readme');
-    await write(path.join(target, '.vg'), 'mine');
+    await write(path.join(target, '.hlg'), 'mine');
     const first = await materializeTemplate(t, target, VARS);
-    expect(first.skipped).toEqual(['.vg', 'README.md']);
+    expect(first.skipped).toEqual(['.hlg', 'README.md']);
     expect(await fsp.readFile(path.join(target, 'README.md'), 'utf8')).toBe('my own readme');
     const second = await materializeTemplate(t, target, VARS);
     expect(second.created).toEqual([]);
@@ -155,7 +155,7 @@ describe('materializeTemplate', () => {
     const created = runs.flatMap((r) => r.created);
     expect(new Set(created).size).toBe(created.length);
     expect(created.sort()).toEqual(runs[0].created.concat(runs[0].skipped).sort());
-    expect(await fsp.readFile(path.join(target, '.vg'), 'utf8')).toBe('name: My Proj ü\nversion: 0.1.0\n');
+    expect(await fsp.readFile(path.join(target, '.hlg'), 'utf8')).toBe('name: My Proj ü\nversion: 0.1.0\n');
   });
 
   it('reports the files of a template folder as skipped when a file blocks that folder', async () => {
@@ -193,23 +193,23 @@ describe('materializeTemplate', () => {
   });
 
   it('seeds the real project template without leaving known placeholders', async () => {
-    const target = await tmp('vg real tpl ü-');
+    const target = await tmp('hlg real tpl ü-');
     const res = await materializeTemplate(findTemplatesDir(), target, VARS);
-    expect(res.created).toContain('.vg');
+    expect(res.created).toContain('.hlg');
     expect(res.created).toContain('.gitignore');
     expect(res.created).toContain('graphs/main.yml');
-    expect(res.created).toContain('tools/cmd/vibegraph-client');
+    expect(res.created).toContain('tools/cmd/halugraph-client');
     expect(res.created.some((f) => f.startsWith('.claude/'))).toBe(true);
     expect(res.created.some((f) => f.split('/').some((s) => s.startsWith('_')))).toBe(false);
     // (Windows: no executable bit — init commits it as 100755, see init.test.ts)
-    expect((await fsp.stat(path.join(target, 'tools', 'cmd', 'vibegraph-client'))).mode & 0o111).toBe(WIN ? 0 : 0o111);
+    expect((await fsp.stat(path.join(target, 'tools', 'cmd', 'halugraph-client'))).mode & 0o111).toBe(WIN ? 0 : 0o111);
     for (const rel of res.created.filter(isTextTemplateTarget)) {
       const text = await fsp.readFile(path.join(target, rel), 'utf8');
-      expect(text, rel).not.toMatch(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|VIBEGRAPH_VERSION|CREATED)\}\}/);
+      expect(text, rel).not.toMatch(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|HALUGRAPH_VERSION|CREATED)\}\}/);
     }
   });
 });
 
 function isTextTemplateTarget(rel: string): boolean {
-  return /\.(md|ya?ml|json)$/i.test(rel) || rel === '.vg' || rel === '.gitignore';
+  return /\.(md|ya?ml|json)$/i.test(rel) || rel === '.hlg' || rel === '.gitignore';
 }

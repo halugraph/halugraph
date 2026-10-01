@@ -50,10 +50,10 @@ function rowSx(t: Theme, activeRow: boolean, treeFocused: boolean) {
     userSelect: 'none' as const,
     fontSize: 12.5,
     whiteSpace: 'nowrap' as const,
-    bgcolor: activeRow ? (treeFocused ? t.palette.vg.selection : alpha(t.palette.text.primary, 0.06)) : 'transparent',
+    bgcolor: activeRow ? (treeFocused ? t.palette.hlg.selection : alpha(t.palette.text.primary, 0.06)) : 'transparent',
     outline: activeRow && treeFocused ? `1px solid ${alpha(t.palette.primary.main, 0.9)}` : 'none',
     outlineOffset: -1,
-    '&:hover': { bgcolor: activeRow ? undefined : t.palette.vg.hover },
+    '&:hover': { bgcolor: activeRow ? undefined : t.palette.hlg.hover },
     '& .row-hover': { opacity: activeRow ? 1 : 0 },
     '&:hover .row-hover': { opacity: 1 },
   };
@@ -191,8 +191,8 @@ export function ProblemRow({ id, problem: d, location, active, treeFocused, navi
               fontFamily: monoFont,
               fontSize: 10.5,
               color: 'text.secondary',
-              border: `1px solid ${t.palette.vg.border}`,
-              '&:hover': { color: 'text.primary', borderColor: t.palette.vg.widgetBorder },
+              border: `1px solid ${t.palette.hlg.border}`,
+              '&:hover': { color: 'text.primary', borderColor: t.palette.hlg.widgetBorder },
             })}
           >
             {d.compileId}
@@ -235,8 +235,8 @@ const actionSx = (t: Theme) => ({
   borderRadius: 0.5,
   fontSize: 10.5,
   color: 'text.secondary',
-  border: `1px solid ${t.palette.vg.border}`,
-  '&:hover': { color: 'text.primary', borderColor: t.palette.vg.widgetBorder },
+  border: `1px solid ${t.palette.hlg.border}`,
+  '&:hover': { color: 'text.primary', borderColor: t.palette.hlg.widgetBorder },
 });
 
 /**

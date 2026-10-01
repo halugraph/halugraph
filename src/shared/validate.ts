@@ -33,7 +33,7 @@
  *      an accepts list, on freeform or unknown types, or with an unknown MIME type — none, application/octet-stream,
  *      or not type/subtype)
  * Node type checks: node-type-no-function (warning), node-type-duplicate-port (error), invalid-name (error).
- * Project checks: missing-main (error: `.vg` main graph does not exist; id `validator:missing-main:<main>::`),
+ * Project checks: missing-main (error: `.hlg` main graph does not exist; id `validator:missing-main:<main>::`),
  *  unused-asset (info: a file in ctx.assets that no graph references; only when ctx.assets is given;
  *  `file` set, id `validator:unused-asset:<file>::`).
  */
@@ -364,7 +364,7 @@ function checkAttachments(c: Collector, node: GraphNode, name: string, ctx: Proj
     const valid = isAssetPath(file);
     const info = valid && ctx.assets ? getOwn(ctx.assets, file) : undefined;
     if (!valid) {
-      c.add('invalid-attachment-path', 'error', `${label} points to ${JSON.stringify(file)}, which is not a file in assets/ — it is ignored (never opened); attach the file again through vibegraph`, loc);
+      c.add('invalid-attachment-path', 'error', `${label} points to ${JSON.stringify(file)}, which is not a file in assets/ — it is ignored (never opened); attach the file again through halugraph`, loc);
     } else if (ctx.assets && !info) {
       c.add('missing-attachment', 'error', `${label}: the file ${file} is missing from assets/`, loc);
     }
@@ -472,7 +472,7 @@ export function validateProject(ctx: ProjectContext): Diagnostic[] {
   const all: Diagnostic[] = [];
   if (ctx.main !== undefined && !getOwn(ctx.graphs, ctx.main)) {
     const c = new Collector();
-    c.add('missing-main', 'error', `The main graph "${ctx.main}" (set in .vg) does not exist`, { file: '.vg' });
+    c.add('missing-main', 'error', `The main graph "${ctx.main}" (set in .hlg) does not exist`, { file: '.hlg' });
     c.list[0].id = `validator:missing-main:${ctx.main}::`;
     all.push(...c.list);
   }

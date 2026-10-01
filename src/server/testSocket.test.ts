@@ -11,13 +11,13 @@ describe('testSocketPath', () => {
   it('Windows: a named pipe unique per call and per process', () => {
     const a = testSocketPath('C:\\t', 's.sock', 'win32');
     const b = testSocketPath('C:\\t', 's.sock', 'win32');
-    expect(a).toMatch(new RegExp(`^\\\\\\\\\\.\\\\pipe\\\\vibegraph-test-${process.pid}-\\d+-s\\.sock$`));
+    expect(a).toMatch(new RegExp(`^\\\\\\\\\\.\\\\pipe\\\\halugraph-test-${process.pid}-\\d+-s\\.sock$`));
     expect(a).not.toBe(b);
   });
 
   it('this platform: an HTTP server can listen there and be reached', async () => {
     const dir = os.tmpdir();
-    const sock = testSocketPath(dir, `vg-testsocket-${process.pid}.sock`);
+    const sock = testSocketPath(dir, `hlg-testsocket-${process.pid}.sock`);
     const server = http.createServer((_req, res) => res.end('ok'));
     await new Promise<void>((r) => server.listen(sock, r));
     try {

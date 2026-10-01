@@ -11,7 +11,7 @@ import type { AgentMessageRequest } from '../../../shared/api';
 import { useStore } from '../../state/store';
 import { quickPrompts } from './timeline';
 
-export const DRAFT_STORAGE_KEY = 'vibegraph.agent.draft';
+export const DRAFT_STORAGE_KEY = 'halugraph.agent.draft';
 
 function loadDraft(): string {
   try {
@@ -44,7 +44,7 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
   const activeGraph = useStore((s) => s.activeGraph);
   const selGraph = useStore((s) => s.selection.graph);
   const selNodes = useStore((s) => s.selection.nodes);
-  const main = useStore((s) => s.vg?.main);
+  const main = useStore((s) => s.hlg?.main);
   const nodes = activeGraph && selGraph === activeGraph ? selNodes : [];
   const prompts = quickPrompts({ activeGraph, main });
 
@@ -114,14 +114,14 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
           variant="outlined"
           onClick={() => fill(p.text)}
           disabled={sending}
-          sx={(t) => ({ height: 20, fontSize: 11.5, borderColor: t.palette.vg.border, color: 'text.secondary', '&:hover': { color: 'text.primary' } })}
+          sx={(t) => ({ height: 20, fontSize: 11.5, borderColor: t.palette.hlg.border, color: 'text.secondary', '&:hover': { color: 'text.primary' } })}
         />
       ))}
     </Box>
   );
 
   return (
-    <Box sx={(t) => ({ flexShrink: 0, borderTop: `1px solid ${t.palette.vg.border}`, px: 1, pt: 0.75, pb: 0.75, display: 'flex', flexDirection: 'column', gap: 0.625 })}>
+    <Box sx={(t) => ({ flexShrink: 0, borderTop: `1px solid ${t.palette.hlg.border}`, px: 1, pt: 0.75, pb: 0.75, display: 'flex', flexDirection: 'column', gap: 0.625 })}>
       <Box
         sx={(t) => ({
           display: 'flex',
@@ -130,8 +130,8 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
           p: 0.375,
           pl: 1,
           borderRadius: 1.5,
-          bgcolor: t.palette.vg.input,
-          border: `1px solid ${t.palette.vg.inputBorder}`,
+          bgcolor: t.palette.hlg.input,
+          border: `1px solid ${t.palette.hlg.inputBorder}`,
           transition: 'border-color 120ms',
           '&:focus-within': { borderColor: t.palette.primary.main, boxShadow: `0 0 0 2px ${alpha(t.palette.primary.main, 0.15)}` },
         })}

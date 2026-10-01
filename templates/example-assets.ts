@@ -3,7 +3,7 @@
  * (spec §4.3, §12) — deterministically, byte for byte, on any machine:
  *
  *  - `assets/<sha256[0:16]>-tap-the-bell.sketch.png` — a layout sketch as the built-in sketch pad saves it:
- *    an RGB PNG of the drawing plus an `iTXt` chunk `vibegraph-sketch` holding the editable strokes as
+ *    an RGB PNG of the drawing plus an `iTXt` chunk `halugraph-sketch` holding the editable strokes as
  *    JSON (the format of src/ui/attachments/sketch/model.ts), so "Edit sketch" reopens it and the
  *    compiler agent's Read tool sees a real picture;
  *  - `assets/<sha256[0:16]>-chime.wav` — a soft bell chime (440 Hz, 0.8 s, 16-bit mono, 22.05 kHz),
@@ -64,7 +64,7 @@ export function mulberry32(seed: number): () => number {
 }
 
 // ---------------------------------------------------------------------------
-// The sketch (src/ui/attachments/sketch/model.ts, format "vibegraph-sketch" version 1)
+// The sketch (src/ui/attachments/sketch/model.ts, format "halugraph-sketch" version 1)
 // ---------------------------------------------------------------------------
 
 type Pt = [number, number];
@@ -75,7 +75,7 @@ export type SketchStroke =
   | { id: string; kind: 'line' | 'arrow' | 'rect' | 'ellipse'; color: string; width: number; from: Pt; to: Pt; fill?: true };
 
 export interface SketchDoc {
-  format: 'vibegraph-sketch';
+  format: 'halugraph-sketch';
   version: 1;
   width: number;
   height: number;
@@ -200,7 +200,7 @@ export function buildSketch(): SketchDoc {
   write('DARK, CALM', 60, 90, 26, VIOLET, 3);
   write('PAGE', 60, 136, 26, VIOLET, 3);
   shape('arrow', VIOLET, 4, [196, 150], [372, 212]);
-  return { format: 'vibegraph-sketch', version: 1, width: 1280, height: 800, paper: 'white', strokes };
+  return { format: 'halugraph-sketch', version: 1, width: 1280, height: 800, paper: 'white', strokes };
 }
 
 /** The sketch JSON exactly as the sketch pad's `serializeSketch` writes it (compact, format first). */
@@ -545,7 +545,7 @@ export function iTxtData(keyword: string, text: string): Uint8Array {
   return out;
 }
 
-export const SKETCH_KEYWORD = 'vibegraph-sketch';
+export const SKETCH_KEYWORD = 'halugraph-sketch';
 
 /** A PNG (RGB, 8 bit) of `rgb` with the sketch JSON in an iTXt chunk before the image data. */
 export function encodePng(rgb: Uint8Array, width: number, height: number, sketch: string): Uint8Array {

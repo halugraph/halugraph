@@ -2,14 +2,14 @@
  * Which shell the copyable terminal commands are written for (M4, spec §10): the server's OS family
  * (`ProjectInfo.platform`, see `src/shared/shellCommands.ts` `osFamilyOf`) and, for a Windows server,
  * the user's choice of PowerShell / Command Prompt / Git Bash — remembered per browser
- * (localStorage `vibegraph.terminalShell.v1`), shared by the Agent connect card, Welcome and the
+ * (localStorage `halugraph.terminalShell.v1`), shared by the Agent connect card, Welcome and the
  * tutorial's connect step.
  */
 import { create } from 'zustand';
 import { WINDOWS_SHELLS, osFamilyOf, shellsFor, type OsFamily, type TerminalShell, type WindowsShell } from '../../shared/shellCommands';
 import { useStore } from './store';
 
-export const TERMINAL_SHELL_KEY = 'vibegraph.terminalShell.v1';
+export const TERMINAL_SHELL_KEY = 'halugraph.terminalShell.v1';
 
 /** The Windows shell offered first: PowerShell is what Windows Terminal and the Start menu open. */
 export const DEFAULT_WINDOWS_SHELL: WindowsShell = 'powershell';

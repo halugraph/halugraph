@@ -1,7 +1,7 @@
 /**
  * The per-launch terminal token (spec §11 "Security"): 32 random bytes (base64url), created when the server
- * starts, embedded into the UI's index.html as `<meta name="vibegraph-terminal-token">` (http.ts) and
- * required on every terminal route — REST as the `x-vibegraph-terminal-token` header, the WebSocket as
+ * starts, embedded into the UI's index.html as `<meta name="halugraph-terminal-token">` (http.ts) and
+ * required on every terminal route — REST as the `x-halugraph-terminal-token` header, the WebSocket as
  * `?token=`. Defense in depth next to the Host / Origin checks: another web page cannot read the UI's
  * HTML (CORP same-origin, no CORS), so it cannot learn the token.
  * `tokenMatches` compares in constant time (SHA-256 of both, then timingSafeEqual — equal lengths always).

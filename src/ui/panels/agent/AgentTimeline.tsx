@@ -163,7 +163,7 @@ function DialogItem({ dialog, at }: { dialog: DialogEntry; at: number }) {
   const answered = dialog.state === 'answered' && dialog.answer;
   return (
     <Row side="left" testId="timeline-dialog" at={at}>
-      <Box sx={(t) => ({ ...bubbleSx(t, false), border: `1px solid ${t.palette.vg.border}`, bgcolor: 'transparent' })}>
+      <Box sx={(t) => ({ ...bubbleSx(t, false), border: `1px solid ${t.palette.hlg.border}`, bgcolor: 'transparent' })}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, fontWeight: 600 }}>
           <HelpOutlined sx={{ fontSize: 14, color: 'secondary.main' }} />
           {dialog.title}

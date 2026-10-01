@@ -112,7 +112,7 @@ function useElementSize(el: HTMLElement | null, deps: unknown[]): Size | null {
 
 function Spotlight({ holes, dim, motion }: { holes: Rect[]; dim: boolean; motion: boolean }) {
   const theme = useTheme();
-  const maskId = `vg-tour-mask-${useId().replace(/[^A-Za-z0-9_-]/g, '')}`;
+  const maskId = `hlg-tour-mask-${useId().replace(/[^A-Za-z0-9_-]/g, '')}`;
   const transition = motion ? 'x 260ms ease, y 260ms ease, width 260ms ease, height 260ms ease' : 'none';
   const geometry = (h: Rect) => ({ x: h.x, y: h.y, width: h.width, height: h.height });
   return (
@@ -340,8 +340,8 @@ function TutorialCard(props: CardProps) {
         maxHeight: 'calc(100vh - 24px)',
         overflowY: 'auto',
         pointerEvents: 'auto',
-        bgcolor: 'vg.widget',
-        border: `1px solid ${t.palette.vg.widgetBorder}`,
+        bgcolor: 'hlg.widget',
+        border: `1px solid ${t.palette.hlg.widgetBorder}`,
         borderRadius: 2,
         boxShadow:
           t.palette.mode === 'dark'
@@ -547,7 +547,7 @@ function TutorialCard(props: CardProps) {
           gap: 1,
           px: 2,
           py: 1,
-          borderTop: `1px solid ${t.palette.vg.border}`,
+          borderTop: `1px solid ${t.palette.hlg.border}`,
           bgcolor: alpha(t.palette.text.primary, t.palette.mode === 'dark' ? 0.02 : 0.015),
         })}
       >
@@ -699,8 +699,8 @@ function Invitation() {
           width: 330,
           maxWidth: 'calc(100vw - 32px)',
           overflow: 'hidden',
-          bgcolor: 'vg.widget',
-          border: `1px solid ${t.palette.vg.widgetBorder}`,
+          bgcolor: 'hlg.widget',
+          border: `1px solid ${t.palette.hlg.widgetBorder}`,
           borderRadius: 2,
           boxShadow: t.palette.mode === 'dark' ? '0 12px 36px rgba(0,0,0,0.55)' : '0 12px 36px rgba(15,23,42,0.18)',
           animation: motion ? `${pop} 320ms cubic-bezier(.2,.8,.2,1)` : 'none',
@@ -713,7 +713,7 @@ function Invitation() {
           </Box>
           <Box sx={{ minWidth: 0 }}>
             <Typography id={titleId} component="h2" sx={{ fontSize: 14, fontWeight: 650, color: 'text.primary' }}>
-              New to vibegraph?
+              New to halugraph?
             </Typography>
             <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.25, lineHeight: 1.5 }}>
               Take the 3-minute tour: patch a tiny click counter and let the AI compile it.

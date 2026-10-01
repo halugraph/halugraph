@@ -1,5 +1,5 @@
 /**
- * Content tests for the project template seeded by `vibegraph init` (templates/project/**).
+ * Content tests for the project template seeded by `halugraph init` (templates/project/**).
  *
  * These files are read by the AI compiler agent and by artists, so the tests check both
  * structure (formats from docs/spec.md §2–§4, §8) and content quality (non-empty definitions,
@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml, parseDocument } from 'yaml';
-import { parseVgYaml } from '../src/shared/index';
+import { parseHlgYaml } from '../src/shared/index';
 import { isAssetPath } from '../src/shared/attachments';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -168,7 +168,7 @@ const ATTACHMENT_HINTS: Record<string, { accepts?: string[]; role: 'embed' | 're
   output: { role: 'reference', hint: 'App mock-ups, sketches and screenshots of the look you want' },
 };
 
-const ALLOWED_PLACEHOLDERS = ['PROJECT_NAME', 'PROJECT_DESCRIPTION', 'VIBEGRAPH_VERSION', 'CREATED'];
+const ALLOWED_PLACEHOLDERS = ['PROJECT_NAME', 'PROJECT_DESCRIPTION', 'HALUGRAPH_VERSION', 'CREATED'];
 
 /** Client commands and their flags (spec §6.1). `--root`/`--help` are accepted everywhere. */
 const CLIENT_COMMANDS: Record<string, string[]> = {
@@ -227,17 +227,17 @@ function exists(rel: string): boolean {
 /** Files that receive placeholder substitution at init (spec §2). */
 function isTextTemplate(rel: string): boolean {
   const base = rel.split('/').pop() ?? '';
-  return /\.(md|yml|yaml|json)$/.test(base) || base === '_vg' || base === '_gitignore';
+  return /\.(md|yml|yaml|json)$/.test(base) || base === '_hlg' || base === '_gitignore';
 }
 
 function substitute(text: string, values: Record<string, string>): string {
-  return text.replace(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|VIBEGRAPH_VERSION|CREATED)\}\}/g, (_m, k: string) => values[k] ?? '');
+  return text.replace(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|HALUGRAPH_VERSION|CREATED)\}\}/g, (_m, k: string) => values[k] ?? '');
 }
 
 const SAMPLE_VALUES = {
   PROJECT_NAME: 'my-project',
   PROJECT_DESCRIPTION: 'A reactive synth with a psychedelic visualizer',
-  VIBEGRAPH_VERSION: '0.1.0',
+  HALUGRAPH_VERSION: '0.1.0',
   CREATED: '2026-09-28T18:00:00.000Z',
 };
 
@@ -375,7 +375,7 @@ function graphInterface(graph: RawGraph): Ports {
 
 describe('template file tree (spec §2)', () => {
   const required = [
-    '_vg',
+    '_hlg',
     '_gitignore',
     '_gitattributes',
     'AGENTS.md',
@@ -383,7 +383,7 @@ describe('template file tree (spec §2)', () => {
     'README.md',
     '_claude/settings.json',
     '_codex/config.toml',
-    '_codex/rules/vibegraph.rules',
+    '_codex/rules/halugraph.rules',
     'graphs/main.yml',
     'graphs/examples/hello-button.yml',
     'graphs/examples/synth.yml',
@@ -408,7 +408,7 @@ describe('template file tree (spec §2)', () => {
     'process/templates/vite-app/vite.config.ts',
     'process/templates/vite-app/src/main.ts',
     'process/templates/vite-app/src/style.css',
-    'process/templates/vite-app/src/vg-runtime.ts',
+    'process/templates/vite-app/src/hlg-runtime.ts',
     'process/templates/vite-app/src/vite-env.d.ts',
     'process/templates/vite-app/README.md',
     'util/README.md',
@@ -430,8 +430,8 @@ describe('template file tree (spec §2)', () => {
   it('never points the agent at a JavaScript source of a generated app (docs, node types, the client and its help)', () => {
     const stale: string[] = [];
     // listTemplateFiles() leaves tools/ out: add the client, its reference and the tools README
-    for (const f of [...listTemplateFiles(), 'tools/cmd/vibegraph-client', 'tools/doc/vibegraph-client.md', 'tools/README.md']) {
-      if (!/\.(md|ya?ml|json|ts)$/.test(f) && f !== 'tools/cmd/vibegraph-client') continue;
+    for (const f of [...listTemplateFiles(), 'tools/cmd/halugraph-client', 'tools/doc/halugraph-client.md', 'tools/README.md']) {
+      if (!/\.(md|ya?ml|json|ts)$/.test(f) && f !== 'tools/cmd/halugraph-client') continue;
       for (const m of read(f).matchAll(/\b(?:src|app)\/[^\s`'"|)\]]*\.js\b/g)) stale.push(`${f}: ${m[0]}`);
     }
     expect(stale).toEqual([]);
@@ -447,11 +447,11 @@ describe('template file tree (spec §2)', () => {
 
   it('text files are UTF-8 without tabs in YAML, end with a newline and have no CRLF', () => {
     for (const f of listTemplateFiles()) {
-      if (!/\.(md|ya?ml|json|ts|css|html)$/.test(f) && !['_vg', '_gitignore', '_gitattributes'].includes(f)) continue;
+      if (!/\.(md|ya?ml|json|ts|css|html)$/.test(f) && !['_hlg', '_gitignore', '_gitattributes'].includes(f)) continue;
       const text = read(f);
       expect(text.endsWith('\n'), `${f} ends with newline`).toBe(true);
       expect(text.includes('\r'), `${f} has CR`).toBe(false);
-      if (/\.ya?ml$|^_vg$/.test(f)) expect(text.includes('\t'), `${f} has a tab`).toBe(false);
+      if (/\.ya?ml$|^_hlg$/.test(f)) expect(text.includes('\t'), `${f} has a tab`).toBe(false);
     }
   });
 });
@@ -468,7 +468,7 @@ describe('placeholders', () => {
       }
       // A stray "{{" without a closing pair is also suspicious in a template.
       const opens = (text.match(/\{\{/g) ?? []).length;
-      const allowed = (text.match(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|VIBEGRAPH_VERSION|CREATED)\}\}/g) ?? []).length;
+      const allowed = (text.match(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|HALUGRAPH_VERSION|CREATED)\}\}/g) ?? []).length;
       expect(opens, `${f}: unmatched {{`).toBe(allowed);
     }
   });
@@ -476,7 +476,7 @@ describe('placeholders', () => {
   it('placeholders only appear in files that get substituted', () => {
     for (const f of listTemplateFiles()) {
       if (isTextTemplate(f) || isBinary(f)) continue;
-      expect(read(f), f).not.toMatch(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|VIBEGRAPH_VERSION|CREATED)\}\}/);
+      expect(read(f), f).not.toMatch(/\{\{(PROJECT_NAME|PROJECT_DESCRIPTION|HALUGRAPH_VERSION|CREATED)\}\}/);
     }
   });
 
@@ -485,17 +485,17 @@ describe('placeholders', () => {
   });
 });
 
-describe('.vg (spec §3.1)', () => {
+describe('.hlg (spec §3.1)', () => {
   it('uses all four placeholders and starts with the marker comment', () => {
-    const text = read('_vg');
-    expect(text.split('\n')[0]).toMatch(/^# vibegraph project marker/);
+    const text = read('_hlg');
+    expect(text.split('\n')[0]).toMatch(/^# halugraph project marker/);
     for (const p of ALLOWED_PLACEHOLDERS) expect(text).toContain(`{{${p}}}`);
   });
 
-  it('parses to the expected VgFile after substitution', () => {
-    const vg = parseYaml(substitute(read('_vg'), SAMPLE_VALUES));
-    expect(vg).toEqual({
-      vibegraph: '0.1.0',
+  it('parses to the expected HlgFile after substitution', () => {
+    const hlg = parseYaml(substitute(read('_hlg'), SAMPLE_VALUES));
+    expect(hlg).toEqual({
+      halugraph: '0.1.0',
       name: 'my-project',
       description: 'A reactive synth with a psychedelic visualizer',
       main: 'main',
@@ -513,21 +513,21 @@ describe('.vg (spec §3.1)', () => {
     ['YAML indicator characters first', '@home', '`tick` %YAML !tag |pipe >fold ?q'],
     ['long text', 'n'.repeat(300), 'word '.repeat(200).trim()],
   ])('round-trips awkward name/description values (%s)', (_label, name, description) => {
-    const text = substitute(read('_vg'), { ...SAMPLE_VALUES, PROJECT_NAME: name, PROJECT_DESCRIPTION: description });
-    const vg = parseYaml(text);
-    expect(vg.name).toBe(name);
-    expect(vg.description).toBe(description);
-    expect(vg.main).toBe('main');
-    // …and vibegraph's own reader agrees, without diagnostics.
-    const parsed = parseVgYaml(text);
+    const text = substitute(read('_hlg'), { ...SAMPLE_VALUES, PROJECT_NAME: name, PROJECT_DESCRIPTION: description });
+    const hlg = parseYaml(text);
+    expect(hlg.name).toBe(name);
+    expect(hlg.description).toBe(description);
+    expect(hlg.main).toBe('main');
+    // …and halugraph's own reader agrees, without diagnostics.
+    const parsed = parseHlgYaml(text);
     expect(parsed.diagnostics).toEqual([]);
-    expect(parsed.value).toMatchObject({ name, description, main: 'main', vibegraph: '0.1.0', created: SAMPLE_VALUES.CREATED });
+    expect(parsed.value).toMatchObject({ name, description, main: 'main', halugraph: '0.1.0', created: SAMPLE_VALUES.CREATED });
   });
 });
 
 describe('.gitignore (spec §2)', () => {
   it('ignores runtime, build and scratch files but keeps the READMEs and compile sources (real git)', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg gitignore ✨ '));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg gitignore ✨ '));
     try {
       fs.writeFileSync(path.join(dir, '.gitignore'), read('_gitignore'));
       execFileSync('git', ['init', '-q'], { cwd: dir });
@@ -541,7 +541,7 @@ describe('.gitignore (spec §2)', () => {
       };
       for (const rel of [
         'node_modules/x/index.js',
-        'util/vibegraph.sock',
+        'util/halugraph.sock',
         'util/instance.json',
         'agents/tmp/draft.md',
         'agents/tmp/sub dir/file.txt',
@@ -566,7 +566,7 @@ describe('.gitignore (spec §2)', () => {
         'agents/compiles/20260928-180000/app/tsconfig.json',
         'agents/compiles/20260928-180000/input/graphs/main.yml',
         'graphs/main.yml',
-        '.vg',
+        '.hlg',
       ]) {
         expect(ignored(rel), `${rel} should be tracked`).toBe(false);
       }
@@ -593,7 +593,7 @@ describe('.gitignore (spec §2)', () => {
 
 describe('.gitattributes (spec §10)', () => {
   const git = (cwd: string, ...args: string[]) =>
-    execFileSync('git', ['-c', 'core.autocrlf=true', '-c', 'core.safecrlf=false', '-c', 'user.name=vg', '-c', 'user.email=vg@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
+    execFileSync('git', ['-c', 'core.autocrlf=true', '-c', 'core.safecrlf=false', '-c', 'user.name=hlg', '-c', 'user.email=hlg@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
 
   it('keeps every text file LF and batch files CRLF', () => {
     const lines = read('_gitattributes').split('\n').map((l) => l.trim());
@@ -605,7 +605,7 @@ describe('.gitattributes (spec §10)', () => {
   });
 
   it('git reads the attributes the way the project needs them (real git check-attr)', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg gitattributes ✨ '));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg gitattributes ✨ '));
     try {
       fs.writeFileSync(path.join(dir, '.gitattributes'), read('_gitattributes'));
       git(dir, 'init', '-q');
@@ -613,11 +613,11 @@ describe('.gitattributes (spec §10)', () => {
         const out = git(dir, 'check-attr', 'text', 'eol', 'diff', '--', rel);
         return Object.fromEntries(out.trim().split('\n').map((l) => l.split(': ').slice(1) as [string, string]));
       };
-      for (const rel of ['graphs/main.yml', 'nodes/ui/button.yaml', '.vg', 'AGENTS.md', 'tools/cmd/vibegraph-client', 'agents/compiles/20260928-180000/app/src/main.ts', 'assets/README.md', 'agents/memory.md']) {
+      for (const rel of ['graphs/main.yml', 'nodes/ui/button.yaml', '.hlg', 'AGENTS.md', 'tools/cmd/halugraph-client', 'agents/compiles/20260928-180000/app/src/main.ts', 'assets/README.md', 'agents/memory.md']) {
         expect(attrs(rel), rel).toMatchObject({ eol: 'lf' });
         expect(['auto', 'set'], rel).toContain(attrs(rel).text);
       }
-      expect(attrs('tools/cmd/vibegraph-client.cmd')).toMatchObject({ text: 'set', eol: 'crlf' });
+      expect(attrs('tools/cmd/halugraph-client.cmd')).toMatchObject({ text: 'set', eol: 'crlf' });
       // any letter case: git matches case-sensitively where core.ignorecase is false (Linux), so a SETUP.BAT
       // committed there would otherwise be LF — and cmd.exe misreads labels in an LF batch file
       for (const rel of ['tools/cmd/SETUP.BAT', 'tools/cmd/Run.Cmd']) expect(attrs(rel), rel).toMatchObject({ text: 'set', eol: 'crlf' });
@@ -638,14 +638,14 @@ describe('.gitattributes (spec §10)', () => {
   });
 
   it('a checkout with core.autocrlf=true (the Git for Windows default) gives back exactly the committed bytes', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg autocrlf ✨ '));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg autocrlf ✨ '));
     try {
       const files: Record<string, Buffer> = {
         '.gitattributes': Buffer.from(read('_gitattributes')),
         'graphs/main.yml': Buffer.from('nodes:\n  - id: app\n'),
-        'tools/cmd/vibegraph-client': fs.readFileSync(path.join(ROOT, 'tools', 'cmd', 'vibegraph-client')),
-        'tools/cmd/vibegraph-client.cmd': fs.readFileSync(path.join(ROOT, 'tools', 'cmd', 'vibegraph-client.cmd')),
-        'assets/73e5787d6f709f9a-tap-the-bell.sketch.png': fs.readFileSync(path.join(ROOT, 'assets', '73e5787d6f709f9a-tap-the-bell.sketch.png')),
+        'tools/cmd/halugraph-client': fs.readFileSync(path.join(ROOT, 'tools', 'cmd', 'halugraph-client')),
+        'tools/cmd/halugraph-client.cmd': fs.readFileSync(path.join(ROOT, 'tools', 'cmd', 'halugraph-client.cmd')),
+        'assets/3cc0cd5b86f24ceb-tap-the-bell.sketch.png': fs.readFileSync(path.join(ROOT, 'assets', '3cc0cd5b86f24ceb-tap-the-bell.sketch.png')),
         'assets/0123456789abcdef-notes.md': Buffer.from('# notes\r\nwritten on Windows\r\nmixed\nlone\r'),
         'assets/fedcba9876543210-raw.bin': Buffer.from([0x0d, 0x0a, 0x0a, 0x0d, 0x00, 0x41, 0x0d, 0x0a]),
       };
@@ -661,7 +661,7 @@ describe('.gitattributes (spec §10)', () => {
       git(dir, 'checkout', '--', '.');
       for (const [rel, data] of Object.entries(files)) expect(fs.readFileSync(path.join(dir, rel)).equals(data), rel).toBe(true);
       // what git stores: LF for text (the .cmd too), the attachment bytes untouched
-      expect(git(dir, 'show', 'HEAD:tools/cmd/vibegraph-client.cmd')).not.toContain('\r');
+      expect(git(dir, 'show', 'HEAD:tools/cmd/halugraph-client.cmd')).not.toContain('\r');
       expect(git(dir, 'cat-file', '-p', 'HEAD:assets/0123456789abcdef-notes.md')).toBe('# notes\r\nwritten on Windows\r\nmixed\nlone\r');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -693,10 +693,10 @@ describe('.claude/settings.json', () => {
   });
 
   it.each([
-    'Bash(tools/cmd/vibegraph-client *)',
-    'Bash(./tools/cmd/vibegraph-client *)',
-    'Bash(python3 tools/cmd/vibegraph-client *)',
-    'Bash(python tools/cmd/vibegraph-client *)', // Windows: python3 may be the Microsoft Store stub
+    'Bash(tools/cmd/halugraph-client *)',
+    'Bash(./tools/cmd/halugraph-client *)',
+    'Bash(python3 tools/cmd/halugraph-client *)',
+    'Bash(python tools/cmd/halugraph-client *)', // Windows: python3 may be the Microsoft Store stub
     'Bash(npm install *)',
     'Bash(npm ci *)',
     'Bash(npm run *)',
@@ -725,18 +725,18 @@ describe('.claude/settings.json', () => {
 
   it('pre-approves the client in the PowerShell tool too (Claude Code on Windows), and nothing else there', () => {
     // Claude Code on Windows has a PowerShell tool next to the Bash tool (Git Bash). AGENTS.md §11 sends every
-    // command to the Bash tool; should the agent still run the client in PowerShell, `tools/cmd/vibegraph-client`
-    // resolves to tools\cmd\vibegraph-client.cmd there (verified on real Windows: client/tests/test_launcher.py).
+    // command to the Bash tool; should the agent still run the client in PowerShell, `tools/cmd/halugraph-client`
+    // resolves to tools\cmd\halugraph-client.cmd there (verified on real Windows: client/tests/test_launcher.py).
     const ps = loadSettings().permissions.allow.filter((r) => r.startsWith('PowerShell('));
     expect(ps).toEqual(
       expect.arrayContaining([
-        'PowerShell(tools/cmd/vibegraph-client *)',
-        'PowerShell(tools\\cmd\\vibegraph-client *)',
-        'PowerShell(tools\\cmd\\vibegraph-client.cmd *)',
-        'PowerShell(.\\tools\\cmd\\vibegraph-client.cmd *)',
+        'PowerShell(tools/cmd/halugraph-client *)',
+        'PowerShell(tools\\cmd\\halugraph-client *)',
+        'PowerShell(tools\\cmd\\halugraph-client.cmd *)',
+        'PowerShell(.\\tools\\cmd\\halugraph-client.cmd *)',
       ]),
     );
-    for (const rule of ps) expect(rule, rule).toMatch(/^PowerShell\((\.[\\/])?tools[\\/]cmd[\\/]vibegraph-client(\.cmd)? \*\)$/);
+    for (const rule of ps) expect(rule, rule).toMatch(/^PowerShell\((\.[\\/])?tools[\\/]cmd[\\/]halugraph-client(\.cmd)? \*\)$/);
   });
 
   it('keeps process/ read-only (no pre-approved edits) and protects compile snapshots', () => {
@@ -808,7 +808,7 @@ describe('agents/ and util/', () => {
 
   it('util/README.md explains the runtime files', () => {
     const text = read('util/README.md');
-    expect(text).toContain('vibegraph.sock');
+    expect(text).toContain('halugraph.sock');
     expect(text).toContain('instance.json');
   });
 });
@@ -1068,7 +1068,7 @@ describe('graphs (spec §3.2, §4.3)', () => {
       expect(checkLinks(graph)).toEqual([]);
     });
 
-    // The canvas renders nodes 190–320 px wide (src/ui/editors/graph/graphStyles.ts .vg-node) and, with a
+    // The canvas renders nodes 190–320 px wide (src/ui/editors/graph/graphStyles.ts .hlg-node) and, with a
     // wrapped action text, up to ~210 px tall for 5 port rows (measured in Chromium). The boxes here are
     // a little larger than that, and neighbours keep a gap for the wires, so an example opens clean.
     it('nodes are laid out without overlaps at their rendered size (with room for wires)', () => {
@@ -1231,16 +1231,16 @@ describe('agent documentation', () => {
 
   it('AGENTS.md mentions every client command', () => {
     for (const cmd of Object.keys(CLIENT_COMMANDS)) {
-      expect(agents, cmd).toMatch(new RegExp(`vibegraph-client ${cmd}(\\s|\`|$)`, 'm'));
+      expect(agents, cmd).toMatch(new RegExp(`halugraph-client ${cmd}(\\s|\`|$)`, 'm'));
     }
     for (const sub of ['compile start', 'compile progress', 'compile done', 'errors list', 'errors clear', 'dialog-wait', 'dialog-cancel']) {
-      expect(agents, sub).toContain(`vibegraph-client ${sub}`);
+      expect(agents, sub).toContain(`halugraph-client ${sub}`);
     }
   });
 
   it('AGENTS.md covers the operating essentials', () => {
     for (const needle of [
-      'tools/doc/vibegraph-client.md',
+      'tools/doc/halugraph-client.md',
       'tools/doc/<name>.md',
       '600000',
       '--timeout 100',
@@ -1276,7 +1276,7 @@ describe('agent documentation', () => {
       'diff -r',
       'app/src/nodes/<graph>/<nodeId>.ts',
       'app/src/graphs/<graph>.ts',
-      'vg-runtime.ts',
+      'hlg-runtime.ts',
       'tsc --noEmit',
       'Never write `any`',
       'agents/compiles/build/<id>/index.html',
@@ -1309,11 +1309,11 @@ describe('agent documentation', () => {
   it('AGENTS.md is cheap to load: startup does not read the long client reference, §8 has every command', () => {
     const startup = between(agents, '## 1. Startup', '## 2.');
     // The long reference is opened on demand only (it costs ~35 KB of context per read).
-    for (const line of startup.split('\n').filter((l) => l.startsWith('- ['))) expect(line).not.toContain('tools/doc/vibegraph-client.md');
-    expect(startup).toMatch(/tools\/doc\/vibegraph-client\.md[^\n]*\n?[^\n]*(only|details)/);
+    for (const line of startup.split('\n').filter((l) => l.startsWith('- ['))) expect(line).not.toContain('tools/doc/halugraph-client.md');
+    expect(startup).toMatch(/tools\/doc\/halugraph-client\.md[^\n]*\n?[^\n]*(only|details)/);
     const tools = between(agents, '## 8. Tools', '## 9.');
     for (const [cmd, flags] of Object.entries(CLIENT_COMMANDS)) {
-      expect(tools, cmd).toMatch(new RegExp(`vibegraph-client ${cmd}(\\s|\`|$)`, 'm'));
+      expect(tools, cmd).toMatch(new RegExp(`halugraph-client ${cmd}(\\s|\`|$)`, 'm'));
       for (const flag of flags) {
         if (['--no-input', '--timeout'].includes(flag) && cmd !== 'wait') continue; // rarely needed: in the reference
         expect(tools, `${cmd} ${flag}`).toContain(flag);
@@ -1335,18 +1335,18 @@ describe('agent documentation', () => {
     expect(windows).toContain('**Bash tool**');
     expect(windows).toMatch(/not the PowerShell tool/);
     expect(windows).toContain('Git for Windows');
-    expect(windows).toContain('tools\\cmd\\vibegraph-client.cmd');
-    expect(fs.existsSync(path.join(ROOT, 'tools', 'cmd', 'vibegraph-client.cmd'))).toBe(true);
+    expect(windows).toContain('tools\\cmd\\halugraph-client.cmd');
+    expect(fs.existsSync(path.join(ROOT, 'tools', 'cmd', 'halugraph-client.cmd'))).toBe(true);
     expect(windows).toContain('`127`');
-    expect(windows).toContain('VIBEGRAPH_PYTHON');
+    expect(windows).toContain('HALUGRAPH_PYTHON');
     expect(between(agents, '## 8. Tools', '## 9.')).toMatch(/`127` no python found \(§11\)/);
     // the everyday commands stay POSIX-shell commands: no Windows-only spelling outside §11
     expect(agents.slice(0, agents.indexOf('## 11. Windows'))).not.toMatch(/tools\\cmd|\.cmd\b|python3? tools/);
   });
 
-  it('AGENTS.md waits for a stopped vibegraph with ping --wait, never with sleep', () => {
+  it('AGENTS.md waits for a stopped halugraph with ping --wait, never with sleep', () => {
     const section9 = between(agents, '## 9.', '## 10.');
-    expect(section9).toContain('tools/cmd/vibegraph-client ping --wait 540');
+    expect(section9).toContain('tools/cmd/halugraph-client ping --wait 540');
     expect(section9).toContain('600000');
     expect(agents).not.toMatch(/\bsleep\b \d|`sleep \d/);
     const settings = JSON.parse(read('_claude/settings.json')) as { permissions: { allow: string[] } };
@@ -1357,15 +1357,15 @@ describe('agent documentation', () => {
     expect(agents).toMatch(/killed it/);
     expect(agents).toMatch(/exits with code `2`/);
     expect(agents).toContain('tools/README.md');
-    expect(agents).not.toMatch(/`tools\/`\s*\|\s*vibegraph\s*\|\s*use; do not modify/);
+    expect(agents).not.toMatch(/`tools\/`\s*\|\s*halugraph\s*\|\s*use; do not modify/);
   });
 
   it('output.yaml maps style objects onto the theme variables of style.css', () => {
     const output = parseYaml(read('nodes/output.yaml')) as Record<string, string>;
-    expect(output.approach).toContain('--vg-accent');
+    expect(output.approach).toContain('--hlg-accent');
     const css = read('process/templates/vite-app/src/style.css');
-    expect(css).toContain('--vg-accent:');
-    expect(css).toContain('--vg-bg:');
+    expect(css).toContain('--hlg-accent:');
+    expect(css).toContain('--hlg-bg:');
   });
 
   it('process/review.md explains severities with exact error commands', () => {
@@ -1392,7 +1392,7 @@ describe('agent documentation', () => {
 
   it('process/compile.md Step 1 catches a compile that was cancelled while it was queued', () => {
     const step1 = between(read('process/compile.md'), '### Step 1', '### Step 2');
-    expect(step1).toContain('tools/cmd/vibegraph-client events');
+    expect(step1).toContain('tools/cmd/halugraph-client events');
     expect(step1).toMatch(/`cancel`[\s\S]{0,80}`<id>`/);
     expect(step1).toContain('§5');
   });
@@ -1408,10 +1408,10 @@ describe('agent documentation', () => {
     expect(step6).toMatch(/agents\/compiles\/<prev>\/[^\n]*(no longer exists|was deleted)/);
   });
 
-  it('process/compile.md Step 12 relies on the notifications vibegraph sends for compile done (no duplicate toasts)', () => {
+  it('process/compile.md Step 12 relies on the notifications halugraph sends for compile done (no duplicate toasts)', () => {
     const done = between(read('process/compile.md'), '### Step 12', '### Step 13');
     expect(done).toMatch(/— Done/);
-    expect(done).not.toMatch(/vibegraph-client notify [^\n]*--level error/);
+    expect(done).not.toMatch(/halugraph-client notify [^\n]*--level error/);
     expect(done).toMatch(/error\s+notification/);
     expect(done).toMatch(/"Build <id> ready"/);
   });
@@ -1458,7 +1458,7 @@ describe('agent documentation', () => {
     const problems: string[] = [];
     for (const f of docs) {
       const text = read(f);
-      for (const m of text.matchAll(/tools\/cmd\/vibegraph-client\s+([a-z][a-z-]*)([^\n`]*)/g)) {
+      for (const m of text.matchAll(/tools\/cmd\/halugraph-client\s+([a-z][a-z-]*)([^\n`]*)/g)) {
         const cmd = m[1];
         if (!(cmd in CLIENT_COMMANDS)) {
           problems.push(`${f}: unknown command "${cmd}"`);
@@ -1483,7 +1483,7 @@ describe('agent documentation', () => {
         const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(f), target));
         // tools/ belongs to another engineer; only its documented paths are allowed.
         if (resolved.startsWith('tools/')) {
-          expect(['tools/README.md', 'tools/doc/vibegraph-client.md', 'tools/cmd/vibegraph-client']).toContain(resolved);
+          expect(['tools/README.md', 'tools/doc/halugraph-client.md', 'tools/cmd/halugraph-client']).toContain(resolved);
           continue;
         }
         const mapped = resolved.replace(/(^|\/)\.(?=[a-z])/g, '$1_');
@@ -1493,11 +1493,11 @@ describe('agent documentation', () => {
     expect(problems).toEqual([]);
   });
 
-  it('README.md (for the artist) names the project and explains how to start vibegraph and the agent', () => {
+  it('README.md (for the artist) names the project and explains how to start halugraph and the agent', () => {
     const text = read('README.md');
     expect(text).toContain('{{PROJECT_NAME}}');
     expect(text).toContain('Read AGENTS.md and strictly follow it');
-    expect(text).toMatch(/vibegraph /);
+    expect(text).toMatch(/halugraph /);
     for (const dir of ['graphs/', 'nodes/', 'agents/', 'process/', 'tools/']) expect(text).toContain(dir);
   });
 });
@@ -1563,12 +1563,12 @@ describe('vite app template', () => {
         continue;
       }
       const source = read(rel);
-      expect(source).toMatch(new RegExp(`vibegraph node\\s+${n.id}\\n`));
+      expect(source).toMatch(new RegExp(`halugraph node\\s+${n.id}\\n`));
       expect(source).toMatch(new RegExp(`type\\s+${String(n.type).replace('/', '\\/')}\\n`));
       expect(source).toContain(`action          ${n.action}`);
       const ident = `node_${String(n.id).replace(/[^A-Za-z0-9_]/g, '_')}`;
       expect(source, 'compile.md §4.3: node factories are node_<id>').toMatch(new RegExp(`export default function ${ident}\\(ctx: NodeContext(<Outputs>)?\\): NodeInstance(<Inputs>)? \\{`));
-      expect(source, 'compile.md §4.4: runtime imports keep the .ts extension, types use `type`').toMatch(/from '(\.\.\/)+vg-runtime\.ts';/);
+      expect(source, 'compile.md §4.4: runtime imports keep the .ts extension, types use `type`').toMatch(/from '(\.\.\/)+hlg-runtime\.ts';/);
       expect(source).toMatch(/type NodeContext/);
       expect(source).not.toMatch(/\bany\b/);
       expect(wiring).toContain(`g.add('${n.id}', ${ident}`);
@@ -1663,7 +1663,7 @@ describe('attachments in the agent docs (spec §12)', () => {
     expect(duplicateRow).toMatch(/Unicode/);
     expect(md).toMatch(/### Attachments/);
     expect(md).toMatch(/no description/);
-    expect(md).toMatch(/tools\/cmd\/vibegraph-client error "[^"]*sketch[^"]*" --severity (warning|info) --code [a-z-]+ --graph \S+ --node \S+ --compile \d{8}-\d{6}/);
+    expect(md).toMatch(/tools\/cmd\/halugraph-client error "[^"]*sketch[^"]*" --severity (warning|info) --code [a-z-]+ --graph \S+ --node \S+ --compile \d{8}-\d{6}/);
     expect(md).toContain('agents/compiles/<id>/input/<file>');
   });
 
@@ -1677,7 +1677,7 @@ describe('attachments in the agent docs (spec §12)', () => {
   });
 
   it('the client reference shows attachments (with file facts) and custom ports in a resolved graph', () => {
-    const doc = fs.readFileSync(path.join(HERE, 'project', 'tools/doc/vibegraph-client.md'), 'utf8');
+    const doc = fs.readFileSync(path.join(HERE, 'project', 'tools/doc/halugraph-client.md'), 'utf8');
     const section = doc.slice(doc.indexOf('### `graph` — read a graph'), doc.indexOf('### `node` — read a node type'));
     const example = JSON.parse(/```json\n([\s\S]*?)```/.exec(section)![1]) as { nodes: Array<Record<string, unknown>> };
     const withAttachments = example.nodes.filter((n) => Array.isArray(n.attachments));

@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { parseVgYaml } from '../shared/yaml';
-import { VIBEGRAPH_VERSION } from '../shared/version';
+import { parseHlgYaml } from '../shared/yaml';
+import { HALUGRAPH_VERSION } from '../shared/version';
 import { Git } from './git';
 import { INIT_COMMIT_MESSAGE, REQUIRED_GITIGNORE, ensureGitignoreRules, initProject, isProject, oneLine } from './init';
 import { isStoreError } from './paths';
@@ -12,7 +12,7 @@ import { ProjectStore } from './store';
 import { rmrf } from './fsutil';
 
 const tmpDirs: string[] = [];
-async function tmp(prefix = 'vg-init-'): Promise<string> {
+async function tmp(prefix = 'hlg-init-'): Promise<string> {
   const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), prefix)));
   tmpDirs.push(dir);
   return dir;
@@ -23,7 +23,7 @@ afterAll(async () => {
 
 let env: NodeJS.ProcessEnv;
 beforeAll(async () => {
-  const home = await tmp('vg-init-home-');
+  const home = await tmp('hlg-init-home-');
   const cfg = path.join(home, 'gitconfig');
   await fsp.writeFile(cfg, '');
   env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: home, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
@@ -38,19 +38,19 @@ const NOW = new Date('2026-09-28T18:00:00.000Z');
 
 /** A tiny template so most tests stay fast; one test uses the real one. */
 async function miniTemplate(): Promise<string> {
-  const t = await tmp('vg-init-tpl-');
-  await fsp.writeFile(path.join(t, '_vg'), '# marker\nvibegraph: {{VIBEGRAPH_VERSION}}\nname: >-\n  {{PROJECT_NAME}}\ndescription: >-\n  {{PROJECT_DESCRIPTION}}\nmain: main\ncreated: {{CREATED}}\n');
+  const t = await tmp('hlg-init-tpl-');
+  await fsp.writeFile(path.join(t, '_hlg'), '# marker\nhalugraph: {{HALUGRAPH_VERSION}}\nname: >-\n  {{PROJECT_NAME}}\ndescription: >-\n  {{PROJECT_DESCRIPTION}}\nmain: main\ncreated: {{CREATED}}\n');
   await fsp.writeFile(path.join(t, '_gitignore'), 'util/instance.json\nutil/*.sock\n');
   await fsp.writeFile(path.join(t, 'README.md'), '# {{PROJECT_NAME}}\n');
   await fsp.mkdir(path.join(t, 'graphs'));
   await fsp.writeFile(path.join(t, 'graphs', 'main.yml'), 'description: ""\nnodes: []\n');
   await fsp.mkdir(path.join(t, 'tools', 'cmd'), { recursive: true });
-  await fsp.writeFile(path.join(t, 'tools', 'cmd', 'vibegraph-client'), '#!/usr/bin/env python3\n');
+  await fsp.writeFile(path.join(t, 'tools', 'cmd', 'halugraph-client'), '#!/usr/bin/env python3\n');
   return t;
 }
 
-async function readVg(root: string) {
-  const parsed = parseVgYaml(await fsp.readFile(path.join(root, '.vg'), 'utf8'));
+async function readHlg(root: string) {
+  const parsed = parseHlgYaml(await fsp.readFile(path.join(root, '.hlg'), 'utf8'));
   expect(parsed.diagnostics).toEqual([]);
   return parsed.value;
 }
@@ -70,7 +70,7 @@ describe('ensureGitignoreRules', () => {
     await fsp.writeFile(crlf, 'a\r\n  util/instance.json  \r\n');
     expect(await ensureGitignoreRules(crlf)).toBe(true);
     const text = await fsp.readFile(crlf, 'utf8');
-    expect(text.startsWith('a\r\n  util/instance.json  \r\n\r\n# vibegraph')).toBe(true);
+    expect(text.startsWith('a\r\n  util/instance.json  \r\n\r\n# halugraph')).toBe(true);
     expect(text.replace(/\r\n/g, '')).not.toContain('\n'); // no bare LF introduced
     expect(text.split('\r\n').filter((l) => l.trim() === 'util/instance.json')).toHaveLength(1);
     expect(await ensureGitignoreRules(crlf)).toBe(false); // idempotent
@@ -79,7 +79,7 @@ describe('ensureGitignoreRules', () => {
     await fsp.writeFile(empty, '');
     expect(await ensureGitignoreRules(empty)).toBe(true);
     const lines = (await fsp.readFile(empty, 'utf8')).split('\n');
-    expect(lines[0]).toMatch(/^# vibegraph/);
+    expect(lines[0]).toMatch(/^# halugraph/);
     expect(lines.slice(1, -1)).toEqual([...REQUIRED_GITIGNORE]);
   });
 
@@ -98,14 +98,14 @@ describe('ensureGitignoreRules', () => {
 });
 
 describe('isProject', () => {
-  it('is true only when .vg is a file', async () => {
+  it('is true only when .hlg is a file', async () => {
     const dir = await tmp();
     expect(await isProject(dir)).toBe(false);
     expect(await isProject(path.join(dir, 'missing'))).toBe(false);
-    await fsp.mkdir(path.join(dir, '.vg'));
+    await fsp.mkdir(path.join(dir, '.hlg'));
     expect(await isProject(dir)).toBe(false);
     const other = await tmp();
-    await fsp.writeFile(path.join(other, '.vg'), 'name: x\n');
+    await fsp.writeFile(path.join(other, '.hlg'), 'name: x\n');
     expect(await isProject(other)).toBe(true);
   });
 });
@@ -117,18 +117,18 @@ describe('initProject', () => {
     expect(res.root).toBe(root);
     expect(res.gitInitialized).toBe(true);
     expect(res.skipped).toEqual([]);
-    expect(res.created).toContain('.vg');
+    expect(res.created).toContain('.hlg');
     expect(res.created).toContain('AGENTS.md');
-    expect(res.created).toContain('tools/cmd/vibegraph-client');
+    expect(res.created).toContain('tools/cmd/halugraph-client');
     expect(await isProject(root)).toBe(true);
-    const vg = await readVg(root);
-    expect(vg).toMatchObject({ vibegraph: VIBEGRAPH_VERSION, name: 'my synth ü', description: '', main: 'main', created: NOW.toISOString() });
+    const hlg = await readHlg(root);
+    expect(hlg).toMatchObject({ halugraph: HALUGRAPH_VERSION, name: 'my synth ü', description: '', main: 'main', created: NOW.toISOString() });
     expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
     expect(git(root, 'log', '--format=%s').trim()).toBe(INIT_COMMIT_MESSAGE);
-    expect(INIT_COMMIT_MESSAGE).toBe('vibegraph: initialize project');
+    expect(INIT_COMMIT_MESSAGE).toBe('halugraph: initialize project');
     expect(git(root, 'status', '--porcelain')).toBe('');
-    expect(git(root, 'ls-files', '-s', 'tools/cmd/vibegraph-client')).toMatch(/^100755 /);
-    expect(git(root, 'ls-files', '.vg', '.gitignore').trim().split('\n').sort()).toEqual(['.gitignore', '.vg']);
+    expect(git(root, 'ls-files', '-s', 'tools/cmd/halugraph-client')).toMatch(/^100755 /);
+    expect(git(root, 'ls-files', '.hlg', '.gitignore').trim().split('\n').sort()).toEqual(['.gitignore', '.hlg']);
   });
 
   it('writes name and description exactly, even with YAML-hostile characters', async () => {
@@ -136,25 +136,25 @@ describe('initProject', () => {
     const name = 'yes: "quoted" #hash ü 🎛️ @at `tick';
     const description = 'multi\nline: description\n\n- with a dash';
     await initProject(root, { name, description, now: NOW, git: { env }, templateDir: await miniTemplate() });
-    const vg = await readVg(root);
-    expect(vg.name).toBe(name);
-    expect(vg.description).toBe('multi line: description - with a dash');
+    const hlg = await readHlg(root);
+    expect(hlg.name).toBe(name);
+    expect(hlg.description).toBe('multi line: description - with a dash');
     expect(await fsp.readFile(path.join(root, 'README.md'), 'utf8')).toBe(`# ${name}\n`);
   });
 
   it('falls back to the folder name for a blank name', async () => {
     const root = path.join(await tmp(), 'folder name');
     await initProject(root, { name: '  \n ', now: NOW, git: { env }, templateDir: await miniTemplate() });
-    expect((await readVg(root)).name).toBe('folder name');
+    expect((await readHlg(root)).name).toBe('folder name');
   });
 
-  it('repairs a .vg the template substitution could not express', async () => {
+  it('repairs a .hlg the template substitution could not express', async () => {
     const t = await miniTemplate();
     // a template whose raw substitution would produce broken YAML for this name
-    await fsp.writeFile(path.join(t, '_vg'), 'vibegraph: {{VIBEGRAPH_VERSION}}\nname: {{PROJECT_NAME}}\ndescription: {{PROJECT_DESCRIPTION}}\nmain: main\n');
+    await fsp.writeFile(path.join(t, '_hlg'), 'halugraph: {{HALUGRAPH_VERSION}}\nname: {{PROJECT_NAME}}\ndescription: {{PROJECT_DESCRIPTION}}\nmain: main\n');
     const root = await tmp();
     await initProject(root, { name: 'a: b: [c', description: '{x', now: NOW, git: { env }, templateDir: t });
-    expect(await readVg(root)).toMatchObject({ name: 'a: b: [c', description: '{x', main: 'main', vibegraph: VIBEGRAPH_VERSION });
+    expect(await readHlg(root)).toMatchObject({ name: 'a: b: [c', description: '{x', main: 'main', halugraph: HALUGRAPH_VERSION });
   });
 
   it('never overwrites existing files and commits what is in the folder', async () => {
@@ -211,7 +211,7 @@ describe('initProject', () => {
   });
 
   it('inside a parent repository: no nested repository and no commit', async () => {
-    const parent = await tmp('vg-init-parent-');
+    const parent = await tmp('hlg-init-parent-');
     git(parent, 'init', '-q');
     const root = path.join(parent, 'sub project');
     const res = await initProject(root, { now: NOW, git: { env }, templateDir: await miniTemplate() });
@@ -223,7 +223,7 @@ describe('initProject', () => {
   });
 
   it('inside a parent repository that ignores the folder: own repository + commit, and saves work', async () => {
-    const parent = await tmp('vg-init-dotfiles-');
+    const parent = await tmp('hlg-init-dotfiles-');
     git(parent, 'init', '-q');
     await fsp.writeFile(path.join(parent, '.gitignore'), '*\n!.gitignore\n'); // a $HOME dotfiles repo
     const root = path.join(parent, 'projects', 'my synth');
@@ -300,14 +300,14 @@ describe('initProject', () => {
     const res = await initProject(root, { now: NOW, git: { env }, templateDir: await miniTemplate() });
     expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
     const committed = git(root, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort();
-    expect(committed).toEqual(['.gitignore', '.vg', 'graphs/main.yml', 'tools/cmd/vibegraph-client']);
+    expect(committed).toEqual(['.gitignore', '.hlg', 'graphs/main.yml', 'tools/cmd/halugraph-client']);
     expect(git(root, 'status', '--porcelain').trim()).toBe('M old.txt');
     expect(fs.existsSync(path.join(root, 'README.md'))).toBe(true); // created, but ignored by the user's rules
-    expect(git(root, 'ls-tree', 'HEAD', 'tools/cmd/vibegraph-client')).toMatch(/^100755 /);
+    expect(git(root, 'ls-tree', 'HEAD', 'tools/cmd/halugraph-client')).toMatch(/^100755 /);
   });
 
   it('the launcher is committed as 100755 where git ignores the executable bit (core.fileMode=false: Windows), in an existing repository too', async () => {
-    const root = await tmp('vg init mode ü-');
+    const root = await tmp('hlg init mode ü-');
     git(root, 'init', '-q');
     git(root, 'config', 'core.fileMode', 'false');
     await fsp.writeFile(path.join(root, 'old.txt'), 'x');
@@ -317,8 +317,8 @@ describe('initProject', () => {
     git(root, 'add', 'staged.txt'); // the user's staged work stays staged
     const res = await initProject(root, { now: NOW, git: { env }, templateDir: await miniTemplate() });
     expect(res.commit).toMatch(/^[0-9a-f]{40}$/);
-    expect(git(root, 'ls-tree', 'HEAD', 'tools/cmd/vibegraph-client')).toMatch(/^100755 /);
-    expect(git(root, 'ls-files', '-s', 'tools/cmd/vibegraph-client')).toMatch(/^100755 /);
+    expect(git(root, 'ls-tree', 'HEAD', 'tools/cmd/halugraph-client')).toMatch(/^100755 /);
+    expect(git(root, 'ls-files', '-s', 'tools/cmd/halugraph-client')).toMatch(/^100755 /);
     expect(git(root, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n')).not.toContain('staged.txt');
     expect(git(root, 'status', '--porcelain').trim()).toBe('A  staged.txt');
   });
@@ -345,7 +345,7 @@ describe('initProject', () => {
     const { ctx, diagnostics } = await new ProjectStore(root).loadContext();
     expect(diagnostics).toEqual([]);
     expect(ctx.main).toBe('main');
-    expect((await readVg(root)).name).toBe(name);
+    expect((await readHlg(root)).name).toBe(name);
   });
 
   it('the real template’s .gitignore contains every rule spec §2 requires', async () => {
@@ -385,7 +385,7 @@ describe('initProject', () => {
     const root = await tmp();
     const before = Date.now();
     await initProject(root, { git: { env }, templateDir: await miniTemplate() });
-    const created = Date.parse((await readVg(root)).created ?? '');
+    const created = Date.parse((await readHlg(root)).created ?? '');
     expect(created).toBeGreaterThanOrEqual(before - 1000);
     expect(created).toBeLessThanOrEqual(Date.now() + 1000);
   });

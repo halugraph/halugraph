@@ -12,21 +12,21 @@ import type {
   ProjectInfo,
   ServerState,
   StatusEntry,
-  VgFile,
+  HlgFile,
 } from '../../shared/types';
 import { createApiClient, type ApiClient } from '../api/client';
 import type { WsConnection, WsMessageOf, WsType } from '../api/ws';
 
 export const T0 = '2026-09-28T12:00:00.000Z';
 
-export function makeVg(patch: Partial<VgFile> = {}): VgFile {
-  return { vibegraph: '0.1.0', name: 'demo', description: 'A demo project', main: 'main', ...patch };
+export function makeHlg(patch: Partial<HlgFile> = {}): HlgFile {
+  return { halugraph: '0.1.0', name: 'demo', description: 'A demo project', main: 'main', ...patch };
 }
 
 export function makeProject(patch: Partial<ProjectInfo> = {}): ProjectInfo {
   return {
     root: '/tmp/my project',
-    vg: makeVg(),
+    hlg: makeHlg(),
     version: '0.1.0',
     url: 'http://127.0.0.1:4747/',
     previewBaseUrl: 'http://127.0.0.1:4747/preview/',
@@ -90,10 +90,10 @@ export function makeDialog(id: string, patch: Partial<DialogEntry> = {}): Dialog
 export function makeAll(
   graphs: Record<string, GraphDoc> = { main: makeGraph([makeNode('app', 'output')]) },
   nodes: Record<string, NodeTypeDef> = { 'ui/button': makeNodeType() },
-  vg: VgFile = makeVg(),
+  hlg: HlgFile = makeHlg(),
 ): AllResponse {
   return {
-    vg,
+    hlg,
     graphs: Object.fromEntries(
       Object.entries(graphs).map(([name, graph]) => [name, { file: `graphs/${name}.yml`, text: '', graph, diagnostics: [] }]),
     ),

@@ -1,7 +1,7 @@
 import { useStore } from '../state/store';
 import { resetUiForTests, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
-import { makeCompile, makeGraph, makeServerState, makeVg } from '../test/fixtures';
+import { makeCompile, makeGraph, makeServerState, makeHlg } from '../test/fixtures';
 import { compileGraph, normalizeEntityInput, registerBuiltinCommands, suggestName } from './builtin';
 import { DIVIDER, MENUS } from './menus';
 import { resetTerminalsForTests, useTerminalUi } from '../terminal/terminals';
@@ -424,7 +424,7 @@ describe('builtin commands', () => {
     const openGraph = vi.spyOn(workbench, 'openGraph').mockImplementation(() => {});
     const openDocs = vi.spyOn(workbench, 'openDocs').mockImplementation(() => {});
     const open = vi.spyOn(window, 'open').mockImplementation(() => null);
-    useStore.setState({ vg: makeVg({ main: 'start' }), server: makeServerState() });
+    useStore.setState({ hlg: makeHlg({ main: 'start' }), server: makeServerState() });
     await runCommand('file.openMain');
     expect(openGraph).toHaveBeenCalledWith('start');
     await runCommand('help.docs');
@@ -443,7 +443,7 @@ describe('builtin commands', () => {
   });
 
   it('about escapes characters that would break its markdown table', async () => {
-    useStore.setState({ vg: makeVg({ name: 'a | b\nc', main: 'm`x' }), server: makeServerState({ project: { ...makeServerState().project, root: '/tmp/x|y' } }) });
+    useStore.setState({ hlg: makeHlg({ name: 'a | b\nc', main: 'm`x' }), server: makeServerState({ project: { ...makeServerState().project, root: '/tmp/x|y' } }) });
     const p = runCommand('help.about');
     await vi.waitFor(() => expect(useUi.getState().localDialogs).toHaveLength(1));
     const md = useUi.getState().localDialogs[0].markdown;
@@ -456,7 +456,7 @@ describe('builtin commands', () => {
   });
 
   it('about shows a dialog with the project info', async () => {
-    useStore.setState({ vg: makeVg({ name: 'Grüße ✨' }), server: makeServerState() });
+    useStore.setState({ hlg: makeHlg({ name: 'Grüße ✨' }), server: makeServerState() });
     const p = runCommand('help.about');
     await vi.waitFor(() => expect(useUi.getState().localDialogs).toHaveLength(1));
     expect(useUi.getState().localDialogs[0].markdown).toContain('Grüße ✨');

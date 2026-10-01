@@ -101,7 +101,7 @@ export function assetRouter(ctx: AssetRoutesContext): express.Router {
           Math.round(declared / 104857.6) === Math.round(maxBytes / 104857.6) // the same in tenths of a MB
             ? `the file (${declared} bytes) is larger than the attachment limit of ${formatMb(maxBytes)} (${maxBytes} bytes)`
             : `the file (${formatMb(declared)}) is larger than the attachment limit of ${formatMb(maxBytes)}`,
-          'Attach a smaller file (compress the audio / video, scale the image down), or start vibegraph with a higher limit: --max-attachment-mb <n> (or VIBEGRAPH_MAX_ATTACHMENT_MB). Files above 10 MB grow the git history; see the docs about Git LFS.',
+          'Attach a smaller file (compress the audio / video, scale the image down), or start halugraph with a higher limit: --max-attachment-mb <n> (or HALUGRAPH_MAX_ATTACHMENT_MB). Files above 10 MB grow the git history; see the docs about Git LFS.',
         );
       }
       const abort = new AbortController();

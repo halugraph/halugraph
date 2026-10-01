@@ -1,4 +1,4 @@
-# vibegraph wip build 20260930-001151 — M2 web UI
+# halugraph wip build 20260930-001151 — M2 web UI
 
 Built from commit `a82f768` (+ uncommitted changes) on 2026-09-29T21:11:51.612Z.
 
@@ -7,14 +7,14 @@ Built from commit `a82f768` (+ uncommitted changes) on 2026-09-29T21:11:51.612Z.
 Requirements: Node ≥ 22, git, python3 ≥ 3.8. No `npm install` needed — the server is a single bundled file.
 
 ```bash
-node wip/20260930-001151/vibegraph/bin/vibegraph.js ~/vibegraph-test/my-project
+node wip/20260930-001151/halugraph/bin/halugraph.js ~/halugraph-test/my-project
 # optional flags: --port 4747 --host 127.0.0.1 --no-open
 ```
 
 Then open the printed URL. To attach the AI compiler, in another terminal:
 
 ```bash
-cd ~/vibegraph-test/my-project && claude
+cd ~/halugraph-test/my-project && claude
 > Read AGENTS.md and strictly follow it.
 ```
 
@@ -58,17 +58,17 @@ browser. Generated apps are TypeScript. Previews run on their own origin (a seco
 
 ### Try this
 
-1. `node wip/20260930-001151/vibegraph/bin/vibegraph.js ~/vibegraph-test/m2`, then open the printed URL.
+1. `node wip/20260930-001151/halugraph/bin/halugraph.js ~/halugraph-test/m2`, then open the printed URL.
 2. Take the tutorial (the invitation card bottom-left, or Help → Tutorial). It builds a click counter.
 3. Open `examples/synth`, then right-drag from a port that has wires onto another port: all of its
    wires move. Ctrl+Z undoes it.
 4. Click a node's `+` to invent an input. Then drag a wire from another node's output onto a `+` and
    watch the port name and describe itself.
-5. Attach the compiler: `cd ~/vibegraph-test/m2 && claude`, then say "Read AGENTS.md and strictly follow
+5. Attach the compiler: `cd ~/halugraph-test/m2 && claude`, then say "Read AGENTS.md and strictly follow
    it." Press **F5** and watch the status bar, the Compiles panel and the Preview. Compile again after a
    small change: the second compile starts from the first one's app (see `seededFrom` in the compile
    event, and the "Preparing" row).
-6. For a quick look at every panel in both themes: `node scripts/screenshots.mjs /tmp/vg-shots` (from the
+6. For a quick look at every panel in both themes: `node scripts/screenshots.mjs /tmp/hlg-shots` (from the
    repo).
 
 ### Known gaps (next: M3 MCP → M4 terminal + agent launcher → M5 Windows)

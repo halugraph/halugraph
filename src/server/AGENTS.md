@@ -9,7 +9,7 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
 1. **User input never becomes a path directly.** Graph / node type names go through
    `assertEntityName` / `entityFile`; any other relative path through `safeJoin`; compile ids through
    `isCompileId`. Never `path.join(root, req.query.name)`.
-2. **The store owns `graphs/`, `nodes/`, `.vg`.** Other modules read and write them through
+2. **The store owns `graphs/`, `nodes/`, `.hlg`.** Other modules read and write them through
    `ProjectStore` (snapshots copy them read-only). Writes use `atomicWrite` and call
    `recordOwnWrite(abs, content)` **before** writing (or `null` before deleting) so the watcher can
    suppress the echo.
@@ -29,7 +29,7 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
 7. **Returned state is a copy.** `CompileManager` never hands out its internal records; keep it that way
    for anything that holds state.
 8. **Everything is parallel-safe.** No fixed global paths: temp dirs under `os.tmpdir()`,
-   `VIBEGRAPH_HOME` pointed at a temp dir, ports `0`, `GIT_CONFIG_GLOBAL` at a temp file. Library code
+   `HALUGRAPH_HOME` pointed at a temp dir, ports `0`, `GIT_CONFIG_GLOBAL` at a temp file. Library code
    reads `process.env` at call time (never at import time).
 9. **No new dependencies** without a reason in the commit message. Available: express, ws, chokidar,
    yaml (via src/shared), node built-ins.
@@ -45,7 +45,7 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
     withdraws it on `res` `'close'` (`cancelOnClose`) and never writes to a dead response; an agent event
     resolved into a dead connection is `requeue`d. An event must never be lost because a client died.
 14. **Agent-facing prose lives in `instructions.ts`.** Every event's `instructions` names the exact
-    `tools/cmd/vibegraph-client …` commands with concrete ids / paths and ends with the next step. Keep it
+    `tools/cmd/halugraph-client …` commands with concrete ids / paths and ends with the next step. Keep it
     consistent with `templates/project/AGENTS.md` and `process/compile.md` (ask their owner).
 15. **Broadcasts are wired in one place.** Modules emit events (`'change'`, `'notification'`, `'files'`,
     `'saved'`); only `server.ts` turns them into WebSocket messages. New ServerState fields go into
@@ -66,7 +66,7 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
 20. **Command lines for Windows are quoted by hand.** cmd.exe does not understand the `\"` escaping that
     Node (win32) and WSL interop produce: spawn `cmd` with `windowsVerbatimArguments`, never pass `""`
     through WSL interop, escape `& | < > ^` with `^` and `%` as `%^` (`open.ts` `cmdEscape`). Commands the
-    **user** types come from `shared/shellCommands.ts` for the shell they started vibegraph from
+    **user** types come from `shared/shellCommands.ts` for the shell they started halugraph from
     (`platform.ts` `userShell` → `agentStartLine`, `userShellQuote`; the UI's connect card uses the same
     module) — never a hand-made `"…"` (PowerShell expands `$x` in it, cmd `%x%`); commands for the
     **agent** keep POSIX quoting (Claude Code runs Git Bash on Windows).
@@ -74,13 +74,13 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
     (`preview.ts`, its own port); the API origin only redirects `/preview/*` there. Never serve build
     files from `createApp`, never add the preview origin to `allowOrigins`, never answer it with CORS
     headers, never give the preview app a JSON body parser, API route or WebSocket. Anything new a build
-    needs from vibegraph must be designed so an untrusted page cannot abuse it. The Origin check alone
+    needs from halugraph must be designed so an untrusted page cannot abuse it. The Origin check alone
     is not enough: no-cors GETs (`<img>`, `fetch(…, {mode:'no-cors'})`) carry no Origin — keep the Fetch
     Metadata check, `Cross-Origin-Resource-Policy: same-origin` and the UI's `frame-ancestors 'self'`,
     and keep every GET route free of side effects.
 22. **Probes stay on this machine.** Anything read from `util/instance.json` (or the registry) is
     untrusted — a cloned repository can carry one. Only contact its url after `isLocalUrl` said yes
-    (never resolve a foreign DNS name), and only delete the socket paths vibegraph itself derives.
+    (never resolve a foreign DNS name), and only delete the socket paths halugraph itself derives.
 23. **New names are portable.** Creating a graph / node type goes through the store's case-collision
     check (409 for `Main` next to `main`); keep create paths under the save lock so the check and the
     write are atomic.
@@ -256,7 +256,7 @@ once; Windows: Ctrl+C + Ctrl+Break) still cleaning up. Run the same files on rea
 **…touch the transport or the process model on Windows (spec §10).** Platform differences go into a
 pure helper that takes the platform (`platform.ts`, `chooseSocketPath(root, platform)`,
 `browserCommand(url, { platform })`) and is tested for every platform on every OS; then a real-Windows
-run. The agent socket there is a named pipe (`\\.\pipe\vibegraph-<hash>`: no file, nothing to chmod or
+run. The agent socket there is a named pipe (`\\.\pipe\halugraph-<hash>`: no file, nothing to chmod or
 delete; the python client uses TCP); a test that listens on "a socket" itself uses
 `testSocketPath(dir, name)`. Windows has no SIGTERM and no way to signal another process gracefully
 (`child.kill()` = TerminateProcess): a test stops a server with `signalChild(child, gracefulStopSignal())`

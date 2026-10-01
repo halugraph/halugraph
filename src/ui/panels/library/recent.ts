@@ -6,7 +6,7 @@
 import { create } from 'zustand';
 import { onUiEvent } from '../../state/events';
 
-export const RECENT_KEY = 'vibegraph.library.recent.v1';
+export const RECENT_KEY = 'halugraph.library.recent.v1';
 export const MAX_RECENT = 8;
 
 function read(): string[] {

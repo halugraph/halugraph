@@ -12,7 +12,7 @@ import { shortNameOf } from './testWindows';
 const WIN = process.platform === 'win32';
 let dir = '';
 beforeAll(async () => {
-  dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'vg win names ü-')));
+  dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg win names ü-')));
 });
 afterAll(async () => {
   await fsp.rm(dir, { recursive: true, force: true });

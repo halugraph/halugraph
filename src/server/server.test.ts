@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
 import type { WsMessage } from '../shared/api';
 import { makeRng } from '../shared/testHelpers';
-import { VIBEGRAPH_VERSION } from '../shared/version';
+import { HALUGRAPH_VERSION } from '../shared/version';
 import { chooseSocketPath, instanceFile, readInstance, registryFile, unixSocketPath, writeInstance } from './instance';
 import { isPipePath } from './platform';
 import { AlreadyRunningError, StartupError, startServer, type RunningServer, type StartOptions } from './server';
@@ -29,11 +29,11 @@ async function tmp(prefix: string): Promise<string> {
 }
 
 let env: NodeJS.ProcessEnv;
-const savedHome = process.env.VIBEGRAPH_HOME;
+const savedHome = process.env.HALUGRAPH_HOME;
 const running: RunningServer[] = [];
 beforeAll(async () => {
-  const home = await tmp('vg-srv-home-');
-  process.env.VIBEGRAPH_HOME = path.join(home, 'vghome');
+  const home = await tmp('hlg-srv-home-');
+  process.env.HALUGRAPH_HOME = path.join(home, 'hlghome');
   const cfg = path.join(home, 'gitconfig');
   await fsp.writeFile(cfg, '');
   env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: home, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
@@ -41,8 +41,8 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await Promise.all(running.map((s) => s.close()));
-  if (savedHome === undefined) delete process.env.VIBEGRAPH_HOME;
-  else process.env.VIBEGRAPH_HOME = savedHome;
+  if (savedHome === undefined) delete process.env.HALUGRAPH_HOME;
+  else process.env.HALUGRAPH_HOME = savedHome;
   await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
 });
 
@@ -53,7 +53,7 @@ async function start(root: string, extra: Partial<StartOptions> = {}): Promise<R
 }
 
 async function project(name = 'proj ✨ with spaces'): Promise<string> {
-  return path.join(await tmp('vg srv ü-'), name);
+  return path.join(await tmp('hlg srv ü-'), name);
 }
 
 function getJson(url: string): Promise<any> {
@@ -63,7 +63,7 @@ function getJson(url: string): Promise<any> {
 function socketGet(socketPath: string, urlPath: string): Promise<{ status: number; json: any }> {
   return new Promise((resolve, reject) => {
     http
-      .get({ socketPath, path: urlPath, headers: { 'x-vibegraph-client': 'agent' } }, (res) => {
+      .get({ socketPath, path: urlPath, headers: { 'x-halugraph-client': 'agent' } }, (res) => {
         let text = '';
         res.on('data', (c) => (text += c));
         res.on('end', () => resolve({ status: res.statusCode!, json: JSON.parse(text) }));
@@ -175,18 +175,18 @@ describe('startServer', () => {
     const root = await project();
     const s = await start(root, { name: 'My Synth ✨', description: 'wobbly' });
     expect(s.root).toBe(root);
-    expect(s.initialized?.created).toContain('.vg');
-    expect(fs.existsSync(path.join(root, '.vg'))).toBe(true);
+    expect(s.initialized?.created).toContain('.hlg');
+    expect(fs.existsSync(path.join(root, '.hlg'))).toBe(true);
     expect(s.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
 
     const info = await getJson(`${s.url}api/project`);
-    expect(info).toMatchObject({ root, url: s.url, previewBaseUrl: s.previewBaseUrl, version: VIBEGRAPH_VERSION, pid: process.pid, socket: s.socket, platform: process.platform });
-    expect(info.vg.name).toBe('My Synth ✨');
+    expect(info).toMatchObject({ root, url: s.url, previewBaseUrl: s.previewBaseUrl, version: HALUGRAPH_VERSION, pid: process.pid, socket: s.socket, platform: process.platform });
+    expect(info.hlg.name).toBe('My Synth ✨');
     expect(s.previewBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/preview\/$/);
     expect(new URL(s.previewBaseUrl).origin).not.toBe(new URL(s.url).origin);
 
     const inst = await readInstance(root);
-    expect(inst).toMatchObject({ pid: process.pid, root, url: s.url, host: '127.0.0.1', socket: chooseSocketPath(root), version: VIBEGRAPH_VERSION });
+    expect(inst).toMatchObject({ pid: process.pid, root, url: s.url, host: '127.0.0.1', socket: chooseSocketPath(root), version: HALUGRAPH_VERSION });
     expect(inst!.port).toBe(Number(new URL(s.url).port));
     expect(inst!.previewPort).toBe(Number(new URL(s.previewBaseUrl).port));
     expect(JSON.parse(fs.readFileSync(registryFile(root), 'utf8')).previewPort).toBe(inst!.previewPort);
@@ -200,7 +200,7 @@ describe('startServer', () => {
     if (WIN) {
       // Windows: a named pipe (no file, no chmod — its default security admits only this user for writing)
       expect(isPipePath(s.socket!)).toBe(true);
-      expect(fs.existsSync(path.join(root, 'util', 'vibegraph.sock'))).toBe(false);
+      expect(fs.existsSync(path.join(root, 'util', 'halugraph.sock'))).toBe(false);
     } else {
       expect((fs.statSync(s.socket!).mode & 0o077)).toBe(0); // only the user may connect
     }
@@ -212,7 +212,7 @@ describe('startServer', () => {
     expect((await getJson(`${s.url}api/project`)).platform).toBe(process.platform);
     expect((await getJson(`${s.url}api/state`)).project.platform).toBe(process.platform);
     expect((await socketGet(s.socket!, '/api/project')).json.platform).toBe(process.platform);
-    const hello = await fetch(`${s.url}api/agent/hello`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-vibegraph-client': 'agent' }, body: JSON.stringify({ name: 'test' }) }).then((r) => r.json());
+    const hello = await fetch(`${s.url}api/agent/hello`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-halugraph-client': 'agent' }, body: JSON.stringify({ name: 'test' }) }).then((r) => r.json());
     expect(hello.project.platform).toBe(process.platform);
     const ws = new WebSocket(`${s.url.replace('http', 'ws')}ws`);
     try {
@@ -274,7 +274,7 @@ describe('startServer', () => {
     expect((await getJson(`${s.url}api/project`)).maxAttachmentBytes).toBe(limit);
     expect((await getJson(`${s.url}api/state`)).project.maxAttachmentBytes).toBe(limit);
     expect(s.info().maxAttachmentBytes).toBe(limit);
-    const hello = await fetch(`${s.url}api/agent/hello`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-vibegraph-client': 'agent' }, body: JSON.stringify({ name: 'test' }) }).then((r) => r.json());
+    const hello = await fetch(`${s.url}api/agent/hello`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-halugraph-client': 'agent' }, body: JSON.stringify({ name: 'test' }) }).then((r) => r.json());
     expect(hello.project.maxAttachmentBytes).toBe(limit);
     const ws = new WebSocket(`${s.url.replace('http', 'ws')}ws`);
     try {
@@ -293,7 +293,7 @@ describe('startServer', () => {
     const root = await project('stale uploads');
     const first = await start(root);
     await first.close();
-    const stale = path.join(root, 'agents', 'tmp', '.vg-upload-2147483646-00ff00ff00ff.tmp');
+    const stale = path.join(root, 'agents', 'tmp', '.hlg-upload-2147483646-00ff00ff00ff.tmp');
     await fsp.writeFile(stale, 'half an upload');
     await start(root);
     expect(fs.existsSync(stale)).toBe(false);
@@ -323,12 +323,12 @@ describe('startServer', () => {
     const root = await project();
     const serverModule = pathToFileURL(fileURLToPath(new URL('./server.ts', import.meta.url))).href;
     const script = `const { startServer } = await import(${JSON.stringify(serverModule)});
-const s = await startServer({ root: process.env.VG_TEST_ROOT, port: 0, uiDir: null });
+const s = await startServer({ root: process.env.HLG_TEST_ROOT, port: 0, uiDir: null });
 await s.close();
 process.stdout.write('closed\\n');`;
     const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
       cwd: REPO,
-      env: { ...env, VG_TEST_ROOT: root },
+      env: { ...env, HLG_TEST_ROOT: root },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
@@ -352,8 +352,8 @@ process.stdout.write('closed\\n');`;
     const pyModule = pathToFileURL(fileURLToPath(new URL('./terminal/pyhelper.ts', import.meta.url))).href;
     const script = `const { startServer } = await import(${JSON.stringify(serverModule)});
 const { pythonPtyBackend } = await import(${JSON.stringify(pyModule)});
-const terminal = process.env.VG_BACKEND === 'python-pty' ? { load: async () => ({ backend: pythonPtyBackend('python3'), availability: { available: true, backend: 'python-pty' } }) } : {};
-const s = await startServer({ root: process.env.VG_TEST_ROOT, port: 0, uiDir: null, terminal });
+const terminal = process.env.HLG_BACKEND === 'python-pty' ? { load: async () => ({ backend: pythonPtyBackend('python3'), availability: { available: true, backend: 'python-pty' } }) } : {};
+const s = await startServer({ root: process.env.HLG_TEST_ROOT, port: 0, uiDir: null, terminal });
 const t = s.terminals.createSession({ cols: 80, rows: 24 });
 const session = s.terminals.get(t.id);
 let out = '';
@@ -365,11 +365,11 @@ await s.close();
 process.stdout.write('closed ' + (Date.now() - t0) + ' ' + pid + ' ' + s.info().terminal.backend + '\\n');`;
     // a script FILE, not `-e`: node-pty on Windows runs a worker thread, which inherits execArgv (an `-e`
     // script would run again in it instead of the worker's own code)
-    const scriptFile = path.join(await tmp('vg-srv-term-script-'), 'run.mts');
+    const scriptFile = path.join(await tmp('hlg-srv-term-script-'), 'run.mts');
     await fsp.writeFile(scriptFile, script);
     const child = spawn(process.execPath, ['--import', 'tsx', scriptFile], {
       cwd: REPO,
-      env: { ...env, VG_TEST_ROOT: root, VG_BACKEND: backend },
+      env: { ...env, HLG_TEST_ROOT: root, HLG_BACKEND: backend },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
@@ -615,7 +615,7 @@ process.stdout.write('closed ' + (Date.now() - t0) + ' ' + pid + ' ' + s.info().
   });
 
   it('uses the tmp-dir socket for long project paths (Windows: the same short pipe name as always)', async () => {
-    const root = path.join(await tmp('vg-long-'), 'x'.repeat(90));
+    const root = path.join(await tmp('hlg-long-'), 'x'.repeat(90));
     const s = await start(root);
     expect(s.socket).toBe(chooseSocketPath(root));
     if (WIN) expect(isPipePath(s.socket!)).toBe(true);
@@ -688,7 +688,7 @@ process.stdout.write('closed ' + (Date.now() - t0) + ' ' + pid + ' ' + s.info().
     expect(gitless).toBeInstanceOf(StartupError);
     expect((gitless as Error).message).toMatch(/git/);
     expect((gitless as StartupError).hint).toMatch(/install/i);
-    const file = path.join(await tmp('vg-file-'), 'not-a-folder');
+    const file = path.join(await tmp('hlg-file-'), 'not-a-folder');
     await fsp.writeFile(file, 'x');
     const notDir = await start(file).catch((e: unknown) => e);
     expect(notDir).toBeInstanceOf(StartupError);
@@ -799,7 +799,7 @@ describe('WebSocket broadcasts from the running server', () => {
     const viaSocket = (method: string, urlPath: string, body?: unknown) =>
       new Promise<number>((resolve, reject) => {
         const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
-        const req = http.request({ socketPath: s.socket!, method, path: urlPath, headers: { 'content-type': 'application/json', 'x-vibegraph-client': 'agent', ...(data ? { 'content-length': String(data.length) } : {}) } }, (res) => {
+        const req = http.request({ socketPath: s.socket!, method, path: urlPath, headers: { 'content-type': 'application/json', 'x-halugraph-client': 'agent', ...(data ? { 'content-length': String(data.length) } : {}) } }, (res) => {
           res.resume();
           res.on('end', () => resolve(res.statusCode!));
         });
@@ -893,10 +893,10 @@ describe('WebSocket broadcasts from the running server', () => {
     await waitFor(() => messages.some((m) => m.type === 'state' && m.state.head === cleaned.commit.slice(0, 7) && !(m.state.assets ?? []).some((a) => a.file === up.file)));
   });
 
-  it('project settings edits refresh ProjectInfo.vg', async () => {
-    const vgFile = path.join(s.root, '.vg');
-    const text = fs.readFileSync(vgFile, 'utf8').replace(/^main: .*$/m, 'main: examples/synth');
-    await fsp.writeFile(vgFile, text);
-    await waitFor(async () => (await getJson(`${s.url}api/project`)).vg.main === 'examples/synth');
+  it('project settings edits refresh ProjectInfo.hlg', async () => {
+    const hlgFile = path.join(s.root, '.hlg');
+    const text = fs.readFileSync(hlgFile, 'utf8').replace(/^main: .*$/m, 'main: examples/synth');
+    await fsp.writeFile(hlgFile, text);
+    await waitFor(async () => (await getJson(`${s.url}api/project`)).hlg.main === 'examples/synth');
   });
 });
