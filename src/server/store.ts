@@ -574,7 +574,8 @@ export class ProjectStore extends EventEmitter {
    * `assets/…` paths) or, when omitted, every file no graph on disk references. A listed file that a graph
    * references → 409 (hint: where), an unknown one → 404, a malformed one → 400; nothing is deleted then.
    * The removal of files git tracks is committed on its own (`Git.commitPaths`, message `Clean up unused
-   * attachments: <names>`) and emits `'saved'`; untracked ones need no commit. Runs under the save lock.
+   * attachments: <names>`) and emits `'saved'`; untracked ones need no commit (a commit that fails because the
+   * disk is full → 507, any other failure → 500; the files stay removed). Runs under the save lock.
    */
   cleanupAssets(files: string[] | undefined, git: Git): Promise<AssetCleanupResponse> {
     return this.saveLock.run(async () => {
@@ -610,6 +611,8 @@ export class ProjectStore extends EventEmitter {
         try {
           commit = await git.commitPaths(message, committed);
         } catch (err) {
+          // *(M7)* the clean-up is what a user runs when the disk is full: that is a 507 too (spec §5.3)
+          if (isDiskFullError(err)) throw new StoreError(507, 'the files were removed, but the git commit failed: the disk is full', DISK_FULL_HINT);
           throw new StoreError(500, `the files were removed, but the git commit failed: ${(err as Error).message}`, 'Check the project with "git status" in a terminal; the next save commits the removal.');
         }
         if (commit) this.emit('saved', { commit, message, written: [], deleted: removed } satisfies SaveResponse, [] satisfies FileChange[]);

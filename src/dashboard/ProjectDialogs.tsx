@@ -5,6 +5,7 @@ import type { CloudOperation, CloudProject } from '../shared/cloudApi';
 import { slugProblem } from '../shared/cloudNames';
 import { ConfirmDialog, DialogError } from './components';
 import { useDashEnv } from './env';
+import { DASH_LABELS } from './labels';
 import { errorText, useToast } from './toast';
 
 /** Why `slug` cannot be a new project name, or null. */
@@ -51,7 +52,7 @@ export function NewProjectDialog({ open, taken, login, onClose, onStarted }: { o
   };
   return (
     <Dialog open={open} onClose={busy ? undefined : close} aria-labelledby="new-project-title" maxWidth="sm" fullWidth>
-      <DialogTitle id="new-project-title">New project</DialogTitle>
+      <DialogTitle id="new-project-title">{DASH_LABELS.newProject}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
           <TextField
@@ -85,7 +86,7 @@ export function NewProjectDialog({ open, taken, login, onClose, onStarted }: { o
           Cancel
         </Button>
         <Button variant="contained" onClick={submit} disabled={busy || slug === '' || problem !== null}>
-          Create
+          {DASH_LABELS.create}
         </Button>
       </DialogActions>
     </Dialog>
@@ -234,14 +235,14 @@ export function PreviewDialog({ project, onClose, onRotated }: { project: CloudP
               toast((await copy(url)) ? 'Preview link copied' : 'Could not copy — select the link and copy it yourself', 'info');
             }}
           >
-            Copy link
+            {DASH_LABELS.copyLink}
           </Button>
           <Button variant="outlined" href={url} target="_blank" rel="noopener noreferrer">
             Open
           </Button>
           <Box sx={{ flex: 1 }} />
           <Button color="warning" onClick={() => setConfirm(true)}>
-            Rotate link…
+            {DASH_LABELS.rotateLink}
           </Button>
         </Stack>
       </DialogContent>

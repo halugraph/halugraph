@@ -20,13 +20,13 @@ the gateway treats every answer as attacker-controlled (`client.ts`).
 | file | what |
 |---|---|
 | `protocol.ts` | wire rules shared by supervisor, client and `local.ts`: `keyMatches` (constant-time, SHA-256 of both), `isValidWorkspaceKey`, `parseListen`, trash names (`trashEntryName` / `parseTrashEntryName`), limits (`MAX_BUNDLE_BYTES` 2 GiB, `USAGE_MAX_AGE_MS` 10 min, `TRASH_KEEP_MS` 7 days), and the shape checks of every untrusted answer (`asSupervisorProject`, `asActivityResponse`, `asSupervisorActivity`, `asSupervisorUsage`, `asGitRemoteInfo`, `asGitPullResult`, `asGitOperation`) and of the start options (`asStartOptions`) — they never throw |
-| `supervisor.ts` | `startSupervisor(o)` → `{port, close(), closed}` and `runSupervisor(argv)` (the CLI: flags below; prints `{"ready":{"port":N}}` first; SIGTERM / SIGINT / `POST /control/shutdown` / the end of stdin with `--exit-with-stdin` → every project server stopped in parallel, then exit) |
+| `supervisor.ts` | `startSupervisor(o)` → `{port, close(), closed}` and `runSupervisor(argv)` (the CLI: flags below; prints `{"ready":{"port":N}}` first; SIGTERM / SIGINT / `POST /control/shutdown` / the end of stdin with `--exit-with-stdin` → every project server stopped in parallel, then exit). Start-up never blocks on the home's leftovers: the expired trash, staging folders of a crashed import / create and old bundles in `~/.halugraph-tmp` are listed before it listens and removed in the background afterwards. `controlTarget` / `proxyTarget` (raw request targets, below), `saveBody` (a request body to a 0600 file; every destination failure rejects, ENOSPC / EDQUOT → 507 `full`), `BUNDLE_TMP_DIR` |
 | `runner.ts` | `ProjectRunner`: project servers as children (`cloudCommand(['project-server', spec, '--exit-with-stdin'])`, own process group, cwd = the project), the ready line, the limit (409 `too-many-projects` with `running`), the terminal check (409 `running-elsewhere` with `pid`), stop = `POST /api/shutdown` ≤ 3 s, then the whole tree (collected before the shutdown) |
 | `projectServer.ts` | `runProjectServer(argv)`: reads the spec (`ProjectServerSpec`, checked), `startServer({root, host:'127.0.0.1', port:0, previewPort:0, open:false, uiDir:null, allowOrigins:[publicOrigin], maxAttachmentMb, hosted})`, prints `{"ready":{"port","previewPort","terminalToken"}}`; `{"alreadyRunning":{"pid","url"}}` + exit 3 when a server runs for the project; `{"error":{…}}` + exit 1 otherwise |
-| `projects.ts` | `ProjectDirs`: discovery (`~/projects/*/` with a `.hlg`; a symlinked folder only when its real path is inside the real home), create (`initProject` into a staging folder, renamed into place), rename, trash (`-2`, `-3` … for two trashes in one second), purge (> 7 days, by name, else mtime), empty; `ProjectError(status, message, code, hint)` |
-| `gitOps.ts` | `branchCommit`, `openBundle` (`git bundle create --quiet - refs/heads/<b>`), `cloneBundle` (import: `git clone --single-branch --branch <b>` with `transfer.fsckObjects`, `.hlg` must be a regular file at the root, `origin` removed, `refs/remotes/github/<b>` set; nothing left behind on failure), `setTracking` |
-| `gitExec.ts` | `runGit` / `spawnGit`: fixed argv, no shell, no prompt, `GIT_DIR` & co. removed, its own process group; `killGit` (a timeout or an aborted bundle ends git and everything it started) |
-| `home.ts` | `seedHome` (first start: the skeleton into an empty home, `~/.gitconfig` with the name or login and `<id>+<login>@users.noreply.github.com` — written with `git config --file`, never by hand —, `~/projects/`, which must resolve inside the home), `parseIdentity`, `identityFromEnv` |
+| `projects.ts` | `ProjectDirs`: discovery (`~/projects/*/` with a `.hlg`; a symlinked folder only when its real path is inside the real home), create (`initProject` into a staging folder, renamed into place), rename, trash (`-2`, `-3` … for two trashes in one second), purge (> 7 days, by the time in the trash name only — other names stay), empty; a `~/.halugraph-trash` that is no real folder (a link, a file) is never followed: purge and empty do nothing, trash answers 409; `stagingPath` / `stagingLeftovers` (`.import-<slug>-<12 hex>`, `.creating-<slug>-<12 hex>`; real folders only); `ProjectError(status, message, code, hint)` |
+| `gitOps.ts` | `branchCommit`, `openBundle` (`git bundle create --quiet - refs/heads/<b>`), `cloneBundle` (import: `git clone --no-checkout --single-branch --branch <b>` with `transfer.fsckObjects`, then `git fsck --no-dangling --strict` of the fresh clone — git ≤ 2.47 ignores `transfer.fsckObjects` for a bundle (measured on 2.43) —, then the symbolic links of the fetched commit (`treeLinks`: `git ls-tree -r -z` + `git cat-file --batch` through the linear readers of `src/shared/treeLinks.ts` — paths and targets as bytes, ≤ 4096 bytes kept per target, the listing stops after 20 001 links; `checkTreeLinks`, the ONE rule shared with the project server's pull: absolute, empty, too long, *(round 5)* a part of its name or of its target over 255 bytes (NAME_MAX of Linux / macOS, refused before any Unicode normalization), leaving the project once resolved through the tree's own links in every way a platform may — e.g. `d -> .` + `y -> d/d/d/../../..` —, or named like another link apart from letter case / Unicode form (*round 4*: `X -> .` + `x -> sub` no longer hides `X/X/../..`) → 400 naming the link, D7; a tree with more than 20 000 links or more than 1 000 000 resolution steps → 400 as a whole — the check of the verifier's 633-byte bundle with 101 links that stalled the event loop for 14 s takes ~5 ms; *(round 5)* folding a name part costs of that budget, its length in bytes when it needs Unicode normalization, *(round 6)* one step per 8 bytes when ASCII, so 20 000 links with long ASCII names still import), and only then `git reset --hard <sha>` checks it out; `.hlg` must be a regular file at the root, `origin` removed, `refs/remotes/github/<b>` set; nothing left behind on failure), `setTracking` |
+| `gitExec.ts` | `runGit` / `spawnGit` (stdin a pipe with `stdin: true`): fixed argv, no shell, no prompt, `GIT_DIR` & co. removed, its own process group; `killGit` (a timeout or an aborted bundle ends git and everything it started) |
+| `home.ts` | `seedHome` (first start: the skeleton into an empty home, `~/.gitconfig` with the name or login and `<id>+<login>@users.noreply.github.com` — written with `git config --file`, never by hand —, `~/projects/`: a folder or a link to one inside the home; anything else there — a file, a dangling link, a link out of the home or to the home — is moved aside to `~/projects.broken-<yyyymmddThhmmssZ>[-n]` and a new folder made, so the supervisor always starts and the user keeps a terminal), `parseIdentity`, `identityFromEnv` |
 | `usage.ts` | `walkUsage(root, seen)` (st_blocks × 512, each inode once, symlinks not followed, iterative) and `CachedMeasure` (at most every 10 min, one run shared) — also the plain-dir usage of `local.ts` |
 | `children.ts` | `readJsonLine` (the first JSON-object line of a child's stdout; non-JSON lines skipped; timeout / abort / byte limit), `waitForExit`, `treeOf`, `killTree` (session, group and descendants; `taskkill /T /F` on Windows) |
 | `proxy.ts` | `proxyHttp` (streaming both ways, abort propagation, 502 JSON when unreachable) and `proxyUpgrade` (the upstream's 101 passed on verbatim, then the two sockets piped; a refusal passed on and closed); hop-by-hop headers and the key are never forwarded; `Host: 127.0.0.1:<port>` |
@@ -38,11 +38,21 @@ the gateway treats every answer as attacker-controlled (`client.ts`).
 Every request (upgrades included) needs `x-halugraph-workspace-key`; a wrong, missing or repeated header →
 403 `Connection: close`, before routing. Errors are `{error, hint?, code?}` (+ `running` / `pid`).
 
+Request targets are never normalised (spec §13.1): a target under `/p/` or `/pv/` is proxied verbatim when its
+slug part is a slug, else 400 (never parsed into a control path: `/pv/demo\..\..\control\projects`); a control
+route is matched on the raw path, and a backslash, a `%`-escape, a `#`, an empty or a dot segment in it, or an
+absolute-form target, is 400 (the query may hold escapes: branch names).
+
+Bundles of a pull or an import are saved to a private folder on the home volume, `~/.halugraph-tmp/bundle-XXXXXX/`
+(0700; never the `/tmp` tmpfs, which is smaller than a bundle may be; a link or a file in its place is moved
+aside to `~/.halugraph-tmp.broken-<stamp>`), removed before the answer, and swept at the next start after a
+crash; a full volume while saving → 507 `full`.
+
 | route | does |
 |---|---|
 | `GET /control/projects` | `{projects: SupervisorProject[]}` (running ones with `port`, `previewPort`, `terminalToken`, `startedAt`) |
 | `POST /control/projects {slug, name?, description?}` | init in-process → `SupervisorProject`; 409 `exists` |
-| `POST /control/projects/import?slug=&branch=` | body = the bundle (≤ 2 GiB, saved to a private temp folder) → clone → `SupervisorProject`; 409 `not-a-project` / `exists`; 400 bad bundle |
+| `POST /control/projects/import?slug=&branch=` | body = the bundle (≤ 2 GiB, saved to `~/.halugraph-tmp`, removed afterwards) → clone into a staging folder (`cloneBundle`: every object fsck-checked and every symbolic link checked before the checkout) → renamed into place → `SupervisorProject`; 409 `not-a-project` / `exists`; 400 bad bundle (unreadable, no such branch, an object `git fsck --strict` refuses, or a symbolic link that is absolute or leaves the project — named in the error); 507 `full` — nothing is left behind |
 | `GET /control/projects/<slug>` | `SupervisorProject`; 404 |
 | `POST /control/projects/<slug>/rename {to}` | stops its server first; 409 `exists` / `running-elsewhere` |
 | `POST /control/projects/<slug>/trash` | stops its server first → `{trashedAs}` |
@@ -50,12 +60,12 @@ Every request (upgrades included) needs `x-halugraph-workspace-key`; a wrong, mi
 | `POST /control/projects/<slug>/stop` | `{ok:true}`; idempotent |
 | `GET /control/projects/<slug>/git` | the project server's `GET /api/git/remote` (shape-checked); 409 `not-running` |
 | `POST /control/projects/<slug>/bundle {branch}` | `application/x-git-bundle` stream; 404 no such branch; cut off (connection destroyed) above the limit |
-| `POST /control/projects/<slug>/pull?branch=` | body = the bundle → the project server's `POST /api/git/pull {bundle, branch}` → polls its operation → `GitPullResult`, or 409 with the operation's `GitErrorCode`; the temp bundle is gone before the answer; 409 `not-running` |
+| `POST /control/projects/<slug>/pull?branch=` | body = the bundle (saved to `~/.halugraph-tmp`) → the project server's `POST /api/git/pull {bundle, branch}` → polls its operation → `GitPullResult`, or 409 with the operation's `GitErrorCode`; the temp bundle is gone before the answer; 409 `not-running`; 507 `full` |
 | `POST /control/projects/<slug>/tracking {branch, sha}` | `git update-ref refs/remotes/github/<branch> <sha>` |
 | `GET /control/activity` | `SupervisorActivity`: each running server's `GET /api/activity` (5 s, ≤ 64 KiB, invalid answers left out) and `lastActivityAt` = max(own create / import / rename / trash / empty, `lastIoAt`, `lastAgentActivityAt`, now while a compile is active) |
 | `GET /control/usage` | per project `bytes` (the whole folder) and `compilesBytes` (`agents/compiles`, only when it resolves inside the project), `trashBytes`, `measuredAt`; at most every 10 min |
 | `POST /control/trash/empty`, `POST /control/shutdown` | `{ok:true}` |
-| `/p/<slug>/…`, `/pv/<slug>/…` | the proxy; 503 `not-running`; upgrades only under `/p/` |
+| `/p/<slug>/…`, `/pv/<slug>/…` | the proxy (the rest of the target verbatim); 503 `not-running`; 400 when the slug part is no slug; upgrades only under `/p/` |
 
 ## `halugraph-cloud workspace` flags
 
@@ -69,13 +79,18 @@ parent's pipe ends — the process backend; never in Docker, where stdin is `/de
 
 `createLocalWsd({config, clock, log, githubApp?, command?, env?})` → `LocalWsd` (`WsdApi` + `shutdown()`).
 Supervisors are children with HOME = `data_dir/homes/<id>/` and a fresh 0600 key in `data_dir/run/<id>/` per start,
-an **allow-listed environment** (`CHILD_ENV_ALLOWLIST`: no `HALUGRAPH_DEV_*` secret, no token reaches a workspace)
-and `--exit-with-stdin`; `stopWorkspace` = SIGTERM, ≤ 10 s, then the tree. `usage` = a walk of the home, ≤ every
+an **allow-listed environment** (`CHILD_ENV_ALLOWLIST`: no `HALUGRAPH_DEV_*` secret, no token reaches a workspace;
+a workspace — never a job — also gets `WORKSPACE_ENV_PASSTHROUGH`: `HALUGRAPH_AGENT_PATH` and the `HLG_FAKE_*`
+variables of `e2e/fake-agents`, so an e2e run gives its project servers the fake agent CLIs instead of the
+machine's real ones) and `--exit-with-stdin`; `stopWorkspace` = SIGTERM, ≤ 10 s, then the tree. `usage` = a walk of the home, ≤ every
 10 min, totals from the quota (inodes `quota / 8192`). `job`: `verifyUserCanPush` → `installationToken` (the wsd
 area's `createGithubApp`, key in `HALUGRAPH_DEV_GITHUB_APP_KEY`) → `halugraph-cloud job --work-dir <temp>` with the
-`JobWireRequest` line (+ the bundle) on stdin (`writeJobInput` / `readJobOutput` of `../job/protocol.ts`); one job
-per user, `capacity.max_concurrent_jobs` overall (`busy`); 10 min; the token is revoked and the folder removed once
-the job ended and its bundle was read. `grow` is a no-op, `firewallCheck` ok.
+`JobWireRequest` line (+ the bundle) on stdin (`writeJobInput` / `readJobOutput` of `../job/protocol.ts`); the
+request is checked like wsd's (`sourceBranch` — "Push as a new branch" — for a push only and a valid branch name,
+passed on the job line only when given); the outcome is `jobOutcomeOf` (an import of branch `''` names the default
+branch the job found; a pull / import naming no or another branch fails and its bundle is dropped); one job per
+user, `capacity.max_concurrent_jobs` overall (`busy`); 10 min; the token is revoked and the folder removed once the
+job ended and its bundle was read. `grow` is a no-op, `firewallCheck` ok.
 
 ## Tests
 
@@ -86,7 +101,11 @@ npx vitest run src/cloud/workspace src/cloud/wsd/local.test.ts
 * `supervisor.test.ts` — the key check (also upgrades, the proxy, a repeated header), every control route, the
   proxy (Host rewrite, no key forwarded, 20 MB streamed upload, abort propagation, a 2 MiB WebSocket pipe), limits
   and concurrency, the terminal 409, a stuck start, tree kill, activity aggregation, git / pull / bundle / import /
-  tracking, usage caching, shutdown — against fake project servers (`testFakes.ts`).
+  tracking, usage caching, shutdown — against fake project servers (`testFakes.ts`); raw request targets (a
+  `\..\` or a non-slug after `/p/` / `/pv/` never reaches `/control`), `saveBody` (a write error while it waits
+  for drain, an open failure while the body is still arriving, ENOSPC → 507), bundles in `~/.halugraph-tmp`, a
+  planted link refused by the import route, and start-up (a purge that never ends does not delay readiness;
+  staging folders and old bundles swept, links and other names kept; a broken `~/projects` moved aside).
 * `supervisor.real.test.ts` — **real** project servers in temp homes (through a tsx launcher, so it does not need
   the gateway's `cli.ts`): hosted `ProjectInfo`, the UI WebSocket and the terminal token through the proxy, a
   terminal ended with its server (ps), activity, git, a bundle → bare repository → pull round trip, the 409 of a
@@ -94,12 +113,18 @@ npx vitest run src/cloud/workspace src/cloud/wsd/local.test.ts
 * `client.test.ts` — every route against the real supervisor, and a hostile supervisor (invalid shapes, non-JSON,
   oversized answers and headers, timeouts, a refused connection, oversized / cut / cancelled bundles).
 * `projects`, `gitOps`, `gitExec`, `home`, `usage`, `children`, `protocol`, `projectServer`, `proxy`, `runner` — unit
-  tests (symlinks out of the home, corrupt bundles, a `.hlg` symlink, `+main`, a git alias outliving a timeout,
+  tests (symlinks out of the home, corrupt bundles, a bundle with a bad-date commit that git 2.43 clones unchecked —
+  refused by the fsck, mutation-checked, also through the import route —, symbolic links of an imported tree
+  (the planted `build/latest/k → ~/.claude/.credentials.json`, absolute targets, escapes through other links of
+  the tree, loops; links inside the project kept), a trash that is a link to the home or elsewhere, a file or a
+  dangling link (nothing deleted), a `~/projects` that is a file or a link out of the home (moved aside), a `.hlg` symlink, `+main`, a git alias outliving a timeout,
   hop-by-hop headers, starts in flight against the limit, seeded random trees and JSON).
 * `../wsd/local.test.ts` — real supervisors (tsx launcher), a fake GitHub App and a fake job: keys and their mode,
   shared starts, two users, the environment allow-list (`/proc/<pid>/environ`), stop / stopAll / shutdown with no
   process left, a supervisor ending with a SIGKILLed gateway, usage, push / pull / import plumbing (the token only on
-  the job's stdin, revoked afterwards), verification first, `busy`, abort.
+  the job's stdin, revoked afterwards; `sourceBranch` on the job line only when given; the default branch of an
+  import as `outcome.branch`, no branch → a failure), verification first, `busy`, abort; `HALUGRAPH_AGENT_PATH` and
+  the fake agents' variables reach a workspace (`/proc/<pid>/environ`), never a job.
 
 POSIX only: cloud mode is Linux-only (spec §13); the tests are `describe.skipIf(win32)` with that reason in the
 title, and `cloudPlatformProblem` is tested on every OS. Children are killed in `afterEach` and every suite

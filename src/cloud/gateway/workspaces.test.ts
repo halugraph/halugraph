@@ -1,4 +1,4 @@
-import { WorkspaceUnavailable, type ProjectRecord, type UserProfile } from '../contracts';
+import { WorkspaceUnavailable, type ProjectRecord, type UserProfile, type WorkspaceEndpoint } from '../contracts';
 import {
   FakeHttpFailure,
   fakeAcl,
@@ -342,7 +342,148 @@ describe.skipIf(skipWin)('workspace manager (spec §13.4) — cloud mode is Linu
     const e = await unavailable(t.m.ensureProject(alice, await recordOrFake(t, 'synth')));
     expect(e.reason).toBe('volume-check-failed');
     expect(t.wsd.ensures).toHaveLength(1);
-    expect(t.audit.entries.some((a) => a.event === 'workspace-failed' && a.reason === 'cloud-volume-check-failed')).toBe(true);
+    // its own event (spec §13.5, §13.10), not workspace-failed
+    expect(t.audit.entries.filter((a) => a.event === 'volume-check-failed')).toEqual([
+      expect.objectContaining({ actor: { id: 1, login: 'alice' }, target: 'alice', result: 'failed' }),
+    ]);
+    expect(t.audit.entries.some((a) => a.event === 'workspace-failed')).toBe(false);
+  });
+
+  it('a workspace under maintenance on the host (wsd answers maintenance while a volume verb holds its lock): "under maintenance", busy, retried later', async () => {
+    const t = setup();
+    t.wsd.hooks.ensure = async () => {
+      throw Object.assign(new Error('your workspace is under maintenance — try again in a few minutes'), { code: 'maintenance' });
+    };
+    const alice = (await t.users.get(1))!;
+    const op = t.m.start(alice);
+    await vi.waitFor(() => expect(t.m.status(1).status).toBe('failed'));
+    expect(t.m.status(1).reason).toBe('maintenance');
+    expect(t.operations.get(op.id, 1)).toMatchObject({ state: 'failed', error: { code: 'maintenance', message: expect.stringMatching(/under maintenance/) } });
+    const e = await unavailable(t.m.ensureProject(alice, await recordOrFake(t, 'synth')));
+    expect(e.reason).toBe('busy');
+    expect(e.message).toMatch(/under maintenance/);
+    expect(t.audit.entries.filter((a) => a.event.startsWith('workspace-')).map((a) => [a.event, a.reason])).toEqual([['workspace-refused', 'maintenance']]);
+    expect(t.wsd.stops).toEqual([]);
+    // a caller that waits for the start (ready) is told to come back in a minute
+    const r = setup();
+    r.wsd.hooks.ensure = t.wsd.hooks.ensure;
+    await expect(r.m.ready((await r.users.get(1))!)).rejects.toMatchObject({ reason: 'busy', retryAfterSec: 60, message: expect.stringMatching(/under maintenance/) });
+    // once the maintenance is over, the next start goes through
+    t.wsd.hooks.ensure = undefined;
+    t.clock.advance(11_000);
+    expect((await unavailable(t.m.ensureProject(alice, await recordOrFake(t, 'synth')))).reason).toBe('starting');
+    await untilRunning(t.m, 1);
+  });
+
+  it('every other wsd busy (no free network, too many connections, a stuck mount) is the busy page, never "under maintenance" (round 4, decision f)', async () => {
+    for (const why of ['no free workspace network', 'too many connections', 'a leftover mount of workspace 1 could not be unmounted']) {
+      const t = setup();
+      t.wsd.hooks.ensure = async () => {
+        throw Object.assign(new Error(why), { code: 'busy' });
+      };
+      const alice = (await t.users.get(1))!;
+      const op = t.m.start(alice);
+      await vi.waitFor(() => expect(t.m.status(1).status).toBe('failed'));
+      expect(t.m.status(1).reason, why).toBe('busy');
+      expect(t.operations.get(op.id, 1)).toMatchObject({ state: 'failed', error: { code: 'busy', message: 'halugraph is busy — try again in a moment' } });
+      const e = await unavailable(t.m.ensureProject(alice, await recordOrFake(t, 'synth')));
+      expect(e.reason).toBe('busy');
+      expect(e.message).not.toMatch(/maintenance/);
+      const r = setup();
+      r.wsd.hooks.ensure = t.wsd.hooks.ensure;
+      await expect(r.m.ready((await r.users.get(1))!)).rejects.toMatchObject({ reason: 'busy', retryAfterSec: 15, message: 'halugraph is busy — try again in a moment' });
+      expect(t.audit.entries.filter((a) => a.event.startsWith('workspace-')).map((a) => [a.event, a.reason])).toEqual([['workspace-refused', 'capacity: wsd is busy']]);
+      expect(t.wsd.stops).toEqual([]);
+    }
+  });
+
+  it('audits the volume events wsd reports with the start: volume-created, volume-grown (spec §13.10)', async () => {
+    const t = setup();
+    const volumes: unknown[] = [{ created: true }, { grownToGb: 80 }, { created: true, grownToGb: 60 }, { grownToGb: -3, created: 'yes' }, 'junk', undefined];
+    let n = 0;
+    t.wsd.hooks.ensure = async (r) => {
+      const volume = volumes[n++];
+      return { host: '127.0.0.1', port: 17000 + r.seq, key: `key-${r.user}-${n}`, startedAt: '2026-10-01T10:00:00.000Z', version: '0.7.0', ...(volume !== undefined ? { volume } : {}) } as WorkspaceEndpoint;
+    };
+    const alice = (await t.users.get(1))!;
+    for (let i = 0; i < volumes.length; i++) {
+      t.m.start(alice);
+      await untilRunning(t.m, 1);
+      await t.m.stop(1, 'user');
+      t.clock.advance(11_000);
+    }
+    expect(t.audit.entries.filter((a) => a.event.startsWith('volume-')).map((a) => [a.event, a.actor?.id, a.target, a.result, a.reason])).toEqual([
+      ['volume-created', 1, 'alice', 'ok', '50 GiB'],
+      ['volume-grown', 1, 'alice', 'ok', '→ 80 GiB'],
+      ['volume-created', 1, 'alice', 'ok', '50 GiB'],
+      ['volume-grown', 1, 'alice', 'ok', '→ 60 GiB'],
+    ]);
+  });
+
+  it('a workspace that went away (stopped from the host CLI, crashed) cancels the user’s running operations', async () => {
+    const t = setup();
+    const failed: string[] = [];
+    t.m.start((await t.users.get(1))!);
+    await untilRunning(t.m, 1);
+    const op = t.m.operationScope(1, (reason) => failed.push(reason));
+    const bob = t.m.operationScope(2, (reason) => failed.push(`bob ${reason}`));
+    t.wsd.running.delete(1);
+    await t.m.reconcile();
+    expect(t.m.status(1)).toMatchObject({ status: 'stopped', reason: 'gone' });
+    expect(failed).toEqual(['gone']);
+    expect(op.signal.aborted).toBe(true);
+    expect(bob.signal.aborted).toBe(false);
+    bob.done();
+  });
+
+  it('a stop that wsd could not do is "failed / stop-failed"; the next stop retries it and audits it as stopped', async () => {
+    const t = setup();
+    t.m.start((await t.users.get(1))!);
+    await untilRunning(t.m, 1);
+    let fail = true;
+    t.wsd.hooks.stop = async () => {
+      if (fail) throw new Error('wsd is restarting');
+    };
+    await t.m.stop(1, 'acl');
+    expect(t.m.status(1)).toMatchObject({ status: 'failed', reason: 'stop-failed' });
+    expect(t.audit.entries.some((a) => a.event === 'workspace-stopped')).toBe(false);
+    fail = false;
+    await t.m.stop(1, 'acl');
+    expect(t.m.status(1)).toMatchObject({ status: 'stopped', reason: 'acl' });
+    expect(t.wsd.stops).toEqual([
+      { user: 1, reason: 'acl' },
+      { user: 1, reason: 'acl' },
+    ]);
+    expect(t.audit.entries.filter((a) => a.event === 'workspace-stopped').map((a) => a.reason)).toEqual(['acl']);
+  });
+
+  it('a GitHub rename restarts a running project server, so its hosted info names the new login', async () => {
+    const t = setup();
+    const alice = (await t.users.get(1))!;
+    t.m.start(alice);
+    await untilRunning(t.m, 1);
+    const rec = await record(t.users, 1, 'synth');
+    await vi.waitFor(async () => expect(await t.m.ensureProject(alice, rec)).toMatchObject({ pathPrefix: '/p/synth' }));
+    expect(t.supervisors[1].starts.map((s) => s.o.hosted.login)).toEqual(['alice']);
+    const renamed = { ...alice, login: 'alice-renamed' };
+    await vi.waitFor(async () => expect(await t.m.ensureProject(renamed, rec)).toMatchObject({ pathPrefix: '/p/synth' }));
+    expect(t.supervisors[1].starts.map((s) => [s.o.hosted.login, s.o.hosted.basePath])).toEqual([
+      ['alice', '/alice/synth'],
+      ['alice-renamed', '/alice-renamed/synth'],
+    ]);
+    expect(t.supervisors[1].calls.filter((c) => c.method === 'stop').map((c) => c.args[0])).toEqual(['synth']);
+    // the same login again: no restart
+    await t.m.ensureProject(renamed, rec);
+    expect(t.supervisors[1].starts).toHaveLength(2);
+  });
+
+  it('polls usage on its own interval when one is given (no idle tick needed)', async () => {
+    const t = setup({ pollIntervalMs: 0, usageIntervalMs: 10 });
+    t.m.start((await t.users.get(1))!);
+    await untilRunning(t.m, 1);
+    t.wsd.usageOf.set(1, { bytesUsed: 45 * GIB, bytesTotal: 50 * GIB, inodesUsed: 1, inodesTotal: 100 });
+    await vi.waitFor(() => expect(t.m.usage(1)).toMatchObject({ level: 'warn' }), { timeout: 2000, interval: 5 });
+    await t.m.close();
   });
 
   it('stops a workspace whose supervisor never answers (nothing is left running)', async () => {
@@ -354,6 +495,67 @@ describe.skipIf(skipWin)('workspace manager (spec §13.4) — cloud mode is Linu
     t.m.start((await t.users.get(1))!);
     await vi.waitFor(() => expect(t.m.status(1).status).toBe('failed'), { timeout: 3000 });
     expect(t.wsd.stops).toEqual([{ user: 1, reason: 'failed' }]);
+  });
+
+  it('a failed start whose clean-up stop fails is "failed / stop-failed", so the next stop (a revocation) retries it (round 4, decision c)', async () => {
+    const sup = fakeSupervisor();
+    sup.hooks.projects = async () => {
+      throw new Error('ECONNREFUSED');
+    };
+    const t = setup({ supervisors: { 1: sup } });
+    t.wsd.hooks.stop = async () => {
+      throw new Error('wsd is restarting');
+    };
+    t.m.start((await t.users.get(1))!);
+    await vi.waitFor(() => expect(t.m.status(1).status).toBe('failed'), { timeout: 3000 });
+    expect(t.m.status(1)).toMatchObject({ status: 'failed', reason: 'stop-failed' });
+    expect(t.wsd.running.has(1)).toBe(true);
+    t.wsd.hooks.stop = undefined;
+    await t.m.stop(1, 'acl');
+    expect(t.wsd.running.has(1)).toBe(false);
+    expect(t.m.status(1)).toMatchObject({ status: 'stopped', reason: 'acl' });
+    expect(t.wsd.stops).toEqual([
+      { user: 1, reason: 'failed' },
+      { user: 1, reason: 'acl' },
+    ]);
+  });
+
+  it('a lost ensure_workspace answer (wsd may have started it) is cleaned up with a stop; when that fails too, stop-failed (round 4, decision c)', async () => {
+    const t = setup();
+    t.wsd.hooks.ensure = async (r) => {
+      // wsd started the container, then the answer was lost
+      t.wsd.running.set(r.user, { user: r.user, seq: r.seq, endpoint: { host: '127.0.0.1', port: 17001, key: 'key-1-1', startedAt: '', version: '0.7.0' }, memoryBytes: 1, cpuPercent: 0 });
+      throw Object.assign(new Error('wsd closed the connection without an answer to ensure_workspace'), { code: 'failed' });
+    };
+    const alice = (await t.users.get(1))!;
+    t.m.start(alice);
+    await vi.waitFor(() => expect(t.m.status(1).status).toBe('failed'));
+    expect(t.wsd.stops).toEqual([{ user: 1, reason: 'failed' }]);
+    expect(t.wsd.running.has(1)).toBe(false);
+    expect(t.m.status(1).reason).toBe('failed');
+    // the same, with wsd gone for the clean-up too
+    const u = setup();
+    u.wsd.hooks.ensure = async () => {
+      throw new Error('wsd is not reachable');
+    };
+    u.wsd.hooks.stop = async () => {
+      throw new Error('wsd is not reachable');
+    };
+    u.m.start((await u.users.get(1))!);
+    await vi.waitFor(() => expect(u.m.status(1).status).toBe('failed'));
+    expect(u.m.status(1)).toMatchObject({ status: 'failed', reason: 'stop-failed' });
+  });
+
+  it('a refusal from wsd starts nothing, so nothing is cleaned up (busy, maintenance, store, firewall, volume check)', async () => {
+    for (const code of ['busy', 'maintenance', 'cloud-store-full', 'cloud-firewall-missing', 'cloud-volume-check-failed', 'cloud-capacity', 'bad-request', 'conflict', 'not-configured']) {
+      const t = setup();
+      t.wsd.hooks.ensure = async () => {
+        throw Object.assign(new Error(`refused: ${code}`), { code });
+      };
+      t.m.start((await t.users.get(1))!);
+      await vi.waitFor(() => expect(t.m.status(1).status).toBe('failed'));
+      expect(t.wsd.stops, code).toEqual([]);
+    }
   });
 
   it('starts at most once per user per 10 s', async () => {
@@ -513,6 +715,53 @@ describe.skipIf(skipWin)('workspace manager (spec §13.4) — cloud mode is Linu
     await vi.waitFor(() => expect(t.operations.get(op.id, 1)?.state).toBe('done'));
     expect(t.wsd.stops).toEqual([{ user: 1, reason: 'restart' }]);
     expect(t.wsd.ensures).toHaveLength(2);
+  });
+
+  it('a stop (and a revocation through it) cancels the user\'s running operations, not other users\'', async () => {
+    const t = setup();
+    const failed: string[] = [];
+    const a = t.m.operationScope(1, (reason) => failed.push(`a ${reason}`));
+    const b = t.m.operationScope(1, (reason) => failed.push(`b ${reason}`));
+    const bob = t.m.operationScope(2, (reason) => failed.push(`bob ${reason}`));
+    b.done(); // ended before the stop: left alone
+    await t.m.stop(1, 'acl');
+    expect(failed).toEqual(['a acl']);
+    expect(a.signal.aborted).toBe(true);
+    expect(b.signal.aborted).toBe(false);
+    expect(bob.signal.aborted).toBe(false);
+    // once cancelled, a later stop does not cancel it again; a new operation is cancelled by the next stop
+    const c = t.m.operationScope(1, (reason) => failed.push(`c ${reason}`));
+    await t.m.stop(1, 'user');
+    expect(failed).toEqual(['a acl', 'c user']);
+    expect(c.signal.aborted).toBe(true);
+    bob.done();
+  });
+
+  it('audits refused starts with the reasons of spec §13.10 (capacity, firewall, store)', async () => {
+    const config = testConfig({ capacity: { maxRunningWorkspaces: 1, maxCommittedMemoryGb: 36, minMemAvailableGb: 3, maxConcurrentJobs: 2 } });
+    const t = setup({ config });
+    t.m.start((await t.users.get(1))!);
+    await untilRunning(t.m, 1);
+    const bob = (await t.users.get(2))!;
+    await unavailable(t.m.ensureProject(bob, { id: 'x', slug: 'x', previewId: 'a'.repeat(16), createdAt: '' }));
+    expect(t.audit.entries.find((a) => a.event === 'workspace-refused')?.reason).toMatch(/^capacity\b/);
+    // wsd refuses: the firewall is incomplete, the store is over its budget
+    const u = setup();
+    u.wsd.hooks.ensure = async () => {
+      throw Object.assign(new Error('a rule is missing'), { code: 'cloud-firewall-missing' });
+    };
+    u.m.start((await u.users.get(1))!);
+    await vi.waitFor(() => expect(u.m.status(1).status).toBe('failed'));
+    u.wsd.hooks.ensure = async () => {
+      throw Object.assign(new Error('over budget'), { code: 'cloud-store-full' });
+    };
+    u.m.start((await u.users.get(2))!);
+    await vi.waitFor(() => expect(u.m.status(2).status).toBe('failed'));
+    expect(u.audit.entries.filter((a) => a.event === 'workspace-refused').map((a) => [a.target, a.result, a.reason])).toEqual([
+      ['alice', 'refused', 'firewall'],
+      ['bob', 'refused', 'store'],
+    ]);
+    expect(u.audit.entries.filter((a) => a.event === 'workspace-failed')).toEqual([]);
   });
 
   it('close() never stops workspaces', async () => {

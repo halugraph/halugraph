@@ -1,5 +1,7 @@
+import net from 'node:net';
 import { parseAcl } from '../auth/acl';
-import { defaultAclYaml, descendantProcesses, freePort, harnessConfig, startCloudHarness } from './harness';
+import { HALUGRAPH_VERSION } from '../../shared/version';
+import { defaultAclYaml, descendantProcesses, freePort, harnessConfig, retainedArrayBuffers, startCloudHarness, startPauseRelay, waitForStall } from './harness';
 
 const linuxOnly = process.platform === 'win32';
 
@@ -33,6 +35,7 @@ describe('harness configuration', () => {
       backend: 'process',
       insecureDev: true,
       github: { apiUrl: 'http://127.0.0.1:9', webUrl: 'http://127.0.0.1:9', gitUrl: 'http://127.0.0.1:9' },
+      version: `${HALUGRAPH_VERSION}-dev`,
     });
     expect(c.github.apiUrl).not.toBe('https://api.github.com');
     const o = harnessConfig({ port: 1, dataDir: '/d', aclPath: '/a', githubUrl: 'http://x', overrides: { idle: { stopAfterMin: 1, unattendedMaxH: 8 }, capacity: { maxConcurrentJobs: 1 } as never } });
@@ -63,4 +66,70 @@ describe.skipIf(linuxOnly)('the harness — cloud mode is Linux-only (spec §13)
     }
     expect(descendantProcesses().filter((p) => /halugraph-cloud|git http-backend/.test(p.args))).toEqual([]);
   }, 60_000);
+});
+
+describe('load-robust measurements', () => {
+  it('retainedArrayBuffers counts the Buffers held, not the garbage left for the next GC', async () => {
+    const base = await retainedArrayBuffers();
+    for (let i = 0; i < 400; i++) Buffer.allocUnsafeSlow(64 * 1024).fill(1); // 25 MiB of garbage
+    expect((await retainedArrayBuffers()) - base).toBeLessThan(4 * 1024 * 1024);
+    const held = Array.from({ length: 160 }, () => Buffer.allocUnsafeSlow(64 * 1024).fill(2)); // 10 MiB held
+    expect((await retainedArrayBuffers()) - base).toBeGreaterThan(9 * 1024 * 1024);
+    expect(held).toHaveLength(160);
+  });
+
+  it('waitForStall: a blocked sender whose progress stops is stalled; one that reaches the limit is not', async () => {
+    let n = 0;
+    const moving = setInterval(() => n++, 1);
+    const reached = await waitForStall({ progress: () => n, blocked: () => true, limit: 30, intervalMs: 5 });
+    clearInterval(moving);
+    expect(reached.stalled).toBe(false);
+    expect(reached.progress).toBeGreaterThanOrEqual(30);
+    expect(await waitForStall({ progress: () => 7, blocked: () => true, limit: 100, intervalMs: 1 })).toEqual({ stalled: true, progress: 7 });
+    // not blocked (the stream does not wait for 'drain'): never a stall, only the timeout ends it
+    expect(await waitForStall({ progress: () => 7, blocked: () => false, limit: 100, intervalMs: 1, timeoutMs: 50 })).toEqual({ stalled: false, progress: 7 });
+  });
+});
+
+describe.skipIf(linuxOnly)('startPauseRelay — cloud mode is Linux-only (spec §13)', () => {
+  it('relays both ways, holds the connection that sends the marker until released', async () => {
+    const got: Buffer[] = [];
+    const echo = net.createServer((s) => {
+      s.on('data', (d) => {
+        got.push(d);
+        s.write(d);
+      });
+      s.on('error', () => {});
+    });
+    await new Promise<void>((r) => echo.listen(0, '127.0.0.1', () => r()));
+    const relay = await startPauseRelay();
+    relay.target = { host: '127.0.0.1', port: (echo.address() as net.AddressInfo).port };
+    const c = net.connect(relay.port, '127.0.0.1');
+    let back = '';
+    c.on('data', (d) => (back += d.toString()));
+    try {
+      c.write('hello');
+      await vi.waitFor(() => expect(back).toBe('hello'));
+      const held = relay.holdOn('PUT /p/');
+      c.write('xx PUT /p/x yy');
+      await held;
+      await vi.waitFor(() => expect(Buffer.concat(got).toString()).toBe('helloxx PUT /p/x yy'));
+      c.write('after');
+      await new Promise((r) => setTimeout(r, 50));
+      expect(Buffer.concat(got).toString()).toBe('helloxx PUT /p/x yy');
+      relay.release();
+      await vi.waitFor(() => expect(Buffer.concat(got).toString()).toBe('helloxx PUT /p/x yyafter'));
+      // a marker split across two writes is found too
+      const again = relay.holdOn('MARK');
+      c.write('..MA');
+      await new Promise((r) => setTimeout(r, 20));
+      c.write('RK..');
+      await again;
+      relay.release();
+    } finally {
+      c.destroy();
+      await relay.close();
+      await new Promise((r) => echo.close(r));
+    }
+  });
 });

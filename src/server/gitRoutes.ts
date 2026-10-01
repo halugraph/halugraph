@@ -15,40 +15,64 @@
  *    HEAD:refs/heads/<branch>` (`-u` only without an upstream, never with `asNewBranch`; never `+` or
  *    `--force`). `asNewBranch` pushes to `newBranchName(clock)` (`halugraph/<yyyymmdd-hhmm>`). A `!` line →
  *    `rejected` (hint: pull and merge, or push as a new branch); `=` → `pushed: false`.
- *  - `POST /api/git/pull {}` → 202: under the store's save lock and only with a clean tree (tracked changes;
- *    untracked files do not count) — checked before the 202 (409 `dirty`) and again under the lock:
- *    `git pull --no-rebase --no-edit <remote> refs/heads/<branch>`. A conflict → `git merge --abort`,
- *    `merge-conflict`, the tree as it was; "would be overwritten" → `dirty`.
+ *  - `POST /api/git/pull {}` → 202, only with a clean tree (tracked changes; untracked files do not count) — checked
+ *    before the 202 (409 `dirty`) and again under the lock. *(M7)* Three steps:
+ *      1. `git fetch <remote> refs/heads/<branch>` (the commit = FETCH_HEAD) OUTSIDE the store's save lock, so a
+ *         save never waits for the network;
+ *      2. *(D7)* the fetched commit's symlinks (`git ls-tree -r` + `cat-file --batch`, `listTreeSymlinks`): one
+ *         that is absolute or leaves the project folder (`escapingLinks` = `checkTreeLinks` of
+ *         src/shared/treeLinks.ts, the rule the cloud's import uses too) → `failed` naming the links (as text), a
+ *         tree too big or tangled to check → `failed`; nothing checked out;
+ *      3. under the save lock: `git merge --no-edit -m "Merge branch '<b>' of <url>" <commit>`. A conflict (a
+ *         MERGE_HEAD; never git's words alone) → `git merge --abort`, `merge-conflict`, the tree as it was. Any other
+ *         run that did not succeed with HEAD unchanged (a full disk, the timeout, shutdown mid-checkout, git's
+ *         refusal) is undone (`restore`, round 5: always — no message decides that) — only what it wrote (round 4:
+ *         files may change after the clean check): a path whose content is the fetched blob, or a beginning of it
+ *         (a write cut short), or that was tracked and is now missing — never a path git itself named when it
+ *         refused (`mergeRefusal`: git's own words at the start of its stderr; those paths hold someone's
+ *         changes). The index lock it left and its new files (and the empty folders it made) are removed first —
+ *         room on a full disk —, then `git reset` and `git checkout` from HEAD; the user's untracked files and
+ *         everyone's edits stay. git's refusal with nothing undone → `dirty`; otherwise the hint says whether the
+ *         tree is clean again. *(round 6)* The log says so by the same rule: nothing when nothing was undone and
+ *         the tree is clean, "was undone" only when something was, an error line when the tree is not clean.
  *    Hosted mode, loopback TCP peer only (`isLoopbackPeer`; else 403): `{bundle, branch}` — an absolute path to a
- *    regular file and `isValidBranchName` (400) — `refs/heads/<b>` of the bundle into `refs/remotes/github/<b>` with
- *    every object checked (`fetchBundle`: through a quarantine repository, because git ≤ 2.47 does not fsck a fetch
- *    from a bundle file), then `git merge --no-edit refs/remotes/github/<b>` with the same rules. Outside hosted
- *    mode a bundle → 400.
+ *    regular file and `isValidBranchName` (400) — step 1 is `refs/heads/<b>` of the bundle into
+ *    `refs/remotes/github/<b>` with every object checked (`fetchBundle`: through a quarantine repository, because
+ *    git ≤ 2.47 does not fsck a fetch from a bundle file); steps 2 and 3 as above (message "Merge remote-tracking
+ *    branch 'github/<b>'"). Outside hosted mode a bundle → 400.
  *  - Synchronous refusals are StoreError 409 with `code` (`no-git`, `no-remote`, `no-target`, `detached-head`,
  *    `nothing-to-push`, `busy`, `dirty`); failures end the operation with `{code, message, hint}` (`rejected`,
  *    `auth-failed`, `merge-conflict`, `dirty`, `full`, `timeout`, `failed`). Messages never carry credentials.
  *  - One git operation per project at a time (`busy`); the slot is taken before the first await. Operations live
  *    in memory, kept `OPERATION_KEEP_MS` (1 h) after they end; ids are random. `close()` kills a running git's
  *    process tree (the operation fails) — server.ts calls it on shutdown.
- *  - git runs with `remoteGitEnv` (no prompts, BatchMode ssh unless the user chose an ssh command), a 10 min
- *    timeout (`timeout`, the tree killed) and the identity fallback of `Git.identityArgs` for merge commits.
+ *  - git runs with `remoteGitEnv` (no prompts, no askpass program, BatchMode ssh unless the user chose an ssh
+ *    command) and `NO_ASKPASS_CONFIG`, a 10 min timeout per run (`timeout`, the tree killed) and the identity
+ *    fallback of `Git.identityArgs` for merge commits. `runGit` (option) wraps the runner in tests.
  */
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import express, { type Request } from 'express';
 import type { GitErrorCode, GitOperation, GitPullResult, GitPushResult, GitRemoteInfo } from '../shared/api';
 import { isValidBranchName, newBranchName } from '../shared/cloudNames';
+import { BlobBatchReader, bytesToText } from '../shared/treeLinks';
 import type { HostedInfo } from '../shared/types';
-import { Git, REDIRECTING_ENV, type GitOptions } from './git';
+import { Git, PORTABLE_CONFIG, REDIRECTING_ENV, type GitOptions } from './git';
 import {
   GIT_REMOTE_TIMEOUT_MS,
+  NO_ASKPASS_CONFIG,
   checkRemoteUrl,
   chooseRemote,
   classifyGitFailure,
   countStatusEntries,
+  escapingLinks,
   isValidRemoteName,
+  listTreeSymlinks,
+  mergeRefusal,
   parseAheadBehind,
   parsePushPorcelain,
   redactCredentials,
@@ -56,6 +80,7 @@ import {
   runGit,
   stripCredentials,
   type GitRun,
+  type GitRunOptions,
   type GitRunResult,
 } from './gitRemote';
 import { rmrf } from './fsutil';
@@ -91,6 +116,100 @@ export interface GitRemoteServiceOptions {
   /** A line for the server log (server.ts: the bridge's log). */
   log?: (text: string, level?: 'info' | 'warning' | 'error') => void;
   platform?: NodeJS.Platform;
+  /** The runner of push / fetch / merge (default `runGit`; tests wrap it: a merge that dies mid-checkout). */
+  runGit?: (args: readonly string[], opts: GitRunOptions) => GitRun;
+}
+
+/** A path the merge may change: `git diff --raw` of HEAD and the fetched commit (spec §13.8). */
+interface PlanEntry {
+  path: string;
+  /** In HEAD, with this blob (null: added by the fetched commit). */
+  headOid: string | null;
+  /** In the fetched commit: mode and object (null: deleted there). */
+  theirsMode: string | null;
+  theirsOid: string | null;
+}
+
+/** What a merge may change, recorded before it runs: enough to undo what it wrote when it dies (spec §13.8). */
+interface RestorePlan {
+  /** Repository top (paths below are relative to it). */
+  top: string;
+  entries: PlanEntry[];
+  /** Paths added by the fetched commit, and their folders, that were already there before the merge (`true`: as a
+   *  folder) — never removed. */
+  existed: Map<string, boolean>;
+  /** The index lock file, and whether it was there before the merge. */
+  lock: string;
+  lockExisted: boolean;
+}
+
+/** File modes whose content a checkout writes (a regular file, an executable, a symlink). */
+const BLOB_MODES = new Set(['100644', '100755', '120000']);
+
+/** Pathspecs per git call (a Windows command line holds 32 767 characters). */
+function chunks(paths: string[], maxChars = 8000): string[][] {
+  const out: string[][] = [];
+  let cur: string[] = [];
+  let size = 0;
+  for (const p of paths) {
+    if (cur.length && size + p.length + 3 > maxChars) {
+      out.push(cur);
+      cur = [];
+      size = 0;
+    }
+    cur.push(p);
+    size += p.length + 3;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+/** git's object id of a blob with these bytes (`sha1`, or `sha256` for a 64-character object format). */
+function blobId(bytes: Buffer, oidLength: number): string {
+  return crypto
+    .createHash(oidLength === 64 ? 'sha256' : 'sha1')
+    .update(`blob ${bytes.length}\0`)
+    .update(bytes)
+    .digest('hex');
+}
+
+/** `git cat-file --batch` of `oids` into `reader` (streamed); rejects when git fails. */
+function streamBatch(binary: string, cwd: string, env: NodeJS.ProcessEnv, oids: string[], reader: BlobBatchReader): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, [...PORTABLE_CONFIG, 'cat-file', '--batch'], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    let failure: Error | null = null;
+    const timer = setTimeout(() => {
+      failure ??= new Error('git cat-file took too long');
+      child.kill('SIGKILL');
+    }, QUERY_TIMEOUT_MS);
+    timer.unref();
+    child.stdout!.on('data', (d: Buffer) => {
+      if (failure) return;
+      try {
+        reader.push(d);
+      } catch (err) {
+        failure = err as Error;
+        child.kill('SIGKILL');
+      }
+    });
+    child.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once('close', (code) => {
+      clearTimeout(timer);
+      if (failure) return reject(failure);
+      if (code !== 0) return reject(new Error(`git cat-file exit ${code}`));
+      try {
+        reader.end();
+      } catch (err) {
+        return reject(err);
+      }
+      resolve();
+    });
+    child.stdin!.on('error', () => undefined);
+    child.stdin!.end(`${oids.join('\n')}\n`);
+  });
 }
 
 interface RepoState {
@@ -168,9 +287,9 @@ export class GitRemoteService {
 
   // ---- reading ----------------------------------------------------------------
 
-  /** A read-only git call in the project (exit code, stdout); never rejects. */
-  private async query(args: string[]): Promise<GitRunResult> {
-    return runGit(args, { cwd: this.opts.root, env: { ...this.baseEnv, GIT_OPTIONAL_LOCKS: '0' }, binary: this.binary, timeoutMs: QUERY_TIMEOUT_MS });
+  /** A local git call in the project (exit code, stdout); never rejects. */
+  private async query(args: string[], cwd = this.opts.root): Promise<GitRunResult> {
+    return runGit(args, { cwd, env: { ...this.baseEnv, GIT_OPTIONAL_LOCKS: '0' }, binary: this.binary, timeoutMs: QUERY_TIMEOUT_MS });
   }
 
   private async out(args: string[]): Promise<string | null> {
@@ -369,7 +488,7 @@ export class GitRemoteService {
   private async remote(op: GitOperation, args: string[], env: NodeJS.ProcessEnv, cwd = this.opts.root): Promise<GitRunResult> {
     // close() ran while this operation was between two git runs: start nothing new
     if (this.closed) return { code: null, stdout: '', stderr: '', timedOut: false, killed: true };
-    const run = runGit(args, {
+    const run = (this.opts.runGit ?? runGit)(args, {
       cwd,
       env,
       binary: this.binary,
@@ -445,7 +564,7 @@ export class GitRemoteService {
     op.progress = `Pushing to ${remote}…`;
     this.background(op, async () => {
       const env = await this.remoteEnv();
-      const r = await this.remote(op, ['push', '--porcelain', '--progress', ...(setUpstream ? ['-u'] : []), remote, `HEAD:refs/heads/${target}`], env);
+      const r = await this.remote(op, [...NO_ASKPASS_CONFIG, 'push', '--porcelain', '--progress', ...(setUpstream ? ['-u'] : []), remote, `HEAD:refs/heads/${target}`], env);
       const abnormal = this.abnormal(r, 'push');
       if (abnormal) return this.finish(op, { error: abnormal });
       const line = parsePushPorcelain(r.stdout).find((l) => l.to === `refs/heads/${target}`);
@@ -511,40 +630,67 @@ export class GitRemoteService {
     }
     const remote = bundle ? GITHUB_REMOTE : s.remote!;
     const branch = bundle ? bundle.branch : s.branch;
-    op.progress = bundle ? 'Merging the changes from GitHub…' : `Pulling from ${remote}…`;
-    this.background(op, () =>
-      this.opts.store.withSaveLock(async () => {
+    const top = s.repoRoot;
+    op.progress = bundle ? 'Reading the changes from GitHub…' : `Pulling from ${remote}…`;
+    this.background(op, async () => {
+      const env = await this.remoteEnv();
+      // 1. fetch — outside the save lock: a save never waits for the network (spec §13.8)
+      let theirs: string | null;
+      let message: string;
+      if (bundle) {
+        const fetch = await this.fetchBundle(op, bundle, env);
+        const abnormal = this.abnormal(fetch, 'pull');
+        if (abnormal) return this.finish(op, { error: abnormal });
+        if (fetch.code !== 0) {
+          const text = redactCredentials(fetch.stderr.trim()).split(/\r?\n/).slice(-4).join('\n');
+          return this.finish(op, { error: { code: 'failed', message: `the changes from GitHub could not be read: ${text || `git exit ${fetch.code}`}`, hint: 'Try the pull again; if it keeps failing, the repository on GitHub may contain damaged objects.' } });
+        }
+        theirs = await this.resolveRef(`refs/remotes/${GITHUB_REMOTE}/${bundle.branch}`);
+        message = `Merge remote-tracking branch '${GITHUB_REMOTE}/${bundle.branch}'`;
+      } else {
+        const fetch = await this.remote(op, [...NO_ASKPASS_CONFIG, 'fetch', '--progress', remote, `refs/heads/${branch}`], env);
+        const abnormal = this.abnormal(fetch, 'pull');
+        if (abnormal) return this.finish(op, { error: abnormal });
+        if (fetch.code !== 0) return this.finish(op, { error: this.failure(fetch, 'pull', remote) });
+        theirs = await this.resolveRef('FETCH_HEAD');
+        const url = (await this.out(['remote', 'get-url', remote]))?.trim();
+        message = `Merge branch '${branch}' of ${url ? stripCredentials(url) : remote}`;
+      }
+      if (!theirs) return this.finish(op, { error: { code: 'failed', message: `the fetched commit of ${remote}/${branch} could not be read`, hint: 'Try the pull again.' } });
+      // 2. (D7) no symlink of the fetched commit may lead out of the project — checked before anything is checked out
+      const links = await this.linkProblem(theirs, remote);
+      if (links) return this.finish(op, { error: links });
+      // 3. the merge — under the save lock, with a clean tree; a merge that dies is undone
+      op.progress = `Merging the changes from ${remote}…`;
+      await this.opts.store.withSaveLock(async () => {
         if (this.closed) return this.finish(op, { error: { code: 'failed', message: 'the pull was stopped: halugraph is shutting down', hint: 'Start halugraph again and repeat it.' } });
         if ((await this.uncommitted(false)) > 0) {
           const e = this.dirty();
           return this.finish(op, { error: { code: 'dirty', message: e.message, hint: e.hint! } });
         }
-        const before = (await this.out(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']))?.trim() ?? null;
+        const before = await this.resolveRef('HEAD');
+        const plan = before && top ? await this.restorePlan(top, before, theirs) : null;
         const identity = await this.git.identityArgs();
-        const env = await this.remoteEnv();
-        let r: GitRunResult;
-        let fetched: string;
-        if (bundle) {
-          const fetch = await this.fetchBundle(op, bundle, env);
-          const abnormal = this.abnormal(fetch, 'pull');
-          if (abnormal) return this.finish(op, { error: abnormal });
-          if (fetch.code !== 0) {
-            const text = redactCredentials(fetch.stderr.trim()).split(/\r?\n/).slice(-4).join('\n');
-            return this.finish(op, { error: { code: 'failed', message: `the changes from GitHub could not be read: ${text || `git exit ${fetch.code}`}`, hint: 'Try the pull again; if it keeps failing, the repository on GitHub may contain damaged objects.' } });
-          }
-          fetched = `refs/remotes/${GITHUB_REMOTE}/${bundle.branch}`;
-          r = await this.remote(op, [...identity, 'merge', '--no-edit', fetched], env);
-        } else {
-          fetched = 'FETCH_HEAD';
-          r = await this.remote(op, [...identity, 'pull', '--no-rebase', '--no-edit', remote, `refs/heads/${branch}`], env);
-        }
+        // (close() may have come while this waited: no merge starts then — remote() checks synchronously too)
+        if (this.closed) return this.finish(op, { error: { code: 'failed', message: 'the pull was stopped: halugraph is shutting down', hint: 'Start halugraph again and repeat it.' } });
+        const r = await this.remote(op, [...identity, ...NO_ASKPASS_CONFIG, 'merge', '--no-edit', '-m', message, theirs], env);
         const merging = (await this.query(['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0;
+        // (round 5) git's refusal is read from its own words only (never from a fetched file's name), and a run that
+        // was killed, timed out or did not start is none
+        const refusal = mergeRefusal(r);
+        let restored: { clean: boolean; undid: number } | null = null;
         if (merging) await this.query(['merge', '--abort']);
+        else if ((r.code !== 0 || r.timedOut || r.killed || r.error) && plan && (await this.resolveRef('HEAD')) === before) {
+          // (round 5) always — no message decides it: the restore undoes only what holds the fetched content, and
+          // never a path git said it refused to overwrite (someone's work)
+          restored = await this.restore(plan, before!, refusal ?? new Set());
+        }
+        // (nothing to undo and a clean tree — git stopped before writing, e.g. unrelated histories: nothing to say)
+        const undone = restored === null || (restored.undid === 0 && restored.clean) ? '' : restored.clean ? ' The project was put back as it was before the pull.' : ' What the pull wrote was undone where it could be, but the project is not as it was (files changed while the pull ran, or could not be put back): check it with "git status" in a terminal.';
         const abnormal = this.abnormal(r, 'pull');
-        if (abnormal) return this.finish(op, { error: abnormal });
+        if (abnormal) return this.finish(op, { error: { ...abnormal, hint: `${abnormal.hint}${undone}` } });
         if (r.code !== 0) {
-          const text = `${r.stdout}\n${r.stderr}`;
-          if (merging || /CONFLICT|Automatic merge failed/.test(text)) {
+          if (merging) {
             return this.finish(op, {
               error: {
                 code: 'merge-conflict',
@@ -553,20 +699,218 @@ export class GitRemoteService {
               },
             });
           }
-          if (/would be overwritten by merge|untracked working tree files would be/i.test(text)) {
+          if (refusal && (restored?.undid ?? 0) === 0) {
             return this.finish(op, { error: { code: 'dirty', message: 'files in the project would be overwritten by the pull; nothing was merged', hint: 'Save (or move away) the files git names, then pull again.' } });
           }
-          return this.finish(op, { error: this.failure(r, 'pull', remote) });
+          const failure = this.failure(r, 'pull', remote);
+          return this.finish(op, { error: { ...failure, hint: `${failure.hint}${undone}` } });
         }
-        const after = (await this.out(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']))?.trim() ?? '';
-        const theirs = (await this.out(['rev-parse', '--verify', '--quiet', `${fetched}^{commit}`]))?.trim() ?? null;
+        const after = (await this.resolveRef('HEAD')) ?? '';
         const merged = after !== '' && after !== before;
         const result: GitPullResult = { merged, fastForward: merged && after === theirs, head: after };
         this.finish(op, { result });
         this.opts.log?.(merged ? `Pulled ${branch} from ${remote}${result.fastForward ? '' : ' (merged)'} → ${after.slice(0, 7)}` : `Nothing new on ${remote}/${branch}`);
-      }),
-    );
+      });
+    });
     return structuredClone(op);
+  }
+
+  /** The full sha of a ref's commit, or null. */
+  private async resolveRef(ref: string): Promise<string | null> {
+    const out = (await this.out(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]))?.trim();
+    return out && /^[0-9a-f]{40,64}$/.test(out) ? out : null;
+  }
+
+  /**
+   * *(D7, spec §13.8)* A symlink of the fetched commit whose target is absolute or leaves the project folder → the
+   * operation's error (naming the links), else null. Read with `git ls-tree -r` before anything is checked out.
+   */
+  private async linkProblem(sha: string, remote: string): Promise<NonNullable<GitOperation['error']> | null> {
+    const listed = await listTreeSymlinks(sha, { cwd: this.opts.root, env: this.baseEnv, binary: this.binary, timeoutMs: QUERY_TIMEOUT_MS });
+    if ('error' in listed) return { code: 'failed', message: `the changes from ${remote} could not be checked: ${redactCredentials(listed.error)}`, hint: 'Try the pull again.' };
+    const hint = 'halugraph does not check out a link whose target is an absolute path or outside the project folder. Remove the link (or make it point inside the project), push that, then pull again.';
+    const tooBig = (why: string): NonNullable<GitOperation['error']> => ({ code: 'failed', message: `the changes from ${remote} cannot be checked: ${why}; nothing was merged`, hint: `${hint} A project needs only a few links.` });
+    if (listed.refused) return tooBig(listed.refused);
+    if (!listed.links.length) return null;
+    // (the links are byte strings; so is the prefix then)
+    const prefix = Buffer.from((await this.out(['rev-parse', '--show-prefix']))?.replace(/\r?\n$/, '') ?? '', 'utf8').toString('latin1');
+    const check = escapingLinks(listed.links, prefix);
+    if (check.refused) return tooBig(check.refused);
+    const bad = check.problems;
+    if (!bad.length) return null;
+    const show = (s: string): string => bytesToText(s).slice(0, 200);
+    const named = bad.slice(0, 5).map((p) => `"${show(p.path)}" → "${show(p.target)}" (${p.reason})`);
+    return {
+      code: 'failed',
+      message: `the changes from ${remote} contain ${bad.length === 1 ? 'a symbolic link' : `${bad.length} symbolic links`} leading out of the project: ${named.join(', ')}${bad.length > 5 ? ` and ${bad.length - 5} more` : ''}; nothing was merged`,
+      hint,
+    };
+  }
+
+  /** What the merge of `theirs` into `before` may change (see `RestorePlan`). */
+  private async restorePlan(top: string, before: string, theirs: string): Promise<RestorePlan | null> {
+    const gitDir = (await this.out(['rev-parse', '--absolute-git-dir']))?.trim();
+    const diff = await this.out(['diff', '--raw', '-z', '--no-renames', '--no-abbrev', before, theirs]);
+    if (!gitDir || diff === null) return null;
+    // ":<mode before> <mode theirs> <oid before> <oid theirs> <status>\0<path>\0" per path
+    const tokens = diff.split('\0');
+    const entries: PlanEntry[] = [];
+    for (let i = 0; i + 1 < tokens.length; i += 2) {
+      const m = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z]/.exec(tokens[i]);
+      if (!m) continue;
+      const absent = (mode: string): boolean => /^0+$/.test(mode);
+      entries.push({ path: tokens[i + 1], headOid: absent(m[1]) ? null : m[3], theirsMode: absent(m[2]) ? null : m[2], theirsOid: absent(m[2]) ? null : m[4] });
+    }
+    const existed = new Map<string, boolean>();
+    for (const e of entries) {
+      if (e.headOid !== null) continue;
+      const parts = e.path.split('/');
+      for (let n = 1; n <= parts.length; n++) {
+        const rel = parts.slice(0, n).join('/');
+        if (existed.has(rel)) continue;
+        const st = fs.lstatSync(path.join(top, ...parts.slice(0, n)), { throwIfNoEntry: false });
+        if (st) existed.set(rel, st.isDirectory());
+      }
+    }
+    const lock = path.join(gitDir, 'index.lock');
+    return { top, entries, existed, lock, lockExisted: fs.existsSync(lock) };
+  }
+
+  /**
+   * *(spec §13.8, round 4)* Undo what a merge wrote before it died with HEAD unchanged (a full disk, the timeout, a
+   * kill mid-checkout) — and nothing else: the tree may have changed since the clean check (an agent writing files,
+   * a terminal). A path the merge touches is put back only when its content is the fetched commit's (`git
+   * hash-object` = the blob of `git diff --raw`; a symlink's target hashed here) or a beginning of it (a write cut
+   * short, an empty file — compared with `git cat-file --batch` as it streams), or when it was tracked and is now
+   * missing; *(round 5)* never a path of `keep` (the ones git named when it refused: someone's changes, an empty
+   * file of an agent included). In that order, so a full disk has room first: the index lock this run left, the
+   * merge's new files that were not there before and the empty folders it made (removed), then `git reset` (index
+   * only) and `git checkout` from HEAD for the rest. `clean`: the tracked tree is clean again; `undid`: how many
+   * paths were put back or removed. *(round 6)* The log follows the hint's rule: "was undone" (warning) only when
+   * something was undone, an error line whenever the tree is not clean, nothing when neither.
+   */
+  private async restore(plan: RestorePlan, before: string, keep: ReadonlySet<string>): Promise<{ clean: boolean; undid: number }> {
+    if (!plan.lockExisted && fs.existsSync(plan.lock)) await fsp.rm(plan.lock, { force: true }).catch(() => undefined);
+    const abs = (rel: string): string => path.join(plan.top, ...rel.split('/'));
+    const entries = plan.entries.filter((e) => !keep.has(e.path));
+    const written = await this.writtenByMerge(entries, plan.top, abs);
+    // tracked files the merge wrote, or removed (put back from HEAD in step 3)
+    const back = entries.filter((e) => e.headOid !== null && (written.has(e.path) || !fs.lstatSync(abs(e.path), { throwIfNoEntry: false })));
+    let undid = back.length;
+    // 1. the merge's new files (the user's untracked files are kept) and the folders it made, while empty
+    const folders = new Set<string>();
+    for (const e of entries) {
+      if (e.headOid !== null || !written.has(e.path) || plan.existed.has(e.path)) continue;
+      undid++;
+      await fsp.rm(abs(e.path), { force: true }).catch(() => undefined);
+      const parts = e.path.split('/');
+      for (let n = parts.length - 1; n >= 1; n--) {
+        const rel = parts.slice(0, n).join('/');
+        if (plan.existed.get(rel) === true) break;
+        folders.add(rel);
+      }
+    }
+    for (const rel of [...folders].sort((a, b) => b.split('/').length - a.split('/').length)) await fsp.rmdir(abs(rel)).catch(() => undefined);
+    // 2. the index back to HEAD for every path the merge could touch (the work tree is not touched by this)
+    for (const chunk of chunks(entries.map((e) => e.path))) await this.query(['--literal-pathspecs', 'reset', '--quiet', before, '--', ...chunk], plan.top);
+    // 3. tracked files the merge wrote, or removed, back from HEAD
+    for (const chunk of chunks(back.map((e) => e.path))) await this.query(['--literal-pathspecs', 'checkout', before, '--', ...chunk], plan.top);
+    const clean = (await this.uncommitted(false)) === 0;
+    // (round 6) the same rule as the hint: quiet when nothing was undone and the tree is clean (git's refusal,
+    // unrelated histories — the op says "nothing was merged"); an undo is logged only when there was one
+    if (undid > 0 && clean) this.opts.log?.('A pull that did not finish was undone: the project is as it was before.', 'warning');
+    else if (undid > 0) this.opts.log?.('A pull that did not finish was undone where it could be; the project still has changes — check it with "git status".', 'error');
+    else if (!clean) this.opts.log?.('A pull that did not finish left nothing to undo, but the project has changes — check them with "git status".', 'error');
+    return { clean, undid };
+  }
+
+  /**
+   * The paths of the plan whose current content the merge wrote: the fetched commit's blob, or a beginning of it.
+   * Regular files are hashed by git (`hash-object`, the path's filters — CRLF and the like — applied) in chunks; the
+   * ones that differ and are not longer than the blob are compared byte by byte as `cat-file --batch` streams it.
+   */
+  private async writtenByMerge(entries: readonly PlanEntry[], top: string, abs: (rel: string) => string): Promise<Set<string>> {
+    const written = new Set<string>();
+    const files: { e: PlanEntry; size: number }[] = [];
+    for (const e of entries) {
+      if (e.theirsOid === null || e.theirsMode === null || !BLOB_MODES.has(e.theirsMode)) continue;
+      const st = fs.lstatSync(abs(e.path), { throwIfNoEntry: false });
+      if (!st) continue;
+      if (e.theirsMode === '120000' && st.isSymbolicLink()) {
+        try {
+          const target = fs.readlinkSync(abs(e.path), { encoding: 'buffer' });
+          // (git for Windows writes a link's "/" as "\")
+          const forms = process.platform === 'win32' ? [target, Buffer.from(target.toString('utf8').replace(/\\/g, '/'), 'utf8')] : [target];
+          if (forms.some((t) => blobId(t, e.theirsOid!.length) === e.theirsOid)) written.add(e.path);
+        } catch {
+          // unreadable: not shown to be the merge's
+        }
+      } else if (st.isFile()) {
+        // (a link checked out without symlink support — core.symlinks=false — is a file holding its target)
+        files.push({ e, size: st.size });
+      }
+    }
+    // equal to the fetched blob (as git would store the file)
+    const rest: { e: PlanEntry; size: number }[] = [];
+    for (const chunk of chunks(files.map((f) => f.e.path))) {
+      const r = await this.query(['--literal-pathspecs', 'hash-object', '--', ...chunk], top);
+      const oids = r.code === 0 ? r.stdout.split(/\r?\n/).filter((l) => l !== '') : [];
+      const set = new Set(chunk);
+      const these = files.filter((f) => set.has(f.e.path));
+      these.forEach((f, i) => {
+        if (oids.length === these.length && oids[i] === f.e.theirsOid) written.add(f.e.path);
+        else if (oids.length !== these.length || oids[i] !== f.e.headOid) rest.push(f);
+      });
+    }
+    if (!rest.length) return written;
+    // a beginning of the fetched blob (a write cut short): streamed, never held
+    const byOid = new Map<string, { e: PlanEntry; size: number; fd: number; same: boolean }[]>();
+    for (const f of rest) {
+      let fd: number;
+      try {
+        fd = fs.openSync(abs(f.e.path), 'r');
+      } catch {
+        continue;
+      }
+      const list = byOid.get(f.e.theirsOid!) ?? [];
+      list.push({ ...f, fd, same: true });
+      byOid.set(f.e.theirsOid!, list);
+    }
+    if (!byOid.size) return written;
+    try {
+      let cur: { e: PlanEntry; size: number; fd: number; same: boolean }[] = [];
+      let offset = 0;
+      const scratch = Buffer.alloc(64 * 1024);
+      const reader = new BlobBatchReader(0, {
+        start: (oid, size) => {
+          cur = byOid.get(oid) ?? [];
+          offset = 0;
+          for (const c of cur) c.same = c.size <= size;
+        },
+        data: (piece) => {
+          for (const c of cur) {
+            if (!c.same || offset >= c.size) continue;
+            for (let at = 0, n = Math.min(piece.length, c.size - offset); at < n && c.same; ) {
+              const len = Math.min(scratch.length, n - at);
+              const got = fs.readSync(c.fd, scratch, 0, len, offset + at);
+              if (got !== len || Buffer.compare(scratch.subarray(0, len), piece.subarray(at, at + len)) !== 0) c.same = false;
+              at += len;
+            }
+          }
+          offset += piece.length;
+        },
+        end: () => {
+          for (const c of cur) if (c.same && offset >= c.size) written.add(c.e.path);
+          cur = [];
+        },
+      });
+      await streamBatch(this.binary, top, { ...this.baseEnv, GIT_OPTIONAL_LOCKS: '0' }, [...byOid.keys()], reader);
+    } catch {
+      // unreadable: what was not shown to be the merge's stays
+    } finally {
+      for (const list of byOid.values()) for (const c of list) fs.closeSync(c.fd);
+    }
+    return written;
   }
 
   /**

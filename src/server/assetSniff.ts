@@ -776,14 +776,22 @@ export function isUtf8Text(b: Uint8Array, truncated: boolean): boolean {
 
 const TOKEN = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/;
 
-const SCRIPTING = /^(?:[a-z0-9!#$&^_.+-]+\/(?:x-)?(?:javascript|ecmascript)|text\/jscript|application\/wasm)$/;
+const ESSENCE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
+const SCRIPT_ESSENCES = new Set(['application/wasm', 'application/x-wasm', 'text/jscript', 'text/livescript']);
+const SCRIPT_SUBTYPE = /(^|[-.+])(x-)?(java|ecma|j|live)script[0-9.]*$/;
 
 /**
- * *(M7, spec §12)* A type a browser would run as script or WebAssembly (`*\/javascript`, `*\/ecmascript`, their
- * `x-` forms, `text/jscript`, `application/wasm`): never stored from a declared type, never served as such.
+ * *(M7, spec §12)* A type a browser would run as script or WebAssembly — every JavaScript MIME type of the WHATWG
+ * MIME Sniffing standard and its variants (`*\/javascript`, `*\/ecmascript`, `x-` forms, `text/javascript1.0`–`1.5`,
+ * `text/jscript`, `text/livescript`, a `+javascript` suffix) and `application/wasm` / `application/x-wasm`: never
+ * stored from a declared type, never served as such. The same rule as the gateway's (`src/cloud/gateway/policy.ts`,
+ * a test compares them), so local mode keeps the cloud's promise.
  */
-export function isScriptingType(mime: string): boolean {
-  return SCRIPTING.test(mime.split(';')[0].trim().toLowerCase());
+export function isScriptingType(mime: string | undefined): boolean {
+  const essence = (mime ?? '').split(';')[0].trim().toLowerCase();
+  if (!ESSENCE.test(essence)) return false;
+  if (SCRIPT_ESSENCES.has(essence)) return true;
+  return SCRIPT_SUBTYPE.test(essence.slice(essence.indexOf('/') + 1));
 }
 
 /**

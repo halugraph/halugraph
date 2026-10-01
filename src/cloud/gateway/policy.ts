@@ -124,6 +124,44 @@ export type ProxyKind = 'api' | 'asset';
 
 export type ResponseVerdict = { ok: true; status: number; headers: Record<string, string> } | { ok: false; reason: string };
 
+/** Cache-Control directives that would let a shared cache (Cloudflare) keep a per-user answer. */
+const SHARED_CACHE_DIRECTIVES = new Set(['public', 's-maxage', 'proxy-revalidate', 'private']);
+
+/** Split a header value at commas outside quoted strings. */
+function splitDirectives(value: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (c === '"') quoted = !quoted;
+    else if (c === '\\' && quoted && i + 1 < value.length) {
+      cur += c + value[++i];
+      continue;
+    }
+    if (c === ',' && !quoted) {
+      out.push(cur);
+      cur = '';
+    } else cur += c;
+  }
+  out.push(cur);
+  return out.map((d) => d.trim()).filter((d) => d !== '');
+}
+
+/**
+ * A workspace's Cache-Control as the gateway passes it on (spec §13.6): never shared-cacheable — `public`,
+ * `s-maxage` and `proxy-revalidate` are dropped and `private` is added (a `private="field"` becomes plain `private`)
+ * unless the answer is `no-store`; no value → `no-store`. Only `/_/ui/…` and `/_/dash/…` are cacheable by others.
+ */
+export function privateCacheControl(value: string | undefined): string {
+  const all = splitDirectives(value ?? '');
+  if (all.length === 0) return 'no-store';
+  const nameOf = (d: string) => d.split('=')[0].trim().toLowerCase();
+  const kept = all.filter((d) => !SHARED_CACHE_DIRECTIVES.has(nameOf(d)));
+  if (kept.some((d) => nameOf(d) === 'no-store')) return kept.join(', ');
+  return ['private', ...kept].join(', ');
+}
+
 /** The forced headers of every proxied answer (spec §13.6). */
 function forced(publicUrl: string, headers: Record<string, string>): Record<string, string> {
   return {
@@ -131,19 +169,21 @@ function forced(publicUrl: string, headers: Record<string, string>): Record<stri
     'x-content-type-options': 'nosniff',
     'cross-origin-resource-policy': 'same-origin',
     'referrer-policy': 'same-origin',
-    'cache-control': headers['cache-control'] ?? 'no-store',
+    'cache-control': privateCacheControl(headers['cache-control']),
     ...hstsHeaders(publicUrl),
   };
 }
 
 /**
  * Judge an upstream answer (status + headers) for the browser. 304 is not a redirect (no Location survives
- * filtering) and passes; every other 3xx is invalid.
+ * filtering) and passes; every other 3xx is invalid. A 401 is invalid too: "signed out" is the gateway's own answer
+ * (the UI then ends the session), so a workspace must never be able to say it (spec §13.6).
  */
 export function proxiedResponse(o: { status: number; headers: IncomingHttpHeaders; kind: ProxyKind; method: string; publicUrl: string }): ResponseVerdict {
   const { status } = o;
   if (!Number.isInteger(status) || status < 200 || status > 599) return { ok: false, reason: `status ${status}` };
   if (status >= 300 && status < 400 && status !== 304) return { ok: false, reason: `redirect ${status}` };
+  if (status === 401) return { ok: false, reason: 'status 401 (signed out is the gateway’s answer)' };
   const headers = filterResponseHeaders(o.headers, { upgrade: false });
   if (o.kind === 'asset') {
     if (isScriptingType(headers['content-type'])) headers['content-type'] = 'application/octet-stream';
@@ -156,12 +196,17 @@ export function proxiedResponse(o: { status: number; headers: IncomingHttpHeader
 }
 
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'te', 'trailer', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection']);
-const PREVIEW_DROPPED = new Set(['set-cookie', 'service-worker-allowed']);
+/**
+ * Dropped from previews: cookies, the service-worker scope, and Clear-Site-Data — its `"cookies"` clears the whole
+ * registrable domain, so a same-site preview (`preview_same_site: true`) could sign its viewer out of halugraph.
+ */
+const PREVIEW_DROPPED = new Set(['set-cookie', 'service-worker-allowed', 'clear-site-data']);
 
-/** A preview's headers (spec §13.7): its own, minus cookies and service-worker scope, plus the preview headers. */
+/** A preview's headers (spec §13.7): its own, minus cookies, service-worker scope and Clear-Site-Data, plus the preview headers. */
 export function previewResponseHeaders(headers: IncomingHttpHeaders, publicUrl: string): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {};
-  for (const [name, value] of Object.entries(headers)) {
+  for (const [rawName, value] of Object.entries(headers)) {
+    const name = rawName.toLowerCase();
     if (value === undefined || HOP_BY_HOP.has(name) || PREVIEW_DROPPED.has(name)) continue;
     if (name === 'content-security-policy' || name === 'cache-control' || name === 'referrer-policy' || name === 'x-robots-tag') continue;
     out[name] = value;
@@ -254,11 +299,17 @@ export interface RequestRefusal {
   status: number;
   error: string;
   hint?: string;
-  /** Set for Origin / Fetch Metadata refusals (audited, at most once a minute per session). */
+  /**
+   * Set for Origin / Fetch Metadata refusals (audited as `request-refused`, at most once a minute per session or, signed
+   * out, per IPv6 /64 or IPv4 address, within the network and global bounds of refusalAudit.ts): `origin-missing`,
+   * `origin-mismatch`, `fetch-site-<cross-site | same-site | none | other>`.
+   */
   audit?: string;
 }
 
 const CORS_SAFELISTED = new Set(['text/plain', 'multipart/form-data', 'application/x-www-form-urlencoded']);
+/** The values of Sec-Fetch-Site other than same-origin (Fetch Metadata). */
+const FETCH_SITES = new Set(['cross-site', 'same-site', 'none']);
 
 /** The request checks of spec §13.3, on the public host, before routing; null when the request may go on. */
 export function checkPublicRequest(f: RequestFacts): RequestRefusal | null {
@@ -288,7 +339,8 @@ export function checkPublicRequest(f: RequestFacts): RequestRefusal | null {
       f.isPage &&
       !f.isApi &&
       !f.upgrade;
-    if (!navigation) return { status: 403, error: 'cross-site requests are not allowed', audit: `fetch-site-${site}` };
+    // the audit reason names only the values Fetch Metadata defines (the header is the client's)
+    if (!navigation) return { status: 403, error: 'cross-site requests are not allowed', audit: `fetch-site-${FETCH_SITES.has(site) ? site : 'other'}` };
   }
   return null;
 }

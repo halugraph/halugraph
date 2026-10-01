@@ -106,10 +106,15 @@ export function safeGitName(name: string): string {
 
 const pad = (n: number, w = 2): string => String(n).padStart(w, '0');
 
+/** `<yyyymmddThhmmssZ>` (UTC). */
+export function utcStamp(atMs: number): string {
+  const d = new Date(atMs);
+  return `${pad(d.getUTCFullYear(), 4)}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
+}
+
 /** `<slug>-<yyyymmddThhmmssZ>` (UTC). */
 export function trashEntryName(slug: string, atMs: number): string {
-  const d = new Date(atMs);
-  return `${slug}-${pad(d.getUTCFullYear(), 4)}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
+  return `${slug}-${utcStamp(atMs)}`;
 }
 
 /** Inverse of `trashEntryName` (an optional `-<n>` suffix for two trashes in one second); null otherwise. */

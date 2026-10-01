@@ -17,6 +17,7 @@ import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
 import { ApiRequestError, api, createApiClient, type ApiClient, type FetchLike } from '../api/client';
 import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
+import { refuseAfterSessionEnd, sessionEnded } from '../cloud/session';
 import { emitUiEvent } from '../state/events';
 import { useStore } from '../state/store';
 import { notify } from '../state/ui';
@@ -111,7 +112,7 @@ const terminalsAvailable = () => terminalsOf(useStore.getState().server?.project
  */
 export function refreshAgents(opts: { force?: boolean } = {}): Promise<void> {
   if (inFlight) return inFlight;
-  if (!terminalsAvailable()) return Promise.resolve();
+  if (!terminalsAvailable() || sessionEnded()) return Promise.resolve();
   const { fetchedAt, agents } = useLauncher.getState();
   if (!opts.force && agents && fetchedAt !== null && Date.now() - fetchedAt <= AGENTS_FRESH_MS) return Promise.resolve();
   useLauncher.setState({ loading: true });
@@ -222,6 +223,7 @@ function watchLaunch(): void {
  * Resolves once the request answered (the launch is then followed through the state).
  */
 export async function startAgent(agent: AgentCli): Promise<void> {
+  if (refuseAfterSessionEnd()) return; // (M7) the cloud session ended: a launch would only fail
   const server = useStore.getState().server;
   if (!terminalsOf(server?.project).available) return;
   rememberChoice(server?.project.root, agent);
@@ -272,6 +274,7 @@ export type QuickStartResult = 'started' | 'pending' | 'connected' | 'panel';
  * says what to do); `explain` also says why in a notification (a click that seems to do nothing is worse).
  */
 export async function quickStartAgent(opts: { explain?: boolean } = {}): Promise<QuickStartResult> {
+  if (refuseAfterSessionEnd()) return 'panel'; // (M7) the session dialog says what to do
   const before = useStore.getState().server;
   if (before?.agent.connected) {
     workbench.showPanel('agent');

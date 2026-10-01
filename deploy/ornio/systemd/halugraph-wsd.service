@@ -1,7 +1,22 @@
 # halugraph wsd (spec §13.1, §13.9): the only privileged component — root, no network listener, a fixed set of
-# verbs on /run/halugraph-wsd/wsd.sock (directory 0750 root:halugraph, socket 0660; wsd creates both). It talks to
-# Docker through the Engine API, runs fallocate / mkfs.ext4 / e2fsck / losetup / mount / umount / resize2fs /
-# iptables with fixed argv, holds the GitHub App key and runs push / pull jobs.
+# verbs on two unix sockets it creates in /run/halugraph-wsd/ (directory 0750 root:halugraph): wsd.sock (socket
+# 0660, the gateway's) and admin.sock (root:root 0600, the CLI on the host: users retire, volume check / shrink —
+# the host-only verbs are served there only). It talks to Docker through the Engine API, runs fallocate /
+# mkfs.ext4 / e2fsck / losetup / mount / umount / resize2fs / iptables with fixed argv, holds the GitHub App key
+# and runs push / pull jobs. At its start it removes job containers an earlier wsd left; when it stops it kills its
+# running jobs (their tokens revoked) and keeps every workspace.
+#
+# Stopping (release.sh, systemctl restart / stop): KillMode=mixed sends SIGTERM to wsd only, not to the commands it
+# runs. wsd stops serving (admin.sock answers ping only: the maintenance rows and stopping: true), waits for a
+# running volume repair / shrink / grow / retire (a resize2fs cut short corrupts the user's only copy; the journal
+# says what it waits for), then ends its jobs and remaining commands itself and exits. TimeoutStopSec=6h bounds that
+# wait: after it systemd SIGKILLs whatever is left. A host reboot or poweroff does NOT wait that long: systemd's
+# reboot.target / poweroff.target force the shutdown after 30 min (JobTimeoutSec=30min, JobTimeoutAction=
+# reboot-force / poweroff-force) and kill resize2fs with everything else — so do not reboot while ping lists
+# maintenance (`halugraph-cloud doctor` warns; journalctl -u halugraph-wsd). Cutting a repair short (systemctl kill
+# halugraph-wsd, a forced shutdown) is the operator's call; an interrupted shrink leaves the volume for
+# `halugraph-cloud volume check <login> --repair`. release.sh asks wsd first and refuses while maintenance runs, and
+# when wsd does not answer while systemd says it is anything but inactive / failed (--force to override).
 #
 # NO mount-namespace options (ProtectSystem, ProtectHome, PrivateTmp, PrivateDevices, PrivateMounts,
 # ReadWritePaths, ProtectKernel*, ProtectControlGroups …): the loop mounts under /srv/halugraph/mnt must be
@@ -21,7 +36,8 @@ ExecStart=/usr/bin/node /opt/halugraph/current/bin/halugraph-cloud.js wsd --conf
 LoadCredential=github-app-key:/etc/halugraph/credentials/github-app-key
 Restart=on-failure
 RestartSec=2
-TimeoutStopSec=15
+KillMode=mixed
+TimeoutStopSec=6h
 NoNewPrivileges=yes
 UMask=0077
 # AF_NETLINK: iptables; AF_INET*: the GitHub API (installation tokens) and Docker's network setup

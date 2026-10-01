@@ -2,6 +2,91 @@
 
 ## Unreleased
 
+### M7 — Cloud mode (and Push)
+
+halugraph can now run as **one service for many artists** — `halugraph.com` on ornio behind Cloudflare — and
+every project, local or in the cloud, gets a **Push** button. Artists sign in with GitHub (an ACL file,
+re-read at every login attempt, says who may), get their own isolated workspace with a 50 GiB disk, and use
+the same web UI as locally at `halugraph.com/<login>/<project>/`. The first design was reviewed by three
+agents (security, ornio operability, scope) before any code; their findings — a socket that a workspace could
+swap for a link to Docker's socket, a root-equivalent internet-facing process, a GitHub token inside the
+workspace — reshaped it into spec §13 as built. Eight builders, four cross-area fixers, two e2e writers, six
+adversarial reviewers (6 high, 15 medium, 38 low findings; no critical), seven fixers and three fix
+verifiers built and checked it, test-first. **Nothing has run on ornio yet**: Docker, loop images, iptables and
+the real GitHub are exercised only by the opt-in suites, which run there with the owner's approval (spec
+§13.11, `deploy/ornio/README.md`). Test status at the end of M7:
+
+| | Linux | Windows |
+|---|---|---|
+| typecheck (repo + templates) | clean | — |
+| vitest (node + ui) | 10658 passed, 57 skipped (369 files + 4 skipped) | 9881 passed, 824 skipped (Linux-only cloud suites), 9 failed in the full run — Linux-only cloud tests without their platform skip (POSIX modes, process groups, a POSIX path, Windows' own child environment); fixed, and those 4 files re-run: 34 passed, 16 skipped |
+| python client tests | 335 run, 15 skipped (the client did not change) | not run (unchanged) |
+| build | ok — `cli.mjs` 2169 KB, `cloud.mjs` 2924 KB, `dist/dashboard`, 7 of 7 PTY packages | not run (the Linux-built bundle runs there) |
+| Playwright (45 spec files; new: `e2e/local-push.spec.ts` and 6 in `e2e/cloud/`) | 284 passed (6 workers, 4.7 min) | not run |
+| opt-in real suites on ornio (Docker, loop images, network) | not run: they need ornio and the owner's approval | — |
+
+Review loop: the six reviewers' 59 findings were fixed by owner, then a fix verification, then three more
+small rounds (each fix verified by a separate agent) until no finding above low was left; the last
+verification found only low ones, fixed in round 6. Several CPU budgets of the new performance tests were too
+tight for a full parallel run (up to 2.5× the time measured alone) and now have about 4× headroom; the one
+mutation such a budget had to catch (the per-8-byte charge of an ASCII fold) is pinned by a step-count test. Local-mode changes were checked on real Windows in
+targeted runs (push / pull routes, the static guard, asset types, the UI).
+
+**Security model (spec §13, "Security stance")**
+- Every workspace is hostile. Nothing privileged opens, walks or `connect()`s a path inside a user's volume;
+  no secret that is not the user's own enters a workspace; the internet-facing gateway has no host
+  privileges; every resource is bounded by the kernel.
+- **The gateway** (`halugraph-cloud gateway`, user `halugraph`, not in the docker group) does login, ACL,
+  sessions, the dashboard, routing, a strict request / response policy and the UI's own files.
+- **wsd** (`halugraph-cloud wsd`, root, no network listener) is the only privileged part: the Docker Engine
+  API, one preallocated ext4 image per user, the firewall, the GitHub App key and push / pull / import jobs —
+  a fixed verb set on `wsd.sock`, host-only verbs (`retire`, `grow`, `volume …`) on a root-only `admin.sock`.
+- **A workspace** is one container per user: its own host uid (never the operator's), its own bridge network
+  and firewall chain (no host, no LAN, no other workspace, no SMTP), read-only root, no capabilities, explicit
+  `runc`, cgroup limits under one slice; the supervisor inside answers only with a per-start key.
+- **Push without a token in the workspace**: one GitHub App does login and push; a job container gets a git
+  bundle and a one-repository installation token (write for a push, read for pull / import) on stdin, checks
+  every object with fsck, and never sees the user's config or hooks.
+- **Previews** live on a separate domain, one origin per project, as capability links; a preview request
+  never starts anything; files are served only when their real path is inside the build folder.
+
+**New: cloud mode (`src/cloud/`, `src/dashboard/`, `deploy/`)**
+- `bin/halugraph-cloud.js` (`gateway`, `wsd`, `workspace`, `project-server`, `job`, `doctor`, `acl check`,
+  `users`, `workspaces`, `volume`, `audit verify`, `dev`); `dist/server/cloud.mjs` is bundled by `npm run build`.
+- Identity keyed by numeric GitHub id (renamed and reclaimed logins cannot inherit a workspace); GitHub App
+  login with PKCE; hashed sessions; standing revocation markers; an HMAC-chained audit log with a signed head;
+  rate limits keyed by IPv6 /64.
+- The gateway: a hand-rolled HTTP / WebSocket proxy (streaming, limits, 95 s → 504, pings), header allowlists
+  both ways, a sandboxing CSP for everything a workspace sends, the UI page under a strict CSP with
+  hashed inline scripts, preview hosts, admission (running workspaces, committed memory, MemAvailable, disk),
+  idle stop (30 min without activity, 8 h without the user), usage from statfs with the 80 / 95 / 98 % levels,
+  operations for long actions (Cloudflare's 100 s limit).
+- The dashboard (`/<login>/`) and the admin page (`/_/admin/`, metadata only — admins never open a user's
+  project): projects, import from GitHub, push targets, preview links, usage, sessions.
+- `halugraph-cloud dev`: the whole thing on one machine with a fake GitHub (alice = admin, bob) — no Docker,
+  no root.
+- `deploy/`: the workspace image (pins in `versions.env`, filled in on the host), systemd units, the Apache
+  vhost with Authenticated Origin Pulls, `release.sh` (candidate image, smoke test, then the release tag), and
+  the operator runbook with every root step listed for approval.
+
+**Changed in local mode**
+- **Push** (toolbar, File menu, `git.push` / `git.pull`): to the branch's upstream with the user's own git
+  credentials; asks for a remote when there is none; a rejected push offers Pull and merge or Push as a new
+  branch; never forces; `↑N` in the status bar; the History panel marks the last pushed commit. Routes
+  `GET/POST /api/git/remote`, `POST /api/git/push`, `POST /api/git/pull`, `GET /api/git/operations/<id>`.
+- `GET /api/activity`; `TerminalInfo.lastIoAt`; 507 with "the disk is full" for any write that hits ENOSPC;
+  a declared JavaScript / wasm type is never stored or served as such; the preview listener follows a link
+  only inside its build folder, on every platform.
+- The UI works under a base path, scopes its browser storage per user and project when the page says so, and
+  follows links from a workspace only when they are safe.
+
+**Known gaps carried into M8**
+- Nothing ran on ornio: the image is not built (pins `UNSET`), and the real Docker / loop / network suites,
+  the doctor's probe workspace, the GitHub App and Cloudflare are untested against the real thing.
+- The facts table of spec §13.12 (cgroup controllers on the tegra kernel, Codex's sandbox in a container,
+  start times, memory) is empty until the first deployment.
+- Backups are not in M7 ("Push is your backup").
+
 ### M6 — MCP transport
 
 Claude Code and Codex can now talk to halugraph through **MCP tools** instead of running the command-line

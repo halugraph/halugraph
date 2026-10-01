@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
@@ -138,6 +139,62 @@ d('the job runner against smart HTTP git (cloud mode is Linux-only (spec §13): 
     expect(w.git(remote, ['rev-parse', 'refs/heads/halugraph/20261001-1230'])).toBe(w.git(src, ['rev-parse', 'HEAD']));
   });
 
+  it('push as a new branch: the bundle carries sourceBranch, GitHub gets it under the new name (spec §13.8 steps 3–6)', async () => {
+    const remote = w.bare('skmp/synth');
+    const src = w.source('synth');
+    const head = w.commit(src, 'n.txt', 'for a new branch');
+    const r = await job(w, { branch: 'halugraph/20261001-1000', sourceBranch: 'main' }, w.bundle(src, 'refs/heads/main'));
+    expect(r).toMatchObject({ code: 0, result: { ok: true, old: null, new: head } });
+    expect(w.git(remote, ['rev-parse', 'refs/heads/halugraph/20261001-1000'])).toBe(head);
+    expect(w.git(remote, ['for-each-ref', '--format=%(refname)'])).toBe('refs/heads/halugraph/20261001-1000');
+    expect(await fsp.readdir(r.workDir)).toEqual([]);
+    // a bundle without the source branch is refused before GitHub is asked
+    const before = w.record.length;
+    expect((await job(w, { branch: 'halugraph/20261001-1001', sourceBranch: 'other' }, w.bundle(src, 'refs/heads/main'))).result).toMatchObject({ ok: false, error: expect.stringMatching(/bundle is not valid/) });
+    expect(w.record.length).toBe(before);
+  });
+
+  it('the bundle leaves /work right after its fetch, and a pull streams only out.bundle (the tmpfs counts against the job memory)', async () => {
+    const remote = w.bare('skmp/synth');
+    const src = w.source('synth');
+    // a git wrapper first on PATH records which of the job's files exist at every git call (cwd is /work)
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const bin = path.join(w.dir, 'wrap bin');
+    await fsp.mkdir(bin);
+    const log = path.join(w.dir, 'seen.log');
+    await fsp.writeFile(path.join(bin, 'git'), `#!/bin/sh\n{ printf '%s' "$*"; [ -e in.bundle ] && printf ' |in.bundle'; [ -e r.git ] && printf ' |r.git'; printf '\\n'; } >> '${log}'\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+    const env = { PATH: `${bin}:${process.env.PATH}` };
+    const head = w.git(src, ['rev-parse', 'HEAD']);
+    expect((await job(w, {}, w.bundle(src, 'refs/heads/main'), env)).result).toEqual({ ok: true, old: null, new: head });
+    const seen = (await fsp.readFile(log, 'utf8')).split('\n').filter(Boolean);
+    const at = (word: string) => seen.filter((l) => l.includes(` ${word} `) || l.endsWith(` ${word}`));
+    expect(at('fetch')[0]).toMatch(/\|in\.bundle/); // still there while git reads it
+    for (const later of [...at('fsck'), ...at('rev-parse'), ...at('ls-remote'), ...at('push')]) expect(later).not.toMatch(/\|in\.bundle/);
+    expect(at('push')).toHaveLength(1);
+
+    // pull: a 2 MiB incompressible file, so the job is still streaming its bundle while we look into /work
+    let blob = Buffer.alloc(0);
+    for (let i = 0; blob.length < 2 * 1024 * 1024; i++) blob = Buffer.concat([blob, createHash('sha256').update(`hlg-${i}`).digest()]);
+    await fsp.writeFile(path.join(src, 'big.bin'), blob);
+    w.git(src, ['add', 'big.bin']);
+    w.git(src, ['commit', '--quiet', '-m', 'big']);
+    w.git(src, ['push', '--quiet', remote, 'main']);
+    const workDir = await fsp.mkdtemp(path.join(w.dir, 'work-'));
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    stderr.resume();
+    const full: JobWireRequest = { token: TOKEN, gitUrl: w.url, repo: 'skmp/synth', branch: 'main', kind: 'pull', insecureHttp: true };
+    const running = runJob(['--work-dir', workDir], { stdin: Readable.from([Buffer.from(encodeJobRequest(full))]), stdout, stderr, env: { PATH: process.env.PATH } });
+    const out = await readJobOutput(stdout);
+    expect(out.result).toMatchObject({ ok: true, branch: 'main' });
+    expect(fs.existsSync(path.join(workDir, 'out.bundle'))).toBe(true); // the job is still streaming it
+    expect(fs.existsSync(path.join(workDir, 'r.git'))).toBe(false);
+    let n = 0;
+    for await (const c of out.bundle!) n += (c as Buffer).length;
+    expect(await running).toBe(0);
+    expect(n).toBeGreaterThan(2 * 1024 * 1024);
+  });
+
   it('pull: fetches the branch and sends it back as a bundle', async () => {
     const remote = w.bare('skmp/synth');
     const src = w.source('synth');
@@ -198,6 +255,36 @@ d('the job runner against smart HTTP git (cloud mode is Linux-only (spec §13): 
     const r = await job(w, {}, w.bundle(src, 'refs/heads/main'));
     expect(r.result).toMatchObject({ ok: false, code: 'failed', error: expect.stringMatching(/bundle is not valid/) });
     expect(() => w.git(remote, ['rev-parse', '--verify', '--quiet', 'refs/heads/main'])).toThrow();
+  });
+
+  it('a bundle with a bad-date commit is refused by git fsck --strict before GitHub is asked (git ≤ 2.47 does not check bundle fetches; mutation-checked)', async () => {
+    const remote = w.bare('skmp/synth');
+    const src = w.source('synth');
+    const tree = w.git(src, ['rev-parse', 'HEAD^{tree}']);
+    const parent = w.git(src, ['rev-parse', 'HEAD']);
+    const bad = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--literally', '--stdin'], { cwd: src, env: w.env, input: `tree ${tree}\nparent ${parent}\nauthor A <a@example.invalid> 99999999999999999999 +0000\ncommitter A <a@example.invalid> 1 +0000\n\nbad date\n` }).toString().trim();
+    w.git(src, ['update-ref', 'refs/heads/main', bad]);
+    for (const req of [{}, { branch: 'halugraph/20261001-1000', sourceBranch: 'main' }]) {
+      const r = await job(w, req, w.bundle(src, 'refs/heads/main'));
+      expect(r.result, JSON.stringify(req)).toMatchObject({ ok: false, code: 'failed', error: expect.stringMatching(/bundle is not valid.*badDate/) });
+      expect(await fsp.readdir(r.workDir)).toEqual([]);
+    }
+    expect(w.record).toEqual([]);
+    expect(w.git(remote, ['for-each-ref'])).toBe('');
+  });
+
+  it('pull / import: a corrupt object on GitHub is never handed on as a bundle', async () => {
+    const remote = w.bare('skmp/synth');
+    const src = w.source('synth');
+    const tree = w.git(src, ['rev-parse', 'HEAD^{tree}']);
+    const bad = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--literally', '--stdin'], { cwd: src, env: w.env, input: `tree ${tree}\nauthor A <a@example.invalid> 99999999999999999999 +0000\ncommitter A <a@example.invalid> 1 +0000\n\nbad date\n` }).toString().trim();
+    w.git(src, ['push', '--quiet', remote, `${bad}:refs/heads/main`]);
+    for (const req of [{ kind: 'pull' as const }, { kind: 'import' as const, branch: '' }]) {
+      const r = await job(w, req, null);
+      expect(r.result, req.kind).toMatchObject({ ok: false, code: 'failed' });
+      expect(r.bundle).toBeNull();
+      expect(await fsp.readdir(r.workDir)).toEqual([]);
+    }
   });
 
   it('a malformed request is answered with a failed result, never run', async () => {
@@ -309,6 +396,12 @@ d('the job runner against smart HTTP git (cloud mode is Linux-only (spec §13): 
       // what each git saw: the token never in arguments; in the environment only of the gits that talk to GitHub
       const calls = (await fsp.readFile(log, 'utf8')).split(/^(?=ARGS)/m).filter(Boolean);
       expect(calls.length).toBeGreaterThanOrEqual(7);
+      // every fetch (push: from the bundle; pull: from GitHub) is followed at once by git fsck --strict of the fresh
+      // repository: git ≤ 2.47 ignores transfer.fsckObjects for bundles (spec §13.8 step 6)
+      const argLines = calls.map((call) => call.split('\n')[0]);
+      const fetches = argLines.flatMap((a, i) => (/ \[fetch\] /.test(a) ? [i] : []));
+      expect(fetches).toHaveLength(2);
+      for (const i of fetches) expect(argLines[i + 1], argLines[i]).toMatch(/ \[fsck\] \[--no-progress\] \[--no-dangling\] \[--strict\]$/);
       const header = gitTokenEnv(w.url, TOKEN).GIT_CONFIG_VALUE_0;
       for (const call of calls) {
         const args = call.split('\n')[0];

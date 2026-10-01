@@ -738,6 +738,28 @@ describe('api client — cloud mode (M7, spec §13.6)', () => {
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 
+  it('(finding 16) the app client: a 401 from the project (the workspace relays it) ends the session only when GET /_/api/me agrees', async () => {
+    const { api: appApi } = await import('./client');
+    const { resetCloudSessionForTests, setSessionProbeForTests, useCloudSession } = await import('../cloud/session');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ error: 'signed out' }), { status: 401 }));
+    try {
+      resetCloudSessionForTests();
+      const probe = vi.fn(async () => 200);
+      setSessionProbeForTests(probe);
+      const e = (await appApi.getProject().catch((x: unknown) => x)) as ApiRequestError;
+      expect(e.status).toBe(401);
+      await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
+      await Promise.resolve();
+      expect(useCloudSession.getState().ended).toBeNull(); // the gateway says the session is fine: a workspace error
+      setSessionProbeForTests(async () => 401);
+      await appApi.getProject().catch(() => undefined);
+      await vi.waitFor(() => expect(useCloudSession.getState().ended).toBe('signed-out'));
+    } finally {
+      fetchSpy.mockRestore();
+      resetCloudSessionForTests();
+    }
+  });
+
   it('a throwing onUnauthorized never hides the error', async () => {
     const { fetchImpl } = mockFetch([{ status: 401, body: { error: 'signed out' } }]);
     const api = createApiClient({

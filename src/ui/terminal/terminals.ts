@@ -23,6 +23,7 @@ import type { DockviewApi, IDockviewPanel } from 'dockview-react';
 import { create } from 'zustand';
 import type { AgentCli, ServerState, TerminalInfo, TerminalShellKind } from '../../shared/types';
 import { api as defaultApi, ApiRequestError, type ApiClient } from '../api/client';
+import { refuseAfterSessionEnd } from '../cloud/session';
 import { reportError } from '../commands/registry';
 import { TERMINAL_PLACEHOLDER_ID, isTerminalPanelId, parseTerminalPanelId, terminalPanelId } from '../layout/panelIds';
 import { onDefaultLayoutBuilt, terminalPlaceholderOptions, terminalPanelOptions, terminalPosition } from '../layout/placement';
@@ -352,6 +353,8 @@ function openCreated(info: TerminalInfo, nextTo?: string): void {
 }
 
 async function createSession(run: (size: { cols: number; rows: number }) => Promise<TerminalInfo>, errorTitle: string, nextTo?: string): Promise<TerminalInfo | null> {
+  // (M7) the cloud session ended: the request would only fail — the session dialog says what to do instead
+  if (refuseAfterSessionEnd()) return null;
   const api = dock();
   if (!terminalAvailability().available) {
     if (api) showPlaceholder(api);

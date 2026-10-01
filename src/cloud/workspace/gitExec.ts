@@ -29,9 +29,12 @@ export function gitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv
   return env;
 }
 
-/** Spawn `git <args>` (stdio pipes) for streaming, in its own process group (POSIX; see `killGit`). */
-export function spawnGit(args: readonly string[], o: Omit<GitRunOptions, 'timeoutMs' | 'maxOutput'>): ChildProcess {
-  return spawn('git', [...args], { cwd: o.cwd, env: gitEnv(o.env), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+/**
+ * Spawn `git <args>` (stdout / stderr pipes, stdin a pipe only with `stdin: true`) for streaming, in its own
+ * process group (POSIX; see `killGit`).
+ */
+export function spawnGit(args: readonly string[], o: Omit<GitRunOptions, 'timeoutMs' | 'maxOutput'> & { stdin?: boolean }): ChildProcess {
+  return spawn('git', [...args], { cwd: o.cwd, env: gitEnv(o.env), stdio: [o.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
 }
 
 /** SIGKILL a git started by `spawnGit` / `runGit` and everything it started (its process group on POSIX). */

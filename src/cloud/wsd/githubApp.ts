@@ -23,7 +23,8 @@ export interface GithubApp {
   /** `GET /app` with the JWT → the App's id and slug. */
   appInfo(): Promise<{ id: number; slug: string; name?: string }>;
   verifyUserCanPush(userToken: string, userId: number, installationId: number, repoId: number): Promise<PushPermission>;
-  installationToken(installationId: number, repoId: number): Promise<{ token: string; expiresAt: string }>;
+  /** One repository, `contents: <access>` (default write): a pull or an import only reads. */
+  installationToken(installationId: number, repoId: number, access?: 'read' | 'write'): Promise<{ token: string; expiresAt: string }>;
   revoke(token: string): Promise<void>;
 }
 
@@ -156,11 +157,12 @@ export function createGithubApp(o: GithubAppOptions): GithubApp {
       }
     },
 
-    async installationToken(installationId, repoId) {
+    async installationToken(installationId, repoId, access = 'write') {
       if (!Number.isSafeInteger(installationId) || installationId <= 0 || !Number.isSafeInteger(repoId) || repoId <= 0) throw new GithubAppError(400, 'invalid id');
+      if (access !== 'read' && access !== 'write') throw new GithubAppError(400, 'invalid access');
       const r = await call('POST', `/app/installations/${installationId}/access_tokens`, `Bearer ${jwt()}`, {
         repository_ids: [repoId],
-        permissions: { contents: 'write' },
+        permissions: { contents: access },
       });
       const j = r.json as { token?: unknown; expires_at?: unknown } | null;
       if (r.status === 404 || r.status === 403 || r.status === 422) throw new GithubAppError(r.status, 'the halugraph app is no longer installed for this repository');

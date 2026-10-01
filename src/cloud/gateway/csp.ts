@@ -1,7 +1,8 @@
 /**
  * Content security policies of the gateway (spec §13.6, §13.7):
  *   - `pageCsp`: the project UI page and the dashboard — scripts only from the gateway's own files
- *     (`<public_url>/_/ui/` or `/_/dash/`) plus the sha256 of each inline script of that index.html;
+ *     (`<public_url>/_/ui/` or `/_/dash/`) plus the sha256 of each inline script of that index.html; frames from the
+ *     preview hosts and the page's own origin (a PDF attachment in the viewer, sandboxed by `assetCsp`);
  *   - `plainPageHeaders`: the server-rendered pages (landing, starting, busy, 404 …), which run no script at all;
  *   - `assetCsp`: proxied attachments — passive media may display, everything else is sandboxed;
  *   - `previewFrameAncestors`: only the UI's Preview panel may frame a preview.
@@ -53,7 +54,9 @@ export function pageCsp(o: CspOrigins & { scriptPath: string; scriptHashes: read
     "media-src 'self' blob:",
     `connect-src 'self' ${wsOrigin(o.publicUrl)}`,
     "worker-src 'self' blob:",
-    `frame-src ${previewSourcePattern(o)}`,
+    // the previews, and the page's own origin: the attachment viewer frames a PDF from …/api/assets (sandboxed by
+    // the asset CSP), which must not be a violation (spec §13.6)
+    `frame-src ${previewSourcePattern(o)} 'self'`,
     "base-uri 'none'",
     "form-action 'self'",
     "frame-ancestors 'self'",

@@ -22,9 +22,11 @@ agent replaces the compiler.
 
 > **Status:** early development. Milestones M1 (headless core), M2 (the web UI), M3 (node attachments:
 > sketches, screenshots, sounds, files), M4 (Windows support), M5 (an integrated terminal with an agent
-> launcher for Claude Code or Codex) and M6 (halugraph as MCP tools for the agent) are done: you can patch,
-> sketch, attach, save, start the agent, compile and preview entirely in the browser, on Linux or Windows.
-> Next: a multi-user cloud mode (M7) — see [`PROCESS.md`](PROCESS.md) and [`CHANGELOG.md`](CHANGELOG.md).
+> launcher for Claude Code or Codex), M6 (halugraph as MCP tools for the agent) and M7 (a Push button, and a
+> multi-user **cloud mode** for halugraph.com — built and tested on a development machine, not yet deployed)
+> are done: you can patch, sketch, attach, save, start the agent, compile, preview and push entirely in the
+> browser, on Linux or Windows. Next: integration (M8) — see [`PROCESS.md`](PROCESS.md) and
+> [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What you can do
 
@@ -63,6 +65,12 @@ agent replaces the compiler.
   the agent only rewrites what changed; old compiles can be deleted from the Compiles panel.
 * **Try** the result in the Preview panel (phone / tablet / desktop sizes) or its own browser tab.
   Generated apps run on their own origin, so they cannot reach the halugraph API.
+* **Push** your project to GitHub (or any git remote) with the Push button; a rejected push offers Pull
+  and merge or Push as a new branch, and nothing is ever force-pushed.
+* **Work in the cloud** *(M7, not yet deployed)*: `halugraph-cloud` runs halugraph as one service for many
+  artists — GitHub sign-in, an allow list, an isolated workspace per artist, the same UI at
+  `/<login>/<project>/`, previews on their own domain. Try it locally with `npm run dev:cloud` (fake GitHub
+  users alice and bob); the design and its security model are in [spec §13](docs/spec.md).
 * **Learn** with the interactive tutorial (Help → Tutorial), the built-in user guide (Help →
   Documentation) and the shortcuts overview (Ctrl+/). Dark and light themes.
 
@@ -168,13 +176,15 @@ never creates a nested one: saves are committed to that repository, limited to t
   [compiling & preview](docs/user/compiling-and-preview.md) ·
   [node library](docs/user/node-library.md) · [subgraphs](docs/user/subgraphs.md) ·
   [file formats](docs/user/file-formats.md) · [git & history](docs/user/git-and-history.md) ·
+  [halugraph.com (cloud)](docs/user/cloud.md) ·
   [troubleshooting](docs/user/troubleshooting.md) · [FAQ](docs/user/faq.md)
 * Specification: [`docs/spec.md`](docs/spec.md)
 * Architecture: [`docs/architecture.md`](docs/architecture.md)
 * Changes: [`CHANGELOG.md`](CHANGELOG.md)
 * Contributing: [`AGENTS.md`](AGENTS.md) (repository map, rules), [`PROCESS.md`](PROCESS.md) (how we work)
 * Per area: [`src/shared`](src/shared/README.md), [`src/server`](src/server/README.md),
-  [`src/ui`](src/ui/README.md), [`templates`](templates/README.md), [`client/tests`](client/tests/README.md),
+  [`src/ui`](src/ui/README.md), [`src/cloud`](src/cloud/README.md), [`src/dashboard`](src/dashboard/README.md),
+  [`deploy/ornio`](deploy/ornio/README.md), [`templates`](templates/README.md), [`client/tests`](client/tests/README.md),
   [`e2e`](e2e/README.md) — most of them also have an `AGENTS.md` (rules) and a `PROCESS.md` (workflow)
 
 ## Development

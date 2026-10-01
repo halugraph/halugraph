@@ -1,5 +1,8 @@
 /**
- * wsd's socket protocol (spec §13.1): one request per connection on `/run/halugraph-wsd/wsd.sock`.
+ * wsd's socket protocol (spec §13.1): one request per connection, on two sockets in `/run/halugraph-wsd/`:
+ * `wsd.sock` (root:halugraph 0660, the gateway's) and `admin.sock` (root:root 0600, the CLI on the host). The
+ * host-only verbs (`ADMIN_VERBS`: grow, retire, volume_check, volume_shrink) are served on admin.sock only; it
+ * serves every other verb too.
  *
  *   in    one JSON line `{verb, …args}` (≤ 64 KiB); for `job` with kind push, the bundle follows as frames
  *         `[u32 BE length][bytes]`, ended by a zero-length frame (≤ 1 MiB per frame, ≤ 2 GiB in all) — explicit
@@ -10,25 +13,92 @@
  * Every argument is a number or an id wsd issued (or a login / branch / repository name checked against its
  * rule); the caller never passes a path, an image name or a Docker option. Answers:
  *
- *   ping              {ok, version}
- *   ensure_workspace  {ok, ip, port, key, startedAt, version}
+ *   ping              {ok, version, protocol, maintenance: [{seq, verb, since, running}], stopping?: true}
+ *                     (what release.sh asks; `stopping: true` while wsd stops and waits for that maintenance —
+ *                     admin.sock then answers ping only, every other request is `busy`)
+ *   ensure_workspace  {ok, ip, port, key, startedAt, version, volume: {created?, grownToGb?}}
  *   stop_workspace    {ok}
  *   stop_all          {ok}
  *   status            {ok, workspaces: WsdStatusRow[]}
  *   usage             {ok, usage: VolumeUsage | null}
- *   grow              {ok}
+ *   grow              {ok}                                          (admin)
  *   job               {ok, outcome: JobOutcome & {branch?}, bundleBytes?}
  *   firewall_check    {ok, complete, missing[]}
- *   retire            {ok, retiredAs}            (CLI only)
+ *   retire            {ok, retiredAs}                               (admin)
+ *   volume_check      {ok, seq, outcome: clean|repaired|failed, output}   (admin; {user, repair, stop?, hours?})
+ *   volume_shrink     {ok, seq}                                     (admin; {user, gb, stop?, hours?})
+ *
+ * Refusal codes: `maintenance` — a host volume verb holds this workspace ("under maintenance"); `busy` — try again
+ * soon for another reason (no free /28, a mount still busy, the connection cap, wsd stopping, a workspace running
+ * under a host verb without --stop); `cloud-*` — the named condition; `failed` — anything else.
  */
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import { isValidLogin, LOGIN_RE } from '../../shared/cloudNames';
-import type { EnsureWorkspaceRequest, JobRequest } from '../contracts';
+import type { EnsureWorkspaceRequest, JobRequest, WorkspaceEndpoint } from '../contracts';
 import { VERSION_RE } from './docker';
 import { jobRequestProblem } from './jobs';
-import { isValidSeq } from './volumes';
+import { isValidSeq, MAX_MAINTENANCE_HOURS } from './volumes';
 
-export const WSD_PROTOCOL_VERSION = 1;
+/**
+ * 2: the admin socket and its verbs (volume_check, volume_shrink), the volume events of ensure_workspace.
+ * 3: the `maintenance` refusal code, ping's `maintenance` rows, the volume verbs' `hours`.
+ */
+export const WSD_PROTOCOL_VERSION = 3;
+
+/** The host-only verbs: served on admin.sock only (spec §13.1). */
+export const ADMIN_VERBS: readonly string[] = ['grow', 'retire', 'volume_check', 'volume_shrink'];
+
+/** Which socket a request came in on. */
+export type WsdScope = 'gateway' | 'admin';
+
+/** The admin socket next to wsd.sock: `/run/halugraph-wsd/admin.sock` (root:root 0600). */
+export function adminSocketPath(wsdSocket: string): string {
+  // wsd runs on Linux only: its paths are POSIX paths on every platform that handles them (also in tests on Windows)
+  return path.posix.join(path.posix.dirname(wsdSocket), 'admin.sock');
+}
+
+/** What happened to the volume on an ensure_workspace (the gateway audits volume-created / volume-grown). */
+export interface VolumeEvents {
+  created?: boolean;
+  /** The new size in GiB (the quota) when the image grew to a higher quota_gb. */
+  grownToGb?: number;
+}
+
+/** ensure_workspace's answer as the core and the client see it. */
+export type WsdEndpoint = WorkspaceEndpoint & { volume?: VolumeEvents };
+
+export interface VolumeCheckOutcome {
+  seq: number;
+  outcome: 'clean' | 'repaired' | 'failed';
+  /** e2fsck's output (its start and end when long). */
+  output: string;
+}
+/** A host-only verb under way (ping's `maintenance`): what release.sh waits for before it restarts wsd. */
+export interface MaintenanceRow {
+  seq: number;
+  verb: 'grow' | 'retire' | 'volume_check' | 'volume_shrink';
+  /** When it was asked for (ISO). */
+  since: string;
+  /** false while it waits for the user's lock (an earlier start or stop of the same workspace). */
+  running: boolean;
+}
+
+const MAINTENANCE_VERBS: readonly string[] = ['grow', 'retire', 'volume_check', 'volume_shrink'];
+
+/** ping's `maintenance`, checked: the valid rows, or null when the answer has none (a wsd that does not report it). */
+export function maintenanceRowsOf(v: unknown): MaintenanceRow[] | null {
+  if (!Array.isArray(v)) return null;
+  const out: MaintenanceRow[] = [];
+  for (const r of v as unknown[]) {
+    if (!r || typeof r !== 'object') continue;
+    const o = r as Record<string, unknown>;
+    if (!isValidSeq(o.seq) || typeof o.verb !== 'string' || !MAINTENANCE_VERBS.includes(o.verb) || typeof o.since !== 'string' || o.since.length > 64 || typeof o.running !== 'boolean') continue;
+    out.push({ seq: o.seq as number, verb: o.verb as MaintenanceRow['verb'], since: o.since, running: o.running });
+  }
+  return out;
+}
+
 export const MAX_REQUEST_LINE_BYTES = 64 * 1024;
 export const MAX_RESPONSE_LINE_BYTES = 4 * 1024 * 1024;
 export const MAX_FRAME_BYTES = 1024 * 1024;
@@ -38,13 +108,14 @@ export type WsdErrorCode =
   | 'not-found'
   | 'conflict'
   | 'busy'
+  | 'maintenance'
   | 'not-configured'
   | 'failed'
   | 'cloud-store-full'
   | 'cloud-volume-check-failed'
   | 'cloud-firewall-missing';
 
-const ERROR_CODES: readonly WsdErrorCode[] = ['bad-request', 'not-found', 'conflict', 'busy', 'not-configured', 'failed', 'cloud-store-full', 'cloud-volume-check-failed', 'cloud-firewall-missing'];
+const ERROR_CODES: readonly WsdErrorCode[] = ['bad-request', 'not-found', 'conflict', 'busy', 'maintenance', 'not-configured', 'failed', 'cloud-store-full', 'cloud-volume-check-failed', 'cloud-firewall-missing'];
 
 export class WsdError extends Error {
   constructor(
@@ -70,7 +141,9 @@ export type WsdRequest =
   | { verb: 'grow'; user: number; gb: number }
   | ({ verb: 'job' } & JobRequest)
   | { verb: 'firewall_check' }
-  | { verb: 'retire'; user: number };
+  | { verb: 'retire'; user: number }
+  | { verb: 'volume_check'; user: number; repair: boolean; stop?: boolean; hours?: number }
+  | { verb: 'volume_shrink'; user: number; gb: number; stop?: boolean; hours?: number };
 
 const REASON_RE = /^[a-z][a-z-]{0,31}$/;
 const GIB = 1024 ** 3;
@@ -89,6 +162,8 @@ const LIMIT_RANGES: Record<string, [number, number, boolean]> = {
 };
 
 const isId = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
+/** The operator's bound of one maintenance command, in whole hours. */
+const isHours = (n: unknown): n is number => isId(n) && n <= MAX_MAINTENANCE_HOURS;
 
 function keysExactly(o: Record<string, unknown>, allowed: string[], optional: string[] = []): string | null {
   for (const k of Object.keys(o)) if (!allowed.includes(k) && !optional.includes(k)) return `unknown field ${JSON.stringify(k)}`;
@@ -96,8 +171,11 @@ function keysExactly(o: Record<string, unknown>, allowed: string[], optional: st
   return null;
 }
 
-/** Parse and validate one request line. */
-export function parseWsdRequest(line: string): { ok: true; request: WsdRequest } | { ok: false; error: string } {
+/**
+ * Parse and validate one request line. On the gateway's socket (`scope` 'gateway', the default) the host-only
+ * verbs do not exist.
+ */
+export function parseWsdRequest(line: string, scope: WsdScope = 'gateway'): { ok: true; request: WsdRequest } | { ok: false; error: string } {
   let v: unknown;
   try {
     v = JSON.parse(line);
@@ -108,6 +186,7 @@ export function parseWsdRequest(line: string): { ok: true; request: WsdRequest }
   const o = v as Record<string, unknown>;
   const bad = (error: string) => ({ ok: false as const, error });
   const good = (request: WsdRequest) => ({ ok: true as const, request });
+  if (scope !== 'admin' && typeof o.verb === 'string' && ADMIN_VERBS.includes(o.verb)) return bad(`unknown verb (${o.verb} is served on wsd's admin socket only)`);
   switch (o.verb) {
     case 'ping':
     case 'status':
@@ -142,6 +221,24 @@ export function parseWsdRequest(line: string): { ok: true; request: WsdRequest }
       if (!isId(o.gb) || o.gb > 16 * 1024) return bad('gb must be a whole number of GB');
       return good({ verb: 'grow', user: o.user, gb: o.gb });
     }
+    case 'volume_check': {
+      const e = keysExactly(o, ['verb', 'user', 'repair'], ['stop', 'hours']);
+      if (e) return bad(e);
+      if (!isId(o.user)) return bad('user must be a GitHub id');
+      if (typeof o.repair !== 'boolean') return bad('repair must be true or false');
+      if (o.stop !== undefined && typeof o.stop !== 'boolean') return bad('stop must be true or false');
+      if (o.hours !== undefined && !isHours(o.hours)) return bad(`hours must be a whole number from 1 to ${MAX_MAINTENANCE_HOURS}`);
+      return good({ verb: 'volume_check', user: o.user, repair: o.repair, ...(o.stop === true ? { stop: true } : {}), ...(o.hours !== undefined ? { hours: o.hours } : {}) });
+    }
+    case 'volume_shrink': {
+      const e = keysExactly(o, ['verb', 'user', 'gb'], ['stop', 'hours']);
+      if (e) return bad(e);
+      if (!isId(o.user)) return bad('user must be a GitHub id');
+      if (!isId(o.gb) || o.gb > 16 * 1024) return bad('gb must be a whole number of GB');
+      if (o.stop !== undefined && typeof o.stop !== 'boolean') return bad('stop must be true or false');
+      if (o.hours !== undefined && !isHours(o.hours)) return bad(`hours must be a whole number from 1 to ${MAX_MAINTENANCE_HOURS}`);
+      return good({ verb: 'volume_shrink', user: o.user, gb: o.gb, ...(o.stop === true ? { stop: true } : {}), ...(o.hours !== undefined ? { hours: o.hours } : {}) });
+    }
     case 'ensure_workspace': {
       const e = keysExactly(o, ['verb', 'user', 'seq', 'login', 'limits', 'version'], ['name']);
       if (e) return bad(e);
@@ -163,7 +260,7 @@ export function parseWsdRequest(line: string): { ok: true; request: WsdRequest }
       return good({ verb: 'ensure_workspace', user: o.user, seq: o.seq, login: o.login, ...(o.name !== undefined ? { name: o.name as string } : {}), limits: { ...limits }, version: o.version });
     }
     case 'job': {
-      const e = keysExactly(o, ['verb', 'user', 'seq', 'kind', 'installationId', 'repoId', 'fullName', 'branch', 'userToken']);
+      const e = keysExactly(o, ['verb', 'user', 'seq', 'kind', 'installationId', 'repoId', 'fullName', 'branch', 'userToken'], ['sourceBranch']);
       if (e) return bad(e);
       const { verb: _verb, ...rest } = o;
       void _verb;

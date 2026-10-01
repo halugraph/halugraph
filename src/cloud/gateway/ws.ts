@@ -4,15 +4,20 @@
  * ends, so it can
  *   - refuse a frame over 64 MiB (close 1009 on both sides; the frame's header is never forwarded),
  *   - insert its own pings at a frame boundary (every 30 s on each side; Cloudflare cuts idle sockets at ~100 s) and
- *     swallow the pongs that answer them,
- *   - close with its own codes: 4401 signed out, 4403 access removed, 4503 workspace stopping (`WS_CLOSE_*`),
+ *     swallow the pongs that answer them; a side that answers none of two pings (and sends nothing else) is gone
+ *     (`Liveness`): both sockets close, so a dead browser does not hold a workspace socket (the workspace gets 1001)
+ *     and a dead workspace does not hold a browser's (1011, or 4503 when the workspace is stopping),
+ *   - close with its own codes: 4401 signed out, 4403 access removed, 4503 workspace stopping (`WS_CLOSE_*`); the
+ *     range 4000–4999 belongs to the gateway, so a workspace's close frame with such a code reaches the browser as
+ *     1011 (a workspace cannot make the UI believe it was signed out),
  *   - see client-to-server data frames (user activity on a terminal, spec §13.4).
  * No extension is negotiated (Sec-WebSocket-Extensions is never forwarded and a 101 that names one is refused), so a
  * frame with RSV bits is a protocol error. Payloads of data frames are forwarded as they arrive, with backpressure;
  * only control frames (≤ 125 bytes) are held whole.
  *
  * The upstream's 101 is checked: Sec-WebSocket-Accept must match the browser's key, a subprotocol must be one the
- * browser offered. A refusal (4xx) keeps its status with the gateway's own JSON body; anything else → 502.
+ * browser offered. A refusal (4xx) keeps its status with the gateway's own JSON body, except 401 (signed out is the
+ * gateway's answer); anything else → 502.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import http, { type IncomingMessage } from 'node:http';
@@ -30,6 +35,7 @@ export interface WsLimits {
   /** Until the workspace's 101. */
   handshakeTimeoutMs: number;
   maxFrameBytes: number;
+  /** The gateway's pings on each side; a side silent for two of them after a ping is closed. */
   pingIntervalMs: number;
   /** How often `recheck` runs (the session, spec §13.3). */
   recheckIntervalMs: number;
@@ -116,7 +122,7 @@ export class FrameRelay {
   private state: 'header' | 'payload' | 'control' = 'header';
   private remaining = 0;
   private ctrl: { opcode: number; len: number; mask: Buffer | null; header: Buffer; chunks: Buffer[]; got: number } | null = null;
-  private pending: Buffer[] = [];
+  private pending: { frame: Buffer; onSent?: () => void }[] = [];
   stopped = false;
 
   constructor(private readonly o: RelayOptions) {}
@@ -126,17 +132,27 @@ export class FrameRelay {
     return this.state !== 'payload';
   }
 
-  /** Send a frame of the gateway's own at the next boundary. */
-  inject(frame: Buffer): void {
+  /** Send a frame of the gateway's own at the next boundary; `onSent` once it was handed to the destination. */
+  inject(frame: Buffer, onSent?: () => void): void {
     if (this.o.dest.destroyed) return;
-    if (this.atBoundary()) this.o.dest.write(frame);
-    else this.pending.push(frame);
+    if (this.atBoundary()) {
+      this.o.dest.write(frame);
+      onSent?.();
+    } else this.pending.push({ frame, onSent });
+  }
+
+  /** A frame of the gateway's own waits for the end of the frame in flight. */
+  hasPending(): boolean {
+    return this.pending.length > 0;
   }
 
   private flushPending(): void {
     const list = this.pending;
     this.pending = [];
-    for (const f of list) this.o.dest.write(f);
+    for (const p of list) {
+      this.o.dest.write(p.frame);
+      p.onSent?.();
+    }
   }
 
   private headerLength(): number {
@@ -334,7 +350,9 @@ export function proxyWebSocket(o: ProxyWebSocketOptions): Promise<'open' | 'refu
     up.on('response', (res) => {
       res.resume();
       const s = res.statusCode ?? 502;
-      refuse(s >= 400 && s < 500 ? s : 502, s >= 400 && s < 500 ? 'the workspace refused the connection' : 'the workspace sent an invalid answer');
+      // a 401 is the gateway's own answer (signed out): a workspace never says it (spec §13.6)
+      const kept = s >= 400 && s < 500 && s !== 401;
+      refuse(kept ? s : 502, kept ? 'the workspace refused the connection' : 'the workspace sent an invalid answer');
     });
     up.on('upgrade', (res: IncomingMessage, upSocket: Socket, upHead: Buffer) => {
       if (decided) {
@@ -377,6 +395,46 @@ export function proxyWebSocket(o: ProxyWebSocketOptions): Promise<'open' | 'refu
   });
 }
 
+/**
+ * Whether one side of a proxied socket still answers (spec §13.6: two missed pongs, 60 s). Anything that side sends
+ * counts as an answer (a pong, data — a peer in the middle of a long frame cannot pong). Checked at each ping tick:
+ * a side misses a tick when a ping of the gateway went out to it and nothing came back since, or when the ping waits
+ * behind a frame that no longer moves (the peer stopped reading); two missed ticks in a row → gone.
+ */
+export class Liveness {
+  private heardSince = false;
+  private pingOut = false;
+  private missed = 0;
+  private lastDispatched: number | null = null;
+
+  /** Bytes arrived from this side. */
+  heard(): void {
+    this.heardSince = true;
+    this.pingOut = false;
+  }
+
+  /** A ping of the gateway was handed to this side's socket. */
+  pingSent(): void {
+    this.pingOut = true;
+  }
+
+  /** One ping interval passed → true when the side is gone. `dispatched`: bytes the socket handed on so far. */
+  tick(dispatched: number | null, pingWaiting: boolean): boolean {
+    const moved = dispatched === null || this.lastDispatched === null || dispatched !== this.lastDispatched;
+    this.lastDispatched = dispatched;
+    if (this.heardSince) this.missed = 0;
+    else if (this.pingOut || (pingWaiting && !moved)) this.missed++;
+    this.heardSince = false;
+    return this.missed >= 2;
+  }
+}
+
+/** Bytes a socket handed to the kernel so far (`bytesWritten` counts queued ones too); null when unknown. */
+function dispatched(s: Duplex): number | null {
+  const sock = s as Partial<Socket>;
+  return typeof sock.bytesWritten === 'number' && typeof sock.writableLength === 'number' ? sock.bytesWritten - sock.writableLength : null;
+}
+
 function relay(o: ProxyWebSocketOptions, limits: WsLimits, client: Duplex, upstream: Socket, end: () => void): ProxiedSocket & { fromClient(b: Buffer): void; fromUpstream(b: Buffer): void } {
   let closed = false;
   let clientCloseSeen = false;
@@ -405,6 +463,11 @@ function relay(o: ProxyWebSocketOptions, limits: WsLimits, client: Duplex, upstr
     graceTimer.unref();
   };
   const reason = (code: number) => CLOSE_REASONS[code] ?? '';
+  /** The workspace's close frame as the browser gets it: codes 4000–4999 are the gateway's own (4401, 4403, 4503) → 1011. */
+  const closeForBrowser = (f: ControlFrame): Buffer => {
+    const code = f.payload.length >= 2 ? f.payload.readUInt16BE(0) : null;
+    return code !== null && code >= 4000 && code <= 4999 ? serverFrame(8, closePayload(1011, reason(1011))) : f.raw;
+  };
 
   /** Gateway-initiated close of both sides. */
   const closeBoth = (clientCode: number, upstreamCode = 1001) => {
@@ -461,28 +524,36 @@ function relay(o: ProxyWebSocketOptions, limits: WsLimits, client: Duplex, upstr
           return false;
         }
         if (clientCloseSeen) {
-          client.write(f.raw);
+          client.write(closeForBrowser(f));
           client.end();
           upstream.end();
           startGrace();
           return false;
         }
         startGrace();
+        const relayed = closeForBrowser(f);
+        if (relayed !== f.raw) {
+          client.write(relayed);
+          return false;
+        }
       }
       return true;
     },
     onViolation: (code) => closeBoth(code === 1009 ? 1009 : 1011, code),
   });
 
-  const pump = (src: Duplex, dest: Duplex, r: FrameRelay) => (chunk: Buffer) => {
+  const clientLive = new Liveness();
+  const upstreamLive = new Liveness();
+  const pump = (src: Duplex, dest: Duplex, r: FrameRelay, live: Liveness) => (chunk: Buffer) => {
+    live.heard();
     r.push(chunk);
     if ((dest as Socket).writableNeedDrain && !src.isPaused()) {
       src.pause();
       dest.once('drain', () => src.resume());
     }
   };
-  const fromClient = pump(client, upstream, c2u);
-  const fromUpstream = pump(upstream, client, u2c);
+  const fromClient = pump(client, upstream, c2u, clientLive);
+  const fromUpstream = pump(upstream, client, u2c, upstreamLive);
   client.on('data', fromClient);
   upstream.on('data', fromUpstream);
   client.resume();
@@ -538,8 +609,22 @@ function relay(o: ProxyWebSocketOptions, limits: WsLimits, client: Duplex, upstr
   if (limits.pingIntervalMs > 0) {
     const t = setInterval(() => {
       if (closed || c2u.stopped) return;
-      u2c.inject(serverFrame(9, PING_ID));
-      c2u.inject(clientFrame(9, PING_ID));
+      // a peer that answered none of two pings (and sent nothing else) is gone: cut it, so a dead browser does not hold
+      // a workspace socket (and a dead workspace a browser's) until TCP gives up
+      if (clientLive.tick(dispatched(client), u2c.hasPending())) {
+        o.log?.('gateway: a browser stopped answering WebSocket pings; closed');
+        closeBoth(1001, 1001);
+        client.destroy();
+        return;
+      }
+      if (upstreamLive.tick(dispatched(upstream), c2u.hasPending())) {
+        o.log?.('gateway: a workspace stopped answering WebSocket pings; closed');
+        closeBoth(o.upstreamClosed?.() ?? 1011, 1001);
+        upstream.destroy();
+        return;
+      }
+      if (!u2c.hasPending()) u2c.inject(serverFrame(9, PING_ID), () => clientLive.pingSent());
+      if (!c2u.hasPending()) c2u.inject(clientFrame(9, PING_ID), () => upstreamLive.pingSent());
     }, limits.pingIntervalMs);
     t.unref();
     timers.push(t);

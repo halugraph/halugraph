@@ -10,6 +10,7 @@ import TerminalIcon from '@mui/icons-material/Terminal';
 import SmartToyOutlined from '@mui/icons-material/SmartToyOutlined';
 import type { IDockviewPanelHeaderProps } from 'dockview-react';
 import { AgentConnectCard } from '../components/AgentConnectCard';
+import { useCloudSession } from '../cloud/session';
 import { formatKeybinding } from '../commands/registry';
 import { parseTerminalPanelId } from '../layout/panelIds';
 import { useStore } from '../state/store';
@@ -26,6 +27,7 @@ export function TerminalPanel({ sessionId }: { sessionId: string | null }) {
 export function TerminalPlaceholder() {
   const server = useStore((s) => s.server);
   const creating = useTerminalUi((s) => s.creating);
+  const ended = useCloudSession((s) => s.ended !== null);
   const { available, reason } = terminalAvailability(server);
   return (
     <Box data-tour="terminal" sx={{ height: '100%', overflow: 'auto', p: 2, display: 'flex', flexDirection: 'column', gap: 1.5, maxWidth: 760 }}>
@@ -38,7 +40,7 @@ export function TerminalPlaceholder() {
             <Button
               variant="contained"
               size="small"
-              disabled={creating}
+              disabled={creating || ended}
               startIcon={creating ? <CircularProgress size={12} color="inherit" /> : <TerminalIcon />}
               onClick={() => void newTerminal()}
             >

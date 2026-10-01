@@ -6,27 +6,35 @@
  *  - `checkRemoteUrl(url, platform)`: accepted are `https://`, `http://` (with a warning), `ssh://`, scp style
  *    `user@host:path`, `file://` and absolute paths (POSIX `/…`; Windows `C:\…`, `C:/…`, `\\server\share`).
  *    Refused: `ext::`, `fd::` and every other `<transport>::` (git's remote helpers run commands), a leading
- *    `-` (an option), control characters, a host or user starting with `-` (ssh option injection), any other
- *    scheme, relative paths. Surrounding whitespace (a pasted line) is trimmed.
+ *    `-` (an option), control characters, a host or user starting with `-` (ssh option injection; *(M7)* also
+ *    percent-encoded, `%2D` — git decodes the URL before it connects), any other scheme, relative paths.
+ *    Surrounding whitespace (a pasted line) is trimmed.
  *  - `stripCredentials(url)` / `redactCredentials(text)`: the user info of http(s) URLs (a token often sits in
- *    the user name) and the password of ssh URLs never leave the server — not in `GitRemoteInfo.url`, not in an
- *    error message or a progress line.
+ *    the user name), *(M7)* their query and fragment (some services take a token there) and the password of ssh
+ *    URLs never leave the server — not in `GitRemoteInfo.url`, not in an error message or a progress line.
  *  - `chooseRemote(upstreamRemote, remotes)`: the current branch's upstream remote, else `origin`, else none.
  *  - Parsing: `git push --porcelain` lines, `rev-list --left-right --count`, `status --porcelain -z` entries
  *    (renames / copies carry a second path), the last progress line of git's stderr.
  *  - `classifyGitFailure(stderr)` → a `GitErrorCode` (`auth-failed`, `full`, `failed`) with a hint a person can
  *    act on (credential manager, SSH key, the network, free disk space).
- *  - `remoteGitEnv(base, …)`: `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and — unless the user chose an
- *    ssh command (`core.sshCommand`, `GIT_SSH_COMMAND`, `GIT_SSH`) — `GIT_SSH_COMMAND="ssh -o BatchMode=yes"`;
- *    variables that would redirect git away from the project (GIT_DIR …) are removed. Names compare without
- *    case on Windows.
+ *  - *(round 5)* `mergeRefusal(run)`: the paths git named when it refused a merge before writing anything, read
+ *    from git's own words at the very start of a complete stderr only (a fetched file's name never starts it), or
+ *    null — a killed, timed-out or errored run, or one whose stderr was cut, is never a refusal.
+ *  - `remoteGitEnv(base, …)`: `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, *(M7)* `GIT_ASKPASS=` and
+ *    `SSH_ASKPASS=` (empty: no askpass program — a desktop session may export one), `SSH_ASKPASS_REQUIRE=never`
+ *    and — unless the user chose an ssh command (`core.sshCommand`, `GIT_SSH_COMMAND`, `GIT_SSH`) —
+ *    `GIT_SSH_COMMAND="ssh -o BatchMode=yes"`; variables that would redirect git away from the project (GIT_DIR …)
+ *    are removed. Names compare without case on Windows. `NO_ASKPASS_CONFIG` (`-c core.askPass=`) goes in front
+ *    of every push / pull / fetch / merge.
  *  - `runGit(args, opts)`: `git` with `PORTABLE_CONFIG`, never a shell, stdin closed; POSIX in its own process
  *    group. A timeout (default 10 min) or `kill()` ends the whole tree (POSIX: the group plus every descendant,
- *    SIGKILL; Windows: `taskkill /T /F`). Never rejects.
+ *    SIGKILL; Windows: `taskkill /T /F`). Never rejects. Keeps the last 256 KiB of stderr (`stderrTruncated` when
+ *    it dropped the beginning).
  */
 import { spawn } from 'node:child_process';
 import type { GitErrorCode } from '../shared/api';
 import { isValidBranchName } from '../shared/cloudNames';
+import { BlobBatchReader, LsTreeLinkReader, bytesToText, checkTreeLinks, type TreeLink, type TreeLinkCheck } from '../shared/treeLinks';
 import { PORTABLE_CONFIG, REDIRECTING_ENV } from './git';
 import { DISK_FULL_HINT } from './paths';
 import { listProcesses, pidAlive, signalAll, taskkillTree, treeMembers } from './terminal/killTree';
@@ -35,6 +43,8 @@ import { listProcesses, pidAlive, signalAll, taskkillTree, treeMembers } from '.
 export const GIT_REMOTE_TIMEOUT_MS = 10 * 60 * 1000;
 /** The ssh command used when the user chose none: never ask for a password or a host key. */
 export const BATCH_SSH_COMMAND = 'ssh -o BatchMode=yes';
+/** *(M7)* Arguments of every push / pull / fetch / merge: no askpass from the configuration either. */
+export const NO_ASKPASS_CONFIG: readonly string[] = ['-c', 'core.askPass='];
 const MAX_STDOUT = 16 * 1024 * 1024;
 const MAX_STDERR = 256 * 1024;
 const MAX_PROGRESS = 200;
@@ -76,8 +86,10 @@ export function checkRemoteUrl(input: string, platform: NodeJS.Platform = proces
     if (name !== 'https' && name !== 'http' && name !== 'ssh') return refused(`"${name}://" remotes are not supported. ${ACCEPTED}`);
     const authority = rest.split(/[/?#]/, 1)[0];
     const at = authority.lastIndexOf('@');
-    const userinfo = at >= 0 ? authority.slice(0, at) : '';
-    const hostPort = at >= 0 ? authority.slice(at + 1) : authority;
+    // (M7) git url-decodes a URL before it connects: `%2D` is a "-" to ssh
+    const userinfo = percentDecode(at >= 0 ? authority.slice(0, at) : '');
+    const hostPort = percentDecode(at >= 0 ? authority.slice(at + 1) : authority);
+    if (CONTROL.test(userinfo) || CONTROL.test(hostPort)) return refused('the URL contains control characters');
     if (hostPort === '') return refused('the URL needs a host');
     if (hostPort.startsWith('-')) return refused('the host must not start with "-"');
     if (userinfo.startsWith('-')) return refused('the user name must not start with "-"');
@@ -108,7 +120,15 @@ export function checkRemoteUrl(input: string, platform: NodeJS.Platform = proces
   return refused(`this is not a remote halugraph accepts. ${ACCEPTED}`);
 }
 
-/** The URL without credentials: http(s) loses its whole user info, ssh its password (see the module header). */
+/** `%XX` escapes decoded the way git's url_decode does (an invalid escape stays as it is); never throws. */
+function percentDecode(text: string): string {
+  return text.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+/**
+ * The URL without credentials: http(s) loses its whole user info and *(M7)* its query and fragment (some hosting
+ * services take a token there), ssh its password (see the module header).
+ */
 export function stripCredentials(url: string): string {
   const m = SCHEME.exec(url);
   if (!m) return url;
@@ -116,29 +136,31 @@ export function stripCredentials(url: string): string {
   const rest = url.slice(m[0].length);
   const end = rest.search(/[/?#]/);
   const authority = end < 0 ? rest : rest.slice(0, end);
-  const tail = end < 0 ? '' : rest.slice(end);
+  let tail = end < 0 ? '' : rest.slice(end);
+  if (name === 'http' || name === 'https') tail = tail.replace(/[?#].*$/s, '');
   const at = authority.lastIndexOf('@');
-  if (at < 0) return url;
-  const userinfo = authority.slice(0, at);
-  const host = authority.slice(at + 1);
+  const host = at < 0 ? authority : authority.slice(at + 1);
   if (name === 'ssh' || name === 'git+ssh' || name === 'ssh+git') {
+    const userinfo = authority.slice(0, at);
     const colon = userinfo.indexOf(':');
-    return colon < 0 ? url : `${m[0]}${userinfo.slice(0, colon)}@${host}${tail}`;
+    return at < 0 || colon < 0 ? url : `${m[0]}${userinfo.slice(0, colon)}@${host}${tail}`;
   }
   if (name === 'file') return url;
   return `${m[0]}${host}${tail}`;
 }
 
-/** Every URL with credentials in `text` (a git error message, a progress line) without them. */
+/** Every URL with credentials in `text` (a git error message, a progress line) without them (user info; query and fragment of http(s)). */
 export function redactCredentials(text: string): string {
-  return text.replace(/\b([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s/?#'"]*)@/g, (whole, scheme: string, userinfo: string) => {
-    const name = scheme.slice(0, -3).toLowerCase();
-    if (name === 'ssh' || name === 'git+ssh' || name === 'ssh+git') {
-      const colon = userinfo.indexOf(':');
-      return colon < 0 ? whole : `${scheme}${userinfo.slice(0, colon)}@`;
-    }
-    return scheme;
-  });
+  return text
+    .replace(/\b([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s/?#'"]*)@/g, (whole, scheme: string, userinfo: string) => {
+      const name = scheme.slice(0, -3).toLowerCase();
+      if (name === 'ssh' || name === 'git+ssh' || name === 'ssh+git') {
+        const colon = userinfo.indexOf(':');
+        return colon < 0 ? whole : `${scheme}${userinfo.slice(0, colon)}@`;
+      }
+      return scheme;
+    })
+    .replace(/\b(https?:\/\/[^\s?#'"]*)[?#][^\s'"]*/gi, '$1');
 }
 
 /** A remote name halugraph will pass to git: the branch-name rules (no leading `-`, no `:`, `+`, spaces …). */
@@ -228,6 +250,114 @@ export function lastProgressLine(text: string): string | null {
 }
 
 // ---------------------------------------------------------------------------
+// symlinks of a fetched tree (M7, D7)
+// ---------------------------------------------------------------------------
+
+export type { TreeLink, TreeLinkCheck } from '../shared/treeLinks';
+
+/**
+ * *(M7, spec §13.8, D7)* The links of a fetched tree that lead out of the project folder — `prefix` is the project
+ * folder relative to the repository's top (`git rev-parse --show-prefix`: `''` or `sub/dir/`), paths, targets and
+ * prefix are byte strings (`listTreeSymlinks`). The rule is `checkTreeLinks` of `src/shared/treeLinks.ts`, the same
+ * one the cloud's import uses: absolute targets, targets leaving the folder through the tree's own links (every way a
+ * platform may resolve them), names that differ from another link's only in case or Unicode form, the folder itself
+ * being a link, *(round 5)* a name or target part over 255 bytes (refused before any normalization); a tree with too
+ * many links, or too much work (folding a name costs its length), is refused as a whole (`refused`).
+ */
+export function escapingLinks(links: readonly TreeLink[], prefix: string): TreeLinkCheck {
+  return checkTreeLinks(links, { prefix });
+}
+
+/**
+ * *(M7, D7)* The symlinks (mode 120000) of commit `sha` with their targets, as byte strings (latin1: a name that is
+ * not UTF-8 keeps its identity — `bytesToText` for a message): `git ls-tree -r -z --full-tree`, read as a stream
+ * (`LsTreeLinkReader`: any tree size, linear, bounded memory), then the targets in one `git cat-file --batch`
+ * (`BlobBatchReader`: at most 4096 bytes kept per blob, a longer one shows as longer than allowed). `{links: [],
+ * refused}` when the listing stops at its limits (more than 20 000 links, a link name over 32 KiB, 16 MiB of names):
+ * the tree is refused as a whole. `{error}` when git fails (an unknown commit …) or takes longer than `timeoutMs`
+ * (default 60 s).
+ */
+export async function listTreeSymlinks(sha: string, opts: { cwd: string; env: NodeJS.ProcessEnv; binary?: string; timeoutMs?: number }): Promise<{ links: TreeLink[]; refused?: string } | { error: string }> {
+  const binary = opts.binary ?? 'git';
+  const timeoutMs = opts.timeoutMs ?? 60_000;
+  /** Run git, hand stdout to `onData` (false: enough read — git is stopped, which is no failure). */
+  const run = (args: string[], input: string | null, onData: (chunk: Buffer) => boolean | void): Promise<string | null> =>
+    new Promise((resolve) => {
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn(binary, [...PORTABLE_CONFIG, ...args], { cwd: opts.cwd, env: opts.env, stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'], windowsHide: true });
+      } catch (err) {
+        resolve((err as Error).message);
+        return;
+      }
+      let stderr = '';
+      let done = false;
+      let stopped = false;
+      const finish = (problem: string | null) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(problem);
+      };
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        finish(`git ${args[0]} took longer than ${Math.round(timeoutMs / 1000)} s`);
+      }, timeoutMs);
+      timer.unref();
+      child.stdout!.on('data', (d: Buffer) => {
+        if (stopped || done) return;
+        try {
+          if (onData(d) === false) {
+            stopped = true;
+            child.kill('SIGKILL');
+          }
+        } catch (err) {
+          child.kill('SIGKILL');
+          finish((err as Error).message);
+        }
+      });
+      child.stderr!.on('data', (d: Buffer) => {
+        if (stderr.length < 4096) stderr += d.toString('utf8');
+      });
+      child.once('error', (err) => finish(err.message));
+      child.once('close', (code) => finish(code === 0 || stopped ? null : stderr.trim() || `git ${args[0]} exit ${code}`));
+      if (input !== null) {
+        child.stdin!.on('error', () => undefined);
+        child.stdin!.end(input);
+      }
+    });
+
+  // 1. the tree, as NUL-separated records "<mode> <type> <oid>\t<path>" — only the links are kept
+  const tree = new LsTreeLinkReader();
+  const listed = await run(['ls-tree', '-r', '-z', '--full-tree', sha], null, (chunk) => tree.push(chunk));
+  if (listed !== null) return { error: listed };
+  if (tree.refused !== null) return { links: [], refused: tree.refused };
+  try {
+    tree.end();
+  } catch (err) {
+    return { error: (err as Error).message };
+  }
+  if (!tree.links.length) return { links: [] };
+
+  // 2. their targets: "<oid> blob <size>\n<bytes>\n" per object
+  const blobs = new BlobBatchReader();
+  const read = await run(['cat-file', '--batch'], `${[...new Set(tree.links.map((f) => f.oid))].join('\n')}\n`, (chunk) => blobs.push(chunk));
+  if (read !== null) return { error: read };
+  try {
+    blobs.end();
+  } catch (err) {
+    return { error: (err as Error).message };
+  }
+  const links: TreeLink[] = [];
+  for (const f of tree.links) {
+    const target = blobs.blobs.get(f.oid);
+    if (target === undefined) return { error: `the target of ${bytesToText(f.path)} could not be read` };
+    links.push({ path: f.path, target });
+  }
+  return { links };
+}
+
+// ---------------------------------------------------------------------------
 // failures
 // ---------------------------------------------------------------------------
 
@@ -266,6 +396,28 @@ export function classifyGitFailure(stderr: string, remote = 'the remote'): { cod
   return { code: 'failed', hint: 'Run the same git command in a terminal of the project to see the whole message.' };
 }
 
+/** git's first words when it refuses a merge before touching the work tree (git ≥ 2.x, English). */
+const MERGE_REFUSAL_HEADER = /^error: (?:Your local changes to the following files would be overwritten by merge|The following untracked working tree files would be (?:overwritten|removed) by merge):$/;
+
+/**
+ * *(round 5, spec §13.8)* The paths git named when it refused a merge before writing anything ("Your local changes to
+ * the following files would be overwritten by merge:", "The following untracked working tree files would be
+ * overwritten / removed by merge:", each path on a line of its own after a tab), or null when `run` is no such
+ * refusal. Only git's own words at the very START of a complete stderr count: git prints a file's name only after
+ * words of its own (`error: unable to write file <name>`), so a fetched file named "z would be overwritten by
+ * merge.bin" — or one holding a newline and a whole fake refusal — cannot start it. A run that was killed, timed out,
+ * did not start, succeeded, or whose stderr was cut to its end (`stderrTruncated`) is never a refusal; nor is git in
+ * another language (its words are translated) — the content-based restore then decides alone.
+ */
+export function mergeRefusal(run: GitRunResult): Set<string> | null {
+  if (run.code === null || run.code === 0 || run.timedOut || run.killed || run.error !== undefined || run.stderrTruncated) return null;
+  const lines = run.stderr.split('\n').map((l) => l.replace(/\r$/, ''));
+  if (!MERGE_REFUSAL_HEADER.test(lines[0])) return null;
+  const paths = new Set<string>();
+  for (const line of lines) if (line.startsWith('\t') && line.length > 1) paths.add(line.slice(1));
+  return paths;
+}
+
 // ---------------------------------------------------------------------------
 // environment
 // ---------------------------------------------------------------------------
@@ -291,6 +443,11 @@ export function remoteGitEnv(base: NodeJS.ProcessEnv, opts: { sshCommandConfigur
   }
   setVar(env, 'GIT_TERMINAL_PROMPT', '0', platform);
   setVar(env, 'GCM_INTERACTIVE', 'never', platform);
+  // (M7) no askpass program either (a desktop session may export one): git skips an empty GIT_ASKPASS — and then
+  // never reads core.askPass or SSH_ASKPASS; ssh never runs an askpass with SSH_ASKPASS_REQUIRE=never
+  setVar(env, 'GIT_ASKPASS', '', platform);
+  setVar(env, 'SSH_ASKPASS', '', platform);
+  setVar(env, 'SSH_ASKPASS_REQUIRE', 'never', platform);
   const userSsh = opts.sshCommandConfigured || findKey(env, 'GIT_SSH_COMMAND', platform) !== undefined || findKey(env, 'GIT_SSH', platform) !== undefined;
   if (!userSsh) setVar(env, 'GIT_SSH_COMMAND', BATCH_SSH_COMMAND, platform);
   return env;
@@ -310,6 +467,8 @@ export interface GitRunResult {
   killed: boolean;
   /** Spawning failed (ENOENT …). */
   error?: string;
+  /** *(round 5)* stderr was longer than 256 KiB: only its end is kept (its first line is not git's first line). */
+  stderrTruncated?: boolean;
 }
 
 export interface GitRunOptions {
@@ -364,6 +523,7 @@ export function runGit(args: readonly string[], opts: GitRunOptions): GitRun {
     }
     let stdout = '';
     let stderr = '';
+    let stderrTruncated = false;
     let settled = false;
     let timedOut = false;
     let killed = false;
@@ -376,7 +536,10 @@ export function runGit(args: readonly string[], opts: GitRunOptions): GitRun {
     });
     child.stderr!.on('data', (d: string) => {
       stderr += d;
-      if (stderr.length > MAX_STDERR) stderr = stderr.slice(stderr.length - MAX_STDERR);
+      if (stderr.length > MAX_STDERR) {
+        stderr = stderr.slice(stderr.length - MAX_STDERR);
+        stderrTruncated = true;
+      }
       if (opts.onProgress) {
         const line = lastProgressLine(d);
         if (line && line !== lastProgress) {
@@ -396,7 +559,7 @@ export function runGit(args: readonly string[], opts: GitRunOptions): GitRun {
       if (closeTimer) clearTimeout(closeTimer);
       child.stdout!.destroy();
       child.stderr!.destroy();
-      resolve({ code: exitCode, stdout, stderr, timedOut, killed, ...extra });
+      resolve({ code: exitCode, stdout, stderr, timedOut, killed, ...(stderrTruncated ? { stderrTruncated } : {}), ...extra });
     };
     const end = (why: 'timeout' | 'kill') => {
       if (settled) return;

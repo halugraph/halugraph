@@ -3,25 +3,34 @@
  * workspace keeps its old version until it restarts. The flow asks first (terminals and agents stop; unsaved
  * changes are saved first), calls `POST /_/api/workspace/restart`, polls the operation and reloads the page when
  * the workspace is back. The stop it causes closes the sockets with 4503 — expected here, so the session module
- * does not report it (`setWorkspaceRestarting`).
+ * does not report it (`setWorkspaceRestarting`). The wait has an overall limit (`RESTART_TIMEOUT_MS`, 10 min): a
+ * restart that never ends (a gateway that keeps answering "running", or keeps failing slowly) ends in a warning with
+ * **Reload**, never in a spinner forever.
  */
 import { ApiRequestError } from '../api/client';
 import { reportError } from '../commands/registry';
 import { useStore } from '../state/store';
 import { notify, showDialog, updateToast } from '../state/ui';
 import { cloudApi, operationOf, type CloudClient } from './client';
-import { sessionEnded, setWorkspaceRestarting } from './session';
+import { refuseAfterSessionEnd, sessionEnded, setWorkspaceRestarting } from './session';
 
 export const RESTART_TITLE = 'Restart workspace';
 /** Between two polls of the operation (ms). */
 export const RESTART_POLL_MS = 1000;
 /** Consecutive failed polls before giving up (the gateway or the network is gone). */
 const MAX_POLL_ERRORS = 30;
+/** The whole wait for the workspace to come back (ms), counted from the restart request. */
+export const RESTART_TIMEOUT_MS = 10 * 60 * 1000;
+/** What the page says when that time is up (quoted in docs/user/cloud.md). */
+export const RESTART_TIMEOUT_TEXT = 'Your workspace did not come back within 10 minutes.';
+const RESTART_TIMEOUT_HINT = 'Reload the page to try again, or look at the Workspace card on your dashboard.';
 
 export interface RestartDeps {
   client?: CloudClient;
   reload?: () => void;
   sleep?: (ms: number) => Promise<void>;
+  /** The clock of the overall limit (ms). */
+  now?: () => number;
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -36,6 +45,8 @@ export async function restartWorkspace(deps: RestartDeps = {}): Promise<void> {
   const client = deps.client ?? cloudApi;
   const reload = deps.reload ?? (() => window.location.reload());
   const sleep = deps.sleep ?? defaultSleep;
+  const now = deps.now ?? (() => Date.now());
+  if (refuseAfterSessionEnd()) return; // signed out / access removed / stopped: the session dialog says what to do
   useStore.getState().flushPendingEdits();
   const dirty = useStore.getState().isDirty();
   const go = dirty ? 'Save and restart' : 'Restart workspace';
@@ -65,6 +76,7 @@ export async function restartWorkspace(deps: RestartDeps = {}): Promise<void> {
     updateToast(toast, { progress: false, level: 'info', message: 'The workspace was not restarted.' });
     reportError(e, RESTART_TITLE);
   };
+  const started = now();
   let id: string;
   try {
     const op = operationOf(await client.restartWorkspace());
@@ -74,10 +86,22 @@ export async function restartWorkspace(deps: RestartDeps = {}): Promise<void> {
     fail(e);
     return;
   }
+  const timedOut = () => {
+    if (now() - started < RESTART_TIMEOUT_MS) return false;
+    setWorkspaceRestarting(false);
+    updateToast(toast, {
+      progress: false,
+      level: 'warning',
+      message: `${RESTART_TIMEOUT_TEXT}\n${RESTART_TIMEOUT_HINT}`,
+      actions: [{ label: 'Reload', run: reload }],
+    });
+    return true;
+  };
   let errors = 0;
   while (!sessionEnded()) {
     await sleep(RESTART_POLL_MS);
     if (sessionEnded()) break;
+    if (timedOut()) return;
     let op;
     try {
       op = operationOf(await client.operation(id));

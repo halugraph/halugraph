@@ -37,14 +37,21 @@ describe('pageCsp (the UI page and the dashboard)', () => {
     expect(csp).toBe(
       "default-src 'none'; script-src https://halugraph.com/_/ui/ 'sha256-abc='; style-src 'self' 'unsafe-inline'; font-src 'self' data:; " +
         "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' wss://halugraph.com; worker-src 'self' blob:; " +
-        "frame-src https://*.halugraph-preview.com; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; manifest-src 'none'",
+        "frame-src https://*.halugraph-preview.com 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; manifest-src 'none'",
     );
   });
   it('development: ws:// and the preview port', () => {
     const csp = pageCsp({ ...DEV, scriptPath: '/_/dash/', scriptHashes: [] });
     expect(csp).toContain('script-src http://hlg.localhost:4321/_/dash/;');
     expect(csp).toContain("connect-src 'self' ws://hlg.localhost:4321;");
-    expect(csp).toContain('frame-src http://*.hlgpv.localhost:4321;');
+    expect(csp).toContain("frame-src http://*.hlgpv.localhost:4321 'self';");
+  });
+  it("frames the project's previews and its own origin: the attachment viewer frames a PDF from …/api/assets (sandboxed by the asset CSP), and that must not be a CSP violation", () => {
+    const frame = pageCsp({ ...PROD, scriptPath: '/_/ui/', scriptHashes: [] })
+      .split(';')
+      .map((d) => d.trim())
+      .find((d) => d.startsWith('frame-src'))!;
+    expect(frame.split(' ').slice(1).sort()).toEqual(["'self'", 'https://*.halugraph-preview.com']);
   });
   it('never allows inline script without a hash, eval or a wildcard script source', () => {
     const csp = pageCsp({ ...PROD, scriptPath: '/_/ui/', scriptHashes: [] });

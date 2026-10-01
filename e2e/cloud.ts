@@ -1,0 +1,819 @@
+/**
+ * The cloud e2e harness (spec §13.11 "e2e"): `startCloud({ users })` gives a test its own cloud — the fake GitHub
+ * and a real gateway with the `process` backend (`src/cloud/testing/harness.ts` `startCloudHarness`) on
+ * `http://hlg.localhost:<port>/`, previews on `http://<id>.hlgpv.localhost:<port>/` (a different site, like
+ * production; Chromium resolves `*.localhost` to loopback, `CLOUD_BROWSER_ARGS` maps it as belt and braces), the
+ * real UI build of the run (global-setup.ts, `HALUGRAPH_E2E_UI_DIR`) and the dashboard built once per run.
+ *
+ * Plain Node, no Playwright import (like project.ts): the same file is the gateway process's entry
+ * (`node --import parent-watch --import tsx e2e/cloud.ts serve <world>/spec.json`), which must not load Playwright.
+ * Specs wire it into Playwright with `cloudFixtures`:
+ *
+ *   import { test as base, expect } from '@playwright/test';
+ *   import { BROWSER_ARGS } from '../project';
+ *   import { CLOUD_BROWSER_ARGS, cloudFixtures, type CloudFixtures } from '../cloud';
+ *   const test = base.extend<CloudFixtures>(cloudFixtures);
+ *   test.use({ launchOptions: { args: [...BROWSER_ARGS, ...CLOUD_BROWSER_ARGS] } });
+ *   test('…', async ({ page, cloud }) => {
+ *     await cloud.signIn(page, 'alice');                  // landing → fake GitHub consent → /alice/
+ *     const alice = await cloud.api('alice');             // node-side session for setup (not under test)
+ *     const project = await alice.createProject('my-synth');
+ *   });
+ *
+ * By default every browser context of the test (`context`, and `newContext()` for another person's browser) starts
+ * with the first-visit tutorial invitation dismissed for the user of each project page (`tutorialInvitation: true`
+ * opts out), and the workspaces see only the fake `claude` / `codex` (e2e/fake-agents), never the machine's real ones.
+ *
+ * Nothing leaks (e2e/AGENTS.md rule 9): the gateway is launched through `launchServer` (stdin pipe + the
+ * `parent-watch.mjs` preload, recorded in the run's leftover ledger with the test's title) inside a temp world
+ * (`hlg-e2e-cloud-*`) that holds its data folder — so every workspace supervisor and project server (HOME =
+ * `<world>/data/homes/<id>`) is recognised by the leftover guard; the supervisors are the gateway's children with
+ * `--exit-with-stdin`, so they end with it even when it is killed. `close()` stops the gateway (SIGTERM: the harness
+ * stops every workspace) and removes the world.
+ */
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { CloudConfig } from '../src/cloud/contracts';
+import type { FakeInstallation } from '../src/cloud/testing/fakeGithub';
+import { removeTreeSync } from '../src/server/testSpawn';
+import { STORAGE_SCOPE_META } from '../src/shared/api';
+import { TUTORIAL_STORAGE_KEY, installFakeAgents, launchServer, requestStop, waitForExit, type FakeAgents, type FakeAgentsOptions, type LaunchRecord } from './project';
+
+const SELF = fileURLToPath(import.meta.url);
+const REPO = resolve(dirname(SELF), '..');
+const START_TIMEOUT_MS = 90_000;
+/** The gateway's own stop (≤ 3 s) plus the workspaces' (SIGTERM, ≤ 10 s each, in parallel), with room. */
+const STOP_TIMEOUT_MS = 25_000;
+/** The line the gateway process prints (before "listening on") with what the test side needs to know. */
+const READY_PREFIX = 'halugraph-cloud e2e ready: ';
+export const PREVIEW_DOMAIN = 'hlgpv.localhost';
+
+/**
+ * Chromium flags of every cloud spec, after `BROWSER_ARGS` (`test.use({ launchOptions: { args: [...BROWSER_ARGS,
+ * ...CLOUD_BROWSER_ARGS] } })`): `*.localhost` to 127.0.0.1 (Chromium does it by itself; the gateway listens on
+ * IPv4 loopback only, so no attempt goes to ::1 first).
+ */
+export const CLOUD_BROWSER_ARGS: readonly string[] = ['--host-resolver-rules=MAP *.localhost 127.0.0.1'];
+
+export interface CloudUserSpec {
+  /** Numeric GitHub id (the identity). */
+  id: number;
+  login: string;
+  name?: string;
+  /** `role: admin` in the ACL (pinned by id). */
+  admin?: boolean;
+  /** In the ACL (default true). false: a GitHub account the fake GitHub knows that is not invited. */
+  invited?: boolean;
+}
+
+/** alice (1001, admin) and bob (1002), as `halugraph-cloud dev`. */
+export const DEFAULT_CLOUD_USERS: readonly CloudUserSpec[] = [
+  { id: 1001, login: 'alice', name: 'Alice', admin: true },
+  { id: 1002, login: 'bob', name: 'Bob' },
+];
+
+export interface StartCloudOptions {
+  /** The fake GitHub's accounts; the ACL lists the invited ones (default `DEFAULT_CLOUD_USERS`). */
+  users?: readonly CloudUserSpec[];
+  /** The whole ACL file instead of the one generated from `users`. */
+  aclYaml?: string;
+  /** App installations on the fake GitHub; each repository becomes a bare repository on its smart HTTP. */
+  installations?: FakeInstallation[];
+  /**
+   * cloud.yaml overrides (top-level keys replace; nested objects are merged one level), e.g.
+   * `{ idle: { stopAfterMin: 0.1, unattendedMaxH: 8 } }`. `dataDir` and `aclPath` are the world's.
+   */
+  config?: Partial<CloudConfig>;
+  /** The project UI build (default `HALUGRAPH_E2E_UI_DIR`, the run's build). */
+  uiDir?: string;
+  /** The dashboard build (default: built once per run, `dashboardBuild()`). */
+  dashboardDir?: string;
+  /**
+   * The fake `claude` / `codex` CLIs the workspaces see (e2e/fake-agents) — always installed: a workspace never sees
+   * the machine's real ones. Default `{}` (both, default versions); `{ claude: false }` leaves Claude Code missing
+   * even when one is installed for real. Their folder goes first on the workspaces' PATH and into
+   * `HALUGRAPH_AGENT_PATH` (the PATH the project server uses only to find agent CLIs), the versions, the node and the
+   * launch log into `HLG_FAKE_*` — the process backend passes exactly those on to workspaces (src/cloud/wsd/local.ts
+   * `WORKSPACE_ENV_PASSTHROUGH`; never to jobs).
+   */
+  fakeAgents?: FakeAgentsOptions;
+  /**
+   * How often the gateway's idle loop runs (`startCloudHarness({ idleIntervalMs })` → the workspace manager's loop;
+   * production 60 s). Idle tests set a short one (with a short `config.idle.stopAfterMin`), so a silent workspace stops
+   * within seconds instead of at the first round a minute after the start.
+   */
+  idleIntervalMs?: number;
+  /** The run's leftover ledger (default `HALUGRAPH_E2E_LEDGER`) and the test's title (named when something leaks). */
+  ledger?: string;
+  label?: string;
+  startTimeoutMs?: number;
+  /** Folder for the world (default the system temp folder). */
+  tmpRoot?: string;
+}
+
+export interface CloudResponse {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  text: string;
+  json(): any;
+}
+
+/** A node-side session of one user (the real login through the fake GitHub's `?login=`): setup, not under test. */
+export interface CloudApiSession {
+  login: string;
+  /** `hlg_session=<value>` */
+  cookie: string;
+  get(path: string, headers?: Record<string, string>): Promise<CloudResponse>;
+  /** Mutating JSON requests with the exact Origin and same-origin Fetch Metadata (as the dashboard sends them). */
+  post(path: string, body?: unknown, headers?: Record<string, string>): Promise<CloudResponse>;
+  put(path: string, body?: unknown, headers?: Record<string, string>): Promise<CloudResponse>;
+  del(path: string, body?: unknown, headers?: Record<string, string>): Promise<CloudResponse>;
+  /** `POST /_/api/projects {slug, name?}` and wait for the operation → the `CloudProject`. */
+  createProject(slug: string, extra?: { name?: string; description?: string; fromRepoId?: number }): Promise<any>;
+  /** `GET /_/api/me`. */
+  me(): Promise<any>;
+  /** Poll `/_/api/operations/<id>` (or a project's git operation path) until it ended → the operation. */
+  finished(path: string, timeoutMs?: number): Promise<any>;
+  /**
+   * Load `/<login>/<slug>/` until the UI page arrives (not "Starting…") → its terminal token: the workspace and the
+   * project server run afterwards.
+   */
+  openProject(slug: string, timeoutMs?: number): Promise<{ terminalToken: string; storageScope: string }>;
+}
+
+/** What a structural Playwright `Page` must offer `signIn` (no Playwright import here). */
+export interface PageLike {
+  goto(url: string, options?: { waitUntil?: 'load' | 'domcontentloaded' | 'networkidle' | 'commit'; timeout?: number }): Promise<unknown>;
+  url(): string;
+  waitForURL(url: string | RegExp | ((url: URL) => boolean), options?: { timeout?: number; waitUntil?: 'load' | 'domcontentloaded' | 'networkidle' | 'commit' }): Promise<void>;
+  getByRole(role: 'button', options: { name: string; exact?: boolean }): { click(options?: { timeout?: number }): Promise<void> };
+}
+
+export interface Cloud {
+  /** `http://hlg.localhost:<port>/` */
+  url: string;
+  /** `http://hlg.localhost:<port>` */
+  origin: string;
+  port: number;
+  /** `hlg.localhost:<port>` */
+  host: string;
+  /** The fake GitHub (web and API base), e.g. `http://127.0.0.1:41234`. */
+  githubUrl: string;
+  /** The temp world (data folder, ACL, the gateway's HOME). */
+  world: string;
+  dataDir: string;
+  aclPath: string;
+  /** The fake GitHub's bare repositories, `<gitRoot>/<owner>/<repo>.git`. */
+  gitRoot: string;
+  users: readonly CloudUserSpec[];
+  /** `<id>.hlgpv.localhost:<port>` */
+  previewHost(previewId: string): string;
+  /** `http://<id>.hlgpv.localhost:<port>` */
+  previewOrigin(previewId: string): string;
+  /** A user's `plain-dir` home (the workspace's HOME): `<data>/homes/<id>`. */
+  homeOf(userId: number): string;
+  /** A project's folder inside a user's home. */
+  projectDir(userId: number, slug: string): string;
+  /** The ACL generated from `users` (or the given ones). */
+  aclYaml(users?: readonly CloudUserSpec[]): string;
+  /** Replace the ACL file atomically (the gateway notices within 10 s; logins re-read it at once). */
+  writeAcl(yaml: string): void;
+  /** The real sign-in in the browser: `/_/auth/login?return=…` → the fake GitHub's consent page → "Authorize as <login>" → `returnPath` (default `/<login>/`). */
+  signIn(page: PageLike, login: string, opts?: { returnPath?: string; timeoutMs?: number }): Promise<void>;
+  /** A node-side session of `login` (setup and checks that are not under test). */
+  api(login: string): Promise<CloudApiSession>;
+  /** One raw request to the gateway (any Host: `previewHost(id)` for previews). */
+  request(o: { method?: string; path: string; host?: string; headers?: Record<string, string>; body?: string; cookie?: string }): Promise<CloudResponse>;
+  /**
+   * Commit `files` on `branch` of the fake GitHub's bare repository `owner/repo` (created when missing) → the sha:
+   * on top of the branch when it exists ("A commit from GitHub": its parent is the branch's tip, a fast-forward —
+   * someone else pushed), else a first commit ("seed"). Never a force push.
+   */
+  seedRepo(fullName: string, files: Record<string, string>, branch?: string): string;
+  /** git with a clean environment (no user configuration; an identity for commits). */
+  git(cwd: string, args: string[]): string;
+  /** The folder of the fake `claude` / `codex` the workspaces see (first on their PATH, `HALUGRAPH_AGENT_PATH`). */
+  fakeAgentsDir: string;
+  /** The fake CLIs' launches so far, oldest first (`--version` calls are not launches). */
+  fakeAgentLaunches(): LaunchRecord[];
+  /** Everything the gateway process printed (its log included). */
+  output(): string;
+  /** Stop the gateway (and with it every workspace) and remove the world. Idempotent. */
+  close(): Promise<void>;
+}
+
+/** What the gateway process reads from `<world>/spec.json`. */
+interface ServeSpec {
+  users: { id: number; login: string; name?: string }[];
+  admins: string[];
+  aclYaml: string;
+  installations: FakeInstallation[];
+  config: Partial<CloudConfig>;
+  uiDir: string;
+  dashboardDir: string;
+  idleIntervalMs?: number;
+}
+
+/** What the gateway process reports once it listens. */
+interface ServeInfo {
+  url: string;
+  port: number;
+  githubUrl: string;
+  gitRoot: string;
+  dataDir: string;
+  aclPath: string;
+}
+
+export function cloudAclYaml(users: readonly CloudUserSpec[]): string {
+  const invited = users.filter((u) => u.invited !== false);
+  if (invited.length === 0) return 'version: 1\nusers: []\n';
+  const lines = ['version: 1', 'users:'];
+  for (const u of invited) {
+    lines.push(`  - github: ${u.login}`, `    id: ${u.id}`);
+    if (u.admin) lines.push('    role: admin');
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// the dashboard build (once per run)
+// ---------------------------------------------------------------------------------------------------------
+
+let dashboardOnce: Promise<string> | null = null;
+
+function runNode(args: string[], cwd: string): Promise<void> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(process.execPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let out = '';
+    child.stdout!.on('data', (d: Buffer) => (out += d.toString('utf8')));
+    child.stderr!.on('data', (d: Buffer) => (out += d.toString('utf8')));
+    child.once('error', reject);
+    child.once('exit', (code) => (code === 0 ? resolvePromise() : reject(new Error(`node ${args.join(' ')} exited ${code}:\n${out}`))));
+  });
+}
+
+/**
+ * The dashboard build of this run (vite.dashboard.config.ts): `HALUGRAPH_E2E_DASHBOARD_DIR` when it holds one
+ * (kept), else built into the run's folder next to the leftover ledger (`HALUGRAPH_E2E_LEDGER`, removed at the end
+ * of the run by the global setup's teardown) — once per run: the first worker's build is renamed into place, a
+ * worker that loses that race uses the winner's. Without a ledger (no global setup) into a temp folder removed
+ * when this process exits.
+ */
+export function dashboardBuild(): Promise<string> {
+  if (!dashboardOnce) {
+    dashboardOnce = buildDashboardOnce().catch((e) => {
+      dashboardOnce = null;
+      throw e;
+    });
+  }
+  return dashboardOnce;
+}
+
+async function buildDashboardOnce(): Promise<string> {
+  const given = process.env.HALUGRAPH_E2E_DASHBOARD_DIR;
+  if (given && existsSync(join(given, 'index.html'))) return given;
+  const ledger = process.env.HALUGRAPH_E2E_LEDGER;
+  const vite = join(REPO, 'node_modules', 'vite', 'bin', 'vite.js');
+  const build = (outDir: string) => runNode([vite, 'build', '--config', join(REPO, 'vite.dashboard.config.ts'), '--outDir', outDir, '--emptyOutDir', '--logLevel', 'warn'], REPO);
+  if (!ledger) {
+    const dir = mkdtempSync(join(tmpdir(), 'hlg-e2e-dashboard-'));
+    process.once('exit', () => removeTreeSync(dir));
+    await build(dir);
+    return dir;
+  }
+  const runDir = dirname(ledger);
+  const final = join(runDir, 'dashboard');
+  if (existsSync(join(final, 'index.html'))) return final;
+  const mine = mkdtempSync(join(runDir, 'dashboard-build-'));
+  try {
+    await build(mine);
+    if (!existsSync(join(mine, 'index.html'))) throw new Error(`the dashboard build in ${mine} has no index.html`);
+    try {
+      renameSync(mine, final);
+    } catch (e) {
+      // another worker was first (EEXIST / ENOTEMPTY): its build is the same
+      if (!existsSync(join(final, 'index.html'))) throw e;
+    }
+    return final;
+  } finally {
+    if (existsSync(mine)) removeTreeSync(mine);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// raw HTTP to the gateway (127.0.0.1 with the public Host header: nothing depends on how *.localhost resolves)
+// ---------------------------------------------------------------------------------------------------------
+
+function rawRequest(port: number, host: string, o: { method?: string; path: string; headers?: Record<string, string>; body?: string; cookie?: string }): Promise<CloudResponse> {
+  return new Promise((resolvePromise, reject) => {
+    const headers: Record<string, string> = { host, ...(o.headers ?? {}) };
+    if (o.cookie) headers.cookie = o.cookie;
+    if (o.body !== undefined) headers['content-length'] = String(Buffer.byteLength(o.body));
+    const req = http.request({ host: '127.0.0.1', port, method: o.method ?? 'GET', path: o.path, headers, agent: false }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolvePromise({ status: res.statusCode ?? 0, headers: res.headers, text, json: () => JSON.parse(text) });
+      });
+      res.on('error', reject);
+    });
+    req.setTimeout(120_000, () => req.destroy(new Error(`${o.method ?? 'GET'} ${o.path}: no answer within 120 s`)));
+    req.on('error', reject);
+    req.end(o.body);
+  });
+}
+
+function setCookies(h: http.IncomingHttpHeaders): Map<string, string> {
+  const jar = new Map<string, string>();
+  for (const line of h['set-cookie'] ?? []) {
+    const first = line.split(';')[0];
+    const eq = first.indexOf('=');
+    if (eq > 0) jar.set(first.slice(0, eq).trim(), first.slice(eq + 1).trim());
+  }
+  return jar;
+}
+
+async function poll<T>(fn: () => Promise<T | undefined>, timeoutMs: number, what: string): Promise<T> {
+  const deadline = performance.now() + timeoutMs;
+  let last: unknown = null;
+  for (;;) {
+    try {
+      const v = await fn();
+      if (v !== undefined) return v;
+    } catch (e) {
+      last = e;
+    }
+    if (performance.now() > deadline) throw new Error(`${what}: timed out after ${timeoutMs} ms${last ? ` (${(last as Error).message})` : ''}`);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// startCloud
+// ---------------------------------------------------------------------------------------------------------
+
+export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
+  if (process.platform === 'win32') throw new Error('cloud mode is Linux-only (spec §13): the cloud e2e specs skip on Windows');
+  const uiDir = opts.uiDir ?? process.env.HALUGRAPH_E2E_UI_DIR;
+  if (!uiDir) throw new Error('HALUGRAPH_E2E_UI_DIR is not set — the cloud specs need the global setup (e2e/global-setup.ts)');
+  const dashboardDir = opts.dashboardDir ?? (await dashboardBuild());
+  const users = opts.users ?? DEFAULT_CLOUD_USERS;
+  const world = realpathSync(mkdtempSync(join(opts.tmpRoot ?? tmpdir(), 'hlg-e2e-cloud-')));
+  const dataDir = join(world, 'data');
+  const aclPath = join(world, 'acl.yaml');
+  const home = join(world, 'home');
+  let launched: Awaited<ReturnType<typeof launchServer>>;
+  // never the machine's real claude / codex (e2e/fake-agents, as for `hlg`): the fakes' folder is first on the PATH
+  // every workspace inherits and the only folder its project servers look for agent CLIs in (HALUGRAPH_AGENT_PATH, set
+  // after the clean-up of HALUGRAPH_* below); the process backend passes that and the fakes' HLG_FAKE_* variables to
+  // workspaces (src/cloud/wsd/local.ts WORKSPACE_ENV_PASSTHROUGH)
+  const fakeAgentsDir = join(world, 'fake agents');
+  let fakeAgents: FakeAgents;
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    const gitconfig = join(world, 'gitconfig');
+    writeFileSync(gitconfig, '');
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()) };
+    for (const k of Object.keys(env)) if (/^HALUGRAPH_(?!E2E_)/.test(k) || k === 'GIT_DIR' || k === 'GIT_WORK_TREE' || k === 'BROWSER') delete env[k];
+    const fake = installFakeAgents(fakeAgentsDir, opts.fakeAgents ?? {}, env);
+    Object.assign(env, fake.env);
+    fakeAgents = fake.agents;
+    const spec: ServeSpec = {
+      users: users.map((u) => ({ id: u.id, login: u.login, ...(u.name !== undefined ? { name: u.name } : {}) })),
+      admins: users.filter((u) => u.admin && u.invited !== false).map((u) => u.login),
+      aclYaml: opts.aclYaml ?? cloudAclYaml(users),
+      installations: opts.installations ?? [],
+      config: { ...(opts.config ?? {}), dataDir, aclPath },
+      uiDir,
+      dashboardDir,
+      ...(opts.idleIntervalMs !== undefined ? { idleIntervalMs: opts.idleIntervalMs } : {}),
+    };
+    const specFile = join(world, 'spec.json');
+    writeFileSync(specFile, JSON.stringify(spec, null, 2));
+    launched = await launchServer({
+      args: ['--import', 'tsx', SELF, 'serve', specFile],
+      env,
+      removeOnOrphan: world,
+      startTimeoutMs: opts.startTimeoutMs ?? START_TIMEOUT_MS,
+      ...(opts.ledger !== undefined ? { ledger: opts.ledger } : {}),
+      ...(opts.label ? { label: opts.label } : {}),
+    });
+  } catch (e) {
+    removeTreeSync(world);
+    throw e;
+  }
+  const line = launched.output().split('\n').find((l) => l.startsWith(READY_PREFIX));
+  if (!line) {
+    requestStop(launched.child, launched.url);
+    await waitForExit(launched.child, STOP_TIMEOUT_MS);
+    removeTreeSync(world);
+    throw new Error(`the cloud gateway printed no ready line:\n${launched.output()}`);
+  }
+  const info = JSON.parse(line.slice(READY_PREFIX.length)) as ServeInfo;
+  const port = info.port;
+  const host = `hlg.localhost:${port}`;
+  const origin = `http://${host}`;
+
+  const gitEnv: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    HOME: home,
+    GIT_CONFIG_GLOBAL: join(world, 'gitconfig'),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()),
+    GIT_TERMINAL_PROMPT: '0',
+    LC_ALL: 'C',
+  };
+  const git = (cwd: string, args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=E2E Friend', '-c', 'user.email=friend@example.invalid', '-c', 'init.defaultBranch=main', ...args], {
+      cwd,
+      env: gitEnv,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+
+  const request: Cloud['request'] = (o) => rawRequest(port, o.host ?? host, o);
+
+  async function api(login: string): Promise<CloudApiSession> {
+    const start = await request({ path: `/_/auth/login?return=${encodeURIComponent(`/${login.toLowerCase()}/`)}`, headers: { 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
+    if (start.status !== 302 || typeof start.headers.location !== 'string') throw new Error(`login start answered ${start.status}: ${start.text.slice(0, 300)}`);
+    const jar = setCookies(start.headers);
+    const authorize = new URL(start.headers.location);
+    authorize.searchParams.set('login', login);
+    const gh = await rawRequest(Number(authorize.port), authorize.host, { path: authorize.pathname + authorize.search });
+    if (gh.status !== 302 || typeof gh.headers.location !== 'string') throw new Error(`the fake GitHub answered ${gh.status}: ${gh.text.slice(0, 300)}`);
+    const callback = new URL(gh.headers.location);
+    const done = await request({
+      path: callback.pathname + callback.search,
+      cookie: [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; '),
+      headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+    });
+    const sessionJar = setCookies(done.headers);
+    const name = [...sessionJar.keys()].find((k) => k === 'hlg_session' || k === '__Host-halugraph');
+    if (done.status !== 302 || !name) throw new Error(`the login of ${login} was refused (${done.status}): ${done.text.slice(0, 300)}`);
+    const cookie = `${name}=${sessionJar.get(name)}`;
+    const send = (method: string, p: string, body: unknown, headers: Record<string, string> = {}) =>
+      request({
+        method,
+        path: p,
+        cookie,
+        headers: { origin, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', ...headers },
+        body: body === undefined ? '{}' : JSON.stringify(body),
+      });
+    const get = (p: string, headers: Record<string, string> = {}) => request({ path: p, cookie, headers: { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', ...headers } });
+    const finished = (p: string, timeoutMs = 120_000) =>
+      poll(
+        async () => {
+          const r = await get(p);
+          if (r.status !== 200) throw new Error(`${p} answered ${r.status}: ${r.text.slice(0, 200)}`);
+          const body = r.json();
+          const op = body.operation ?? body;
+          return op.state === 'running' ? undefined : op;
+        },
+        timeoutMs,
+        `operation ${p}`,
+      );
+    const lower = login.toLowerCase();
+    return {
+      login: lower,
+      cookie,
+      get,
+      post: (p, b, h) => send('POST', p, b, h),
+      put: (p, b, h) => send('PUT', p, b, h),
+      del: (p, b, h) => send('DELETE', p, b, h),
+      async me() {
+        const r = await get('/_/api/me');
+        if (r.status !== 200) throw new Error(`GET /_/api/me answered ${r.status}: ${r.text.slice(0, 300)}`);
+        return r.json();
+      },
+      finished,
+      async createProject(slug, extra = {}) {
+        const r = await send('POST', '/_/api/projects', { slug, ...extra });
+        if (r.status !== 202) throw new Error(`creating ${slug} answered ${r.status}: ${r.text.slice(0, 300)}`);
+        const op = await finished(`/_/api/operations/${r.json().operation.id}`, 180_000);
+        if (op.state !== 'done') throw new Error(`creating ${slug} failed: ${JSON.stringify(op.error)}`);
+        return op.project;
+      },
+      openProject: (slug, timeoutMs = 180_000) =>
+        poll(
+          async () => {
+            const page = await request({ path: `/${lower}/${slug}/`, cookie, headers: { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
+            const token = /<meta name="halugraph-terminal-token" content="([A-Za-z0-9_-]{43})"/.exec(page.text);
+            const scope = /<meta name="halugraph-storage-scope" content="([^"]+)"/.exec(page.text);
+            if (page.status === 200 && token && scope) return { terminalToken: token[1], storageScope: scope[1] };
+            if (page.status !== 200 && page.status !== 503) throw new Error(`opening ${slug} answered ${page.status}: ${page.text.slice(0, 300)}`);
+            return undefined;
+          },
+          timeoutMs,
+          `opening ${slug}`,
+        ),
+    };
+  }
+
+  let closing: Promise<void> | null = null;
+  const cloud: Cloud = {
+    url: `${origin}/`,
+    origin,
+    port,
+    host,
+    githubUrl: info.githubUrl,
+    world,
+    dataDir: info.dataDir,
+    aclPath: info.aclPath,
+    gitRoot: info.gitRoot,
+    users,
+    previewHost: (id) => `${id}.${PREVIEW_DOMAIN}:${port}`,
+    previewOrigin: (id) => `http://${id}.${PREVIEW_DOMAIN}:${port}`,
+    homeOf: (userId) => join(info.dataDir, 'homes', String(userId)),
+    projectDir: (userId, slug) => join(info.dataDir, 'homes', String(userId), 'projects', slug),
+    aclYaml: (u = users) => cloudAclYaml(u),
+    writeAcl(yaml) {
+      const tmp = `${info.aclPath}.${process.pid}.tmp`;
+      writeFileSync(tmp, yaml, { mode: 0o600 });
+      renameSync(tmp, info.aclPath);
+    },
+    async signIn(page, login, o = {}) {
+      const returnPath = o.returnPath ?? `/${login.toLowerCase()}/`;
+      const timeout = o.timeoutMs ?? 30_000;
+      await page.goto(`${origin}/_/auth/login?return=${encodeURIComponent(returnPath)}`);
+      // the fake GitHub's consent page: one button per account
+      await page.getByRole('button', { name: `Authorize as ${login}`, exact: true }).click({ timeout });
+      await page.waitForURL((u) => u.origin === origin && !u.pathname.startsWith('/_/auth/'), { timeout, waitUntil: 'commit' });
+      const at = new URL(page.url());
+      if (at.pathname + at.search !== returnPath) throw new Error(`signing in as ${login} ended at ${page.url()}, not ${origin}${returnPath}`);
+    },
+    api,
+    request,
+    seedRepo(fullName, files, branch = 'main') {
+      const [owner, repo] = fullName.split('/');
+      const bare = join(info.gitRoot, owner, `${repo}.git`);
+      if (!existsSync(bare)) {
+        mkdirSync(dirname(bare), { recursive: true });
+        git(dirname(bare), ['init', '--bare', '-q', bare]);
+      }
+      const seeds = join(world, 'seeds');
+      mkdirSync(seeds, { recursive: true });
+      const work = mkdtempSync(join(seeds, 'seed-'));
+      try {
+        let hasRemoteBranch = true;
+        try {
+          git(bare, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
+        } catch {
+          hasRemoteBranch = false;
+        }
+        // on top of what is there ("the remote moved ahead"), else a first commit
+        if (hasRemoteBranch) git(seeds, ['clone', '-q', '--branch', branch, bare, work]);
+        else git(work, ['init', '-q', `--initial-branch=${branch}`]);
+        for (const [file, content] of Object.entries(files)) {
+          mkdirSync(dirname(join(work, file)), { recursive: true });
+          writeFileSync(join(work, file), content);
+        }
+        git(work, ['add', '-A']);
+        git(work, ['commit', '-q', '-m', hasRemoteBranch ? 'A commit from GitHub' : 'seed']);
+        git(work, ['push', '-q', bare, `HEAD:refs/heads/${branch}`]);
+        return git(work, ['rev-parse', 'HEAD']);
+      } finally {
+        removeTreeSync(work);
+      }
+    },
+    git,
+    fakeAgentsDir,
+    fakeAgentLaunches: () => fakeAgents.launches(),
+    output: () => launched.output(),
+    close() {
+      if (!closing) {
+        closing = (async () => {
+          const exited = waitForExit(launched.child, STOP_TIMEOUT_MS);
+          requestStop(launched.child, launched.url);
+          await exited;
+          // the harness removed its own temp folder; a gateway that had to be killed could not
+          if (existsSync(dirname(info.gitRoot))) removeTreeSync(dirname(info.gitRoot));
+          removeTreeSync(world);
+        })();
+      }
+      return closing;
+    },
+  };
+  return cloud;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// in the page
+// ---------------------------------------------------------------------------------------------------------
+
+/** One WebSocket close the page saw (`recordWebSocketCloses`). */
+export interface WebSocketClose {
+  url: string;
+  code: number;
+}
+
+/**
+ * Browser init script (`context.addInitScript(recordWebSocketCloses)` before the page loads): records the close code
+ * of every WebSocket the page opens in `window.__hlgWsCloses` — the gateway's 4401 / 4403 / 4503 (spec §13.6), which
+ * neither Playwright's `websocket` events nor CDP report. The page's own code is unchanged (a subclass that only
+ * listens). Self-contained: Playwright serialises it.
+ */
+export function recordWebSocketCloses(): void {
+  const w = window as unknown as { WebSocket: typeof WebSocket; __hlgWsCloses?: WebSocketClose[] };
+  if (w.__hlgWsCloses) return;
+  const closes: WebSocketClose[] = [];
+  w.__hlgWsCloses = closes;
+  const Native = w.WebSocket;
+  w.WebSocket = class extends Native {
+    constructor(url: string | URL, protocols?: string | string[]) {
+      super(url, protocols);
+      this.addEventListener('close', (e) => closes.push({ url: this.url, code: e.code }));
+    }
+  };
+}
+
+/**
+ * Browser init script of the cloud fixtures (`context.addInitScript(dismissCloudTutorialInvitation, { origin, key,
+ * meta })`): on a project page of the gateway's origin, a first visit counts as "tutorial invitation dismissed" — for
+ * the user of that page. In the cloud the tutorial's progress is per user (`<key>@<userId>`, spec §13.6 item 2), and
+ * the user is the part before the first dot of the page's storage scope (the gateway-injected `<meta
+ * name="halugraph-storage-scope" content="<userId>.<projectId>">`, src/ui/state/storageScope.ts `userOfScope`). The
+ * meta is read once the document is parsed (`readystatechange` → interactive), which is before the UI's module
+ * scripts run. It never overwrites a stored value (a started tour survives reloads), touches no other page (the
+ * landing page, the dashboard and the "Starting…" page have no scope: their storage stays as the test left it) and no
+ * other origin (previews). Self-contained: Playwright serialises it.
+ */
+export function dismissCloudTutorialInvitation(arg: { origin: string; key: string; meta: string }): void {
+  try {
+    if (location.origin !== arg.origin) return;
+  } catch {
+    return;
+  }
+  const apply = () => {
+    try {
+      const scope = document.querySelector(`meta[name="${arg.meta}"]`)?.getAttribute('content')?.trim() ?? '';
+      if (scope === '') return;
+      const dot = scope.indexOf('.');
+      const key = `${arg.key}@${dot === -1 ? scope : scope.slice(0, dot)}`;
+      if (localStorage.getItem(key) === null) localStorage.setItem(key, 'dismissed');
+    } catch {
+      // storage unavailable (blocked site data): the invitation just shows up
+    }
+  };
+  if (document.readyState !== 'loading') apply();
+  else document.addEventListener('readystatechange', apply, { once: true });
+}
+
+/** The init script and its argument for `cloud` (what the fixtures add to every context). */
+function tutorialScriptFor(cloud: Cloud): [typeof dismissCloudTutorialInvitation, { origin: string; key: string; meta: string }] {
+  return [dismissCloudTutorialInvitation, { origin: cloud.origin, key: TUTORIAL_STORAGE_KEY, meta: STORAGE_SCOPE_META }];
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Playwright wiring without a Playwright import: `base.extend<CloudFixtures>(cloudFixtures)`
+// ---------------------------------------------------------------------------------------------------------
+
+/** What the fixtures need of a Playwright `BrowserContext` (structural: no Playwright import here). */
+interface ContextLike {
+  addInitScript(script: (arg: never) => void, arg: unknown): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface CloudFixtures<Context = unknown> {
+  /** `test.use({ cloudOptions: { users, config, fakeAgents, idleIntervalMs, … } })` (default: alice (admin) and bob). */
+  cloudOptions: StartCloudOptions;
+  /**
+   * Show the first-visit tutorial invitation (default false: every context of the test — `context`, `newContext()` —
+   * marks it dismissed for the user of each project page, `<key>@<userId>`). A test about the invitation or the tour
+   * in the cloud opts in with `test.use({ tutorialInvitation: true })`.
+   */
+  tutorialInvitation: boolean;
+  /** The test's own cloud, closed after the test (after its browser contexts). */
+  cloud: Cloud;
+  /**
+   * Another browser context (another person at another browser): `browser.newContext(options)` with the fixtures'
+   * init scripts (the tutorial invitation as for `context`), closed before the gateway stops. Spec files that use it
+   * extend with `CloudFixtures<BrowserContext>` for its type.
+   */
+  newContext: (options?: Record<string, unknown>) => Promise<Context>;
+}
+
+interface TestInfoLike {
+  file: string;
+  line: number;
+  title: string;
+  status?: string;
+  expectedStatus: string;
+  attach(name: string, options: { body: string; contentType: string }): Promise<void>;
+}
+
+export const cloudFixtures = {
+  cloudOptions: [{} as StartCloudOptions, { option: true }] as [StartCloudOptions, { option: true }],
+  tutorialInvitation: [false, { option: true }] as [boolean, { option: true }],
+  cloud: async ({ cloudOptions }: { cloudOptions: StartCloudOptions }, use: (c: Cloud) => Promise<void>, testInfo: TestInfoLike) => {
+    const label = `${testInfo.file.split(/[\\/]/).pop()}:${testInfo.line} › ${testInfo.title}`;
+    const cloud = await startCloud({ label, ...cloudOptions });
+    try {
+      await use(cloud);
+    } finally {
+      if (testInfo.status !== testInfo.expectedStatus) await testInfo.attach('gateway output', { body: cloud.output(), contentType: 'text/plain' }).catch(() => undefined);
+      await cloud.close();
+    }
+  },
+  // Depending on `cloud` closes the test's browser context (its pages and their sockets) before the gateway stops
+  // (Playwright reads the dependency from the parameter names).
+  context: async <C>({ context, cloud, tutorialInvitation }: { context: C; cloud: Cloud; tutorialInvitation: boolean }, use: (c: C) => Promise<void>) => {
+    if (!tutorialInvitation) await (context as unknown as ContextLike).addInitScript(...tutorialScriptFor(cloud));
+    await use(context);
+  },
+  newContext: async <C>(
+    { browser, cloud, tutorialInvitation }: { browser: { newContext(options?: Record<string, unknown>): Promise<C> }; cloud: Cloud; tutorialInvitation: boolean },
+    use: (make: (options?: Record<string, unknown>) => Promise<C>) => Promise<void>,
+  ) => {
+    const made: C[] = [];
+    try {
+      await use(async (options) => {
+        const context = await browser.newContext(options);
+        made.push(context);
+        if (!tutorialInvitation) await (context as unknown as ContextLike).addInitScript(...tutorialScriptFor(cloud));
+        return context;
+      });
+    } finally {
+      for (const c of made) await (c as unknown as ContextLike).close().catch(() => undefined);
+    }
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// the gateway process: node --import parent-watch --import tsx e2e/cloud.ts serve <spec.json>
+// ---------------------------------------------------------------------------------------------------------
+
+async function serve(specFile: string): Promise<void> {
+  // stop handlers first: a stop asked for while starting (the runner died, parent-watch.mjs) runs once started
+  let stopRequested = false;
+  let stop: (() => void) | null = null;
+  for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+    process.on(s, () => {
+      stopRequested = true;
+      stop?.();
+    });
+  }
+  // the log goes out only after the ready lines: a log line must never look like "listening on <url>" first
+  const early: string[] = [];
+  let ready = false;
+  const log = (l: string) => {
+    if (ready) console.log(`gateway: ${l}`);
+    else early.push(`gateway: ${l}`);
+  };
+  const spec = JSON.parse(readFileSync(specFile, 'utf8')) as ServeSpec;
+  const { startCloudHarness } = await import('../src/cloud/testing/harness');
+  let harness: Awaited<ReturnType<typeof startCloudHarness>>;
+  try {
+    harness = await startCloudHarness({
+      users: spec.users,
+      admins: spec.admins,
+      aclYaml: spec.aclYaml,
+      installations: spec.installations,
+      config: spec.config,
+      uiDir: spec.uiDir,
+      dashboardDir: spec.dashboardDir,
+      ...(spec.idleIntervalMs !== undefined ? { idleIntervalMs: spec.idleIntervalMs } : {}),
+      log,
+    });
+  } catch (e) {
+    for (const l of early) console.error(l);
+    console.error(`halugraph-cloud e2e: the gateway did not start: ${(e as Error).stack ?? String(e)}`);
+    process.exit(1);
+  }
+  const h = harness;
+  // the harness's own temp folder (fake GitHub repositories, its git home): gone however this process ends
+  const ownTemp = dirname(h.gitRoot);
+  process.on('exit', () => {
+    try {
+      rmSync(ownTemp, { recursive: true, force: true });
+    } catch {
+      // best effort; the test side removes it too
+    }
+  });
+  let stopping = false;
+  stop = () => {
+    if (stopping) return;
+    stopping = true;
+    h.close()
+      .catch((e) => console.error(`halugraph-cloud e2e: stopping failed: ${(e as Error).message}`))
+      .finally(() => process.exit(0));
+  };
+  const info: ServeInfo = { url: h.url, port: h.port, githubUrl: h.github.url, gitRoot: h.gitRoot, dataDir: h.dataDir, aclPath: h.aclPath };
+  console.log(`${READY_PREFIX}${JSON.stringify(info)}`);
+  console.log(`halugraph-cloud e2e: listening on ${h.url}/`);
+  ready = true;
+  for (const l of early) console.log(l);
+  if (stopRequested) stop();
+}
+
+if (process.argv[2] === 'serve' && process.argv[1] && resolve(process.argv[1]) === SELF) {
+  serve(process.argv[3]).catch((e) => {
+    console.error(`halugraph-cloud e2e: ${(e as Error).stack ?? String(e)}`);
+    process.exit(1);
+  });
+}

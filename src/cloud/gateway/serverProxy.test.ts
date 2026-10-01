@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import { makeRng } from '../../shared/testHelpers';
+import type { HttpError } from './respond';
 import { closedWith, openWs, request, startKit, type Kit } from './serverTestKit';
+import { retainedArrayBuffers, waitForStall } from '../testing/harness';
+import { usageGate } from './usage';
 
 const GIB = 1024 ** 3;
 const MB = 1024 * 1024;
@@ -89,6 +92,33 @@ describe.skipIf(process.platform === 'win32')('gateway proxy — cloud mode is L
       expect(svg.headers['content-security-policy']).toBe("sandbox; default-src 'none'; frame-ancestors 'self'");
       expect((await request(k, { path: '/skmp/synth/api/huge', cookie: 'skmp-cookie' })).status).toBe(502);
     });
+    it('a workspace cannot fake "signed out": its 401 → 502, its WebSocket close 4401 / 4403 → 1011; it cannot make an answer shared-cacheable', async () => {
+      k.sup.handlers.set('/p/synth/api/state', (_q, res) => {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end('{"error":"signed out","hint":"Sign in again: /skmp/synth/api/assets/x-signin.html"}');
+      });
+      k.sup.handlers.set('/p/synth/api/assets/abc-x.png', (_q, res) => {
+        res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=31536000, s-maxage=31536000' });
+        res.end('png');
+      });
+      try {
+        const r = await request(k, { path: '/skmp/synth/api/state', cookie: 'skmp-cookie' });
+        expect(r.status).toBe(502);
+        expect(r.json()).toEqual({ error: 'the workspace sent an invalid answer' });
+        const png = await request(k, { path: '/skmp/synth/api/assets/abc-x.png', cookie: 'skmp-cookie' });
+        expect(png.headers['cache-control']).toBe('private, max-age=31536000');
+        for (const code of [4401, 4403]) {
+          const ws = await openWs(k, { path: '/skmp/synth/ws', cookie: 'skmp-cookie' });
+          const c = closedWith(ws);
+          await expect.poll(() => k.sup.wsSockets.filter((s) => s.readyState === 1).length).toBeGreaterThan(0);
+          for (const s of k.sup.wsSockets) if (s.readyState === 1) s.close(code, 'signed out');
+          expect(await c).toBe(1011);
+        }
+      } finally {
+        k.sup.handlers.delete('/p/synth/api/state');
+        k.sup.handlers.delete('/p/synth/api/assets/abc-x.png');
+      }
+    });
     it('a slow answer → 504 JSON, and the upstream request is aborted', async () => {
       k.sup.handlers.set('/p/synth/api/slow', () => {});
       const r = await request(k, { path: '/skmp/synth/api/slow', cookie: 'skmp-cookie' });
@@ -130,6 +160,19 @@ describe.skipIf(process.platform === 'win32')('gateway proxy — cloud mode is L
       k.ws.lowDisk = true;
       const r = await request(k, { method: 'POST', path: '/skmp/synth/api/compile', cookie: 'skmp-cookie', headers: json(), body: '{}' });
       expect(r.status).toBe(507);
+    });
+    it('answers with the same 507 wording as the services (usage.ts usageGate): full volume, host low on disk, both', async () => {
+      const bodyOf = (e: HttpError) => ({ error: e.message, hint: e.hint, code: e.code });
+      k.ws.usageOf.set(1, full);
+      const compile = () => request(k, { method: 'POST', path: '/skmp/synth/api/compile', cookie: 'skmp-cookie', headers: json(), body: '{}' });
+      expect((await compile()).json()).toEqual(bodyOf(usageGate(full, false)!));
+      k.ws.lowDisk = true;
+      expect((await compile()).json()).toEqual(bodyOf(usageGate(full, true)!));
+      k.ws.usageOf.clear();
+      const up = await request(k, { method: 'PUT', path: '/skmp/synth/api/assets?name=a.png', cookie: 'skmp-cookie', headers: { origin: k.origin, 'content-type': 'image/png' }, body: Buffer.alloc(10) });
+      expect(up.status).toBe(507);
+      expect(up.json()).toEqual(bodyOf(usageGate(null, true)!));
+      expect(k.sup.seen).toEqual([]);
     });
     it('an upload over max_attachment_mb → 413 on its Content-Length before a byte is forwarded; other bodies ≤ 10 MB', async () => {
       const big = await rawPut(k, '/skmp/synth/api/assets?name=a.bin', 50 * MB + 1, 'application/octet-stream');
@@ -220,6 +263,34 @@ describe.skipIf(process.platform === 'win32')('gateway proxy — cloud mode is L
       expect(await cc).toBe(4503);
       await expect.poll(() => k.sup.wsCloses.length).toBeGreaterThanOrEqual(3);
     });
+    it.each([
+      ['logout', 401],
+      ['revoked', 403],
+    ] as const)('a session ended (%s) while its upgrade waits for the workspace is refused (%s): it never opens, nothing reaches the workspace', async (reason, status) => {
+      k.sessions.add('slow-cookie', 1);
+      let release!: () => void;
+      k.ws.gate = new Promise<void>((r) => (release = r));
+      const before = k.sup.seen.filter((s) => s.method === 'UPGRADE').length;
+      const calls = k.ws.calls.length;
+      try {
+        const opening = openWs(k, { path: '/skmp/synth/ws', cookie: 'slow-cookie' }).then(
+          (ws) => {
+            ws.terminate();
+            return 'opened';
+          },
+          (e: { status?: number }) => e.status,
+        );
+        await expect.poll(() => k.ws.calls.slice(calls).some((c) => c === 'ensure 1 synth')).toBe(true);
+        await k.sessions.end('pub-slow-cookie', reason);
+        release();
+        expect(await opening).toBe(status);
+        expect(k.sup.seen.filter((s) => s.method === 'UPGRADE').length).toBe(before);
+        expect(k.gw.webSocketCount(1)).toBe(0);
+      } finally {
+        k.ws.gate = null;
+        release();
+      }
+    });
     it('the workspace closing a socket while it stops → 4503 for the browser', async () => {
       const ws = await openWs(k, { path: '/skmp/synth/ws', cookie: 'skmp-cookie' });
       const c = closedWith(ws);
@@ -309,6 +380,10 @@ function rawPut(k: Kit, path: string, length: number, type: string, method = 'PU
 }
 
 describe.skipIf(process.platform === 'win32')('streaming a 50 MB upload with bounded memory — cloud mode is Linux-only (spec §13)', () => {
+  // Load-robust (AGENTS.md): no time window decides. The browser must be held back by backpressure (its stream waits
+  // for 'drain' and no byte moves over several turns of the event loop) long before the end while the workspace does
+  // not read, and what the process *retains* (Buffers after a full GC, not the garbage a busy stream leaves for the
+  // next GC) stays small then and afterwards.
   it('the gateway never buffers the body: with a stalled workspace the browser stalls too, then all of it arrives', async () => {
     // a unix-socket listener, as in production: the browser → gateway leg buffers little in the kernel
     const k = await startKit({ unix: true });
@@ -316,10 +391,12 @@ describe.skipIf(process.platform === 'win32')('streaming a 50 MB upload with bou
       const SIZE = 50 * MB;
       let release!: () => void;
       const released = new Promise<void>((r) => (release = r));
+      let reached = false;
       let received = 0;
       const hash = createHash('sha256');
       k.sup.handlers.set('/p/synth/api/assets', (req, res) => {
         req.pause();
+        reached = true;
         void released.then(() => {
           req.on('data', (c: Buffer) => {
             received += c.length;
@@ -344,11 +421,10 @@ describe.skipIf(process.platform === 'win32')('streaming a 50 MB upload with bou
           this.push(chunk);
         },
       });
-      const before = process.memoryUsage().arrayBuffers;
-      let peak = before;
-      const sampler = setInterval(() => (peak = Math.max(peak, process.memoryUsage().arrayBuffers)), 5);
+      const base = await retainedArrayBuffers();
+      let req!: http.ClientRequest;
       const answer = new Promise<{ status: number; text: string }>((resolve, reject) => {
-        const req = http.request(
+        req = http.request(
           { socketPath: (k.config.listen as { path: string }).path, method: 'PUT', path: '/skmp/synth/api/assets?name=big.bin', headers: { host: k.host, cookie: '__Host-halugraph=skmp-cookie', origin: k.origin, 'content-type': 'application/octet-stream', 'content-length': String(SIZE) } },
           (res) => {
             const chunks: Buffer[] = [];
@@ -359,30 +435,21 @@ describe.skipIf(process.platform === 'win32')('streaming a 50 MB upload with bou
         req.on('error', reject);
         body.pipe(req);
       });
-      // wait until the browser side cannot push any more
-      let last = -1;
-      await expect
-        .poll(
-          async () => {
-            const now = sent;
-            const stalled = now === last && now > 0;
-            last = now;
-            await new Promise((r) => setTimeout(r, 150));
-            return stalled;
-          },
-          { timeout: 20_000, interval: 50 },
-        )
-        .toBe(true);
-      expect(sent).toBeLessThan(SIZE - 8 * MB);
-      expect(peak - before).toBeLessThan(24 * MB);
+      // the browser side is held back by backpressure while the workspace does not read
+      const stall = await waitForStall({ progress: () => sent, blocked: () => reached && req.writableNeedDrain, limit: SIZE, timeoutMs: 60_000 });
+      expect(stall, `the browser could send ${stall.progress} of ${SIZE} bytes without the workspace reading`).toMatchObject({ stalled: true });
+      expect(stall.progress).toBeLessThan(SIZE - 8 * MB);
+      expect(received).toBe(0);
+      // a gateway that buffered would hold what it took in; this one holds next to nothing
+      expect((await retainedArrayBuffers()) - base).toBeLessThan(8 * MB);
       release();
       const r = await answer;
-      clearInterval(sampler);
       expect(r.status).toBe(200);
       expect(JSON.parse(r.text)).toEqual({ bytes: SIZE });
       expect(hash.digest('hex')).toBe(want.digest('hex'));
+      expect((await retainedArrayBuffers()) - base).toBeLessThan(8 * MB);
     } finally {
       await k.close();
     }
-  }, 60_000);
+  }, 120_000);
 });

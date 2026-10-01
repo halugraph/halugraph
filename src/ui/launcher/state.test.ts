@@ -272,6 +272,26 @@ describe('startAgent', () => {
     void startAgent('claude');
     expect(useLauncher.getState().pending?.wasConnected).toBe(true);
   });
+  it('(M7) refuses once the cloud session ended (nothing requested); the session dialog says why', async () => {
+    const session = await import('../cloud/session');
+    try {
+      session.reportSessionEnd('signed-out');
+      session.setSessionDialogHidden(true);
+      const launch = fakeLaunch();
+      const fetch = vi.fn(() => ok({ agents: [cli('claude'), cli('codex')] }));
+      setLauncherFetchForTests(fetch);
+      await startAgent('claude');
+      await expect(quickStartAgent({ explain: true })).resolves.toBe('panel');
+      expect(launch).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(useLauncher.getState().pending).toBeNull();
+      expect(session.useCloudSession.getState().dialogHidden).toBe(false);
+      expect(useUi.getState().toasts).toEqual([]); // no "how to start it" note on top of the session dialog
+    } finally {
+      session.resetCloudSessionForTests();
+    }
+  });
+
   it('refuses while terminals are unavailable (nothing requested)', async () => {
     useStore.setState({ server: makeServerState({ project: makeProject({ terminal: { available: false } }) }) });
     const launch = fakeLaunch();

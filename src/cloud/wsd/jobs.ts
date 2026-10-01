@@ -4,7 +4,8 @@
  *  1. validate the request (ids, kind, branch, the user token's shape);
  *  2. at most one job per user and `capacity.max_concurrent_jobs` overall (else `busy`);
  *  3. `verifyUserCanPush` with the session's user token (GitHub's own repository name is used from then on);
- *  4. mint an installation token for exactly that repository (`contents: write`);
+ *  4. mint an installation token for exactly that repository (`contents: write` for a push, `read` for a pull or an
+ *     import: those only read);
  *  5. run the job through a transport — a job container over `docker attach` (`dockerJobTransport`), or a child
  *     process (`processJobTransport`, process backend) — writing the request line + (push) the bundle, reading the
  *     result line + (pull / import) the bundle; 10 minutes at most, then it is killed;
@@ -21,7 +22,7 @@ import { PassThrough } from 'node:stream';
 import { isValidBranchName } from '../../shared/cloudNames';
 import type { Clock, JobOutcome, JobRequest } from '../contracts';
 import { cloudCommand } from '../entry';
-import { readJobOutput, writeJobInput, type JobWireRequest } from '../job/protocol';
+import { jobOutcomeOf, readJobOutput, writeJobInput, type JobWireRequest } from '../job/protocol';
 import { allocateSubnet, demuxDockerStream, discard, DockerError, JOBS_NETWORK, jobContainerName, jobContainerSpec, jobsNetworkSpec, LABEL_NETWORK, type DockerClient } from './docker';
 import { GithubAppError, TOKEN_RE, isValidRepoFullName, type GithubApp } from './githubApp';
 import { isValidSeq } from './volumes';
@@ -36,7 +37,10 @@ export class JobRequestError extends Error {
   }
 }
 
-/** Why a job request is malformed, or null. Import may leave the branch empty (the default branch). */
+/**
+ * Why a job request is malformed, or null. Import may leave the branch empty (the default branch); a push may name
+ * the branch inside its bundle (`sourceBranch`, "Push as a new branch") when it differs from the pushed one.
+ */
 export function jobRequestProblem(r: JobRequest): string | null {
   if (!r || typeof r !== 'object') return 'not a request';
   if (!Number.isSafeInteger(r.user) || r.user <= 0) return 'user must be a GitHub id';
@@ -46,6 +50,10 @@ export function jobRequestProblem(r: JobRequest): string | null {
   if (!Number.isSafeInteger(r.repoId) || r.repoId <= 0) return 'repoId must be a positive integer';
   if (typeof r.fullName !== 'string' || !isValidRepoFullName(r.fullName)) return 'fullName must be owner/repo';
   if (typeof r.branch !== 'string' || !(isValidBranchName(r.branch) || (r.kind === 'import' && r.branch === ''))) return 'branch is not a valid branch name';
+  if (r.sourceBranch !== undefined) {
+    if (r.kind !== 'push') return 'sourceBranch is for a push only';
+    if (typeof r.sourceBranch !== 'string' || !isValidBranchName(r.sourceBranch)) return 'sourceBranch is not a valid branch name';
+  }
   if (typeof r.userToken !== 'string' || !TOKEN_RE.test(r.userToken)) return 'userToken is missing or malformed';
   return null;
 }
@@ -101,7 +109,12 @@ export function dockerJobTransport(docker: DockerClient, c: DockerJobConfig, log
       };
       try {
         const sock = await docker.attach(id);
-        const done = docker.wait(id, 'next-exit');
+        // handled from the start: a wait that fails while the job runs (dockerd restarting) must never become an
+        // unhandled rejection, which would end wsd; the job then ends by its timeout or its output
+        const done = docker.wait(id, 'next-exit').catch((e: unknown) => {
+          log(`wsd: waiting for job ${name} failed: ${(e as Error).message}`);
+          return -1;
+        });
         await docker.startContainer(id);
         const { stdout, stderr } = demuxDockerStream(sock);
         discard(stderr);
@@ -189,6 +202,8 @@ export interface JobRunner {
   run(r: JobRequest, input: Readable | null, signal?: AbortSignal): Promise<{ outcome: JobOutcome & { branch?: string }; bundle?: Readable; bundleBytes?: number }>;
   /** Jobs running now. */
   active(): number;
+  /** wsd stops: kill every running job (its token is revoked as it ends); waits up to `timeoutMs` for them to end. */
+  stopAll(timeoutMs?: number): Promise<void>;
 }
 
 export function createJobRunner(o: JobRunnerOptions): JobRunner {
@@ -196,6 +211,8 @@ export function createJobRunner(o: JobRunnerOptions): JobRunner {
   const busyUsers = new Set<number>();
   let running = 0;
   const timeoutMs = o.timeoutMs ?? JOB_TIMEOUT_MS;
+  /** One per running job: aborted by the caller's signal or by `stopAll`. */
+  const controllers = new Set<AbortController>();
 
   const audit = (r: JobRequest, fullName: string, outcome: JobOutcome & { branch?: string }, ms: number) =>
     log(
@@ -214,7 +231,13 @@ export function createJobRunner(o: JobRunnerOptions): JobRunner {
   return {
     active: () => running,
 
-    async run(r, input, signal) {
+    async stopAll(waitMs = 10_000) {
+      for (const c of controllers) c.abort();
+      const until = performance.now() + waitMs;
+      while (running > 0 && performance.now() < until) await new Promise((res) => setTimeout(res, 20));
+    },
+
+    async run(r, input, callerSignal) {
       const problem = jobRequestProblem(r);
       if (problem) throw new JobRequestError(problem);
       if (r.kind === 'push' && !input) throw new JobRequestError('a push needs the bundle');
@@ -222,6 +245,12 @@ export function createJobRunner(o: JobRunnerOptions): JobRunner {
       if (running >= o.maxConcurrent) return { outcome: { ok: false, code: 'busy', error: 'halugraph is busy with other pushes — try again in a minute' } };
       busyUsers.add(r.user);
       running++;
+      const ac = new AbortController();
+      controllers.add(ac);
+      const signal = ac.signal;
+      const onCaller = () => ac.abort();
+      callerSignal?.addEventListener('abort', onCaller, { once: true });
+      if (callerSignal?.aborted) ac.abort();
       const started = o.clock.now();
       let released = false;
       const release = () => {
@@ -229,6 +258,8 @@ export function createJobRunner(o: JobRunnerOptions): JobRunner {
         released = true;
         busyUsers.delete(r.user);
         running--;
+        controllers.delete(ac);
+        callerSignal?.removeEventListener('abort', onCaller);
       };
       let job: RunningJob | null = null;
       let token: string | null = null;
@@ -248,7 +279,7 @@ export function createJobRunner(o: JobRunnerOptions): JobRunner {
         }
         const fullName = perm.fullName;
         try {
-          token = (await o.githubApp.installationToken(r.installationId, r.repoId)).token;
+          token = (await o.githubApp.installationToken(r.installationId, r.repoId, r.kind === 'push' ? 'write' : 'read')).token;
         } catch (e) {
           const missing = e instanceof GithubAppError && [403, 404, 422].includes(e.status);
           const outcome: JobOutcome = { ok: false, code: missing ? 'repo-missing' : 'failed', error: (e as Error).message };
@@ -256,7 +287,15 @@ export function createJobRunner(o: JobRunnerOptions): JobRunner {
           release();
           return { outcome };
         }
-        const wire: JobWireRequest = { token, gitUrl: o.gitUrl, repo: fullName, branch: r.branch, kind: r.kind, ...(o.insecureHttp ? { insecureHttp: true } : {}) };
+        const wire: JobWireRequest = {
+          token,
+          gitUrl: o.gitUrl,
+          repo: fullName,
+          branch: r.branch,
+          ...(r.sourceBranch !== undefined ? { sourceBranch: r.sourceBranch } : {}),
+          kind: r.kind,
+          ...(o.insecureHttp ? { insecureHttp: true } : {}),
+        };
         job = await o.transport.start({ seq: r.seq, user: r.user, k: randomBytes(4).toString('hex') });
         const j = job;
         let timedOut = false;
@@ -289,16 +328,8 @@ export function createJobRunner(o: JobRunnerOptions): JobRunner {
         if (timedOut) outcome = { ok: false, code: 'timeout', error: 'the job took longer than 10 minutes' };
         else if (signal?.aborted) outcome = { ok: false, code: 'failed', error: 'cancelled' };
         else if (writeErr instanceof Error && r.kind === 'push') outcome = { ok: false, code: 'failed', error: `the bundle could not be sent: ${writeErr.message}` };
-        else {
-          outcome = { ok: res.ok };
-          if (res.old !== undefined) outcome.old = res.old;
-          if (res.new !== undefined) outcome.new = res.new;
-          if (res.rejected) outcome.rejected = true;
-          if (res.code) outcome.code = res.code;
-          if (res.error) outcome.error = res.error;
-          if (res.branch) outcome.branch = res.branch;
-          if (!res.ok && !res.code) outcome.code = 'failed';
-        }
+        // pull / import: the branch the job fetched (import with '' → the default branch it found), never another
+        else outcome = jobOutcomeOf(r, res);
         audit(r, fullName, outcome, o.clock.now() - started);
         if (outcome.ok && out.bundle) {
           // hand the bundle on; the job is finished once the caller has read it (or dropped it)

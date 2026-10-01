@@ -1,10 +1,14 @@
 /**
  * Private files of the gateway's identity state (spec §13.3, §13.9): `data_dir/users/<id>/profile.json`,
- * `data_dir/gateway/{sessions,login,audit,revocations}/`. Every file is 0600 and every folder 0700; writes are
+ * `data_dir/gateway/{sessions,login,audit,revocations,host-audit}/`. Every file is 0600 and every folder 0700; writes are
  * atomic (a temp file in the same folder, fsync, rename), so a reader never sees half a file.
  *
- * The host CLI (`halugraph-cloud users …`) runs as root while the gateway runs as `halugraph`: a file or folder the
- * CLI creates takes the owner of the data folder (`ownerOf`), else the gateway could no longer read it.
+ * The host CLI (`halugraph-cloud users …`) runs as root while the gateway runs as `halugraph`, which owns the data
+ * folder — so the gateway user could plant symbolic links there for root to write through. The CLI therefore reads
+ * what needs root first (the ACL, the session key, wsd's admin socket) and then **drops to the data folder's owner
+ * for good** (`dropToDataOwner`: setgroups, setgid, setuid) before it touches data_dir; files it creates are then the
+ * owner's. Where root still writes (a root-owned data folder), a file or folder it creates takes the data folder's
+ * owner (`ownerOf`), set through the open file (fchown / fchmod), never by a path that a link could redirect.
  *
  * `withFileLock` is a cross-process lock (the gateway and the CLI both allocate sequence numbers and edit
  * profiles): the lock file is created complete (written under a temp name, then hard-linked into place, which
@@ -12,7 +16,7 @@
  * process a mutex serializes callers first (they share a pid).
  */
 import { randomBytes } from 'node:crypto';
-import type { Stats } from 'node:fs';
+import { constants as FS } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
@@ -43,19 +47,69 @@ function processUid(): number | undefined {
   return typeof process.getuid === 'function' ? process.getuid() : undefined;
 }
 
-async function applyOwner(p: string, owner: Owner | null | undefined, st?: Stats): Promise<void> {
+/** Give an open file or folder `owner` (root only; through the handle, so no link can redirect it). */
+async function applyOwnerTo(fh: fsp.FileHandle, owner: Owner | null | undefined): Promise<void> {
   if (!owner || processUid() !== 0) return;
-  const s = st ?? (await fsp.lstat(p));
+  const s = await fh.stat();
   const want = ownerToApply(processUid(), owner, { uid: s.uid, gid: s.gid });
-  if (want) await fsp.lchown(p, want.uid, want.gid);
+  if (want) await fh.chown(want.uid, want.gid);
+}
+
+/** The process calls of a privilege drop (injected in tests: dropping root needs root). */
+export interface PrivilegeOps {
+  getuid(): number;
+  geteuid(): number;
+  setgroups(groups: number[]): void;
+  setgid(id: number): void;
+  setuid(id: number): void;
+}
+
+export const processPrivileges: PrivilegeOps | null =
+  typeof process.getuid === 'function' && typeof process.setuid === 'function'
+    ? {
+        getuid: () => process.getuid!(),
+        geteuid: () => process.geteuid!(),
+        setgroups: (g) => process.setgroups!(g),
+        setgid: (g) => process.setgid!(g),
+        setuid: (u) => process.setuid!(u),
+      }
+    : null;
+
+/**
+ * The root host CLI, before it touches data_dir (D6): become the owner of the data folder for good — supplementary
+ * groups, then gid, then uid — and check that root is gone. → the owner it became, or null when there was nothing to
+ * drop (not root, or a data folder that root owns). Throws when data_dir is missing or not a folder, or the drop did
+ * not take (the caller must not go on as root).
+ */
+export async function dropToDataOwner(dataDir: string, ops: PrivilegeOps | null = processPrivileges): Promise<Owner | null> {
+  if (!ops || (ops.getuid() !== 0 && ops.geteuid() !== 0)) return null;
+  let st;
+  try {
+    st = await fsp.stat(dataDir);
+  } catch (e) {
+    if (errCode(e) === 'ENOENT') throw new Error(`the data folder ${dataDir} does not exist (start the gateway once)`);
+    throw e;
+  }
+  if (!st.isDirectory()) throw new Error(`the data folder ${dataDir} is not a folder`);
+  const owner = { uid: st.uid, gid: st.gid };
+  if (owner.uid === 0) return owner;
+  ops.setgroups([owner.gid]);
+  ops.setgid(owner.gid);
+  ops.setuid(owner.uid);
+  if (ops.getuid() === 0 || ops.geteuid() === 0) throw new Error(`could not drop root privileges to the owner of ${dataDir} (uid ${owner.uid})`);
+  return owner;
 }
 
 export function errCode(e: unknown): string | undefined {
   return e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : undefined;
 }
 
-/** mkdir -p with mode 0700 for every folder it creates (existing folders keep their mode). */
-export async function ensurePrivateDir(dir: string, owner?: Owner | null): Promise<void> {
+/**
+ * mkdir -p with mode 0700 for every folder it creates (existing folders keep their mode). Mode and owner are set
+ * through the folder opened without following a link (O_NOFOLLOW | O_DIRECTORY): a folder swapped for a link after
+ * mkdir is refused, never chmod'ed through.
+ */
+export async function ensurePrivateDir(dir: string, owner?: Owner | null, hooks: { afterMkdirForTests?: (made: string) => void } = {}): Promise<void> {
   const missing: string[] = [];
   let cur = path.resolve(dir);
   for (;;) {
@@ -73,10 +127,17 @@ export async function ensurePrivateDir(dir: string, owner?: Owner | null): Promi
   for (const d of missing) {
     try {
       await fsp.mkdir(d, { mode: 0o700 });
-      await fsp.chmod(d, 0o700);
-      await applyOwner(d, owner);
     } catch (e) {
-      if (errCode(e) !== 'EEXIST') throw e;
+      if (errCode(e) === 'EEXIST') continue;
+      throw e;
+    }
+    hooks.afterMkdirForTests?.(d);
+    const fh = await fsp.open(d, FS.O_RDONLY | FS.O_DIRECTORY | FS.O_NOFOLLOW);
+    try {
+      await fh.chmod(0o700);
+      await applyOwnerTo(fh, owner);
+    } finally {
+      await fh.close();
     }
   }
 }
@@ -85,16 +146,17 @@ export async function ensurePrivateDir(dir: string, owner?: Owner | null): Promi
 export async function writeFileAtomic(file: string, data: string | Uint8Array, o: { mode?: number; owner?: Owner | null } = {}): Promise<void> {
   const mode = o.mode ?? 0o600;
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${randomBytes(6).toString('hex')}.tmp`);
-  const fh = await fsp.open(tmp, 'wx', mode);
+  // O_EXCL | O_NOFOLLOW: a name taken by anything (a planted link too) is refused, never written through
+  const fh = await fsp.open(tmp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, mode);
   try {
     try {
       await fh.writeFile(data);
       await fh.chmod(mode);
+      await applyOwnerTo(fh, o.owner);
       await fh.sync();
     } finally {
       await fh.close();
     }
-    await applyOwner(tmp, o.owner);
     await fsp.rename(tmp, file);
   } catch (e) {
     await fsp.rm(tmp, { force: true }).catch(() => undefined);
@@ -178,9 +240,14 @@ async function acquire(lockFile: string, o: FileLockOptions): Promise<void> {
   const isAlive = o.isAlive ?? pidAlive;
   const deadline = performance.now() + timeoutMs;
   const tmp = path.join(path.dirname(lockFile), `.${path.basename(lockFile)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
-  await fsp.writeFile(tmp, String(process.pid), { mode: 0o600 });
   try {
-    await applyOwner(tmp, o.owner);
+    const fh = await fsp.open(tmp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600);
+    try {
+      await fh.writeFile(String(process.pid));
+      await applyOwnerTo(fh, o.owner);
+    } finally {
+      await fh.close();
+    }
     for (let attempt = 0; ; attempt++) {
       try {
         await fsp.link(tmp, lockFile);

@@ -3,11 +3,13 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { makeRng } from '../../shared/testHelpers';
-import { auditFileName, createAuditLog, redactSecrets } from './audit';
+import { auditBacklog, auditFileName, createAuditLog, IDENTITY_AUDIT_EVENTS, redactSecrets } from './audit';
 import { fakeClock } from './testTimers';
 
 const WIN = process.platform === 'win32';
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 const KEY = new Uint8Array(32).fill(7);
 let dataDir: string;
 beforeEach(async () => {
@@ -30,13 +32,13 @@ describe.skipIf(WIN)('audit log (spec §13.10) — cloud mode is Linux-only (spe
   it('writes one JSON line per event, chained by HMAC-SHA-256 of the previous line', async () => {
     const clock = fakeClock(Date.UTC(2026, 9, 1, 8, 0, 0));
     const log = createAuditLog({ dataDir, key: KEY, clock });
-    await log.write({ event: 'login started', actor: null, ip: '203.0.113.9', requestId: 'r1', result: 'ok' });
+    await log.write({ event: 'login-started', actor: null, ip: '203.0.113.9', requestId: 'r1', result: 'ok' });
     clock.advance(1000);
-    await log.write({ event: 'login succeeded', actor: { id: 1, login: 'skmp' }, ip: '203.0.113.9', target: 'session abc', result: 'ok' });
+    await log.write({ event: 'login-succeeded', actor: { id: 1, login: 'skmp' }, ip: '203.0.113.9', target: 'session abc', result: 'ok' });
     const ls = lines('audit-2026-10.jsonl');
     expect(ls).toHaveLength(2);
     const [a, b] = ls.map((l) => JSON.parse(l));
-    expect(a).toEqual({ ts: '2026-10-01T08:00:00.000Z', event: 'login started', actor: null, ip: '203.0.113.9', requestId: 'r1', result: 'ok', prev: hmac('') });
+    expect(a).toEqual({ ts: '2026-10-01T08:00:00.000Z', event: 'login-started', actor: null, ip: '203.0.113.9', requestId: 'r1', result: 'ok', prev: hmac('') });
     expect(Object.keys(a)).toEqual(['ts', 'event', 'actor', 'ip', 'requestId', 'result', 'prev']);
     expect(b.prev).toBe(hmac(ls[0]));
     expect(b.actor).toEqual({ id: 1, login: 'skmp' });
@@ -102,6 +104,61 @@ describe.skipIf(WIN)('audit log (spec §13.10) — cloud mode is Linux-only (spe
     const forged = JSON.stringify({ ts: 'x', event: 'forged', actor: null, result: 'ok', prev: hmac('wrong') });
     fs.appendFileSync(file, forged + '\n');
     expect(await log.verify()).toEqual({ ok: false, file: 'audit-2026-10.jsonl', line: 13 });
+  });
+
+  it('verify finds the newest lines cut off, or the newest month file removed (finding #33)', async () => {
+    const clock = fakeClock(Date.UTC(2026, 8, 30, 23, 59, 0));
+    const log = createAuditLog({ dataDir, key: KEY, clock });
+    for (let i = 0; i < 6; i++) {
+      await log.write({ event: `e${i}`, actor: null, result: 'ok' });
+      clock.advance(20_000); // e3.. land in October
+    }
+    expect(await log.verify()).toEqual({ ok: true, lines: 6 });
+    const oct = path.join(auditDir(), 'audit-2026-10.jsonl');
+    const orig = fs.readFileSync(oct, 'utf8');
+    // the two newest lines cut
+    fs.writeFileSync(oct, orig.split('\n').slice(0, 1).join('\n') + '\n');
+    expect(await log.verify()).toMatchObject({ ok: false, file: 'audit-2026-10.jsonl', line: 3 });
+    // the whole newest month file removed
+    fs.rmSync(oct);
+    expect(await log.verify()).toMatchObject({ ok: false, file: 'audit-2026-10.jsonl', line: 3 });
+    fs.writeFileSync(oct, orig);
+    expect(await log.verify()).toEqual({ ok: true, lines: 6 });
+  });
+
+  it('the head record cannot be moved back, forged or removed without the key (finding #33)', async () => {
+    const log = createAuditLog({ dataDir, key: KEY, clock: fakeClock() });
+    for (let i = 0; i < 4; i++) await log.write({ event: `e${i}`, actor: null, result: 'ok' });
+    const headFile = path.join(auditDir(), 'audit-head.json');
+    const head = JSON.parse(fs.readFileSync(headFile, 'utf8'));
+    expect(head).toMatchObject({ file: 'audit-2026-10.jsonl', line: 4 });
+    expect(fs.statSync(headFile).mode & 0o777).toBe(0o600);
+    const file = path.join(auditDir(), 'audit-2026-10.jsonl');
+    const ls = lines('audit-2026-10.jsonl');
+    // cut a line and point the head at the new last one (without the key)
+    fs.writeFileSync(file, ls.slice(0, 3).join('\n') + '\n');
+    fs.writeFileSync(headFile, JSON.stringify({ ...head, line: 3, last: hmac(ls[2]) }));
+    expect((await log.verify()).ok).toBe(false);
+    // removing the head while lines exist is noticed too
+    fs.rmSync(headFile);
+    expect((await log.verify()).ok).toBe(false);
+  });
+
+  it('lines written after the head (a crash between the line and the head) still verify', async () => {
+    const log = createAuditLog({ dataDir, key: KEY, clock: fakeClock() });
+    await log.write({ event: 'a', actor: null, result: 'ok' });
+    const headFile = path.join(auditDir(), 'audit-head.json');
+    const before = fs.readFileSync(headFile);
+    await log.write({ event: 'b', actor: null, result: 'ok' });
+    fs.writeFileSync(headFile, before); // the head of the line before
+    expect(await log.verify()).toEqual({ ok: true, lines: 2 });
+    // a head that cannot be written does not refuse the action (the line is in the log)
+    fs.rmSync(headFile);
+    fs.mkdirSync(headFile);
+    const out: string[] = [];
+    const again = createAuditLog({ dataDir, key: KEY, clock: fakeClock(), log: (l) => out.push(l) });
+    await again.write({ event: 'c', actor: null, result: 'ok' });
+    expect(out.some((l) => /head/.test(l))).toBe(true);
   });
 
   it('verify fails on another key', async () => {
@@ -185,6 +242,30 @@ describe.skipIf(WIN)('audit log (spec §13.10) — cloud mode is Linux-only (spe
     expect(await log.verify()).toEqual({ ok: true, lines: 2 });
   });
 
+  it('bounds its queue: past maxQueued a write fails at once (its action is refused), and nothing is lost below it (round 5)', async () => {
+    const log = createAuditLog({ dataDir, key: KEY, clock: fakeClock(), maxQueued: 50 });
+    expect(log.pending()).toBe(0);
+    // 3000 writes issued at once (a flood): the first 50 wait their turn, every other one is refused right away
+    const results = Array.from({ length: 3000 }, (_, i) => log.write({ event: 'request-refused', actor: null, target: `t${i}`, result: 'refused' }).then(
+      () => 'written',
+      (e: Error) => e,
+    ));
+    expect(log.pending()).toBe(50);
+    const settled = await Promise.all(results);
+    const refused = settled.filter((r): r is Error => r instanceof Error);
+    expect(settled.filter((r) => r === 'written')).toHaveLength(50);
+    expect(refused).toHaveLength(2950);
+    expect(refused[0].name).toBe('AuditBusyError');
+    expect(refused[0].message).toMatch(/waiting to be written/);
+    expect(log.pending()).toBe(0);
+    expect(lines('audit-2026-10.jsonl')).toHaveLength(50);
+    // drained: a write is accepted again, and the chain is whole
+    await log.write({ event: 'login-started', actor: null, result: 'ok' });
+    expect(await log.verify()).toEqual({ ok: true, lines: 51 });
+    expect(auditBacklog(log)).toBe(0);
+    expect(auditBacklog({ write: async () => {}, read: async () => ({ entries: [] }), verify: async () => ({ ok: true, lines: 0 }) })).toBe(0);
+  });
+
   it('a torn last line (a crash mid-write) is cut before the next write', async () => {
     const log = createAuditLog({ dataDir, key: KEY, clock: fakeClock() });
     await log.write({ event: 'a', actor: null, result: 'ok' });
@@ -238,8 +319,41 @@ describe.skipIf(WIN)('audit log (spec §13.10) — cloud mode is Linux-only (spe
   it('copies each line to the journal', async () => {
     const out: string[] = [];
     const log = createAuditLog({ dataDir, key: KEY, clock: fakeClock(), log: (l) => out.push(l) });
-    await log.write({ event: 'login started', actor: null, result: 'ok' });
+    await log.write({ event: 'login-started', actor: null, result: 'ok' });
     expect(out).toHaveLength(1);
     expect(out[0]).toMatch(/^audit: \{"ts"/);
+  });
+});
+
+/** The event names spec §13.10 lists (its "Events (kebab-case names)" bullet). */
+function specAuditEvents(): Set<string> {
+  const spec = fs.readFileSync(path.join(HERE, '..', '..', '..', 'docs', 'spec.md'), 'utf8');
+  const section = spec.slice(spec.indexOf('### 13.10 Audit log'), spec.indexOf('### 13.11'));
+  const start = section.indexOf('* Events (kebab-case names):');
+  expect(start, 'spec §13.10 lists the events in a bullet "* Events (kebab-case names):"').toBeGreaterThan(-1);
+  const bullet = section.slice(start, section.indexOf('\n* ', start + 1));
+  return new Set([...bullet.matchAll(/`([^`]+)`/g)].map((m) => m[1]));
+}
+
+describe('audit event names (spec §13.10)', () => {
+  it('every event the identity area writes is kebab-case and listed in spec §13.10', () => {
+    const listed = specAuditEvents();
+    for (const e of ['login-started', 'login-succeeded', 'login-refused', 'logout', 'session-ended', 'acl-loaded', 'acl-invalid', 'revoked']) expect(listed.has(e), e).toBe(true);
+    for (const e of IDENTITY_AUDIT_EVENTS) {
+      expect(e, e).toMatch(/^[a-z]+(?:-[a-z]+)*$/);
+      expect(listed.has(e), `${e} is not in spec §13.10`).toBe(true);
+    }
+  });
+
+  it('the identity area writes events only through IDENTITY_AUDIT_EVENTS (no string literal elsewhere)', () => {
+    const dir = HERE;
+    const known = new Set<string>(IDENTITY_AUDIT_EVENTS);
+    for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.ts') && !n.endsWith('.test.ts'))) {
+      const src = fs.readFileSync(path.join(dir, f), 'utf8');
+      for (const m of src.matchAll(/\bevent:\s*(?:'([^']*)'|"([^"]*)"|`([^`]*)`)/g)) {
+        const name = m[1] ?? m[2] ?? m[3];
+        expect(known.has(name), `${f}: event ${JSON.stringify(name)}`).toBe(true);
+      }
+    }
   });
 });

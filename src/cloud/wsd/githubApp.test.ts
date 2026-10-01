@@ -79,6 +79,13 @@ describe('GitHub App calls against a fake GitHub', () => {
     await expect(app().installationToken(78, 1003)).rejects.toMatchObject({ status: 404 });
   });
 
+  it('a read-only token (pull, import) asks for contents: read; nothing else is accepted', async () => {
+    const t = await app().installationToken(77, 1003, 'read');
+    expect(gh.minted).toEqual([{ token: t.token, installationId: 77, repoIds: [1003], permissions: { contents: 'read' } }]);
+    await expect(app().installationToken(77, 1003, 'admin' as never)).rejects.toThrow(/access/);
+    expect(gh.minted).toHaveLength(1);
+  });
+
   it('an unreachable GitHub is a failure, not a hang', async () => {
     const dead = createGithubApp({ appId: 42, privateKeyPem: KEYS.privateKeyPem, apiUrl: 'http://127.0.0.1:1', clock, timeoutMs: 2000 });
     expect(await dead.verifyUserCanPush('ghu_a', 7, 77, 1000)).toMatchObject({ ok: false, code: 'failed' });

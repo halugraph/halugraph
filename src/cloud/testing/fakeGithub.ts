@@ -9,7 +9,8 @@
  *   the PKCE verifier; answers like GitHub (200 with `{error}` on failure). User tokens `ghu_…` expire after
  *   `userTokenTtlSec` (8 h) on the injected clock.
  * * `GET /user`, `GET /user/installations`, `GET /user/installations/<id>/repositories` (paginated; only
- *   installations the user can access; `permissions.push` per user).
+ *   installations the user can access; `permissions.push` per user; `default_branch` is `FakeRepo.defaultBranch`,
+ *   else `main`).
  * * `GET /app` and `POST /app/installations/<id>/access_tokens` with an RS256 App JWT checked against
  *   `appPublicKeyPem` (iss = app id, at most 10 min, not expired); installation tokens `ghs_…` are limited to the
  *   `repository_ids` asked for (`tokenRepo(token)` tells the git handler which repository a token may use);

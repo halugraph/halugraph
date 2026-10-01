@@ -273,6 +273,23 @@ describe('Push — local mode', () => {
   });
 });
 
+describe('after the cloud session ended (M7)', () => {
+  it('Push and Pull send nothing (they would fail): the session dialog shows again', async () => {
+    const { api } = setup();
+    reportSessionEnd('access-removed');
+    const { setSessionDialogHidden, useCloudSession } = await import('../cloud/session');
+    setSessionDialogHidden(true);
+    await pushFlow();
+    await pushFlow({ asNewBranch: true });
+    await pullFlow();
+    expect(api.gitPush).not.toHaveBeenCalled();
+    expect(api.gitPull).not.toHaveBeenCalled();
+    expect(useUi.getState().localDialogs).toEqual([]);
+    expect(toasts()).toEqual([]);
+    expect(useCloudSession.getState().dialogHidden).toBe(false);
+  });
+});
+
 describe('Push — cloud mode', () => {
   const cloudInfo = (github: Partial<NonNullable<GitRemoteInfo['github']>> = {}) =>
     makeGitRemoteInfo({
@@ -288,9 +305,12 @@ describe('Push — cloud mode', () => {
       },
     });
 
-  beforeEach(() =>
-    useStore.setState({ server: makeServerState({ project: makeProject({ hosted: makeHosted({ dashboardUrl: `${window.location.origin}/skmp/` }) }) }) }),
-  );
+  beforeEach(() => {
+    // the page as the gateway serves it: /<login>/<slug>/
+    window.history.replaceState(null, '', '/skmp/my-synth/');
+    useStore.setState({ server: makeServerState({ project: makeProject({ hosted: makeHosted({ dashboardUrl: `${window.location.origin}/elsewhere/` }) }) }) });
+  });
+  afterEach(() => window.history.replaceState(null, '', '/'));
 
   it('pushes to the GitHub target', async () => {
     const { api } = setup({ info: cloudInfo(), polls: [makeGitOperation({ state: 'done', result: { pushed: true, remote: 'github', branch: 'main', from: 'a1', to: 'b2' } })] });
@@ -311,19 +331,60 @@ describe('Push — cloud mode', () => {
     expect(lastToast().actions ?? []).toEqual([]);
   });
 
-  it('without a target opens the dashboard’s target picker', async () => {
+  it('without a target opens the dashboard’s target picker (/<login>/?target=<slug>, built from the page)', async () => {
     const { api, openUrl } = setup({ info: cloudInfo({ target: null }) });
     await pushFlow();
-    expect(openUrl).toHaveBeenCalledWith(`${window.location.origin}/skmp/#target-my-synth`);
+    expect(openUrl).toHaveBeenCalledWith(`${window.location.origin}/skmp/?target=my-synth`);
     expect(api.gitPush).not.toHaveBeenCalled();
     expect(lastToast().actions?.map((a) => a.label)).toEqual(['Open the dashboard']);
   });
 
-  it('a target page on another origin is never opened (the info passes through the workspace)', async () => {
-    const { openUrl } = setup({ info: cloudInfo({ target: null, targetUrl: 'javascript:alert(1)' }) });
+  it.each(['javascript:alert(1)', `/skmp/my-synth/api/assets/0123456789abcdef-x.html`])('(finding 16) the picker link never follows a URL from the server (%s)', async (targetUrl) => {
+    const { openUrl } = setup({ info: cloudInfo({ target: null, targetUrl: targetUrl.startsWith('/') ? `${window.location.origin}${targetUrl}` : targetUrl }) });
     await pushFlow();
     expect(openUrl).toHaveBeenCalledTimes(1);
-    expect(openUrl.mock.calls[0][0]).toBe(`${window.location.origin}/skmp/`);
+    expect(openUrl.mock.calls[0][0]).toBe(`${window.location.origin}/skmp/?target=my-synth`);
+  });
+
+  it('(e2e finding) a target bound in the dashboard tab after the page loaded: Push reads the info again and pushes', async () => {
+    const { api, openUrl } = setup({ info: cloudInfo(), polls: [makeGitOperation({ state: 'done', result: { pushed: true, remote: 'github', branch: 'main', from: null, to: 'b2' } })] });
+    useGit.setState({ info: cloudInfo({ target: null }) }); // what the page read at load
+    await pushFlow();
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(api.gitPush).toHaveBeenCalled();
+    expect(lastToast().message).toBe('Pushed the new branch main to skmp/my-synth.');
+  });
+
+  it('(e2e finding) re-authorized in another tab: Push reads the info again and pushes', async () => {
+    const { api } = setup({ info: cloudInfo() });
+    useGit.setState({ info: cloudInfo({ authorized: false }) });
+    await pushFlow();
+    expect(api.gitPush).toHaveBeenCalled();
+  });
+
+  it('(e2e finding) the same for Pull: a target bound and authorized meanwhile', async () => {
+    const { api, openUrl } = setup({ info: cloudInfo(), polls: [makeGitOperation({ kind: 'pull', state: 'done', result: { merged: false, fastForward: false, head: 'a1' } })] });
+    useGit.setState({ info: cloudInfo({ target: null, authorized: false }) });
+    await pullFlow();
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(api.gitPull).toHaveBeenCalled();
+  });
+
+  it('a target removed meanwhile is noticed before anything is sent', async () => {
+    const { api, openUrl } = setup({ info: cloudInfo({ target: null }) });
+    useGit.setState({ info: cloudInfo() });
+    await pushFlow();
+    expect(api.gitPush).not.toHaveBeenCalled();
+    expect(openUrl).toHaveBeenCalledWith(`${window.location.origin}/skmp/?target=my-synth`);
+  });
+
+  it('when the info cannot be read again (network), the last one is used', async () => {
+    const { api } = setup({ info: cloudInfo() });
+    api.gitRemote.mockImplementation(async () => {
+      throw new ApiRequestError(0, { error: 'cannot reach' });
+    });
+    await pushFlow();
+    expect(api.gitPush).toHaveBeenCalled();
   });
 
   it('without a usable GitHub authorization links the authorization page', async () => {

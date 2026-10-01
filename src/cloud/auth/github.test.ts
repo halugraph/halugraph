@@ -88,8 +88,42 @@ describe('GitHub user API (spec §13.3)', () => {
     const { api } = await setup(150);
     const repos = await api.pushableRepos(gh.issueUserToken(7));
     expect(repos).toHaveLength(150);
-    expect(repos[0]).toEqual({ id: 100, installationId: 10, owner: 'skmp', repo: 'r0', private: true, htmlUrl: `${gh.url}/skmp/r0` });
+    expect(repos[0]).toEqual({ id: 100, installationId: 10, owner: 'skmp', repo: 'r0', private: true, htmlUrl: `${gh.url}/skmp/r0`, defaultBranch: 'main' });
     expect(repos.some((r) => r.repo === 'album')).toBe(false);
+  });
+
+  it('pushableRepos fills defaultBranch from GitHub’s default_branch (spec §13.8), and leaves out one that is not a branch name', async () => {
+    gh = await startFakeGithub({
+      users: [{ id: 7, login: 'skmp' }],
+      clientId: 'Iv23test',
+      clientSecret: SECRET,
+      appId: 4242,
+      installations: [{ id: 10, account: 'skmp', repos: [{ id: 1, name: 'synth', defaultBranch: 'trunk' }, { id: 2, name: 'drums' }], users: [{ id: 7, push: true }] }],
+    });
+    const config = testConfig({ github: { ...testConfig().github, apiUrl: gh.url, webUrl: gh.url, gitUrl: gh.url } });
+    const api = createGithubUserApi({ config, secrets: { githubClientSecret: SECRET } });
+    const repos = await api.pushableRepos(gh.issueUserToken(7));
+    expect(repos.map((r) => [r.repo, r.defaultBranch])).toEqual([
+      ['synth', 'trunk'],
+      ['drums', 'main'],
+    ]);
+
+    const stubConfig = testConfig({ github: { ...testConfig().github, apiUrl: 'http://gh.test' } });
+    const bad: unknown[] = ['../x', '-x', 'a b', 'x.lock', '', 42, null, 'b'.repeat(300), 'HEAD'];
+    const stub = (async (input: string | URL | Request) => {
+      const u = new URL(String(input));
+      if (u.pathname === '/user/installations') return Response.json({ installations: [{ id: 1, app_id: 4242 }] });
+      return Response.json({
+        repositories: [
+          ...bad.map((b, i) => ({ id: 10 + i, name: `r${i}`, owner: { login: 'a' }, permissions: { push: true }, default_branch: b })),
+          { id: 99, name: 'ok', owner: { login: 'a' }, permissions: { push: true }, default_branch: 'feature/ü-1' },
+        ],
+      });
+    }) as typeof fetch;
+    const out = await createGithubUserApi({ config: stubConfig, secrets: { githubClientSecret: SECRET }, fetch: stub }).pushableRepos('ghu_x');
+    expect(out).toHaveLength(bad.length + 1);
+    for (const r of out.slice(0, bad.length)) expect(r, r.repo).not.toHaveProperty('defaultBranch');
+    expect(out[bad.length].defaultBranch).toBe('feature/ü-1');
   });
 
   it('pushableRepos skips installations of other apps', async () => {

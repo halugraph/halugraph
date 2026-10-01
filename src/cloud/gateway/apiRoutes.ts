@@ -16,7 +16,10 @@
  *
  * Identity comes from the session only (`c.user`, `c.session`). A dashboard action that needs the workspace starts
  * it and waits (bounded); long ones answer 202 with an operation. Everything the supervisor answers is untrusted.
- * A synchronous mutation is audited before it happens: a failed audit write refuses it (spec §13.10).
+ * A synchronous mutation is audited before it happens: a failed audit write refuses it (spec §13.10). A long one
+ * (create, import) writes its start (reason `started`) before it begins — a failed write refuses it (503) — and its
+ * result when it ends (a failed write goes to the journal); a stop of the user's workspace, or a revocation, cancels
+ * it (`operationScope`, code `cancelled`).
  */
 import type { CloudMeResponse, CloudOperation, CloudProject, CloudProjectCreateRequest, CloudUser, GithubReposResponse } from '../../shared/cloudApi';
 import { isValidBranchName, slugProblem } from '../../shared/cloudNames';
@@ -36,6 +39,7 @@ import { fullError, hostLowError, toCloudUsage, usageGate } from './usage';
 import {
   failureOf,
   newPreviewId,
+  operationScopeOf,
   previewBaseUrlFor,
   projectUrlFor,
   recordBySlug,
@@ -132,6 +136,27 @@ export function auditOrRefuse(deps: GatewayDeps, c: RouteContext, entry: { event
       deps.log(`gateway: the audit log could not be written (${entry.event}): ${(e as Error).message}`);
       throw new HttpError(503, 'halugraph cannot record this action right now — try again later', undefined, 'audit-failed');
     });
+}
+
+/**
+ * Audit an action that ends access (an admin ending sessions or stopping a workspace): written first, but a failed
+ * write never stops it — it goes to the journal (spec §13.10).
+ */
+export async function auditEndingAccess(deps: GatewayDeps, c: RouteContext, entry: { event: string; target?: string; reason?: string }): Promise<void> {
+  const user = c.user;
+  try {
+    await deps.audit.write({
+      event: entry.event,
+      actor: user ? { id: user.id, login: user.login } : null,
+      ip: c.clientIp,
+      requestId: c.requestId,
+      target: entry.target,
+      result: 'ok',
+      ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+    });
+  } catch (e) {
+    deps.log(`gateway: the audit log could not be written (${entry.event}); the action went ahead: ${(e as Error).message}`);
+  }
 }
 
 /** Audit without refusing (the action already happened; the failure is logged). */
@@ -336,7 +361,8 @@ export const apiRoutes: GatewayModule = (deps) => {
     if (recordBySlug(user, slug)) throw new HttpError(409, `a project named ${slug} already exists`, undefined, 'exists');
 
     let repo: GithubReposResponse['repos'][number] | undefined;
-    let branch = 'main';
+    // import: the job finds the default branch (branch '' → JobOutcome.branch); the listing's is only a fallback
+    let listedBranch: string | null = null;
     let token = '';
     let release: (() => void) | null = null;
     if (fromRepoId !== undefined) {
@@ -347,10 +373,7 @@ export const apiRoutes: GatewayModule = (deps) => {
         throw new HttpError(404, 'that repository is not available', 'Install the halugraph app on it and make sure you can push to it.', 'repo-missing');
       }
       const def = (repo as { defaultBranch?: unknown }).defaultBranch;
-      if (typeof def === 'string') {
-        if (!isValidBranchName(def)) throw new HttpError(409, 'the repository’s default branch has a name halugraph cannot use', undefined, 'failed');
-        branch = def;
-      }
+      if (typeof def === 'string' && isValidBranchName(def)) listedBranch = def;
       const slot = servicesState(deps).jobs.acquire(user.id);
       if (!slot.ok) {
         throw new HttpError(409, slot.reason === 'user' ? 'another push, pull or import of yours is running' : 'halugraph is busy with other transfers — try again in a minute', undefined, 'busy');
@@ -358,16 +381,38 @@ export const apiRoutes: GatewayModule = (deps) => {
       release = slot.release;
     }
 
-    const op = deps.operations.create<CloudOperation>({ kind: fromRepoId !== undefined ? 'import' : 'create', progress: 'Starting your workspace…' }, user.id);
+    // spec §13.10: the start is written before the operation begins (a failed write refuses it), the result when it ends
+    const kind: 'create' | 'import' = repo !== undefined ? 'import' : 'create';
+    const auditEvent = kind === 'import' ? 'import' : 'project-created';
+    const fullName = repo !== undefined ? `${repo.owner}/${repo.repo}` : null;
+    try {
+      await auditOrRefuse(deps, c, { event: auditEvent, target: fullName ?? slug, reason: 'started' });
+    } catch (e) {
+      release?.();
+      throw e;
+    }
+    const op = deps.operations.create<CloudOperation>({ kind, progress: 'Starting your workspace…' }, user.id);
+    // a stop of the workspace (or a revocation, spec §13.3) cancels it
+    let cancelled = false;
+    const scope = operationScopeOf(deps.workspaces, user.id, () => {
+      cancelled = true;
+      deps.operations.update(op.id, { state: 'failed', error: { code: 'cancelled', message: `the ${kind === 'import' ? 'import' : 'new project'} was cancelled: your workspace was stopped` } });
+    });
     sendJson(c.res, 202, { operation: op });
 
     void (async () => {
-      const fail = (code: string, message: string, hint?: string) =>
+      let resultTarget = fullName ?? slug;
+      const ended = (result: 'ok' | 'refused' | 'failed', reason: string) =>
+        auditLater(deps, user, c, { event: auditEvent, target: resultTarget, result, reason: cancelled && result !== 'ok' ? 'cancelled' : reason });
+      const fail = (code: string, message: string, hint?: string, result: 'refused' | 'failed' = 'failed') => {
         deps.operations.update(op.id, { state: 'failed', error: hint !== undefined ? { code, message, hint } : { code, message } });
+        ended(result, code);
+      };
       try {
         const sup = await ext().ready(user, OPERATION_READY_MS);
+        if (scope.signal.aborted) throw new Error('cancelled');
         let project: CloudProject;
-        if (repo === undefined) {
+        if (repo === undefined || fullName === null) {
           deps.operations.update(op.id, { progress: 'Creating the project…' });
           const view = await ext().withProjects(user.id, async (sync) => {
             await sup.create({ slug, ...(name !== undefined ? { name } : {}), ...(description !== undefined ? { description } : {}) });
@@ -376,23 +421,33 @@ export const apiRoutes: GatewayModule = (deps) => {
           const rec = view ? recordBySlug(view.profile, slug) : null;
           if (!view || !rec) throw new Error('the new project did not appear in the workspace');
           project = cloudProjectOf(deps, view.profile, rec, view.listed?.find((p) => p.slug === slug));
-          auditLater(deps, user, c, { event: 'project-created', target: slug, result: 'ok' });
+          ended('ok', 'done');
         } else {
-          const fullName = `${repo.owner}/${repo.repo}`;
           deps.operations.update(op.id, { progress: `Fetching ${fullName}…` });
           const usage = deps.workspaces.usage(user.id);
           if (usage?.level === 'full') throw fullError(usage);
           const { outcome, bundle } = await deps.wsd.job(
-            { user: user.id, seq: user.seq, kind: 'import', installationId: repo.installationId, repoId: repo.id, fullName, branch, userToken: token },
+            { user: user.id, seq: user.seq, kind: 'import', installationId: repo.installationId, repoId: repo.id, fullName, branch: '', userToken: token },
             null,
+            scope.signal,
           );
           if (!outcome.ok || !bundle) {
             bundle?.destroy();
             const code = outcome.code ?? 'failed';
-            auditLater(deps, user, c, { event: 'import', target: `${fullName}#${branch}`, result: 'failed', reason: code });
             if (code === 'repo-missing') return fail(code, 'the repository is no longer available — reconnect it', 'Install the halugraph app on it again.');
             if (code === 'auth-required' || code === 'auth-failed') return fail('auth-required', 'halugraph needs your GitHub authorization again');
             return fail(code, 'the repository could not be fetched');
+          }
+          // the branch the job fetched (untrusted like everything a job reports); the listing's default only as a fallback
+          const branch = outcome.branch === undefined ? listedBranch : isValidBranchName(outcome.branch) ? outcome.branch : null;
+          if (branch === null) {
+            bundle.destroy();
+            return fail('failed', 'the repository’s default branch has a name halugraph cannot use');
+          }
+          resultTarget = `${fullName}#${branch}`;
+          if (scope.signal.aborted) {
+            bundle.destroy();
+            throw new Error('cancelled');
           }
           deps.operations.update(op.id, { progress: 'Creating the project…' });
           const view = await ext().withProjects(user.id, async (sync) => {
@@ -403,7 +458,7 @@ export const apiRoutes: GatewayModule = (deps) => {
             if (!rec) return synced;
             const profile = await deps.users.update(user.id, (p) => {
               const r = p.projects[rec.id];
-              if (r) r.target = { installationId: repo!.installationId, repoId: repo!.id, fullName };
+              if (r) r.target = { installationId: repo.installationId, repoId: repo.id, fullName };
               return p;
             });
             return { profile, listed: synced.listed };
@@ -411,22 +466,20 @@ export const apiRoutes: GatewayModule = (deps) => {
           const rec = view ? recordBySlug(view.profile, slug) : null;
           if (!view || !rec) throw new Error('the imported project did not appear in the workspace');
           project = cloudProjectOf(deps, view.profile, rec, view.listed?.find((p) => p.slug === slug));
-          auditLater(deps, user, c, { event: 'import', target: `${fullName}#${branch}`, result: 'ok', reason: `→ ${slug}` });
+          ended('ok', `→ ${slug}`);
         }
         deps.operations.update(op.id, { state: 'done', progress: 'Done', project });
       } catch (e) {
         if (e instanceof WorkspaceUnavailable) return fail(e.reason, e.message);
         if (e instanceof HttpError) return fail(e.code ?? 'failed', e.message, e.hint);
         const f = failureOf(e);
-        if (f.code === 'not-a-project') {
-          auditLater(deps, user, c, { event: 'import', target: slug, result: 'refused', reason: 'not-a-project' });
-          return fail('not-a-project', 'that repository is not a halugraph project (it has no .hlg file at its root)');
-        }
+        if (f.code === 'not-a-project') return fail('not-a-project', 'that repository is not a halugraph project (it has no .hlg file at its root)', undefined, 'refused');
         if (f.status === 409) return fail('exists', `a project named ${slug} already exists`);
         if (f.status === 507 || f.code === 'full') return fail('full', 'your workspace is full');
-        deps.log(`gateway: creating ${user.login}/${slug} failed: ${f.message}`);
+        if (!cancelled) deps.log(`gateway: creating ${user.login}/${slug} failed: ${f.message}`);
         fail('failed', 'the project could not be created');
       } finally {
+        scope.done();
         release?.();
       }
     })();

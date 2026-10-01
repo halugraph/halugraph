@@ -5,23 +5,37 @@
  *   halugraph-cloud users list [--json]          profiles: id, login, number, ACL standing
  *   halugraph-cloud users revoke <login>         end sessions + stop the workspace within 15 s; logins stay refused
  *                                                 until the ACL file changes (works while the ACL is invalid)
+ *   halugraph-cloud users revoke --id <n>        the same by GitHub id (a profile that cannot be read)
  *   halugraph-cloud users rebind <login>         release a login bound to another GitHub id (cloud-login-rebound)
+ *   halugraph-cloud users retire <login>         wsd's `retire`: stop the workspace, move the image to retired/
+ *                                                 (docker backend only; refused while the user may still sign in)
  *   halugraph-cloud audit verify [--key-file f]  check the audit chain
  *
  * Every command takes `--config <cloud.yaml>` (default /etc/halugraph/cloud.yaml). `acl check <file>` checks a draft
- * (the schema only; owner and mode are checked for the installed file). The CLI never touches sessions: it leaves a
- * marker that the running gateway applies (`revoke.ts`). Files it writes take the data folder's owner (it runs as
- * root, the gateway as `halugraph`). Exit codes: 0 ok, 1 failure, 2 usage.
+ * (the schema only; owner and mode are checked for the installed file). The CLI never touches sessions or the audit
+ * log: it leaves markers that the running gateway applies (`revoke.ts`) and audit records it writes into the log
+ * (`hostAudit.ts`). `users retire` writes its record before it asks wsd (no record → no retire) and the outcome
+ * after; it talks to wsd's host-only socket `admin.sock` next to `docker.wsd_socket` (spec §13.1), never the
+ * gateway's `wsd.sock`. Exit codes: 0 ok, 1 failure, 2 usage.
+ *
+ * **Privileges (D6).** Run as root, `users` and `audit` first read what needs root — the ACL, the session key, a
+ * connection to wsd's root-only admin socket — then drop to the data folder's owner for good (`dropToDataOwner`:
+ * setgroups, setgid, setuid) before they touch data_dir, so a link the gateway user planted there is followed only
+ * with the gateway user's rights. Files it writes are then the owner's.
  */
 import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
+import net from 'node:net';
 import path from 'node:path';
-import type { Clock, CloudConfig, GatewaySecrets } from '../contracts';
+import type { Clock, CloudConfig, GatewaySecrets, UserProfile, WsdApi } from '../contracts';
+import { readLine } from '../job/protocol';
+import { adminSocketPath, isWsdErrorCode, MAX_RESPONSE_LINE_BYTES, WsdError } from '../wsd/protocol';
 import { decideAcl, parseAcl, readAclFile, type AclParse } from './acl';
 import { createAuditLog } from './audit';
-import { ownerOf } from './files';
+import { dropToDataOwner, ownerOf, processPrivileges, type Owner, type PrivilegeOps } from './files';
+import { beginHostAudit, type HostAuditTicket } from './hostAudit';
 import { requestRevocation, readRevocation } from './revoke';
-import { createUserStore } from './users';
+import { createUserStore, ProfileError } from './users';
 
 export const DEFAULT_CONFIG = '/etc/halugraph/cloud.yaml';
 
@@ -32,6 +46,10 @@ export interface CliIo {
   clock?: Clock;
   loadConfig?: (file: string) => Promise<CloudConfig>;
   loadSecrets?: (config: CloudConfig, env: Record<string, string | undefined>) => Promise<GatewaySecrets>;
+  /** wsd for `users retire`, opened before the privilege drop (default: a connection to `wsdAdminSocket(config)`). */
+  wsd?: (config: CloudConfig) => Promise<WsdApi>;
+  /** The process calls of the privilege drop (default: the process's; null: never drop). */
+  privileges?: PrivilegeOps | null;
 }
 
 const systemClock: Clock = { now: () => Date.now() };
@@ -46,6 +64,7 @@ interface Parsed {
   json: boolean;
   help: boolean;
   keyFile?: string;
+  id?: string;
   bad?: string;
 }
 
@@ -56,13 +75,15 @@ function parseArgs(argv: readonly string[], command: string): Parsed {
     const a = args[i];
     if (a === '--json') p.json = true;
     else if (a === '-h' || a === '--help') p.help = true;
-    else if (a === '--config' || a === '--key-file') {
+    else if (a === '--config' || a === '--key-file' || (a === '--id' && command === 'users')) {
       const v = args[++i];
       if (v === undefined) p.bad = `${a} needs a value`;
       else if (a === '--config') p.config = v;
+      else if (a === '--id') p.id = v;
       else p.keyFile = v;
     } else if (a.startsWith('--config=')) p.config = a.slice('--config='.length);
     else if (a.startsWith('--key-file=')) p.keyFile = a.slice('--key-file='.length);
+    else if (a.startsWith('--id=') && command === 'users') p.id = a.slice('--id='.length);
     else if (a.startsWith('-')) p.bad = `unknown option ${a}`;
     else p.positional.push(a);
   }
@@ -105,7 +126,7 @@ function printAcl(io: CliIo, where: string, parsed: AclParse & { ok: true }, sha
 }
 
 const ACL_HELP = 'usage: halugraph-cloud acl check [file] [--json] [--config <cloud.yaml>]\n';
-const USERS_HELP = 'usage: halugraph-cloud users {list [--json] | revoke <login> | rebind <login>} [--config <cloud.yaml>]\n';
+const USERS_HELP = 'usage: halugraph-cloud users {list [--json] | revoke <login> | revoke --id <github id> | rebind <login> | retire <login>} [--config <cloud.yaml>]\n';
 const AUDIT_HELP = 'usage: halugraph-cloud audit verify [--key-file <file>] [--config <cloud.yaml>]\n';
 
 export async function runAclCli(argv: readonly string[], io: CliIo = defaultIo()): Promise<number> {
@@ -161,24 +182,33 @@ export async function runUsersCli(argv: readonly string[], io: CliIo = defaultIo
     io.stderr(`halugraph-cloud: ${p.bad ?? 'missing users command'}\n${USERS_HELP}`);
     return 2;
   }
-  if (cmd === 'retire') {
-    io.stderr('halugraph-cloud: users retire is not available yet (it needs the wsd verb retire, spec §13.1)\n');
-    return 1;
-  }
-  if (!['list', 'revoke', 'rebind'].includes(cmd) || (cmd !== 'list' && login === undefined) || (cmd === 'list' && login !== undefined)) {
+  let byId: number | null = null;
+  if (p.id !== undefined) {
+    if (cmd !== 'revoke' || login !== undefined || !/^[1-9][0-9]{0,15}$/.test(p.id) || !Number.isSafeInteger(Number(p.id))) {
+      io.stderr(`halugraph-cloud: ${cmd !== 'revoke' || login !== undefined ? 'only users revoke takes --id, instead of a login' : `${p.id} is not a GitHub id`}\n${USERS_HELP}`);
+      return 2;
+    }
+    byId = Number(p.id);
+  } else if (!['list', 'revoke', 'rebind', 'retire'].includes(cmd) || (cmd !== 'list' && login === undefined) || (cmd === 'list' && login !== undefined)) {
     io.stderr(`halugraph-cloud: ${cmd === 'list' ? 'users list takes no login' : `users ${cmd} needs a login`}\n${USERS_HELP}`);
     return 2;
   }
   return withConfig(io, p, async (config) => {
     const clock = io.clock ?? systemClock;
-    const owner = await ownerOf(config.dataDir);
-    const users = createUserStore({ dataDir: config.dataDir, clock, owner });
+    let wsd: WsdApi | null = null;
     try {
+      // what needs root: the ACL (root-owned) and wsd's admin socket (root:root 0600) …
+      const aclFile = cmd === 'list' || cmd === 'retire' ? await readAclFile(config.aclPath, config.insecureDev) : null;
+      if (cmd === 'retire' && config.backend === 'docker') wsd = await (io.wsd ?? defaultWsd)(config);
+      // … then the data folder's owner, for good, before anything in data_dir is touched
+      await dropToDataOwner(config.dataDir, io.privileges === undefined ? processPrivileges : io.privileges);
+      const owner = await ownerOf(config.dataDir);
+      const users = createUserStore({ dataDir: config.dataDir, clock, owner, log: () => undefined });
       if (cmd === 'list') {
-        const file = await readAclFile(config.aclPath, config.insecureDev);
-        const parsed = file.ok ? parseAcl(new TextDecoder('utf-8').decode(file.bytes), config.limitsMax) : null;
+        const parsed = aclFile?.ok ? parseAcl(new TextDecoder('utf-8').decode(aclFile.bytes), config.limitsMax) : null;
+        const { profiles, problems } = await users.scan();
         const rows = [];
-        for (const u of await users.list()) {
+        for (const u of profiles) {
           const d = parsed?.ok ? decideAcl(parsed.acl, { id: u.id, login: u.login }, config) : null;
           const marker = await readRevocation(config.dataDir, u.id);
           rows.push({
@@ -186,29 +216,54 @@ export async function runUsersCli(argv: readonly string[], io: CliIo = defaultIo
             login: u.login,
             seq: u.seq,
             acl: d === null ? 'unknown' : d.allowed ? d.role : 'denied',
-            revoked: marker?.kind === 'revoke',
+            revoked: marker !== null,
             projects: Object.keys(u.projects).length,
             createdAt: u.createdAt,
             lastLoginAt: u.lastLoginAt,
           });
         }
         if (p.json) {
-          io.stdout(JSON.stringify({ users: rows, acl: parsed?.ok ? 'valid' : 'invalid' }, null, 2) + '\n');
+          io.stdout(JSON.stringify({ users: rows, problems, acl: parsed?.ok ? 'valid' : 'invalid' }, null, 2) + '\n');
           return 0;
         }
-        if (!parsed?.ok) io.stdout(`(the ACL ${config.aclPath} is invalid: ${file.ok ? (parsed as { error: string }).error : file.error})\n`);
+        if (!parsed?.ok) io.stdout(`(the ACL ${config.aclPath} is invalid: ${aclFile?.ok ? (parsed as { error: string }).error : aclFile?.error})\n`);
         io.stdout(`${pad('id', 12)}${pad('login', 28)}${pad('n', 6)}${pad('acl', 16)}${pad('projects', 10)}last login\n`);
         for (const r of rows) {
           const standing = r.revoked ? 'revoked' : r.acl === 'denied' ? 'not in the ACL' : r.acl;
           io.stdout(`${pad(String(r.id), 12)}${pad(r.login, 28)}${pad(String(r.seq), 6)}${pad(standing, 16)}${pad(String(r.projects), 10)}${r.lastLoginAt}\n`);
         }
+        for (const pr of problems) io.stdout(`${pad(String(pr.id), 12)}(the profile cannot be used: ${pr.kind}: ${pr.message})\n`);
         return 0;
       }
-      const profile = await users.byLogin(login!);
+      if (byId !== null) {
+        const known = await users.get(byId).catch(() => null);
+        const who = known?.login ?? 'unknown';
+        await requestRevocation(config.dataDir, { id: byId, login: who, kind: 'revoke' }, clock, owner);
+        io.stdout(
+          `revoked the GitHub id ${byId}${known ? ` (${known.login})` : ''}: the gateway ends its sessions and stops its workspace within 15 s.\n` +
+            `New logins of that id stay refused until ${config.aclPath} changes. Its data stays.\n`,
+        );
+        return 0;
+      }
+      let profile: UserProfile | null;
+      try {
+        profile = await users.byLogin(login!);
+      } catch (e) {
+        if (e instanceof ProfileError && e.id !== undefined)
+          throw new Error(`${e.message}\n  (to act on that user anyway: halugraph-cloud users revoke --id ${e.id})`);
+        throw e;
+      }
       if (!profile) {
-        io.stderr(`halugraph-cloud: no user ${login} (see halugraph-cloud users list)\n`);
+        // a profile whose login cannot be read may be this user's: name it, with the way to act on it anyway
+        const want = login!.toLowerCase();
+        const unseen = (await users.scan()).problems.filter((pr) => pr.login === undefined || pr.login === want);
+        io.stderr(
+          `halugraph-cloud: no user ${login} (see halugraph-cloud users list)\n` +
+            unseen.map((pr) => `  ${pr.file} cannot be read (${pr.kind}) and may be ${login}'s: halugraph-cloud users revoke --id ${pr.id}\n`).join(''),
+        );
         return 1;
       }
+      if (cmd === 'retire') return await retire(io, config, profile, clock, owner, aclFile, wsd);
       if (cmd === 'revoke') {
         await requestRevocation(config.dataDir, { id: profile.id, login: profile.login, kind: 'revoke' }, clock, owner);
         io.stdout(
@@ -231,8 +286,122 @@ export async function runUsersCli(argv: readonly string[], io: CliIo = defaultIo
     } catch (e) {
       io.stderr(`halugraph-cloud: ${(e as Error).message}\n`);
       return 1;
+    } finally {
+      wsd?.close();
     }
   });
+}
+
+/** wsd's host-only socket (spec §13.1): `admin.sock` next to `docker.wsd_socket` — never the gateway's socket. */
+export function wsdAdminSocket(config: CloudConfig): string {
+  return adminSocketPath(config.docker.wsdSocket);
+}
+
+/**
+ * A connection to wsd's admin socket, opened now — as root, before the privilege drop — for one request later (wsd
+ * answers one request per connection; it waits 10 s for the request line).
+ */
+export async function connectWsdAdmin(socketPath: string, timeoutMs = 10 * 60_000): Promise<WsdApi> {
+  const sock = await new Promise<net.Socket>((resolve, reject) => {
+    const s = net.createConnection({ path: socketPath, allowHalfOpen: true });
+    s.once('connect', () => resolve(s));
+    s.once('error', (e) => reject(new WsdError('failed', `wsd is not reachable on ${socketPath}: ${e.message}`)));
+  });
+  let failure: Error | null = null;
+  sock.on('error', (e) => (failure = e));
+  let used = false;
+  const api = {
+    async retire(user: number): Promise<string> {
+      if (used) throw new WsdError('failed', 'one request per connection');
+      used = true;
+      if (failure) throw new WsdError('failed', `wsd closed the connection: ${(failure as Error).message}`);
+      sock.end(JSON.stringify({ verb: 'retire', user }) + '\n');
+      let timer: NodeJS.Timeout | undefined;
+      const text = await Promise.race([
+        readLine(sock, MAX_RESPONSE_LINE_BYTES),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new WsdError('failed', 'wsd did not answer retire in time')), timeoutMs);
+        }),
+      ]).finally(() => clearTimeout(timer));
+      if (text === null) throw new WsdError('failed', 'wsd closed the connection without an answer to retire');
+      let line: Record<string, unknown>;
+      try {
+        line = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        throw new WsdError('failed', 'wsd sent an answer that is not JSON');
+      }
+      if (!line || typeof line !== 'object' || line.ok !== true)
+        throw new WsdError(isWsdErrorCode(line?.code) ? line.code : 'failed', typeof line?.error === 'string' ? line.error : 'wsd refused the request');
+      return String(line.retiredAs ?? '');
+    },
+    close() {
+      sock.destroy();
+    },
+  };
+  return api as unknown as WsdApi;
+}
+
+function defaultWsd(config: CloudConfig): Promise<WsdApi> {
+  return connectWsdAdmin(wsdAdminSocket(config));
+}
+
+type AclFileRead = Awaited<ReturnType<typeof readAclFile>>;
+
+/** Whether `profile` may still sign in: `null` when they may not, else why retiring them is refused. */
+async function stillSignsIn(config: CloudConfig, profile: UserProfile, file: AclFileRead | null): Promise<string | null> {
+  const marker = await readRevocation(config.dataDir, profile.id);
+  if (marker) return null;
+  const parsed = file?.ok ? parseAcl(new TextDecoder('utf-8').decode(file.bytes), config.limitsMax) : null;
+  const who = `${profile.login} (GitHub id ${profile.id})`;
+  const how = `remove them from ${config.aclPath} or run halugraph-cloud users revoke ${profile.login} first`;
+  if (!parsed?.ok) return `the ACL ${config.aclPath} is invalid, so halugraph cannot tell whether ${profile.login} may still sign in; run halugraph-cloud users revoke ${profile.login} first`;
+  if (!decideAcl(parsed.acl, { id: profile.id, login: profile.login }, config).allowed) return null;
+  return `${who} may still sign in (the ACL lists them), and a signed-in user would get an empty workspace; ${how}`;
+}
+
+/** `users retire <login>` (spec §13.1): wsd stops the workspace and moves the image to retired/. */
+async function retire(io: CliIo, config: CloudConfig, profile: UserProfile, clock: Clock, owner: Owner | null, aclFile: AclFileRead | null, wsd: WsdApi | null): Promise<number> {
+  if (config.backend !== 'docker') {
+    io.stderr(
+      `halugraph-cloud: users retire needs wsd (the docker backend), and the process backend has none — ` +
+        `its home is the plain folder ${path.join(config.dataDir, 'homes', String(profile.id))}: stop the gateway and move it aside by hand\n`,
+    );
+    return 1;
+  }
+  const refusal = await stillSignsIn(config, profile, aclFile);
+  if (refusal) {
+    io.stderr(`halugraph-cloud: ${refusal}\n`);
+    return 1;
+  }
+  let ticket: HostAuditTicket;
+  try {
+    ticket = await beginHostAudit(config.dataDir, { event: 'volume-retired', target: `${profile.login} (${profile.id})` }, clock, owner);
+  } catch (e) {
+    io.stderr(`halugraph-cloud: cannot record users retire in the audit log (${(e as Error).message}), so nothing was retired\n`);
+    return 1;
+  }
+  const finish = async (result: 'ok' | 'failed', reason: string) => {
+    try {
+      await ticket.finish({ result, reason });
+    } catch (e) {
+      io.stderr(`halugraph-cloud: the audit record ${ticket.file} could not be completed (${(e as Error).message}); the gateway audits it as "outcome unknown"\n`);
+    }
+  };
+  try {
+    if (!wsd || typeof wsd.retire !== 'function') throw new Error('this wsd cannot retire (it has no retire verb)');
+    const retiredAs = await wsd.retire(profile.id);
+    await finish('ok', `workspace stopped, image moved to ${retiredAs}`);
+    io.stdout(
+      `retired ${profile.login} (GitHub id ${profile.id}, number ${profile.seq}): the workspace is stopped and the image moved to ${retiredAs}.\n` +
+        `The profile stays; if ${profile.login} is invited and signs in again, they start with a new, empty image.\n`,
+    );
+    return 0;
+  } catch (e) {
+    const msg = (e as Error).message;
+    await finish('failed', msg);
+    io.stderr(`halugraph-cloud: users retire ${profile.login} failed: ${msg}\n`);
+    return 1;
+  }
 }
 
 function decodeKey(raw: Buffer): Uint8Array | null {
@@ -269,6 +438,8 @@ export async function runAuditCli(argv: readonly string[], io: CliIo = defaultIo
         const load = io.loadSecrets ?? (async (c: CloudConfig, env: Record<string, string | undefined>) => (await import('../config')).loadGatewaySecrets(c, env));
         key = (await load(config, io.env ?? {})).sessionKey;
       }
+      // the key was root's; the log is the data folder's
+      await dropToDataOwner(config.dataDir, io.privileges === undefined ? processPrivileges : io.privileges);
     } catch (e) {
       io.stderr(`halugraph-cloud: ${(e as Error).message}\n`);
       return 1;
@@ -277,7 +448,8 @@ export async function runAuditCli(argv: readonly string[], io: CliIo = defaultIo
     const r = await log.verify();
     const dir = path.join(config.dataDir, 'gateway', 'audit');
     if (r.ok) {
-      io.stdout(`audit: ok (${r.lines} lines in ${dir})\n`);
+      const newest = r.lines > 0 ? (await log.read(undefined, 1)).entries[0]?.ts : undefined;
+      io.stdout(`audit: ok (${r.lines} lines in ${dir}${newest ? `; the newest at ${newest} — compare with the journal` : ''})\n`);
       return 0;
     }
     io.stderr(`audit: broken at ${path.join(dir, r.file)}:${r.line} — that line or the one before it was changed, removed or inserted\n`);

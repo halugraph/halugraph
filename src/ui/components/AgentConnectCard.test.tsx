@@ -204,6 +204,14 @@ describe('AgentConnectCard — in the cloud (M7, spec §13.6 item 3)', () => {
     expect(screen.getByText(AGENT_INSTRUCTION)).toBeInTheDocument();
   });
 
+  it('(finding 45) Codex by hand: the line names --sandbox danger-full-access, as the launcher types it', async () => {
+    await hostedServer();
+    wrap(<AgentConnectCard />);
+    const codex = screen.getByTestId('agent-connect-codex');
+    expect(codex).toHaveTextContent('Using Codex? Run codex --sandbox danger-full-access instead of claude.');
+    expect(within(codex).getByText('codex --sandbox danger-full-access').tagName).toBe('CODE');
+  });
+
   it('opens a terminal tab from the card', async () => {
     await hostedServer();
     const { onUiEvent } = await import('../state/events');

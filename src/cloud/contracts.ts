@@ -130,6 +130,8 @@ export interface AclSource {
   decide(identity: GithubIdentity, load?: AclLoad): AclDecision;
   /** Called after each reload that changed the result (the gateway revokes removed users). */
   onChange(cb: (load: AclLoad) => void): () => void;
+  /** Standing denials from `users revoke` markers (spec §13.3), applied by every decide. */
+  setRevocations?(markers: ReadonlyMap<number, { handled: boolean; aclSha256: string | null }>): void;
   close(): void;
 }
 
@@ -174,6 +176,8 @@ export interface UserStore {
   /** Atomic read-modify-write (write to a temp file, rename). */
   update(id: number, fn: (p: UserProfile) => UserProfile): Promise<UserProfile>;
   list(): Promise<UserProfile[]>;
+  /** Profiles this halugraph cannot use (the gateway refuses to start while any exists, spec §13.3). */
+  checkProfiles?(): Promise<{ id: number; file: string; kind: 'unreadable' | 'damaged' | 'newer-schema'; message: string }[]>;
 }
 
 export interface SessionRecord {
@@ -200,6 +204,10 @@ export interface SessionStore {
   list(userId: number): Promise<SessionRecord[]>;
   /** For closing WebSockets (4401) and dropping in-memory tokens. */
   onEnded(cb: (record: SessionRecord, reason: SessionEndReason) => void): () => void;
+  /** Ids of users with at least one live session (the revocation sweep). */
+  usersWithSessions?(): Promise<Set<number>>;
+  /** End expired sessions (about once an hour) → how many. */
+  sweepExpired?(): Promise<number>;
 }
 
 /** GitHub user tokens, in memory only, keyed by session public id (spec §13.3). */
@@ -242,6 +250,8 @@ export interface WorkspaceEndpoint {
   key: string;
   startedAt: string;
   version: string;
+  /** ensure_workspace only: what wsd did to the volume (the gateway audits volume-created / volume-grown). */
+  volume?: { created?: boolean; grownToGb?: number };
 }
 
 export interface EnsureWorkspaceRequest {
@@ -318,11 +328,12 @@ export interface WsdApi {
   status(): Promise<WsdStatusRow[]>;
   /** null when the user has no volume yet. */
   usage(user: number): Promise<VolumeUsage | null>;
+  /** *Admin* (served on admin.sock only: wsd.sock refuses it; the gateway never calls it). */
   grow(user: number, gb: number): Promise<void>;
   /** push: `input` is the bundle; pull / import: the outcome comes with the bundle stream. */
   job(r: JobRequest, input: Readable | null, signal?: AbortSignal): Promise<{ outcome: JobOutcome; bundle?: Readable }>;
   firewallCheck(): Promise<{ ok: boolean; missing: string[] }>;
-  /** CLI only (`users retire`): stop the workspace, move its image to retired/ → the retired file's name. */
+  /** *Admin* (admin.sock only; `users retire`): stop the workspace, move its image to retired/ → the retired file's name. */
   retire?(user: number): Promise<string>;
   close(): void;
 }

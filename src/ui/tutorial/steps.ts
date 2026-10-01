@@ -32,7 +32,7 @@ import type { StepContext, StepEnv, StoreView, TargetContext, TutorialStep } fro
 import { deleteTutorialGraph } from './scratch';
 import { terminalsOf } from '../launcher/model';
 import { quickStartAgent, refreshAgents } from '../launcher/state';
-import { hostedOf } from '../cloud/hosted';
+import { HOSTED_CODEX_LINE, hostedOf } from '../cloud/hosted';
 import { byTour, canvasNodes, graphEditor, graphNodeElement, inspectorAction, libraryItem } from './targets';
 
 export const AGENT_PROMPT = 'Read AGENTS.md and strictly follow it.';
@@ -58,6 +58,9 @@ const manualOnly = (s: Pick<StoreView, 'server'>) => !terminalsOf(s.server?.proj
 /** *(M7)* Behind the cloud gateway (`ProjectInfo.hosted`). */
 const isHosted = (s: Pick<StoreView, 'server'>) => hostedOf(s.server?.project) !== null;
 /** *(M7, spec §13.6 item 3)* "run this in a terminal tab (Ctrl+Shift+`)" with the POSIX line. */
+/** *(M7, spec §13.4)* Codex by hand in a workspace: the same flag the launcher adds. */
+const HOSTED_CODEX_HINT = `Using Codex? Run \`${HOSTED_CODEX_LINE}\` instead of \`claude\`.`;
+
 function hostedRunLine(s: Pick<StoreView, 'server'>, lead: string): string {
   return `${lead} (${formatKeybinding('Ctrl+Shift+`', IS_MAC)}):\n\n\`\`\`\n${startAgentCommand('posix', s.server?.project.root)}\n\`\`\``;
 }
@@ -317,8 +320,8 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
           'The compiler is an AI coding agent — **Claude Code** or **Codex** — running in your workspace.\n\n' +
           (launcher
             ? 'In the **Agent** panel, pick one and press Start: it opens in a terminal tab here, and halugraph tells it ' +
-              `*${AGENT_PROMPT}*\n\n${hostedRunLine(s, 'Or run this in a terminal tab')}\n\nthen tell it the same.\n\n`
-            : `${hostedRunLine(s, 'Run this in a terminal tab')}\n\nthen tell it: *${AGENT_PROMPT}*\n\n`) +
+              `*${AGENT_PROMPT}*\n\n${hostedRunLine(s, 'Or run this in a terminal tab')}\n\nthen tell it the same. ${HOSTED_CODEX_HINT}\n\n`
+            : `${hostedRunLine(s, 'Run this in a terminal tab')}\n\nthen tell it: *${AGENT_PROMPT}* ${HOSTED_CODEX_HINT}\n\n`) +
           '**The first time only**, it asks you to log in to your Claude (or ChatGPT) account and whether you trust this folder — ' +
           'it is your project, so choose yes.\n\n' +
           'This step goes on by itself once the agent is connected — or press Next and connect it later.'

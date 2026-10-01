@@ -10,12 +10,15 @@
  * - a progress toast follows the operation (`waitForOperation`), then becomes the result; a rejected push offers
  *   **Pull and merge** and **Push as a new branch**; never a force push.
  *
- * URLs from the server (the GitHub authorization, the dashboard) are opened only when http(s) / on this origin:
- * in the cloud they pass through the user's own (untrusted) workspace.
+ * The info is read again right before Push / Pull decides (`currentInfo`), so a target bound or an authorization
+ * given in the dashboard tab counts without a reload. The dashboard's target picker is built from the page
+ * (`dashboardHref({ target: true })`, spec §13.6 item 2), never from a URL the server sends; the GitHub
+ * authorization link (gateway-made) and a pushed branch's page are opened only when http(s).
  */
 import type { GitOperation, GitPullResult, GitPushResult, GitRemoteInfo } from '../../shared/api';
 import { ApiRequestError } from '../api/client';
-import { currentHosted, dashboardHref, sameOriginHref } from '../cloud/hosted';
+import { dashboardHref } from '../cloud/hosted';
+import { refuseAfterSessionEnd } from '../cloud/session';
 import { runCommand } from '../commands/registry';
 import { safeHttpUrl } from '../state/safeUrl';
 import { useStore } from '../state/store';
@@ -30,9 +33,12 @@ const KIND_WORD: Record<GitOperation['kind'], string> = { push: 'push', pull: 'p
 
 const lines = (...parts: (string | null | undefined)[]) => parts.filter((p): p is string => !!p).join('\n');
 
-/** The info to act on: the one we have, else a fresh read. */
+/**
+ * The info to act on: always read again right before Push / Pull decides — a target bound or a GitHub authorization
+ * given in the dashboard tab since the page loaded counts at once. A network failure keeps the last good info.
+ */
 async function currentInfo(): Promise<GitRemoteInfo | null> {
-  return useGit.getState().info ?? (await refreshGitInfo());
+  return (await refreshGitInfo()) ?? useGit.getState().info;
 }
 
 /** Busy or blocked: say so and resolve true (the caller stops). */
@@ -115,9 +121,9 @@ function authorizeToast(toast: string | null, info: GitRemoteInfo | null, messag
   else notify(text, 'warning', { title: 'Push', actions });
 }
 
-/** No GitHub target yet (cloud): open the dashboard's target picker. */
-function openTargetPicker(info: GitRemoteInfo | null): void {
-  const url = sameOriginHref(info?.github?.targetUrl) ?? dashboardHref(currentHosted());
+/** No GitHub target yet (cloud): open the dashboard's target picker (`/<login>/?target=<slug>`, built from the page). */
+function openTargetPicker(): void {
+  const url = dashboardHref({ target: true });
   gitDeps().openUrl(url);
   notify('Pick the GitHub repository this project pushes to — the dashboard opened in a new tab.', 'info', {
     title: 'Push',
@@ -127,6 +133,7 @@ function openTargetPicker(info: GitRemoteInfo | null): void {
 
 /** Push (spec §13.8). Never throws: every outcome is a dialog or a toast. */
 export async function pushFlow(opts: { asNewBranch?: boolean } = {}): Promise<void> {
+  if (refuseAfterSessionEnd()) return; // (M7) the cloud session ended: the session dialog says what to do
   if (useGit.getState().running) {
     refuseIfBusyOrBlocked('Push');
     return;
@@ -135,7 +142,7 @@ export async function pushFlow(opts: { asNewBranch?: boolean } = {}): Promise<vo
   if (refuseIfBusyOrBlocked('Push')) return;
   if (info?.github) {
     if (!info.github.target) {
-      openTargetPicker(info);
+      openTargetPicker();
       return;
     }
     if (!info.github.authorized) {
@@ -223,7 +230,7 @@ async function pushRefused(toast: string | null, e: unknown, uncommitted: string
     }
     case 'no-target':
       if (toast) dismiss(toast);
-      openTargetPicker(info);
+      openTargetPicker();
       return;
     case 'auth-required':
       authorizeToast(toast, info, e instanceof Error ? e.message : undefined);
@@ -254,6 +261,7 @@ async function pushRefused(toast: string | null, e: unknown, uncommitted: string
 
 /** Pull and merge (spec §13.8). Never throws. `offerPush`: after a rejected push, offer to push again. */
 export async function pullFlow(opts: { offerPush?: boolean } = {}): Promise<void> {
+  if (refuseAfterSessionEnd()) return; // (M7) the cloud session ended: the session dialog says what to do
   if (useGit.getState().running) {
     refuseIfBusyOrBlocked('Pull');
     return;
@@ -261,7 +269,7 @@ export async function pullFlow(opts: { offerPush?: boolean } = {}): Promise<void
   const info = await currentInfo();
   if (refuseIfBusyOrBlocked('Pull')) return;
   if (info?.github && !info.github.target) {
-    openTargetPicker(info);
+    openTargetPicker();
     return;
   }
   if (info?.github && !info.github.authorized) {
@@ -316,7 +324,7 @@ function pullFailed(toast: string | null, e: unknown): void {
   }
   if (code === 'no-target') {
     if (toast) dismiss(toast);
-    openTargetPicker(useGit.getState().info);
+    openTargetPicker();
     return;
   }
   if (code === 'merge-conflict') {

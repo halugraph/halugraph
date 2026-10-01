@@ -175,6 +175,19 @@ describe('fake GitHub: the user API', () => {
     expect(r3.repositories[0].permissions.push).toBe(false);
   });
 
+  it('serves default_branch: main unless the repository names another', async () => {
+    await start({
+      installations: [{ id: 30, account: 'skmp', repos: [{ id: 300, name: 'synth' }, { id: 301, name: 'drums', defaultBranch: 'trunk' }], users: [{ id: 1, push: true }] }],
+    });
+    const t = gh.issueUserToken(1);
+    const r = (await (await api('/user/installations/30/repositories', t)).json()) as { repositories: { name: string; default_branch: string }[] };
+    expect(r.repositories.map((x) => [x.name, x.default_branch])).toEqual([
+      ['synth', 'main'],
+      ['drums', 'trunk'],
+    ]);
+    expect(((await (await api('/repos/skmp/drums', t)).json()) as { default_branch: string }).default_branch).toBe('trunk');
+  });
+
   it('paginates with per_page / page and a Link header', async () => {
     await start({
       installations: [{ id: 20, account: 'many', repos: Array.from({ length: 5 }, (_, i) => ({ id: 200 + i, name: `r${i}` })), users: [{ id: 1, push: true }] }],

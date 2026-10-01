@@ -67,12 +67,60 @@ describe('seedHome (spec §13.4 first start)', () => {
     await seedHome({ home, identity: null, skelDir: path.join(dir, 'nope') });
     expect(fs.existsSync(path.join(home, 'projects'))).toBe(true);
   });
-  it.skipIf(process.platform === 'win32')('POSIX: ~/projects as a symlink out of the home is refused (cloud mode is Linux-only, spec §13)', async () => {
-    const home = path.join(dir, 'home');
+});
+
+describe.skipIf(process.platform === 'win32')('seedHome: a broken ~/projects is moved aside, never fatal (finding #47; POSIX: cloud mode is Linux-only, spec §13)', () => {
+  const NOW = Date.UTC(2026, 9, 1, 12, 0, 0);
+  const ASIDE = 'projects.broken-20261001T120000Z';
+  let home: string;
+  beforeEach(async () => {
+    home = path.join(dir, 'home');
     await fsp.mkdir(home);
+  });
+  const freshProjects = () => {
+    const st = fs.lstatSync(path.join(home, 'projects'));
+    expect(st.isDirectory() && !st.isSymbolicLink()).toBe(true);
+    expect(fs.readdirSync(path.join(home, 'projects'))).toEqual([]);
+  };
+
+  it('a file: moved aside with its content, a new folder made', async () => {
+    await fsp.writeFile(path.join(home, 'projects'), 'my notes');
+    const r = await seedHome({ home, identity: null, skelDir: null, now: NOW });
+    expect(r.movedAside).toBe(ASIDE);
+    expect(fs.readFileSync(path.join(home, ASIDE), 'utf8')).toBe('my notes');
+    freshProjects();
+  });
+  it('a link out of the home: the link is moved aside, its target untouched', async () => {
     await fsp.mkdir(path.join(dir, 'outside'));
+    await fsp.writeFile(path.join(dir, 'outside', 'x'), 'x');
     await fsp.symlink(path.join(dir, 'outside'), path.join(home, 'projects'));
-    await expect(seedHome({ home, identity: null, skelDir: null })).rejects.toThrow(/outside the home/);
+    const r = await seedHome({ home, identity: null, skelDir: null, now: NOW });
+    expect(r.movedAside).toBe(ASIDE);
+    expect(fs.readlinkSync(path.join(home, ASIDE))).toBe(path.join(dir, 'outside'));
+    expect(fs.readdirSync(path.join(dir, 'outside'))).toEqual(['x']);
+    freshProjects();
+  });
+  it('a dangling link, a link to the home itself and a link to a file: moved aside; two in one second get a suffix', async () => {
+    await fsp.symlink(path.join(dir, 'nowhere'), path.join(home, 'projects'));
+    expect((await seedHome({ home, identity: null, skelDir: null, now: NOW })).movedAside).toBe(ASIDE);
+    freshProjects();
+    await fsp.rmdir(path.join(home, 'projects'));
+    await fsp.symlink('.', path.join(home, 'projects'));
+    expect((await seedHome({ home, identity: null, skelDir: null, now: NOW })).movedAside).toBe(`${ASIDE}-2`);
+    freshProjects();
+    await fsp.rmdir(path.join(home, 'projects'));
+    await fsp.writeFile(path.join(home, 'file'), 'f');
+    await fsp.symlink('file', path.join(home, 'projects'));
+    expect((await seedHome({ home, identity: null, skelDir: null, now: NOW })).movedAside).toBe(`${ASIDE}-3`);
+    freshProjects();
+    expect(fs.readlinkSync(path.join(home, ASIDE))).toBe(path.join(dir, 'nowhere'));
+  });
+  it('a link to a folder inside the home is kept', async () => {
+    await fsp.mkdir(path.join(home, 'work', 'projects'), { recursive: true });
+    await fsp.symlink('work/projects', path.join(home, 'projects'));
+    const r = await seedHome({ home, identity: null, skelDir: null, now: NOW });
+    expect(r.movedAside).toBeUndefined();
+    expect(fs.readlinkSync(path.join(home, 'projects'))).toBe('work/projects');
   });
 });
 

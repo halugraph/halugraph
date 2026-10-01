@@ -56,7 +56,7 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
 | REST not covered by the store | `api` from `api/client.ts` (typed, throws `ApiRequestError`; *(M7)* its `code` is the server's machine-readable reason, e.g. a `GitErrorCode`) — prefer store actions |
 | *(M7)* any URL of the project server | `appBase()` / `appUrl(path)` / `wsOrigin()` / `fallbackPreviewBase()` and `API_PREFIX` / `WS_PATH` / `PREVIEW_PATH` from `api/base.ts` — never a literal `/api…`, `/ws…` or `/preview…` (in the cloud the UI lives under `/<login>/<slug>/`; `api/paths.test.ts` fails on one outside `api/client.ts` and `api/base.ts`). No `<base>` element |
 | *(M7)* browser storage | read and write a project or user key only as `localStorage.getItem(scopedKey(KEY))` (`state/storageScope.ts`); a NEW key needs a decision in `STORAGE_KEY_SCOPES` (project / user / browser) and, when not per browser, in spec §13.6 — `state/storageKeys.test.ts` lists every key in `src/ui` |
-| *(M7)* cloud mode | `useHosted()` / `currentHosted()` / `hostedOf(project)` (`cloud/hosted.ts`; null locally) for wording; links out of the page via `signInHref` / `dashboardHref` / `sameOriginHref`. A new loop that talks to the server (polling, a socket) must stop when the session ends: check `sessionEnded()` before each try and subscribe with `onSessionEnded` (`cloud/session.ts`) |
+| *(M7)* cloud mode | `useHosted()` / `currentHosted()` / `hostedOf(project)` (`cloud/hosted.ts`; null locally) for **wording only**; whether the page is hosted for a security decision: `useHostedPage()` (meta OR hosted); links out of the page via `signInHref()` / `dashboardHref({ target? })` (built from the page — never a URL from the server). A new loop that talks to the server (polling, a socket) must stop when the session ends: check `sessionEnded()` before each try and subscribe with `onSessionEnded`; a new socket asks `sessionEndedByClose(code, opened)` after every close (`cloud/session.ts`). A server string in Markdown: `mdInlineCode` (`state/mdText.ts`); a server hint with `` `code` ``: `<InlineCodeText>` (`components/InlineCodeText.tsx`) |
 | *(M7)* a URL from the server in an `href`, an iframe `src` or `window.open` | `safeHttpUrl(url)` (`state/safeUrl.ts`; preview URLs already go through it in `previewBaseOf` / `compilePreviewUrl`) — in the cloud the project server is the user's untrusted workspace and the UI runs on the main origin |
 | *(M7)* a toast that shows work in progress | `const id = notify(text, 'info', { progress: true })`, then `updateToast(id, { message })` per step and `updateToast(id, { progress: false, level, message, actions })` for the result (`state/ui.ts`) |
 | *(M7)* push / pull | `pushFlow()` / `pullFlow()` (`git/flows.ts`, or `runCommand('git.push' \| 'git.pull')`), the state `useGit` (`git/state.ts`: `info`, `error`, `running`), the words in `git/model.ts` — never call `api.gitPush` yourself |
@@ -215,9 +215,16 @@ editor background) and an error boundary — make your root `height: 100%` and s
 * *(M7)* **Cloud mode is inert locally and treats the workspace as untrusted.** Behind the gateway the
   project server runs in the user's own workspace (agents, npm, generated code), while the UI runs on the
   main origin with the user's session: data from the server never becomes a `javascript:` link, a frame of a
-  foreign scheme or a same-origin navigation it chose (`safeHttpUrl`, `sameOriginHref`); hosted info is
-  shape-checked (`hostedOf`). The UI never long-polls (the gateway cuts requests at 95 s). A 401 or a close
-  code 4401 / 4403 / 4503 ends the cloud session: every loop stops, `SessionDialog` explains.
+  foreign scheme or a same-origin navigation it chose (`safeHttpUrl`); links out of the page (sign in again,
+  the dashboard, the push target picker) are built from the page only (`signInHref()`, `dashboardHref()`),
+  never from `ProjectInfo.hosted` / `GitRemoteInfo`; hosted info is shape-checked (`hostedOf`) and used for
+  wording only — a security decision (the preview sandbox) uses `useHostedPage()` (the gateway's
+  storage-scope meta OR `hosted`). A server string inside halugraph's own Markdown goes through
+  `mdInlineCode` (`state/mdText.ts`), and a server hint with `` `code` `` is shown with `<InlineCodeText>` —
+  never `<Markdown>`. The UI never long-polls (the gateway cuts requests at 95 s). A 401 or a close 4401 /
+  4403 from the project scope ends the cloud session only once the gateway's `GET /_/api/me` confirms it
+  (`confirmSessionEnd`, `sessionEndedByClose` — so does, on a hosted page, a socket attempt that never
+  opened); 4503 ends it at once: every loop stops, `SessionDialog` explains.
 * **Names**: built-in node types (`output`, `freeform`, `graph-input`, `graph-output`, `subgraph`,
   `comment`) are never renamed, moved or deleted from the UI (`panels/explorer/actions.ts`
   `lockedReason`); duplicating is fine.

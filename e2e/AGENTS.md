@@ -77,3 +77,20 @@ Read [`README.md`](README.md) (running, the `hlg` fixture, how to write tests) a
     command text itself. On Windows the default shell is Git Bash under ConPTY: a measured quirk (the first
     key after a resize, a lost Ctrl+C, slow pastes) is worked around with its reason in a comment, never by
     a silent skip. Everything a terminal starts lives in the test's world, so the leftover guard catches it.
+19. *(M7)* **Cloud specs run a real gateway, never a real GitHub.** `e2e/cloud/*.spec.ts` extend Playwright's `test`
+    with `cloudFixtures` from `cloud.ts` (README › The cloud fixture): one gateway with the `process` backend and the
+    fake GitHub per test, in its own world, launched through `launchServer` like every server here. Sign in through
+    the fake GitHub's consent page (`cloud.signIn`); `cloud.api(login)` is for setup and checks that are not under
+    test. Never another host, Docker, a real GitHub or a real agent. Cloud mode is Linux-only: each spec skips on
+    Windows with that reason (`cloudPlatformProblem` is the counterpart, tested on every OS). Keep `cloud.ts` free
+    of Playwright imports — it is also the gateway process's entry (types are structural; a spec that needs the
+    real type of `newContext()` extends with `CloudFixtures<BrowserContext>`).
+20. *(M7)* **The cloud fixtures own the browser set-up and the agents.** Another person's browser is
+    `newContext()`, never `browser.newContext()` (it gets the fixtures' init scripts and is closed before the gateway
+    stops). The first-visit tutorial invitation is dismissed per user (`halugraph.tutorial.v1@<userId>`) on project
+    pages only — no spec adds its own `addInitScript` for it; a test about it uses `test.use({ tutorialInvitation:
+    true })`. Workspaces always get the fake `claude` / `codex` (first on PATH and `HALUGRAPH_AGENT_PATH`); choose
+    versions or leave one out with `cloudOptions.fakeAgents`, never let a workspace find the machine's real CLIs. Idle
+    tests shorten the idle loop (`cloudOptions.idleIntervalMs`) instead of waiting for the production minute.
+    `cloud.seedRepo` on a branch that exists commits on top of its tip (a fast-forward) — a regression of that shows
+    as a rejected push in `cloud-push.spec.ts`.

@@ -1,7 +1,8 @@
 /**
  * The project folders of a workspace (spec §13.1): `~/projects/<slug>/` with a `.hlg` file (so a project made
  * in a terminal appears in the dashboard), creation (`halugraph init`, in-process), rename, the trash
- * (`~/.halugraph-trash/<slug>-<yyyymmddThhmmssZ>/`, purged after 7 days or by "Empty trash").
+ * (`~/.halugraph-trash/<slug>-<yyyymmddThhmmssZ>/`, purged after 7 days by that name, or by "Empty trash"; a
+ * trash that is a link or a file is never followed: purge and empty do nothing, trash refuses with 409).
  *
  * A project folder may be a symlink, but it is used only when its real path lies inside the real home
  * (`resolve`). Every slug passes `isValidSlug` before it becomes a path. The callers (supervisor.ts) hold a
@@ -44,6 +45,9 @@ export interface ProjectDirsOptions {
   /** Environment for git (init's commit): HOME is the workspace home. */
   env?: NodeJS.ProcessEnv;
 }
+
+/** A staging folder under `~/projects` (`.import-<slug>-<12 hex>`, `.creating-<slug>-<12 hex>`); only these are swept. */
+const STAGING_RE = /^\.(?:import|creating)-(.+)-[0-9a-f]{12}$/;
 
 function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -123,12 +127,36 @@ export class ProjectDirs {
     return found.filter((p): p is ProjectEntry => p !== null).sort((a, b) => compareCodeUnits(a.slug, b.slug));
   }
 
+  /** A fresh staging folder name under `~/projects` for an import or a create of `slug` (not created here). */
+  stagingPath(kind: 'import' | 'creating', slug: string): string {
+    if (!isValidSlug(slug)) throw new ProjectError(400, `"${slug.slice(0, 60)}" is not a valid project name`, 'bad-request');
+    return path.join(this.projectsDir, `.${kind}-${slug}-${crypto.randomBytes(6).toString('hex')}`);
+  }
+
+  /**
+   * Staging folders a crash left behind (finding #49): real folders (never a link) under `~/projects` whose name
+   * `stagingPath` gives. The supervisor lists them before it listens (so an import that starts afterwards is
+   * never among them) and removes them in the background.
+   */
+  async stagingLeftovers(): Promise<string[]> {
+    const names = await fsp.readdir(this.projectsDir).catch(() => [] as string[]);
+    const out: string[] = [];
+    for (const name of names.sort(compareCodeUnits)) {
+      const m = STAGING_RE.exec(name);
+      if (!m || !isValidSlug(m[1])) continue;
+      const p = path.join(this.projectsDir, name);
+      const st = await fsp.lstat(p).catch(() => null);
+      if (st?.isDirectory()) out.push(p);
+    }
+    return out;
+  }
+
   /** `halugraph init` into a staging folder, then renamed into place (never a half-made project). */
   async create(slug: string, o: { name?: string; description?: string }): Promise<string> {
     const target = this.entryPath(slug);
     if (await lexists(target)) throw new ProjectError(409, `a project named "${slug}" already exists`, 'exists', 'Choose another name.');
     await fsp.mkdir(this.projectsDir, { recursive: true });
-    const staging = path.join(this.projectsDir, `.creating-${slug}-${crypto.randomBytes(6).toString('hex')}`);
+    const staging = this.stagingPath('creating', slug);
     try {
       await initProject(staging, { name: o.name?.trim() || slug, description: o.description ?? '', git: { env: this.env } });
       if (await lexists(target)) throw new ProjectError(409, `a project named "${slug}" already exists`, 'exists', 'Choose another name.');
@@ -151,11 +179,22 @@ export class ProjectDirs {
     await fsp.rename(src, dst);
   }
 
+  /**
+   * `~/.halugraph-trash` when it is a real folder (never a symlink, never a file), else null — the trash is
+   * only ever read, filled or purged through a folder of the home itself (finding #46: a link to the home made
+   * the purge delete `~/projects` and `~/.claude`).
+   */
+  async realTrashDir(): Promise<string | null> {
+    const st = await fsp.lstat(this.trashDir).catch(() => null);
+    return st?.isDirectory() ? this.trashDir : null;
+  }
+
   /** Move `~/projects/<slug>` to the trash; returns the trash entry's name. The caller stopped its server. */
   async trash(slug: string): Promise<string> {
     const src = this.entryPath(slug);
     if (!(await lexists(src))) throw new ProjectError(404, `no project named "${slug}"`, 'not-found');
-    await fsp.mkdir(this.trashDir, { recursive: true });
+    if (!(await lexists(this.trashDir))) await fsp.mkdir(this.trashDir, { recursive: true, mode: 0o700 }).catch(() => undefined);
+    if (!(await this.realTrashDir())) throw new ProjectError(409, `~/${TRASH_DIR} is not a folder (a link or a file), so nothing is moved there`, undefined, `Move ~/${TRASH_DIR} away in a terminal, then trash the project again.`);
     const base = trashEntryName(slug, this.clock.now());
     let name = base;
     for (let n = 2; await lexists(path.join(this.trashDir, name)); n++) {
@@ -166,28 +205,29 @@ export class ProjectDirs {
     return name;
   }
 
-  /** Remove trash entries older than 7 days (by their name; unparsable names by mtime). */
+  /**
+   * Remove trash entries older than 7 days — only names `trash` gives (`<slug>-<yyyymmddThhmmssZ>[-n]`), by the
+   * time in the name; anything else in the trash stays. Nothing when the trash is no real folder.
+   */
   async purgeTrash(): Promise<string[]> {
-    const names = await fsp.readdir(this.trashDir).catch(() => [] as string[]);
+    const trash = await this.realTrashDir();
+    if (!trash) return [];
+    const names = await fsp.readdir(trash).catch(() => [] as string[]);
     const removed: string[] = [];
     for (const name of names) {
-      const p = path.join(this.trashDir, name);
-      let at = parseTrashEntryName(name)?.at;
-      if (at === undefined) {
-        const st = await fsp.lstat(p).catch(() => null);
-        if (!st) continue;
-        at = st.mtimeMs;
-      }
-      if (this.clock.now() - at > TRASH_KEEP_MS) {
-        await rmrf(p);
-        removed.push(name);
-      }
+      const at = parseTrashEntryName(name)?.at;
+      if (at === undefined || this.clock.now() - at <= TRASH_KEEP_MS) continue;
+      await rmrf(path.join(trash, name));
+      removed.push(name);
     }
     return removed;
   }
 
+  /** "Empty trash": every entry of the trash folder (a link inside is removed, never followed); nothing when the trash is no real folder. */
   async emptyTrash(): Promise<void> {
-    const names = await fsp.readdir(this.trashDir).catch(() => [] as string[]);
-    for (const name of names) await rmrf(path.join(this.trashDir, name));
+    const trash = await this.realTrashDir();
+    if (!trash) return;
+    const names = await fsp.readdir(trash).catch(() => [] as string[]);
+    for (const name of names) await rmrf(path.join(trash, name));
   }
 }

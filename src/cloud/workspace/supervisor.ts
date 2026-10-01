@@ -9,17 +9,25 @@
  *
  * Every request — upgrades included — must carry `x-halugraph-workspace-key` equal to the key read from
  * `--key-file` (never from the environment); the comparison is constant-time, and a wrong or missing key gets
- * 403 with the connection closed, before anything else is looked at.
+ * 403 with the connection closed, before anything else is looked at. Request targets are never normalised: a
+ * `/p/` or `/pv/` target is proxied verbatim or refused (400), a control route is matched on the raw path, which
+ * must be in its plain form (`controlTarget`).
+ *
+ * Bundles (pull, import) are saved to `~/.halugraph-tmp/bundle-XXXXXX/` on the home volume (not the /tmp tmpfs).
+ * At start, the expired trash, staging folders a crash left in `~/projects` and old bundles are listed before
+ * the listener opens and removed in the background after it (a large tree never delays readiness).
  *
  * On SIGTERM (and `POST /control/shutdown`) every project server is stopped in parallel, then it exits.
  */
 import { once } from 'node:events';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import http, { type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import type { Duplex } from 'node:stream';
+import type { Duplex, Readable, Writable } from 'node:stream';
+import { finished } from 'node:stream/promises';
+import { rmrf } from '../../server/fsutil';
 import { isValidSlug } from '../../shared/cloudNames';
 import { detectRunningInstance } from '../../server/instance';
 import type { Clock, SupervisorActivity, SupervisorProject } from '../contracts';
@@ -47,13 +55,13 @@ import {
   keyMatches,
   maxIso,
   parseListen,
+  utcStamp,
   type SupervisorUsage,
 } from './protocol';
 import { proxyHttp, proxyUpgrade, writeRawResponse } from './proxy';
 import { ProjectRunner, type CommandFor, type RunningProject } from './runner';
 import { CachedMeasure, walkUsage } from './usage';
 import { isInside } from '../../server/paths';
-import crypto from 'node:crypto';
 
 export interface SupervisorOptions {
   home: string;
@@ -154,25 +162,99 @@ function localJson(port: number, method: string, urlPath: string, body: unknown,
   });
 }
 
-/** Save a request body to `file` (0600), at most `max` bytes (413 before or while reading). */
-async function saveBody(req: IncomingMessage, file: string, max: number): Promise<number> {
-  const declared = Number(req.headers['content-length']);
+/** The private folder of the home that holds bundles while a pull or an import reads them (never the /tmp tmpfs). */
+export const BUNDLE_TMP_DIR = '.halugraph-tmp';
+/** The temp folders `bundleTmpDir` makes inside it (`mkdtemp` adds six characters); only these are swept at start. */
+const BUNDLE_TMP_RE = /^bundle-[A-Za-z0-9]{6}$/;
+
+const openBundleFile = (file: string): Writable => fs.createWriteStream(file, { mode: 0o600, flags: 'wx' });
+
+/**
+ * Save a request body to `file` (0600, created), at most `max` bytes (413 before or while reading); 400 when
+ * empty. Every failure of the destination — it cannot be opened, a write fails, also while waiting for 'drain' —
+ * rejects (finding #19: an unhandled 'error' crashed the supervisor, a missed 'close' hung the route); a full
+ * disk or quota (ENOSPC / EDQUOT) is 507 `full`. The request is read but never destroyed, so a refusal can
+ * still be answered.
+ */
+export async function saveBody(req: Readable & { headers?: IncomingHttpHeaders }, file: string, max: number, open: (file: string) => Writable = openBundleFile): Promise<number> {
+  const declared = Number(req.headers?.['content-length']);
   if (Number.isFinite(declared) && declared > max) throw new HttpError(413, `the bundle is larger than ${max} bytes`);
-  const out = fs.createWriteStream(file, { mode: 0o600, flags: 'wx' });
+  const out = open(file);
+  // listens for 'error' from now on (no unhandled error) and settles even when the stream already closed
+  const done = finished(out);
+  done.catch(() => undefined); // handled here; awaited below (an error while the body is still arriving is no unhandled rejection)
   let n = 0;
   try {
     for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
       n += chunk.length;
       if (n > max) throw new HttpError(413, `the bundle is larger than ${max} bytes`);
-      if (!out.write(chunk)) await once(out, 'drain');
+      if (!out.write(chunk)) await Promise.race([once(out, 'drain'), done]);
     }
-  } finally {
     out.end();
-    await once(out, 'close').catch(() => undefined);
+    await done;
+  } catch (err) {
+    out.destroy();
+    await done.catch(() => undefined);
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOSPC' || code === 'EDQUOT') throw new HttpError(507, 'the workspace is full: the bundle does not fit', 'Free some space (empty the trash, remove old builds), then try again.', 'full');
+    throw err;
   }
   if (n === 0) throw new HttpError(400, 'the bundle is empty');
   return n;
 }
+
+/**
+ * `~/<name>` as a private (0700) real folder: made when missing; anything else there (a link, a file) is moved
+ * aside to `~/<name>.broken-<yyyymmddThhmmssZ>[-n]` — never followed, never deleted.
+ */
+async function privateHomeDir(home: string, name: string, now: number, log: (line: string) => void): Promise<string> {
+  const dir = path.join(home, name);
+  const st = await fsp.lstat(dir).catch(() => null);
+  if (st?.isDirectory()) {
+    if ((st.mode & 0o077) !== 0) await fsp.chmod(dir, 0o700);
+    return dir;
+  }
+  if (st) {
+    const base = `${name}.broken-${utcStamp(now)}`;
+    let aside = base;
+    for (let n = 2; await fsp.lstat(path.join(home, aside)).catch(() => null); n++) aside = `${base}-${n}`;
+    await fsp.rename(dir, path.join(home, aside));
+    log(`supervisor: ~/${name} was no folder (a link or a file); moved aside to ~/${aside}`);
+  }
+  await fsp.mkdir(dir, { mode: 0o700 }).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== 'EEXIST') throw err;
+  });
+  const again = await fsp.lstat(dir);
+  if (!again.isDirectory()) throw new Error(`~/${name} is not a folder`);
+  return dir;
+}
+
+/**
+ * The request target of a control route, matched raw (finding #18, spec §13.1: the supervisor never normalises):
+ * origin-form only, and the path part without a backslash, a `%`-escape, a `#`, an empty or a dot segment. The
+ * query may hold escapes (branch names). Null → 400.
+ */
+export function controlTarget(rawUrl: string): { path: string; query: string } | null {
+  if (!rawUrl.startsWith('/')) return null;
+  const q = rawUrl.indexOf('?');
+  const p = q < 0 ? rawUrl : rawUrl.slice(0, q);
+  if (/[\\%#]/.test(p) || p.includes('//')) return null;
+  if (p.split('/').some((seg) => seg === '.' || seg === '..')) return null;
+  return { path: p, query: q < 0 ? '' : rawUrl.slice(q + 1) };
+}
+
+/** `/p/<slug>…` or `/pv/<slug>…` → [kind, slug, the upstream path with the query], forwarded verbatim; else null. */
+export function proxyTarget(rawUrl: string): { kind: 'p' | 'pv'; slug: string; path: string } | null {
+  const m = /^\/(p|pv)\/([^/?#]+)(.*)$/s.exec(rawUrl);
+  if (!m || !isValidSlug(m[2])) return null;
+  let rest = m[3];
+  if (rest === '' || rest.startsWith('?')) rest = `/${rest}`;
+  if (!rest.startsWith('/')) return null;
+  return { kind: m[1] as 'p' | 'pv', slug: m[2], path: rest };
+}
+
+/** True for a target under `/p/` or `/pv/`: it is proxied or refused, never routed to `/control`. */
+const isProxyPath = (rawUrl: string): boolean => rawUrl.startsWith('/p/') || rawUrl.startsWith('/pv/');
 
 function errorExtras(err: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -199,7 +281,8 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
   const defaultLimit = Math.min(MAX_RUNNING_PROJECTS_CAP, Math.max(1, o.maxRunningProjects ?? DEFAULT_MAX_RUNNING_PROJECTS));
   const pollMs = o.pollMs ?? 200;
 
-  await seedHome({ home, identity: o.identity ?? null, skelDir: o.skelDir ?? null });
+  const seeded = await seedHome({ home, identity: o.identity ?? null, skelDir: o.skelDir ?? null, now: clock.now() });
+  if (seeded.movedAside) log(`supervisor: ~/projects was no folder inside the home (a file or a link); moved aside to ~/${seeded.movedAside}, a new ~/projects made`);
   const dirs = new ProjectDirs({ home, clock, env });
   const runner = new ProjectRunner({ clock, log, env, command: o.command ?? ((sub) => cloudCommand(sub)), readyTimeoutMs: o.readyTimeoutMs, stopGraceMs: o.stopGraceMs });
   const locks = new KeyedLocks();
@@ -209,8 +292,24 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     ownActivityAt = new Date(clock.now()).toISOString();
   };
 
-  await dirs.purgeTrash().catch((err: Error) => log(`supervisor: trash purge failed: ${err.message}`));
-  const purgeTimer = setInterval(() => void dirs.purgeTrash().catch(() => undefined), 60 * 60 * 1000);
+  // leftovers of an earlier run (a crash in an import or a create, bundles of a pull) are listed now, before the
+  // listener can start new ones, and removed — like the expired trash — in the background once it listens: a large
+  // tree must never hold up the gateway's readiness wait (findings #48, #49)
+  const bundleRoot = (): Promise<string> => privateHomeDir(home, BUNDLE_TMP_DIR, clock.now(), log);
+  const bundleLeftovers = await bundleRoot()
+    .then((root) => fsp.readdir(root))
+    .then((names) => names.filter((n) => BUNDLE_TMP_RE.test(n)).map((n) => path.join(home, BUNDLE_TMP_DIR, n)))
+    .catch((err: Error) => {
+      log(`supervisor: ~/${BUNDLE_TMP_DIR} cannot be prepared: ${err.message}`);
+      return [] as string[];
+    });
+  const stagingLeftovers = await dirs.stagingLeftovers();
+  const purge = (): Promise<void> =>
+    dirs.purgeTrash().then(
+      (removed) => void (removed.length && log(`supervisor: purged ${removed.length} trash entr${removed.length === 1 ? 'y' : 'ies'} older than 7 days`)),
+      (err: Error) => log(`supervisor: trash purge failed: ${err.message}`),
+    );
+  const purgeTimer = setInterval(() => void purge(), 60 * 60 * 1000);
   purgeTimer.unref();
 
   const usage = new CachedMeasure<SupervisorUsage>(clock, USAGE_MAX_AGE_MS, async () => {
@@ -256,7 +355,8 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     if (!r) throw new ProjectError(409, `the project "${slug}" is not running`, 'not-running', 'Open the project first.');
     return r;
   };
-  const tmpDir = (): Promise<string> => fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-sv-'));
+  /** A private temp folder for one bundle, on the home volume (`~/.halugraph-tmp/bundle-XXXXXX`). */
+  const tmpDir = async (): Promise<string> => fsp.mkdtemp(path.join(await bundleRoot(), 'bundle-'));
 
   // ---- routes ---------------------------------------------------------------
 
@@ -301,7 +401,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
         const taken = async (): Promise<boolean> => fsp.lstat(entry).then(() => true, () => false);
         if (await taken()) throw new ProjectError(409, `a project named "${slug}" already exists`, 'exists', 'Choose another name.');
         await fsp.mkdir(dirs.projectsDir, { recursive: true });
-        const staging = path.join(dirs.projectsDir, `.import-${slug}-${crypto.randomBytes(6).toString('hex')}`);
+        const staging = dirs.stagingPath('import', slug);
         await cloneBundle({ bundle, branch, dest: staging, env });
         try {
           if (await taken()) throw new ProjectError(409, `a project named "${slug}" already exists`, 'exists', 'Choose another name.');
@@ -519,44 +619,37 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     res.end(body, () => res.socket?.destroy());
   };
 
-  /** `/p/<slug>…` or `/pv/<slug>…` → [kind, slug, the upstream path with the query]. */
-  const proxyTarget = (rawUrl: string): { kind: 'p' | 'pv'; slug: string; path: string } | null => {
-    const m = /^\/(p|pv)\/([^/?#]+)(.*)$/s.exec(rawUrl);
-    if (!m || !isValidSlug(m[2])) return null;
-    let rest = m[3];
-    if (rest === '' || rest.startsWith('?')) rest = `/${rest}`;
-    if (!rest.startsWith('/')) return null;
-    return { kind: m[1] as 'p' | 'pv', slug: m[2], path: rest };
-  };
-
   const onRequest = (req: IncomingMessage, res: ServerResponse): void => {
     if (!keyMatches(o.key, req.headers[WORKSPACE_KEY_HEADER])) return forbidden(res);
     const rawUrl = req.url ?? '/';
-    const target = proxyTarget(rawUrl);
-    if (target) {
+    if (isProxyPath(rawUrl)) {
+      // proxied verbatim, or refused — never parsed into something else (a `\..\` turned into /control/…)
+      const target = proxyTarget(rawUrl);
+      if (!target) return sendError(res, 400, 'bad request: not a project path');
       const r = runner.get(target.slug);
       if (!r) return sendError(res, 503, `the project "${target.slug}" is not running`, undefined, 'not-running');
       return proxyHttp(req, res, target.kind === 'p' ? r.port : r.previewPort, target.path);
     }
-    let url: URL;
-    try {
-      url = new URL(rawUrl, 'http://supervisor.invalid');
-    } catch {
-      return sendError(res, 400, 'bad request');
-    }
+    const ct = controlTarget(rawUrl);
+    if (!ct) return sendError(res, 400, 'bad request: the path is not in its plain form');
+    const url = new URL('http://supervisor.invalid/');
+    url.search = ct.query;
     const method = req.method ?? 'GET';
     let pathMatched = false;
     for (const r of routes) {
-      const m = r.re.exec(url.pathname);
+      const m = r.re.exec(ct.path);
       if (!m) continue;
       pathMatched = true;
       if (r.method !== method) continue;
       void r.handle(req, res, m.slice(1), url).catch((err: unknown) => {
         if (res.headersSent) return void res.destroy();
-        if (err instanceof ProjectError) return sendJson(res, err.status, { error: err.message, ...(err.hint ? { hint: err.hint } : {}), ...(err.code ? { code: err.code } : {}), ...errorExtras(err) }, err.status === 413 ? { connection: 'close' } : {});
-        if (err instanceof HttpError) return sendError(res, err.status, err.message, err.hint, err.code, err.status === 413 ? { connection: 'close' } : {});
-        log(`supervisor: ${req.method} ${url.pathname} failed: ${(err as Error)?.stack ?? String(err)}`);
-        sendError(res, 500, 'the supervisor failed', (err as Error)?.message?.slice(0, 300));
+        // a refusal before the whole body was read (413, a bad name, a full disk …): close instead of reading the
+        // rest of a bundle of up to 2 GiB to keep the connection
+        const close: Record<string, string> = req.complete ? {} : { connection: 'close' };
+        if (err instanceof ProjectError) return sendJson(res, err.status, { error: err.message, ...(err.hint ? { hint: err.hint } : {}), ...(err.code ? { code: err.code } : {}), ...errorExtras(err) }, close);
+        if (err instanceof HttpError) return sendError(res, err.status, err.message, err.hint, err.code, close);
+        log(`supervisor: ${req.method} ${ct.path} failed: ${(err as Error)?.stack ?? String(err)}`);
+        sendError(res, 500, 'the supervisor failed', (err as Error)?.message?.slice(0, 300), undefined, close);
       });
       return;
     }
@@ -567,7 +660,9 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
   const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer): void => {
     socket.on('error', () => socket.destroy());
     if (!keyMatches(o.key, req.headers[WORKSPACE_KEY_HEADER])) return writeRawResponse(socket, 403, 'Forbidden', JSON.stringify({ error: 'forbidden' }));
-    const target = proxyTarget(req.url ?? '/');
+    const rawUrl = req.url ?? '/';
+    const target = proxyTarget(rawUrl);
+    if (!target && isProxyPath(rawUrl)) return writeRawResponse(socket, 400, 'Bad Request', JSON.stringify({ error: 'bad request: not a project path' }));
     if (!target || target.kind !== 'p') return writeRawResponse(socket, 404, 'Not Found', JSON.stringify({ error: 'not found' }));
     const r = runner.get(target.slug);
     if (!r) return writeRawResponse(socket, 503, 'Service Unavailable', JSON.stringify({ error: `the project "${target.slug}" is not running` }));
@@ -581,6 +676,16 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
   await once(server, 'listening');
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : o.port;
+
+  void (async () => {
+    for (const p of [...stagingLeftovers, ...bundleLeftovers]) {
+      await rmrf(p).then(
+        () => log(`supervisor: removed ${path.relative(home, p)} (left by an earlier run)`),
+        (err: Error) => log(`supervisor: removing ${path.relative(home, p)} failed: ${err.message}`),
+      );
+    }
+    await purge();
+  })();
 
   let resolveClosed!: () => void;
   const closed = new Promise<void>((r) => (resolveClosed = r));

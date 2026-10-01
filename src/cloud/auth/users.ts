@@ -11,9 +11,22 @@
  *   no login, until its owner signs in again under their new login.
  * * **Cross-process**: the gateway and the host CLI both write here; every allocation and every
  *   read-modify-write holds `data_dir/users/.lock` (`withFileLock`). Reads use a cache checked against the
- *   file's (ino, size, mtime), so another process's edit is seen at once.
- * * A damaged profile or one with a newer schema throws `ProfileError` — never skipped, because it may hold the
- *   login being checked (a gateway that finds a newer schema refuses to start, §13.9).
+ *   file's (ino, size, mtime, ctime), so another process's edit (or chmod) is seen at once.
+ * * **Bad profiles** (unreadable, damaged, or written with a newer schema) throw `ProfileError` from `get` (the one
+ *   asked for). `checkProfiles()` lists them — the gateway refuses to start while there is one (§13.9: a rollback
+ *   after a newer release wrote schema 2). At run time every listing (`list`, `scan`, `byPreviewId`, `byLogin`,
+ *   `upsertOnLogin`) skips a bad profile of someone else and logs it once (one damaged file must not stop every
+ *   login, preview and revocation sweep; the sweep treats it as denied by id, `revoke.ts`). A lookup that the bad
+ *   profile may be the answer to fails loudly instead: its own id, or a login it holds — its text names it
+ *   (`"<login>"`) or its JSON's `login` is it (a `\u` escape too).
+ * * **A bad profile with no readable login** (empty, garbage, truncated, unreadable, a `login` that is no string) may
+ *   hold any login (round 4): while one exists, a login that would bind a login name anew — a first login, or a
+ *   known user's rename — is refused with a `ProfileError` "sign-in of new logins is paused" (the gateway answers
+ *   503, `cloud-profile-damaged`), so a login is never bound to two ids once the profile is repaired. Known users
+ *   under their known login still sign in.
+ * * **Numbers of bad profiles**: a bad profile's readable `seq` counts for the next number; with `.seq` lost (or not
+ *   a number) and a bad profile whose number cannot be read, no number is handed out (`ProfileError`) — it could be
+ *   that profile's, and with it its home image.
  */
 import type { Stats } from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -26,11 +39,29 @@ export const PROFILE_SCHEMA = 1;
 const UNBOUND_PREFIX = '_unbound-';
 const ID_DIR_RE = /^[1-9][0-9]{0,15}$/;
 
+export type ProfileProblemKind = 'unreadable' | 'damaged' | 'newer-schema';
+
 export class ProfileError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly kind: ProfileProblemKind = 'damaged',
+    /** The GitHub id its folder names, when known. */
+    readonly id?: number,
+  ) {
     super(message);
     this.name = 'ProfileError';
   }
+}
+
+/** A profile this gateway cannot use (`checkProfiles`, `scan`). */
+export interface ProfileProblem {
+  /** The GitHub id its folder names. */
+  id: number;
+  file: string;
+  kind: ProfileProblemKind;
+  message: string;
+  /** `scan` only: the login its JSON names, when it can be read (absent: it may hold any login). */
+  login?: string;
 }
 
 export function isUnboundLogin(login: string): boolean {
@@ -42,11 +73,17 @@ export interface UserStoreOptions {
   clock: Clock;
   /** Owner for files the host CLI (root) creates: the data folder's. */
   owner?: Owner | null;
+  /** Where a skipped bad profile is reported (once per file and problem; default: stderr). */
+  log?: (line: string) => void;
 }
 
 export interface LocalUserStore extends UserStore {
   /** `halugraph-cloud users rebind <login>`: park the login of the profile that holds it; null when none does. */
   releaseLogin(login: string): Promise<UserProfile | null>;
+  /** Every profile this gateway cannot use (empty: all good). The gateway refuses to start on any (spec §13.9). */
+  checkProfiles(): Promise<ProfileProblem[]>;
+  /** The good profiles (by number) and the bad ones, without throwing for a bad one. */
+  scan(): Promise<{ profiles: UserProfile[]; problems: ProfileProblem[] }>;
   readonly dir: string;
 }
 
@@ -70,7 +107,8 @@ export function parseProfile(raw: unknown, file: string, expectId?: number): Use
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw bad('not a JSON object');
   const p = raw as Record<string, unknown>;
   if (typeof p.schema !== 'number') throw bad('no schema number');
-  if (p.schema > PROFILE_SCHEMA) throw bad(`written by a newer halugraph (schema ${p.schema}); this gateway reads schema ${PROFILE_SCHEMA}`);
+  if (p.schema > PROFILE_SCHEMA)
+    throw new ProfileError(`${file}: written by a newer halugraph (schema ${p.schema}); this gateway reads schema ${PROFILE_SCHEMA}`, 'newer-schema');
   if (p.schema !== PROFILE_SCHEMA) throw bad(`unknown schema ${p.schema}`);
   if (!isId(p.id)) throw bad('no valid id');
   if (expectId !== undefined && p.id !== expectId) throw bad(`holds the id ${p.id}, but its folder is ${expectId}`);
@@ -85,7 +123,7 @@ export function parseProfile(raw: unknown, file: string, expectId?: number): Use
 }
 
 function cacheKey(st: Stats): string {
-  return `${st.ino}:${st.size}:${st.mtimeMs}`;
+  return `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
 }
 
 export function createUserStore(o: UserStoreOptions): LocalUserStore {
@@ -95,8 +133,14 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
   const cache = new Map<number, { key: string; profile: UserProfile }>();
   const iso = () => new Date(o.clock.now()).toISOString();
   const fileOf = (id: number) => path.join(dir, String(id), 'profile.json');
+  const log = o.log ?? ((line: string) => void process.stderr.write(line + '\n'));
+  /** Bad profiles already reported: file → message. */
+  const reported = new Map<string, string>();
 
-  async function read(id: number): Promise<UserProfile | null> {
+  const unreadable = (file: string, e: unknown) => new ProfileError(`${file}: cannot be read (${errCode(e) ?? (e as Error).message})`, 'unreadable');
+
+  /** The profile; a bad one throws `ProfileError` carrying its text (for `mayHold`). */
+  async function readWithText(id: number): Promise<UserProfile | null> {
     if (!isId(id)) return null;
     const file = fileOf(id);
     let st: Stats;
@@ -107,22 +151,42 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
         cache.delete(id);
         return null;
       }
-      throw e;
+      throw unreadable(file, e);
     }
     const key = cacheKey(st);
     const hit = cache.get(id);
     if (hit && hit.key === key) return structuredClone(hit.profile);
-    const buf = await readIfExists(file);
+    let buf: Buffer | null;
+    try {
+      buf = await readIfExists(file);
+    } catch (e) {
+      throw unreadable(file, e);
+    }
     if (buf === null) return null;
     let raw: unknown;
     try {
       raw = JSON.parse(buf.toString('utf8'));
     } catch {
-      throw new ProfileError(`${file}: not valid JSON`);
+      throw Object.assign(new ProfileError(`${file}: not valid JSON`), { text: buf.toString('utf8') });
     }
-    const profile = parseProfile(raw, file, id);
+    let profile: UserProfile;
+    try {
+      profile = parseProfile(raw, file, id);
+    } catch (e) {
+      throw Object.assign(e as Error, { text: buf.toString('utf8') });
+    }
     cache.set(id, { key, profile: structuredClone(profile) });
     return profile;
+  }
+
+  /** `get`: a bad profile throws a plain `ProfileError` (its text stays inside the store). */
+  async function read(id: number): Promise<UserProfile | null> {
+    try {
+      return await readWithText(id);
+    } catch (e) {
+      if (e instanceof ProfileError) throw new ProfileError(e.message, e.kind, id);
+      throw e;
+    }
   }
 
   async function ids(): Promise<number[]> {
@@ -137,13 +201,72 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
     }
   }
 
-  async function list(): Promise<UserProfile[]> {
-    const out: UserProfile[] = [];
-    for (const id of await ids()) {
-      const p = await read(id);
-      if (p) out.push(p);
+  /** What a bad profile's text still tells: its login and number, when it is a JSON object that names them. */
+  type Problem = ProfileProblem & { text?: string; seq?: number };
+
+  function readable(text: string | undefined): { login?: string; seq?: number } {
+    if (text === undefined) return {};
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      return {};
     }
-    return out.sort((a, b) => a.seq - b.seq || a.id - b.id);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const r = raw as Record<string, unknown>;
+    return {
+      ...(typeof r.login === 'string' && r.login !== '' && r.login.length <= 256 ? { login: r.login.toLowerCase() } : {}),
+      ...(isId(r.seq) ? { seq: r.seq } : {}),
+    };
+  }
+
+  /** Every profile, the bad ones apart (reported once each). */
+  async function scanAll(): Promise<{ profiles: UserProfile[]; problems: Problem[] }> {
+    const profiles: UserProfile[] = [];
+    const problems: Problem[] = [];
+    for (const id of await ids()) {
+      try {
+        const p = await readWithText(id);
+        if (p) profiles.push(p);
+      } catch (e) {
+        if (!(e instanceof ProfileError)) throw e;
+        const text = (e as ProfileError & { text?: string }).text;
+        problems.push({ id, file: fileOf(id), kind: e.kind, message: e.message, ...(text !== undefined ? { text } : {}), ...readable(text) });
+      }
+    }
+    const now = new Set(problems.map((p) => p.file));
+    for (const f of [...reported.keys()]) if (!now.has(f)) reported.delete(f);
+    for (const p of problems) {
+      if (reported.get(p.file) === p.message) continue;
+      reported.set(p.file, p.message);
+      log(`users: skipping a profile this gateway cannot use (${p.kind}): ${p.message}`);
+    }
+    profiles.sort((a, b) => a.seq - b.seq || a.id - b.id);
+    problems.sort((a, b) => a.id - b.id);
+    return { profiles, problems };
+  }
+
+  /** Whether a bad profile holds `login`: its JSON names it, or its text does (as a JSON string). */
+  const mayHold = (p: Problem, login: string) => p.login === login || (p.text !== undefined && p.text.toLowerCase().includes(JSON.stringify(login)));
+
+  function refuseFor(p: Problem): never {
+    throw new ProfileError(p.message, p.kind, p.id);
+  }
+
+  /** A bad profile whose login cannot be read pauses every new binding of a login (see the module header). */
+  function pauseFor(p: Problem): never {
+    throw new ProfileError(
+      `sign-in of new logins is paused: ${p.file} cannot be used (${p.kind}) and may hold any login — repair or remove it (${p.message})`,
+      p.kind,
+      p.id,
+    );
+  }
+
+  const strip = (p: Problem): ProfileProblem => ({ id: p.id, file: p.file, kind: p.kind, message: p.message });
+  const withLogin = (p: Problem): ProfileProblem => ({ ...strip(p), ...(p.login !== undefined ? { login: p.login } : {}) });
+
+  async function list(): Promise<UserProfile[]> {
+    return (await scanAll()).profiles;
   }
 
   async function write(p: UserProfile): Promise<void> {
@@ -156,10 +279,20 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
     return withFileLock(lockFile, fn, { owner: o.owner });
   };
 
-  async function nextSeq(all: UserProfile[]): Promise<number> {
-    const counter = Number((await readIfExists(seqFile))?.toString('utf8').trim() ?? 0);
-    const used = all.reduce((m, p) => Math.max(m, p.seq), 0);
-    const n = Math.max(Number.isSafeInteger(counter) ? counter : 0, used) + 1;
+  async function nextSeq(all: UserProfile[], problems: Problem[]): Promise<number> {
+    const text = (await readIfExists(seqFile))?.toString('utf8').trim();
+    const counter = text === undefined ? NaN : Number(text);
+    const counterOk = text !== undefined && /^[0-9]{1,16}$/.test(text) && Number.isSafeInteger(counter);
+    const blind = problems.find((p) => p.seq === undefined);
+    if (!counterOk && blind) {
+      throw new ProfileError(
+        `no new number can be handed out: ${seqFile} is ${text === undefined ? 'missing' : 'damaged'}, and ${blind.file} (${blind.kind}) may hold any number`,
+        blind.kind,
+        blind.id,
+      );
+    }
+    const used = [...all.map((p) => p.seq), ...problems.map((p) => p.seq ?? 0)].reduce((m, n) => Math.max(m, n), 0);
+    const n = Math.max(counterOk ? counter : 0, used) + 1;
     await writeFileAtomic(seqFile, `${n}\n`, { owner: o.owner });
     return n;
   }
@@ -169,10 +302,24 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
     get: read,
     list,
 
+    async scan() {
+      const r = await scanAll();
+      return { profiles: r.profiles, problems: r.problems.map(withLogin) };
+    },
+
+    async checkProfiles() {
+      return (await scanAll()).problems.map(strip);
+    },
+
     async byLogin(login) {
       const want = normalizeLogin(login);
       if (want === null) return null;
-      return (await list()).find((p) => p.login === want) ?? null;
+      const { profiles, problems } = await scanAll();
+      const found = profiles.find((p) => p.login === want);
+      if (found) return found;
+      const maybe = problems.find((p) => mayHold(p, want));
+      if (maybe) refuseFor(maybe);
+      return null;
     },
 
     async byPreviewId(previewId) {
@@ -189,13 +336,20 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
       const login = normalizeLogin(identity.login);
       if (login === null) return Promise.reject(new Error(`invalid GitHub login ${JSON.stringify(identity.login)}`));
       return locked(async () => {
-        const all = await list();
+        const { profiles: all, problems } = await scanAll();
+        const own = problems.find((p) => p.id === identity.id);
+        if (own) refuseFor(own);
+        const maybe = problems.find((p) => mayHold(p, login));
+        if (maybe) refuseFor(maybe);
         const other = all.find((p) => p.login === login && p.id !== identity.id);
         if (other) return { ok: false as const, code: 'cloud-login-rebound' as const, boundTo: other.id };
+        const existing = all.find((p) => p.id === identity.id);
+        // a first login or a rename binds the login anew: never while a bad profile may hold it unseen
+        const blind = !existing || existing.login !== login ? problems.find((p) => p.login === undefined) : undefined;
+        if (blind) pauseFor(blind);
         const now = iso();
         const name = cleanText(identity.name, 256);
         const avatarUrl = cleanAvatar(identity.avatarUrl);
-        const existing = all.find((p) => p.id === identity.id);
         if (existing) {
           const next: UserProfile = { ...existing, login, lastLoginAt: now };
           if (name !== undefined) next.name = name;
@@ -205,7 +359,7 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
           await write(next);
           return { ok: true as const, profile: next, created: false };
         }
-        const seq = await nextSeq(all);
+        const seq = await nextSeq(all, problems);
         const profile: UserProfile = {
           schema: 1,
           id: identity.id,
@@ -240,8 +394,13 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
       const want = normalizeLogin(login);
       if (want === null) return Promise.resolve(null);
       return locked(async () => {
-        const holder = (await list()).find((p) => p.login === want);
-        if (!holder) return null;
+        const { profiles, problems } = await scanAll();
+        const holder = profiles.find((p) => p.login === want);
+        if (!holder) {
+          const maybe = problems.find((p) => mayHold(p, want));
+          if (maybe) refuseFor(maybe);
+          return null;
+        }
         const next: UserProfile = { ...holder, login: `${UNBOUND_PREFIX}${holder.id}` };
         await write(next);
         return next;

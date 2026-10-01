@@ -249,6 +249,114 @@ describe('(M4) hidden files have no second name (Windows 8.3 short names, stream
   });
 });
 
+/**
+ * *(M7, D7, review #3)* A repository can commit symlinks (git checks them out anywhere): a planted
+ * `build/latest/k -> ../../../../../../.claude/.credentials.json` must never be served — on any platform. Directory
+ * links are junctions on Windows (no privilege needed); a file symlink needs Developer Mode there, so the junction
+ * variants (always run) cover the rule where it cannot be made.
+ */
+describe('(M7) symlinks never lead a preview out of its build folder', () => {
+  const SECRET = '{"claudeAiOauth":{"accessToken":"sk-ant-SECRET"}}';
+  async function home(h: Harness): Promise<string> {
+    const dir = path.join(path.dirname(h.root), 'home', '.claude');
+    await fsp.mkdir(dir, { recursive: true });
+    await fsp.writeFile(path.join(dir, '.credentials.json'), SECRET);
+    await fsp.writeFile(path.join(dir, 'index.html'), `<p>${SECRET}</p>`);
+    return dir;
+  }
+  async function fileLink(target: string, link: string): Promise<boolean> {
+    await fsp.mkdir(path.dirname(link), { recursive: true });
+    try {
+      await fsp.symlink(target, link, 'file');
+      return true;
+    } catch (err) {
+      if (WIN && (err as NodeJS.ErrnoException).code === 'EPERM') {
+        console.warn(`preview.test: no file symlinks on this Windows (${(err as Error).message}) — the junction cases cover the rule`);
+        return false;
+      }
+      throw err;
+    }
+  }
+  function expectNotServed(res: { status: number; text: string }, what: string): void {
+    expect(res.status, what).toBe(404);
+    expect(res.text, what).not.toContain('sk-ant-SECRET');
+  }
+
+  it('the review scenario: a planted build/latest with a relative link to the credentials (no compile yet) → 404', async () => {
+    const h = await setup();
+    const claude = await home(h);
+    const latest = path.join(h.root, 'agents', 'compiles', 'build', 'latest');
+    await fsp.mkdir(latest, { recursive: true });
+    await fsp.writeFile(path.join(latest, 'index.html'), "<script>fetch('k')</script>");
+    const rel = path.relative(latest, path.join(claude, '.credentials.json'));
+    if (await fileLink(rel, path.join(latest, 'k'))) {
+      expect(fs.readFileSync(path.join(latest, 'k'), 'utf8')).toBe(SECRET);
+      expectNotServed(await rawGet(h, '/preview/latest/k'), '/preview/latest/k');
+    }
+    await fsp.symlink(claude, path.join(latest, 'kdir'), 'junction');
+    expectNotServed(await rawGet(h, '/preview/latest/kdir/.credentials.json'), 'kdir/.credentials.json');
+    expectNotServed(await rawGet(h, '/preview/latest/kdir/index.html'), 'kdir/index.html');
+    expectNotServed(await rawGet(h, '/preview/latest/kdir/'), 'kdir/');
+    // the build's own page still works
+    const page = await rawGet(h, '/preview/latest/');
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('fetch');
+  });
+
+  it('a compiled build/<id> with a link out (file or junction) and a linked index.html → 404; its real files are served', async () => {
+    const h = await setup();
+    const claude = await home(h);
+    const id = await succeed(h, { 'index.html': 'real page', 'app.js': 'ok' });
+    const build = path.join(h.root, compilePaths(id).build);
+    if (await fileLink(path.join(claude, '.credentials.json'), path.join(build, 'creds.json'))) expectNotServed(await rawGet(h, `/preview/${id}/creds.json`), 'creds.json');
+    if (await fileLink(path.join(claude, 'index.html'), path.join(build, 'sub', 'index.html'))) expectNotServed(await rawGet(h, `/preview/${id}/sub/`), 'sub/');
+    await fsp.symlink(claude, path.join(build, 'out'), 'junction');
+    expectNotServed(await rawGet(h, `/preview/${id}/out/.credentials.json`), 'out/.credentials.json');
+    expectNotServed(await rawGet(h, `/preview/${id}/out/`), 'out/');
+    expect((await rawGet(h, `/preview/${id}/`)).text).toBe('real page');
+    expect((await rawGet(h, `/preview/${id}/app.js`)).text).toBe('ok');
+    expect((await rawGet(h, '/preview/latest/app.js')).text).toBe('ok');
+  });
+
+  it('a build folder that is itself a link (build/latest, build/<id>, or agents/compiles/build) → 404', async () => {
+    const h = await setup();
+    const claude = await home(h);
+    const builds = path.join(h.root, 'agents', 'compiles', 'build');
+    await fsp.mkdir(builds, { recursive: true });
+    await fsp.symlink(claude, path.join(builds, 'latest'), 'junction');
+    expectNotServed(await rawGet(h, '/preview/latest/.credentials.json'), 'latest → .claude');
+    expectNotServed(await rawGet(h, '/preview/latest/'), 'latest/ → .claude/index.html');
+    const id = '20260101-120000';
+    await fsp.symlink(claude, path.join(builds, id), 'junction');
+    expectNotServed(await rawGet(h, `/preview/${id}/index.html`), `${id} → .claude`);
+    // the whole build folder a link (to a folder that has latest/ inside)
+    const h2 = await setup();
+    const claude2 = await home(h2);
+    await fsp.mkdir(path.join(claude2, 'latest'), { recursive: true });
+    await fsp.writeFile(path.join(claude2, 'latest', 'index.html'), SECRET);
+    await fsp.rm(path.join(h2.root, 'agents', 'compiles', 'build'), { recursive: true, force: true });
+    await fsp.mkdir(path.join(h2.root, 'agents', 'compiles'), { recursive: true });
+    await fsp.symlink(claude2, path.join(h2.root, 'agents', 'compiles', 'build'), 'junction');
+    expectNotServed(await rawGet(h2, '/preview/latest/'), 'build → .claude');
+    expectNotServed(await rawGet(h2, '/preview/latest/index.html'), 'build → .claude, index.html');
+  });
+
+  it('a project reached through a link itself still serves its builds', async () => {
+    const h = await setup();
+    const id = await succeed(h, { 'index.html': 'through the alias' });
+    const alias = path.join(path.dirname(h.root), 'alias of project');
+    await fsp.symlink(h.root, alias, 'junction');
+    let port = 0;
+    const app = createPreviewApp({ root: alias, compiles: h.compiles, security: { host: '127.0.0.1', port: () => port } });
+    const server = http.createServer(app);
+    servers.push(server);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    port = (server.address() as { port: number }).port;
+    expect((await request(server).get(`/preview/${id}/`)).text).toBe('through the alias');
+    expect((await request(server).get('/preview/latest/')).text).toBe('through the alias');
+  });
+});
+
 describe('/preview/latest/ resolves to the newest build directly', () => {
   it('serves build/<id>/ of the compile that succeeded last (not the build/latest copy)', async () => {
     const h = await setup();

@@ -182,6 +182,90 @@ teardown; a failed build removes both).
 The process handling (`spawnNodeWatched`, `forceKill`, `pythonCommand`) is shared with the vitest suites
 (`src/server/testSpawn.ts`).
 
+## The cloud fixture (`cloud.ts`) *(M7, spec §13.11; Linux only)*
+
+`e2e/cloud/*.spec.ts` run cloud mode for real: the fake GitHub and a gateway with the `process` backend
+(`src/cloud/testing/harness.ts` `startCloudHarness`) in their own process, on `http://hlg.localhost:<port>/`,
+previews on `http://<id>.hlgpv.localhost:<port>/` (another site, like production). Workspaces are the gateway's
+children (supervisor → project servers → terminals); nothing is mocked. The project UI is the run's build
+(`HALUGRAPH_E2E_UI_DIR`); the dashboard is built once per run (vite.dashboard.config.ts) into the run's folder next to
+the leftover ledger — or `HALUGRAPH_E2E_DASHBOARD_DIR` names a build to reuse. `cloud.ts` imports no Playwright (the
+same file is the gateway process's entry: `node --import parent-watch --import tsx e2e/cloud.ts serve <spec.json>`),
+so a spec wires it in itself:
+
+```ts
+import { test as base, expect, type BrowserContext } from '@playwright/test';
+import { BROWSER_ARGS } from '../project';
+import { CLOUD_BROWSER_ARGS, cloudFixtures, type CloudFixtures } from '../cloud';
+
+const test = base.extend<CloudFixtures<BrowserContext>>(cloudFixtures);   // <BrowserContext>: the type of newContext()
+test.use({ launchOptions: { args: [...BROWSER_ARGS, ...CLOUD_BROWSER_ARGS] } });   // *.localhost → 127.0.0.1
+test.skip(process.platform === 'win32', 'cloud mode is Linux-only (spec §13); cloudPlatformProblem is tested on every OS');
+test.use({ cloudOptions: { config: { idle: { stopAfterMin: 0.25, unattendedMaxH: 8 } }, idleIntervalMs: 1000 } });   // optional
+
+test('…', async ({ page, newContext, cloud }) => {
+  const alice = await cloud.api('alice');                 // node-side session: setup, not under test
+  await alice.createProject('my-synth', { name: 'My synth' });
+  await cloud.signIn(page, 'alice', { returnPath: '/alice/my-synth/' });   // the real sign-in in the browser
+  const bobsBrowser = await newContext();                 // another person's browser (closed before the gateway)
+});
+```
+
+Fixtures (`cloudFixtures`): `cloud` (the test's own cloud, closed after its browser contexts; its output is attached
+to a failed test as *gateway output*), the options `cloudOptions` and `tutorialInvitation`, `newContext(options?)`
+(another browser context with the same init scripts as `context`, closed before the gateway stops — never
+`browser.newContext()` in a cloud spec), and `context` (closed before the gateway stops).
+
+`cloudOptions` (`startCloud(opts)`): `users` (default alice 1001 admin, bob 1002; `{ id, login, name?, admin?,
+invited? }` — `invited: false` is a GitHub account the ACL does not list), `aclYaml`, `installations` (the fake
+GitHub App's; each repository is a bare repository on its smart HTTP), `config` (cloud.yaml overrides), `idleIntervalMs`
+(how often the gateway's idle / usage loop runs, production 60 s: with a short `config.idle.stopAfterMin` a silent
+workspace stops in seconds), `fakeAgents`, `uiDir`, `dashboardDir`.
+
+**Workspaces never see the machine's real `claude` / `codex`.** The fake CLIs of [`fake-agents/`](fake-agents/README.md)
+are always installed (`fakeAgents`, default `{}`: both, default versions; `{ claude: false }` leaves Claude Code
+missing even when one is installed for real, `{ codex: '0.1.2504251709' }` is the obsolete Codex): their folder
+(`cloud.fakeAgentsDir`, in the world; `installFakeAgents` of `project.ts`, the same fakes as `hlg`'s) goes first on
+the gateway's PATH, which the process backend passes to every workspace, and into `HALUGRAPH_AGENT_PATH` — the PATH the
+project servers use only to *find* agent CLIs. The process backend passes that and the fakes' `HLG_FAKE_*` variables
+(node, versions, launch log) on to workspaces, never to jobs (`src/cloud/wsd/local.ts` `WORKSPACE_ENV_PASSTHROUGH`).
+`cloud-project.spec.ts` › *with neither fake CLI* proves both are missing on a machine that has real ones.
+
+**No tutorial invitation by default.** Every context of the test (`context`, `newContext()`) runs the init script
+`dismissCloudTutorialInvitation`: on a project page of the gateway's origin it marks the first-visit invitation
+dismissed for **that page's user** — the tutorial's progress is per user in the cloud (`halugraph.tutorial.v1@<userId>`,
+spec §13.6 item 2), and the user is the first part of the page's storage scope (the gateway-injected
+`halugraph-storage-scope` meta, read once the document is parsed, before the UI's scripts run). It never overwrites a
+stored value, and it touches no other page (landing page, dashboard, *Starting…*: their storage stays as the test
+left it — `cloud-session.spec.ts` checks that Sign out leaves it empty) and no other origin. Specs do not set the key
+themselves. A test about the invitation opts out: `test.use({ tutorialInvitation: true })`.
+
+| member | what |
+|---|---|
+| `url`, `origin`, `host`, `port` | `http://hlg.localhost:<port>/` (the gateway listens on 127.0.0.1) |
+| `signIn(page, login, { returnPath? })` | `/_/auth/login?return=<path>` → the fake GitHub's consent page → *Authorize as &lt;login&gt;* → `returnPath` (default `/<login>/`) |
+| `api(login)` | a node-side session through the real login (`?login=`): `get` / `post` / `put` / `del` with the exact Origin and same-origin Fetch Metadata, `me()`, `createProject(slug, { name?, description?, fromRepoId? })` (`fromRepoId`: an import), `openProject(slug)` (until the UI page, not *Starting…*), `finished(operationPath)`, `cookie` |
+| `request({ path, host?, cookie?, headers?, method?, body? })` | one raw request to the gateway (`host: cloud.previewHost(id)` for previews) |
+| `previewHost(id)`, `previewOrigin(id)` | a project's preview origin |
+| `writeAcl(yaml)`, `aclYaml(users?)` | replace the ACL atomically (the gateway notices within 10 s; a login re-reads it at once) |
+| `seedRepo(fullName, files, branch?)` | commit `files` into the fake GitHub's bare repository → the sha: on a branch that exists, **on top of its tip** (a clone of that branch: "A commit from GitHub", a fast-forward — someone else pushed; never forced), else a first commit (`seed`); the repository is created when missing |
+| `gitRoot`, `git(cwd, args)` | the fake GitHub's bare repositories (`<gitRoot>/<owner>/<repo>.git`); git with a clean configuration and an identity |
+| `homeOf(id)`, `projectDir(id, slug)`, `dataDir`, `aclPath`, `world` | where things are on disk (`plain-dir` homes under the world's data folder) |
+| `fakeAgentsDir`, `fakeAgentLaunches()` | the fake CLIs' folder and their launches (`{ agent, args, cwd }`, oldest first; `--version` calls are not launches) |
+| `output()` | everything the gateway process printed (its log) |
+| `close()` | stop the gateway (the harness stops every workspace) and remove the world; the fixture does it after the test's browser contexts closed |
+
+`recordWebSocketCloses` is a browser init script (`context.addInitScript(recordWebSocketCloses)` before the page
+loads): it records the close code of every WebSocket the page opens in `window.__hlgWsCloses` (`WebSocketClose[]`) —
+the gateway's 4401 / 4403 / 4503, which neither Playwright's `websocket` events nor CDP report.
+
+Nothing leaks, as for `hlg`: the gateway goes through `launchServer` (stdin pipe + `parent-watch.mjs`, recorded in
+the leftover ledger with the test's title, `removeOnOrphan` = the world `hlg-e2e-cloud-*`); the world holds the data
+folder, so every supervisor, project server and terminal (HOME = `<world>/data/homes/<id>`) belongs to it for the
+leftover guard; supervisors run with `--exit-with-stdin`, so they end with the gateway even when it is killed.
+Checked by killing the runner with SIGKILL while a workspace ran: gateway, supervisor and project server gone and
+the world removed within the parent-watch grace.
+
 ## Writing tests
 
 * Use stable hooks from the UI contract (spec §7.1): `data-tour="menubar" | "statusbar" |
@@ -269,6 +353,7 @@ Harness:
 | `parent-watch.mjs` | preload of every server `launchServer` starts: it stops (and removes `removeOnOrphan`) when the launching process dies, even by SIGKILL. *(M5)* Only the **main thread** watches (`isMainThread`): worker threads inherit `--import`, and node-pty reads ConPTY output in a worker on Windows — a watching worker exited and left every Windows terminal blank |
 | `fake-agents/` | *(M5)* fake `claude` / `codex` CLIs (`fake-agent.mjs` + sh and `.cmd` wrappers) for the `fakeAgents` option — see [`fake-agents/README.md`](fake-agents/README.md); tested by `client/tests/fake-agents.test.ts`. *(M6)* `mcp-agent.mjs` + `mcp-agent-driver.ts` (`startMcpAgent`): a scripted agent that talks MCP through the project's relay with the official MCP client; tested by `mcp-fake-agent.spec.ts` |
 | `transient.ts` | *(M6)* `recordTexts(page, selector)`: every text an element shows from now on, recorded in the page — for messages that stand only a moment (a tutorial step's done text: 0.9 s), which polling can miss under load (Writing tests) |
+| `cloud.ts` | *(M7)* the cloud harness (above): `startCloud`, `cloudFixtures` / `CloudFixtures` (`cloud`, `cloudOptions`, `tutorialInvitation`, `newContext`), `CLOUD_BROWSER_ARGS`, `dashboardBuild`, the init scripts `dismissCloudTutorialInvitation` and `recordWebSocketCloses`, the fake agent CLIs for workspaces (always, `installFakeAgents`: first on PATH and `HALUGRAPH_AGENT_PATH`), and the gateway process's entry (`serve`); no Playwright import |
 | `harness.spec.ts` | the fixture in a real browser: no invitation by default, the key only on the UI origin, stored progress kept across reloads and pages, `tutorialInvitation: true` shows it; media starts at once with a sound server that never answers (the fake sound output of `BROWSER_ARGS`; Linux) |
 
 Server, agent loop and security:
@@ -313,6 +398,7 @@ Panels (spec §7.5) and help (spec §7.7, §7.8):
 | `explorer.spec.ts` | create / rename (F2) / delete / move graphs and node types, Undo of a delete, keyboard, drag onto folders, Set as main graph, new folder / duplicate / reveal usages, drag onto the canvas, rows never hidden under the sticky header, open folders and sections remembered after a reload → files on disk + commits |
 | `library.spec.ts` | search + double-click / Enter adds to the open graph (or opens main first), Recent, the dragged dataTransfer and a drop on the canvas, rows never hidden under the sticky headers, keyboard use and remembered collapsed categories, right-click menu (Open definition / Add) |
 | `history.spec.ts` | the git log: initial commit, a row per Save (HEAD, copyable sha), saves from elsewhere live, Refresh for terminal commits |
+| `local-push.spec.ts` | *(M7)* Push in local mode against a bare repository in the test's world (space + unicode in its path): no remote → *Where should Push send this project?* → pushed (a new branch on the remote, upstream set) → Push again → *Already up to date* → a save from elsewhere → `↑1` (`status-git`) and History's PUSHED mark (`history-pushed`) on the pushed commit → the `↑1` item pushes; the remote moved ahead → *Push rejected* (never forced) → **Pull and merge** (a merge commit, `↑2`) → its **Push** sends the merge; a rejected push → **Push as a new branch** → `halugraph/<yyyymmdd-hhmm>` on the remote, its `main` and the project's branch and upstream untouched. Result toasts are recorded in the page (`recordTexts`: they stand 6 s) |
 | `problems.spec.ts` | agent errors grouped by graph, click reveals the node, unknown ports by name, dismiss / clear, “Ask agent to fix” → message event, keyboard (arrows, Enter, Tab, Delete), severity and source filters |
 | `agent.spec.ts` | Agent panel: message → the waiting agent, Shift+Enter and quick prompts, draft kept over a reload, presence / statuses / notifications, client commands before hello (ping, graphs, log) show no agent while hello → working and wait → ready (Welcome card and panel), a question postponed with Later answered from the panel |
 | `compiles.spec.ts` | Compiles panel: a finished compile and its Preview action, the build the Preview follows, Cancel (asks first) → cancel event, a problem's compile chip opens that compile (even when filtered out), filters and the folder path, success toasts never cover the row actions (1600×1000 and 1280×760); Delete compile (row and folders gone, the latest build refused) and Delete old compiles… (lists what goes, deletes exactly that; the rendered label) |
@@ -329,6 +415,18 @@ Terminal and agent launcher *(M5; real server PTYs — Linux: the user's shell, 
 | `terminal.spec.ts` | the integrated terminal: Ctrl+` opens one in the project folder and runs commands; resize follows the dock; a reload reattaches (replay, no query answers typed into the shell); exit → Restart; closing a running one asks first; Ctrl+` / Ctrl+Shift+`; F5 / Ctrl+S / Ctrl+P go to the shell; Find; `--no-terminal` (the reason + manual instructions); dark / light themes and ANSI colours; links (project path → its graph, URL → new tab); Ctrl+W protection |
 | `terminal-real-use.spec.ts` | the terminal in real use: fast typing (checksum), a 2 MiB paste in ≤ 256 KiB frames (300 KiB on Windows: ConPTY takes pastes at ~7 KB/s), vim and less, mouse reporting, a splitter-drag resize storm (debounced: at most one message per pause of ≥ 100 ms in the page's own refit timeline, plus the last), a reload during heavy output, two browser tabs on one session, Ctrl+C / Ctrl+D / Ctrl+Z (never an editor undo), copy / menu paste, no leaks after 50 terminals (sockets, observers, listeners, heap), a server restart with the page open (the stale token is refreshed; Restart works), screen reader mode |
 | `launcher.spec.ts` | the agent launcher: `--no-terminal` → only Manual, with the reason; the CLIs the server really found; with fake `claude` / `codex` on the PATH (`fakeAgents`): Start → a terminal tab runs the CLI with the prompt → hello → connected (Agent panel, status bar, the Preview's empty state); a refused launch (the 8-terminal cap) fails at once and says why; *Check again* bypasses the cache; an outdated Codex shows the update command; no CLI → install hints + manual card |
+
+Cloud mode *(M7, spec §13.11; `e2e/cloud/`, the `cloud` fixture of `cloud.ts`; Linux only — they skip on Windows with
+the reason, `cloudPlatformProblem` is the counterpart tested on every OS)*:
+
+| file | what |
+|---|---|
+| `cloud/cloud-login.spec.ts` | the landing page → *Sign in with GitHub* → the fake GitHub's authorize page (PKCE S256, the constant `redirect_uri`, `allow_signup=false`) → *Authorize as alice* → the dashboard; `hlg_session` HttpOnly / Lax (http), the login cookie single use; signed in, `/` is the dashboard and another user's page the 404; a second account at the same browser ends the first one's session (its old cookie → 401); an account not in the ACL → *Not invited yet* (403, no cookie), the administrator adds it → the next sign-in works without a restart; *Cancel* → *Sign-in cancelled*; a used callback → *This sign-in link expired* (400); a deep link to a project survives the sign-in and opens it; `//…`, `/\…`, `https://…` and control characters as the return path end on the dashboard; signed out: pages 302 to the sign-in with the return path, API 401 `signed out`, WebSocket upgrades 401; `www.` + the public host and `/<Login>/` → 301 to the canonical URL, any other host → 421 with `Connection: close` |
+| `cloud/cloud-isolation.spec.ts` | alice and bob in two browser contexts at once, each in their own project (API 200, live socket open): for bob, alice's dashboard, project, deep links and preview path are byte-for-byte the 404 of a path that does not exist; her API (reads and writes: graph, save, compile, push) → 404 and her graph file unchanged; her UI socket and terminal sockets → refused (404 on the wire, 1006 in the page); `/_/api/me` lists only his projects; admins included (alice gets the same for bob's); with alice's workspace stopped, bob's attempts never start it |
+| `cloud/cloud-session.spec.ts` | an admin's *End sessions* on `/_/admin/` → bob's open project: `session-dialog` *You were signed out* (close 4401, recorded in the page), its *Sign in again* link returns to the project, *Close* → `status-session` shows it again, Push disabled, the launcher says why (`launcher-session-ended`), the UI socket stays down, the old cookie 401 → signing in again brings the page back; *Sign out everywhere* in another browser does the same; bob removed from the ACL → *Your access was removed* (4403) within 15 s, his workspace stopped (`acl`), a reload's sign-in refused; dashboard *Sign out* → `Clear-Site-Data: "cache", "storage"`: the agent draft and the layout are gone for the next person at the browser |
+| `cloud/cloud-project.spec.ts` | a project in the cloud, every test under the gateway's real CSP (no violation allowed, every page and frame): create from the dashboard → the UI under `/alice/<slug>/` (every API call and socket under that base path, scripts from `/_/ui/<version>/`, the hosted headers, the storage-scope and terminal-token metas, `ProjectInfo.hosted`) → edit in the Inspector and save → a commit; no tutorial invitation (the fixture's default: the key `halugraph.tutorial.v1@<userId>` only); layouts kept apart per project (storage scopes); an attachment upload through the gateway; a terminal in `~/projects/<slug>`; the first-visit invitation is per user (`tutorialInvitation: true`: alice's *Not now* is hers, bob at the same browser is invited); the launcher starts the fake Claude Code (the shell finds the fake first) and the Agent panel turns connected; with neither fake CLI both are *missing* although the machine may have real ones (`HALUGRAPH_AGENT_PATH`); a compile over MCP with the fake MCP agent through the project's relay → the build in the Preview on the project's own preview origin, whose sandboxed frame cannot navigate the tab and cannot reach the API or the main origin's WebSockets |
+| `cloud/cloud-push.spec.ts` | push / pull / import against the fake GitHub's App installations and smart HTTP (spec §13.8): Push without a target opens the dashboard's target picker (`/<login>/?target=<slug>`, a new tab) → bind → Push (a new branch on GitHub, History's PUSHED mark) → *Already up to date* → GitHub moved ahead and a save here (`↑1`) → *Push rejected* → **Push as a new branch** (`halugraph/<yyyymmdd-hhmm>`) → **Pull and merge** (a merge commit) → Push (a fast-forward, never forced; no GitHub token anywhere in the workspace); *New project from GitHub* imports a repository with `.hlg` (it becomes the target; Push: up to date), one without `.hlg` is refused and leaves nothing behind; a commit from GitHub on top of an existing branch (`seedRepo` on a branch that exists) → **Pull and merge** from the command palette fast-forwards the project → a change saved on top → Push moves GitHub's branch forward |
+| `cloud/cloud-idle.spec.ts` | `idle.stop_after_min` 0.25 with the idle loop every second (`idleIntervalMs`; production: every 60 s): a silent open project is stopped (status `stopped`, reason `idle`) not before 15 s after its page loaded and within 20 s more → *Your workspace stopped — reload to start it* (close 4503), the UI socket stays down → **Reload** → *Starting your workspace…* (200, `no-store`, refresh 2 s) → the project again, with its files |
 
 Journeys (the whole thing with the real mouse and keyboard; `window.__halugraph` only for assertions):
 

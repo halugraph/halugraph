@@ -2,9 +2,10 @@
  * WebSocket client for `/ws` (server → UI messages, see WsMessage in src/shared/api.ts).
  * Reconnects forever with exponential backoff; malformed or unknown messages are ignored.
  *
- * *(M7, spec §13.6)* The socket lives under the page's base path (`appBase`). Behind the cloud gateway a close
- * with 4401 (signed out), 4403 (access removed) or 4503 (workspace stopping) ends the loop for good: reconnecting
- * cannot help, and the caller (`onGatewayClose`) tells the user why.
+ * *(M7, spec §13.6)* The socket lives under the page's base path (`appBase`). After every close the caller's
+ * `sessionCheck` decides whether the cloud session ended (`cloud/session.ts` `sessionEndedByClose`: 4503 at once;
+ * 4401 / 4403 and, on a hosted page, an attempt that never opened once the gateway's `GET /_/api/me` confirms):
+ * then the loop ends for good — reconnecting cannot help. Nothing reconnects while it is being decided.
  */
 import { WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING, type WsMessage } from '../../shared/api';
 import { WS_PATH, appBase, wsOrigin, type LocationLike } from './base';
@@ -47,9 +48,12 @@ export interface WsOptions {
    */
   onReconnect?: () => void;
   /**
-   * *(M7)* The gateway closed the socket with 4401 / 4403 / 4503: no more reconnects; called once with the code.
+   * *(M7)* Asked after every close (`code`: the close code or null; `opened`: whether this attempt had opened) before
+   * the loop goes on: true — or a promise of true — means the cloud session ended and the loop stops for good; false
+   * reconnects as usual (also when it throws or rejects). No reconnect happens while a promise is pending.
+   * Default: none (every close reconnects).
    */
-  onGatewayClose?: (code: number) => void;
+  sessionCheck?: (code: number | null, opened: boolean) => boolean | Promise<boolean>;
 }
 
 export interface WsConnection {
@@ -152,6 +156,42 @@ export function connectWs(options: WsOptions = {}): WsConnection {
     for (const h of [...all]) safeCall(h, msg);
   };
 
+  /** Stop for good (the cloud session ended). */
+  const stopForGood = () => {
+    stopped = true;
+    hadGap = true;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    setConnected(false);
+  };
+
+  /** After a close: ask `sessionCheck` (when given), then stop or reconnect. */
+  const afterClose = (code: number | null, opened: boolean) => {
+    let verdict: boolean | Promise<boolean> = false;
+    try {
+      verdict = options.sessionCheck ? options.sessionCheck(code, opened) : false;
+    } catch (e) {
+      console.error('halugraph ws sessionCheck failed', e);
+    }
+    if (typeof verdict === 'boolean') {
+      if (verdict) stopForGood();
+      else scheduleReconnect();
+      return;
+    }
+    hadGap = true;
+    verdict.then(
+      (ended) => {
+        if (stopped) return;
+        if (ended) stopForGood();
+        else scheduleReconnect();
+      },
+      (e: unknown) => {
+        console.error('halugraph ws sessionCheck failed', e);
+        if (!stopped) scheduleReconnect();
+      },
+    );
+  };
+
   function open() {
     if (stopped) return;
     let s: WebSocketLike;
@@ -162,8 +202,10 @@ export function connectWs(options: WsOptions = {}): WsConnection {
       return;
     }
     socket = s;
+    let opened = false;
     s.onopen = () => {
       if (socket !== s) return;
+      opened = true;
       attempt = 0;
       setConnected(true);
       if (hadGap && options.onReconnect) safeCall(options.onReconnect, undefined);
@@ -180,16 +222,9 @@ export function connectWs(options: WsOptions = {}): WsConnection {
     s.onclose = (ev: unknown) => {
       if (socket !== s) return;
       socket = null;
-      const code = closeCodeOf(ev);
-      if (isGatewayCloseCode(code)) {
-        // signed out / access removed / workspace stopping: a reconnect cannot help — stop for good
-        stopped = true;
-        setConnected(false);
-        if (options.onGatewayClose && code !== null) safeCall(options.onGatewayClose, code);
-        return;
-      }
       setConnected(false);
-      scheduleReconnect();
+      // (M7) signed out / access removed / workspace stopping → stop for good; else reconnect
+      afterClose(closeCodeOf(ev), opened);
     };
   }
 

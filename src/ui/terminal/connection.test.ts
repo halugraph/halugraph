@@ -1,6 +1,6 @@
 import { makeRng } from '../../shared/testHelpers';
-import { WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING } from '../../shared/api';
-import { reportSessionEnd, resetCloudSessionForTests, useCloudSession } from '../cloud/session';
+import { STORAGE_SCOPE_META, WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING } from '../../shared/api';
+import { reportSessionEnd, resetCloudSessionForTests, setSessionProbeForTests, useCloudSession } from '../cloud/session';
 import { connectTerminal, inputFrames, isValidSize, MAX_INPUT_FRAME, MAX_QUEUED_INPUT, parseControlMessage, type TerminalLinkState, type TerminalWebSocketLike } from './connection';
 
 class FakeSocket implements TerminalWebSocketLike {
@@ -465,15 +465,69 @@ describe('the cloud gateway (M7, spec §13.6 item 3)', () => {
     resetCloudSessionForTests();
   });
 
-  it.each([WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING])('close %i ends the session and stops reconnecting', (code) => {
+  it.each([WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING])('close %i (confirmed by the gateway) ends the session and stops reconnecting', async (code) => {
+    setSessionProbeForTests(async () => 401);
     const states: TerminalLinkState[] = [];
     connectTerminal({ id: 't1', WebSocketImpl: FakeSocket, url: () => 'ws://h/ws/terminal/t1' }, { onState: (st) => states.push(st) });
     last().open();
     last().drop(code);
-    vi.advanceTimersByTime(60_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(FakeSocket.all).toHaveLength(1);
     expect(states[states.length - 1]).toBe('closed');
     expect(useCloudSession.getState().ended).toBe(code === WS_CLOSE_SIGNED_OUT ? 'signed-out' : 'workspace-stopped');
+  });
+
+  it('(finding 16) a 4401 / 4403 the gateway does not confirm: no sign-out, the terminal reconnects', async () => {
+    setSessionProbeForTests(async () => 200);
+    const sock = connectTerminal({ id: 't1', WebSocketImpl: FakeSocket, url: () => 'ws://h/t1', backoff: { initial: 100, max: 1000, factor: 2 } });
+    last().open();
+    last().drop(WS_CLOSE_ACCESS_REMOVED);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(useCloudSession.getState().ended).toBeNull();
+    sock.close();
+  });
+
+  it('(finding 41) on a hosted page an attempt refused before it opened asks the gateway; a 401 there stops the retries', async () => {
+    const meta = document.createElement('meta');
+    meta.name = STORAGE_SCOPE_META;
+    meta.content = 'u1.p1';
+    document.head.appendChild(meta);
+    try {
+      let status = 200;
+      const probe = vi.fn(async () => status);
+      setSessionProbeForTests(probe);
+      const sock = connectTerminal({ id: 't1', WebSocketImpl: FakeSocket, url: () => 'ws://h/t1', backoff: { initial: 100, max: 1000, factor: 2 } });
+      last().open();
+      last().drop(1006); // an ordinary drop of an open socket: no question
+      await vi.advanceTimersByTimeAsync(150);
+      expect(probe).not.toHaveBeenCalled();
+      expect(FakeSocket.all).toHaveLength(2);
+      last().drop(1006); // the reconnect is refused (the browser reports 1006): ask — the session is fine
+      await vi.advanceTimersByTimeAsync(250);
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(FakeSocket.all).toHaveLength(3);
+      status = 401;
+      last().drop(1006);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(FakeSocket.all).toHaveLength(3);
+      expect(sock.state).toBe('closed');
+      expect(useCloudSession.getState().ended).toBe('signed-out');
+    } finally {
+      meta.remove();
+    }
+  });
+
+  it('close() while the gateway is being asked: nothing reconnects afterwards', async () => {
+    let answer!: (n: number) => void;
+    setSessionProbeForTests(() => new Promise<number>((r) => (answer = r)));
+    const sock = connectTerminal({ id: 't1', WebSocketImpl: FakeSocket, url: () => 'ws://h/t1', backoff: { initial: 100, max: 1000, factor: 2 } });
+    last().open();
+    last().drop(WS_CLOSE_SIGNED_OUT);
+    sock.close();
+    answer(200);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeSocket.all).toHaveLength(1);
   });
 
   it('a session that ended elsewhere (a 401) closes open terminal sockets and stops their retries', () => {

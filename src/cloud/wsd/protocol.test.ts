@@ -1,6 +1,6 @@
 import { PassThrough, Readable } from 'node:stream';
 import { makeRng } from '../../shared/testHelpers';
-import { encodeFrame, END_FRAME, framedInput, isWsdErrorCode, parseWsdRequest, readExactly } from './protocol';
+import { ADMIN_VERBS, adminSocketPath, encodeFrame, END_FRAME, framedInput, isWsdErrorCode, maintenanceRowsOf, parseWsdRequest, readExactly, WSD_PROTOCOL_VERSION } from './protocol';
 
 const GIB = 1024 ** 3;
 const LIMITS = { quotaBytes: 50 * GIB, cpus: 4, memoryBytes: 6 * GIB, pids: 2048, maxProjects: 20, maxRunningProjects: 4, maxAttachmentBytes: 50_000_000, tmpBytes: 2 * GIB };
@@ -20,13 +20,48 @@ describe('wsd request lines (spec §13.1)', () => {
       { verb: 'stop_all', reason: 'shutdown' },
       { verb: 'stop_workspace', user: 1, reason: 'idle' },
       { verb: 'usage', user: 1 },
-      { verb: 'retire', user: 1 },
-      { verb: 'grow', user: 1, gb: 60 },
       { verb: 'ensure_workspace', user: 1, seq: 7, login: 'skmp', limits: LIMITS, version: '0.7.0' },
       { verb: 'ensure_workspace', user: 1, seq: 7, login: 'some-artist_acme', name: 'Ünï Cödé', limits: { ...LIMITS, cpus: 0.5 }, version: '0.7.0-rc.1' },
       { verb: 'job', user: 1, seq: 7, kind: 'import', installationId: 2, repoId: 3, fullName: 'a/b', branch: '', userToken: 'ghu_x' },
+      { verb: 'job', user: 1, seq: 7, kind: 'push', installationId: 2, repoId: 3, fullName: 'a/b', branch: 'halugraph/20261001-1230', sourceBranch: 'main', userToken: 'ghu_x' },
     ];
-    for (const r of ok) expect(parseWsdRequest(JSON.stringify(r)), JSON.stringify(r)).toEqual({ ok: true, request: r });
+    for (const r of ok) {
+      expect(parseWsdRequest(JSON.stringify(r)), JSON.stringify(r)).toEqual({ ok: true, request: r });
+      // admin.sock serves every verb
+      expect(parseWsdRequest(JSON.stringify(r), 'admin'), JSON.stringify(r)).toEqual({ ok: true, request: r });
+    }
+  });
+
+  it('the host-only verbs exist on admin.sock only (D1)', () => {
+    const admin = [
+      { verb: 'retire', user: 1 },
+      { verb: 'grow', user: 1, gb: 60 },
+      { verb: 'volume_check', user: 1, repair: false },
+      { verb: 'volume_check', user: 1, repair: true, stop: true },
+      { verb: 'volume_shrink', user: 1, gb: 20 },
+      { verb: 'volume_shrink', user: 1, gb: 20, stop: true },
+    ];
+    for (const r of admin) {
+      expect(parseWsdRequest(JSON.stringify(r), 'admin'), JSON.stringify(r)).toEqual({ ok: true, request: r });
+      expect(parseWsdRequest(JSON.stringify(r)), JSON.stringify(r)).toEqual({ ok: false, error: expect.stringMatching(/admin socket/) });
+      expect(parseWsdRequest(JSON.stringify(r), 'gateway').ok).toBe(false);
+    }
+    expect([...ADMIN_VERBS].sort()).toEqual(['grow', 'retire', 'volume_check', 'volume_shrink']);
+    // stop: false is the default and not echoed
+    expect(parseWsdRequest(JSON.stringify({ verb: 'volume_check', user: 1, repair: true, stop: false }), 'admin')).toEqual({ ok: true, request: { verb: 'volume_check', user: 1, repair: true } });
+    for (const bad of [
+      { verb: 'volume_check', user: 1 },
+      { verb: 'volume_check', user: 1, repair: 1 },
+      { verb: 'volume_check', user: 1, repair: true, stop: 'yes' },
+      { verb: 'volume_check', user: 0, repair: true },
+      { verb: 'volume_check', user: 1, repair: true, seq: 7 },
+      { verb: 'volume_shrink', user: 1, gb: 0 },
+      { verb: 'volume_shrink', user: 1, gb: 1.5 },
+      { verb: 'volume_shrink', user: 1, gb: 20, image: '/x.img' },
+    ]) {
+      expect(parseWsdRequest(JSON.stringify(bad), 'admin').ok, JSON.stringify(bad)).toBe(false);
+    }
+    expect(adminSocketPath('/run/halugraph-wsd/wsd.sock')).toBe('/run/halugraph-wsd/admin.sock');
   });
 
   it('refuses anything else (seeded mutations of valid requests)', () => {
@@ -46,19 +81,51 @@ describe('wsd request lines (spec §13.1)', () => {
       const v = rng.pick(bad);
       if (k === 'limits') b.limits = rng.chance(0.5) ? v : { ...LIMITS, [rng.pick(Object.keys(LIMITS))]: v };
       else b[k] = v;
-      expect(parseWsdRequest(JSON.stringify(b)).ok, `seed ${seed} iteration ${i}: ${JSON.stringify(b)}`).toBe(false);
+      expect(parseWsdRequest(JSON.stringify(b), 'admin').ok, `seed ${seed} iteration ${i}: ${JSON.stringify(b)}`).toBe(false);
     }
     for (const extra of [{ path: '/etc' }, { image: 'x' }, { HostConfig: {} }]) {
       expect(parseWsdRequest(JSON.stringify({ verb: 'ping', ...extra })).ok).toBe(false);
       expect(parseWsdRequest(JSON.stringify({ ...base[2], ...extra })).ok).toBe(false);
     }
-    for (const t of ['', '[]', 'null', '"ping"', '{"verb":"PING"}', '{"verb":"stop_all","reason":"Shutdown"}', '{"verb":"grow","user":1,"gb":20000}']) expect(parseWsdRequest(t).ok, t).toBe(false);
+    for (const t of ['', '[]', 'null', '"ping"', '{"verb":"PING"}', '{"verb":"stop_all","reason":"Shutdown"}', '{"verb":"grow","user":1,"gb":20000}']) expect(parseWsdRequest(t, 'admin').ok, t).toBe(false);
     expect(parseWsdRequest(JSON.stringify({ ...base[2], limits: { ...LIMITS, quotaBytes: 1024 } })).ok).toBe(false);
+    const job = { verb: 'job', user: 1, seq: 7, kind: 'push', installationId: 2, repoId: 3, fullName: 'a/b', branch: 'halugraph/x', userToken: 'ghu_x' };
+    for (const v of bad) expect(parseWsdRequest(JSON.stringify({ ...job, sourceBranch: v })).ok, `sourceBranch ${JSON.stringify(v)}`).toBe(false);
+    for (const v of ['+main', '-f', 'x:main']) expect(parseWsdRequest(JSON.stringify({ ...job, sourceBranch: v })).ok, v).toBe(false);
+    expect(parseWsdRequest(JSON.stringify({ ...job, kind: 'pull', sourceBranch: 'main' })).ok).toBe(false);
   });
 
-  it('knows its error codes', () => {
+  it('knows its error codes: "maintenance" (a host volume verb holds the workspace) is not "busy" (capacity, a stuck umount, the connection cap)', () => {
     expect(isWsdErrorCode('cloud-store-full')).toBe(true);
+    expect(isWsdErrorCode('maintenance')).toBe(true);
+    expect(isWsdErrorCode('busy')).toBe(true);
     expect(isWsdErrorCode('pwned')).toBe(false);
+    expect(WSD_PROTOCOL_VERSION).toBe(3);
+  });
+
+  it('volume_check / volume_shrink take the operator\'s bound in whole hours (1–168), on admin.sock only', () => {
+    for (const r of [
+      { verb: 'volume_check', user: 1, repair: true, hours: 1 },
+      { verb: 'volume_check', user: 1, repair: true, stop: true, hours: 168 },
+      { verb: 'volume_shrink', user: 1, gb: 20, hours: 48 },
+    ]) {
+      expect(parseWsdRequest(JSON.stringify(r), 'admin'), JSON.stringify(r)).toEqual({ ok: true, request: r });
+      expect(parseWsdRequest(JSON.stringify(r)).ok).toBe(false);
+    }
+    for (const hours of [0, 169, 1.5, -1, '12', null, true, 1e9]) {
+      expect(parseWsdRequest(JSON.stringify({ verb: 'volume_check', user: 1, repair: true, hours }), 'admin').ok, JSON.stringify(hours)).toBe(false);
+      expect(parseWsdRequest(JSON.stringify({ verb: 'volume_shrink', user: 1, gb: 20, hours }), 'admin').ok, JSON.stringify(hours)).toBe(false);
+    }
+    // only the long volume verbs: grow and retire keep their exact form
+    expect(parseWsdRequest(JSON.stringify({ verb: 'grow', user: 1, gb: 60, hours: 2 }), 'admin').ok).toBe(false);
+  });
+
+  it('the maintenance rows of a ping answer are checked (release.sh and doctor read them)', () => {
+    expect(maintenanceRowsOf([{ seq: 7, verb: 'volume_shrink', since: '2026-10-01T12:00:00.000Z', running: true }])).toEqual([{ seq: 7, verb: 'volume_shrink', since: '2026-10-01T12:00:00.000Z', running: true }]);
+    expect(maintenanceRowsOf([{ seq: 0, verb: 'volume_shrink', since: 'x', running: true }, { seq: 7, verb: 'rm -rf', since: 'x', running: true }, null, 'x'])).toEqual([]);
+    expect(maintenanceRowsOf(undefined)).toBeNull();
+    expect(maintenanceRowsOf('none')).toBeNull();
+    expect(maintenanceRowsOf([])).toEqual([]);
   });
 });
 

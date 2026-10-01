@@ -25,7 +25,7 @@ describe('gitExec', () => {
     await expect(fsp.stat(path.join(dir, '.git'))).resolves.toBeTruthy();
     expect(await fsp.readdir(elsewhere)).toEqual([]);
   });
-  it('runGit reports a non-zero exit without throwing, and kills a command that runs too long', async () => {
+  it.skipIf(process.platform === 'win32')('runGit reports a non-zero exit without throwing, and kills a command that runs too long (its POSIX process group — cloud mode is Linux-only (spec §13))', async () => {
     const bad = await runGit(['rev-parse', '--verify', 'nope'], { cwd: dir });
     expect(bad.code).not.toBe(0);
     // a shell alias that outlives git unless the whole process group is killed

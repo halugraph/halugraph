@@ -1,11 +1,11 @@
-# halugraph-workspace:<version> — the image of every workspace and job container (spec §13.4, §13.8).
+# halugraph-workspace:<version>-<sha7> (the release name) — the image of every workspace and job container (spec §13.4, §13.8).
 #
 # Built natively on the host (arm64 on ornio) by deploy/ornio/release.sh from a release folder (bin/ dist/ deploy/
 # package.json), never pulled from a registry. Every version comes from deploy/workspace/versions.env, passed as
 # build arguments and checked against that file inside the build:
 #
 #   docker build -f deploy/workspace/Dockerfile \
-#     $(grep -E '^[A-Z0-9_]+=' deploy/workspace/versions.env | sed 's/^/--build-arg /') -t halugraph-workspace:<v> .
+#     $(grep -E '^[A-Z0-9_]+=' deploy/workspace/versions.env | sed 's/^/--build-arg /') -t halugraph-workspace:<release> .
 #
 # Layers go from the slowest-changing to the fastest: system packages, Node, the agent CLIs, then halugraph last
 # (a release-only rebuild is under a minute). /etc/passwd and /etc/group are symlinks into /run/halugraph/, where

@@ -6,15 +6,19 @@
  * - The shipped cloud.yaml is accepted by the gateway's own parser once the operator filled in the App's client id.
  * - The systemd units carry the values of §13.4 / §13.9 (and wsd none of the mount-namespace options).
  * - The runbook marks every root block "Needs the host owner's approval." and keeps the preflight read-only.
- * - release.sh runs against stubs of docker / systemctl / curl in a temp folder (Linux only).
+ * - release.sh runs against stubs of docker / systemctl / curl in a temp folder (Linux only), and against a fake
+ *   wsd on its admin socket for the volume-maintenance gate (it asks with the real node, as on the host).
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseCloudConfig } from '../src/cloud/config';
+import type { WsdCore } from '../src/cloud/wsd/core';
+import { startWsd, type RunningWsd } from '../src/cloud/wsd/server';
 import { removeTree } from '../src/server/testSpawn';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -132,6 +136,19 @@ function parseUnit(text: string): Record<string, Record<string, string[]>> {
   return out;
 }
 const unit = (name: string) => parseUnit(read('systemd', name));
+
+/** A systemd time span (`15`, `6h`, `30min`, `1h 30min`) in seconds; `infinity` and anything else throws. */
+function systemdSeconds(text: string): number {
+  const units: Record<string, number> = { '': 1, s: 1, sec: 1, m: 60, min: 60, h: 3600, hr: 3600, d: 86400 };
+  let total = 0;
+  const parts = text.trim().split(/\s+/);
+  for (const p of parts) {
+    const m = /^(\d+)([a-z]*)$/.exec(p);
+    if (!m || units[m[2]] === undefined) throw new Error(`not a time span: ${text}`);
+    total += Number(m[1]) * units[m[2]];
+  }
+  return total;
+}
 const one = (u: Record<string, Record<string, string[]>>, section: string, key: string) => {
   const v = u[section]?.[key];
   expect(v, `${section}.${key}`).toBeDefined();
@@ -221,6 +238,26 @@ describe('systemd units (spec §13.4, §13.9)', () => {
     ];
     for (const k of mountNamespace) expect(u.Service[k], k).toBeUndefined();
     expect(u.Socket).toBeUndefined(); // no network listener of any kind
+    // the unit names both sockets wsd makes (the host-only verbs on admin.sock, root 0600)
+    expect(read('systemd', 'halugraph-wsd.service')).toMatch(/admin\.sock \(root:root 0600/);
+    // a stop (release.sh, a host shutdown) sends SIGTERM to wsd only, which waits for a running repair / shrink —
+    // resize2fs cut short corrupts the volume — within a long, finite bound (never infinity: a host must shut down)
+    expect(one(u, 'Service', 'KillMode')).toBe('mixed');
+    const stop = one(u, 'Service', 'TimeoutStopSec');
+    expect(stop).not.toMatch(/infinity/i);
+    expect(systemdSeconds(stop)).toBeGreaterThanOrEqual(3 * 3600);
+    expect(systemdSeconds(stop)).toBeLessThanOrEqual(12 * 3600);
+    expect(read('systemd', 'halugraph-wsd.service')).toMatch(/operator's call/);
+    // a reboot / poweroff is no unit stop: systemd's shutdown targets force it after 30 min, whatever TimeoutStopSec says
+    const comment = read('systemd', 'halugraph-wsd.service').split('\n').filter((l) => l.startsWith('#')).join(' ');
+    expect(comment).toMatch(/JobTimeoutSec=30min/);
+    expect(comment).toMatch(/do not reboot/i);
+    expect(comment).not.toMatch(/shutdown during a long repair therefore waits up to 6 h/);
+  });
+
+  it('reads systemd time spans', () => {
+    expect([systemdSeconds('15'), systemdSeconds('6h'), systemdSeconds('30min'), systemdSeconds('1h 30min'), systemdSeconds('90s')]).toEqual([15, 21600, 1800, 5400, 90]);
+    expect(() => systemdSeconds('infinity')).toThrow();
   });
 
   it('halugraph-workspaces.service: oneshot after docker and wsd, stops every workspace at shutdown', () => {
@@ -257,6 +294,22 @@ function runbookBlocks(): { lang: string; body: string; before: string; section:
   return out;
 }
 
+const VERSIONS_ENV = fs.readFileSync(path.join(REPO, 'deploy', 'workspace', 'versions.env'), 'utf8');
+/** The pins of deploy/workspace/versions.env, in file order. */
+function pinKeys(): string[] {
+  return [...VERSIONS_ENV.matchAll(/^([A-Z0-9_]+)=/gm)].map((m) => m[1]);
+}
+/** versions.env with every pin filled in (what the operator's step leaves on the host). */
+function filledVersions(): string {
+  return VERSIONS_ENV.replace(/^([A-Z0-9_]+)=UNSET$/gm, (_l, key: string) => `${key}=${fakePin(key)}`);
+}
+function fakePin(key: string): string {
+  if (key === 'UBUNTU_DIGEST') return `sha256:${'ab12'.repeat(16)}`;
+  if (key.startsWith('NODE_SHA256')) return (key.endsWith('ARM64') ? 'c0ffee' : 'decaf0').repeat(10) + 'abcd';
+  if (key === 'NODE_VERSION') return '22.20.0';
+  return '2.1.0';
+}
+
 const APPROVAL = /Needs the host owner's approval\./;
 const READ_ONLY_ROOT = /^sudo (docker (version|info|ps|network ls)|cat |runc --version|aa-status --enabled|iptables -S|ip6tables -S|apache2ctl -S|losetup -l)/;
 
@@ -290,6 +343,77 @@ describe('the operator runbook (deploy/ornio/README.md)', () => {
     for (const u of fs.readdirSync(path.join(DEPLOY, 'systemd'))) expect(text, u).toContain(`deploy/ornio/systemd/${u}`);
     expect(text).toContain('sudo sh ~/halugraph-build/deploy/ornio/release.sh ~/halugraph-build');
     expect(text).toMatch(/--rollback/);
+  });
+
+  it('fills in deploy/workspace/versions.env on the host before the first release (every pin, as its header says)', () => {
+    const text = read('README.md');
+    const blocks = runbookBlocks();
+    const pinStep = blocks.findIndex((b) => /deploy\/workspace\/versions\.env/.test(b.body) && /UBUNTU_DIGEST/.test(b.body));
+    const releaseStep = blocks.findIndex((b) => b.body.includes('sudo sh ~/halugraph-build/deploy/ornio/release.sh ~/halugraph-build'));
+    expect(pinStep, 'a block that fills in versions.env').toBeGreaterThanOrEqual(0);
+    expect(pinStep).toBeLessThan(releaseStep);
+    for (const key of pinKeys()) expect(blocks[pinStep].body + text, key).toContain(key);
+    // the header's ways of finding each pin, as commands
+    for (const cmd of ['docker image inspect', 'nodejs.org/dist/index.json', 'SHASUMS256.txt', 'npm view @anthropic-ai/claude-code version', 'npm view @openai/codex version']) {
+      expect(text, cmd).toContain(cmd);
+    }
+    // the next rsync of a build would bring UNSET back: the values go into the repository
+    expect(text).toMatch(/commit/i);
+  });
+
+  it('makes /srv/halugraph and its mnt/ root 0700 (no host account traverses into a mounted home), never 0711', () => {
+    const text = read('README.md');
+    expect(text).toContain('sudo install -d -m 0700 -o root -g root /srv/halugraph /srv/halugraph/mnt');
+    expect(text).not.toMatch(/0711/);
+  });
+
+  it('keeps nightly updatedb out of the volumes (PRUNEPATHS), notes fail2ban / ufw, and the admin socket', () => {
+    const text = read('README.md');
+    const prune = runbookBlocks().find((b) => /PRUNEPATHS/.test(b.body) && /\/etc\/updatedb\.conf/.test(b.body));
+    expect(prune, 'a block that adds the mount folder to PRUNEPATHS').toBeDefined();
+    expect(prune!.body).toContain('/srv/halugraph/mnt');
+    expect(prune!.before).toMatch(APPROVAL);
+    expect(text).toMatch(/fail2ban/);
+    expect(text).toMatch(/ufw/);
+    expect(text).toContain('/run/halugraph-wsd/admin.sock');
+    // the volume commands go through wsd; --stop makes the stop and the work one step
+    expect(text).toContain('sudo halugraph-cloud volume check <login> --stop');
+    expect(text).toContain('sudo halugraph-cloud volume shrink <login> <gb> --stop');
+    expect(text).toMatch(/under maintenance/);
+  });
+
+  it('explains that a stop of wsd waits for volume maintenance: release.sh refuses (--force), 6 h, the operator\'s call', () => {
+    const text = read('README.md');
+    expect(text).toMatch(/Volume maintenance and restarts/);
+    expect(text).toMatch(/KillMode=mixed/);
+    expect(text).toMatch(/TimeoutStopSec=6h/);
+    expect(text).toMatch(/`--force`/);
+    expect(text).toMatch(/operator's call/);
+    expect(text).toMatch(/--timeout <n>h/);
+    expect(read('release.sh')).toMatch(/--force/);
+    // never the claim that a host shutdown waits 6 h: reboot.target / poweroff.target force it after 30 min
+    expect(text).not.toMatch(/host shutdown[^.]*waits up to 6/i);
+    expect(text).toMatch(/JobTimeoutSec=30min/);
+    expect(text).toMatch(/reboot-force/);
+    expect(text).toMatch(/do not reboot or power off while wsd's `ping` lists maintenance/i);
+    expect(text).toMatch(/halugraph-cloud doctor` warns/);
+    // while wsd waits, admin.sock answers ping only; release.sh refuses a wsd that does not answer unless inactive / failed
+    expect(text).toMatch(/stopping: true/);
+    expect(text).toMatch(/`inactive` or `failed`/);
+  });
+
+  it('names the credential every unit loads, as its LoadCredential= line', () => {
+    const text = read('README.md');
+    let n = 0;
+    for (const name of fs.readdirSync(path.join(DEPLOY, 'systemd'))) {
+      for (const c of unit(name).Service?.LoadCredential ?? []) {
+        const cred = c.split(':')[0];
+        const line = text.split('\n').find((l) => l.includes(name) && l.includes(`LoadCredential=${cred}`));
+        expect(line, `${name}: LoadCredential=${cred}`).toBeDefined();
+        n++;
+      }
+    }
+    expect(n).toBe(3); // github-client-secret, session-key (gateway), github-app-key (wsd)
   });
 
   it('covers the GitHub App settings of §13.3 and the Cloudflare settings of §13.9', () => {
@@ -339,6 +463,8 @@ interface Stubbed {
   script: string;
   build: string;
   log: string;
+  /** Where release.sh asks wsd (its admin socket, moved into the temp folder). */
+  wsdSocket: string;
   run(args: string[], env?: Record<string, string>): Promise<{ code: number | null; out: string }>;
   calls(): string[];
 }
@@ -351,9 +477,11 @@ afterAll(async () => {
 const STUBS: Record<string, string> = {
   id: 'if [ "$1" = -u ]; then echo "${STUB_UID:-0}"; else exec /usr/bin/id "$@"; fi',
   chown: 'echo "chown $*" >> "$STUB_LOG"',
-  systemctl: 'echo "systemctl $*" >> "$STUB_LOG"',
+  // is-active: what release.sh asks when wsd's socket does not answer (stopped, starting, or stopping); "none": no output
+  systemctl: 'echo "systemctl $*" >> "$STUB_LOG"; if [ "$1" = is-active ]; then [ "${STUB_WSD_STATE:-inactive}" = none ] || echo "${STUB_WSD_STATE:-inactive}"; [ "${STUB_WSD_STATE:-inactive}" = active ]; fi',
   sleep: 'exit 0',
-  curl: 'echo "curl $*" >> "$STUB_LOG"; printf \'{"ok":true,"version":"%s"}\' "${STUB_HEALTH_VERSION:-0.1.0}"',
+  // the gateway reports the release it runs from (spec §13.9, D3: config.version is the release name)
+  curl: 'echo "curl $*" >> "$STUB_LOG"; printf \'{"ok":true,"version":"%s"}\' "${STUB_HEALTH_VERSION:-$(basename "$(readlink "$STUB_CURRENT")")}"',
   docker: [
     'echo "docker $*" >> "$STUB_LOG"',
     'case "$1" in',
@@ -380,8 +508,13 @@ async function stubbed(): Promise<Stubbed> {
   const text = read('release.sh')
     .replace('RELEASES=/opt/halugraph/releases', `RELEASES='${host}/opt/releases'`)
     .replace('CURRENT=/opt/halugraph/current', `CURRENT='${host}/opt/current'`)
-    .replace('CONFIG=/etc/halugraph/cloud.yaml', `CONFIG='${host}/etc/cloud.yaml'`);
+    .replace('CONFIG=/etc/halugraph/cloud.yaml', `CONFIG='${host}/etc/cloud.yaml'`)
+    .replace('WSD_ADMIN_SOCKET=/run/halugraph-wsd/admin.sock', `WSD_ADMIN_SOCKET='${host}/run/admin.sock'`)
+    .replace('NODE=/usr/bin/node', `NODE='${process.execPath}'`);
   expect(text).not.toContain('/opt/halugraph/releases\n');
+  expect(text).not.toContain('/run/halugraph-wsd/admin.sock\n');
+  expect(text).not.toContain('NODE=/usr/bin/node\n');
+  await fsp.mkdir(path.join(host, 'run'));
   await fsp.writeFile(script, text, { mode: 0o755 });
   // a build as `npm run build` + the copy of step 5 leave it
   const build = path.join(root, 'halugraph build ✨');
@@ -396,6 +529,7 @@ async function stubbed(): Promise<Stubbed> {
     'templates/project/AGENTS.md': '# agents\n',
     'package.json': '{\n  "name": "halugraph",\n  "version": "0.1.0"\n}\n',
     'deploy/workspace/Dockerfile': 'FROM scratch\n',
+    'deploy/workspace/versions.env': filledVersions(),
     'deploy/ornio/release.sh': '#!/bin/sh\n',
   };
   for (const [rel, body] of Object.entries(files)) {
@@ -410,11 +544,12 @@ async function stubbed(): Promise<Stubbed> {
     script,
     build,
     log,
+    wsdSocket: path.join(host, 'run', 'admin.sock'),
     run: (args, env = {}) =>
       new Promise((resolve) => {
         const child = spawn('/bin/sh', [script, ...args], {
           cwd: root,
-          env: { PATH: `${bin}:/usr/bin:/bin`, HOME: root, LANG: 'C.UTF-8', STUB_LOG: log, ...env },
+          env: { PATH: `${bin}:/usr/bin:/bin`, HOME: root, LANG: 'C.UTF-8', STUB_LOG: log, STUB_CURRENT: path.join(host, 'opt', 'current'), ...env },
           stdio: ['ignore', 'pipe', 'pipe'],
         });
         let out = '';
@@ -442,17 +577,37 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     expect(fs.readlinkSync(path.join(s.root, 'host', 'opt', 'current'))).toBe(dest);
     const calls = s.calls();
     const at = (re: RegExp) => calls.findIndex((c) => re.test(c));
-    expect(calls[at(/^docker build/)]).toContain('-t halugraph-workspace:0.1.0-abc1234');
-    expect(calls[at(/^docker build/)]).not.toContain('-t halugraph-workspace:0.1.0 ');
+    // built as a candidate; the release name (what wsd starts: halugraph-workspace:<config.version>) only after the smoke
+    expect(calls[at(/^docker build/)]).toContain('-t halugraph-workspace:candidate-0.1.0-abc1234');
+    expect(calls[at(/^docker build/)]).not.toMatch(/-t halugraph-workspace:0\.1\.0/);
+    expect(calls[at(/^docker build/)]).toContain('--label org.halugraph.version=0.1.0-abc1234');
+    // every pin of versions.env as a build argument, in file order (the Dockerfile checks them against the file)
+    const pins = pinKeys();
+    expect(pins.length).toBeGreaterThanOrEqual(6);
+    const args = [...calls[at(/^docker build/)].matchAll(/--build-arg (\S+)/g)].map((m) => m[1]);
+    expect(args).toEqual(pins.map((k) => `${k}=${fakePin(k)}`));
     expect(calls[at(/^docker run/)]).toMatch(/--network none --read-only .*--cap-drop ALL --security-opt no-new-privileges=true/);
     expect(at(/^docker run/)).toBeGreaterThan(at(/^docker build/));
-    expect(at(/^docker tag halugraph-workspace:0.1.0-abc1234 halugraph-workspace:0\.1\.0$/)).toBeGreaterThan(at(/^docker run/)); // tagged only after the smoke
-    expect(calls.filter((c) => c.startsWith('systemctl'))).toEqual(['systemctl daemon-reload', 'systemctl restart halugraph-wsd.service', 'systemctl restart halugraph-gateway.service']);
+    expect(calls[at(/^docker run/)]).toContain('halugraph-workspace:candidate-0.1.0-abc1234');
+    expect(at(/^docker tag halugraph-workspace:candidate-0\.1\.0-abc1234 halugraph-workspace:0\.1\.0-abc1234$/)).toBeGreaterThan(at(/^docker run/)); // tagged only after the smoke
+    // never the bare package version: a release is named <version>-<sha7> everywhere (image, container label, ui folder)
+    expect(calls.filter((c) => /halugraph-workspace:0\.1\.0( |$)/.test(c))).toEqual([]);
+    expect(calls[at(/^curl/)]).toBeDefined();
+    expect(r.out).toMatch(/\/_\/health answers .*"version":"0\.1\.0-abc1234"/);
+    // wsd's socket does not answer here: release.sh asks systemd whether it is stopping (before the copy and the switch)
+    expect(calls.filter((c) => c.startsWith('systemctl'))).toEqual([
+      'systemctl is-active halugraph-wsd.service',
+      'systemctl is-active halugraph-wsd.service',
+      'systemctl daemon-reload',
+      'systemctl restart halugraph-wsd.service',
+      'systemctl restart halugraph-gateway.service',
+    ]);
+    expect(r.out).toMatch(/wsd is not running/);
     expect(calls[at(/^curl/)]).toContain('Host: halugraph.example');
     expect(r.out).toContain('0.1.0-abc1234 is live');
   });
 
-  it('a second release keeps the first, and --rollback switches back (retagging the image)', async () => {
+  it('a second release keeps the first, and --rollback switches back (its image keeps its own name)', async () => {
     const s = await stubbed();
     expect((await s.run([s.build])).code).toBe(0);
     await fsp.writeFile(path.join(s.build, 'dist', 'build-info.json'), '{"version": "0.1.0", "commit": "def5678", "dirty": true}\n');
@@ -465,7 +620,10 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     const back = await s.run(['--rollback', '0.1.0-abc1234']);
     expect(back.code, back.out).toBe(0);
     expect(path.basename(fs.readlinkSync(path.join(opt, 'current')))).toBe('0.1.0-abc1234');
-    expect(s.calls()).toContain('docker tag halugraph-workspace:0.1.0-abc1234 halugraph-workspace:0.1.0');
+    // the release's own image is still there; nothing is retagged (each release names its image)
+    expect(s.calls()).toContain('docker image inspect halugraph-workspace:0.1.0-abc1234');
+    expect(s.calls().filter((c) => c.startsWith('docker tag')).length).toBe(2); // one per install, none for the rollback
+    expect(back.out).toMatch(/"version":"0\.1\.0-abc1234"/);
   });
 
   it('refuses without root, without a complete build, and an existing release — current never changes', async () => {
@@ -498,19 +656,51 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     expect(fs.existsSync(path.join(opt, 'current'))).toBe(false);
     expect(fs.existsSync(path.join(opt, 'releases', '0.1.0-abc1234'))).toBe(false);
     expect(s.calls().filter((c) => c.startsWith('docker tag'))).toEqual([]);
-    expect(s.calls().filter((c) => c.startsWith('systemctl'))).toEqual([]);
+    expect(s.calls().filter((c) => /^systemctl (daemon-reload|restart|start|stop)/.test(c))).toEqual([]);
     const ok = await s.run([s.build]);
     expect(ok.code, ok.out).toBe(0);
     expect(fs.readdirSync(path.join(opt, 'releases'))).toEqual(['0.1.0-abc1234']);
+  });
+
+  it('an UNSET, missing or odd pin stops before anything is copied or built — and names the runbook step', async () => {
+    const s = await stubbed();
+    const versions = path.join(s.build, 'deploy', 'workspace', 'versions.env');
+    const releases = path.join(s.root, 'host', 'opt', 'releases');
+    const unset = filledVersions().replace(/^NODE_SHA256_X64=.*$/m, 'NODE_SHA256_X64=UNSET');
+    await fsp.writeFile(versions, unset);
+    const r = await s.run([s.build]);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/NODE_SHA256_X64 is not pinned/);
+    expect(r.out).toMatch(/README\.md, step 7/);
+    for (const [label, text, re] of [
+      ['empty', filledVersions().replace(/^CODEX_VERSION=.*$/m, 'CODEX_VERSION='), /CODEX_VERSION is not pinned/],
+      ['injected option', filledVersions().replace(/^NODE_VERSION=.*$/m, 'NODE_VERSION=22.20.0 --network=host'), /NODE_VERSION has an unexpected value/],
+      ['shell', filledVersions().replace(/^NODE_VERSION=.*$/m, 'NODE_VERSION=$(id)'), /NODE_VERSION has an unexpected value/],
+      ['no pins', '# nothing\n', /no pins in/],
+    ] as const) {
+      await fsp.writeFile(versions, text);
+      const bad = await s.run([s.build]);
+      expect(bad.code, label).toBe(1);
+      expect(bad.out, label).toMatch(re);
+    }
+    await fsp.rm(versions);
+    const missing = await s.run([s.build]);
+    expect(missing.code).toBe(1);
+    expect(missing.out).toMatch(/deploy\/workspace\/versions\.env is missing/);
+    expect(s.calls().filter((c) => /^(docker|systemctl|chown)/.test(c))).toEqual([]);
+    expect(fs.existsSync(releases) ? fs.readdirSync(releases) : []).toEqual([]);
+    await fsp.writeFile(versions, filledVersions());
+    const ok = await s.run([s.build]);
+    expect(ok.code, ok.out).toBe(0);
   });
 
   it('a gateway that answers another version fails the release and names the rollback', async () => {
     const s = await stubbed();
     expect((await s.run([s.build])).code).toBe(0);
     await fsp.writeFile(path.join(s.build, 'dist', 'build-info.json'), '{"version": "0.1.0", "commit": "def5678", "dirty": false}\n');
-    const r = await s.run([s.build], { STUB_HEALTH_VERSION: '0.0.1' });
+    const r = await s.run([s.build], { STUB_HEALTH_VERSION: '0.1.0' }); // a gateway still naming the bare version
     expect(r.code).toBe(1);
-    expect(r.out).toMatch(/expected version 0\.1\.0/);
+    expect(r.out).toMatch(/expected version 0\.1\.0-def5678/);
     expect(r.out).toMatch(/--rollback 0\.1\.0-abc1234/);
   });
 
@@ -529,11 +719,148 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     }
   });
 
+  // ------------------------------------------------------------------ volume maintenance (wsd's admin socket)
+  /** A wsd on the script's admin socket whose ping answers `answer(n)` (n = how many pings so far). */
+  const fakeWsd = async (s: Stubbed, answer: (n: number) => Record<string, unknown>): Promise<RunningWsd & { pings: () => number }> => {
+    let n = 0;
+    const core = { ping: async () => answer(++n) } as unknown as WsdCore;
+    const w = await startWsd({ socketPath: s.wsdSocket, core, scope: 'admin' });
+    servers.push(w);
+    return { ...w, pings: () => n };
+  };
+  const servers: RunningWsd[] = [];
+  afterEach(async () => {
+    await Promise.all(servers.splice(0).map((w) => w.close()));
+  });
+  const SHRINK = { seq: 7, verb: 'volume_shrink', since: '2026-10-01T12:00:00.000Z', running: true };
+
+  it('asks wsd before anything is copied: a running volume repair / shrink refuses the release (nothing changes); --force goes on', async () => {
+    const s = await stubbed();
+    const w = await fakeWsd(s, () => ({ version: '0.0.9-abc0000', maintenance: [SHRINK] }));
+    const r = await s.run([s.build]);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/#7 volume_shrink since 2026-10-01T12:00:00\.000Z/);
+    expect(r.out).toMatch(/--force/);
+    expect(w.pings()).toBe(1);
+    expect(s.calls().filter((c) => /^(docker|systemctl|chown)/.test(c))).toEqual([]);
+    expect(fs.existsSync(path.join(s.root, 'host', 'opt', 'releases'))).toBe(false);
+    // the operator's override: wsd's own stop still waits for the shrink (the restart blocks until it ends)
+    const forced = await s.run(['--force', s.build]);
+    expect(forced.code, forced.out).toBe(0);
+    expect(forced.out).toMatch(/--force/);
+    expect(w.pings()).toBe(1); // not even asked
+    expect(s.calls()).toContain('systemctl restart halugraph-wsd.service');
+  });
+
+  it('maintenance that starts during the image build: refused before the switch; the release stays installed and --rollback switches to it later', async () => {
+    const s = await stubbed();
+    let busy = false;
+    await fakeWsd(s, (n) => ({ version: 'x', maintenance: n === 2 || busy ? [{ ...SHRINK, verb: 'volume_check', running: false }] : [] }));
+    const r = await s.run([s.build]);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/#7 volume_check since .*waiting for its lock/);
+    expect(r.out).toMatch(/--rollback 0\.1\.0-abc1234/);
+    const current = path.join(s.root, 'host', 'opt', 'current');
+    expect(fs.existsSync(current)).toBe(false);
+    expect(fs.existsSync(path.join(s.root, 'host', 'opt', 'releases', '0.1.0-abc1234'))).toBe(true);
+    expect(s.calls().filter((c) => /^systemctl (daemon-reload|restart)/.test(c))).toEqual([]);
+    busy = true;
+    expect((await s.run(['--rollback', '0.1.0-abc1234'])).code).toBe(1); // still running: refused too
+    busy = false;
+    const later = await s.run(['--rollback', '0.1.0-abc1234']);
+    expect(later.code, later.out).toBe(0);
+    expect(path.basename(fs.readlinkSync(current))).toBe('0.1.0-abc1234');
+  });
+
+  it('a wsd that does not report its maintenance, or one that is stopping, refuses too (unless --force); none running goes on', async () => {
+    const s = await stubbed();
+    const old = await fakeWsd(s, () => ({ version: 'x' })); // no maintenance list in its ping
+    const r = await s.run([s.build]);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/did not say whether volume maintenance runs/);
+    await old.close();
+    // wsd's socket is gone while systemd still stops it: it waits for maintenance
+    const stopping = await s.run([s.build], { STUB_WSD_STATE: 'deactivating' });
+    expect(stopping.code, stopping.out).toBe(1);
+    expect(stopping.out).toMatch(/systemd says it is deactivating/);
+    await fakeWsd(s, () => ({ version: 'x', maintenance: [] }));
+    const ok = await s.run([s.build]);
+    expect(ok.code, ok.out).toBe(0);
+    expect(ok.out).toMatch(/no volume maintenance runs/);
+  });
+
+  it('a wsd that stops on its own (an uncaught exception) while maintenance runs: admin.sock answers ping with stopping — refused (unless --force)', async () => {
+    const s = await stubbed();
+    // systemd did not start this stop: it still says active, and only admin.sock's ping tells (stopping: true + the rows)
+    const w = await fakeWsd(s, () => ({ version: 'x', maintenance: [SHRINK] }));
+    await w.pingOnly();
+    const r = await s.run([s.build], { STUB_WSD_STATE: 'active' });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/wsd is stopping and waits for volume maintenance/);
+    expect(r.out).toMatch(/#7 volume_shrink since 2026-10-01T12:00:00\.000Z/);
+    expect(r.out).toMatch(/--force/);
+    expect(w.pings()).toBe(1);
+    expect(s.calls().filter((c) => /^(docker|chown|systemctl)/.test(c))).toEqual([]);
+    expect(fs.existsSync(path.join(s.root, 'host', 'opt', 'releases'))).toBe(false);
+    await w.close();
+    // a row still waiting for its lock is maintenance too (wsd calls it off, but only once it gets the lock)
+    const q = await fakeWsd(s, () => ({ version: 'x', maintenance: [{ ...SHRINK, running: false }] }));
+    await q.pingOnly();
+    expect((await s.run([s.build])).code).toBe(1);
+    await q.close();
+    // stopping with nothing to wait for: it exits in a moment, and the release goes on
+    const idle = await fakeWsd(s, () => ({ version: 'x', maintenance: [] }));
+    await idle.pingOnly();
+    const ok = await s.run([s.build], { STUB_WSD_STATE: 'active' });
+    expect(ok.code, ok.out).toBe(0);
+    expect(ok.out).toMatch(/wsd is stopping \(no volume maintenance to wait for\)/);
+    await idle.close();
+    // the operator's override
+    const busy = await fakeWsd(s, () => ({ version: 'x', maintenance: [SHRINK] }));
+    await busy.pingOnly();
+    const forced = await s.run(['--force', '--rollback', '0.1.0-abc1234'], { STUB_WSD_STATE: 'active' });
+    expect(forced.code, forced.out).toBe(0);
+    expect(busy.pings()).toBe(0);
+  });
+
+  it('wsd\'s socket does not answer: only "inactive" or "failed" mean it is not running; any other state refuses (unless --force)', async () => {
+    const s = await stubbed();
+    expect((await s.run([s.build])).code).toBe(0); // installed (inactive: not running)
+    // an older wsd that closes admin.sock while it waits, one that is starting, one that hangs: never restarted blindly
+    for (const state of ['active', 'activating', 'deactivating', 'reloading', 'refreshing', 'maintenance', 'none']) {
+      const before = s.calls().length;
+      const r = await s.run(['--rollback', '0.1.0-abc1234'], { STUB_WSD_STATE: state });
+      expect(r.code, `${state}: ${r.out}`).toBe(1);
+      expect(r.out, state).toMatch(new RegExp(`systemd says it is ${state === 'none' ? 'in an unknown state' : state}`));
+      expect(r.out, state).toMatch(/journalctl -u halugraph-wsd/);
+      expect(r.out, state).toMatch(/--force/);
+      expect(s.calls().slice(before).filter((c) => /^systemctl (daemon-reload|restart)/.test(c)), state).toEqual([]);
+    }
+    for (const state of ['inactive', 'failed']) {
+      const r = await s.run(['--rollback', '0.1.0-abc1234'], { STUB_WSD_STATE: state });
+      expect(r.code, `${state}: ${r.out}`).toBe(0);
+      expect(r.out).toMatch(/wsd is not running/);
+    }
+    // a socket file nobody listens on (a wsd killed with SIGKILL leaves it) is "does not answer" as well
+    const elsewhere = path.join(path.dirname(s.wsdSocket), 'gone.sock');
+    const stale = net.createServer();
+    await new Promise<void>((r) => stale.listen(elsewhere, () => r()));
+    await fsp.rename(elsewhere, s.wsdSocket); // the close below cannot unlink it any more
+    await new Promise<void>((r) => stale.close(() => r()));
+    expect(fs.lstatSync(s.wsdSocket).isSocket()).toBe(true);
+    const refused = await s.run(['--rollback', '0.1.0-abc1234'], { STUB_WSD_STATE: 'active' });
+    expect(refused.code, refused.out).toBe(1);
+    expect(refused.out).toMatch(/systemd says it is active/);
+    const forced = await s.run(['--force', '--rollback', '0.1.0-abc1234'], { STUB_WSD_STATE: 'active' });
+    expect(forced.code, forced.out).toBe(0);
+  });
+
   it('usage', async () => {
     const s = await stubbed();
     const help = await s.run(['--help']);
     expect(help.code).toBe(0);
-    expect(help.out).toMatch(/release\.sh <dir>/);
+    expect(help.out).toMatch(/release\.sh \[--force\] <dir>/);
+    expect(help.out).toMatch(/--force/);
     expect((await s.run([])).code).toBe(2);
     expect((await s.run(['--bogus'])).code).toBe(2);
   });

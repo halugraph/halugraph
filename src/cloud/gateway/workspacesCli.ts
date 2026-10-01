@@ -10,8 +10,18 @@
  *
  * Talks to wsd over its socket (`docker.wsd_socket`); the process backend has no wsd (its workspaces end with the
  * gateway) and is refused. Exit codes: 0 done, 1 failed, 2 usage.
+ *
+ * Run as root (D6): what needs root first (cloud.yaml), then the process drops to the data folder's owner for good
+ * (`dropToDataOwner`: setgroups, setgid, setuid) before it touches data_dir — the profiles (logins) and the audit
+ * records. Every stop leaves a host audit record (`hostAudit.ts`, written before the stop, its outcome after):
+ * `workspace-stopped` with reason `admin` (stop <login>), `outdated` (stop --outdated, one per workspace) or
+ * `shutdown` (stop-all); the gateway writes it into the audit log, and cancels the user's running operations when it
+ * sees the workspace gone. A stop ends access, so it goes ahead when its record cannot be written (or the data
+ * folder cannot be reached) — the failure goes to stderr (the journal), spec §13.10.
  */
-import type { CloudConfig, UserStore, WsdApi, WsdStatusRow } from '../contracts';
+import { dropToDataOwner, processPrivileges, type Owner, type PrivilegeOps } from '../auth/files';
+import { beginHostAudit, type HostAuditEvent, type HostAuditTicket } from '../auth/hostAudit';
+import type { Clock, CloudConfig, UserStore, WsdApi, WsdStatusRow } from '../contracts';
 import { normalizeLogin } from '../../shared/cloudNames';
 
 export const WORKSPACES_USAGE = `usage: halugraph-cloud workspaces <command> [--config <cloud.yaml>]
@@ -32,7 +42,13 @@ export interface WorkspacesCliDeps {
   out?: (line: string) => void;
   err?: (line: string) => void;
   sleep?: (ms: number) => Promise<void>;
+  clock?: Clock;
+  /** The process's privilege calls (tests: a fake; null: never drop). Default: the real ones. */
+  privileges?: PrivilegeOps | null;
 }
+
+/** The host audit event of every stop (the host CLI's records, `hostAudit.ts`). */
+const STOPPED: HostAuditEvent = 'workspace-stopped';
 
 /** "90s", "10m", "1h", "30" (seconds) → ms, or null. */
 export function parseDuration(text: string): number | null {
@@ -161,24 +177,76 @@ export async function runWorkspacesCli(argv: readonly string[], deps: Workspaces
     err(`halugraph-cloud workspaces: cannot reach wsd at ${config.docker.wsdSocket}: ${(e as Error).message}`);
     return 1;
   }
+  const clock = deps.clock ?? { now: () => Date.now() };
+  // D6: the data folder's owner, for good, before anything in data_dir is touched (a link the gateway user planted
+  // there is then written through with the gateway user's rights only)
+  let data: { ok: true; owner: Owner | null } | { ok: false; error: string };
+  try {
+    data = { ok: true, owner: await dropToDataOwner(config.dataDir, deps.privileges === undefined ? processPrivileges : deps.privileges) };
+  } catch (e) {
+    data = { ok: false, error: (e as Error).message };
+  }
+  /** The pending record of a stop; null (and a line on stderr) when it cannot be written — the stop goes ahead. */
+  const record = async (target: string): Promise<HostAuditTicket | null> => {
+    try {
+      if (!data.ok) throw new Error(data.error);
+      return await beginHostAudit(config.dataDir, { event: STOPPED, target }, clock, data.owner);
+    } catch (e) {
+      err(`halugraph-cloud workspaces: the audit record could not be written (${(e as Error).message}); the stop goes ahead`);
+      return null;
+    }
+  };
+  const finish = async (ticket: HostAuditTicket | null, result: 'ok' | 'failed', reason: string) => {
+    if (!ticket) return;
+    await ticket.finish({ result, reason }).catch((e: unknown) => err(`halugraph-cloud workspaces: the audit record's outcome could not be written (${(e as Error).message})`));
+  };
   try {
     if (parsed.cmd === 'stop-all') {
-      const r = await withTimeout(wsd.stopAll('shutdown'), parsed.timeoutMs);
+      // how many, for the record (best effort: never holds up a host shutdown)
+      const before = await withTimeout(
+        wsd.status().catch(() => null),
+        Math.min(5_000, Math.floor(parsed.timeoutMs / 3)),
+      );
+      const ticket = await record(Array.isArray(before) ? `every workspace (${before.length} running)` : 'every workspace');
+      const r = await withTimeout(
+        wsd.stopAll('shutdown').then(
+          () => null,
+          (e: unknown) => e as Error,
+        ),
+        parsed.timeoutMs,
+      );
       if (r === 'timeout') {
+        await finish(ticket, 'failed', `shutdown: did not finish within ${Math.round(parsed.timeoutMs / 1000)} s`);
         err(`halugraph-cloud workspaces: stop-all did not finish within ${Math.round(parsed.timeoutMs / 1000)} s`);
         return 1;
       }
+      if (r !== null) {
+        await finish(ticket, 'failed', `shutdown: ${r.message}`);
+        throw r;
+      }
+      await finish(ticket, 'ok', 'shutdown');
       out('every workspace stopped');
       return 0;
     }
-    const users = await (deps.users ?? defaultUsers)(config);
+    if (!data.ok && parsed.cmd !== 'list') {
+      err(`halugraph-cloud workspaces: ${data.error}`);
+      return 1;
+    }
+    const users = data.ok ? await (deps.users ?? defaultUsers)(config) : null;
     if (parsed.cmd === 'stop') {
-      const p = await users.byLogin(parsed.login);
+      const p = await users!.byLogin(parsed.login);
       if (!p) {
         err(`halugraph-cloud workspaces: no user ${parsed.login}`);
         return 1;
       }
-      await wsd.stopWorkspace(p.id, 'admin');
+      const ticket = await record(`${p.login} (${p.id})`);
+      try {
+        await wsd.stopWorkspace(p.id, 'admin');
+      } catch (e) {
+        await finish(ticket, 'failed', `admin: ${(e as Error).message}`);
+        throw e;
+      }
+      await finish(ticket, 'ok', 'admin');
       out(`stopped the workspace of ${p.login} (${p.id})`);
       return 0;
     }
@@ -195,19 +263,24 @@ export async function runWorkspacesCli(argv: readonly string[], deps: Workspaces
       }
       let failed = 0;
       for (const r of outdated) {
+        const p = await users!.get(r.user).catch(() => null);
+        const ticket = await record(`${p?.login ?? `user ${r.user}`} (${r.user})`);
         try {
           await wsd.stopWorkspace(r.user, 'outdated');
+          await finish(ticket, 'ok', 'outdated');
           out(`stopped user ${r.user} (version ${r.endpoint.version})`);
         } catch (e) {
           failed++;
+          await finish(ticket, 'failed', `outdated: ${(e as Error).message}`);
           err(`halugraph-cloud workspaces: stopping user ${r.user} failed: ${(e as Error).message}`);
         }
       }
       return failed > 0 ? 1 : 0;
     }
+    if (!data.ok) err(`halugraph-cloud workspaces: logins unknown (${data.error})`);
     const named: (WsdStatusRow & { login: string | null })[] = [];
     for (const r of rows) {
-      const p = await users.get(r.user).catch(() => null);
+      const p = users ? await users.get(r.user).catch(() => null) : null;
       named.push({ ...r, login: p?.login ?? null });
     }
     if (parsed.json) {

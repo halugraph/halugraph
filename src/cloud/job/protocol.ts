@@ -7,12 +7,18 @@
  *           exactly N bytes of bundle follow
  *
  * The token travels only in the request line; nothing of it is ever in a result, an argument or a file.
+ *
+ * "Push as a new branch" (spec §13.8 steps 3–6): `sourceBranch` (push only) names the branch inside the bundle; the
+ * job fetches `refs/heads/<sourceBranch>:refs/heads/<branch>` and pushes `<branch>`. `jobOutcomeOf` is how wsd (and
+ * its process-backend stand-in) turns a result into the `JobOutcome` it hands on: a pull / import names the branch
+ * it fetched (for an import with branch '' the default branch the job found), never another one.
  */
 import { once } from 'node:events';
 import type { Readable, Writable } from 'node:stream';
 import { PassThrough } from 'node:stream';
 import type { GitErrorCode } from '../../shared/api';
 import { isValidBranchName } from '../../shared/cloudNames';
+import type { JobOutcome } from '../contracts';
 
 export const MAX_JOB_LINE_BYTES = 64 * 1024;
 /** Largest bundle in either direction (spec §13.8). */
@@ -29,6 +35,8 @@ export interface JobWireRequest {
   repo: string;
   /** refs/heads/<branch>; for import "" means the repository's default branch. */
   branch: string;
+  /** push only: the branch inside the bundle when it differs from `branch` ("Push as a new branch"). */
+  sourceBranch?: string;
   kind: JobKind;
   /** Process backend only (the fake GitHub on http://127.0.0.1): also allow plain http. */
   insecureHttp?: boolean;
@@ -101,7 +109,7 @@ export function parseJobRequest(line: string): { ok: true; request: JobWireReque
   }
   if (!v || typeof v !== 'object' || Array.isArray(v)) return { ok: false, error: 'the request is not an object' };
   const r = v as Record<string, unknown>;
-  for (const k of Object.keys(r)) if (!['token', 'gitUrl', 'repo', 'branch', 'kind', 'insecureHttp'].includes(k)) return { ok: false, error: `unknown field ${JSON.stringify(k)}` };
+  for (const k of Object.keys(r)) if (!['token', 'gitUrl', 'repo', 'branch', 'sourceBranch', 'kind', 'insecureHttp'].includes(k)) return { ok: false, error: `unknown field ${JSON.stringify(k)}` };
   if (r.kind !== 'push' && r.kind !== 'pull' && r.kind !== 'import') return { ok: false, error: 'kind must be push, pull or import' };
   if (r.insecureHttp !== undefined && typeof r.insecureHttp !== 'boolean') return { ok: false, error: 'insecureHttp must be a boolean' };
   const insecureHttp = r.insecureHttp === true;
@@ -110,7 +118,12 @@ export function parseJobRequest(line: string): { ok: true; request: JobWireReque
   if (typeof r.repo !== 'string' || !isValidRepo(r.repo)) return { ok: false, error: 'repo must be owner/name' };
   if (typeof r.branch !== 'string') return { ok: false, error: 'branch must be a string' };
   if (!(r.branch === '' && r.kind === 'import') && !isValidBranchName(r.branch)) return { ok: false, error: 'branch is not a valid branch name' };
-  return { ok: true, request: { token: r.token, gitUrl: r.gitUrl, repo: r.repo, branch: r.branch, kind: r.kind, ...(insecureHttp ? { insecureHttp } : {}) } };
+  if (r.sourceBranch !== undefined) {
+    if (r.kind !== 'push') return { ok: false, error: 'sourceBranch is for a push only' };
+    if (typeof r.sourceBranch !== 'string' || !isValidBranchName(r.sourceBranch)) return { ok: false, error: 'sourceBranch is not a valid branch name' };
+  }
+  const sourceBranch = r.sourceBranch as string | undefined;
+  return { ok: true, request: { token: r.token, gitUrl: r.gitUrl, repo: r.repo, branch: r.branch, ...(sourceBranch !== undefined ? { sourceBranch } : {}), kind: r.kind, ...(insecureHttp ? { insecureHttp } : {}) } };
 }
 
 export function encodeJobRequest(r: JobWireRequest): string {
@@ -125,6 +138,11 @@ export function parseJobResult(line: string): JobWireResult | null {
   } catch {
     return null;
   }
+  return asJobResult(v);
+}
+
+/** The well-formed fields of an (untrusted) result that was already parsed; null when it is not a result. */
+export function asJobResult(v: unknown): JobWireResult | null {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
   const r = v as Record<string, unknown>;
   if (typeof r.ok !== 'boolean') return null;
@@ -141,6 +159,28 @@ export function parseJobResult(line: string): JobWireResult | null {
     out.bundleBytes = r.bundleBytes;
   }
   if (out.ok && r.bundleBytes !== undefined && out.new === undefined) return null;
+  return out;
+}
+
+/**
+ * The `JobOutcome` for a job's result (spec §13.8): push → old / new / rejected; pull / import → the branch it
+ * fetched: the one asked for, or — import with branch '' — the default branch the job found. A successful pull /
+ * import that names no branch (where one is needed) or another branch than the one asked for is a failure.
+ */
+export function jobOutcomeOf(asked: { kind: JobKind; branch: string }, res: JobWireResult): JobOutcome {
+  const out: JobOutcome = { ok: res.ok };
+  if (res.old !== undefined) out.old = res.old;
+  if (res.new !== undefined) out.new = res.new;
+  if (res.rejected) out.rejected = true;
+  if (asked.kind !== 'push') {
+    const branch = res.branch ?? (res.ok && asked.branch !== '' ? asked.branch : undefined);
+    if (res.ok && branch === undefined) return { ok: false, code: 'failed', error: 'the job did not say which branch it fetched' };
+    if (res.ok && asked.branch !== '' && branch !== asked.branch) return { ok: false, code: 'failed', error: 'the job fetched another branch than the one asked for' };
+    if (branch !== undefined) out.branch = branch;
+  }
+  if (res.code) out.code = res.code;
+  if (res.error) out.error = res.error;
+  if (!out.ok && !out.code) out.code = 'failed';
   return out;
 }
 

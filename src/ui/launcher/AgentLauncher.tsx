@@ -27,9 +27,10 @@ import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
 import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
 import type { SvgIconComponent } from '@mui/icons-material';
 import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
+import { SESSION_END_TEXT, useCloudSession } from '../cloud/session';
 import { AgentConnectCard } from '../components/AgentConnectCard';
 import { CopyButton } from '../components/CopyButton';
-import { Markdown } from '../components/Markdown';
+import { InlineCodeText } from '../components/InlineCodeText';
 import { useNow } from '../panels/compiles/CompileStateChip';
 import { emitUiEvent } from '../state/events';
 import { useStore } from '../state/store';
@@ -464,7 +465,8 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
   const project = useStore((s) => s.server?.project);
   const presence = useStore((s) => s.server?.agent);
   const terminals = terminalsOf(project);
-  const { agents, loading, error } = useAgentsAvailable(terminals.available);
+  const ended = useCloudSession((s) => s.ended);
+  const { agents, loading, error } = useAgentsAvailable(terminals.available); // refreshAgents checks nothing once the session ended
   const { choice, setChoice } = useLauncherChoice();
   const pending = useLauncher((s) => s.pending);
   const running = useAgentTerminals().filter((t) => t.running);
@@ -623,12 +625,22 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
           {selectedCli && selectedStatus === 'ready' && infoOf(selectedCli)?.hint?.trim() && (
             // (M7, spec §11.7) hosted mode: a found, current CLI without a login — e.g. `codex login --device-auth`
             <Note tone="info" icon={<InfoOutlined />} testId="launcher-sign-in">
-              <Markdown>{infoOf(selectedCli)!.hint!.trim()}</Markdown>
+              {/* (M7) text with `code` only: the hint comes from the (untrusted) workspace — never links or markup */}
+              <Typography variant="body2" component="div">
+                <InlineCodeText text={infoOf(selectedCli)!.hint!.trim()} />
+              </Typography>
               <Box>
                 <Button size="small" variant="outlined" startIcon={<TerminalOutlined />} onClick={() => emitUiEvent('openTerminal', {})}>
                   Open a terminal
                 </Button>
               </Box>
+            </Note>
+          )}
+
+          {ended && (
+            // (M7) the cloud session ended: a launch would only fail
+            <Note tone="warning" icon={<WarningAmberOutlined />} testId="launcher-session-ended">
+              {SESSION_END_TEXT[ended].title}
             </Note>
           )}
 
@@ -638,7 +650,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
                 variant="contained"
                 size="large"
                 fullWidth
-                disabled={selectedStatus === 'checking'}
+                disabled={selectedStatus === 'checking' || ended !== null}
                 startIcon={selectedStatus === 'checking' ? <CircularProgress size={14} thickness={5} color="inherit" /> : <PlayArrowRounded />}
                 onClick={() => void startAgent(selectedCli)}
                 sx={{ py: 0.75, fontWeight: 600 }}

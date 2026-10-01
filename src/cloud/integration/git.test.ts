@@ -76,6 +76,8 @@ describe.skipIf(skip)('push, pull and import in the cloud — cloud mode is Linu
             { id: 601, name: 'synth-repo' },
             { id: 602, name: 'importable' },
             { id: 603, name: 'plain-repo' },
+            // GitHub's listing says trunk; the repository's HEAD (what the import job asks) is develop
+            { id: 604, name: 'moved-default', defaultBranch: 'trunk' },
           ],
           users: [{ id: ALICE.id, push: true }],
         },
@@ -101,7 +103,7 @@ describe.skipIf(skip)('push, pull and import in the cloud — cloud mode is Linu
     const none = await push();
     expect(none).toMatchObject({ status: 409, refusal: { code: 'no-target' } });
     const repos = (await alice.get('/_/api/github/repos')).json().repos;
-    expect(repos.map((r: { id: number }) => r.id).sort()).toEqual([601, 602, 603]);
+    expect(repos.map((r: { id: number }) => r.id).sort()).toEqual([601, 602, 603, 604]);
     const bound = await alice.put('/_/api/projects/synth/target', { repoId: 601 });
     expect(bound.status).toBe(200);
     expect(bound.json().project.target).toMatchObject({ owner: 'alice', repo: 'synth-repo' });
@@ -233,6 +235,18 @@ describe.skipIf(skip)('push, pull and import in the cloud — cloud mode is Linu
     expect(git(dir, ['rev-parse', 'refs/remotes/github/main'])).toBe(sha);
     const audit = await h.gateway.deps.audit.read(undefined, 200);
     expect(audit.entries.some((e) => e.event === 'import' && e.result === 'ok')).toBe(true);
+  }, 180_000);
+
+  it('imports the branch the job found as the default (branch \'\'), not the listing\'s, and tracks it', async () => {
+    const sha = await h.seedRepo('alice/moved-default', { '.hlg': HLG, 'graphs/main.yml': 'description: on develop\nnodes: []\n' }, 'develop');
+    git(h.gitRoot, ['--git-dir', bare('moved-default'), 'symbolic-ref', 'HEAD', 'refs/heads/develop']);
+    const project = await createProject(alice, 'moved', { fromRepoId: 604 });
+    expect(project).toMatchObject({ slug: 'moved', target: { owner: 'alice', repo: 'moved-default' } });
+    const dir = path.join(h.dataDir, 'homes', String(ALICE.id), 'projects', 'moved');
+    expect(fs.readFileSync(path.join(dir, 'graphs', 'main.yml'), 'utf8')).toBe('description: on develop\nnodes: []\n');
+    expect(git(dir, ['rev-parse', 'refs/remotes/github/develop'])).toBe(sha);
+    const audit = await h.gateway.deps.audit.read(undefined, 200);
+    expect(audit.entries.filter((e) => e.event === 'import').map((e) => [e.target, e.result, e.reason])).toContainEqual(['alice/moved-default#develop', 'ok', '→ moved']);
   }, 180_000);
 
   it('refuses to import a repository without .hlg and leaves nothing behind', async () => {

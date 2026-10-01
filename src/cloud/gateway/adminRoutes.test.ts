@@ -7,7 +7,7 @@ import { createWorkspaceManager } from './workspaces';
 const GIB = 1024 ** 3;
 const skipWin = process.platform === 'win32';
 
-function setup() {
+function setup(probe: { mem: number | null; disk: number | null } = { mem: 7 * GIB, disk: 300 * GIB }) {
   const base = fakeDeps({
     users: [
       profile(1, 'root-admin', 1, [{ id: 'aaaaaaaaaaaa', slug: 'secret-project', previewId: 'a'.repeat(16), createdAt: 'x', target: { installationId: 1, repoId: 2, fullName: 'root-admin/secret' } }]),
@@ -27,7 +27,7 @@ function setup() {
     acl: base.acl,
     operations,
     supervisorClient: () => fakeSupervisor(),
-    hostProbe: { memAvailableBytes: async () => 7 * GIB, diskFreeBytes: async () => 300 * GIB, loadAvg: () => [1, 2, 3] },
+    hostProbe: { memAvailableBytes: async () => probe.mem, diskFreeBytes: async () => probe.disk, loadAvg: () => [1, 2, 3] },
     pollIntervalMs: 0,
     readyTimeoutMs: 200,
     readyPollMs: 10,
@@ -85,6 +85,12 @@ describe.skipIf(skipWin)('admin routes — cloud mode is Linux-only (spec §13)'
     expect(r.body).not.toContain('secret');
   });
 
+  it('host numbers it could not read are null ("unknown"), never 0 (AdminOverviewResponse)', async () => {
+    const t = setup({ mem: null, disk: null });
+    const r = await t.call('GET', '/api/admin/overview');
+    expect(r.json.host).toMatchObject({ diskFreeBytes: null, memAvailableBytes: null });
+  });
+
   it('pages the audit log with a checked cursor and limit', async () => {
     const t = setup();
     const reads: unknown[][] = [];
@@ -114,11 +120,22 @@ describe.skipIf(skipWin)('admin routes — cloud mode is Linux-only (spec §13)'
     ]);
   });
 
-  it('refuses unknown or malformed user ids and actions it cannot audit', async () => {
+  it('refuses unknown or malformed user ids', async () => {
     const t = setup();
     for (const id of ['99', '0', '-1', '1e3', 'abc', '12345678901234567']) expect((await t.call('POST', `/api/admin/users/${id}/stop`)).status).toBe(404);
+  });
+
+  it('ends access even when the audit log cannot be written (spec §13.10): the failure goes to the journal', async () => {
+    const t = setup();
+    t.workspaces.start((await t.deps.users.get(2))!);
+    await vi.waitFor(() => expect(t.workspaces.status(2).status).toBe('running'));
     t.deps.audit.fail = true;
-    expect((await t.call('POST', '/api/admin/users/2/end-sessions')).status).toBe(503);
-    expect(t.deps.sessions.ended).toHaveLength(0);
+    const e = await t.call('POST', '/api/admin/users/2/end-sessions');
+    expect(e.status).toBe(200);
+    expect(t.deps.sessions.ended).toEqual([{ userId: 2, reason: 'admin' }]);
+    const s = await t.call('POST', '/api/admin/users/2/stop');
+    expect(s.status).toBe(200);
+    expect(t.deps.wsd.stops).toEqual([{ user: 2, reason: 'admin' }]);
+    expect(t.deps.logs.filter((l) => /audit log could not be written \(admin-(end-sessions|stop-workspace)\)/.test(l))).toHaveLength(2);
   });
 });

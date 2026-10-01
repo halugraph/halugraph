@@ -17,7 +17,7 @@ import type { CloudConfig, EnsureWorkspaceRequest, JobRequest } from '../contrac
 import { readJsonLine } from '../workspace/children';
 import { WORKSPACE_KEY_HEADER } from '../workspace/protocol';
 import type { CommandFor } from '../workspace/runner';
-import { childEnv, createLocalWsd, type LocalWsd } from './local';
+import { childEnv, createLocalWsd, WORKSPACE_ENV_PASSTHROUGH, type LocalWsd } from './local';
 
 const POSIX = process.platform !== 'win32';
 const LINUX = process.platform === 'linux';
@@ -88,7 +88,9 @@ process.stdin.on('end', () => {
   if (req.repo.endsWith('/hang')) { setInterval(() => {}, 1000); return; }
   if (req.kind === 'push') { process.stdout.write(JSON.stringify({ ok: true, old: null, new: 'c'.repeat(40) }) + '\\n'); return; }
   const bundle = Buffer.from('# v2 git bundle\\npulled bytes for ' + req.branch);
-  process.stdout.write(JSON.stringify({ ok: true, new: 'd'.repeat(40), branch: req.branch || 'main', bundleBytes: bundle.length }) + '\\n');
+  // an import of '' fetches the default branch ('trunk' here) and names it; owner/nobranch names none
+  const branch = req.repo.endsWith('/nobranch') ? {} : { branch: req.branch || 'trunk' };
+  process.stdout.write(JSON.stringify({ ok: true, new: 'd'.repeat(40), ...branch, bundleBytes: bundle.length }) + '\\n');
   process.stdout.write(bundle);
 });
 `,
@@ -110,10 +112,10 @@ function fakeApp() {
     async verifyUserCanPush(userToken: string, userId: number, installationId: number, repoId: number) {
       calls.push(`verify ${userId} ${installationId} ${repoId}`);
       if (userToken !== 'user-token-ok') return { ok: false as const, code: 'auth-required' as const, message: 'the GitHub authorization expired' };
-      return { ok: true as const, fullName: repoId === 66 ? 'owner/hang' : 'owner/repo', private: true };
+      return { ok: true as const, fullName: repoId === 66 ? 'owner/hang' : repoId === 67 ? 'owner/nobranch' : 'owner/repo', private: true };
     },
-    async installationToken(installationId: number, repoId: number) {
-      calls.push(`token ${installationId} ${repoId}`);
+    async installationToken(installationId: number, repoId: number, access: 'read' | 'write' = 'write') {
+      calls.push(`token ${installationId} ${repoId} ${access}`);
       return { token: 'ghs_installationTOKEN123', expiresAt: '2026-10-01T13:00:00Z' };
     },
     async revoke(token: string) {
@@ -215,7 +217,12 @@ async function make(over: Partial<Parameters<typeof createLocalWsd>[0]> = {}): P
 
 describe('childEnv', () => {
   it('keeps only allow-listed variables plus the given ones', () => {
-    expect(childEnv({ PATH: '/bin', LANG: 'C.UTF-8', HALUGRAPH_DEV_SESSION_KEY: 's', GITHUB_TOKEN: 't', AWS_SECRET_ACCESS_KEY: 'a' }, { HOME: '/h' })).toEqual({ PATH: '/bin', LANG: 'C.UTF-8', HOME: '/h' });
+    expect(childEnv({ PATH: '/bin', LANG: 'C.UTF-8', HALUGRAPH_DEV_SESSION_KEY: 's', GITHUB_TOKEN: 't', AWS_SECRET_ACCESS_KEY: 'a', HALUGRAPH_AGENT_PATH: '/f' }, { HOME: '/h' })).toEqual({ PATH: '/bin', LANG: 'C.UTF-8', HOME: '/h' });
+  });
+  it('workspaces also get the agent-finding variables of e2e/fake-agents, and only those', () => {
+    expect([...WORKSPACE_ENV_PASSTHROUGH].sort()).toEqual(['HALUGRAPH_AGENT_PATH', 'HLG_FAKE_AGENT_LOG', 'HLG_FAKE_CLAUDE_VERSION', 'HLG_FAKE_CODEX_VERSION', 'HLG_FAKE_NODE']);
+    const base = { PATH: '/bin', HALUGRAPH_AGENT_PATH: '/fake agents', HLG_FAKE_NODE: '/n', HLG_FAKE_AGENT_LOG: '/l', HLG_FAKE_CLAUDE_VERSION: '9', HALUGRAPH_DEV_SESSION_KEY: 's', HALUGRAPH_HOME: '/gw' };
+    expect(childEnv(base, { HOME: '/h' }, WORKSPACE_ENV_PASSTHROUGH)).toEqual({ PATH: '/bin', HALUGRAPH_AGENT_PATH: '/fake agents', HLG_FAKE_NODE: '/n', HLG_FAKE_AGENT_LOG: '/l', HLG_FAKE_CLAUDE_VERSION: '9', HOME: '/h' });
   });
 });
 
@@ -252,6 +259,20 @@ describe.skipIf(!POSIX)('createLocalWsd (cloud mode is Linux-only, spec §13)', 
       expect(cmdline).not.toContain(secret);
     }
     expect(environ).toContain(`HOME=${path.join(dir, 'data dir ä', 'homes', '7')}`);
+  });
+
+  it.skipIf(!LINUX)('Linux: a workspace gets HALUGRAPH_AGENT_PATH and the fake agents’ variables (e2e), a job does not', async () => {
+    const fake = { HALUGRAPH_AGENT_PATH: path.join(dir, 'fake agents'), HLG_FAKE_NODE: process.execPath, HLG_FAKE_AGENT_LOG: path.join(dir, 'fake agents', 'launches.jsonl'), HLG_FAKE_CODEX_VERSION: 'codex-cli 9.9.9' };
+    const w = await make({ env: { ...process.env, ...fake, HALUGRAPH_DEV_SESSION_KEY: 'secret-session-key', HALUGRAPH_SOMETHING: 'not passed' } });
+    await w.ensureWorkspace(ensureReq());
+    const [pid] = pidsMentioning(path.join(dir, 'data dir ä', 'run', '7', 'workspace.key'));
+    const environ = fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0');
+    for (const [k, v] of Object.entries(fake)) expect(environ).toContain(`${k}=${v}`);
+    expect(environ.join('\n')).not.toMatch(/HALUGRAPH_SOMETHING|secret-session-key/);
+    const r = await w.job({ user: 7, seq: 7, kind: 'push', installationId: 5, repoId: 6, fullName: 'owner/repo', branch: 'main', userToken: 'user-token-ok' }, Readable.from([Buffer.from('B')]));
+    expect(r.outcome.ok).toBe(true);
+    const [rec] = jobRecords();
+    for (const k of Object.keys(fake)) expect(rec.env[k], k).toBeUndefined();
   });
 
   it('stopWorkspace ends the supervisor and removes its key; the next start has a new key', async () => {
@@ -323,7 +344,7 @@ describe.skipIf(!POSIX)('createLocalWsd (cloud mode is Linux-only, spec §13)', 
       const w = await make();
       const r = await w.job(job(), Readable.from([Buffer.from('BUNDLE-BYTES')]));
       expect(r.outcome).toEqual({ ok: true, old: null, new: 'c'.repeat(40) });
-      expect(w.app.calls).toEqual(['verify 7 5 6', 'token 5 6']);
+      expect(w.app.calls).toEqual(['verify 7 5 6', 'token 5 6 write']);
       const [rec] = jobRecords();
       expect(rec.req).toEqual({ token: 'ghs_installationTOKEN123', gitUrl: 'http://127.0.0.1:9', repo: 'owner/repo', branch: 'main', kind: 'push', insecureHttp: true });
       expect(Buffer.from(rec.input, 'base64').toString()).toBe('BUNDLE-BYTES');
@@ -335,6 +356,16 @@ describe.skipIf(!POSIX)('createLocalWsd (cloud mode is Linux-only, spec §13)', 
       expect(w.app.revoked).toEqual(['ghs_installationTOKEN123']);
       expect(await waitFor(() => !fs.existsSync(rec.workDir))).toBe(true);
     });
+    it('push as a new branch: sourceBranch goes on the job line (only when given)', async () => {
+      const w = await make();
+      const r = await w.job(job({ branch: 'halugraph/20261001-1230', sourceBranch: 'feature/ä' }), Readable.from([Buffer.from('B')]));
+      expect(r.outcome).toEqual({ ok: true, old: null, new: 'c'.repeat(40) });
+      expect(await waitFor(() => w.app.revoked.length === 1)).toBe(true);
+      await w.job(job(), Readable.from([Buffer.from('B')]));
+      const [asNew, plain] = jobRecords();
+      expect(asNew.req).toEqual({ token: 'ghs_installationTOKEN123', gitUrl: 'http://127.0.0.1:9', repo: 'owner/repo', branch: 'halugraph/20261001-1230', sourceBranch: 'feature/ä', kind: 'push', insecureHttp: true });
+      expect(plain.req).not.toHaveProperty('sourceBranch');
+    });
     it('pull / import: the bundle comes back as a stream; import may name no branch', async () => {
       const w = await make();
       const pull = await w.job(job({ kind: 'pull', branch: 'feature/ä' }), null);
@@ -342,9 +373,17 @@ describe.skipIf(!POSIX)('createLocalWsd (cloud mode is Linux-only, spec §13)', 
       expect((await collect(pull.bundle!)).toString()).toBe('# v2 git bundle\npulled bytes for feature/ä');
       expect(await waitFor(() => w.app.revoked.length === 1)).toBe(true); // the job is over (one job per user at a time)
       const imp = await w.job(job({ kind: 'import', branch: '' }), null);
-      expect(imp.outcome).toMatchObject({ ok: true, branch: 'main' });
+      // JobOutcome.branch: the default branch the job found
+      expect(imp.outcome).toEqual({ ok: true, new: 'd'.repeat(40), branch: 'trunk' });
       expect((await collect(imp.bundle!)).toString()).toContain('pulled bytes for');
       expect(await waitFor(() => w.app.revoked.length === 2)).toBe(true);
+      // a job that names no branch for an import of '' is a failure; its bundle is dropped, the job cleaned up
+      const none = await w.job(job({ kind: 'import', branch: '', repoId: 67 }), null);
+      expect(none).toEqual({ outcome: { ok: false, code: 'failed', error: expect.stringMatching(/branch/) } });
+      expect(await waitFor(() => w.app.revoked.length === 3)).toBe(true);
+      expect(await waitFor(() => jobRecords().every((r) => !fs.existsSync(r.workDir)))).toBe(true);
+      // spec §13.8 step 4: contents:read for pull and import (never a write token outside a push)
+      expect(w.app.calls.filter((c) => c.startsWith('token '))).toEqual(['token 5 6 read', 'token 5 6 read', 'token 5 67 read']);
     });
     it('a failed verification never starts a job or mints a token', async () => {
       const w = await make();
@@ -355,7 +394,16 @@ describe.skipIf(!POSIX)('createLocalWsd (cloud mode is Linux-only, spec §13)', 
     });
     it('refuses bad requests and a second job of the same user (busy)', async () => {
       const w = await make();
-      for (const bad of [job({ branch: '-f' }), job({ branch: 'x:y' }), job({ kind: 'push', branch: '' }), job({ user: 0 }), job({ kind: 'nope' as 'push' })]) {
+      for (const bad of [
+        job({ branch: '-f' }),
+        job({ branch: 'x:y' }),
+        job({ kind: 'push', branch: '' }),
+        job({ user: 0 }),
+        job({ kind: 'nope' as 'push' }),
+        job({ sourceBranch: '+main' }),
+        job({ sourceBranch: '' }),
+        job({ kind: 'pull', sourceBranch: 'main' }),
+      ]) {
         expect((await w.job(bad, Readable.from([]))).outcome.ok).toBe(false);
       }
       expect((await w.job(job(), null)).outcome).toMatchObject({ ok: false, code: 'failed' });

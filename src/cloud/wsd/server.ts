@@ -1,10 +1,21 @@
 /**
- * `halugraph-cloud wsd` (spec §13.1): the root daemon. It listens only on `/run/halugraph-wsd/wsd.sock` (folder
- * 0750 root:halugraph, socket 0660), answers one request per connection with the verbs of `protocol.ts`, checks
- * the firewall at its start and every 60 s, and never stops workspaces when it stops (a restart keeps them).
+ * `halugraph-cloud wsd` (spec §13.1): the root daemon. No network listener; two unix sockets in
+ * `/run/halugraph-wsd/` (folder 0750 root:halugraph): `wsd.sock` (0660 root:halugraph) for the gateway, and
+ * `admin.sock` (0600 root:root) for the CLI on the host — the host-only verbs (grow, retire, volume_check,
+ * volume_shrink) are served there only. One request per connection with the verbs of `protocol.ts`. It checks the
+ * firewall at its start and every 60 s, removes the job containers an earlier wsd left, and never stops workspaces
+ * when it stops (a restart keeps them).
  *
- * `startWsd` serves any `WsdCore` (tests drive it with fakes); `runWsd` builds the real one from cloud.yaml and
- * the `github-app-key` credential.
+ * Stopping (SIGTERM — systemd sends it to wsd only, `KillMode=mixed` — SIGINT, or an uncaught exception): the
+ * gateway socket stops listening; admin.sock stays and answers `ping` only (its maintenance rows and `stopping:
+ * true`: what release.sh, doctor and the operator ask while wsd waits); any other request line is refused (`busy`,
+ * "wsd is stopping"). A running volume repair / shrink / grow / retire is waited for (logged: what it waits for;
+ * resize2fs must never be cut short; its CLI still gets its answer), with the firewall loop still guarding; then
+ * running jobs are killed (their tokens revoked), both sockets close, and the commands of requests still in flight
+ * get SIGTERM.
+ *
+ * `startWsd` serves any `WsdCore` on one socket (tests drive it with fakes); `serveWsd` is the daemon's sequence
+ * over its parts; `runWsd` builds the real parts from cloud.yaml and the `github-app-key` credential.
  */
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -15,17 +26,22 @@ import type { Clock } from '../contracts';
 import { MAX_BUNDLE_BYTES, readLine } from '../job/protocol';
 import { createWsdCore, type WsdCore } from './core';
 import { createDockerClient, DOCKER_SOCKET } from './docker';
-import { createFirewall } from './firewall';
+import { createFirewall, type Firewall } from './firewall';
 import { createGithubApp } from './githubApp';
-import { createJobRunner, dockerJobTransport } from './jobs';
-import { framedInput, MAX_REQUEST_LINE_BYTES, parseWsdRequest, WSD_PROTOCOL_VERSION, WsdError, type WsdRequest } from './protocol';
-import { execRunner } from './runner';
-import { createVolumeManager } from './volumes';
+import { createJobRunner, dockerJobTransport, type JobRunner } from './jobs';
+import { adminSocketPath, framedInput, MAX_REQUEST_LINE_BYTES, parseWsdRequest, WSD_PROTOCOL_VERSION, WsdError, type WsdRequest, type WsdScope } from './protocol';
+import { execRunner, type ExecRunner } from './runner';
+import { createVolumeManager, type VolumeManager } from './volumes';
 
 export interface WsdServerOptions {
   socketPath: string;
   core: WsdCore;
-  /** gid that may connect (the `halugraph` group); the folder and the socket get it. Omitted in tests. */
+  /**
+   * 'gateway' (default): wsd.sock, 0660, the folder 0750 root:<group>; the host-only verbs do not exist there.
+   * 'admin': admin.sock, 0600 root:root, every verb; the folder is left as the gateway socket made it.
+   */
+  scope?: WsdScope;
+  /** gid that may connect to the gateway socket (the `halugraph` group); the folder and the socket get it. Omitted in tests. */
   group?: number;
   log?: (line: string) => void;
   /** How long a client may take to send its request line (default 10 s). */
@@ -35,6 +51,14 @@ export interface WsdServerOptions {
 
 export interface RunningWsd {
   socketPath: string;
+  /** wsd is stopping: no new connection (the socket file goes), and a line that still arrives is refused (busy). */
+  stopListening(): Promise<void>;
+  /**
+   * wsd is stopping, but the socket stays: `ping` is answered (with `stopping: true`), every other request is
+   * refused (busy) — while wsd waits for its maintenance, the operator can still see what it waits for.
+   */
+  pingOnly(): Promise<void>;
+  /** The connections still open are cut, the socket file goes. */
   close(): Promise<void>;
 }
 
@@ -52,10 +76,13 @@ function socketAlive(p: string): Promise<boolean> {
 
 export async function startWsd(o: WsdServerOptions): Promise<RunningWsd> {
   const log = o.log ?? (() => undefined);
+  const scope: WsdScope = o.scope ?? 'gateway';
   const dir = path.dirname(o.socketPath);
   await fsp.mkdir(dir, { recursive: true, mode: 0o750 });
-  await fsp.chmod(dir, 0o750);
-  if (o.group !== undefined) await fsp.chown(dir, 0, o.group);
+  if (scope === 'gateway') {
+    await fsp.chmod(dir, 0o750);
+    if (o.group !== undefined) await fsp.chown(dir, 0, o.group);
+  }
   const old = await fsp.lstat(o.socketPath).catch(() => null);
   if (old) {
     if (!old.isSocket()) throw new Error(`${o.socketPath} exists and is not a socket`);
@@ -63,6 +90,12 @@ export async function startWsd(o: WsdServerOptions): Promise<RunningWsd> {
     await fsp.unlink(o.socketPath);
   }
   const sockets = new Set<net.Socket>();
+  let stopping = false;
+  /** While stopping, `ping` is still answered (admin.sock while wsd waits for its maintenance). */
+  let answerPing = false;
+  let closing: Promise<void> | null = null;
+  /** The listener closes once; its promise ends when the last connection has. */
+  const closeListener = () => (closing ??= new Promise<void>((r) => server.close(() => r())));
   const server = net.createServer({ allowHalfOpen: true }, (sock) => {
     if (sockets.size >= (o.maxConnections ?? 64)) {
       sock.end(JSON.stringify({ ok: false, code: 'busy', error: 'too many connections' }) + '\n', () => sock.destroy());
@@ -88,7 +121,9 @@ export async function startWsd(o: WsdServerOptions): Promise<RunningWsd> {
     }
     clearTimeout(timer);
     if (line === null) return void sock.destroy();
-    const parsed = parseWsdRequest(line);
+    const parsed = parseWsdRequest(line, scope);
+    // stopping: nothing is served but, where it is still answered, ping (what wsd waits for)
+    if (stopping && !(answerPing && parsed.ok && parsed.request.verb === 'ping')) return reply(sock, { ok: false, code: 'busy', error: 'wsd is stopping — try again in a moment' });
     if (!parsed.ok) return reply(sock, { ok: false, code: 'bad-request', error: parsed.error });
     const req = parsed.request;
     try {
@@ -104,12 +139,14 @@ export async function startWsd(o: WsdServerOptions): Promise<RunningWsd> {
     const c = o.core;
     switch (req.verb) {
       case 'ping':
-        return reply(sock, { ok: true, ...(await c.ping()), protocol: WSD_PROTOCOL_VERSION });
+        // stopping: only while wsd stops (it then waits for the maintenance it lists); absent while it serves
+        return reply(sock, { ok: true, ...(await c.ping()), protocol: WSD_PROTOCOL_VERSION, ...(stopping ? { stopping: true } : {}) });
       case 'ensure_workspace': {
         const { verb: _v, ...r } = req;
         void _v;
         const ep = await c.ensureWorkspace(r);
-        return reply(sock, { ok: true, ip: ep.host, port: ep.port, key: ep.key, startedAt: ep.startedAt, version: ep.version });
+        // volume: what happened to the image on this start (the gateway audits volume-created / volume-grown)
+        return reply(sock, { ok: true, ip: ep.host, port: ep.port, key: ep.key, startedAt: ep.startedAt, version: ep.version, volume: ep.volume ?? {} });
       }
       case 'stop_workspace':
         await c.stopWorkspace(req.user, req.reason);
@@ -130,6 +167,12 @@ export async function startWsd(o: WsdServerOptions): Promise<RunningWsd> {
       }
       case 'retire':
         return reply(sock, { ok: true, retiredAs: path.basename(await c.retire(req.user)) });
+      case 'volume_check': {
+        const r = await c.volumeCheck(req.user, req.repair, req.stop === true, req.hours);
+        return reply(sock, { ok: true, seq: r.seq, outcome: r.outcome, output: r.output });
+      }
+      case 'volume_shrink':
+        return reply(sock, { ok: true, seq: (await c.volumeShrink(req.user, req.gb, req.stop === true, req.hours)).seq });
       case 'job': {
         const { verb: _v, ...r } = req;
         void _v;
@@ -163,16 +206,39 @@ export async function startWsd(o: WsdServerOptions): Promise<RunningWsd> {
     server.once('error', reject);
     server.listen(o.socketPath, () => resolve());
   });
-  await fsp.chmod(o.socketPath, 0o660);
-  if (o.group !== undefined) await fsp.chown(o.socketPath, 0, o.group);
-  log(`wsd: listening on ${o.socketPath}`);
+  if (scope === 'admin') {
+    await fsp.chmod(o.socketPath, 0o600);
+    if (process.getuid?.() === 0) await fsp.chown(o.socketPath, 0, 0);
+  } else {
+    await fsp.chmod(o.socketPath, 0o660);
+    if (o.group !== undefined) await fsp.chown(o.socketPath, 0, o.group);
+  }
+  log(`wsd: listening on ${o.socketPath} (${scope})`);
+  let unlinked = false;
+  const unlink = async () => {
+    if (unlinked) return;
+    unlinked = true;
+    await fsp.rm(o.socketPath, { force: true }).catch(() => undefined);
+  };
   return {
     socketPath: o.socketPath,
+    async stopListening() {
+      stopping = true;
+      answerPing = false;
+      void closeListener();
+      await unlink();
+    },
+    async pingOnly() {
+      stopping = true;
+      answerPing = true;
+    },
     async close() {
-      const closed = new Promise<void>((r) => server.close(() => r()));
+      stopping = true;
+      answerPing = false;
+      const closed = closeListener();
       for (const s of sockets) s.destroy();
       await closed;
-      await fsp.rm(o.socketPath, { force: true }).catch(() => undefined);
+      await unlink();
     },
   };
 }
@@ -184,6 +250,101 @@ export function groupId(etcGroup: string, name: string): number | null {
     if (n === name && /^\d+$/.test(gid ?? '')) return Number(gid);
   }
   return null;
+}
+
+/**
+ * One bad promise must not take the root daemon down (every user's in-flight start, stop and job with it, and the
+ * revocation of running jobs' tokens): an unhandled rejection is logged and wsd keeps serving.
+ */
+export function installCrashGuards(log: (line: string) => void, proc: { on(event: string, handler: (e: unknown) => void): unknown } = process): void {
+  proc.on('unhandledRejection', (e) => log(`wsd: unhandled rejection: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`));
+}
+
+/**
+ * When wsd stops: SIGTERM / SIGINT (exit 0), or an uncaught exception (exit 1 — its state is unknown, so it stops
+ * serving at once, but like a SIGTERM it lets a running repair / shrink finish before it exits; systemd then
+ * restarts it, which keeps the workspaces). A second signal is no kill: it is logged and ignored.
+ */
+export function stopSignals(log: (line: string) => void, proc: { on(event: string, handler: (e?: unknown) => void): unknown } = process): { until: Promise<void>; exitCode(): number } {
+  installCrashGuards(log, proc);
+  let stop!: () => void;
+  const until = new Promise<void>((r) => (stop = r));
+  let stopping = false;
+  let code = 0;
+  const begin = (why: string) => {
+    if (stopping) return log(`wsd: ${why}: already stopping (it waits for running volume maintenance; journalctl -u halugraph-wsd)`);
+    stopping = true;
+    log(`wsd: ${why}: stopping`);
+    stop();
+  };
+  proc.on('SIGTERM', () => begin('SIGTERM'));
+  proc.on('SIGINT', () => begin('SIGINT'));
+  proc.on('uncaughtException', (e) => {
+    log(`wsd: uncaught exception: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+    code = 1;
+    begin('an uncaught exception');
+  });
+  return { until, exitCode: () => code };
+}
+
+export interface ServeWsdOptions {
+  core: WsdCore;
+  /** The image and mount folders, put in order at the start (`VolumeManager.prepare`). */
+  volumes?: Pick<VolumeManager, 'prepare'>;
+  firewall: Pick<Firewall, 'install'>;
+  jobs: Pick<JobRunner, 'stopAll'> | null;
+  /** The command runner: what still runs when wsd goes gets SIGTERM (after its maintenance ended). */
+  commands?: Pick<ExecRunner, 'terminateAll'>;
+  /** wsd.sock; admin.sock is next to it. */
+  socketPath: string;
+  group?: number;
+  log: (line: string) => void;
+  /** Resolves when wsd should stop (SIGTERM / SIGINT). */
+  until: Promise<void>;
+}
+
+/**
+ * The daemon's sequence: the firewall (missing, or an install that throws → one tick: stop every workspace, refuse
+ * starts), the image and mount folders (root 0700), the job containers an earlier wsd left (killed and removed), the
+ * gateway socket and the admin socket, the 60 s firewall loop; then, once `until` resolves: the gateway socket stops
+ * listening and admin.sock answers ping only (`stopping: true`; any other line is refused), running maintenance is
+ * waited for (`core.shutdown`, logged) while the loop keeps guarding, then the loop stops, running jobs are killed
+ * (their tokens revoked), both sockets close and the commands still running get SIGTERM. Workspaces keep running.
+ */
+export async function serveWsd(o: ServeWsdOptions): Promise<void> {
+  const { core, log } = o;
+  const missing = await o.firewall.install().catch((e: unknown) => [`the firewall could not be installed: ${(e as Error).message}`]);
+  if (missing.length > 0) {
+    log(`wsd: cloud-firewall-missing at start: ${missing.join('; ')}`);
+    await core.firewallTick();
+  }
+  // an older install's 0711 mnt/ is narrowed now, not at the next workspace start
+  await o.volumes?.prepare().catch((e: unknown) => log(`wsd: the mount folders are not as they must be (${(e as Error).message}); workspace starts fail until an operator fixes them (deploy/ornio/README.md)`));
+  const swept = await core.sweepJobs().catch((e) => {
+    log(`wsd: could not look for leftover jobs: ${(e as Error).message}`);
+    return 0;
+  });
+  if (swept > 0) log(`wsd: removed ${swept} job container(s) of an earlier wsd (they cannot be resumed)`);
+  const gateway = await startWsd({ socketPath: o.socketPath, core, group: o.group, log, scope: 'gateway' });
+  let admin: RunningWsd;
+  try {
+    admin = await startWsd({ socketPath: adminSocketPath(o.socketPath), core, log, scope: 'admin' });
+  } catch (e) {
+    await gateway.close();
+    throw e;
+  }
+  const stopLoop = core.startFirewallLoop(60_000);
+  await o.until;
+  // admin.sock keeps answering ping (the maintenance rows, stopping: true): release.sh and doctor see what wsd waits for
+  await Promise.all([gateway.stopListening(), admin.pingOnly()]);
+  // resize2fs must never be cut short: the CLI's connection stays open for its answer, the firewall loop keeps guarding
+  await core.shutdown();
+  stopLoop();
+  await o.jobs?.stopAll(10_000);
+  await Promise.all([gateway.close(), admin.close()]);
+  const n = (await o.commands?.terminateAll()) ?? 0;
+  if (n > 0) log(`wsd: stopped ${n} command(s) of requests still in flight`);
+  log('wsd: stopped (workspaces keep running)');
 }
 
 const USAGE = 'usage: halugraph-cloud wsd [--config <cloud.yaml>]';
@@ -208,6 +369,7 @@ export async function runWsd(argv: string[], env: NodeJS.ProcessEnv = process.en
     return 1;
   }
   const log = (line: string) => void process.stderr.write(line + '\n');
+  const signals = stopSignals(log);
   const clock: Clock = { now: () => Date.now() };
   try {
     const { loadCloudConfig } = await import('../config');
@@ -215,7 +377,7 @@ export async function runWsd(argv: string[], env: NodeJS.ProcessEnv = process.en
     if (config.backend !== 'docker') throw new Error('wsd is only used with backend: docker (the process backend has an in-process stand-in)');
     const gid = groupId(await fsp.readFile('/etc/group', 'utf8'), 'halugraph');
     if (gid === null) throw new Error('the system group "halugraph" does not exist (see deploy/ornio/README.md)');
-    let jobs = null;
+    let jobs: JobRunner | null = null;
     const credDir = env.CREDENTIALS_DIRECTORY;
     const keyFile = credDir ? path.join(credDir, 'github-app-key') : null;
     const docker = createDockerClient(DOCKER_SOCKET);
@@ -235,22 +397,12 @@ export async function runWsd(argv: string[], env: NodeJS.ProcessEnv = process.en
       log('wsd: no github-app-key credential: push, pull and import are unavailable');
     }
     const volumes = createVolumeManager({ store: config.store, uidBase: config.docker.uidBase, runner, clock });
-    const firewall = createFirewall({ runner, extraBlocked: config.firewall.extraBlocked });
+    const firewall = createFirewall({ runner, extraBlocked: config.firewall.extraBlocked, log });
     const core = createWsdCore({ config, clock, docker, volumes, firewall, jobs, runDir: path.dirname(config.docker.wsdSocket), log });
-    const missing = await firewall.install();
-    if (missing.length > 0) {
-      log(`wsd: cloud-firewall-missing at start: ${missing.join('; ')}`);
-      await core.firewallTick();
-    }
-    const server = await startWsd({ socketPath: config.docker.wsdSocket, core, group: gid, log });
-    const stopLoop = core.startFirewallLoop(60_000);
-    await new Promise<void>((resolve) => {
-      process.once('SIGTERM', resolve);
-      process.once('SIGINT', resolve);
-    });
-    stopLoop();
-    await server.close();
-    return 0;
+    await serveWsd({ core, volumes, firewall, jobs, commands: runner, socketPath: config.docker.wsdSocket, group: gid, log, until: signals.until });
+    // whatever still holds the event loop (a Docker keep-alive, a request's cleanup) does not keep wsd: it is done
+    setTimeout(() => process.exit(signals.exitCode()), 5_000).unref();
+    return signals.exitCode();
   } catch (e) {
     process.stderr.write(`halugraph-cloud wsd: ${(e as Error).message}\n`);
     return 1;

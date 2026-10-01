@@ -424,6 +424,23 @@ describe('StatusBar — push and the cloud (M7, spec §13.6, §13.8)', () => {
     expect(session.useCloudSession.getState().dialogHidden).toBe(false);
   });
 
+  it('once the session ended, Start agent and ↑N are gone (both would fail); the session item says why', async () => {
+    const { git, session, fx } = await mods();
+    for (const end of ['workspace-stopped', 'signed-out', 'access-removed'] as const) {
+      useStore.setState({ server: makeServerState({ project: makeProject({ terminal: { available: true }, hosted: fx.makeHosted() }) }) });
+      git.useGit.setState({ info: fx.makeGitRemoteInfo({ ahead: 2 }) });
+      const r = renderBar();
+      expect(screen.getByTestId('status-start-agent')).toBeInTheDocument();
+      expect(screen.getByTestId('status-git')).toHaveTextContent('↑2');
+      act(() => session.reportSessionEnd(end));
+      expect(screen.queryByTestId('status-start-agent'), end).toBeNull();
+      expect(screen.queryByTestId('status-git'), end).toBeNull();
+      expect(screen.getByTestId('status-session')).toHaveAttribute('data-ended', end);
+      r.unmount();
+      session.resetCloudSessionForTests();
+    }
+  });
+
   it('hosted wording for a lost connection', async () => {
     const { fx } = await mods();
     useStore.setState({ ready: false, loadError: 'cannot reach the halugraph server: Failed to fetch', server: makeServerState({ project: makeProject({ hosted: fx.makeHosted() }) }) });

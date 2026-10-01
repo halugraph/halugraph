@@ -13,6 +13,11 @@
  *
  * Every request passes the same Host / Origin checks as the API (DNS-rebinding guard). The served build
  * id is exposed in the `X-Halugraph-Build` header (`latest` when the build/latest folder was used).
+ *
+ * *(M7, spec §13.7)* Symlinks (a repository can commit them; git checks them out anywhere): a build folder is
+ * served only when it is reached from the project root without a link (`isLinkFreeFolder`), and a file only when
+ * its real path is inside the build folder's (`isCanonicalRequest`, every platform; a folder's index.html too) —
+ * anything else is the 404 page.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,7 +27,7 @@ import type { CompileManager } from './compiles';
 import { escapeHtml, htmlPage } from './html';
 import { BUILDS_DIR, LATEST_BUILD } from './paths';
 import { checkRequest, type SecurityOptions } from './security';
-import { isCanonicalRequest } from './staticGuard';
+import { isCanonicalRequest, isLinkFreeFolder } from './staticGuard';
 import { compareCompileIds, isCompileId } from './timestamp';
 
 /** Response header naming the build that was served (`<compile id>` or `latest`). */
@@ -103,8 +108,13 @@ function buildHandler(ctx: PreviewContext): RequestHandler {
         r.setHeader(PREVIEW_BUILD_HEADER, found.build);
       },
     });
-    // one name per file (Windows 8.3 short names, streams …): an alias of a hidden file is not served
-    void isCanonicalRequest(found.dir, req.path).then((ok) => (ok ? serve(req, res, () => notFound(ctx, res, id, req.path)) : notFound(ctx, res, id, req.path)));
+    // one name per file (Windows 8.3 short names, streams …): an alias of a hidden file is not served; (M7) on
+    // every platform the build folder is reached from the project root without a link, and no link leads a file
+    // out of it (a repository can commit symlinks — spec §13.7)
+    const allowed = async (): Promise<boolean> => (await isLinkFreeFolder(ctx.root, found.dir)) && (await isCanonicalRequest(found.dir, req.path));
+    void allowed()
+      .catch(() => false)
+      .then((ok) => (ok ? serve(req, res, () => notFound(ctx, res, id, req.path)) : notFound(ctx, res, id, req.path)));
   };
 }
 

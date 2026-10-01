@@ -194,12 +194,19 @@ export function fakeAcl(
   };
 }
 
-export function memoryAudit(): AuditLog & { entries: Omit<AuditEntry, 'prev' | 'ts'>[]; fail: boolean } {
+export function memoryAudit(): AuditLog & {
+  entries: Omit<AuditEntry, 'prev' | 'ts'>[];
+  /** Every write fails. */
+  fail: boolean;
+  /** Only the writes this picks fail (e.g. the result line of a push, not its start). */
+  failIf: ((entry: Omit<AuditEntry, 'prev' | 'ts'>) => boolean) | null;
+} {
   const a = {
     entries: [] as Omit<AuditEntry, 'prev' | 'ts'>[],
     fail: false,
+    failIf: null as ((entry: Omit<AuditEntry, 'prev' | 'ts'>) => boolean) | null,
     async write(entry: Omit<AuditEntry, 'prev' | 'ts'>) {
-      if (a.fail) throw new Error('audit log not writable');
+      if (a.fail || a.failIf?.(entry)) throw new Error('audit log not writable');
       a.entries.push(structuredClone(entry));
     },
     async read(): Promise<AdminAuditResponse> {
@@ -300,6 +307,8 @@ export interface FakeSupervisor extends SupervisorClient {
   hooks: {
     projects?: () => Promise<unknown>;
     project?: (slug: string) => Promise<unknown>;
+    /** Runs before the project is created (a slow or failing creation). */
+    create?: (slug: string) => Promise<void>;
     start?: (slug: string, o: SupervisorStartOptions) => Promise<unknown>;
     activity?: () => Promise<unknown>;
     git?: (slug: string) => Promise<unknown>;
@@ -356,6 +365,7 @@ export function fakeSupervisor(initial: Record<string, Partial<FakeProject>> = {
     },
     async create(r) {
       s.calls.push({ method: 'create', args: [r] });
+      if (s.hooks.create) await s.hooks.create(r.slug);
       if (projectsBySlug.has(r.slug)) throw new FakeHttpFailure(409, 'exists');
       projectsBySlug.set(r.slug, { name: r.name, running: false, token: token43(r.slug) });
       return sp(r.slug);
@@ -508,7 +518,12 @@ export function fakeWsd(version = '0.7.0'): FakeWsd {
     async job(r, input, signal) {
       const bytes = input ? await drain(input) : null;
       w.jobs.push({ r: structuredClone(r), input: bytes });
-      const res = w.hooks.job ? await w.hooks.job(r, bytes, signal) : { outcome: { ok: true, old: null, new: 'c'.repeat(40) }, bundle: r.kind === 'push' ? undefined : Buffer.from('remote bundle') };
+      // like the real job: pull / import report the branch they fetched (import with '' → the default branch, here main)
+      const res = w.hooks.job
+        ? await w.hooks.job(r, bytes, signal)
+        : r.kind === 'push'
+          ? { outcome: { ok: true, old: null, new: 'c'.repeat(40) } }
+          : { outcome: { ok: true, new: 'c'.repeat(40), branch: r.branch || 'main' }, bundle: Buffer.from('remote bundle') };
       return { outcome: res.outcome, bundle: res.bundle ? Readable.from([res.bundle]) : undefined };
     },
     async firewallCheck() {

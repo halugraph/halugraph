@@ -1,3 +1,5 @@
+import { safeReturnPath } from '../cloud/auth/loginRecords';
+import { targetPickerUrl } from '../cloud/gateway/gitRoutes';
 import { authorizeUrl, newRepoUrl, routeOf, signInUrl, targetFromSearch } from './route';
 
 describe('routeOf (spec §13.2: the dashboard is /<login>/, the admin page /_/admin/)', () => {
@@ -65,5 +67,37 @@ describe('sign-in and GitHub links', () => {
     expect(newRepoUrl('http://127.0.0.1:4100/apps/halugraph/installations/new', 'a1', 'bob')).toBe('http://127.0.0.1:4100/new?name=a1&owner=bob&visibility=private');
     expect(newRepoUrl('not a url', 'a1', 'bob')).toBe('https://github.com/new?name=a1&owner=bob&visibility=private');
     expect(newRepoUrl('javascript:alert(1)', 'a1', 'bob')).toBe('https://github.com/new?name=a1&owner=bob&visibility=private');
+  });
+});
+
+describe('the push target deep link survives the gateway (spec §13.8 "Target")', () => {
+  it("the gateway's GitRemoteInfo.github.targetUrl opens the picker of that project", () => {
+    for (const [publicUrl, slug] of [
+      ['https://halugraph.com', 'my-synth'],
+      ['https://halugraph.com/', 'a1'],
+      ['http://hlg.localhost:4321', 'x'.repeat(40)],
+    ]) {
+      const u = new URL(targetPickerUrl(publicUrl, 'skmp', slug));
+      expect(u.origin).toBe(new URL(publicUrl).origin);
+      expect(routeOf(u.pathname)).toEqual({ kind: 'dashboard', login: 'skmp' });
+      expect(targetFromSearch(u.search)).toBe(slug);
+    }
+  });
+
+  it("the GitHub re-authorization comes back to the same picker through the gateway's return check", () => {
+    for (const slug of ['my-synth', 'a1', 'x'.repeat(40)]) {
+      const signIn = new URL(authorizeUrl('skmp', slug), 'https://halugraph.com');
+      expect(signIn.pathname).toBe('/_/auth/login');
+      const back = safeReturnPath(signIn.searchParams.get('return')); // what the callback redirects to
+      expect(back).toBe(`/skmp/?target=${slug}`);
+      const u = new URL(back, 'https://halugraph.com');
+      expect(routeOf(u.pathname)).toEqual({ kind: 'dashboard', login: 'skmp' });
+      expect(targetFromSearch(u.search)).toBe(slug);
+    }
+  });
+
+  it('a sign-in that started on the deep link (a 401) comes back to it as well', () => {
+    const signIn = new URL(signInUrl('/skmp/?target=my-synth'), 'https://halugraph.com');
+    expect(safeReturnPath(signIn.searchParams.get('return'))).toBe('/skmp/?target=my-synth');
   });
 });

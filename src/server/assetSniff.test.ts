@@ -546,6 +546,62 @@ describe('declared type fallback', () => {
     for (const t of ['application/json', 'text/plain', 'text/html', 'application/javascript-like', 'image/png', 'application/wasm2', 'text/jscript.encode']) expect(isScriptingType(t), t).toBe(false);
   });
 
+  // every JavaScript MIME type essence of the WHATWG MIME Sniffing standard, plus WebAssembly (and its x- form)
+  const WHATWG_SCRIPTING = [
+    'application/ecmascript',
+    'application/javascript',
+    'application/x-ecmascript',
+    'application/x-javascript',
+    'text/ecmascript',
+    'text/javascript',
+    'text/javascript1.0',
+    'text/javascript1.1',
+    'text/javascript1.2',
+    'text/javascript1.3',
+    'text/javascript1.4',
+    'text/javascript1.5',
+    'text/jscript',
+    'text/livescript',
+    'text/x-ecmascript',
+    'text/x-javascript',
+    'application/wasm',
+    'application/x-wasm',
+  ];
+
+  it('(M7, review #39) every WHATWG JavaScript MIME type (text/javascript1.0–1.5, text/livescript …) and application/x-wasm is scripting: never stored from a declared type', () => {
+    for (const t of WHATWG_SCRIPTING) {
+      expect(isScriptingType(t), t).toBe(true);
+      expect(isScriptingType(`${t.toUpperCase()}; charset=utf-8`), t).toBe(true);
+      expect(declaredType(t), t).toBeNull();
+      expect(sniffAsset(input(Uint8Array.from([0x61, 0x6c, 0x65, 0x72, 0x74]), { name: 'x.js', declared: t })).mime, t).toBe('application/octet-stream');
+    }
+    expect(isScriptingType('text/javascript;goal=module')).toBe(true);
+    for (const t of ['text/javascript2-like', 'text/livescripts', 'application/x-wasmer', 'text/plain', 'text/x-script', 'text/typescript', 'application/vnd.foo+json']) expect(isScriptingType(t), t).toBe(false);
+  });
+
+  it('(M7, review #39) the same rule as the gateway (src/cloud/gateway/policy.ts): one answer for every type', async () => {
+    const gateway = (await import('../cloud/gateway/policy')).isScriptingType;
+    const corpus = [
+      ...WHATWG_SCRIPTING,
+      'TEXT/JavaScript; charset=utf-8',
+      'text/javascript;goal=module',
+      'application/vnd.foo+javascript',
+      'text/x-livescript',
+      'application/json',
+      'text/plain',
+      'text/html',
+      'image/png',
+      'image/svg+xml',
+      'application/octet-stream',
+      'application/javascript-like',
+      'application/wasm2',
+      'text/jscript.encode',
+      'text/typescript',
+      '',
+    ];
+    for (const t of corpus) expect(isScriptingType(t), t).toBe(gateway(t));
+  });
+
   it('declaredType normalizes', () => {
     expect(declaredType('Image/PNG ; foo=bar')).toBe('image/png');
     expect(declaredType('application/vnd.api+json')).toBe('application/vnd.api+json');

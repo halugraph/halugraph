@@ -16,6 +16,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { isInside } from './paths';
 
 /** sha1 hex digest of a string (utf8) or buffer. */
 export function sha1(content: string | Uint8Array): string {
@@ -226,6 +227,11 @@ export interface CopyDirOptions {
    * A skipped directory skips its whole subtree.
    */
   filter?: (rel: string, entry: Dirent) => boolean;
+  /**
+   * *(M7)* A symlinked file is copied only when its real path is inside `src`'s (default: every symlinked file is
+   * copied as its content) — a build must not turn a link to `~/.claude/.credentials.json` into a plain copy.
+   */
+  linksInside?: boolean;
 }
 
 /**
@@ -238,6 +244,7 @@ export async function copyDir(src: string, dst: string, opts: CopyDirOptions = {
   const copied: string[] = [];
   const srcStat = await fsp.stat(src);
   if (!srcStat.isDirectory()) throw new Error(`copyDir: ${src} is not a directory`);
+  const realSrc = opts.linksInside ? await fsp.realpath(src) : '';
 
   async function visit(rel: string): Promise<void> {
     const from = path.join(src, rel);
@@ -261,6 +268,10 @@ export async function copyDir(src: string, dst: string, opts: CopyDirOptions = {
           return;
         }
         if (!stat.isFile()) return;
+        if (opts.linksInside && entry.isSymbolicLink()) {
+          const real = await fsp.realpath(childFrom).catch(() => null);
+          if (real === null || !isInside(real, realSrc)) return;
+        }
         const childTo = path.join(to, entry.name);
         if (!overwrite && (await exists(childTo))) return;
         await fsp.copyFile(childFrom, childTo);

@@ -2,7 +2,8 @@
  * The GitHub calls the gateway makes for a user (spec §13.3, §13.8): the OAuth authorize URL (PKCE `S256`,
  * `allow_signup=false`, `redirect_uri` = `<public_url>/_/auth/callback`, a constant — never from a request header),
  * the code exchange (client secret + `code_verifier`), `GET /user`, and the repositories of the user's
- * installations of the app with `permissions.push` (for push targets).
+ * installations of the app with `permissions.push` (for push targets), each with its `default_branch` as
+ * `defaultBranch` (left out when it is not a valid branch name, `isValidBranchName`).
  *
  * Every call has a timeout (10 s), never follows a redirect, reads at most 1 MiB, and checks what comes back
  * (ids, logins, token characters). Errors are `GithubError` with a `kind` (`network`, `timeout`, `http`,
@@ -10,7 +11,7 @@
  * verifier.
  */
 import type { GithubReposResponse } from '../../shared/cloudApi';
-import { normalizeLogin } from '../../shared/cloudNames';
+import { isValidBranchName, normalizeLogin } from '../../shared/cloudNames';
 import type { CloudConfig, GatewaySecrets, GithubIdentity, GithubUserApi } from '../contracts';
 
 export const TOKEN_RE = /^[A-Za-z0-9_.-]{1,1024}$/;
@@ -173,14 +174,25 @@ export function createGithubUserApi(o: GithubUserApiOptions): GithubUserApi {
             token,
           )) as { repositories?: unknown } | null;
           if (!j || !Array.isArray(j.repositories)) throw new GithubError('invalid', 'GitHub sent no repository list');
-          for (const r of j.repositories as { id?: unknown; name?: unknown; owner?: { login?: unknown }; private?: unknown; html_url?: unknown; permissions?: { push?: unknown } }[]) {
+          for (const r of j.repositories as {
+            id?: unknown;
+            name?: unknown;
+            owner?: { login?: unknown };
+            private?: unknown;
+            html_url?: unknown;
+            default_branch?: unknown;
+            permissions?: { push?: unknown };
+          }[]) {
             if (!r || r.permissions?.push !== true) continue;
             if (typeof r.id !== 'number' || !Number.isSafeInteger(r.id) || r.id < 1) continue;
             if (typeof r.name !== 'string' || !/^[A-Za-z0-9._-]{1,100}$/.test(r.name) || r.name === '.' || r.name === '..') continue;
             const owner = r.owner?.login;
             if (typeof owner !== 'string' || !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(owner)) continue;
             const htmlUrl = typeof r.html_url === 'string' && /^https?:\/\//.test(r.html_url) ? r.html_url : `${web}/${owner}/${r.name}`;
-            out.push({ id: r.id, installationId, owner, repo: r.name, private: r.private === true, htmlUrl });
+            const repo: GithubReposResponse['repos'][number] = { id: r.id, installationId, owner, repo: r.name, private: r.private === true, htmlUrl };
+            // the branch an import or a new target starts from; a name halugraph would never push or pull is left out
+            if (typeof r.default_branch === 'string' && isValidBranchName(r.default_branch)) repo.defaultBranch = r.default_branch;
+            out.push(repo);
           }
           if (j.repositories.length < PER_PAGE) break;
         }

@@ -5,7 +5,7 @@ import net from 'node:net';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { makeRng } from '../../shared/testHelpers';
 import { forwardRequestHeaders } from './policy';
-import { acceptKey, clientFrame, closePayload, FrameRelay, proxyWebSocket, type ProxiedSocket, type ProxyWebSocketOptions, type WsLimits } from './ws';
+import { acceptKey, clientFrame, closePayload, FrameRelay, Liveness, proxyWebSocket, type ProxiedSocket, type ProxyWebSocketOptions, type WsLimits } from './ws';
 
 async function listen(server: http.Server | net.Server): Promise<number> {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
@@ -196,6 +196,102 @@ describe.skipIf(process.platform === 'win32')('proxyWebSocket — cloud mode is 
     }
   });
 
+  describe('dead peers (two missed pongs, spec §13.6)', () => {
+    /** A browser on a raw socket: the handshake, then whatever `act` does; it never answers a ping. */
+    async function rawBrowser(port: number, act: (s: net.Socket) => void = () => {}) {
+      const s = net.connect(port, '127.0.0.1');
+      s.on('error', () => {});
+      const key = Buffer.alloc(16, 2).toString('base64');
+      s.write(`GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+      let buf = Buffer.alloc(0);
+      s.on('data', (d) => (buf = Buffer.concat([buf, d])));
+      await expect.poll(() => buf.toString('latin1')).toContain('\r\n\r\n');
+      expect(buf.toString('latin1')).toMatch(/^HTTP\/1\.1 101/);
+      act(s);
+      const pings = () => {
+        let n = 0;
+        for (let i = buf.indexOf('\r\n\r\n') + 4; i >= 0 && i < buf.length; i = buf.indexOf(0x89, i + 1)) if (buf[i] === 0x89) n++;
+        return n;
+      };
+      return { s, pings, closed: new Promise<void>((r) => s.once('close', () => r())) };
+    }
+
+    it('a browser that answers no ping is cut after two missed pongs, and the workspace socket with it', async () => {
+      const up2 = await startUpstream();
+      const f2 = await startFront(up2.port, { limits: { pingIntervalMs: 40 } });
+      try {
+        const b = await rawBrowser(Number(new URL(f2.url).port));
+        await b.closed;
+        // it got at least two pings before it was given up
+        expect(b.pings()).toBeGreaterThanOrEqual(2);
+        await expect.poll(() => up2.closes).toEqual([1001]);
+        await expect.poll(() => f2.ended).toBe(1);
+      } finally {
+        for (const s of up2.sockets) s.terminate();
+        up2.wss.close();
+        await stop(f2.server);
+        await stop(up2.http);
+      }
+    });
+
+    it('a workspace that answers no ping is cut after two missed pongs; the browser hears why', async () => {
+      // a "workspace" that completes the handshake and then never answers anything
+      const sockets: net.Socket[] = [];
+      const raw = net.createServer((s) => {
+        sockets.push(s);
+        s.on('error', () => {});
+        s.once('data', (d) => {
+          const key = /sec-websocket-key: (\S+)/i.exec(d.toString())![1];
+          s.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(key)}\r\n\r\n`);
+        });
+      });
+      const port = await listen(raw);
+      const f2 = await startFront(port, { limits: { pingIntervalMs: 40 }, upstreamClosed: () => 4503 });
+      try {
+        const ws = await open(`${f2.url}/ws`);
+        const c = closed(ws);
+        const upstreamGone = new Promise<void>((r) => sockets[0].once('close', () => r()));
+        expect((await c).code).toBe(4503);
+        await upstreamGone;
+        await expect.poll(() => f2.ended).toBe(1);
+      } finally {
+        for (const s of sockets) s.destroy();
+        await stop(f2.server);
+        await stop(raw);
+      }
+    });
+
+    it('a peer that answers its pings — or keeps sending — stays open', async () => {
+      const up2 = await startUpstream();
+      const f2 = await startFront(up2.port, { limits: { pingIntervalMs: 40 } });
+      try {
+        const ws = await open(`${f2.url}/ws`); // the ws client answers pings itself
+        let talking = true;
+        const b = await rawBrowser(Number(new URL(f2.url).port), (s) => {
+          // a masked text frame "hi" every 15 ms, never a pong
+          const tick = () => {
+            if (!talking || s.destroyed) return;
+            s.write(Buffer.from([0x81, 0x82, 1, 2, 3, 4, 0x68 ^ 1, 0x69 ^ 2]));
+            setTimeout(tick, 15);
+          };
+          tick();
+        });
+        await expect.poll(() => b.pings() >= 4 && up2.pings.length >= 8, { timeout: 5000 }).toBe(true);
+        expect(ws.readyState).toBe(WebSocket.OPEN);
+        expect(b.s.destroyed).toBe(false);
+        expect(f2.ended).toBe(0);
+        talking = false;
+        ws.terminate();
+        b.s.destroy();
+      } finally {
+        for (const s of up2.sockets) s.terminate();
+        up2.wss.close();
+        await stop(f2.server);
+        await stop(up2.http);
+      }
+    });
+  });
+
   it('a frame over the limit closes both sides with 1009', async () => {
     const up2 = await startUpstream();
     const f2 = await startFront(up2.port, { limits: { maxFrameBytes: 1024 } });
@@ -281,12 +377,48 @@ describe.skipIf(process.platform === 'win32')('proxyWebSocket — cloud mode is 
   it('a normal close from the workspace is relayed; a dropped socket is 1011', async () => {
     const ws = await open(`${front.url}/ws`);
     const c = closed(ws);
-    up.sockets[0].close(4000, 'done');
-    expect(await c).toEqual({ code: 4000, reason: 'done' });
+    up.sockets[0].close(1000, 'done');
+    expect(await c).toEqual({ code: 1000, reason: 'done' });
     const ws2 = await open(`${front.url}/ws`);
     const c2 = closed(ws2);
     up.sockets[1].terminate();
     expect((await c2).code).toBe(1011);
+  });
+
+  it.each([4000, 4401, 4403, 4503, 4999])('a close code %s from the workspace becomes 1011: 4xxx codes are the gateway’s (spec §13.6)', async (code) => {
+    const ws = await open(`${front.url}/ws`);
+    const c = closed(ws);
+    up.sockets[0].close(code, 'you were signed out');
+    expect(await c).toEqual({ code: 1011, reason: 'the workspace closed the connection' });
+    await expect.poll(() => front.ended).toBe(1);
+  });
+
+  it('the workspace answering the browser’s close with a 4xxx code: the browser gets 1011', async () => {
+    const raw = net.createServer((s) => {
+      s.on('error', () => {});
+      let shook = false;
+      s.on('data', (d) => {
+        if (!shook) {
+          shook = true;
+          const key = /sec-websocket-key: (\S+)/i.exec(d.toString())![1];
+          s.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(key)}\r\n\r\n`);
+          return;
+        }
+        // any frame from the gateway (the browser's close): answer with a close frame of code 4401
+        if ((d[0] & 0x0f) === 8) s.end(Buffer.concat([Buffer.from([0x88, 0x02]), Buffer.from([4401 >> 8, 4401 & 0xff])]));
+      });
+    });
+    const port = await listen(raw);
+    const f2 = await startFront(port);
+    try {
+      const ws = await open(`${f2.url}/ws`);
+      const c = closed(ws);
+      ws.close(1000, 'tab closed');
+      expect((await c).code).toBe(1011);
+    } finally {
+      await stop(f2.server);
+      await stop(raw);
+    }
   });
 
   it('the browser going away closes the workspace side', async () => {
@@ -306,6 +438,19 @@ describe.skipIf(process.platform === 'win32')('proxyWebSocket — cloud mode is 
       const err = (await open(`${f2.url}/ws/terminal/x`).catch((e: unknown) => e)) as { status: number; headers: http.IncomingHttpHeaders };
       expect(err.status).toBe(403);
       expect(err.headers['set-cookie']).toBeUndefined();
+    } finally {
+      up2.wss.close();
+      await stop(f2.server);
+      await stop(up2.http);
+    }
+  });
+
+  it('a 401 refusal by the workspace → 502 (signed out is the gateway’s answer)', async () => {
+    const up2 = await startUpstream({ refuse: 401 });
+    const f2 = await startFront(up2.port);
+    try {
+      const err = (await open(`${f2.url}/ws/terminal/x`).catch((e: unknown) => e)) as { status: number };
+      expect(err.status).toBe(502);
     } finally {
       up2.wss.close();
       await stop(f2.server);
@@ -451,5 +596,42 @@ describe('FrameRelay (frame boundaries)', () => {
     r.push(clientFrame(8, closePayload(4000, 'x')));
     expect(seen).toEqual([4000]);
     expect(out).toHaveLength(0);
+  });
+});
+
+describe('Liveness (two missed pongs, spec §13.6)', () => {
+  it('a side whose pings go unanswered is gone at the second tick after the first ping went out', () => {
+    const l = new Liveness();
+    expect(l.tick(0, false)).toBe(false); // the first interval: no ping was out yet (an idle browser is not dead)
+    l.pingSent();
+    expect(l.tick(0, false)).toBe(false); // one missed pong
+    l.pingSent();
+    expect(l.tick(0, false)).toBe(true); // two
+  });
+  it('anything heard from the side (a pong, data) starts the count again', () => {
+    const l = new Liveness();
+    for (let i = 0; i < 10; i++) {
+      l.pingSent();
+      if (i % 2 === 0) l.heard();
+      expect(l.tick(i, false)).toBe(false);
+    }
+    l.pingSent();
+    l.heard();
+    expect(l.tick(0, false)).toBe(false);
+    l.pingSent();
+    expect(l.tick(0, false)).toBe(false);
+    l.pingSent();
+    expect(l.tick(0, false)).toBe(true);
+  });
+  it('a ping stuck behind a frame that no longer moves counts as missed; one behind a moving frame does not', () => {
+    const stuck = new Liveness();
+    expect(stuck.tick(100, true)).toBe(false);
+    expect(stuck.tick(100, true)).toBe(false);
+    expect(stuck.tick(100, true)).toBe(true);
+    const moving = new Liveness();
+    for (let i = 0; i < 10; i++) expect(moving.tick(100 + i * 1000, true)).toBe(false);
+    // an unknown byte count never counts as stuck
+    const unknown = new Liveness();
+    for (let i = 0; i < 5; i++) expect(unknown.tick(null, true)).toBe(false);
   });
 });

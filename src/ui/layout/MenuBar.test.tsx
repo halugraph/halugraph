@@ -234,6 +234,20 @@ describe('Push button (M7, spec §13.8)', () => {
     expect(screen.getByTestId('push-button')).toHaveAccessibleName('Push — git is not installed on this computer');
   });
 
+  it('(M7) is disabled once the cloud session ended, and says why', async () => {
+    const session = await import('../cloud/session');
+    try {
+      useGit.setState({ info: makeGitRemoteInfo() });
+      renderBar();
+      expect(screen.getByTestId('push-button')).toBeEnabled();
+      act(() => session.reportSessionEnd('workspace-stopped'));
+      expect(screen.getByTestId('push-button')).toBeDisabled();
+      expect(screen.getByTestId('push-button')).toHaveAccessibleName('Push — Your workspace stopped — reload to start it');
+    } finally {
+      session.resetCloudSessionForTests();
+    }
+  });
+
   it('shows a spinner while a push runs', () => {
     useGit.setState({ info: makeGitRemoteInfo(), running: makeGitOperation() });
     renderBar();

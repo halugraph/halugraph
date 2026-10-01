@@ -49,7 +49,7 @@ export function CloudBanner() {
           {...(notice.level === 'warn' ? { onClose: () => setWarnClosed(true) } : {})}
           action={
             notice.level === 'warn' ? undefined : (
-              <Button color="inherit" size="small" href={dashboardHref(hosted)}>
+              <Button color="inherit" size="small" href={dashboardHref()}>
                 Dashboard
               </Button>
             )

@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanText, ensurePrivateDir, KeyedMutex, ownerToApply, readIfExists, removeIfExists, withFileLock, writeFileAtomic } from './files';
+import { cleanText, dropToDataOwner, ensurePrivateDir, KeyedMutex, ownerToApply, readIfExists, removeIfExists, withFileLock, writeFileAtomic, type PrivilegeOps } from './files';
+import { fakePrivileges } from './testPrivileges';
 
 const WIN = process.platform === 'win32';
 let dir: string;
@@ -133,3 +134,44 @@ describe('cleanText', () => {
     expect(cleanText('🎹'.repeat(5), 3)).toBe('🎹🎹🎹');
   });
 });
+
+describe.skipIf(WIN)('the root host CLI drops to the data folder’s owner (D6, finding #11) — cloud mode is Linux-only (spec §13)', () => {
+  it('as root: setgroups, setgid, setuid to the owner of data_dir, in that order, for good', async () => {
+    const st = fs.statSync(dir);
+    const ops = fakePrivileges(0);
+    expect(await dropToDataOwner(dir, ops)).toEqual({ uid: st.uid, gid: st.gid });
+    if (st.uid === 0) return; // the tests run as root: the data folder is root's, nothing to become (checked below)
+    expect(ops.calls).toEqual([`setgroups ${st.gid}`, `setgid ${st.gid}`, `setuid ${st.uid}`]);
+  });
+
+  it('not root: nothing to drop', async () => {
+    const ops = fakePrivileges(1000);
+    expect(await dropToDataOwner(dir, ops)).toBeNull();
+    expect(ops.calls).toEqual([]);
+  });
+
+  it('refuses to go on when the drop did not take, or data_dir is missing or not a folder', async () => {
+    const stuck: PrivilegeOps = { ...fakePrivileges(0), setuid: () => undefined };
+    if (fs.statSync(dir).uid !== 0) await expect(dropToDataOwner(dir, stuck)).rejects.toThrow(/could not drop root/);
+    await expect(dropToDataOwner(path.join(dir, 'missing'), fakePrivileges(0))).rejects.toThrow(/does not exist/);
+    fs.writeFileSync(path.join(dir, 'f'), '');
+    await expect(dropToDataOwner(path.join(dir, 'f'), fakePrivileges(0))).rejects.toThrow(/not a folder/);
+  });
+
+  it('a folder swapped for a symbolic link between mkdir and chmod is never followed (no chmod of the link target)', async () => {
+    const victim = path.join(dir, 'victim');
+    fs.writeFileSync(victim, 'x', { mode: 0o644 });
+    fs.chmodSync(victim, 0o644);
+    const d = path.join(dir, 'new');
+    await expect(
+      ensurePrivateDir(d, null, {
+        afterMkdirForTests: (made) => {
+          fs.rmdirSync(made);
+          fs.symlinkSync(victim, made);
+        },
+      }),
+    ).rejects.toThrow();
+    expect(fs.statSync(victim).mode & 0o777).toBe(0o644);
+  });
+});
+

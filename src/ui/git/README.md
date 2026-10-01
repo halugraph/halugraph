@@ -12,8 +12,8 @@ pushes through a job with a short-lived GitHub App token (spec §13.8).
 |---|---|
 | `model.ts` | pure: `parseGitOperation` / `isGitRemoteInfo` (server data is checked), `pushBlocker` (why Push cannot work at all: no git, no repository, no commit, no routes), `pushTarget` (`origin/main` or `owner/repo`), `uncommittedNote` ("3 changed files are not committed and are not pushed."), `nestedNote`, `aheadItem` (`↑N`), `pushResultText` / `pullResultText`, `remoteUrlProblem` (the server's URL rules, checked before sending) |
 | `state.ts` | `useGit` (zustand: `info`, `error`, `running`), `refreshGitInfo()` (newest answer wins; a refusal clears `info`, a network failure keeps it), `waitForOperation(op, onProgress)` (polls every `GIT_POLL_MS`; 404 → failed, 20 network errors in a row → `timeout`, cloud session ended → null), `installGitTracking()` (bootstrap: once loaded, after every `saved`, when HEAD moves), test helpers `setGitDepsForTests` / `resetGitForTests` |
-| `flows.ts` | `pushFlow({ asNewBranch? })`, `pullFlow({ offerPush? })` — what a click does: busy / blocked notes; cloud: no target → the dashboard's picker (same-origin URL only), no authorization → **Authorize on GitHub** (http(s) only); local: no remote → *Where should Push send this project?* → `POST /api/git/remote`; unsaved edits → **Save and push** / **Push saved commits** (saving runs the `file.save` command); the nested warning once per page load; a progress toast that becomes the result; rejected → **Pull and merge** / **Push as a new branch**; never throws |
-| `PushButton.tsx` | the toolbar button (`data-testid="push-button"`, `data-tour="push-button"`) |
+| `flows.ts` | `pushFlow({ asNewBranch? })`, `pullFlow({ offerPush? })` — what a click does: busy / blocked notes; *(M7)* the remote info is read again right before deciding (a target bound or an authorization given in the dashboard tab counts without a reload); cloud: no target → the dashboard's picker (`dashboardHref({ target: true })`: `/<login>/?target=<slug>` from the page), no authorization → **Authorize on GitHub** (http(s) only); local: no remote → *Where should Push send this project?* → `POST /api/git/remote`; unsaved edits → **Save and push** / **Push saved commits** (saving runs the `file.save` command); the nested warning once per page load; a progress toast that becomes the result; rejected → **Pull and merge** / **Push as a new branch**; *(M7)* once the cloud session ended nothing is sent (`refuseAfterSessionEnd`: the session dialog shows again); never throws |
+| `PushButton.tsx` | the toolbar button (`data-testid="push-button"`, `data-tour="push-button"`); disabled with the reason as its tooltip (`pushBlocker`, or *(M7)* the session end's title once the cloud session ended) |
 
 Used elsewhere: the commands `git.push` / `git.pull` (`commands/builtin.ts`, File menu → Push), the status bar's
 `↑N` / *Pushing…* (`layout/StatusBar.tsx`, test id `status-git`), the History panel's **PUSHED** mark
@@ -23,8 +23,10 @@ Used elsewhere: the commands `git.push` / `git.pull` (`commands/builtin.ts`, Fil
 
 * Never build a force push: the UI only sends `{}` or `{ asNewBranch: true }`; the server never adds `+` or
   `--force`.
-* URLs from the server are opened only when safe: `safeHttpUrl` (authorization, a pushed branch's page) and
-  `sameOriginHref` (the dashboard). In the cloud they pass through the user's own workspace.
+* URLs from the server are opened only when safe: `safeHttpUrl` (the gateway's authorization link, a pushed
+  branch's page); the dashboard's target picker is built from the page (`dashboardHref({ target: true })`),
+  never from `github.targetUrl`. A server string in a dialog's Markdown (the nested repository path) goes
+  through `mdInlineCode`. In the cloud the rest of `GitRemoteInfo` passes through the user's own workspace.
 * The UI never long-polls (the gateway cuts requests at 95 s): operations are polled.
 * Words shown here are quoted in `docs/user/git-and-history.md` › Push and `docs/user/cloud.md`;
   `panels/docs/cloud.test.ts` pins them.

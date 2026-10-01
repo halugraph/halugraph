@@ -4,12 +4,12 @@
  * with a minimal environment (nothing of wsd's own environment reaches a child) and a timeout.
  *
  * Everything that runs commands takes a `CommandRunner`, so tests record the exact argv (`recordingRunner`) and
- * nothing privileged ever runs on the development machine.
+ * nothing privileged ever runs on the development machine. Output is bounded (head + tail), never a reason to kill.
  */
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 
 export interface CommandResult {
-  /** Exit code; 127 when the program could not be started, 124 on timeout. */
+  /** Exit code; 127 when the program could not be started, 124 on timeout (or another signal). */
   code: number;
   stdout: string;
   stderr: string;
@@ -30,28 +30,124 @@ export const COMMAND_ENV: Readonly<Record<string, string>> = Object.freeze({
   LC_ALL: 'C',
 });
 
-const MAX_OUTPUT = 4 * 1024 * 1024;
+/** Of a long output, the first and the last MiB are kept (what a parser or a person reads); never a kill for it. */
+export const OUTPUT_HEAD_BYTES = 1024 * 1024;
+export const OUTPUT_TAIL_BYTES = 1024 * 1024;
 
-/** The real runner: `execFile` (no shell), `COMMAND_ENV`, output capped at 4 MiB, killed on timeout. */
-export function execRunner(): CommandRunner {
+/** The first `OUTPUT_HEAD_BYTES` and the last `OUTPUT_TAIL_BYTES` of a stream, with a marker for what is between. */
+function boundedOutput() {
+  const head: Buffer[] = [];
+  let headLen = 0;
+  const tail: Buffer[] = [];
+  let tailLen = 0;
+  let omitted = 0;
   return {
-    run(file, args, o = {}) {
+    push(chunk: Buffer) {
+      if (headLen < OUTPUT_HEAD_BYTES) {
+        const take = Math.min(chunk.length, OUTPUT_HEAD_BYTES - headLen);
+        head.push(chunk.subarray(0, take));
+        headLen += take;
+        chunk = chunk.subarray(take);
+        if (chunk.length === 0) return;
+      }
+      tail.push(chunk);
+      tailLen += chunk.length;
+      while (tailLen > OUTPUT_TAIL_BYTES) {
+        const over = tailLen - OUTPUT_TAIL_BYTES;
+        const first = tail[0];
+        if (first.length <= over) {
+          tail.shift();
+          tailLen -= first.length;
+          omitted += first.length;
+        } else {
+          tail[0] = first.subarray(over);
+          tailLen -= over;
+          omitted += over;
+        }
+      }
+    },
+    text(): string {
+      const h = Buffer.concat(head).toString('utf8');
+      const t = Buffer.concat(tail).toString('utf8');
+      return omitted > 0 ? `${h}\n[… ${omitted} bytes left out …]\n${t}` : h + t;
+    },
+  };
+}
+
+/** The real runner, and its running commands. */
+export interface ExecRunner extends CommandRunner {
+  /**
+   * SIGTERM to every command still running, SIGKILL to those left after `graceMs` (default the kill grace); resolves
+   * once they have all ended → how many there were. wsd calls it last when it stops — after its maintenance ended.
+   */
+  terminateAll(graceMs?: number): Promise<number>;
+}
+
+/**
+ * The real runner: `spawn` (no shell), `COMMAND_ENV`, no stdin. Output is kept as its head and tail — a command is
+ * never killed for printing a lot (an `e2fsck -y` of a damaged image prints a line per fix). On timeout it gets
+ * SIGTERM (e2fsck stops cleanly on it; resize2fs does not — a shrink cut short leaves the filesystem for
+ * `e2fsck -f -y`, which is why the volume verbs get a bound of hours), and SIGKILL only after `killGraceMs`
+ * (default 30 s).
+ */
+export function execRunner(o: { killGraceMs?: number } = {}): ExecRunner {
+  const grace = o.killGraceMs ?? 30_000;
+  /** Running commands → a function that ends them (SIGTERM, then SIGKILL after the grace) and resolves when closed. */
+  const live = new Map<ReturnType<typeof spawn>, (graceMs: number, why: string) => Promise<void>>();
+  return {
+    async terminateAll(graceMs = grace) {
+      const ends = [...live.values()];
+      await Promise.all(ends.map((end) => end(graceMs, 'wsd is stopping')));
+      return ends.length;
+    },
+    run(file, args, ro = {}) {
       return new Promise((resolve) => {
-        execFile(
-          file,
-          [...args],
-          { env: { ...COMMAND_ENV }, timeout: o.timeoutMs ?? 120_000, killSignal: 'SIGKILL', maxBuffer: MAX_OUTPUT, shell: false, windowsHide: true },
-          (err, stdout, stderr) => {
-            if (!err) return resolve({ code: 0, stdout: String(stdout), stderr: String(stderr) });
-            const e = err as NodeJS.ErrnoException & { code?: number | string; killed?: boolean; signal?: string };
-            let code: number;
-            if (typeof e.code === 'number') code = e.code;
-            else if (e.code === 'ENOENT' || e.code === 'EACCES') code = 127;
-            else if (e.killed || e.signal) code = 124;
-            else code = 1;
-            resolve({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') || e.message });
-          },
-        );
+        const out = boundedOutput();
+        const err = boundedOutput();
+        let timedOut = false;
+        let settled = false;
+        let killTimer: NodeJS.Timeout | undefined;
+        let closed!: () => void;
+        const closedP = new Promise<void>((r) => (closed = r));
+        const finish = (r: CommandResult) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          clearTimeout(killTimer);
+          live.delete(child);
+          closed();
+          resolve(r);
+        };
+        let child: ReturnType<typeof spawn>;
+        try {
+          child = spawn(file, [...args], { env: { ...COMMAND_ENV }, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        } catch (e) {
+          return resolve({ code: 127, stdout: '', stderr: (e as Error).message });
+        }
+        let reason = '';
+        const end = (graceMs: number, why: string) => {
+          if (!timedOut) {
+            timedOut = true;
+            reason = why;
+            child.kill('SIGTERM');
+            killTimer = setTimeout(() => child.kill('SIGKILL'), graceMs);
+          }
+          return closedP;
+        };
+        live.set(child, end);
+        const timer = setTimeout(() => void end(grace, `timed out after ${ro.timeoutMs ?? 120_000} ms`), ro.timeoutMs ?? 120_000);
+        child.stdout!.on('data', (c: Buffer) => out.push(c));
+        child.stderr!.on('data', (c: Buffer) => err.push(c));
+        child.once('error', (e: NodeJS.ErrnoException) => {
+          const code = e.code === 'ENOENT' || e.code === 'EACCES' ? 127 : 1;
+          finish({ code, stdout: out.text(), stderr: err.text() || e.message });
+        });
+        child.once('close', (code, signal) => {
+          const stderr = err.text();
+          if (timedOut) return finish({ code: 124, stdout: out.text(), stderr: stderr || reason });
+          if (signal) return finish({ code: 124, stdout: out.text(), stderr: stderr || `killed by ${signal}` });
+          finish({ code: code ?? 1, stdout: out.text(), stderr });
+        });
       });
     },
   };

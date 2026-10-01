@@ -136,20 +136,69 @@ describe('rename and trash', () => {
     await d.emptyTrash();
     expect(fs.existsSync(path.join(home, 'elsewhere', 'proj', '.hlg'))).toBe(true);
   });
-  it('purges entries older than 7 days (by name; unparsable names by mtime) and empties on request', async () => {
+  it('purges entries older than 7 days by their trash name only (never by mtime) and empties on request', async () => {
     const d = dirs();
     const trash = path.join(home, '.halugraph-trash');
     await fsp.mkdir(path.join(trash, 'old-20260920T000000Z', 'x'), { recursive: true });
+    await fsp.mkdir(path.join(trash, 'old-20260920T000000Z-2'), { recursive: true });
     await fsp.mkdir(path.join(trash, 'new-20260930T000000Z'), { recursive: true });
     await fsp.mkdir(path.join(trash, 'odd name'), { recursive: true });
     await fsp.utimes(path.join(trash, 'odd name'), new Date(now - 30 * 86400_000), new Date(now - 30 * 86400_000));
-    expect((await d.purgeTrash()).sort()).toEqual(['odd name', 'old-20260920T000000Z']);
-    expect(fs.readdirSync(trash)).toEqual(['new-20260930T000000Z']);
+    expect((await d.purgeTrash()).sort()).toEqual(['old-20260920T000000Z', 'old-20260920T000000Z-2']);
+    expect(fs.readdirSync(trash).sort()).toEqual(['new-20260930T000000Z', 'odd name']);
     await d.emptyTrash();
     expect(fs.readdirSync(trash)).toEqual([]);
     // no trash folder at all is fine
     await removeTree(trash);
     expect(await d.purgeTrash()).toEqual([]);
     await d.emptyTrash();
+  });
+});
+
+describe.skipIf(!POSIX)('a ~/.halugraph-trash that is no real folder is never followed (finding #46; POSIX: cloud mode is Linux-only, spec §13)', () => {
+  const eightDaysAgo = () => new Date(now - 8 * 86400_000);
+
+  it('a link to the home: purge and empty delete nothing (not ~/projects, not ~/.claude)', async () => {
+    await fakeProject(path.join(home, 'projects', 'p'));
+    await fsp.mkdir(path.join(home, '.claude'));
+    await fsp.writeFile(path.join(home, '.claude', '.credentials.json'), '{}');
+    for (const f of ['projects', '.claude']) await fsp.utimes(path.join(home, f), eightDaysAgo(), eightDaysAgo());
+    await fsp.symlink('.', path.join(home, '.halugraph-trash'));
+    const d = dirs();
+    expect(await d.purgeTrash()).toEqual([]);
+    await d.emptyTrash();
+    expect(fs.readdirSync(home).sort()).toEqual(['.claude', '.gitconfig', '.halugraph-trash', 'projects']);
+    expect(fs.existsSync(path.join(home, 'projects', 'p', '.hlg'))).toBe(true);
+    expect(fs.existsSync(path.join(home, '.claude', '.credentials.json'))).toBe(true);
+  });
+
+  it('a link to another folder: entries with expired trash names there stay; trashing refuses (409) and moves nothing', async () => {
+    const elsewhere = path.join(dir, 'elsewhere');
+    await fsp.mkdir(path.join(elsewhere, 'old-20260920T000000Z'), { recursive: true });
+    await fsp.symlink(elsewhere, path.join(home, '.halugraph-trash'));
+    const d = dirs();
+    expect(await d.purgeTrash()).toEqual([]);
+    await d.emptyTrash();
+    expect(fs.readdirSync(elsewhere)).toEqual(['old-20260920T000000Z']);
+    await fakeProject(path.join(home, 'projects', 'p'));
+    await expect(d.trash('p')).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/halugraph-trash/) });
+    expect(fs.existsSync(path.join(home, 'projects', 'p', '.hlg'))).toBe(true);
+    expect(fs.readdirSync(elsewhere)).toEqual(['old-20260920T000000Z']);
+  });
+
+  it('a file or a dangling link: purge and empty are no-ops, trashing refuses', async () => {
+    await fakeProject(path.join(home, 'projects', 'p'));
+    const d = dirs();
+    await fsp.writeFile(path.join(home, '.halugraph-trash'), 'mine');
+    expect(await d.purgeTrash()).toEqual([]);
+    await d.emptyTrash();
+    await expect(d.trash('p')).rejects.toMatchObject({ status: 409 });
+    expect(fs.readFileSync(path.join(home, '.halugraph-trash'), 'utf8')).toBe('mine');
+    await fsp.rm(path.join(home, '.halugraph-trash'));
+    await fsp.symlink(path.join(dir, 'nowhere'), path.join(home, '.halugraph-trash'));
+    expect(await d.purgeTrash()).toEqual([]);
+    await expect(d.trash('p')).rejects.toMatchObject({ status: 409 });
+    expect(fs.existsSync(path.join(dir, 'nowhere'))).toBe(false);
+    expect(fs.existsSync(path.join(home, 'projects', 'p', '.hlg'))).toBe(true);
   });
 });

@@ -58,13 +58,14 @@ import { deleteCompileWithConfirm, deleteOldCompilesWithConfirm } from './compil
 import { COMPILE_FOCUS_MS, consumeCompileFocus, useCompileFocus } from './compiles/focus';
 import { showBuildInPreview, usePreviewUi } from './preview/previewState';
 import { toastAvoidProps } from '../notifications/toastAvoidDom';
+import { mdInlineCode } from '../state/mdText';
 
 const EMPTY: CompileRecord[] = [];
 
 async function cancelWithConfirm(rec: CompileRecord) {
   const res = await showDialog({
     title: `Cancel compile ${rec.id}?`,
-    markdown: `The agent stops working on graph \`${rec.graph}\` and this compile is marked **cancelled**. Nothing that was already built is lost.`,
+    markdown: `The agent stops working on graph ${mdInlineCode(rec.graph)} and this compile is marked **cancelled**. Nothing that was already built is lost.`,
     actions: ['Keep going', 'Cancel compile'],
   });
   if (res.action !== 'Cancel compile') return;

@@ -1,7 +1,8 @@
 /**
  * *(M7, spec §13.8)* Push and pull — the state: the project's `GitRemoteInfo` (branch, remote, ahead, uncommitted,
  * last push; in the cloud the GitHub target) and the operation running now. `installGitTracking()` (bootstrap)
- * reads the info when the project is loaded, after every save and when HEAD moves; `waitForOperation` polls
+ * reads the info when the project is loaded, after every save, when HEAD moves and when the tab regains focus (the
+ * push / pull flows read it again right before they decide, too); `waitForOperation` polls
  * `GET <base>/api/git/operations/<id>` (the UI never long-polls: every request answers at once — spec §13.6).
  * Every loop stops when the cloud session ends.
  */
@@ -123,8 +124,9 @@ export async function waitForOperation(op: GitOperation, onProgress?: (line: str
 }
 
 /**
- * Keep the info current: once the project is loaded, after every save (`saved`) and whenever the server's HEAD
- * moves (commits from a terminal, a pull). Returns the undo.
+ * Keep the info current: once the project is loaded, after every save (`saved`), whenever the server's HEAD
+ * moves (commits from a terminal, a pull) and *(M7)* when the tab regains focus (a push target bound or a GitHub
+ * authorization given in the dashboard tab). Returns the undo.
  */
 export function installGitTracking(): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -150,9 +152,24 @@ export function installGitTracking(): () => void {
   onStore();
   const offStore = useStore.subscribe(onStore);
   const offSaved = onUiEvent('saved', schedule);
+  // back in this tab (from the dashboard's target picker or GitHub): read again (focus and visibilitychange come
+  // together — the debounce makes them one read)
+  const onFocus = () => {
+    if (!loaded || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+    schedule();
+  };
+  const hasWindow = typeof window !== 'undefined';
+  if (hasWindow) {
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+  }
   return () => {
     offStore();
     offSaved();
+    if (hasWindow) {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    }
     if (timer !== null) clearTimeout(timer);
   };
 }

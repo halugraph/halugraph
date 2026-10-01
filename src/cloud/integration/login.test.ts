@@ -64,6 +64,38 @@ describe.skipIf(skip)('login and the ACL — cloud mode is Linux-only (spec §13
     expect((await (await h.signIn('alice')).get('/_/api/me')).status).toBe(200);
   });
 
+  it('a flood of login starts from one IPv6 /48 is audited with a bounded number of lines, and users still sign in (round 4)', async () => {
+    const answers: number[] = [];
+    for (let i = 0; i < 40; i++) answers.push((await h.request({ path: '/_/auth/login', headers: { 'x-halugraph-client-ip': `2001:db8:77:${((i * 4099) & 0xffff).toString(16)}::1` } })).status);
+    expect(answers.every((s) => s === 302)).toBe(true);
+    const audit = await h.gateway.deps.audit.read(undefined, 200);
+    // the first 5 of the minute one line each; the rest are counted into one line when the minute is over
+    expect(audit.entries.filter((e) => e.event === 'login-started' && (e.ip ?? '').startsWith('2001:db8:77:'))).toHaveLength(5);
+    expect((await (await h.signIn('bob')).get('/_/api/me')).status).toBe(200);
+  });
+
+  it('a flood of refused cross-origin requests from one /64 and from one /48 writes a bounded number of audit lines (round 5)', async () => {
+    const hex = (n: number) => n.toString(16);
+    const evil = (ip: string) => h.request({ method: 'POST', path: '/_/api/logout', headers: { 'content-type': 'application/json', origin: 'https://evil.test', 'x-halugraph-client-ip': ip }, body: '{}' });
+    // fresh interface ids of 2001:db8:64:1::/64, then fresh /64s of 2001:db8:48::/48 (deterministic, no randomness needed)
+    const ips = [
+      ...Array.from({ length: 800 }, (_, i) => `2001:db8:64:1:${hex((i * 7919) & 0xffff)}:${hex((i * 104729) & 0xffff)}::${hex(i + 1)}`),
+      ...Array.from({ length: 800 }, (_, i) => `2001:db8:48:${hex(i)}::${hex((i * 31) & 0xffff || 1)}`),
+    ];
+    const statuses: number[] = [];
+    for (let i = 0; i < ips.length; i += 50) statuses.push(...(await Promise.all(ips.slice(i, i + 50).map(async (ip) => (await evil(ip)).status))));
+    expect(statuses.every((s) => s === 403)).toBe(true);
+    await eventually(async () => (h.gateway.refusalStats().inFlight === 0 ? true : undefined), 10_000, 20);
+    const refused = (await h.gateway.deps.audit.read(undefined, 500)).entries.filter((e) => e.event === 'request-refused');
+    expect(refused.filter((e) => (e.ip ?? '').startsWith('2001:db8:64:1:'))).toHaveLength(1);
+    expect(refused.filter((e) => (e.ip ?? '').startsWith('2001:db8:48:'))).toHaveLength(5);
+    // the rest wait in one count for the /48's summary line; memory holds a handful of keys
+    const stats = h.gateway.refusalStats();
+    expect(stats).toMatchObject({ summaries: 1, counted: 795, inFlight: 0 });
+    expect(stats.keys).toBeLessThan(1700);
+    expect((await h.gateway.deps.audit.verify()).ok).toBe(true);
+  }, 60_000);
+
   it('answers signed-out requests: 401 for the API, a login redirect for pages', async () => {
     const api = await h.request({ path: '/_/api/me' });
     expect(api.status).toBe(401);

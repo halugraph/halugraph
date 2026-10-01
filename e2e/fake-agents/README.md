@@ -34,6 +34,13 @@ real one is installed further down PATH. Versions come from `HLG_FAKE_CLAUDE_VER
 `HLG_FAKE_CODEX_VERSION` (defaults `2.1.285 (Claude Code)` / `codex-cli 0.159.2`); `HLG_FAKE_NODE` is the
 Node that runs the fake. Tested by `client/tests/fake-agents.test.ts` (Linux and real Windows).
 
+*(M7)* **Cloud workspaces get the same fakes, always**: `startCloud` (`e2e/cloud.ts`) installs them into the test's
+cloud world with `installFakeAgents` and puts that environment on the gateway process; the `process` backend passes
+`HALUGRAPH_AGENT_PATH` and the `HLG_FAKE_*` variables on to every workspace, never to a job
+(`src/cloud/wsd/local.ts` `WORKSPACE_ENV_PASSTHROUGH`), so a workspace's project servers find only the fakes and its
+terminals run them. `cloudOptions: { fakeAgents: { claude: false } }` picks versions or leaves one out, as above;
+`cloud.fakeAgentLaunches()` lists the launches.
+
 **Windows note:** a terminal only works in a server whose `--import e2e/parent-watch.mjs` preload leaves
 worker threads alone — node-pty reads ConPTY output in a worker, which inherits `--import`.
 

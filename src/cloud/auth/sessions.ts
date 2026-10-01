@@ -11,6 +11,9 @@
  *   end-all, admin, cap) — the gateway closes the session's WebSockets and drops its GitHub token.
  * * Files are the truth (a restarted gateway keeps its sessions); the gateway is their only writer. Work on one
  *   session is serialized in-process, so a touch can never bring back a session that was just ended.
+ * * Who holds which session file is kept in memory (a file's user and public id never change): `endAllFor`, `end`
+ *   and `usersWithSessions` list the folder and read only files they have not seen, so the 5 s revocation sweep
+ *   costs one directory listing, not a read of every session per former user.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import fsp from 'node:fs/promises';
@@ -55,7 +58,15 @@ function parseStored(raw: unknown): StoredSession | null {
   return s as unknown as StoredSession;
 }
 
-export function createSessionStore(o: SessionStoreOptions): SessionStore & { sweepExpired(): Promise<number>; readonly dir: string } {
+export interface LocalSessionStore extends SessionStore {
+  /** End every expired session (the gateway runs it hourly); → how many. */
+  sweepExpired(): Promise<number>;
+  /** The users that hold at least one session file (expired ones included until they are swept). */
+  usersWithSessions(): Promise<Set<number>>;
+  readonly dir: string;
+}
+
+export function createSessionStore(o: SessionStoreOptions): LocalSessionStore {
   const dir = path.join(o.dataDir, 'gateway', 'sessions');
   const idleMs = o.config.sessions.idleHours * HOUR;
   const absoluteMs = o.config.sessions.absoluteDays * 24 * HOUR;
@@ -127,6 +138,34 @@ export function createSessionStore(o: SessionStoreOptions): SessionStore & { swe
     return out;
   }
 
+  /** Session file → its user and public id (both fixed for a file's life). */
+  const known = new Map<string, { userId: number; publicId: string }>();
+  const unreadable = new Set<string>();
+
+  /** List the folder; read only the files not seen before. */
+  async function index(): Promise<Map<string, { userId: number; publicId: string }>> {
+    let names: string[];
+    try {
+      names = await fsp.readdir(dir);
+    } catch (e) {
+      if (errCode(e) !== 'ENOENT') throw e;
+      names = [];
+    }
+    const seen = new Set<string>();
+    for (const n of names) {
+      if (!FILE_RE.test(n)) continue;
+      const hash = n.slice(0, 64);
+      seen.add(hash);
+      if (known.has(hash) || unreadable.has(hash)) continue;
+      const s = await readStored(hash);
+      if (s) known.set(hash, { userId: s.userId, publicId: s.publicId });
+      else unreadable.add(hash);
+    }
+    for (const k of [...known.keys()]) if (!seen.has(k)) known.delete(k);
+    for (const k of [...unreadable]) if (!seen.has(k)) unreadable.delete(k);
+    return known;
+  }
+
   /** The user's live sessions, newest first; expired ones are ended on the way. */
   async function live(userId?: number): Promise<{ hash: string; s: StoredSession }[]> {
     const now = o.clock.now();
@@ -185,13 +224,17 @@ export function createSessionStore(o: SessionStoreOptions): SessionStore & { swe
     },
 
     async end(publicId, why) {
-      for (const x of await scan()) if (x.s.publicId === publicId) await endHash(x.hash, why);
+      for (const [hash, m] of [...(await index())]) if (m.publicId === publicId) await endHash(hash, why);
     },
 
     async endAllFor(userId, why) {
       let n = 0;
-      for (const x of await scan()) if (x.s.userId === userId && (await endHash(x.hash, why))) n++;
+      for (const [hash, m] of [...(await index())]) if (m.userId === userId && (await endHash(hash, why))) n++;
       return n;
+    },
+
+    async usersWithSessions() {
+      return new Set([...(await index()).values()].map((m) => m.userId));
     },
 
     async list(userId) {

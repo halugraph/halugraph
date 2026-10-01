@@ -76,3 +76,53 @@ describe.skipIf(skip)('workspace lifecycle — cloud mode is Linux-only (spec §
     expect(h.gateway.deps.workspaces.status(ALICE.id).status).toBe('running');
   }, 300_000);
 });
+
+describe.skipIf(skip)('the idle loop and the usage poll on their own timers (startGateway idleIntervalMs / usageIntervalMs) — cloud mode is Linux-only (spec §13)', () => {
+  async function withHarness(o: { idleIntervalMs: number; usageIntervalMs?: number; stopAfterMin: number }, fn: (h: CloudHarness, used: { bytes: number }) => Promise<void>) {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg idle ü-'));
+    const savedHome = process.env.HALUGRAPH_HOME;
+    process.env.HALUGRAPH_HOME = path.join(tmp, 'halugraph-home');
+    const used = { bytes: 1024 ** 3 };
+    let h: CloudHarness | null = null;
+    try {
+      h = await startCloudHarness({
+        users: [ALICE],
+        ...(await makeFakeBuilds(tmp)),
+        config: { idle: { stopAfterMin: o.stopAfterMin, unattendedMaxH: 8 } },
+        idleIntervalMs: o.idleIntervalMs,
+        ...(o.usageIntervalMs !== undefined ? { usageIntervalMs: o.usageIntervalMs } : {}),
+        wrapWsd: (wsd) => ({ ...wsd, usage: async () => ({ bytesUsed: used.bytes, bytesTotal: 50 * 1024 ** 3, inodesUsed: 1, inodesTotal: 100 }) }),
+      });
+      await fn(h, used);
+    } finally {
+      await h?.close();
+      if (savedHome === undefined) delete process.env.HALUGRAPH_HOME;
+      else process.env.HALUGRAPH_HOME = savedHome;
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  }
+
+  it('a short idle interval stops an idle workspace without anyone calling tick()', async () => {
+    // 1.2 s without activity, checked every 200 ms
+    await withHarness({ idleIntervalMs: 200, stopAfterMin: 0.02 }, async (h) => {
+      const alice = await h.signIn('alice');
+      const ws = h.gateway.deps.workspaces as WorkspaceManagerExt;
+      await createProject(alice, 'synth');
+      await eventually(async () => (ws.status(ALICE.id).status === 'stopped' ? true : undefined), 30_000, 50);
+      expect(ws.status(ALICE.id)).toMatchObject({ status: 'stopped', reason: 'idle' });
+    });
+  }, 120_000);
+
+  it('the usage poll runs on its own interval (the idle loop does not run within the test)', async () => {
+    await withHarness({ idleIntervalMs: 3_600_000, usageIntervalMs: 100, stopAfterMin: 30 }, async (h, used) => {
+      const alice = await h.signIn('alice');
+      const ws = h.gateway.deps.workspaces as WorkspaceManagerExt;
+      await createProject(alice, 'synth');
+      expect(ws.status(ALICE.id).status).toBe('running');
+      expect(ws.usage(ALICE.id)?.level ?? 'ok').toBe('ok');
+      // the volume fills up while it runs: the next usage poll (not the start's) sees it
+      used.bytes = 45 * 1024 ** 3;
+      await eventually(async () => (ws.usage(ALICE.id)?.level === 'warn' ? true : undefined), 20_000, 20);
+    });
+  }, 120_000);
+});

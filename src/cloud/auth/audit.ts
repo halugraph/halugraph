@@ -13,7 +13,17 @@
  * * **Kept 12 months**: the first write of a month removes files older than 12 months and records the chain's new
  *   start in `audit-anchor.json` (itself HMAC'd), so `verify` still checks the oldest remaining line and notices a
  *   file removed by hand.
- * * `verify()` walks every file in order → `{ok, lines}` or the first bad `{file, line}` (1-based).
+ * * **The head** `audit-head.json` (HMAC'd, rewritten after every line) names the newest line — its file, its number
+ *   and the HMAC of its text — so `verify` notices the newest lines cut off, the newest month file removed, or the
+ *   head itself removed or moved back. Lines after the head are fine (a crash between a line and its head). A head
+ *   that cannot be written goes to the journal; the line is in the log, so the action is not refused.
+ * * `verify()` walks every file in order → `{ok, lines}` or the first bad `{file, line}` (1-based); a head that does
+ *   not match → the line it names.
+ * * **A bounded queue** (round 5): lines are written one at a time (fsynced), and at most `maxQueued`
+ *   (`AUDIT_MAX_QUEUED`, 2000) wait their turn. Past that a write fails at once with `AuditBusyError` — never an
+ *   unbounded chain of promises; a caller that must refuse its action (a login start) refuses it, and a best-effort
+ *   line (`request-refused`, gateway/refusalAudit.ts) is counted instead, keeping well below the bound through
+ *   `pending()` (`auditBacklog`).
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import fsp from 'node:fs/promises';
@@ -34,10 +44,49 @@ export interface AuditLogOptions {
   owner?: Owner | null;
   /** Test-only: runs after a line's bytes were written, before they are synced (a throw simulates a failed disk). */
   afterWriteForTests?: () => void;
+  /** Lines that may wait to be written (default `AUDIT_MAX_QUEUED`); past it a write fails at once. */
+  maxQueued?: number;
 }
+
+/** Lines that may wait to be written before a write fails at once (`AuditBusyError`). */
+export const AUDIT_MAX_QUEUED = 2000;
+
+/** A write refused because too many lines wait to be written (the caller refuses its action, as for any failure). */
+export class AuditBusyError extends Error {
+  override name = 'AuditBusyError';
+}
+
+/** Lines waiting to be written in `audit` (0 for a log that does not say). */
+export function auditBacklog(audit: AuditLog): number {
+  const pending = (audit as { pending?: () => number }).pending;
+  return typeof pending === 'function' ? pending.call(audit) : 0;
+}
+
+/**
+ * The events the identity area writes, kebab-case as spec §13.10 lists them: `login-started`, `login-succeeded`,
+ * `login-refused` (with the code), `logout`, `session-ended` (expired, end-all, cap, a session ended from the list,
+ * `users rebind`), `acl-loaded` (SHA-256, entry count) / `acl-invalid`, `revoked` (an ACL removal or `users revoke`),
+ * and `volume-retired` (`users retire`, reported by the host CLI through `hostAudit.ts`).
+ */
+export const IDENTITY_AUDIT_EVENTS = [
+  'login-started',
+  'login-succeeded',
+  'login-refused',
+  'logout',
+  'session-ended',
+  'acl-loaded',
+  'acl-invalid',
+  'revoked',
+  'volume-retired',
+] as const;
+export type IdentityAuditEvent = (typeof IDENTITY_AUDIT_EVENTS)[number];
+
+/** An audit entry of the identity area (its event typed). */
+export type IdentityAuditEntry = Omit<Parameters<AuditLog['write']>[0], 'event'> & { event: IdentityAuditEvent };
 
 const FILE_RE = /^audit-(\d{4})-(\d{2})\.jsonl$/;
 const ANCHOR_FILE = 'audit-anchor.json';
+const HEAD_FILE = 'audit-head.json';
 const RESULTS = new Set(['ok', 'refused', 'failed']);
 
 export function auditFileName(ms: number): string {
@@ -63,14 +112,20 @@ function field(v: unknown, max: number): string | undefined {
   return Array.from(redactSecrets(t)).slice(0, max).join('');
 }
 
-export function createAuditLog(o: AuditLogOptions): AuditLog & { dir: string } {
+export function createAuditLog(o: AuditLogOptions): AuditLog & { dir: string; pending(): number } {
   if (!(o.key instanceof Uint8Array) || o.key.length === 0) throw new Error('the audit log needs the session key');
   const dir = path.join(o.dataDir, 'gateway', 'audit');
   const retention = o.retentionMonths ?? 12;
   const mac = (text: string) => createHmac('sha256', o.key).update(text).digest('hex');
   let lastLine: string | null | undefined; // undefined: not loaded; null: no line yet
+  /** Where the last line is: its file and 1-based number (null: no line yet). */
+  let lastPos: { file: string; n: number } | null = null;
+  const headMac = (file: string, line: number, last: string) => mac(`head:${file}:${line}:${last}`);
   let lastPurgeMonth = -1;
   let queue: Promise<unknown> = Promise.resolve();
+  const maxQueued = Math.max(1, o.maxQueued ?? AUDIT_MAX_QUEUED);
+  /** Writes accepted and not yet settled. */
+  let queued = 0;
 
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
     const next = queue.then(fn, fn);
@@ -101,9 +156,48 @@ export function createAuditLog(o: AuditLogOptions): AuditLog & { dir: string } {
         text = text.slice(0, cut);
       }
       const ls = text.split('\n').filter((l) => l !== '');
-      if (ls.length > 0) return ls[ls.length - 1];
+      if (ls.length > 0) {
+        lastPos = { file: all[i], n: ls.length };
+        return ls[ls.length - 1];
+      }
     }
+    lastPos = null;
     return null;
+  }
+
+  async function countLines(name: string): Promise<number> {
+    const text = ((await readIfExists(path.join(dir, name))) ?? Buffer.alloc(0)).toString('utf8');
+    return text.split('\n').filter((l) => l !== '').length;
+  }
+
+  async function writeHead(file: string, line: number, text: string): Promise<void> {
+    const last = mac(text);
+    const head = { file, line, last, mac: headMac(file, line, last) };
+    try {
+      await writeFileAtomic(path.join(dir, HEAD_FILE), JSON.stringify(head) + '\n', { owner: o.owner });
+    } catch (e) {
+      o.log?.(`audit: the head record could not be written (${(e as Error).message}); the next line rewrites it`);
+    }
+  }
+
+  async function readHead(): Promise<{ file: string; line: number; last: string; ok: boolean } | null> {
+    let raw: Buffer | null;
+    try {
+      raw = await readIfExists(path.join(dir, HEAD_FILE));
+    } catch {
+      return { file: '', line: 0, last: '', ok: false };
+    }
+    if (!raw) return null;
+    try {
+      const h = JSON.parse(raw.toString('utf8')) as { file?: unknown; line?: unknown; last?: unknown; mac?: unknown };
+      if (typeof h.file !== 'string' || !FILE_RE.test(h.file) || !Number.isSafeInteger(h.line) || typeof h.last !== 'string' || typeof h.mac !== 'string')
+        return { file: typeof h.file === 'string' && FILE_RE.test(h.file) ? h.file : '', line: 0, last: '', ok: false };
+      const want = headMac(h.file, h.line as number, h.last);
+      const ok = h.mac.length === want.length && timingSafeEqual(Buffer.from(h.mac), Buffer.from(want));
+      return { file: h.file, line: h.line as number, last: h.last, ok };
+    } catch {
+      return { file: '', line: 0, last: '', ok: false };
+    }
   }
 
   async function purge(now: number): Promise<void> {
@@ -153,8 +247,14 @@ export function createAuditLog(o: AuditLogOptions): AuditLog & { dir: string } {
 
   return {
     dir,
+    pending: () => queued,
     write(entry) {
-      return serial(async () => {
+      if (queued >= maxQueued) return Promise.reject(new AuditBusyError(`audit: ${queued} lines are waiting to be written; this one is refused`));
+      queued++;
+      const done = () => {
+        queued--;
+      };
+      const written = serial(async () => {
         if (!RESULTS.has(entry.result)) throw new Error(`audit: invalid result ${JSON.stringify(entry.result)}`);
         const event = field(entry.event, 64);
         if (!event) throw new Error('audit: an entry needs an event');
@@ -175,11 +275,17 @@ export function createAuditLog(o: AuditLogOptions): AuditLog & { dir: string } {
           prev: mac(lastLine ?? ''),
         };
         const line = JSON.stringify(record);
-        await append(path.join(dir, auditFileName(now)), line);
+        const name = auditFileName(now);
+        const n = lastPos && lastPos.file === name ? lastPos.n + 1 : (await countLines(name)) + 1;
+        await append(path.join(dir, name), line);
         lastLine = line;
+        lastPos = { file: name, n };
+        await writeHead(name, n, line);
         o.log?.(`audit: ${line}`);
         await purge(now).catch((e) => o.log?.(`audit: could not remove old files: ${(e as Error).message}`));
       });
+      written.then(done, done);
+      return written;
     },
 
     async read(before, limit = 100) {
@@ -216,6 +322,8 @@ export function createAuditLog(o: AuditLogOptions): AuditLog & { dir: string } {
       let prevLine: string | null = null;
       let count = 0;
       const anchor = await readAnchor();
+      const head = await readHead();
+      let headSeen = false;
       const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
       for (const file of all) {
         const text = ((await readIfExists(path.join(dir, file))) ?? Buffer.alloc(0)).toString('utf8');
@@ -243,11 +351,16 @@ export function createAuditLog(o: AuditLogOptions): AuditLog & { dir: string } {
                 typeof anchor.mac === 'string' &&
                 same(anchor.mac, mac(`anchor:${file}:${prev}`)));
           if (!good) return { ok: false, file, line: i + 1 };
+          if (head?.ok && head.file === file && head.line === i + 1 && same(head.last, mac(ls[i]))) headSeen = true;
           prevLine = ls[i];
           count++;
         }
         if (torn) return { ok: false, file, line: ls.length + 1 };
       }
+      // the newest line the head names must still be there (else lines were cut off or a file was removed)
+      if (head === null) {
+        if (count > 0) return { ok: false, file: all[all.length - 1] ?? auditFileName(o.clock.now()), line: count + 1 };
+      } else if (!head.ok || !headSeen) return { ok: false, file: head.file || (all[all.length - 1] ?? auditFileName(o.clock.now())), line: Math.max(1, head.line) };
       return { ok: true, lines: count };
     },
   };

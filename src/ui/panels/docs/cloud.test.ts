@@ -8,9 +8,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DASH_LABELS, ONLY_SELECT, TARGET_STEPS } from '../../../dashboard/labels';
 import { newBranchName, usageLevel } from '../../../shared/cloudNames';
 import { HOSTED_NETWORK_HINT } from '../../api/client';
 import { OUTDATED_TEXT } from '../../cloud/CloudBanner';
+import { HOSTED_CODEX_LINE } from '../../cloud/hosted';
+import { RESTART_TIMEOUT_TEXT } from '../../cloud/restart';
 import { SESSION_END_TEXT } from '../../cloud/session';
 import { hostedTerminalStep } from '../../components/AgentConnectCard';
 import { aheadItem, pushResultText, remoteUrlProblem, uncommittedNote } from '../../git/model';
@@ -21,6 +24,8 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.
 const read = (page: string) => fs.readFileSync(path.join(REPO, 'docs/user', `${page}.md`), 'utf8');
 /** Markdown without emphasis and line breaks, so a quote may wrap and be bold or italic. */
 const flat = (md: string) => md.replace(/\*\*|(?<![`\w])\*(?!\*)|(?<!\w)_(?!\w)/g, '').replace(/\s*\n\s*/g, ' ');
+/** Markdown without line breaks (emphasis kept), so a bold quote may wrap. */
+const oneLine = (md: string) => md.replace(/\s*\n\s*/g, ' ');
 
 describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
   const doc = flat(read('cloud'));
@@ -38,6 +43,7 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
 
   it('the update offer, the lost connection and the connect card', () => {
     expect(doc).toContain(OUTDATED_TEXT);
+    expect(doc).toContain(RESTART_TIMEOUT_TEXT);
     expect(doc).toContain(HOSTED_NETWORK_HINT);
     expect(doc).toContain(hostedTerminalStep());
     expect(doc).toContain('File → Restart workspace…');
@@ -52,10 +58,27 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
     for (const pct of ['80 %', '95 %', '98 %']) expect(doc).toContain(pct);
   });
 
+  it('the dashboard: every button, menu item and card it shows, in bold (src/dashboard/labels.ts)', () => {
+    const md = oneLine(read('cloud'));
+    for (const [key, label] of Object.entries(DASH_LABELS)) expect(md, key).toContain(`**${label}**`);
+  });
+
+  it("the push target picker's steps, in order and numbered as on the dashboard", () => {
+    const md = oneLine(read('cloud'));
+    let at = -1;
+    TARGET_STEPS.forEach((step, i) => {
+      const next = md.indexOf(`${i + 1}. **${step}**`);
+      expect(next, step).toBeGreaterThan(at);
+      at = next;
+    });
+    expect(doc).toContain(ONLY_SELECT);
+  });
+
   it('push in the cloud', () => {
     expect(doc).toContain('Authorize on GitHub');
     expect(doc).toContain('Only select repositories');
     expect(doc).toContain('codex login --device-auth');
+    expect(doc).toContain(`\`${HOSTED_CODEX_LINE}\``); // (finding 45) the manual Codex line of the connect card and the tutorial
     expect(doc).toContain('halugraph.com keeps no backups — Push is your backup.');
   });
 });

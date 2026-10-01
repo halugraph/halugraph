@@ -12,9 +12,9 @@ import os from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
 import { makeRng } from '../../shared/testHelpers';
-import type { VolumeUsage, WsdApi } from '../contracts';
+import type { VolumeUsage, WorkspaceEndpoint, WsdApi } from '../contracts';
 import type { CloudHarness, HarnessSession } from '../testing/harness';
-import { createProject, descendantProcesses, loopbackLookup, eventually, makeFakeBuilds, openProject, startCloudHarness } from '../testing/harness';
+import { createProject, descendantProcesses, loopbackLookup, eventually, makeFakeBuilds, openProject, retainedArrayBuffers, startCloudHarness, startPauseRelay, waitForStall, type PauseRelay } from '../testing/harness';
 import type { WorkspaceManagerExt } from '../gateway/workspaces';
 
 const skip = process.platform === 'win32';
@@ -26,22 +26,38 @@ describe.skipIf(skip)('a project behind the gateway — cloud mode is Linux-only
   let tmp: string;
   let alice: HarnessSession;
   let terminalToken: string;
+  let relay: PauseRelay;
   const fakeUsage = new Map<number, VolumeUsage>();
   const savedHome = process.env.HALUGRAPH_HOME;
 
   beforeAll(async () => {
     tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg project ü-'));
     process.env.HALUGRAPH_HOME = path.join(tmp, 'halugraph-home');
+    // the gateway reaches the workspace through a transparent relay that can stop reading one upload (a workspace that
+    // does not read), so the streaming test pauses the real upstream without stopping a process
+    relay = await startPauseRelay();
+    const viaRelay = (e: WorkspaceEndpoint): WorkspaceEndpoint => {
+      relay.target = { host: e.host, port: e.port };
+      return { ...e, host: '127.0.0.1', port: relay.port };
+    };
     h = await startCloudHarness({
       users: [ALICE],
       ...(await makeFakeBuilds(tmp)),
-      wrapWsd: (wsd: WsdApi): WsdApi => ({ ...wsd, usage: async (user) => fakeUsage.get(user) ?? wsd.usage(user), close: () => wsd.close() }),
+      wrapWsd: (wsd: WsdApi): WsdApi => ({
+        ...wsd,
+        ensureWorkspace: async (r, signal) => viaRelay(await wsd.ensureWorkspace(r, signal)),
+        status: async () => (await wsd.status()).map((row) => ({ ...row, endpoint: viaRelay(row.endpoint) })),
+        usage: async (user) => fakeUsage.get(user) ?? wsd.usage(user),
+        close: () => wsd.close(),
+      }),
     });
     alice = await h.signIn('alice');
   }, 60_000);
 
   afterAll(async () => {
+    relay?.release();
     await h?.close();
+    await relay?.close();
     if (savedHome === undefined) delete process.env.HALUGRAPH_HOME;
     else process.env.HALUGRAPH_HOME = savedHome;
     await fsp.rm(tmp, { recursive: true, force: true });
@@ -116,53 +132,61 @@ describe.skipIf(skip)('a project behind the gateway — cloud mode is Linux-only
   }, 120_000);
 
   it('streams a 50 MB upload with bounded memory', async () => {
+    // Load-robust (AGENTS.md): while the workspace does not read, the browser is held back long before the end (its
+    // stream waits for 'drain' and no byte moves over several turns of the event loop) and the process retains next to
+    // nothing (Buffers after a full GC, not garbage waiting for the next GC); then all of it arrives intact.
     const size = 50_000_000;
     const chunk = Buffer.alloc(MIB, 7);
     const expected = createHash('sha256');
     for (let sent = 0; sent < size; sent += chunk.length) expected.update(chunk.subarray(0, Math.min(chunk.length, size - sent)));
-    global.gc?.();
-    const base = process.memoryUsage().arrayBuffers;
-    let peak = base;
-    const sampler = setInterval(() => {
-      peak = Math.max(peak, process.memoryUsage().arrayBuffers);
-    }, 20);
+    // a fresh check of the project server first, so the upload goes straight to the proxy
+    expect((await alice.get('/alice/my-synth/api/project')).status).toBe(200);
+    const base = await retainedArrayBuffers();
+    const held = relay.holdOn('PUT /p/my-synth/api/assets');
+    let sent = 0;
+    let req!: http.ClientRequest;
+    const answer = new Promise<{ status: number; body: string }>((resolve, reject) => {
+      req = http.request(
+        {
+          host: '127.0.0.1',
+          port: h.port,
+          method: 'PUT',
+          path: '/alice/my-synth/api/assets?name=big.bin',
+          agent: false,
+          headers: { host: h.host, origin: h.url, cookie: alice.cookie, 'content-type': 'application/octet-stream', 'content-length': String(size), 'sec-fetch-site': 'same-origin' },
+        },
+        (res) => {
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (d) => (body += d));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+        },
+      );
+      req.on('error', reject);
+      const pump = () => {
+        while (sent < size) {
+          const n = Math.min(chunk.length, size - sent);
+          sent += n;
+          if (!req.write(chunk.subarray(0, n))) return void req.once('drain', pump);
+        }
+        req.end();
+      };
+      pump();
+    });
     try {
-      const answer = await new Promise<{ status: number; body: string }>((resolve, reject) => {
-        const req = http.request(
-          {
-            host: '127.0.0.1',
-            port: h.port,
-            method: 'PUT',
-            path: '/alice/my-synth/api/assets?name=big.bin',
-            agent: false,
-            headers: { host: h.host, origin: h.url, cookie: alice.cookie, 'content-type': 'application/octet-stream', 'content-length': String(size), 'sec-fetch-site': 'same-origin' },
-          },
-          (res) => {
-            let body = '';
-            res.setEncoding('utf8');
-            res.on('data', (d) => (body += d));
-            res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
-          },
-        );
-        req.on('error', reject);
-        let sent = 0;
-        const pump = () => {
-          while (sent < size) {
-            const n = Math.min(chunk.length, size - sent);
-            sent += n;
-            if (!req.write(chunk.subarray(0, n))) return void req.once('drain', pump);
-          }
-          req.end();
-        };
-        pump();
-      });
-      expect(answer.status).toBe(200);
-      expect(JSON.parse(answer.body)).toMatchObject({ size, sha256: expected.digest('hex') });
+      await held;
+      const stall = await waitForStall({ progress: () => sent, blocked: () => req.writableNeedDrain, limit: size, timeoutMs: 60_000 });
+      expect(stall, `the browser could send ${stall.progress} of ${size} bytes while the workspace did not read`).toMatchObject({ stalled: true });
+      expect(stall.progress).toBeLessThan(size - 8 * MIB);
+      // a gateway that buffered would hold what it took in; this one holds next to nothing
+      expect((await retainedArrayBuffers()) - base).toBeLessThan(8 * MIB);
     } finally {
-      clearInterval(sampler);
+      relay.release();
     }
-    // a buffered proxy would hold the whole 50 MB at once
-    expect(peak - base).toBeLessThan(24 * MIB);
+    const r = await answer;
+    expect(r.status).toBe(200);
+    expect(JSON.parse(r.body)).toMatchObject({ size, sha256: expected.digest('hex') });
+    expect((await retainedArrayBuffers()) - base).toBeLessThan(8 * MIB);
   }, 120_000);
 
   it('aborts the upstream upload when the client goes away (nothing is kept)', async () => {

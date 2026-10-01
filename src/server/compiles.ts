@@ -786,7 +786,7 @@ export class CompileManager extends EventEmitter {
     const fresh = path.join(builds, `.latest-new-${suffix}`);
     const old = path.join(builds, `.latest-old-${suffix}`);
     try {
-      await copyDir(path.join(builds, id), fresh);
+      await copyDir(path.join(builds, id), fresh, { linksInside: true }); // (M7) never a copy of what a link leads to outside
       const hadLatest = fs.existsSync(latest);
       // (Windows: the preview server may be reading a file of build/latest right now — retried)
       if (hadLatest) await renameRetrying(latest, old);

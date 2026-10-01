@@ -4,8 +4,13 @@
  * * `parseAcl(text, limitsMax)` (pure): YAML under a strict schema — `version: 1` and `users:` only; each user
  *   `github` (required), `id`, `role` (`admin` | `user`, default `user`) and the overridable limits `quota_gb`,
  *   `cpus`, `memory_gb`, `pids`, `max_projects`, `max_running_projects`. Unknown keys, duplicate keys, the same user
- *   twice (by login ignoring case, or by id), an admin without `id`, a limit outside `limits_max` (never clamped),
- *   aliases, unknown tags and several documents are errors with `line:column`.
+ *   twice (by login ignoring case, or by id), an admin without `id`, a limit outside `limits_max` (never clamped) or
+ *   below what wsd accepts (`ACL_LIMIT_MIN`), aliases, unknown tags, several documents and a `%YAML` directive other
+ *   than 1.2 (YAML 1.1 reads `0123` as octal) are errors with `line:column`. An `id` is a plain decimal number.
+ * * Standing denials (spec §13.3): `setRevocations` (fed by the revocation sweep, `revoke.ts`) names the ids a
+ *   `users revoke` marker denies — pending, or applied against the ACL file that is still in place (same SHA-256,
+ *   or one that cannot be read). `decide` denies them (`cloud-acl-denied`) for every caller: logins, every request,
+ *   WebSocket rechecks, the workspace manager's limits and starts.
  * * `decideAcl(acl, identity, config)` (pure): an entry with `id` matches only that id — whatever the login, so a
  *   GitHub rename keeps access, and the pinned login used by another id is `cloud-acl-id-mismatch`; an entry without
  *   `id` matches the login ignoring case (a renamed user is denied until the ACL is updated); else
@@ -21,7 +26,7 @@
 import { constants as FS } from 'node:fs';
 import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
-import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, visit, type Node as YamlNode, type Pair, type YAMLMap } from 'yaml';
+import { isMap, isScalar, isSeq, LineCounter, parseDocument, visit, type Node as YamlNode, type Pair, type Scalar, type YAMLMap } from 'yaml';
 import type { CloudLimits } from '../../shared/cloudApi';
 import { normalizeLogin } from '../../shared/cloudNames';
 import type { Acl, AclDecision, AclEntry, AclLoad, AclSource, Clock, CloudConfig, GithubIdentity, LimitsOverride } from '../contracts';
@@ -50,6 +55,19 @@ const LIMITS: LimitSpec[] = [
   { yaml: 'max_projects', key: 'maxProjects', integer: true },
   { yaml: 'max_running_projects', key: 'maxRunningProjects', integer: true },
 ];
+/**
+ * The smallest overrides the ACL accepts: what wsd's `ensure_workspace` check accepts (wsd/protocol.ts — cpus ≥ 0.1,
+ * memory ≥ 64 MiB, pids ≥ 64, projects ≥ 1; quota a whole GiB), so a valid ACL never names a workspace that cannot
+ * start (`acl.test.ts` checks the minimums against wsd's parser).
+ */
+export const ACL_LIMIT_MIN: Readonly<Record<keyof LimitsOverride, number>> = {
+  quotaGb: 1,
+  cpus: 0.1,
+  memoryGb: 64 / 1024,
+  pids: 64,
+  maxProjects: 1,
+  maxRunningProjects: 1,
+};
 const USER_KEYS = ['github', 'id', 'role', ...LIMITS.map((l) => l.yaml)];
 const TOP_KEYS = ['version', 'users'];
 
@@ -76,12 +94,14 @@ export function parseAcl(text: string, limitsMax: LimitsMax): AclParse {
   };
   let doc;
   try {
-    doc = parseDocument(src, { lineCounter: lc, uniqueKeys: true, strict: true, prettyErrors: false });
+    doc = parseDocument(src, { lineCounter: lc, uniqueKeys: true, strict: true, prettyErrors: false, version: '1.2' });
   } catch (e) {
     return fail(`the ACL is not valid YAML: ${(e as Error).message}`);
   }
   const problem = doc.errors[0] ?? doc.warnings[0];
   if (problem) return fail(problem.message.replace(/ at line \d+, column \d+:?[\s\S]*$/, ''), problem.pos[0]);
+  if (doc.directives?.yaml.explicit && doc.directives.yaml.version !== '1.2')
+    return fail(`the ACL is YAML 1.2: remove the %YAML ${doc.directives.yaml.version} directive (it changes what numbers mean)`, 0);
   let aliasAt: number | undefined;
   visit(doc, {
     Alias(_k, node) {
@@ -153,7 +173,9 @@ function readUser(item: YamlNode | null, limitsMax: LimitsMax, fallback: number 
       if (normalizeLogin(value) === null) throw new SchemaError(`${JSON.stringify(value)} is not a GitHub login`, at);
       github = value;
     } else if (k === 'id') {
-      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new SchemaError('id must be the numeric GitHub id (a whole number ≥ 1)', at);
+      const source = isScalar(v) && v.type === 'PLAIN' ? (v as Scalar & { source?: unknown }).source : undefined;
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || typeof source !== 'string' || !/^[1-9][0-9]*$/.test(source))
+        throw new SchemaError('id must be the numeric GitHub id (a plain whole number ≥ 1, no leading zeros)', at);
       id = value;
     } else if (k === 'role') {
       if (value !== 'admin' && value !== 'user') throw new SchemaError('role must be admin or user', at);
@@ -161,10 +183,11 @@ function readUser(item: YamlNode | null, limitsMax: LimitsMax, fallback: number 
     } else {
       const spec = LIMITS.find((l) => l.yaml === k)!;
       const max = limitsMax[spec.key];
-      if (typeof value !== 'number' || !Number.isFinite(value)) throw new SchemaError(`${k} must be a number between ${spec.integer ? 1 : '0 (exclusive)'} and ${max}`, at);
-      if (spec.integer && !Number.isInteger(value)) throw new SchemaError(`${k} must be a whole number between 1 and ${max}`, at);
-      if (!(value > 0) || value > max || (spec.integer && value < 1))
-        throw new SchemaError(`${k} must be ${spec.integer ? 'between 1' : 'more than 0'} and ${max} (limits_max of cloud.yaml); it is ${value}`, at);
+      const min = ACL_LIMIT_MIN[spec.key];
+      if (typeof value !== 'number' || !Number.isFinite(value)) throw new SchemaError(`${k} must be a number between ${min} and ${max}`, at);
+      if (spec.integer && !Number.isInteger(value)) throw new SchemaError(`${k} must be a whole number between ${min} and ${max}`, at);
+      if (value < min || value > max)
+        throw new SchemaError(`${k} must be between ${min} and ${max} (wsd's minimum, limits_max of cloud.yaml); it is ${value}`, at);
       overrides[spec.key] = value;
     }
   }
@@ -254,7 +277,26 @@ export async function readAclFile(path: string, insecureDev: boolean, currentUid
   }
 }
 
-export function createAclSource(o: AclSourceOptions): AclSource & { checkNow(): Promise<void> } {
+/** A `users revoke` marker as the ACL source sees it (`revoke.ts` feeds them). */
+export interface StandingRevocation {
+  /** Applied by the gateway (else pending: denies whatever the file). */
+  handled: boolean;
+  /** SHA-256 of the ACL file when it was applied (null: none could be read). */
+  aclSha256: string | null;
+}
+
+export interface LocalAclSource extends AclSource {
+  checkNow(): Promise<void>;
+  /** Replace the standing `users revoke` denials (by GitHub id). */
+  setRevocations(m: ReadonlyMap<number, StandingRevocation>): void;
+}
+
+/** Whether a revoke marker still denies against the ACL file with `sha256` (undefined: it cannot be read). */
+export function revocationStands(r: StandingRevocation, sha256: string | undefined): boolean {
+  return !r.handled || sha256 === undefined || r.aclSha256 === sha256;
+}
+
+export function createAclSource(o: AclSourceOptions): LocalAclSource {
   const timers = o.timers ?? realTimers;
   let current: AclLoad = { ok: false, error: `${o.path}: not loaded yet`, loadedAt: o.clock.now() };
   let lastValid: (AclLoad & { ok: true }) | null = null;
@@ -263,6 +305,7 @@ export function createAclSource(o: AclSourceOptions): AclSource & { checkNow(): 
   const listeners = new Set<(load: AclLoad) => void>();
   const mutex = new KeyedMutex();
   let closed = false;
+  let revoked: ReadonlyMap<number, StandingRevocation> = new Map();
 
   async function load(): Promise<AclLoad> {
     const now = o.clock.now();
@@ -320,10 +363,17 @@ export function createAclSource(o: AclSourceOptions): AclSource & { checkNow(): 
     checkNow,
     current: () => current,
     lastValid: () => lastValid,
+    setRevocations(m) {
+      revoked = new Map(m);
+    },
     decide(identity: GithubIdentity, l?: AclLoad): AclDecision {
       const use = l ?? lastValid;
       if (!use || !use.ok) return { allowed: false, code: 'cloud-acl-invalid', reason: 'the ACL is invalid; every login is denied until it is fixed' };
-      return decideAcl(use.acl, identity, o.config);
+      const d = decideAcl(use.acl, identity, o.config);
+      const r = revoked.get(identity.id);
+      if (d.allowed && r && revocationStands(r, (l ?? current).sha256))
+        return { allowed: false, code: 'cloud-acl-denied', reason: `${identity.login} was revoked with halugraph-cloud users revoke (until the ACL file changes)` };
+      return d;
     },
     onChange(cb) {
       listeners.add(cb);

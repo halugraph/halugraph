@@ -1,6 +1,6 @@
 /**
  * One ext4 image per user (spec §13.5): `<store.images>/<n>.img` (root 0600), mounted by `wsd` at
- * `<store.mounts>/<n>` (parent root 0711) and bind-mounted at `/home/artist`.
+ * `<store.mounts>/<n>` (parent root 0700: no host account traverses into a home) and bind-mounted at `/home/artist`.
  *
  * Pure plans (exact argv lists) + an executor over an injected `CommandRunner` (execFile, no shell), so tests
  * record every command and nothing privileged runs on a development machine. Paths are derived from `seq` only,
@@ -17,8 +17,11 @@ import { describeFailure, keyedMutex, type CommandResult, type CommandRunner } f
 
 export const GIB = 1024 ** 3;
 export const MIB = 1024 ** 2;
-/** Largest sequence number (test runs use uid_base + 900000 and up, spec §13.11). */
-export const MAX_SEQ = 999_999_999;
+/**
+ * Largest sequence number: uid_base … uid_base + 999,999 is the range doctor checks is free (spec §13.4); test runs
+ * and doctor's probe use 900000 and up (spec §13.11).
+ */
+export const MAX_SEQ = 999_999;
 /** `mkfs.ext4 -i 8192`: one inode per 8 KiB (every compile copies node_modules, spec §13.5). */
 export const INODE_RATIO = 8192;
 
@@ -303,6 +306,17 @@ export const realVolumeProbe: VolumeProbe = {
   },
 };
 
+/**
+ * How long one maintenance command (`e2fsck -f -n` / `-f -y`, the shrink's `e2fsck -f -p` and `resize2fs`) may run
+ * before it gets SIGTERM: a repair of a large damaged image takes hours. The operator may set another bound per call
+ * (`halugraph-cloud volume … --timeout <n>h`, 1–`MAX_MAINTENANCE_HOURS`). resize2fs has no clean stop: a shrink cut
+ * short by its timeout leaves the filesystem for `volume check --repair`.
+ */
+export const DEFAULT_MAINTENANCE_HOURS = 24;
+/** One week; with the client's wait for a shrink (2 × + 1 h) still below setTimeout's 2^31 − 1 ms. */
+export const MAX_MAINTENANCE_HOURS = 168;
+const HOUR_MS = 3600_000;
+
 export interface VolumeManagerOptions {
   store: StoreConfig;
   uidBase: number;
@@ -315,6 +329,13 @@ export interface VolumeManagerOptions {
   sleep?: (ms: number) => Promise<void>;
   /** For the retired file name. */
   clock: Clock;
+  /** The default bound of one maintenance command (default `DEFAULT_MAINTENANCE_HOURS`). */
+  maintenanceTimeoutMs?: number;
+}
+
+/** A maintenance call's own bound (the operator's `--timeout`). */
+export interface MaintenanceOptions {
+  timeoutMs?: number;
 }
 
 export interface StartedVolume {
@@ -327,6 +348,11 @@ export interface StartedVolume {
 
 export interface VolumeManager {
   paths(seq: number): VolumePaths;
+  /**
+   * The image and mount folders as they must be (root's own, 0700; an older install's wider mode narrowed, a link
+   * refused): at wsd's start, so running workspaces do not wait for the next start under an old 0711 `mnt/`.
+   */
+  prepare(): Promise<void>;
   /** Size of the image (null when there is none); throws `volume-invalid` when it is not a root-owned regular file. */
   imageSize(seq: number): Promise<number | null>;
   /** Sum of all images' sizes (the allocation, spec §13.5). */
@@ -343,10 +369,10 @@ export interface VolumeManager {
   usage(seq: number): Promise<VolumeUsage | null>;
   /** Grow to `bytes` (online when mounted). */
   grow(seq: number, bytes: number): Promise<void>;
-  /** Offline check: look only, or repair. Workspace stopped. */
-  checkOffline(seq: number, repair: boolean): Promise<{ outcome: 'clean' | 'repaired' | 'failed'; output: string }>;
-  /** Offline shrink (CLI only). */
-  shrink(seq: number, bytes: number): Promise<void>;
+  /** Offline check: look only, or repair. Workspace stopped. Bounded by the maintenance timeout. */
+  checkOffline(seq: number, repair: boolean, o?: MaintenanceOptions): Promise<{ outcome: 'clean' | 'repaired' | 'failed'; output: string }>;
+  /** Offline shrink (CLI only). Its check and resize2fs are bounded by the maintenance timeout. */
+  shrink(seq: number, bytes: number, o?: MaintenanceOptions): Promise<void>;
   /** Move the image to `retired/<n>-<time>.img` (workspace stopped). */
   retire(seq: number): Promise<string>;
   /** Run `fn` holding the per-user lock (wsd's ensure / stop / grow / job use the same one). */
@@ -360,6 +386,7 @@ export function createVolumeManager(o: VolumeManagerOptions): VolumeManager {
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const lock = keyedMutex<number>();
   let directIo = o.directIo ?? true;
+  const maintenanceMs = (mo?: MaintenanceOptions) => mo?.timeoutMs ?? o.maintenanceTimeoutMs ?? DEFAULT_MAINTENANCE_HOURS * HOUR_MS;
 
   const run = async (c: Cmd, timeoutMs?: number): Promise<CommandResult> => runner.run(c.file, c.args, { timeoutMs });
   const must = async (c: Cmd, timeoutMs?: number): Promise<CommandResult> => {
@@ -400,7 +427,7 @@ export function createVolumeManager(o: VolumeManagerOptions): VolumeManager {
     }
     let sum = 0;
     for (const name of names) {
-      if (!/^[1-9][0-9]{0,8}\.img$/.test(name)) continue;
+      if (!/^[1-9][0-9]{0,5}\.img$/.test(name)) continue;
       const st = await fsp.lstat(path.join(store.images, name)).catch(() => null);
       if (st?.isFile()) sum += st.size;
     }
@@ -425,9 +452,28 @@ export function createVolumeManager(o: VolumeManagerOptions): VolumeManager {
     if (problem) throw new VolumeError('cloud-store-full', problem);
   }
 
+  /**
+   * The image and mount folders: root's own, 0700 — no host account may traverse into a mounted home (mkfs gives
+   * the volume's root 0755; dockerd and runc bind-mount it as root). An older install's wider mode is narrowed; a
+   * symbolic link or a folder of another owner is refused, never followed.
+   */
   async function ensureDirs(): Promise<void> {
-    await fsp.mkdir(store.images, { recursive: true, mode: 0o700 });
-    await fsp.mkdir(store.mounts, { recursive: true, mode: 0o711 });
+    for (const dir of [store.images, store.mounts]) {
+      await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+      const st = await fsp.lstat(dir);
+      if (st.isSymbolicLink()) throw new VolumeError('volume-invalid', `${dir} is a symbolic link`);
+      if (!st.isDirectory()) throw new VolumeError('volume-invalid', `${dir} is not a directory`);
+      if (st.uid !== expectedOwner) throw new VolumeError('volume-invalid', `${dir} is owned by uid ${st.uid}, not ${expectedOwner}`);
+      if ((st.mode & 0o777) !== 0o700) {
+        // through a descriptor opened without following a link: the folder checked above is the one changed
+        const fh = await fsp.open(dir, fsc.O_RDONLY | fsc.O_DIRECTORY | fsc.O_NOFOLLOW);
+        try {
+          await fh.chmod(0o700);
+        } finally {
+          await fh.close();
+        }
+      }
+    }
   }
 
   async function attached(seq: number): Promise<string[]> {
@@ -479,6 +525,7 @@ export function createVolumeManager(o: VolumeManagerOptions): VolumeManager {
 
   return {
     paths: (seq) => volumePaths(store, seq),
+    prepare: () => ensureDirs(),
     imageSize: async (seq) => (await inspectImage(volumePaths(store, seq).image))?.size ?? null,
     allocatedBytes,
     hostFreeBytes,
@@ -549,29 +596,29 @@ export function createVolumeManager(o: VolumeManagerOptions): VolumeManager {
       }
     },
 
-    async checkOffline(seq, repair) {
+    async checkOffline(seq, repair, mo) {
       const { image } = volumePaths(store, seq);
       if (!(await inspectImage(image))) throw new VolumeError('volume-invalid', `workspace ${seq} has no volume`);
       if ((await attached(seq)).length > 0) throw new VolumeError('volume-busy', `the volume of workspace ${seq} is in use; stop the workspace first`);
-      const r = await run(planCheck(image, repair ? 'repair' : 'check'), 120 * 60_000);
+      const r = await run(planCheck(image, repair ? 'repair' : 'check'), maintenanceMs(mo));
       // -n: exit 4 means "errors found, left uncorrected"
       return { outcome: e2fsckOutcome(r.code), output: (r.stdout + r.stderr).trim() };
     },
 
-    async shrink(seq, bytes) {
+    async shrink(seq, bytes, mo) {
       const { image } = volumePaths(store, seq);
       if (!(await inspectImage(image))) throw new VolumeError('volume-invalid', `workspace ${seq} has no volume`);
       if ((await attached(seq)).length > 0) throw new VolumeError('volume-busy', `the volume of workspace ${seq} is in use; stop the workspace first`);
       sizeArg(bytes);
       const [check, resize, truncate] = planShrink(image, bytes);
-      const fsck = await run(check, 120 * 60_000);
+      const fsck = await run(check, maintenanceMs(mo));
       if (e2fsckOutcome(fsck.code) === 'failed') throw new VolumeError('cloud-volume-check-failed', describeFailure(check.file, check.args, fsck));
       const dump = await must(planDumpe2fs(image));
       const sb = parseDumpe2fs(dump.stdout);
       if (!sb) throw new VolumeError('volume-failed', `could not read the superblock of ${image}`);
       const problem = shrinkProblem(sb, bytes);
       if (problem) throw new VolumeError('volume-invalid', problem);
-      await must(resize, 120 * 60_000);
+      await must(resize, maintenanceMs(mo));
       await must(truncate);
     },
 

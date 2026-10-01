@@ -15,13 +15,14 @@ browser sends `Origin` itself, the identity is the session cookie. It never reac
 | page | contents |
 |---|---|
 | `/<login>/` | projects (open, create, **New project from GitHub**, rename, stop, preview link with copy and rotate, push target, move to the trash with the typed confirmation); running operations with their progress; storage (usage bar with the levels of §13.5, trash, Empty trash); the workspace (status, version, stop, restart, the "halugraph was updated" banner); sessions (IP, country, browser; end one, **Sign out everywhere**); what the operator can see and "no backups — Push is your backup"; Sign out |
-| `/<login>/?target=<slug>` | the same with the push target picker of `<slug>` open — where Push sends a project without a target (`GitRemoteInfo.github.targetUrl` should point here) and where the GitHub re-authorization comes back to |
+| `/<login>/?target=<slug>` | the same with the push target picker of `<slug>` open on its repository list — where Push sends a project without a target (`GitRemoteInfo.github.targetUrl`, the gateway's `targetPickerUrl`) and where the GitHub re-authorization comes back to (`route.test.ts` runs both links through the gateway's own functions); a slug that is not a project (renamed, in the trash) says so in a toast |
 | `/_/admin/` | host (disk, memory, load, running workspaces, storage allocated vs budget), the ACL as loaded (valid / the error), users (role, in the ACL, workspace, usage, projects, last sign-in; **Stop** and **End sessions**), the audit log with paging. No link into anyone's dashboard or projects |
 
 Errors: a **401** sends the browser to `/_/auth/login?return=<this page>` (once, however many calls fail); a
 **429** says when to try again (`Retry-After`); every other refusal shows the gateway's `error` and `hint`.
 GitHub lists need the session's in-memory user token: without it (`githubAuthorized: false`, or a 409
-`auth-required`) the dialogs offer **Authorize with GitHub** (a new sign-in that comes back to the picker).
+`auth-required`) the dialogs offer **Authorize on GitHub** — the project page's Push says the same — (a new sign-in
+that comes back to the picker).
 Long actions (create, import, restart) answer 202 with an operation the page polls (`operations.ts`).
 
 ## Files
@@ -31,6 +32,7 @@ Long actions (create, import, restart) answer 202 with an operation the page pol
 | `index.html`, `main.tsx` | the page (no inline script; a stylesheet paints the background) and the entry |
 | `App.tsx` | picks the page from the location (`route.ts`) inside the theme, environment and toasts |
 | `route.ts` | `routeOf(pathname)`, `targetFromSearch`, `signInUrl` (only same-site return paths), `authorizeUrl`, `newRepoUrl` — pure |
+| `labels.ts` | `DASH_LABELS` (buttons, menu items, card titles), `TARGET_STEPS` (the push target picker's steps), `ONLY_SELECT` — the words `docs/user/cloud.md` quotes; `src/ui/panels/docs/cloud.test.ts` checks the guide quotes each one in bold — pure |
 | `api.ts` | `createCloudApi({fetch, onSignedOut})`: one method per `CLOUD_ROUTES` entry, `CloudApiError` (status, hint, code, Retry-After, signedOut), `routeRequest` |
 | `operations.ts` | `pollOperation` (rides out transient failures, honours Retry-After, 404 → "no longer known", abortable) |
 | `env.tsx` | `DashEnv` (api, navigate, location, clock, clipboard, intervals): `createEnv` / `browserEnv`, injected so tests need no browser |
@@ -49,6 +51,9 @@ node scripts/screenshots-cloud.mjs <private dir>   # dark + light pictures under
 npm run build:dashboard                            # dist/dashboard only
 npm run dev:cloud                                  # the real thing: halugraph-cloud dev (fake GitHub, alice = admin, bob)
 ```
+
+Words the user guide quotes (buttons, menu items, card titles, the picker's steps) come from `labels.ts`: rename one
+there and update `docs/user/cloud.md` in the same change (`npx vitest run src/ui/panels/docs/cloud.test.ts`).
 
 Rules: no inline scripts or event-handler attributes in `index.html`; no resource from another origin (fonts,
 avatars — the CSP's `img-src` is `'self' data: blob:`, so users get an initial, not their GitHub avatar); every

@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { makeRng } from '../../shared/testHelpers';
 import type { AclLoad } from '../contracts';
-import { createAclSource, decideAcl, effectiveLimits, parseAcl } from './acl';
+import { parseWsdRequest } from '../wsd/protocol';
+import { ACL_LIMIT_MIN, createAclSource, decideAcl, effectiveLimits, parseAcl } from './acl';
 import { testConfig } from './testConfig';
 import { manualTimers } from './testTimers';
 
@@ -124,6 +125,34 @@ describe('parseAcl: the strict schema (spec §13.3)', () => {
     expect(bad('version: 1\nusers: []\n---\nversion: 1\n').error).toMatch(/^3:1: .*document/);
     expect(bad('version: 1\nusers:\n  - github: "a\n').error).toMatch(/quote/);
     expect(bad('version: 1\nusers:\n  - <<: {github: a}\n').error).toMatch(/unknown key "<<"/);
+  });
+
+  it('reads YAML 1.2 only: a %YAML directive for another version is refused (finding #35)', () => {
+    // under YAML 1.1, 0123 is octal (83) and 1:20 sexagesimal (80): the pin would point at another account
+    expect(bad('%YAML 1.1\n---\nversion: 1\nusers:\n  - github: a\n    id: 0123\n').error).toMatch(/^1:1: .*YAML 1\.2/);
+    expect(bad('%YAML 1.1\n---\nversion: 1\nusers:\n  - github: a\n    id: 1:20\n').error).toMatch(/YAML 1\.2/);
+    expect(parseAcl('%YAML 1.2\n---\nversion: 1\nusers:\n  - github: a\n    id: 83\n', MAX)).toMatchObject({ ok: true, acl: { users: [{ github: 'a', id: 83 }] } });
+  });
+
+  it('takes an id only as a plain decimal whole number (finding #35)', () => {
+    for (const id of ['0123', '0o17', '0x1F', '+5', '1e3', '1000.0', '1_000', "'5'"]) expect(bad(`version: 1\nusers:\n  - github: a\n    id: ${id}\n`).error, id).toMatch(/id must be/);
+    expect(parseAcl('version: 1\nusers:\n  - github: a\n    id: 1000\n', MAX)).toMatchObject({ ok: true, acl: { users: [{ id: 1000 }] } });
+  });
+
+  it('refuses limits below what wsd accepts, so a valid ACL never names a workspace that cannot start (finding #35)', () => {
+    expect(bad('version: 1\nusers:\n  - github: a\n    memory_gb: 0.01\n').error).toMatch(/memory_gb must be between 0\.0625/);
+    expect(bad('version: 1\nusers:\n  - github: a\n    cpus: 0.05\n').error).toMatch(/cpus must be between 0\.1/);
+    expect(bad('version: 1\nusers:\n  - github: a\n    pids: 10\n').error).toMatch(/pids must be between 64/);
+    expect(bad('version: 1\nusers:\n  - github: a\n    memory_gb: 1e-300\n').error).toMatch(/memory_gb/);
+    // the minimums themselves pass parseAcl and wsd's own check of ensure_workspace
+    const text =
+      `version: 1\nusers:\n  - github: a\n    quota_gb: ${ACL_LIMIT_MIN.quotaGb}\n    cpus: ${ACL_LIMIT_MIN.cpus}\n    memory_gb: ${ACL_LIMIT_MIN.memoryGb}\n` +
+      `    pids: ${ACL_LIMIT_MIN.pids}\n    max_projects: ${ACL_LIMIT_MIN.maxProjects}\n    max_running_projects: ${ACL_LIMIT_MIN.maxRunningProjects}\n`;
+    const r = parseAcl(text, MAX);
+    if (!r.ok) throw new Error(r.error);
+    const limits = { ...effectiveLimits(config, r.acl.users[0].overrides), tmpBytes: 1024 * 1024 };
+    const line = JSON.stringify({ verb: 'ensure_workspace', user: 7, seq: 1, login: 'a', limits, version: '0.7.0-dev' });
+    expect(parseWsdRequest(line)).toMatchObject({ ok: true });
   });
 
   it('never throws on random input (seeded)', () => {
@@ -280,6 +309,35 @@ describe.skipIf(!POSIX)('createAclSource: file checks and reloads — cloud mode
     expect(s.decide({ id: 1234567, login: 'skmp' }, broken)).toMatchObject({ allowed: false, code: 'cloud-acl-invalid' });
     // a session decides against the last valid ACL
     expect(s.decide({ id: 1234567, login: 'skmp' })).toMatchObject({ allowed: true, role: 'admin' });
+    s.close();
+  });
+
+  it('a users revoke marker is a standing denial wherever the ACL is decided, until the ACL file changes (D5, finding #12)', async () => {
+    write(SPEC_EXAMPLE);
+    const s = source();
+    const first = await s.reload();
+    const skmp = { id: 1234567, login: 'skmp' };
+    const artist = { id: 99, login: 'some-artist' };
+    // pending (not yet applied by the gateway): denied whatever the file
+    s.setRevocations(new Map([[skmp.id, { handled: false, aclSha256: null }]]));
+    expect(s.decide(skmp)).toMatchObject({ allowed: false, code: 'cloud-acl-denied', reason: expect.stringContaining('users revoke') });
+    expect(s.decide(skmp, first)).toMatchObject({ allowed: false, code: 'cloud-acl-denied' });
+    expect(s.decide(artist)).toMatchObject({ allowed: true });
+    // applied against this file: still denied while the file is the same …
+    s.setRevocations(new Map([[skmp.id, { handled: true, aclSha256: first.sha256! }]]));
+    expect(s.decide(skmp)).toMatchObject({ allowed: false });
+    // … also while the file cannot be read (no SHA-256 to compare)
+    fs.rmSync(file);
+    await s.reload();
+    expect(s.decide(skmp)).toMatchObject({ allowed: false });
+    // … and lifted by a changed file
+    write(SPEC_EXAMPLE + '  - github: newcomer\n');
+    const changed = await s.reload();
+    expect(s.decide(skmp)).toMatchObject({ allowed: true, role: 'admin' });
+    expect(s.decide(skmp, changed)).toMatchObject({ allowed: true });
+    expect(s.decide(skmp, first)).toMatchObject({ allowed: false });
+    s.setRevocations(new Map());
+    expect(s.decide(skmp, first)).toMatchObject({ allowed: true });
     s.close();
   });
 

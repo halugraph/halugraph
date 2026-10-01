@@ -16,8 +16,8 @@ import {
 } from '../test/fixtures';
 import { onUiEvent } from './events';
 import { createAppStore, type StoreDeps } from './store';
-import { WS_CLOSE_ACCESS_REMOVED } from '../../shared/api';
-import { reportSessionEnd, resetCloudSessionForTests, useCloudSession } from '../cloud/session';
+import { WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING } from '../../shared/api';
+import { reportSessionEnd, resetCloudSessionForTests, setSessionProbeForTests, useCloudSession } from '../cloud/session';
 
 const setDesc = (d: string) => (g: GraphDoc): GraphDoc => ({ ...g, description: d });
 
@@ -28,10 +28,10 @@ function setup(opts: { api?: Parameters<typeof makeFakeApi>[0]; validate?: Store
   const validate = vi.fn(opts.validate ?? ((): Diagnostic[] => []));
   let now = 10_000;
   let onReconnect: (() => void) | undefined;
-  let onGatewayClose: ((code: number) => void) | undefined;
-  const connectWs = vi.fn((o: { onReconnect?: () => void; onGatewayClose?: (code: number) => void }) => {
+  let sessionCheck: ((code: number | null, opened: boolean) => boolean | Promise<boolean>) | undefined;
+  const connectWs = vi.fn((o: { onReconnect?: () => void; sessionCheck?: (code: number | null, opened: boolean) => boolean | Promise<boolean> }) => {
     onReconnect = o.onReconnect;
-    onGatewayClose = o.onGatewayClose;
+    sessionCheck = o.sessionCheck;
     return ws.conn;
   });
   const store = createAppStore({ api, connectWs, notify, validate, now: () => now, validationDelay: 100 });
@@ -46,7 +46,8 @@ function setup(opts: { api?: Parameters<typeof makeFakeApi>[0]; validate?: Store
       now += ms;
     },
     reconnect: () => onReconnect?.(),
-    gatewayClose: (code: number) => onGatewayClose?.(code),
+    /** The UI socket closed (as the real connectWs reports it): resolves the store's verdict (true = stop for good). */
+    socketClosed: async (code: number | null, opened = true) => (sessionCheck ? await sessionCheck(code, opened) : false),
   };
 }
 
@@ -1457,10 +1458,25 @@ describe('cloud session (M7, spec §13.6 item 3)', () => {
   beforeEach(() => resetCloudSessionForTests());
   afterEach(() => resetCloudSessionForTests());
 
-  it('a gateway close code on the UI socket ends the session with its reason', async () => {
+  it('a gateway close code on the UI socket, confirmed by the gateway, ends the session with its reason', async () => {
     const t = await ready();
-    t.gatewayClose(WS_CLOSE_ACCESS_REMOVED);
+    setSessionProbeForTests(async () => 401);
+    await expect(t.socketClosed(WS_CLOSE_ACCESS_REMOVED)).resolves.toBe(true);
     expect(useCloudSession.getState().ended).toBe('access-removed');
+  });
+
+  it('(finding 16) a 4401 the gateway does not confirm (GET /_/api/me → 200): not signed out, the socket reconnects', async () => {
+    const t = await ready();
+    setSessionProbeForTests(async () => 200);
+    await expect(t.socketClosed(WS_CLOSE_SIGNED_OUT)).resolves.toBe(false);
+    expect(useCloudSession.getState().ended).toBeNull();
+  });
+
+  it('4503 ends it at once; an ordinary drop reconnects', async () => {
+    const t = await ready();
+    await expect(t.socketClosed(1006)).resolves.toBe(false);
+    await expect(t.socketClosed(WS_CLOSE_WORKSPACE_STOPPING)).resolves.toBe(true);
+    expect(useCloudSession.getState().ended).toBe('workspace-stopped');
   });
 
   it('when the session ends (e.g. a 401 elsewhere), the UI socket is closed for good', async () => {

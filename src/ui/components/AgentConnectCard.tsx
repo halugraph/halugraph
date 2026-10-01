@@ -17,7 +17,7 @@ import ContentCopy from '@mui/icons-material/ContentCopy';
 import MenuBookOutlined from '@mui/icons-material/MenuBookOutlined';
 import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
 import { useStore } from '../state/store';
-import { useHosted } from '../cloud/hosted';
+import { HOSTED_CODEX_LINE, useHosted } from '../cloud/hosted';
 import { formatKeybinding } from '../commands/registry';
 import { emitUiEvent } from '../state/events';
 import { useTerminalShell } from '../state/terminalShell';
@@ -242,7 +242,7 @@ export function AgentConnectCard({ root, variant = 'full', embedded = false, sx 
               <Typography data-testid="agent-connect-codex" variant="caption" component="span" sx={{ color: 'text.secondary', lineHeight: 1.4 }}>
                 Using Codex? Run{' '}
                 <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
-                  codex
+                  {HOSTED_CODEX_LINE}
                 </Box>{' '}
                 instead of{' '}
                 <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>

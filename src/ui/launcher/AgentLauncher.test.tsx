@@ -432,6 +432,31 @@ describe('AgentLauncher — connected / unavailable', () => {
   });
 });
 
+describe('AgentLauncher — after the cloud session ended (M7)', () => {
+  it('Start is off and the launcher says why; the CLIs are not checked again (the request would fail)', async () => {
+    const session = await import('../cloud/session');
+    try {
+      serve([cli('claude'), cli('codex')]);
+      renderLauncher();
+      const start = await screen.findByRole('button', { name: 'Start Claude Code' });
+      await waitFor(() => expect(start).toBeEnabled());
+      expect(screen.queryByTestId('launcher-session-ended')).toBeNull();
+      act(() => session.reportSessionEnd('workspace-stopped'));
+      expect(screen.getByRole('button', { name: 'Start Claude Code' })).toBeDisabled();
+      expect(screen.getByTestId('launcher-session-ended')).toHaveTextContent('Your workspace stopped — reload to start it');
+      // the window gets the focus back later, the result is stale: nothing is fetched
+      const fetch = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ agents: [] }))));
+      setLauncherFetchForTests(fetch);
+      useLauncher.setState({ fetchedAt: 0 });
+      act(() => void window.dispatchEvent(new Event('focus')));
+      await flushPromises();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      session.resetCloudSessionForTests();
+    }
+  });
+});
+
 describe('AgentTerminalButton', () => {
   it('nothing without an agent terminal', () => {
     setServer({ terminals: [term('t1', { kind: 'shell', agent: undefined })] });
@@ -471,6 +496,21 @@ describe('AgentLauncher — a ready CLI that needs a sign-in (M7, spec §11.7 ho
     await user.click(within(note).getByRole('button', { name: 'Open a terminal' }));
     expect(seen).toEqual([{}]);
     off();
+  });
+
+  it('(finding 42) the hint (from the workspace) is text with inline code only — no links, no markup', async () => {
+    const evil =
+      'Your GitHub authorization expired — [re-authorize](https://evil.example/login) or <a href="https://evil.example">here</a>, see https://evil.example/x ![x](https://evil.example/p.png) and run `codex login`.';
+    serve([cli('claude'), cli('codex', { hint: evil })]);
+    setServer();
+    const user = userEvent.setup();
+    renderLauncher();
+    await user.click(await screen.findByRole('radio', { name: /Codex/ }));
+    const note = await screen.findByTestId('launcher-sign-in');
+    expect(within(note).queryAllByRole('link')).toEqual([]);
+    expect(note.querySelector('a, img')).toBeNull();
+    expect(note).toHaveTextContent('[re-authorize](https://evil.example/login)');
+    expect(within(note).getByText('codex login').tagName).toBe('CODE');
   });
 
   it('no hint, no note (local mode)', async () => {

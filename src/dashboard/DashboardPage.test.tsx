@@ -232,6 +232,12 @@ describe('DashboardPage — push targets (spec §13.8)', () => {
     const dlg = await screen.findByRole('dialog', { name: 'Push target of ideas' });
     expect(within(dlg).getByRole('link', { name: 'Create on GitHub' })).toHaveAttribute('href', 'https://github.com/new?name=ideas&owner=alice&visibility=private');
     expect(within(dlg).getByRole('link', { name: 'Install the app' })).toHaveAttribute('href', 'https://github.com/apps/halugraph/installations/new');
+    // the steps as docs/user/cloud.md quotes them (labels.ts TARGET_STEPS)
+    expect(within(dlg).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'Create an empty repository on GitHub — Create on GitHub',
+      'Install the halugraph app on it — choose “Only select repositories” and pick that one: Install the app',
+      'Pick it below and press Connect (Refresh list when it is not there yet).',
+    ]);
     const connect = within(dlg).getByRole('button', { name: 'Connect' });
     expect(connect).toBeDisabled();
     await user.click(await within(dlg).findByRole('radio', { name: /alice\/Drum_Machine/ }));
@@ -247,7 +253,7 @@ describe('DashboardPage — push targets (spec §13.8)', () => {
     await loaded();
     await user.click(within(row('ideas')).getByRole('button', { name: 'Connect a repository' }));
     const dlg = await screen.findByRole('dialog', { name: 'Push target of ideas' });
-    expect(within(dlg).getByRole('link', { name: 'Authorize with GitHub' })).toHaveAttribute('href', '/_/auth/login?return=%2Falice%2F%3Ftarget%3Dideas');
+    expect(within(dlg).getByRole('link', { name: 'Authorize on GitHub' })).toHaveAttribute('href', '/_/auth/login?return=%2Falice%2F%3Ftarget%3Dideas');
     expect(fake.api.githubRepos).not.toHaveBeenCalled();
   });
 
@@ -259,7 +265,7 @@ describe('DashboardPage — push targets (spec §13.8)', () => {
     await loaded();
     await user.click(within(row('ideas')).getByRole('button', { name: 'Connect a repository' }));
     const dlg = await screen.findByRole('dialog', { name: 'Push target of ideas' });
-    expect(await within(dlg).findByRole('link', { name: 'Authorize with GitHub' })).toBeInTheDocument();
+    expect(await within(dlg).findByRole('link', { name: 'Authorize on GitHub' })).toBeInTheDocument();
   });
 
   it('?target=<slug> opens the picker of that project (Push without a target in the project UI)', async () => {
@@ -268,11 +274,40 @@ describe('DashboardPage — push targets (spec §13.8)', () => {
     expect(await screen.findByRole('dialog', { name: 'Push target of ideas' })).toBeInTheDocument();
   });
 
-  it('?target=<unknown slug> opens nothing', async () => {
+  it('?target=<slug> back from the GitHub re-authorization: the picker lists the repositories at once', async () => {
+    const fake = makeFakeCloud();
+    renderPage(fake, { location: { pathname: '/alice/', search: '?target=ideas', host: 'halugraph.com' } });
+    const dlg = await screen.findByRole('dialog', { name: 'Push target of ideas' });
+    expect(await within(dlg).findByRole('radio', { name: /alice\/Drum_Machine/ })).toBeInTheDocument();
+    expect(fake.api.githubRepos).toHaveBeenCalledTimes(1);
+    expect(within(dlg).queryByRole('link', { name: 'Authorize on GitHub' })).toBeNull();
+  });
+
+  it('?target=<slug> of a project that has a target opens the list to change it (the re-authorization came from Change repository)', async () => {
+    const fake = makeFakeCloud();
+    const user = userEvent.setup();
+    renderPage(fake, { location: { pathname: '/alice/', search: '?target=my-synth', host: 'halugraph.com' } });
+    const dlg = await screen.findByRole('dialog', { name: 'Push target of my-synth' });
+    expect(await within(dlg).findByRole('radio', { name: /alice\/Drum_Machine/ })).toBeInTheDocument();
+    expect(within(dlg).queryByText(/Pushes go to/)).toBeNull();
+    await user.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(fake.api.setTarget).not.toHaveBeenCalled();
+  });
+
+  it('?target=<slug> without a GitHub permission: the authorization comes back to the same picker', async () => {
+    const fake = makeFakeCloud({ me: makeMe({ githubAuthorized: false }) });
+    renderPage(fake, { location: { pathname: '/alice/', search: '?target=ideas', host: 'halugraph.com' } });
+    const dlg = await screen.findByRole('dialog', { name: 'Push target of ideas' });
+    expect(within(dlg).getByRole('link', { name: 'Authorize on GitHub' })).toHaveAttribute('href', '/_/auth/login?return=%2Falice%2F%3Ftarget%3Dideas');
+  });
+
+  it('?target=<unknown slug> opens nothing and says so (renamed or moved to the trash meanwhile)', async () => {
     const fake = makeFakeCloud();
     renderPage(fake, { location: { pathname: '/alice/', search: '?target=nope', host: 'halugraph.com' } });
     await loaded();
     expect(screen.queryByRole('dialog')).toBeNull();
+    expect(await screen.findByTestId('toast')).toHaveTextContent('You have no project named nope');
   });
 
   it('disconnects a bound repository', async () => {
@@ -312,7 +347,7 @@ describe('DashboardPage — push targets (spec §13.8)', () => {
     await loaded();
     await user.click(screen.getByRole('button', { name: 'New project from GitHub' }));
     const dlg = await screen.findByRole('dialog', { name: 'New project from GitHub' });
-    expect(within(dlg).getByRole('link', { name: 'Authorize with GitHub' })).toHaveAttribute('href', '/_/auth/login?return=%2Falice%2F');
+    expect(within(dlg).getByRole('link', { name: 'Authorize on GitHub' })).toHaveAttribute('href', '/_/auth/login?return=%2Falice%2F');
   });
 });
 

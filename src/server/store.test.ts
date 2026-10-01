@@ -1431,6 +1431,30 @@ describe('assets', () => {
       expect(saved.mock.calls[0][0]).toMatchObject({ commit: res.commit, deleted: res.removed });
     });
 
+    it('(M7) the clean-up commit runs out of space (ENOSPC / "No space left on device") → 507 with the disk-full hint; other failures stay 500', async () => {
+      const { store, git } = await repoProject();
+      const failures = [
+        new GitError('git commit failed (exit 128): fatal: unable to write new index file', 128, 'error: unable to write file .git/objects/ab/cd: No space left on device\nfatal: unable to write new index file', ['commit']),
+        Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }),
+      ];
+      for (const [i, failure] of failures.entries()) {
+        const a = await upload(store, `a${i}.png`, `a${i}`);
+        await store.save({ graphs: { main: withAttachment(OUTPUT_GRAPH, a.file) } }, git);
+        await store.writeGraph('main', OUTPUT_GRAPH);
+        const spy = vi.spyOn(git, 'commitPaths').mockRejectedValueOnce(failure);
+        const err = await expectStoreError(store.cleanupAssets([a.file], git), 507);
+        expect(err.message).toBe('the files were removed, but the git commit failed: the disk is full');
+        expect(err.hint).toBe(DISK_FULL_HINT);
+        spy.mockRestore();
+      }
+      const b = await upload(store, 'b.png', 'b');
+      await store.save({ graphs: { main: withAttachment(OUTPUT_GRAPH, b.file) } }, git);
+      await store.writeGraph('main', OUTPUT_GRAPH);
+      const spy = vi.spyOn(git, 'commitPaths').mockRejectedValueOnce(new GitError('git commit failed (exit 1): hook declined', 1, 'hook declined', ['commit']));
+      await expectStoreError(store.cleanupAssets([b.file], git), 500);
+      spy.mockRestore();
+    });
+
     it('only the listed files; a referenced one → 409 naming where it is used, nothing deleted', async () => {
       const { root, store, git } = await repoProject();
       const used = await upload(store, 'used.png', 'u');

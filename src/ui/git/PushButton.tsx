@@ -1,10 +1,11 @@
 /**
  * *(M7, spec §13.8)* The toolbar's **Push** button (menu bar, next to Save): runs `git.push`. Disabled — with the
- * reason as its tooltip — without git, a repository or a commit (`pushBlocker`) and while a push / pull runs
- * (then it shows a spinner). The tooltip says where a push goes (`origin/main`, or the GitHub target in the cloud).
+ * reason as its tooltip — without git, a repository or a commit (`pushBlocker`), once the cloud session ended (a push
+ * would fail; the tooltip names why) and while a push / pull runs (then it shows a spinner). The tooltip says where a push goes (`origin/main`, or the GitHub target in the cloud).
  */
 import { Button, CircularProgress, Tooltip } from '@mui/material';
 import CloudUploadOutlined from '@mui/icons-material/CloudUploadOutlined';
+import { SESSION_END_TEXT, useCloudSession } from '../cloud/session';
 import { runCommand } from '../commands/registry';
 import { pushBlocker, pushTarget } from './model';
 import { useGit } from './state';
@@ -21,7 +22,8 @@ export function PushButton() {
   const info = useGit((s) => s.info);
   const error = useGit((s) => s.error);
   const running = useGit((s) => s.running);
-  const blocker = pushBlocker(info, error);
+  const ended = useCloudSession((s) => s.ended);
+  const blocker = ended ? SESSION_END_TEXT[ended].title : pushBlocker(info, error);
   const disabled = blocker !== null || running !== null;
   const tooltip = pushTooltip(blocker, pushTarget(info), !!info?.github, running !== null);
   return (

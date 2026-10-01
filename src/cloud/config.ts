@@ -4,8 +4,12 @@
  * `parseCloudConfig(text, o)` is pure: strict YAML (unique keys, a bounded alias expansion), unknown keys refused with
  * the key's path (`limits.quota_gbb`), the defaults of §13.9, and the cross-field rules:
  *   - `limits.max_attachment_mb` ≤ 95 (Cloudflare refuses bodies over 100 MB) and every limit within `limits_max`;
- *   - `backend: process` needs `insecure_dev: true`, a loopback TCP listen and a `github.api_url` other than
- *     api.github.com (only the fake GitHub, §13.11);
+ *   - `backend: process` needs `insecure_dev: true`, a loopback TCP listen and `github.api_url`, `web_url` and
+ *     `git_url` on loopback hosts (`isLoopbackHost`: localhost, *.localhost, 127/8, ::1 — only the fake GitHub, §13.11;
+ *     an allow list, never a deny list of real GitHub names);
+ *   - `insecure_dev: true` with `backend: docker` is refused in cloud.yaml: it relaxes the ACL owner rule, allows
+ *     http URLs and HALUGRAPH_DEV_* secrets — never with real isolation in production (a configuration built in code,
+ *     a test's, may combine them);
  *   - an `http:` public_url (or GitHub URL) needs `insecure_dev`;
  *   - `listen` is `systemd`, `unix:<absolute path>` or `<host>:<port>`;
  *   - a `preview_domain` on the public host's site needs `preview_same_site: true` (§13.7);
@@ -13,7 +17,12 @@
  *     port 0: `resolveListenPort` fills in the real port once the gateway listens (tests, `halugraph-cloud dev`).
  *
  * `loadGatewaySecrets` reads the systemd credentials (`$CREDENTIALS_DIRECTORY/github-client-secret`, `session-key`);
- * the `HALUGRAPH_DEV_*` variables only with `insecure_dev`. Secrets are never echoed in errors.
+ * the `HALUGRAPH_DEV_*` variables only with `insecure_dev` — any of them set without it is a startup error, also next to
+ * systemd credentials. Secrets are never echoed in errors.
+ *
+ * `releaseName` (spec §13.9): the gateway's `version` — the container label, the image tag wsd starts,
+ * `data_dir/ui/<name>/`, "outdated" — is the release name `<version>-<sha7>` (or `-nogit`) from `dist/build-info.json`
+ * when running from the bundle, `<version>-dev` from the sources. `loadCloudConfig` fills it in.
  */
 import fs from 'node:fs/promises';
 import net from 'node:net';
@@ -22,6 +31,7 @@ import { parseDocument } from 'yaml';
 import { previewHostId } from '../shared/cloudNames';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import type { CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig } from './contracts';
+import { appRoot, runningFromSource } from './entry';
 
 export class CloudConfigError extends Error {
   constructor(message: string) {
@@ -141,9 +151,36 @@ function parseListen(raw: string): ListenConfig {
   return { kind: 'tcp', host, port };
 }
 
-export function isLoopbackHost(host: string): boolean {
-  if (host === 'localhost' || host === '::1') return true;
-  return net.isIPv4(host) && host.startsWith('127.');
+/**
+ * A loopback host: `localhost` and `*.localhost` (RFC 6761), 127.0.0.0/8, `::1` (brackets, letter case and a trailing
+ * dot do not matter). Everything else — real names, other addresses — is not.
+ */
+export function isLoopbackHost(raw: string): boolean {
+  let host = raw.trim().toLowerCase();
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+  if (host.endsWith('.')) host = host.slice(0, -1);
+  if (host === '') return false;
+  if (net.isIPv6(host)) return host === '::1' || host === '0:0:0:0:0:0:0:1';
+  if (net.isIPv4(host)) return host.startsWith('127.');
+  return host === 'localhost' || (host.endsWith('.localhost') && host.split('.').every((l) => LABEL_RE.test(l)));
+}
+
+/** Why a process-backend GitHub URL is refused (it must point at the fake GitHub on this machine), or null. */
+function processGithubProblem(github: CloudConfig['github']): string | null {
+  for (const [key, raw] of [
+    ['api_url', github.apiUrl],
+    ['web_url', github.webUrl],
+    ['git_url', github.gitUrl],
+  ] as const) {
+    let host: string;
+    try {
+      host = new URL(raw).hostname;
+    } catch {
+      return `"github.${key}" is not a URL`;
+    }
+    if (!isLoopbackHost(host)) return `"backend: process" talks only to the fake GitHub on this machine (spec §13.11): github.${key} must be on a loopback host, not ${host}`;
+  }
+  return null;
 }
 
 const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -240,7 +277,10 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
   if (backend === 'process') {
     if (!insecureDev) fail('"backend: process" (no isolation) needs insecure_dev: true — development and tests only');
     if (listen.kind !== 'tcp' || !isLoopbackHost(listen.host)) fail('"backend: process" needs a loopback listen (127.0.0.1:<port>)');
-    if (new URL(github.apiUrl).hostname === 'api.github.com') fail('"backend: process" refuses github.api_url api.github.com (only the fake GitHub, spec §13.11)');
+    const gh = processGithubProblem(github);
+    if (gh) fail(gh);
+  } else if (insecureDev) {
+    fail('"insecure_dev: true" is for the process backend only (development and tests); with backend: docker it would relax the ACL owner rule, allow http URLs and HALUGRAPH_DEV_* secrets — remove it');
   }
   const portZero = listen.kind === 'tcp' && listen.port === 0;
   if (publicPort === '0' && !(insecureDev && portZero)) fail('"public_url" with port 0 needs insecure_dev: true and listen <host>:0');
@@ -351,7 +391,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     capacity,
     idle,
     sessions,
-    version: o.version ?? HALUGRAPH_VERSION,
+    version: o.version ?? devReleaseName(),
   };
   const problem = cloudConfigProblem(config);
   if (problem) fail(problem);
@@ -385,20 +425,50 @@ export function cloudConfigProblem(c: CloudConfig): string | null {
   if (c.backend === 'process') {
     if (!c.insecureDev) return '"backend: process" (no isolation) needs insecure_dev: true — development and tests only';
     if (c.listen.kind !== 'tcp' || !isLoopbackHost(c.listen.host)) return '"backend: process" needs a loopback listen (127.0.0.1:<port>)';
-    let api: URL;
-    try {
-      api = new URL(c.github.apiUrl);
-    } catch {
-      return '"github.api_url" is not a URL';
-    }
-    if (api.hostname === 'api.github.com') return '"backend: process" refuses github.api_url api.github.com (only the fake GitHub, spec §13.11)';
+    const gh = processGithubProblem(c.github);
+    if (gh) return gh;
   }
   if (pub.protocol !== 'https:' && !(pub.protocol === 'http:' && c.insecureDev)) return '"public_url" is plain http, which needs insecure_dev: true (development only)';
   return null;
 }
 
-/** Read cloud.yaml; errors name the file. */
-export async function loadCloudConfig(file: string, o: ParseConfigOptions = {}): Promise<CloudConfig> {
+/** The release name when running from the sources: `<version>-dev`. */
+export function devReleaseName(): string {
+  return `${HALUGRAPH_VERSION}-dev`;
+}
+
+const BUILD_VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,55}$/;
+const BUILD_COMMIT_RE = /^(?:[0-9a-f]{7}|nogit)$/;
+
+/**
+ * This install's release name (spec §13.9): `<version>-<sha7>` (or `<version>-nogit`) from `<root>/dist/build-info.json`
+ * when running from the bundle; `<version>-dev` from the sources or a bundle without that file. A damaged file is a
+ * startup error naming it (a wrong name would mix one release's UI with another's API).
+ */
+export async function releaseName(o: { root?: string; fromSource?: boolean } = {}): Promise<string> {
+  if (o.fromSource ?? runningFromSource()) return devReleaseName();
+  const file = path.join(o.root ?? appRoot(), 'dist', 'build-info.json');
+  let text: string;
+  try {
+    text = await fs.readFile(file, 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return devReleaseName();
+    fail(`cannot read ${file}: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
+  }
+  let info: unknown;
+  try {
+    info = JSON.parse(text);
+  } catch {
+    fail(`${file} is not JSON — rebuild (npm run build)`);
+  }
+  if (!isObj(info)) fail(`${file} must be an object {version, commit, dirty} — rebuild (npm run build)`);
+  if (typeof info.version !== 'string' || !BUILD_VERSION_RE.test(info.version) || info.version.includes('..')) fail(`${file} has an invalid version — rebuild (npm run build)`);
+  if (typeof info.commit !== 'string' || !BUILD_COMMIT_RE.test(info.commit)) fail(`${file} has an invalid commit (7 lower-case hex digits or "nogit") — rebuild (npm run build)`);
+  return `${info.version}-${info.commit}`;
+}
+
+/** Read cloud.yaml; errors name the file. The version is this install's release name (`releaseName`) unless given. */
+export async function loadCloudConfig(file: string, o: ParseConfigOptions & { release?: { root?: string; fromSource?: boolean } } = {}): Promise<CloudConfig> {
   let text: string;
   try {
     const st = await fs.stat(file);
@@ -409,8 +479,9 @@ export async function loadCloudConfig(file: string, o: ParseConfigOptions = {}):
     if (e instanceof CloudConfigError) throw e;
     fail(`cannot read ${file}: ${(e as NodeJS.ErrnoException).code ?? (e as Error).message}`);
   }
+  const version = o.version ?? (await releaseName(o.release));
   try {
-    return parseCloudConfig(text, o);
+    return parseCloudConfig(text, { version });
   } catch (e) {
     if (e instanceof CloudConfigError) fail(`${file}: ${e.message}`);
     throw e;
@@ -461,6 +532,13 @@ export async function loadGatewaySecrets(config: CloudConfig, env: Record<string
   const devSecret = env.HALUGRAPH_DEV_GITHUB_CLIENT_SECRET;
   const devKey = env.HALUGRAPH_DEV_SESSION_KEY;
   const credDir = env.CREDENTIALS_DIRECTORY;
+  // a development secret in a production environment is a mistake to stop at, whatever else is configured
+  const devVars = Object.keys(env)
+    .filter((k) => k.startsWith('HALUGRAPH_DEV_') && env[k] !== undefined)
+    .sort();
+  if (devVars.length > 0 && !config.insecureDev) {
+    fail(`${devVars.join(', ')} ${devVars.length === 1 ? 'is' : 'are'} set, but HALUGRAPH_DEV_* secrets are read only with insecure_dev: true (development) — unset them and use systemd credentials`);
+  }
   if (credDir) {
     const secret = (await readCredential(credDir, 'github-client-secret')).toString('utf8').trim();
     if (secret === '' || hasControl(secret)) fail('the credential github-client-secret is empty or contains control characters');
@@ -468,7 +546,6 @@ export async function loadGatewaySecrets(config: CloudConfig, env: Record<string
     return { githubClientSecret: secret, sessionKey: key };
   }
   if (devSecret !== undefined || devKey !== undefined) {
-    if (!config.insecureDev) fail('HALUGRAPH_DEV_* secrets are set, but they are read only with insecure_dev: true (use systemd credentials)');
     if (!devSecret) fail('HALUGRAPH_DEV_GITHUB_CLIENT_SECRET is missing');
     if (!devKey) fail('HALUGRAPH_DEV_SESSION_KEY is missing');
     return { githubClientSecret: devSecret, sessionKey: decodeKey(Buffer.from(devKey, 'latin1'), 'HALUGRAPH_DEV_SESSION_KEY') };

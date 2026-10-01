@@ -1,0 +1,57 @@
+# src/cloud/testing — fakes and the in-process harness (M7, spec §13.11)
+
+Test-only code for cloud mode: fakes of everything outside the gateway (GitHub, git smart HTTP, the Docker Engine,
+the gateway's own dependencies) and the harness that runs a real gateway with the `process` backend. Nothing here is
+imported by product code, except `harness.ts` by `halugraph-cloud dev` (`../dev.ts`), which runs the fake GitHub and a
+development gateway on a developer's machine. Cloud mode is Linux-only (the `process` backend also runs on macOS); the
+tests that start servers skip on Windows with "cloud mode is Linux-only (spec §13)" in their title.
+
+| file | what | owner (`../contracts.ts`) |
+|---|---|---|
+| `fakeGithub.ts` | `startFakeGithub`: one local HTTP server that is GitHub's web and API base — OAuth authorize (a consent page, or `?login=` for tests; PKCE S256, `redirect_uri`), `access_token`, `/user`, `/user/installations[/<id>/repositories]` (`permissions.push`, `default_branch`), `/app` and installation tokens with an App JWT check, `DELETE /installation/token`, and `/<owner>/<repo>.git/*` handed to a git handler; controls to rename users, revoke installations, expire tokens | identity |
+| `fakeGitHttp.ts` | `createFakeGitHttp`: smart HTTP git (`info/refs`, `git-upload-pack`, `git-receive-pack`) through `git http-backend` as a CGI, behind Basic auth `x-access-token:<token>` valid only for the repository the token was issued for; bare repositories `<root>/<owner>/<repo>.git`, no developer git configuration | wsd |
+| `fakeDocker.ts` | `startFakeDocker`: a fake Docker Engine on a temporary unix socket for wsd's tests — records every request and keeps minimal state (networks, containers, `wait`, `attach` with stdout / stderr multiplexing scripted by `onAttach`) | wsd |
+| `harness.ts` | the in-process harness and its helpers (below) | gateway |
+| `serviceFakes.ts` | fakes of `GatewayDeps` for the gateway's unit tests: `fakeWsd` (ensure / stop / status / usage / jobs with hooks; pull / import report the branch they fetched, like the real job), `fakeSupervisor` (a scripted `SupervisorClient` with hooks: projects, create, start, git, bundle, pull, import …), `memoryUserStore`, `fakeAcl`, `memoryAudit` (`fail`, or `failIf` for chosen lines), `memoryTokens`, `fakeGithubApi`, `fakeSessions`, `manualClock`, `testConfig`, `fakeDeps`, and `invokeRoute` (calls a `GatewayRoute` like the core's router, with a recording response) | gateway |
+
+`*.test.ts` siblings test the fakes themselves (`fakeGithub.test.ts`, `fakeGitHttp.test.ts`, `harness.test.ts`).
+
+## harness.ts
+
+* **`startCloudHarness({ users, admins?, installations?, aclYaml?, config?, uiDir?, dashboardDir?, clock?, log?, wrapWsd?, idleIntervalMs?, usageIntervalMs? })`**
+  — a temporary data dir and ACL file, the fake GitHub with smart HTTP git and a test GitHub App key pair, and a real
+  gateway (`startGateway`) with the `process` backend on `http://hlg.localhost:<port>` (previews on
+  `http://<id>.hlgpv.localhost:<port>`, a different site, like production), all on 127.0.0.1 and free ports; its
+  version is the release name from the sources, `<version>-dev`.
+  `wrapWsd` wraps the local wsd (fake usage numbers, a hostile or relayed workspace endpoint …); `idleIntervalMs` /
+  `usageIntervalMs` run the workspace manager's idle loop and usage poll that often (e2e's idle test: 1 s). `close()` stops the
+  gateway, every workspace of the local wsd and the fake GitHub, and removes the temp folders.
+* **`h.signIn(login)`** — the real login (gateway → fake GitHub `?login=` → callback) → a session whose `get` / `post` /
+  `put` / `del` send the exact Origin, JSON and same-origin Fetch Metadata; `request` sends raw ones.
+* **`h.seedRepo(fullName, files, branch?)`** — commits files into a bare repository of the fake GitHub → the sha.
+* **`h.writeAcl(yaml)`**, `defaultAclYaml(users, admins)`, `harnessConfig(…)`, `freePort()`, `rawRequest(…)`.
+* **`descendantProcesses()`** — the processes below the test process (`ps`), for "nothing is left running" checks.
+* **`makeFakeBuilds(dir)`** — a minimal UI and dashboard build (an `index.html` with a relative module script).
+* Flow helpers: `eventually`, `finishedOperation`, `createProject`, `openProject`, `loopbackLookup` (resolves
+  `*.localhost` to 127.0.0.1 for http / ws clients).
+* Load-robust measurements (AGENTS.md: no single time sample decides):
+  * **`retainedArrayBuffers()`** — `process.memoryUsage().arrayBuffers` after full GCs (it turns on `--expose-gc` at
+    run time): what the process holds in Buffers, not the garbage a busy stream leaves until the next GC.
+  * **`waitForStall({ progress, blocked, limit })`** — waits until a sender is held back by backpressure: `blocked()`
+    (its stream waits for 'drain') stays true and `progress()` does not move over several checks, each in a later
+    turn of the event loop after I/O was polled (a slow stream moves between two of them); ends early when
+    `progress()` reaches `limit`.
+  * **`startPauseRelay()`** — a transparent TCP relay between the gateway and a real workspace (point the gateway at
+    it with `wrapWsd`); `holdOn(marker)` stops reading the connection that sends `marker` (a workspace that does not
+    read an upload) until `release()`.
+
+The bounded-memory upload tests (`../gateway/serverProxy.test.ts`, `../integration/project.test.ts`) use these three:
+while the workspace does not read, the browser must stall long before the end and the retained memory stay small;
+then all of it must arrive intact. They are checked 5 runs in a row and under a CPU burner (one busy loop per core).
+
+## Running
+
+```bash
+npx vitest run src/cloud/testing             # the fakes and the harness (Linux / macOS)
+npx vitest run src/cloud/integration         # what the harness is for
+```

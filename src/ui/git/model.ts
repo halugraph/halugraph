@@ -5,6 +5,7 @@
  * (`owner/repo`, `GitRemoteInfo.github`).
  */
 import type { GitOperation, GitPullResult, GitPushResult, GitRemoteInfo } from '../../shared/api';
+import { mdInlineCode } from '../state/mdText';
 
 const OP_STATES = new Set(['running', 'done', 'failed']);
 const OP_KINDS = new Set(['push', 'pull', 'import']);
@@ -75,10 +76,10 @@ export function uncommittedNote(n: number): string | null {
   return n === 1 ? '1 changed file is not committed and is not pushed.' : `${n} changed files are not committed and are not pushed.`;
 }
 
-/** The nested-project warning (spec §2.2, §13.8), or null. */
+/** The nested-project warning (spec §2.2, §13.8), or null. Markdown: the server's path is one code span, never markup. */
 export function nestedNote(info: GitRemoteInfo | null): string | null {
   if (!info?.nested) return null;
-  return `This project is inside a bigger git repository (\`${info.repoRoot ?? '?'}\`): Push sends that whole repository’s branch, not only this project.`;
+  return `This project is inside a bigger git repository (${mdInlineCode(info.repoRoot ?? '?')}): Push sends that whole repository’s branch, not only this project.`;
 }
 
 /** The status bar's `↑N` (commits ahead of the remote-tracking ref), or null. */

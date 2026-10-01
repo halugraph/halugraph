@@ -4,7 +4,28 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { inlineScriptHashes } from './csp';
-import { createStaticFiles, installUiBuilds, injectMetas, isValidVersion, rewriteRelativeUrls } from './uiStatic';
+import { createStaticFiles, installUiBuilds, injectMetas, isDevRelease, isValidVersion, rewriteRelativeUrls, type UiBuilds } from './uiStatic';
+
+/** Serve one `/_/ui<rest>` request through `builds.serve` on a throwaway server → status and Cache-Control. */
+async function serveOnce(builds: UiBuilds, rest: string): Promise<{ status: number; cacheControl: string | null }> {
+  const server = http.createServer((req, res) => {
+    void builds.serve(req, res, rest).then((served) => {
+      if (!served) {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  try {
+    const r = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+    await r.arrayBuffer();
+    return { status: r.status, cacheControl: r.headers.get('cache-control') };
+  } finally {
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+  }
+}
 
 const INDEX = `<!doctype html>
 <html lang="en">
@@ -105,11 +126,53 @@ describe('installUiBuilds (spec §13.6)', () => {
     expect((await builds.page('../../etc', { terminalToken: 'x', storageScope: 'y' })).version).toBe('0.0.6');
   });
 
-  it('replaces a copy whose content changed under the same version', async () => {
-    await installUiBuilds({ uiDir: ui, dataDir: data, version: '0.1.0', clock: clock() });
+  it('never rewrites a folder it served (immutable caching): another build under the same name keeps the first, logged; a new name gets its own', async () => {
+    const logs: string[] = [];
+    await installUiBuilds({ uiDir: ui, dataDir: data, version: '0.1.0-abc1234', clock: clock(), log: (l) => logs.push(l) });
     await fs.writeFile(path.join(ui, 'assets', 'index-abc.js'), 'console.log(2)');
-    await installUiBuilds({ uiDir: ui, dataDir: data, version: '0.1.0', clock: clock() });
-    expect(await fs.readFile(path.join(data, 'ui', '0.1.0', 'assets', 'index-abc.js'), 'utf8')).toBe('console.log(2)');
+    const again = await installUiBuilds({ uiDir: ui, dataDir: data, version: '0.1.0-abc1234', clock: clock(), log: (l) => logs.push(l) });
+    expect(await fs.readFile(path.join(data, 'ui', '0.1.0-abc1234', 'assets', 'index-abc.js'), 'utf8')).toBe('console.log(1)');
+    expect(again.has('0.1.0-abc1234')).toBe(true);
+    expect(logs.some((l) => /0\.1\.0-abc1234.*kept/.test(l))).toBe(true);
+    // the next release has its own name and folder; the old one stays for workspaces still running it
+    const next = await installUiBuilds({ uiDir: ui, dataDir: data, version: '0.1.0-def5678', clock: clock(), log: (l) => logs.push(l) });
+    expect(await fs.readFile(path.join(data, 'ui', '0.1.0-def5678', 'assets', 'index-abc.js'), 'utf8')).toBe('console.log(2)');
+    expect(await fs.readFile(path.join(data, 'ui', '0.1.0-abc1234', 'assets', 'index-abc.js'), 'utf8')).toBe('console.log(1)');
+    expect(next.has('0.1.0-abc1234')).toBe(true);
+  });
+
+  it('a "-dev" release (from the sources) is written again when its build changed, and its files are never cached as immutable (round 4, decision e)', async () => {
+    const logs: string[] = [];
+    const first = await installUiBuilds({ uiDir: ui, dataDir: data, version: '0.7.0-dev', clock: clock(), log: (l) => logs.push(l) });
+    expect(isDevRelease('0.7.0-dev')).toBe(true);
+    expect(isDevRelease('0.7.0-abc1234')).toBe(false);
+    expect(isDevRelease('0.7.0-nogit')).toBe(false);
+    await fs.writeFile(path.join(ui, 'assets', 'index-abc.js'), 'console.log(2)');
+    await fs.writeFile(path.join(ui, 'index.html'), INDEX.replace('index-def.css', 'index-new.css'));
+    await fs.writeFile(path.join(ui, 'assets', 'index-new.css'), 'p{}');
+    const again = await installUiBuilds({ uiDir: ui, dataDir: data, version: '0.7.0-dev', clock: clock(), log: (l) => logs.push(l) });
+    expect(await fs.readFile(path.join(data, 'ui', '0.7.0-dev', 'assets', 'index-abc.js'), 'utf8')).toBe('console.log(2)');
+    expect((await again.page('0.7.0-dev', { terminalToken: 'x', storageScope: 'y' })).html).toContain('/_/ui/0.7.0-dev/assets/index-new.css');
+    expect(logs.some((l) => /0\.7\.0-dev.*rewr/.test(l))).toBe(true);
+    // the same build again: nothing to do
+    logs.length = 0;
+    await installUiBuilds({ uiDir: ui, dataDir: data, version: '0.7.0-dev', clock: clock(), log: (l) => logs.push(l) });
+    expect(logs.some((l) => /rewr|installed/.test(l))).toBe(false);
+    // served without immutable caching
+    const headers = await serveOnce(again, '/0.7.0-dev/assets/index-abc.js');
+    expect(headers.status).toBe(200);
+    expect(headers.cacheControl).toBe('no-cache');
+    void first;
+    // a release name with a commit stays immutable
+    const rel = await installUiBuilds({ uiDir: ui, dataDir: data, version: '0.7.0-abc1234', clock: clock() });
+    expect((await serveOnce(rel, '/0.7.0-abc1234/assets/index-abc.js')).cacheControl).toBe('public, max-age=31536000, immutable');
+  });
+
+  it('a folder left half-written (no index.html: a crash before the rename) is written again', async () => {
+    await fs.mkdir(path.join(data, 'ui', '0.1.0-abc1234', 'assets'), { recursive: true });
+    await fs.writeFile(path.join(data, 'ui', '0.1.0-abc1234', 'assets', 'index-abc.js'), 'partial');
+    await installUiBuilds({ uiDir: ui, dataDir: data, version: '0.1.0-abc1234', clock: clock() });
+    expect(await fs.readFile(path.join(data, 'ui', '0.1.0-abc1234', 'assets', 'index-abc.js'), 'utf8')).toBe('console.log(1)');
   });
 
   it('refuses to start without a UI build', async () => {

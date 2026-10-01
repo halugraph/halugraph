@@ -9,6 +9,7 @@ import Visibility from '@mui/icons-material/VisibilityOutlined';
 import type { CloudProject } from '../shared/cloudApi';
 import { Section } from './components';
 import { formatBytes } from './format';
+import { DASH_LABELS } from './labels';
 
 export interface RunningOp {
   id: string;
@@ -83,7 +84,7 @@ function ProjectRow({ project: p, actions }: { project: CloudProject; actions: P
           </Stack>
         ) : (
           <Button size="small" startIcon={<GitHubIcon sx={{ fontSize: 15 }} />} onClick={() => actions.onTarget(p)} color="inherit" sx={{ opacity: 0.85 }}>
-            Connect a repository
+            {DASH_LABELS.connectRepository}
           </Button>
         )}
       </Box>
@@ -93,19 +94,19 @@ function ProjectRow({ project: p, actions }: { project: CloudProject; actions: P
             <Visibility fontSize="small" />
           </IconButton>
         </Tooltip>
-        <Button variant="outlined" size="small" href={p.url} aria-label={`Open ${p.slug}`} sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
-          Open
+        <Button variant="outlined" size="small" href={p.url} aria-label={`${DASH_LABELS.open} ${p.slug}`} sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
+          {DASH_LABELS.open}
         </Button>
         <IconButton aria-label={`More actions for ${p.slug}`} onClick={(e) => setMenu(e.currentTarget)}>
           <MoreVert fontSize="small" />
         </IconButton>
         <Menu anchorEl={menu} open={menu !== null} onClose={() => setMenu(null)} slotProps={{ list: { 'aria-label': `Actions for ${p.slug}` } }}>
-          <MenuItem onClick={run(actions.onRename)}>Rename…</MenuItem>
-          {p.running ? <MenuItem onClick={run(actions.onStop)}>Stop</MenuItem> : null}
-          <MenuItem onClick={run(actions.onPreview)}>Preview link…</MenuItem>
-          <MenuItem onClick={run(actions.onTarget)}>Push target…</MenuItem>
+          <MenuItem onClick={run(actions.onRename)}>{DASH_LABELS.rename}</MenuItem>
+          {p.running ? <MenuItem onClick={run(actions.onStop)}>{DASH_LABELS.stopProject}</MenuItem> : null}
+          <MenuItem onClick={run(actions.onPreview)}>{DASH_LABELS.previewLink}</MenuItem>
+          <MenuItem onClick={run(actions.onTarget)}>{DASH_LABELS.pushTarget}</MenuItem>
           <MenuItem onClick={run(actions.onTrash)} sx={{ color: 'error.main' }}>
-            <ListItemText>Move to trash…</ListItemText>
+            <ListItemText>{DASH_LABELS.moveToTrash}</ListItemText>
           </MenuItem>
         </Menu>
       </Stack>
@@ -117,16 +118,16 @@ export function ProjectsCard({ projects, maxProjects, ops, actions }: { projects
   const atLimit = projects.length >= maxProjects;
   return (
     <Section
-      title="Projects"
+      title={DASH_LABELS.projects}
       subtitle={`${projects.length} of ${maxProjects}`}
       testId="projects"
       actions={
         <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', rowGap: 0.5 }}>
           <Button size="small" startIcon={<CloudDownload fontSize="small" />} onClick={actions.onImport} disabled={atLimit}>
-            New project from GitHub
+            {DASH_LABELS.importProject}
           </Button>
           <Button size="small" variant="contained" startIcon={<Add fontSize="small" />} onClick={actions.onNew} disabled={atLimit}>
-            New project
+            {DASH_LABELS.newProject}
           </Button>
         </Stack>
       }

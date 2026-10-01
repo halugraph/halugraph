@@ -1,35 +1,88 @@
 /**
- * `halugraph-cloud volume` (spec §13.1, §13.5): offline volume work on the host, as root, with the user's
- * workspace stopped (an attached image is refused).
+ * `halugraph-cloud volume` (spec §13.1, §13.5): offline volume work on the host, as root, done by wsd itself on
+ * its admin socket (`/run/halugraph-wsd/admin.sock`, root 0600), so wsd's per-user lock covers it: while it runs,
+ * the user's workspace cannot start ("your workspace is under maintenance"), and wsd never fscks, mounts or grows
+ * the image under it.
  *
- *   volume check <login> [--repair]   e2fsck -f -n (look only) or -f -y (repair) of the user's image
- *   volume shrink <login> <gb>        e2fsck -f -p, dumpe2fs -h, resize2fs, truncate — only with 10 % to spare
+ *   volume check <login> [--repair] [--stop] [--timeout <n>h]   e2fsck -f -n (look only) or -f -y (repair)
+ *   volume shrink <login> <gb> [--stop] [--timeout <n>h]        e2fsck -f -p, dumpe2fs -h, resize2fs, truncate —
+ *                                                               only with 10 % to spare
  *
- * Every subcommand takes `--config <cloud.yaml>` (default /etc/halugraph/cloud.yaml). The login is resolved to
- * the user's workspace number through `data_dir/users/*\/profile.json`. Exit 0 done, 1 failed, 2 usage.
+ * The workspace must be stopped; `--stop` has wsd stop it first, under the same lock (no start can slip in
+ * between). `--timeout <n>h` bounds each long command of this run (1–168 h; default 24 h): a repair of a large damaged
+ * image takes hours. Every subcommand takes `--config <cloud.yaml>` (default /etc/halugraph/cloud.yaml). wsd finishes
+ * the work even when this command is interrupted, and a restart of wsd waits for it.
+ *
+ * Order (spec §13.9, D6): what needs root first — cloud.yaml, the connection to admin.sock, the ACL — then the
+ * process drops to data_dir's owner (setgroups / setgid / setuid) before it reads data_dir to resolve the login to a
+ * GitHub id (`users/*\/profile.json`); wsd resolves the id to the workspace number from its own binding. data_dir is
+ * the gateway's to write, so where `acl.yaml` (root's file) names the login's `id`, that id wins: a profile that says
+ * another one is refused before wsd is asked. Exit 0 done, 1 failed, 2 usage.
  */
-import type { CloudConfig } from '../contracts';
+import fsp from 'node:fs/promises';
+import type net from 'node:net';
 import { normalizeLogin } from '../../shared/cloudNames';
-import { execRunner } from './runner';
-import { createVolumeManager, GIB, VolumeError, type VolumeManager } from './volumes';
+import type { Acl, CloudConfig } from '../contracts';
+import { connectWsd, createWsdClient } from './client';
+import { adminSocketPath, WsdError } from './protocol';
+import { DEFAULT_MAINTENANCE_HOURS, MAX_MAINTENANCE_HOURS } from './volumes';
+
+export interface PrivilegeProcess {
+  setgroups(groups: number[]): void;
+  setgid(gid: number): void;
+  setuid(uid: number): void;
+  getuid(): number;
+}
+
+/**
+ * Become the owner of `dataDir` (the gateway's user) for good: setgroups, setgid, setuid, in that order. A folder
+ * root owns needs no drop (→ null). A symbolic link in its place is refused, never followed.
+ */
+export async function dropToDataOwner(dataDir: string, proc: PrivilegeProcess = process as unknown as PrivilegeProcess): Promise<{ uid: number; gid: number } | null> {
+  const st = await fsp.lstat(dataDir);
+  if (st.isSymbolicLink()) throw new Error(`${dataDir} is a symbolic link`);
+  if (!st.isDirectory()) throw new Error(`${dataDir} is not a directory`);
+  if (st.uid === 0) return null;
+  proc.setgroups([st.gid]);
+  proc.setgid(st.gid);
+  proc.setuid(st.uid);
+  if (proc.getuid() !== st.uid) throw new Error(`still uid ${proc.getuid()} after setuid(${st.uid})`);
+  return { uid: st.uid, gid: st.gid };
+}
 
 export interface VolumeCliIo {
   stdout?: (s: string) => void;
   stderr?: (s: string) => void;
   loadConfig?: (file: string) => Promise<CloudConfig>;
-  /** The workspace number of a login (null when unknown). */
-  seqOf?: (config: CloudConfig, login: string) => Promise<number | null>;
-  volumes?: (config: CloudConfig) => VolumeManager;
   isRoot?: () => boolean;
+  /** Open the connection to admin.sock (as root). */
+  connect?: (socketPath: string) => Promise<net.Socket>;
+  /** Drop to data_dir's owner before data_dir is read. */
+  dropPrivileges?: (dataDir: string) => Promise<unknown>;
+  /** The GitHub id of a login (data_dir/users), null when it never signed in. */
+  userOf?: (config: CloudConfig, login: string) => Promise<{ id: number; login: string } | null>;
+  /** acl.yaml (root's own file), read as root; throws when it cannot be read or parsed. */
+  loadAcl?: (config: CloudConfig) => Promise<Acl>;
 }
 
-const USAGE = `usage: halugraph-cloud volume check <login> [--repair] [--config <cloud.yaml>]
-       halugraph-cloud volume shrink <login> <gb> [--config <cloud.yaml>]`;
+async function defaultLoadAcl(config: CloudConfig): Promise<Acl> {
+  const { readAclFile, parseAcl } = await import('../auth/acl');
+  const f = await readAclFile(config.aclPath, config.insecureDev);
+  if (!f.ok) throw new Error(f.error);
+  const p = parseAcl(f.bytes.toString('utf8'), config.limitsMax);
+  if (!p.ok) throw new Error(`${config.aclPath}: ${p.error}`);
+  return p.acl;
+}
 
-async function defaultSeqOf(config: CloudConfig, login: string): Promise<number | null> {
+const USAGE = `usage: halugraph-cloud volume check <login> [--repair] [--stop] [--timeout <n>h] [--config <cloud.yaml>]
+       halugraph-cloud volume shrink <login> <gb> [--stop] [--timeout <n>h] [--config <cloud.yaml>]
+       --timeout: the bound of each long command (e2fsck -f -y, resize2fs), 1–${MAX_MAINTENANCE_HOURS} h; default ${DEFAULT_MAINTENANCE_HOURS} h`;
+
+async function defaultUserOf(config: CloudConfig, login: string): Promise<{ id: number; login: string } | null> {
   const mod = await import('../auth/users');
   const users = mod.createUserStore({ dataDir: config.dataDir, clock: { now: () => Date.now() } });
-  return (await users.byLogin(login))?.seq ?? null;
+  const p = await users.byLogin(login);
+  return p ? { id: p.id, login: p.login } : null;
 }
 
 export async function runVolumeCli(argv: string[], io: VolumeCliIo = {}): Promise<number> {
@@ -37,11 +90,22 @@ export async function runVolumeCli(argv: string[], io: VolumeCliIo = {}): Promis
   const err = io.stderr ?? ((s: string) => void process.stderr.write(s));
   let configPath = '/etc/halugraph/cloud.yaml';
   let repair = false;
+  let stop = false;
+  let hours: number | undefined;
   const pos: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--config' && argv[i + 1] !== undefined) configPath = argv[++i];
-    else if (a === '--repair') repair = true;
+    else if (a === '--timeout') {
+      const m = /^([1-9]\d{0,2})h$/.exec(argv[i + 1] ?? '');
+      if (!m || Number(m[1]) > MAX_MAINTENANCE_HOURS) {
+        err(`halugraph-cloud volume: --timeout takes whole hours, 1h to ${MAX_MAINTENANCE_HOURS}h (e.g. --timeout 48h)\n${USAGE}\n`);
+        return 2;
+      }
+      hours = Number(m[1]);
+      i++;
+    } else if (a === '--repair') repair = true;
+    else if (a === '--stop') stop = true;
     else if (a.startsWith('-')) {
       err(`halugraph-cloud volume: unknown option ${a}\n${USAGE}\n`);
       return 2;
@@ -66,7 +130,7 @@ export async function runVolumeCli(argv: string[], io: VolumeCliIo = {}): Promis
     }
   }
   if (!(io.isRoot ?? (() => process.getuid?.() === 0))()) {
-    err('halugraph-cloud volume: run this as root on the host (the images are root 0600)\n');
+    err('halugraph-cloud volume: run this as root on the host (it talks to wsd on its admin socket)\n');
     return 1;
   }
   let config: CloudConfig;
@@ -80,29 +144,73 @@ export async function runVolumeCli(argv: string[], io: VolumeCliIo = {}): Promis
     err('halugraph-cloud volume: only the docker backend has volume images\n');
     return 1;
   }
-  const seq = await (io.seqOf ?? defaultSeqOf)(config, login);
-  if (seq === null) {
-    err(`halugraph-cloud volume: ${login} has never signed in (no profile)\n`);
+  // 1. root: the connection to wsd's admin socket
+  const socketPath = adminSocketPath(config.docker.wsdSocket);
+  let conn: net.Socket;
+  try {
+    conn = await (io.connect ?? ((p: string) => connectWsd(p)))(socketPath);
+  } catch (e) {
+    err(`halugraph-cloud volume: ${(e as Error).message} — is wsd running? (systemctl status halugraph-wsd)\n`);
     return 1;
   }
-  const volumes = (io.volumes ?? ((c: CloudConfig) => createVolumeManager({ store: c.store, uidBase: c.docker.uidBase, runner: execRunner(), clock: { now: () => Date.now() } })))(config);
   try {
+    // 1b. root: the ACL's id for the login, if it names one (the gateway cannot write acl.yaml)
+    let aclId: number | null = null;
+    let aclNote = '';
+    try {
+      const acl = await (io.loadAcl ?? defaultLoadAcl)(config);
+      const entry = acl.users.find((u) => u.github.toLowerCase() === login);
+      if (entry?.id !== undefined) aclId = entry.id;
+      else aclNote = entry ? `acl.yaml names no id for ${login}` : `${login} is not in acl.yaml`;
+    } catch (e) {
+      aclNote = `could not read the ACL (${(e as Error).message})`;
+    }
+    // 2. no longer root before anything in data_dir is read (the gateway's user can write there)
+    try {
+      await (io.dropPrivileges ?? ((d: string) => dropToDataOwner(d)))(config.dataDir);
+    } catch (e) {
+      err(`halugraph-cloud volume: could not drop to the owner of ${config.dataDir}: ${(e as Error).message}\n`);
+      return 1;
+    }
+    // 3. the login's GitHub id (the ACL's when it names one); wsd knows its number
+    const profile = await (io.userOf ?? defaultUserOf)(config, login);
+    if (aclId !== null && profile && profile.id !== aclId) {
+      err(`halugraph-cloud volume: acl.yaml names GitHub id ${aclId} for ${login}, but data_dir's profile says ${profile.id} — refusing (halugraph-cloud users list; a renamed login: users rebind)\n`);
+      return 1;
+    }
+    const user = aclId !== null ? { id: aclId, login } : profile;
+    if (!user) {
+      err(`halugraph-cloud volume: ${login} has never signed in (no profile)\n`);
+      return 1;
+    }
+    // without an id in acl.yaml it comes from data_dir alone: say so (pin it with id: in acl.yaml)
+    if (aclId === null) err(`halugraph-cloud volume: note: ${aclNote}: GitHub id ${user.id} comes from data_dir (add its id: to acl.yaml to pin it)\n`);
+    const wsd = createWsdClient(socketPath, { connection: conn });
+    const bound = `bounded by ${hours ?? DEFAULT_MAINTENANCE_HOURS} h${hours === undefined ? ', --timeout to change' : ''}`;
     if (cmd === 'check') {
-      const r = await volumes.locked(seq, () => volumes.checkOffline(seq, repair));
+      if (repair) out(`${login}: e2fsck -f -y — this can take hours (${bound}); the workspace cannot start meanwhile\n`);
+      const r = await wsd.volumeCheck(user.id, repair, { stop, ...(hours !== undefined ? { hours } : {}) });
       if (r.output) out(r.output + '\n');
       if (r.outcome === 'failed') {
-        err(`halugraph-cloud volume: the volume of ${login} (#${seq}) has errors${repair ? ' that e2fsck could not repair' : ' — run again with --repair (workspace stopped)'}\n`);
+        err(`halugraph-cloud volume: the volume of ${login} (#${r.seq}) has errors${repair ? ' that e2fsck could not repair' : ' — run again with --repair (workspace stopped)'}\n`);
         return 1;
       }
-      out(`${login} (#${seq}): ${r.outcome === 'clean' ? 'clean' : 'repaired'}\n`);
+      out(`${login} (#${r.seq}): ${r.outcome === 'clean' ? 'clean' : 'repaired'}\n`);
       return 0;
     }
-    await volumes.locked(seq, () => volumes.shrink(seq, gb * GIB));
-    out(`${login} (#${seq}): shrunk to ${gb} GB — lower quota_gb in the ACL to match, or the next start grows it again\n`);
+    out(`${login}: shrinking to ${gb} GB (${bound}); the workspace cannot start meanwhile\n`);
+    const r = await wsd.volumeShrink(user.id, gb, { stop, ...(hours !== undefined ? { hours } : {}) });
+    out(`${login} (#${r.seq}): shrunk to ${gb} GB — lower quota_gb in the ACL to match, or the next start grows it again\n`);
     return 0;
   } catch (e) {
-    const hint = e instanceof VolumeError && e.code === 'volume-busy' ? ' (stop the workspace first: halugraph-cloud workspaces stop <login>)' : '';
-    err(`halugraph-cloud volume: ${(e as Error).message}${hint}\n`);
+    const msg = (e as Error).message;
+    let hint = '';
+    // maintenance: another volume verb of this workspace is under way; busy + running: stop it, or --stop
+    if (e instanceof WsdError && e.code === 'maintenance') hint = ' (try again when it is done)';
+    else if (e instanceof WsdError && e.code === 'busy' && /running/.test(msg) && !/--stop/.test(msg)) hint = ' — or pass --stop';
+    err(`halugraph-cloud volume: ${msg}${hint}\n`);
     return 1;
+  } finally {
+    conn.destroy();
   }
 }

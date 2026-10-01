@@ -1,14 +1,27 @@
 /**
  * *(M7, spec §13.1, §13.6)* The project's place in the cloud: `ProjectInfo.hosted` (present only behind the
- * gateway). Components word their hints for the cloud with {@link useHosted}; links out of the project page
- * (sign in again, the dashboard) go through {@link signInHref} / {@link dashboardHref}, which only accept URLs on
- * the page's own origin — the info comes from the project server inside the workspace, which is untrusted, and a
- * `javascript:` or foreign link must never be offered on the main origin.
+ * gateway). Components word their hints for the cloud with {@link useHosted}.
+ *
+ * `ProjectInfo.hosted` comes from the project server inside the user's workspace, which is untrusted (code run by a
+ * compile can take it over). So nothing security-relevant follows it:
+ * - links out of the project page are built from the page itself (spec §13.6 item 2): {@link signInHref}
+ *   (`/_/auth/login?return=<appBase>/`) and {@link dashboardHref} (`/<login>/`, `?target=<slug>` for the push target
+ *   picker) — `hosted.signInUrl` / `hosted.dashboardUrl` are never followed;
+ * - whether the page runs behind the gateway is {@link useHostedPage}: the gateway-injected storage-scope meta OR
+ *   `hosted` (the preview sandbox, spec §13.6 item 4, is on when either says so).
  */
 import type { HostedInfo, ProjectInfo } from '../../shared/types';
 import { CLOUD_PREFIX } from '../../shared/cloudApi';
 import { appBase } from '../api/base';
+import { isHostedPage } from '../api/client';
 import { useStore } from '../state/store';
+
+/**
+ * *(spec §13.4)* Codex started by hand in a workspace: the line the hosted launcher types (`--sandbox
+ * danger-full-access` — the container is the sandbox; Codex's own may not work in it). The connect card, tutorial
+ * step 10 and docs/user/cloud.md name it.
+ */
+export const HOSTED_CODEX_LINE = 'codex --sandbox danger-full-access';
 
 const HOSTED_FIELDS = ['publicUrl', 'basePath', 'storageScope', 'login', 'project', 'dashboardUrl', 'signInUrl', 'version'] as const;
 
@@ -20,14 +33,24 @@ export function hostedOf(project: ProjectInfo | null | undefined): HostedInfo | 
   return HOSTED_FIELDS.every((k) => typeof rec[k] === 'string') ? (h as HostedInfo) : null;
 }
 
-/** The hosted info of the loaded project, or null (local mode, or not loaded yet). Stable identity. */
+/** The hosted info of the loaded project, or null (local mode, or not loaded yet). Stable identity. For wording only. */
 export function useHosted(): HostedInfo | null {
   return useStore((s) => hostedOf(s.server?.project));
 }
 
-/** The hosted info right now (for commands and flows). */
+/** The hosted info right now (for commands and flows). For wording only. */
 export function currentHosted(): HostedInfo | null {
   return hostedOf(useStore.getState().server?.project);
+}
+
+/**
+ * Whether this page runs behind the cloud gateway: the gateway's storage-scope meta is on the page, or the project
+ * says it is hosted. Security decisions (the preview sandbox) use this, never `useHosted()` alone — the workspace
+ * can leave `hosted` out.
+ */
+export function useHostedPage(): boolean {
+  const hosted = useHosted() !== null;
+  return hosted || isHostedPage();
 }
 
 /** The subset of `window.location` the link helpers need. */
@@ -49,18 +72,33 @@ export function sameOriginHref(url: string | undefined, page: PageLike = current
   }
 }
 
-/** Where "Sign in again" goes: `hosted.signInUrl` on this origin, else the gateway's login for this page. */
-export function signInHref(hosted: HostedInfo | null, page: PageLike = currentPage()): string {
-  const given = sameOriginHref(hosted?.signInUrl, page);
-  if (given) return given;
+/** The first `n` segments of the page's base path (`/<login>/<slug>` → ['<login>', '<slug>']), decoded where possible. */
+function baseSegments(page: PageLike): string[] {
+  return appBase({ pathname: page.pathname })
+    .split('/')
+    .filter((s) => s !== '')
+    .map((s) => {
+      try {
+        return decodeURIComponent(s);
+      } catch {
+        return s;
+      }
+    });
+}
+
+/** Where "Sign in again" goes: the gateway's login, back to this page's base (`/_/auth/login?return=<appBase>/`). */
+export function signInHref(page: PageLike = currentPage()): string {
   const ret = `${appBase({ pathname: page.pathname })}/`;
   return `${page.origin}${CLOUD_PREFIX}/auth/login?return=${encodeURIComponent(ret)}`;
 }
 
-/** The user's dashboard: `hosted.dashboardUrl` on this origin, else `/<login>/` from the page path. */
-export function dashboardHref(hosted: HostedInfo | null, page: PageLike = currentPage()): string {
-  const given = sameOriginHref(hosted?.dashboardUrl, page);
-  if (given) return given;
-  const login = page.pathname.split('/')[1] ?? '';
-  return `${page.origin}/${login ? `${login}/` : ''}`;
+/**
+ * The user's dashboard: `/<login>/` (login = the first segment of the page's base path); with `target`, the push
+ * target picker of this project (`/<login>/?target=<slug>`, slug = the second segment).
+ */
+export function dashboardHref(opts: { target?: boolean } = {}, page: PageLike = currentPage()): string {
+  const [login, slug] = baseSegments(page);
+  if (!login) return `${page.origin}/`;
+  const query = opts.target && slug ? `?target=${encodeURIComponent(slug)}` : '';
+  return `${page.origin}/${encodeURIComponent(login)}/${query}`;
 }

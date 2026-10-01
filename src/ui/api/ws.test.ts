@@ -72,42 +72,92 @@ describe('gateway close codes (M7, spec §13.6)', () => {
     expect([WS_CLOSE_SIGNED_OUT, WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_WORKSPACE_STOPPING].every(isGatewayCloseCode)).toBe(true);
     expect([1000, 1006, 1011, 4000, 4404].some(isGatewayCloseCode)).toBe(false);
   });
-  it.each([WS_CLOSE_SIGNED_OUT, WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_WORKSPACE_STOPPING])('close %i stops the reconnect loop and reports the code', (code) => {
-    const onGatewayClose = vi.fn();
+});
+
+describe('sessionCheck (M7, spec §13.6 item 3: is the cloud session over?)', () => {
+  it('is asked after every close with the code and whether the attempt had opened', () => {
+    const sessionCheck = vi.fn(() => false);
+    const conn = connectWs({ url: 'ws://x/ws', WebSocketImpl: FakeSocket, sessionCheck });
+    FakeSocket.instances[0].drop(1006); // never opened
+    expect(sessionCheck).toHaveBeenLastCalledWith(1006, false);
+    vi.advanceTimersByTime(600);
+    FakeSocket.instances[1].open();
+    FakeSocket.instances[1].drop(WS_CLOSE_SIGNED_OUT);
+    expect(sessionCheck).toHaveBeenLastCalledWith(WS_CLOSE_SIGNED_OUT, true);
+    conn.close();
+  });
+
+  it('true (at once) stops the reconnect loop for good', () => {
     const onStatus = vi.fn();
-    const conn = connectWs({ url: 'ws://x/ws', WebSocketImpl: FakeSocket, onGatewayClose });
+    const conn = connectWs({ url: 'ws://x/ws', WebSocketImpl: FakeSocket, sessionCheck: () => true });
     conn.onStatus(onStatus);
     FakeSocket.instances[0].open();
-    FakeSocket.instances[0].drop(code);
-    expect(onGatewayClose).toHaveBeenCalledWith(code);
+    FakeSocket.instances[0].drop(WS_CLOSE_WORKSPACE_STOPPING);
     expect(onStatus).toHaveBeenLastCalledWith(false);
     vi.advanceTimersByTime(60_000);
     expect(FakeSocket.instances).toHaveLength(1);
     expect(conn.connected).toBe(false);
   });
-  it('an ordinary drop still reconnects and is not reported', () => {
-    const onGatewayClose = vi.fn();
-    const conn = connectWs({ url: 'ws://x/ws', WebSocketImpl: FakeSocket, onGatewayClose });
+
+  it('(finding 16) a pending answer holds the reconnect; false then reconnects as usual', async () => {
+    let answer!: (v: boolean) => void;
+    const conn = connectWs({ url: 'ws://x/ws', WebSocketImpl: FakeSocket, sessionCheck: () => new Promise<boolean>((r) => (answer = r)) });
     FakeSocket.instances[0].open();
-    FakeSocket.instances[0].drop(1006);
-    vi.advanceTimersByTime(600);
+    FakeSocket.instances[0].drop(WS_CLOSE_SIGNED_OUT);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeSocket.instances).toHaveLength(1); // asking the gateway: no reconnect yet
+    answer(false); // the gateway says the session is fine: the workspace sent that code
+    await vi.advanceTimersByTimeAsync(600);
     expect(FakeSocket.instances).toHaveLength(2);
-    expect(onGatewayClose).not.toHaveBeenCalled();
     conn.close();
   });
-  it('a throwing onGatewayClose still stops the loop', () => {
+
+  it('a pending answer of true stops the loop', async () => {
+    let answer!: (v: boolean) => void;
+    connectWs({ url: 'ws://x/ws', WebSocketImpl: FakeSocket, sessionCheck: () => new Promise<boolean>((r) => (answer = r)) });
+    FakeSocket.instances[0].drop(1006);
+    answer(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it('close() while the answer is pending: nothing reconnects afterwards', async () => {
+    let answer!: (v: boolean) => void;
+    const conn = connectWs({ url: 'ws://x/ws', WebSocketImpl: FakeSocket, sessionCheck: () => new Promise<boolean>((r) => (answer = r)) });
+    FakeSocket.instances[0].drop(1006);
+    conn.close();
+    answer(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it('a throwing or rejecting check reconnects (the session is not known to be over)', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     const conn = connectWs({
       url: 'ws://x/ws',
       WebSocketImpl: FakeSocket,
-      onGatewayClose: () => {
+      sessionCheck: () => {
         throw new Error('boom');
       },
     });
-    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-    FakeSocket.instances[0].drop(WS_CLOSE_SIGNED_OUT);
-    vi.advanceTimersByTime(60_000);
-    expect(FakeSocket.instances).toHaveLength(1);
+    FakeSocket.instances[0].drop(WS_CLOSE_ACCESS_REMOVED);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(FakeSocket.instances).toHaveLength(2);
+    conn.close();
+    const conn2 = connectWs({ url: 'ws://x/ws', WebSocketImpl: FakeSocket, sessionCheck: () => Promise.reject(new Error('boom')) });
+    FakeSocket.instances[2].drop(1006);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(FakeSocket.instances).toHaveLength(4);
+    conn2.close();
     err.mockRestore();
+  });
+
+  it('without a check every close reconnects (local tooling)', () => {
+    const conn = connectWs({ url: 'ws://x/ws', WebSocketImpl: FakeSocket });
+    FakeSocket.instances[0].open();
+    FakeSocket.instances[0].drop(WS_CLOSE_SIGNED_OUT);
+    vi.advanceTimersByTime(600);
+    expect(FakeSocket.instances).toHaveLength(2);
     conn.close();
   });
 });

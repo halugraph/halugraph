@@ -147,7 +147,12 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
     folder allow-list …) puts `staticGuard.ts` `isCanonicalRequest` in front of `express.static` /
     `send`: on Windows `GITIGN~1` is `.gitignore`, `x.html:secret` a hidden stream, `x.html.` is
     `x.html`. Serve only files whose real on-disk path is the requested one; `/api/assets` stays safe by
-    serving only content-address names from its own listing.
+    serving only content-address names from its own listing (regular files — lstat — never a link).
+    *(M7, spec §13.7)* **On every platform**, a served file's real path (a folder's `index.html` too) stays inside
+    the served folder's real path, and the preview's build folder is reached from the project root without a link
+    (`isLinkFreeFolder`) — git checks out committed symlinks anywhere, and a planted
+    `build/latest/k → ~/.claude/.credentials.json` must serve nothing. A copy that may be served (`build/latest`)
+    never copies what a link leads to outside (`copyDir` `linksInside`).
 34. **A port is busy when something answers on it (M4).** Windows lets a specific address be bound
     over another program's wildcard listener — every listen of the server goes through `claimTcp`
     (server.ts), and a new listener must too. Windows' excluded port ranges answer EACCES: a port search
@@ -200,14 +205,18 @@ Read [`README.md`](README.md) in this folder first (what each module does), then
     (`@modelcontextprotocol/client` is a test driver).
 
 38. **Push and pull never prompt, never force, never leak (M7, spec §13.8).** git for a remote runs only through
-    `runGit` with `remoteGitEnv` (no terminal or credential-manager prompts; BatchMode ssh unless the user chose
-    an ssh command) and a timeout that ends the whole tree (SIGTERM first, so git removes its lock files). A
-    remote URL passes `checkRemoteUrl` (no `ext::` / `fd::` / `<transport>::`, no leading `-`, no `-` host or
-    user, no control characters) before git sees it; a refspec is built only from a branch git itself reported
-    or one passing `isValidBranchName` — never `+`, never `--force`. URLs leave the server only through
-    `stripCredentials`, messages and progress only through `redactCredentials`. A pull merges under the
-    store's save lock with a clean tree (tracked changes only) and leaves the tree as it was on a conflict
-    (`merge --abort`). Objects from a bundle are checked by fsck **through a quarantine repository** — git ≤ 2.47
+    `runGit` with `remoteGitEnv` (no terminal or credential-manager prompts, no askpass program — `GIT_ASKPASS=`,
+    `SSH_ASKPASS=`, `NO_ASKPASS_CONFIG`; BatchMode ssh unless the user chose an ssh command) and a timeout that
+    ends the whole tree (SIGTERM first, so git removes its lock files). A remote URL passes `checkRemoteUrl` (no
+    `ext::` / `fd::` / `<transport>::`, no leading `-`, no `-` host or user — also percent-encoded —, no control
+    characters) before git sees it; a refspec is built only from a branch git itself reported or one passing
+    `isValidBranchName` — never `+`, never `--force`. URLs leave the server only through `stripCredentials`,
+    messages and progress only through `redactCredentials` (user info, and the query / fragment of http(s)). A
+    pull **fetches outside** the store's save lock (a save never waits for the network), refuses a fetched commit
+    with a symlink leading out of the project (`listTreeSymlinks` + `escapingLinks`, before anything is checked
+    out), then merges under the save lock with a clean tree (tracked changes only) and leaves the tree as it was
+    on a conflict (`merge --abort`) **and when the merge dies** mid-checkout (`restore`: only what the merge
+    could touch; the user's untracked files are kept). Objects from a bundle are checked by fsck **through a quarantine repository** — git ≤ 2.47
     ignores `fetch.fsckObjects` for a bundle file (measured on 2.43). Bundle pulls exist only in hosted mode,
     from a loopback TCP peer (`isLoopbackPeer`, failing closed). One git operation per project at a time:
     take the slot before the first await.

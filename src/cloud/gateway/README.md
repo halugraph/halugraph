@@ -9,27 +9,53 @@ workspace answers is untrusted.
 Two build areas share this folder: the **core** (the request pipeline, policies, proxy, WebSockets, previews, pages,
 UI files) and the **services** (workspaces, admission, idle, operations, the dashboard / git / admin API).
 
+Every file of the folder is listed below (sources, their sibling `*.test.ts`, and the test-only kits).
+
 ## Core files
 
 | file | what |
 |---|---|
-| `server.ts` | `startGateway` / `runGateway`: listen (systemd fd 3, `unix:<path>`, TCP; request headers ≤ 64 KiB), default `GatewayDeps` from their factories, the pipeline (below), WebSocket registry and close codes, `close()` ≤ 3 s that never stops a workspace |
+| `server.ts` | `startGateway` / `runGateway`: refuses to start, before it listens, while a profile cannot be read by this halugraph (`UserStore.checkProfiles`, else a full `list()`: damaged, unreadable, a newer schema after a rollback — every file named, spec §13.9); listen (systemd fd 3, `unix:<path>`, TCP; request headers ≤ 64 KiB) only after `cloudConfigProblem` passed (the `process` backend: `insecure_dev`, loopback TCP, a loopback GitHub), default `GatewayDeps` from their factories (`idleIntervalMs` / `usageIntervalMs` → the workspace manager; its own audit log wrapped by `aggregateLoginStarts` — `login-started` bounded per network and in all, strangers' `login-refused` lines bounded too (round 6), the last summaries written at `close()`), the pipeline (below), WebSocket registry (also upgrades still on their way, `PendingUpgrade`) and close codes, the `request-refused` (through `refusalAudit.ts`; `refusalStats()` for tests) and `terminal-opened` / `terminal-closed` audit lines, `close()` ≤ 3 s that never stops a workspace (in what is left of it the audit limiters first wait for their lines in flight, ≤ 2 s, then write their last summaries — round 6) |
+| `refusalAudit.ts` | `createRefusalAudit(audit)` (round 5): which Origin / Fetch Metadata refusals become `request-refused` lines — one a minute per session, or signed out per IPv6 /64 or IPv4 address (a client's repeats are neither written nor counted); at most 3 a minute per /56, 5 per /48 and 5 per IPv4 /24 (`REFUSAL_LINES_PER_NETWORK`), then one summary line per network and minute (`aggregated: N more refused request(s) from <network> in the minute from <time>`, `ip` the network); at most 60 lines of signed-out clients a minute in all (`REFUSAL_LINES_PER_MINUTE`), the rest in one global line (`aggregated: N more refused request(s) since <time>`, no `ip`); a session's line stays out of the 60 and has its own 16 in flight, untouched by strangers' lines or the backlog (round 6); at most 16 strangers' lines in flight and none queued while the audit log has more than 64 waiting (`auditBacklog`) — a refusal without room, a failed write and a summary without room are counted into the global line (the last free slot is kept for it); one LRU map of ≤ 10 000 keys; O(1) per refusal; summaries by the next refusal, one unref'd timer, `flush()`, `close({ waitMs })` — which first waits for the lines in flight (≤ 2 s, `REFUSAL_CLOSE_WAIT_MS`), and sends only what still has no room to the journal; options `event`, `noun`, `reasonPrefix`, `perClient: false` (the `login-refused` lines of strangers' callbacks, `../auth/loginStartAudit.ts`) |
 | `router.ts` | `RouteTable`: the route modules' `GatewayRoute`s; literal segments match like Express (any case, trailing slash, `%61` = `a`), params keep their case; HEAD → GET; 405 with `Allow` |
-| `policy.ts` | `checkPublicRequest` (§13.3 request checks), `classifyProjectPath`, `proxyPathProblem`, the request / response header allowlists, `proxiedResponse` (3xx → invalid, API answers must be JSON, asset CSP, scripting types → `application/octet-stream`, forced headers), `previewResponseHeaders` |
-| `csp.ts` | `pageCsp` (UI page / dashboard: scripts only from `<public_url>/_/ui/` or `/_/dash/` + the sha256 of each inline script), `inlineScriptHashes`, `uiPageHeaders`, `plainPageHeaders` (pages without script), `assetCsp`, HSTS only over https |
+| `policy.ts` | `checkPublicRequest` (§13.3 request checks; the audit reasons `origin-missing`, `origin-mismatch`, `fetch-site-<cross-site, same-site, none, other>`), `classifyProjectPath`, `proxyPathProblem`, the request / response header allowlists, `proxiedResponse` (3xx and 401 → invalid — "signed out" is the gateway's own answer —, API answers must be JSON, asset CSP, scripting types → `application/octet-stream`, forced headers; `privateCacheControl`: a workspace never makes an answer shared-cacheable — `public`, `s-maxage`, `proxy-revalidate` dropped, `private` added unless `no-store`), `previewResponseHeaders` (drops Set-Cookie, Service-Worker-Allowed and Clear-Site-Data) |
+| `csp.ts` | `pageCsp` (UI page / dashboard: scripts only from `<public_url>/_/ui/` or `/_/dash/` + the sha256 of each inline script; frames from the preview hosts and `'self'` — the attachment viewer frames a PDF from `…/api/assets`, sandboxed by the asset CSP), `inlineScriptHashes`, `uiPageHeaders`, `plainPageHeaders` (pages without script), `assetCsp`, HSTS only over https |
 | `proxy.ts` | `proxyHttp` (streaming both ways, limits, abort propagation), `UpstreamPool` (one keep-alive agent per user: ≤ 128 sockets, idle 120 s), `bodyLimitProblem` (411 / 413 on Content-Length) |
-| `ws.ts` | `proxyWebSocket`: checks the workspace's 101 (accept key, no extension, an offered subprotocol), `FrameRelay` parses frame boundaries only (no re-framing): 64 MiB frame limit (1009), pings every 30 s on both sides (their pongs swallowed), close codes 4401 / 4403 / 4503, session re-check every 60 s, client data frames → activity |
-| `previewHost.ts` | `<preview-id>.<preview_domain>` (§13.7): GET / HEAD, 600 / min / IP, unknown id 404, asleep 503 + `Retry-After: 60` — never starts anything (`peekProject`) |
-| `uiStatic.ts` | `installUiBuilds` (copy `dist/ui` → `data_dir/ui/<version>/`, keep 5 versions, `versions.json`), the UI page (relative URLs → `/_/ui/<version>/…`, terminal-token and storage-scope metas, escaped), `createStaticFiles` (regular files only, no dot files, never `.html`, immutable caching) |
+| `ws.ts` | `proxyWebSocket`: checks the workspace's 101 (accept key, no extension, an offered subprotocol), `FrameRelay` parses frame boundaries only (no re-framing): 64 MiB frame limit (1009), pings every 30 s on both sides (their pongs swallowed), `Liveness`: a side that answers none of two pings (and sends nothing else) is cut — a dead browser does not hold a workspace socket, close codes 4401 / 4403 / 4503 (the range 4000–4999 is the gateway's: a workspace's close with such a code reaches the browser as 1011; a workspace's 401 to the handshake → 502), session re-check every 60 s, client data frames → activity |
+| `previewHost.ts` | `<preview-id>.<preview_domain>` (§13.7): GET / HEAD, 600 / min / IP, unknown id 404, asleep 503 + `Retry-After: 60` — never starts anything (`peekProject`); tested through `server.test.ts` / `serverProxy.test.ts` |
+| `uiStatic.ts` | `installUiBuilds` (copy `dist/ui` → `data_dir/ui/<version>/` — `<version>` is the release name `<version>-<sha7>`, and a folder once written is never rewritten: its files are cached as immutable —, keep 5 versions, `versions.json`; a `-dev` release (`isDevRelease`: from the sources) is rewritten when its build changed and served with `no-cache`), the UI page (relative URLs → `/_/ui/<version>/…`, terminal-token and storage-scope metas, escaped), `createStaticFiles` (regular files only, no dot files, never `.html`, immutable caching unless told otherwise) |
 | `pages.ts` | server-rendered pages without script: landing, starting (refresh 2 s), busy, full, 404, preview 404, asleep, too many projects, access removed, errors |
 | `clientIp.ts` | `X-Halugraph-Client-IP` only from a unix-socket listener or a loopback peer, else `unknown` (rate limits and audit only) |
 | `respond.ts` | (contract) JSON answers, `HttpError`, `readJsonBody` |
-| `serverTestKit.ts` | test-only: fakes of `GatewayDeps` (cookie sessions with `onEnded`, a workspace manager with `onStatus`), a fake supervisor that checks the key, raw HTTP / WebSocket helpers with any Host |
+| `serverTestKit.ts` | test-only: fakes of `GatewayDeps` (cookie sessions with `onEnded`, a workspace manager with `onStatus`), a fake supervisor that checks the key, raw HTTP / WebSocket helpers with any Host, an optional clock |
+
+Core tests: `server.test.ts` (the pipeline, hosts, request checks, access, pages, the core's audit lines),
+`serverProxy.test.ts` (proxying, the 507 gate with the services' wording, upload limits, WebSockets, the bounded-memory
+upload), `router.test.ts`, `policy.test.ts`, `csp.test.ts`, `proxy.test.ts`, `ws.test.ts` (incl. dead peers),
+`uiStatic.test.ts`, `pages.test.ts`, `clientIp.test.ts`, `refusalAudit.test.ts` (one /64 with fresh interface ids,
+one /48 with fresh /64s, every network at once, minutes of seeded floods, a stuck or busy audit log: bounded lines,
+keys, summaries and writes in flight; round 6: a signed-in refusal after an anonymous flood used up the minute, 16
+stuck writes released during `close()`, the slot kept for the global line), `auditEvents.test.ts` (every `event:` the gateway writes is a name of spec
+§13.10; every `workspace-refused` / `workspace-stopped` / `session-ended` reason one it lists, and every
+`login-refused` reason a code of Appendix A.5 or a prefix it lists — the lists are parsed, whatever their wording).
 
 ## Services files
 
-`workspaces.ts` (the `WorkspaceManager`), `admission.ts`, `idle.ts`, `usage.ts`, `operations.ts`, `apiRoutes.ts`
-(`/_/api/…` of the dashboard), `gitRoutes.ts` (`…/api/git/…`), `adminRoutes.ts`, `workspacesCli.ts`.
+| file | what |
+|---|---|
+| `workspaces.ts` | `createWorkspaceManager` (the `WorkspaceManager` + `WorkspaceManagerExt`): starts through wsd after admission, the supervisor client of each workspace, project records ↔ the supervisor's list, project servers (running limit, least recently used; restarted after a GitHub rename so their hosted info names the new login), the idle / usage / reconcile loop (`tick`, `pollIntervalMs`; usage can also have its own `usageIntervalMs`), `hostLowOnDisk`, re-attaching after a restart; `operationScope`: a stop (the user's, idle, admin, a revocation) — or a workspace that went away (`gone`: stopped from the host CLI, crashed) — first cancels the user's running create / import / push / pull; a stop wsd could not do stays `failed` / `stop-failed` and the next stop retries it — so does a failed start whose clean-up stop failed (a start that failed after wsd may have started the container — the supervisor never answered, or wsd's answer was lost — is cleaned up with a stop; wsd's refusals start nothing and are not); wsd's `maintenance` on a start = "under maintenance" (a host volume verb holds the lock): busy page, retried after 60 s, audit reason `maintenance`; any other wsd `busy` (no free network, too many connections, a stuck mount) = the busy page ("halugraph is busy"), audit reason `capacity: wsd is busy`; audit `workspace-started` / `-stopped` / `-refused` (capacity, store, firewall, maintenance; `REFUSED_AUDIT_REASON`) / `-failed`, `volume-created` / `volume-grown` (wsd's `{volume}` in the start answer), `volume-check-failed`, `usage-threshold` |
+| `admission.ts` | `decideAdmission` (pure): running workspaces, committed memory, MemAvailable, free disk, 2 starts at a time, one per user per 10 s |
+| `idle.ts` | `idleDecision` (pure): `idle` / `unattended`; `chooseProjectToStop` (least recently used quiet project); the supervisor's activity answers parsed defensively |
+| `usage.ts` | `toCloudUsage` (statfs → `CloudUsage`, levels), `usageGate` / `fullError` / `hostLowError`: the one wording of every 507 (core and services), `createHostProbe` (MemAvailable, statfs of the store, load) |
+| `operations.ts` | `createOperationStore` (owner-only, kept 1 h), `createJobSlots` (one transfer per user, `max_concurrent_jobs`), `servicesState` (slots, busy projects, last pushes) |
+| `apiRoutes.ts` | `/_/api/…` of the dashboard (`CLOUD_ROUTES` except identity and admin): me, projects (create / import as operations: the start audited before — a failed write refuses with 503 — the result when it ends; import sends branch `''` and uses `JobOutcome.branch`), rename, trash, stop, preview rotation, targets, trash, workspace stop / restart, operations, GitHub repositories; the audit helpers `auditOrRefuse`, `auditLater`, `auditEndingAccess` |
+| `gitRoutes.ts` | `/<login>/<slug>/api/git/…` (§13.8): remote info (`github.targetUrl` = `<public_url>/<login>/?target=<slug>`), push and pull through wsd jobs (start audited before, result after; cancelled by a stop; a pull's `dirty` is the project server's — untracked files do not count, §5.4), operations |
+| `adminRoutes.ts` | `/_/api/admin/…`: overview (host numbers it could not read are `null`), audit tail, stop a workspace, end sessions (audited first; ending access never fails on an audit write) |
+| `workspacesCli.ts` | `halugraph-cloud workspaces list / stop / stop --outdated / stop-all` over wsd's socket; as root it drops to the data folder's owner (D6, `auth/files.ts` `dropToDataOwner`) before it touches data_dir; every stop leaves a host audit record (`workspace-stopped`, reason `admin` / `outdated` / `shutdown`; written before the stop, its outcome after) — a stop ends access, so it goes ahead when the record cannot be written |
+
+Services tests: `workspaces.test.ts`, `admission.test.ts`, `idle.test.ts`, `usage.test.ts`, `operations.test.ts`,
+`apiRoutes.test.ts`, `gitRoutes.test.ts`, `adminRoutes.test.ts`, `workspacesCli.test.ts`, all on the fakes of
+[`../testing/serviceFakes.ts`](../testing/README.md).
 
 ## The pipeline (`server.ts`)
 
@@ -38,7 +64,10 @@ UI files) and the **services** (workspaces, admission, idle, operations, the das
 2. **Path and request checks.** `parseCloudPath` (400 / 404 / 301), then `checkPublicRequest`: OPTIONS 405,
    `Service-Worker: script` 403, the exact Origin for mutating methods and upgrades, JSON for mutating methods except
    the raw upload `PUT …/api/assets` (any non-safelisted type), `Sec-Fetch-Site` other than `same-origin` only for a
-   top-level GET navigation to a page. Origin / Fetch Metadata refusals are audited at most once a minute per session.
+   top-level GET navigation to a page. Origin / Fetch Metadata refusals are audited (`request-refused`) at most once a
+   minute per session, or per IPv6 /64 or IPv4 address when signed out, a few a minute per network and 60 a minute in
+   all for signed-out clients (a session's line stays out of that ceiling — round 6), with a bounded queue; the rest
+   are counted into summary lines (`refusalAudit.ts`, round 5).
 3. **Who.** The session cookie (`__Host-halugraph`, or `hlg_session` over http — identity's `cookies.ts`), the
    session, its user and the ACL decision, on every request.
 4. **Access**, before any workspace is contacted: `/<login>/…` only for its owner — another user, admins included,
@@ -49,24 +78,63 @@ UI files) and the **services** (workspaces, admission, idle, operations, the das
      `/_/api/…`), else 404 (JSON under `/_/api/`).
    * `/<login>/`: the dashboard (`dist/dashboard/index.html` with its CSP).
    * `/<login>/<slug>/…`: the modules' project routes (`api/git/…`, never forwarded); `api/shutdown`, `mcp` → 404;
-     `preview…` → 302 to the project's preview host; the UI page for `/` and deeper paths without an extension
-     (`ensureProject` → the starting / busy / full / too-many-projects pages; terminal token checked against
-     `^[A-Za-z0-9_-]{43}$`); `api/…` proxied; `ws`, `ws/terminal/<id>` upgraded.
+     `preview…` → 302 to the project's preview host; the UI page for `/` (`ensureProject` → the starting / busy /
+     full / too-many-projects pages; terminal token checked against `^[A-Za-z0-9_-]{43}$`); a deeper path without an
+     extension → 302 to `/<login>/<slug>/` with the query (the §5.4 rule: the UI's base path is the page's
+     directory, so it only ever runs at the project root); `api/…` proxied; `ws`, `ws/terminal/<id>` upgraded.
 6. **Before proxying.** No dot segment / encoded slash / empty segment anywhere in the path; `Sec-Fetch-Dest` script,
-   style or worker → 403; the `api` rate limit per session; the 507 gate (`usage(user).level === 'full'` or
-   `hostLowOnDisk()`) for `PUT …/api/assets` and `POST …/api/compile`; uploads ≤ `max_attachment_mb`, other bodies
-   ≤ 10 MB, checked on Content-Length (no Content-Length with a body → 411).
+   style or worker → 403; the `api` rate limit per session; the 507 gate (`usage.ts` `usageGate`: the user's volume
+   `full` or `hostLowOnDisk()`, the same words as the services' 507s) for `PUT …/api/assets` and
+   `POST …/api/compile`; uploads ≤ `max_attachment_mb`, other bodies ≤ 10 MB, checked on Content-Length (no
+   Content-Length with a body → 411).
 7. **Activity** (§13.4): a proxied request other than GET / HEAD, a client data frame on a terminal socket, a load of
    the project page → `noteUserActivity`; proxied sockets → `noteWebSocket(±1)`.
 
 WebSockets: at most 32 open per session (the `ws` rate bucket limits how fast they open); closed with 4401 when their
 session ends (`sessions.onEnded`), 4403 when it was revoked, 4503 when the workspace stops (the manager's `onStatus`,
-or the workspace closing the socket while its status is not `running`).
+or the workspace closing the socket while its status is not `running`); both sides closed when one answers none of two
+pings (60 s). An upgrade waiting for the workspace (a slow start) or its handshake is registered as pending: a logout,
+revocation or stop meanwhile refuses it (401 / 403 / 503) or closes it right after its 101. A workspace's own close
+code in 4000–4999 reaches the browser as 1011, and its 401 answers as 502: only the gateway says "signed out",
+"access removed" or "workspace stopping". A terminal socket (`ws/terminal/<id>`) is audited by its id: `terminal-opened` before the workspace is
+contacted (a failed write refuses the upgrade with 503), `terminal-closed` when it ends (a failed write goes to the
+journal).
 
 `close()` (≤ 3 s) closes the proxied WebSockets with 1001, the listener and the connections, and the dependencies the
 gateway created itself (never injected ones). It never stops a workspace with the `docker` backend (wsd's client only
 closes its socket); with the `process` backend the supervisors are the gateway's own child processes, and the local
 wsd stops them so nothing outlives a development gateway or a test.
+
+## Audit (spec §13.10)
+
+The gateway writes these events (kebab-case, exactly as the spec lists them; `auditEvents.test.ts` checks every
+`event:` literal against the spec): `request-refused`, `terminal-opened` / `terminal-closed` (core);
+`workspace-started` / `-stopped` / `-refused` / `-failed`, `volume-created` / `volume-grown` / `volume-check-failed`,
+`usage-threshold`, `project-created` / `-renamed` /
+`-trashed`, `trash-emptied`, `preview-rotated`, `target-bound` / `target-unbound`, `push` / `pull` / `import`,
+`admin-stop-workspace` / `admin-end-sessions` (services). Login, sessions, the ACL and revocation are identity's
+(`../auth/`); `auditEvents.test.ts` checks identity's events and the host CLI's (`hostAudit.ts`) against the spec too.
+The host CLI's stops (`workspacesCli.ts`) are recorded through `hostAudit.ts` as `workspace-stopped` with reason
+`admin`, `outdated` or `shutdown`.
+
+* A synchronous action is audited first; a failed write refuses it (503 `audit-failed`). Past 2000 lines waiting to
+  be written the audit log fails a write at once (`AuditBusyError`, `../auth/audit.ts`), so that action is refused
+  too; `request-refused` lines, and identity's aggregated `login-started` and strangers' `login-refused` lines, back
+  off long before that and are counted instead (`refusalAudit.ts`, `../auth/loginStartAudit.ts`).
+* A long operation (create, import, push, pull) writes its start (`reason: 'started'`) before it begins — a failed
+  write refuses it with 503 and frees what it held — and its result when it ends (a failed write goes to the journal).
+* Ending access (an admin ending sessions or stopping a workspace; the manager's `workspace-stopped`) never fails on an
+  audit write: the action goes ahead, the failure goes to the journal.
+* A stop of a user's workspace (the user, idle, an admin, a revocation) — or the workspace going away (`gone`: a host
+  CLI stop, a crash) — cancels the user's running long operations (`operationScope`): their jobs are aborted, the
+  operations fail (`cancelled`; for push / pull code `failed`), and their result line says `cancelled`.
+* A start wsd refuses with `maintenance` (a host CLI volume verb holds the user's lock, D1) is `workspace-refused`
+  with reason `maintenance`; the user sees "Your workspace is under maintenance — try again in a few minutes" (busy,
+  60 s). Every other `busy` of wsd is the busy page and `workspace-refused` reason `capacity: wsd is busy` — never
+  "maintenance" for an operator who ran no volume command (`auditEvents.test.ts` checks the reasons against §13.10).
+* A start that failed once wsd may have started the container (no supervisor answer, an invalid or lost answer) is
+  cleaned up with `stop_workspace`; when that fails too the workspace is `failed` / `stop-failed`, so the next stop —
+  the revocation sweep's too — asks wsd again instead of leaving a container running.
 
 ## Limits (spec §13.6)
 
@@ -81,6 +149,7 @@ wsd stops them so nothing outlives a development gateway or a test.
 | upstream sockets per user | 128, idle 120 s | `UpstreamPool` |
 | WebSocket frame | 64 MiB → 1009 | `MAX_FRAME_BYTES` |
 | WebSocket pings | every 30 s each side | `DEFAULT_WS_LIMITS.pingIntervalMs` |
+| WebSocket peer silent | two missed pongs (60 s) → both sockets closed | `Liveness` |
 | session re-check on sockets | every 60 s | `recheckIntervalMs` |
 
 `startGateway({ limits })` lowers them for tests.
@@ -90,7 +159,9 @@ wsd stops them so nothing outlives a development gateway or a test.
 `startGateway` listens first; a development `public_url: http://hlg.localhost:0` / `preview_port: 0` with
 `listen: 127.0.0.1:0` gets the real port (`resolveListenPort`), then the missing deps are built — so a harness can
 start on a free port. `uiDir` / `dashboardDir` default to `<app>/dist/ui` and `<app>/dist/dashboard` (missing →
-those pages answer 503); an explicit `uiDir` that is missing is a startup error.
+those pages answer 503); an explicit `uiDir` that is missing is a startup error. `idleIntervalMs` (the workspace
+manager's idle / reconcile loop, default 60 s) and `usageIntervalMs` (a separate usage poll) make an idle test fast
+(`startCloudHarness` passes them through; e2e's idle test runs the loop every second).
 
 ```bash
 npx vitest run src/cloud/gateway             # core and services (Linux / macOS)
@@ -101,3 +172,8 @@ npx vitest run src/cloud/gateway/server.test.ts src/cloud/gateway/serverProxy.te
 (Set-Cookie, Location, script types, huge headers, slow answers), a 2 MiB terminal paste through the WebSocket proxy
 (seeded), a 50 MB upload over a unix-socket listener that must stall while the workspace does not read (bounded
 memory), aborted clients aborting upstream, owner-only access without contacting the workspace manager.
+
+The bounded-memory test is load-robust (AGENTS.md): no time window decides. `waitForStall` (`../testing/harness.ts`)
+waits until the browser's stream waits for 'drain' and no byte moves over several turns of the event loop (a merely
+slow stream moves between two of them), and `retainedArrayBuffers` measures Buffers after a full GC — what the process
+holds, not garbage left for the next GC. Checked 5 runs in a row and under a CPU burner (one busy loop per core).

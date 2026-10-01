@@ -5,6 +5,7 @@ import type { CloudSessionInfo, CloudWorkspace } from '../shared/cloudApi';
 import type { CloudUsage } from '../shared/types';
 import { ConfirmDialog, Section, UsageBar } from './components';
 import { formatBytes, formatDateTime, formatRelative, workspaceStatusLabel } from './format';
+import { DASH_LABELS } from './labels';
 
 const STATUS_COLOR: Record<CloudWorkspace['status'], 'success' | 'info' | 'default' | 'error'> = {
   running: 'success',
@@ -18,7 +19,7 @@ export function WorkspaceCard({ workspace, now, busy, onStop, onRestart }: { wor
   const [confirm, setConfirm] = useState(false);
   const stopped = workspace.status === 'stopped' || workspace.status === 'failed';
   return (
-    <Section title="Workspace" testId="workspace">
+    <Section title={DASH_LABELS.workspace} testId="workspace">
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
         <Chip label={workspaceStatusLabel(workspace)} color={STATUS_COLOR[workspace.status] ?? 'default'} variant={workspace.status === 'stopped' ? 'outlined' : 'filled'} />
         {workspace.since ? (
@@ -39,10 +40,10 @@ export function WorkspaceCard({ workspace, now, busy, onStop, onRestart }: { wor
       </Typography>
       <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
         <Button variant="outlined" size="small" disabled={busy || stopped || workspace.status === 'stopping'} onClick={() => setConfirm(true)}>
-          Stop workspace
+          {DASH_LABELS.stopWorkspace}
         </Button>
         <Button variant="outlined" size="small" disabled={busy || workspace.status === 'starting' || workspace.status === 'stopping'} onClick={onRestart}>
-          Restart workspace
+          {DASH_LABELS.restartWorkspace}
         </Button>
       </Stack>
       <ConfirmDialog open={confirm} title="Stop your workspace?" confirmLabel="Stop" danger onClose={() => setConfirm(false)} onConfirm={onStop}>
@@ -66,7 +67,7 @@ export function StorageCard({ usage, trashBytes, onEmptyTrash }: { usage: CloudU
   const [confirm, setConfirm] = useState(false);
   const levelText = usage ? LEVEL_TEXT[usage.level] : null;
   return (
-    <Section title="Storage" testId="storage" data-level={usage?.level ?? 'unknown'}>
+    <Section title={DASH_LABELS.storage} testId="storage" data-level={usage?.level ?? 'unknown'}>
       {usage ? <UsageBar usage={usage} /> : <Typography sx={{ fontSize: 13 }} color="text.secondary">Your storage is not measured yet — it is, once your workspace has started.</Typography>}
       {levelText ? (
         <Alert severity={usage!.level === 'warn' ? 'warning' : 'error'} sx={{ mt: 1.5 }}>
@@ -81,11 +82,11 @@ export function StorageCard({ usage, trashBytes, onEmptyTrash }: { usage: CloudU
         <Box sx={{ flex: 1 }} />
         {trashBytes > 0 ? (
           <Button size="small" onClick={() => setConfirm(true)} sx={{ whiteSpace: 'nowrap' }}>
-            Empty trash
+            {DASH_LABELS.emptyTrash}
           </Button>
         ) : null}
       </Stack>
-      <ConfirmDialog open={confirm} title="Empty the trash?" confirmLabel="Empty trash" danger onClose={() => setConfirm(false)} onConfirm={onEmptyTrash}>
+      <ConfirmDialog open={confirm} title="Empty the trash?" confirmLabel={DASH_LABELS.emptyTrash} danger onClose={() => setConfirm(false)} onConfirm={onEmptyTrash}>
         <Typography sx={{ fontSize: 13 }}>Projects in the trash are deleted for good ({formatBytes(trashBytes)}).</Typography>
       </ConfirmDialog>
     </Section>
@@ -115,11 +116,11 @@ export function SessionsCard({
   const [confirm, setConfirm] = useState(false);
   return (
     <Section
-      title="Sessions"
+      title={DASH_LABELS.sessions}
       testId="sessions"
       actions={
         <Button size="small" color="error" onClick={() => setConfirm(true)} disabled={!sessions || sessions.length === 0}>
-          Sign out everywhere
+          {DASH_LABELS.signOutEverywhere}
         </Button>
       }
     >
@@ -146,7 +147,7 @@ export function SessionsCard({
                 </Box>
                 {s.current ? null : (
                   <Button size="small" aria-label={`End session on ${name}`} onClick={() => void onEnd(s)}>
-                    End
+                    {DASH_LABELS.endSession}
                   </Button>
                 )}
               </Stack>
@@ -154,7 +155,7 @@ export function SessionsCard({
           })}
         </Stack>
       )}
-      <ConfirmDialog open={confirm} title="Sign out everywhere?" confirmLabel="Sign out everywhere" danger onClose={() => setConfirm(false)} onConfirm={onEndAll}>
+      <ConfirmDialog open={confirm} title="Sign out everywhere?" confirmLabel={DASH_LABELS.signOutEverywhere} danger onClose={() => setConfirm(false)} onConfirm={onEndAll}>
         <Typography sx={{ fontSize: 13 }}>Every browser signed in to your account is signed out, this one too. Your workspace keeps running.</Typography>
       </ConfirmDialog>
     </Section>
@@ -163,7 +164,7 @@ export function SessionsCard({
 
 export function AboutCard({ host }: { host: string }) {
   return (
-    <Section title="About your data" testId="about">
+    <Section title={DASH_LABELS.aboutData} testId="about">
       <Stack spacing={1}>
         <Typography sx={{ fontSize: 12.5 }}>
           <strong>{host} keeps no backups — Push is your backup.</strong> Connect each project to a GitHub repository and push often.

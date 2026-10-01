@@ -27,12 +27,18 @@ function hosted(patch = {}) {
   useStore.setState({ server: makeServerState({ project: makeProject({ hosted: info }) }) });
 }
 
+/** The jsdom page at a project's base path, as the gateway serves it (restored after each test). */
+function onProjectPage(path = '/skmp/my-synth/') {
+  window.history.replaceState(null, '', path);
+}
+
 beforeEach(() => {
   useStore.setState(initial, true);
   resetCloudSessionForTests();
   resetCloudMeForTests();
   resetUiForTests();
 });
+afterEach(() => window.history.replaceState(null, '', '/'));
 
 describe('SessionDialog', () => {
   it('is not there while the session is fine (and never in local mode)', () => {
@@ -40,7 +46,8 @@ describe('SessionDialog', () => {
     expect(screen.queryByTestId('session-dialog')).toBeNull();
   });
 
-  it('signed out: links the sign-in page of the hosted info', () => {
+  it('signed out: links the gateway sign-in, back to this project', () => {
+    onProjectPage();
     hosted();
     wrap(<SessionDialog />);
     act(() => reportSessionEnd('signed-out'));
@@ -48,13 +55,16 @@ describe('SessionDialog', () => {
     expect(screen.getByRole('link', { name: 'Sign in again' })).toHaveAttribute('href', `${window.location.origin}/_/auth/login?return=%2Fskmp%2Fmy-synth%2F`);
   });
 
-  it('signed out with a foreign sign-in URL: the link stays on this origin', () => {
-    hosted({ signInUrl: 'javascript:alert(1)' });
-    wrap(<SessionDialog />);
-    act(() => reportSessionEnd('signed-out'));
-    const href = screen.getByRole('link', { name: 'Sign in again' }).getAttribute('href')!;
-    expect(href.startsWith(`${window.location.origin}/_/auth/login?return=`)).toBe(true);
-  });
+  it.each(['javascript:alert(1)', '/skmp/my-synth/api/assets/0123456789abcdef-signin.html', `/_/auth/login?return=%2F%2Fevil.example%2F`])(
+    '(finding 16) signed out: the link is built from the page, never from hosted.signInUrl (%s)',
+    (signInUrl) => {
+      onProjectPage();
+      hosted({ signInUrl: signInUrl.startsWith('/') ? `${window.location.origin}${signInUrl}` : signInUrl });
+      wrap(<SessionDialog />);
+      act(() => reportSessionEnd('signed-out'));
+      expect(screen.getByRole('link', { name: 'Sign in again' })).toHaveAttribute('href', `${window.location.origin}/_/auth/login?return=%2Fskmp%2Fmy-synth%2F`);
+    },
+  );
 
   it('access removed: says so, no way back in', () => {
     wrap(<SessionDialog />);
@@ -106,8 +116,9 @@ describe('CloudBanner', () => {
     expect(screen.queryByTestId('cloud-usage-banner')).toBeNull();
   });
 
-  it('critical and full stay and link the dashboard', () => {
-    hosted();
+  it('critical and full stay and link the dashboard (finding 16: /<login>/ from the page, never hosted.dashboardUrl)', () => {
+    onProjectPage();
+    hosted({ dashboardUrl: `${window.location.origin}/skmp/my-synth/api/assets/0123456789abcdef-dash.html` });
     useCloudMe.setState({ me: makeCloudMe({ usage: usage(0.99) }) });
     wrap(<CloudBanner />);
     expect(screen.getByTestId('cloud-usage-banner')).toHaveAttribute('data-level', 'full');
@@ -149,6 +160,23 @@ describe('installCloud', () => {
       await vi.advanceTimersByTimeAsync(10);
       expect(c.me).toHaveBeenCalledTimes(1);
       act(() => hosted({ version: '0.7.1' }));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(c.me).toHaveBeenCalledTimes(1);
+      undo();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('(finding 41) a hosted page (the gateway meta) asks the gateway even when the workspace leaves `hosted` out', async () => {
+    vi.useFakeTimers();
+    try {
+      const meta = document.createElement('meta');
+      meta.setAttribute('name', STORAGE_SCOPE_META);
+      meta.setAttribute('content', '9.pp');
+      document.head.appendChild(meta);
+      const c = client();
+      const undo = installCloud({ client: c });
       await vi.advanceTimersByTimeAsync(10);
       expect(c.me).toHaveBeenCalledTimes(1);
       undo();

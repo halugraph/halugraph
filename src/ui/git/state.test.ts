@@ -199,4 +199,43 @@ describe('installGitTracking', () => {
       vi.useRealTimers();
     }
   });
+
+  it('(e2e finding) reads the info again when the tab regains focus (a target bound in the dashboard tab)', async () => {
+    const api = makeFakeApi({ gitRemote: async () => makeGitRemoteInfo() });
+    setGitDepsForTests({ api });
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    try {
+      const undo = installGitTracking();
+      // not before the project is loaded
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(api.gitRemote).not.toHaveBeenCalled();
+      useStore.setState({ ready: true, server: makeServerState({ head: 'aaa' }) });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(api.gitRemote).toHaveBeenCalledTimes(1);
+      // focus and visibilitychange come together: one read
+      visibility.mockReturnValue('visible');
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(api.gitRemote).toHaveBeenCalledTimes(2);
+      // hidden: nothing
+      visibility.mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(api.gitRemote).toHaveBeenCalledTimes(2);
+      visibility.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(api.gitRemote).toHaveBeenCalledTimes(3);
+      undo();
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(api.gitRemote).toHaveBeenCalledTimes(3);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

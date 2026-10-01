@@ -6,8 +6,11 @@ import fsp from 'node:fs/promises';
 import { recordingRunner, type CommandResult } from './runner';
 import { GIB, MIB, type VolumeProbe } from './volumes';
 
-/** A host simulation for the executor: loop devices, mounts and the image file sizes. */
-export function fakeHost(opts: { fsck?: number; directIoFails?: boolean; umountBusy?: number; freeBytes?: number } = {}) {
+/**
+ * A host simulation for the executor: loop devices, mounts and the image file sizes. `gate(file, args)` may return
+ * a promise a command waits for (a long e2fsck / resize2fs), `dumpe2fs` the answer of `dumpe2fs -h`.
+ */
+export function fakeHost(opts: { fsck?: number; directIoFails?: boolean; umountBusy?: number; freeBytes?: number; gate?: (file: string, args: readonly string[]) => Promise<void> | undefined; dumpe2fs?: string } = {}) {
   const mounted = new Set<string>();
   const loops = new Map<string, string>(); // dev → image
   let next = 3;
@@ -20,7 +23,9 @@ export function fakeHost(opts: { fsck?: number; directIoFails?: boolean; umountB
         : { bsize: 4096, blocks: 1e9, bfree: (opts.freeBytes ?? 1000 * GIB) / 4096, bavail: (opts.freeBytes ?? 1000 * GIB) / 4096, files: 1e6, ffree: 1e6 },
   };
   const runner = recordingRunner(async (file, args): Promise<CommandResult | undefined> => {
+    await opts.gate?.(file, args);
     const ok = (stdout = ''): CommandResult => ({ code: 0, stdout, stderr: '' });
+    if (file === 'dumpe2fs' && opts.dumpe2fs !== undefined) return ok(opts.dumpe2fs);
     const size = (s: string) => (s.endsWith('G') ? Number(s.slice(0, -1)) * GIB : s.endsWith('M') ? Number(s.slice(0, -1)) * MIB : Number(s));
     if (file === 'fallocate' || file === 'truncate') {
       await fsp.truncate(args[2], size(args[1]));
@@ -62,9 +67,10 @@ export function fakeHost(opts: { fsck?: number; directIoFails?: boolean; umountB
 /**
  * A fake netfilter: chains of rule strings per tool, `-d a,b` expanded into one rule per address (like the
  * kernel), `-S` listings, `-C` by exact (expanded) rule text. Built-in chains INPUT / FORWARD exist; DOCKER-USER
- * exists unless `noDockerUser`.
+ * exists unless `noDockerUser`; an ip6tables DOCKER-USER (Docker ≥ 27 with ip6tables on) with `ip6DockerUser`.
+ * `fail(tool, argv)` may answer a command instead of the fake (a failure, or a "success" that does nothing).
  */
-export function fakeNetfilter(opts: { noDockerUser?: boolean; denied?: boolean } = {}) {
+export function fakeNetfilter(opts: { noDockerUser?: boolean; ip6DockerUser?: boolean; denied?: boolean; fail?: (tool: string, argv: readonly string[]) => CommandResult | undefined } = {}) {
   const tables: Record<string, Map<string, string[]>> = {
     iptables: new Map([
       ['INPUT', ['-A INPUT -i lo -j ACCEPT']],
@@ -72,10 +78,11 @@ export function fakeNetfilter(opts: { noDockerUser?: boolean; denied?: boolean }
     ]),
     ip6tables: new Map([
       ['INPUT', []],
-      ['FORWARD', []],
+      ['FORWARD', opts.ip6DockerUser ? ['-A FORWARD -j DOCKER-USER'] : []],
     ]),
   };
   if (!opts.noDockerUser) tables.iptables.set('DOCKER-USER', ['-A DOCKER-USER -j RETURN']);
+  if (opts.ip6DockerUser) tables.ip6tables.set('DOCKER-USER', ['-A DOCKER-USER -j RETURN']);
   const expand = (chain: string, rule: string[]): string[] => {
     const i = rule.indexOf('-d');
     if (i < 0) return [`-A ${chain} ${rule.join(' ')}`];
@@ -86,6 +93,8 @@ export function fakeNetfilter(opts: { noDockerUser?: boolean; denied?: boolean }
     const fail = (msg: string, code = 1): CommandResult => ({ code, stdout: '', stderr: msg });
     if (opts.denied) return fail('Permission denied (you must be root)', 4);
     if (argv[0] !== '-w' || argv[1] !== '5') throw new Error(`iptables without -w 5: ${argv.join(' ')}`);
+    const injected = opts.fail?.(tool, argv);
+    if (injected) return injected;
     const [op, chain, ...rest] = argv.slice(2);
     const t = tables[tool];
     const rules = t.get(chain);

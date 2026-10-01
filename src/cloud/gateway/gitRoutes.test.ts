@@ -56,6 +56,11 @@ function setup(o: { target?: boolean; token?: boolean; supervisor?: FakeSupervis
   return { deps, routes, supervisor, workspaces, operations, call, user, running, opDone };
 }
 
+/** The audit line with the result of a push / pull (each also has a start line, reason "started"). */
+function resultLine(t: ReturnType<typeof setup>, event: 'push' | 'pull') {
+  return t.deps.audit.entries.filter((a) => a.event === event && a.reason !== 'started').at(-1);
+}
+
 describe('untrusted git answers', () => {
   const good = { branch: 'main', head: SHA_A, repoRoot: '/home/artist/projects/synth', nested: false, remote: 'evil', url: 'https://x@evil', upstream: 'github/main', ahead: 2, behind: 1, uncommitted: 0 };
   it('keeps only the checked fields and the gateway’s own tracking ref', () => {
@@ -135,7 +140,7 @@ describe.skipIf(skipWin)('GET /api/git/remote in the cloud — cloud mode is Lin
       ahead: 3,
       behind: 0,
       uncommitted: 2,
-      github: { target: { owner: 'alice', repo: 'synth', htmlUrl: 'https://github.test/alice/synth' }, authorized: true, targetUrl: 'https://halugraph.test/alice/' },
+      github: { target: { owner: 'alice', repo: 'synth', htmlUrl: 'https://github.test/alice/synth' }, authorized: true, targetUrl: 'https://halugraph.test/alice/?target=synth' },
     });
   });
 
@@ -146,7 +151,7 @@ describe.skipIf(skipWin)('GET /api/git/remote in the cloud — cloud mode is Lin
     expect(r.json).toMatchObject({
       remote: null,
       url: null,
-      github: { target: null, authorized: false, authorizeUrl: '/_/auth/login?return=%2Falice%2Fsynth%2F', targetUrl: 'https://halugraph.test/alice/' },
+      github: { target: null, authorized: false, authorizeUrl: '/_/auth/login?return=%2Falice%2Fsynth%2F', targetUrl: 'https://halugraph.test/alice/?target=synth' },
     });
   });
 
@@ -179,7 +184,8 @@ describe.skipIf(skipWin)('POST /api/git/push in the cloud — cloud mode is Linu
     const noTarget = setup({ target: false });
     r = await noTarget.call('POST', '/api/git/push', {});
     expect(r.json.code).toBe('no-target');
-    expect(r.json.hint).toContain('https://halugraph.test/alice/');
+    // the dashboard deep link that opens this project's target picker (spec §13.8)
+    expect(r.json.hint).toContain('https://halugraph.test/alice/?target=synth');
   });
 
   it.each(['x:main', '+main', '-f', 'a..b', 'refs/../x', 'a b', 'HEAD', 'x'.repeat(201)])('refuses the branch %j from the workspace', async (branch) => {
@@ -218,7 +224,7 @@ describe.skipIf(skipWin)('POST /api/git/push in the cloud — cloud mode is Linu
       { r: { user: 1, seq: 1, kind: 'push', installationId: 5, repoId: 50, fullName: 'alice/synth', branch: 'main', userToken: 'gho_user' }, input: Buffer.from('bundle of synth main') },
     ]);
     expect(t.supervisor.tracking).toEqual([{ slug: 'synth', branch: 'main', sha: SHA_C }]);
-    expect(t.deps.audit.entries.find((a) => a.event === 'push')).toMatchObject({ result: 'ok', target: 'alice/synth#main', reason: `(new) → ${SHA_C}` });
+    expect(resultLine(t, 'push')).toMatchObject({ result: 'ok', target: 'alice/synth#main', reason: `(new) → ${SHA_C}` });
     // the gateway's own last push shows in the remote info, and the operation is readable from this project only
     expect((await t.call('GET', '/api/git/remote')).json.lastPush).toMatchObject({ pushed: true, to: SHA_C, at: '2026-10-01T10:00:00.000Z' });
     expect((await t.call('GET', `/api/git/operations/${r.json.id}`)).json.state).toBe('done');
@@ -255,7 +261,7 @@ describe.skipIf(skipWin)('POST /api/git/push in the cloud — cloud mode is Linu
     const op = await t.opDone((await t.call('POST', '/api/git/push', {})).json.id);
     expect(op).toMatchObject({ state: 'failed', error: { code: 'rejected', hint: 'Pull and merge, or push as a new branch.' } });
     expect(t.supervisor.tracking).toHaveLength(0);
-    expect(t.deps.audit.entries.find((a) => a.event === 'push')).toMatchObject({ result: 'refused', reason: 'rejected' });
+    expect(resultLine(t, 'push')).toMatchObject({ result: 'refused', reason: 'rejected' });
   });
 
   it('unbinds a target whose repository is gone, and drops a token wsd found expired', async () => {
@@ -327,6 +333,70 @@ describe.skipIf(skipWin)('POST /api/git/push in the cloud — cloud mode is Linu
   });
 });
 
+describe.skipIf(skipWin)('push and pull: audit and cancellation (spec §13.10, §13.3) — cloud mode is Linux-only (spec §13)', () => {
+  it('writes the start of a push or pull before it begins, and refuses it (503) when that line cannot be written', async () => {
+    const t = setup();
+    await t.running();
+    t.deps.audit.failIf = (e) => e.reason === 'started';
+    for (const kind of ['push', 'pull'] as const) {
+      const r = await t.call('POST', `/api/git/${kind}`, {});
+      expect(r.status, kind).toBe(503);
+      expect(r.json.error).toMatch(/cannot record/);
+    }
+    expect(t.deps.wsd.jobs).toHaveLength(0);
+    expect(t.supervisor.calls.some((c) => c.method === 'bundle')).toBe(false);
+    // nothing is left held: the next push goes ahead, its start written before the job
+    t.deps.audit.failIf = null;
+    let startSeenByJob = false;
+    t.deps.wsd.hooks.job = async () => {
+      startSeenByJob = t.deps.audit.entries.some((a) => a.event === 'push' && a.reason === 'started');
+      return { outcome: { ok: true, old: null, new: SHA_C } };
+    };
+    const ok = await t.call('POST', '/api/git/push', {});
+    expect(ok.status).toBe(202);
+    await t.opDone(ok.json.id);
+    expect(startSeenByJob).toBe(true);
+    expect(t.deps.audit.entries.filter((a) => a.event === 'push').map((a) => [a.result, a.reason])).toEqual([
+      ['ok', 'started'],
+      ['ok', `(new) → ${SHA_C}`],
+    ]);
+  });
+
+  it('a result line that cannot be written goes to the journal; the push itself is done', async () => {
+    const t = setup();
+    await t.running();
+    t.deps.audit.failIf = (e) => e.event === 'push' && e.reason !== 'started';
+    const op = await t.opDone((await t.call('POST', '/api/git/push', {})).json.id);
+    expect(op.state).toBe('done');
+    await vi.waitFor(() => expect(t.deps.logs.some((l) => /audit log could not be written \(push\)/.test(l))).toBe(true));
+  });
+
+  it.each(['push', 'pull'] as const)('stopping the workspace (or a revocation) cancels a running %s', async (kind) => {
+    const t = setup();
+    await t.running();
+    let aborted = false;
+    t.deps.wsd.hooks.job = (_r, _input, signal) =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => {
+          aborted = true;
+          reject(new Error('aborted'));
+        });
+      });
+    const r = await t.call('POST', `/api/git/${kind}`, {});
+    expect(r.status).toBe(202);
+    await vi.waitFor(() => expect(t.deps.wsd.jobs).toHaveLength(1));
+    await t.workspaces.stop(1, 'acl');
+    expect(t.operations.get(r.json.id, 1)).toMatchObject({ state: 'failed', error: { code: 'failed', message: expect.stringMatching(/cancelled/) } });
+    await vi.waitFor(() => expect(aborted).toBe(true));
+    await vi.waitFor(() => expect(resultLine(t, kind)).toMatchObject({ result: 'failed', reason: 'cancelled' }));
+    // the project and the user's job slot are free again
+    t.deps.wsd.hooks.job = undefined;
+    t.deps.clock.advance(20_000);
+    await t.running();
+    await vi.waitFor(async () => expect((await t.call('POST', `/api/git/${kind}`, {})).status).toBe(202));
+  });
+});
+
 describe.skipIf(skipWin)('POST /api/git/pull in the cloud — cloud mode is Linux-only (spec §13)', () => {
   it('fetches through a wsd job and hands the bundle to the supervisor', async () => {
     const t = setup();
@@ -338,14 +408,31 @@ describe.skipIf(skipWin)('POST /api/git/pull in the cloud — cloud mode is Linu
     expect(t.deps.wsd.jobs).toEqual([{ r: { user: 1, seq: 1, kind: 'pull', installationId: 5, repoId: 50, fullName: 'alice/synth', branch: 'main', userToken: 'gho_user' }, input: null }]);
     // the browser's bundle / branch are ignored: the gateway's job and the current branch decide
     expect(t.supervisor.pulled).toEqual([{ slug: 'synth', branch: 'main', bytes: Buffer.from('remote bundle') }]);
-    expect(t.deps.audit.entries.find((a) => a.event === 'pull')).toMatchObject({ result: 'ok' });
+    expect(resultLine(t, 'pull')).toMatchObject({ result: 'ok' });
   });
 
-  it('refuses a dirty tree before any job and answers 507 when the workspace is full', async () => {
+  it('leaves "dirty" to the project server (untracked files do not count, spec §5.4): uncommitted files are no refusal of the gateway', async () => {
     const t = setup();
     await t.running();
+    // an untracked scratch file counts in GitRemoteInfo.uncommitted, but a local pull would merge
     t.supervisor.hooks.git = async () => ({ branch: 'main', head: SHA_A, repoRoot: '/r', nested: false, remote: null, url: null, upstream: null, ahead: null, behind: null, uncommitted: 1 });
-    expect((await t.call('POST', '/api/git/pull', {})).json.code).toBe('dirty');
+    const r = await t.call('POST', '/api/git/pull', {});
+    expect(r.status).toBe(202);
+    expect(await t.opDone(r.json.id)).toMatchObject({ state: 'done', result: { merged: true } });
+    expect(t.supervisor.pulled).toHaveLength(1);
+    // tracked changes: the project server's own `dirty` comes back as the operation's failure
+    t.supervisor.hooks.pull = async () => {
+      throw new FakeHttpFailure(409, 'this project has uncommitted changes', 'dirty');
+    };
+    t.deps.clock.advance(20_000);
+    const r2 = await t.call('POST', '/api/git/pull', {});
+    expect(r2.status).toBe(202);
+    expect(await t.opDone(r2.json.id)).toMatchObject({ state: 'failed', error: { code: 'dirty' } });
+  });
+
+  it('answers 507 when the workspace is full, before any job', async () => {
+    const t = setup();
+    await t.running();
     t.deps.wsd.usageOf.set(1, { bytesUsed: 99, bytesTotal: 100, inodesUsed: 0, inodesTotal: 0 });
     await t.workspaces.tick();
     const r = await t.call('POST', '/api/git/pull', {});

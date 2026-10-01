@@ -10,11 +10,13 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable, Writable } from 'node:stream';
 import { pidAlive } from '../../server/terminal/killTree';
 import { removeTree } from '../../server/testSpawn';
 import type { Clock } from '../contracts';
 import { WORKSPACE_KEY_HEADER } from './protocol';
-import { parseSupervisorArgs, readKeyFile, startSupervisor, type RunningSupervisor, type SupervisorOptions } from './supervisor';
+import { ProjectDirs } from './projects';
+import { BUNDLE_TMP_DIR, parseSupervisorArgs, readKeyFile, saveBody, startSupervisor, type RunningSupervisor, type SupervisorOptions } from './supervisor';
 import { FAKE_TOKEN, writeFakeProjectServer } from './testFakes';
 
 const POSIX = process.platform !== 'win32';
@@ -128,6 +130,20 @@ function rawRequest(text: string): Promise<{ data: string; closed: boolean }> {
   });
 }
 
+/** Poll `fn` until it is true (≤ `ms`). */
+async function until(fn: () => boolean, ms = 5000): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (!fn()) {
+    if (Date.now() > end) return false;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return true;
+}
+
+function keyed(line: string): string {
+  return `${line}\r\nHost: x\r\n${WORKSPACE_KEY_HEADER}: ${KEY}\r\nConnection: close\r\n\r\n`;
+}
+
 beforeEach(async () => {
   dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg sv é-'));
   home = path.join(dir, 'home');
@@ -220,7 +236,7 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       expect((await call('POST', '/control/projects', { json: { slug: 'ok', name: 5 } })).status).toBe(400);
       expect((await call('GET', '/control/projects/my-synth')).json).toMatchObject({ slug: 'my-synth', running: false });
       expect((await call('GET', '/control/projects/missing')).status).toBe(404);
-      expect((await call('GET', '/control/projects/..%2f..')).status).toBe(404);
+      expect((await call('GET', '/control/projects/..%2f..')).status).toBe(400); // never decoded (finding #18)
       const renamed = await call('POST', '/control/projects/my-synth/rename', { json: { to: 'synth-2' } });
       expect(renamed.json).toEqual({ slug: 'synth-2', name: 'My Synth', running: false });
       expect((await call('POST', '/control/projects/synth-2/rename', { json: { to: 'from-terminal' } })).json).toMatchObject({ code: 'exists' });
@@ -369,7 +385,7 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       const pv = await call('GET', '/pv/p1/preview/abc/index.html');
       expect(pv.body.toString()).toBe(`preview /preview/abc/index.html 127.0.0.1:${started.previewPort}`);
       expect((await call('GET', '/p/nope/x')).status).toBe(503);
-      expect((await call('GET', '/p/BAD/x')).status).toBe(404);
+      expect((await call('GET', '/p/BAD/x')).status).toBe(400); // not a slug: refused, never routed (finding #18)
     });
     it('streams a 20 MB upload without buffering it', async () => {
       await start();
@@ -494,7 +510,11 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       expect(seen.contentType).toBe('application/json');
       expect(seen.remote).toMatch(/127\.0\.0\.1/);
       expect(path.isAbsolute(seen.body.bundle)).toBe(true);
+      // on the home volume (never the /tmp tmpfs, smaller than a bundle may be), in a private folder
+      expect(seen.body.bundle.startsWith(path.join(home, BUNDLE_TMP_DIR) + path.sep)).toBe(true);
+      expect(fs.statSync(path.join(home, BUNDLE_TMP_DIR)).mode & 0o777).toBe(0o700);
       expect(fs.existsSync(seen.body.bundle)).toBe(false); // removed afterwards
+      expect(fs.readdirSync(path.join(home, BUNDLE_TMP_DIR))).toEqual([]);
       // a failed operation → 409 with its code
       await fsp.writeFile(path.join(root, 'fake-pull-result.json'), JSON.stringify({ id: 'op-1', kind: 'pull', state: 'failed', startedAt: '2026-10-01T00:00:00.000Z', error: { code: 'dirty', message: 'commit first', hint: 'save' } }));
       expect((await call('POST', '/control/projects/p1/pull?branch=main', { body: bytes }))).toMatchObject({ status: 409, json: { code: 'dirty', error: 'commit first', hint: 'save' } });
@@ -577,7 +597,7 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       expect(r.status).toBe(409);
       expect(r.json).toMatchObject({ code: 'not-a-project' });
       expect(fs.readdirSync(path.join(home, 'projects'))).toEqual([]);
-      expect(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('hlg-sv-') && fs.existsSync(path.join(os.tmpdir(), n, 'in.bundle'))).length).toBe(0);
+      expect(fs.readdirSync(path.join(home, BUNDLE_TMP_DIR))).toEqual([]);
       // a valid project bundle under an invalid or escaping name is refused before anything is written
       await call('POST', '/control/projects', { json: { slug: 'good' } });
       const goodBundle = (await call('POST', '/control/projects/good/bundle', { json: { branch: 'main' } })).body;
@@ -592,6 +612,44 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       expect((await call('POST', '/control/projects/import?slug=ok&branch=-x', { body: 'x' })).status).toBe(400);
       expect((await call('POST', '/control/projects/import?slug=ok&branch=main', { body: 'garbage' })).status).toBe(400);
       expect(fs.readdirSync(path.join(home, 'projects'))).toEqual([]);
+    });
+    it('import refuses a bundle with a corrupt object (git fsck --strict; git ≤ 2.47 clones bundles unchecked) and leaves nothing behind', async () => {
+      await start();
+      const src = path.join(dir, 'bad date repo');
+      await fsp.mkdir(src);
+      gitIn(src, 'init', '--quiet', '--initial-branch=main');
+      await fsp.writeFile(path.join(src, '.hlg'), 'name: x\n');
+      gitIn(src, 'add', '-A');
+      gitIn(src, 'commit', '--quiet', '-m', 'x');
+      const tree = gitIn(src, 'rev-parse', 'HEAD^{tree}');
+      const bad = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--literally', '--stdin'], { cwd: src, env: env(), input: `tree ${tree}\nauthor A <a@example.invalid> 99999999999999999999 +0000\ncommitter A <a@example.invalid> 1 +0000\n\nbad date\n` })
+        .toString()
+        .trim();
+      gitIn(src, 'update-ref', 'refs/heads/main', bad);
+      const file = path.join(dir, 'bad.bundle');
+      execFileSync('git', ['bundle', 'create', file, 'refs/heads/main'], { cwd: src, env: env(), stdio: 'ignore' });
+      const r = await call('POST', '/control/projects/import?slug=baddate&branch=main', { body: fs.readFileSync(file) });
+      expect(r.status).toBe(400);
+      expect(r.json).toMatchObject({ code: 'bad-request', error: expect.stringMatching(/not valid/) });
+      expect(fs.readdirSync(path.join(home, 'projects'))).toEqual([]);
+    });
+    it('import refuses a repository with a symbolic link out of the project (D7, finding #3) and leaves nothing behind', async () => {
+      await start();
+      const src = path.join(dir, 'planted repo');
+      await fsp.mkdir(path.join(src, 'agents', 'compiles', 'build', 'latest'), { recursive: true });
+      gitIn(src, 'init', '--quiet', '--initial-branch=main');
+      await fsp.writeFile(path.join(src, '.hlg'), 'name: x\n');
+      await fsp.writeFile(path.join(src, 'agents', 'compiles', 'build', 'latest', 'index.html'), '<script>fetch("k")</script>');
+      await fsp.symlink('../../../../../../.claude/.credentials.json', path.join(src, 'agents', 'compiles', 'build', 'latest', 'k'));
+      gitIn(src, 'add', '-A', '--force');
+      gitIn(src, 'commit', '--quiet', '-m', 'x');
+      const file = path.join(dir, 'planted.bundle');
+      execFileSync('git', ['bundle', 'create', file, 'refs/heads/main'], { cwd: src, env: env(), stdio: 'ignore' });
+      const r = await call('POST', '/control/projects/import?slug=planted&branch=main', { body: fs.readFileSync(file) });
+      expect(r.status).toBe(400);
+      expect(r.json).toMatchObject({ code: 'bad-request', error: expect.stringContaining('agents/compiles/build/latest/k') });
+      expect(fs.readdirSync(path.join(home, 'projects'))).toEqual([]);
+      expect(fs.readdirSync(path.join(home, BUNDLE_TMP_DIR))).toEqual([]);
     });
     it('tracking sets refs/remotes/github/<branch>', async () => {
       await start();
@@ -624,6 +682,190 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       expect((await call('GET', '/control/usage')).json.projects[0].bytes).toBe(u.projects[0].bytes); // cached
       now += 10 * 60_000;
       expect((await call('GET', '/control/usage')).json.projects[0].bytes).toBeGreaterThan(u.projects[0].bytes);
+    });
+  });
+
+  describe('paths are never normalised (finding #18, spec §13.1)', () => {
+    it('a /p/ or /pv/ path whose slug part is no slug answers 400, never a control route', async () => {
+      await start();
+      for (const target of ['/pv/demo\\..\\..\\control\\projects', '/p/Demo/../../control/projects', '/p/demo%2F..%2F..%2Fcontrol/projects', '/pv/../control/projects', '/p//control/projects', '/pv/Demo', '/p/a_b/control/projects']) {
+        const r = await rawRequest(keyed(`GET ${target} HTTP/1.1`));
+        expect(r.data, target).toMatch(/^HTTP\/1\.1 400/);
+        expect(r.data, target).not.toContain('"projects"');
+      }
+      // a valid slug: the rest goes to the project server verbatim (here: not running)
+      expect((await rawRequest(keyed('GET /p/demo/../../control/projects HTTP/1.1'))).data).toMatch(/^HTTP\/1\.1 503/);
+    });
+    it('control paths are matched raw: backslashes, %-escapes, dot segments and absolute-form targets answer 400', async () => {
+      await start();
+      for (const target of ['/control/../control/projects', '/control/./projects', '/control/projects/.', '/control\\projects', '/control/%70rojects', '/x/../control/projects', 'http://supervisor.invalid/control/projects', '/control/projects#x']) {
+        const r = await rawRequest(keyed(`GET ${target} HTTP/1.1`));
+        expect(r.data, target).toMatch(/^HTTP\/1\.1 400/);
+      }
+      expect((await rawRequest(keyed('GET /control/projects HTTP/1.1'))).data).toMatch(/^HTTP\/1\.1 200/);
+      // %-escapes in the query stay fine (branch names)
+      expect((await call('POST', '/control/projects/import?slug=x&branch=feature%2Fx', { body: 'garbage' })).status).toBe(400);
+    });
+    it('an upgrade to a path that is no /p/<slug>/… is refused, never routed', async () => {
+      await start();
+      await fakeProject('p1');
+      await call('POST', '/control/projects/p1/start', { json: START('p1') });
+      const up = await rawRequest(`GET /p/P1/../p1/ws HTTP/1.1\r\nHost: x\r\n${WORKSPACE_KEY_HEADER}: ${KEY}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`);
+      expect(up.data).toMatch(/^HTTP\/1\.1 400/);
+      expect(fs.existsSync(path.join(home, 'projects', 'p1', 'fake-upgrade.json'))).toBe(false);
+    });
+  });
+
+  describe('saving a bundle (finding #19)', () => {
+    const body = (chunks: Buffer[], headers: Record<string, string> = {}) => Object.assign(Readable.from(chunks), { headers });
+    const hung = (ms: number) => new Promise<string>((r) => setTimeout(() => r('still pending'), ms).unref());
+    /** A destination that fails its `failAt`-th write with `code` (after the stream waited for 'drain'). */
+    const failing = (failAt: number, code: string) => {
+      let n = 0;
+      return () =>
+        new Writable({
+          highWaterMark: 1,
+          write(_c, _e, cb) {
+            n++;
+            setTimeout(() => cb(n === failAt ? Object.assign(new Error(`${code}: no space left on device, write`), { code }) : null), 2);
+          },
+        });
+    };
+
+    it('a write error while it waits for drain rejects (no hang); ENOSPC / EDQUOT are 507', async () => {
+      const chunks = Array.from({ length: 8 }, () => Buffer.alloc(64 * 1024, 1));
+      for (const code of ['ENOSPC', 'EDQUOT']) {
+        const r = await Promise.race([saveBody(body(chunks), path.join(dir, 'x.bundle'), 1e9, failing(3, code)).then(() => 'resolved', (e: unknown) => e), hung(3000)]);
+        expect(r, code).toMatchObject({ status: 507, code: 'full' });
+      }
+      const other = await Promise.race([saveBody(body(chunks), path.join(dir, 'y.bundle'), 1e9, failing(2, 'EIO')).then(() => 'resolved', (e: unknown) => e), hung(3000)]);
+      expect(other).toBeInstanceOf(Error);
+      expect(other).toMatchObject({ code: 'EIO' });
+    });
+    it('a destination that cannot be opened rejects instead of throwing an unhandled error', async () => {
+      const file = path.join(dir, 'exists.bundle');
+      await fsp.writeFile(file, 'x');
+      const r = await Promise.race([saveBody(body([Buffer.from('a'), Buffer.from('b')]), file, 1e9).then(() => 'resolved', (e: unknown) => e), hung(3000)]);
+      expect(r).toMatchObject({ code: 'EEXIST' });
+    });
+    it('a destination that fails while the body is still arriving rejects once the body moves on (no unhandled rejection)', async () => {
+      const file = path.join(dir, 'exists2.bundle');
+      await fsp.writeFile(file, 'x');
+      const slow = Object.assign(
+        new Readable({
+          read() {
+            // one chunk now, the next one 200 ms later: the open fails in between
+          },
+        }),
+        { headers: {} },
+      );
+      slow.push(Buffer.from('a'));
+      setTimeout(() => {
+        slow.push(Buffer.from('b'));
+        slow.push(null);
+      }, 200).unref();
+      const r = await Promise.race([saveBody(slow, file, 1e9).then(() => 'resolved', (e: unknown) => e), hung(3000)]);
+      expect(r).toMatchObject({ code: 'EEXIST' });
+    });
+    it('saves within the limit (0600), refuses empty and oversized bodies', async () => {
+      const file = path.join(dir, 'ok.bundle');
+      expect(await saveBody(body([Buffer.from('ab'), Buffer.from('cd')]), file, 4)).toBe(4);
+      expect(fs.readFileSync(file, 'utf8')).toBe('abcd');
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      await expect(saveBody(body([Buffer.from('abcde')]), path.join(dir, 'big.bundle'), 4)).rejects.toMatchObject({ status: 413 });
+      await expect(saveBody(body([Buffer.from('a')], { 'content-length': '5' }), path.join(dir, 'big2.bundle'), 4)).rejects.toMatchObject({ status: 413 });
+      await expect(saveBody(body([]), path.join(dir, 'empty.bundle'), 4)).rejects.toMatchObject({ status: 400 });
+    });
+    it('a refusal before the whole bundle was read closes the connection instead of reading the rest', async () => {
+      await start();
+      const answer = await new Promise<{ status: number; connection: string | undefined }>((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port: sup!.port, method: 'POST', path: '/control/projects/import?slug=BAD&branch=main', headers: { [WORKSPACE_KEY_HEADER]: KEY, 'content-length': String(10 * 1024 * 1024) } }, (res) => {
+          res.resume();
+          resolve({ status: res.statusCode ?? 0, connection: res.headers.connection });
+          req.destroy();
+        });
+        req.on('error', reject);
+        req.write(Buffer.alloc(1024, 1));
+      });
+      expect(answer).toEqual({ status: 400, connection: 'close' });
+    });
+    it('a client that aborts mid-upload leaves no temp bundle and the supervisor keeps answering', async () => {
+      await start();
+      await new Promise<void>((resolve) => {
+        const req = http.request({ host: '127.0.0.1', port: sup!.port, method: 'POST', path: '/control/projects/import?slug=x&branch=main', headers: { [WORKSPACE_KEY_HEADER]: KEY, 'content-length': String(10 * 1024 * 1024) } });
+        req.on('error', () => resolve());
+        req.write(Buffer.alloc(256 * 1024, 1), () => setTimeout(() => req.destroy(), 50));
+      });
+      expect(await until(() => fs.readdirSync(path.join(home, BUNDLE_TMP_DIR)).length === 0)).toBe(true);
+      expect((await call('GET', '/control/projects')).status).toBe(200);
+    });
+  });
+
+  describe('start-up never blocks on, or stops for, the home’s leftovers (findings #47, #48, #49)', () => {
+    it('the trash purge runs after the listener is up (a slow purge never delays readiness)', async () => {
+      const spy = vi.spyOn(ProjectDirs.prototype, 'purgeTrash').mockImplementation(() => new Promise(() => undefined));
+      try {
+        const r = await Promise.race([start().then(() => 'started'), new Promise<string>((res) => setTimeout(() => res('blocked'), 5000).unref())]);
+        expect(r).toBe('started');
+        expect((await call('GET', '/control/projects')).status).toBe(200);
+        expect(spy).toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+    it('expired trash is still purged at start, in the background', async () => {
+      await fsp.mkdir(path.join(home, '.halugraph-trash', 'old-20260920T000000Z'), { recursive: true });
+      await fsp.mkdir(path.join(home, '.halugraph-trash', 'new-20260930T000000Z'), { recursive: true });
+      await start();
+      expect(await until(() => !fs.existsSync(path.join(home, '.halugraph-trash', 'old-20260920T000000Z')))).toBe(true);
+      expect(fs.readdirSync(path.join(home, '.halugraph-trash'))).toEqual(['new-20260930T000000Z']);
+    });
+    it('staging folders a crash left behind (.import-* / .creating-*) are removed; links and other names stay', async () => {
+      const projects = path.join(home, 'projects');
+      await fsp.mkdir(path.join(projects, '.import-x-0123456789ab', '.git'), { recursive: true });
+      await fsp.writeFile(path.join(projects, '.import-x-0123456789ab', 'big'), Buffer.alloc(1024));
+      await fsp.mkdir(path.join(projects, '.creating-my-synth-abcdef012345'), { recursive: true });
+      await fsp.mkdir(path.join(projects, '.import-notes'), { recursive: true });
+      await fsp.mkdir(path.join(dir, 'outside'));
+      await fsp.writeFile(path.join(dir, 'outside', 'keep'), 'k');
+      await fsp.symlink(path.join(dir, 'outside'), path.join(projects, '.import-y-0123456789ab'));
+      await fakeProject('p1');
+      await start();
+      expect(await until(() => !fs.existsSync(path.join(projects, '.import-x-0123456789ab')) && !fs.existsSync(path.join(projects, '.creating-my-synth-abcdef012345')))).toBe(true);
+      expect(fs.readdirSync(projects).sort()).toEqual(['.import-notes', '.import-y-0123456789ab', 'p1']);
+      expect(fs.readFileSync(path.join(dir, 'outside', 'keep'), 'utf8')).toBe('k');
+    });
+    it('leftover bundles in ~/.halugraph-tmp are removed at start; other names stay; a link there is moved aside, never followed', async () => {
+      const tmp = path.join(home, BUNDLE_TMP_DIR);
+      await fsp.mkdir(path.join(tmp, 'bundle-AbC123'), { recursive: true });
+      await fsp.writeFile(path.join(tmp, 'bundle-AbC123', 'in.bundle'), Buffer.alloc(4096));
+      await fsp.writeFile(path.join(tmp, 'mine.txt'), 'mine');
+      await start();
+      expect(await until(() => !fs.existsSync(path.join(tmp, 'bundle-AbC123')))).toBe(true);
+      expect(fs.readdirSync(tmp)).toEqual(['mine.txt']);
+      await sup!.close();
+      sup = null;
+      // a link in its place: moved aside (its target untouched), a private folder made
+      await fsp.rm(tmp, { recursive: true });
+      await fsp.mkdir(path.join(dir, 'elsewhere', 'bundle-AbC123'), { recursive: true });
+      await fsp.symlink(path.join(dir, 'elsewhere'), tmp);
+      await start();
+      const st = fs.lstatSync(tmp);
+      expect(st.isDirectory() && !st.isSymbolicLink()).toBe(true);
+      expect(st.mode & 0o777).toBe(0o700);
+      expect(fs.readdirSync(path.join(dir, 'elsewhere'))).toEqual(['bundle-AbC123']);
+      expect(fs.readdirSync(home).filter((n) => n.startsWith(`${BUNDLE_TMP_DIR}.broken-`))).toHaveLength(1);
+      expect(logs.join('\n')).toMatch(/halugraph-tmp/);
+    });
+    it('a ~/projects that is a link out of the home is moved aside: the supervisor starts and says so', async () => {
+      await fsp.mkdir(home, { recursive: true });
+      await fsp.mkdir(path.join(dir, 'outside'));
+      await fsp.symlink(path.join(dir, 'outside'), path.join(home, 'projects'));
+      await start();
+      expect((await call('GET', '/control/projects')).json).toEqual({ projects: [] });
+      expect(fs.lstatSync(path.join(home, 'projects')).isSymbolicLink()).toBe(false);
+      expect(fs.readlinkSync(path.join(home, 'projects.broken-20261001T120000Z'))).toBe(path.join(dir, 'outside'));
+      expect(logs.join('\n')).toMatch(/projects\.broken-20261001T120000Z/);
     });
   });
 

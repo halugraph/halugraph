@@ -1,9 +1,11 @@
 # src/cloud/wsd — the privileged daemon (M7, spec §13.1, §13.4, §13.5, §13.8, §13.9)
 
-`halugraph-cloud wsd` is the only privileged part of cloud mode: root, **no network listener**, one unix socket
-(`/run/halugraph-wsd/wsd.sock`, folder `0750 root:halugraph`, socket `0660`) with a fixed set of verbs. It owns the
-Docker Engine API, the loop-mounted home images, the firewall and the GitHub App key, and runs push / pull / import
-jobs. The gateway (user `halugraph`, not in the docker group) asks it for everything host-side.
+`halugraph-cloud wsd` is the only privileged part of cloud mode: root, **no network listener**, two unix sockets in
+`/run/halugraph-wsd/` (folder `0750 root:halugraph`) with a fixed set of verbs: `wsd.sock` (`0660`, the gateway's)
+and `admin.sock` (`root:root 0600`, the CLI on the host). The host-only verbs — `grow`, `retire`, `volume_check`,
+`volume_shrink` — exist on `admin.sock` only (`ADMIN_VERBS`); it serves every other verb too. It owns the Docker
+Engine API, the loop-mounted home images, the firewall and the GitHub App key, and runs push / pull / import jobs.
+The gateway (user `halugraph`, not in the docker group) asks it for everything host-side.
 
 ```
 gateway ──JSON line (+ frames)──▶ server.ts ──▶ core.ts ──┬─ docker.ts ──HTTP over /var/run/docker.sock──▶ dockerd
@@ -23,41 +25,84 @@ Rules that hold everywhere here (spec §13 invariants):
   `docker exec`.
 * **No shell.** Every command is `execFile` with a fixed argv and an environment of `PATH` + `LC_ALL=C` only.
 * **A user keeps one workspace number, a number belongs to one user** (`<store>/wsd-state.json`, root 0600), and
-  limits are capped by `limits_max` — whatever the caller sends.
+  limits are capped by `limits_max` — whatever the caller sends. The file fails closed: damaged → no new binding,
+  start or job (stop and status still work, by the containers' labels); missing → rebuilt from the workspace
+  containers' and networks' labels, and an image whose owner is not on record is never handed to anyone.
+* **Host-only work holds the user's lock** (`maintain`): while `grow`, `retire`, `volume_check` or `volume_shrink`
+  runs, `ensure_workspace` for that number answers `maintenance` ("your workspace is under maintenance") at once —
+  its own code: `busy` means try-again-soon for another reason (no free /28, a mount still busy, the connection cap,
+  wsd stopping) — and wsd never fscks, mounts or grows the image under it. `ping` lists the maintenance under way.
+* **A stop never cuts maintenance short.** On SIGTERM (systemd sends it to wsd only: `KillMode=mixed`), SIGINT or an
+  uncaught exception, wsd stops listening on `wsd.sock`; `admin.sock` stays and answers `ping` only (the maintenance
+  rows and `stopping: true`, so release.sh, doctor and the operator see what it waits for); any other request line is
+  refused (`busy`, "wsd is stopping"). It calls off maintenance still waiting for its lock and waits for the running
+  one — logged: what it waits for — with the firewall loop still guarding; its CLI still gets the answer. Then jobs
+  end (tokens revoked), both sockets close and the commands of requests still in flight get SIGTERM. A repair or
+  shrink command is bounded by hours (default 24 h, `volume … --timeout <n>h`), never 120 min; the unit's
+  `TimeoutStopSec=6h` bounds the wait of a unit stop — a host reboot / poweroff is forced after 30 min by systemd's
+  shutdown targets (`JobTimeoutSec=30min`), so no reboot while ping lists maintenance. `release.sh` asks `ping`
+  first and refuses while maintenance runs, while wsd stops and waits for some (`stopping: true` with rows), and when
+  wsd does not answer while systemd says it is anything but inactive / failed.
+* **The root daemon does not die of one bad promise** (`installCrashGuards`: an unhandled rejection is logged), and never leaves a job behind: at its
+  start it removes job containers an earlier wsd left (`sweepJobs`, logged `job-interrupted`); when it stops it
+  kills its running jobs, whose tokens are revoked (`JobRunner.stopAll`).
 * **The token only travels on a job's stdin.** Never an argument, an environment variable, a label or a file.
 
 ## Modules
 
 | file | what |
 |---|---|
-| `protocol.ts` | the socket protocol: one request per connection, one JSON line in (≤ 64 KiB), push input as frames `[u32 BE length][bytes]` ended by a zero frame (≤ 1 MiB each, ≤ 2 GiB in all; a truncated input never looks complete), one JSON line out (+ N bytes of bundle). `parseWsdRequest` (strict keys and ranges per verb), `WsdError` / codes, `framedInput`, `readExactly` |
-| `server.ts` | `startWsd({socketPath, core, group?})` (refuses a live socket or a non-socket at the path; replaces a stale one; answers then closes) and `runWsd(argv)` (root, Linux, backend docker, the `halugraph` group, the `github-app-key` credential, firewall at start and every 60 s; SIGTERM stops listening and never stops workspaces) |
-| `client.ts` | `createWsdClient(socketPath)` → `WsdApi` + `retire`; validates answers; push bundles framed; pull / import bundles as a stream of exactly the announced size |
-| `core.ts` | `createWsdCore(o)` → `WsdApi` + `retire`, `firewallTick`, `startFirewallLoop`, `refusing`: the verbs composed (see below) |
+| `protocol.ts` | the socket protocol (version 3): one request per connection, one JSON line in (≤ 64 KiB), push input as frames `[u32 BE length][bytes]` ended by a zero frame (≤ 1 MiB each, ≤ 2 GiB in all; a truncated input never looks complete), one JSON line out (+ N bytes of bundle). `parseWsdRequest(line, scope)` (strict keys and ranges per verb; the `ADMIN_VERBS` only with scope `admin`; `hours` 1–168 on the volume verbs), `adminSocketPath`, `WsdEndpoint` / `VolumeEvents` / `VolumeCheckOutcome`, `MaintenanceRow` + `maintenanceRowsOf` (ping's rows, checked), `WsdError` / codes (`maintenance` ≠ `busy`), `framedInput`, `readExactly` |
+| `server.ts` | `startWsd({socketPath, core, scope?, group?})` (gateway: 0660 + the folder 0750 root:<group>; admin: 0600 root:root, the folder untouched; refuses a live socket or a non-socket at the path; replaces a stale one; answers then closes; `stopListening()`: no new connection, a late line refused; `pingOnly()`: the socket stays, ping answers with `stopping: true`, everything else `busy`), `serveWsd` (the daemon's sequence: firewall — missing, or an install that throws → one tick —, `sweepJobs`, both sockets, the 60 s loop; on stop: `wsd.sock` stops listening and `admin.sock` answers ping only, `core.shutdown` (running maintenance), loop, `jobs.stopAll`, connections, `commands.terminateAll`), `installCrashGuards`, `stopSignals` (SIGTERM / SIGINT → exit 0, an uncaught exception → the same stop, exit 1; a second signal is no kill), and `runWsd(argv)` (root, Linux, backend docker, the `halugraph` group, the `github-app-key` credential; SIGTERM never stops workspaces) |
+| `client.ts` | `createWsdClient(socketPath, {connection?})` → `WsdApi` + `retire`, `volumeCheck`, `volumeShrink` (`{stop?, hours?}`; waits `volumeCallTimeoutMs`) on either socket; `ping` with the checked maintenance rows when wsd reports them (and `stopping: true` while wsd stops); `connectWsd` (a CLI connects as root, drops its privileges, then sends over that connection); validates answers (the volume events of `ensure_workspace`; a job's outcome like a job result line: `asJobResult` + `jobOutcomeOf` of `../job/protocol.ts`); a job request carries exactly the `JobRequest` fields (`sourceBranch` only when given); push bundles framed; pull / import bundles as a stream of exactly the announced size |
+| `core.ts` | `createWsdCore(o)` → `WsdApi` + `ping` (with `maintenance`), `retire`, `volumeCheck`, `volumeShrink`, `shutdown`, `sweepJobs`, `firewallTick`, `startFirewallLoop`, `refusing`: the verbs composed (see below) |
 | `docker.ts` | the Engine API client (API `/v1.44`; networks, containers, inspect, list by label, stats, attach with stdout / stderr demultiplexing, wait, logs size) and the pure builders `workspaceContainerSpec` / `jobContainerSpec` / `workspaceNetworkSpec` / `jobsNetworkSpec` (exactly the `docker run` of §13.4 / §13.8), `neverUsedProblems` (the never-used list as a check), `allocateSubnet` (a free /28 of `subnet_pool`, preferring block `n`) |
-| `volumes.ts` | pure plans (exact argv) for create / check / attach / mount / unmount / grow / shrink, the allocation budget (`allocationProblem`), `shrinkProblem`, parsers (`losetup`, `dumpe2fs -h`), and `createVolumeManager` (the image opened with `O_NOFOLLOW` and required to be a root-owned 0600 regular file; a per-user lock; mount checks by `st_dev`; `statfs` usage) |
-| `firewall.ts` | `firewallPlan` (the rules of §13.4 with the host's IPv4 addresses and `firewall.extra_blocked`), `createFirewall` → `check()` (read-only: `-C` per rule, rule counts, our jumps first) and `install()` (idempotent; a chain is rebuilt behind a DROP-all guard, so it fails closed at every step) |
+| `volumes.ts` | pure plans (exact argv) for create / check / attach / mount / unmount / grow / shrink, the allocation budget (`allocationProblem`), `shrinkProblem`, parsers (`losetup`, `dumpe2fs -h`), and `createVolumeManager` (the image opened with `O_NOFOLLOW` and required to be a root-owned 0600 regular file; a per-user lock; mount checks by `st_dev`; `statfs` usage; `checkOffline` / `shrink` bounded by `DEFAULT_MAINTENANCE_HOURS` (24 h) or the call's `timeoutMs`) |
+| `firewall.ts` | `firewallPlan` (the rules of §13.4: the host addresses the blocked ranges do not cover — `hostAddresses()` skips Docker's names exactly: `docker0`, `br-<12 hex>`, `hlg<n>` / `hlgjobs`, `veth<hex>` (`SKIPPED_INTERFACE_RE`; `br-wan` keeps its rule) — plus `firewall.extra_blocked`; Docker's `FORWARD → DOCKER-USER` jump for every tool with rules in `DOCKER-USER`; the IPv6 forward drop first in `FORWARD` always and in ip6tables `DOCKER-USER` when it exists — at the top of ip6tables FORWARD the drop and Docker's jump may stand in either order, `mayFollow`), `createFirewall` → `install()` (takes the host-address snapshot — a listing that throws keeps the previous one, a first install throws —; idempotent; a chain is rebuilt behind a DROP-all guard verified with `-S` to be rule 1 before anything is deleted; every exit code checked, a failure keeps the guard and is reported) and `check()` (read-only, against the snapshot: `-C` per rule, rule counts, the jumps first); `jumpPlace` (first, or right below a `mayFollow` partner: the one placement test of `check()` and of `install()` after its insert); `everyHostIpv4` (doctor's probe targets) |
 | `passwd.ts` | the run folder's `passwd` / `group` (root, nobody, `artist:x:<uid>:<uid>:<login>:/home/artist:/bin/bash`), `newWorkspaceKey` (32 random bytes, base64url), `cleanDisplayName` |
-| `githubApp.ts` | `createGithubApp({appId, privateKeyPem, apiUrl, clock, fetch?})`: RS256 JWT (iat − 60 s, exp + 9 min), `appInfo` (`GET /app`), `verifyUserCanPush` (`GET /user` id = the user; the repository listed for the installation with `permissions.push`, all pages), `installationToken` (one repository, `contents: write`), `revoke` |
-| `jobs.ts` | `createJobRunner` (validation, one job per user and `max_concurrent_jobs`, verify → mint → run → revoke as soon as the result is in, 10 min timeout, logs without the token), `dockerJobTransport` (create → attach → wait → start; killed and removed afterwards; creates `hlg-jobs` on demand) and `processJobTransport` (process backend: `halugraph-cloud job --work-dir <temp>` in its own process group, an environment of PATH only) |
-| `volumeCli.ts` | `halugraph-cloud volume check <login> [--repair]` / `volume shrink <login> <gb>` (root, workspace stopped) |
-| `runner.ts` | `CommandRunner`, `execRunner` (execFile, no shell, `COMMAND_ENV`, timeout, 4 MiB output), `recordingRunner` (tests), `keyedMutex` |
-| `local.ts` | *(workspace area)* the process backend's in-process stand-in with the same verbs |
+| `githubApp.ts` | `createGithubApp({appId, privateKeyPem, apiUrl, clock, fetch?})`: RS256 JWT (iat − 60 s, exp + 9 min), `appInfo` (`GET /app`), `verifyUserCanPush` (`GET /user` id = the user; the repository listed for the installation with `permissions.push`, all pages), `installationToken(installationId, repoId, access)` (one repository, `contents: write` for a push, `read` for a pull / import), `revoke` |
+| `jobs.ts` | `jobRequestProblem` (ids, kind, branch, `sourceBranch` — push only, a valid branch name —, the user token's shape), `createJobRunner` (validation, one job per user and `max_concurrent_jobs`, verify → mint (read / write by kind) → run → revoke as soon as the result is in, the outcome by `jobOutcomeOf`, 10 min timeout, `stopAll`, logs without the token), `dockerJobTransport` (create → attach → wait (handled at once: a failing wait never becomes an unhandled rejection) → start; killed and removed afterwards; creates `hlg-jobs` on demand) and `processJobTransport` (process backend: `halugraph-cloud job --work-dir <temp>` in its own process group, an environment of PATH only) |
+| `volumeCli.ts` | `halugraph-cloud volume check <login> [--repair] [--stop] [--timeout <n>h]` / `volume shrink <login> <gb> [--stop] [--timeout <n>h]`: root; connects to `admin.sock` and reads `acl.yaml`, then `dropToDataOwner` (setgroups / setgid / setuid to data_dir's owner) before it reads data_dir for the login's GitHub id — the ACL's `id:` wins, a profile that disagrees is refused; wsd does the work under the user's lock; `maintenance` / `busy` refusals with their hint |
+| `runner.ts` | `CommandRunner`, `execRunner` (spawn, no shell, `COMMAND_ENV`, no stdin; output kept as its first and last MiB — never a kill for volume; on timeout SIGTERM, SIGKILL after 30 s; `terminateAll` — wsd's last step when it stops), `recordingRunner` (tests), `keyedMutex` |
+| `local.ts` | **owned by the workspace area, described in [`../workspace/README.md`](../workspace/README.md#wsdlocalts--the-process-backends-wsd)**: `createLocalWsd` — the process backend's stand-in for wsd, in the gateway's process, with the same `WsdApi` verbs (supervisors and `halugraph-cloud job` as children; no isolation, `insecure_dev` only). Its jobs follow the same rules as `jobs.ts`: the same request checks (incl. `sourceBranch`), the same `JobWireRequest` line, the outcome by `jobOutcomeOf`. Tests: `local.test.ts` |
 | `testHost.ts`, `testGithubApi.ts`, `testReal.ts` | test-only: a simulated host (loop devices, mounts) and netfilter; the GitHub calls wsd makes; helpers of the opt-in real suites |
 
 ## The verbs (`core.ts`)
 
 | verb | does |
 |---|---|
-| `ensure_workspace {user, seq, login, name?, limits, version}` | bind user ↔ seq; check limits against `limits_max`; install + check the firewall (missing → stop every workspace, refuse with `cloud-firewall-missing`); under the user's lock: reuse a running container of the same version, else remove leftovers, start the volume (create with the budget check → `cloud-store-full`; grow to a higher quota; `e2fsck -p`, ≥ 4 → `cloud-volume-check-failed`; `losetup`; `mount`), the network `hlg-net-<n>`, the run folder with a new key, the container `hlg-ws-<n>` → `{ip, port: 7070, key, startedAt, version}`; any failure cleans up container, network and mount |
-| `stop_workspace {user, reason}` | stop (10 s) and remove the container and network, measure usage, unmount (3 tries 1 s apart), detach, drop the key |
+| `ensure_workspace {user, seq, login, name?, limits, version}` | bind user ↔ seq; check limits against `limits_max`; install + check the firewall (missing, or an install that throws → stop every workspace, refuse with `cloud-firewall-missing`); under maintenance → `maintenance`; under the user's lock: reuse a running container of the same version, else remove leftovers, start the volume (create with the budget check → `cloud-store-full`; grow to a higher quota; `e2fsck -p`, ≥ 4 → `cloud-volume-check-failed`; `losetup`; `mount`), the network `hlg-net-<n>`, the run folder with a new key, the container `hlg-ws-<n>` → `{ip, port: 7070, key, startedAt, version, volume: {created?, grownToGb?}}` (what the gateway audits as `volume-created` / `volume-grown`); any failure cleans up container, network and mount |
+| `stop_workspace {user, reason}` | stop (10 s) and remove the container and network, measure usage, unmount (3 tries 1 s apart), detach, drop the key; a user without a binding: the containers labelled with that user (never a test one); under maintenance (nothing runs): answers at once |
 | `stop_all {reason}` | every container labelled `org.halugraph.workspace` and every bound volume still mounted, in parallel |
 | `status` | running workspaces wsd bound (labels alone are not trusted), with memory and CPU |
 | `usage {user}` | `statfs` of the mount; the last measurement when stopped; null without a volume |
-| `grow {user, gb}` | the budget check, `fallocate` / `truncate`, online `losetup -c` + `resize2fs` when mounted |
-| `job {…}` + frames | see `jobs.ts` |
-| `firewall_check` | `{complete, missing[]}` |
-| `retire {user}` | stop, then the image to `retired/<n>-<yyyymmddThhmmssZ>.img` (CLI only) |
+| `ping` | `{version, protocol: 3, maintenance: [{seq, verb, since, running}], stopping?: true}` — `running: false` while it waits for the lock; `stopping: true` while wsd stops and waits for the maintenance listed (admin.sock then answers ping only) |
+| `grow {user, gb}` | admin, maintenance: the budget check, `fallocate` / `truncate`, online `losetup -c` + `resize2fs` when mounted |
+| `job {user, seq, kind, installationId, repoId, fullName, branch, sourceBranch?, userToken}` + frames | the firewall as for a start (incomplete → `cloud-firewall-missing`); see `jobs.ts` and "Push, pull and import" below |
+| `firewall_check` | `{complete, missing[]}` against the snapshot of the last install |
+| `retire {user}` | admin, maintenance: stop, then the image to `retired/<n>-<yyyymmddThhmmssZ>.img` |
+| `volume_check {user, repair, stop?, hours?}` | admin, maintenance: refuse a running workspace (`busy`), or stop it first (`stop`); `e2fsck -f -n` / `-f -y`, bounded by `hours` (default 24) → `{seq, outcome, output}` |
+| `volume_shrink {user, gb, stop?, hours?}` | admin, maintenance: the same; `e2fsck -f -p`, `dumpe2fs -h` (10 % to spare), `resize2fs` (each long one bounded by `hours`), `truncate` → `{seq}` |
+| a second maintenance of the same number | `maintenance` ("under maintenance already"); after SIGTERM any new one → `busy` ("wsd is stopping") |
+
+**The 60 s firewall round** (`firewallTick`): check against the snapshot; anything off (a jump pushed down by Docker,
+fail2ban or ufw; Docker's FORWARD jump gone; a chain with a missing or extra rule) → `install()` repairs it behind
+the guard and nothing stops; only when that fails — or the check or the install throws — → stop every workspace and
+refuse starts until a round succeeds (fail closed).
+
+## Push, pull and import (spec §13.8 steps 3–8)
+
+* **Push** — the gateway bundles the current branch in the workspace and sends `job {kind:'push', …, branch}` + the
+  bundle. **"Push as a new branch"**: `branch` is the new name (`halugraph/<yyyymmdd-hhmm>`) and `sourceBranch` the
+  branch inside the bundle (the current one). The field travels gateway → `client.ts` (only when given) →
+  `protocol.ts` (`parseWsdRequest`: an optional key of `job`) → `jobs.ts` / `local.ts` (`jobRequestProblem`:
+  push only, `isValidBranchName`) → the job's stdin line `JobWireRequest {token, gitUrl, repo, branch,
+  sourceBranch?, kind}` → `../job/job.ts`, which fetches `refs/heads/<sourceBranch>:refs/heads/<branch>` from the
+  bundle, checks it with `git fsck --no-dangling --strict` and pushes `refs/heads/<branch>` (never forced).
+* **Pull / import** — the job fetches from GitHub, fscks, and answers with the bundle; `JobOutcome.branch` is the
+  branch it fetched: the one asked for, or — import with `branch: ''` — the default branch it found
+  (`git ls-remote --symref`). `jobOutcomeOf` refuses a successful result that names no branch where one is needed
+  or another branch than the one asked for (the bundle is then dropped), in `jobs.ts`, `local.ts` and `client.ts`.
 
 The supervisor gets its identity for the first-start `~/.gitconfig` as flags (`--user-id`, `--login`, `--name`)
 and its limit as `--max-running-projects`; the key file is `/run/halugraph/workspace.key` (root:<uid> 0640).
@@ -65,7 +110,7 @@ and its limit as `--max-running-projects`; the key file is `/run/halugraph/works
 ## Testing
 
 ```bash
-npx vitest run src/cloud/wsd src/cloud/job src/cloud/doctor.test.ts src/cloud/testing/fakeGitHttp.test.ts
+npx vitest run src/cloud/wsd src/cloud/job src/cloud/doctor.test.ts src/cloud/testing/fakeGitHttp.test.ts scripts/deploy-blocks.test.ts
 ```
 
 Everything runs without Docker, root or the network: the Docker side against `../testing/fakeDocker.ts` (a fake
@@ -73,7 +118,41 @@ Engine on a temporary unix socket recording every request), commands against a r
 simulates loop devices, mounts and netfilter), GitHub against `testGithubApi.ts`, and jobs with real git in
 temporary folders against `../testing/fakeGitHttp.ts` (git http-backend behind per-repository tokens) — including
 the hostile-configuration test (a repository and an environment whose config, hooks, proxies, traces and askpass
-would see the token; a git wrapper records every git's arguments and environment).
+would see the token; a git wrapper records every git's arguments and environment). The job path end to end:
+`sourceBranch` from the client through the socket (`server.test.ts`) and the runner onto the job's stdin line, the
+real job pushing the bundle's branch under the new name (`jobs.test.ts`); an import of `''` answered with the
+default branch the job found (`trunk`), and outcomes that name no or another branch refused, in `jobs.ts`, the client
+and `local.ts` (`local.test.ts`, run with the workspace tests).
+
+Round-3 regressions (each mutation-checked): a held `e2fsck -f -y` / `resize2fs` (a gated fake host) while
+`ensure_workspace` answers `busy` and touches nothing (`core.test.ts`); the host-only verbs refused on `wsd.sock`
+and served on `admin.sock` 0600 (`server.test.ts`, `protocol.test.ts`); firewall drift (Docker re-inserting its
+FORWARD jump, fail2ban at INPUT 1, bridge addresses appearing with every workspace) repaired without a stop, a
+guard that cannot be inserted or is not rule 1 aborting before any delete, a failing append keeping the guard
+(`firewall.test.ts`); a lost or damaged `wsd-state.json`; leftover job containers; a failing `docker wait`;
+read-only tokens for pull / import; a runner that keeps 6 MiB of output and stops a command with SIGTERM first
+(`runner.test.ts`).
+
+Round-4 regressions (each mutation-checked): SIGTERM during a held `resize2fs` through `serveWsd` with a real core —
+both sockets refuse new connections, nothing ends until the shrink did, the CLI still gets `{seq}`, then jobs and
+commands end (`server.test.ts`); `core.shutdown` waiting for a running shrink, calling off a queued check, refusing
+new maintenance; ping's rows; `maintenance` ≠ `busy` (`core.test.ts`, `protocol.test.ts`); a late request line
+refused while stopping; an uncaught exception stopping like SIGTERM with exit 1; an install that throws at start
+(`server.test.ts`); `install()` / `check()` that throw → every workspace stopped (`core.test.ts`); the previous
+snapshot kept when the interface listing throws, Docker's names matched exactly (`br-wan` keeps its rule), the FORWARD
+→ DOCKER-USER jump required and the IPv6 drop first in FORWARD (`firewall.test.ts`); the 24 h / `--timeout` bound of
+repair and shrink (`volumes.test.ts`, `volumeCli.test.ts`); `terminateAll` (`runner.test.ts`); release.sh asking
+wsd and refusing (`scripts/deploy-blocks.test.ts`); the mount folders narrowed at wsd's start (`prepare`,
+`volumes.test.ts`, `server.test.ts`); the volume CLI preferring acl.yaml's id over a tampered profile
+(`volumeCli.test.ts`).
+
+Round-5 regressions (each mutation-checked): while wsd waits for maintenance during its stop, `admin.sock` stays and
+answers ping only, with the rows and `stopping: true`, every other verb `busy`, gone once wsd is (`server.test.ts`,
+also through `serveWsd` with a held `resize2fs`); release.sh refusing a wsd that stops on its own and waits for
+maintenance, going on when it stops with none, and refusing a wsd that does not answer unless systemd says `inactive`
+or `failed` (`scripts/deploy-blocks.test.ts`, a real `startWsd` in ping-only mode); Docker moving its ip6tables
+FORWARD jump to the front right after the drop's repair insert: no failed repair, the kept drop never deleted, no
+workspace stopped (`firewall.test.ts`, `core.test.ts`).
 
 **Opt-in real suites** (spec §13.11; ornio only, run by the operator with the owner's approval). Each skips with
 the reason in its title otherwise ("not in the docker group", "not root"):

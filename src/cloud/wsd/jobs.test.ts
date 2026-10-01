@@ -32,6 +32,7 @@ describe('job requests (spec §13.8)', () => {
   it('accepts a valid request and refuses every malformed field', () => {
     expect(jobRequestProblem(PUSH)).toBeNull();
     expect(jobRequestProblem({ ...PUSH, kind: 'import', branch: '' })).toBeNull();
+    expect(jobRequestProblem({ ...PUSH, branch: 'halugraph/20261001-1230', sourceBranch: 'feature/ä' })).toBeNull();
     const bad: Partial<JobRequest>[] = [
       { branch: 'x:main' },
       { branch: '+main' },
@@ -47,6 +48,15 @@ describe('job requests (spec §13.8)', () => {
       { fullName: 'a/b.git' },
       { userToken: '' },
       { userToken: 'tok\r\nX: y' },
+      // sourceBranch: push only, and a branch name halugraph can build a refspec from
+      { sourceBranch: 'x:main' },
+      { sourceBranch: '+main' },
+      { sourceBranch: '-f' },
+      { sourceBranch: '' },
+      { sourceBranch: 5 as unknown as string },
+      { sourceBranch: null as unknown as string },
+      { kind: 'pull', sourceBranch: 'main' },
+      { kind: 'import', branch: '', sourceBranch: 'main' },
     ];
     for (const b of bad) expect(jobRequestProblem({ ...PUSH, ...b }), JSON.stringify(b)).not.toBeNull();
   });
@@ -127,6 +137,66 @@ d('jobs through the docker transport (cloud mode is Linux-only (spec §13))', ()
     expect(JSON.parse(logs.at(-1)!)).toMatchObject({ event: 'job-push', user: 1001, repo: 'skmp/synth', branch: 'main', old: null, new: head, result: 'ok' });
   });
 
+  it('push as a new branch: sourceBranch reaches the job, which pushes the bundle\'s branch under the new name', async () => {
+    const src = w.source('synth');
+    const head = w.commit(src, 'n.txt', 'new');
+    // a tap on the job's stdin: what wsd wrote to it, the real job reads the same bytes
+    const input: Buffer[] = [];
+    const firstLine = () => JSON.parse(Buffer.concat(input).toString().split('\n')[0]) as Record<string, unknown>;
+    program = (ctx) => {
+      const tap = new PassThrough();
+      ctx.stdin.on('data', (dd: Buffer) => input.push(dd));
+      ctx.stdin.pipe(tap);
+      realJob({ ...ctx, stdin: tap });
+    };
+    const jr = runner();
+    const { outcome } = await jr.run({ ...PUSH, branch: 'halugraph/20261001-1000', sourceBranch: 'main' }, Readable.from([w.bundle(src, 'refs/heads/main')]));
+    expect(outcome).toEqual({ ok: true, old: null, new: head });
+    const remote = path.join(w.root, 'skmp/synth.git');
+    expect(w.git(remote, ['for-each-ref', '--format=%(refname) %(objectname)'])).toBe(`refs/heads/halugraph/20261001-1000 ${head}`);
+    expect(firstLine()).toMatchObject({ branch: 'halugraph/20261001-1000', sourceBranch: 'main', kind: 'push' });
+    expect(JSON.parse(logs.at(-1)!)).toMatchObject({ event: 'job-push', branch: 'halugraph/20261001-1000', result: 'ok' });
+    // without sourceBranch the job line has none
+    input.length = 0;
+    w.commit(src, 'm.txt', 'more');
+    await jr.run(PUSH, Readable.from([w.bundle(src, 'refs/heads/main')]));
+    expect(firstLine()).toMatchObject({ branch: 'main', kind: 'push' });
+    expect(firstLine()).not.toHaveProperty('sourceBranch');
+  });
+
+  it('import with branch "": the outcome names the default branch the job found', async () => {
+    const remote = path.join(w.root, 'skmp/synth.git');
+    const src = w.source('synth', 'trunk');
+    const head = w.git(src, ['rev-parse', 'HEAD']);
+    w.git(src, ['push', '--quiet', remote, 'trunk']);
+    w.git(remote, ['symbolic-ref', 'HEAD', 'refs/heads/trunk']);
+    const jr = runner();
+    const imported = await jr.run({ ...PUSH, kind: 'import', branch: '' }, null);
+    expect(imported.outcome).toEqual({ ok: true, new: head, branch: 'trunk' });
+    expect((await collect(imported.bundle!)).subarray(0, 16).toString()).toMatch(/^# v[23] git bundle/);
+    expect(JSON.parse(logs.at(-1)!)).toMatchObject({ event: 'job-import', branch: 'trunk', result: 'ok' });
+  });
+
+  it('a successful import that names no branch, or a pull that names another, is a failure and its bundle is dropped', async () => {
+    const sha = 'e'.repeat(40);
+    let answer: Record<string, unknown> = {};
+    program = (ctx) => {
+      ctx.stdin.resume();
+      ctx.stdout(JSON.stringify({ ...answer, bundleBytes: 4 }) + '\nBNDL');
+      setImmediate(() => ctx.exit(0));
+    };
+    const jr = runner();
+    answer = { ok: true, new: sha };
+    const imp = await jr.run({ ...PUSH, kind: 'import', branch: '' }, null);
+    expect(imp).toEqual({ outcome: { ok: false, code: 'failed', error: expect.stringMatching(/branch/) } });
+    answer = { ok: true, new: sha, branch: 'other' };
+    const pulled = await jr.run({ ...PUSH, kind: 'pull' }, null);
+    expect(pulled).toEqual({ outcome: { ok: false, code: 'failed', error: expect.stringMatching(/branch/) } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(jr.active()).toBe(0);
+    expect(fake.containers.size).toBe(0);
+  });
+
   it('pull and import hand the bundle on; the job ends once it was read', async () => {
     const src = w.source('synth');
     const head = w.commit(src, 'x.txt', 'x');
@@ -143,6 +213,8 @@ d('jobs through the docker transport (cloud mode is Linux-only (spec §13))', ()
     expect(imported.outcome).toMatchObject({ ok: true, branch: 'main', new: head });
     await collect(imported.bundle!);
     expect(gh.revoked).toHaveLength(2);
+    // a pull or an import only reads: its installation token cannot push
+    expect(gh.minted.map((m) => m.permissions)).toEqual([{ contents: 'read' }, { contents: 'read' }]);
     await new Promise((r) => setTimeout(r, 50));
     expect(fake.containers.size).toBe(0);
   });
@@ -191,6 +263,42 @@ d('jobs through the docker transport (cloud mode is Linux-only (spec §13))', ()
     expect(gh.revoked).toEqual([gh.minted[0].token]);
     expect(fake.containers.size).toBe(0);
     expect(jr.active()).toBe(0);
+  });
+
+  it('a docker wait that fails while the job runs is no unhandled rejection (it would end wsd)', async () => {
+    const seen: unknown[] = [];
+    const onUnhandled = (e: unknown) => seen.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      program = (ctx) => ctx.stdin.resume(); // still running
+      fake.failNext('POST', /\/wait$/, 500, { message: 'dockerd restarting' });
+      const jr = runner({ timeoutMs: 400 });
+      const r = await jr.run({ ...PUSH, kind: 'pull' }, null);
+      expect(r.outcome).toMatchObject({ ok: false });
+      await new Promise((res) => setTimeout(res, 100));
+      expect(seen).toEqual([]);
+      expect(gh.revoked).toHaveLength(1);
+      expect(jr.active()).toBe(0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('stopAll (wsd stops): every running job is killed and its token revoked at once', async () => {
+    program = (ctx) => ctx.stdin.resume(); // never answers
+    const jr = runner({ timeoutMs: 60_000 });
+    const a = jr.run(PUSH, Readable.from([Buffer.from('bundle')]));
+    const b = jr.run({ ...PUSH, user: 1002, userToken: 'ghu_other', repoId: 555 }, Readable.from([Buffer.from('bundle')])).catch(() => null);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(jr.active()).toBeGreaterThanOrEqual(1);
+    const t0 = performance.now();
+    await jr.stopAll(5000);
+    expect(performance.now() - t0).toBeLessThan(5000);
+    expect((await a).outcome).toMatchObject({ ok: false });
+    await b;
+    expect(jr.active()).toBe(0);
+    expect(gh.revoked.length).toBe(gh.minted.length);
+    expect(fake.containers.size).toBe(0);
   });
 
   it('an aborted request kills the job', async () => {

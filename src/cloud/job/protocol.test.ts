@@ -1,8 +1,10 @@
 import { PassThrough, Readable } from 'node:stream';
 import { makeRng } from '../../shared/testHelpers';
 import {
+  asJobResult,
   encodeJobRequest,
   isValidGitUrl,
+  jobOutcomeOf,
   isValidRepo,
   parseJobRequest,
   parseJobResult,
@@ -27,6 +29,17 @@ describe('job request line (spec §13.8)', () => {
     expect(parseJobRequest(encodeJobRequest(REQ).trim())).toEqual({ ok: true, request: REQ });
     expect(parseJobRequest(JSON.stringify({ ...REQ, kind: 'import', branch: '' }))).toMatchObject({ ok: true });
     expect(parseJobRequest(JSON.stringify({ ...REQ, gitUrl: 'http://127.0.0.1:4567', insecureHttp: true }))).toMatchObject({ ok: true });
+  });
+
+  it('push as a new branch: sourceBranch names the branch inside the bundle (push only, a valid branch name)', () => {
+    const asNew: JobWireRequest = { ...REQ, branch: 'halugraph/20261001-1230', sourceBranch: 'feature/ä' };
+    expect(parseJobRequest(encodeJobRequest(asNew).trim())).toEqual({ ok: true, request: asNew });
+    for (const sourceBranch of ['x:main', '+main', '-f', '', 'main..x', 'a\nb', 5, null, true]) {
+      expect(parseJobRequest(JSON.stringify({ ...REQ, sourceBranch })), JSON.stringify(sourceBranch)).toMatchObject({ ok: false, error: expect.stringMatching(/sourceBranch/) });
+    }
+    for (const kind of ['pull', 'import']) {
+      expect(parseJobRequest(JSON.stringify({ ...REQ, kind, sourceBranch: 'main' })), kind).toMatchObject({ ok: false, error: expect.stringMatching(/sourceBranch/) });
+    }
   });
 
   it.each([
@@ -91,7 +104,32 @@ describe('job result line', () => {
     for (const n of [-1, 1.5, 3 * 1024 ** 3, '12']) expect(parseJobResult(JSON.stringify({ ok: true, new: sha, bundleBytes: n }))).toBeNull();
     for (const x of ['', 'null', '[]', '{"ok":"true"}', '{']) expect(parseJobResult(x)).toBeNull();
     expect(parseJobResult(JSON.stringify({ ok: false, error: 'é'.repeat(900) }))!.error).toHaveLength(500);
+    // asJobResult checks an already parsed result the same way (wsd's answers, untrusted by the gateway)
+    expect(asJobResult({ ok: true, new: sha, branch: 'trunk', bundleBytes: 3 })).toEqual({ ok: true, new: sha, branch: 'trunk', bundleBytes: 3 });
+    expect(asJobResult({ ok: false, code: 'rejected', rejected: true, old: sha, branch: '+x' })).toEqual({ ok: false, code: 'rejected', rejected: true, old: sha });
+    for (const v of [null, undefined, 'x', [], { ok: 'true' }]) expect(asJobResult(v), JSON.stringify(v)).toBeNull();
     expect(stripControls('a\r\n\tb c')).toBe('a b c');
+  });
+});
+
+describe('job outcome (what wsd hands on, spec §13.8)', () => {
+  const sha = 'b'.repeat(40);
+  it('push: old, new, rejected, code and error; never a branch', () => {
+    expect(jobOutcomeOf({ kind: 'push', branch: 'main' }, { ok: true, old: null, new: sha })).toEqual({ ok: true, old: null, new: sha });
+    expect(jobOutcomeOf({ kind: 'push', branch: 'main' }, { ok: true, old: null, new: sha, branch: 'other' })).toEqual({ ok: true, old: null, new: sha });
+    expect(jobOutcomeOf({ kind: 'push', branch: 'main' }, { ok: false, rejected: true, code: 'rejected', old: sha, error: 'moved' })).toEqual({ ok: false, rejected: true, code: 'rejected', old: sha, error: 'moved' });
+    expect(jobOutcomeOf({ kind: 'push', branch: 'main' }, { ok: false })).toEqual({ ok: false, code: 'failed' });
+  });
+  it('import with branch "": the default branch the job found', () => {
+    expect(jobOutcomeOf({ kind: 'import', branch: '' }, { ok: true, new: sha, branch: 'trunk', bundleBytes: 9 })).toEqual({ ok: true, new: sha, branch: 'trunk' });
+    // a job that does not say which branch it fetched cannot be imported
+    expect(jobOutcomeOf({ kind: 'import', branch: '' }, { ok: true, new: sha, bundleBytes: 9 })).toMatchObject({ ok: false, code: 'failed', error: expect.stringMatching(/branch/) });
+  });
+  it('pull / import of a named branch: that branch, never another', () => {
+    expect(jobOutcomeOf({ kind: 'pull', branch: 'feature/ä' }, { ok: true, new: sha, branch: 'feature/ä' })).toEqual({ ok: true, new: sha, branch: 'feature/ä' });
+    expect(jobOutcomeOf({ kind: 'pull', branch: 'main' }, { ok: true, new: sha })).toEqual({ ok: true, new: sha, branch: 'main' });
+    expect(jobOutcomeOf({ kind: 'import', branch: 'main' }, { ok: true, new: sha, branch: 'evil' })).toMatchObject({ ok: false, code: 'failed', error: expect.stringMatching(/branch/) });
+    expect(jobOutcomeOf({ kind: 'pull', branch: 'main' }, { ok: false, code: 'auth-failed', error: 'no' })).toEqual({ ok: false, code: 'auth-failed', error: 'no' });
   });
 });
 

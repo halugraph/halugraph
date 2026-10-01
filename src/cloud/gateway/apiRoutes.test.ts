@@ -324,22 +324,55 @@ describe.skipIf(skipWin)('push targets and GitHub repositories — cloud mode is
     expect(t.deps.wsd.jobs).toHaveLength(0);
   });
 
-  it('imports a repository through an import job and makes it the project target', async () => {
+  it('imports a repository through an import job (branch \'\': the job finds the default branch) and makes it the project target', async () => {
     const t = setup();
     t.deps.tokens.set(session(1).publicId, 'gho_a', 0);
+    // the listing's default branch is only a fallback: the job's own answer (JobOutcome.branch) wins
     t.deps.github.pushableRepos = async () => [{ ...repos[0], defaultBranch: 'trunk' } as never];
+    t.deps.wsd.hooks.job = async () => ({ outcome: { ok: true, new: 'c'.repeat(40), branch: 'develop' }, bundle: Buffer.from('remote bundle') });
     const r = await t.call('POST', '/api/projects', { slug: 'imported', fromRepoId: 77 });
     expect(r.status).toBe(202);
     expect(r.json.operation.kind).toBe('import');
     const op = await t.opDone(r.json.operation.id);
     expect(op).toMatchObject({ state: 'done', project: { slug: 'imported', target: { owner: 'alice', repo: 'other' } } });
     expect(t.deps.wsd.jobs).toEqual([
-      { r: { user: 1, seq: 1, kind: 'import', installationId: 9, repoId: 77, fullName: 'alice/other', branch: 'trunk', userToken: 'gho_a' }, input: null },
+      { r: { user: 1, seq: 1, kind: 'import', installationId: 9, repoId: 77, fullName: 'alice/other', branch: '', userToken: 'gho_a' }, input: null },
     ]);
-    expect(t.supervisor.imported).toEqual([{ slug: 'imported', branch: 'trunk', bytes: Buffer.from('remote bundle') }]);
+    // the clone's tracking ref is the branch the job fetched
+    expect(t.supervisor.imported).toEqual([{ slug: 'imported', branch: 'develop', bytes: Buffer.from('remote bundle') }]);
     const created = Object.values((await t.user(1)).projects).find((p) => p.slug === 'imported')!;
     expect(created.target).toEqual({ installationId: 9, repoId: 77, fullName: 'alice/other' });
-    expect(t.deps.audit.entries.find((a) => a.event === 'import')).toMatchObject({ result: 'ok', target: 'alice/other#trunk' });
+    expect(t.deps.audit.entries.filter((a) => a.event === 'import').at(-1)).toMatchObject({ result: 'ok', target: 'alice/other#develop' });
+  });
+
+  it('falls back to the listing\'s default branch when the job names none, and refuses a branch it cannot use', async () => {
+    const t = setup();
+    t.deps.tokens.set(session(1).publicId, 'gho_a', 0);
+    t.deps.github.pushableRepos = async () => [{ ...repos[0], defaultBranch: 'trunk' } as never];
+    t.deps.wsd.hooks.job = async () => ({ outcome: { ok: true, new: 'c'.repeat(40) }, bundle: Buffer.from('remote bundle') });
+    const r = await t.call('POST', '/api/projects', { slug: 'imported', fromRepoId: 77 });
+    expect(await t.opDone(r.json.operation.id)).toMatchObject({ state: 'done' });
+    expect(t.supervisor.imported).toEqual([{ slug: 'imported', branch: 'trunk', bytes: Buffer.from('remote bundle') }]);
+    // a job that names a branch halugraph cannot use, or no branch and no listing → nothing is imported
+    for (const [outcomeBranch, listed] of [['-f', 'trunk'], ['x:main', undefined], [undefined, undefined]] as const) {
+      t.deps.github.pushableRepos = async () => [{ ...repos[0], ...(listed ? { defaultBranch: listed } : {}) } as never];
+      t.deps.wsd.hooks.job = async () => ({ outcome: { ok: true, new: 'c'.repeat(40), ...(outcomeBranch ? { branch: outcomeBranch } : {}) }, bundle: Buffer.from('remote bundle') });
+      const bad = await t.call('POST', '/api/projects', { slug: 'other-one', fromRepoId: 77 });
+      expect(bad.status).toBe(202);
+      expect(await t.opDone(bad.json.operation.id), String(outcomeBranch)).toMatchObject({ state: 'failed', error: { code: 'failed' } });
+    }
+    expect(t.supervisor.imported).toHaveLength(1);
+  });
+
+  it('does not refuse a repository for its listed default branch (the job decides)', async () => {
+    const t = setup();
+    t.deps.tokens.set(session(1).publicId, 'gho_a', 0);
+    t.deps.github.pushableRepos = async () => [{ ...repos[0], defaultBranch: '+evil' } as never];
+    t.deps.wsd.hooks.job = async () => ({ outcome: { ok: true, new: 'c'.repeat(40), branch: 'main' }, bundle: Buffer.from('remote bundle') });
+    const r = await t.call('POST', '/api/projects', { slug: 'imported', fromRepoId: 77 });
+    expect(r.status).toBe(202);
+    expect(await t.opDone(r.json.operation.id)).toMatchObject({ state: 'done' });
+    expect(t.supervisor.imported.map((i) => i.branch)).toEqual(['main']);
   });
 
   it('refuses a repository without .hlg (nothing is left behind) and passes job failures on', async () => {
@@ -355,6 +388,78 @@ describe.skipIf(skipWin)('push targets and GitHub repositories — cloud mode is
     t.deps.wsd.hooks.job = async () => ({ outcome: { ok: false, code: 'repo-missing', error: 'gone' } });
     const again = await t.call('POST', '/api/projects', { slug: 'imported2', fromRepoId: 77 });
     expect(await t.opDone(again.json.operation.id)).toMatchObject({ state: 'failed', error: { code: 'repo-missing' } });
+  });
+
+  it('writes the start of a create or import before it begins, and refuses it (503) when that line cannot be written', async () => {
+    const t = setup();
+    t.deps.tokens.set(session(1).publicId, 'gho_a', 0);
+    t.deps.github.pushableRepos = async () => [repos[0]];
+    t.deps.audit.failIf = (e) => e.reason === 'started';
+    const create = await t.call('POST', '/api/projects', { slug: 'new-one' });
+    expect(create.status).toBe(503);
+    const imp = await t.call('POST', '/api/projects', { slug: 'imported', fromRepoId: 77 });
+    expect(imp.status).toBe(503);
+    expect(t.supervisor.calls.some((c) => c.method === 'create')).toBe(false);
+    expect(t.deps.wsd.jobs).toHaveLength(0);
+    expect(t.deps.wsd.ensures).toHaveLength(0);
+    // the user's transfer slot was released: the import goes ahead once the line can be written
+    t.deps.audit.failIf = null;
+    const again = await t.call('POST', '/api/projects', { slug: 'imported', fromRepoId: 77 });
+    expect(again.status).toBe(202);
+    expect(await t.opDone(again.json.operation.id)).toMatchObject({ state: 'done' });
+    expect(t.deps.audit.entries.filter((a) => a.event === 'import').map((a) => [a.result, a.reason])).toEqual([
+      ['ok', 'started'],
+      ['ok', '→ imported'],
+    ]);
+    const created = await t.call('POST', '/api/projects', { slug: 'new-one' });
+    expect(await t.opDone(created.json.operation.id)).toMatchObject({ state: 'done' });
+    expect(t.deps.audit.entries.filter((a) => a.event === 'project-created').map((a) => [a.target, a.result, a.reason])).toEqual([
+      ['new-one', 'ok', 'started'],
+      ['new-one', 'ok', 'done'],
+    ]);
+  });
+
+  it('a result line that cannot be written goes to the journal; the project is created', async () => {
+    const t = setup();
+    t.deps.audit.failIf = (e) => e.event === 'project-created' && e.reason !== 'started';
+    const r = await t.call('POST', '/api/projects', { slug: 'new-one' });
+    expect(await t.opDone(r.json.operation.id)).toMatchObject({ state: 'done' });
+    await vi.waitFor(() => expect(t.deps.logs.some((l) => /audit log could not be written \(project-created\)/.test(l))).toBe(true));
+  });
+
+  it('stopping the workspace (or a revocation) cancels a running import or create', async () => {
+    const t = setup();
+    t.deps.tokens.set(session(1).publicId, 'gho_a', 0);
+    t.deps.github.pushableRepos = async () => [repos[0]];
+    let aborted = false;
+    t.deps.wsd.hooks.job = (_r, _input, signal) =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => {
+          aborted = true;
+          reject(new Error('aborted'));
+        });
+      });
+    const imp = await t.call('POST', '/api/projects', { slug: 'imported', fromRepoId: 77 });
+    await vi.waitFor(() => expect(t.deps.wsd.jobs).toHaveLength(1));
+    await t.workspaces.stop(1, 'acl');
+    expect(t.operations.get(imp.json.operation.id, 1)).toMatchObject({ state: 'failed', error: { code: 'cancelled' } });
+    await vi.waitFor(() => expect(aborted).toBe(true));
+    await vi.waitFor(() => expect(t.deps.audit.entries.filter((a) => a.event === 'import').at(-1)).toMatchObject({ result: 'failed', reason: 'cancelled' }));
+    expect(t.supervisor.imported).toHaveLength(0);
+    // a create waiting on the workspace is cancelled the same way
+    let unblock!: () => void;
+    t.supervisor.hooks.create = () => new Promise<void>((r) => (unblock = r));
+    t.deps.clock.advance(20_000);
+    const create = await t.call('POST', '/api/projects', { slug: 'new-one' });
+    await vi.waitFor(() => expect(t.supervisor.calls.some((c) => c.method === 'create')).toBe(true));
+    await t.workspaces.stop(1, 'user');
+    expect(t.operations.get(create.json.operation.id, 1)).toMatchObject({ state: 'failed', error: { code: 'cancelled' } });
+    unblock();
+    // the transfer slot is free again
+    t.deps.wsd.hooks.job = undefined;
+    t.deps.clock.advance(20_000);
+    const next = await t.call('POST', '/api/projects', { slug: 'imported2', fromRepoId: 77 });
+    expect(next.status).toBe(202);
   });
 
   it('runs at most one transfer per user', async () => {

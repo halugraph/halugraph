@@ -1,14 +1,28 @@
 /**
- * *(M7, spec §13.6 item 3)* Whether the page's cloud session ended, and why. Behind the gateway a 401 from any
- * request or a WebSocket close 4401 means signed out, 4403 access removed, 4503 the workspace stopped. Once that
- * happened, every loop that talks to the workspace stops for good (the UI WebSocket, terminal sockets, operation
- * and usage polling — they subscribe with {@link onSessionEnded}) and `SessionDialog` says what to do.
+ * *(M7, spec §13.6 item 3)* Whether the page's cloud session ended, and why. Behind the gateway a 401 or a WebSocket
+ * close 4401 means signed out, 4403 access removed, 4503 the workspace stopped. Once that happened, every loop that
+ * talks to the workspace stops for good (the UI WebSocket, terminal sockets, operation and usage polling — they
+ * subscribe with {@link onSessionEnded}) and `SessionDialog` says what to do.
  *
- * Local mode never ends a session (the local server sends neither 401 nor these codes), so all of this is inert
- * there. No dependency on the store: the API client, the sockets and the store import this module.
+ * **Confirmed by the gateway.** A 401 from the project's API and a 4401 / 4403 close of a project socket pass
+ * through the user's workspace, which is untrusted (code run by a compile can take its server over): it could fake
+ * them to show the genuine "You were signed out" dialog. So they end the session only after the gateway's own
+ * `GET /_/api/me` agrees ({@link confirmSessionEnd}: 401 → signed out, or access removed after a 4403; 403 → access
+ * removed; anything else → not ended — the caller treats it as a workspace error). 4503 ends it at once (the dialog
+ * only offers Reload). On a hosted page a socket attempt that closed before it opened asks too: the browser never
+ * sees the 401 of a refused upgrade ({@link sessionEndedByClose}).
+ *
+ * Actions that need the workspace and would only fail now (a terminal, an agent launch, push / pull, a workspace
+ * restart) check {@link refuseAfterSessionEnd} and are disabled or hidden (`useCloudSession`).
+ *
+ * Local mode never ends a session (the local server sends neither 401 nor these codes, and the page has no
+ * storage-scope meta), so all of this is inert there. No dependency on the store or the API client: the API
+ * client, the sockets and the store import this module.
  */
 import { create } from 'zustand';
 import { WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING } from '../../shared/api';
+import { CLOUD_API_PREFIX } from '../../shared/cloudApi';
+import { readStorageScope } from '../state/storageScope';
 
 export type SessionEnd = 'signed-out' | 'access-removed' | 'workspace-stopped';
 
@@ -45,18 +59,99 @@ export function reportSessionEnd(end: SessionEnd): void {
   }
 }
 
-/** A WebSocket closed with `code`: true (and recorded) when it is one of the gateway's codes. */
-export function endSessionFromCloseCode(code: number | null): boolean {
-  if (code === WS_CLOSE_SIGNED_OUT) reportSessionEnd('signed-out');
-  else if (code === WS_CLOSE_ACCESS_REMOVED) reportSessionEnd('access-removed');
-  else if (code === WS_CLOSE_WORKSPACE_STOPPING) reportSessionEnd('workspace-stopped');
+/** Asks the gateway about the session: the HTTP status of `GET /_/api/me`, 0 when it could not be asked. */
+export type SessionProbe = () => Promise<number>;
+
+const defaultProbe: SessionProbe = async () => {
+  try {
+    const res = await globalThis.fetch(`${CLOUD_API_PREFIX}/me`, { method: 'GET', headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' });
+    return res.status;
+  } catch {
+    return 0;
+  }
+};
+
+let probe: SessionProbe = defaultProbe;
+/** The question in flight (many 401s at once ask once). */
+let asking: Promise<number> | null = null;
+
+function askGateway(): Promise<number> {
+  if (!asking) {
+    const p: Promise<number> = (async () => {
+      try {
+        const status = await probe();
+        return typeof status === 'number' && Number.isFinite(status) ? status : 0;
+      } catch {
+        return 0;
+      }
+    })();
+    asking = p;
+    void p.finally(() => {
+      if (asking === p) asking = null;
+    });
+  }
+  return asking;
+}
+
+/**
+ * A sign from the project scope that the session ended (a 401 from the project API: `signed-out`; a close 4401:
+ * `signed-out`, 4403: `access-removed`). The workspace relays those, so the gateway decides: `GET /_/api/me` → 401
+ * ends the session with `suspected`, 403 as access removed; any other answer (200: the workspace said it, not the
+ * gateway; a network failure) leaves it going. Resolves whether the session ended. Never rejects.
+ */
+export async function confirmSessionEnd(suspected: 'signed-out' | 'access-removed'): Promise<boolean> {
+  const status = await askGateway();
+  if (status === 401) reportSessionEnd(suspected);
+  else if (status === 403) reportSessionEnd('access-removed');
   else return false;
   return true;
+}
+
+/** Whether this page is served by the cloud gateway (its storage-scope meta). */
+const onHostedPage = (): boolean => readStorageScope() !== null;
+
+/**
+ * A socket to the project closed (`code`: its close code or null; `opened`: whether this attempt had opened). True
+ * when the cloud session ended and the loop must stop for good; false when reconnecting may help; a promise when the
+ * gateway is asked first (nothing reconnects meanwhile):
+ * - the session already ended → true;
+ * - 4503 (the workspace stopping) → ended at once;
+ * - 4401 / 4403 → {@link confirmSessionEnd};
+ * - on a hosted page, an attempt that closed before it opened → {@link confirmSessionEnd} (a refused upgrade's 401
+ *   is invisible to the browser — it reports 1006);
+ * - anything else (an ordinary drop) → false.
+ */
+export function sessionEndedByClose(code: number | null, opened: boolean): boolean | Promise<boolean> {
+  if (sessionEnded()) return true;
+  if (code === WS_CLOSE_WORKSPACE_STOPPING) {
+    reportSessionEnd('workspace-stopped');
+    return true;
+  }
+  if (code === WS_CLOSE_SIGNED_OUT) return confirmSessionEnd('signed-out');
+  if (code === WS_CLOSE_ACCESS_REMOVED) return confirmSessionEnd('access-removed');
+  if (!opened && onHostedPage()) return confirmSessionEnd('signed-out');
+  return false;
+}
+
+/** Test helper: how the gateway is asked (null: the real `GET /_/api/me`). */
+export function setSessionProbeForTests(fn: SessionProbe | null): void {
+  probe = fn ?? defaultProbe;
+  asking = null;
 }
 
 /** Whether the session ended (every loop checks this before trying again). */
 export function sessionEnded(): boolean {
   return useCloudSession.getState().ended !== null;
+}
+
+/**
+ * For an action that needs the workspace (a terminal, an agent launch, push, pull, a workspace restart): true when the
+ * session ended — the action must not run, and the session dialog shows again (it says what to do instead).
+ */
+export function refuseAfterSessionEnd(): boolean {
+  if (!sessionEnded()) return false;
+  setSessionDialogHidden(false);
+  return true;
 }
 
 /**
@@ -103,8 +198,10 @@ export const SESSION_END_TEXT: Record<SessionEnd, { title: string; body: string;
   },
 };
 
-/** Test helper. */
+/** Test helper (also forgets an injected probe). */
 export function resetCloudSessionForTests(): void {
   listeners.clear();
+  probe = defaultProbe;
+  asking = null;
   useCloudSession.setState({ ended: null, restarting: false, dialogHidden: false });
 }

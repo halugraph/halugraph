@@ -5,8 +5,8 @@ import { useStore } from '../state/store';
 import { resetUiForTests, useUi } from '../state/ui';
 import { T0, makeGraph } from '../test/fixtures';
 import type { CloudClient } from './client';
-import { restartWorkspace } from './restart';
-import { endSessionFromCloseCode, reportSessionEnd, resetCloudSessionForTests, useCloudSession } from './session';
+import { RESTART_POLL_MS, RESTART_TIMEOUT_MS, RESTART_TIMEOUT_TEXT, restartWorkspace } from './restart';
+import { reportSessionEnd, resetCloudSessionForTests, sessionEndedByClose, useCloudSession } from './session';
 
 const initial = useStore.getState();
 const op = (patch: Partial<CloudOperation> = {}): CloudOperation => ({ id: 'r1', kind: 'restart', state: 'running', startedAt: T0, ...patch });
@@ -54,7 +54,7 @@ describe('Restart workspace (spec §13.6 item 3)', () => {
   it('restarts, waits for the operation and reloads; the stop it causes is not "your workspace stopped"', async () => {
     const c = client([op(), op({ state: 'done' })]);
     const reload = vi.fn();
-    const p = restartWorkspace({ client: c, reload, sleep: async () => void endSessionFromCloseCode(WS_CLOSE_WORKSPACE_STOPPING) });
+    const p = restartWorkspace({ client: c, reload, sleep: async () => void sessionEndedByClose(WS_CLOSE_WORKSPACE_STOPPING, true) });
     await answer('Restart workspace');
     await p;
     expect(c.restartWorkspace).toHaveBeenCalledTimes(1);
@@ -139,6 +139,56 @@ describe('Restart workspace (spec §13.6 item 3)', () => {
     await p;
     expect(reload).not.toHaveBeenCalled();
     expect(c.operation.mock.calls.length).toBeLessThanOrEqual(3);
+  });
+
+  it('gives up after 10 minutes in all, even while the gateway keeps answering "running", and says so', async () => {
+    expect(RESTART_TIMEOUT_MS).toBe(10 * 60 * 1000);
+    // "running" for longer than the limit (then failed, so a loop without the limit still ends — and this fails)
+    const c = client([...Array<CloudOperation>(2 * (RESTART_TIMEOUT_MS / RESTART_POLL_MS)).fill(op()), op({ state: 'failed' })]);
+    const reload = vi.fn();
+    let clock = 0;
+    const p = restartWorkspace({ client: c, reload, now: () => clock, sleep: async (ms) => void (clock += ms) });
+    await answer('Restart workspace');
+    await p;
+    expect(reload).not.toHaveBeenCalled();
+    expect(clock).toBeGreaterThanOrEqual(RESTART_TIMEOUT_MS);
+    expect(clock).toBeLessThan(RESTART_TIMEOUT_MS + 2 * RESTART_POLL_MS);
+    expect(c.operation.mock.calls.length).toBeLessThanOrEqual(RESTART_TIMEOUT_MS / RESTART_POLL_MS);
+    const t = useUi.getState().toasts.at(-1)!;
+    expect(t).toMatchObject({ level: 'warning', title: 'Restart workspace' });
+    expect(t.progress).toBeFalsy();
+    expect(t.message).toContain(RESTART_TIMEOUT_TEXT);
+    expect(useCloudSession.getState().restarting).toBe(false); // a later 4503 is reported again
+    // its Reload action reloads the page
+    t.actions!.find((a) => a.label === 'Reload')!.run();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('the 10 minutes also end a run of slow failures (each poll waiting long on the network)', async () => {
+    let clock = 0;
+    const slow = new Error('timeout');
+    const c = {
+      ...client([op()]),
+      operation: vi.fn(async () => {
+        clock += 60_000; // a minute per failed request
+        throw slow;
+      }),
+    } as unknown as CloudClient & { operation: ReturnType<typeof vi.fn> };
+    const p = restartWorkspace({ client: c, reload: vi.fn(), now: () => clock, sleep: async (ms) => void (clock += ms) });
+    await answer('Restart workspace');
+    await p;
+    expect(c.operation.mock.calls.length).toBeLessThanOrEqual(11);
+    expect(useUi.getState().toasts.at(-1)?.message).toContain(RESTART_TIMEOUT_TEXT);
+  });
+
+  it('after the session ended it asks nothing and sends nothing; the session dialog shows again', async () => {
+    const c = client([op({ state: 'done' })]);
+    reportSessionEnd('signed-out');
+    useCloudSession.setState({ dialogHidden: true });
+    await restartWorkspace({ client: c, reload: vi.fn(), sleep });
+    expect(useUi.getState().localDialogs).toEqual([]);
+    expect(c.restartWorkspace).not.toHaveBeenCalled();
+    expect(useCloudSession.getState().dialogHidden).toBe(false);
   });
 
   it('a malformed answer to the restart is an error, not a hang', async () => {

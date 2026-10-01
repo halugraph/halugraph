@@ -9,8 +9,9 @@
 > **M5** (integrated terminal & agent launcher, §11) and **M6** (the MCP transport, §6.5) as implemented.
 > Behaviour added on top of the original contract is written into the section it belongs to (details marked
 > *(M1)* … *(M6)*); the complete list of diagnostic codes is in [Appendix A](#appendix-a--diagnostic-codes).
-> §13 (cloud mode, M7) is the **design under construction**: binding for the M7 work, implemented when M7
-> lands. Some tables and texts are **parsed by tests** (§3.4, §4, §4.3,
+> **M7** (Push, and cloud mode, §13) is implemented and tested on a development machine (the `process`
+> backend, a fake GitHub); its first deployment on ornio and the opt-in Docker / loop / network suites are
+> still to come (§13.11, §13.12). Some tables and texts are **parsed by tests** (§3.4, §4, §4.3,
 > §6.1, §6.2, §6.5 — see §9.1): keep their shape.
 
 ## 1. Vision
@@ -801,8 +802,9 @@ other's localStorage); different projects run on different ports.
   ignoring letter case, and never for a segment with `:`, a trailing dot or space, or a device name (`CON`,
   `CONIN$`, `CLOCK$` …): the preview answers its 404 page, the UI falls through to its usual non-file
   handling (`src/server/staticGuard.ts` `isCanonicalRequest`). Traversal, NUL bytes and malformed
-  escapes never pass on any platform; on POSIX, names are exact and the preview listener still follows
-  symlinks inside a build folder (as before M4). `/api/assets/<file>` needs no guard: it serves only
+  escapes never pass on any platform; on POSIX, names are exact. *(M7)* On every platform a file — and a
+  folder's `index.html` — is served only when its real path is inside the real path of the served folder
+  (links inside a build stay usable, links out of it serve nothing; §13.8 Symlinks). `/api/assets/<file>` needs no guard: it serves only
   content-address names from its own listing (8.3, stream, trailing-dot and case variants are 404s, tested
   on Windows).
 * *(M3)* Served attachments (`GET /api/assets/<file>`) carry `X-Content-Type-Options: nosniff` and — for
@@ -3903,7 +3905,7 @@ template (`process/compile.md`, `hlg-runtime.ts` 2.1.0). The deviations from the
   embed is swept), `example-assets.test.ts` (the seeded sketch parses with zero warnings and re-serializes
   byte for byte), `seed.test.ts` (hints, drop mapping, zero attachment diagnostics).
 
-## 13. Cloud mode (planned — milestone M7)
+## 13. Cloud mode *(M7 — implemented; first deployment pending)*
 
 One halugraph deployment for many artists, on the internet. They sign in with GitHub, get their own isolated
 workspace, and use the same web UI as locally. The first deployment is **ornio** (`ornio.nilware.io`: Ubuntu
@@ -3974,8 +3976,10 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   and the audit log. It runs as the system user `halugraph`, which is **not** in the `docker` group, and it
   never runs user code. It reaches a workspace only over TCP to the address `wsd` returned, and it asks `wsd`
   for everything else.
-* **wsd** is the only privileged component: root, listening only on `/run/halugraph-wsd/wsd.sock` (directory
-  `0750 root:halugraph`, socket `0660`). One request per connection, closed after the answer: one JSON line
+* **wsd** is the only privileged component: root, with no network listener. The gateway reaches it on
+  `/run/halugraph-wsd/wsd.sock` (directory `0750 root:halugraph`, socket `0660`); host-only verbs (marked
+  *admin* below) are served only on `/run/halugraph-wsd/admin.sock` (`root:root 0600`), which the CLI on the
+  host uses (`users retire`, `volume …`), never the gateway. One request per connection, closed after the answer: one JSON line
   in; for a push job the bundle follows in frames (`[u32 big-endian length][bytes]`, ≤ 1 MiB each, ended by
   a zero-length frame, ≤ 2 GiB in all); one JSON line out (`{ok:true, …}` / `{ok:false, error, code?}`); a
   pull / import answer `{ok:true, outcome, bundleBytes}` is followed by exactly `bundleBytes` bytes. Every argument is a number or an id `wsd` issued itself; the caller never
@@ -3983,16 +3987,17 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
 
   | verb | does |
   |---|---|
-  | `ping` | `{ok, version}` |
-  | `ensure_workspace {user, seq, login, name?, limits, version}` | creates the image if needed, checks and mounts it, (re)creates the network and the container; → `{ip, port, key, startedAt, version}` |
+  | `ping` | `{ok, version, protocol: 3, maintenance: [{seq, verb, since, running}], stopping?}` — the host volume verbs under way (`running: false` while queued behind the user's lock); `release.sh` asks it |
+  | `ensure_workspace {user, seq, login, name?, limits, version}` | creates the image if needed, checks and mounts it, (re)creates the network and the container; → `{ip, port, key, startedAt, version, volume?: {created?, grownToGb?}}` (the gateway audits the volume events) |
   | `stop_workspace {user, reason}` | stops the container (SIGTERM, 10 s, SIGKILL), removes it and its network, unmounts the image |
   | `stop_all {reason}` | every workspace, in parallel (used at host shutdown) |
   | `status` | running workspaces `{user, ip, port, startedAt, version, memoryBytes, cpuPercent}` |
   | `usage {user}` | `statfs` of the mount → `{bytesUsed, bytesTotal, inodesUsed, inodesTotal}` |
-  | `grow {user, gb}` | grows the image online (§13.5) |
+  | `grow {user, gb}` | *admin*: grows the image online (§13.5) |
+  | `volume_check {user, repair, stop?, hours?}` / `volume_shrink {user, gb, stop?, hours?}` | *admin*: `e2fsck -f -n` / `-f -y`, or the shrink of §13.5, on a stopped workspace's image; while one runs, `ensure_workspace` for that user answers `maintenance` (its own code; `busy` means try again soon: no free /28, a mount still busy, the connection cap, wsd stopping) — wsd's per-user lock covers both; `hours` (1–168, default 24) bounds each long command |
   | `job {user, kind, repo, branch, token…}` + stream | runs one push / pull / import job (§13.8) |
   | `firewall_check` | `{ok:true, complete, missing[]}` |
-  | `retire {user}` | stops the workspace and moves the image to `retired/<n>-<yyyymmddThhmmssZ>.img` (CLI only) → `{retiredAs}` |
+  | `retire {user}` | *admin*: stops the workspace and moves the image to `retired/<n>-<yyyymmddThhmmssZ>.img` → `{retiredAs}` (docker backend only; refused while the user may still sign in; audited as `volume-retired` through a host-audit record the gateway writes) |
 
   `wsd` talks to Docker through the Engine API on `/var/run/docker.sock` (plain HTTP over the socket, no
   client library, never the `docker` CLI). It runs `fallocate`, `mkfs.ext4`, `e2fsck`, `losetup`, `mount`,
@@ -4060,6 +4065,44 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   `https://api.github.com` (only the fake GitHub, §13.11). With `process` there is no `wsd`: the gateway
   uses an in-process stand-in with the same verbs (`src/cloud/wsd/local.ts`).
 
+* **wsd details.** `status` answers `[{user, seq, endpoint:{host, port, key, startedAt, version},
+  memoryBytes, cpuPercent}]` (the key, so a restarted gateway can re-attach). `volume_check {user, repair,
+  stop?}` → `{seq, outcome: clean | repaired | failed, output}` (the first 64 KiB and the last 192 KiB of a
+  long output); `volume_shrink {user, gb, stop?}`; `stop: true` lets wsd stop a running workspace first
+  under the same lock. Workspace numbers are 1 … 999 999. `wsd-state.json` fails closed: a damaged or
+  unreadable file is kept as it is and blocks every new binding, start and job (code `failed`, naming the
+  file) while `stop_workspace` and `status` keep working from the containers' labels; a missing file is
+  rebuilt from the workspace containers' and networks' labels (test labels excluded); a number whose image
+  exists without an owner on record is refused. `stop_workspace` for a user without a binding stops the
+  containers labelled with that user (never test ones). At its start wsd kills and removes job containers
+  an earlier wsd left (`job-interrupted` in its journal); how it stops is in "Stopping wsd" below. An unhandled rejection is
+  logged, never fatal. Commands keep the first and the last MiB of their output (never killed for output)
+  and get SIGTERM, then SIGKILL after 30 s, on timeout. A job is refused with `cloud-firewall-missing`
+  while the firewall is incomplete.
+* **Stopping wsd.** On SIGTERM (systemd sends it to wsd only: `KillMode=mixed`, `TimeoutStopSec=6h`),
+  SIGINT or an uncaught exception, wsd stops listening on `wsd.sock`; `admin.sock` stays and answers only
+  `ping` (the maintenance rows and `stopping: true`), and any other request line is refused (`busy`, "wsd is
+  stopping"); maintenance not yet running is called off; running maintenance is waited for (the journal says
+  what it waits for; a `resize2fs` cut short corrupts the volume) while the 60 s firewall loop keeps running;
+  then running jobs end (tokens revoked), both sockets close and the commands of in-flight requests get
+  SIGTERM. Exit 0 (1 after an uncaught exception; systemd restarts it). A unit stop (release, restart, stop)
+  waits up to `TimeoutStopSec=6h`; a host reboot or poweroff does not — systemd's `reboot.target` /
+  `poweroff.target` force the shutdown after 30 min (`JobTimeoutSec=30min`, `*-force`) and kill `resize2fs`
+  with everything else. Do not reboot while `ping` lists maintenance (`doctor` warns); cutting a repair short
+  is the operator's call, and an interrupted shrink needs `volume check <login> --repair`.
+* **Supervisor details.** A target under `/p/` or `/pv/` whose slug part is not a slug answers 400 and is
+  never routed to `/control/*`; control routes are matched on the raw path, and a backslash, a `%`-escape,
+  a `#`, an empty segment, a dot segment or an absolute-form target in the path answers 400 (the query may
+  hold escapes). The trash is purged by the time in each entry's name; a `~/.halugraph-trash` that is not a
+  real folder is never followed (moving a project to the trash then answers 409). A `~/projects` that is not
+  a folder (or a link to a folder inside the home) is moved aside to `~/projects.broken-<stamp>` and
+  recreated, so the supervisor always starts. Leftovers of an earlier run (expired trash, staging folders
+  `~/projects/.import-*` / `.creating-*`, old `~/.halugraph-tmp/bundle-*`) are listed before it listens and
+  removed in the background afterwards. Bundles for pull and import are saved in `~/.halugraph-tmp/bundle-*/`
+  (0700, on the home volume: the `/tmp` tmpfs is smaller than a bundle may be; a full volume → 507 `full`).
+  With the process backend a workspace (never a job) also inherits `HALUGRAPH_AGENT_PATH` and the
+  `HLG_FAKE_*` variables of e2e/fake-agents (`WORKSPACE_ENV_PASSTHROUGH`).
+
 ### 13.2 URLs and routing
 
 | URL | what |
@@ -4084,7 +4127,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
 * **`<slug>`**: `^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`, not a Windows device name (`portableNameProblem`),
   unique per user. The project folder is `~/projects/<slug>/`.
 * **Trailing slash.** `/<login>/<slug>` → 301 to `/<login>/<slug>/`. A deeper path without a file extension
-  that is not `api/…` or `ws…` → the UI page (the §5.4 single-page rule).
+  that is not `api/…`, `ws` or `ws/terminal/…` → 302 to `/<login>/<slug>/` keeping the query (as locally,
+  §5.4: the UI resolves its URLs from the page's folder, so it is only ever served at the project root).
 * **Parsing.** The gateway parses the path with the WHATWG URL parser (`parseCloudPath`). A first or second
   segment containing `%2f`, `%5c`, `\`, `%00`, or a dot segment (also `%2e`) → 400.
 * **Access.** Only the owner may open `/<login>/…`; this is decided before any workspace is started or
@@ -4109,8 +4153,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
     HttpOnly; SameSite=Lax; Path=/; Max-Age=600` and redirects to
     `<github.web_url>/login/oauth/authorize?client_id=…&redirect_uri=…&state=…&code_challenge=…&code_challenge_method=S256&allow_signup=false`.
     `redirect_uri` is a constant derived from `public_url`, never from a request header.
-  * The callback requires the login cookie, an unexpired unused record, a constant-time `state` match and no
-    `error` parameter. It deletes the record (single use), exchanges `code` with the `code_verifier`, and
+  * The callback requires the login cookie, an unexpired unused record and a constant-time `state` match;
+    an `error` parameter from GitHub (the user cancelled, the app was suspended) answers 403 "Sign-in
+    cancelled", audited `login-refused` with reason `github: <error>`. It deletes the record (single use), exchanges `code` with the `code_verifier`, and
     reads `GET /user` (numeric `id`, `login`, `name`, `avatar_url`).
   * The resulting user access token (8 h) is kept **in memory only**, attached to the new session, and used
     for push targets (§13.8). It is never written to disk; the refresh token is discarded. After a gateway
@@ -4154,11 +4199,24 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   ended, their WebSockets are closed with 4403, their running operations are cancelled, and **their
   workspace is stopped**, so no background process outlives the revocation. Their data stays.
   `users revoke <login>` writes a marker `data_dir/gateway/revocations/<id>.json`, which the gateway applies
-  within 5 s (also while the ACL file is invalid); new logins of that id stay refused until the ACL file's
-  SHA-256 changes.
+  within 5 s (also while the ACL file is invalid). A marker is a **standing denial** until the ACL file's
+  SHA-256 changes after it: every place the ACL is decided (login, every request, WebSocket rechecks, the
+  5 s sweep, workspace starts) denies that id, and every sweep ends its sessions again and stops its
+  workspace — a stop that failed or is still stopping is retried, and the audit says "stop failed,
+  retrying" until wsd confirms. **Profiles**: the gateway refuses to start while any `profile.json` is
+  unreadable, damaged or of a newer schema (naming each file); a profile that goes bad while it runs is
+  skipped by every listing (logged) and treated as denied by id. While a profile whose login cannot be read
+  exists (empty, garbage, truncated, unreadable), a sign-in that would bind a login anew (a first login, a
+  rename) is refused with 503 "Sign-in is paused" (`cloud-profile-damaged`, logged and audited); a bad
+  profile's readable number counts for the next one, and with `users/.seq` lost and a number that cannot be
+  read, none is handed out. A sweep first ends the sessions of every denied id, then stops their
+  workspaces side by side — at most one stop in flight per id, waited for at most 3 s (a stop that ends later
+  is reported by the next sweep) — so one hung stop never delays another revocation. **The host CLI** (`users`, `audit`,
+  `workspaces`, `volume`), when run as root, reads what needs root (the ACL, the credentials) and then drops
+  to the data folder owner's uid / gid before it touches `data_dir`.
 * **Refusals** are pages with these statuses: `cloud-login-state` 400; `cloud-acl-denied`,
-  `cloud-acl-id-mismatch` and `cloud-login-rebound` 403; `cloud-acl-invalid` and `cloud-store-full` 503;
-  rate limited 429; a GitHub failure 502. A login from a browser that holds another user's session ends that
+  `cloud-acl-id-mismatch` and `cloud-login-rebound` 403; `cloud-acl-invalid`, `cloud-profile-damaged` and `cloud-store-full` 503;
+  rate limited 429; GitHub's `error` parameter 403 ("Sign-in cancelled"); a GitHub failure 502. A login from a browser that holds another user's session ends that
   session first.
 * **Sessions.**
   * Cookie `__Host-halugraph=<id>; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=<absolute_days>`; `id` = 32
@@ -4185,10 +4243,21 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   * WebSocket upgrades need the exact Origin and a valid session.
   * `OPTIONS` → 405; no CORS headers, ever. A request with `Service-Worker: script` → 403.
   * The gateway reads only its own cookies (`__Host-` names over https), which a preview subdomain cannot
-    set, and accepts request headers up to 64 KiB, so cookies tossed by a same-site preview cannot lock a user
-    out.
-* **Rate limits** (429 with `Retry-After`): login starts and callbacks 20 per 10 min per IP and 200 per
-  10 min overall; refused logins 5 per 10 min per GitHub id (beyond that 429, journal only, not audited); API
+    set or overwrite. A same-site preview (`preview_same_site: true`) can still toss enough cookies for the
+    main domain that Apache (`LimitRequestFieldSize 16384`) or Cloudflare refuse the user's requests until
+    the cookies are cleared — one more reason for a separate preview domain; previews never get
+    `Clear-Site-Data` through (§13.7).
+* **Rate limits** (429 with `Retry-After`): every per-IP bucket keys an IPv6 client by its /64 (an
+  IPv4-mapped address as IPv4). Login starts and callbacks: 20 per 10 min per /64 or IPv4 address, and also
+  per network — 200 per IPv6 /56, 1000 per /48, 200 per IPv4 /24 (a request takes a token from every level
+  only when all have one, so a refused request costs nothing); a callback whose login record and state are
+  valid takes only its /64 or IPv4-address token (its start took every level and the record is single use), so
+  a user who got a start through can always finish; a callback that fails the state check (no login cookie,
+  no unused record, a wrong `state`, no valid `code`) takes every level and, when one is spent, is answered
+  429 and not audited. There is no
+  global login bucket (one that strangers share, they can drain). Pending login records are capped per network
+  (/64 50, /56 500, /48 2500, IPv4 address 50, /24 500) and at 10 000 in all — past a cap the oldest record of
+  the busiest part of that network is evicted, so a flood never evicts another network's sign-in. Refused logins 5 per 10 min per GitHub id (beyond that 429, journal only, not audited); API
   50 requests/s per session (burst 200; also every proxied project API call); at most 32 open WebSockets per
   session (a count kept by the core) and at most 32 upgrades per minute per session (burst 32);
   unauthenticated 404s 120 per minute per IP. The client IP is
@@ -4198,6 +4267,15 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   disk, the ACL as loaded with its status, the audit log tail. They can end a user's sessions and stop a
   workspace. They can **not** open anyone's dashboard, project UI, terminals or files. Destructive actions
   (retire, grow, shrink, rebind) are CLI-only on the host.
+
+* **Identity details.** The ACL is YAML 1.2 only (a `%YAML` directive other than 1.2 is an error at 1:1);
+  `id` is a plain decimal whole number; overrides also have minimums (quota_gb ≥ 1, cpus ≥ 0.1, memory_gb ≥
+  0.0625, pids ≥ 64, max_projects ≥ 1, max_running_projects ≥ 1). IPv4-mapped IPv6 addresses are keyed as
+  IPv4. A sign-in at a browser that already holds a session ends it (another user's: `logout`; the same
+  user's: `session-ended`, "replaced by a new sign-in at this browser"). Expired sessions are ended about once
+  an hour. `users rebind` leaves `revocations/<id>.rebind.json`, a separate file, so a rebind never lifts a
+  revoke. `users`, `audit verify` and `users retire` started as root read the ACL and the session key and
+  open wsd's admin.sock first, then drop for good to the data folder's owner and check that root is gone.
 
 ### 13.4 Workspaces: isolation and limits
 
@@ -4262,21 +4340,36 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   iptables -N HLG-IN;  iptables -I INPUT 1 -i hlg+ -j HLG-IN
   iptables -A HLG-IN -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
   iptables -A HLG-IN -j DROP                                  # nothing on the host itself
+  iptables -I FORWARD 1 -j DOCKER-USER                     # Docker's own jump: checked, reinstalled when missing
   iptables -N HLG-FWD; iptables -I DOCKER-USER 1 -i hlg+ -j HLG-FWD
   iptables -A HLG-FWD -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
   iptables -A HLG-FWD -o hlg+ -j DROP                         # workspace to workspace
   iptables -A HLG-FWD -d 0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,224.0.0.0/3 -j DROP
-  iptables -A HLG-FWD -d <each address of the host, plus firewall.extra_blocked> -j DROP   # no hairpin into other vhosts
+  iptables -A HLG-FWD -d <each public address of the host, plus firewall.extra_blocked> -j DROP   # no hairpin into other vhosts
   iptables -A HLG-FWD -p tcp -m multiport --dports 25,465,587 -j DROP
   iptables -A HLG-FWD -m conntrack --ctstate NEW -m hashlimit --hashlimit-above 50/sec --hashlimit-burst 200 --hashlimit-mode srcip --hashlimit-name hlg-new -j DROP
   iptables -A HLG-FWD -j RETURN
   ip6tables -I INPUT 1 -i hlg+ -j DROP; ip6tables -I FORWARD 1 -i hlg+ -j DROP
+  ip6tables -I DOCKER-USER 1 -i hlg+ -j DROP; ip6tables -I FORWARD 1 -j DOCKER-USER   # when ip6tables has DOCKER-USER
   ```
 
-  Every command runs with `-w 5` (the xtables lock). Our jumps must be the first rule of INPUT, DOCKER-USER
-  and the ip6tables INPUT / FORWARD; a chain with a missing or extra rule is rebuilt behind a temporary
-  `-I <chain> 1 -j DROP` guard, so it is closed at every step. A rule that cannot be installed or has gone
-  missing → `wsd` stops every workspace and refuses starts (`cloud-firewall-missing`). Workspaces reach the internet (GitHub, npm, PyPI, model providers) but not the
+  The host-address rule lists only addresses that the blocked ranges above do not cover (in practice the
+  public ones) plus `firewall.extra_blocked`, skipping Docker's interfaces by their exact names — `docker0`,
+  `br-<12 hex>`, `hlg<digits/letters>`, `veth<hex>` (a host bridge such as `br-wan` keeps its rule); it is
+  snapshotted when the rules are installed (a failing interface listing keeps the previous snapshot), never recomputed from live interfaces on each check (bridges come
+  and go with every workspace). Every command runs with `-w 5` (the xtables lock) and its exit code is
+  checked. Our jumps must be the first rule of INPUT and DOCKER-USER, Docker's `-j DOCKER-USER` the first of
+  FORWARD (iptables, and ip6tables when it has DOCKER-USER), and the IPv6 drop the first of ip6tables INPUT,
+  FORWARD and DOCKER-USER; at the top of ip6tables FORWARD the drop and Docker's jump may stand in either
+  order. Drift — a jump present but no longer first (Docker re-inserts its own jump at every network
+  creation; fail2ban or ufw insert into INPUT), a chain with a missing or extra rule — is repaired without
+  stopping workspaces: a chain is rebuilt behind a temporary `-I <chain> 1 -j DROP` guard (verified with
+  `-S` to be rule 1 before anything is deleted, so it is closed at every step), a jump is re-inserted at
+  position 1 (wsd then accepts the placement `check()` accepts — first, or directly below a partner that may
+  stand above it, since Docker re-inserts its FORWARD jump at any time — and removes older copies only below
+  the copy it keeps). Only a rule that cannot be (re)installed — or a check or install that throws (fail closed) —
+  → `wsd` stops every workspace and refuses starts
+  (`cloud-firewall-missing`). Workspaces reach the internet (GitHub, npm, PyPI, model providers) but not the
   host, the LAN, link-local or CGNAT addresses, other Docker networks or each other. The explicit `--dns`
   servers keep DNS working although private resolvers are blocked. The gateway reaches a workspace from the
   host; replies come back as ESTABLISHED.
@@ -4329,6 +4422,18 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   * The operator never provides a shared model API key.
 * **Operator access.** root on the host can read every workspace's data; the landing page says so.
 
+* **Lifecycle details.** A workspace that goes away (stopped from the host CLI, crashed) is marked stopped and
+  the user's running operations are cancelled; a stop wsd could not do leaves it `failed` / `stop-failed`
+  until a later stop succeeds — the revocation sweep's too. A start that failed once wsd may have started the
+  container (the supervisor never answered, an invalid or lost answer) is cleaned up with `stop_workspace`;
+  when that fails too the workspace is `failed` / `stop-failed`, so the next stop retries it. While a host
+  volume verb holds the user's lock, wsd answers `maintenance` and starts are refused with "Your workspace is
+  under maintenance — try again in a few minutes" (audit `workspace-refused`, reason `maintenance`); any
+  other `busy` of wsd (no free workspace network, too many connections, a stuck mount) is the busy page
+  "halugraph is busy" (reason `capacity: wsd is busy`). After a GitHub rename, a project server started for the old login is restarted on the next
+  request, so its `HostedInfo` is right. `startGateway` / `startCloudHarness` take `idleIntervalMs` (the
+  idle and reconcile loop, default 60 s) and `usageIntervalMs`, so tests can run the loop fast.
+
 ### 13.5 Disk
 
 * **One ext4 image per user**, `/var/lib/halugraph-store/images/<n>.img` (root 0600), `quota_gb` GiB
@@ -4341,13 +4446,19 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   `nodiscard` is required: mkfs on a file otherwise punches holes and undoes the preallocation. `-i 8192`
   because every compile copies `node_modules` (§5.6), so the default ratio runs out of inodes first.
 * **Start**: `e2fsck -p` (exit ≥ 4 → not mounted; the user sees "Your workspace needs a check by the
-  administrator"; audit `cloud-volume-check-failed`), `losetup --find --show --nooverlap` (`--direct-io=on` when
+  administrator"; audit `volume-check-failed`), `losetup --find --show --nooverlap` (`--direct-io=on` when
   the kernel supports it), `mount -t ext4 -o nodev,nosuid,noatime,errors=remount-ro`. `mnt/` is
-  `0711 root:root`. Mounts are in the host mount namespace, so `wsd`'s unit has no `ProtectSystem`,
+  `0700 root:root` (as is `/srv/halugraph`: no host account but root needs to traverse it — dockerd
+  bind-mounts as root — and the operator runbook keeps the mounts out of `updatedb`). Mounts are in the host
+  mount namespace, so `wsd`'s unit has no `ProtectSystem`,
   `PrivateTmp` or `PrivateMounts`. Images are never mounted with `discard` and never trimmed. **Stop**: after
   the container is gone, a last usage measurement, then `umount` (3 tries 1 s apart) and `losetup -d`.
-  `halugraph-cloud volume check <login>` runs `e2fsck -f -n` (look only), `--repair` runs `e2fsck -f -y`, both
-  with the workspace stopped.
+  `halugraph-cloud volume check <login> [--repair] [--stop] [--timeout <n>h]` runs `e2fsck -f -n` (look only)
+  or `e2fsck -f -y` (`--repair`) through wsd's admin socket, with the workspace stopped (`--stop` lets wsd stop
+  it first); each long command is bounded by 24 h (`--timeout`, 1–168 h). The volume CLI takes the login's
+  GitHub id from acl.yaml when it names one (a data_dir profile that disagrees is refused), else from data_dir
+  (it says so) — another reason for `id:` in every ACL entry. wsd narrows an older install's wider `mnt/` mode
+  at its start.
 * **Allocation.** With `store.preallocate: true` (default) the sum of all users' `quota_gb` stays within
   `store.budget_gb` (600 on ornio); a first login that would exceed it is refused ("halugraph.com is full —
   the administrator has been told"; audit `cloud-store-full`; admin banner). `preallocate: false` makes sparse
@@ -4363,7 +4474,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   `POST …/api/compile`, project creation and pull / import. Saves are never refused by the gateway; a truly
   full disk fails them with ENOSPC (507 from the project server, §5.3).
 * **Grow**: a higher `quota_gb` applies at the user's next workspace start: `fallocate` (or `truncate`),
-  `losetup -c`, `resize2fs` online. **Shrink** is CLI-only (`halugraph-cloud volume shrink <login> <gb>`),
+  `losetup -c`, `resize2fs` online. **Shrink** is CLI-only (`halugraph-cloud volume shrink <login> <gb> [--stop]
+  [--timeout <n>h]`),
   with the workspace stopped and only when the data and the inodes fit with 10 % to spare (read with
   `dumpe2fs -h`).
 * **`plain-dir` volumes** (process backend): `data_dir/homes/<id>/`. Usage comes from a walk (`st_blocks`,
@@ -4373,9 +4485,15 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
 
 ### 13.6 The project UI behind the gateway
 
-* **The gateway serves the UI's files.** At start it copies its own `dist/ui` to `data_dir/ui/<version>/` and
-  keeps the last 5 versions. A workspace gets the build of its own version (container label
-  `org.halugraph.version`), so UI and API always match; a version no longer kept gets the gateway's current
+* **The gateway serves the UI's files.** "Version" in cloud mode is the **release name** `<version>-<sha7>`
+  from `dist/build-info.json` (from the sources: `<version>-dev`): the container label, the image tag wsd
+  starts, the UI folder, `CloudWorkspace.outdated` and `workspaces stop --outdated` all use it, so two
+  commits of one version never mix. At start the gateway copies its own `dist/ui` to
+  `data_dir/ui/<release>/` (a folder is never rewritten once written: it is served as immutable — except a `-dev` release, from the
+  sources, whose name does not name a build: it is rewritten when its build changed and its files are served
+  with `Cache-Control: no-cache`) and keeps
+  the last 5. A workspace gets the build of its own release (container label `org.halugraph.version`), so UI
+  and API always match; a version no longer kept gets the gateway's current
   build. The workspace never serves HTML, JS or CSS on the public host, and `.html` files under `/_/ui/` are
   never served statically (pages only come with their CSP).
 * **`GET /<login>/<slug>/`:**
@@ -4390,7 +4508,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   ```
   Content-Security-Policy: default-src 'none'; script-src <public_url>/_/ui/ 'sha256-<each inline script of index.html>';
     style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:;
-    connect-src 'self' <wss public origin>; worker-src 'self' blob:; frame-src https://*.<preview_domain>;
+    connect-src 'self' <wss public origin>; worker-src 'self' blob:; frame-src 'self' https://*.<preview_domain>;
     base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'; manifest-src 'none'
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff
@@ -4401,7 +4519,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   Cache-Control: no-store
   ```
 
-  `/_/ui/<version>/…` and `/_/dash/…` files: `Cache-Control: public, max-age=31536000, immutable` (the only
+  `/_/ui/<version>/…` and `/_/dash/…` files: `Cache-Control: public, max-age=31536000, immutable` (a `-dev`
+  release's `/_/ui/` files: `no-cache`; the only
   cacheable responses). The e2e suite runs the UI under this policy and fails on any violation report.
 * **Proxied to the supervisor's `/p/<slug>/…`:** `api/…`, `ws` and `ws/terminal/<id>`, except
   `api/shutdown` and `mcp` → 404, `api/git/…` → the gateway's own git routes (§13.8), and `preview…` → 302 to
@@ -4438,8 +4557,10 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
     user; idle upstream sockets close after 120 s. A workspace that breaks a limit gets 502 for that request;
     other users are unaffected.
 * **WebSockets** are upgraded only after the session, ACL and Origin checks; the gateway pipes frames and
-  never re-frames. It sends a ping every 30 s on each side (Cloudflare's idle cut is about 100 s). Close
-  codes: 4401 signed out, 4403 access removed, 4503 workspace stopping.
+  never re-frames. It sends a ping every 30 s on each side (Cloudflare's idle cut is about 100 s); a side that
+  answers neither of two pings (60 s) is closed. Close codes: 4401 signed out, 4403 access removed, 4503
+  workspace stopping — these belong to the gateway: an upstream close code 4000–4999 is passed on as 1011,
+  and an upstream HTTP 401 as 502, so a workspace cannot fake a sign-out.
 * **Long operations** (push, pull, import, workspace start, project creation) answer 202 at once with an
   operation; the UI polls it (§13.8).
 * **UI changes** (`src/ui`), all inert in local mode:
@@ -4460,21 +4581,43 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
      `src/ui` and requires a scope decision for each.
      **Links from the workspace.** In the cloud, URLs the UI gets from the project server pass through the
      user's untrusted workspace while the UI runs on the main origin. The UI follows them (preview URLs,
-     `hosted.signInUrl`, `hosted.dashboardUrl`, `github.targetUrl`, `github.authorizeUrl`,
-     `GitPushResult.url`) only when they are http(s), and sign-in, dashboard and target links only on the
-     page's own origin (`safeHttpUrl`, `sameOriginHref`).
+     `github.targetUrl`, `github.authorizeUrl`, `GitPushResult.url`) only when they are http(s), and target
+     links only on the page's own origin (`safeHttpUrl`, `sameOriginHref`); sign-in and dashboard links are
+     built from the page itself (item 3).
   3. **Hosted wording**, when `ProjectInfo.hosted` is present: the connect card, Welcome and tutorial step 10
      say "run this in a terminal tab (Ctrl+Shift+`)" with the POSIX line; the network-error hint says "Lost
      the connection to your workspace — reload the page"; a usage banner at ≥ 80 % (`GET /_/api/me`); a 401
-     from any request or close 4401 → a "You were signed out" dialog linking `hosted.signInUrl`, and
-     reconnect loops stop; 4403 → "Your access was removed"; 4503 → "Your workspace stopped — reload to start
-     it"; a workspace older than the gateway → "halugraph was updated — Restart workspace"
-     (`POST /_/api/workspace/restart`); a "Dashboard" item in the File menu.
-  4. **The preview iframe** in hosted mode gets `sandbox="allow-scripts allow-same-origin allow-forms
+     from any request or close 4401 — confirmed with `GET /_/api/me` (401) — → a "You were signed out"
+     dialog, and reconnect loops stop; 4403 → "Your access was removed"; 4503 → "Your workspace stopped —
+     reload to start it"; after the session ended, Start agent, terminals, push, pull and Restart workspace
+     are disabled or refused (Save stays); a workspace older than the gateway → "halugraph was updated —
+     Restart workspace" (`POST /_/api/workspace/restart`; the wait gives up after 10 min); a "Dashboard" item
+     in the File menu. The sign-in link is built from the page only (`/_/auth/login?return=<appBase>/`), the
+     dashboard link only as `/<login>/` (the first segment of `appBase`, plus `?target=<slug>`);
+     `hosted.signInUrl` and `hosted.dashboardUrl` are never followed, because they pass through the workspace.
+  4. **The preview iframe** on a hosted page (the gateway-injected storage-scope meta, or `ProjectInfo.hosted`)
+     gets `sandbox="allow-scripts allow-same-origin allow-forms
      allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-pointer-lock
      allow-presentation"` plus the existing `allow` list (§7.5): a generated app cannot navigate the halugraph
      tab away.
   5. **Push** (§13.8).
+
+* **Response policy details.** A workspace's `Cache-Control` is kept but never shared-cacheable: `public`,
+  `s-maxage` and `proxy-revalidate` are dropped (`private="…"` becomes `private`) and `private` is added
+  unless it says `no-store`; no value → `no-store`. An upgrade still waiting for the workspace when its
+  session ends, its access is removed or the workspace stops is refused (401 / 403 / 503), or closed with
+  4401 / 4403 / 4503 right after its 101. The CSP's `frame-src` also lists `'self'`: the attachment viewer
+  frames a PDF from `…/api/assets`, which the asset CSP sandboxes. Strings from the workspace or GitHub that
+  the UI puts into its own Markdown (the nested repository path, a graph name) are inserted as one inline
+  code span (a fence longer than any backtick run, line breaks as spaces); `AgentCliInfo.hint` is plain text
+  in which only code spans are formatted, never a link. The hosted connect card and tutorial step 10 also say
+  "Using Codex? Run `codex --sandbox danger-full-access` instead of `claude`." The UI re-reads
+  `GET <base>/api/git/remote` right before Push or Pull decides and when the tab regains focus, so a target
+  bound or an authorization given in the dashboard tab counts without a reload; `github.targetUrl` is
+  informational — the target picker link is built from the page (`/<login>/?target=<slug>`, the first two
+  segments of `appBase`). A 401 from the project API, or a close 4401 / 4403 of a project socket, ends the
+  session only when `GET /_/api/me` answers 401 (or 403: access removed); any other answer means the session
+  goes on. A 4503 ends it at once.
 
 ### 13.7 Previews
 
@@ -4508,6 +4651,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   Cloudflare Origin CA certificate for `<preview_domain>, *.<preview_domain>` on the host. Later, listing
   `preview_domain` on the Public Suffix List would make previews of different projects cross-site with each
   other too.
+
+* Previews also lose `Clear-Site-Data` (its `"cookies"` would clear the whole registrable domain, so a
+  same-site preview could sign the user out).
 
 ### 13.8 Push, pull and import
 
@@ -4579,7 +4725,8 @@ Every project gets a **Push** button, locally and in the cloud.
   4. `wsd` checks the user token itself (`GET /user` id = the user; the repository is listed for that
      installation with `permissions.push: true`), so a compromised gateway cannot push for someone without a
      live session. It mints an installation token (`POST /app/installations/<id>/access_tokens`
-     `{"repository_ids":[<repoId>],"permissions":{"contents":"write"}}`, ≤ 1 h) with a JWT signed by the App
+     `{"repository_ids":[<repoId>],"permissions":{"contents":"write"}}` for a push, `"read"` for pull and
+     import, ≤ 1 h) with a JWT signed by the App
      key.
   5. `wsd` runs a **job container**:
 
@@ -4587,7 +4734,7 @@ Every project gets a **Push** button, locally and in the cloud.
      docker run --rm -i --name hlg-job-<n>-<k> --runtime runc --user 65534:65534
        --network hlg-jobs --dns 1.1.1.1 --dns 9.9.9.9 --read-only --tmpfs /work:rw,nosuid,nodev,size=4g
        --cap-drop ALL --security-opt no-new-privileges=true --security-opt apparmor=docker-default
-       --pids-limit 128 --memory 2g --memory-swap 2g --cpus 1 --cgroup-parent halugraph-ws.slice
+       --pids-limit 128 --memory 6g --memory-swap 6g --cpus 1 --cgroup-parent halugraph-ws.slice   # the 4 GiB tmpfs counts
        --log-driver none --stop-timeout 5
        halugraph-workspace:<version> halugraph-cloud job
      ```
@@ -4618,7 +4765,7 @@ Every project gets a **Push** button, locally and in the cloud.
 * **Pull and merge.** The same job in `kind:'pull'` fetches `refs/heads/<b>` from GitHub into a fresh bare
   repository, checks it with `git fsck --strict`, and writes a bundle to stdout after its result line
   `{ok, new, branch, bundleBytes}` (≤ 2 GiB). The gateway streams it to the supervisor
-  (`POST /control/projects/<slug>/pull?branch=<b>`, the bundle as the body), which saves it to `/tmp` and calls the project server's
+  (`POST /control/projects/<slug>/pull?branch=<b>`, the bundle as the body), which saves it to `~/.halugraph-tmp/bundle-*/` on the home volume (0700, swept at start; the `/tmp` tmpfs is smaller than a bundle may be) and calls the project server's
   `POST /api/git/pull {bundle, branch}` (hosted mode, loopback TCP only; 202 `GitOperation`, which the
   supervisor polls). The project server runs the local-mode merge with the bundle as the source: every object
   of the bundle is checked by fsck through a quarantine repository, then fetched into
@@ -4629,11 +4776,59 @@ Every project gets a **Push** button, locally and in the cloud.
   `git fsck --strict`) into `~/projects/<slug>`
   (`POST /control/projects/import?slug=<slug>&branch=<b>`, the bundle as the body), removes the clone's `origin` remote and sets
   `refs/remotes/github/<b>`. A repository without a `.hlg` file at its root is refused (`not-a-project`) and
-  nothing is left behind. The repository becomes the project's target.
+  nothing is left behind. **Symlinks**: an import or a pull is refused (`failed`, naming the link) when the
+  fetched commit holds a symlink whose target is absolute or leaves the project folder (checked with
+  `git ls-tree -r` before the checkout or merge), and the project server's preview listener and asset routes
+  serve a file only when its real path is inside the real path of the served folder, on every platform — so
+  a planted `build/latest/k → ~/.claude/.credentials.json` serves nothing. The cost of one request is bounded
+  by the real tree: a request path over 4096 characters or 64 segments is a 404 before any file system call,
+  a missing file costs `lstat` calls down to its first missing component plus one `realpath`, and on POSIX a
+  decoded segment holding a backslash is a 404. The repository becomes the project's target.
 * An installation removed on GitHub, or a lost push permission → `repo-missing` ("reconnect the repository")
   and the target is unbound.
 * **Process backend.** Jobs run as child processes of the gateway (`halugraph-cloud job`, same stdin
   protocol, a temporary folder) against the fake GitHub's smart HTTP (`github.git_url`).
+
+* **Details.** Push, pull and fetch also run with `GIT_ASKPASS=`, `SSH_ASKPASS=`,
+  `SSH_ASKPASS_REQUIRE=never` and `-c core.askPass=` (a desktop session may export an askpass program). A host
+  or user starting with `-` is refused also when percent-encoded (`%2D`: git decodes the URL before
+  connecting); decoded control characters are refused; `GitRemoteInfo.url` and every message drop the user
+  info and, for http(s), the query and fragment. A local pull fetches outside the store's save lock (a save
+  never waits for the network), checks the fetched commit's symlinks, then merges under the lock with
+  `git merge --no-edit -m "Merge branch '<b>' of <url without credentials>" <fetched commit>`. A merge that
+  does not succeed, with HEAD unchanged and no MERGE_HEAD (killed, timed out, a full disk, or refused by git),
+  is undone only where it wrote: a path the merge touches is put back from HEAD, or removed if new, only when
+  its content equals the fetched blob or a beginning of it (a write cut short), or when it was tracked and is
+  now missing; files changed meanwhile by someone else, and paths git itself names when it refuses, are never
+  touched. A refusal is recognised only by git's own first line at the very start of its complete error
+  output, never by text a file name can supply; a killed, timed-out or errored run, or one whose error output
+  was cut, is never a refusal. A refusal with nothing undone ends `dirty` ("nothing was merged"); a conflict
+  is recognised by MERGE_HEAD alone; otherwise the hint says whether the tree is clean again. The project
+  server's log says the same: a warning that a pull that did not finish was undone only when something was
+  undone, an error when the tree is not clean afterwards, nothing when nothing was undone and the tree is
+  clean. In the cloud the gateway does not
+  refuse `dirty` up front (`uncommitted` counts untracked files, which a pull ignores): the project server's
+  merge decides and its `dirty` / `merge-conflict` come back in the failed operation.
+* **The symlink rule** is one rule for the pull and the import (`checkTreeLinks`, `src/shared/treeLinks.ts`;
+  names and targets compared as bytes). A link is refused when its target is empty, holds a NUL byte, is
+  longer than 4095 bytes, is absolute (`/…`, `C:…`), holds a backslash, or names a stream (`:`) or an 8.3
+  short name (`GIT~1`); when its name holds a backslash; when its name equals another link's apart from
+  letter case, Unicode form (NFC / NFD), trailing dots / spaces or code points HFS+ ignores (on every platform:
+  a case-insensitive disk keeps only one of them); when the project folder, or a folder above it, is the
+  link; or when its target leaves the folder in any way a platform may resolve it — from the link's folder
+  `.` stays, `..` goes up (above the project folder is leaving, even when the path comes back), a name goes
+  down; a name that is a link of the tree is followed (its target resolved from its own folder) and also taken
+  as a plain folder; a name of dots and spaces only counts as `.`, `..` and a name; a loop, more than 40 links
+  in a chain, or a link through a refused link counts as leaving. The work is bounded: a tree with more than
+  20 000 links, a part of a link's name or target over 255 bytes (NAME_MAX of Linux and macOS, checked before
+  any Unicode normalization; refused on every platform so the project opens everywhere — a part of a nested
+  project's own folder name is compared exactly and may be longer), more than 16 MiB of link names, or a check
+  of more than 1 000 000 steps (folding a name or target component not seen before costs its length in bytes
+  when it needs Unicode normalization — a byte over 0x7f — and one step per 8 bytes when it is ASCII, which
+  only changes letter case: a tree of 20 000 links with long ASCII names passes, a tree of distinct long
+  components of any kind is refused in about a tenth of a second) is refused as a whole (pull: `failed` "cannot
+  be checked"; import: 400 `bad-request` "the repository's symbolic links cannot be checked: <reason>"). A
+  refused link reads `<path> → <target> (<reason>)`, plus ` (and N more)` when several are refused.
 
 ### 13.9 Configuration, secrets and deployment (ornio)
 
@@ -4690,7 +4885,7 @@ they are a startup error).
 | `/var/lib/halugraph/users/<id>/profile.json` | halugraph 0600 | id ↔ login, `n`, projects (id, slug, preview id, target) |
 | `/var/lib/halugraph/ui/<version>/` | halugraph | the UI builds served by the gateway |
 | `/var/lib/halugraph-store/images/<n>.img`, `retired/` | root 0600 | home images |
-| `/srv/halugraph/mnt/<n>/` | parent root 0711 | the mounted images |
+| `/srv/halugraph/mnt/<n>/` | parent root 0700 | the mounted images |
 | `/run/halugraph/gateway.sock` | halugraph:www-data 0660 | Apache → gateway (systemd socket) |
 | `/run/halugraph-wsd/wsd.sock`, `ws/<n>/` | root:halugraph 0660 / root 0755 | gateway → wsd; per-workspace key, passwd, group |
 
@@ -4703,8 +4898,9 @@ they are a startup error).
   AF_INET6`, `SystemCallFilter=@system-service`, `UMask=0077`, `MemoryMax=2G`, `TasksMax=512`,
   `LoadCredential=…`). Stopping it takes ≤ 3 s and never touches workspaces.
 * `halugraph-wsd.service` (`User=root`, `After=docker.service`, `Requires=docker.service`,
-  `NoNewPrivileges=yes`, `UMask=0077`, `LoadCredential=github-app-key:…`; no mount-namespace options, so its
-  loop mounts are visible to dockerd). Restarting it never stops workspaces.
+  `NoNewPrivileges=yes`, `UMask=0077`, `KillMode=mixed`, `TimeoutStopSec=6h`,
+  `LoadCredential=github-app-key:…`; no mount-namespace options, so its loop mounts are visible to dockerd).
+  Restarting it never stops workspaces; its stop waits for running volume maintenance (§13.1 Stopping wsd).
 * `halugraph-workspaces.service` (oneshot, `RemainAfterExit=yes`, `After=docker.service
   halugraph-wsd.service`, `ExecStop=halugraph-cloud workspaces stop-all --timeout 30`): at host shutdown the
   workspaces stop before wsd and dockerd, and their images are unmounted.
@@ -4758,7 +4954,9 @@ free plan's 100 MB request limit (hence `max_attachment_mb` ≤ 95) and 100 s re
 failure; every finding names its fix; checks that cannot be automated — the App's callback URL, the 150 s
 WebSocket — are reported as skipped with manual steps): configuration, ACL and credentials (present, owners
 and modes); the GitHub App (a JWT call to `GET /app`; the client id and secret pair); Docker (versions, runc, cgroup
-controllers, AppArmor, the runtime, `live-restore`); the uid range; the slice; the firewall chains; the store
+controllers, AppArmor, the runtime, `live-restore`); the uid range; the slice; the firewall chains; the volume maintenance under way (wsd's `ping` on admin.sock: each
+row `#<seq> <verb> since <time>` is a warning whose fix reads "do not reboot or power off the host now (systemd
+forces a shutdown after 30 min)"; wsd stopping, or not reporting its maintenance, is a warning too); the store
 (allocated vs budget, the host's free space); memory (MemTotal, MemAvailable, committed limits); TLS (the
 certificates' names and expiry, a handshake without a client certificate fails); end to end through
 Cloudflare (`/_/health` answers with this version and a `cf-ray` header; a random preview host reaches the
@@ -4773,13 +4971,21 @@ failing `mount` and `unshare -U`.
 or `nogit`), copy `bin dist deploy templates package.json` to the host (`halugraph init` in a workspace needs
 `templates/`), fill in `deploy/workspace/versions.env` once (its header says how; the image build refuses
 `UNSET`), then `sudo deploy/ornio/release.sh <dir>`: copies to `/opt/halugraph/releases/<version>-<sha7>/`,
-builds `halugraph-workspace:<version>-<sha7>` natively with the pins as build arguments (cold ≈ 5–10 min, a
+builds `halugraph-workspace:candidate-<version>-<sha7>` natively with the pins as build arguments (cold ≈ 5–10 min, a
 release-only rebuild < 1 min: the halugraph layer is last), runs a smoke container (`halugraph --version`,
-node, git, `claude --version`, `codex --version`), and only then re-tags it `:<version>`, switches `current`
-and restarts the gateway and wsd — a failed release never changes what wsd starts. Running workspaces
+node, git, `claude --version`, `codex --version`), and only then tags it `halugraph-workspace:<version>-<sha7>`
+(the label `org.halugraph.version` says the same; there is no bare `:<version>` tag), switches `current` and
+restarts the gateway and wsd, whose `/_/health` must then report `<version>-<sha7>` — a failed release never
+changes what wsd starts. `release.sh` asks wsd (`ping` on admin.sock) before it copies anything and again
+right before the switch, and unless `--force` refuses while `ping` lists maintenance (queued rows too), while it
+says `stopping: true` with maintenance, when the answer has no maintenance list or none comes within 10 s, and
+when the socket does not answer while `systemctl is-active halugraph-wsd` says anything other than `inactive`
+or `failed`; it goes on when wsd is stopping with no maintenance (with `--force` the restart waits for the
+maintenance); a refusal at the switch leaves the release installed, and `release.sh --rollback <name>`
+switches to it later. Running workspaces
 keep their image and get the new one at their next start (the UI offers "Restart workspace");
 `halugraph-cloud workspaces stop --outdated --grace 10m` restarts them after a banner. Rollback: point
-`current` at the previous release and re-tag its image: `release.sh --rollback <version>-<sha7>`. `profile.json` has a `schema` number that only migrates
+`current` at the previous release: `release.sh --rollback <version>-<sha7>` (each release names its own image, so nothing is re-tagged). `profile.json` has a `schema` number that only migrates
 forward; a gateway that finds a newer schema refuses to start.
 
 **Backups** are not in M7. The dashboard says "halugraph.com keeps no backups — Push is your backup".
@@ -4791,33 +4997,64 @@ commands.** The owner also creates the GitHub App, the DNS records, the Origin C
 Authenticated Origin Pulls certificate. A test checks that the blocks quoted in this section equal the files
 in `deploy/ornio/`.
 
+* **More configuration rules.** `insecure_dev: true` with `backend: docker` is a startup error. The process
+  backend needs `github.api_url`, `web_url` and `git_url` all on loopback hosts (`localhost`, `*.localhost`,
+  127.0.0.0/8, ::1) — an allow list, so only the fake GitHub. Any `HALUGRAPH_DEV_*` variable set without
+  `insecure_dev` is a startup error, also when `CREDENTIALS_DIRECTORY` is set; with `insecure_dev` the systemd
+  credentials win. The release name is `<version>-nogit` outside a git checkout and `<version>-dev` from the
+  sources. `doctor` runs as root (its firewall check asks wsd's `firewall_check` on admin.sock, because wsd
+  holds the snapshot of the addresses it installed; wsd not answering is a failure) and also checks that
+  `/srv/halugraph` and its `mnt/` are root 0700 and that `updatedb`'s `PRUNEPATHS` covers the mounts.
+
 ### 13.10 Audit log
 
 * `data_dir/gateway/audit/audit-YYYY-MM.jsonl` (`0600`, also sent to journald). One JSON object per line:
   `{ts, event, actor: {id, login} | null, ip, requestId, target, result, reason?, prev}`; `prev` is the
   HMAC-SHA-256 (`session-key`) of the previous line, a tamper-evident chain checked by
   `halugraph-cloud audit verify`.
-* Events (kebab-case names): `login-started`, `login-succeeded`, `login-refused` (with the code); `logout`;
-  `session-ended` (expired, revoked, end-all, admin, cap); `acl-loaded` (SHA-256, entry count) /
+* Events (kebab-case names): `login-started` (above 5 lines a minute per network — IPv6 /48, IPv4 /24 — one
+  summary line per minute: `ip` the network, reason `aggregated: N more login start(s) from <network> in the
+  minute from <time>`; above 60 lines a minute in all, or while more than 64 lines wait to be written, the rest
+  in one line: no `ip`, reason `aggregated: N more login start(s) since <time>`), `login-succeeded`, `login-refused` (reason `<code>: …` with a code of Appendix A.5, or `github: …` when GitHub answered an error or could not be reached; the lines without an actor — `cloud-login-state: …` and `github: …` — at most 3 a minute per IPv6 /56, 5 per /48 or IPv4 /24 and 60 a minute in all, each kind on its own, the rest counted into summary lines that keep the kind (`ip` the network, reason `cloud-login-state: aggregated: N more callback(s) from <network> in the minute from <time>`; no `ip`, reason `cloud-login-state: aggregated: N more callback(s) since <time>`)); `logout`;
+  `session-ended` (expired, revoked, end-all, admin, cap, `logout: …` — ended from the session list, or replaced by a new sign-in at this browser — `rebind: …`); `acl-loaded` (SHA-256, entry count) /
   `acl-invalid`; `revoked`; `workspace-started` (duration) / `workspace-stopped` (reason: idle, unattended,
-  admin, acl, shutdown, outdated) / `workspace-refused` (capacity, firewall, store) / `workspace-failed`;
-  `volume-created` / `volume-grown` / `volume-check-failed`; `usage-threshold`; `project-created` /
+  admin, acl, shutdown, outdated, user, restart) / `workspace-refused` (capacity, firewall, store, maintenance) /
+  `workspace-failed`; `volume-created` / `volume-grown` (reported by wsd in its `ensure_workspace` answer) /
+  `volume-check-failed` / `volume-retired`; host-CLI stops leave a host-audit record the gateway writes; `usage-threshold`; `project-created` /
   `project-renamed` / `project-trashed`; `trash-emptied`; `preview-rotated`; `terminal-opened` /
   `terminal-closed` (ids only); `target-bound` / `target-unbound`; `push` / `pull` / `import` (repo, branch,
   old → new, result); `admin-stop-workspace` / `admin-end-sessions`; `request-refused` (Origin and Fetch
-  Metadata refusals, reason `origin-missing` / `origin-mismatch` / `fetch-site-<value>`, at most 1 per
-  minute per session, or per IP when signed out).
+  Metadata refusals, reason `origin-missing` / `origin-mismatch` / `fetch-site-<cross-site|same-site|none>`
+  or `fetch-site-other`, at most 1 per minute per session, or per IPv6 /64 or IPv4 address when signed out;
+  at most 3 a minute per IPv6 /56 and 5 per /48 or IPv4 /24, then one summary line per network and minute
+  (`ip` the /48 or /24, reason `aggregated: N more refused request(s) from <network> in the minute from
+  <time>`); at most 60 a minute in all from signed-out clients, the rest in one line (no `ip`, reason
+  `aggregated: N more refused request(s) since <time>`) — a refusal that finds the audit log busy, or whose
+  line fails, is counted into that line; a signed-in refusal stays out of that ceiling and the network caps
+  (it is bounded at one a minute per session) and has its own room (16 lines in flight), so strangers can
+  never turn it into a count; a failed
+  `terminal-opened` write refuses the upgrade).
 * The chain starts at HMAC('') for the very first line and continues across month files. Retention removes
   files older than 12 months and records the new start in an HMAC'd `audit/audit-anchor.json`. A torn last
   line from a crash is cut before the next write. Token-like strings and long mixed-case base64url runs are
   redacted.
 * Never logged: tokens, cookies, `code`, `state`, the workspace key, terminal input or output, request
   bodies.
-* Kept 12 months. A failure to write the audit log refuses the action it would have recorded (logins and
-  login starts: 503) — except ending access (logout, end-all, admin actions that end sessions or stop a
+* Kept 12 months. Lines wait in a bounded queue (2000): past it a write fails at once, and the action it would
+  record is refused like any failed write (best-effort lines — `request-refused`, aggregated starts and
+  refused callbacks — back off long before that and are counted instead). A failure to write the audit log refuses the action it would have recorded (logins and
+  login starts: 503; a start counted into a summary line is refused only while the last audit write failed —
+  a write refused because the queue is full refuses its own action but is not such a failure: counting goes
+  on) — except ending access (logout, end-all, admin actions that end sessions or stop a
   workspace, revocation), which goes ahead with the failure logged to the journal. A long operation (create,
   import, push, pull) writes its start before it begins (a failure refuses it) and its result when it ends (a
   failure there goes to the journal).
+
+* **Audit head.** An HMAC'd head, `audit/audit-head.json`, names the newest line (file, number, HMAC of its
+  text) and is rewritten after every line; `audit verify` fails when that line is missing or changed, the
+  head is forged, or the head is missing while lines exist (lines after the head are accepted: a crash
+  between the line and the head). Host-CLI stops are recorded with targets `<login> (<id>)` or `every
+  workspace (N running)`.
 
 ### 13.11 Tests
 
@@ -4892,6 +5129,13 @@ exhaustion is contained; grow; a power-loss style unclean unmount is repaired by
 these suites skip with the named reason ("not in the docker group").
 **Manual checklist** (`deploy/ornio/README.md`): the real GitHub App, a push to a real private repository,
 Claude Code and Codex login inside a workspace, the Cloudflare settings.
+
+**e2e details.** The cloud fixtures dismiss the first-visit tutorial invitation per user on project pages
+(opt-out `tutorialInvitation: true`); workspaces always get the fake claude / codex (an e2e workspace never
+detects or starts the machine's real agent CLIs); `cloud-idle` uses `idle.stop_after_min` 0.25 and a 1 s
+loop and asserts the stop comes no earlier than the idle time after the last user activity and within 20 s
+after it; `cloud-push` also covers a commit from GitHub on top of an existing branch → Pull and merge
+fast-forwards → a change saved on top pushes as a fast-forward.
 
 ### 13.12 Facts to measure on ornio
 
@@ -5046,3 +5290,4 @@ decisive but has no description — the agent goes by the action).
 | `cloud-store-full` | a new image would exceed `store.budget_gb`, or the host is below `host_min_free_gb` (§13.5) |
 | `cloud-volume-check-failed` | `e2fsck -p` could not repair a user's image; the workspace is not started |
 | `cloud-firewall-missing` | `wsd` could not install or find its firewall rules; every workspace is stopped (§13.4) |
+| `cloud-profile-damaged` | a user profile cannot be used (damaged, unreadable, newer schema) and this sign-in may concern it — its own, one that may hold its login, or (for a first login or a rename) one whose login cannot be read; 503 "Sign-in is paused" until the profile is repaired |

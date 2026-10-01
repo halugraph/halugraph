@@ -219,6 +219,30 @@ describe('proxiedResponse (untrusted answers, spec §13.6)', () => {
     const v = proxiedResponse({ ...base, publicUrl: 'http://hlg.localhost:1', status: 200, headers: { 'content-type': 'application/json' }, kind: 'api' });
     expect(v.ok && v.headers['strict-transport-security']).toBeUndefined();
   });
+  it('a 401 from the workspace → invalid (502): signed out is the gateway’s word, never the workspace’s (spec §13.6)', () => {
+    expect(proxiedResponse({ ...base, status: 401, headers: { 'content-type': 'application/json' }, kind: 'api' })).toEqual({ ok: false, reason: expect.stringMatching(/401/) });
+    expect(proxiedResponse({ ...base, status: 401, headers: { 'content-type': 'image/png' }, kind: 'asset' }).ok).toBe(false);
+    // the other refusals stay the workspace's
+    expect(proxiedResponse({ ...base, status: 403, headers: { 'content-type': 'application/json' }, kind: 'api' }).ok).toBe(true);
+    expect(proxiedResponse({ ...base, status: 404, headers: { 'content-type': 'application/json' }, kind: 'api' }).ok).toBe(true);
+  });
+  it.each([
+    ['public, max-age=31536000', 'private, max-age=31536000'],
+    ['PUBLIC, Max-Age=60, immutable', 'private, Max-Age=60, immutable'],
+    ['max-age=60, s-maxage=600, proxy-revalidate', 'private, max-age=60'],
+    ['max-age=5', 'private, max-age=5'],
+    ['private="set-cookie", max-age=5', 'private, max-age=5'],
+    ['private, max-age=31536000, immutable', 'private, max-age=31536000, immutable'],
+    ['no-store', 'no-store'],
+    ['no-cache', 'private, no-cache'],
+    ['', 'no-store'],
+    [' , ,', 'no-store'],
+  ])('a workspace never makes its answer shared-cacheable: Cache-Control %j → %j', (upstream, expected) => {
+    for (const kind of ['api', 'asset'] as const) {
+      const v = proxiedResponse({ ...base, status: 200, headers: { 'content-type': 'application/json', 'cache-control': upstream }, kind });
+      expect(v.ok && v.headers['cache-control']).toBe(expected);
+    }
+  });
 });
 
 describe('previewResponseHeaders (spec §13.7)', () => {
@@ -246,6 +270,10 @@ describe('previewResponseHeaders (spec §13.7)', () => {
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
     });
+  });
+  it('drops Clear-Site-Data: a same-site preview must not sign the user out of halugraph (spec §13.7)', () => {
+    const h = previewResponseHeaders({ 'content-type': 'text/html', 'clear-site-data': '"cookies", "storage"', 'Clear-Site-Data': '"*"' } as IncomingHttpHeaders, ORIGIN);
+    expect(Object.keys(h).map((k) => k.toLowerCase())).not.toContain('clear-site-data');
   });
 });
 
@@ -367,6 +395,15 @@ describe('checkPublicRequest (spec §13.3)', () => {
     }
     expect(checkPublicRequest(facts({ isApi: true, headers: { 'sec-fetch-site': 'same-origin' } }))).toBeNull();
     expect(checkPublicRequest(facts({ isApi: true }))).toBeNull();
+  });
+  it('names the refusals for the audit log with the reasons of spec §13.10 (a header value never becomes one)', () => {
+    expect(checkPublicRequest(facts({ method: 'POST', headers: { 'content-type': 'application/json' } }))?.audit).toBe('origin-missing');
+    expect(checkPublicRequest(facts({ method: 'POST', headers: { origin: 'https://evil.example', 'content-type': 'application/json' } }))?.audit).toBe('origin-mismatch');
+    for (const site of ['cross-site', 'same-site', 'none']) expect(checkPublicRequest(facts({ isApi: true, headers: { 'sec-fetch-site': site } }))?.audit).toBe(`fetch-site-${site}`);
+    for (const site of ['Cross-Site', ' same-site ']) expect(checkPublicRequest(facts({ isApi: true, headers: { 'sec-fetch-site': site } }))?.audit).toBe(`fetch-site-${site.trim().toLowerCase()}`);
+    for (const site of ['evil', 'x'.repeat(5000), 'ghp_' + 'A'.repeat(36), 'cross-site, same-origin']) {
+      expect(checkPublicRequest(facts({ isApi: true, headers: { 'sec-fetch-site': site } }))).toMatchObject({ status: 403, audit: 'fetch-site-other' });
+    }
   });
   it('a cross-site POST navigation (a form) is still refused', () => {
     const r = checkPublicRequest(facts({ method: 'POST', isPage: true, headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', origin: 'https://evil.example', 'content-type': 'application/x-www-form-urlencoded' } }));

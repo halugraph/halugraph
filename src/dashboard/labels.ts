@@ -1,0 +1,51 @@
+/**
+ * The dashboard's words that the user guide quotes (`docs/user/cloud.md`): button labels, menu items, card titles and
+ * the push target picker's steps. The components use these constants, and `src/ui/panels/docs/cloud.test.ts` checks
+ * that the guide quotes each one word for word — rename one here and that test fails until the guide follows. Pure.
+ */
+
+export const DASH_LABELS = {
+  // header
+  signOut: 'Sign out',
+  // the Projects card
+  projects: 'Projects',
+  newProject: 'New project',
+  importProject: 'New project from GitHub',
+  open: 'Open',
+  connectRepository: 'Connect a repository',
+  rename: 'Rename…',
+  stopProject: 'Stop',
+  previewLink: 'Preview link…',
+  pushTarget: 'Push target…',
+  moveToTrash: 'Move to trash…',
+  // dialogs
+  create: 'Create',
+  import: 'Import',
+  copyLink: 'Copy link',
+  rotateLink: 'Rotate link…',
+  // the push target picker
+  createRepo: 'Create on GitHub',
+  installApp: 'Install the app',
+  refreshList: 'Refresh list',
+  connect: 'Connect',
+  changeRepository: 'Change repository',
+  disconnect: 'Disconnect',
+  /** The one-click GitHub re-authorization — the project page's Push says the same (`src/ui/git/flows.ts`). */
+  authorize: 'Authorize on GitHub',
+  // the side cards
+  workspace: 'Workspace',
+  stopWorkspace: 'Stop workspace',
+  restartWorkspace: 'Restart workspace',
+  storage: 'Storage',
+  emptyTrash: 'Empty trash',
+  sessions: 'Sessions',
+  endSession: 'End',
+  signOutEverywhere: 'Sign out everywhere',
+  aboutData: 'About your data',
+} as const;
+
+/** The push target picker's steps (spec §13.8 "Target"), in order. */
+export const TARGET_STEPS = ['Create an empty repository on GitHub', 'Install the halugraph app on it', 'Pick it below and press Connect'] as const;
+
+/** What step 2 says to choose on GitHub's install page. */
+export const ONLY_SELECT = 'Only select repositories';

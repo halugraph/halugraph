@@ -43,7 +43,7 @@ import { AgentLauncher } from '../launcher/AgentLauncher';
 import { useLauncher } from '../launcher/state';
 import { CopyButton } from '../components/CopyButton';
 import { currentCompile } from '../state/selectors';
-import { useHosted } from '../cloud/hosted';
+import { useHostedPage } from '../cloud/hosted';
 import { useStore } from '../state/store';
 import { monoFont } from '../theme';
 import { latestBuildStamp, latestServedCompile, progressPercent, succeededCompiles } from './compiles/model';
@@ -54,7 +54,8 @@ import { usePreviewUi } from './preview/previewState';
 export const PREVIEW_ALLOW = 'autoplay; microphone; camera; midi; fullscreen; clipboard-read; clipboard-write';
 /**
  * *(M7, spec §13.6 item 4)* The frame's sandbox in the cloud: everything an app needs, but no top navigation —
- * a generated app cannot navigate the halugraph tab away (to a look-alike sign-in page, say).
+ * a generated app cannot navigate the halugraph tab away (to a look-alike sign-in page, say). On whenever the page
+ * is a hosted page (`useHostedPage`: the gateway's storage-scope meta, or `ProjectInfo.hosted`).
  */
 export const HOSTED_PREVIEW_SANDBOX =
   'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-pointer-lock allow-presentation';
@@ -213,7 +214,8 @@ export function PreviewPanel() {
   const setBuild = usePreviewUi((s) => s.setBuild);
   const setDevice = usePreviewUi((s) => s.setDevice);
   const reload = usePreviewUi((s) => s.reload);
-  const hosted = useHosted() !== null;
+  // (M7, spec §13.6 item 4) from the gateway's page meta too: the workspace can leave `hosted` out
+  const hosted = useHostedPage();
 
   const succeeded = useMemo(() => succeededCompiles(compiles), [compiles]);
   const stamp = useMemo(() => latestBuildStamp(compiles), [compiles]);

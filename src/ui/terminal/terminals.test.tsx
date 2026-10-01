@@ -12,9 +12,11 @@ import { getDockApi, resetWorkbenchForTests, workbench } from '../state/workbenc
 import { makeProject, makeServerState } from '../test/fixtures';
 import { createAppTheme } from '../theme';
 import { FakeFitAddon, FakeTerminal, resetFakeXterm } from './fakeXterm';
+import { reportSessionEnd, resetCloudSessionForTests, setSessionDialogHidden, useCloudSession } from '../cloud/session';
 import {
   closeTerminal,
   displayTitle,
+  launchAgentTerminal,
   newSessionSize,
   newTerminal,
   noteTerminalSize,
@@ -311,6 +313,37 @@ describe('new / show / toggle', () => {
     expect(showTerminal('t1')).toBe(true);
     expect(dock().activePanel?.id).toBe('terminal:t1');
     expect(showTerminal('zz')).toBe(false);
+  });
+});
+
+describe('(M7) after the cloud session ended', () => {
+  afterEach(() => resetCloudSessionForTests());
+
+  it('no terminal or agent is requested (it would fail): the session dialog shows again instead of an error', async () => {
+    await renderWorkbench();
+    setState([], { available: true });
+    reportSessionEnd('signed-out');
+    setSessionDialogHidden(true);
+    await act(async () => {
+      expect(await newTerminal()).toBeNull();
+      expect(await launchAgentTerminal('claude')).toBeNull();
+      await toggleTerminal();
+    });
+    expect(fakeApi.createTerminal).not.toHaveBeenCalled();
+    expect(fakeApi.launchAgent).not.toHaveBeenCalled();
+    expect(useCloudSession.getState().dialogHidden).toBe(false);
+    expect(useUi.getState().toasts).toEqual([]);
+  });
+
+  it("the placeholder's New terminal button is off", async () => {
+    await renderWorkbench();
+    setState([], { available: true });
+    await act(async () => void (await toggleTerminal()));
+    act(() => dock().getPanel('terminal:n1')!.api.close());
+    act(() => void dock().addPanel({ id: 'terminal', component: 'terminal', title: 'Terminal' }));
+    expect(screen.getByRole('button', { name: 'New terminal' })).toBeEnabled();
+    act(() => reportSessionEnd('workspace-stopped'));
+    expect(screen.getByRole('button', { name: 'New terminal' })).toBeDisabled();
   });
 });
 

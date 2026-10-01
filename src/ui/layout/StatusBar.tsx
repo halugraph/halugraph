@@ -14,7 +14,8 @@
  *
  * *(M7, spec §13.6, §13.8)* `↑N` next to the git head: saved commits not pushed yet (click = Push), and the push /
  * pull running now. In the cloud: the connection items speak of "your workspace", and once the session ended
- * (signed out, access removed, workspace stopped) one item says so — click shows the dialog again.
+ * (signed out, access removed, workspace stopped) one item says so — click shows the dialog again — and Start agent
+ * and `↑N` are gone (both would only fail).
  */
 import { useId, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import { Box, ButtonBase, CircularProgress, Divider, LinearProgress, ListItemIcon, ListItemText, ListSubheader, Menu, MenuItem, Tooltip } from '@mui/material';
@@ -402,7 +403,7 @@ export function StatusBar() {
         {presenceLabel(server?.agent)}
         {transport === 'mcp' && <TransportTag />}
       </Item>
-      {server && (presence === 'none' || launching) && <StartAgentItem busy={busy} />}
+      {server && !ended && (presence === 'none' || launching) && <StartAgentItem busy={busy} />}
 
       {ended && (
         <Item testId="status-session" color={busy ? undefined : 'error.main'} tooltip={SESSION_END_TEXT[ended].title} onClick={() => setSessionDialogHidden(false)} data={{ 'data-ended': ended }}>
@@ -461,7 +462,7 @@ export function StatusBar() {
           {server.head}
         </Item>
       )}
-      <GitItem busy={busy} />
+      {!ended && <GitItem busy={busy} />}
 
       {preview && (
         <Item href={preview} tooltip={`Open the latest build: ${preview}`} ariaLabel="Open preview in a new tab" testId="status-preview">

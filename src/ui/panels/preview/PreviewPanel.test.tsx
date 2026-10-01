@@ -129,6 +129,30 @@ describe('PreviewPanel — with a build', () => {
     expect(f.getAttribute('allow')).toBe('autoplay; microphone; camera; midi; fullscreen; clipboard-read; clipboard-write');
   });
 
+  it('(M7, finding 15) a hosted page is sandboxed even when the workspace leaves `hosted` out or sends it malformed', async () => {
+    // the storage-scope meta comes from the gateway; ProjectInfo.hosted comes from the (untrusted) workspace
+    const { STORAGE_SCOPE_META } = await import('../../../shared/api');
+    const { makeHosted } = await import('../../test/fixtures');
+    const meta = document.createElement('meta');
+    meta.name = STORAGE_SCOPE_META;
+    meta.content = 'u1.p1';
+    document.head.appendChild(meta);
+    try {
+      for (const hosted of [undefined, { ...makeHosted(), login: 3 }]) {
+        useStore.setState({
+          server: makeServerState({ project: makeProject({ previewBaseUrl: 'https://abcdefghijklmnop.halugraph-preview.com/preview/', ...(hosted ? { hosted: hosted as never } : {}) }), compiles: [ok('c1')] }),
+        });
+        const { unmount } = renderPanel();
+        expect(frame()!.getAttribute('sandbox')).toBe(
+          'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-pointer-lock allow-presentation',
+        );
+        unmount();
+      }
+    } finally {
+      meta.remove();
+    }
+  });
+
   it('(M7) a preview base that is not http(s) shows no frame at all', () => {
     useStore.setState({ server: makeServerState({ project: makeProject({ previewBaseUrl: 'javascript:alert(1)//' }), compiles: [ok('c1')] }) });
     renderPanel();

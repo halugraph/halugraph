@@ -19,11 +19,13 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import type { Clock, CloudConfig, GatewaySecrets, WsdApi } from '../contracts';
 import { startGateway } from '../gateway/server';
 import { createGithubApp } from '../wsd/githubApp';
 import { createLocalWsd } from '../wsd/local';
-import { HALUGRAPH_VERSION } from '../../shared/version';
+import { devReleaseName } from '../config';
 import { createFakeGitHttp } from './fakeGitHttp';
 import { startFakeGithub, type FakeGithub, type FakeInstallation } from './fakeGithub';
 
@@ -49,6 +51,10 @@ export interface CloudHarnessOptions {
   log?: (line: string) => void;
   /** Wraps the process backend's wsd (tests: fake usage numbers, a hostile workspace endpoint …). */
   wrapWsd?: (wsd: WsdApi) => WsdApi;
+  /** The workspace manager's idle loop (default 60 s): e2e's idle test runs it every second (startGateway). */
+  idleIntervalMs?: number;
+  /** The workspace manager's separate usage poll (default none). */
+  usageIntervalMs?: number;
 }
 
 export interface HarnessResponse {
@@ -171,7 +177,8 @@ export function harnessConfig(o: { port: number; dataDir: string; aclPath: strin
     capacity: { maxRunningWorkspaces: 6, maxCommittedMemoryGb: 36, minMemAvailableGb: 0, maxConcurrentJobs: 2 },
     idle: { stopAfterMin: 30, unattendedMaxH: 8 },
     sessions: { idleHours: 72, absoluteDays: 14, perUser: 20 },
-    version: HALUGRAPH_VERSION,
+    // the release name from the sources (spec §13.9): what the gateway labels, starts and serves
+    version: devReleaseName(),
   };
   return merge(base, o.overrides);
 }
@@ -322,6 +329,8 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
         deps: { wsd: o.wrapWsd ? o.wrapWsd(wsd) : wsd },
         ...(o.uiDir !== undefined ? { uiDir: o.uiDir } : {}),
         ...(o.dashboardDir !== undefined ? { dashboardDir: o.dashboardDir } : {}),
+        ...(o.idleIntervalMs !== undefined ? { idleIntervalMs: o.idleIntervalMs } : {}),
+        ...(o.usageIntervalMs !== undefined ? { usageIntervalMs: o.usageIntervalMs } : {}),
         log,
       });
     } catch (e) {
@@ -509,3 +518,157 @@ export const loopbackLookup = ((_host: string, opts: { all?: boolean }, cb: (...
   if (opts?.all) cb(null, [{ address: '127.0.0.1', family: 4 }]);
   else cb(null, '127.0.0.1', 4);
 }) as never;
+
+// ---------------------------------------------------------------------------
+// load-robust measurements (bounded-memory streaming tests)
+// ---------------------------------------------------------------------------
+
+let gcFn: (() => void) | null = null;
+
+/**
+ * `process.memoryUsage().arrayBuffers` after full garbage collections: what this process *holds* in Buffers, not the
+ * garbage a busy stream leaves until the next GC (that depends on GC timing, which changes under load). Turns on
+ * `--expose-gc` at run time when the process was started without it.
+ */
+export async function retainedArrayBuffers(): Promise<number> {
+  if (!gcFn) {
+    const g = (globalThis as { gc?: () => void }).gc;
+    if (typeof g === 'function') gcFn = g;
+    else {
+      v8.setFlagsFromString('--expose-gc');
+      gcFn = vm.runInNewContext('gc') as () => void;
+    }
+  }
+  // twice with a turn of the event loop between: buffers released by callbacks of the first round go in the second
+  for (let i = 0; i < 2; i++) {
+    gcFn();
+    await new Promise((r) => setImmediate(r));
+  }
+  gcFn();
+  return process.memoryUsage().arrayBuffers;
+}
+
+/**
+ * Wait until a sender is held back by backpressure: `blocked()` (its stream waits for 'drain') stays true and
+ * `progress()` does not move over `samples` consecutive checks. Every check runs in a later turn of the event loop,
+ * after I/O was polled, so a stream that is only slow (a loaded machine) moves between two checks; no time window
+ * decides. Ends early when `progress()` reaches `limit` (the sender was never held back); `timeoutMs` only bounds a
+ * broken run.
+ */
+export async function waitForStall(o: { progress: () => number; blocked: () => boolean; limit: number; samples?: number; intervalMs?: number; timeoutMs?: number }): Promise<{ stalled: boolean; progress: number }> {
+  const samples = o.samples ?? 6;
+  const deadline = performance.now() + (o.timeoutMs ?? 120_000);
+  let last = -1;
+  let still = 0;
+  for (;;) {
+    const now = o.progress();
+    if (now >= o.limit) return { stalled: false, progress: now };
+    if (o.blocked() && now === last) still++;
+    else still = 0;
+    last = now;
+    if (still >= samples) return { stalled: true, progress: now };
+    if (performance.now() > deadline) return { stalled: false, progress: now };
+    await new Promise((r) => setTimeout(r, o.intervalMs ?? 25));
+    await new Promise((r) => setImmediate(r));
+  }
+}
+
+export interface PauseRelay {
+  /** The relay's port on 127.0.0.1 (give it to the gateway instead of the workspace's). */
+  port: number;
+  /** Where it forwards (the workspace's real address); connections before it is set are refused. */
+  target: { host: string; port: number } | null;
+  /**
+   * The next connection on which the gateway sends `marker` (e.g. "PUT /p/<slug>/api/assets") stops being read right
+   * after that chunk — a workspace that does not read — until `release()`. Resolves once it is held.
+   */
+  holdOn(marker: string): Promise<void>;
+  release(): void;
+  close(): Promise<void>;
+}
+
+/**
+ * A transparent TCP relay between the gateway and a real workspace (`wrapWsd` points the gateway at it) that can stop
+ * reading one request's body: the upstream of a streaming test, paused for real without stopping a process.
+ */
+export async function startPauseRelay(): Promise<PauseRelay> {
+  const sockets = new Set<net.Socket>();
+  const held = new Set<net.Socket>();
+  const draining = new WeakSet<net.Socket>();
+  let marker: Buffer | null = null;
+  let onHeld: (() => void) | null = null;
+  const relay: PauseRelay = {
+    port: 0,
+    target: null,
+    holdOn(m) {
+      marker = Buffer.from(m, 'latin1');
+      return new Promise<void>((resolve) => (onHeld = resolve));
+    },
+    release() {
+      marker = null;
+      for (const s of [...held]) {
+        held.delete(s);
+        if (!draining.has(s)) s.resume();
+      }
+    },
+    async close() {
+      for (const s of sockets) s.destroy();
+      await new Promise((r) => server.close(r));
+    },
+  };
+  const server = net.createServer({ allowHalfOpen: true }, (down) => {
+    sockets.add(down);
+    down.on('close', () => sockets.delete(down));
+    const t = relay.target;
+    if (!t) {
+      down.destroy();
+      return;
+    }
+    const up = net.connect({ host: t.host, port: t.port, allowHalfOpen: true });
+    sockets.add(up);
+    up.on('close', () => sockets.delete(up));
+    const kill = () => {
+      down.destroy();
+      up.destroy();
+    };
+    down.on('error', kill);
+    up.on('error', kill);
+    down.on('close', () => up.destroy());
+    up.on('close', () => down.destroy());
+    let tail = Buffer.alloc(0);
+    down.on('data', (c: Buffer) => {
+      let hit = false;
+      if (marker) {
+        const scan = Buffer.concat([tail, c]);
+        hit = scan.includes(marker);
+        tail = Buffer.from(scan.subarray(Math.max(0, scan.length - marker.length + 1)));
+      }
+      if (!up.write(c)) {
+        draining.add(down);
+        down.pause();
+        up.once('drain', () => {
+          draining.delete(down);
+          if (!held.has(down)) down.resume();
+        });
+      }
+      if (hit) {
+        marker = null;
+        held.add(down);
+        down.pause();
+        onHeld?.();
+        onHeld = null;
+      }
+    });
+    up.on('data', (c: Buffer) => {
+      if (!down.write(c)) {
+        up.pause();
+        down.once('drain', () => up.resume());
+      }
+    });
+    down.on('end', () => up.end());
+    up.on('end', () => down.end());
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  relay.port = (server.address() as net.AddressInfo).port;
+  return relay;
+}

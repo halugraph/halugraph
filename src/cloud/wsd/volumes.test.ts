@@ -7,8 +7,12 @@ import { fakeHost } from './testHost';
 import {
   allocationProblem,
   createVolumeManager,
+  DEFAULT_MAINTENANCE_HOURS,
   e2fsckOutcome,
   GIB,
+  isValidSeq,
+  MAX_MAINTENANCE_HOURS,
+  MAX_SEQ,
   MIB,
   parseAssociated,
   parseDumpe2fs,
@@ -33,10 +37,15 @@ describe('volume plans (spec §13.5)', () => {
   it('derives every path from the sequence number only', () => {
     const p = volumePaths({ images: '/var/lib/halugraph-store/images', mounts: '/srv/halugraph/mnt' }, 7);
     expect(p).toEqual({ image: path.join('/var/lib/halugraph-store/images', '7.img'), mount: path.join('/srv/halugraph/mnt', '7'), retiredDir: path.join('/var/lib/halugraph-store/images', 'retired') });
-    for (const bad of [0, -1, 1.5, NaN, 1e12, '7' as unknown as number, '../x' as unknown as number]) {
+    for (const bad of [0, -1, 1.5, NaN, 1e12, 1_000_000, '7' as unknown as number, '../x' as unknown as number]) {
       expect(() => volumePaths({ images: '/i', mounts: '/m' }, bad)).toThrow(/workspace number/);
     }
     expect(workspaceUid(2000000, 7)).toBe(2000007);
+    // the uid range doctor checks (uid_base … uid_base + 999,999) is the whole range wsd accepts
+    expect(MAX_SEQ).toBe(999_999);
+    expect(workspaceUid(2000000, MAX_SEQ)).toBe(2000000 + 999_999);
+    expect(isValidSeq(999_999)).toBe(true);
+    expect(isValidSeq(1_000_000)).toBe(false);
   });
 
   it('creates with fallocate (preallocated) or truncate (sparse), then mkfs.ext4 with the exact options', () => {
@@ -159,8 +168,46 @@ d('volume manager (cloud mode is Linux-only (spec §13); the owner and O_NOFOLLO
     expect(st.mode & 0o777).toBe(0o600);
     expect(st.size).toBe(64 * MIB);
     expect((await fsp.stat(store.images)).mode & 0o777).toBe(0o700);
-    expect((await fsp.stat(store.mounts)).mode & 0o777).toBe(0o711);
+    // no host account may traverse into a mounted home (mkfs gives its root 0755)
+    expect((await fsp.stat(store.mounts)).mode & 0o777).toBe(0o700);
     expect(await vm.usage(7)).toEqual({ bytesUsed: 900 * 4096, bytesTotal: 1000 * 4096, inodesUsed: 40, inodesTotal: 50 });
+  });
+
+  it('narrows an existing mount folder to 0700 (an older install made it 0711) and refuses a symlinked one', async () => {
+    const h = fakeHost();
+    const vm = createVolumeManager({ store, uidBase: 2000000, runner: h.runner, probe: h.probe, expectedOwner: uid, clock, sleep });
+    await fsp.mkdir(store.mounts, { recursive: true });
+    await fsp.chmod(store.mounts, 0o711);
+    await fsp.mkdir(store.images, { recursive: true });
+    await fsp.chmod(store.images, 0o755);
+    await vm.start(7, 64 * MIB);
+    expect((await fsp.stat(store.mounts)).mode & 0o777).toBe(0o700);
+    expect((await fsp.stat(store.images)).mode & 0o777).toBe(0o700);
+    await vm.stop(7);
+    // a symlink in place of the mount folder: never followed
+    const elsewhere = path.join(dir, 'elsewhere');
+    await fsp.mkdir(elsewhere, { mode: 0o755 });
+    await fsp.rm(store.mounts, { recursive: true });
+    await fsp.symlink(elsewhere, store.mounts);
+    await expect(vm.start(7, 64 * MIB)).rejects.toMatchObject({ code: 'volume-invalid', message: expect.stringMatching(/is a symbolic link/) });
+    expect((await fsp.stat(elsewhere)).mode & 0o777).toBe(0o755);
+  });
+
+  it('prepare() (at wsd start) narrows an older install\'s 0711 mount folder before any workspace starts; runs no command', async () => {
+    const h = fakeHost();
+    const vm = createVolumeManager({ store, uidBase: 2000000, runner: h.runner, probe: h.probe, expectedOwner: uid, clock, sleep });
+    await fsp.mkdir(store.mounts, { recursive: true });
+    await fsp.chmod(store.mounts, 0o711);
+    await fsp.mkdir(store.images, { recursive: true });
+    await fsp.chmod(store.images, 0o755);
+    await vm.prepare();
+    expect((await fsp.stat(store.mounts)).mode & 0o777).toBe(0o700);
+    expect((await fsp.stat(store.images)).mode & 0o777).toBe(0o700);
+    expect(h.runner.calls).toEqual([]);
+    // a symbolic link in its place is refused, never followed
+    await fsp.rm(store.mounts, { recursive: true });
+    await fsp.symlink(dir, store.mounts);
+    await expect(vm.prepare()).rejects.toMatchObject({ code: 'volume-invalid' });
   });
 
   it('a sparse store creates with truncate', async () => {
@@ -341,6 +388,45 @@ d('volume manager (cloud mode is Linux-only (spec §13); the owner and O_NOFOLLO
         expect(runner.lines().some((l) => l.startsWith('resize2fs'))).toBe(false);
       }
     }
+  });
+
+  it('a repair, a look-only check and a shrink get the long maintenance timeout (hours, per call), never 120 min', async () => {
+    const dump = `Inode count: 8192\nBlock count: 16384\nFree blocks: 14336\nFree inodes: 8000\nBlock size: 4096\n`;
+    const base = fakeHost({ dumpe2fs: dump });
+    const timeouts: string[] = [];
+    const runner = {
+      run: (file: string, args: readonly string[], o?: { timeoutMs?: number }) => {
+        timeouts.push(`${file} ${args[0]} ${args[1]}: ${o?.timeoutMs ?? 'default'}`);
+        return base.runner.run(file, args);
+      },
+    };
+    const H = 3600_000;
+    expect(DEFAULT_MAINTENANCE_HOURS).toBeGreaterThanOrEqual(12);
+    // every bound stays a valid setTimeout delay (above 2^31 - 1 ms Node fires at once), also the client's wait for a shrink
+    expect((MAX_MAINTENANCE_HOURS * 2 + 1) * H).toBeLessThan(2 ** 31);
+    const vm = createVolumeManager({ store, uidBase: 2000000, runner, probe: base.probe, expectedOwner: uid, clock, sleep });
+    const image = path.join(store.images, '7.img');
+    await vm.start(7, 64 * MIB);
+    await vm.stop(7);
+    const longOnes = () => timeouts.filter((t) => /^(e2fsck -f|resize2fs \/)/.test(t));
+    timeouts.length = 0;
+    await vm.checkOffline(7, true);
+    await vm.checkOffline(7, false);
+    await vm.shrink(7, 32 * MIB);
+    expect(longOnes()).toEqual([
+      `e2fsck -f -y: ${DEFAULT_MAINTENANCE_HOURS * H}`,
+      `e2fsck -f -n: ${DEFAULT_MAINTENANCE_HOURS * H}`,
+      `e2fsck -f -p: ${DEFAULT_MAINTENANCE_HOURS * H}`,
+      `resize2fs ${image} 32M: ${DEFAULT_MAINTENANCE_HOURS * H}`,
+    ]);
+    // the operator's own bound (`volume … --timeout 48h`), and the manager's default from its options
+    timeouts.length = 0;
+    await vm.checkOffline(7, true, { timeoutMs: 48 * H });
+    expect(longOnes()).toEqual([`e2fsck -f -y: ${48 * H}`]);
+    const vm6 = createVolumeManager({ store, uidBase: 2000000, runner, probe: base.probe, expectedOwner: uid, clock, sleep, maintenanceTimeoutMs: 6 * H });
+    timeouts.length = 0;
+    await vm6.shrink(7, 16 * MIB);
+    expect(longOnes()).toEqual([`e2fsck -f -p: ${6 * H}`, `resize2fs ${image} 16M: ${6 * H}`]);
   });
 
   it('retire moves the image into retired/ without replacing an earlier one', async () => {

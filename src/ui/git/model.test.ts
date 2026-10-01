@@ -1,3 +1,8 @@
+import { createElement } from 'react';
+import { render } from '@testing-library/react';
+import { ThemeProvider } from '@mui/material/styles';
+import { Markdown } from '../components/Markdown';
+import { createAppTheme } from '../theme';
 import { makeGitOperation, makeGitRemoteInfo } from '../test/fixtures';
 import {
   aheadItem,
@@ -122,4 +127,22 @@ describe('words', () => {
     expect(remoteUrlProblem('C:\\repos\\x.git')).toBeNull();
     expect(remoteUrlProblem('file:///srv/git/x.git')).toBeNull();
   });
+});
+
+describe('nestedNote (finding 42: the repository path comes from the server)', () => {
+  it('quotes the path as inline code', () => {
+    expect(nestedNote(makeGitRemoteInfo({ nested: true, repoRoot: '/home/ada/studio' }))).toContain('(`/home/ada/studio`)');
+  });
+  it.each(['/x`: [re-authorize](https://evil.example) `y', '/x``[a](https://evil.example)``', '/x\n\n[a](https://evil.example) <b>x</b>', '`', '/a | b'])(
+    'a path that tries to close the code span stays one code span, no link (%j)',
+    (repoRoot) => {
+      const md = nestedNote(makeGitRemoteInfo({ nested: true, repoRoot }))!;
+      const { container, unmount } = render(createElement(ThemeProvider, { theme: createAppTheme('dark') }, createElement(Markdown, null, md)));
+      expect(container.querySelector('a, b')).toBeNull();
+      const codes = container.querySelectorAll('code');
+      expect(codes).toHaveLength(1);
+      expect(codes[0].textContent).toBe(repoRoot.replace(/\s*[\r\n]+\s*/g, ' '));
+      unmount();
+    },
+  );
 });

@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { CloudConfig, EnsureWorkspaceRequest } from '../contracts';
 import { startFakeDocker, type FakeDocker } from '../testing/fakeDocker';
 import { createWsdCore, type WsdCore } from './core';
-import { createDockerClient, neverUsedProblems, workspaceNetworkSpec } from './docker';
+import { createDockerClient, jobContainerSpec, jobsNetworkSpec, neverUsedProblems, workspaceNetworkSpec } from './docker';
 import { createFirewall } from './firewall';
 import { fakeHost, fakeNetfilter } from './testHost';
 import { createVolumeManager, MIB, type StoreConfig } from './volumes';
@@ -25,6 +25,12 @@ const LIMITS: EnsureWorkspaceRequest['limits'] = {
   tmpBytes: 2 * GIB,
 };
 const REQ: EnsureWorkspaceRequest = { user: 1001, seq: 7, login: 'skmp', name: 'Stefanos', limits: LIMITS, version: '0.7.0' };
+/** An endpoint without the volume events of ensure_workspace. */
+const bare = <T extends { volume?: unknown }>(e: T): Omit<T, 'volume'> => {
+  const { volume: _v, ...rest } = e;
+  void _v;
+  return rest;
+};
 
 d('wsd core (cloud mode is Linux-only (spec §13))', () => {
   let fake: FakeDocker;
@@ -68,7 +74,7 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
 
   it('ensure_workspace: firewall, volume, network, run folder, container → the supervisor address and key', async () => {
     const ep = await core.ensureWorkspace(REQ);
-    expect(ep).toEqual({ host: '10.213.0.114', port: 7070, key: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), startedAt: expect.any(String), version: '0.7.0' });
+    expect(ep).toEqual({ host: '10.213.0.114', port: 7070, key: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), startedAt: expect.any(String), version: '0.7.0', volume: { created: true } });
     // firewall in place first
     expect(nf.tables.iptables.get('INPUT')![0]).toBe('-A INPUT -i hlg+ -j HLG-IN');
     // the volume was created, checked and mounted
@@ -101,7 +107,7 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
   it('a running workspace of the same version is reused; another version is replaced with a new key', async () => {
     const a = await core.ensureWorkspace(REQ);
     const b = await core.ensureWorkspace(REQ);
-    expect(b).toEqual(a);
+    expect(bare(b)).toEqual(bare(a));
     expect(fake.find('POST', /^\/containers\/create$/)).toHaveLength(1);
     const c = await core.ensureWorkspace({ ...REQ, version: '0.8.0' });
     expect(c.version).toBe('0.8.0');
@@ -147,17 +153,123 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
     expect(core.refusing()).toBe(false);
   });
 
-  it('the 60 s check: a rule gone missing stops every workspace and reinstalls the rules', async () => {
+  it('the 60 s check: drift (a jump pushed down, a deleted rule) is repaired without stopping any workspace', async () => {
     await core.ensureWorkspace(REQ);
+    await core.ensureWorkspace({ ...REQ, user: 1002, seq: 8, login: 'other' });
     expect(await core.firewallTick()).toEqual([]);
     nf.tables.iptables.get('HLG-FWD')!.splice(1, 1);
-    expect(await core.firewallTick()).toEqual(['iptables -A HLG-FWD -o hlg+ -j DROP']);
-    expect(fake.containers.size).toBe(0);
-    expect(core.refusing()).toBe(true);
+    nf.tables.iptables.get('INPUT')!.unshift('-A INPUT -j f2b-sshd'); // fail2ban / ufw insert at INPUT 1
+    expect(await core.firewallTick()).toEqual(['iptables -A HLG-FWD -o hlg+ -j DROP', 'iptables -I INPUT 1 -i hlg+ -j HLG-IN (not the first rule of INPUT)']);
+    expect(fake.containers.size).toBe(2);
+    expect(host.mounted.size).toBe(2);
+    expect(core.refusing()).toBe(false);
     expect((await core.firewallCheck()).ok).toBe(true);
-    expect(logs.some((l) => l.includes('cloud-firewall-missing'))).toBe(true);
+    expect(logs.some((l) => l.includes('workspace-stopped'))).toBe(false);
+    expect(logs.some((l) => /firewall drift repaired/.test(l))).toBe(true);
     const stop = core.startFirewallLoop(10);
     stop();
+  });
+
+  it("the 60 s check: Docker re-inserting its ip6tables FORWARD jump right after the drop's repair stops no workspace", async () => {
+    nf = fakeNetfilter({ ip6DockerUser: true });
+    core = make();
+    await core.ensureWorkspace(REQ);
+    await core.ensureWorkspace({ ...REQ, user: 1002, seq: 8, login: 'other' });
+    const fwd = nf.tables.ip6tables.get('FORWARD')!;
+    fwd.splice(fwd.indexOf('-A FORWARD -i hlg+ -j DROP'), 1); // drift: the drop went
+    // a workspace start on another user's lock creates a network: Docker re-inserts its jump at FORWARD 1, right
+    // after our insert and before our listing
+    const run = nf.runner.run.bind(nf.runner);
+    nf.runner.run = async (f, a, o) => {
+      const r = await run(f, a, o);
+      if (f === 'ip6tables' && a.slice(2).join(' ') === '-I FORWARD 1 -i hlg+ -j DROP') {
+        fwd.splice(fwd.indexOf('-A FORWARD -j DOCKER-USER'), 1);
+        fwd.unshift('-A FORWARD -j DOCKER-USER');
+      }
+      return r;
+    };
+    expect(await core.firewallTick()).toEqual(['ip6tables -I FORWARD 1 -i hlg+ -j DROP']);
+    expect(fwd).toEqual(['-A FORWARD -j DOCKER-USER', '-A FORWARD -i hlg+ -j DROP']);
+    expect(core.refusing()).toBe(false);
+    expect(fake.containers.size).toBe(2);
+    expect(host.mounted.size).toBe(2);
+    expect(logs.some((l) => l.includes('workspace-stopped') || l.includes('cloud-firewall-missing'))).toBe(false);
+    expect((await core.firewallCheck()).ok).toBe(true);
+  });
+
+  it('the 60 s check: a rule that cannot be reinstalled stops every workspace and refuses starts', async () => {
+    await core.ensureWorkspace(REQ);
+    nf.tables.iptables.get('HLG-FWD')!.splice(1, 1);
+    denied.value = true; // iptables refuses everything from now on
+    expect((await core.firewallTick()).length).toBeGreaterThan(0);
+    expect(fake.containers.size).toBe(0);
+    expect(host.mounted.size).toBe(0);
+    expect(core.refusing()).toBe(true);
+    expect(logs.some((l) => l.includes('cloud-firewall-missing'))).toBe(true);
+    await expect(core.ensureWorkspace(REQ)).rejects.toMatchObject({ code: 'cloud-firewall-missing' });
+    // the next round that can install it lifts the refusal
+    denied.value = false;
+    expect(await core.firewallTick()).toEqual(['iptables -A HLG-FWD -o hlg+ -j DROP']);
+    expect(core.refusing()).toBe(false);
+    expect((await core.firewallCheck()).ok).toBe(true);
+    await core.ensureWorkspace(REQ);
+  });
+
+  it('install() that throws (getifaddrs: ENOMEM) is "could not reinstall": every workspace stops and starts are refused (fail closed)', async () => {
+    const real = createFirewall({ runner: nf.runner, extraBlocked: [], hostAddresses: () => ['203.0.113.7'] });
+    const throwing = { value: false };
+    const firewall = {
+      plan: () => real.plan(),
+      check: () => real.check(),
+      install: async () => {
+        if (throwing.value) throw new Error('getifaddrs: ENOMEM');
+        return real.install();
+      },
+    };
+    core = make({ firewall });
+    await core.ensureWorkspace(REQ);
+    nf.tables.iptables.get('HLG-FWD')!.splice(2, 1); // the blocked ranges: drift to repair
+    throwing.value = true;
+    // the 60 s round: never a rejection that only the loop's catch would log
+    expect(await core.firewallTick()).toEqual(['iptables -A HLG-FWD -d 0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,224.0.0.0/3 -j DROP']);
+    expect(fake.containers.size).toBe(0);
+    expect(host.mounted.size).toBe(0);
+    expect(core.refusing()).toBe(true);
+    expect(logs.some((l) => /cloud-firewall-missing: .*ENOMEM/.test(l))).toBe(true);
+    // a start re-installs first: a throw there is a refusal as well, never a start
+    await expect(core.ensureWorkspace(REQ)).rejects.toMatchObject({ code: 'cloud-firewall-missing', message: expect.stringMatching(/ENOMEM|incomplete/) });
+    expect(fake.containers.size).toBe(0);
+    throwing.value = false;
+    expect((await core.ensureWorkspace(REQ)).port).toBe(7070);
+    expect(core.refusing()).toBe(false);
+  });
+
+  it('a new wsd whose first check and install throw (no snapshot to fall back on) stops the workspaces an earlier wsd left', async () => {
+    await core.ensureWorkspace(REQ);
+    core = make({ firewall: createFirewall({ runner: nf.runner, extraBlocked: [], hostAddresses: () => { throw new Error('getifaddrs: ENOMEM'); } }) });
+    expect((await core.firewallTick()).join('\n')).toMatch(/ENOMEM/);
+    expect(fake.containers.size).toBe(0);
+    expect(host.mounted.size).toBe(0);
+    expect(core.refusing()).toBe(true);
+  });
+
+  it('bridge addresses that come up with every workspace (libuv lists RUNNING bridges) never make the check stop workspaces', async () => {
+    // like os.networkInterfaces(): the host's public address + the gateway of every bridge with a running container
+    const addrs = () => {
+      const out = ['203.0.113.7'];
+      for (const c of fake.containers.values()) if (c.ip) out.push(c.ip.replace(/\.\d+$/, (m) => `.${Number(m.slice(1)) - 1}`));
+      return out;
+    };
+    core = make({ firewall: createFirewall({ runner: nf.runner, extraBlocked: [], hostAddresses: addrs }) });
+    await core.ensureWorkspace(REQ);
+    await core.ensureWorkspace({ ...REQ, user: 1002, seq: 8, login: 'other' });
+    expect(addrs().length).toBe(3);
+    expect(await core.firewallTick()).toEqual([]);
+    expect(fake.containers.size).toBe(2);
+    await core.stopWorkspace(1002, 'idle');
+    expect(await core.firewallTick()).toEqual([]);
+    expect(fake.containers.size).toBe(1);
+    expect(logs.filter((l) => l.includes('workspace-stopped')).map((l) => JSON.parse(l).reason)).toEqual(['idle']);
   });
 
   it('stop_workspace removes container and network, measures, unmounts and drops the key; usage stays known', async () => {
@@ -189,8 +301,8 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
     await fsp.mkdir(path.join(dir, 'run', 'ws', '9'), { recursive: true });
     await fsp.writeFile(path.join(dir, 'run', 'ws', '9', 'workspace.key'), 'k'.repeat(43));
     expect(await core.status()).toEqual([
-      { user: 1001, seq: 7, endpoint: a, memoryBytes: 200 * MIB, cpuPercent: 40 },
-      { user: 1002, seq: 8, endpoint: b, memoryBytes: 200 * MIB, cpuPercent: 40 },
+      { user: 1001, seq: 7, endpoint: bare(a), memoryBytes: 200 * MIB, cpuPercent: 40 },
+      { user: 1002, seq: 8, endpoint: bare(b), memoryBytes: 200 * MIB, cpuPercent: 40 },
     ]);
     await docker.removeContainer(foreign);
     await core.stopAll('shutdown');
@@ -246,8 +358,243 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
 
   it('parallel starts of different users run side by side, the same user one at a time', async () => {
     const [a, b, c] = await Promise.all([core.ensureWorkspace(REQ), core.ensureWorkspace({ ...REQ, user: 1002, seq: 8, login: 'other' }), core.ensureWorkspace(REQ)]);
-    expect(a).toEqual(c);
+    expect(bare(a)).toEqual(bare(c));
     expect(b.host).not.toBe(a.host);
     expect(fake.find('POST', /^\/containers\/create$/)).toHaveLength(2);
+  });
+  // ---------------------------------------------------------------------------- host-only volume verbs (D1)
+  /** A host whose `e2fsck -f …` / `resize2fs <image>` waits until released. */
+  const gatedHost = (match: (file: string, args: readonly string[]) => boolean, extra: Parameters<typeof fakeHost>[0] = {}) => {
+    let release!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    let reached!: () => void;
+    const reachedP = new Promise<void>((r) => (reached = r));
+    const h = fakeHost({ ...extra, gate: (f, a) => (match(f, a) ? (reached(), released) : undefined) });
+    return { h, release, reached: reachedP };
+  };
+
+  it('volume_check under the user lock: while it runs, ensure_workspace answers maintenance (not busy) and touches nothing', async () => {
+    const g = gatedHost((f, a) => f === 'e2fsck' && a[0] === '-f');
+    host = g.h;
+    core = make();
+    await core.ensureWorkspace(REQ);
+    // a running workspace is never checked
+    await expect(core.volumeCheck(1001, true)).rejects.toMatchObject({ code: 'busy', message: expect.stringMatching(/stop/) });
+    await core.stopWorkspace(1001, 'admin');
+    const checking = core.volumeCheck(1001, true);
+    await g.reached;
+    expect(host.runner.lines().at(-1)).toBe(`e2fsck -f -y ${path.join(store.images, '7.img')}`);
+    host.runner.calls.length = 0;
+    const creates = fake.find('POST', /^\/containers\/create$/).length;
+    await expect(core.ensureWorkspace(REQ)).rejects.toMatchObject({ code: 'maintenance', message: expect.stringMatching(/maintenance/) });
+    // a second maintenance verb for the same user is refused too, and stop_workspace answers at once
+    await expect(core.volumeShrink(1001, 1)).rejects.toMatchObject({ code: 'maintenance' });
+    await core.stopWorkspace(1001, 'idle');
+    expect(host.runner.lines().filter((l) => /^(e2fsck -p|losetup --find|mount )/.test(l))).toEqual([]);
+    expect(fake.find('POST', /^\/containers\/create$/).length).toBe(creates);
+    // another user is not held up
+    await core.ensureWorkspace({ ...REQ, user: 1002, seq: 8, login: 'other' });
+    g.release();
+    expect(await checking).toMatchObject({ seq: 7, outcome: 'clean' });
+    // afterwards the workspace starts again
+    expect((await core.ensureWorkspace(REQ)).port).toBe(7070);
+    await expect(core.volumeCheck(4242, false)).rejects.toMatchObject({ code: 'not-found' });
+  });
+
+  it('volume_shrink under the user lock: wsd never fscks or mounts the image while it is resized and truncated', async () => {
+    const dump = `Inode count: 262144\nBlock count: 524288\nFree blocks: 500000\nFree inodes: 262000\nBlock size: 4096\n`;
+    const g = gatedHost((f, a) => f === 'resize2fs' && a.length === 2 && a[0].endsWith('.img'), { dumpe2fs: dump });
+    host = g.h;
+    core = make();
+    const big = { ...REQ, limits: { ...LIMITS, quotaBytes: 2 * GIB } };
+    await core.ensureWorkspace(big);
+    await core.stopWorkspace(1001, 'admin');
+    const shrinking = core.volumeShrink(1001, 1);
+    await g.reached;
+    const image = path.join(store.images, '7.img');
+    expect(host.runner.lines().slice(-3)).toEqual([`e2fsck -f -p ${image}`, `dumpe2fs -h ${image}`, `resize2fs ${image} 1G`]);
+    host.runner.calls.length = 0;
+    await expect(core.ensureWorkspace(big)).rejects.toMatchObject({ code: 'maintenance', message: expect.stringMatching(/maintenance/) });
+    expect(host.runner.lines().filter((l) => /^(e2fsck|losetup|mount|fallocate)/.test(l))).toEqual([]);
+    g.release();
+    await shrinking;
+    expect(host.runner.lines()).toEqual([`truncate -s 1G ${image}`]);
+    expect((await fsp.stat(image)).size).toBe(GIB);
+    // a shrink that would not leave 10 % to spare is refused with the reason
+    await expect(core.volumeShrink(1001, 2)).rejects.toMatchObject({ message: expect.stringMatching(/smaller/) });
+  });
+
+  it('grow and retire are maintenance too: ensure_workspace waits for nothing and answers maintenance meanwhile', async () => {
+    const g = gatedHost((f) => f === 'fallocate');
+    await core.ensureWorkspace(REQ);
+    await core.stopWorkspace(1001, 'admin');
+    host = g.h;
+    core = make();
+    const growing = core.grow(1001, 1);
+    await g.reached;
+    await expect(core.ensureWorkspace(REQ)).rejects.toMatchObject({ code: 'maintenance', message: expect.stringMatching(/maintenance/) });
+    g.release();
+    await growing;
+  });
+
+  it('ping lists the maintenance under way (what release.sh asks before it restarts wsd)', async () => {
+    const g = gatedHost((f, a) => f === 'e2fsck' && a[0] === '-f');
+    host = g.h;
+    core = make({ clock: { now: () => Date.UTC(2026, 9, 1, 12, 0, 0) } });
+    await core.ensureWorkspace(REQ);
+    expect(await core.ping()).toEqual({ version: '0.7.0', maintenance: [] });
+    const checking = core.volumeCheck(1001, true, true);
+    await g.reached;
+    expect(await core.ping()).toEqual({ version: '0.7.0', maintenance: [{ seq: 7, verb: 'volume_check', since: '2026-10-01T12:00:00.000Z', running: true }] });
+    g.release();
+    await checking;
+    expect((await core.ping()).maintenance).toEqual([]);
+  });
+
+  it('shutdown (SIGTERM) waits for a running shrink, refuses new maintenance meanwhile and logs what it waits for', async () => {
+    const dump = `Inode count: 262144\nBlock count: 524288\nFree blocks: 500000\nFree inodes: 262000\nBlock size: 4096\n`;
+    const g = gatedHost((f, a) => f === 'resize2fs' && a.length === 2 && a[0].endsWith('.img'), { dumpe2fs: dump });
+    host = g.h;
+    core = make();
+    const big = { ...REQ, limits: { ...LIMITS, quotaBytes: 2 * GIB } };
+    await core.ensureWorkspace(big);
+    await core.ensureWorkspace({ ...REQ, user: 1002, seq: 8, login: 'other' });
+    const shrinking = core.volumeShrink(1001, 1, true);
+    await g.reached;
+    let down = false;
+    const stopping = core.shutdown().then(() => (down = true));
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    expect(down).toBe(false);
+    expect(logs.some((l) => /waiting for .*volume_shrink of workspace 7/.test(l))).toBe(true);
+    // nothing new starts behind it: another maintenance is refused, the user under maintenance still hears so
+    await expect(core.volumeCheck(1002, false, true)).rejects.toMatchObject({ code: 'busy', message: expect.stringMatching(/stopping/) });
+    await expect(core.ensureWorkspace(big)).rejects.toMatchObject({ code: 'maintenance' });
+    expect((await core.ping()).maintenance).toEqual([expect.objectContaining({ seq: 7, verb: 'volume_shrink', running: true })]);
+    expect(down).toBe(false);
+    g.release();
+    await shrinking;
+    await stopping;
+    // the shrink ran to its end (resize2fs was never cut short), then wsd may go
+    expect(host.runner.lines().at(-1)).toBe(`truncate -s 1G ${path.join(store.images, '7.img')}`);
+    expect((await core.ping()).maintenance).toEqual([]);
+  });
+
+  it('a maintenance still queued behind the lock at shutdown is called off before it touches the image', async () => {
+    // a start of user 1001 holds the lock in its e2fsck -p
+    const g = gatedHost((f, a) => f === 'e2fsck' && a[0] === '-p');
+    host = g.h;
+    core = make();
+    const starting = core.ensureWorkspace(REQ);
+    await g.reached;
+    const checking = core.volumeCheck(1001, true, true);
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    expect((await core.ping()).maintenance).toEqual([expect.objectContaining({ seq: 7, verb: 'volume_check', running: false })]);
+    // nothing runs yet: shutdown has nothing to wait for
+    await core.shutdown();
+    g.release();
+    await starting;
+    await expect(checking).rejects.toMatchObject({ code: 'busy', message: expect.stringMatching(/stopping/) });
+    expect(host.runner.lines().filter((l) => l.startsWith('e2fsck -f'))).toEqual([]);
+  });
+
+  it("the operator's bound (hours) reaches the volume manager; without it the manager's long default applies", async () => {
+    const seen: unknown[] = [];
+    const real = createVolumeManager({ store, uidBase: 2000000, runner: host.runner, probe: host.probe, expectedOwner: process.getuid!(), clock: { now: () => 0 }, sleep: async () => undefined });
+    const volumes = {
+      ...real,
+      checkOffline: (seq: number, repair: boolean, mo?: unknown) => (seen.push(['check', repair, mo]), real.checkOffline(seq, repair)),
+      shrink: async (seq: number, bytes: number, mo?: unknown) => void seen.push(['shrink', bytes, mo]),
+    };
+    core = make({ volumes });
+    await core.ensureWorkspace(REQ);
+    await core.volumeCheck(1001, true, true, 48);
+    await core.volumeCheck(1001, false);
+    await core.volumeShrink(1001, 1, false, 6);
+    expect(seen).toEqual([
+      ['check', true, { timeoutMs: 48 * 3600_000 }],
+      ['check', false, {}],
+      ['shrink', GIB, { timeoutMs: 6 * 3600_000 }],
+    ]);
+  });
+
+  // ---------------------------------------------------------------------------- volume events (finding #10)
+  it('ensure_workspace reports what happened to the volume: created at the first start, grown to a higher quota', async () => {
+    const first = await core.ensureWorkspace(REQ);
+    expect(first.volume).toEqual({ created: true });
+    expect((await core.ensureWorkspace(REQ)).volume).toEqual({}); // reused: nothing happened
+    await core.stopWorkspace(1001, 'idle');
+    const grown = await core.ensureWorkspace({ ...REQ, limits: { ...LIMITS, quotaBytes: 2 * GIB } });
+    expect(grown.volume).toEqual({ grownToGb: 2 });
+    await core.stopWorkspace(1001, 'idle');
+    expect((await core.ensureWorkspace({ ...REQ, limits: { ...LIMITS, quotaBytes: 2 * GIB } })).volume).toEqual({});
+  });
+
+  // ---------------------------------------------------------------------------- jobs and the firewall (#52)
+  it('a job is refused while the firewall is incomplete (it would run on the same bridges)', async () => {
+    const runs: unknown[] = [];
+    const jobs = { run: async (r: unknown) => (runs.push(r), { outcome: { ok: true } }), active: () => 0, stopAll: async () => undefined };
+    core = make({ jobs });
+    const job = { user: 1001, seq: 7, kind: 'pull' as const, installationId: 1, repoId: 2, fullName: 'a/b', branch: 'main', userToken: 'ghu_x' };
+    expect((await core.job(job, null)).outcome.ok).toBe(true);
+    denied.value = true;
+    await expect(core.job(job, null)).rejects.toMatchObject({ code: 'cloud-firewall-missing' });
+    expect(runs).toHaveLength(1);
+    expect(core.refusing()).toBe(true);
+  });
+
+  // ---------------------------------------------------------------------------- wsd-state.json fails closed (#53)
+  it('a lost wsd-state.json: bindings come back from the containers; an image without a known owner is never handed out', async () => {
+    await core.ensureWorkspace(REQ);
+    await core.ensureWorkspace({ ...REQ, user: 1002, seq: 8, login: 'other' });
+    await core.stopWorkspace(1002, 'idle'); // image 8 stays, no container
+    await fsp.rm(path.join(dir, 'store', 'wsd-state.json'));
+    core = make();
+    expect((await core.status()).map((r) => [r.user, r.seq])).toEqual([[1001, 7]]);
+    // nobody gets number 8 (its image's owner is unknown now), not even with another number for a known user
+    await expect(core.ensureWorkspace({ ...REQ, user: 1003, seq: 8, login: 'third' })).rejects.toMatchObject({ code: 'conflict', message: expect.stringMatching(/no owner on record|wsd-state/) });
+    await expect(core.ensureWorkspace({ ...REQ, user: 1001, seq: 9 })).rejects.toMatchObject({ code: 'conflict' });
+    expect(logs.some((l) => /wsd-state\.json is missing/.test(l))).toBe(true);
+    // the rebuilt binding was saved
+    expect(JSON.parse(await fsp.readFile(path.join(dir, 'store', 'wsd-state.json'), 'utf8')).users['1001'].seq).toBe(7);
+    await core.stopWorkspace(1001, 'revoked');
+    expect(fake.containers.size).toBe(0);
+  });
+
+  it('a damaged wsd-state.json: no start and no job, but stop_workspace and status still find workspaces by their labels', async () => {
+    await core.ensureWorkspace(REQ);
+    await fsp.writeFile(path.join(dir, 'store', 'wsd-state.json'), '{"schema":1,"users":');
+    core = make();
+    await expect(core.ensureWorkspace(REQ)).rejects.toMatchObject({ code: 'failed', message: expect.stringMatching(/wsd-state\.json/) });
+    expect((await core.status()).map((r) => [r.user, r.seq])).toEqual([[1001, 7]]);
+    await core.stopWorkspace(1001, 'revoked');
+    expect(fake.containers.size).toBe(0);
+    expect(host.mounted.size).toBe(0);
+    expect(logs.some((l) => l.includes('"reason":"revoked"'))).toBe(true);
+    // the damaged file is left for the operator
+    expect(await fsp.readFile(path.join(dir, 'store', 'wsd-state.json'), 'utf8')).toBe('{"schema":1,"users":');
+  });
+
+  it('stop_workspace for a user without a binding stops a container labelled with that user (never a test one)', async () => {
+    await core.ensureWorkspace(REQ);
+    const st = path.join(dir, 'store', 'wsd-state.json');
+    await fsp.writeFile(st, JSON.stringify({ schema: 1, users: {} }));
+    core = make();
+    await core.stopWorkspace(1001, 'revoked');
+    expect(fake.containers.size).toBe(0);
+  });
+
+  // ---------------------------------------------------------------------------- leftover jobs after a restart (#57)
+  it('sweepJobs: job containers left by an earlier wsd are killed and removed (test ones are not)', async () => {
+    const docker = createDockerClient(fake.socketPath);
+    const spec = jobContainerSpec({ seq: 7, user: 1001, version: '0.7.0', runtime: 'runc', slice: 'halugraph-ws.slice', dns: ['1.1.1.1'] });
+    await docker.createNetwork(jobsNetworkSpec('10.213.0.0/28'));
+    const left = await docker.createContainer('hlg-job-7-aaaa', spec);
+    await docker.startContainer(left);
+    const testOne = await docker.createContainer('hlg-job-900001-bbbb', jobContainerSpec({ seq: 900001, user: 5, version: '0.7.0', runtime: 'runc', slice: 'halugraph-ws.slice', dns: ['1.1.1.1'], extraLabels: { 'org.halugraph.test': 'run-1' } }));
+    expect(await core.sweepJobs()).toBe(1);
+    expect([...fake.containers.values()].map((c) => c.Name)).toEqual(['hlg-job-900001-bbbb']);
+    expect(fake.find('POST', new RegExp(`/containers/${left}/kill`))).toHaveLength(1);
+    expect(logs.some((l) => l.includes('"event":"job-interrupted"') && l.includes('"user":1001'))).toBe(true);
+    await docker.removeContainer(testOne);
   });
 });

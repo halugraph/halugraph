@@ -15,8 +15,12 @@ import {
   chooseRemote,
   classifyGitFailure,
   countStatusEntries,
+  escapingLinks,
   isValidRemoteName,
+  listTreeSymlinks,
   lastProgressLine,
+  mergeRefusal,
+  NO_ASKPASS_CONFIG,
   parseAheadBehind,
   parsePushPorcelain,
   redactCredentials,
@@ -103,6 +107,14 @@ describe('checkRemoteUrl — refused forms', () => {
     ['ssh://', /host/],
     ['file://', /path/],
     ['git@host:', /path/],
+    // (M7, review #43) git url-decodes the authority of a URL before it connects
+    ['ssh://%2DoProxyCommand=touch%20x/r', /host/],
+    ['ssh://%2doProxyCommand=touch%20x/r', /host/],
+    ['ssh://%2Doxx@host/r', /user/],
+    ['ssh://git:pw@%2Dhost/r', /host/],
+    ['https://%2Dhost/x.git', /host/],
+    ['ssh://host%0a-oProxyCommand=x/r', /control/],
+    ['ssh://%00@host/r', /control/],
   ] as const)('%j', (url, why) => {
     const r = checkRemoteUrl(url, 'linux');
     expect(r.ok).toBe(false);
@@ -157,8 +169,22 @@ describe('stripCredentials / redactCredentials', () => {
     ['file:///srv/x.git', 'file:///srv/x.git'],
     ['https://github.com/a/b.git', 'https://github.com/a/b.git'],
     ['https://host/path@with/at', 'https://host/path@with/at'],
+    // (M7, review #43) a token in the query string (some hosting services use one) never comes back
+    ['https://tok@github.com/x?access_token=SECRET', 'https://github.com/x'],
+    ['https://host/repo.git?private_token=SECRET', 'https://host/repo.git'],
+    ['http://host/repo.git#SECRET', 'http://host/repo.git'],
+    ['HTTPS://host?token=SECRET', 'HTTPS://host'],
   ])('%s → %s', (input, out) => {
     expect(stripCredentials(input)).toBe(out);
+  });
+
+  it('(M7, review #43) redacts query strings of http(s) URLs in messages', () => {
+    const text = "fatal: unable to access 'https://host/x.git/?access_token=SECRET1': The requested URL returned error: 403\nalso http://u:p@h/y?t=SECRET2#SECRET3 and ssh://git@h/z";
+    const red = redactCredentials(text);
+    expect(red).not.toMatch(/SECRET|u:p/);
+    expect(red).toContain("'https://host/x.git/':");
+    expect(red).toContain('http://h/y and');
+    expect(red).toContain('ssh://git@h/z');
   });
 
   it('redacts credentials anywhere in a message', () => {
@@ -167,6 +193,86 @@ describe('stripCredentials / redactCredentials', () => {
     expect(red).not.toMatch(/s3cr3t|tok@/);
     expect(red).toContain('https://example.com/x.git/');
     expect(red).toContain('http://h/y');
+  });
+});
+
+/** Text → its UTF-8 bytes as a byte string (how `listTreeSymlinks` hands paths and targets over). */
+const bytes = (text: string): string => Buffer.from(text, 'utf8').toString('latin1');
+
+describe('(M7, D7) escapingLinks: the shared rule (src/shared/treeLinks.ts) with the project folder as prefix', () => {
+  const L = (p: string, target: string) => ({ path: bytes(p), target: bytes(target) });
+  const paths = (r: { problems: { path: string }[] }) => r.problems.map((p) => Buffer.from(p.path, 'latin1').toString('utf8'));
+  it('absolute targets, climbs, chains through the tree\'s links; a nested project only checks its own folder', () => {
+    expect(paths(escapingLinks([L('abs', '/etc/passwd'), L('ok/inner', '../graphs/main.yml'), L('a', '.'), L('b', 'a/a/a/../..')], ''))).toEqual(['abs', 'b']);
+    expect(paths(escapingLinks([L('outer-link', '/etc'), L('proj ✨/ok', 'a'), L('proj ✨/esc', '../README.md')], bytes('proj ✨/')))).toEqual(['proj ✨/esc']);
+  });
+
+  it("(round 4, new problem 1) the verifier's bypass: X → ., x → sub, k → X/X/…/../.credentials.json — refused, whichever sorts first; é as NFC and NFD too", () => {
+    const dir = 'agents/compiles/build/latest/';
+    const k = L(`${dir}k`, 'X/X/X/X/X/X/../../../../../../.claude/.credentials.json');
+    expect(paths(escapingLinks([L(`${dir}X`, '.'), L(`${dir}x`, 'sub'), k], ''))).toEqual([`${dir}X`, `${dir}k`, `${dir}x`]);
+    expect(paths(escapingLinks([L(`${dir}x`, '.'), L(`${dir}X`, 'sub'), k], ''))).toEqual([`${dir}X`, `${dir}k`, `${dir}x`]);
+    expect(paths(escapingLinks([L('e\u0301', '.'), L('\u00e9', 'sub'), L('k', '\u00e9/\u00e9/../..')], ''))).toContain('k');
+  });
+});
+
+describe('(M7, D7) listTreeSymlinks: the symlinks of a commit and their targets (git ls-tree + cat-file)', () => {
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@x', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@x' };
+  async function linkRepo(prefix: string): Promise<{ repo: string; git: (...args: string[]) => ReturnType<typeof spawnSync>; link: (name: string | Buffer, target: string | Buffer) => void }> {
+    const repo = await tmp(prefix);
+    const git = (...args: string[]) => spawnSync('git', args, { cwd: repo, env, encoding: 'utf8' });
+    git('init', '--quiet');
+    fs.writeFileSync(path.join(repo, 'plain.txt'), 'x');
+    git('add', 'plain.txt');
+    const link = (name: string | Buffer, target: string | Buffer) => {
+      const oid = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: repo, env, input: target, encoding: 'utf8' }).stdout.trim();
+      // a Buffer name goes through --index-info, as raw bytes (any byte but NUL and newline)
+      const r =
+        typeof name === 'string'
+          ? spawnSync('git', ['update-index', '--add', '--cacheinfo', `120000,${oid},${name}`], { cwd: repo, env })
+          : spawnSync('git', ['update-index', '--add', '--index-info'], { cwd: repo, env, input: Buffer.concat([Buffer.from(`120000 ${oid}\t`), name, Buffer.from('\n')]) });
+      expect(r.status, String(r.stderr)).toBe(0);
+    };
+    return { repo, git, link };
+  }
+
+  it('reads every link of a commit as bytes (unicode, spaces, a name that is not UTF-8), not regular files', async () => {
+    const { repo, git, link } = await linkRepo('hlg tree links ✨ ');
+    // (Windows: git refuses newline / tab in a path there — core.protectNTFS; POSIX checks those names too)
+    const names = ['k', 'dir ✨/lnk', ...(process.platform === 'win32' ? ['spaced name', 'semi;colon'] : ['nl\nname', 'tab\tname'])];
+    const targets = ['../../.claude/.credentials.json', '/etc/passwd', 'Été/ü', 'x'.repeat(3000)];
+    names.forEach((n, i) => link(n, targets[i]));
+    if (process.platform !== 'win32') link(Buffer.from([0x62, 0x61, 0x64, 0xff]), Buffer.from([0x2e, 0x2e, 0xfe])); // (POSIX: Windows checks out UTF-8 names only)
+    expect(git('commit', '--quiet', '-m', 'links').status).toBe(0);
+    const sha = String(git('rev-parse', 'HEAD').stdout).trim();
+    const r = await listTreeSymlinks(sha, { cwd: repo, env });
+    expect('links' in r).toBe(true);
+    const want = names.map((n, i) => ({ path: bytes(n), target: bytes(targets[i]) }));
+    if (process.platform !== 'win32') want.push({ path: 'bad\xff', target: '..\xfe' });
+    if ('links' in r) expect([...r.links].sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual(want.sort((a, b) => (a.path < b.path ? -1 : 1)));
+    expect(await listTreeSymlinks('0'.repeat(40), { cwd: repo, env })).toMatchObject({ error: expect.any(String) });
+  });
+
+  it('(round 4) a link blob of 8 MB is read without holding it (4096 bytes kept: refused as too long); a tree with more than 20000 links stops the listing and is refused', async () => {
+    const { repo, git, link } = await linkRepo('hlg tree links big ');
+    link('huge', 'a/'.repeat(4 << 20));
+    for (let i = 0; i < 3; i++) link(`fine${i}`, 'plain.txt');
+    // 20 005 links, one blob, in one --index-info
+    const oid = String(spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: repo, env, input: 'plain.txt', encoding: 'utf8' }).stdout).trim();
+    const lines = Array.from({ length: 20_005 }, (_, i) => `120000 ${oid}\tmany/l${i}\n`).join('');
+    expect(spawnSync('git', ['update-index', '--add', '--index-info'], { cwd: repo, env, input: lines }).status).toBe(0);
+    expect(git('commit', '--quiet', '-m', 'big').status).toBe(0);
+    const r = await listTreeSymlinks(String(git('rev-parse', 'HEAD').stdout).trim(), { cwd: repo, env });
+    if (!('links' in r)) throw new Error(r.error);
+    expect(r).toEqual({ links: [], refused: 'the tree has more than 20000 symbolic links' });
+    // the big blob alone
+    expect(git('rm', '--quiet', '-r', '--cached', 'many').status).toBe(0);
+    expect(git('commit', '--quiet', '-m', 'fewer').status).toBe(0);
+    const small = await listTreeSymlinks(String(git('rev-parse', 'HEAD').stdout).trim(), { cwd: repo, env });
+    if (!('links' in small)) throw new Error(small.error);
+    expect(small.links.find((l) => l.path === 'huge')?.target.length).toBe(4096);
+    const check = escapingLinks(small.links, '');
+    expect(check.problems.map((p) => [p.path, p.reason])).toEqual([['huge', expect.stringMatching(/longer than 4095 bytes/)]]);
   });
 });
 
@@ -265,6 +371,53 @@ describe('classifyGitFailure', () => {
   });
 });
 
+/**
+ * *(round 5)* A merge git refused before writing anything is told by git's own words at the very start of its
+ * stderr — never by a file name, which git prints only after its own words (the verifier's fetched file
+ * "z would be overwritten by merge.bin" failed mid-checkout and was taken for a refusal: nothing was restored).
+ */
+describe('(round 5) mergeRefusal: the paths of a merge git refused, from its own words only', () => {
+  const ok = (stderr: string, extra: Partial<Parameters<typeof mergeRefusal>[0]> = {}) => mergeRefusal({ code: 1, stdout: 'Updating 3ef1bc5..ad5526e\n', stderr, timedOut: false, killed: false, ...extra });
+  // (git 2.43, real output: a fast-forward with both kinds; the ort strategy adds its own last line)
+  const FF = 'error: Your local changes to the following files would be overwritten by merge:\n\ta.yaml\n\tdir ✨/c.yaml\nPlease commit your changes or stash them before you merge.\nerror: The following untracked working tree files would be overwritten by merge:\n\tnew.yaml\nPlease move or remove them before you merge.\nAborting\n';
+  const ORT = 'error: The following untracked working tree files would be removed by merge:\n\tgone.yaml\nPlease move or remove them before you merge.\nAborting\nMerge with strategy ort failed.\n';
+
+  it("git's refusals: every path it names (both kinds; the ort strategy; CRLF; no advice lines)", () => {
+    expect(ok(FF)).toEqual(new Set(['a.yaml', 'dir ✨/c.yaml', 'new.yaml']));
+    expect(ok(ORT, { code: 2 })).toEqual(new Set(['gone.yaml']));
+    expect(ok(FF.replace(/\n/g, '\r\n'))).toEqual(new Set(['a.yaml', 'dir ✨/c.yaml', 'new.yaml']));
+    expect(ok('error: Your local changes to the following files would be overwritten by merge:\n\ta.yaml\nAborting\n')).toEqual(new Set(['a.yaml']));
+  });
+
+  it("a write that failed mid-checkout is no refusal, whatever the fetched file's name says (also on a later line, after a newline in a name)", () => {
+    for (const stderr of [
+      'error: unable to write file z would be overwritten by merge.bin\n',
+      'error: unable to write file z would be overwritten by merge.bin\nMerge with strategy ort failed.\n',
+      'error: unable to create file x\nerror: Your local changes to the following files would be overwritten by merge:\n\ta.yaml\nAborting\n: File too large\n',
+      'error: unable to write file commit your changes or stash them unmerged files.bin\n',
+      'fatal: unable to checkout working tree\n',
+      ' error: Your local changes to the following files would be overwritten by merge:\n\ta.yaml\n',
+      'error: Your local changes to the following files would be overwritten by merge: \n\ta.yaml\n',
+      '',
+    ]) {
+      expect(ok(stderr), JSON.stringify(stderr)).toBeNull();
+    }
+  });
+
+  it('a killed, timed-out, errored or successful run, or one whose stderr was cut to its end, is never a refusal', () => {
+    expect(ok(FF, { code: null, timedOut: true })).toBeNull();
+    expect(ok(FF, { code: null, killed: true })).toBeNull();
+    expect(ok(FF, { code: null })).toBeNull();
+    expect(ok(FF, { error: 'spawn EAGAIN' })).toBeNull();
+    expect(ok(FF, { code: 0 })).toBeNull();
+    expect(ok(FF, { stderrTruncated: true })).toBeNull();
+  });
+
+  it('another language (git translates its words) is no refusal: the content-based restore decides', () => {
+    expect(ok('Fehler: Ihre lokalen Änderungen in den folgenden Dateien würden durch den Merge überschrieben werden:\n\ta.yaml\nAbbruch\n')).toBeNull();
+  });
+});
+
 describe('remoteGitEnv', () => {
   const base = { PATH: '/usr/bin', HOME: '/home/ada', GIT_DIR: '/elsewhere/.git', GIT_WORK_TREE: '/x', GIT_INDEX_FILE: '/y' };
 
@@ -281,6 +434,16 @@ describe('remoteGitEnv', () => {
     expect(remoteGitEnv(base, { sshCommandConfigured: true }).GIT_SSH_COMMAND).toBeUndefined();
     expect(remoteGitEnv({ ...base, GIT_SSH_COMMAND: 'ssh -i k' }, { sshCommandConfigured: false }).GIT_SSH_COMMAND).toBe('ssh -i k');
     expect(remoteGitEnv({ ...base, GIT_SSH: '/usr/bin/plink' }, { sshCommandConfigured: false }).GIT_SSH_COMMAND).toBeUndefined();
+  });
+
+  it('(M7, review #38) no askpass program either: GIT_ASKPASS / SSH_ASKPASS emptied, SSH_ASKPASS_REQUIRE=never', () => {
+    const env = remoteGitEnv({ ...base, GIT_ASKPASS: '/usr/bin/ksshaskpass', SSH_ASKPASS: '/usr/libexec/openssh/gnome-ssh-askpass', SSH_ASKPASS_REQUIRE: 'force' }, { sshCommandConfigured: false });
+    expect(env).toMatchObject({ GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never' });
+    expect(remoteGitEnv(base, { sshCommandConfigured: true })).toMatchObject({ GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never' });
+    const win = remoteGitEnv({ Path: 'C:\\x', Git_AskPass: 'C:\\askpass.exe', ssh_askpass: 'C:\\a.exe' }, { sshCommandConfigured: false, platform: 'win32' });
+    expect(Object.entries(win).filter(([k]) => k.toLowerCase() === 'git_askpass')).toEqual([['GIT_ASKPASS', '']]);
+    expect(Object.entries(win).filter(([k]) => k.toLowerCase() === 'ssh_askpass')).toEqual([['SSH_ASKPASS', '']]);
+    expect(NO_ASKPASS_CONFIG).toEqual(['-c', 'core.askPass=']);
   });
 
   it('Windows: variable names are case-insensitive', () => {
@@ -353,6 +516,22 @@ setInterval(() => {}, 1000);
     const deadline = Date.now() + 5000;
     while (pids.some(pidAlive) && Date.now() < deadline) await new Promise((res) => setTimeout(res, 50));
     expect(pids.filter(pidAlive)).toEqual([]);
+  }, 30_000);
+
+  it('(round 5) a stderr longer than 256 KiB keeps its end and says it was cut (stderrTruncated); a short one is whole', async () => {
+    const dir = await tmp('hlg rungit spew ✨ ');
+    const script = path.join(dir, 'spew ssh.mjs');
+    await fsp.writeFile(script, "process.stderr.write('B'.repeat(300 * 1024) + 'END\\n', () => process.exit(1));\n");
+    const repo = path.join(dir, 'repo');
+    expect(spawnSync('git', ['init', '--quiet', repo]).status).toBe(0);
+    const r = await runGit(['ls-remote', 'ssh://example.invalid/x.git'], { cwd: repo, env: { ...process.env, GIT_SSH_COMMAND: `'${process.execPath.replace(/\\/g, '/')}' '${script.replace(/\\/g, '/')}'` }, timeoutMs: 60_000 });
+    expect(r.code).not.toBe(0);
+    expect(r.stderrTruncated).toBe(true);
+    expect(r.stderr.length).toBeLessThanOrEqual(256 * 1024);
+    expect(r.stderr).toMatch(/END\n[^]*$/);
+    expect(r.stderr.startsWith('B')).toBe(true); // (the beginning was dropped)
+    const short = await runGit(['definitely-not-a-command'], { cwd: dir, env: process.env });
+    expect(short.stderrTruncated).toBeFalsy();
   }, 30_000);
 
   it('kill() ends a running git at once (shutdown)', async () => {

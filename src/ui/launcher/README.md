@@ -36,8 +36,12 @@ terminal window, no commands to copy.
   than the command is shown under it.
 * *(M7, spec §11.7)* **Ready, but not signed in** (hosted mode): a found, current CLI whose
   `AgentCliInfo.hint` is set (Codex without a login: "Sign in to Codex first: run `codex login --device-auth`
-  in a terminal tab …") shows that hint above the Start button (Markdown, test id `launcher-sign-in`) with
+  in a terminal tab …") shows that hint above the Start button (text with `` `code` `` only — `<InlineCodeText>`, never Markdown: in
+  the cloud the hint comes from the untrusted workspace; test id `launcher-sign-in`) with
   **Open a terminal**; Start stays possible.
+* *(M7)* **The cloud session ended** (signed out, access removed, workspace stopped): Start is off and the card
+  says why (`launcher-session-ended`, the session dialog's title); `startAgent` / `quickStartAgent` send nothing
+  and show the session dialog again; `refreshAgents` checks nothing; the status bar has no **Start agent**.
 * **Choice**: remembered per project root (localStorage, per browser; *(M7)* per user in the cloud, `scopedKey`) as soon as it is picked, shared by all
   placements. Before any pick: Claude Code if ready, else Codex if ready, else Claude Code (with its install
   hint). Terminals unavailable → only the manual card, with `ProjectInfo.terminal.reason`.

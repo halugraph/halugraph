@@ -183,8 +183,143 @@ describe.skipIf(WIN)('user store (spec §13.3: identity is the numeric GitHub id
     await expect(s.get(7)).rejects.toThrow(/profile\.json/);
     fs.writeFileSync(profileFile(7), JSON.stringify({ ...p, id: 8 }));
     await expect(s.get(7)).rejects.toThrow(/id/);
-    // a login check never skips a damaged profile (it might hold the login)
-    await expect(s.upsertOnLogin({ id: 9, login: 'b' })).rejects.toThrow(ProfileError);
+    // a login check never skips a damaged profile that may hold the login being checked …
+    await expect(s.upsertOnLogin({ id: 9, login: 'a' })).rejects.toThrow(ProfileError);
+    // … nor the identity's own damaged profile; any other login goes ahead (D4)
+    await expect(s.upsertOnLogin({ id: 7, login: 'zz' })).rejects.toThrow(ProfileError);
+    expect(ok(await s.upsertOnLogin({ id: 9, login: 'b' })).profile.seq).toBe(2);
+  });
+
+  describe('a bad profile is skipped by every listing and reported (D4, findings #7 / #14)', () => {
+    async function seeded() {
+      const logs: string[] = [];
+      const s = createUserStore({ dataDir, clock: fakeClock(), log: (l) => logs.push(l) });
+      ok(await s.upsertOnLogin({ id: 7, login: 'alice' }));
+      ok(await s.upsertOnLogin({ id: 8, login: 'bob' }));
+      const carol = ok(await s.upsertOnLogin({ id: 9, login: 'carol' })).profile;
+      const rec = { id: '0123456789ab', slug: 'synth', previewId: 'abcdefghijklmnop', createdAt: '2026-10-01T00:00:00.000Z' };
+      await s.update(8, (cur) => ({ ...cur, projects: { [rec.id]: rec } }));
+      return { s, logs, carol, rec };
+    }
+
+    it('checkProfiles names every unreadable, damaged or newer-schema profile; a good store has none', async () => {
+      const { s, carol } = await seeded();
+      expect(await s.checkProfiles()).toEqual([]);
+      fs.writeFileSync(profileFile(9), JSON.stringify({ ...carol, schema: 2 }));
+      fs.mkdirSync(path.join(dataDir, 'users', '10'));
+      fs.writeFileSync(profileFile(10), '{"schema":1,"id":10,"login":"dave","seq');
+      const problems = await s.checkProfiles();
+      expect(problems).toEqual([
+        { id: 9, file: profileFile(9), kind: 'newer-schema', message: expect.stringMatching(/profile\.json: written by a newer halugraph \(schema 2\)/) },
+        { id: 10, file: profileFile(10), kind: 'damaged', message: expect.stringContaining('not valid JSON') },
+      ]);
+    });
+
+    it.skipIf(process.getuid?.() === 0)('an unreadable profile is a problem of its own kind (not run as root: root reads 0000 files)', async () => {
+      const { s } = await seeded();
+      fs.chmodSync(profileFile(7), 0);
+      try {
+        expect(await s.checkProfiles()).toEqual([{ id: 7, file: profileFile(7), kind: 'unreadable', message: expect.stringContaining(profileFile(7)) }]);
+        expect((await s.list()).map((p) => p.id)).toEqual([8, 9]);
+      } finally {
+        fs.chmodSync(profileFile(7), 0o600);
+      }
+    });
+
+    it('list, byPreviewId and byLogin skip a bad profile of someone else and log it once', async () => {
+      const { s, logs, carol, rec } = await seeded();
+      fs.writeFileSync(profileFile(9), JSON.stringify({ ...carol, schema: 2 }));
+      expect((await s.list()).map((p) => p.id)).toEqual([7, 8]);
+      expect(await s.byPreviewId('abcdefghijklmnop')).toMatchObject({ user: { id: 8 }, project: rec });
+      expect((await s.byLogin('alice'))?.id).toBe(7);
+      expect(await s.byLogin('nobody')).toBeNull();
+      expect((await s.scan()).problems.map((p) => p.id)).toEqual([9]);
+      expect(logs.filter((l) => l.includes(profileFile(9)))).toHaveLength(1);
+      // the lookup of the login a damaged profile may hold fails loudly instead of answering "no such user"
+      await expect(s.byLogin('carol')).rejects.toThrow(/9\/profile\.json/);
+      // a new login still works
+      expect(ok(await s.upsertOnLogin({ id: 11, login: 'erin' })).profile.seq).toBe(4);
+    });
+  });
+
+  describe('a bad profile with no readable login pauses new bindings of a login (round 4, decision d)', () => {
+    async function seeded() {
+      const s = createUserStore({ dataDir, clock: fakeClock(), log: () => undefined });
+      ok(await s.upsertOnLogin({ id: 7, login: 'alice' }));
+      const carol = ok(await s.upsertOnLogin({ id: 9, login: 'carol' })).profile;
+      return { s, carol };
+    }
+    const damages: [string, (carol: UserProfile) => void][] = [
+      ['empty', () => fs.writeFileSync(profileFile(9), '')],
+      ['garbage bytes', () => fs.writeFileSync(profileFile(9), Buffer.from([0xff, 0xfe, 0x00, 0x81, 0x7b]))],
+      ['truncated before the login', () => fs.writeFileSync(profileFile(9), '{"schema":1,"id":9,"lo')],
+      ['valid JSON without a login', (c) => fs.writeFileSync(profileFile(9), JSON.stringify({ ...c, login: 5 }))],
+    ];
+    for (const [what, damage] of damages) {
+      it(`${what}: a first login of another id is refused (sign-in paused), not bound to a fresh profile`, async () => {
+        const { s, carol } = await seeded();
+        damage(carol);
+        const e = await s.upsertOnLogin({ id: 99, login: 'carol' }).catch((x: unknown) => x);
+        expect(e).toBeInstanceOf(ProfileError);
+        expect((e as ProfileError).message).toMatch(/sign-in.*paused/i);
+        expect((e as ProfileError).id).toBe(9);
+        // no profile 99 was written
+        expect(fs.existsSync(path.join(dataDir, 'users', '99'))).toBe(false);
+        // any new login is paused (the profile may hold any of them) …
+        await expect(s.upsertOnLogin({ id: 100, login: 'zoe' })).rejects.toThrow(/paused/);
+        // … and so is a rename (a login bound anew); a known user with the same login still signs in
+        await expect(s.upsertOnLogin({ id: 7, login: 'alice2' })).rejects.toThrow(/paused/);
+        expect(ok(await s.upsertOnLogin({ id: 7, login: 'alice' })).created).toBe(false);
+      });
+    }
+
+    it.skipIf(process.getuid?.() === 0)('an unreadable profile (mode 0000) pauses a first login too (not run as root: root reads 0000 files)', async () => {
+      const { s } = await seeded();
+      fs.chmodSync(profileFile(9), 0);
+      try {
+        await expect(s.upsertOnLogin({ id: 99, login: 'carol' })).rejects.toThrow(/paused/);
+      } finally {
+        fs.chmodSync(profileFile(9), 0o600);
+      }
+    });
+
+    it('a newer-schema profile whose login is spelled with \\u escapes still holds it', async () => {
+      const { s, carol } = await seeded();
+      fs.writeFileSync(profileFile(9), JSON.stringify({ ...carol, schema: 2 }).replace('"carol"', '"\\u0063arol"'));
+      expect(fs.readFileSync(profileFile(9), 'utf8')).not.toContain('"carol"');
+      await expect(s.upsertOnLogin({ id: 99, login: 'carol' })).rejects.toThrow(ProfileError);
+      await expect(s.byLogin('carol')).rejects.toThrow(/9\/profile\.json/);
+      // its login is readable, so other logins go ahead
+      expect(ok(await s.upsertOnLogin({ id: 100, login: 'zoe' })).profile.seq).toBe(3);
+    });
+
+    it('a number a bad profile holds is never handed out again, even with .seq damaged', async () => {
+      const { s, carol } = await seeded();
+      // carol (seq 2) is now a newer schema with a readable seq; .seq is lost
+      fs.writeFileSync(profileFile(9), JSON.stringify({ ...carol, schema: 2 }));
+      fs.writeFileSync(path.join(dataDir, 'users', '.seq'), 'garbage');
+      expect(ok(await s.upsertOnLogin({ id: 100, login: 'zoe' })).profile.seq).toBe(3);
+    });
+
+    it('with .seq lost and a bad profile whose number cannot be read, no number is handed out', async () => {
+      const { s, carol } = await seeded();
+      fs.writeFileSync(profileFile(9), JSON.stringify({ ...carol, schema: 2, seq: 'two' }));
+      fs.rmSync(path.join(dataDir, 'users', '.seq'));
+      await expect(s.upsertOnLogin({ id: 100, login: 'zoe' })).rejects.toThrow(/number/);
+      expect(fs.existsSync(path.join(dataDir, 'users', '100'))).toBe(false);
+      // with the counter there, the counter is enough
+      fs.writeFileSync(path.join(dataDir, 'users', '.seq'), '2\n');
+      expect(ok(await s.upsertOnLogin({ id: 100, login: 'zoe' })).profile.seq).toBe(3);
+    });
+
+    it('scan names the readable login of a bad profile (the CLI’s hint), checkProfiles keeps its four fields', async () => {
+      const { s, carol } = await seeded();
+      fs.writeFileSync(profileFile(9), JSON.stringify({ ...carol, schema: 2 }));
+      expect((await s.scan()).problems).toEqual([expect.objectContaining({ id: 9, login: 'carol', kind: 'newer-schema' })]);
+      expect(Object.keys((await s.checkProfiles())[0]).sort()).toEqual(['file', 'id', 'kind', 'message']);
+      fs.writeFileSync(profileFile(9), '');
+      expect((await s.scan()).problems[0].login).toBeUndefined();
+    });
   });
 
   it('ignores folders that are not GitHub ids', async () => {

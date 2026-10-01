@@ -12,17 +12,21 @@
  *
  * Limits: one git operation per project (`busy`), one job per user and `capacity.max_concurrent_jobs` overall
  * (shared with imports, `servicesState`), bundles ≤ 2 GiB, 10 minutes per operation (`timeout`). A target whose
- * installation or push permission is gone (`repo-missing`) is unbound. Every push and pull is audited.
+ * installation or push permission is gone (`repo-missing`) is unbound.
+ *
+ * Audit (spec §13.10): a push / pull writes its start (reason `started`) before it begins — a failed write refuses
+ * it (503) — and its result when it ends (a failed write goes to the journal). A stop of the user's workspace, or a
+ * revocation, cancels a running push / pull (`operationScope`): the job is aborted, the operation fails.
  */
 import { Transform, type Readable, type TransformCallback } from 'node:stream';
 import type { GitErrorCode, GitOperation, GitPullResult, GitPushResult, GitRemoteInfo } from '../../shared/api';
 import { isValidBranchName, newBranchName } from '../../shared/cloudNames';
 import type { GatewayModule, GatewayRoute, JobOutcome, JobRequest, ProjectRecord, RouteContext, SupervisorClient, UserProfile } from '../contracts';
-import { auditLater, objectBody, orUnavailable, requireUser, targetView, userTokenOr409 } from './apiRoutes';
+import { auditLater, auditOrRefuse, objectBody, orUnavailable, requireUser, targetView, userTokenOr409 } from './apiRoutes';
 import { servicesState } from './operations';
 import { HttpError, sendJson } from './respond';
 import { usageGate } from './usage';
-import { failureOf, signInPath } from './workspaces';
+import { failureOf, operationScopeOf, signInPath, type OperationScope } from './workspaces';
 
 /** Bundles are at most 2 GiB (spec §13.8). */
 export const MAX_BUNDLE_BYTES = 2 * 1024 * 1024 * 1024;
@@ -131,9 +135,15 @@ interface Failure {
   hint?: string;
 }
 
+/** The dashboard deep link that opens a project's target picker (spec §13.8 `GitRemoteInfo.github.targetUrl`). */
+export function targetPickerUrl(publicUrl: string, login: string, slug: string): string {
+  return `${publicUrl.replace(/\/+$/, '')}/${login}/?target=${encodeURIComponent(slug)}`;
+}
+
 export const gitRoutes: GatewayModule = (deps) => {
   const state = servicesState(deps);
   const webUrl = deps.config.github.webUrl.replace(/\/+$/, '');
+  const pickerUrl = (user: UserProfile, project: ProjectRecord) => targetPickerUrl(deps.config.publicUrl, user.login, project.slug);
 
   function projectOf(c: RouteContext): { user: UserProfile; project: ProjectRecord; returnPath: string } {
     const { user } = requireUser(c);
@@ -205,7 +215,7 @@ export const gitRoutes: GatewayModule = (deps) => {
     deps.workspaces.noteUserActivity(user.id);
     const token = userTokenOr409(deps, c, returnPath);
     const target = project.target;
-    if (!target) throw refuse('no-target', 'no GitHub repository is bound to this project', `Choose one in the dashboard: ${deps.config.publicUrl.replace(/\/+$/, '')}/${user.login}/`);
+    if (!target) throw refuse('no-target', 'no GitHub repository is bound to this project', `Choose one in the dashboard: ${pickerUrl(user, project)}`);
     if (state.gitBusy.has(project.id)) throw refuse('busy', 'another push or pull of this project is running');
     const sup = await supervisorFor(user, project);
     const info = await remoteInfo(sup, project.slug);
@@ -227,10 +237,28 @@ export const gitRoutes: GatewayModule = (deps) => {
     };
   }
 
-  function startOperation(user: UserProfile, project: ProjectRecord, kind: 'push' | 'pull'): GitOperation {
+  /**
+   * The start line in the audit log (spec §13.10: written before the operation begins; a failed write refuses it with
+   * 503 and frees the slots), then the operation, cancelled when the user's workspace is stopped or the user revoked
+   * (spec §13.3) while it runs.
+   */
+  async function startOperation(c: RouteContext, user: UserProfile, project: ProjectRecord, kind: 'push' | 'pull', auditTarget: string, release: () => void) {
+    try {
+      await auditOrRefuse(deps, c, { event: kind, target: auditTarget, reason: 'started' });
+    } catch (e) {
+      release();
+      throw e;
+    }
     const op = deps.operations.create<GitOperation>({ kind, progress: kind === 'push' ? 'Preparing the push…' : 'Fetching from GitHub…' }, user.id);
     state.gitOps.set(op.id, project.id);
-    return op;
+    const run: { cancelled: boolean; scope: OperationScope } = {
+      cancelled: false,
+      scope: operationScopeOf(deps.workspaces, user.id, () => {
+        run.cancelled = true;
+        fail(op.id, { code: 'failed', message: `the ${kind} was cancelled: your workspace was stopped`, hint: 'Open the project again to start it.' });
+      }),
+    };
+    return { op, run };
   }
 
   function fail(opId: string, f: Failure) {
@@ -264,7 +292,7 @@ export const gitRoutes: GatewayModule = (deps) => {
         target,
         authorized,
         ...(authorized ? {} : { authorizeUrl: signInPath(returnPath) }),
-        targetUrl: `${deps.config.publicUrl.replace(/\/+$/, '')}/${user.login}/`,
+        targetUrl: pickerUrl(user, project),
       },
     };
     const last = state.lastPush.get(project.id);
@@ -282,11 +310,14 @@ export const gitRoutes: GatewayModule = (deps) => {
     const sourceBranch = info.branch!;
     const branch = b.asNewBranch === true ? newBranchName(new Date(deps.clock.now())) : sourceBranch;
     const release = takeSlots(user, project);
-    const op = startOperation(user, project, 'push');
+    const auditTarget = `${target.fullName}#${branch}`;
+    const { op, run } = await startOperation(c, user, project, 'push', auditTarget, release);
     sendJson(c.res, 202, op);
 
     void (async () => {
       const abort = new AbortController();
+      const onCancel = () => abort.abort();
+      run.scope.signal.addEventListener('abort', onCancel);
       let timedOut = false;
       const timer = setTimeout(() => {
         timedOut = true;
@@ -295,7 +326,7 @@ export const gitRoutes: GatewayModule = (deps) => {
       try {
         const bundle = limited(await sup.bundle(project.slug, sourceBranch, abort.signal), MAX_BUNDLE_BYTES);
         deps.operations.update(op.id, { progress: `Pushing ${branch} to ${target.fullName}…` });
-        const job: JobRequest & { sourceBranch?: string } = {
+        const job: JobRequest = {
           user: user.id,
           seq: user.seq,
           kind: 'push',
@@ -304,7 +335,7 @@ export const gitRoutes: GatewayModule = (deps) => {
           fullName: target.fullName,
           branch,
           userToken: token,
-          // requested contract field (JobRequest.sourceBranch): the branch inside the bundle when it differs
+          // the branch inside the bundle when it differs ("Push as a new branch")
           ...(branch !== sourceBranch ? { sourceBranch } : {}),
         };
         const { outcome } = await deps.wsd.job(job, bundle, abort.signal);
@@ -313,7 +344,7 @@ export const gitRoutes: GatewayModule = (deps) => {
           if (f.code === 'repo-missing') await unbindTarget(user, project, c);
           if (f.code === 'auth-required' && c.session) deps.tokens.delete(c.session.publicId);
           fail(op.id, f);
-          auditLater(deps, user, c, { event: 'push', target: `${target.fullName}#${branch}`, result: f.code === 'rejected' ? 'refused' : 'failed', reason: f.code });
+          auditLater(deps, user, c, { event: 'push', target: auditTarget, result: f.code === 'rejected' ? 'refused' : 'failed', reason: run.cancelled ? 'cancelled' : f.code });
           return;
         }
         const from = outcome.old ?? null;
@@ -321,13 +352,15 @@ export const gitRoutes: GatewayModule = (deps) => {
         await sup.setTracking(project.slug, branch, outcome.new).catch((e: unknown) => deps.log(`gateway: setting the tracking ref of ${user.login}/${project.slug} failed: ${failureOf(e).message}`));
         state.lastPush.set(project.id, { ...result, at: new Date(deps.clock.now()).toISOString() });
         deps.operations.update(op.id, { state: 'done', progress: result.pushed ? `Pushed ${branch}` : `${branch} is up to date`, result });
-        auditLater(deps, user, c, { event: 'push', target: `${target.fullName}#${branch}`, result: 'ok', reason: `${from ?? '(new)'} → ${outcome.new}` });
+        auditLater(deps, user, c, { event: 'push', target: auditTarget, result: 'ok', reason: `${from ?? '(new)'} → ${outcome.new}` });
       } catch (e) {
         const f = errorFailure(e, 'push', timedOut);
         fail(op.id, f);
-        auditLater(deps, user, c, { event: 'push', target: `${target.fullName}#${branch}`, result: 'failed', reason: f.code });
+        auditLater(deps, user, c, { event: 'push', target: auditTarget, result: 'failed', reason: run.cancelled ? 'cancelled' : f.code });
       } finally {
         clearTimeout(timer);
+        run.scope.signal.removeEventListener('abort', onCancel);
+        run.scope.done();
         release();
       }
     })();
@@ -339,14 +372,18 @@ export const gitRoutes: GatewayModule = (deps) => {
     if (gate) throw gate;
     const p = await prepare(c, 'pull');
     const { user, project, token, target, sup, info } = p;
-    if (info.uncommitted > 0) throw refuse('dirty', 'this project has uncommitted changes', 'Save (commit) or discard them, then pull again.');
+    // no "dirty" refusal here: `uncommitted` counts untracked files, which a pull ignores (spec §5.4) — the project
+    // server's merge decides, and its `dirty` comes back as the operation's failure
     const branch = info.branch!;
     const release = takeSlots(user, project);
-    const op = startOperation(user, project, 'pull');
+    const auditTarget = `${target.fullName}#${branch}`;
+    const { op, run } = await startOperation(c, user, project, 'pull', auditTarget, release);
     sendJson(c.res, 202, op);
 
     void (async () => {
       const abort = new AbortController();
+      const onCancel = () => abort.abort();
+      run.scope.signal.addEventListener('abort', onCancel);
       let timedOut = false;
       const timer = setTimeout(() => {
         timedOut = true;
@@ -364,28 +401,35 @@ export const gitRoutes: GatewayModule = (deps) => {
           if (f.code === 'repo-missing') await unbindTarget(user, project, c);
           if (f.code === 'auth-required' && c.session) deps.tokens.delete(c.session.publicId);
           fail(op.id, f);
-          auditLater(deps, user, c, { event: 'pull', target: `${target.fullName}#${branch}`, result: 'failed', reason: f.code });
+          auditLater(deps, user, c, { event: 'pull', target: auditTarget, result: 'failed', reason: run.cancelled ? 'cancelled' : f.code });
           return;
         }
         deps.operations.update(op.id, { progress: 'Merging…' });
         const result = checkPullResult(await sup.pull(project.slug, branch, limited(bundle, MAX_BUNDLE_BYTES), abort.signal));
         if (!result) throw new Error('the workspace sent an invalid pull result');
         deps.operations.update(op.id, { state: 'done', progress: result.merged ? 'Merged' : 'Already up to date', result });
-        auditLater(deps, user, c, { event: 'pull', target: `${target.fullName}#${branch}`, result: 'ok', reason: `→ ${result.head}` });
+        auditLater(deps, user, c, { event: 'pull', target: auditTarget, result: 'ok', reason: `→ ${result.head}` });
       } catch (e) {
         const f = errorFailure(e, 'pull', timedOut);
         fail(op.id, f);
-        auditLater(deps, user, c, { event: 'pull', target: `${target.fullName}#${branch}`, result: f.code === 'dirty' || f.code === 'merge-conflict' ? 'refused' : 'failed', reason: f.code });
+        auditLater(deps, user, c, {
+          event: 'pull',
+          target: auditTarget,
+          result: !run.cancelled && (f.code === 'dirty' || f.code === 'merge-conflict') ? 'refused' : 'failed',
+          reason: run.cancelled ? 'cancelled' : f.code,
+        });
       } finally {
         clearTimeout(timer);
+        run.scope.signal.removeEventListener('abort', onCancel);
+        run.scope.done();
         release();
       }
     })();
   }
 
   async function setRemote(c: RouteContext) {
-    const { user } = projectOf(c);
-    throw refuse('no-target', 'in the cloud a project pushes to the GitHub repository bound in the dashboard', `Choose one in the dashboard: ${deps.config.publicUrl.replace(/\/+$/, '')}/${user.login}/`);
+    const { user, project } = projectOf(c);
+    throw refuse('no-target', 'in the cloud a project pushes to the GitHub repository bound in the dashboard', `Choose one in the dashboard: ${pickerUrl(user, project)}`);
   }
 
   async function operation(c: RouteContext) {

@@ -6,7 +6,13 @@
  * pull (fast-forward, nothing new, conflict → abort with the tree unchanged, dirty tree), a nested project, the
  * one-operation-at-a-time rule, operations kept 1 h, the 10 min timeout killing the tree, a credential failure
  * that never prompts, and hosted mode (the `github` remote-tracking ref, a bundle pull from a loopback peer with
- * fsck).
+ * fsck). *(M7, round 3)* The fetch outside the save lock, symlinks leading out of the project refused before the
+ * merge (local and bundle pulls), a merge that dies mid-checkout undone (a runner seam on every OS; real git
+ * killed by SIGXFSZ on POSIX), and no askpass program ever (GIT_ASKPASS, SSH_ASKPASS, core.askPass). *(Round 5)*
+ * The restore after ANY merge that did not succeed — git's refusal is read from its own first words only, never from
+ * a fetched file's name ("z would be overwritten by merge.bin", real git failing with EFBIG on POSIX), and a killed,
+ * timed-out, errored or cut-short run is never one. *(Round 6)* The restore's log line follows the hint's rule: no
+ * "was undone" when nothing was (unrelated histories, git's refusal), an error line when the tree is not clean.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -21,7 +27,8 @@ import { HALUGRAPH_VERSION } from '../shared/version';
 import { AgentBridge } from './bridge';
 import { CompileManager } from './compiles';
 import { Git } from './git';
-import { GitRemoteService, isLoopbackPeer, OPERATION_KEEP_MS } from './gitRoutes';
+import { GitRemoteService, isLoopbackPeer, OPERATION_KEEP_MS, type GitRemoteServiceOptions } from './gitRoutes';
+import { runGit as realRunGit, type GitRunResult } from './gitRemote';
 import { createApp } from './http';
 import { initProject } from './init';
 import { HeadTracker } from './state';
@@ -93,6 +100,12 @@ interface HarnessOptions {
   now?: () => number;
   nested?: boolean;
   extraEnv?: NodeJS.ProcessEnv;
+  /** The git binary of the service (a wrapper). */
+  binary?: string;
+  /** Wraps the service's push / pull runner (tests: a merge that dies). */
+  runGit?: GitRemoteServiceOptions['runGit'];
+  /** The service's log (bridge.log in the server). */
+  log?: GitRemoteServiceOptions['log'];
 }
 
 async function harness(opts: HarnessOptions = {}): Promise<Harness> {
@@ -125,7 +138,17 @@ async function harness(opts: HarnessOptions = {}): Promise<Harness> {
   const bridge = new AgentBridge({ root });
   const head = new HeadTracker(git);
   await head.refresh();
-  const service = new GitRemoteService({ root, store, git: { env: runEnv }, hosted: opts.hosted ? HOSTED : undefined, timeoutMs: opts.timeoutMs, now: opts.now, onChange: () => void head.refresh() });
+  const service = new GitRemoteService({
+    root,
+    store,
+    git: { env: runEnv, ...(opts.binary ? { binary: opts.binary } : {}) },
+    hosted: opts.hosted ? HOSTED : undefined,
+    timeoutMs: opts.timeoutMs,
+    now: opts.now,
+    onChange: () => void head.refresh(),
+    ...(opts.runGit ? { runGit: opts.runGit } : {}),
+    ...(opts.log ? { log: opts.log } : {}),
+  });
   let port = 0;
   const info = (): ProjectInfo => ({ root, hlg: { halugraph: HALUGRAPH_VERSION, name: 'Git ✨', description: '', main: 'main' }, version: HALUGRAPH_VERSION, url: `http://127.0.0.1:${port}/`, previewBaseUrl: 'http://127.0.0.1:1/preview/', socket: null, pid: process.pid });
   const app = createApp({ root, store, git, compiles, bridge, info, uiDir: null, onShutdown: () => undefined, head, security: { host: '127.0.0.1', port: () => port }, gitRemote: service });
@@ -512,6 +535,558 @@ describe('POST /api/git/pull', () => {
   });
 });
 
+/** Commit `file` = `content` (or a symlink to `link`, as git stores one — on every OS) in a clone and push it. */
+async function otherCommits(h: Harness, name: string, changes: { file: string; content?: string; link?: string; remove?: boolean }[], branch = 'main'): Promise<string> {
+  const other = path.join(h.base, `other ${name}`);
+  if (!fs.existsSync(other)) g(h.base, 'clone', '--quiet', h.remote, other);
+  else g(other, 'pull', '--quiet', 'origin', branch);
+  for (const c of changes) {
+    if (c.link !== undefined) {
+      const oid = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: other, env, input: c.link, encoding: 'utf8' }).trim();
+      g(other, 'update-index', '--add', '--cacheinfo', `120000,${oid},${c.file}`);
+    } else if (c.remove) {
+      g(other, 'rm', '--quiet', '--', c.file);
+    } else {
+      await fsp.mkdir(path.dirname(path.join(other, c.file)), { recursive: true });
+      await fsp.writeFile(path.join(other, c.file), c.content ?? '');
+      g(other, 'add', '--', c.file);
+    }
+  }
+  g(other, 'commit', '--quiet', '-m', `other: ${name}`);
+  g(other, 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`);
+  return g(other, 'rev-parse', 'HEAD').trim();
+}
+
+/** Tracked and untracked changes of the project (`git status --porcelain`, every untracked file). */
+function status(h: Harness): string[] {
+  return g(h.root, '-c', 'core.quotepath=false', 'status', '--porcelain', '--untracked-files=all').split('\n').filter(Boolean).sort();
+}
+
+describe('(M7) pull: the fetch outside the save lock (review #37)', () => {
+  it('the fetch runs while a save holds the lock; only the merge waits for it', async () => {
+    const h = await harness();
+    await addOrigin(h);
+    await push(h);
+    const theirs = await otherCommits(h, 'fetch', [{ file: 'theirs.txt', content: 'x\n' }]);
+    let release!: () => void;
+    const held = h.store.withSaveLock(() => new Promise<void>((r) => (release = r)));
+    const res = await h.api.post('/api/git/pull').send({});
+    expect(res.status).toBe(202);
+    // the remote's commit arrives while the lock is held (FETCH_HEAD names it) …
+    const fetchHead = path.join(h.root, '.git', 'FETCH_HEAD');
+    const deadline = Date.now() + 30_000;
+    while (!(fs.existsSync(fetchHead) && fs.readFileSync(fetchHead, 'utf8').includes(theirs)) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 40));
+    expect(fs.existsSync(fetchHead) && fs.readFileSync(fetchHead, 'utf8').includes(theirs)).toBe(true);
+    // … but nothing is merged until the lock is free
+    await new Promise((r) => setTimeout(r, 200));
+    expect((await h.api.get(`/api/git/operations/${res.body.id}`)).body.state).toBe('running');
+    expect(fs.existsSync(path.join(h.root, 'theirs.txt'))).toBe(false);
+    release();
+    await held;
+    const op = await h.finish(res.body as GitOperation);
+    expect(op.state, JSON.stringify(op.error)).toBe('done');
+    expect(op.result).toEqual({ merged: true, fastForward: true, head: theirs });
+  });
+
+  it('a merge (not a fast-forward) names the branch and the remote; the result is a merge commit', async () => {
+    const h = await harness();
+    await addOrigin(h);
+    await push(h);
+    const theirs = await otherCommits(h, 'merge msg', [{ file: 'theirs.txt', content: 'x\n' }]);
+    await commitLocal(h, 'mine.txt', 'y\n');
+    const op = await pull(h);
+    expect(op.state, JSON.stringify(op.error)).toBe('done');
+    expect(op.result).toMatchObject({ merged: true, fastForward: false });
+    expect(g(h.root, 'log', '-1', '--format=%s').trim()).toBe(`Merge branch 'main' of ${g(h.root, 'remote', 'get-url', 'origin').trim()}`);
+    expect(g(h.root, 'rev-parse', 'HEAD^2').trim()).toBe(theirs);
+  });
+});
+
+describe('(M7, D7) pull: a fetched commit with a symlink that leaves the project is refused', () => {
+  it.each([
+    ['k', '../../../../../../.claude/.credentials.json'],
+    ['agents/compiles/build/latest/k', '../../../../../.claude/.credentials.json'],
+    ['abs', '/etc/passwd'],
+    ['win abs', 'C:\\Users\\ada\\.claude\\.credentials.json'],
+    ['unc', '\\\\server\\share\\x'],
+    ['deep/link', 'sub/../../../x'],
+    ['back', '..\\..\\x'],
+  ])('%s → %s: failed naming the link; HEAD and the tree unchanged', async (file, target) => {
+    const h = await harness();
+    await addOrigin(h);
+    await push(h);
+    const before = h.head();
+    await otherCommits(h, 'evil', [{ file: 'innocent.txt', content: 'hi\n' }, { file, link: target }]);
+    const op = await pull(h);
+    expect(op.state).toBe('failed');
+    expect(op.error?.code).toBe('failed');
+    expect(op.error?.message).toContain(file);
+    expect(op.error?.message).toMatch(/symlink|link/i);
+    expect(h.head()).toBe(before);
+    expect(status(h)).toEqual([]);
+    expect(fs.existsSync(path.join(h.root, 'innocent.txt'))).toBe(false);
+    expect(fs.lstatSync(path.join(h.root, file), { throwIfNoEntry: false })).toBeUndefined();
+  });
+
+  it('a chain of links that only leaves the project when followed (a → ., b → a/a/a/../..) is refused too', async () => {
+    const h = await harness();
+    await addOrigin(h);
+    await push(h);
+    const before = h.head();
+    await otherCommits(h, 'chain', [{ file: 'a', link: '.' }, { file: 'b', link: 'a/a/a/../..' }]);
+    const op = await pull(h);
+    expect(op.state).toBe('failed');
+    expect(op.error?.message).toContain('"b"');
+    expect(h.head()).toBe(before);
+  });
+
+  it.each([
+    ['X → . sorts first', [{ file: 'agents/compiles/build/latest/X', link: '.' }, { file: 'agents/compiles/build/latest/x', link: 'sub' }]],
+    ['x → . sorts last', [{ file: 'agents/compiles/build/latest/x', link: '.' }, { file: 'agents/compiles/build/latest/X', link: 'sub' }]],
+  ])("(round 4, new problem 1) the verifier's bypass — link names that differ only in case (%s), k → X/X/…/.credentials.json: refused, HEAD and the tree unchanged", async (_what, pair) => {
+    const h = await harness();
+    await addOrigin(h);
+    await push(h);
+    const before = h.head();
+    await otherCommits(h, 'case', [...pair, { file: 'agents/compiles/build/latest/k', link: 'X/X/X/X/X/X/../../../../../../.claude/.credentials.json' }]);
+    const op = await pull(h);
+    expect(op.state).toBe('failed');
+    expect(op.error?.message).toContain('agents/compiles/build/latest/k');
+    expect(op.error?.message).toMatch(/letter case/);
+    expect(h.head()).toBe(before);
+    expect(status(h)).toEqual([]);
+    expect(fs.lstatSync(path.join(h.root, 'agents', 'compiles', 'build', 'latest', 'k'), { throwIfNoEntry: false })).toBeUndefined();
+  });
+
+  it('(round 4) link names that differ only in Unicode form (é NFC / NFD) are refused too; the message shows them as text', async () => {
+    const h = await harness();
+    await addOrigin(h);
+    await push(h);
+    const before = h.head();
+    await otherCommits(h, 'nfd', [{ file: 'café', link: '.' }, { file: 'café', link: 'sub' }, { file: 'k', link: 'café/café/../..' }]);
+    const op = await pull(h);
+    expect(op.state).toBe('failed');
+    expect(op.error?.message).toContain('"café"');
+    expect(op.error?.message).toContain('"k"');
+    expect(h.head()).toBe(before);
+  });
+
+  it('links that stay inside the project are fine and merged', async () => {
+    const h = await harness();
+    await addOrigin(h);
+    await push(h);
+    const theirs = await otherCommits(h, 'inner', [
+      { file: 'docs/readme.md', content: 'r\n' },
+      { file: 'docs/link.md', link: 'readme.md' },
+      { file: 'graphs-link', link: 'graphs' },
+      { file: 'deep/up', link: '../docs/./readme.md' },
+    ]);
+    const op = await pull(h);
+    expect(op.state, JSON.stringify(op.error)).toBe('done');
+    expect(h.head()).toBe(theirs);
+  });
+
+  it('a nested project: a link of the enclosing repository outside the project folder is not the project’s business; one inside that climbs out is', async () => {
+    const h = await harness({ nested: true });
+    await addOrigin(h);
+    await push(h);
+    const theirs = await otherCommits(h, 'nested ok', [{ file: 'outer-link', link: '/etc' }]);
+    const ok = await pull(h);
+    expect(ok.state, JSON.stringify(ok.error)).toBe('done');
+    expect(h.head()).toBe(theirs);
+    await otherCommits(h, 'nested ok', [{ file: 'sub project ✨/escape', link: '../README.md' }]);
+    const bad = await pull(h);
+    expect(bad.state).toBe('failed');
+    expect(bad.error?.message).toContain('sub project ✨/escape');
+    expect(h.head()).toBe(theirs);
+  });
+});
+
+describe('(M7, review #17) a merge that dies mid-checkout leaves the tree as it was', () => {
+  async function bigChange(h: Harness, big = 'b-big.bin'): Promise<{ before: string; theirs: string }> {
+    await addOrigin(h);
+    await fsp.writeFile(path.join(h.root, 'a.yaml'), 'v: 1\n');
+    await fsp.writeFile(path.join(h.root, 'c.yaml'), 'v: 1\n');
+    await fsp.writeFile(path.join(h.root, 'gone.yaml'), 'v: 1\n');
+    g(h.root, 'add', '-A', '--', '.');
+    g(h.root, 'commit', '--quiet', '-m', 'one');
+    await push(h);
+    const theirs = await otherCommits(h, 'big', [
+      { file: 'a.yaml', content: 'v: 2\n' },
+      { file: big, content: 'x'.repeat(2 * 1024 * 1024) },
+      { file: 'new dir/deep/n.yaml', content: 'n\n' },
+      { file: 'c.yaml', content: 'v: 2\n' },
+      { file: 'gone.yaml', remove: true },
+    ]);
+    // the user's own untracked file — never touched
+    await fsp.writeFile(path.join(h.root, 'mine-✨.txt'), 'mine\n');
+    return { before: h.head(), theirs };
+  }
+
+  function expectRestored(h: Harness, before: string, big = 'b-big.bin'): void {
+    expect(h.head()).toBe(before);
+    expect(status(h)).toEqual(['?? mine-✨.txt']);
+    expect(fs.readFileSync(path.join(h.root, 'a.yaml'), 'utf8')).toBe('v: 1\n');
+    expect(fs.readFileSync(path.join(h.root, 'c.yaml'), 'utf8')).toBe('v: 1\n');
+    expect(fs.readFileSync(path.join(h.root, 'gone.yaml'), 'utf8')).toBe('v: 1\n');
+    expect(fs.existsSync(path.join(h.root, big))).toBe(false);
+    expect(fs.existsSync(path.join(h.root, 'new dir'))).toBe(false);
+    expect(fs.existsSync(path.join(h.root, '.git', 'index.lock'))).toBe(false);
+    expect(fs.existsSync(path.join(h.root, '.git', 'MERGE_HEAD'))).toBe(false);
+    expect(fs.readFileSync(path.join(h.root, 'mine-✨.txt'), 'utf8')).toBe('mine\n');
+  }
+
+  /** A runner whose merge writes part of the change and then dies (what a full disk or a kill does). */
+  function dyingMerge(h: Harness, outcome: Partial<GitRunResult>, big = 'b-big.bin'): GitRemoteServiceOptions['runGit'] {
+    return (args, opts) => {
+      if (!args.includes('merge') || args.includes('--abort')) return realRunGit(args, opts);
+      const run = (async (): Promise<GitRunResult> => {
+        await fsp.writeFile(path.join(h.root, 'a.yaml'), 'v: 2\n');
+        await fsp.writeFile(path.join(h.root, big), 'x'.repeat(1000));
+        await fsp.mkdir(path.join(h.root, 'new dir', 'deep'), { recursive: true });
+        await fsp.writeFile(path.join(h.root, 'new dir', 'deep', 'n.yaml'), 'n\n');
+        await fsp.rm(path.join(h.root, 'gone.yaml'));
+        await fsp.writeFile(path.join(h.root, '.git', 'index.lock'), '');
+        return { code: null, stdout: '', stderr: '', timedOut: false, killed: false, ...outcome };
+      })();
+      return Object.assign(run, { kill: () => undefined });
+    };
+  }
+
+  it.each([
+    ['the disk fills up (git exits 128, "No space left on device")', { code: 128, stderr: 'error: unable to write file b-big.bin: No space left on device\nfatal: unable to checkout working tree' }, 'full'],
+    ['the 10 min timeout kills it', { code: null, timedOut: true }, 'timeout'],
+    ['shutdown kills it', { code: null, killed: true }, 'failed'],
+  ] as const)('(every OS: a runner seam) %s → the change is undone, the lock file removed', async (_what, outcome, code) => {
+    let h!: Harness;
+    h = await harness({ runGit: (args, opts) => dyingMerge(h, outcome)!(args, opts) });
+    const { before } = await bigChange(h);
+    const op = await pull(h);
+    expect(op.state).toBe('failed');
+    expect(op.error?.code).toBe(code);
+    expectRestored(h, before);
+    // the next pull works
+    const second = new GitRemoteService({ root: h.root, store: h.store, git: { env } });
+    closers.push(() => second.close()); // (its pull runs on in the background: nothing it starts outlives the test)
+    const again = await second.pull({}, { loopback: true });
+    expect(again.state).toBe('running');
+  });
+
+  /** git's own refusal (git 2.43's words) naming `paths` — what a runner returns when git refused. */
+  const REFUSAL = 'error: Your local changes to the following files would be overwritten by merge:\n\ta.yaml\n\tc.yaml\nPlease commit your changes or stash them before you merge.\nAborting\n';
+
+  it.each([
+    ['git exits 1 naming the file (a fast-forward)', { code: 1, stderr: 'error: unable to write file z would be overwritten by merge.bin\n' }],
+    ['git exits 2 naming it (the ort strategy)', { code: 2, stderr: 'error: unable to write file z would be overwritten by merge.bin\nMerge with strategy ort failed.\n' }],
+    ['a name with a newline makes a line that looks like a refusal', { code: 1, stderr: `error: unable to write file x\n${REFUSAL}: File too large\n` }],
+    ['a name that reads like a conflict (no MERGE_HEAD: no conflict)', { code: 1, stdout: 'CONFLICT (content): Merge conflict in a.yaml\nAutomatic merge failed; fix conflicts and then commit the result.\n', stderr: 'error: unable to write file CONFLICT (content) Automatic merge failed.bin\n' }],
+  ] as const)("(round 5, every OS: a runner seam) a merge that fails mid-checkout is undone whatever the fetched file's name says — %s; never 'dirty' or 'merge-conflict'", async (_what, outcome) => {
+    const big = 'z would be overwritten by merge.bin';
+    let h!: Harness;
+    h = await harness({ runGit: (args, opts) => dyingMerge(h, outcome, big)!(args, opts) });
+    const { before } = await bigChange(h, big);
+    const op = await pull(h);
+    expect(op.state).toBe('failed');
+    expect(op.error?.code).toBe('failed');
+    expect(op.error?.message).not.toMatch(/nothing was merged/);
+    expect(op.error?.hint).toMatch(/put back as it was before the pull/);
+    expectRestored(h, before, big);
+  });
+
+  it.each([
+    ['the 10 min timeout', { code: null, timedOut: true, stderr: REFUSAL }, 'timeout'],
+    ['shutdown', { code: null, killed: true, stderr: REFUSAL }, 'failed'],
+    ['a spawn error', { code: null, error: 'spawn EAGAIN', stderr: REFUSAL }, 'failed'],
+    ['a stderr cut to its end (only its last 256 KiB kept)', { code: 1, stderr: REFUSAL, stderrTruncated: true }, 'failed'],
+  ] as const)("(round 5) %s is never git's refusal, even with git's words first: everything the merge wrote is undone", async (_what, outcome, code) => {
+    let h!: Harness;
+    h = await harness({ runGit: (args, opts) => dyingMerge(h, outcome)!(args, opts) });
+    const { before } = await bigChange(h);
+    const op = await pull(h);
+    expect(op.state).toBe('failed');
+    expect(op.error?.code).toBe(code);
+    expectRestored(h, before);
+  });
+
+  it('(round 5) git stops before writing anything (unrelated histories): the restore finds nothing to undo, the tree stays, the hint says nothing about putting it back', async () => {
+    let h!: Harness;
+    h = await harness({
+      runGit: (args, opts) => {
+        if (!args.includes('merge') || args.includes('--abort')) return realRunGit(args, opts);
+        return Object.assign(Promise.resolve<GitRunResult>({ code: 128, stdout: '', stderr: 'fatal: refusing to merge unrelated histories\n', timedOut: false, killed: false }), { kill: () => undefined });
+      },
+    });
+    const { before } = await bigChange(h);
+    const op = await pull(h);
+    expect(op.error?.code).toBe('failed');
+    expect(op.error?.message).toMatch(/unrelated histories/);
+    expect(op.error?.hint).not.toMatch(/put back|git status/);
+    expect(h.head()).toBe(before);
+    expect(status(h)).toEqual(['?? mine-✨.txt']);
+  });
+
+  it.skipIf(process.platform === 'win32')("(round 5, POSIX: `ulimit -f` exists only in POSIX shells — the runner-seam cases above run on Windows) the verifier's case with real git: a fetched file named 'z would be overwritten by merge.bin' fails with EFBIG mid-checkout → everything is undone, the op is no 'dirty'", async () => {
+    const dir = await tmp('hlg-gitroutes-efbig-');
+    const wrapper = path.join(dir, 'git-efbig');
+    // (SIGXFSZ ignored: the write fails with EFBIG and git prints the file's name, then exits by itself)
+    await fsp.writeFile(wrapper, "#!/bin/sh\ncase \" $* \" in *\" merge \"*) trap '' XFSZ; ulimit -f 64 ;; esac\nexec git \"$@\"\n", { mode: 0o755 });
+    const big = 'z would be overwritten by merge.bin';
+    const h = await harness({ binary: wrapper });
+    const { before } = await bigChange(h, big);
+    const op = await pull(h);
+    expect(op.state).toBe('failed');
+    expect(op.error?.code).not.toBe('dirty');
+    expect(op.error?.message).toContain(`unable to write file ${big}`);
+    expect(op.error?.message).not.toMatch(/nothing was merged/);
+    expectRestored(h, before, big);
+  });
+
+  it("(round 4, new problem 2) git refuses the merge because a file changed after the clean check: nothing is restored — the agent's edit and its new file stay", async () => {
+    let h!: Harness;
+    h = await harness({
+      runGit: (args, opts) => {
+        if (args.includes('merge') && !args.includes('--abort')) {
+          // an agent writes between the clean check and git's start (the verifier's race)
+          fs.writeFileSync(path.join(h.root, 'a.yaml'), 'AGENT EDIT\n');
+          fs.writeFileSync(path.join(h.root, 'new.yaml'), 'agent\n');
+          fs.writeFileSync(path.join(h.root, 'c.yaml'), ''); // (empty: a beginning of the fetched blob — still the agent's)
+        }
+        return realRunGit(args, opts);
+      },
+    });
+    const { before } = await bigChange(h);
+    await otherCommits(h, 'big', [{ file: 'new.yaml', content: 'theirs\n' }]);
+    const op = await pull(h);
+    expect(op.state).toBe('failed');
+    expect(op.error?.code).toBe('dirty');
+    expect(h.head()).toBe(before);
+    expect(fs.readFileSync(path.join(h.root, 'a.yaml'), 'utf8')).toBe('AGENT EDIT\n');
+    expect(fs.readFileSync(path.join(h.root, 'new.yaml'), 'utf8')).toBe('agent\n');
+    expect(fs.readFileSync(path.join(h.root, 'c.yaml'), 'utf8')).toBe('');
+    expect(status(h)).toEqual([' M a.yaml', ' M c.yaml', '?? mine-✨.txt', '?? new.yaml']);
+  });
+
+  it('(round 4) a merge killed mid-checkout while an agent edits files: only what the merge wrote is undone — equal to the fetched blob, or a beginning of it (a cut-short write, an empty file); the edits stay', async () => {
+    let h!: Harness;
+    h = await harness({
+      runGit: (args, opts) => {
+        if (!args.includes('merge') || args.includes('--abort')) return realRunGit(args, opts);
+        const run = (async (): Promise<GitRunResult> => {
+          // what git wrote before it died …
+          await fsp.writeFile(path.join(h.root, 'a.yaml'), 'v: 2\n');
+          await fsp.writeFile(path.join(h.root, 'b-big.bin'), 'x'.repeat(1000));
+          await fsp.mkdir(path.join(h.root, 'new dir', 'deep'), { recursive: true });
+          await fsp.writeFile(path.join(h.root, 'new dir', 'deep', 'n.yaml'), '');
+          await fsp.rm(path.join(h.root, 'gone.yaml'));
+          // … and what the agent wrote meanwhile
+          await fsp.writeFile(path.join(h.root, 'c.yaml'), 'AGENT\n');
+          await fsp.writeFile(path.join(h.root, 'new dir', 'deep', 'agent.txt'), 'agent\n');
+          return { code: null, stdout: '', stderr: '', timedOut: true, killed: false };
+        })();
+        return Object.assign(run, { kill: () => undefined });
+      },
+    });
+    const { before } = await bigChange(h);
+    const op = await pull(h);
+    expect(op.state).toBe('failed');
+    expect(op.error?.code).toBe('timeout');
+    expect(h.head()).toBe(before);
+    expect(fs.readFileSync(path.join(h.root, 'a.yaml'), 'utf8')).toBe('v: 1\n');
+    expect(fs.readFileSync(path.join(h.root, 'gone.yaml'), 'utf8')).toBe('v: 1\n');
+    expect(fs.existsSync(path.join(h.root, 'b-big.bin'))).toBe(false);
+    expect(fs.existsSync(path.join(h.root, 'new dir', 'deep', 'n.yaml'))).toBe(false);
+    // the agent's work
+    expect(fs.readFileSync(path.join(h.root, 'c.yaml'), 'utf8')).toBe('AGENT\n');
+    expect(fs.readFileSync(path.join(h.root, 'new dir', 'deep', 'agent.txt'), 'utf8')).toBe('agent\n');
+    expect(status(h)).toEqual([' M c.yaml', '?? "new dir/deep/agent.txt"', '?? mine-✨.txt']);
+    expect(op.error?.hint).toMatch(/git status/);
+  });
+
+  it('(round 4) a symlink the dying merge wrote is recognised by its target and removed (POSIX: a symlink; Windows: a link where it may make one, else the file git writes without symlink support)', async () => {
+    let h!: Harness;
+    h = await harness({
+      runGit: (args, opts) => {
+        if (!args.includes('merge') || args.includes('--abort')) return realRunGit(args, opts);
+        const run = (async (): Promise<GitRunResult> => {
+          await fsp.writeFile(path.join(h.root, 'a.yaml'), 'v: 2\n');
+          try {
+            await fsp.symlink('a.yaml', path.join(h.root, 'lnk'), 'file');
+          } catch (err) {
+            if (process.platform !== 'win32') throw err;
+            await fsp.writeFile(path.join(h.root, 'lnk'), 'a.yaml'); // core.symlinks=false
+          }
+          return { code: null, stdout: '', stderr: '', timedOut: false, killed: true };
+        })();
+        return Object.assign(run, { kill: () => undefined });
+      },
+    });
+    await addOrigin(h);
+    await fsp.writeFile(path.join(h.root, 'a.yaml'), 'v: 1\n');
+    g(h.root, 'add', '-A', '--', '.');
+    g(h.root, 'commit', '--quiet', '-m', 'one');
+    await push(h);
+    await otherCommits(h, 'link', [{ file: 'a.yaml', content: 'v: 2\n' }, { file: 'lnk', link: 'a.yaml' }]);
+    const before = h.head();
+    const op = await pull(h);
+    expect(op.state).toBe('failed');
+    expect(h.head()).toBe(before);
+    expect(fs.lstatSync(path.join(h.root, 'lnk'), { throwIfNoEntry: false })).toBeUndefined();
+    expect(fs.readFileSync(path.join(h.root, 'a.yaml'), 'utf8')).toBe('v: 1\n');
+    expect(status(h)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')('(POSIX: the order is logged by a sh wrapper of git — the runner-seam cases above check the result on Windows) the merge’s new files are removed BEFORE git reset / checkout write anything (a full disk needs the room first)', async () => {
+    const dir = await tmp('hlg-gitroutes-order-');
+    const log = path.join(dir, 'order.log');
+    const wrapper = path.join(dir, 'git-order');
+    await fsp.writeFile(wrapper, `#!/bin/sh\ncase " $* " in *" reset "*|*" checkout "*) if [ -e b-big.bin ]; then echo "$1 with the new file" >> '${log}'; else echo "after removal" >> '${log}'; fi ;; esac\nexec git "$@"\n`, { mode: 0o755 });
+    let h!: Harness;
+    h = await harness({ binary: wrapper, runGit: (args, opts) => dyingMerge(h, { code: 128, stderr: 'error: unable to write file b-big.bin: No space left on device' })!(args, opts) });
+    const { before } = await bigChange(h);
+    await fsp.rm(log, { force: true });
+    const op = await pull(h);
+    expect(op.error?.code).toBe('full');
+    expectRestored(h, before);
+    const lines = (await fsp.readFile(log, 'utf8')).trim().split('\n');
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+    expect(lines.every((l) => l === 'after removal')).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32')('(POSIX: `ulimit -f` exists only in POSIX shells — the runner-seam cases above run on Windows) real git killed by SIGXFSZ mid-checkout', async () => {
+    const dir = await tmp('hlg-gitroutes-ulimit-');
+    const wrapper = path.join(dir, 'git-ulimit');
+    await fsp.writeFile(wrapper, '#!/bin/sh\ncase " $* " in *" merge "*) ulimit -f 64 ;; esac\nexec git "$@"\n', { mode: 0o755 });
+    const h = await harness({ binary: wrapper });
+    const { before } = await bigChange(h);
+    const op = await pull(h);
+    expect(op.state).toBe('failed');
+    expectRestored(h, before);
+  });
+
+  /** The restore's log lines (a pull that did not finish …), as [level, text]. */
+  function restoreLog(): { lines: [string, string][]; log: NonNullable<GitRemoteServiceOptions['log']> } {
+    const lines: [string, string][] = [];
+    return { lines, log: (text, level = 'info') => void (/did not finish/.test(text) && lines.push([level, text])) };
+  }
+
+  it('(round 6) the restore logs that it undid a pull only when it undid something: a dying merge → one warning', async () => {
+    const { lines, log } = restoreLog();
+    let h!: Harness;
+    h = await harness({ log, runGit: (args, opts) => dyingMerge(h, { code: 128, stderr: 'error: unable to write file b-big.bin: No space left on device' })!(args, opts) });
+    const { before } = await bigChange(h);
+    expect((await pull(h)).error?.code).toBe('full');
+    expectRestored(h, before);
+    expect(lines).toEqual([['warning', 'A pull that did not finish was undone: the project is as it was before.']]);
+  });
+
+  it('(round 6) nothing undone and the tree clean — unrelated histories, a refusal over an untracked file — no restore line in the log (it would contradict "nothing was merged")', async () => {
+    const { lines, log } = restoreLog();
+    let h!: Harness;
+    h = await harness({
+      log,
+      runGit: (args, opts) => {
+        if (!args.includes('merge') || args.includes('--abort')) return realRunGit(args, opts);
+        return Object.assign(Promise.resolve<GitRunResult>({ code: 128, stdout: '', stderr: 'fatal: refusing to merge unrelated histories\n', timedOut: false, killed: false }), { kill: () => undefined });
+      },
+    });
+    await bigChange(h);
+    expect((await pull(h)).error?.message).toMatch(/unrelated histories/);
+    expect(lines).toEqual([]);
+
+    // real git refuses: an agent's untracked file where the fetched commit adds one (git names it; nothing written)
+    const { lines: lines2, log: log2 } = restoreLog();
+    let h2!: Harness;
+    h2 = await harness({
+      log: log2,
+      runGit: (args, opts) => {
+        if (args.includes('merge') && !args.includes('--abort')) fs.writeFileSync(path.join(h2.root, 'new.yaml'), 'agent\n');
+        return realRunGit(args, opts);
+      },
+    });
+    const { before } = await bigChange(h2);
+    await otherCommits(h2, 'big', [{ file: 'new.yaml', content: 'theirs\n' }]);
+    const op = await pull(h2);
+    expect(op.error?.code).toBe('dirty');
+    expect(op.error?.message).toMatch(/nothing was merged/);
+    expect(h2.head()).toBe(before);
+    expect(fs.readFileSync(path.join(h2.root, 'new.yaml'), 'utf8')).toBe('agent\n');
+    expect(status(h2)).toEqual(['?? mine-✨.txt', '?? new.yaml']);
+    expect(lines2).toEqual([]);
+  });
+
+  it('(round 6) a tree that is not clean afterwards keeps its error line — with nothing undone it does not claim an undo', async () => {
+    // git refuses over an agent's edit of a tracked file (round 4, new problem 2): nothing undone, the edit stays
+    const { lines, log } = restoreLog();
+    let h!: Harness;
+    h = await harness({
+      log,
+      runGit: (args, opts) => {
+        if (args.includes('merge') && !args.includes('--abort')) fs.writeFileSync(path.join(h.root, 'a.yaml'), 'AGENT EDIT\n');
+        return realRunGit(args, opts);
+      },
+    });
+    await bigChange(h);
+    expect((await pull(h)).error?.code).toBe('dirty');
+    expect(fs.readFileSync(path.join(h.root, 'a.yaml'), 'utf8')).toBe('AGENT EDIT\n');
+    expect(lines).toHaveLength(1);
+    expect(lines[0][0]).toBe('error');
+    expect(lines[0][1]).toMatch(/git status/);
+    expect(lines[0][1]).not.toMatch(/was undone/);
+
+    // a merge killed while an agent edits: some of it undone, the agent's edit stays → the "where it could be" error
+    const { lines: lines2, log: log2 } = restoreLog();
+    let h2!: Harness;
+    h2 = await harness({
+      log: log2,
+      runGit: (args, opts) => {
+        if (!args.includes('merge') || args.includes('--abort')) return realRunGit(args, opts);
+        const run = (async (): Promise<GitRunResult> => {
+          await fsp.writeFile(path.join(h2.root, 'a.yaml'), 'v: 2\n');
+          await fsp.writeFile(path.join(h2.root, 'c.yaml'), 'AGENT\n');
+          return { code: null, stdout: '', stderr: '', timedOut: true, killed: false };
+        })();
+        return Object.assign(run, { kill: () => undefined });
+      },
+    });
+    await bigChange(h2);
+    expect((await pull(h2)).error?.code).toBe('timeout');
+    expect(fs.readFileSync(path.join(h2.root, 'a.yaml'), 'utf8')).toBe('v: 1\n');
+    expect(lines2).toEqual([['error', 'A pull that did not finish was undone where it could be; the project still has changes — check it with "git status".']]);
+  });
+});
+
+describe('(M7, review #38) push and pull never run an askpass program', () => {
+  async function fakeAskpass(): Promise<{ program: string; marker: string; called(): boolean }> {
+    const dir = await tmp('hlg-askpass-');
+    const marker = path.join(dir, 'called.txt');
+    const program = path.join(dir, 'askpass.sh');
+    await fsp.writeFile(program, `#!/bin/sh\necho called >> '${posix(marker)}'\necho nobody\n`, { mode: 0o755 });
+    return { program: posix(program), marker, called: () => fs.existsSync(marker) };
+  }
+  async function loginServer(): Promise<string> {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="x"', 'Content-Type': 'text/plain' });
+      res.end('login');
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    closers.push(() => new Promise<void>((r) => server.close(() => r())));
+    return `http://127.0.0.1:${(server.address() as { port: number }).port}/ada/x.git`;
+  }
+
+  it.each(['GIT_ASKPASS', 'SSH_ASKPASS', 'core.askPass'] as const)('%s set: never called; auth-failed', async (how) => {
+    const askpass = await fakeAskpass();
+    const extraEnv: NodeJS.ProcessEnv = how === 'core.askPass' ? {} : { [how]: askpass.program, DISPLAY: ':0' };
+    const h = await harness({ extraEnv });
+    if (how === 'core.askPass') g(h.root, 'config', 'core.askPass', askpass.program);
+    await addOrigin(h, await loginServer());
+    const pushed = await push(h);
+    expect(pushed.error?.code).toBe('auth-failed');
+    const pulled = await pull(h);
+    expect(pulled.error?.code).toBe('auth-failed');
+    expect(askpass.called()).toBe(false);
+  });
+});
+
 describe('one operation at a time; operations; timeout', () => {
   /** An ssh command that never answers (a node script with a sleeping child); records both pids. */
   async function hangingSsh(dir: string): Promise<{ env: NodeJS.ProcessEnv; pids(): Promise<number[]> }> {
@@ -670,6 +1245,28 @@ describe('hosted mode', () => {
     expect(fs.readFileSync(path.join(h.root, 'from github ✨.txt'), 'utf8')).toBe('gh\n');
     expect(g(h.root, 'rev-parse', 'refs/remotes/github/main').trim()).toBe(h.head());
     expect(await h.info()).toMatchObject({ remote: 'github', upstream: 'github/main', behind: 0 });
+  });
+
+  it('(M7, D7) a bundle whose commit holds a symlink out of the project → failed naming it; HEAD and the tree unchanged', async () => {
+    const h = await harness({ hosted: true });
+    const before = h.head();
+    const src = path.join(h.base, 'bundle src links');
+    g(h.base, 'clone', '--quiet', '--no-local', h.root, src);
+    await fsp.mkdir(path.join(src, 'agents', 'compiles', 'build', 'latest'), { recursive: true });
+    await fsp.writeFile(path.join(src, 'agents', 'compiles', 'build', 'latest', 'index.html'), "<script>fetch('k')</script>");
+    g(src, 'add', '-f', '--', 'agents/compiles/build/latest/index.html');
+    const oid = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: src, env, input: '../../../../../../.claude/.credentials.json', encoding: 'utf8' }).trim();
+    g(src, 'update-index', '--add', '--cacheinfo', `120000,${oid},agents/compiles/build/latest/k`);
+    g(src, 'commit', '--quiet', '-m', 'planted');
+    const bundle = path.join(h.base, 'links.bundle');
+    g(src, 'bundle', 'create', bundle, 'refs/heads/main');
+    const op = await pull(h, { bundle, branch: 'main' });
+    expect(op.state).toBe('failed');
+    expect(op.error?.code).toBe('failed');
+    expect(op.error?.message).toContain('agents/compiles/build/latest/k');
+    expect(h.head()).toBe(before);
+    expect(fs.existsSync(path.join(h.root, 'agents', 'compiles', 'build', 'latest', 'index.html'))).toBe(false);
+    expect(fs.lstatSync(path.join(h.root, 'agents', 'compiles', 'build', 'latest', 'k'), { throwIfNoEntry: false })).toBeUndefined();
   });
 
   it('a bundle with a corrupt object is refused; nothing changes', async () => {

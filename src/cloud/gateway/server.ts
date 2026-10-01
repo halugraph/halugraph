@@ -2,31 +2,46 @@
  * The cloud gateway (spec §13.1–§13.3, §13.6, §13.7, §13.9): the unprivileged, internet-facing process. It never runs
  * user code; it reaches a workspace only over TCP to the address wsd returned, with the per-start workspace key.
  *
- * `startGateway` listens first (systemd socket fd 3, a unix socket or TCP; request headers ≤ 64 KiB), resolves a
- * development `public_url` / `preview_port` of port 0, builds the missing `GatewayDeps` from their factories, copies the
- * UI build (uiStatic.ts) and only then accepts requests (503 before). Every request goes through one pipeline:
+ * `startGateway` first checks the profiles (`UserStore.checkProfiles`, else a full `list()`): one this halugraph cannot
+ * read — damaged, unreadable, a newer schema after a rollback — refuses the start, naming each file (spec §13.9). It
+ * then listens (systemd socket fd 3, a unix socket or TCP; request headers ≤ 64 KiB), resolves a development
+ * `public_url` / `preview_port` of port 0, builds the missing `GatewayDeps` from their factories (`idleIntervalMs` /
+ * `usageIntervalMs` go to the default workspace manager), copies the UI build of this release (uiStatic.ts;
+ * `config.version` is the release name `<version>-<sha7>`) and only then accepts requests (503 before). Every request
+ * goes through one pipeline:
  *
  *   1. Host: the public host; `www.` + it → 301; `<16 × [a-z2-7]>.<preview_domain>` → previewHost.ts; else 421 with
  *      `Connection: close`.
  *   2. `parseCloudPath` (400 / 404 / 301) and the request checks of §13.3 (`checkPublicRequest`: OPTIONS 405,
  *      Service-Worker 403, exact Origin and JSON for mutating methods except `PUT …/api/assets`, Fetch Metadata);
- *      Origin / Fetch Metadata refusals are audited at most once a minute per session (or IP).
+ *      Origin / Fetch Metadata refusals are audited at most once a minute per session (or IPv6 /64, IPv4 address),
+ *      a few a minute per network and 60 a minute in all for signed-out clients (a session's line stays out of that
+ *      ceiling, with its own room — round 6), the rest counted into summary lines (refusalAudit.ts).
  *   3. The session (identity's cookie + `deps.sessions`), its user and the ACL decision — every request.
  *   4. Owner-only access to `/<login>/…`, decided before any workspace is contacted: another user (admins included)
  *      gets the same 404 page for every path; signed out: pages 302 to `/_/auth/login?return=`, API 401 JSON,
  *      upgrades 401.
  *   5. Routes: gateway-owned paths under `/_` (health, `/_/ui/<version>/…`, `/_/dash/…`, `/_/admin/`, the route
  *      modules), the dashboard at `/<login>/`, and the project scope `/<login>/<slug>/…`: the modules' project routes
- *      (`api/git/…`), the UI page (§13.6 steps 1–3), `preview…` → 302 to the preview host, `api/shutdown` and `mcp`
- *      → 404, and the proxy (proxy.ts; WebSockets ws.ts) for `api/…`, `ws`, `ws/terminal/<id>`.
+ *      (`api/git/…`), the UI page at `/<login>/<slug>/` (§13.6 steps 1–3; a deeper extensionless path → 302 to it,
+ *      query kept — the §5.4 rule, so the UI's base path is always the project's), `preview…` → 302 to the preview
+ *      host, `api/shutdown` and `mcp` → 404, and the proxy (proxy.ts; WebSockets ws.ts) for `api/…`, `ws`,
+ *      `ws/terminal/<id>`. A workspace's 401 becomes 502 and its WebSocket close codes 4000–4999 become 1011: "signed
+ *      out" and the other 44xx codes are the gateway's own (policy.ts, ws.ts).
  *   6. The 507 gate (the user's volume `full`, or the host low on disk) for `PUT …/api/assets` and `POST …/api/compile`
- *      (the services gate their own routes); upload size on Content-Length; Sec-Fetch-Dest refusals.
+ *      (the services gate their own routes; all answer `usage.ts` `usageGate`'s words); upload size on
+ *      Content-Length; Sec-Fetch-Dest refusals.
  *   7. User activity (§13.4): a proxied request other than GET / HEAD, a client data frame on a terminal socket, a
  *      load of the project page; `noteWebSocket` counts proxied sockets.
  *
  * WebSockets are closed with 4401 when their session ends (logout, expiry, admin), 4403 when it is revoked, 4503 when
  * the workspace stops (`onStatus` of the default manager, else the upstream's close); every socket re-checks its session
- * every 60 s. `close()` takes ≤ 3 s and never stops a workspace.
+ * every 60 s, and a side that answers none of two pings is cut (ws.ts). An upgrade still on its way (waiting for the
+ * workspace or its handshake) is registered too (`PendingUpgrade`): ended meanwhile, it is refused (401 / 403 / 503)
+ * or, when its 101 is already out, closed at once with the code. A terminal socket is audited by its id
+ * (`terminal-opened` before the workspace is contacted — a failed write refuses it with 503 — and `terminal-closed`).
+ * `close()` takes ≤ 3 s and never stops a workspace; in what is left of it the audit limiters (`request-refused`, and the
+ * login lines of `loginStartAudit.ts`) first wait for their lines in flight (≤ 2 s), then write their last summaries.
  */
 import { randomBytes } from 'node:crypto';
 import fsp from 'node:fs/promises';
@@ -50,6 +65,7 @@ import {
   type ProjectRecord,
   type SessionRecord,
   type UserProfile,
+  type UserStore,
 } from '../contracts';
 import { appRoot } from '../entry';
 import { clientIp as clientIpFn } from './clientIp';
@@ -59,8 +75,10 @@ import { checkPublicRequest, classifyProjectPath, forwardRequestHeaders, isMutat
 import { handlePreviewRequest } from './previewHost';
 import { bodyLimitProblem, proxyHttp, UpstreamPool, type ProxyLimits } from './proxy';
 import { HttpError, MAX_JSON_BODY_BYTES, readJsonBody, sendError, sendHttpError, sendJson } from './respond';
+import { createRefusalAudit, REFUSAL_CLOSE_WAIT_MS, type RefusalAuditStats } from './refusalAudit';
 import { RouteTable } from './router';
 import { createStaticFiles, installUiBuilds, rewriteRelativeUrls, type StaticFiles, type UiBuilds } from './uiStatic';
+import { usageGate } from './usage';
 import { proxyWebSocket, rejectUpgrade, type ProxiedSocket, type WsLimits } from './ws';
 import type { WorkspaceManagerExt } from './workspaces';
 
@@ -71,9 +89,10 @@ export const MAX_WEBSOCKETS_PER_SESSION = 32;
 /** A project server's terminal token as the gateway accepts it (spec §13.6). */
 export const TERMINAL_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const MB = 1024 * 1024;
-const GIB = 1024 * 1024 * 1024;
 
 const systemClock: Clock = { now: () => Date.now() };
+/** `close()`: the part of the close budget kept for the last audit summaries after their limiters' wait. */
+const CLOSE_WRITE_MS = 400;
 
 export interface GatewayLimits {
   proxy?: Partial<ProxyLimits>;
@@ -98,6 +117,10 @@ export interface StartGatewayOptions {
   dashboardDir?: string | null;
   log?: (line: string) => void;
   limits?: GatewayLimits;
+  /** The default workspace manager's idle / reconcile loop (default 60 s; development and e2e: a fast idle test). */
+  idleIntervalMs?: number;
+  /** The default workspace manager's separate usage and host poll (default none: the idle loop polls usage). */
+  usageIntervalMs?: number;
 }
 
 export interface GatewayHandle {
@@ -111,6 +134,8 @@ export interface GatewayHandle {
   closeWebSockets(userId: number, code: number): number;
   /** Open proxied WebSockets (of one user, or all). */
   webSocketCount(userId?: number): number;
+  /** How many `request-refused` minutes, summaries and writes the gateway holds (refusalAudit.ts; tests). */
+  refusalStats(): RefusalAuditStats;
   close(): Promise<void>;
 }
 
@@ -126,13 +151,20 @@ async function defaultModules(): Promise<GatewayModule[]> {
 
 interface BuiltDeps {
   deps: GatewayDeps;
-  /** Closed by the gateway (it created them). */
-  closers: (() => unknown)[];
+  /** Closed by the gateway (it created them); `waitMs`: how long a closer may wait for its audit lines in flight. */
+  closers: ((o?: { waitMs: number }) => unknown)[];
   aclInjected: boolean;
 }
 
-async function buildDeps(config: CloudConfig, secrets: GatewaySecrets, clock: Clock, log: (line: string) => void, given: Partial<GatewayDeps>): Promise<BuiltDeps> {
-  const closers: (() => unknown)[] = [];
+async function buildDeps(
+  config: CloudConfig,
+  secrets: GatewaySecrets,
+  clock: Clock,
+  log: (line: string) => void,
+  given: Partial<GatewayDeps>,
+  timers: { idleIntervalMs?: number; usageIntervalMs?: number } = {},
+): Promise<BuiltDeps> {
+  const closers: ((o?: { waitMs: number }) => unknown)[] = [];
   const acl =
     given.acl ??
     (await (async () => {
@@ -146,7 +178,18 @@ async function buildDeps(config: CloudConfig, secrets: GatewaySecrets, clock: Cl
   const sessions = given.sessions ?? (await import('../auth/sessions')).createSessionStore({ dataDir: config.dataDir, clock, config, log });
   const tokens = given.tokens ?? (await import('../auth/tokens')).createTokenVault(clock);
   const github = given.github ?? (await import('../auth/github')).createGithubUserApi({ config, secrets });
-  const audit = given.audit ?? (await import('../auth/audit')).createAuditLog({ dataDir: config.dataDir, key: secrets.sessionKey, clock, log });
+  const audit =
+    given.audit ??
+    (await (async () => {
+      // login-started lines are bounded per network and in all, and so are the login-refused lines of strangers'
+      // callbacks (loginStartAudit.ts); the summaries of the last minute are written at shutdown
+      const a = (await import('../auth/loginStartAudit')).aggregateLoginStarts(
+        (await import('../auth/audit')).createAuditLog({ dataDir: config.dataDir, key: secrets.sessionKey, clock, log }),
+        { clock, log },
+      );
+      closers.push((c) => a.close(c));
+      return a;
+    })());
   const rate = given.rate ?? (await import('../auth/rateLimit')).createRateLimiter(clock);
   const wsd =
     given.wsd ??
@@ -162,7 +205,18 @@ async function buildDeps(config: CloudConfig, secrets: GatewaySecrets, clock: Cl
   const workspaces =
     given.workspaces ??
     (await (async () => {
-      const m = (await import('./workspaces')).createWorkspaceManager({ config, clock, wsd, users, audit, log, acl, operations });
+      const m = (await import('./workspaces')).createWorkspaceManager({
+        config,
+        clock,
+        wsd,
+        users,
+        audit,
+        log,
+        acl,
+        operations,
+        ...(timers.idleIntervalMs !== undefined ? { pollIntervalMs: timers.idleIntervalMs } : {}),
+        ...(timers.usageIntervalMs !== undefined ? { usageIntervalMs: timers.usageIntervalMs } : {}),
+      });
       closers.push(() => m.close());
       return m;
     })());
@@ -223,12 +277,65 @@ interface WsEntry {
   handle: ProxiedSocket;
 }
 
+/** An upgrade between its session check and its open socket (waiting for the workspace or its handshake). */
+interface PendingUpgrade {
+  userId: number;
+  sessionId: string;
+  /** Set when the socket must not open (its session ended, its access was removed, the workspace stops). */
+  endedCode: number | null;
+}
+
+/** One problem of `UserStore.checkProfiles` as a line: a string, or `{file|path, problem|reason|message|error}`. */
+export function describeProfileProblem(p: unknown): string {
+  if (typeof p === 'string') return p;
+  if (p instanceof Error) return p.message;
+  if (p && typeof p === 'object') {
+    const o = p as Record<string, unknown>;
+    const file = [o.file, o.path].find((v): v is string => typeof v === 'string');
+    const what = [o.problem, o.reason, o.message, o.error].find((v): v is string => typeof v === 'string');
+    if (file !== undefined || what !== undefined) return `${file ?? '(a profile)'}: ${what ?? 'cannot be read'}`;
+  }
+  return String(p);
+}
+
+/**
+ * The profiles this halugraph cannot read (damaged, unreadable, a newer schema — spec §13.9): the store's
+ * `checkProfiles()` when it has one, else the `ProfileError` of a full `list()`.
+ */
+export async function profileProblems(users: UserStore): Promise<string[]> {
+  const check = (users as { checkProfiles?: () => Promise<unknown> }).checkProfiles;
+  if (typeof check === 'function') {
+    const list = await check.call(users);
+    return Array.isArray(list) ? list.map(describeProfileProblem) : [];
+  }
+  try {
+    await users.list();
+    return [];
+  } catch (e) {
+    if ((e as Error)?.name === 'ProfileError') return [(e as Error).message];
+    throw e;
+  }
+}
+
 /** Start the gateway (see the module header). */
 export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandle> {
   const configProblem = cloudConfigProblem(o.config);
   if (configProblem) throw new CloudConfigError(configProblem);
   const clock = o.clock ?? o.deps?.clock ?? systemClock;
   const log = o.log ?? o.deps?.log ?? ((line: string) => console.log(line));
+  // a profile this halugraph cannot read (a rollback below a newer schema, a damaged file) refuses the start before
+  // the gateway listens (spec §13.9): one such profile would otherwise break every login and the revocation sweep
+  const users = o.deps?.users ?? (await import('../auth/users')).createUserStore({ dataDir: o.config.dataDir, clock });
+  const problems = await profileProblems(users);
+  if (problems.length > 0) {
+    throw new CloudConfigError(
+      [
+        `${problems.length} user profile(s) cannot be read by this halugraph (${o.config.version}); the gateway does not start (spec §13.9):`,
+        ...problems.map((p) => `  ${p}`),
+        'A newer schema was written by a newer release: run that release again (or restore the file from before the upgrade). A damaged file: restore it.',
+      ].join('\n'),
+    );
+  }
   const limits = o.limits ?? {};
   const maxWsPerSession = limits.maxWebSocketsPerSession ?? MAX_WEBSOCKETS_PER_SESSION;
   let closing = false;
@@ -263,7 +370,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     for (const u of undo.reverse()) await Promise.resolve().then(u).catch(() => {});
     throw e;
   };
-  const built = await buildDeps(config, o.secrets, clock, log, { ...o.deps, config, clock, log }).catch(failStart);
+  const built = await buildDeps(config, o.secrets, clock, log, { ...o.deps, users, config, clock, log }, { idleIntervalMs: o.idleIntervalMs, usageIntervalMs: o.usageIntervalMs }).catch(failStart);
   undo.push(...built.closers);
   const deps = built.deps;
   const wx = deps.workspaces as Partial<WorkspaceManagerExt>;
@@ -311,7 +418,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   // ------------------------------------------------------------------ WebSocket registry and close hooks
   const wsByUser = new Map<number, Set<WsEntry>>();
   const wsCountBySession = new Map<string, number>();
-  const closeWhere = (pred: (e: WsEntry) => boolean, code: number) => {
+  const pendingUpgrades = new Set<PendingUpgrade>();
+  const closeWhere = (pred: (e: Pick<WsEntry, 'userId' | 'sessionId'>) => boolean, code: number) => {
     let n = 0;
     for (const set of wsByUser.values())
       for (const e of set)
@@ -319,6 +427,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
           e.handle.close(code, '');
           n++;
         }
+    // an upgrade still on its way never opens (a logout in the middle of a slow workspace start, spec §13.3)
+    for (const p of pendingUpgrades) if (p.endedCode === null && pred(p)) p.endedCode = code;
     return n;
   };
   const unsubscribers: (() => void)[] = [];
@@ -350,17 +460,12 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
 
   // ------------------------------------------------------------------ helpers
   const noteActivity = (userId: number) => deps.workspaces.noteUserActivity(userId);
-  const auditedAt = new Map<string, number>();
-  const auditRefusal = (who: Who | null, ip: string, requestId: string, target: string, reason: string) => {
-    const key = who ? `s:${who.session.publicId}` : `ip:${ip}`;
-    const now = clock.now();
-    if ((auditedAt.get(key) ?? -Infinity) > now - 60_000) return;
-    auditedAt.set(key, now);
-    if (auditedAt.size > 10_000) auditedAt.clear();
-    deps.audit
-      .write({ event: 'request-refused', actor: who ? { id: who.user.id, login: who.user.login } : null, ip, requestId, target, result: 'refused', reason })
-      .catch((e: Error) => log(`gateway: audit failed: ${e.message}`));
-  };
+  // request-refused lines: one a minute per session or /64, a few per network, 60 a minute in all for signed-out
+  // clients (a session's line stays out of it, round 6), a bounded queue; the rest are counted into summary lines
+  // (refusalAudit.ts, round 5)
+  const refusals = createRefusalAudit(deps.audit, { clock, log });
+  const auditRefusal = (who: Who | null, ip: string, requestId: string, target: string, reason: string) =>
+    refusals.refused({ session: who ? { publicId: who.session.publicId, actor: { id: who.user.id, login: who.user.login } } : null, ip, requestId, target, reason });
 
   const resolveWho = async (req: IncomingMessage): Promise<Who | null> => {
     const cookie = readCookie(req, sessionCookieName(config));
@@ -413,19 +518,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     return `${u.protocol}//${previewId}.${config.previewDomain}${config.previewPort ? `:${config.previewPort}` : ''}`;
   };
 
-  /** The 507 gate of §13.5 (null when the request may go on). */
-  const fullProblem = (userId: number): { error: string; hint?: string } | null => {
-    const usage = deps.workspaces.usage(userId);
-    if (usage && usage.level === 'full') {
-      const gb = (b: number) => Math.round((b / GIB) * 10) / 10;
-      return {
-        error: `your workspace is full (${gb(usage.usedBytes)} of ${gb(usage.quotaBytes)} GB)`,
-        hint: 'Delete old compiles (Compiles panel) or projects (dashboard), or empty the trash.',
-      };
-    }
-    if (deps.workspaces.hostLowOnDisk()) return { error: 'halugraph is low on disk space; uploads and compiles are paused', hint: 'The administrator has been told. Saving still works.' };
-    return null;
-  };
+  /** The 507 gate of §13.5 (null when the request may go on); the same answers as the services' (usage.ts). */
+  const fullProblem = (userId: number): HttpError | null => usageGate(deps.workspaces.usage(userId), deps.workspaces.hostLowOnDisk());
 
   // ------------------------------------------------------------------ route modules
   const invoke = async (
@@ -546,6 +640,9 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
         return redirect(res, 302, `${previewOrigin(project.previewId)}${p.rest}${p.query}`);
       case 'page':
         if (method !== 'GET' && method !== 'HEAD') return sendError(res, 405, `${method} is not supported here`, undefined, undefined, { allow: 'GET, HEAD' });
+        // a deeper path → the project root (the §5.4 rule): the UI's base path is the page's directory, so it must
+        // only ever run at /<login>/<slug>/
+        if (routeSegments(p.rest).length > 0) return redirect(res, 302, `/${p.login}/${p.slug}/${p.query}`);
         return sendUiPage(req, res, who, project);
       case 'ws':
       case 'terminal':
@@ -561,7 +658,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     const isCompile = method === 'POST' && segs.length === 2 && segs[0] === 'api' && segs[1] === 'compile';
     if (kind === 'asset-upload' || isCompile) {
       const full = fullProblem(who.user.id);
-      if (full) return sendError(res, 507, full.error, full.hint, 'full');
+      if (full) return sendHttpError(res, full);
     }
     const tooBig = bodyLimitProblem(req, kind === 'asset-upload' ? Math.floor(config.limits.maxAttachmentMb * MB) : MAX_JSON_BODY_BYTES);
     if (tooBig) return sendError(res, tooBig.status, tooBig.error, tooBig.hint);
@@ -733,6 +830,32 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     const rate = deps.rate.take('ws', sid);
     if (!rate.ok) return rejectUpgrade(socket, 429, { error: 'too many connections' }, { 'Retry-After': String(rate.retryAfterSec) });
     if ((wsCountBySession.get(sid) ?? 0) >= maxWsPerSession) return rejectUpgrade(socket, 429, { error: `at most ${maxWsPerSession} connections per session` });
+    // from here until the socket is open (or refused), a logout / revocation / workspace stop marks it (closeWhere)
+    const pending: PendingUpgrade = { userId: who.user.id, sessionId: sid, endedCode: null };
+    pendingUpgrades.add(pending);
+    try {
+      await upgradeToWorkspace(req, socket, head, { who, project, parsed, query, kind, ip, requestId, pending });
+    } finally {
+      pendingUpgrades.delete(pending);
+    }
+  };
+
+  /** The refusal for an upgrade whose socket must not open (`PendingUpgrade.endedCode`). */
+  const refuseEnded = (socket: Duplex, code: number) =>
+    code === WS_CLOSE_SIGNED_OUT
+      ? rejectUpgrade(socket, 401, { error: 'signed out' })
+      : code === WS_CLOSE_ACCESS_REMOVED
+        ? rejectUpgrade(socket, 403, { error: 'your access was removed' })
+        : rejectUpgrade(socket, 503, { error: 'your workspace is stopping' }, { 'Retry-After': '2' });
+
+  const upgradeToWorkspace = async (
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    u: { who: Who; project: ProjectRecord; parsed: CloudPath & { kind: 'project' }; query: string; kind: ProjectPathKind; ip: string; requestId: string; pending: PendingUpgrade },
+  ) => {
+    const { who, project, parsed, query, kind, ip, requestId, pending } = u;
+    const sid = who.session.publicId;
     let target;
     try {
       target = await deps.workspaces.ensureProject(who.user, project);
@@ -744,6 +867,34 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
       throw e;
     }
     if (socket.destroyed || closing) return;
+    if (pending.endedCode !== null) return refuseEnded(socket, pending.endedCode);
+    // a terminal is audited by its id only (spec §13.10): opened before the workspace is contacted — a failed write
+    // refuses it — and closed when the socket ends (a failed write goes to the journal)
+    const actor = { id: who.user.id, login: who.user.login };
+    const terminalTarget = kind === 'terminal' ? `${project.slug}/terminal/${auditableId(routeSegments(parsed.rest)[2] ?? '')}` : null;
+    let terminalOpened = false;
+    const terminalClosed = (result: 'ok' | 'failed', reason?: string) => {
+      if (terminalTarget === null) return;
+      deps.audit
+        .write({ event: 'terminal-closed', actor, ip, requestId, target: terminalTarget, result, ...(reason ? { reason } : {}) })
+        .catch((e: Error) => log(`gateway: the audit log could not be written (terminal-closed): ${e.message}`));
+    };
+    if (terminalTarget !== null) {
+      try {
+        await deps.audit.write({ event: 'terminal-opened', actor, ip, requestId, target: terminalTarget, result: 'ok' });
+      } catch (e) {
+        log(`gateway: the audit log could not be written (terminal-opened): ${(e as Error).message}`);
+        return rejectUpgrade(socket, 503, { error: 'halugraph cannot record this right now — try again later' }, { 'Retry-After': '10' });
+      }
+      if (socket.destroyed || closing) {
+        terminalClosed('failed', 'the browser went away');
+        return;
+      }
+      if (pending.endedCode !== null) {
+        terminalClosed('failed', 'the session ended');
+        return refuseEnded(socket, pending.endedCode);
+      }
+    }
     // counted from here (the handshake holds a slot too)
     wsCountBySession.set(sid, (wsCountBySession.get(sid) ?? 0) + 1);
     const userId = who.user.id;
@@ -771,6 +922,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
         return st === 'running' ? null : WS_CLOSE_WORKSPACE_STOPPING;
       },
       onOpen: (handle) => {
+        terminalOpened = true;
         entry = { userId, sessionId: sid, handle };
         let set = wsByUser.get(userId);
         if (!set) {
@@ -780,8 +932,11 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
         set.add(entry);
         deps.workspaces.noteWebSocket(userId, 1);
         if (closing) handle.close(1001, '');
+        // ended during the workspace's handshake: open for a moment, closed at once with the reason
+        else if (pending.endedCode !== null) handle.close(pending.endedCode, '');
       },
       onEnd: () => {
+        terminalClosed(terminalOpened ? 'ok' : 'failed', terminalOpened ? undefined : 'the workspace refused it');
         const n = (wsCountBySession.get(sid) ?? 1) - 1;
         if (n <= 0) wsCountBySession.delete(sid);
         else wsCountBySession.set(sid, n);
@@ -808,6 +963,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   const close = () => (closed ??= shutdown());
   const shutdown = async () => {
     closing = true;
+    const began = performance.now();
     const grace = limits.shutdownGraceMs ?? 2_000;
     closeWhere(() => true, 1001);
     const listenerClosed = new Promise<void>((r) => server.close(() => r()));
@@ -818,7 +974,12 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     pool.close();
     for (const u of unsubscribers) u();
     stopRevocation?.();
-    await waitAtMost(Promise.allSettled(built.closers.map((c) => Promise.resolve().then(c))), Math.max(100, 2_900 - grace));
+    // what is left of the 2.9 s, for the closers side by side: the audit limiters (request-refused here, the login
+    // lines in the audit closer) first wait for their lines in flight (≤ 2 s, round 6), so their last summaries reach
+    // the audit log rather than the journal, and keep CLOSE_WRITE_MS to write them
+    const left = Math.max(100, 2_900 - (performance.now() - began));
+    const wait = { waitMs: Math.min(REFUSAL_CLOSE_WAIT_MS, Math.max(0, left - CLOSE_WRITE_MS)) };
+    await waitAtMost(Promise.allSettled([refusals.close(wait), ...built.closers.map((c) => Promise.resolve().then(() => c(wait)))]), left);
   };
 
   return {
@@ -826,6 +987,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     port,
     config,
     deps,
+    refusalStats: () => refusals.stats(),
     closeWebSockets: (userId, code) => closeWhere((e) => e.userId === userId, code),
     webSocketCount: (userId) => {
       if (userId !== undefined) return wsByUser.get(userId)?.size ?? 0;
@@ -835,6 +997,11 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     },
     close,
   };
+}
+
+/** A terminal id as the audit log shows it (the path segment is the client's: anything else is not repeated). */
+function auditableId(id: string): string {
+  return /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : '(invalid id)';
 }
 
 /** Wait for `p`, but at most `ms` (an unref'd timer: never keeps the process alive). */

@@ -284,6 +284,32 @@ describe('lifecycle', () => {
     expect(await fsp.readFile(path.join(buildDir, a.record.id, 'index.html'), 'utf8')).toBe('A');
   });
 
+  it('(M7, D7) the copy to latest never copies what a symlink leads to outside the build (a link inside it is copied)', async () => {
+    const { root, mgr } = await setup();
+    const outside = await tmp('hlg-comp-outside-');
+    await fsp.writeFile(path.join(outside, 'credentials.json'), 'sk-SECRET');
+    const { record } = await mgr.request('main', T0);
+    await writeBuild(root, record.id, { 'index.html': 'page', 'inner.js': 'inner' });
+    const build = path.join(root, 'agents', 'compiles', 'build', record.id);
+    let fileLinks = true;
+    try {
+      await fsp.symlink(path.join(outside, 'credentials.json'), path.join(build, 'k'), 'file');
+      await fsp.symlink('inner.js', path.join(build, 'alias.js'), 'file');
+    } catch (err) {
+      if (!(WIN && (err as NodeJS.ErrnoException).code === 'EPERM')) throw err;
+      fileLinks = false; // (Windows without Developer Mode: the junction below covers the rule)
+      console.warn('compiles.test: no file symlinks on this Windows — only the junction case runs');
+    }
+    await fsp.symlink(outside, path.join(build, 'out'), 'junction');
+    await mgr.done(record.id, 'succeeded');
+    const latest = path.join(root, 'agents', 'compiles', 'build', 'latest');
+    const names = (await fsp.readdir(latest)).sort();
+    expect(names).not.toContain('k');
+    expect(names).not.toContain('out');
+    if (fileLinks) expect(await fsp.readFile(path.join(latest, 'alias.js'), 'utf8')).toBe('inner');
+    expect(await fsp.readFile(path.join(latest, 'index.html'), 'utf8')).toBe('page');
+  });
+
   it('concurrent successes leave latest equal to one complete build', async () => {
     const { root, mgr } = await setup();
     const reqs = await Promise.all([0, 1, 2, 3].map((i) => mgr.request('main', new Date(T0.getTime() + i * 1000))));

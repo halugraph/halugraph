@@ -8,6 +8,7 @@ import { fallbackPreviewBase } from '../api/base';
 import { attachmentTarget, cleanupUnusedAttachments, runForSelected } from '../attachments/actions';
 import { currentHosted, dashboardHref } from '../cloud/hosted';
 import { restartWorkspace } from '../cloud/restart';
+import { sessionEnded } from '../cloud/session';
 import { pullFlow, pushFlow } from '../git/flows';
 import { pushBlocker } from '../git/model';
 import { useGit } from '../git/state';
@@ -241,11 +242,13 @@ async function messageAgent() {
 }
 
 const hasActiveGraph = () => useStore.getState().activeGraph !== null;
-/** *(M7)* Push / pull can work here: git, a repository, a commit — and nothing running (spec §13.8). */
+/** *(M7)* Push / pull can work here: git, a repository, a commit — and nothing running (spec §13.8), and the cloud session did not end. */
 const canUseGit = () => {
   const g = useGit.getState();
-  return g.running === null && pushBlocker(g.info, g.error) === null;
+  return !sessionEnded() && g.running === null && pushBlocker(g.info, g.error) === null;
 };
+/** *(M7)* The workspace can still be reached (in the cloud: the session did not end; always true locally). */
+const workspaceReachable = () => !sessionEnded();
 /** *(M7)* The page runs behind the cloud gateway (`ProjectInfo.hosted`). */
 const isHosted = () => currentHosted() !== null;
 const hasAttachmentTarget = () => attachmentTarget() !== null;
@@ -312,7 +315,7 @@ export function builtinCommands(): Command[] {
       category: 'File',
       description: 'Your projects, usage and push targets on halugraph.com',
       visible: isHosted,
-      run: () => window.location.assign(dashboardHref(currentHosted())),
+      run: () => window.location.assign(dashboardHref()),
     },
     {
       id: 'cloud.restartWorkspace',
@@ -320,6 +323,7 @@ export function builtinCommands(): Command[] {
       category: 'File',
       description: 'Stop and start your workspace (after a halugraph update)',
       visible: isHosted,
+      when: workspaceReachable,
       run: () => restartWorkspace(),
     },
     // Edit
@@ -353,7 +357,15 @@ export function builtinCommands(): Command[] {
       description: 'Show the terminal (the last one used; opens one when none is open) — from a terminal, back to the editor',
       run: toggleTerminal,
     },
-    { id: 'terminal.new', title: 'New terminal', category: 'View', keys: 'Ctrl+Shift+`', description: 'Open a new terminal in the project folder', run: async () => void (await newTerminal()) },
+    {
+      id: 'terminal.new',
+      title: 'New terminal',
+      category: 'View',
+      keys: 'Ctrl+Shift+`',
+      description: 'Open a new terminal in the project folder',
+      when: workspaceReachable,
+      run: async () => void (await newTerminal()),
+    },
     {
       id: 'terminal.screenReader',
       title: 'Toggle terminal screen reader mode',

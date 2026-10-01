@@ -9,14 +9,18 @@
  *    for one user share one start.
  *  - Children get an allow-listed environment (PATH, locale, TZ …; HOME, HALUGRAPH_HOME, the identity): never
  *    the gateway's own variables, so no `HALUGRAPH_DEV_*` secret reaches a workspace (spec §13 invariant 2).
+ *    A workspace also gets `HALUGRAPH_AGENT_PATH` and the variables of e2e/fake-agents
+ *    (`WORKSPACE_ENV_PASSTHROUGH`), so e2e runs give it the fake agent CLIs; a job never does.
  *  - Children end when the gateway ends: the supervisor watches its stdin pipe (`--exit-with-stdin`) and
  *    stops its project servers; `stopWorkspace` is SIGTERM, ≤ 10 s, then the whole process tree.
  *  - `usage` walks the home (st_blocks, hard links once), at most every 10 minutes per user; the "total" is the
  *    user's quota and the inode total that of a real image (`quota / 8192`, `mkfs -i 8192`, spec §13.5).
  *  - `job` verifies the user's token and mints an installation token with the wsd area's GitHub App
  *    (`createGithubApp`; the key from `HALUGRAPH_DEV_GITHUB_APP_KEY`), then runs `halugraph-cloud job
- *    --work-dir <temp>` with the `JobWireRequest` line (+ the bundle) on stdin (src/cloud/job/protocol.ts) and
- *    reads the result line (+ the bundle) from stdout; the token is revoked and the folder removed afterwards.
+ *    --work-dir <temp>` with the `JobWireRequest` line (+ `sourceBranch` for "Push as a new branch", + the bundle)
+ *    on stdin (src/cloud/job/protocol.ts) and reads the result line (+ the bundle) from stdout; the outcome is
+ *    `jobOutcomeOf` (an import of branch '' names the default branch the job found); the token is revoked and the
+ *    folder removed afterwards.
  *  - `grow` is a no-op; `firewallCheck` is ok (there is no firewall).
  */
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -29,7 +33,7 @@ import { isValidBranchName, LOGIN_RE } from '../../shared/cloudNames';
 import { pidAlive, signalAll } from '../../server/terminal/killTree';
 import type { CloudConfig, Clock, EnsureWorkspaceRequest, JobOutcome, JobRequest, VolumeUsage, WorkspaceEndpoint, WsdApi, WsdStatusRow } from '../contracts';
 import { cloudCommand } from '../entry';
-import { isValidRepo, readJobOutput, writeJobInput, type JobWireRequest } from '../job/protocol';
+import { isValidRepo, jobOutcomeOf, readJobOutput, writeJobInput, type JobWireRequest } from '../job/protocol';
 import { killTree, readJsonLine, treeOf, waitForExit } from '../workspace/children';
 import { MAX_RUNNING_PROJECTS_CAP, safeGitName, USAGE_MAX_AGE_MS } from '../workspace/protocol';
 import type { CommandFor } from '../workspace/runner';
@@ -41,6 +45,13 @@ export const DEV_APP_KEY_ENV = 'HALUGRAPH_DEV_GITHUB_APP_KEY';
 
 /** Variables a workspace or job child may inherit from the gateway (everything else is dropped). */
 export const CHILD_ENV_ALLOWLIST: readonly string[] = ['PATH', 'LANG', 'LANGUAGE', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TERM', 'SHELL', 'SystemRoot', 'TMPDIR', 'TMP', 'TEMP'];
+
+/**
+ * Also passed to a workspace (never to a job): where its project servers look for agent CLIs
+ * (`HALUGRAPH_AGENT_PATH`, src/server/terminal/agents.ts) and what the fake CLIs of e2e/fake-agents read — so an
+ * e2e run gives workspaces the fakes instead of the machine's real `claude` / `codex`. None is a secret.
+ */
+export const WORKSPACE_ENV_PASSTHROUGH: readonly string[] = ['HALUGRAPH_AGENT_PATH', 'HLG_FAKE_NODE', 'HLG_FAKE_AGENT_LOG', 'HLG_FAKE_CLAUDE_VERSION', 'HLG_FAKE_CODEX_VERSION'];
 
 export interface LocalWsdOptions {
   config: CloudConfig;
@@ -81,9 +92,10 @@ function positiveInt(v: unknown): v is number {
   return typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
 }
 
-export function childEnv(base: NodeJS.ProcessEnv, extra: Record<string, string>): NodeJS.ProcessEnv {
+/** The allow-listed variables of `base` (plus those of `also`), then `extra`. */
+export function childEnv(base: NodeJS.ProcessEnv, extra: Record<string, string>, also: readonly string[] = []): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const k of CHILD_ENV_ALLOWLIST) if (base[k] !== undefined) env[k] = base[k];
+  for (const k of [...CHILD_ENV_ALLOWLIST, ...also]) if (base[k] !== undefined) env[k] = base[k];
   return { ...env, ...extra };
 }
 
@@ -161,7 +173,7 @@ export function createLocalWsd(o: LocalWsdOptions): LocalWsd {
       '--no-skel',
       '--exit-with-stdin',
     ]);
-    const env = childEnv(baseEnv, { ...cmd.env, HOME: home, HALUGRAPH_HOME: path.join(home, '.halugraph'), USER: r.login, LOGNAME: r.login });
+    const env = childEnv(baseEnv, { ...cmd.env, HOME: home, HALUGRAPH_HOME: path.join(home, '.halugraph'), USER: r.login, LOGNAME: r.login }, WORKSPACE_ENV_PASSTHROUGH);
     const child = spawn(cmd.command, cmd.args, { cwd: home, env, stdio: ['pipe', 'pipe', 'pipe'], detached: POSIX, windowsHide: true });
     ws.child = child;
     child.stdin!.on('error', () => undefined); // never written: its end tells the supervisor the gateway is gone
@@ -228,6 +240,7 @@ export function createLocalWsd(o: LocalWsdOptions): LocalWsd {
     if (!positiveInt(r.user) || !positiveInt(r.installationId) || !positiveInt(r.repoId)) return fail('failed', 'invalid job request');
     if (r.kind !== 'push' && r.kind !== 'pull' && r.kind !== 'import') return fail('failed', 'invalid job kind');
     if (!(isValidBranchName(r.branch) || (r.kind === 'import' && r.branch === ''))) return fail('failed', 'invalid branch name');
+    if (r.sourceBranch !== undefined && (r.kind !== 'push' || typeof r.sourceBranch !== 'string' || !isValidBranchName(r.sourceBranch))) return fail('failed', 'invalid source branch');
     if (r.kind === 'push' && !input) return fail('failed', 'a push needs a bundle');
     if (closing) return fail('failed', 'wsd is shutting down');
     if (jobs.has(r.user) || jobs.size >= config.capacity.maxConcurrentJobs) {
@@ -272,7 +285,7 @@ export function createLocalWsd(o: LocalWsdOptions): LocalWsd {
         await cleanup();
         return fail('failed', 'GitHub sent an invalid repository name');
       }
-      ({ token } = await gh.installationToken(r.installationId, r.repoId));
+      ({ token } = await gh.installationToken(r.installationId, r.repoId, r.kind === 'push' ? 'write' : 'read'));
       tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-job-'));
       const cmd = command(['job', '--work-dir', tmp]);
       const c = spawn(cmd.command, cmd.args, { cwd: tmp, env: childEnv(baseEnv, { ...cmd.env, HOME: tmp }), stdio: ['pipe', 'pipe', 'pipe'], detached: POSIX, windowsHide: true });
@@ -287,22 +300,25 @@ export function createLocalWsd(o: LocalWsdOptions): LocalWsd {
       }, jobTimeoutMs);
       timer.unref();
       signal?.addEventListener('abort', kill, { once: true });
-      const wire: JobWireRequest = { token, gitUrl: config.github.gitUrl.replace(/\/+$/, ''), repo: perm.fullName, branch: r.branch, kind: r.kind };
+      const wire: JobWireRequest = {
+        token,
+        gitUrl: config.github.gitUrl.replace(/\/+$/, ''),
+        repo: perm.fullName,
+        branch: r.branch,
+        ...(r.sourceBranch !== undefined ? { sourceBranch: r.sourceBranch } : {}),
+        kind: r.kind,
+      };
       if (wire.gitUrl.startsWith('http:')) wire.insecureHttp = true;
       c.stdin!.on('error', () => undefined);
       void writeJobInput(c.stdin!, wire, r.kind === 'push' ? input : null).catch(() => {
         c.stdin!.destroy();
         input?.destroy();
       });
-      const { result, bundle } = await readJobOutput(c.stdout!);
-      const outcome: JobOutcome & { branch?: string } = { ok: result.ok };
-      if (result.old !== undefined) outcome.old = result.old;
-      if (result.new !== undefined) outcome.new = result.new;
-      if (result.branch !== undefined) outcome.branch = result.branch;
-      if (result.rejected) outcome.rejected = true;
-      if (result.code) outcome.code = result.code;
-      if (result.error) outcome.error = result.error;
-      if (!result.ok && !outcome.code) outcome.code = 'failed';
+      const { result, bundle: sent } = await readJobOutput(c.stdout!);
+      // pull / import: the branch the job fetched (import of '' → the default branch it found), never another
+      const outcome = jobOutcomeOf(r, result);
+      const bundle = outcome.ok ? sent : undefined;
+      if (sent && !bundle) sent.destroy(); // a refused outcome never hands its bundle on
       // the token is revoked and the folder removed once the job ended and its bundle was read (or dropped)
       const bundleDone = bundle ? new Promise<void>((res) => bundle.once('close', () => res())) : Promise.resolve();
       if (!bundle) c.stdout!.resume();

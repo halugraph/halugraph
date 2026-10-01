@@ -16,6 +16,7 @@ import type { CloudWorkspace } from '../../shared/cloudApi';
 import { fakeAcl, fakeGithubApi, memoryAudit, memoryTokens, memoryUserStore, profile } from '../testing/serviceFakes';
 import {
   WorkspaceUnavailable,
+  type Clock,
   type CloudConfig,
   type GatewayDeps,
   type GatewayModule,
@@ -53,7 +54,8 @@ export function cloudConfig(dataDir: string, over: Partial<CloudConfig> = {}): C
     dataDir,
     aclPath: path.join(dataDir, 'acl.yaml'),
     insecureDev: true,
-    github: { appId: 1, appSlug: 'halugraph', clientId: 'Iv1.test', apiUrl: 'http://127.0.0.1:1', webUrl: 'https://github.test', gitUrl: 'https://github.test' },
+    // the process backend talks only to a loopback GitHub (spec §13.1)
+    github: { appId: 1, appSlug: 'halugraph', clientId: 'Iv1.test', apiUrl: 'http://127.0.0.1:1', webUrl: 'http://127.0.0.1:1', gitUrl: 'http://127.0.0.1:1' },
     backend: 'process',
     docker: { runtime: 'runc', subnetPool: '10.213.0.0/16', dns: ['1.1.1.1'], slice: 'halugraph-ws.slice', uidBase: 2000000, codexSandbox: 'none', wsdSocket: '/nonexistent/wsd.sock' },
     store: { images: '/nonexistent/images', mounts: '/nonexistent/mnt', preallocate: true, budgetGb: 600, overcommit: 2, hostMinFreeGb: 100 },
@@ -129,6 +131,8 @@ export interface FakeWorkspaces extends WorkspaceManager {
   usageOf: Map<number, CloudUsage>;
   lowDisk: boolean;
   statusOf: CloudWorkspace['status'];
+  /** When set, `ensureProject` waits for it (a workspace that is slow to answer). */
+  gate: Promise<void> | null;
   onStatus(cb: (userId: number, w: CloudWorkspace) => void): () => void;
   emitStatus(userId: number, status: CloudWorkspace['status']): void;
 }
@@ -146,12 +150,14 @@ export function fakeWorkspaces(): FakeWorkspaces {
     usageOf: new Map(),
     lowDisk: false,
     statusOf: 'running',
+    gate: null,
     status: () => ({ status: w.statusOf, since: '2026-10-01T00:00:00.000Z' }),
     start: () => {
       throw new Error('not in these tests');
     },
     async ensureProject(user: UserProfile, p: ProjectRecord) {
       w.calls.push(`ensure ${user.id} ${p.slug}`);
+      if (w.gate) await w.gate;
       if (w.unavailable) throw w.unavailable;
       if (!w.target) throw new Error('no target');
       return w.target;
@@ -291,6 +297,8 @@ export interface KitOptions {
   limits?: GatewayLimits;
   /** Listen on a unix socket in the temp folder instead of TCP. */
   unix?: boolean;
+  /** The gateway's clock (default the system's). */
+  clock?: Clock;
 }
 
 /** skmp (id 1, admin) with projects synth + drums; anna (id 2) with project synth; eve (3) is denied by the ACL. */
@@ -343,7 +351,17 @@ export async function startKit(o: KitOptions = {}): Promise<Kit> {
     workspaces: ws,
     operations: {} as GatewayDeps['operations'],
   };
-  const gw = await startGateway({ config, secrets: { githubClientSecret: 's', sessionKey: new Uint8Array(32) }, deps, modules: o.modules ?? [], uiDir: ui, dashboardDir: dash, log: (l) => logs.push(l), limits: o.limits });
+  const gw = await startGateway({
+    config,
+    secrets: { githubClientSecret: 's', sessionKey: new Uint8Array(32) },
+    deps,
+    modules: o.modules ?? [],
+    uiDir: ui,
+    dashboardDir: dash,
+    log: (l) => logs.push(l),
+    limits: o.limits,
+    ...(o.clock ? { clock: o.clock } : {}),
+  });
   const pub = new URL(gw.url);
   return {
     dir,

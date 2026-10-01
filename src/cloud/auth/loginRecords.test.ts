@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createLoginRecordStore, LOGIN_TTL_MS, safeReturnPath, stateMatches } from './loginRecords';
+import { createLoginRecordStore, LOGIN_TTL_MS, PENDING_PER_NETWORK, safeReturnPath, stateMatches } from './loginRecords';
 import { fakeClock } from './testTimers';
 
 const WIN = process.platform === 'win32';
@@ -114,6 +114,39 @@ describe.skipIf(WIN)('login records (state + PKCE, single use, 10 minutes) — c
     expect(fs.readdirSync(path.join(dataDir, 'gateway', 'login'))).toHaveLength(1);
   });
 
+  it('caps the pending records: past maxPending the oldest is evicted (login starts have no global rate limit, D10)', async () => {
+    const clock = fakeClock();
+    const store = createLoginRecordStore({ dataDir, clock, maxPending: 5 });
+    const made = [];
+    for (let i = 0; i < 8; i++) {
+      made.push(await store.create(`/${i}/`));
+      clock.advance(1);
+    }
+    expect(fs.readdirSync(path.join(dataDir, 'gateway', 'login'))).toHaveLength(5);
+    for (const r of made.slice(0, 3)) expect(await store.consume(r.cookieValue)).toBeNull();
+    for (const [i, r] of made.slice(3).entries()) expect(await store.consume(r.cookieValue)).toMatchObject({ returnTo: `/${i + 3}/` });
+  });
+
+  it('counts the records an earlier gateway left behind (oldest first) and forgets consumed ones', async () => {
+    const clock = fakeClock();
+    const before = createLoginRecordStore({ dataDir, clock });
+    const old = [];
+    for (let i = 0; i < 3; i++) {
+      old.push(await before.create('/old/'));
+      clock.advance(1000);
+    }
+    const store = createLoginRecordStore({ dataDir, clock, maxPending: 4 });
+    const a = await store.create('/a/');
+    expect(await store.consume(a.cookieValue)).not.toBeNull();
+    const b = await store.create('/b/');
+    const c = await store.create('/c/');
+    // 3 old + b + c = 5 > 4: the oldest old one goes, the consumed one is not counted
+    expect(await store.consume(old[0].cookieValue)).toBeNull();
+    expect(await store.consume(old[1].cookieValue)).not.toBeNull();
+    expect(await store.consume(b.cookieValue)).not.toBeNull();
+    expect(await store.consume(c.cookieValue)).not.toBeNull();
+  });
+
   it('stateMatches compares in constant time and refuses anything malformed', () => {
     const s = 'a'.repeat(43);
     const h = createHash('sha256').update(s).digest('hex');
@@ -124,3 +157,84 @@ describe.skipIf(WIN)('login records (state + PKCE, single use, 10 minutes) — c
     expect(stateMatches(null, h)).toBe(false);
   });
 });
+
+describe.skipIf(WIN)('pending login records per network: a flood evicts only its own (round 4, decision a) — cloud mode is Linux-only (spec §13)', () => {
+  const pendingFiles = () => fs.readdirSync(path.join(dataDir, 'gateway', 'login')).filter((n) => n.endsWith('.json')).length;
+
+  it('caps each network well above what the login rate limit lets it start in 10 minutes', () => {
+    // the rate limit lets a level start at most 2 × its capacity in a record's 10 minutes (capacity + refill)
+    expect(PENDING_PER_NETWORK['v6/64']).toBeGreaterThan(40);
+    expect(PENDING_PER_NETWORK['v4']).toBeGreaterThan(40);
+    expect(PENDING_PER_NETWORK['v6/56']).toBeGreaterThan(400);
+    expect(PENDING_PER_NETWORK['v4/24']).toBeGreaterThan(400);
+    expect(PENDING_PER_NETWORK['v6/48']).toBeGreaterThan(2000);
+    expect(PENDING_PER_NETWORK['v6/48'] * 2).toBeLessThanOrEqual(10_000);
+  });
+
+  it('one /64 past its cap loses its own oldest record, nobody else’s', async () => {
+    const clock = fakeClock();
+    const store = createLoginRecordStore({ dataDir, clock, perNetwork: { 'v6/64': 3 } });
+    const victim = await store.create('/v/', '2001:db8:9:9::1');
+    const mine = [];
+    for (let i = 0; i < 5; i++) {
+      mine.push(await store.create(`/${i}/`, `2001:db8:1:1::${i + 1}`));
+      clock.advance(1);
+    }
+    expect(pendingFiles()).toBe(4);
+    for (const r of mine.slice(0, 2)) expect(await store.consume(r.cookieValue)).toBeNull();
+    for (const r of mine.slice(2)) expect(await store.consume(r.cookieValue)).not.toBeNull();
+    expect(await store.consume(victim.cookieValue)).toMatchObject({ returnTo: '/v/' });
+  });
+
+  it('a flood from one /48 (many /64s and /56s) past the store’s cap never evicts another network’s record', async () => {
+    const clock = fakeClock();
+    const store = createLoginRecordStore({ dataDir, clock, maxPending: 40, perNetwork: { 'v6/48': 1000 } });
+    const victims = [await store.create('/a/', '198.51.100.7'), await store.create('/b/', '2001:db8:2:1::1'), await store.create('/c/', 'unknown')];
+    for (let i = 0; i < 300; i++) {
+      await store.create('/x/', `2001:db8:1:${(i * 37).toString(16)}::1`);
+      clock.advance(1);
+    }
+    expect(pendingFiles()).toBe(40);
+    for (const v of victims) expect(await store.consume(v.cookieValue)).not.toBeNull();
+  }, 30_000);
+
+  it('inside a /48 the busiest /56 and /64 lose first: a neighbour with one record keeps it', async () => {
+    const clock = fakeClock();
+    const store = createLoginRecordStore({ dataDir, clock, perNetwork: { 'v6/48': 20, 'v6/56': 1000, 'v6/64': 1000 } });
+    const neighbour = await store.create('/n/', '2001:db8:1:200::1');
+    for (let i = 0; i < 60; i++) {
+      await store.create('/x/', `2001:db8:1:1${(i % 4).toString(16)}::1`);
+      clock.advance(1);
+    }
+    expect(pendingFiles()).toBe(20);
+    expect(await store.consume(neighbour.cookieValue)).toMatchObject({ returnTo: '/n/' });
+  });
+
+  it('many flooding networks lose their own records first: a client with one record keeps it', async () => {
+    const clock = fakeClock();
+    const store = createLoginRecordStore({ dataDir, clock, maxPending: 30 });
+    const victim = await store.create('/v/', '203.0.113.9');
+    for (let i = 0; i < 120; i++) {
+      await store.create('/x/', `192.0.${i % 6}.${(i % 50) + 1}`);
+      clock.advance(1);
+    }
+    expect(pendingFiles()).toBe(30);
+    expect(await store.consume(victim.cookieValue)).not.toBeNull();
+  });
+
+  it('the network survives a restart: a new gateway still evicts the flood, not the victim', async () => {
+    const clock = fakeClock();
+    const before = createLoginRecordStore({ dataDir, clock });
+    const victim = await before.create('/v/', '203.0.113.9');
+    clock.advance(1);
+    for (let i = 0; i < 10; i++) await before.create('/x/', `192.0.2.${i + 1}`);
+    const store = createLoginRecordStore({ dataDir, clock, maxPending: 8 });
+    await store.create('/y/', '192.0.2.99');
+    expect(pendingFiles()).toBe(8);
+    expect(await store.consume(victim.cookieValue)).not.toBeNull();
+    // the record keeps the network only (the /64 or the IPv4 address), never more
+    const text = fs.readdirSync(path.join(dataDir, 'gateway', 'login')).map((n) => fs.readFileSync(path.join(dataDir, 'gateway', 'login', n), 'utf8'));
+    expect(text.every((t) => /"client":"192\.0\.2\.\d+"/.test(t))).toBe(true);
+  });
+});
+

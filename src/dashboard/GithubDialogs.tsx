@@ -30,6 +30,7 @@ import { CloudApiError } from './api';
 import { DialogError } from './components';
 import { useDashEnv } from './env';
 import { slugFromRepo, uniqueSlug } from './format';
+import { DASH_LABELS, ONLY_SELECT, TARGET_STEPS } from './labels';
 import { newSlugProblem } from './ProjectDialogs';
 import { authorizeUrl, newRepoUrl } from './route';
 import { errorText, useToast } from './toast';
@@ -42,7 +43,7 @@ function AuthorizeGithub({ href, what }: { href: string; what: string }) {
       severity="info"
       action={
         <Button color="inherit" href={href} variant="outlined" size="small" sx={{ whiteSpace: 'nowrap', alignSelf: 'center' }}>
-          Authorize with GitHub
+          {DASH_LABELS.authorize}
         </Button>
       }
     >
@@ -85,7 +86,7 @@ function RepoList({ repos, loading, value, onChange, onReload }: { repos: Repo[]
         </Typography>
         <Box sx={{ flex: 1 }} />
         <Button size="small" startIcon={<Refresh fontSize="small" />} onClick={onReload} disabled={loading} sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
-          Refresh list
+          {DASH_LABELS.refreshList}
         </Button>
       </Stack>
       <Box sx={{ border: 1, borderColor: 'divider', borderRadius: 1, maxHeight: 240, overflow: 'auto', px: 1.5, py: 0.5, bgcolor: (t) => t.palette.hlg.input }}>
@@ -129,11 +130,17 @@ function RepoList({ repos, loading, value, onChange, onReload }: { repos: Repo[]
   );
 }
 
+/**
+ * The push target picker of `project`. `choose` opens it on the repository list even when the project has a target
+ * (the deep link `/<login>/?target=<slug>`: Push without a target, or back from a re-authorization that started at
+ * "Change repository").
+ */
 export function TargetDialog({
   project,
   login,
   githubAuthorized,
   installUrl,
+  choose = false,
   onClose,
   onChanged,
 }: {
@@ -141,11 +148,12 @@ export function TargetDialog({
   login: string;
   githubAuthorized: boolean;
   installUrl: string;
+  choose?: boolean;
   onClose: () => void;
   onChanged: (p: CloudProject | null) => void;
 }) {
   return project ? (
-    <TargetDialogOpen key={project.slug} project={project} login={login} githubAuthorized={githubAuthorized} installUrl={installUrl} onClose={onClose} onChanged={onChanged} />
+    <TargetDialogOpen key={project.slug} project={project} login={login} githubAuthorized={githubAuthorized} installUrl={installUrl} choose={choose} onClose={onClose} onChanged={onChanged} />
   ) : null;
 }
 
@@ -154,6 +162,7 @@ function TargetDialogOpen({
   login,
   githubAuthorized,
   installUrl,
+  choose,
   onClose,
   onChanged,
 }: {
@@ -161,12 +170,13 @@ function TargetDialogOpen({
   login: string;
   githubAuthorized: boolean;
   installUrl: string;
+  choose: boolean;
   onClose: () => void;
   onChanged: (p: CloudProject | null) => void;
 }) {
   const { api } = useDashEnv();
   const { toast } = useToast();
-  const [picking, setPicking] = useState(!project.target);
+  const [picking, setPicking] = useState(choose || !project.target);
   const [choice, setChoice] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ message: string; hint?: string } | null>(null);
@@ -204,10 +214,10 @@ function TargetDialogOpen({
             </DialogContentText>
             <Stack direction="row" spacing={1}>
               <Button variant="outlined" onClick={() => setPicking(true)} disabled={busy}>
-                Change repository
+                {DASH_LABELS.changeRepository}
               </Button>
               <Button color="error" onClick={() => void bind(null)} disabled={busy}>
-                Disconnect
+                {DASH_LABELS.disconnect}
               </Button>
             </Stack>
           </Stack>
@@ -218,18 +228,20 @@ function TargetDialogOpen({
             </DialogContentText>
             <Box component="ol" sx={{ m: 0, pl: 2.5, '& li': { mb: 1, fontSize: 13 } }}>
               <li>
-                Create an empty repository on GitHub:{' '}
+                <strong>{TARGET_STEPS[0]}</strong> —{' '}
                 <Link href={newRepoUrl(installUrl, project.slug, login)} target="_blank" rel="noopener noreferrer">
-                  Create on GitHub
+                  {DASH_LABELS.createRepo}
                 </Link>
               </li>
               <li>
-                Install the halugraph app on it (choose “Only select repositories”):{' '}
+                <strong>{TARGET_STEPS[1]}</strong> — choose “{ONLY_SELECT}” and pick that one:{' '}
                 <Link href={installUrl} target="_blank" rel="noopener noreferrer">
-                  Install the app
+                  {DASH_LABELS.installApp}
                 </Link>
               </li>
-              <li>Pick it here.</li>
+              <li>
+                <strong>{TARGET_STEPS[2]}</strong> ({DASH_LABELS.refreshList} when it is not there yet).
+              </li>
             </Box>
             {needsAuth ? (
               <AuthorizeGithub href={authorizeUrl(login, project.slug)} what="list your repositories" />
@@ -247,7 +259,7 @@ function TargetDialogOpen({
         </Button>
         {picking ? (
           <Button variant="contained" disabled={busy || choice === null || needsAuth} onClick={() => choice !== null && void bind(choice)}>
-            Connect
+            {DASH_LABELS.connect}
           </Button>
         ) : null}
       </DialogActions>
@@ -313,7 +325,7 @@ function ImportDialogOpen({
   };
   return (
     <Dialog open onClose={busy ? undefined : onClose} aria-labelledby="import-title" maxWidth="sm" fullWidth>
-      <DialogTitle id="import-title">New project from GitHub</DialogTitle>
+      <DialogTitle id="import-title">{DASH_LABELS.importProject}</DialogTitle>
       <DialogContent>
         <Stack spacing={2}>
           <DialogContentText sx={{ fontSize: 13 }}>
@@ -357,7 +369,7 @@ function ImportDialogOpen({
           Cancel
         </Button>
         <Button variant="contained" onClick={submit} disabled={busy || !choice || slug === '' || problem !== null || needsAuth}>
-          Import
+          {DASH_LABELS.import}
         </Button>
       </DialogActions>
     </Dialog>

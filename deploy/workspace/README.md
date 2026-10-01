@@ -1,8 +1,10 @@
 # deploy/workspace — the workspace image (spec §13.4)
 
-`halugraph-workspace:<version>` is the image of every workspace container (`hlg-ws-<n>`) and every job container
-(`hlg-job-<n>-<k>`). `deploy/ornio/release.sh` builds it natively on the host (arm64 on ornio) from a release folder
-and smoke-tests it; it is never pulled from a registry.
+`halugraph-workspace:<version>-<sha7>` is the image of every workspace container (`hlg-ws-<n>`) and every job
+container (`hlg-job-<n>-<k>`); its tag is the release name, the `config.version` wsd starts it by (spec §13.9).
+`deploy/ornio/release.sh` builds it natively on the host (arm64 on ornio) from a release folder as
+`halugraph-workspace:candidate-<release>`, smoke-tests it and only then gives it the release name; it is never
+pulled from a registry.
 
 | file | what |
 |---|---|
@@ -15,7 +17,7 @@ Build (the build arguments are the lines of `versions.env`; the build checks the
 ```bash
 docker build -f deploy/workspace/Dockerfile \
   $(grep -E '^[A-Z0-9_]+=' deploy/workspace/versions.env | sed 's/^/--build-arg /') \
-  -t halugraph-workspace:<version> <release folder>
+  -t halugraph-workspace:<version>-<sha7> <release folder>
 ```
 
 The pins are `UNSET` in the repository until the first deployment fills them in from the host (spec §13.12); a

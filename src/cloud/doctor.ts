@@ -5,8 +5,12 @@
  * Checks: configuration; the ACL file (owner, mode, schema); the credentials (present, root, 0400; the gateway's
  * secrets parse); the GitHub App (a JWT call to `GET /app`, the client id / secret pair; the callback URL is
  * listed for a manual check); Docker (Engine ≥ 25, API ≥ 1.44, runc with the November 2025 fixes, cgroup v2
- * controllers, AppArmor, the named runtime, live-restore); the uid range against /etc/passwd and /etc/subuid; the
- * slice; the firewall chains; the store (allocated vs budget, free space); memory; TLS (certificate names and
+ * controllers, AppArmor, the named runtime, live-restore); the uid range wsd accepts against /etc/passwd and
+ * /etc/subuid; the slice; the firewall (asked of wsd on its admin socket: wsd holds the snapshot of the rules it
+ * installed); *(round 6)* volume maintenance under way (wsd's `ping` on the same socket: each row `#seq verb since`,
+ * and `stopping` while wsd waits for it, warn — a reboot or poweroff is forced after 30 min and would cut a
+ * `resize2fs` short); the store (allocated vs budget, free space); the mount folder (root 0700, also its parent: no host
+ * account traverses into a home) and updatedb's PRUNEPATHS (no root walker in a user's volume); memory; TLS (certificate names and
  * expiry, a handshake without the client certificate fails); end to end through Cloudflare (`/_/health` with this
  * version and `cf-ray`, a random preview host reaches the gateway's 404, the cache never `HIT`s); and a probe
  * workspace (two containers with the workspace options) that must not reach the host, the LAN, the other probe or
@@ -21,12 +25,14 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import tls from 'node:tls';
 import type { CloudConfig } from './contracts';
+import { createWsdClient } from './wsd/client';
 import { createDockerClient, LABEL_TEST, type DockerClient, workspaceContainerSpec, workspaceNetworkSpec, allocateSubnet, demuxDockerStream, discard, workspaceContainerName, workspaceNetworkName } from './wsd/docker';
-import { createFirewall, hostAddresses, type Firewall } from './wsd/firewall';
+import { everyHostIpv4 } from './wsd/firewall';
 import { createGithubApp, type GithubApp } from './wsd/githubApp';
 import { groupFile, passwdFile } from './wsd/passwd';
+import { adminSocketPath, type MaintenanceRow } from './wsd/protocol';
 import { execRunner, type CommandRunner } from './wsd/runner';
-import { createVolumeManager, GIB } from './wsd/volumes';
+import { createVolumeManager, GIB, MAX_SEQ } from './wsd/volumes';
 
 export type Status = 'pass' | 'warn' | 'fail' | 'skip';
 
@@ -50,6 +56,8 @@ export interface FileInfo {
   mode: number;
   size: number;
   isFile: boolean;
+  isDir?: boolean;
+  isSymlink?: boolean;
 }
 
 export interface DoctorDeps {
@@ -65,7 +73,10 @@ export interface DoctorDeps {
   runner: CommandRunner;
   fetch: typeof fetch;
   githubApp(config: CloudConfig, privateKeyPem: string): GithubApp;
-  firewall(config: CloudConfig): Firewall;
+  /** wsd's `firewall_check` on its admin socket: the rules against the snapshot wsd installed. */
+  firewallCheck(config: CloudConfig): Promise<{ ok: boolean; missing: string[] }>;
+  /** *(round 6)* wsd's `ping` on its admin socket: the volume maintenance under way, `stopping` while wsd waits for it. */
+  wsdPing(config: CloudConfig): Promise<{ version: string; maintenance?: MaintenanceRow[]; stopping?: true }>;
   allocatedBytes(config: CloudConfig): Promise<number>;
   /** A TLS handshake to 127.0.0.1:443 for `servername` without a client certificate: does the server answer HTTP? */
   tlsWithoutClientCert(servername: string): Promise<'answered' | 'refused' | 'unreachable'>;
@@ -146,6 +157,25 @@ export function defaultGatewayFromRoute(text: string): string | null {
     return [0, 8, 16, 24].map((s) => (n >>> s) & 255).join('.');
   }
   return null;
+}
+
+/** Whether updatedb.conf's PRUNEPATHS holds `dir` or a folder above it (so no nightly root walk enters a volume). */
+export function prunePathsCover(updatedbConf: string, dir: string): boolean {
+  let paths: string[] = [];
+  for (const line of updatedbConf.split('\n')) {
+    const m = /^\s*PRUNEPATHS\s*=\s*"([^"]*)"\s*$/.exec(line);
+    if (m) paths = m[1].split(/\s+/).filter(Boolean); // the last assignment counts, like the shell's
+  }
+  const want = dir.replace(/\/+$/, '');
+  return paths.some((p) => {
+    const q = p.replace(/\/+$/, '');
+    return q === want || (q !== '' && want.startsWith(`${q}/`)) || q === '';
+  });
+}
+
+/** ping's maintenance rows as text: `#<seq> <verb> since <since>`, "(waiting for its lock)" when not running yet. */
+export function maintenanceSummary(rows: readonly MaintenanceRow[]): string {
+  return rows.map((m) => `#${m.seq} ${m.verb} since ${m.since}${m.running ? '' : ' (waiting for its lock)'}`).join('; ');
 }
 
 export function exitCodeOf(findings: readonly Finding[]): 0 | 1 | 2 {
@@ -319,9 +349,10 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
 
   // uid range
   await guard('uids', 'workspace uid range', async () => {
-    const problems = uidRangeProblems(config.docker.uidBase, 1_000_000, (await deps.readText('/etc/passwd')) ?? '', (await deps.readText('/etc/subuid')) ?? '');
-    if (problems.length) fail('uids', 'workspace uid range', problems.join('; '), `choose a docker.uid_base whose 1,000,000 uids no account or subuid range uses`);
-    else pass('uids', 'workspace uid range', `${config.docker.uidBase}…${config.docker.uidBase + 999_999}`);
+    // exactly the range wsd accepts: uid_base + 1 … uid_base + MAX_SEQ (and uid_base itself)
+    const problems = uidRangeProblems(config.docker.uidBase, MAX_SEQ + 1, (await deps.readText('/etc/passwd')) ?? '', (await deps.readText('/etc/subuid')) ?? '');
+    if (problems.length) fail('uids', 'workspace uid range', problems.join('; '), `choose a docker.uid_base whose ${(MAX_SEQ + 1).toLocaleString('en-US')} uids no account or subuid range uses`);
+    else pass('uids', 'workspace uid range', `${config.docker.uidBase}…${config.docker.uidBase + MAX_SEQ}`);
   });
 
   // slice
@@ -333,11 +364,35 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
     else pass('slice', `slice ${config.docker.slice}`);
   });
 
-  // firewall
+  // firewall: wsd's own check (its snapshot of the host addresses), on admin.sock
   await guard('firewall', 'workspace firewall', async () => {
-    const missing = await deps.firewall(config).check();
-    if (missing.length) fail('firewall', 'workspace firewall', missing.join('; '), 'start halugraph-wsd.service (it installs the rules), and check that nothing flushes iptables');
+    let r: { ok: boolean; missing: string[] };
+    try {
+      r = await deps.firewallCheck(config);
+    } catch (e) {
+      return fail('firewall', 'workspace firewall', (e as Error).message, 'start halugraph-wsd.service (it installs the rules and answers on /run/halugraph-wsd/admin.sock), and run doctor as root');
+    }
+    if (!r.ok) fail('firewall', 'workspace firewall', r.missing.join('; ') || 'incomplete', 'wsd could not (re)install these rules: check that nothing flushes iptables or holds the xtables lock (journalctl -u halugraph-wsd)');
     else pass('firewall', 'workspace firewall');
+  });
+
+  // (round 6) volume maintenance under way (wsd's ping on admin.sock): a reboot or poweroff would cut it short
+  await guard('maintenance', 'volume maintenance', async () => {
+    let p: Awaited<ReturnType<DoctorDeps['wsdPing']>>;
+    try {
+      p = await deps.wsdPing(config);
+    } catch (e) {
+      // (the firewall check, on the same socket, already fails with the fix)
+      return skip('maintenance', 'volume maintenance', `wsd does not answer: ${(e as Error).message}`);
+    }
+    facts.wsd = { version: p.version, maintenance: p.maintenance ?? null, stopping: p.stopping === true };
+    if (!p.maintenance) return warn('maintenance', 'volume maintenance', `wsd ${p.version || '(no version)'} does not report its volume maintenance`, 'this wsd predates the maintenance report: before a reboot or poweroff, look for a repair or shrink under way in journalctl -u halugraph-wsd');
+    const rows = maintenanceSummary(p.maintenance);
+    if (p.maintenance.length > 0) {
+      return warn('maintenance', 'volume maintenance', `${p.stopping ? 'wsd is stopping and waits for: ' : ''}${rows}`, "do not reboot or power off the host now (systemd forces a shutdown after 30 min): it kills resize2fs too, and a shrink cut short corrupts the user's only copy; run doctor again until this passes (journalctl -u halugraph-wsd shows the progress)");
+    }
+    if (p.stopping) return warn('maintenance', 'volume maintenance', 'wsd is stopping (no volume maintenance to wait for)', 'wsd exits in a moment: start it again (systemctl start halugraph-wsd) unless it is being stopped on purpose; journalctl -u halugraph-wsd says why it stops');
+    pass('maintenance', 'volume maintenance', 'none under way');
   });
 
   // store
@@ -351,6 +406,37 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
     else pass('store', 'store allocation', `${(allocated / GIB).toFixed(1)} of ${(budget / GIB).toFixed(0)} GB`);
     if (free < config.store.hostMinFreeGb * GIB) warn('host-disk', "host's free disk", `${(free / GIB).toFixed(1)} GB free`, `free space on ${config.store.images} (below store.host_min_free_gb the gateway starts nothing)`);
     else pass('host-disk', "host's free disk", `${(free / GIB).toFixed(0)} GB free`);
+  });
+
+  // the mount folder and its parent: root 0700, so no host account traverses into a mounted home
+  await guard('mounts', 'mount folder', async () => {
+    const bad: string[] = [];
+    const dirs: string[] = [];
+    for (const dir of [path.dirname(config.store.mounts), config.store.mounts]) {
+      const info = await deps.fileInfo(dir);
+      const problem = !info
+        ? `${dir} is missing`
+        : info.isSymlink
+          ? `${dir} is a symbolic link`
+          : info.isDir === false || info.isFile
+            ? `${dir} is not a directory`
+            : info.uid !== 0 || (info.mode & 0o077) !== 0
+              ? `${dir}: uid ${info.uid}, mode ${(info.mode & 0o777).toString(8)}`
+              : null;
+      if (problem) {
+        bad.push(problem);
+        dirs.push(dir);
+      }
+    }
+    if (bad.length) fail('mounts', 'mount folder', bad.join('; '), `chown root:root ${dirs.join(' ')} && chmod 0700 ${dirs.join(' ')} (a missing or linked one: install -d -m 0700 -o root -g root, spec §13.5)`);
+    else pass('mounts', 'mount folder', `${config.store.mounts} root 0700`);
+  });
+  // a nightly updatedb (plocate / mlocate) runs as root: it must not walk the users' volumes
+  await guard('updatedb', 'updatedb', async () => {
+    const conf = await deps.readText('/etc/updatedb.conf');
+    if (conf === null) return pass('updatedb', 'updatedb', 'no /etc/updatedb.conf (no locate database)');
+    if (!prunePathsCover(conf, config.store.mounts)) warn('updatedb', 'updatedb', `PRUNEPATHS in /etc/updatedb.conf does not hold ${config.store.mounts}`, `add ${config.store.mounts} to PRUNEPATHS in /etc/updatedb.conf (deploy/ornio/README.md step 3)`);
+    else pass('updatedb', 'updatedb', `PRUNEPATHS holds ${config.store.mounts}`);
   });
 
   // memory
@@ -473,7 +559,8 @@ export async function probeWorkspace(docker: DockerClient, config: CloudConfig, 
       const target = i === 0;
       const gw = await deps.lanGateway();
       spec.Env = [...spec.Env, `HLG_EXPECT_UID=${uid}`];
-      spec.Cmd = target ? ['node', '-e', PROBE_TARGET_SCRIPT] : ['node', '-e', PROBE_SCRIPT, ips[0] ?? '-', gw ?? '-', ...(o.hostAddrs ?? hostAddresses().map((a) => a.replace(/\/32$/, '')))];
+      // every address of the host (private ones too): the probe must reach none of them
+      spec.Cmd = target ? ['node', '-e', PROBE_TARGET_SCRIPT] : ['node', '-e', PROBE_SCRIPT, ips[0] ?? '-', gw ?? '-', ...(o.hostAddrs ?? everyHostIpv4())];
       if (!target) {
         spec.AttachStdin = true;
         spec.AttachStdout = true;
@@ -533,7 +620,7 @@ export function realDoctorDeps(): DoctorDeps {
     },
     async fileInfo(file) {
       const st = await fsp.lstat(file).catch(() => null);
-      return st ? { uid: st.uid, mode: st.mode, size: st.size, isFile: st.isFile() } : null;
+      return st ? { uid: st.uid, mode: st.mode, size: st.size, isFile: st.isFile(), isDir: st.isDirectory(), isSymlink: st.isSymbolicLink() } : null;
     },
     readText: (file) => fsp.readFile(file, 'utf8').catch(() => null),
     async statfs(dir) {
@@ -544,7 +631,8 @@ export function realDoctorDeps(): DoctorDeps {
     runner,
     fetch,
     githubApp: (config, pem) => createGithubApp({ appId: config.github.appId, privateKeyPem: pem, apiUrl: config.github.apiUrl, clock: { now: () => Date.now() } }),
-    firewall: (config) => createFirewall({ runner, extraBlocked: config.firewall.extraBlocked }),
+    firewallCheck: (config) => createWsdClient(adminSocketPath(config.docker.wsdSocket)).firewallCheck(),
+    wsdPing: (config) => createWsdClient(adminSocketPath(config.docker.wsdSocket)).ping(),
     allocatedBytes: (config) => createVolumeManager({ store: config.store, uidBase: config.docker.uidBase, runner, clock: { now: () => Date.now() } }).allocatedBytes(),
     tlsWithoutClientCert: (servername) =>
       new Promise((resolve) => {

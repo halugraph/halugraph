@@ -3,18 +3,26 @@
  * child process with `--work-dir <temp folder>`). It reads `JobWireRequest` + (push) the bundle from stdin and
  * prints one `JobWireResult` line (+ the bundle for pull / import) on stdout.
  *
- *   push    git init --bare W/r.git; git fetch W/in.bundle refs/heads/<b>:refs/heads/<b>;
+ *   push    git init --bare W/r.git; git fetch W/in.bundle refs/heads/<src>:refs/heads/<b> (<src> = sourceBranch,
+ *           "Push as a new branch", else <b>); rm W/in.bundle; git fsck --no-dangling --strict;
  *           git ls-remote <url> refs/heads/<b> (the old sha); git push --porcelain <url> refs/heads/<b>:refs/heads/<b>
- *   pull    git init --bare W/r.git; git fetch <url> refs/heads/<b>:refs/heads/<b>; git bundle create W/out.bundle refs/heads/<b>
- *   import  the same; an empty branch means the repository's default branch (git ls-remote --symref <url> HEAD)
+ *   pull    git init --bare W/r.git; git fetch <url> refs/heads/<b>:refs/heads/<b>; git fsck --no-dangling --strict;
+ *           git bundle create W/out.bundle refs/heads/<b>; rm -r W/r.git; stream W/out.bundle
+ *   import  the same; an empty branch means the repository's default branch (git ls-remote --symref <url> HEAD),
+ *           reported as `branch` in the result
  *
- * After the bundle fetch, `git fsck --strict` checks every object it brought (git < 2.47 does not apply
- * transfer.fsckObjects to bundles). Every git runs with an environment built from nothing (only PATH is taken over): GIT_CONFIG_NOSYSTEM=1,
- * GIT_CONFIG_GLOBAL=/dev/null, HOME=/nonexistent, GIT_TERMINAL_PROMPT=0, and `-c core.hooksPath=/dev/null
+ * After every fetch, `git fsck --no-dangling --strict` checks every object it brought (the fresh repository holds
+ * nothing else): git ≤ 2.47 does not apply transfer.fsckObjects to bundles (measured on 2.43, Ubuntu 24.04's git);
+ * for the fetch from GitHub it repeats what transfer.fsckObjects did. Every git runs with an environment built from
+ * nothing (only PATH is taken over): GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=/dev/null, HOME=/nonexistent,
+ * GIT_TERMINAL_PROMPT=0, and `-c core.hooksPath=/dev/null
  * -c protocol.allow=never -c protocol.https.allow=always -c credential.helper= -c http.followRedirects=initial
  * -c transfer.fsckObjects=true`. The token reaches only the git children that talk to GitHub, as
  * GIT_CONFIG_COUNT=1 / GIT_CONFIG_KEY_0=http.<gitUrl>/.extraheader / GIT_CONFIG_VALUE_0=AUTHORIZATION: basic …
  * — never an argument, a file or a result. Never a force push.
+ *
+ * W is a tmpfs whose pages count against the job's memory limit (spec §13.8 step 5): a file leaves it as soon as
+ * the next step no longer needs it, so a 2 GiB bundle and its pack are never there together with a second copy.
  */
 import { spawn } from 'node:child_process';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -182,6 +190,12 @@ export async function runJob(argv: string[], io: JobIo = { stdin: process.stdin,
   const repoDir = path.join(work, 'r.git');
   const gd = `--git-dir=${repoDir}`;
   const created: string[] = [];
+  /** Every object of the fresh repository (all the last fetch brought) passes git fsck --strict. */
+  const fsckOrFail = async (what: string): Promise<void> => {
+    const fsck = await git([gd, 'fsck', '--no-progress', '--no-dangling', '--strict']);
+    if (fsck.code === 124) throw new JobFailure('timeout', 'git fsck took too long');
+    if (fsck.code !== 0) throw new JobFailure('failed', `${what}: ${scrub(fsck.stderr) || `git fsck exit ${fsck.code}`}`);
+  };
 
   try {
     await fsp.mkdir(work, { recursive: true });
@@ -204,13 +218,16 @@ export async function runJob(argv: string[], io: JobIo = { stdin: process.stdin,
       if (size === 0) throw new JobFailure('failed', 'no bundle was sent');
       created.push(repoDir);
       await must(['init', '--bare', '--quiet', repoDir], 'git init');
-      // the bundle is a local file: allow the file transport for this one command only
-      const fetched = await git([gd, 'fetch', '--quiet', '--no-tags', bundle, `refs/heads/${req.branch}:refs/heads/${req.branch}`], { extraConfig: ['-c', 'protocol.file.allow=always'] });
+      // the bundle is a local file: allow the file transport for this one command only. "Push as a new branch":
+      // the bundle holds the current branch (sourceBranch), stored and pushed under the new name
+      const source = req.sourceBranch ?? req.branch;
+      const fetched = await git([gd, 'fetch', '--quiet', '--no-tags', bundle, `refs/heads/${source}:refs/heads/${req.branch}`], { extraConfig: ['-c', 'protocol.file.allow=always'] });
       if (fetched.code !== 0) throw new JobFailure('failed', `the bundle is not valid: ${scrub(fetched.stderr) || `exit ${fetched.code}`}`);
-      // git < 2.47 does not apply transfer.fsckObjects to bundles (Ubuntu 24.04 ships 2.43): check every object
-      // the bundle brought (the repository holds nothing else) before anything is sent to GitHub
-      const fsck = await git([gd, 'fsck', '--no-progress', '--no-dangling', '--strict']);
-      if (fsck.code !== 0) throw new JobFailure('failed', `the bundle is not valid: ${scrub(fsck.stderr) || `git fsck exit ${fsck.code}`}`);
+      // /work is a tmpfs charged to the job's memory: the bundle goes as soon as its objects are in r.git
+      await fsp.rm(bundle, { force: true });
+      // git ≤ 2.47 does not apply transfer.fsckObjects to bundles (Ubuntu 24.04 ships 2.43): check every object
+      // the bundle brought before anything is sent to GitHub
+      await fsckOrFail('the bundle is not valid');
       const head = (await must([gd, 'rev-parse', '--verify', '--quiet', `refs/heads/${req.branch}^{commit}`], 'git rev-parse')).stdout.trim();
       if (!SHA_RE.test(head)) throw new JobFailure('failed', 'the bundle has no commit for the branch');
       const old = remoteSha((await must([gd, 'ls-remote', remoteUrl, `refs/heads/${req.branch}`], 'git ls-remote', { token: true })).stdout, `refs/heads/${req.branch}`);
@@ -238,6 +255,8 @@ export async function runJob(argv: string[], io: JobIo = { stdin: process.stdin,
     created.push(repoDir);
     await must(['init', '--bare', '--quiet', repoDir], 'git init');
     await must([gd, 'fetch', '--quiet', '--no-tags', remoteUrl, `refs/heads/${branch}:refs/heads/${branch}`], 'git fetch', { token: true });
+    // the bundle the workspace gets is checked here too (spec §13.8): transfer.fsckObjects did it for the fetch
+    await fsckOrFail('GitHub sent objects that are not valid');
     const head = (await must([gd, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], 'git rev-parse')).stdout.trim();
     if (!SHA_RE.test(head)) throw new JobFailure('failed', 'GitHub sent no commit for the branch');
     const out = path.join(work, 'out.bundle');
@@ -245,6 +264,8 @@ export async function runJob(argv: string[], io: JobIo = { stdin: process.stdin,
     await must([gd, 'bundle', 'create', '--quiet', out, `refs/heads/${branch}`], 'git bundle create');
     const st = await fsp.stat(out);
     if (st.size > MAX_BUNDLE_BYTES) throw new JobFailure('full', 'the repository is larger than 2 GiB');
+    // the bundle holds everything now: the repository leaves the tmpfs (charged to the job's memory) before streaming
+    await fsp.rm(repoDir, { recursive: true, force: true });
     await emit({ ok: true, new: head, branch, bundleBytes: st.size });
     await pipeline(createReadStream(out), io.stdout, { end: false });
     return 0;

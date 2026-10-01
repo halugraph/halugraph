@@ -13,13 +13,14 @@
  * - Resizes are debounced (`RESIZE_DEBOUNCE_MS`) and a size equal to the last one the server knows is
  *   never sent — on Windows, Git Bash under ConPTY can lose the first key typed after a resize.
  * - No xterm here: the view (TerminalView) owns the renderer and the replay gate (replayGate.ts).
- * - *(M7, spec §13.6)* Behind the cloud gateway a close with 4401 / 4403 / 4503 ends the cloud session
- *   (`cloud/session.ts`) and this socket for good; when the session ends any other way (a 401), every
- *   terminal socket closes and stops retrying.
+ * - *(M7, spec §13.6)* After every close `sessionEndedByClose` (`cloud/session.ts`) decides whether the cloud
+ *   session ended — 4503 at once; 4401 / 4403 and, on a hosted page, an attempt refused before it opened once the
+ *   gateway's `GET /_/api/me` confirms — and then this socket stops for good (no retry while it is being decided);
+ *   when the session ends any other way (a 401), every terminal socket closes and stops retrying.
  */
 import type { TerminalControlMessage } from '../../shared/api';
 import { backoffDelay, closeCodeOf, DEFAULT_BACKOFF, type BackoffOptions } from '../api/ws';
-import { endSessionFromCloseCode, onSessionEnded } from '../cloud/session';
+import { onSessionEnded, sessionEndedByClose } from '../cloud/session';
 import { readTerminalToken, terminalSocketUrl } from './token';
 
 /** Debounce of resize messages (ms). */
@@ -252,8 +253,10 @@ export function connectTerminal(options: TerminalSocketOptions, handlers: Termin
     }
     s.binaryType = 'arraybuffer';
     socket = s;
+    let opened = false;
     s.onopen = () => {
       if (socket !== s) return;
+      opened = true;
       attempt = 0;
       setState('open');
       flushQueue();
@@ -281,12 +284,29 @@ export function connectTerminal(options: TerminalSocketOptions, handlers: Termin
     s.onclose = (ev: unknown) => {
       if (socket !== s) return;
       socket = null;
-      // the cloud gateway: signed out / access removed / workspace stopping — no retry can help
-      if (endSessionFromCloseCode(closeCodeOf(ev))) {
-        stop();
+      // (M7) the cloud session ended (signed out / access removed / workspace stopping): no retry can help
+      let verdict: boolean | Promise<boolean>;
+      try {
+        verdict = sessionEndedByClose(closeCodeOf(ev), opened);
+      } catch {
+        verdict = false;
+      }
+      if (typeof verdict === 'boolean') {
+        if (verdict) stop();
+        else scheduleRetry();
         return;
       }
-      scheduleRetry();
+      setState('reconnecting'); // asking the gateway first
+      verdict.then(
+        (ended) => {
+          if (state === 'closed' || socket !== null) return;
+          if (ended) stop();
+          else scheduleRetry();
+        },
+        () => {
+          if (state !== 'closed' && socket === null) scheduleRetry();
+        },
+      );
     };
   }
 

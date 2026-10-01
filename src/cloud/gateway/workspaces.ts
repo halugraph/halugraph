@@ -11,8 +11,23 @@
  * `close()` never stops workspaces: they are not the gateway's children (spec §13.4 lifecycle). With the process
  * backend the local wsd ends its children with the gateway — that is the local wsd's business.
  *
- * Audit events: workspace-started (duration), workspace-stopped (reason), workspace-refused (code, at most one per
- * user per minute), workspace-failed, usage-threshold.
+ * Audit events (spec §13.10): workspace-started (duration), workspace-stopped (reason), workspace-refused (capacity,
+ * store: admission, at most one per user per minute; firewall, store, capacity: wsd's refusals), workspace-failed,
+ * volume-created / volume-grown (reported by wsd with the start: `{volume: {created?, grownToGb?}}`),
+ * volume-check-failed (e2fsck could not repair the image), usage-threshold. Never refused for a failed write (the
+ * failure goes to the journal).
+ *
+ * A stop — the user's, the idle loop's, an admin's, a revocation's — first cancels the user's running long operations
+ * (`operationScope`: create, import, push, pull), so nothing of theirs outlives it (spec §13.3 revocation); so does a
+ * workspace that went away (stopped from the host CLI, crashed: reason `gone`). A stop wsd could not do leaves the
+ * workspace `failed` with reason `stop-failed`; the next stop (the revocation sweep retries) asks wsd again and audits
+ * `workspace-stopped` once wsd confirmed it.
+ *
+ * A project server started by this gateway remembers the login it was started for: after a GitHub rename the next
+ * request restarts it, so its hosted info (`HostedInfo.basePath`, `publicUrl`) names the new login.
+ *
+ * Timers: the idle / reconcile loop (`pollIntervalMs`, 60 s) also polls usage; `usageIntervalMs` gives usage (and the
+ * host's memory and disk) its own interval (development and e2e: a fast idle test).
  */
 import { randomBytes } from 'node:crypto';
 import { isValidSlug } from '../../shared/cloudNames';
@@ -252,6 +267,8 @@ export interface WorkspaceManagerOptions {
   hostProbe?: HostProbe;
   /** The idle / usage / reconcile loop (default 60 s; 0 = no timer, tests call `tick()`). */
   pollIntervalMs?: number;
+  /** A separate usage (and host probe) poll, in addition to the loop's (default none: the loop's alone). */
+  usageIntervalMs?: number;
   /** How long `ensureProject` waits for a project server to start before answering "starting" (default 20 s). */
   projectStartWaitMs?: number;
   /** How long a start waits for the supervisor to answer (default 60 s) and how often it asks (250 ms). */
@@ -288,8 +305,26 @@ export interface WorkspaceManagerExt extends WorkspaceManager {
   runningCount(): number;
   /** Status changes (the proxy closes WebSockets with 4503 when a workspace stops). */
   onStatus(cb: (userId: number, ws: CloudWorkspace) => void): () => void;
+  /**
+   * Register a long operation of the user (create, import, push, pull): `stop` — and a revocation, which goes through
+   * it (spec §13.3) — calls `cancel(reason)` (the caller fails its operation) and aborts `signal`. `done()` when it ends.
+   */
+  operationScope(userId: number, cancel: (reason: string) => void): OperationScope;
   /** One round of the 60 s loop (tests). */
   tick(): Promise<void>;
+}
+
+export interface OperationScope {
+  /** Aborted when the user's workspace is stopped (or the user revoked) while the operation runs. */
+  signal: AbortSignal;
+  done(): void;
+}
+
+/** `m.operationScope` when the manager has it (the default one does), else a scope nothing cancels. */
+export function operationScopeOf(m: WorkspaceManager, userId: number, cancel: (reason: string) => void): OperationScope {
+  const x = m as Partial<WorkspaceManagerExt>;
+  if (typeof x.operationScope === 'function') return x.operationScope(userId, cancel);
+  return { signal: new AbortController().signal, done: () => {} };
 }
 
 export interface ProjectsView {
@@ -311,6 +346,8 @@ interface ProjectRun {
   terminalToken: string;
   lastUsedAt: number;
   verifiedAt: number;
+  /** The login this gateway started it for (its hosted info names it); unknown for one found running. */
+  login?: string;
 }
 
 interface WsState {
@@ -370,10 +407,37 @@ function validEndpoint(e: unknown): e is WorkspaceEndpoint {
   );
 }
 
+/**
+ * The volume events of an `ensure_workspace` answer (`{volume: {created?, grownToGb?}}`, spec §13.5, §13.10): what to
+ * audit, checked (wsd is privileged, but the answer is still parsed defensively).
+ */
+export function volumeEventsOf(answer: unknown, quotaBytes: number): { event: 'volume-created' | 'volume-grown'; reason: string }[] {
+  if (!isRecord(answer) || !isRecord(answer.volume)) return [];
+  const v = answer.volume;
+  const out: { event: 'volume-created' | 'volume-grown'; reason: string }[] = [];
+  if (v.created === true) out.push({ event: 'volume-created', reason: `${Math.round(quotaBytes / GIB)} GiB` });
+  if (typeof v.grownToGb === 'number' && Number.isFinite(v.grownToGb) && v.grownToGb > 0 && v.grownToGb <= 1_000_000) out.push({ event: 'volume-grown', reason: `→ ${v.grownToGb} GiB` });
+  return out;
+}
+
 const REFUSAL_OF_CODE: Record<string, WorkspaceUnavailable['reason']> = {
   'cloud-volume-check-failed': 'volume-check-failed',
   'cloud-store-full': 'store-full',
   'cloud-capacity': 'busy',
+  // wsd's `maintenance` on ensure_workspace: a host CLI volume verb holds the user's lock (spec §13.5)
+  maintenance: 'busy',
+  // wsd's `busy`: anything else that is only for now (no free workspace network, too many connections, a leftover
+  // mount that would not go away) — the busy page, never "under maintenance"
+  busy: 'busy',
+};
+
+/** wsd refusals that are audited as `workspace-refused` with these reasons (spec §13.10), not as failures. */
+export const REFUSED_AUDIT_REASON: Readonly<Record<string, string>> = {
+  'cloud-firewall-missing': 'firewall',
+  'cloud-store-full': 'store',
+  'cloud-capacity': 'capacity',
+  maintenance: 'maintenance',
+  busy: 'capacity: wsd is busy',
 };
 
 const MESSAGE_OF_CODE: Record<string, string> = {
@@ -381,7 +445,24 @@ const MESSAGE_OF_CODE: Record<string, string> = {
   'cloud-store-full': 'halugraph.com is full — the administrator has been told',
   'cloud-firewall-missing': 'halugraph cannot start workspaces right now — the administrator has been told',
   'cloud-capacity': 'halugraph is busy',
+  maintenance: 'Your workspace is under maintenance — try again in a few minutes',
+  busy: 'halugraph is busy — try again in a moment',
 };
+
+/** The workspace status reason of a failed start's code. */
+const STATUS_REASON_OF_CODE: Record<string, string> = {
+  'cloud-volume-check-failed': 'volume-check-failed',
+};
+
+/**
+ * wsd's answers to ensure_workspace that mean it started nothing (a refusal): no clean-up stop. Anything else — its
+ * `failed`, an invalid or lost answer (wsd may have started the container before the answer was lost) — is cleaned
+ * up with a stop.
+ */
+const NOTHING_STARTED = new Set(['bad-request', 'not-found', 'conflict', 'busy', 'maintenance', 'not-configured', 'cloud-store-full', 'cloud-volume-check-failed', 'cloud-firewall-missing', 'cloud-capacity']);
+
+/** How long a page waits before it asks again while the workspace is under maintenance. */
+const MAINTENANCE_RETRY_SEC = 60;
 
 export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceManagerExt {
   const { config, clock, wsd, users, audit } = o;
@@ -396,6 +477,8 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
 
   const states = new Map<number, WsState>();
   const listeners = new Set<(userId: number, ws: CloudWorkspace) => void>();
+  /** Running long operations per user (create, import, push, pull), cancelled by a stop. */
+  const scopes = new Map<number, Set<{ abort: AbortController; cancel: (reason: string) => void }>>();
   const locks = new Map<number, Promise<unknown>>();
   let startsInFlight = 0;
   let probed: { memAvailableBytes: number | null; diskFreeBytes: number | null; at: number } = { memAvailableBytes: null, diskFreeBytes: null, at: -Infinity };
@@ -537,7 +620,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
 
   function refusalFor(code: string | undefined, message: string): WorkspaceUnavailable {
     const reason = (code && REFUSAL_OF_CODE[code]) || 'failed';
-    return new WorkspaceUnavailable(reason, (code && MESSAGE_OF_CODE[code]) || message, reason === 'busy' ? BUSY_RETRY_SEC : undefined);
+    return new WorkspaceUnavailable(reason, (code && MESSAGE_OF_CODE[code]) || message, code === 'maintenance' ? MAINTENANCE_RETRY_SEC : reason === 'busy' ? BUSY_RETRY_SEC : undefined);
   }
 
   type Begin = { ok: true; opId: string } | { ok: false; refusal: WorkspaceUnavailable; code: string };
@@ -575,7 +658,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     if (!d.ok) {
       if (d.reason !== 'user-rate' && now() - s.lastRefusalAuditAt >= REFUSAL_AUDIT_MS) {
         s.lastRefusalAuditAt = now();
-        void writeAudit({ event: 'workspace-refused', actor: actorOf(user), target: user.login, result: 'refused', reason: `${d.code}: ${d.reason}` });
+        void writeAudit({ event: 'workspace-refused', actor: actorOf(user), target: user.login, result: 'refused', reason: `${d.code === 'cloud-store-full' ? 'store' : 'capacity'}: ${d.reason}` });
       }
       const refusal =
         d.code === 'cloud-store-full'
@@ -611,6 +694,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
         );
         if (!validEndpoint(answer)) throw new Error('wsd sent an invalid workspace address');
         endpoint = answer;
+        for (const v of volumeEventsOf(answer, limits.quotaBytes)) await writeAudit({ event: v.event, actor: actorOf(user), target: user.login, result: 'ok', reason: v.reason });
         const client = makeClient(endpoint);
         await waitReady(client, signal);
         if (signal.aborted) throw new Error('aborted');
@@ -633,13 +717,21 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
       } catch (e) {
         const f = failureOf(e);
         const aborted = signal.aborted;
-        if (!aborted && endpoint) {
-          // the container may run without a usable supervisor: never leave it behind
-          await wsd.stopWorkspace(user.id, 'failed').catch(() => undefined);
+        let cleanupFailed = false;
+        if (!aborted && (endpoint || !(f.code && NOTHING_STARTED.has(f.code)))) {
+          // the container may run without a usable supervisor (or wsd started it and its answer was lost): never
+          // leave it behind — and when wsd cannot stop it either, say so (stop-failed), so the next stop (the
+          // revocation sweep's too) asks wsd again
+          try {
+            await wsd.stopWorkspace(user.id, 'failed');
+          } catch (stopError) {
+            cleanupFailed = true;
+            log(`workspaces: the failed start of ${user.login} could not be cleaned up: ${(stopError as Error).message}`);
+          }
         }
         s.endpoint = null;
         s.client = null;
-        const code = f.code && f.code.startsWith('cloud-') ? f.code : 'failed';
+        const code = f.code && (f.code.startsWith('cloud-') || f.code === 'busy' || f.code === 'maintenance') ? f.code : 'failed';
         s.failCode = code;
         s.failMessage = MESSAGE_OF_CODE[code] ?? 'your workspace could not be started';
         if (aborted) {
@@ -647,8 +739,16 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
           operations.update(op.id, { state: 'failed', error: { code: 'stopped', message: 'the workspace was stopped while it was starting' } });
         } else {
           log(`workspaces: the workspace of ${user.login} could not be started: ${f.message}`);
-          await writeAudit({ event: 'workspace-failed', actor: actorOf(user), target: user.login, result: 'failed', reason: code });
-          setStatus(s, 'failed', code === 'cloud-volume-check-failed' ? 'volume-check-failed' : code);
+          const refused = REFUSED_AUDIT_REASON[code];
+          await writeAudit(
+            refused
+              ? { event: 'workspace-refused', actor: actorOf(user), target: user.login, result: 'refused', reason: refused }
+              : code === 'cloud-volume-check-failed'
+                ? // its own event (spec §13.5): e2fsck -p could not repair the image; it stays unmounted
+                  { event: 'volume-check-failed', actor: actorOf(user), target: user.login, result: 'failed', reason: 'e2fsck could not repair it (halugraph-cloud volume check)' }
+                : { event: 'workspace-failed', actor: actorOf(user), target: user.login, result: 'failed', reason: code },
+          );
+          setStatus(s, 'failed', cleanupFailed ? 'stop-failed' : (STATUS_REASON_OF_CODE[code] ?? code));
           operations.update(op.id, { state: 'failed', error: { code, message: s.failMessage } });
         }
       } finally {
@@ -777,7 +877,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     if (!p || p.slug !== project.slug || !p.running || !p.terminalToken) {
       throw new WorkspaceUnavailable('failed', 'the workspace sent an invalid answer', 5);
     }
-    const run: ProjectRun = { slug: p.slug, terminalToken: p.terminalToken, lastUsedAt: now(), verifiedAt: now() };
+    const run: ProjectRun = { slug: p.slug, terminalToken: p.terminalToken, lastUsedAt: now(), verifiedAt: now(), login: user.login };
     if (s.client === client) s.running.set(p.slug, run);
     return run;
   }
@@ -787,7 +887,10 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     if (s.status !== 'running' || !s.client || !s.endpoint) return demandRunning(user);
     const client = s.client;
     const t = now();
-    const cached = s.running.get(project.slug);
+    const found = s.running.get(project.slug);
+    // started for an older login (a GitHub rename): restarted, so its hosted info names the new one
+    const renamed = found !== undefined && found.login !== undefined && found.login !== user.login;
+    const cached = renamed ? undefined : found;
     if (cached && t - cached.verifiedAt < PROJECT_VERIFY_MS) {
       cached.lastUsedAt = t;
       return targetOf(s, cached);
@@ -811,7 +914,13 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     }
     let pending = s.projectStarts.get(project.slug);
     if (!pending) {
-      pending = startProjectServer(s, client, user, project).finally(() => s.projectStarts.delete(project.slug));
+      pending = (async () => {
+        if (renamed) {
+          s.running.delete(project.slug);
+          await client.stop(project.slug).catch((e: unknown) => log(`workspaces: stopping ${user.login}/${project.slug} after a rename failed: ${failureOf(e).message}`));
+        }
+        return startProjectServer(s, client, user, project);
+      })().finally(() => s.projectStarts.delete(project.slug));
       s.projectStarts.set(project.slug, pending);
     }
     let timer: NodeJS.Timeout | undefined;
@@ -836,10 +945,45 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     return run ? targetOf(s, run) : null;
   }
 
+  function operationScope(userId: number, cancel: (reason: string) => void): OperationScope {
+    const entry = { abort: new AbortController(), cancel };
+    let set = scopes.get(userId);
+    if (!set) {
+      set = new Set();
+      scopes.set(userId, set);
+    }
+    set.add(entry);
+    return {
+      signal: entry.abort.signal,
+      done: () => {
+        const mine = scopes.get(userId);
+        mine?.delete(entry);
+        if (mine && mine.size === 0) scopes.delete(userId);
+      },
+    };
+  }
+
+  /** Fail and abort the user's running operations (spec §13.3 revocation: "their running operations are cancelled"). */
+  function cancelOperations(userId: number, reason: string) {
+    const set = scopes.get(userId);
+    if (!set) return;
+    scopes.delete(userId);
+    for (const e of set) {
+      try {
+        e.cancel(reason);
+      } catch (err) {
+        log(`workspaces: cancelling an operation of user ${userId} failed: ${(err as Error).message}`);
+      }
+      e.abort.abort(new Error(`cancelled: the workspace was stopped (${reason})`));
+    }
+  }
+
   async function stop(userId: number, reason: string): Promise<void> {
+    cancelOperations(userId, reason);
     const s = state(userId);
     if (s.stopPromise) return s.stopPromise;
-    const wasRunning = s.status === 'running' || s.status === 'starting';
+    // a stop wsd could not do earlier (failed / stop-failed) still has a container: this one is its retry
+    const wasRunning = s.status === 'running' || s.status === 'starting' || (s.status === 'failed' && s.reason === 'stop-failed');
     s.stopPromise = (async () => {
       try {
         if (s.abort) s.abort.abort();
@@ -873,16 +1017,23 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     return s.stopPromise;
   }
 
+  /**
+   * wsd no longer runs the workspace (stopped from the host CLI, crashed): stopped with reason `gone`, and the user's
+   * running operations are cancelled — nothing of theirs may go on without the workspace (spec §13.3).
+   */
+  function markGone(s: WsState) {
+    s.client = null;
+    s.endpoint = null;
+    s.running.clear();
+    cancelOperations(s.userId, 'gone');
+    setStatus(s, 'stopped', 'gone');
+  }
+
   /** The workspace looks dead (a proxied call failed): ask wsd and mark it stopped when wsd does not list it. */
   async function checkAlive(s: WsState) {
     try {
       const rows = await wsd.status();
-      if (!rows.some((r) => r.user === s.userId) && s.status === 'running') {
-        s.client = null;
-        s.endpoint = null;
-        s.running.clear();
-        setStatus(s, 'stopped', 'gone');
-      }
+      if (!rows.some((r) => r.user === s.userId) && s.status === 'running') markGone(s);
     } catch {
       // the next tick tries again
     }
@@ -958,12 +1109,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
       }
     }
     for (const s of states.values()) {
-      if (s.status === 'running' && !seen.has(s.userId)) {
-        s.client = null;
-        s.endpoint = null;
-        s.running.clear();
-        setStatus(s, 'stopped', 'gone');
-      }
+      if (s.status === 'running' && !seen.has(s.userId)) markGone(s);
     }
   }
 
@@ -1019,6 +1165,21 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
   const timer = pollMs > 0 ? setInterval(() => void tick(), pollMs) : null;
   timer?.unref();
   void refreshProbes(0);
+
+  let usageRunning = false;
+  /** The separate usage poll (`usageIntervalMs`): the host's memory and disk, and every running workspace's volume. */
+  async function usageRound() {
+    if (usageRunning || closed) return;
+    usageRunning = true;
+    try {
+      await refreshProbes(0);
+      for (const s of [...states.values()]) if (s.status === 'running' && !closed) await pollUsage(s, s.userId);
+    } finally {
+      usageRunning = false;
+    }
+  }
+  const usageTimer = o.usageIntervalMs && o.usageIntervalMs > 0 ? setInterval(() => void usageRound(), o.usageIntervalMs) : null;
+  usageTimer?.unref();
 
   async function ready(user: UserProfile, timeoutMs = 60_000): Promise<SupervisorClient> {
     const s = state(user.id);
@@ -1140,6 +1301,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     async close() {
       closed = true;
       if (timer) clearInterval(timer);
+      if (usageTimer) clearInterval(usageTimer);
       listeners.clear();
     },
     ready,
@@ -1159,6 +1321,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
       listeners.add(cb);
       return () => listeners.delete(cb);
     },
+    operationScope,
     tick,
   };
 }

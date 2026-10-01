@@ -535,6 +535,25 @@ describe('push, pull and the cloud commands (M7, spec §13.6, §13.8)', () => {
     expect(getCommand('cloud.dashboard')!.title).toBe('Dashboard');
   });
 
+  it('(M7) once the cloud session ended, Push, Pull, Restart workspace and New terminal are off (they would fail); Save is not', async () => {
+    const { git, fixtures } = await load();
+    const session = await import('../cloud/session');
+    try {
+      git.useGit.setState({ info: fixtures.makeGitRemoteInfo(), error: null, running: null });
+      useStore.setState({ server: fixtures.makeServerState({ project: fixtures.makeProject({ hosted: fixtures.makeHosted(), terminal: { available: true } }) }) });
+      const off = ['git.push', 'git.pull', 'cloud.restartWorkspace', 'terminal.new'];
+      for (const id of off) expect(isCommandEnabled(getCommand(id)!), id).toBe(true);
+      session.reportSessionEnd('signed-out');
+      for (const id of off) expect(isCommandEnabled(getCommand(id)!), id).toBe(false);
+      // saving works again once the user signed in in another tab (docs/user/cloud.md); the dashboard link always works
+      expect(isCommandEnabled(getCommand('file.save')!)).toBe(true);
+      expect(isCommandEnabled(getCommand('cloud.dashboard')!)).toBe(true);
+    } finally {
+      session.resetCloudSessionForTests();
+      git.resetGitForTests();
+    }
+  });
+
   it('shownMenuItems collapses dividers around hidden items', async () => {
     const { menus } = await load();
     const cmd = (id: string, visible = true) => [id, { id, title: id, category: 'x', run: () => {}, visible: () => visible }] as const;

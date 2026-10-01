@@ -3,7 +3,7 @@
  * ACL), everyone else gets the same 404 as an unknown path. Admins see users, usage, running workspaces, the host's
  * memory and disk, the ACL as loaded with its status and the audit log tail; they can end a user's sessions and stop
  * a workspace. They never see project contents (no names, files or targets of projects), and every action is
- * audited first (a failed audit write refuses it).
+ * audited first; both end access, so a failed audit write never stops them — it goes to the journal (spec §13.10).
  *
  *   GET  /_/api/admin/overview                 AdminOverviewResponse
  *   GET  /_/api/admin/audit?before=&limit=     AdminAuditResponse
@@ -12,7 +12,7 @@
  */
 import type { AdminOverviewResponse, AdminUserRow } from '../../shared/cloudApi';
 import type { GatewayModule, GatewayRoute, RouteContext, UserProfile } from '../contracts';
-import { auditOrRefuse } from './apiRoutes';
+import { auditEndingAccess } from './apiRoutes';
 import { HttpError, sendJson } from './respond';
 import { workspacesExt } from './workspaces';
 
@@ -71,8 +71,8 @@ export const adminRoutes: GatewayModule = (deps) => {
       users,
       acl,
       host: {
-        diskFreeBytes: host.diskFreeBytes ?? 0,
-        memAvailableBytes: host.memAvailableBytes ?? 0,
+        diskFreeBytes: host.diskFreeBytes,
+        memAvailableBytes: host.memAvailableBytes,
         loadAvg: host.loadAvg,
         runningWorkspaces: ext.runningCount(),
         allocatedBytes: allocated,
@@ -100,7 +100,8 @@ export const adminRoutes: GatewayModule = (deps) => {
     const id = userIdParam(c);
     const target = await deps.users.get(id);
     if (!target) throw new HttpError(404, 'no such user');
-    await auditOrRefuse(deps, c, { event: 'admin-stop-workspace', target: `${target.login} (${target.id})` });
+    // ending access never waits on the audit log (spec §13.10): a failed write goes to the journal
+    await auditEndingAccess(deps, c, { event: 'admin-stop-workspace', target: `${target.login} (${target.id})` });
     await deps.workspaces.stop(id, 'admin');
     sendJson(c.res, 200, { workspace: deps.workspaces.status(id) });
   }
@@ -110,7 +111,7 @@ export const adminRoutes: GatewayModule = (deps) => {
     const id = userIdParam(c);
     const target = await deps.users.get(id);
     if (!target) throw new HttpError(404, 'no such user');
-    await auditOrRefuse(deps, c, { event: 'admin-end-sessions', target: `${target.login} (${target.id})` });
+    await auditEndingAccess(deps, c, { event: 'admin-end-sessions', target: `${target.login} (${target.id})` });
     const ended = await deps.sessions.endAllFor(id, 'admin');
     sendJson(c.res, 200, { ended });
   }

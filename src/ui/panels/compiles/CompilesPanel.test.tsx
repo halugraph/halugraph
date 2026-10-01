@@ -152,6 +152,16 @@ describe('CompilesPanel', () => {
     expect(useUi.getState().toasts.at(-1)?.message).toMatch(/cancelled/);
   });
 
+  it('(finding 42) the graph name from the server is one code span in the question, never a link', async () => {
+    setCompiles([makeCompile('c1', { state: 'running', graph: 'main` [re-authorize](https://evil.example) `x' })]);
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(within(rowOf('c1')).getByRole('button', { name: 'Cancel compile c1' }));
+    const dialog = useUi.getState().localDialogs[0];
+    expect(dialog.markdown).toContain('graph `` main` [re-authorize](https://evil.example) `x `` and');
+    await act(async () => useUi.getState().resolveLocalDialog(dialog.id, { action: 'Keep going' }));
+  });
+
   it('Cancel dismissed → nothing happens', async () => {
     const cancelCompile = vi.fn(async () => {});
     useStore.setState({ cancelCompile });

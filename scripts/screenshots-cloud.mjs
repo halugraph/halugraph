@@ -347,9 +347,31 @@ const SCENES = [
   [
     'push-target-bound',
     'default',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByRole('button', { name: 'More actions for neon-synth' }).click();
+      await p.getByRole('menuitem', { name: 'Push target…' }).click();
+      await p.getByRole('dialog', { name: 'Push target of neon-synth' }).waitFor();
+      await shot();
+    },
+  ],
+  [
+    // the deep link (GitRemoteInfo.github.targetUrl, back from a re-authorization) opens on the repository list
+    'push-target-deeplink',
+    'default',
     '/alice/?target=neon-synth',
     async (p, shot) => {
-      await p.getByRole('dialog', { name: 'Push target of neon-synth' }).waitFor();
+      const dlg = p.getByRole('dialog', { name: 'Push target of neon-synth' });
+      await dlg.getByRole('radio').first().waitFor();
+      await shot();
+    },
+  ],
+  [
+    'push-target-deeplink-unknown',
+    'default',
+    '/alice/?target=gone-project',
+    async (p, shot) => {
+      await p.getByTestId('toast').waitFor();
       await shot();
     },
   ],

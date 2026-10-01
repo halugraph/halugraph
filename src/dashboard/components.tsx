@@ -20,6 +20,7 @@ import DarkMode from '@mui/icons-material/DarkModeOutlined';
 import LightMode from '@mui/icons-material/LightModeOutlined';
 import type { CloudUsage } from '../shared/types';
 import { usageSummary } from './format';
+import { DASH_LABELS } from './labels';
 import { useThemeMode } from './themeMode';
 
 /** The halugraph mark (the same picture as the project UI's favicon). */
@@ -75,7 +76,7 @@ export function Header({ subtitle, login, onSignOut, children }: { subtitle?: st
       ) : null}
       {onSignOut ? (
         <Button variant="outlined" color="inherit" onClick={onSignOut} sx={{ borderColor: 'divider', whiteSpace: 'nowrap', flexShrink: 0 }}>
-          Sign out
+          {DASH_LABELS.signOut}
         </Button>
       ) : null}
     </Box>

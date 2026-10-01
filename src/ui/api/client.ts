@@ -11,8 +11,8 @@
  * - *(M5)* Terminal routes (`/api/terminals*`, `/api/agents/*`) also send the per-launch terminal token
  *   (`x-halugraph-terminal-token`, read from the page's `<meta>` tag by default — spec §11 Security).
  * - *(M7, spec §13.6)* Requests go to the page's base path (`appBase`: '' locally, `/<login>/<slug>` behind the
- *   cloud gateway), so asset URLs and the token refresh follow it. A 401 (the gateway: signed out) calls
- *   `onUnauthorized` — the app's client ends the cloud session (`cloud/session.ts`). An error's `code` (e.g. a
+ *   cloud gateway), so asset URLs and the token refresh follow it. A 401 calls `onUnauthorized` — the app's client
+ *   asks the gateway (`GET /_/api/me`) and ends the cloud session when it agrees (`cloud/session.ts`). An error's `code` (e.g. a
  *   `GitErrorCode`) is kept. Push / pull: `gitRemote`, `setGitRemote`, `gitPush`, `gitPull`, `gitOperation`.
  */
 import {
@@ -74,7 +74,7 @@ import {
   type WaitResponse,
 } from '../../shared/api';
 import { readTerminalToken, setTerminalToken, tokenFromHtml } from '../terminal/token';
-import { reportSessionEnd } from '../cloud/session';
+import { confirmSessionEnd } from '../cloud/session';
 import { readStorageScope } from '../state/storageScope';
 import { API_PREFIX, appBase } from './base';
 
@@ -436,5 +436,9 @@ export function isHostedPage(): boolean {
   return readStorageScope() !== null;
 }
 
-/** Same-origin client used by the app (under the page's base path; a 401 ends the cloud session). */
-export const api: ApiClient = createApiClient({ onUnauthorized: () => reportSessionEnd('signed-out'), hosted: isHostedPage });
+/**
+ * Same-origin client used by the app (under the page's base path). *(M7)* A 401 ends the cloud session once the
+ * gateway's `GET /_/api/me` confirms it (`confirmSessionEnd`): the project's answers pass through the user's
+ * untrusted workspace, which could fake a 401 to show the sign-in dialog.
+ */
+export const api: ApiClient = createApiClient({ onUnauthorized: () => void confirmSessionEnd('signed-out'), hosted: isHostedPage });

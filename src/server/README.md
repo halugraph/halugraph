@@ -37,11 +37,11 @@ testing techniques, review checklist) next. The binding contract is [`docs/spec.
 | `git.ts` | `Git` — init / commitAll / head / log / toplevel via `execFile` (never a shell) | §5.5 |
 | `store.ts` | `ProjectStore` — reads / writes / lists graphs, node types, `.hlg`; save (partial `.hlg` merged; referenced attachments committed, unreferenced uploads left untracked); case-collision 409s, Windows-reserved names 400; echo bookkeeping; `assets` (the AssetIndex), `assetList()`, `cleanupAssets()` | §5.4, §5.5, §12 |
 | `assets.ts` | `AssetIndex` — the project's `assets/`: streamed, content-addressed uploads (sha256, size limit → 413, dedup, case-only name clashes), the listing with cached facts, `open` (for serving), `remove`; `'change'` | §12 |
-| `assetSniff.ts` | `sniffAsset` — MIME type by magic bytes + image size / media duration (pure, never throws); `isPassiveType` (what is served without a CSP sandbox) | §12 |
+| `assetSniff.ts` | `sniffAsset` — MIME type by magic bytes + image size / media duration (pure, never throws); `isPassiveType` (what is served without a CSP sandbox); *(M7)* `isScriptingType` — every WHATWG JavaScript MIME type (`text/javascript1.0`–`1.5`, `text/livescript`, `x-` forms, a `+javascript` suffix …) and `application/(x-)wasm`: the same rule as the gateway's (a test compares them) | §12 |
 | `watcher.ts` | `watchProject` — chokidar → coalesced `FileChange[]`, own writes suppressed | §5.5 |
 | `instance.ts` | `util/instance.json`, socket path rule (Windows: named pipe), liveness probe, `$HALUGRAPH_HOME` registry | §5.2, §10 |
 | `platform.ts` | *(M4)* transport / process differences as pure helpers taking the platform: `pipePath`, `isPipePath`, `rootKey`, `stopSignals`, `userShell` (the user's terminal: POSIX; Windows Git Bash / PowerShell / cmd), `agentStartLine` + `userShellQuote` (built on `shared/shellCommands.ts`, like the UI's connect card), `reservedPort` / `deniedPortProblem` (Windows excluded port ranges) | §10 |
-| `staticGuard.ts` | *(M4)* `isCanonicalRequest(root, urlPath)` — one name per served file: on Windows a file is served only under its real on-disk name (no 8.3 short name such as `GITIGN~1`, no `:stream`, trailing dot / space, device name, junction); used by the preview listener and the UI static files | §10 |
+| `staticGuard.ts` | *(M4)* `isCanonicalRequest(root, urlPath)` — one name per served file: on Windows a file is served only under its real on-disk name (no 8.3 short name such as `GITIGN~1`, no `:stream`, trailing dot / space, device name, junction); *(M7)* on every platform only when its real path (and a folder's `index.html`) is inside the served folder's real path; *(round 4)* bounded work per request: `requestSegments` refuses a path over 4096 characters or 64 segments before any file system call, and the existing part of a missing path is found by `lstat` from the served folder down (stops at the first missing component), then one `realpath`; *(round 5)* a backslash separates folders on Windows only: on Linux / macOS a request path holding one (a segment `a\b`, `%5C` decoded) → 404 before any file system call (it would be checked as two names and served as one); `isLinkFreeFolder(root, dir)` — no link on the way from the project root to a served folder; used by the preview listener and the UI static files | §10, §13.7 |
 | `timestamp.ts` | compile ids `YYYYMMDD-HHMMSS[-n]` | §5.6 |
 | `compiles.ts` | `CompileManager` — snapshot, records, lifecycle, `build/latest`, `latestBuild()`, seeded app folders (`previousFor`, preparing, `close()`), `remove()` | §5.6, §8 |
 | `seedCopy.ts` | `copySeed(src, dst, opts)` — the previous compile's `app/` → the new one (copy-on-write clone, symlinks as symlinks, exclusions, bounded concurrency, abortable) | §5.6 |
@@ -51,8 +51,8 @@ testing techniques, review checklist) next. The binding contract is [`docs/spec.
 | `state.ts` | `HeadTracker` (cached short HEAD sha), `buildServerState` | §5.4 |
 | `http.ts` | `createApp(ctx)` — every `/api/*` route, `/preview/*` → 302 to the preview origin, the UI (SPA fallback, deep paths → `/`, "UI not built"); *(M5)* `ctx.terminals`: the terminal routes (terminal/routes.ts), the terminal token as a meta tag in the served page, `ServerState.terminals`; *(M6)* `createAgentOps(ctx)` — hello, the compile lifecycle (+ `compile` status, done notifications), resolved graphs, agent diagnostics: one implementation for the routes and the MCP tools; events queued with their MCP text; a plain `GET /mcp` → 426 | §5.4, §5.6, §6.5, §11 |
 | `assetRoutes.ts` | `assetRouter(ctx)` — `PUT /api/assets` (raw upload), `GET /api/assets[/<file>]` (list; serve with nosniff / CSP sandbox / ETag / Range), `POST /api/assets/cleanup`; *(M7)* `servedType` never answers with a scripting type | §12 |
-| `gitRemote.ts` | *(M7)* the pure rules of push / pull + the runner: `checkRemoteUrl` (accepted / refused remote URLs per platform), `stripCredentials` / `redactCredentials`, `chooseRemote`, `isValidRemoteName`, parsing (`parsePushPorcelain`, `parseAheadBehind`, `countStatusEntries`, `lastProgressLine`), `classifyGitFailure` (→ `auth-failed` / `full` / `failed` + hint), `remoteGitEnv` (no prompts, BatchMode ssh), `runGit` (timeout / `kill()` end the whole process tree) | §13.8 |
-| `gitRoutes.ts` | *(M7)* `GitRemoteService` (GitRemoteInfo, add a remote, push, pull — under the save lock, clean tree, conflict → abort —, hosted bundle pulls through an fsck quarantine, operations kept 1 h, one at a time, `close()`) and `gitRouter` (`/api/git/*`); `isLoopbackPeer`, `githubBranchUrl` | §5.4, §13.8 |
+| `gitRemote.ts` | *(M7)* the pure rules of push / pull + the runner: `checkRemoteUrl` (accepted / refused remote URLs per platform), `stripCredentials` / `redactCredentials`, `chooseRemote`, `isValidRemoteName`, parsing (`parsePushPorcelain`, `parseAheadBehind`, `countStatusEntries`, `lastProgressLine`), `classifyGitFailure` (→ `auth-failed` / `full` / `failed` + hint), `remoteGitEnv` (no prompts, no askpass program, BatchMode ssh) + `NO_ASKPASS_CONFIG`, `runGit` (timeout / `kill()` end the whole process tree; *(round 5)* `stderrTruncated` when it kept only the last 256 KiB of stderr), *(round 5)* `mergeRefusal` (the paths git named when it refused a merge — its own first line at the start of a complete stderr only); *(D7)* `listTreeSymlinks` (a commit's symlinks and targets, as bytes) and `escapingLinks` (those leading out of the project folder: `checkTreeLinks` of `src/shared/treeLinks.ts`, the one rule shared with the cloud's import) | §13.8 |
+| `gitRoutes.ts` | *(M7)* `GitRemoteService` (GitRemoteInfo, add a remote, push, pull — fetch outside the save lock, symlink check, merge under it with a clean tree, conflict → abort, a merge that does not succeed undone where it wrote (round 5: git's refusal too, the paths it names kept) —, hosted bundle pulls through an fsck quarantine, operations kept 1 h, one at a time, `close()`) and `gitRouter` (`/api/git/*`); `isLoopbackPeer`, `githubBranchUrl` | §5.4, §13.8 |
 | `activity.ts` | *(M7)* `AgentActivity` (the last agent request that is not hello / ping / wait / list_events / wait_for_event), `isAgentActivityRequest`, `isAgentActivityTool` — for `GET /api/activity` | §5.4, §13.4 |
 | `preview.ts` | `createPreviewApp(ctx)` — the preview listener: `/preview/<id>/` + `latest` (read from `build/<id>/` directly), an index of builds; no API / UI / WebSocket | §5.3, §5.4 |
 | `html.ts` | `escapeHtml`, `htmlPage` — the small self-contained pages (UI not built, preview 404, build index); *(M5)* `injectMeta` | — |
@@ -150,8 +150,10 @@ HTTP handlers map `StoreError` to `{ error: err.message, hint: err.hint }` with 
   then `renameRetrying`; parent folders created; the replaced file's mode is kept (POSIX); a folder pruned
   concurrently is re-created. Only the first 40 characters of the name go into the temp name, so files
   whose names are close to the 255-byte limit can still be written.
-* `copyDir(src, dst, { overwrite = true, filter })` → copied files (sorted posix paths). Keeps mode bits
-  (POSIX), copies file symlinks as files, never follows directory symlinks, skips dangling links.
+* `copyDir(src, dst, { overwrite = true, filter, linksInside })` → copied files (sorted posix paths). Keeps mode
+  bits (POSIX), copies file symlinks as files, never follows directory symlinks, skips dangling links.
+  *(M7)* `linksInside`: a file symlink is copied only when its real path is inside `src`'s (the copy of a build to
+  `build/latest` — a link to `~/.claude/.credentials.json` never becomes a plain file there).
 * `rmrf(p)`: `rm -rf`, retried **as a whole** on ENOTEMPTY / EBUSY (and on Windows EPERM / EACCES), ~2.8 s
   at most. Never Node's `maxRetries`: the async `fs.rm` retries every nested entry with its own budget, so a
   folder that stays locked costs (maxRetries + 1)^depth attempts — measured on Windows with a process
@@ -439,7 +441,8 @@ Bounds-checked everywhere; fuzzed with seeded random bytes and every truncation 
   after a commit.
 
 **Cleanup** (`store.cleanupAssets(files?, git)`, under the save lock — a concurrent save cannot gain a
-reference to a file being deleted): `files` omitted → every file no graph **on disk** references; given →
+reference to a file being deleted; *(M7)* a commit that fails because the disk is full → 507 with the disk-full
+hint, review #44): `files` omitted → every file no graph **on disk** references; given →
 exactly those (a non-list / non-string → 400, a non-asset path → 400, an unknown file → 404, a referenced
 one → 409 with a hint naming graph / node / attachment; nothing is deleted then). "Referenced" is
 decided like the shared `unusedAssets` — conservatively: a reference in another Unicode form (NFD) or
@@ -795,21 +798,79 @@ broadcast. `createApp` without `ctx.activity` keeps a tracker of its own (0 UI c
   upstream and never for `asNewBranch` → `newBranchName(clock)`); never `+` / `--force`. Porcelain `!` →
   `rejected` (remote side: "refused the push"), `=` → `pushed: false`, `*` → `from: null`; abbreviated shas
   resolved with `rev-parse`. GitHub remotes get `result.url` (`githubBranchUrl`). `lastPush` is kept in memory.
-* **Pull**: under `store.withSaveLock` (saves, PUT / DELETE wait), the clean-tree check again, then
-  `git [-c user.*] pull --no-rebase --no-edit <remote> refs/heads/<branch>` (identity fallback from
-  `Git.identityArgs`). Afterwards: `MERGE_HEAD` → `merge --abort` → `merge-conflict`; "would be overwritten" →
-  `dirty`; else `classifyGitFailure`. `fastForward` = the new HEAD is the fetched commit.
+* **Pull** *(M7: three steps)*:
+  1. `git fetch --progress <remote> refs/heads/<branch>` — **outside** the save lock (a save never waits for the
+     network; review #37); the commit = `FETCH_HEAD`, resolved at once;
+  2. *(D7)* its symlinks (`listTreeSymlinks`: `git ls-tree -r -z --full-tree` streamed, targets in one `git cat-file
+     --batch`, both through the linear readers of `src/shared/treeLinks.ts` — paths and targets as BYTES (latin1
+     strings), ≤ 4096 bytes kept per target, the listing stops after 20 001 links): `escapingLinks` = the shared
+     `checkTreeLinks`, the ONE rule the cloud's import uses too. Refused: a target that is empty, absolute (`/`, `\`,
+     `C:`), longer than 4095 bytes, names a stream (`:`) or an 8.3 short name (`GIT~1`), *(round 5)* has a name or
+     target part over 255 bytes (NAME_MAX of Linux / macOS; refused before any Unicode normalization, which is
+     quadratic on a run of combining marks — a nested project's own long folder name is compared exactly and may be
+     longer), or leaves the project folder when resolved the way any platform may — every alternative followed: a
+     name that is a link is followed AND taken as a plain folder (Windows resolves `..` lexically; a case-insensitive
+     disk may hold a folder there), `...` as `.` / `..` / a name; *(round 4)* two links whose names differ only in
+     letter case, Unicode form or trailing dots / spaces (a case-insensitive file system keeps one of them — which
+     one depends on the checkout order; refused on every platform); a loop, a chain of more than 40 links. Bounded:
+     each link resolved once (positions = trie node + depth, no string per step), ≤ 20 000 links and ≤ 1 000 000
+     steps per tree, else the whole tree is refused → `failed` naming the links (≤ 5, as text, with the reason),
+     nothing checked out. *(Round 5)* Folding a name part not folded yet costs of the same budget: its length in
+     bytes when it needs Unicode normalization (a byte over 0x7f); *(round 6)* an ASCII part (only `toUpperCase`,
+     linear) one step per 8 bytes — so 20 000 links with long ASCII names still pass (~240 000 steps for 50-character
+     names), while a tree of distinct 250-byte parts, ASCII or combining marks, runs out of the budget in ~120 ms. A
+     nested project: only links inside its folder (or the folder / a folder above it being a link) count;
+  3. under `store.withSaveLock` (saves, PUT / DELETE wait), the clean-tree check again, then `git [-c user.*] -c
+     core.askPass= merge --no-edit -m "Merge branch '<b>' of <url without credentials>" <commit>` (identity
+     fallback from `Git.identityArgs`). Afterwards: `MERGE_HEAD` → `merge --abort` → `merge-conflict` (a conflict is
+     recognised by `MERGE_HEAD` alone — git's words never make one). `fastForward` = the new HEAD is the fetched
+     commit. **A merge that does not succeed** (non-zero / timeout / shutdown / spawn error) with HEAD unchanged and
+     no `MERGE_HEAD` — a full disk or a kill mid-checkout leaves some files new, some old (review #17); *(round 5)*
+     git's refusal included: no message decides whether the restore runs — is undone (`restorePlan` before: `git
+     diff --raw --no-renames` of HEAD and the commit, each path's blob on both sides, which added paths existed;
+     `restore` after). *(Round 4)* Only what the merge WROTE is undone — files may change after the clean check (an
+     agent, a terminal): a path only when its content is the commit's blob (`git hash-object`, the path's filters
+     applied; a symlink's target hashed in Node) or a beginning of it (a write cut short, an empty file: compared
+     byte by byte as `git cat-file --batch` streams, never held), or when it was tracked and is now missing;
+     *(round 5)* never a path git named in a refusal (`mergeRefusal`, gitRemote.ts: git's own first line — "error:
+     Your local changes to the following files would be overwritten by merge:" or "error: The following untracked
+     working tree files would be overwritten / removed by merge:" — at the very start of a complete stderr; git
+     prints a file's name only after words of its own, so a fetched file named "z would be overwritten by
+     merge.bin", even one holding a newline and a whole fake refusal, cannot start it; a killed, timed-out or
+     errored run, or one whose stderr was cut (`stderrTruncated`: `runGit` keeps the last 256 KiB), is never a
+     refusal). Order — room first on a full disk: the `index.lock` it left (only when there was none before), the
+     merge's new files (not those that existed before) and the empty folders it made removed, then `git reset
+     <HEAD> -- <paths>` (index only) and `git checkout <HEAD> --` the tracked paths it wrote or removed (literal
+     pathspecs, chunked for the Windows command line). The outcome: a refusal with nothing undone → `dirty`
+     ("nothing was merged"); otherwise `classifyGitFailure` plus the restore hint — whether the tracked tree is
+     clean again (if not: someone's edits, or what could not be put back — "check it with git status") — left out
+     when nothing was undone and the tree is clean (unrelated histories). *(Round 6)* The log follows the same
+     rule: "A pull that did not finish was undone" (warning) only when something was, an error line whenever the
+     tree is not clean afterwards ("undone where it could be", or "left nothing to undo" when nothing was),
+     nothing otherwise. Tested with a runner seam (`runGit` option; every OS: a full disk, the timeout, shutdown,
+     an agent editing meanwhile, git refusing after a late edit; *(round 5)* refusal-like file names, a
+     newline-forged refusal, a CONFLICT-named file, a real refusal's text on a killed / timed-out / errored /
+     truncated run, unrelated histories; *(round 6)* the log lines), real git killed by SIGXFSZ (`ulimit -f`,
+     POSIX), real git failing with EFBIG on a file named "z would be overwritten by merge.bin" (POSIX) and the
+     order logged by a git wrapper (POSIX). Not covered: a Save after a restore that is not clean commits what is
+     left (the hint names `git status`, the log has an error line); git in another language (its refusal is
+     translated) is never read as one — the content restore decides alone.
 * **Hosted bundle pull** (`{bundle, branch}`; hosted + `isLoopbackPeer` — TCP and a loopback IP, failing closed):
   git ≤ 2.47 does **not** fsck a fetch from a bundle file (measured: git 2.43 fetched a commit with a bad date),
   so `fetchBundle` unbundles into a quarantine repository (`<git dir>/halugraph-bundle-<hex>.git`, removed
   afterwards) and the project fetches from there with `fetch.fsckObjects` / `transfer.fsckObjects` (a real
-  pack transfer, index-pack `--strict`) into `refs/remotes/github/<b>`; then `merge --no-edit` with the rules
-  above. A bundle with prerequisites (a thin bundle) fails in the quarantine — the cloud's jobs make full ones.
-* **Processes**: `runGit` — `remoteGitEnv` (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
-  `GIT_SSH_COMMAND="ssh -o BatchMode=yes"` unless `core.sshCommand` / `GIT_SSH_COMMAND` / `GIT_SSH`), POSIX in
+  pack transfer, index-pack `--strict`) into `refs/remotes/github/<b>` (step 1, outside the lock); then steps 2
+  and 3 above (message "Merge remote-tracking branch 'github/<b>'"). A bundle with prerequisites (a thin bundle)
+  fails in the quarantine — the cloud's jobs make full ones.
+* **Processes**: `runGit` — `remoteGitEnv` (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, *(M7, review #38)*
+  `GIT_ASKPASS=` and `SSH_ASKPASS=` empty — git then skips askpass entirely, also `core.askPass` and `SSH_ASKPASS`
+  — `SSH_ASKPASS_REQUIRE=never`, and `NO_ASKPASS_CONFIG` = `-c core.askPass=` in front of every push / fetch /
+  merge; `GIT_SSH_COMMAND="ssh -o BatchMode=yes"` unless `core.sshCommand` / `GIT_SSH_COMMAND` / `GIT_SSH`), POSIX in
   its own process group, 10 min timeout → `timeout`; the tree (members collected first) gets SIGTERM — git
   removes its `index.lock` — then SIGKILL after 1 s; Windows `taskkill /T /F`. Messages and progress lines go
-  through `redactCredentials`.
+  through `redactCredentials`, which *(M7, review #43)* also drops the query and fragment of http(s) URLs (a
+  token may sit there; `stripCredentials` too). `checkRemoteUrl` percent-decodes the user / host before the
+  leading-`-` check (git decodes a URL before it connects: `ssh://%2DoProxyCommand=…`).
 * **Operations**: ids are 16 random base64url characters; a finished one is readable for `OPERATION_KEEP_MS`
   (1 h, injected clock); `close()` kills the running git and waits for the background work.
 
@@ -840,6 +901,18 @@ camera and storage. So `startServer` runs a **second TCP listener** for previews
   on-disk name (`realpath.native` relative to the build folder, case aside), so `GITIGN~1` (8.3 name of
   `.gitignore`), `GIT~1/config`, `index.html:hidden` / `::$DATA`, `index.html.`, `NUL` or a junction → 404.
   The UI static files use the same guard; `/api/assets/<file>` needs none (content-address names only).
+* *(M7, D7, review #3)* **Symlinks, every platform** — a repository can commit them and git checks them out
+  anywhere (a planted `build/latest/k → ../../../../../../.claude/.credentials.json` was served on POSIX): the
+  build folder must be reached from the project root without a link (`isLinkFreeFolder`: `build/latest`,
+  `build/<id>` or `agents/compiles/build` being a link → 404), and a file (or a folder's `index.html`) is served
+  only when its real path is inside the build folder's real path (`isCanonicalRequest`; a missing file under a
+  link that leads out → 404 too). *(Round 4)* Previews are anonymous, so one request's work is bounded by the real
+  tree: a path over 4096 characters or 64 segments → 404 before any file system call, and a missing path costs
+  `lstat`s down to its first missing component plus one `realpath` (before: one `realpath` per segment — 2 s for a
+  7900-segment URL). A link that stays inside the build is served (POSIX). Imports and pulls refuse
+  such links before checkout (gitRoutes step 2; the supervisor for imports — one rule, `checkTreeLinks`), and the copy to `build/latest`
+  never copies what a link leads to outside (`copyDir` `linksInside`). `/api/assets/<file>` serves regular files
+  only (lstat), so a link in `assets/` is never followed.
 * Records keep `previewUrl: "/preview/<id>/"` (a path): clients resolve it against `previewBaseUrl`
   (`new URL(record.previewUrl, project.previewBaseUrl)`). Old links on the API origin get a 302.
 * Hosting builds on one shared preview origin means builds can read each other's storage — fine, they
@@ -1009,6 +1082,7 @@ on Windows).
 npx vitest run src/server        # ≈ 2200 tests, ≈ 45 s (real temp dirs, git, chokidar, servers, processes)
 npx vitest run src/server/gitRemote.test.ts src/server/gitRoutes.test.ts   # (M7) push / pull against bare repos
 node scripts/win-test.mjs --key <k> -- npx vitest run --project node src/server/gitRemote.test.ts src/server/gitRoutes.test.ts   # (M7) the same on real Windows
+node scripts/win-test.mjs --key <k> -- npx vitest run --project node src/server/staticGuard.test.ts src/server/preview.test.ts   # (M7) symlinks / junctions out of a build on real Windows
 npx vitest run client            # python client ↔ real server (client.integration.test.ts + client/tests)
 node scripts/win-test.mjs --key <k> -- npx vitest run --project node src/server client   # the same on real Windows (M4)
 npx tsc --noEmit -p tsconfig.json --noUnusedLocals --noUnusedParameters 2>&1 | grep src/server   # empty

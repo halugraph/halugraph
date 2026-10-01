@@ -12,6 +12,7 @@ import { AboutCard, isNoBackupsNotice, SessionsCard, StorageCard, WorkspaceCard 
 import { Header } from './components';
 import { useDashEnv } from './env';
 import { ImportDialog, TargetDialog } from './GithubDialogs';
+import { DASH_LABELS } from './labels';
 import { pollOperation } from './operations';
 import { NewProjectDialog, PreviewDialog, RenameDialog, TrashDialog } from './ProjectDialogs';
 import { ProjectsCard, type ProjectActions, type RunningOp } from './ProjectsCard';
@@ -23,7 +24,7 @@ function hostName(host: string): string {
   return host.replace(/:\d+$/, '');
 }
 
-type DialogState = { kind: 'new' } | { kind: 'import' } | { kind: 'rename' | 'trash' | 'preview' | 'target'; slug: string } | null;
+type DialogState = { kind: 'new' } | { kind: 'import' } | { kind: 'rename' | 'trash' | 'preview'; slug: string } | { kind: 'target'; slug: string; choose?: boolean } | null;
 
 const OP_VERB: Record<CloudOperation['kind'], string> = { create: 'Created', import: 'Imported', start: 'Started', restart: 'Restarted' };
 
@@ -98,13 +99,16 @@ export function DashboardPage({ login }: { login: string }) {
     document.title = `${login} — halugraph`;
   }, [login]);
 
-  // /<login>/?target=<slug>: Push in a project without a target sends the user here (GitRemoteInfo.github.targetUrl)
+  // /<login>/?target=<slug>: Push in a project without a target sends the user here (GitRemoteInfo.github.targetUrl),
+  // and a GitHub re-authorization started in the picker comes back here — so it opens on the repository list
   useEffect(() => {
     if (!me || deepLinked.current) return;
     deepLinked.current = true;
     const slug = targetFromSearch(env.location.search);
-    if (slug && me.projects.some((p) => p.slug === slug)) setDialog({ kind: 'target', slug });
-  }, [me, env.location.search]);
+    if (!slug) return;
+    if (me.projects.some((p) => p.slug === slug)) setDialog({ kind: 'target', slug, choose: true });
+    else toast(`You have no project named ${slug} — it may have been renamed or moved to the trash.`, 'info');
+  }, [me, env.location.search, toast]);
 
   const trackOp = useCallback(
     (op: CloudOperation, label: string) => {
@@ -244,7 +248,7 @@ export function DashboardPage({ login }: { login: string }) {
                   data-testid="outdated"
                   action={
                     <Button color="inherit" size="small" onClick={() => void restart()} disabled={wsBusy}>
-                      Restart workspace
+                      {DASH_LABELS.restartWorkspace}
                     </Button>
                   }
                 >
@@ -350,6 +354,7 @@ export function DashboardPage({ login }: { login: string }) {
           />
           <TargetDialog
             project={dialog?.kind === 'target' ? dialogProject : null}
+            choose={dialog?.kind === 'target' && dialog.choose === true}
             login={me.user.login}
             githubAuthorized={me.githubAuthorized}
             installUrl={me.githubInstallUrl}

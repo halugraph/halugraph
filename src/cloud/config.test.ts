@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CloudConfigError, cloudConfigProblem, loadCloudConfig, loadGatewaySecrets, parseCloudConfig, resolveListenPort, sameSite } from './config';
+import { HALUGRAPH_VERSION } from '../shared/version';
+import { CloudConfigError, cloudConfigProblem, isLoopbackHost, loadCloudConfig, loadGatewaySecrets, parseCloudConfig, releaseName, resolveListenPort, sameSite } from './config';
 import type { CloudConfig } from './contracts';
 
 const MIN = `
@@ -156,6 +157,14 @@ sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
     [DEV.replace("api_url: 'http://127.0.0.1:9999/api'", 'api_url: https://api.github.com'), /process.*api\.github\.com/],
     [DEV.replace("api_url: 'http://127.0.0.1:9999/api'", 'api_url: HTTPS://API.GitHub.com/'), /process.*api\.github\.com/],
     [DEV.replace('insecure_dev: true', 'insecure_dev: false'), /insecure_dev/],
+    // the process backend talks only to a fake GitHub on this machine: loopback hosts, not a deny list of one name
+    [DEV.replace("api_url: 'http://127.0.0.1:9999/api'", "api_url: 'https://api.github.com./'"), /process.*github\.api_url.*loopback/],
+    [DEV.replace("api_url: 'http://127.0.0.1:9999/api'", "api_url: 'https://140.82.112.6'"), /process.*github\.api_url.*loopback/],
+    [DEV.replace("web_url: 'http://127.0.0.1:9999'", "web_url: 'https://github.com'"), /process.*github\.web_url.*loopback/],
+    [DEV.replace("git_url: 'http://127.0.0.1:9999'", "git_url: 'https://github.com'"), /process.*github\.git_url.*loopback/],
+    [DEV.replace("web_url: 'http://127.0.0.1:9999'", "web_url: 'http://localhost.evil.example'"), /process.*github\.web_url.*loopback/],
+    // insecure_dev relaxes the ACL owner, http and the secrets: never with real isolation in production
+    [`${MIN}\ninsecure_dev: true`, /insecure_dev.*backend: docker/],
     [MIN.replace('client_id: Iv23abc', 'client_id: "a b"'), /github\.client_id/],
     [MIN.replace('app_slug: halugraph', 'app_slug: "../x"'), /github\.app_slug/],
     [`${MIN}\nidle: { stop_after_min: 0 }`, /idle\.stop_after_min/],
@@ -164,6 +173,16 @@ sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
     ['a: &x [*x]', /.+/],
   ])('refuses %j', (text, message) => {
     expect(refusal(text)).toMatch(message);
+  });
+
+  it.each(['http://localhost:9', 'http://127.0.0.2:9', 'http://[::1]:9', 'http://github.localhost:9', 'http://LOCALHOST.:9'])('the process backend accepts a fake GitHub on %s', (url) => {
+    const c = parse(DEV.replace("api_url: 'http://127.0.0.1:9999/api'", `api_url: '${url}'`).replace("web_url: 'http://127.0.0.1:9999'", `web_url: '${url}'`).replace("git_url: 'http://127.0.0.1:9999'", `git_url: '${url}'`));
+    expect(c.backend).toBe('process');
+  });
+
+  it('isLoopbackHost: loopback names and addresses only (a trailing dot, brackets and case do not matter)', () => {
+    for (const h of ['localhost', 'LOCALHOST', 'localhost.', 'gh.localhost', '127.0.0.1', '127.255.0.9', '::1', '[::1]']) expect([h, isLoopbackHost(h)]).toEqual([h, true]);
+    for (const h of ['api.github.com', 'api.github.com.', 'localhost.evil.example', '128.0.0.1', '10.0.0.1', '::2', '0.0.0.0', '', 'localhostx']) expect([h, isLoopbackHost(h)]).toEqual([h, false]);
   });
 
   it('accepts a same-site preview domain only with preview_same_site: true', () => {
@@ -188,6 +207,9 @@ describe('cloudConfigProblem (a CloudConfig built in code, re-checked by startGa
     ['process on a public address', (c: CloudConfig) => ({ ...c, listen: { kind: 'tcp' as const, host: '0.0.0.0', port: 0 } }), /process.*loopback/],
     ['process on a unix socket', (c: CloudConfig) => ({ ...c, listen: { kind: 'unix' as const, path: '/tmp/x.sock' } }), /process.*loopback/],
     ['process against the real GitHub', (c: CloudConfig) => ({ ...c, github: { ...c.github, apiUrl: 'https://api.github.com' } }), /api\.github\.com/],
+    ['process against the real GitHub (trailing dot)', (c: CloudConfig) => ({ ...c, github: { ...c.github, apiUrl: 'https://api.github.com.' } }), /github\.api_url.*loopback/],
+    ['process with the real GitHub web login', (c: CloudConfig) => ({ ...c, github: { ...c.github, webUrl: 'https://github.com' } }), /github\.web_url.*loopback/],
+    ['process with the real GitHub git', (c: CloudConfig) => ({ ...c, github: { ...c.github, gitUrl: 'https://github.com' } }), /github\.git_url.*loopback/],
     ['an attachment limit over 95 MB', (c: CloudConfig) => ({ ...c, limits: { ...c.limits, maxAttachmentMb: 96 } }), /max_attachment_mb/],
     ['a limit over limits_max', (c: CloudConfig) => ({ ...c, limits: { ...c.limits, pids: 9000 } }), /limits\.pids/],
   ])('%s', (_name, change, message) => {
@@ -284,6 +306,20 @@ describe('loadGatewaySecrets (spec §13.9)', () => {
     expect(String(err)).not.toMatch(/c2hvcnQ/);
   });
 
+  it('refuses any HALUGRAPH_DEV_* variable without insecure_dev, even next to systemd credentials (spec §13.9)', async () => {
+    await fs.writeFile(path.join(dir, 'github-client-secret'), 'sekrit\n');
+    await fs.writeFile(path.join(dir, 'session-key'), key);
+    for (const extra of [{ HALUGRAPH_DEV_SESSION_KEY: key.toString('hex') }, { HALUGRAPH_DEV_GITHUB_CLIENT_SECRET: 'x' }, { HALUGRAPH_DEV_GITHUB_APP_KEY: '-----BEGIN PRIVATE KEY-----' }, { HALUGRAPH_DEV_ANYTHING: '' }]) {
+      const err = await loadGatewaySecrets(parse(MIN), { CREDENTIALS_DIRECTORY: dir, ...extra }).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(CloudConfigError);
+      expect(String(err)).toMatch(new RegExp(`${Object.keys(extra)[0]}.*insecure_dev`));
+      expect(String(err)).not.toMatch(/BEGIN PRIVATE KEY|sekrit/);
+    }
+    // with insecure_dev the systemd credentials still win
+    const s = await loadGatewaySecrets(parse(DEV), { CREDENTIALS_DIRECTORY: dir, HALUGRAPH_DEV_GITHUB_APP_KEY: 'k' });
+    expect(s.githubClientSecret).toBe('sekrit');
+  });
+
   it('reads HALUGRAPH_DEV_* only with insecure_dev', async () => {
     const env = { HALUGRAPH_DEV_GITHUB_CLIENT_SECRET: 'dev-secret', HALUGRAPH_DEV_SESSION_KEY: key.toString('base64url') };
     const s = await loadGatewaySecrets(parse(DEV), env);
@@ -293,5 +329,50 @@ describe('loadGatewaySecrets (spec §13.9)', () => {
     expect(Buffer.from(hex.sessionKey).equals(key)).toBe(true);
     await expect(loadGatewaySecrets(parse(MIN), env)).rejects.toThrow(/HALUGRAPH_DEV_.*insecure_dev/);
     await expect(loadGatewaySecrets(parse(DEV), { HALUGRAPH_DEV_GITHUB_CLIENT_SECRET: 'x' })).rejects.toThrow(/HALUGRAPH_DEV_SESSION_KEY/);
+  });
+});
+
+describe('releaseName (spec §13.9 releases; the version the gateway labels, starts and serves)', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg-release ü-'));
+    await fs.mkdir(path.join(dir, 'dist'), { recursive: true });
+  });
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  it('the bundle: <version>-<sha7> from dist/build-info.json (or <version>-nogit)', async () => {
+    await fs.writeFile(path.join(dir, 'dist', 'build-info.json'), '{"version": "0.1.0", "commit": "abc1234", "dirty": false}\n');
+    expect(await releaseName({ root: dir, fromSource: false })).toBe('0.1.0-abc1234');
+    await fs.writeFile(path.join(dir, 'dist', 'build-info.json'), '{"version": "0.2.0-rc.1", "commit": "nogit", "dirty": true}\n');
+    expect(await releaseName({ root: dir, fromSource: false })).toBe('0.2.0-rc.1-nogit');
+  });
+  it('the sources (or a bundle without build-info.json): <version>-dev', async () => {
+    await fs.writeFile(path.join(dir, 'dist', 'build-info.json'), '{"version": "0.1.0", "commit": "abc1234", "dirty": false}\n');
+    expect(await releaseName({ root: dir, fromSource: true })).toBe(`${HALUGRAPH_VERSION}-dev`);
+    await fs.rm(path.join(dir, 'dist', 'build-info.json'));
+    expect(await releaseName({ root: dir, fromSource: false })).toBe(`${HALUGRAPH_VERSION}-dev`);
+    // these tests run from the sources
+    expect(await releaseName()).toBe(`${HALUGRAPH_VERSION}-dev`);
+  });
+  it.each([
+    ['not json', /build-info\.json/],
+    ['{"version": "0.1.0", "commit": "ABC1234"}', /build-info\.json.*commit/],
+    ['{"version": "0.1.0", "commit": "abc12345"}', /build-info\.json.*commit/],
+    ['{"version": "../0.1.0", "commit": "abc1234"}', /build-info\.json.*version/],
+    ['{"version": "", "commit": "abc1234"}', /build-info\.json.*version/],
+    ['[]', /build-info\.json/],
+  ])('a damaged build-info.json %j is a startup error naming the file', async (text, message) => {
+    await fs.writeFile(path.join(dir, 'dist', 'build-info.json'), text);
+    await expect(releaseName({ root: dir, fromSource: false })).rejects.toThrow(message);
+    await expect(releaseName({ root: dir, fromSource: false })).rejects.toBeInstanceOf(CloudConfigError);
+  });
+  it('loadCloudConfig gives the configuration this release name unless one is passed', async () => {
+    const file = path.join(dir, 'cloud.yaml');
+    await fs.writeFile(file, MIN);
+    expect((await loadCloudConfig(file)).version).toBe(`${HALUGRAPH_VERSION}-dev`);
+    await fs.writeFile(path.join(dir, 'dist', 'build-info.json'), '{"version": "0.1.0", "commit": "abc1234", "dirty": false}\n');
+    expect((await loadCloudConfig(file, { release: { root: dir, fromSource: false } })).version).toBe('0.1.0-abc1234');
+    expect((await loadCloudConfig(file, { version: '1.2.3-abcdef0' })).version).toBe('1.2.3-abcdef0');
   });
 });

@@ -239,9 +239,15 @@ export interface JobContainerInput {
   extraLabels?: Record<string, string>;
 }
 
+/** The job's /work tmpfs: a 2 GiB bundle and the pack fetched from it fit side by side. */
+export const JOB_TMPFS_BYTES = 4 * 1024 ** 3;
+/** tmpfs pages are charged to the job's memory cgroup: the whole tmpfs + 2 GiB for git itself. */
+export const JOB_MEMORY_BYTES = JOB_TMPFS_BYTES + 2 * 1024 ** 3;
+
 /**
  * The job container of spec §13.8 step 5: nobody, no volume, a 4 GiB tmpfs at /work, stdin open for the request
- * line and the bundle. Nothing secret is in its configuration (the token arrives on stdin).
+ * line and the bundle. Nothing secret is in its configuration (the token arrives on stdin). Its memory limit counts
+ * the tmpfs (`JOB_MEMORY_BYTES`).
  */
 export function jobContainerSpec(i: JobContainerInput): ContainerSpec {
   if (!VERSION_RE.test(i.version)) throw new Error(`not a version: ${i.version}`);
@@ -264,13 +270,13 @@ export function jobContainerSpec(i: JobContainerInput): ContainerSpec {
       NetworkMode: JOBS_NETWORK,
       Dns: [...i.dns],
       ReadonlyRootfs: true,
-      Tmpfs: { '/work': 'rw,nosuid,nodev,size=4g' },
+      Tmpfs: { '/work': `rw,nosuid,nodev,size=${JOB_TMPFS_BYTES / 1024 ** 3}g` },
       Mounts: [],
       CapDrop: ['ALL'],
       SecurityOpt: ['no-new-privileges=true', 'apparmor=docker-default'],
       PidsLimit: 128,
-      Memory: 2 * 1024 ** 3,
-      MemorySwap: 2 * 1024 ** 3,
+      Memory: JOB_MEMORY_BYTES,
+      MemorySwap: JOB_MEMORY_BYTES,
       NanoCpus: 1e9,
       RestartPolicy: { Name: 'no' },
       AutoRemove: true,

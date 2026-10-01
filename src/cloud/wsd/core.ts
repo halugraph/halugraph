@@ -1,17 +1,25 @@
 /**
  * wsd's verbs (spec §13.1) composed from the Docker client, the volume manager, the firewall, the run folders
- * and the job runner. `createWsdCore` returns a `WsdApi` (plus `retire`), so the socket server exposes exactly
- * this object and tests drive it directly against the fake Docker Engine and a recording command runner.
+ * and the job runner. `createWsdCore` returns a `WsdApi` (plus the host-only verbs), so the socket server exposes
+ * exactly this object and tests drive it directly against the fake Docker Engine and a recording command runner.
  *
  *   ensure_workspace  firewall (install + check, else stop everything and refuse) → per-user lock → reuse a
  *                     running container of the same version, else: clean leftovers, start the volume (create /
  *                     grow, e2fsck -p, losetup, mount), the network (own /28), the run folder (passwd, group, a
- *                     new key), the container; → the supervisor's address and key
+ *                     new key), the container; → the supervisor's address and key, and what happened to the
+ *                     volume (`volume: {created?, grownToGb?}`, for the gateway's audit)
  *   stop_workspace    stop (SIGTERM, 10 s, SIGKILL) and remove the container and its network, measure, unmount
+ *   host-only (admin.sock): grow, retire, volume_check, volume_shrink — "maintenance": they hold the user's lock,
+ *                     and while one runs ensure_workspace for that number answers `maintenance` ("under
+ *                     maintenance"); ping lists them (`maintenance` rows: release.sh asks before a restart)
+ *   shutdown          (SIGTERM) new maintenance is refused, one still queued behind the lock is called off, and
+ *                     the promise ends only when the running ones have — resize2fs must never be cut short
  *
  * wsd remembers which user owns which workspace number (`<store>/wsd-state.json`, root 0600): a user keeps
- * one number and a number belongs to one user, whatever a caller sends. Limits are capped by `limits_max`.
- * wsd never connects to a workspace and never runs `docker exec`.
+ * one number and a number belongs to one user, whatever a caller sends. The file fails closed: a damaged one
+ * stops every new binding (stop and status still work, by the containers' labels); a missing one is rebuilt from
+ * the workspace containers and networks, and an image whose owner is not on record is never handed to anyone.
+ * Limits are capped by `limits_max`. wsd never connects to a workspace and never runs `docker exec`.
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -22,7 +30,9 @@ import {
   allocateSubnet,
   DockerError,
   isHostInSubnet,
+  LABEL_JOB,
   LABEL_SEQ,
+  LABEL_TEST,
   LABEL_VERSION,
   LABEL_WORKSPACE,
   SUPERVISOR_PORT,
@@ -37,14 +47,35 @@ import {
 import type { Firewall } from './firewall';
 import { JobRequestError, type JobRunner } from './jobs';
 import { groupFile, newWorkspaceKey, passwdFile, WORKSPACE_KEY_RE } from './passwd';
-import { WsdError } from './protocol';
+import { WsdError, type MaintenanceRow, type VolumeCheckOutcome, type WsdEndpoint } from './protocol';
 import { keyedMutex } from './runner';
-import { GIB, VolumeError, workspaceUid, type VolumeManager } from './volumes';
+import { GIB, isValidSeq, VolumeError, workspaceUid, type MaintenanceOptions, type VolumeManager } from './volumes';
 
 export interface WsdCore extends WsdApi {
-  /** Stop the workspace and move its image to `retired/` (CLI only). */
+  /** The endpoint, plus what happened to the volume on this start (`{}` when nothing did). */
+  ensureWorkspace(r: EnsureWorkspaceRequest, signal?: AbortSignal): Promise<WsdEndpoint>;
+  /** admin: stop the workspace and move its image to `retired/`. */
   retire(user: number): Promise<string>;
-  /** One firewall round: check; when something is missing, stop every workspace and reinstall. */
+  /** The version, and the maintenance under way (release.sh refuses to restart wsd while one runs). */
+  ping(): Promise<{ version: string; maintenance: MaintenanceRow[] }>;
+  /**
+   * admin: `e2fsck -f -n` (look) or `-f -y` (repair) of a stopped workspace's image (`stop`: stop it first;
+   * `hours`: the bound of the e2fsck, default the volume manager's long one).
+   */
+  volumeCheck(user: number, repair: boolean, stop?: boolean, hours?: number): Promise<VolumeCheckOutcome>;
+  /** admin: the offline shrink of spec §13.5 (`stop`: stop the workspace first; `hours`: as for volumeCheck). */
+  volumeShrink(user: number, gb: number, stop?: boolean, hours?: number): Promise<{ seq: number }>;
+  /**
+   * wsd stops (SIGTERM): refuse new maintenance, call off what still waits for its lock, and resolve once no
+   * maintenance runs (logged: what it waits for). Everything else keeps working meanwhile.
+   */
+  shutdown(): Promise<void>;
+  /** At wsd's start: kill and remove job containers an earlier wsd left (they cannot be resumed) → how many. */
+  sweepJobs(): Promise<number>;
+  /**
+   * One firewall round: check; repair what drifted (reinstall); only when that fails, stop every workspace and
+   * refuse starts. → what the check found.
+   */
   firewallTick(): Promise<string[]>;
   /** Run `firewallTick` every `intervalMs` (spec: 60 s); returns the stop function. */
   startFirewallLoop(intervalMs?: number): () => void;
@@ -59,7 +90,7 @@ export interface WsdCoreOptions {
   volumes: VolumeManager;
   firewall: Firewall;
   /** null when no GitHub App key is configured (jobs then answer not-configured). */
-  jobs: JobRunner | null;
+  jobs: Pick<JobRunner, 'run'> | null;
   /** `/run/halugraph-wsd`: run folders are `<runDir>/ws/<n>`. */
   runDir: string;
   /** Default `<dirname(store.images)>/wsd-state.json`. */
@@ -77,6 +108,15 @@ interface WsdState {
   users: Record<string, { seq: number; usage?: VolumeUsage }>;
 }
 
+const isId = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
+
+/** A volume check's output as it goes into one answer line: the start and, mostly, the end. */
+function clipOutput(text: string): string {
+  const max = 256 * 1024;
+  if (text.length <= max) return text;
+  return `${text.slice(0, 64 * 1024)}\n[… ${text.length - max} characters left out …]\n${text.slice(text.length - (max - 64 * 1024))}`;
+}
+
 export function createWsdCore(o: WsdCoreOptions): WsdCore {
   const { config, docker, volumes, firewall } = o;
   const log = o.log ?? (() => undefined);
@@ -86,37 +126,130 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
   const stateLock = keyedMutex<'state'>();
   let refusing = false;
   let state: WsdState | null = null;
+  /** Why wsd-state.json cannot be trusted (damaged, unreadable): no new binding until an operator fixes it. */
+  let stateDamage: string | null = null;
+  let loading: Promise<WsdState> | null = null;
+  /** Workspace numbers under maintenance (grow, retire, volume_check, volume_shrink): starts answer `maintenance`. */
+  const maintenance = new Map<number, MaintenanceRow>();
+  /** SIGTERM came: no new maintenance; `shutdown()` waits for the running ones. */
+  let stopping = false;
+  /** Called whenever a maintenance starts running or ends (the shutdown waits on it). */
+  const maintenanceChanged = new Set<() => void>();
+  const notifyMaintenance = () => {
+    for (const f of [...maintenanceChanged]) f();
+  };
 
   // ------------------------------------------------------------------ state
-  async function loadState(): Promise<WsdState> {
-    if (state) return state;
+  function loadState(): Promise<WsdState> {
+    if (state) return Promise.resolve(state);
+    loading ??= readState().finally(() => {
+      loading = null;
+    });
+    return loading;
+  }
+  async function readState(): Promise<WsdState> {
+    let text: string;
     try {
-      const raw = JSON.parse(await fsp.readFile(stateFile, 'utf8')) as WsdState;
-      if (raw?.schema !== 1 || typeof raw.users !== 'object') throw new Error('bad state');
-      state = raw;
+      text = await fsp.readFile(stateFile, 'utf8');
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') log(`wsd: ${stateFile} is unreadable (${(e as Error).message}); starting with no bindings`);
-      state = { schema: 1, users: {} };
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+        state = await rebuildState();
+        return state;
+      }
+      return damaged(`${stateFile} is unreadable (${(e as Error).message})`);
     }
+    try {
+      const raw = JSON.parse(text) as WsdState;
+      if (raw?.schema !== 1 || !raw.users || typeof raw.users !== 'object' || Array.isArray(raw.users)) throw new Error('not a wsd state');
+      for (const [u, b] of Object.entries(raw.users)) {
+        if (!/^[1-9][0-9]*$/.test(u) || !isValidSeq(b?.seq)) throw new Error(`a bad binding for ${JSON.stringify(u)}`);
+      }
+      state = raw;
+      return state;
+    } catch (e) {
+      return damaged(`${stateFile} is damaged (${(e as Error).message})`);
+    }
+  }
+  function damaged(why: string): WsdState {
+    stateDamage = why;
+    log(`wsd: ${why}: no workspace starts and no jobs until an operator restores it (or removes it: wsd then rebuilds the bindings from the workspace containers); stop and status still work by the containers' labels`);
+    state = { schema: 1, users: {} };
     return state;
   }
-  async function saveState(): Promise<void> {
-    const s = await loadState();
+  /**
+   * wsd-state.json is missing: the bindings of existing workspace containers and networks come back from their
+   * labels (test ones excepted). An image without a binding then has no owner on record: `bind` refuses it.
+   */
+  async function rebuildState(): Promise<WsdState> {
+    const s: WsdState = { schema: 1, users: {} };
+    const claim = (user: number, seq: number, what: string) => {
+      const mine = s.users[String(user)];
+      const owner = Object.entries(s.users).find(([, b]) => b.seq === seq)?.[0];
+      if ((mine && mine.seq !== seq) || (owner !== undefined && owner !== String(user))) {
+        log(`wsd: ${what} ${seq} of user ${user} conflicts with another binding; left out`);
+        return;
+      }
+      s.users[String(user)] = { seq };
+    };
+    for (const c of await docker.listContainers(LABEL_WORKSPACE, true)) {
+      const l = c.Labels ?? {};
+      const seq = Number(l[LABEL_SEQ]);
+      const user = Number(l[LABEL_WORKSPACE]);
+      if (l[LABEL_TEST] !== undefined || !isValidSeq(seq) || !isId(user) || !c.Names?.includes(`/${workspaceContainerName(seq)}`)) continue;
+      claim(user, seq, 'container');
+    }
+    for (const n of await docker.listNetworks(LABEL_WORKSPACE)) {
+      const l = n.Labels ?? {};
+      const m = /^hlg-net-([1-9][0-9]*)$/.exec(n.Name);
+      const user = Number(l[LABEL_WORKSPACE]);
+      if (!m || l[LABEL_TEST] !== undefined || !isValidSeq(Number(m[1])) || !isId(user)) continue;
+      claim(user, Number(m[1]), 'network');
+    }
+    const images = (await fsp.readdir(config.store.images).catch(() => [] as string[])).map((n) => /^([1-9][0-9]*)\.img$/.exec(n)?.[1]).filter((x): x is string => x !== undefined).map(Number);
+    const bound = new Set(Object.values(s.users).map((b) => b.seq));
+    const orphans = images.filter((n) => !bound.has(n)).sort((a, b) => a - b);
+    if (Object.keys(s.users).length > 0 || images.length > 0) {
+      log(
+        `wsd: ${stateFile} is missing: ${Object.keys(s.users).length} binding(s) rebuilt from the workspace containers and networks` +
+          (orphans.length ? `; the images ${orphans.join(', ')} have no owner on record and are refused until an operator restores the file` : ''),
+      );
+    }
+    if (Object.keys(s.users).length > 0) await writeState(s);
+    return s;
+  }
+  async function writeState(s: WsdState): Promise<void> {
     await fsp.mkdir(path.dirname(stateFile), { recursive: true, mode: 0o700 });
     const tmp = `${stateFile}.${process.pid}.tmp`;
     await fsp.writeFile(tmp, JSON.stringify(s), { mode: 0o600 });
     await fsp.rename(tmp, stateFile);
   }
+  async function saveState(): Promise<void> {
+    const s = await loadState();
+    if (stateDamage) return; // never overwrite what the operator has to look at
+    await writeState(s);
+  }
+  async function imageExists(seq: number): Promise<boolean> {
+    try {
+      await fsp.lstat(volumes.paths(seq).image);
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw e;
+    }
+  }
   /** Bind user ↔ seq (one each way, for good). */
   function bind(user: number, seq: number): Promise<void> {
     return stateLock('state', async () => {
       const s = await loadState();
+      if (stateDamage) throw new WsdError('failed', `${stateDamage}; wsd starts no workspace and runs no job until an operator restores it`);
       const mine = s.users[String(user)];
       if (mine && mine.seq !== seq) throw new WsdError('conflict', `user ${user} has workspace number ${mine.seq}, not ${seq}`);
       for (const [u, b] of Object.entries(s.users)) {
         if (b.seq === seq && u !== String(user)) throw new WsdError('conflict', `workspace number ${seq} belongs to another user`);
       }
       if (!mine) {
+        // an image whose owner is not on record (wsd-state.json was lost) is never handed to anyone
+        if (await imageExists(seq)) throw new WsdError('conflict', `workspace number ${seq} has a volume but no owner on record (was wsd-state.json lost?); an operator must restore ${stateFile}`);
         s.users[String(user)] = { seq };
         await saveState();
       }
@@ -188,8 +321,11 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     if (over.length) throw new WsdError('bad-request', `limits above limits_max: ${over.join(', ')}`);
   }
 
+  /** install() as a list of what is still missing: a throw (the host's addresses unlisted …) is "could not reinstall". */
+  const installFirewall = (): Promise<string[]> => fwLock('fw', () => firewall.install()).catch((e: unknown) => [`the firewall could not be installed: ${(e as Error).message}`]);
+
   async function ensureFirewall(): Promise<void> {
-    const missing = await fwLock('fw', () => firewall.install());
+    const missing = await installFirewall();
     if (missing.length === 0) {
       if (refusing) log('wsd: the firewall is complete again; workspace starts are allowed');
       refusing = false;
@@ -225,7 +361,7 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
       if (Number.isSafeInteger(seq) && seq > 0 && c.Names?.includes(`/${workspaceContainerName(seq)}`)) seqs.set(seq, Number.isSafeInteger(user) && user > 0 ? user : null);
     }
     // volumes left mounted without a container (a crash) are unmounted too
-    const s = await loadState();
+    const s = await loadState().catch(() => ({ schema: 1, users: {} }) as WsdState);
     for (const [u, b] of Object.entries(s.users)) if (!seqs.has(b.seq) && (await volumes.isMounted(b.seq).catch(() => false))) seqs.set(b.seq, Number(u));
     const results = await Promise.allSettled([...seqs].map(([seq, user]) => volumes.locked(seq, () => stopSeq(seq, user, reason))));
     for (const r of results) if (r.status === 'rejected') log(`wsd: stop failed: ${(r.reason as Error).message}`);
@@ -240,7 +376,7 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     throw e;
   };
 
-  async function startSeq(r: EnsureWorkspaceRequest): Promise<WorkspaceEndpoint> {
+  async function startSeq(r: EnsureWorkspaceRequest): Promise<WsdEndpoint> {
     const seq = r.seq;
     const name = workspaceContainerName(seq);
     const net = workspaceNetworkName(seq);
@@ -249,7 +385,7 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
       const labels = labelsOf(existing);
       const key = await readKey(seq);
       if (labels[LABEL_WORKSPACE] === String(r.user) && labels[LABEL_VERSION] === r.version && key) {
-        return endpointOf(existing, seq, key, await networkSubnet(seq));
+        return { ...endpointOf(existing, seq, key, await networkSubnet(seq)), volume: {} };
       }
     }
     // anything left over (stopped, other version, crash) goes first
@@ -263,6 +399,8 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     const vol = await volumes.start(seq, r.limits.quotaBytes).catch(mapVolumeError);
     if (vol.created) log(JSON.stringify({ event: 'volume-created', seq, user: r.user, bytes: r.limits.quotaBytes }));
     if (vol.grown) log(JSON.stringify({ event: 'volume-grown', seq, user: r.user, bytes: r.limits.quotaBytes }));
+    // what the gateway audits (volume-created / volume-grown); a failed check is the cloud-volume-check-failed refusal
+    const volume = { ...(vol.created ? { created: true } : {}), ...(vol.grown ? { grownToGb: r.limits.quotaBytes / GIB } : {}) };
     try {
       const used = (await docker.listNetworks()).flatMap((n) => (n.IPAM?.Config ?? []).map((c) => c.Subnet ?? '')).filter(Boolean);
       const subnet = allocateSubnet(config.docker.subnetPool, used, seq);
@@ -295,7 +433,7 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
       if (!info?.State?.Running) throw new WsdError('failed', `workspace ${seq} stopped right after it started`);
       const ep = endpointOf(info, seq, key, subnet);
       log(JSON.stringify({ event: 'workspace-started', seq, user: r.user, version: r.version }));
-      return ep;
+      return { ...ep, volume };
     } catch (e) {
       await docker.stopContainer(name, 10).catch(() => undefined);
       await docker.removeContainer(name).catch(() => undefined);
@@ -308,13 +446,91 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
 
   async function requireSeq(user: number): Promise<number> {
     const seq = await seqOf(user);
-    if (seq === null) throw new WsdError('not-found', `user ${user} has no workspace`);
+    if (seq === null) throw new WsdError(stateDamage ? 'failed' : 'not-found', stateDamage ? `${stateDamage}; an operator must restore it first` : `user ${user} has no workspace`);
     return seq;
+  }
+
+  const UNDER_MAINTENANCE = 'your workspace is under maintenance — try again in a few minutes';
+  const STOPPING = 'wsd is stopping; run it again once wsd is back (systemctl status halugraph-wsd)';
+
+  /**
+   * A host-only volume verb: the number is marked "under maintenance" at once (ensure_workspace for it answers
+   * `maintenance` instead of queueing behind it for an e2fsck's hours), then the work runs holding the user's lock.
+   * Once wsd is stopping no maintenance begins: a new one is refused, and one that still waits for the lock is
+   * called off when it gets it — before it touches anything.
+   */
+  async function maintain<T>(user: number, verb: MaintenanceRow['verb'], fn: (seq: number) => Promise<T>): Promise<T> {
+    const seq = await requireSeq(user);
+    // no await between these checks and the set: shutdown() sees every maintenance that may still run
+    if (stopping) throw new WsdError('busy', STOPPING);
+    if (maintenance.has(seq)) throw new WsdError('maintenance', `workspace ${seq} is under maintenance already`);
+    const row: MaintenanceRow = { seq, verb, since: new Date(o.clock.now()).toISOString(), running: false };
+    maintenance.set(seq, row);
+    try {
+      return await volumes.locked(seq, () => {
+        if (stopping) throw new WsdError('busy', STOPPING);
+        row.running = true;
+        notifyMaintenance();
+        return fn(seq);
+      });
+    } finally {
+      maintenance.delete(seq);
+      notifyMaintenance();
+    }
+  }
+
+  const describeMaintenance = (r: MaintenanceRow) => `${r.verb} of workspace ${r.seq} (since ${r.since})`;
+
+  /** The operator's bound of one maintenance command (none: the volume manager's long default). */
+  const hoursOption = (hours: number | undefined): MaintenanceOptions => (hours !== undefined ? { timeoutMs: hours * 3600_000 } : {});
+
+  /** Under the lock: refuse a running workspace, or stop it first (`stop`). */
+  async function requireStopped(seq: number, user: number, stop: boolean): Promise<void> {
+    const c = await docker.inspectContainer(workspaceContainerName(seq));
+    const inUse = c?.State?.Running === true || (await volumes.isMounted(seq)) || (await volumes.attached(seq)).length > 0;
+    if (!inUse) return;
+    if (!stop) throw new WsdError('busy', `the workspace (number ${seq}) is running; stop it first (halugraph-cloud workspaces stop <login>), or pass --stop`);
+    await stopSeq(seq, user, 'maintenance');
+  }
+
+  /** stop_workspace for a user wsd has no binding of (the state was lost or is damaged): by the containers' labels. */
+  async function stopByLabel(user: number, reason: string): Promise<void> {
+    for (const c of await docker.listContainers(`${LABEL_WORKSPACE}=${user}`, true)) {
+      const l = c.Labels ?? {};
+      const seq = Number(l[LABEL_SEQ]);
+      if (l[LABEL_TEST] !== undefined || !isValidSeq(seq) || !c.Names?.includes(`/${workspaceContainerName(seq)}`)) continue;
+      await volumes.locked(seq, () => stopSeq(seq, user, reason)).catch(mapVolumeError);
+    }
   }
 
   const core: WsdCore = {
     async ping() {
-      return { version: config.version };
+      return { version: config.version, maintenance: [...maintenance.values()].map((r) => ({ ...r })).sort((a, b) => a.seq - b.seq) };
+    },
+
+    async shutdown() {
+      stopping = true;
+      let said = '';
+      for (;;) {
+        const running = [...maintenance.values()].filter((r) => r.running);
+        if (running.length === 0) {
+          if (said) log('wsd: stopping: the maintenance is done');
+          return;
+        }
+        const now = running.map(describeMaintenance).join(', ');
+        if (now !== said) {
+          // systemd's TimeoutStopSec (6 h) bounds a unit stop; a reboot / poweroff is forced after 30 min (the operator's call)
+          log(`wsd: stopping: waiting for ${now} to finish (a resize2fs cut short would corrupt the volume); new requests are refused`);
+          said = now;
+        }
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            maintenanceChanged.delete(done);
+            resolve();
+          };
+          maintenanceChanged.add(done);
+        });
+      }
     },
 
     async ensureWorkspace(r) {
@@ -323,12 +539,19 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
       checkLimits(r);
       await bind(r.user, r.seq);
       await ensureFirewall();
-      return volumes.locked(r.seq, () => startSeq(r));
+      // checked right before the lock is queued (no await in between): never wait behind maintenance
+      if (maintenance.has(r.seq)) throw new WsdError('maintenance', UNDER_MAINTENANCE);
+      return volumes.locked(r.seq, async () => {
+        if (maintenance.has(r.seq)) throw new WsdError('maintenance', UNDER_MAINTENANCE);
+        return startSeq(r);
+      });
     },
 
     async stopWorkspace(user, reason) {
       const seq = await seqOf(user);
-      if (seq === null) return;
+      if (seq === null) return stopByLabel(user, reason);
+      // under maintenance nothing runs (it needs the workspace stopped): answer at once instead of waiting for it
+      if (maintenance.has(seq) && !(await docker.inspectContainer(workspaceContainerName(seq))) && !(await volumes.isMounted(seq))) return;
       await volumes.locked(seq, () => stopSeq(seq, user, reason)).catch(mapVolumeError);
     },
 
@@ -345,7 +568,14 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
           const user = Number(c.Labels?.[LABEL_WORKSPACE]);
           if (!Number.isSafeInteger(seq) || seq <= 0 || !Number.isSafeInteger(user) || user <= 0) return;
           if (!c.Names?.includes(`/${workspaceContainerName(seq)}`)) return;
-          if ((await seqOf(user)) !== seq) return; // not a binding wsd made
+          const s = await loadState();
+          const bound = s.users[String(user)]?.seq;
+          if (bound !== seq) {
+            // not a binding wsd made — unless its state is damaged: then a consistent label counts, so revocation
+            // and idle stop still see the workspace
+            const taken = Object.values(s.users).some((b) => b.seq === seq);
+            if (!stateDamage || bound !== undefined || taken || c.Labels?.[LABEL_TEST] !== undefined) return;
+          }
           const info = await docker.inspectContainer(c.Id);
           const key = await readKey(seq);
           if (!info?.State?.Running || !key) return;
@@ -374,15 +604,52 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     },
 
     async grow(user, gb) {
-      const seq = await requireSeq(user);
       if (gb * GIB > config.limitsMax.quotaGb * GIB) throw new WsdError('bad-request', `${gb} GB is above limits_max.quota_gb`);
-      await volumes.locked(seq, () => volumes.grow(seq, gb * GIB)).catch(mapVolumeError);
+      const seq = await maintain(user, 'grow', async (n) => {
+        await volumes.grow(n, gb * GIB).catch(mapVolumeError);
+        return n;
+      });
       log(JSON.stringify({ event: 'volume-grown', seq, user, gb }));
+    },
+
+    async volumeCheck(user, repair, stop = false, hours) {
+      return maintain(user, 'volume_check', async (seq) => {
+        await requireStopped(seq, user, stop);
+        const r = await volumes.checkOffline(seq, repair, hoursOption(hours)).catch(mapVolumeError);
+        log(JSON.stringify({ event: repair ? 'volume-repair' : 'volume-check', seq, user, outcome: r.outcome }));
+        return { seq, outcome: r.outcome, output: clipOutput(r.output) };
+      });
+    },
+
+    async volumeShrink(user, gb, stop = false, hours) {
+      return maintain(user, 'volume_shrink', async (seq) => {
+        await requireStopped(seq, user, stop);
+        await volumes.shrink(seq, gb * GIB, hoursOption(hours)).catch(mapVolumeError);
+        log(JSON.stringify({ event: 'volume-shrunk', seq, user, gb }));
+        return { seq };
+      });
+    },
+
+    async sweepJobs() {
+      let n = 0;
+      for (const c of await docker.listContainers(LABEL_JOB, true)) {
+        const l = c.Labels ?? {};
+        if (l[LABEL_TEST] !== undefined) continue;
+        // a job of an earlier wsd cannot be resumed: its result would reach nobody and nothing would be audited
+        await docker.killContainer(c.Id).catch(() => undefined);
+        await docker.removeContainer(c.Id).catch((e) => log(`wsd: could not remove the job ${c.Id}: ${(e as Error).message}`));
+        n++;
+        const user = Number(l[LABEL_JOB]);
+        log(JSON.stringify({ event: 'job-interrupted', user: isId(user) ? user : null, container: (c.Names?.[0] ?? c.Id).replace(/^\//, ''), note: 'left by an earlier wsd; its installation token expires within the hour' }));
+      }
+      return n;
     },
 
     async job(r: JobRequest, input: Readable | null, signal?: AbortSignal): Promise<{ outcome: JobOutcome; bundle?: Readable }> {
       if (!o.jobs) throw new WsdError('not-configured', 'wsd has no GitHub App key (github-app-key credential)');
       await bind(r.user, r.seq);
+      // jobs run on an hlg bridge too: the same firewall, the same refusal while it is incomplete
+      await ensureFirewall();
       try {
         return await o.jobs.run(r, input, signal);
       } catch (e) {
@@ -397,23 +664,28 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     },
 
     async retire(user) {
-      const seq = await requireSeq(user);
-      return volumes
-        .locked(seq, async () => {
-          await stopSeq(seq, user, 'retired');
-          return volumes.retire(seq);
-        })
-        .catch(mapVolumeError);
+      return maintain(user, 'retire', async (seq) => {
+        await stopSeq(seq, user, 'retired');
+        return volumes.retire(seq).catch(mapVolumeError);
+      });
     },
 
     async firewallTick() {
-      const missing = await fwLock('fw', () => firewall.check());
+      // Drift (a jump pushed down by Docker, fail2ban or ufw; a chain with a missing or extra rule) is repaired
+      // behind the guard without stopping anything; only a rule that cannot be (re)installed stops every workspace.
+      // a check or an install that throws fails closed: counted as missing, never just a line in the loop's log
+      const missing = await fwLock('fw', () => firewall.check()).catch((e: unknown) => [`the firewall could not be checked: ${(e as Error).message}`]);
       if (missing.length === 0) return [];
+      const still = await installFirewall();
+      if (still.length === 0) {
+        log(`wsd: firewall drift repaired: ${missing.join('; ')}`);
+        if (refusing) log('wsd: the firewall is complete again; workspace starts are allowed');
+        refusing = false;
+        return missing;
+      }
       refusing = true;
-      log(`wsd: cloud-firewall-missing: ${missing.join('; ')} — stopping every workspace`);
+      log(`wsd: cloud-firewall-missing: ${still.join('; ')} — stopping every workspace`);
       await stopEverything('firewall');
-      const still = await fwLock('fw', () => firewall.install());
-      if (still.length > 0) log(`wsd: the firewall could not be restored: ${still.join('; ')}`);
       return missing;
     },
 

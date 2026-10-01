@@ -15,8 +15,8 @@ their title.
 |---|---|
 | `../../bin/halugraph-cloud.js` | the launcher: `dist/server/cloud.mjs` when built, else these sources through tsx |
 | `cli.ts` | `run(argv)`: `--help`, the platform check, dispatch by dynamic import (`DEFAULT_LOADERS`); unknown subcommand → exit 2 |
-| `entry.ts` | `cloudCommand(sub)`: how cloud mode starts its own children (`node bin/halugraph-cloud.js <sub…>`) |
-| `config.ts` | `cloud.yaml` (§13.9): `parseCloudConfig` (pure, strict), `loadCloudConfig`, `resolveListenPort` (development port 0), `loadGatewaySecrets` (systemd credentials; `HALUGRAPH_DEV_*` only with `insecure_dev`) |
+| `entry.ts` | `cloudCommand(sub)`: how cloud mode starts its own children (`node bin/halugraph-cloud.js <sub…>`); `appRoot`, `runningFromSource` |
+| `config.ts` | `cloud.yaml` (§13.9): `parseCloudConfig` (pure, strict; `backend: process` only with `insecure_dev`, a loopback listen and a loopback GitHub — api, web and git URL; `insecure_dev` never with `backend: docker`), `loadCloudConfig` (its `version` is `releaseName()`: `<version>-<sha7>` from `dist/build-info.json` in the bundle, `<version>-dev` from the sources — the container label, the image tag wsd starts, `data_dir/ui/<name>/`, "outdated"), `resolveListenPort` (development port 0), `loadGatewaySecrets` (systemd credentials; `HALUGRAPH_DEV_*` only with `insecure_dev` — any of them set without it is a startup error), `isLoopbackHost` |
 | `dev.ts` | `halugraph-cloud dev`: the fake GitHub and a `process` gateway on `hlg.localhost` |
 
 | subcommand | module | runs as |
@@ -40,7 +40,7 @@ their title.
 | [`auth/`](auth/README.md) | identity | login, ACL, sessions, tokens, audit log, rate limits, revocation |
 | [`workspace/`](workspace/README.md) | workspace | the supervisor, hosted project servers, the `process` backend (`wsd/local.ts`) |
 | `wsd/`, `job/` | wsd | the privileged daemon (Docker Engine API, loop images, firewall, GitHub App key) and push / pull / import jobs |
-| `testing/` | all | fakes: GitHub, git smart HTTP, Docker Engine; the in-process harness |
+| [`testing/`](testing/README.md) | all (owner per file) | fakes: GitHub, git smart HTTP, Docker Engine, the gateway's dependencies; the in-process harness and its load-robust measurements |
 | [`integration/`](integration/README.md) | services | the gateway in process with the `process` backend and the fake GitHub |
 
 ## Rules
@@ -57,4 +57,9 @@ their title.
 npx vitest run src/cloud                      # everything (Linux / macOS)
 npx vitest run src/cloud/cli.test.ts src/cloud/config.test.ts src/cloud/gateway   # entry points + gateway
 npx vitest run src/cloud/integration          # the gateway in process with the process backend
+npx vitest run src/cloud/testing              # the fakes and the harness
 ```
+
+Tests that measure streaming or memory follow AGENTS.md "load-robust": they wait for a stall by backpressure and
+measure retained memory after a GC (`testing/harness.ts` `waitForStall`, `retainedArrayBuffers`), never one time
+sample; they are checked repeatedly and under a CPU burner.

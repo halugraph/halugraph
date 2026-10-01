@@ -2,15 +2,21 @@
  * The project UI's files, served by the gateway from its own install (spec §13.6) — the workspace never serves HTML,
  * JS or CSS on the public host.
  *
- *   - `installUiBuilds`: at start, copy this gateway's `dist/ui` into `data_dir/ui/<version>/` (atomically, replaced
- *     when its content changed under the same version) and keep the newest 5 versions (`versions.json`, by install
- *     time from the Clock), so a workspace still running an older version gets its own build;
+ *   - `installUiBuilds`: at start, copy this gateway's `dist/ui` into `data_dir/ui/<version>/` (atomically: a temp
+ *     folder renamed into place) and keep the newest 5 versions (`versions.json`, by install time from the Clock), so
+ *     a workspace still running an older version gets its own build. `<version>` is the release name
+ *     (`<version>-<sha7>`, spec §13.9), and a folder once written is **never rewritten**: its files are served as
+ *     immutable for a year, so another build under the same name keeps the first (logged); only a folder without
+ *     its index.html (a crash before the rename) is written again. The exception is a **`-dev` release**
+ *     (`isDevRelease`: running from the sources, or a bundle without build-info.json): its name does not name a
+ *     build, so a changed build is written again over it (round 4: `halugraph-cloud dev --data-dir` after a new
+ *     `npm run build`), and its files are served with `Cache-Control: no-cache`, never as immutable;
  *   - `page(version, metas)`: that version's index.html with its relative asset URLs rewritten to
  *     `/_/ui/<version>/…`, plus the terminal-token and storage-scope metas (HTML-escaped), and the sha256 hashes of its
  *     inline scripts for the CSP. An unknown version falls back to the current one;
- *   - `createStaticFiles(root)`: `/_/ui/<version>/…` and `/_/dash/…` files — regular files only (no symlinks, no dot
- *     files, never an `.html` file: pages are served only with their CSP), `Cache-Control: public, max-age=31536000,
- *     immutable`.
+ *   - `createStaticFiles(root, cacheControl?)`: `/_/ui/<version>/…` and `/_/dash/…` files — regular files only (no
+ *     symlinks, no dot files, never an `.html` file: pages are served only with their CSP), `Cache-Control: public,
+ *     max-age=31536000, immutable` (a `-dev` release's: `no-cache`).
  * Never `fs.cp` (repo rule: it loses non-ASCII paths on Windows); the copy is a plain walk.
  */
 import { createHash, randomBytes } from 'node:crypto';
@@ -26,6 +32,13 @@ import { inlineScriptHashes } from './csp';
 /** How many UI versions `data_dir/ui/` keeps. */
 export const KEEP_UI_VERSIONS = 5;
 export const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
+/** The caching of a `-dev` release's files: its name does not name a build. */
+export const DEV_CACHE = 'no-cache';
+
+/** A release name that does not name a build (`<version>-dev`, config.ts `devReleaseName`). */
+export function isDevRelease(version: string): boolean {
+  return /-dev$/.test(version);
+}
 
 const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/;
 
@@ -165,7 +178,18 @@ export async function installUiBuilds(o: InstallUiOptions): Promise<UiBuilds> {
   } catch {
     present = false;
   }
-  if (!present || known?.fingerprint !== fp) {
+  const dev = isDevRelease(o.version);
+  if (present && known?.fingerprint !== fp) {
+    if (dev) {
+      // a -dev name is served without `immutable`: the new build replaces the old one
+      o.log?.(`ui: ${target} holds another build of ${o.version}; rewriting it (a -dev release is never cached as immutable)`);
+      present = false;
+    } else {
+      // served with `immutable`: browsers and Cloudflare keep its files for a year, so it must never change
+      o.log?.(`ui: ${target} was written by another build of release ${o.version}; it is kept (a served build never changes) — a new commit gets a new release name`);
+    }
+  }
+  if (!present) {
     const tmp = path.join(root, `.tmp-${randomBytes(6).toString('hex')}`);
     await copyFiles(o.uiDir, tmp, files);
     const old = path.join(root, `.old-${randomBytes(6).toString('hex')}`);
@@ -181,7 +205,7 @@ export async function installUiBuilds(o: InstallUiOptions): Promise<UiBuilds> {
     o.log?.(`ui: installed version ${o.version} into ${target}`);
   }
   const others = manifest.versions.filter((v) => v.version !== o.version);
-  const ordered = [...others, { version: o.version, installedAt: known && present && known.fingerprint === fp ? known.installedAt : o.clock.now(), fingerprint: fp }].sort((a, b) => b.installedAt - a.installedAt);
+  const ordered = [...others, { version: o.version, installedAt: known && present ? known.installedAt : o.clock.now(), fingerprint: present && known ? known.fingerprint : fp }].sort((a, b) => b.installedAt - a.installedAt);
   const keep = Math.max(1, o.keep ?? KEEP_UI_VERSIONS);
   const installed: typeof ordered = [];
   for (const v of ordered) {
@@ -237,7 +261,7 @@ export async function installUiBuilds(o: InstallUiOptions): Promise<UiBuilds> {
       if (!m || !isValidVersion(m[1]) || !keptNames.has(m[1])) return false;
       let files = statics.get(m[1]);
       if (!files) {
-        files = createStaticFiles(path.join(root, m[1]));
+        files = createStaticFiles(path.join(root, m[1]), isDevRelease(m[1]) ? DEV_CACHE : IMMUTABLE_CACHE);
         statics.set(m[1], files);
       }
       return files.serve(req, res, m[2]);
@@ -292,7 +316,7 @@ function safeSegments(rest: string): string[] | null {
 }
 
 /** Static files below `root` (see the module header). */
-export function createStaticFiles(root: string): StaticFiles {
+export function createStaticFiles(root: string, cacheControl: string = IMMUTABLE_CACHE): StaticFiles {
   return {
     async serve(req, res, rest) {
       const segs = safeSegments(rest);
@@ -321,7 +345,7 @@ export function createStaticFiles(root: string): StaticFiles {
       res.writeHead(200, {
         'content-type': TYPES[ext] ?? 'application/octet-stream',
         'content-length': String(st.size),
-        'cache-control': IMMUTABLE_CACHE,
+        'cache-control': cacheControl,
         'x-content-type-options': 'nosniff',
         'cross-origin-resource-policy': 'same-origin',
       });

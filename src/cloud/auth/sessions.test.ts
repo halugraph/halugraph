@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { vi } from 'vitest';
 import type { SessionEndReason, SessionRecord } from '../contracts';
 import { createSessionStore, SESSION_TOUCH_MS } from './sessions';
 import { testConfig } from './testConfig';
@@ -169,6 +170,28 @@ describe.skipIf(WIN)('sessions (spec §13.3) — cloud mode is Linux-only (spec 
     fs.writeFileSync(path.join(sessionsDir(), `${'0'.repeat(64)}.json`), '{oops');
     fs.writeFileSync(path.join(sessionsDir(), 'README'), 'x');
     expect((await store.list(7)).map((r) => r.publicId)).toEqual([a.record.publicId]);
+  });
+
+  it('ending the sessions of users without any reads each session file once, not once per call (finding #28)', async () => {
+    const { store } = setup();
+    for (let u = 1; u <= 10; u++) for (let i = 0; i < 5; i++) await store.create(u, {});
+    expect([...(await store.usersWithSessions())].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    const reads = vi.spyOn(fsp, 'readFile');
+    try {
+      for (let former = 100; former < 160; former++) expect(await store.endAllFor(former, 'revoked')).toBe(0);
+      expect(await store.usersWithSessions()).toHaveProperty('size', 10);
+      expect(reads).not.toHaveBeenCalled();
+      // a session made by another store instance on the same folder is seen (read once)
+      const other = createSessionStore({ dataDir, clock: fakeClock(), config: testConfig() });
+      await other.create(200, {});
+      reads.mockClear();
+      expect((await store.usersWithSessions()).has(200)).toBe(true);
+      expect(reads.mock.calls.length).toBe(1);
+      expect(await store.endAllFor(3, 'revoked')).toBe(5);
+      expect((await store.usersWithSessions()).has(3)).toBe(false);
+    } finally {
+      reads.mockRestore();
+    }
   });
 
   it('a session survives a gateway restart (files are the truth)', async () => {

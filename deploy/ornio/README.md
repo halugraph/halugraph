@@ -16,11 +16,11 @@ the DNS records, the Origin CA certificates and the Authenticated Origin Pulls c
 | `apache/halugraph.conf` | `/etc/apache2/sites-available/halugraph.conf` | the vhost of `halugraph.com` — exactly the block of spec §13.9 |
 | `apache/halugraph-preview.conf` | `/etc/apache2/sites-available/halugraph-preview.conf` | the preview vhost: the same with `preview.halugraph-preview.com`, `*.halugraph-preview.com` and its own certificate |
 | `systemd/halugraph-gateway.socket` | `/etc/systemd/system/` | `/run/halugraph/gateway.sock` (halugraph:www-data 0660): Apache → gateway |
-| `systemd/halugraph-gateway.service` | `/etc/systemd/system/` | the gateway: user `halugraph` (not in the docker group), hardened, credentials `github-client-secret`, `session-key` |
-| `systemd/halugraph-wsd.service` | `/etc/systemd/system/` | wsd: root, no network listener, credential `github-app-key`, no mount-namespace options |
+| `systemd/halugraph-gateway.service` | `/etc/systemd/system/` | the gateway: user `halugraph` (not in the docker group), hardened, credentials `github-client-secret`, `session-key` (step 4) |
+| `systemd/halugraph-wsd.service` | `/etc/systemd/system/` | wsd: root, no network listener, credential `github-app-key` (step 4), no mount-namespace options; its sockets `/run/halugraph-wsd/wsd.sock` (the gateway's) and `/run/halugraph-wsd/admin.sock` (root 0600: `users retire`, `volume …`, `doctor`) |
 | `systemd/halugraph-workspaces.service` | `/etc/systemd/system/` | at shutdown stops every workspace before wsd and Docker |
 | `systemd/halugraph-ws.slice` | `/etc/systemd/system/` | the cgroup of every workspace and job: `MemoryMax=22G`, `MemoryHigh=20G`, `CPUQuota=1000%`, `TasksMax=16384`, `IOWeight=50` |
-| `release.sh` | run from the copied build | installs a release: copy, image build, smoke container, switch, restart, health check; `--rollback` |
+| `release.sh` | run from the copied build | installs a release: checks the pins, asks wsd whether volume maintenance runs (refuses while it does; `--force`), copy, image build (every pin of `deploy/workspace/versions.env` as a `--build-arg`), smoke container, switch, restart, health check; `--rollback` |
 
 `scripts/deploy-blocks.test.ts` (in the repository) checks that `cloud.yaml`, `acl.yaml` and the Apache vhost equal
 the spec's blocks, the units carry the spec's values, every root block here is marked, and `release.sh` works
@@ -139,8 +139,24 @@ sudo install -d -m 0700 -o root -g root /etc/halugraph/credentials /etc/halugrap
 sudo install -d -m 0700 -o halugraph -g halugraph /var/lib/halugraph
 sudo install -d -m 0700 -o halugraph -g halugraph /var/lib/halugraph/gateway /var/lib/halugraph/users /var/lib/halugraph/ui
 sudo install -d -m 0700 -o root -g root /var/lib/halugraph-store /var/lib/halugraph-store/images /var/lib/halugraph-store/retired
-sudo install -d -m 0711 -o root -g root /srv/halugraph /srv/halugraph/mnt
+sudo install -d -m 0700 -o root -g root /srv/halugraph /srv/halugraph/mnt
 sudo install -d -m 0755 -o root -g root /opt/halugraph /opt/halugraph/releases
+```
+
+`/srv/halugraph` and its `mnt/` are `0700`: every user's volume is mounted there, and a volume's root is `0755`
+(mkfs), so a traversable folder would let any host account (`www-data`, the other vhosts' code, service users)
+read the users' homes. dockerd and runc bind-mount them as root. (An older install made them traversable: wsd
+narrows `mnt/` at its next start; `doctor` fails until both are `0700`.)
+
+**updatedb.** A nightly `updatedb` (plocate / mlocate) runs as root and would walk every mounted volume (spec §13,
+invariant 1: no privileged process walks a user's files) and index their names. Add `/srv/halugraph/mnt` to
+`PRUNEPATHS` (no `/etc/updatedb.conf`: no locate is installed, nothing to do).
+**Needs the host owner's approval.**
+
+```sh
+test -f /etc/updatedb.conf && grep -n '^PRUNEPATHS' /etc/updatedb.conf
+sudoedit /etc/updatedb.conf                   # PRUNEPATHS="… /srv/halugraph/mnt"
+grep '^PRUNEPATHS' /etc/updatedb.conf | grep -q '/srv/halugraph/mnt' && echo 'updatedb skips the volumes'
 ```
 
 ---
@@ -159,6 +175,14 @@ shred -u ~/Downloads/halugraph.*.private-key.pem
 sudo chmod 0400 /etc/halugraph/credentials/github-client-secret /etc/halugraph/credentials/session-key
 sudo ls -l /etc/halugraph/credentials
 ```
+
+Which unit loads which credential (step 6 installs the units; `systemctl cat <unit>` shows the lines):
+
+| unit | its `LoadCredential=` lines |
+|---|---|
+| `halugraph-gateway.service` | `LoadCredential=github-client-secret:/etc/halugraph/credentials/github-client-secret` |
+| `halugraph-gateway.service` | `LoadCredential=session-key:/etc/halugraph/credentials/session-key` |
+| `halugraph-wsd.service` | `LoadCredential=github-app-key:/etc/halugraph/credentials/github-app-key` — the App key signs the installation tokens of push / pull jobs; only wsd (root) has it |
 
 The session key also keys the audit chain (spec §13.10): replacing it starts a new chain (`audit verify` reports
 the break at the replacement).
@@ -218,10 +242,50 @@ sudo docker info --format 'LiveRestore={{.LiveRestoreEnabled}}'
 
 ## 7. The first release (and every later one)
 
-**Needs the host owner's approval.** `release.sh` checks the build, copies it to
-`/opt/halugraph/releases/<version>-<sha7>/`, builds `halugraph-workspace:<version>` natively (the first time
-5–10 minutes), runs a smoke container, switches `/opt/halugraph/current`, (re)starts wsd and the gateway and
-checks `/_/health`. Nothing is deleted.
+**The pins of the workspace image (once).** `deploy/workspace/versions.env` pins every version that goes into
+`halugraph-workspace` (the Ubuntu digest, Node and its checksums, Claude Code, Codex). In the repository they are
+`UNSET` until this first deployment; the image build and `release.sh` refuse an `UNSET` pin. Look each one up on
+the host, as the file's header says, and write it into the copied build's
+`~/halugraph-build/deploy/workspace/versions.env`.
+
+The Ubuntu digest needs Docker. **Needs the host owner's approval.** (`docker pull` downloads the public
+`ubuntu:24.04` image; nothing else changes.)
+
+```sh
+sudo docker pull ubuntu:24.04
+sudo docker image inspect --format '{{index .RepoDigests 0}}' ubuntu:24.04     # ubuntu@sha256:… → UBUNTU_DIGEST=sha256:…
+```
+
+The rest as your own user (read-only lookups in a temp folder, then the edit):
+
+```sh
+cd "$(mktemp -d)"
+curl -fsS https://nodejs.org/dist/index.json | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>console.log(JSON.parse(s).find((r)=>r.version.startsWith("v22.")).version.slice(1)))'
+                                                                    # → NODE_VERSION (the newest 22.x), e.g. 22.20.0
+V=22.20.0                                                           # the NODE_VERSION just printed
+curl -fsSO "https://nodejs.org/dist/v$V/SHASUMS256.txt" -O "https://nodejs.org/dist/v$V/SHASUMS256.txt.sig"
+curl -fsSLo nodejs-keyring.kbx https://github.com/nodejs/release-keys/raw/HEAD/gpg-only-active-keys/pubring.kbx
+gpgv --keyring ./nodejs-keyring.kbx SHASUMS256.txt.sig SHASUMS256.txt                # must say "Good signature"
+grep " node-v$V-linux-arm64.tar.xz\$" SHASUMS256.txt                # → NODE_SHA256_ARM64 (the first column)
+grep " node-v$V-linux-x64.tar.xz\$" SHASUMS256.txt                  # → NODE_SHA256_X64
+npm view @anthropic-ai/claude-code version                          # → CLAUDE_CODE_VERSION
+npm view @openai/codex version                                      # → CODEX_VERSION
+nano ~/halugraph-build/deploy/workspace/versions.env                # replace every UNSET: UBUNTU_DIGEST, NODE_VERSION, NODE_SHA256_ARM64, NODE_SHA256_X64, CLAUDE_CODE_VERSION, CODEX_VERSION
+grep -n UNSET ~/halugraph-build/deploy/workspace/versions.env       # must print nothing
+```
+
+Then put the same values into the repository's `deploy/workspace/versions.env` and commit them: step 5's
+`rsync --delete` copies the repository's file, so the next build would bring `UNSET` back. From then on a pin
+changes only with a release (edit the file, commit, build, release); `release.sh` passes every pin to the image
+build as a `--build-arg`, and the Dockerfile checks each against its copy of the file.
+
+**The release.** **Needs the host owner's approval.** `release.sh` checks the build and the pins, copies it to
+`/opt/halugraph/releases/<version>-<sha7>/`, builds the workspace image natively (the first time 5–10 minutes),
+runs a smoke container, only then names it `halugraph-workspace:<version>-<sha7>`, switches
+`/opt/halugraph/current`, (re)starts wsd and the gateway and checks that `/_/health` reports the release name.
+The release name `<version>-<sha7>` is the version everything runs under: the image wsd starts, the workspace
+containers' label (an older one is "outdated"), `data_dir/ui/<version>-<sha7>/` (never rewritten). Nothing is
+deleted.
 
 ```sh
 sudo sh ~/halugraph-build/deploy/ornio/release.sh ~/halugraph-build
@@ -230,6 +294,27 @@ sudo systemctl start halugraph-workspaces.service
 
 Later releases are the same first line. Running workspaces keep their image until their next start (the UI offers
 "Restart workspace"); `halugraph-cloud workspaces stop --outdated --grace 10m` moves them after a banner.
+
+**Volume maintenance and restarts.** A `volume check --repair` or `volume shrink` runs inside wsd, and a `resize2fs`
+cut short corrupts the user's only copy of their data. So a stop of wsd (a release, `systemctl restart`,
+`systemctl stop`) waits for it: systemd sends SIGTERM to wsd only (`KillMode=mixed`), wsd stops serving, says in the
+journal what it waits for, and exits when the work is done — at most `TimeoutStopSec=6h`, after which systemd kills
+what is left. While it waits, its admin socket still answers `ping` (the maintenance under way and `stopping: true`)
+and refuses everything else. `release.sh` asks wsd first (before it copies anything, and again right before the
+switch) and refuses while maintenance runs, naming it — also while wsd is stopping on its own (after a crash) and
+waits for it, and when wsd does not answer while systemd says it is anything but `inactive` or `failed` (stopping,
+starting, hung). Run it again when that is over, or pass `--force` to restart anyway (the restart then waits for the
+work). A refusal at the switch leaves the new release installed: `release.sh --rollback <its name>` switches to it
+later.
+
+**A reboot or poweroff does not wait 6 hours.** systemd's `reboot.target` and `poweroff.target` force the shutdown
+after 30 minutes (`JobTimeoutSec=30min`, `JobTimeoutAction=reboot-force` / `poweroff-force`) and then kill every
+process left, `resize2fs` included. So do not reboot or power off while wsd's `ping` lists maintenance:
+`sudo halugraph-cloud doctor` warns while it does (its "volume maintenance" finding, right after the firewall check,
+asks `ping` on admin.sock and lists each row as `#<seq> <verb> since <time>` — "waiting for its lock" when it has not
+started — with "do not reboot or power off the host now"; it warns too while wsd is stopping), and
+`journalctl -u halugraph-wsd` shows a stop that waits. Cutting a repair short (`sudo systemctl kill halugraph-wsd`, or a forced shutdown) is the
+operator's call — an interrupted shrink leaves the volume for `volume check <login> --repair`.
 
 **Rollback** (the previous release and its image are still there). **Needs the host owner's approval.**
 
@@ -323,9 +408,23 @@ sudo iptables -S HLG-IN; sudo iptables -S HLG-FWD
 sudo docker ps --filter label=org.halugraph.workspace --format '{{.Names}} {{.Status}} {{.Image}}'
 ```
 
-`doctor` exits 0 (all pass) or 2 (warnings only); every finding names its fix. Its probe workspace must fail to
-reach the host's addresses, the LAN gateway, another probe and port 25, must reach `https://api.github.com`, and
-must show no `/dev/nv*`, `CapEff: 0`, `NoNewPrivs: 1`, `Seccomp: 2`, its own uid and a read-only `/usr`.
+`doctor` exits 0 (all pass) or 2 (warnings only); every finding names its fix. It runs as root: its firewall
+check asks wsd on `/run/halugraph-wsd/admin.sock` (wsd checks the rules against the host addresses it installed
+them for), and its volume maintenance check asks wsd's `ping` there (a repair, shrink, grow or retire under way, or
+wsd stopping, warns: no reboot or poweroff then). Its probe workspace must fail to reach the host's addresses, the LAN gateway, another probe and port 25,
+must reach `https://api.github.com`, and must show no `/dev/nv*`, `CapEff: 0`, `NoNewPrivs: 1`, `Seccomp: 2`, its
+own uid and a read-only `/usr`.
+
+**Other firewall tools.** wsd keeps its jumps first in `INPUT` and `DOCKER-USER`, Docker's own `-j DOCKER-USER`
+first in `FORWARD` (without it nothing reaches `HLG-FWD`), and the IPv6 drop first in ip6tables `FORWARD` and in
+ip6tables `DOCKER-USER` when that exists (there the drop and Docker's jump may lead `FORWARD` in either order).
+fail2ban and ufw insert their own jumps at `INPUT` 1, and Docker re-inserts its `FORWARD` jump at every network
+creation: wsd puts the jumps back first within 60 s **without**
+stopping workspaces (the journal says `firewall drift repaired`), rebuilding a chain behind a temporary DROP-all
+guard when a rule went missing. Only when it cannot (re)install a rule (someone holds the xtables lock, a flush
+keeps happening) does it stop every workspace and refuse starts (`cloud-firewall-missing`) until it can. So
+`ufw reload` or a fail2ban restart is harmless; `iptables -F` or `ufw reset` on this host is not — run `doctor`
+afterwards.
 
 **Manual checklist** (spec §13.11), in a browser:
 
@@ -355,10 +454,22 @@ must show no `/dev/nv*`, `CapEff: 0`, `NoNewPrivs: 1`, `Seccomp: 2`, its own uid
 | a renamed and reclaimed login | `sudo halugraph-cloud users rebind <login>` |
 | retire a user (image to `retired/`) | `sudo halugraph-cloud users retire <login>` |
 | grow a quota | raise `quota_gb` in `acl.yaml` (within `limits_max`); applies at the next workspace start |
-| shrink an image | `sudo halugraph-cloud volume shrink <login> <gb>` (workspace stopped, data fits with 10 % to spare) |
-| check an image | `sudo halugraph-cloud volume check <login>` |
+| shrink an image | `sudo halugraph-cloud volume shrink <login> <gb> --stop` (data fits with 10 % to spare) |
+| check an image | `sudo halugraph-cloud volume check <login> --stop` (`--repair`: `e2fsck -f -y`, up to hours on a big image; each long command is bounded by 24 h, `--timeout <n>h` for another bound) |
+| what wsd is doing | `journalctl -u halugraph-wsd` (a stop that waits for volume maintenance says so) |
 | audit chain | `sudo halugraph-cloud audit verify` |
 | logs | `journalctl -u halugraph-gateway -u halugraph-wsd` (the audit log also in `/var/lib/halugraph/gateway/audit/`) |
-| stop halugraph entirely | `sudo systemctl stop halugraph-gateway.socket halugraph-gateway.service` then `sudo systemctl stop halugraph-workspaces.service halugraph-wsd.service` |
+| stop halugraph entirely | `sudo systemctl stop halugraph-gateway.socket halugraph-gateway.service` then `sudo systemctl stop halugraph-workspaces.service halugraph-wsd.service` (wsd's stop waits for a running repair / shrink, up to 6 h) |
+| reboot the host | first `sudo halugraph-cloud doctor --no-probe`: not while its "volume maintenance" finding warns — it lists wsd's maintenance as `#<seq> <verb> since <time>` and says "do not reboot or power off the host now" (a reboot or poweroff is forced after 30 min, `resize2fs` too — "A reboot or poweroff does not wait 6 hours", step 7); reboot when it passes |
+
+`users retire` and `volume …` are done by wsd itself, on its admin socket (`/run/halugraph-wsd/admin.sock`,
+root only): wsd holds the user's lock for the whole check, repair or shrink, so the workspace cannot start under it —
+the user sees "your workspace is under maintenance" until it is done. `--stop` has wsd stop a running workspace
+first in the same step (without it a running workspace is refused). wsd finishes the work even if the command is
+interrupted (Ctrl-C), and a restart of wsd waits for it (see "Volume maintenance and restarts" in step 7). The CLI
+connects to wsd and reads `acl.yaml` as root, then drops to the data folder's owner before it reads
+`/var/lib/halugraph` (to find the login's GitHub id). Where `acl.yaml` names the user's `id:`, that id wins and a
+profile that says another one is refused (the gateway can write the data folder, not the ACL); without one the CLI
+says the id came from the data folder.
 
 **Backups are not part of M7.** Push is every user's backup; the dashboard says so.

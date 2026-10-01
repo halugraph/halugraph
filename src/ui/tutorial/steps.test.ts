@@ -157,6 +157,8 @@ describe('the tutorial steps (spec §7.8)', () => {
     const manual = body(makeServerState({ project: { ...project, terminal: { available: false, reason: 'x' } } }));
     expect(manual).toContain('Run this in a terminal tab (Ctrl+Shift+`):\n\n```\ncd /home/artist/projects/my-synth && claude\n```');
     expect(manual).not.toContain('In a terminal:');
+    // (finding 45) Codex by hand: the same flag the launcher adds (the container is the sandbox, spec §13.4)
+    for (const b of [withTerminals, manual]) expect(b).toContain('Using Codex? Run `codex --sandbox danger-full-access` instead of `claude`.');
     // the copy action copies that line
     const copy = (s.actions ?? []).find((x) => x.id === 'copy-command')!;
     expect(copy.visible!(view(undefined, { server: makeServerState({ project: { ...project, terminal: { available: true } } }) }), ctx)).toBe(true);

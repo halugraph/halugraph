@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { makeRng } from '../../shared/testHelpers';
+import { MAX_BUNDLE_BYTES } from '../job/protocol';
 import { startFakeDocker, type FakeDocker } from '../testing/fakeDocker';
 import {
   allocateSubnet,
@@ -8,6 +9,8 @@ import {
   demuxDockerStream,
   DockerError,
   isHostInSubnet,
+  JOB_MEMORY_BYTES,
+  JOB_TMPFS_BYTES,
   jobContainerSpec,
   jobsNetworkSpec,
   muxFrame,
@@ -199,8 +202,9 @@ describe('job container (spec §13.8 step 5)', () => {
         CapDrop: ['ALL'],
         SecurityOpt: ['no-new-privileges=true', 'apparmor=docker-default'],
         PidsLimit: 128,
-        Memory: 2147483648,
-        MemorySwap: 2147483648,
+        // the /work tmpfs is charged to the job's memory: 4 GiB of it + 2 GiB for git (spec §13.8 step 5)
+        Memory: 6 * 1024 ** 3,
+        MemorySwap: 6 * 1024 ** 3,
         NanoCpus: 1e9,
         RestartPolicy: { Name: 'no' },
         AutoRemove: true,
@@ -210,6 +214,9 @@ describe('job container (spec §13.8 step 5)', () => {
       },
       NetworkingConfig: { EndpointsConfig: { 'hlg-jobs': {} } },
     });
+    // a push of a 2 GiB bundle keeps the bundle and the fetched pack (≤ 4 GiB) on the tmpfs and still has 2 GiB for git
+    expect(JOB_MEMORY_BYTES - JOB_TMPFS_BYTES).toBe(2 * 1024 ** 3);
+    expect(JOB_TMPFS_BYTES).toBeGreaterThanOrEqual(2 * MAX_BUNDLE_BYTES);
   });
 });
 

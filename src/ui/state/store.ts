@@ -33,7 +33,7 @@ import type {
 } from '../../shared/types';
 import { api as defaultApi, ApiRequestError, type ApiClient } from '../api/client';
 import { connectWs as defaultConnectWs, type WsConnection } from '../api/ws';
-import { endSessionFromCloseCode, onSessionEnded } from '../cloud/session';
+import { onSessionEnded, sessionEndedByClose } from '../cloud/session';
 import { deepEqual } from './equal';
 import { emitUiEvent } from './events';
 import { caseCollision } from './names';
@@ -191,8 +191,11 @@ export interface Store {
 
 export interface StoreDeps {
   api: ApiClient;
-  /** *(M7)* `onGatewayClose`: the cloud gateway closed the socket for good (4401 / 4403 / 4503). */
-  connectWs: (opts: { onReconnect?: () => void; onGatewayClose?: (code: number) => void }) => WsConnection | null;
+  /**
+   * *(M7)* `sessionCheck`: asked after every close whether the cloud session ended (`sessionEndedByClose`: 4503, or
+   * 4401 / 4403 / a failed attempt on a hosted page once the gateway confirms) — then the loop stops for good.
+   */
+  connectWs: (opts: { onReconnect?: () => void; sessionCheck?: (code: number | null, opened: boolean) => boolean | Promise<boolean> }) => WsConnection | null;
   notify: (message: string, level?: 'info' | 'success' | 'warning' | 'error', opts?: NotifyOptions) => string;
   validate: (ctx: ProjectContext) => Diagnostic[];
   now: () => number;
@@ -637,7 +640,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
     const connect = () => {
       if (ws) return;
       try {
-        ws = deps.connectWs({ onReconnect: () => void resync(), onGatewayClose: (code) => void endSessionFromCloseCode(code) });
+        ws = deps.connectWs({ onReconnect: () => void resync(), sessionCheck: sessionEndedByClose });
       } catch (e) {
         // No WebSocket (very old browser / blocked): the UI works, just without live updates.
         console.warn('halugraph: live updates unavailable', e);

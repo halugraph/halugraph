@@ -11,6 +11,8 @@ import {
   parseProbeOutput,
   probeWorkspace,
   runcVersionOk,
+  prunePathsCover,
+  realDoctorDeps,
   runDoctor,
   uidRangeProblems,
   versionAtLeast,
@@ -18,10 +20,11 @@ import {
   type FileInfo,
 } from './doctor';
 import { startFakeDocker, type FakeDocker } from './testing/fakeDocker';
+import type { WsdCore } from './wsd/core';
 import { createDockerClient } from './wsd/docker';
-import { createFirewall } from './wsd/firewall';
+import { adminSocketPath } from './wsd/protocol';
 import { recordingRunner } from './wsd/runner';
-import { fakeNetfilter } from './wsd/testHost';
+import { startWsd } from './wsd/server';
 
 const LINUX = process.platform === 'linux';
 const d = LINUX ? describe : describe.skip;
@@ -47,6 +50,14 @@ describe('doctor rules (spec §13.4, §13.9)', () => {
     const subuid = 'skmp:100000:65536\ndocker:1999990:20\n';
     expect(uidRangeProblems(2000000, 1000000, passwd, subuid)).toEqual(['/etc/passwd: weird has uid 2000050', '/etc/subuid: docker has 1999990–2000009']);
     expect(uidRangeProblems(5000000, 1000000, passwd, subuid)).toEqual([]);
+  });
+
+  it('updatedb.conf: PRUNEPATHS must cover the mount folder (or a folder above it)', () => {
+    expect(prunePathsCover('PRUNEPATHS="/tmp /var/spool /media /srv/halugraph/mnt"\n', '/srv/halugraph/mnt')).toBe(true);
+    expect(prunePathsCover('PRUNE_BIND_MOUNTS="yes"\nPRUNEPATHS="/tmp /srv/halugraph"\n', '/srv/halugraph/mnt')).toBe(true);
+    expect(prunePathsCover('PRUNEPATHS="/tmp /srv/halugraph/mntx /srv/halugra"\n', '/srv/halugraph/mnt')).toBe(false);
+    expect(prunePathsCover('# PRUNEPATHS="/srv/halugraph/mnt"\nPRUNEPATHS="/tmp"\n', '/srv/halugraph/mnt')).toBe(false);
+    expect(prunePathsCover('', '/srv/halugraph/mnt')).toBe(false);
   });
 
   it('reads /proc/meminfo and /proc/net/route', () => {
@@ -122,10 +133,11 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
   });
 
   function deps(over: Partial<DoctorDeps> & { files?: Record<string, FileInfo | null>; texts?: Record<string, string | null>; responses?: Record<string, () => Response> } = {}): DoctorDeps {
-    const nf = fakeNetfilter();
-    const fw = createFirewall({ runner: nf.runner, extraBlocked: [], hostAddresses: () => ['203.0.113.7'] });
     const okFile: FileInfo = { uid: 0, mode: 0o100400, size: 10, isFile: true };
+    const rootDir: FileInfo = { uid: 0, mode: 0o40700, size: 4096, isFile: false, isDir: true };
     const files: Record<string, FileInfo | null> = {
+      '/srv/halugraph': rootDir,
+      '/srv/halugraph/mnt': rootDir,
       '/etc/halugraph/cloud.yaml': { uid: 0, mode: 0o100640, size: 100, isFile: true },
       '/etc/halugraph/credentials/github-client-secret': okFile,
       '/etc/halugraph/credentials/session-key': okFile,
@@ -138,6 +150,7 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       '/etc/passwd': 'root:x:0:0::/root:/bin/bash\n',
       '/etc/subuid': 'skmp:100000:65536\n',
       '/proc/meminfo': 'MemTotal: 30000000 kB\nMemAvailable: 20000000 kB\n',
+      '/etc/updatedb.conf': 'PRUNE_BIND_MOUNTS="yes"\nPRUNEPATHS="/tmp /var/spool /media /srv/halugraph/mnt"\n',
       ...certs,
       ...over.texts,
     };
@@ -163,7 +176,8 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
         return r();
       }) as typeof fetch,
       githubApp: () => ({ appInfo: async () => ({ id: 42, slug: 'halugraph' }) }) as never,
-      firewall: () => ({ ...fw, check: async () => (await fw.install(), fw.check()) }),
+      firewallCheck: async () => ({ ok: true, missing: [] }),
+      wsdPing: async () => ({ version: '0.7.0', maintenance: [] }),
       allocatedBytes: async () => 300 * GIB,
       tlsWithoutClientCert: async () => 'refused',
       lanGateway: async () => '192.168.1.1',
@@ -178,7 +192,7 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     expect(bad, JSON.stringify(bad)).toEqual([]);
     expect(r.exitCode).toBe(0);
     expect(r.findings.map((f) => f.id)).toEqual(
-      expect.arrayContaining(['config', 'acl', 'cred:github-app-key', 'secrets', 'github-app', 'github-oauth', 'docker-version', 'runc', 'cgroups', 'apparmor', 'runtime', 'live-restore', 'uids', 'slice', 'firewall', 'store', 'memory', 'tls-public', 'tls-preview', 'aop', 'e2e-health', 'e2e-cache', 'e2e-preview', 'probe:CapEff is 0']),
+      expect.arrayContaining(['config', 'acl', 'cred:github-app-key', 'secrets', 'github-app', 'github-oauth', 'docker-version', 'runc', 'cgroups', 'apparmor', 'runtime', 'live-restore', 'uids', 'slice', 'firewall', 'maintenance', 'store', 'mounts', 'updatedb', 'memory', 'tls-public', 'tls-preview', 'aop', 'e2e-health', 'e2e-cache', 'e2e-preview', 'probe:CapEff is 0']),
     );
     expect(r.facts.docker).toMatchObject({ version: '27.3.1', runc: '1.2.8', cgroup: '2', defaultRuntime: 'runc', liveRestore: true });
     expect(r.facts.store).toEqual({ allocatedBytes: 300 * GIB, budgetBytes: 600 * GIB, hostFreeBytes: 500 * GIB });
@@ -192,22 +206,33 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     fake.options.version = { Version: '24.0.7', ApiVersion: '1.43', Components: [{ Name: 'runc', Version: '1.1.12' }] };
     const r = await doctor(
       deps({
-        files: { '/etc/halugraph/credentials/session-key': { uid: 1000, mode: 0o100644, size: 10, isFile: true }, '/etc/halugraph/credentials/github-client-secret': null },
-        texts: { '/etc/passwd': 'x:x:2000001:1::/:/bin/sh\n', '/etc/halugraph/tls/origin-hlg-preview.example.pem': certs['/etc/halugraph/tls/origin-halugraph.example.pem'] },
+        files: {
+          '/etc/halugraph/credentials/session-key': { uid: 1000, mode: 0o100644, size: 10, isFile: true },
+          '/etc/halugraph/credentials/github-client-secret': null,
+          // an older install's 0711: any host account could traverse into a mounted home
+          '/srv/halugraph/mnt': { uid: 0, mode: 0o40711, size: 4096, isFile: false, isDir: true },
+        },
+        texts: {
+          '/etc/passwd': 'x:x:2000001:1::/:/bin/sh\n',
+          '/etc/halugraph/tls/origin-hlg-preview.example.pem': certs['/etc/halugraph/tls/origin-halugraph.example.pem'],
+          '/etc/updatedb.conf': 'PRUNEPATHS="/tmp /var/spool"\n',
+        },
         responses: { 'https://halugraph.example/_/health': () => Response.json({ ok: true, version: '0.6.0' }, { headers: { 'cf-cache-status': 'HIT' } }) },
         checkAcl: async () => ({ error: '/etc/halugraph/acl.yaml: writable by group or others (chmod 0640)' }),
-        firewall: () => ({ plan: () => ({ chains: [], jumps: [] }), install: async () => [], check: async () => ['iptables -N HLG-IN'] }),
+        firewallCheck: async () => ({ ok: false, missing: ['iptables -N HLG-IN'] }),
         tlsWithoutClientCert: async () => 'answered',
         allocatedBytes: async () => 700 * GIB,
       }),
       { configPath: '/etc/halugraph/cloud.yaml', probe: false },
     );
     const by = Object.fromEntries(r.findings.map((f) => [f.id, f]));
-    for (const id of ['acl', 'cred:session-key', 'cred:github-client-secret', 'docker-version', 'runc', 'cgroups', 'apparmor', 'uids', 'firewall', 'store', 'tls-preview', 'aop', 'e2e-cache']) {
+    for (const id of ['acl', 'cred:session-key', 'cred:github-client-secret', 'docker-version', 'runc', 'cgroups', 'apparmor', 'uids', 'firewall', 'store', 'mounts', 'tls-preview', 'aop', 'e2e-cache']) {
       expect(by[id]?.status, id).toBe('fail');
       expect(by[id]?.fix, id).toBeTruthy();
     }
-    for (const id of ['live-restore', 'default-runtime', 'e2e-health']) expect(by[id]?.status, id).toBe('warn');
+    for (const id of ['live-restore', 'default-runtime', 'e2e-health', 'updatedb']) expect(by[id]?.status, id).toBe('warn');
+    expect(by.mounts.fix).toMatch(/chmod 0700 \/srv\/halugraph\/mnt/);
+    expect(by.updatedb.fix).toMatch(/PRUNEPATHS/);
     expect(by.probe.status).toBe('skip');
     expect(r.exitCode).toBe(1);
   });
@@ -221,6 +246,98 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     expect(wrong.findings.find((f) => f.id === 'github-app')?.status).toBe('fail');
     const creds = await doctor(deps({ responses: { 'https://github.example/login/oauth/access_token': () => Response.json({ error: 'incorrect_client_credentials' }) } }), { configPath: '/x', probe: false });
     expect(creds.findings.find((f) => f.id === 'github-oauth')?.status).toBe('fail');
+  });
+
+  it('the firewall is asked of wsd on admin.sock (its own snapshot of the rules); wsd not answering fails with the fix', async () => {
+    const down = await doctor(deps({ firewallCheck: async () => Promise.reject(new Error('wsd is not reachable on /run/halugraph-wsd/admin.sock')) }), { configPath: '/x', probe: false });
+    expect(down.findings.find((f) => f.id === 'firewall')).toMatchObject({ status: 'fail', fix: expect.stringMatching(/halugraph-wsd/) });
+    // the real dependency talks to admin.sock next to docker.wsd_socket
+    const calls: string[] = [];
+    const admin = await startWsd({ socketPath: adminSocketPath(config.docker.wsdSocket), scope: 'admin', core: { firewallCheck: async () => (calls.push('firewallCheck'), { ok: false, missing: ['ip6tables -I DOCKER-USER 1 -i hlg+ -j DROP'] }) } as unknown as WsdCore });
+    try {
+      expect(await realDoctorDeps().firewallCheck(config)).toEqual({ ok: false, missing: ['ip6tables -I DOCKER-USER 1 -i hlg+ -j DROP'] });
+      expect(calls).toEqual(['firewallCheck']);
+    } finally {
+      await admin.close();
+    }
+  });
+
+  it("(round 6) volume maintenance under way (wsd's ping on admin.sock, right after the firewall check) warns: each row as #seq verb since, and not to reboot or power off now", async () => {
+    const rows = [
+      { seq: 7, verb: 'volume_shrink' as const, since: '2026-10-01T11:00:00.000Z', running: true },
+      { seq: 12, verb: 'volume_check' as const, since: '2026-10-01T11:30:00.000Z', running: false },
+    ];
+    const busy = await doctor(deps({ wsdPing: async () => ({ version: '0.7.0', maintenance: rows }) }), { configPath: '/x', probe: false });
+    const ids = busy.findings.map((f) => f.id);
+    expect(ids.indexOf('maintenance')).toBe(ids.indexOf('firewall') + 1);
+    const m = busy.findings.find((f) => f.id === 'maintenance')!;
+    expect(m.status).toBe('warn');
+    expect(m.detail).toContain('#7 volume_shrink since 2026-10-01T11:00:00.000Z');
+    expect(m.detail).toContain('#12 volume_check since 2026-10-01T11:30:00.000Z (waiting for its lock)');
+    expect(m.fix).toContain('do not reboot or power off the host now (systemd forces a shutdown after 30 min)');
+    expect(busy.exitCode).toBe(2);
+    expect(busy.facts.wsd).toEqual({ version: '0.7.0', maintenance: rows, stopping: false });
+    let out = '';
+    await runDoctor(['--no-probe', '--config', '/x'], deps({ wsdPing: async () => ({ version: '0.7.0', maintenance: rows }) }), (s) => (out += s));
+    expect(out).toMatch(/^WARN  volume maintenance — .*#7 volume_shrink since 2026-10-01T11:00:00\.000Z/m);
+    expect(out).toMatch(/fix: do not reboot or power off the host now \(systemd forces a shutdown after 30 min\)/);
+
+    // wsd stopping (a crash, a stop) while it waits for that maintenance: the same warning, and it says so
+    const stopping = await doctor(deps({ wsdPing: async () => ({ version: '0.7.0', maintenance: rows.slice(0, 1), stopping: true }) }), { configPath: '/x', probe: false });
+    const s1 = stopping.findings.find((f) => f.id === 'maintenance')!;
+    expect(s1.status).toBe('warn');
+    expect(s1.detail).toMatch(/wsd is stopping/);
+    expect(s1.detail).toContain('#7 volume_shrink since 2026-10-01T11:00:00.000Z');
+    expect(s1.fix).toContain('do not reboot or power off the host now (systemd forces a shutdown after 30 min)');
+    // stopping with nothing to wait for: still a warning (wsd is going away)
+    const leaving = await doctor(deps({ wsdPing: async () => ({ version: '0.7.0', maintenance: [], stopping: true }) }), { configPath: '/x', probe: false });
+    expect(leaving.findings.find((f) => f.id === 'maintenance')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/wsd is stopping/), fix: expect.stringMatching(/halugraph-wsd/) });
+
+    // nothing under way → pass
+    const idle = await doctor(deps(), { configPath: '/x', probe: false });
+    expect(idle.findings.find((f) => f.id === 'maintenance')?.status).toBe('pass');
+    // a wsd that does not report its maintenance: doctor cannot tell — a warning, never a pass
+    const old = await doctor(deps({ wsdPing: async () => ({ version: '0.6.0' }) }), { configPath: '/x', probe: false });
+    expect(old.findings.find((f) => f.id === 'maintenance')).toMatchObject({ status: 'warn', fix: expect.stringMatching(/journalctl -u halugraph-wsd/) });
+    // wsd not answering: the firewall check already fails with the fix; this one is skipped, not counted twice
+    const down = await doctor(deps({ firewallCheck: async () => Promise.reject(new Error('wsd is not reachable')), wsdPing: async () => Promise.reject(new Error('wsd is not reachable')) }), { configPath: '/x', probe: false });
+    expect(down.findings.find((f) => f.id === 'maintenance')).toMatchObject({ status: 'skip', detail: expect.stringMatching(/not reachable/) });
+  });
+
+  it("(round 6) the real dependency asks ping on admin.sock next to docker.wsd_socket: the rows, and stopping while wsd waits for them", async () => {
+    const rows = [{ seq: 3, verb: 'volume_shrink' as const, since: '2026-10-01T10:00:00.000Z', running: true }];
+    const admin = await startWsd({ socketPath: adminSocketPath(config.docker.wsdSocket), scope: 'admin', core: { ping: async () => ({ version: '0.7.0', maintenance: rows }) } as unknown as WsdCore });
+    try {
+      expect(await realDoctorDeps().wsdPing(config)).toEqual({ version: '0.7.0', maintenance: rows });
+      await admin.pingOnly(); // (what serveWsd does when wsd stops: admin.sock answers ping only)
+      expect(await realDoctorDeps().wsdPing(config)).toEqual({ version: '0.7.0', maintenance: rows, stopping: true });
+      const r = await doctor({ ...deps(), wsdPing: realDoctorDeps().wsdPing }, { configPath: '/x', probe: false });
+      expect(r.findings.find((f) => f.id === 'maintenance')).toMatchObject({ status: 'warn', detail: expect.stringContaining('#3 volume_shrink since 2026-10-01T10:00:00.000Z') });
+    } finally {
+      await admin.close();
+    }
+  });
+
+  it('the uid range doctor checks is the whole range wsd accepts (uid_base … uid_base + 999,999)', async () => {
+    const last = await doctor(deps({ texts: { '/etc/passwd': 'x:x:2999999:1::/:/bin/sh\n' } }), { configPath: '/x', probe: false });
+    expect(last.findings.find((f) => f.id === 'uids')?.status).toBe('fail');
+    const past = await doctor(deps({ texts: { '/etc/passwd': 'x:x:3000000:1::/:/bin/sh\n' } }), { configPath: '/x', probe: false });
+    expect(past.findings.find((f) => f.id === 'uids')?.status).toBe('pass');
+  });
+
+  it('the mount folder: missing, a symlink, or not root 0700 fails; no updatedb.conf passes (no locate database)', async () => {
+    for (const [label, info] of [
+      ['missing', null],
+      ['symlink', { uid: 0, mode: 0o120777, size: 1, isFile: false, isSymlink: true }],
+      ['not root', { uid: 1000, mode: 0o40700, size: 4096, isFile: false, isDir: true }],
+    ] as const) {
+      const r = await doctor(deps({ files: { '/srv/halugraph/mnt': info as FileInfo | null } }), { configPath: '/x', probe: false });
+      expect(r.findings.find((f) => f.id === 'mounts')?.status, label).toBe('fail');
+    }
+    const parent = await doctor(deps({ files: { '/srv/halugraph': { uid: 0, mode: 0o40755, size: 4096, isFile: false, isDir: true } } }), { configPath: '/x', probe: false });
+    expect(parent.findings.find((f) => f.id === 'mounts')?.status).toBe('fail');
+    const noLocate = await doctor(deps({ texts: { '/etc/updatedb.conf': null } }), { configPath: '/x', probe: false });
+    expect(noLocate.findings.find((f) => f.id === 'updatedb')?.status).toBe('pass');
   });
 
   it('an invalid configuration stops early with exit 1', async () => {
