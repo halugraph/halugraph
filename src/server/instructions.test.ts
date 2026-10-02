@@ -500,6 +500,18 @@ describe('(M6) the mcp dialect: the same steps, named as MCP tool calls', () => 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 
 /**
+ * *(compile updates, spec §6.2)* The lines the compile updates added to the compile and hello texts, matched by their
+ * prefixes. Without them every text is byte for byte what it was: the pinned digests below were taken before.
+ */
+const UPDATE_LINE_PREFIXES = ['   Keep the artist posted (', '   Also post an update every 5 modules', 'During a compile, keep the artist posted'];
+function withoutUpdateLines(text: string): string {
+  return text
+    .split('\n')
+    .filter((l) => !UPDATE_LINE_PREFIXES.some((p) => l.startsWith(p)))
+    .join('\n');
+}
+
+/**
  * Every compile and hello text of a project WITHOUT `hosted.localPreviewBaseUrl` (local mode, and a hosted
  * project server older than Preview access), in both dialects. Pinned below by digest, taken before Preview
  * access changed the hosted texts: local texts stay byte for byte what they were (spec §13.7 "Agent texts").
@@ -535,7 +547,7 @@ function textsWithoutLocalPreview(): Record<string, string> {
 }
 
 describe('(M7) Preview access: local texts are unchanged', () => {
-  it('every compile and hello text without hosted.localPreviewBaseUrl is byte-identical to before (pinned digests)', () => {
+  it('every compile and hello text without hosted.localPreviewBaseUrl is byte-identical to before (pinned digests; re-checked for compile updates: without their lines)', () => {
     const texts = textsWithoutLocalPreview();
     const PINNED: Record<string, string> = {
       'cli compile, no context': '0b803fb6cb823e1e4b13763d2bcd506b98d12b7648f2ca759d65a0f309f937d1',
@@ -563,7 +575,8 @@ describe('(M7) Preview access: local texts are unchanged', () => {
       'mcp hello undefined, pending and dialogs': '948831f3be9b76230899586b86d602687795abcd3b758340b3da42e87c337ce5',
       'mcp hello, hosted without a local preview address': 'e09392370f6528bab35fa66548df015c9b2f5371d2f0561e3b76974ec683b4af',
     };
-    const digests = Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(t)]));
+    for (const [k, t] of Object.entries(texts)) expect(withoutUpdateLines(t), `${k} lacks the compile-update lines`).not.toBe(t);
+    const digests = Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(withoutUpdateLines(t))]));
     for (const [k, digest] of Object.entries(PINNED)) expect(digests[k], `${k} changed:\n${texts[k]}`).toBe(digest);
     expect(digests).toEqual(PINNED);
   });
@@ -701,7 +714,7 @@ describe('(M7) Playwright in the workspace: hosted hello and compile texts name 
     return out;
   }
 
-  it('hosted texts without a Playwright version are byte-identical to before (pinned digests)', () => {
+  it('hosted texts without a Playwright version are byte-identical to before (pinned digests; re-checked for compile updates: without their lines)', () => {
     const texts = hostedTexts();
     const PINNED: Record<string, string> = {
       'cli compile': 'd3bec8d557aa3cbec9ef8ce72fd6350bb2a9aff8bed1b1a0571ef72bb9cca5e1',
@@ -723,7 +736,8 @@ describe('(M7) Playwright in the workspace: hosted hello and compile texts name 
       'mcp hello undefined, nothing pending': '3a2744194ef487cc17dc54219fc88864065546f9ef023c1b33b971b1bd4636b3',
       'mcp hello undefined, pending and dialogs': 'b8f2d3394fd91bb850b6103e9092a88fb4d6f6d58873ba871f436bb52e186dd1',
     };
-    const digests = Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(t)]));
+    for (const [k, t] of Object.entries(texts)) expect(withoutUpdateLines(t), `${k} lacks the compile-update lines`).not.toBe(t);
+    const digests = Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(withoutUpdateLines(t))]));
     for (const [k, digest] of Object.entries(PINNED)) expect(digests[k], `${k} changed:\n${texts[k]}`).toBe(digest);
     expect(digests).toEqual(PINNED);
   });
@@ -810,6 +824,131 @@ describe('(M7) Playwright in the workspace: hosted hello and compile texts name 
       expect(rest, k).not.toContain(CLIENT);
       expect(rest, k).not.toContain('halugraph-client');
       expect(text, k).toMatch(/Playwright/);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// *(compile updates, spec §6.2, §6.4)* the agent keeps the artist posted in the Agent panel during a compile: the event
+// text carries the rule (a project keeps its old process/compile.md and client, §2.1), `log` exists in every client
+// ---------------------------------------------------------------------------
+
+describe('compile updates: the compile, hello and MCP server texts tell the agent to post an update after every step', () => {
+  const event = (graph: string, extra: Partial<Parameters<typeof compileInstructions>[0]> = {}) => ({ compileId: ID, graph, paths: compilePaths(ID), diagnostics: [], previewUrl: `/preview/${ID}/`, ...extra });
+  const stepOne = (graph: string, dialect: 'cli' | 'mcp') =>
+    dialect === 'cli'
+      ? `   Keep the artist posted (the Agent panel shows these updates under this compile): after each step below until compile done, post one update with ${CLIENT} log "<what you did>; <what comes next>" — what you just did and what comes next, e.g. "Read ${graph}: <n> nodes; reviewing it next". One line under 200 characters, plain words: no code, paths or commands.`
+      : `   Keep the artist posted (the Agent panel shows these updates under this compile): after each step below until compile_done, post one update with log {"text":"<what you did>; <what comes next>"} — what you just did and what comes next, e.g. "Read ${graph}: <n> nodes; reviewing it next". One line under 200 characters, plain words: no code, paths or commands.`;
+  const CADENCE =
+    '   Also post an update every 5 modules you write, whenever about 10 tool calls have passed since your last one (a long module, a lot to read, a big plan), before a command that may take a minute or more (npm install, the first build) and after each fix attempt — never one per file.';
+  const helloLine = (dialect: 'cli' | 'mcp') =>
+    `During a compile, keep the artist posted: after each step, one short update with ${dialect === 'cli' ? `${CLIENT} log "<what you did>; <what comes next>"` : 'log {"text":"<what you did>; <what comes next>"}'} — they follow it in the Agent panel.`;
+  const project: ProjectInfo = { root: '/home/artist/my synth', hlg: { halugraph: '0.1.0', name: 'Synth ✨', description: '', main: 'main' }, version: '0.1.0', url: 'http://127.0.0.1:4747/', previewBaseUrl: 'http://127.0.0.1:4748/preview/', socket: null, pid: 1 };
+
+  it('step 1: one line right after the busy status, the example built from the event’s graph, in both dialects', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      for (const graph of ['main', 'examples/synth']) {
+        for (const extra of [{}, { previous: PREV }, { previous: PREV, seededFrom: PREV, diagnostics: [diag(1)] }]) {
+          const lines = compileInstructions(event(graph, extra), { dialect, url: 'http://127.0.0.1:4747/' }).split('\n');
+          const at = lines.indexOf(stepOne(graph, dialect));
+          expect(at, `${dialect} ${graph}`).toBeGreaterThan(0);
+          expect(lines[at - 1]).toMatch(/^ {3}then: /);
+          expect(lines[at + 1]).toMatch(/^2\. /);
+          expect(lines.filter((l) => l.startsWith('   Keep the artist posted ('))).toHaveLength(1);
+        }
+      }
+    }
+  });
+
+  it('step 1 says until compile done (compile_done), under 200 characters, an example from the event — never a fixed one', () => {
+    const cli = compileInstructions(event('examples/synth'));
+    const mcp = compileInstructions(event('examples/synth'), { dialect: 'mcp' });
+    expect(cli).toContain('until compile done, post one update with tools/cmd/halugraph-client log "');
+    expect(mcp).toContain('until compile_done, post one update with log {"text":"');
+    for (const text of [cli, mcp]) {
+      expect(text).toContain('under 200 characters');
+      expect(text).toContain('"Read examples/synth: <n> nodes; reviewing it next"');
+      expect(text).not.toMatch(/drum machine/i);
+      expect(text).not.toContain('"Read main:');
+    }
+    // the example itself is a valid update: short, plain words, no backtick or $
+    const example = /e\.g\. "([^"]+)"/.exec(cli)![1];
+    expect(example.length).toBeLessThan(200);
+    expect(example).not.toMatch(/[`$]/);
+  });
+
+  it('step 6: the cadence in things an agent can count, right after "Report progress as you go"', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      for (const extra of [{}, { previous: PREV, seededFrom: PREV }]) {
+        const lines = compileInstructions(event('main', extra), { dialect }).split('\n');
+        const at = lines.indexOf(CADENCE);
+        expect(at, dialect).toBeGreaterThan(0);
+        expect(lines[at - 1]).toMatch(/^ {3}Report progress as you go: /);
+        expect(lines[at + 1]).toMatch(/^7\. /);
+      }
+    }
+    // a long step with few modules (a seeded compile, a 3D scene, many attachments) still gets updates: a count the agent keeps
+    for (const needle of ['every 5 modules you write', 'whenever about 10 tool calls have passed since your last one', 'before a command that may take a minute or more', 'after each fix attempt', 'never one per file']) expect(CADENCE).toContain(needle);
+    expect(CADENCE).not.toMatch(/minutes|about 2/);
+  });
+
+  it('hello: one line right after "3. Handle the event", in both dialects and for every agent', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      for (const agentName of ['Claude Code', 'Codex', undefined, 'Aider']) {
+        for (const p of [{ pendingEvents: 0 }, { pendingEvents: 2, openDialogs: 1 }]) {
+          const lines = helloInstructions({ project, agentName, dialect, ...p }).split('\n');
+          const at = lines.indexOf(helloLine(dialect));
+          expect(at, `${dialect} ${agentName}`).toBeGreaterThan(0);
+          expect(lines[at - 1]).toMatch(/^3\. Handle the event /);
+          expect(lines.filter((l) => l.startsWith('During a compile'))).toHaveLength(1);
+        }
+      }
+    }
+  });
+
+  it('hosted texts (the local preview address, Playwright) carry the same lines', () => {
+    const hosted: ProjectInfo = {
+      ...project,
+      previewBaseUrl: 'https://abcdefghijklmnop.hlgpv.example/preview/',
+      hosted: { publicUrl: 'https://halugraph.example/ada/my-synth/', basePath: '/ada/my-synth', storageScope: '7.p3', login: 'ada', project: 'my-synth', dashboardUrl: 'https://halugraph.example/ada/', signInUrl: 'https://halugraph.example/_/auth/login', version: '0.1.0', localPreviewBaseUrl: 'http://127.0.0.1:41234/preview/', playwrightVersion: '1.63.0' },
+    };
+    for (const dialect of ['cli', 'mcp'] as const) {
+      const compile = compileInstructions(event('examples/synth'), { dialect, url: hosted.url, previewBaseUrl: hosted.previewBaseUrl, localPreviewBaseUrl: hosted.hosted!.localPreviewBaseUrl, playwrightVersion: '1.63.0' }).split('\n');
+      expect(compile).toContain(stepOne('examples/synth', dialect));
+      expect(compile).toContain(CADENCE);
+      expect(helloInstructions({ project: hosted, pendingEvents: 0, dialect }).split('\n')).toContain(helloLine(dialect));
+    }
+  });
+
+  it('the mcp texts name the update as the log tool, never the client (only MCP_PROCESS_NOTE names it); the cli texts name only the client', () => {
+    const mcpTexts = [
+      compileInstructions(event('main'), { dialect: 'mcp' }),
+      compileInstructions(event('main', { previous: PREV, seededFrom: PREV }), { dialect: 'mcp', attachments: { reference: 1, embed: 1 } }),
+      helloInstructions({ project, pendingEvents: 1, agentName: 'Codex', dialect: 'mcp' }),
+      mcpServerInstructions({ projectName: 'Synth ✨' }),
+    ];
+    for (const text of mcpTexts) {
+      const rest = text.split(MCP_PROCESS_NOTE).join('');
+      expect(rest).not.toContain('halugraph-client');
+      expect(rest).toMatch(/\blog\b/);
+    }
+    for (const text of [compileInstructions(event('main')), helloInstructions({ project, pendingEvents: 0 })]) {
+      expect(text).toContain(`${CLIENT} log "<what you did>; <what comes next>"`);
+      expect(text).not.toContain('log {"text"');
+    }
+  });
+
+  it('the MCP server instructions: one clause about the log update, still under 1 KB', () => {
+    const text = mcpServerInstructions({ projectName: 'Synth ✨' });
+    expect(text.split('\n')[2]).toBe('Talk to the artist with notify, ask_user and show_dialog (they appear in the halugraph UI, not in the terminal); during a compile, post a short log update after each step.');
+    expect(Buffer.byteLength(text)).toBeLessThan(1024);
+  });
+
+  it('nothing else changed: without the added lines every text is the one without compile updates (the step lines, the order)', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      const text = compileInstructions(event('main', { previous: PREV }), { dialect, url: 'http://127.0.0.1:4747/' });
+      const added = text.split('\n').filter((l) => UPDATE_LINE_PREFIXES.some((p) => l.startsWith(p)));
+      expect(added).toEqual([stepOne('main', dialect), CADENCE]);
     }
   });
 });

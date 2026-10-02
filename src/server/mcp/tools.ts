@@ -631,7 +631,9 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
     tool({
       name: 'log',
       title: 'Write to the agent log',
-      description: 'Adds a line to the agent log in the halugraph UI (for details the artist may want to look up later).',
+      // *(compile updates, spec §6.4)* the server ties the line to the compile the agent works on (bridge.ts)
+      description:
+        'Adds a line to the Agent timeline in the halugraph UI. During a compile (from its compile event until compile_done, a cancel or your next wait_for_event) it is an update the artist sees under that compile: one plain-words line per step — what you did, what comes next.',
       inputSchema: input({ text: nonEmpty('The log line.'), level: str('debug, info (default), warning or error.', { enum: ['debug', 'info', 'warning', 'error'] }) }, ['text']),
       outputSchema: output({ entry: OBJ }, ['entry']),
       annotations: WRITE,

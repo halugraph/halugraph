@@ -1,12 +1,14 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
-import type { LogEntry, NotificationEntry, ServerState } from '../../../shared/types';
+import type { CompileRecord, Diagnostic, LogEntry, NotificationEntry, ServerState } from '../../../shared/types';
 import { api } from '../../api/client';
 import { useStore } from '../../state/store';
 import { resetUiForTests, useUi } from '../../state/ui';
-import { resetWorkbenchForTests } from '../../state/workbench';
-import { flushPromises, makeDialog, makeServerState, makeStatus } from '../../test/fixtures';
+import { resetWorkbenchForTests, workbench } from '../../state/workbench';
+import { flushPromises, makeCompile, makeDialog, makeServerState, makeStatus } from '../../test/fixtures';
+import { resetCompileFocusForTests, useCompileFocus } from '../compiles/focus';
+import { resetCompileGroupsForTests } from './compileGroupState';
 import { createAppTheme } from '../../theme';
 import { AgentPanel } from '../AgentPanel';
 import { onUiEvent, type UiEvents } from '../../state/events';
@@ -376,6 +378,306 @@ describe('AgentPanel — timeline', () => {
     act(() => setServer({ log: [log('2', 2), log('3', 3)] }));
     expect(screen.queryByRole('button', { name: /new/ })).toBeNull();
     expect(top).toBe(100);
+  });
+});
+
+describe('AgentPanel — compile cards (compile updates, spec §7.5)', () => {
+  const ID = '20260928-120000';
+  const upd = (id: string, s: number, text = `update ${id}`, patch: Partial<LogEntry> = {}) => log(id, s, { compileId: ID, text, ...patch });
+  const srv = (id: string, s: number, text: string, patch: Partial<LogEntry> = {}) => log(id, s, { source: 'server', text, ...patch });
+  const requested = srv('req', 1, `Compile ${ID} of synth requested`, { compileId: ID });
+  const running = (patch: Partial<CompileRecord> = {}) => makeCompile(ID, { graph: 'synth', state: 'running', requestedAt: at(1), startedAt: at(2), progress: { text: 'Planning', value: 0.25 }, ...patch });
+  const ended = (state: 'succeeded' | 'failed' | 'cancelled', patch: Partial<CompileRecord> = {}) => running({ state, finishedAt: at(50), progress: undefined, ...patch });
+  const cardEl = () => within(timeline()).getByTestId('timeline-compile');
+  /** The timeline's direct children that are items (cards, lines, notifications, pending messages). */
+  const children = () => Array.from(timeline().children).filter((el) => (el as HTMLElement).dataset.testid?.startsWith('timeline-')) as HTMLElement[];
+  const updates = [requested, upd('u1', 3, 'Read synth: 9 nodes; reviewing it next'), upd('u2', 4, 'Reviewed it: no problems; planning next'), upd('u3', 5, 'Planned 9 nodes: 7 reused, 2 new; writing the 2 new ones next'), upd('u4', 6, 'Wrote 1 of 2 modules; the filter next')];
+
+  beforeEach(() => {
+    resetCompileGroupsForTests();
+    resetCompileFocusForTests();
+  });
+
+  it.each(['dark', 'light'] as const)('the card root (%s): a named group, silent for the live region, with test hooks', (mode) => {
+    setServer({ log: updates, compiles: [running()] });
+    renderPanel(mode);
+    const card = cardEl();
+    expect(card).toHaveAttribute('role', 'group');
+    expect(card).toHaveAttribute('aria-label', `Compile of synth (${ID}), Running`);
+    expect(card).toHaveAttribute('aria-live', 'off');
+    expect(card).toHaveAttribute('data-compile-id', ID);
+    expect(card).toHaveAttribute('data-state', 'running');
+    expect(screen.getByRole('group', { name: `Compile of synth (${ID}), Running` })).toBe(card);
+  });
+
+  it('header: the graph, the id, the state chip, the start time and a duration hidden from screen readers', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(at(2)) + 65_000);
+    setServer({ log: updates, compiles: [running()] });
+    renderPanel();
+    const card = cardEl();
+    expect(card).toHaveTextContent('Compile of synth');
+    expect(within(card).getByTestId('compile-id')).toHaveTextContent(ID);
+    expect(within(card).getByText('Running')).toBeInTheDocument();
+    const start = within(card).getByTestId('compile-started');
+    expect(start.tagName).toBe('TIME');
+    expect(start).toHaveAttribute('dateTime', at(2));
+    const duration = within(card).getByTestId('compile-duration');
+    expect(duration).toHaveAttribute('aria-hidden', 'true');
+    expect(duration).toHaveTextContent('1 min 5 s');
+  });
+
+  it('live: the progress text and bar and the latest 3 updates, the newest marked', () => {
+    setServer({ log: updates, compiles: [running()] });
+    renderPanel();
+    const card = cardEl();
+    expect(card).toHaveTextContent('Planning');
+    expect(within(card).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '25');
+    const rows = within(card).getAllByTestId('compile-update');
+    expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining('Reviewed it'), expect.stringContaining('Planned 9 nodes'), expect.stringContaining('Wrote 1 of 2')]);
+    expect(rows[2]).toHaveAttribute('data-latest', 'true');
+    expect(rows[2]).toHaveAttribute('aria-current', 'step');
+    expect(rows[1]).not.toHaveAttribute('data-latest');
+    expect(rows[1]).not.toHaveAttribute('aria-current');
+    expect(rows[2].querySelector('time')).toHaveAttribute('dateTime', at(6));
+  });
+
+  it('queued: "Waiting for the agent…"', () => {
+    setServer({ log: [requested], compiles: [makeCompile(ID, { graph: 'synth', state: 'queued', requestedAt: at(1) })] });
+    renderPanel();
+    expect(cardEl()).toHaveAttribute('data-state', 'queued');
+    expect(cardEl()).toHaveTextContent('Waiting for the agent…');
+    expect(within(cardEl()).queryByTestId('compile-duration')).toBeNull();
+  });
+
+  it('queued while halugraph prepares it: "Preparing — copying the app of <prev>…" with a bar, never "Waiting for the agent…"; the status list keeps nothing the card does not say', () => {
+    const PREV = '20260928-110000';
+    const prepReq = srv('req', 1, `Compile ${ID} of synth requested (preparing it from ${PREV})`, { compileId: ID });
+    setServer({
+      agent: { connected: true, waiting: true, name: 'Claude Code' },
+      log: [prepReq],
+      compiles: [makeCompile(ID, { graph: 'synth', state: 'queued', requestedAt: at(1), preparingFrom: PREV })],
+      statuses: [makeStatus('compile', { text: `Preparing ${ID} from ${PREV}…`, state: 'busy' })],
+    });
+    renderPanel();
+    const card = cardEl();
+    expect(card).toHaveTextContent(`Preparing — copying the app of ${PREV}…`);
+    expect(card).not.toHaveTextContent('Waiting for the agent');
+    expect(within(card).getByRole('progressbar', { name: `Preparing ${ID}` })).toBeInTheDocument();
+    // prepared: the agent gets it — waiting for it now
+    act(() => setServer({ agent: { connected: true, waiting: true, name: 'Claude Code' }, log: [prepReq], compiles: [makeCompile(ID, { graph: 'synth', state: 'queued', requestedAt: at(1) })] }));
+    expect(cardEl()).toHaveTextContent('Waiting for the agent…');
+    expect(cardEl()).not.toHaveTextContent('Preparing');
+  });
+
+  it('the live card stays the last item, below a user message and an "Agent connected" line, above messages still sending', async () => {
+    let resolve!: () => void;
+    useStore.setState({ sendAgentMessage: vi.fn(() => new Promise<void>((r) => (resolve = r))) });
+    setServer({ log: [requested], compiles: [makeCompile(ID, { graph: 'synth', state: 'queued', requestedAt: at(1) })] });
+    const user = userEvent.setup();
+    renderPanel();
+    act(() => setServer({ log: [requested, srv('hello', 20, 'Agent connected: Claude'), upd('u1', 21)], compiles: [running({ startedAt: at(21) })] }));
+    expect(children().map((el) => el.dataset.testid)).toEqual(['timeline-server', 'timeline-compile']);
+    act(() =>
+      setServer({
+        log: [requested, srv('hello', 20, 'Agent connected: Claude'), upd('u1', 21), log('m', 22, { source: 'user', text: 'make it red' }), upd('u2', 23)],
+        compiles: [running({ startedAt: at(21) })],
+      }),
+    );
+    expect(children().map((el) => el.dataset.testid)).toEqual(['timeline-server', 'timeline-user', 'timeline-compile']);
+    await user.type(box(), 'and louder{Enter}');
+    await act(async () => resolve());
+    expect(children().map((el) => el.dataset.testid)).toEqual(['timeline-server', 'timeline-user', 'timeline-compile', 'timeline-pending']);
+  });
+
+  it("the status list leaves out the server's compile status while a card is live; the agent's own status stays", () => {
+    const statuses = [makeStatus('compile', { text: 'Planning', progress: 0.25 }), makeStatus('agent', { text: 'Compiling synth…' })];
+    setServer({ statuses, log: updates, compiles: [running()] });
+    renderPanel();
+    const list = screen.getByRole('list', { name: 'Agent statuses' });
+    expect(within(list).queryByTestId('agent-status-compile')).toBeNull();
+    expect(within(list).getByTestId('agent-status-agent')).toHaveTextContent('Compiling synth…');
+    act(() => setServer({ statuses, log: updates, compiles: [ended('succeeded')] }));
+    expect(within(screen.getByRole('list', { name: 'Agent statuses' })).getByTestId('agent-status-compile')).toBeInTheDocument();
+  });
+
+  it('only the compile status: the list is hidden while the card shows it', () => {
+    setServer({ statuses: [makeStatus('compile', { text: 'Planning' })], log: updates, compiles: [running()] });
+    renderPanel();
+    expect(screen.queryByRole('list', { name: 'Agent statuses' })).toBeNull();
+  });
+
+  it('"Show details (N)" toggles aria-expanded and shows the server lines; "Show fewer" folds them again', async () => {
+    setServer({ log: updates, compiles: [running()] });
+    const user = userEvent.setup();
+    renderPanel();
+    const toggle = within(cardEl()).getByRole('button', { name: 'Show details (5)' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(within(cardEl()).queryByTestId('compile-system')).toBeNull();
+    await user.click(toggle);
+    const fewer = within(cardEl()).getByRole('button', { name: 'Show fewer' });
+    expect(fewer).toHaveAttribute('aria-expanded', 'true');
+    expect(document.getElementById(fewer.getAttribute('aria-controls')!)).toBeInTheDocument();
+    expect(within(cardEl()).getByTestId('compile-system')).toHaveTextContent(`Compile ${ID} of synth requested`);
+    expect(within(cardEl()).getAllByTestId('compile-update')).toHaveLength(4);
+    await user.click(fewer);
+    expect(within(cardEl()).getAllByTestId('compile-update')).toHaveLength(3);
+  });
+
+  it('succeeded: collapses to its outcome in the same place; the done line and its notification are folded into it', () => {
+    setServer({ log: [...updates, log('x', 7, { text: 'unrelated' })], compiles: [running()] });
+    renderPanel();
+    const before = children().map((el) => el.dataset.testid);
+    expect(before).toEqual(['timeline-agent', 'timeline-compile']);
+    const message = `Build ${ID} ready — a tiny synth`;
+    act(() =>
+      setServer({
+        log: [...updates, log('x', 7, { text: 'unrelated' }), srv('done', 50, message, { compileId: ID })],
+        notifications: [note('n', 50, { source: 'server', level: 'success', title: 'Compiled synth', message })],
+        compiles: [ended('succeeded', { summary: 'a tiny synth' })],
+      }),
+    );
+    expect(children().map((el) => el.dataset.testid)).toEqual(before);
+    const card = cardEl();
+    expect(card).toHaveAttribute('data-state', 'succeeded');
+    expect(within(card).getByTestId('compile-outcome')).toHaveTextContent('Built in 48 s — a tiny synth');
+    expect(within(card).queryByTestId('compile-update')).toBeNull();
+    expect(card.querySelector('[data-latest]')).toBeNull();
+    expect(within(timeline()).queryByTestId('timeline-notification')).toBeNull();
+    expect(within(timeline()).queryAllByText(/Build .* ready/)).toHaveLength(0);
+  });
+
+  it('a card the user expanded stays expanded when its compile ends', async () => {
+    setServer({ log: updates, compiles: [running()] });
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(within(cardEl()).getByRole('button', { name: /Show details/ }));
+    act(() => setServer({ log: updates, compiles: [ended('succeeded')] }));
+    expect(within(cardEl()).getByRole('button', { name: 'Show fewer' })).toHaveAttribute('aria-expanded', 'true');
+    expect(within(cardEl()).getAllByTestId('compile-update')).toHaveLength(4);
+  });
+
+  it('failed: the error outcome and the last update stay visible while collapsed; "2 problems in the Problems panel" opens Problems', async () => {
+    const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+    const failedLines = [...updates, upd('u5', 30, 'The build failed on a CSS error; fixing it (attempt 2 of 5)', { level: 'warning' }), srv('done', 50, `Build ${ID} failed: CSS error`, { compileId: ID, level: 'error' })];
+    const diag = (id: string, compileId?: string): Diagnostic => ({ id, severity: 'error', code: 'x', message: id, source: 'agent', ...(compileId ? { compileId } : {}) });
+    setServer({ log: failedLines, compiles: [ended('failed', { summary: 'CSS error' })], diagnostics: [diag('a', ID), diag('b', ID), diag('c', 'other'), diag('d')] });
+    const user = userEvent.setup();
+    renderPanel();
+    const card = cardEl();
+    const outcome = within(card).getByTestId('compile-outcome');
+    expect(outcome).toHaveTextContent('Failed after 48 s — CSS error');
+    expect(outcome).toHaveAttribute('data-kind', 'failed');
+    const last = within(card).getByTestId('compile-update');
+    expect(last).toHaveTextContent('The build failed on a CSS error; fixing it (attempt 2 of 5)');
+    expect(last).toHaveAttribute('data-level', 'warning');
+    await user.click(within(card).getByRole('button', { name: '2 problems in the Problems panel' }));
+    expect(showPanel).toHaveBeenCalledWith('problems');
+    // the problems are cleared → the line goes
+    act(() => setServer({ log: failedLines, compiles: [ended('failed', { summary: 'CSS error' })], diagnostics: [diag('c', 'other')] }));
+    expect(within(cardEl()).queryByRole('button', { name: /in the Problems panel/ })).toBeNull();
+  });
+
+  it('cancelled and deleted cards say so', () => {
+    const OTHER = '20260928-110000';
+    setServer({
+      log: [requested, srv('c', 9, `Compile ${ID} cancelled by the user`, { compileId: ID }), upd('gone', 2, 'from a deleted compile', { compileId: OTHER })],
+      compiles: [ended('cancelled', { finishedAt: at(9) })],
+    });
+    renderPanel();
+    const cards = within(timeline()).getAllByTestId('timeline-compile');
+    expect(cards.map((el) => el.dataset.state)).toEqual(['deleted', 'cancelled']);
+    expect(within(cards[0]).getByTestId('compile-outcome')).toHaveTextContent('Deleted');
+    expect(cards[0]).toHaveAttribute('aria-label', `Compile ${OTHER} (${OTHER}), Deleted`);
+    expect(within(cards[0]).queryByRole('button', { name: 'Show in Compiles' })).toBeNull();
+    expect(within(cards[1]).getByTestId('compile-outcome')).toHaveTextContent('Cancelled after 7 s');
+  });
+
+  it('Show in Compiles brings the compile into view', async () => {
+    const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+    setServer({ log: updates, compiles: [running()] });
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(within(cardEl()).getByRole('button', { name: 'Show in Compiles' }));
+    expect(showPanel).toHaveBeenCalledWith('compiles');
+    expect(useCompileFocus.getState()).toMatchObject({ id: ID, pending: true });
+  });
+
+  it('"N new" counts a new update in a live card, not a line added to an ended card', () => {
+    setServer({ log: updates, compiles: [running()] });
+    renderPanel();
+    const el = timeline();
+    let top = 100;
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => 1000 });
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => 200 });
+    Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => (top = v) });
+    fireEvent.scroll(el);
+    act(() => setServer({ log: [...updates, upd('u5', 7)], compiles: [running()] }));
+    expect(screen.getByRole('button', { name: /new/ })).toHaveTextContent('1 new');
+    expect(top).toBe(100);
+    act(() => setServer({ log: [...updates, upd('u5', 7)], compiles: [ended('succeeded')] }));
+    act(() => setServer({ log: [...updates, upd('u5', 7), upd('u6', 60, 'one more after done')], compiles: [ended('succeeded')] }));
+    expect(screen.getByRole('button', { name: /new/ })).toHaveTextContent('1 new');
+  });
+
+  it('a long update is clamped to four lines until the card is expanded', async () => {
+    const long = 'word '.repeat(400).trim();
+    setServer({ log: [requested, upd('u1', 3, long)], compiles: [running()] });
+    const user = userEvent.setup();
+    renderPanel();
+    const text = within(cardEl()).getByTestId('compile-update').querySelector('[data-clamped]');
+    expect(text).toHaveAttribute('data-clamped', 'true');
+    expect(text).toHaveTextContent(long);
+    await user.click(within(cardEl()).getByRole('button', { name: /Show details/ }));
+    expect(within(cardEl()).getAllByTestId('compile-update')[0].querySelector('[data-clamped]')).toHaveAttribute('data-clamped', 'false');
+  });
+
+  it('the announcer: one visually hidden polite status region', () => {
+    setServer({ log: updates, compiles: [running()] });
+    renderPanel();
+    const region = screen.getByTestId('compile-announcer');
+    expect(region).toHaveAttribute('role', 'status');
+    expect(region).toHaveAttribute('aria-live', 'polite');
+    expect(region).toHaveAttribute('aria-atomic', 'true');
+    expect(region).toHaveStyle({ position: 'absolute', width: '1px', height: '1px', overflow: 'hidden' });
+    expect(region).toBeEmptyDOMElement(); // nothing present at mount is spoken
+    act(() => setServer({ log: [...updates, upd('u5', 7, 'Wrote 2 of 2 modules; checking the types now')], compiles: [running()] }));
+    expect(region).toHaveTextContent('synth compile: Wrote 2 of 2 modules; checking the types now');
+    expect(screen.getAllByTestId('compile-announcer')).toHaveLength(1);
+  });
+
+  it('the announcer after a page reload: mounted before the first server state, it speaks none of the updates that state brings — only later ones', () => {
+    useStore.setState({ server: null }); // the Workbench renders before the first WebSocket state
+    renderPanel();
+    const region = screen.getByTestId('compile-announcer');
+    expect(region).toBeEmptyDOMElement();
+    act(() => setServer({ log: updates, compiles: [running()] })); // a compile running since before the reload
+    expect(region).toBeEmptyDOMElement();
+    act(() => setServer({ log: [...updates, upd('u5', 7, 'Wrote 2 of 2 modules; checking the types now')], compiles: [running()] }));
+    expect(region).toHaveTextContent('synth compile: Wrote 2 of 2 modules; checking the types now');
+  });
+
+  it('the announcer: an update held back by the 30 s window is dropped when its compile ends (the toast says how it ended)', () => {
+    vi.useFakeTimers({ now: Date.parse(at(10)) });
+    setServer({ log: updates, compiles: [running()] });
+    renderPanel();
+    const region = screen.getByTestId('compile-announcer');
+    act(() => setServer({ log: [...updates, upd('u5', 7, 'Wrote all 2 modules; checking the types now')], compiles: [running()] }));
+    expect(region).toHaveTextContent('synth compile: Wrote all 2 modules; checking the types now');
+    act(() => vi.advanceTimersByTime(10_000));
+    const more = [...updates, upd('u5', 7, 'Wrote all 2 modules; checking the types now'), upd('u6', 8, 'The types check out; building the app now')];
+    act(() => setServer({ log: more, compiles: [running()] })); // held: inside the window
+    act(() => vi.advanceTimersByTime(5_000));
+    act(() => setServer({ log: [...more, srv('done', 9, `Build ${ID} ready`, { compileId: ID })], compiles: [ended('succeeded')] }));
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(region).toHaveTextContent('synth compile: Wrote all 2 modules; checking the types now');
+    expect(region).not.toHaveTextContent('building the app now');
+  });
+
+  it('untagged lines from an older server look exactly as before (no card)', () => {
+    setServer({ log: [log('1', 1, { text: 'Planned 9 nodes' }), log('2', 2, { source: 'server', text: `Compile ${ID} of synth requested` })], compiles: [running()] });
+    renderPanel();
+    expect(within(timeline()).queryByTestId('timeline-compile')).toBeNull();
+    expect(children().map((el) => el.dataset.testid)).toEqual(['timeline-agent', 'timeline-server']);
   });
 });
 

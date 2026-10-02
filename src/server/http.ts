@@ -21,6 +21,13 @@
  * notifications, resolved graphs, agent diagnostics) live in `createAgentOps(ctx)`: the routes below and
  * the MCP tools (mcp/tools.ts) call the same functions. Events are queued with their MCP text too
  * (`bridge.enqueue(event, { mcpInstructions })`, instructions.ts dialect `mcp`).
+ *
+ * *(compile updates, spec §6.4, §5.6)* A successful compile start / progress ties the agent's log lines to that
+ * compile (`bridge.setAgentCompile`, after the call succeeded — a refused one ties nothing); `compile done` and a
+ * cancel end the tie (`bridge.compileEnded`: later lines are ordinary lines, not hidden in the ended card); the server's own
+ * lines about a compile (requested, prepared, the seed-copy warning, cancelled, `Build … ready` / `failed`) carry
+ * `compileId` — `Compile <id> deleted` stays an ordinary line. `POST /api/agent/log` passes only `text` and `level`:
+ * an agent cannot name the compile itself.
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -174,17 +181,20 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
     syncCompileStatus,
     async compileStart(id) {
       const record = await compiles.start(id);
+      bridge.setAgentCompile(record.id); // *(compile updates)* the agent's lines belong to it now
       syncCompileStatus();
       return record;
     },
     async compileProgress(id, text, progress) {
       const record = await compiles.progress(id, text, progress);
+      bridge.setAgentCompile(record.id);
       syncCompileStatus();
       return record;
     },
     async compileDone(id, status, summary) {
       const before = compiles.get(id);
       const record = await compiles.done(id, status, summary);
+      bridge.compileEnded(record.id); // *(compile updates)* the agent's lines after it are ordinary lines
       if (before && (before.state !== record.state || before.finishedAt !== record.finishedAt)) announceDone(bridge, record);
       syncCompileStatus();
       return record;
@@ -473,9 +483,9 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
       if (prep.seedError !== undefined) {
         const message = `The app of compile ${result.seed} could not be copied into compile ${record.id} (${prep.seedError}). The agent builds this compile from the template instead.`;
         diagnostics.push(...bridge.addDiagnostics([{ severity: 'warning', code: SEED_COPY_FAILED, message, compileId: record.id, file: result.paths.app }], 'server'));
-        bridge.log({ source: 'server', level: 'warning', text: message });
+        bridge.log({ source: 'server', level: 'warning', text: message, compileId: record.id });
       } else if (prep.seededFrom !== undefined) {
-        bridge.log({ source: 'server', text: `Compile ${record.id} prepared: app copied from ${prep.seededFrom}` });
+        bridge.log({ source: 'server', text: `Compile ${record.id} prepared: app copied from ${prep.seededFrom}`, compileId: record.id });
       }
       const info = ctx.info();
       const fields: Pick<CompileEvent, 'compileId' | 'graph' | 'paths' | 'diagnostics' | 'previous' | 'seededFrom' | 'previewUrl'> = {
@@ -493,7 +503,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
       bridge.enqueue({ type: 'compile', ...fields, instructions: compileInstructions(fields, textCtx) }, { mcpInstructions: compileInstructions(fields, { ...textCtx, dialect: 'mcp' }) });
       syncCompileStatus();
     };
-    bridge.log({ source: 'server', text: `Compile ${record.id} of ${record.graph} requested${result.seed !== undefined ? ` (preparing it from ${result.seed})` : ''}` });
+    bridge.log({ source: 'server', text: `Compile ${record.id} of ${record.graph} requested${result.seed !== undefined ? ` (preparing it from ${result.seed})` : ''}`, compileId: record.id });
     if (result.preparing) {
       result.ready.then(queueEvent).catch((err: unknown) => console.error('halugraph: could not queue the compile event:', err));
     } else {
@@ -519,7 +529,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     const id = String(req.params.id);
     const { removed } = await compiles.remove(id);
     bridge.clearDiagnostics(id); // its problems pointed into the deleted snapshot
-    bridge.log({ source: 'server', text: `Compile ${id} deleted` });
+    bridge.log({ source: 'server', text: `Compile ${id} deleted` }); // not tied to the compile: visible, not inside its card
     res.json({ deleted: id, removed } satisfies CompileDeleteResponse);
   });
 
@@ -531,8 +541,9 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     if (cancelled) {
       // the agent never saw this compile if its event is still queued: withdraw it
       bridge.removeEvents((e) => e.type === 'compile' && e.compileId === id);
+      bridge.compileEnded(id); // *(compile updates)* the agent's lines from now on are ordinary lines
       bridge.enqueue({ type: 'cancel', compileId: id, instructions: cancelInstructions(id) }, { mcpInstructions: cancelInstructions(id, { dialect: 'mcp' }) });
-      bridge.log({ source: 'server', text: `Compile ${id} cancelled by the user` });
+      bridge.log({ source: 'server', text: `Compile ${id} cancelled by the user`, compileId: id });
       syncCompileStatus();
     }
     res.json({ compile: compiles.get(id)!, cancelled } satisfies CompileCancelResponse);
@@ -719,16 +730,16 @@ export function preparingText(r: Pick<CompileRecord, 'id' | 'preparingFrom'>): s
   return `Preparing ${r.id} from ${r.preparingFrom}…`;
 }
 
-/** Success / failure notification + log line for a compile that just finished. */
+/** Success / failure notification + log line (tied to the compile, §6.4) for a compile that just finished. */
 function announceDone(bridge: AgentBridge, record: CompileRecord): void {
   if (record.state === 'succeeded') {
     const message = `Build ${record.id} ready${record.summary ? ` — ${record.summary}` : ''}`;
     bridge.notify({ source: 'server', level: 'success', title: `Compiled ${record.graph}`, message });
-    bridge.log({ source: 'server', text: message });
+    bridge.log({ source: 'server', text: message, compileId: record.id });
   } else if (record.state === 'failed') {
     const message = `Build ${record.id} failed${record.summary ? `: ${record.summary}` : ''}`;
     bridge.notify({ source: 'server', level: 'error', title: `Compile of ${record.graph} failed`, message });
-    bridge.log({ source: 'server', level: 'error', text: message });
+    bridge.log({ source: 'server', level: 'error', text: message, compileId: record.id });
   }
 }
 

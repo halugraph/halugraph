@@ -31,6 +31,16 @@
  * Events: `'change'` (no payload) on every state change — the server coalesces these into WebSocket
  * state broadcasts; `'notification'` (NotificationEntry) for each new notification; *(M6)* `'log'`
  * (LogEntry) for each new log entry (the MCP sessions forward them as `notifications/message`).
+ *
+ * *(compile updates, spec §6.4)* The bridge keeps the compile the agent is working on, and an agent log line gets
+ * its id (`LogEntry.compileId` — a **compile update**). Set to X when a wait hands over a `compile` event of X
+ * (both paths: queued, and dispatched to a blocked waiter; the event's id is remembered) and by
+ * `setAgentCompile(X)` (http.ts `createAgentOps`: a successful compile start / progress). Cleared when X ends —
+ * `compileEnded(X)`: `compile done`, a cancel; a `cancel` event ties nothing, its compile has ended — so the
+ * agent's lines after that are ordinary lines, not hidden in an ended card; also when a `wait` begins (a poll too,
+ * on either transport), on `hello`, and by `requeue` of the very event that set it (the agent never got it).
+ * Server lines carry the id only when the caller passes it; `user` lines never do; an agent cannot set it (the
+ * routes build the input field by field, and `log` ignores it for agent lines).
  */
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
@@ -199,6 +209,11 @@ export class AgentBridge extends EventEmitter {
   private greeted = false;
   /** *(M6)* The last greeted MCP pipe closed: the 90 s window does not count until the agent's next request. */
   private gone = false;
+  /**
+   * *(compile updates, spec §6.4)* The compile the agent is working on (its log lines carry the id), and the
+   * event whose delivery set it (absent when `setAgentCompile` did).
+   */
+  private agentCompile: { id: string; fromEvent?: string } | null = null;
   private lastBroadcastPresence = '';
   private lastSeenBroadcastMs = 0;
   private readonly presenceTimer: NodeJS.Timeout;
@@ -232,8 +247,12 @@ export class AgentBridge extends EventEmitter {
     return copy(full);
   }
 
-  /** Put an event that could not be delivered back at the front of the queue. */
+  /**
+   * Put an event that could not be delivered back at the front of the queue. *(compile updates)* When its
+   * delivery set the agent's compile, that is cleared: the agent never got it.
+   */
   requeue(event: AgentEvent): void {
+    if (this.agentCompile?.fromEvent !== undefined && this.agentCompile.fromEvent === event.id) this.agentCompile = null;
     this.queue.unshift(copy(event));
     this.dispatch();
     this.changed();
@@ -294,6 +313,8 @@ export class AgentBridge extends EventEmitter {
    * (→ timeout event). After shutdown → a shutdown event at once.
    */
   wait(timeoutMs: number, opts: WaitOptions = {}): Waiter<AgentEvent> {
+    // *(compile updates)* the agent is back in its loop: its lines no longer belong to a compile
+    this.agentCompile = null;
     if (this.isClosed) return settled(this.systemEvent('shutdown'));
     // waiting for events is the agent loop: it counts like a hello (an agent resuming after a restart)
     this.greeted = true;
@@ -303,6 +324,7 @@ export class AgentBridge extends EventEmitter {
     this.gone = false;
     const next = this.queue.shift();
     if (next) {
+      this.delivered(next);
       this.presenceMaybeChanged(true);
       return settled(next);
     }
@@ -336,6 +358,7 @@ export class AgentBridge extends EventEmitter {
    */
   hello(name?: string, transport: AgentTransport = 'cli'): void {
     if (typeof name === 'string' && name.trim()) this.agentName = name.trim();
+    this.agentCompile = null; // *(compile updates)* a (re)starting agent works on no compile yet
     this.transport = transport;
     this.greeted = true;
     this.lastSeenMs = Date.now();
@@ -436,17 +459,39 @@ export class AgentBridge extends EventEmitter {
     return copy(entry);
   }
 
-  /** Append to the agent log; keeps the newest 500. */
-  log(input: LogRequest & { source?: LogEntry['source'] }): LogEntry {
+  /**
+   * Append to the agent log; keeps the newest 500. *(compile updates, spec §6.4)* An agent line carries the
+   * compile the agent is working on (`compileId`; an id in the input is ignored), a server line the `compileId`
+   * its caller passes, a user line none.
+   */
+  log(input: LogRequest & { source?: LogEntry['source']; compileId?: string }): LogEntry {
     if (!isPlainObject(input)) throw bad('log entry must be an object { text, level? }', 'Send {"text": "…"}.');
     const text = nonEmptyString(input.text, 'text', 'Send the log line as "text".');
     const source: LogEntry['source'] = input.source === 'server' || input.source === 'user' ? input.source : 'agent';
     const entry: LogEntry = { id: newId('log'), level: oneOf(input.level, LOG_LEVELS, 'level', 'info'), text, source, createdAt: nowIso() };
+    const compileId = source === 'agent' ? this.agentCompile?.id : source === 'server' && typeof input.compileId === 'string' && input.compileId ? input.compileId : undefined;
+    if (compileId !== undefined) entry.compileId = compileId;
     this.logEntries.push(entry);
     if (this.logEntries.length > MAX_LOG) this.logEntries.splice(0, this.logEntries.length - MAX_LOG);
     this.emit('log', copy(entry));
     this.changed();
     return copy(entry);
+  }
+
+  /**
+   * *(compile updates, spec §6.4)* The agent works on compile `id` now (a successful compile start / progress,
+   * over either transport): its log lines carry the id until the compile ends, or its next `wait` or `hello`.
+   */
+  setAgentCompile(id: string): void {
+    this.agentCompile = { id };
+  }
+
+  /**
+   * *(compile updates, spec §6.4)* Compile `id` ended (`compile done`, a cancel): the agent's lines no longer
+   * belong to it — they would only be hidden inside its ended card. Another compile's tie stays.
+   */
+  compileEnded(id: string): void {
+    if (this.agentCompile?.id === id) this.agentCompile = null;
   }
 
   // -------------------------------------------------------------------------
@@ -668,7 +713,16 @@ export class AgentBridge extends EventEmitter {
 
   private finishWaiter(waiter: PendingWaiter<AgentEvent>, event: AgentEvent): void {
     this.removeWaiter(waiter);
+    this.delivered(event);
     waiter.resolve(event);
+  }
+
+  /**
+   * *(compile updates)* A wait hands `event` over: a `compile` event ties the agent's lines to its compile (a
+   * `cancel` event does not: that compile has ended, the acknowledgement is an ordinary line).
+   */
+  private delivered(event: AgentEvent): void {
+    if (event.type === 'compile') this.agentCompile = { id: event.compileId, fromEvent: event.id };
   }
 
   private removeWaiter(waiter: PendingWaiter<AgentEvent>, activity = true): void {

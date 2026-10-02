@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { compilePaths } from '../compiles';
-import { AgentBridge } from '../bridge';
+import { AgentBridge, type NewAgentEvent } from '../bridge';
 import { CLIENT, answerInstructions, cancelInstructions, compileInstructions, helloInstructions, messageInstructions, mcpServerInstructions } from '../instructions';
 import { StoreError } from '../paths';
 import { checkArguments } from './schema';
@@ -341,5 +341,72 @@ describe('(M7) project_info in a hosted workspace (spec §13.7 Preview access)',
     expect(r.isError).toBeFalsy();
     expect(r.structuredContent).toEqual(hostedInfo);
     expect((r.structuredContent as typeof hostedInfo).hosted.localPreviewBaseUrl).toBe('http://127.0.0.1:41234/preview/');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// *(compile updates, spec §6.4)* the log tool: during a compile a line is an update under it
+// ---------------------------------------------------------------------------
+
+describe('compile updates (spec §6.4): log and wait_for_event', () => {
+  const X = '20261002-101500';
+  const compileEvent: NewAgentEvent = { type: 'compile', compileId: X, graph: 'main', paths: compilePaths(X), diagnostics: [], previewUrl: `/preview/${X}/`, instructions: 'compile it' };
+  const session = { waitCapSeconds: () => 50, greeted: () => undefined, clientInfo: () => undefined, isOpen: () => true };
+  function bound(): { bridge: AgentBridge; wait: (typeof tools)[number]; log: (typeof tools)[number] } {
+    const bridge = new AgentBridge();
+    bridges.push(bridge);
+    const t = halugraphTools({ bridge } as unknown as McpServices, session);
+    return { bridge, wait: t.find((x) => x.name === 'wait_for_event')!, log: t.find((x) => x.name === 'log')! };
+  }
+  const bridges: AgentBridge[] = [];
+  afterEach(() => {
+    for (const b of bridges.splice(0)) b.dispose();
+  });
+  const tagOf = async (log: (typeof tools)[number], text = 'Read main: 4 nodes; reviewing it next'): Promise<unknown> => {
+    const r = await log.call({ text }, ctxWith());
+    expect(r.isError).toBeFalsy();
+    return (r.structuredContent as { entry: { compileId?: string } }).entry.compileId;
+  };
+
+  it('the description says what a line is during a compile, plain and under 1 KB, never naming the client', () => {
+    const t = tools.find((x) => x.name === 'log')!;
+    expect(t.description).toBe(
+      'Adds a line to the Agent timeline in the halugraph UI. During a compile (from its compile event until compile_done, a cancel or your next wait_for_event) it is an update the artist sees under that compile: one plain-words line per step — what you did, what comes next.',
+    );
+    expect(Buffer.byteLength(t.description)).toBeLessThan(1024);
+    expect(t.description).not.toContain(CLIENT);
+    // the agent cannot name the compile itself: the input is exactly {text, level?}
+    expect(Object.keys(t.inputSchema.properties).sort()).toEqual(['level', 'text']);
+    expect(checkArguments(t.inputSchema, { text: 'x', compileId: X })).not.toBeNull();
+  });
+
+  it('wait_for_event hands over the compile → log lines carry it; a result dropped on its way out goes back and unties them; the next wait_for_event ties them again', async () => {
+    const { bridge, wait, log } = bound();
+    bridge.enqueue(compileEvent);
+    const ctx = ctxWith();
+    const got = await wait.call({ timeout_s: 1 }, ctx);
+    expect(got.structuredContent).toMatchObject({ type: 'compile', compileId: X });
+    expect(await tagOf(log)).toBe(X);
+    expect(ctx.drops).toHaveLength(1);
+    ctx.drops[0](); // the result could not be sent: the agent never got the event
+    expect(bridge.peek().map((e) => e.type)).toEqual(['compile']);
+    expect(await tagOf(log)).toBeUndefined();
+    const again = await wait.call({ timeout_s: 1 }, ctxWith());
+    expect(again.structuredContent).toMatchObject({ type: 'compile', compileId: X });
+    expect(await tagOf(log)).toBe(X);
+    expect((await wait.call({ timeout_s: 0 }, ctxWith())).structuredContent).toMatchObject({ type: 'timeout' });
+    expect(await tagOf(log)).toBeUndefined();
+  });
+
+  it('a call superseded at the moment the compile event resolved into it: the event reaches the newer call, which ties the lines', async () => {
+    const { bridge, wait, log } = bound();
+    const older = wait.call({ timeout_s: 50 }, ctxWith());
+    expect(bridge.waiting).toBe(1);
+    bridge.enqueue(compileEvent); // resolves the older call's waiter …
+    const newer = wait.call({ timeout_s: 50 }, ctxWith()); // … and the newer call supersedes it before its callback ran
+    expect((await older).structuredContent).toMatchObject({ type: 'timeout' });
+    expect((await newer).structuredContent).toMatchObject({ type: 'compile', compileId: X });
+    expect(bridge.peek()).toEqual([]);
+    expect(await tagOf(log)).toBe(X);
   });
 });

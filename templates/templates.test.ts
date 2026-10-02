@@ -1703,3 +1703,126 @@ describe('attachments in the agent docs (spec §12)', () => {
     expect(section).toMatch(/`embed`/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// *(compile updates, spec §6.4)* the agent keeps the artist posted in the Agent panel during a compile
+// ---------------------------------------------------------------------------
+
+describe('compile updates in the agent docs (spec §6.4)', () => {
+  const compile = read('process/compile.md');
+  const flat = (text: string) => text.replace(/\s+/g, ' ');
+  const section = (start: string, end: string) => {
+    const from = compile.indexOf(start);
+    expect(from, start).toBeGreaterThanOrEqual(0);
+    const to = compile.indexOf(end, from + start.length);
+    expect(to, end).toBeGreaterThan(from);
+    return compile.slice(from, to);
+  };
+  /** The bash lines of a markdown text's ```bash blocks. */
+  const bashLines = (text: string) => [...text.matchAll(/```bash\n([\s\S]*?)```/g)].flatMap((m) => m[1].split('\n')).filter((l) => l.trim());
+  /** Every example update: the chained `log "…"` texts and the italic `*…*` after a **Update** line. */
+  const examples = (): string[] => [
+    ...[...compile.matchAll(/&& (?:tools\/cmd\/halugraph-client|…) log "([^"]*)"/g)].map((m) => m[1]),
+    ...[...compile.matchAll(/\*\*Update\*\*[^*]*?e\.g\. \*([^*]+)\*/g)].map((m) => flat(m[1])), // prose: wrapped like its paragraph
+  ];
+
+  it('§2 says to tell the artist what happened after each step, and "Updates for the artist" comes before Step 1', () => {
+    const intro = flat(section('## 2. Step by step', '### Step 1'));
+    expect(intro).toContain('Report progress after each step with `compile progress` (the fractions are a guide), and tell the artist what happened with one update (below).');
+    expect(intro).toContain('### Updates for the artist');
+  });
+
+  it('"Updates for the artist": the command, when, what, who — counted cadence, short plain words, no shell traps', () => {
+    const updates = flat(section('### Updates for the artist', '### Step 1'));
+    for (const needle of [
+      'tools/cmd/halugraph-client log "<what you did>; <what comes next>"',
+      'every **5 modules** you write',
+      'whenever about **10 tool calls** have passed since your last update',
+      'before a command that may take a minute or more',
+      'after each fix attempt',
+      '~200 characters',
+      'Never one per file',
+      '--level warning',
+      'No backticks or `$`',
+      'only you post updates',
+      '"compileId"',
+    ]) {
+      expect(updates, needle).toContain(needle);
+    }
+  });
+
+  it('Steps 3, 4, 8 and 9 open with one update chained after their compile progress call (posted before the work it announces); Step 2 has none; Step 7’s Progress line does', () => {
+    const chained = /^tools\/cmd\/halugraph-client compile progress <id> "[^"]+" --progress [0-9.]+ && tools\/cmd\/halugraph-client log "[^"]+"$/;
+    for (const [from, to, work] of [
+      ['### Step 3', '### Step 4', 'Sanity-check the graph'],
+      ['### Step 4', '### Step 5', 'Write `agents/compiles/<id>/plan.md`'],
+      ['### Step 8', '### Step 9', 'node agents/compiles/node_modules/typescript/bin/tsc --noEmit'],
+      ['### Step 9', '### Step 10', 'node agents/compiles/node_modules/vite/bin/vite.js build agents/compiles/<id>/app'],
+    ]) {
+      const text = section(from, to);
+      const lines = bashLines(text);
+      const progress = lines.filter((l) => l.includes('compile progress'));
+      expect(progress, from).toHaveLength(1);
+      expect(progress[0], from).toMatch(chained);
+      // the step's first command: "<what you finished>; <what you start now>" comes before that work, not after it
+      expect(lines[0], from).toBe(progress[0]);
+      expect(text.indexOf(progress[0]), from).toBeLessThan(text.indexOf(work));
+    }
+    const step2 = section('### Step 2', '### Step 3');
+    expect(bashLines(step2).filter((l) => l.includes('compile progress'))).toHaveLength(1);
+    expect(step2).not.toMatch(/halugraph-client log /);
+    const step7 = flat(section('### Step 7', '### Step 8'));
+    expect(step7).toMatch(/Progress: `compile progress <id> "Generating node modules \(5\/9\)" --progress 0\.5 && … log "Wrote 5 of 9 modules[^"]*"` — update every 5 modules you write, and after about 10 tool calls without one \(a long module\)\./);
+  });
+
+  it('the fix loop (Step 10) and the picture rebuild (Step 11) re-run only the check / build — never the update lines of Steps 8 and 9 (no line twice)', () => {
+    const step10 = flat(section('### Step 10', '### Step 11'));
+    expect(step10).toContain('fix the module, and run the type check of Step 8 (and then the build of Step 9) again — the commands alone, without their progress and update line: this step\'s update covers the attempt.');
+    expect(step10).not.toMatch(/run Step 8 \(and then Step 9\) again/);
+    const step11 = flat(section('### Step 11', '### Step 12'));
+    expect(step11).toContain('then run the build of Step 9 again (the build command alone, no update) and judge `build.log` again.');
+    expect(step11).not.toMatch(/run Step 9 again/);
+  });
+
+  it('Steps 5, 6 and 10 carry an **Update** line (installs, the plan in numbers, each fix attempt)', () => {
+    expect(section('### Step 5', '### Step 6')).toContain('**Update**');
+    expect(flat(section('### Step 6', '### Step 7'))).toContain('**Update**, also when you skipped this step');
+    expect(flat(section('### Step 10', '### Step 11'))).toContain('**Update** after each attempt, with `--level warning`');
+  });
+
+  it('every example update is one line under 200 characters without a backtick or $ (the shell would run them)', () => {
+    const all = examples();
+    expect(all.length).toBeGreaterThanOrEqual(8);
+    for (const e of all) {
+      expect(e.length, e).toBeLessThanOrEqual(200);
+      expect(e, e).not.toMatch(/[`$\n]/);
+    }
+    expect(new Set(all).size).toBe(all.length); // never the same line twice
+    expect(compile).not.toMatch(/drum machine/i);
+  });
+
+  it('the MCP note maps log onto its tool and says a chained line is two calls', () => {
+    const note = flat(compile.slice(compile.indexOf("**With halugraph's MCP tools**"), compile.indexOf('## 1. Folder conventions')));
+    expect(note).toContain('`log "…"` → `log {"text": "…"}`');
+    expect(note).toContain('a line that chains `compile progress … && … log …` is two calls, in either order');
+  });
+
+  it('AGENTS.md §4 names the update next to compile progress, within its size budget', () => {
+    const agents = read('AGENTS.md');
+    const status = flat(agents.slice(agents.indexOf('**Status discipline**'), agents.indexOf('**Questions')));
+    expect(status).toContain('During a compile, after every step: `compile progress` (status bar) and one `log` update for the artist — what you did, what comes next (process/compile.md §2). Never per file.');
+    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(19500);
+  });
+
+  it('the tool references: the client’s log section (its heading kept for the anchor) and the MCP log row', () => {
+    const doc = read('tools/doc/halugraph-client.md');
+    const log = doc.slice(doc.indexOf('### `log` — agent log line'), doc.indexOf('### `error`'));
+    expect(log).toContain('process/compile.md §2');
+    expect(log).toContain('"compileId"');
+    expect(flat(log)).toMatch(/`compileId` is there only during a compile/);
+    expect(doc).not.toContain('The exact acknowledgement object depends on the server version');
+    const mcp = read('tools/doc/halugraph-mcp.md');
+    expect(mcp).toContain('| `log` | `{text, level?}` | `log` | a line in the Agent timeline; during a compile an update under it (process/compile.md §2) |');
+    expect(mcp).toContain('| `log "Checked the types: 2 errors in the sequencer; fixing them next"` | `log {"text": "Checked the types: 2 errors in the sequencer; fixing them next"}` |');
+  });
+});

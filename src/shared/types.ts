@@ -509,6 +509,15 @@ export interface LogEntry {
   /** "user" = chat message the user sent to the agent. */
   source: 'agent' | 'server' | 'user';
   createdAt: string;
+  /**
+   * *(compile updates, spec §6.4)* The compile this line belongs to — a **compile update** of the agent, or a
+   * server line about that compile (requested, prepared, seed-copy warning, cancelled, `Build … ready / failed`;
+   * not `deleted`). The server sets it: an agent line written while the agent works on the compile (from the
+   * `wait` that handed over its `compile` / `cancel` event, or a successful `compile start` / `progress` /
+   * `done`, until `compile done`, a cancel of it, or the agent's next `wait` or `hello`). Absent otherwise; agents
+   * cannot set it (§5.4).
+   */
+  compileId?: string;
 }
 
 export type CompileState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';

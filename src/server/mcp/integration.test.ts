@@ -576,6 +576,58 @@ describe('a compile driven over MCP', () => {
   });
 });
 
+describe('compile updates over MCP (spec §6.4): log lines carry the compile the agent works on', () => {
+  const update = async (client: Client, text = 'Read main: 4 nodes; reviewing it next'): Promise<string | undefined> => {
+    const r = await ok(client, 'log', { text });
+    expect(r.entry).toMatchObject({ source: 'agent', text });
+    return r.entry.compileId as string | undefined;
+  };
+
+  it('wait_for_event hands over the compile → log carries it (before compile_start too); compile_start → still; a poll ends it', async () => {
+    const { client } = await connect({ name: 'claude-code', version: '2' });
+    await ok(client, 'hello');
+    await drain(client);
+    expect(await update(client)).toBeUndefined();
+    const { id } = (await ui('POST', '/api/compile', { graph: 'main' })).compile as { id: string };
+    expect(await ok(client, 'wait_for_event', { timeout_s: 10 })).toMatchObject({ type: 'compile', compileId: id });
+    expect(await update(client, 'Read main: 4 nodes; reviewing it next')).toBe(id);
+    await ok(client, 'compile_start', { id });
+    expect(await update(client, 'Reviewed it: no problems; planning next')).toBe(id);
+    const state = await ui('GET', '/api/state');
+    const lines = (state.log as { text: string; source: string; compileId?: string }[]).filter((l) => l.compileId === id);
+    expect(lines.map((l) => [l.source, l.text])).toEqual([
+      ['server', `Compile ${id} of main requested`],
+      ['agent', 'Read main: 4 nodes; reviewing it next'],
+      ['agent', 'Reviewed it: no problems; planning next'],
+    ]);
+    expect((await ok(client, 'wait_for_event', { timeout_s: 0 })).type).toBe('timeout');
+    expect(await update(client)).toBeUndefined();
+    expect((await ok(client, 'compile_progress', { id, text: 'Planning', progress: 0.25 })).compile.state).toBe('running');
+    expect(await update(client)).toBe(id); // compile_progress ties it again (an agent resuming)
+    await ok(client, 'compile_done', { id, failed: true, summary: 'test over' });
+    expect(await update(client)).toBeUndefined(); // the compile ended: an ordinary line
+    await drain(client);
+    expect(await update(client)).toBeUndefined();
+  });
+
+  it('across transports: an HTTP compile start ties the MCP agent’s log, and an MCP compile_progress the HTTP log', async () => {
+    const { client } = await connect();
+    await drain(client);
+    const a = (await ui('POST', '/api/compile', { graph: 'main' })).compile.id as string;
+    const b = (await ui('POST', '/api/compile', { graph: 'main' })).compile.id as string;
+    const queued = async () => (await ok(client, 'list_events')).events.filter((e: AgentEvent) => e.type === 'compile' && [a, b].includes(e.compileId)).length === 2;
+    await waitFor(queued, 10_000, 'both compile events'); // prepared (a seeded app is copied first)
+    await drain(client);
+    await ui('POST', '/api/compile/start', { id: a });
+    expect(await update(client)).toBe(a);
+    await ok(client, 'compile_progress', { id: b, text: 'Planning', progress: 0.25 });
+    expect((await ui('POST', '/api/agent/log', { text: 'Planned 3 nodes — 1 reused; writing them next' })).entry.compileId).toBe(b);
+    for (const id of [a, b]) await ok(client, 'compile_done', { id, failed: true, summary: 'test over' });
+    await drain(client);
+    expect(await update(client)).toBeUndefined();
+  });
+});
+
 describe('resources', () => {
   it('list, templates and read of every kind; missing → -32002, foreign → -32602', async () => {
     const { client, transport } = await connect();

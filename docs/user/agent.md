@@ -141,7 +141,12 @@ While it works, the agent keeps you informed without flooding you:
   bar and the Compiles panel;
 * **notifications** — short results ("Build 20260928-181500 ready", "Added a reverb after the
   filter") as toasts; the bell keeps them;
-* **log entries** — breadcrumbs in the Agent panel's timeline ("Reused 12 of 14 node modules").
+* **log entries** — breadcrumbs in the Agent panel's timeline ("Reused 12 of 14 node modules");
+* **compile updates** — while it compiles, after every step, one short line in plain words: what it just
+  did and what comes next ("Planned 9 nodes: 7 reused, 2 new; writing the 2 new ones next"). Also one every
+  five modules it writes, one when a long step has gone on for a while (about ten tool calls) without one,
+  one before a command that may take a minute or more, and one after each attempt to fix a failing build.
+  You follow them in the Agent panel, under the compile they belong to (below).
 
 ## The Agent panel
 
@@ -152,6 +157,7 @@ Everything between you and the agent in one place:
 * its **statuses** with progress bars;
 * **open questions** — the ones you postponed with *Later*; click **Answer** to bring one back;
 * the **timeline** — its log entries, its notifications, your messages and the questions you answered;
+* a **compile card** in the timeline for each compile — see below;
 * the **message box** at the bottom, with **quick prompts** — chips that fill in the box:
   *Check before I compile* (a review of the main graph, without changing files), *Explain this graph*
   and *Suggest improvements* — and the **context chip**.
@@ -160,6 +166,31 @@ With no agent connected, the panel shows the **Start the compiler agent** card: 
 the manual instructions with copy buttons ([more](terminal-and-agents.md#start-the-agent)). While the
 agent runs in a terminal tab, **Open its terminal** shows that tab — look there when it asks for a
 permission.
+
+**Compile cards.** Everything about one compile is grouped in one card: the graph, the compile's id,
+its state, when it started and how long it has been running. While the compile is queued or running,
+its card stays at the bottom of the timeline — below the messages you send meanwhile — with the progress
+bar and the agent's **latest three updates**, the newest one highlighted. Before the agent's first update a
+queued card says *Waiting for the agent…* — or *Preparing — copying the app of …* while halugraph still
+copies the previous compile's app into it. (The panel's status list leaves out the compile's progress then:
+the card shows it. The status bar still does.) When the compile ends, the card stays where it is and folds
+up to its result:
+
+* *Built in 4 min 12 s* — with the agent's summary;
+* *Failed after 3 min* — with the summary, the agent's last update before it and, while there are any,
+  **N problems in the Problems panel** (click it to open them);
+* *Cancelled after 1 min*; *Deleted* once you deleted the compile.
+
+**Show details** lists every line of the compile — the agent's updates and halugraph's own lines (requested,
+prepared, cancelled) — with their times; **Show in Compiles** jumps to the compile in the Compiles panel. The
+"Build … ready" notification still pops up as a toast and stays in the bell, but the timeline shows it only
+once, in the card. What the agent writes after the compile ended (or after you cancelled it) is an ordinary
+line below the card.
+
+The updates live in halugraph's memory, like the rest of the timeline: they are still there when you
+reload the page, but not after halugraph restarts — and a hosted workspace that stopped restarts it too. The
+compile's lasting record is its `plan.md`, its summary and the Compiles panel. The timeline keeps the newest
+500 lines in all, so a long compile with many updates pushes older chat out sooner.
 
 ## Talking to the agent
 

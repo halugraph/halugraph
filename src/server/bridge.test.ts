@@ -973,3 +973,205 @@ describe('(M6) an answer that could not be delivered becomes an answer event', (
     expect(b.answerUndelivered('dlg-unknown')).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// *(compile updates, spec §6.4)* the agent's log lines are tied to the compile it is working on
+// ---------------------------------------------------------------------------
+
+describe('compile updates (spec §6.4)', () => {
+  const X = '20261002-101500';
+  const Y = '20261002-103000';
+  const compileEvent = (id: string): NewAgentEvent => ({
+    type: 'compile',
+    compileId: id,
+    graph: 'examples/synth',
+    paths: { root: `agents/compiles/${id}`, input: `agents/compiles/${id}/input`, app: `agents/compiles/${id}/app`, build: `agents/compiles/build/${id}`, latest: 'agents/compiles/build/latest', plan: `agents/compiles/${id}/plan.md`, log: `agents/compiles/${id}/build.log` },
+    diagnostics: [],
+    previewUrl: `/preview/${id}/`,
+    instructions: `compile ${id}`,
+  });
+  const cancelEvent = (id: string): NewAgentEvent => ({ type: 'cancel', compileId: id, instructions: `stop ${id}` });
+  /** The compile an agent line written now is tied to (undefined: none). */
+  const tagOf = (b: AgentBridge): string | undefined => b.log({ text: 'an update', source: 'agent' }).compileId;
+
+  it('setAgentCompile: agent lines carry compileId — in the entry, getState().log and the log event; none without; a later id wins', () => {
+    const b = make();
+    const seen: { compileId?: string }[] = [];
+    b.on('log', (e) => seen.push(e));
+    expect(b.log({ text: 'before', source: 'agent' })).not.toHaveProperty('compileId');
+    b.setAgentCompile(X);
+    const entry = b.log({ text: 'Planned 9 nodes — 7 reused, 2 new; writing the 2 new ones next', source: 'agent' });
+    expect(entry).toMatchObject({ source: 'agent', compileId: X });
+    expect(b.getState().log.at(-1)).toEqual(entry);
+    expect(seen.at(-1)).toEqual(entry);
+    expect(b.log({ text: 'default source' }).compileId).toBe(X); // an input without a source is the agent's
+    b.setAgentCompile(Y);
+    expect(tagOf(b)).toBe(Y);
+  });
+
+  it('delivery sets it: a compile event taken from the queue (wait finds it queued)', async () => {
+    const b = make();
+    b.enqueue(compileEvent(X));
+    expect(tagOf(b)).toBeUndefined(); // queued, not delivered
+    expect(await b.wait(1000).promise).toMatchObject({ type: 'compile', compileId: X });
+    expect(tagOf(b)).toBe(X);
+  });
+
+  it('delivery sets it: a blocked wait that receives a compile event (dispatch)', async () => {
+    const b = make();
+    const w = b.wait(60_000);
+    expect(tagOf(b)).toBeUndefined();
+    b.enqueue(compileEvent(X));
+    expect(await w.promise).toMatchObject({ compileId: X });
+    expect(tagOf(b)).toBe(X);
+  });
+
+  it('delivery of a cancel event does not tie, on either path: its compile has ended, so the agent’s “stopped” line is an ordinary line', async () => {
+    const b = make();
+    b.setAgentCompile(X);
+    b.enqueue(cancelEvent(X));
+    expect((await b.wait(1000).promise).type).toBe('cancel');
+    expect(tagOf(b)).toBeUndefined();
+    const w = b.wait(60_000);
+    b.enqueue(cancelEvent(Y));
+    expect((await w.promise).type).toBe('cancel');
+    expect(tagOf(b)).toBeUndefined();
+  });
+
+  it('compileEnded(X) unties the agent’s lines from X (done, cancelled); another compile’s tie stays; idempotent', async () => {
+    const b = make();
+    b.setAgentCompile(X);
+    b.compileEnded(Y);
+    expect(tagOf(b)).toBe(X);
+    b.compileEnded(X);
+    expect(tagOf(b)).toBeUndefined();
+    b.compileEnded(X);
+    expect(tagOf(b)).toBeUndefined();
+    // a tie set by the delivery of X's compile event ends the same way
+    b.enqueue(compileEvent(X));
+    const got = await b.wait(1000).promise;
+    expect(tagOf(b)).toBe(X);
+    b.compileEnded(X);
+    expect(tagOf(b)).toBeUndefined();
+    b.requeue(got); // a requeue after the end changes nothing
+    expect(tagOf(b)).toBeUndefined();
+  });
+
+  it('delivering anything else leaves it cleared: message, answer, timeout (0 ms and timer), shutdown', async () => {
+    vi.useFakeTimers();
+    const b = make();
+    b.setAgentCompile(X);
+    b.enqueue(message('hi'));
+    expect((await b.wait(1000).promise).type).toBe('message');
+    expect(tagOf(b)).toBeUndefined();
+    const d = b.createDialog({ title: 'Q', markdown: '' });
+    b.answerDialog(d.id, 'OK'); // nobody waits: an answer event
+    b.setAgentCompile(X);
+    expect((await b.wait(1000).promise).type).toBe('answer');
+    expect(tagOf(b)).toBeUndefined();
+    b.setAgentCompile(X);
+    expect((await b.wait(0).promise).type).toBe('timeout');
+    expect(tagOf(b)).toBeUndefined();
+    b.setAgentCompile(X);
+    const timed = b.wait(5_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await timed.promise).type).toBe('timeout');
+    expect(tagOf(b)).toBeUndefined();
+    b.setAgentCompile(X);
+    const blocked = b.wait(60_000);
+    b.shutdown();
+    expect((await blocked.promise).type).toBe('shutdown');
+    expect(tagOf(b)).toBeUndefined();
+    b.setAgentCompile(X);
+    expect((await b.wait(1000).promise).type).toBe('shutdown'); // a wait after shutdown begins too
+    expect(tagOf(b)).toBeUndefined();
+  });
+
+  it('a wait that begins clears it — also one that then blocks and is withdrawn; hello clears it', async () => {
+    const b = make();
+    b.setAgentCompile(X);
+    const w = b.wait(60_000);
+    expect(tagOf(b)).toBeUndefined();
+    w.cancel();
+    expect(tagOf(b)).toBeUndefined();
+    b.setAgentCompile(X);
+    b.hello('Claude Code');
+    expect(tagOf(b)).toBeUndefined();
+    b.enqueue(compileEvent(X));
+    await b.wait(1000).promise;
+    b.hello();
+    expect(tagOf(b)).toBeUndefined();
+  });
+
+  it('requeue of the delivered event clears it (the agent never got it); the next delivery sets it again', async () => {
+    const b = make();
+    b.enqueue(compileEvent(X));
+    const got = await b.wait(1000).promise;
+    expect(tagOf(b)).toBe(X);
+    b.requeue(got);
+    expect(tagOf(b)).toBeUndefined();
+    expect(b.peek().map((e) => e.id)).toEqual([got.id]);
+    const again = b.wait(60_000);
+    expect(await again.promise).toMatchObject({ id: got.id });
+    expect(tagOf(b)).toBe(X);
+  });
+
+  it('requeue into a newer blocked wait (an MCP call superseded at that moment): delivered again, set again', async () => {
+    const b = make();
+    b.enqueue(compileEvent(X));
+    const got = await b.wait(1000).promise;
+    const w = b.wait(60_000); // the newer call began: cleared
+    expect(tagOf(b)).toBeUndefined();
+    b.requeue(got); // the older call could not deliver it: straight into the blocked wait
+    expect((await w.promise).id).toBe(got.id);
+    expect(tagOf(b)).toBe(X);
+  });
+
+  it('requeue of another event, or after start / progress replaced the association, leaves it', async () => {
+    const b = make();
+    b.enqueue(compileEvent(X));
+    const got = await b.wait(1000).promise;
+    b.enqueue(message('other'));
+    const other = b.removeEvents((e) => e.type === 'message')[0];
+    b.requeue(other);
+    expect(tagOf(b)).toBe(X);
+    b.removeEvents(() => true);
+    b.setAgentCompile(X); // compile start of X after the delivery: no longer tied to the event
+    b.requeue(got);
+    expect(tagOf(b)).toBe(X);
+    b.removeEvents(() => true);
+    b.setAgentCompile(Y);
+    b.enqueue(compileEvent(X));
+    const second = await b.wait(1000).promise;
+    expect(tagOf(b)).toBe(X);
+    b.setAgentCompile(Y);
+    b.requeue(second);
+    expect(tagOf(b)).toBe(Y);
+  });
+
+  it('sources: user lines never carry it, server lines only when the caller names the compile, an agent cannot set it', () => {
+    const b = make();
+    b.setAgentCompile(X);
+    expect(b.log({ text: 'make it blue', source: 'user' })).not.toHaveProperty('compileId');
+    expect(b.log({ text: 'Compile requested', source: 'user', compileId: Y } as never)).not.toHaveProperty('compileId');
+    expect(b.log({ text: 'Agent connected', source: 'server' })).not.toHaveProperty('compileId');
+    expect(b.log({ text: `Compile ${Y} of main requested`, source: 'server', compileId: Y })).toMatchObject({ source: 'server', compileId: Y });
+    expect(b.log({ text: 'blank id', source: 'server', compileId: '' })).not.toHaveProperty('compileId');
+    // an agent's own compileId is ignored: the association (or nothing) wins
+    expect(b.log({ text: 'mine', source: 'agent', compileId: Y } as never).compileId).toBe(X);
+    b.hello();
+    expect(b.log({ text: 'mine', source: 'agent', compileId: Y } as never)).not.toHaveProperty('compileId');
+  });
+
+  it('the text is stored unchanged (unicode, an em dash, a line break, 5 000 characters) and nothing is merged', () => {
+    const b = make();
+    b.setAgentCompile(X);
+    const texts = ['Planned 9 nodes — 7 reused, 2 new; the drums 🥁 next ✨', 'line one\nline two', 'x'.repeat(5000)];
+    for (const text of texts) expect(b.log({ text, source: 'agent' })).toMatchObject({ text, compileId: X });
+    b.log({ text: 'same line', source: 'agent' });
+    b.log({ text: 'same line', source: 'agent' });
+    const log = b.getState().log;
+    expect(log.map((e) => e.text)).toEqual([...texts, 'same line', 'same line']);
+    expect(new Set(log.map((e) => e.id)).size).toBe(log.length);
+  });
+});

@@ -872,7 +872,7 @@ contract left open are given here.
 | `POST /api/agent/message` | UI | `{text, context?}` → queue a `message` event; also appended to log with source `user` → `{event}` |
 | `POST /api/agent/notify` | agent | toast + notification history → `{notification}` |
 | `POST /api/agent/status`, `DELETE /api/agent/status/:key` | agent | upsert → `{status}` / remove → `{removed}` (200 also for an unknown key) |
-| `POST /api/agent/log` | agent | append to the agent log → `{entry}` |
+| `POST /api/agent/log` | agent | append to the agent log → `{entry}`; *(compile updates)* while the agent works on a compile the entry carries `compileId` (§6.4) |
 | `GET/POST/DELETE /api/diagnostics`, `DELETE /api/diagnostics/:id` | agent/UI | errors window entries reported by the agent: list / add → `{diagnostics}`; `DELETE [?compileId=]` → `{removed: n, diagnostics: remaining}`; dismiss one → `{removed}` (200 also for an unknown id) |
 | `GET /api/dialogs` | any | `{dialogs}` — the open dialogs |
 | `POST /api/dialogs`, `GET /api/dialogs/:id?wait=`, `DELETE /api/dialogs/:id` | agent | dialogs (§6.3) → `{dialog}` |
@@ -1077,6 +1077,10 @@ State machine (unknown / malformed id → 404; a transition not listed → 409 w
   agent…`; none → removed (also after a failure).
 * Notifications: success titled `Compiled <graph>` with `Build <id> ready[ — summary]`; failure titled
   `Compile of <graph> failed` with `Build <id> failed[: summary]` (so the agent does not notify again).
+* *(compile updates)* The server's log lines about a compile — `Compile <id> of <graph> requested`,
+  `… prepared: app copied from …`, the seed-copy warning, `… cancelled by the user`, `Build <id> ready …` /
+  `failed …` — carry `LogEntry.compileId`, so the Agent panel shows them with the agent's updates (§6.4,
+  §7.5); `Compile <id> deleted` stays an ordinary line. Nothing about updates is written to `compile.json`.
 
 **Seeded compile folders** *(M2 addendum, implemented: `src/server/seedCopy.ts`, `CompileManager` in
 `src/server/compiles.ts`, `http.ts`)*. A new compile starts from the previous compile's app instead of from
@@ -1203,7 +1207,7 @@ dropped connection exits 3. *(M4)* `HALUGRAPH_PYTHON` names the interpreter the 
 | `status KEY TEXT [--state idle\|busy\|done\|error] [--progress P]` · `status KEY --clear` | POST/DELETE /api/agent/status | the server owns the key `compile` (use `compile progress`) |
 | `error MESSAGE [--severity error\|warning\|info] [--code C] [--graph G] [--node N] [--port P] [--side input\|output] [--node-type T] [--file F] [--line L] [--compile ID]` | POST /api/diagnostics | `--port #N` = index N; `--side` defaults to input and is ignored without `--port` |
 | `errors list` · `errors clear [--compile ID]` | GET/DELETE /api/diagnostics | |
-| `log TEXT [--level debug\|info\|warning\|error]` | POST /api/agent/log | |
+| `log TEXT [--level debug\|info\|warning\|error]` | POST /api/agent/log | during a compile: a compile update (§6.4) |
 | `compile start ID` · `compile progress ID TEXT [--progress P]` · `compile done ID [--failed] [--summary S]` · `compile list` | /api/compile/* | |
 | `info` / `project` | GET /api/project | |
 | `graphs` · `nodes` | GET /api/graphs, /api/nodes | |
@@ -1243,6 +1247,9 @@ a **regular file of at most 1 MiB** — a FIFO or a link to an endless device su
 client forever (and grew it by gigabytes); anything else counts as no instance.json (exit 3). The MCP relay
 applies the same rule.
 
+*(Compile updates)* No command or flag is added: compile updates are plain `log` lines that the server ties
+to the agent's compile (§6.4), so every client — also the one an older project keeps (§2.1) — posts them.
+
 ### 6.2 Events delivered by `wait`
 
 `wait` blocks until an event is queued, then returns (and removes) the oldest one. Events are delivered
@@ -1258,7 +1265,7 @@ is clamped to [0, 3600]; `timeout: 0` answers `timeout` at once when nothing is 
 
 | type | produced by | instructions (gist) |
 |---|---|---|
-| `compile` | UI Compile | follow `process/compile.md` (which starts with `compile start`) with the given paths, report problems with `error --compile`, finish with `compile done`, then `wait` again. The text lists the snapshot's validator problems (at most 30 lines; the full list is the event's `diagnostics`), the reuse hint (`previous`) — or, with `seededFrom`, that `app/` is pre-seeded and is updated in place — and the absolute preview URL |
+| `compile` | UI Compile | follow `process/compile.md` (which starts with `compile start`) with the given paths, report problems with `error --compile`, post a short `log` update after every step (§6.4), finish with `compile done`, then `wait` again. The text lists the snapshot's validator problems (at most 30 lines; the full list is the event's `diagnostics`), the reuse hint (`previous`) — or, with `seededFrom`, that `app/` is pre-seeded and is updated in place — and the absolute preview URL |
 | `message` | UI Agent panel | the user's instruction (with optional graph/node context): do it (editing graphs/nodes YAML is allowed when asked — the UI reloads), reply with `notify`/`dialog`, then `wait` again |
 | `answer` | user answered a dialog after the agent's blocking call timed out | continue the task that needed the answer, then `wait` again |
 | `cancel` | UI cancel | stop working on that compile immediately (already marked cancelled; a still-queued `compile` event was withdrawn), then `wait` again |
@@ -1305,6 +1312,18 @@ reference into the app, and — with embeds — to copy every embedded file to
 `<paths.app>/public/assets/<nodeId>/<file name>` and read its URL with `ctx.attachment('<name>')`
 (process/compile.md says how). Without attachments the text is unchanged.
 
+*(Compile updates)* Both dialects of the compile text add one line to step 1 — keep the artist posted: after
+each step until `compile done`, one update with `tools/cmd/halugraph-client log "<what you did>; <what comes next>"`
+(MCP: `log {"text":"<what you did>; <what comes next>"}`) — what was done and what comes next, with an example
+built from the event (“Read <graph>: <n> nodes; reviewing it next”); one line under 200 characters, plain
+words, no code, paths or commands — and one to step 6: also an update every 5 modules written, whenever about
+10 tool calls passed since the last one (a long step with few modules), before a command that may take a
+minute or more and after each fix attempt, never one per file. The `hello` text adds
+the rule as one line after the loop, and the MCP server `instructions` in one clause. Projects keep their
+`process/compile.md` and client (§2.1), so the event text carries the rule for older projects. Without these
+lines every compile and `hello` text is byte for byte what it was (`instructions.test.ts` removes them and
+compares with the earlier pinned digests).
+
 ### 6.3 Dialogs
 
 `POST /api/dialogs {title, markdown?, actions?, input?, wait?}` creates an open dialog (source agent) and
@@ -1334,6 +1353,23 @@ re-evaluated every 10 s and on every agent request; changes broadcast (a request
 `lastSeen` broadcasts at most every 10 s). Statuses (`POST /api/agent/status`) are upserted by key (keeping
 their position; `state` defaults to `busy`, `progress` clamped to 0..1); the newest 50 notifications and
 500 log entries are kept. Nothing of the bridge (queue, dialogs, statuses, log) survives a server restart.
+
+*(Compile updates)* `LogEntry.compileId` ties a log line to a compile. The bridge keeps the compile the agent
+is working on: a `wait` / `wait_for_event` that begins, and `hello`, clear it; a `wait` that hands over a
+`compile` event of compile X sets it to X (a result that does not reach the agent and goes back
+into the queue clears it again); a successful `compile start` / `progress` of X sets it to X, over
+either transport (an agent resuming after a restart); `compile done` of X and a cancel of X clear it (a
+`cancel` event sets nothing) — the agent's lines after its compile ended are ordinary lines, shown below the
+card rather than hidden inside the ended one. An agent line (`POST /api/agent/log`, the MCP `log`
+tool) gets that id; the agent cannot set the field (a `compileId` in the request is ignored); the server's
+lines about a compile carry it (§5.6); `user` lines never do. These lines are **compile updates**, stored like
+every log line — text unchanged, nothing dropped or merged, the newest 500 kept, shared with the rest of the
+timeline — so they survive a page reload but not a server restart (nor a hosted workspace that stopped,
+§13.4); `plan.md`, the summary and `compile.json` stay the compile's lasting record. The cadence is the
+agent's instructions' (process/compile.md §2, the compile and `hello` texts: one update as each step begins,
+one every 5 modules written, one whenever about 10 tool calls passed without one, one before a command that
+may take a minute or more, one per fix attempt; one line under 200 characters); the presentation is the Agent panel's (§7.5). There is no server-side rate limit: steps can
+be seconds apart, and dropping or merging would hide the newest line — the one the artist reads.
 
 *(M6)* `AgentPresence.transport` says how the agent talks to halugraph: `cli` (the client over HTTP) or
 `mcp` (§6.5). Every `hello` and `wait` sets it — the last one wins; other requests never change it — and a
@@ -1565,7 +1601,7 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
 | `notify {message, level?, title?}` | `notify` |
 | `set_status {key, text, state?, progress?}` · `clear_status {key}` | `status`; the key `compile` is refused (`isError`, status 400, a hint to use `compile_progress` — the client only documents that rule) |
 | `report_error {message, severity?, code?, graph?, node?, port?, side?, node_type?, file?, line?, compile_id?}` · `list_errors` · `clear_errors {compile_id?}` | `error`, `errors list`, `errors clear` (`port: "#N"` = index N, a name is resolved from the graph on disk, as for HTTP) |
-| `log {text, level?}` | `log` |
+| `log {text, level?}` | `log` (during a compile: a compile update, §6.4) |
 | `compile_start {id}` · `compile_progress {id, text, progress?}` · `compile_done {id, failed?, summary?}` · `list_compiles` | `compile …` (the `compile` status and the done notification as for HTTP) |
 | `project_info` · `list_graphs` · `list_nodes` | `info`, `graphs`, `nodes` |
 | `get_graph {name, resolved?, compile_id?}` · `get_node {name}` · `validate {graph?}` | `graph` (`compile_id` implies resolved), `node`, `validate` |
@@ -2409,6 +2445,32 @@ per-node upload rows with cancel.
   filters by state with counts; the row shown in Preview is highlighted *(M7 addendum: only quietly while the
   Preview is off, its id tooltip saying so)*. Row actions: Preview (selects the
   build, shows the Preview panel), open in new tab, Cancel (confirmed; refused for a compile that just
+  *(Compile updates)* Every compile with log lines (§6.4) is one **compile card** in the timeline (test id
+  `timeline-compile` with `data-compile-id` and `data-state`; `role="group"` named “Compile of <graph>
+  (<id>), <state>”). While the compile is queued or running its card is **live**: it stays below every
+  other item — queued cards first, the running one last, above messages still sending — so its newest
+  update is where the timeline follows new entries. A live card shows the record's progress text and bar
+  and the latest three agent updates with their times, the newest highlighted (`data-latest`,
+  `aria-current="step"`; an accent bar that pulses only without reduced motion) — a queued card without
+  updates says *Waiting for the agent…*, or, while halugraph still prepares it (§5.6), the Compiles panel's
+  *Preparing — copying the app of <prev>…* with a bar —, and the panel's status list leaves out the
+  `compile` status meanwhile (the status bar keeps it). When the compile ends the card
+  stays where it is — anchored at the record's `finishedAt`; a deleted compile's card at its newest line —
+  and collapses to its outcome (test id `compile-outcome`): *Built in …* with the summary; *Failed after
+  …* with the summary in the error colour, the last update before it and, while there are any, “N problems
+  in the Problems panel” (opens Problems); *Cancelled after …*; *Deleted*. Header: the graph, the id, the
+  Compiles panel's state chip, the start time, the duration (live while it runs, hidden from screen
+  readers) and **Show in Compiles**. **Show details (N)** (`aria-expanded`; only when it would show more)
+  lists every line of the compile — the server's too, except the done line the outcome shows — in both
+  states; until then a long update is cut after four lines. `warning` / `error` updates keep their colour.
+  The compile's done notification and its log line are folded into the card: here the notification item is
+  dropped, the reverse of the 5 s rule above (toast and bell unchanged). “N new” counts ordinary items and
+  the lines of live cards — not a line added to an ended card. Screen readers: every card is
+  `aria-live="off"` inside the polite timeline, and a visually hidden `role="status"` says “<graph>
+  compile: <update>” at most once per 30 s (the newest wins; outcomes are announced by their toasts) — never
+  an update that was there when the panel mounted or that the first server state brought (a reload), and an
+  update held for the end of the window is dropped when its card ends. The
+  status bar, the Compiles panel and the Preview's building banner are unchanged.
   finished), Copy folder path (absolute `<root>/agents/compiles/<id>`; *(M4)* with the server's separator —
   `C:\…\agents\compiles\<id>` on Windows, `joinNativePath`). `showCompile(id)` opens the panel
   at one compile (clears a filter hiding it, scrolls, highlights 2 s). *(M2 addendum)* A compile being

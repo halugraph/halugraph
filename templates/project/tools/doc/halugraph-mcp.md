@@ -69,7 +69,7 @@ client command, call the matching tool — except in shell pipelines (`… | nod
 | `report_error` | `{message, severity?, code?, graph?, node?, port?, side?, node_type?, file?, line?, compile_id?}` | `error` | a problem in the Problems panel (`compile_id` = `--compile`, `node_type` = `--node-type`) |
 | `list_errors` | — | `errors list` | the problems you reported |
 | `clear_errors` | `{compile_id?}` | `errors clear` | clears them (one compile's only, with `compile_id`) |
-| `log` | `{text, level?}` | `log` | a line in the Agent timeline |
+| `log` | `{text, level?}` | `log` | a line in the Agent timeline; during a compile an update under it (process/compile.md §2) |
 | `compile_start` | `{id}` | `compile start` | a compile begins (`process/compile.md` Step 1) |
 | `compile_progress` | `{id, text, progress?}` | `compile progress` | compile progress (Compiles panel + status bar) |
 | `compile_done` | `{id, failed?, summary?}` | `compile done` | a compile ends (`failed: true` = `--failed`) |
@@ -91,6 +91,7 @@ Examples (the client command → the tool call):
 | `error "Envelope has no gate" --severity error --graph synth --node env --compile <id>` | `report_error {"message": "Envelope has no gate", "severity": "error", "graph": "synth", "node": "env", "compile_id": "<id>"}` |
 | `ask "Mono or poly?" --choice Mono --choice Poly` | `ask_user {"question": "Mono or poly?", "choices": ["Mono", "Poly"]}` |
 | `graph synth --resolved --compile <id>` | `get_graph {"name": "synth", "resolved": true, "compile_id": "<id>"}` |
+| `log "Checked the types: 2 errors in the sequencer; fixing them next"` | `log {"text": "Checked the types: 2 errors in the sequencer; fixing them next"}` |
 
 **Reference pictures.** A `reference` attachment (a sketch, a screenshot, a mock-up) is part of the node's
 action: look at it with `get_attachment {"file": "assets/<hash>-<name>", "compile_id": "<id>"}` during a

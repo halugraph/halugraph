@@ -52,6 +52,9 @@ does the actual work; the **Preview** shows the result.
    * writes the app — **one TypeScript module per node**;
    * type-checks and builds it with Vite, fixes errors, and checks the result;
    * finishes with a summary ("Built synth: 9 nodes (7 reused), 2 assumptions — see plan.md").
+
+   Follow it in the **Agent** panel: after every step the agent posts a short update in plain words,
+   shown under the compile ([Compile cards](agent.md#the-agent-panel)).
 6. **Done.** halugraph copies the build to `agents/compiles/build/latest/`, notifies you
    ("Build … ready") and the Preview reloads.
 

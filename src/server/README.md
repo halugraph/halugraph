@@ -45,7 +45,7 @@ testing techniques, review checklist) next. The binding contract is [`docs/spec.
 | `timestamp.ts` | compile ids `YYYYMMDD-HHMMSS[-n]` | §5.6 |
 | `compiles.ts` | `CompileManager` — snapshot, records, lifecycle, `build/latest`, `latestBuild()`, seeded app folders (`previousFor`, preparing, `close()`), `remove()` | §5.6, §8 |
 | `seedCopy.ts` | `copySeed(src, dst, opts)` — the previous compile's `app/` → the new one (copy-on-write clone, symlinks as symlinks, exclusions, bounded concurrency, abortable) | §5.6 |
-| `bridge.ts` | `AgentBridge` — event queue + long-poll waiters, presence, statuses, notifications, log, agent diagnostics, dialogs; *(M6)* `AgentPresence.transport`, presence holds (`holdPresence`), `cancel({ activity: false })`, per-dialect event texts (`enqueue(e, { mcpInstructions })`, `inDialect`), `answerUndelivered`, the `'log'` event | §6, §6.5 |
+| `bridge.ts` | `AgentBridge` — event queue + long-poll waiters, presence, statuses, notifications, log, agent diagnostics, dialogs; *(M6)* `AgentPresence.transport`, presence holds (`holdPresence`), `cancel({ activity: false })`, per-dialect event texts (`enqueue(e, { mcpInstructions })`, `inDialect`), `answerUndelivered`, the `'log'` event; *(compile updates)* the agent's compile (`setAgentCompile`, set on delivery of a `compile` event; `compileEnded` on `compile done` / a cancel) → `LogEntry.compileId` | §6, §6.4, §6.5 |
 | `instructions.ts` | the imperative `instructions` text of every agent event (+ the hello text); *(M6)* two dialects: `cli` (the client's commands, unchanged) and `mcp` (the MCP tools with JSON arguments, `mcpCall`), `mcpServerInstructions`, `MCP_PROCESS_NOTE`; *(M7)* hosted: compile step 9 and a hello line name `hosted.localPreviewBaseUrl`, and — when the image sets `HALUGRAPH_PLAYWRIGHT_VERSION` (`hosted.playwrightVersion`) — that Playwright and its browsers are installed (never install others) | §6.2, §6.5, §13.7 |
 | `security.ts` | Host / Origin / Fetch Metadata / JSON-content-type guard (+ CORP header), 10 MB JSON parser, WebSocket upgrade check, `checkRequest`; *(M5)* `isTcpRequest` (fails closed), `isLoopbackHost` | §5.3, §11 |
 | `state.ts` | `HeadTracker` (cached short HEAD sha), `buildServerState` | §5.4 |
@@ -627,7 +627,8 @@ persists across restarts. Events: `'change'` (no payload, every state change) an
 | presence | `hello(name?, transport?)`, `touch()`, `presence()`, *(M6)* `holdPresence()` | connected = request within 90 s **or** a wait in progress **or** *(M6)* an open MCP pipe that greeted (a hold), where `touch()` counts only after the first `hello()` / `wait()` of the run (a stray `ping` is not an agent); waiting = a wait in progress; the end of a wait counts as activity (no flicker between two waits); *(M6)* releasing the last hold while the transport is `mcp` disconnects at once (the agent quit) until its next request; re-evaluated by an unref'd 10 s timer (cleared by `dispose()`); a `touch()` that changes nothing but `lastSeen` emits `'change'` at most every 10 s |
 | statuses | `setStatus(req)` / `removeStatus(key)` / `status(key)` | upsert by key (keeps its position), state default `busy`, progress clamped to 0..1 |
 | notifications | `notify({ message, level?, title?, source? })` | newest 50 kept (newest last); emits `'notification'` |
-| log | `log({ text, level?, source? })` | newest 500 kept (oldest first); sources `agent` / `server` / `user` |
+| log | `log({ text, level?, source?, compileId? })` | newest 500 kept (oldest first); sources `agent` / `server` / `user`; text stored unchanged, nothing merged |
+| compile updates | *(spec §6.4)* `setAgentCompile(id)`, `compileEnded(id)`; private `agentCompile: { id, fromEvent? }` | an `agent` line carries the compile the agent works on (`compileId`; an id in the input is ignored), a `server` line the `compileId` its caller passes, a `user` line none. Set to X when a wait hands over a `compile` event of X (queued path and dispatch; the event id is remembered; a `cancel` event sets nothing) and by `setAgentCompile(X)` (`createAgentOps`: a successful start / progress); cleared by `compileEnded(X)` (`compile done`, the cancel route: later lines are ordinary lines, not hidden in the ended card), when a `wait()` begins (a poll too, either transport), by `hello()`, and by `requeue(e)` of the event that set it (the agent never got it) |
 | diagnostics | `addDiagnostics(inputs, source)` / `diagnostics()` / `clearDiagnostics(compileId?)` / `dismissDiagnostic(id)` | validated atomically (nothing added on a 400); ids `agent:<hex>`; default code `agent-report`, severity `error`; a port without index gets `index: -1` (the HTTP layer resolves names first); capped at 1000 |
 | dialogs | `createDialog(req)` / `dialog(id)` / `openDialogs()` / `waitDialog(id, ms, { alive? })` / `answerDialog(id, action, text?)` / `cancelDialog(id)` | actions default `["OK"]` (deduplicated), `input` spec validated, `markdown` defaults to `""`; answer: 404 unknown, 409 not open, 400 action not offered; live dialog waiters receive the answered dialog, **without a live waiter an `answer` event is queued**; *(M6)* `answerUndelivered(id)`: when every live waiter the answer reached reports a failed delivery, the `answer` event is queued after all — exactly once (a read of a dialog answered earlier is no delivery); cancel releases waiters, queues nothing, is a no-op on closed dialogs; the last 200 closed dialogs stay readable |
 | lifecycle | `getState()`, `shutdown()`, `dispose()` | `getState()` = the bridge part of ServerState (copies) |
@@ -716,7 +717,7 @@ in the routes):
 | `POST /api/compile/cancel` | `CompileCancelResponse` | `{ compile, cancelled }` — `cancelled: false` when it was not queued / running (then nothing is queued) |
 | `DELETE /api/compiles/:id` | `CompileDeleteResponse` | `{ deleted: id, removed: [project-relative folders] }`; 404 unknown, 409 active / latest build / seed in use / previous of an active compile |
 | `POST /api/agent/message` | `AgentMessageResponse` | `{ event }` |
-| `POST /api/agent/log` | `LogResponse` | `{ entry }` |
+| `POST /api/agent/log` | `LogResponse` | `{ entry }` — only `text` and `level` are read; *(compile updates)* `entry.compileId` during a compile (spec §6.4) |
 | `DELETE /api/agent/status/:key` | `StatusDeleteResponse` | `{ removed }` — 200 also for an unknown key |
 | `DELETE /api/diagnostics[?compileId=]` | `DiagnosticsClearResponse` | `{ removed: n, diagnostics: remaining }` |
 | `DELETE /api/diagnostics/:id` | `DiagnosticDismissResponse` | `{ removed }` — 200 also for an unknown id (idempotent dismiss) |
@@ -754,9 +755,16 @@ Cross-module behaviour:
   (also after `failed`).
 * `compile/done` that changed the record → success notification `Build <id> ready[ — summary]` or error
   notification `Build <id> failed[: summary]` (+ log); idempotent retries notify nothing.
+* *(compile updates, spec §5.6, §6.4)* The server's lines about a compile — requested, prepared, the seed-copy
+  warning, cancelled, `Build … ready` / `failed` — are logged with `compileId` (the Agent panel shows them in the
+  compile's card); `Compile <id> deleted` is not. `createAgentOps.compileStart` / `compileProgress`
+  call `bridge.setAgentCompile(id)` **after** the call succeeded (a refused one ties nothing), so the agent's
+  `log` lines — over HTTP or MCP — are its compile updates until the compile ends (`compileDone` and the cancel
+  route call `bridge.compileEnded(id)`: the lines after it are ordinary lines, not hidden in the ended card) or
+  its next `wait` / `hello`.
 * **Cancel**: `compiles.cancel(id)`; when it changed, the still-undelivered `compile` event of that id is
-  withdrawn from the queue and a `cancel` event is queued — an agent that had not seen the compile gets
-  only the `cancel`. `compile/start` / `progress` on a cancelled compile → 409 `compile <id> was
+  withdrawn from the queue, the agent's lines are no longer tied to it, and a `cancel` event is queued — an
+  agent that had not seen the compile gets only the `cancel`. `compile/start` / `progress` on a cancelled compile → 409 `compile <id> was
   cancelled` (hint: stop and run `tools/cmd/halugraph-client wait`).
 * **Diagnostics**: a `port` given by name (`--port content`) gets its index from the graph on disk
   (`-1` when the graph / node / port is unknown).

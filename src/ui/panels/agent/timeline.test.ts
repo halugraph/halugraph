@@ -1,6 +1,6 @@
-import type { DialogEntry, LogEntry, NotificationEntry } from '../../../shared/types';
-import { makeDialog } from '../../test/fixtures';
-import { buildTimeline, countNewEntries, quickPrompts, type ClosedDialog } from './timeline';
+import type { CompileRecord, DialogEntry, LogEntry, NotificationEntry } from '../../../shared/types';
+import { makeCompile, makeDialog } from '../../test/fixtures';
+import { buildTimeline, countNewEntries, quickPrompts, timelineEntryIds, type ClosedDialog, type TimelineItem } from './timeline';
 
 const at = (s: number) => new Date(Date.UTC(2026, 8, 28, 12, 0, s)).toISOString();
 const log = (id: string, s: number, patch: Partial<LogEntry> = {}): LogEntry => ({ id, level: 'info', text: `log ${id}`, source: 'agent', createdAt: at(s), ...patch });
@@ -50,6 +50,207 @@ describe('buildTimeline', () => {
 
   it('empty', () => {
     expect(buildTimeline([], [], [])).toEqual([]);
+  });
+});
+
+describe('buildTimeline — compile cards (compile updates, spec §6.4 / §7.5)', () => {
+  const C1 = '20260928-120000';
+  const C2 = '20260928-120100';
+  const rec = (id: string, state: CompileRecord['state'], patch: Partial<CompileRecord> = {}): CompileRecord =>
+    makeCompile(id, { graph: 'synth', state, requestedAt: at(1), ...(state !== 'queued' ? { startedAt: at(2) } : {}), ...patch });
+  const upd = (id: string, s: number, compileId: string, patch: Partial<LogEntry> = {}) => log(id, s, { compileId, text: `update ${id}`, ...patch });
+  const srv = (id: string, s: number, compileId: string | undefined, text: string, patch: Partial<LogEntry> = {}) =>
+    log(id, s, { source: 'server', text, ...(compileId ? { compileId } : {}), ...patch });
+  const card = (items: TimelineItem[], id: string) => {
+    const it = items.find((i) => i.kind === 'compile' && i.compileId === id);
+    if (!it || it.kind !== 'compile') throw new Error(`no card ${id}: ${items.map((i) => i.id).join(', ')}`);
+    return it;
+  };
+
+  it('groups the lines of one compile (agent and server) into one card, oldest first; untagged lines stay as they are', () => {
+    const items = buildTimeline(
+      [log('a', 1), srv('r', 2, C1, `Compile ${C1} of synth requested`), upd('u1', 3, C1), log('b', 4), upd('u2', 5, C1)],
+      [],
+      [],
+      [rec(C1, 'running')],
+    );
+    expect(items.map((i) => i.id)).toEqual(['log:a', 'log:b', `compile:${C1}`]);
+    const c = card(items, C1);
+    expect(c.entries.map((e) => e.id)).toEqual(['r', 'u1', 'u2']);
+    expect(c.record?.id).toBe(C1);
+    expect(c.live).toBe(true);
+  });
+
+  it('two compiles make two cards; user lines are never grouped (even with a compileId)', () => {
+    const items = buildTimeline(
+      [upd('u1', 1, C1), log('m', 2, { source: 'user', text: 'make it red', compileId: C1 }), upd('u2', 3, C2)],
+      [],
+      [],
+      [rec(C1, 'succeeded', { finishedAt: at(1) }), rec(C2, 'succeeded', { finishedAt: at(4) })],
+    );
+    expect(items.map((i) => i.id)).toEqual([`compile:${C1}`, 'log:m', `compile:${C2}`]);
+    expect(items[1].kind).toBe('log');
+  });
+
+  it('a card without a record (the compile was deleted) still groups; record is undefined', () => {
+    const items = buildTimeline([upd('u1', 1, C1), upd('u2', 3, C1)], [], [], []);
+    const c = card(items, C1);
+    expect(c.record).toBeUndefined();
+    expect(c.live).toBe(false);
+    expect(c.at).toBe(Date.parse(at(3))); // anchored at its newest line
+  });
+
+  it('entries whose first lines were evicted (the 500 cap) still group', () => {
+    // "requested" and the first updates fell out of the log: only later updates remain
+    const items = buildTimeline([upd('u7', 40, C1), upd('u8', 41, C1)], [], [], [rec(C1, 'running')]);
+    expect(card(items, C1).entries.map((e) => e.id)).toEqual(['u7', 'u8']);
+  });
+
+  describe('the live slot (D1)', () => {
+    it('a running card comes after every other item, also after items newer than its first line', () => {
+      const items = buildTimeline(
+        [srv('r', 1, C1, `Compile ${C1} of synth requested`), upd('u1', 2, C1), log('later', 9, { text: 'a later agent line' })],
+        [note('n1', 8)],
+        [closed('d1', 7)],
+        [rec(C1, 'running')],
+      );
+      expect(items.map((i) => i.id)).toEqual(['dialog:d1', 'notification:n1', 'log:later', `compile:${C1}`]);
+    });
+
+    it('no agent at request → "Agent connected" line → updates: the card stays last', () => {
+      const items = buildTimeline(
+        [srv('r', 1, C1, `Compile ${C1} of synth requested`), srv('hello', 30, undefined, 'Agent connected: Claude'), upd('u1', 31, C1), upd('u2', 40, C1)],
+        [note('noagent', 1, { source: 'server', level: 'warning', message: 'No agent connected' })],
+        [],
+        [rec(C1, 'running', { startedAt: at(31) })],
+      );
+      expect(items.map((i) => i.id)).toEqual(['notification:noagent', 'log:hello', `compile:${C1}`]);
+    });
+
+    it('a user message during a compile renders above the live card', () => {
+      const items = buildTimeline(
+        [srv('r', 1, C1, `Compile ${C1} of synth requested`), upd('u1', 2, C1), log('m', 3, { source: 'user', text: 'make it red' }), upd('u2', 4, C1)],
+        [],
+        [],
+        [rec(C1, 'running')],
+      );
+      expect(items.map((i) => i.id)).toEqual(['log:m', `compile:${C1}`]);
+    });
+
+    it('two live cards: the queued ones first (oldest first), the running one last', () => {
+      const C3 = '20260928-120200';
+      const items = buildTimeline(
+        [upd('a1', 1, C1), srv('r3', 5, C3, `Compile ${C3} of synth requested`), srv('r2', 3, C2, `Compile ${C2} of synth requested`), upd('a2', 6, C1)],
+        [],
+        [],
+        [rec(C3, 'queued', { requestedAt: at(5) }), rec(C2, 'queued', { requestedAt: at(3) }), rec(C1, 'running')],
+      );
+      expect(items.map((i) => i.id)).toEqual([`compile:${C2}`, `compile:${C3}`, `compile:${C1}`]);
+      expect(items.every((i) => i.kind === 'compile' && i.live)).toBe(true);
+    });
+
+    it('without the 4th parameter nothing is live (the old call sites)', () => {
+      const items = buildTimeline([upd('u1', 1, C1), log('b', 2)], [], []);
+      expect(items.map((i) => i.id)).toEqual([`compile:${C1}`, 'log:b']);
+      expect(card(items, C1).live).toBe(false);
+    });
+  });
+
+  describe('the settled anchor', () => {
+    it("a settled card sits at its record's finishedAt; a later tagged line does not move it", () => {
+      const done = rec(C1, 'succeeded', { finishedAt: at(10), summary: 'ok' });
+      const before = buildTimeline([upd('u1', 2, C1), log('m', 5, { source: 'user', text: 'hi' }), srv('done', 10, C1, `Build ${C1} ready — ok`), log('x', 12)], [], [], [done]);
+      expect(before.map((i) => i.id)).toEqual(['log:m', `compile:${C1}`, 'log:x']);
+      expect(card(before, C1).at).toBe(Date.parse(at(10)));
+      // a tagged line after done (an older server tied the agent's lines until its next wait)
+      const after = buildTimeline([upd('u1', 2, C1), log('m', 5, { source: 'user', text: 'hi' }), srv('done', 10, C1, `Build ${C1} ready — ok`), log('x', 12), upd('u9', 13, C1)], [], [], [done]);
+      expect(after.map((i) => i.id)).toEqual(['log:m', `compile:${C1}`, 'log:x']);
+      expect(card(after, C1).entries.map((e) => e.id)).toEqual(['u1', 'done', 'u9']);
+    });
+
+    it('a record without finishedAt falls back to the newest line', () => {
+      const items = buildTimeline([upd('u1', 2, C1), log('x', 4), upd('u2', 6, C1)], [], [], [rec(C1, 'failed')]);
+      expect(items.map((i) => i.id)).toEqual(['log:x', `compile:${C1}`]);
+    });
+
+    it('is stable for equal times', () => {
+      const items = buildTimeline([log('a', 5), upd('u1', 2, C1), log('b', 5)], [], [], [rec(C1, 'cancelled', { finishedAt: at(5) })]);
+      expect(items.map((i) => i.id)).toEqual(['log:a', 'log:b', `compile:${C1}`]);
+    });
+
+    it('a card that ends where it was: the order of the other items does not change', () => {
+      const lines = [srv('r', 1, C1, `Compile ${C1} of synth requested`), log('m', 3, { source: 'user', text: 'hi' }), upd('u1', 4, C1)];
+      const live = buildTimeline(lines, [], [], [rec(C1, 'running')]);
+      const ended = buildTimeline([...lines, srv('done', 9, C1, `Build ${C1} ready`)], [note('n', 9, { source: 'server', level: 'success', message: `Build ${C1} ready` })], [], [
+        rec(C1, 'succeeded', { finishedAt: at(9) }),
+      ]);
+      expect(ended.map((i) => i.id)).toEqual(live.map((i) => i.id));
+    });
+  });
+
+  describe('the done fold', () => {
+    it("drops the notification that repeats a compile-tagged server line (the card's done line); untagged lines keep the old de-dupe", () => {
+      const items = buildTimeline(
+        [upd('u1', 2, C1), srv('done', 10, C1, `Build ${C1} ready — a tiny app`), srv('other', 20, undefined, 'Build x ready')],
+        [
+          note('n1', 10, { source: 'server', level: 'success', message: `Build ${C1} ready — a tiny app` }),
+          note('n2', 20, { source: 'server', level: 'success', message: 'Build x ready' }),
+        ],
+        [],
+        [rec(C1, 'succeeded', { finishedAt: at(10) })],
+      );
+      expect(items.map((i) => i.id)).toEqual([`compile:${C1}`, 'notification:n2']);
+      const c = card(items, C1);
+      expect(c.doneId).toBe('done');
+      expect(c.entries.map((e) => e.id)).toEqual(['u1', 'done']);
+    });
+
+    it('keeps a notification far (> 5 s) from the tagged line', () => {
+      const items = buildTimeline([srv('done', 50, C1, 'same')], [note('n1', 1, { source: 'server', message: 'same' })], [], [rec(C1, 'succeeded', { finishedAt: at(50) })]);
+      expect(items.map((i) => i.id)).toEqual(['notification:n1', `compile:${C1}`]);
+    });
+
+    it("the done line is found by its text when the notification is gone (only 50 are kept)", () => {
+      const items = buildTimeline([upd('u1', 2, C1), srv('done', 10, C1, `Build ${C1} failed: npm exploded`, { level: 'error' })], [], [], [rec(C1, 'failed', { finishedAt: at(10) })]);
+      expect(card(items, C1).doneId).toBe('done');
+    });
+
+    it('a requested or cancelled line is never the done line', () => {
+      const items = buildTimeline(
+        [srv('r', 1, C1, `Compile ${C1} of synth requested`), srv('c', 3, C1, `Compile ${C1} cancelled by the user`)],
+        [],
+        [],
+        [rec(C1, 'cancelled', { finishedAt: at(3) })],
+      );
+      expect(card(items, C1).doneId).toBeUndefined();
+    });
+  });
+});
+
+describe('timelineEntryIds ("N new", stick-to-bottom)', () => {
+  const C1 = '20260928-120000';
+  const upd = (id: string, s: number) => log(id, s, { compileId: C1 });
+  const running = makeCompile(C1, { state: 'running', startedAt: at(1) });
+  const succeeded = makeCompile(C1, { state: 'succeeded', startedAt: at(1), finishedAt: at(5) });
+
+  it('lists the item ids plus the entry ids of live cards', () => {
+    const items = buildTimeline([log('a', 0), upd('u1', 1), upd('u2', 2)], [], [], [running]);
+    expect(timelineEntryIds(items)).toEqual(['log:a', `compile:${C1}`, `compile:${C1}/u1`, `compile:${C1}/u2`]);
+  });
+
+  it('a new update in a live card is new; a line added to a settled card is not', () => {
+    const live1 = timelineEntryIds(buildTimeline([upd('u1', 1)], [], [], [running]));
+    const live2 = timelineEntryIds(buildTimeline([upd('u1', 1), upd('u2', 2)], [], [], [running]));
+    expect(countNewEntries(live1, live2)).toBe(1);
+    const settled1 = timelineEntryIds(buildTimeline([upd('u1', 1), upd('u2', 2)], [], [], [succeeded]));
+    const settled2 = timelineEntryIds(buildTimeline([upd('u1', 1), upd('u2', 2), upd('u3', 6)], [], [], [succeeded]));
+    expect(countNewEntries(settled1, settled2)).toBe(0);
+  });
+
+  it('settling keeps the card id: the end of a compile is not "new"', () => {
+    const live = timelineEntryIds(buildTimeline([upd('u1', 1)], [], [], [running]));
+    const ended = timelineEntryIds(buildTimeline([upd('u1', 1), log('done', 5, { source: 'server', compileId: C1, text: `Build ${C1} ready` })], [], [], [succeeded]));
+    expect(countNewEntries(live, ended)).toBe(0);
   });
 });
 

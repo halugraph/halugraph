@@ -1243,8 +1243,9 @@ def build_parser(out=None):
     p.set_defaults(plan=plan_status)
 
     p = add(sub, 'log', 'append a line to the agent log (Agent panel)',
-            'POST /api/agent/log.',
-            ['log "Reading graph main (7 nodes)"', 'log "vite build took 3.2 s" --level debug'])
+            'POST /api/agent/log. During a compile the line is an update the artist sees under it.',
+            ['log "Reading graph main (7 nodes)"', 'log "vite build took 3.2 s" --level debug',
+             'log "Wired the keyboard to the synth; testing the sound next"'])
     p.add_argument('text', nargs='+', metavar='TEXT', help='log text')
     p.add_argument('--level', choices=LOG_LEVELS, help='debug, info (default), warning or error')
     p.set_defaults(plan=plan_log)

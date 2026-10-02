@@ -142,6 +142,19 @@ class DocTest(unittest.TestCase):
         for block in blocks:
             json.loads(block)
 
+    def test_log_section_documents_compile_updates(self):
+        # (compile updates, spec §6.4) the heading stays: its anchor #log--agent-log-line is linked from elsewhere
+        self.assertIn('### `log` — agent log line', DOC_TEXT)
+        section = command_sections()['log']
+        self.assertIn('"compileId"', section)
+        self.assertIn('process/compile.md §2', section)
+        import json
+        blocks = re.findall(r'```json\n(.*?)```', section, re.S)
+        self.assertEqual(len(blocks), 1)
+        entry = json.loads(blocks[0])['entry']
+        self.assertEqual(set(entry), {'id', 'level', 'text', 'source', 'createdAt', 'compileId'})
+        self.assertEqual(entry['source'], 'agent')
+
     def test_every_doc_example_is_a_valid_command_line(self):
         # the reverse direction of the checks above: a documented invocation must parse with the real parser
         examples = doc_examples()

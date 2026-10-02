@@ -88,8 +88,8 @@ queued, stop right there; the `cancel` event itself will arrive at your next `wa
 **Status discipline**
 - The moment you pick up an event (except `timeout`): `status agent "<what you are doing>" --state busy`.
 - When you return to `wait`: `status agent "Ready" --state idle`.
-- During a compile, report steps with `compile progress` (the server mirrors it into the status bar).
-  Update at step boundaries, not per file.
+- During a compile, after every step: `compile progress` (status bar) and one `log` update for the
+  artist — what you did, what comes next (process/compile.md §2). Never per file.
 - When a task fails for good, tell the user what failed and what they can do, once: a compile ends
   with `compile done <id> --failed --summary "…"` (halugraph shows the summary as an error
   notification — do not add another), anything else with `notify "…" --level error`. Then go idle

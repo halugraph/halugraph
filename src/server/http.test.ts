@@ -1585,3 +1585,220 @@ describe('(M7) hosted mode: /preview on the API origin goes to the preview liste
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// *(compile updates, spec §6.4, §5.6)* log lines tied to the compile the agent works on
+// ---------------------------------------------------------------------------
+
+describe('compile updates (spec §6.4): log lines carry the compile', () => {
+  const agent = (hh: Harness, url: string, body: unknown = {}) =>
+    hh.api.post(url).set('content-type', 'application/json').set('x-halugraph-client', 'agent').send(JSON.stringify(body));
+  /** The agent writes a line; the compile it is tied to (undefined: none). */
+  const update = async (hh: Harness, text = 'Planned 9 nodes — 7 reused, 2 new; writing the 2 new ones next'): Promise<string | undefined> => {
+    const res = await agent(hh, '/api/agent/log', { text });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.entry).toMatchObject({ source: 'agent', text });
+    return res.body.entry.compileId as string | undefined;
+  };
+  const serverLine = (hh: Harness, match: RegExp) => {
+    const lines = hh.bridge.getState().log.filter((l) => l.source === 'server' && match.test(l.text));
+    expect(lines, String(match)).toHaveLength(1);
+    return lines[0];
+  };
+  async function until(cond: () => boolean, what: string, ms = 8000): Promise<void> {
+    const end = Date.now() + ms;
+    while (!cond()) {
+      if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  }
+  /** Request a compile and wait until its event is queued. */
+  async function requested(hh: Harness, graph = 'main'): Promise<string> {
+    const id = (await post(hh, '/api/compile', { graph })).body.compile.id as string;
+    await until(() => hh.bridge.peek().some((e) => e.type === 'compile' && e.compileId === id), 'the compile event');
+    return id;
+  }
+  /** A succeeded compile whose app/ has a file (the next compile is seeded from it); its events taken. */
+  async function succeeded(hh: Harness): Promise<string> {
+    const id = await requested(hh);
+    const app = path.join(hh.root, compilePaths(id).app, 'src');
+    await fsp.mkdir(app, { recursive: true });
+    await fsp.writeFile(path.join(app, 'main.ts'), 'x');
+    await fsp.writeFile(path.join(app, 'b.ts'), 'y');
+    await writeBuild(hh, id);
+    expect((await post(hh, '/api/compile/done', { id, status: 'succeeded' })).status).toBe(200);
+    hh.bridge.removeEvents(() => true);
+    return id;
+  }
+
+  it('the server’s lines about a compile carry it: requested, cancelled; the "No agent connected" notification is unchanged; deleted is an ordinary line', async () => {
+    const h = await setup();
+    const id = (await post(h, '/api/compile', {})).body.compile.id as string;
+    expect(serverLine(h, new RegExp(`^Compile ${id} of main requested$`))).toMatchObject({ compileId: id, level: 'info' });
+    const warning = h.bridge.getState().notifications.find((n) => n.title === 'No agent connected')!;
+    expect(warning).toMatchObject({ level: 'warning', source: 'server' });
+    expect(warning).not.toHaveProperty('compileId');
+    expect(warning.message).toContain(`Compile ${id} is waiting for an agent.`);
+    await post(h, '/api/compile/cancel', { id });
+    expect(serverLine(h, new RegExp(`^Compile ${id} cancelled by the user$`))).toMatchObject({ compileId: id });
+    expect((await del(h, `/api/compiles/${id}`)).status).toBe(200);
+    expect(serverLine(h, new RegExp(`^Compile ${id} deleted$`))).not.toHaveProperty('compileId');
+    // nothing about updates is written to compile.json
+    expect(JSON.stringify(h.compiles.list())).not.toContain('Agent');
+  });
+
+  it('a seeded compile: the requested and "prepared" lines carry it; a failed seed copy’s warning line too', async () => {
+    let fail = false;
+    const h = await setup({ seedCopy: { beforeEntry: (rel) => (fail && rel === 'src/b.ts' ? Promise.reject(new Error('ENOSPC: no space left on device, copyfile')) : undefined) } });
+    const prev = await succeeded(h);
+    const id = await requested(h);
+    expect(serverLine(h, new RegExp(`^Compile ${id} of main requested \\(preparing it from ${prev}\\)$`))).toMatchObject({ compileId: id });
+    expect(serverLine(h, new RegExp(`^Compile ${id} prepared: app copied from ${prev}$`))).toMatchObject({ compileId: id });
+    h.bridge.removeEvents(() => true);
+    fail = true;
+    const failed = await requested(h);
+    expect(serverLine(h, new RegExp(`^The app of compile ${prev} could not be copied into compile ${failed}`))).toMatchObject({ compileId: failed, level: 'warning' });
+  });
+
+  it('a wait that hands over the compile ties the agent’s lines to it — also before compile start; start and the state show it too', async () => {
+    const h = await setup();
+    expect(await update(h, 'before anything')).toBeUndefined(); // no wait, no start yet
+    await agent(h, '/api/agent/hello', { name: 'Claude Code' });
+    const id = await requested(h);
+    const event = await agent(h, '/api/agent/wait', { timeout: 1 });
+    expect(event.body).toMatchObject({ type: 'compile', compileId: id });
+    expect(await update(h, 'Read main: 4 nodes; reviewing it next')).toBe(id); // before compile start
+    expect((await agent(h, '/api/compile/start', { id })).status).toBe(200);
+    expect(await update(h)).toBe(id);
+    const state = (await h.api.get('/api/state')).body as { log: { text: string; compileId?: string }[] };
+    expect(state.log.find((l) => l.text === 'Read main: 4 nodes; reviewing it next')?.compileId).toBe(id);
+    // the next wait (a poll too) ends it
+    expect((await agent(h, '/api/agent/wait', { timeout: 0 })).body.type).toBe('timeout');
+    expect(await update(h)).toBeUndefined();
+  });
+
+  it('hello clears it; a body with its own compileId is ignored', async () => {
+    const h = await setup();
+    const id = await requested(h);
+    await agent(h, '/api/agent/wait', { timeout: 1 });
+    const own = await agent(h, '/api/agent/log', { text: 'mine', compileId: 'other' });
+    expect(own.body.entry.compileId).toBe(id);
+    await agent(h, '/api/agent/hello', { name: 'Claude Code' });
+    expect(await update(h)).toBeUndefined();
+    const forged = await agent(h, '/api/agent/log', { text: 'mine', compileId: id });
+    expect(forged.body.entry).not.toHaveProperty('compileId');
+  });
+
+  it('compile start / progress set it (an agent resuming without the event); progress on a queued compile starts and ties it; the latest call wins', async () => {
+    const h = await setup();
+    const a = await requested(h);
+    const b = await requested(h);
+    h.bridge.removeEvents(() => true); // the agent resumes after a restart: no delivery
+    expect(await update(h)).toBeUndefined();
+    expect((await agent(h, '/api/compile/progress', { id: a, text: 'Planning', progress: 0.25 })).body.compile.state).toBe('running');
+    expect(await update(h)).toBe(a);
+    expect((await agent(h, '/api/compile/progress', { id: b, text: 'Planning', progress: 0.25 })).status).toBe(200);
+    expect(await update(h)).toBe(b);
+    await agent(h, '/api/compile/start', { id: a });
+    expect(await update(h)).toBe(a);
+  });
+
+  it('a refused call does not tie it: start of a cancelled compile (409), start of a compile still being prepared (409)', async () => {
+    let release!: () => void;
+    const opened = new Promise<void>((r) => (release = r));
+    let armed = false;
+    let entered = 0;
+    const h = await setup({ seedCopy: { beforeEntry: async () => (armed ? (entered++, opened) : undefined) } });
+    await succeeded(h); // its compile done ended its tie
+    await agent(h, '/api/agent/wait', { timeout: 0 });
+    const cancelled = await requested(h);
+    h.bridge.removeEvents(() => true);
+    await post(h, '/api/compile/cancel', { id: cancelled });
+    h.bridge.removeEvents(() => true);
+    expect(await update(h)).toBeUndefined();
+    expect((await agent(h, '/api/compile/start', { id: cancelled })).status).toBe(409);
+    expect(await update(h)).toBeUndefined();
+    armed = true;
+    const preparing = (await post(h, '/api/compile', {})).body.compile.id as string;
+    await until(() => entered > 0, 'the copy to hold');
+    expect((await agent(h, '/api/compile/start', { id: preparing })).status).toBe(409);
+    expect((await agent(h, '/api/compile/progress', { id: preparing, text: 'x' })).status).toBe(409);
+    expect(await update(h)).toBeUndefined();
+    release();
+    await until(() => !h.compiles.isPreparing(preparing), 'prepared');
+  });
+
+  it('compile done (succeeded or failed): the server’s "Build … ready" / "failed" lines carry it; the agent’s lines after it are ordinary lines (an ended card shows only its outcome)', async () => {
+    const h = await setup();
+    const ok = await requested(h);
+    await agent(h, '/api/agent/wait', { timeout: 1 });
+    await agent(h, '/api/compile/start', { id: ok });
+    expect(await update(h, 'The types check out; building the app now')).toBe(ok);
+    await writeBuild(h, ok);
+    expect((await agent(h, '/api/compile/done', { id: ok, status: 'succeeded', summary: 'A synth ✨' })).status).toBe(200);
+    expect(serverLine(h, new RegExp(`^Build ${ok} ready — A synth ✨$`))).toMatchObject({ compileId: ok, level: 'info' });
+    expect(await update(h, 'Two assumptions to review in the plan')).toBeUndefined();
+    const bad = await requested(h);
+    expect((await agent(h, '/api/agent/wait', { timeout: 1 })).body.compileId).toBe(bad);
+    await agent(h, '/api/compile/start', { id: bad });
+    expect((await agent(h, '/api/compile/done', { id: bad, status: 'failed', summary: 'three.js missing' })).status).toBe(200);
+    expect(serverLine(h, new RegExp(`^Build ${bad} failed: three.js missing$`))).toMatchObject({ compileId: bad, level: 'error' });
+    expect(await update(h, 'Could not install three.js; are you offline?')).toBeUndefined();
+    // a refused done (an unknown compile) unties nothing
+    const next = await requested(h);
+    await agent(h, '/api/agent/wait', { timeout: 1 });
+    expect((await agent(h, '/api/compile/done', { id: '20200101-000000', status: 'failed' })).status).toBe(404);
+    expect(await update(h)).toBe(next);
+  });
+
+  it('a cancel ends the tie: the agent’s lines right after it, and its acknowledgement of the cancel event, are ordinary lines', async () => {
+    const h = await setup();
+    const id = await requested(h);
+    await agent(h, '/api/agent/wait', { timeout: 1 });
+    await agent(h, '/api/compile/start', { id });
+    expect(await update(h, 'Wrote 5 of 9 modules; the mixer next')).toBe(id);
+    await post(h, '/api/compile/cancel', { id });
+    expect(serverLine(h, new RegExp(`^Compile ${id} cancelled by the user$`))).toMatchObject({ compileId: id });
+    expect(await update(h, 'Wrote 6 of 9 modules; the sequencer next')).toBeUndefined(); // before it noticed
+    expect((await agent(h, '/api/agent/wait', { timeout: 1 })).body).toMatchObject({ type: 'cancel', compileId: id });
+    expect(await update(h, 'Stopped as asked; nothing was built')).toBeUndefined();
+  });
+
+  it('a cancel of another compile leaves the tie to the running one', async () => {
+    const h = await setup();
+    const a = await requested(h);
+    const b = await requested(h);
+    expect((await agent(h, '/api/agent/wait', { timeout: 1 })).body.compileId).toBe(a);
+    await agent(h, '/api/compile/start', { id: a });
+    await post(h, '/api/compile/cancel', { id: b });
+    expect(await update(h)).toBe(a);
+  });
+
+  it('a wait whose connection died as the compile event arrived puts it back and ties nothing; the next wait ties it again', async () => {
+    const h = await setup();
+    const id = await requested(h);
+    // hold the route between the delivery and its alive() check until the client is gone
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const realWait = h.bridge.wait.bind(h.bridge);
+    let alive: (() => boolean) | undefined;
+    const spy = vi.spyOn(h.bridge, 'wait').mockImplementationOnce((ms, opts) => {
+      alive = opts?.alive;
+      const w = realWait(ms, opts);
+      return { promise: w.promise.then(async (e) => (await held, e)), cancel: w.cancel };
+    });
+    const { req, response } = rawRequest(h, 'POST', '/api/agent/wait', { timeout: 30 });
+    response.catch(() => undefined);
+    await waitFor(() => spy.mock.calls.length === 1);
+    expect(h.bridge.pendingEvents).toBe(0); // handed over …
+    expect(await update(h)).toBe(id);
+    req.destroy();
+    await waitFor(() => alive !== undefined && !alive()); // the route sees its connection gone
+    release();
+    await waitFor(() => h.bridge.pendingEvents === 1); // … and put back: the agent never got it
+    expect(await update(h)).toBeUndefined();
+    spy.mockRestore();
+    expect((await agent(h, '/api/agent/wait', { timeout: 1 })).body).toMatchObject({ type: 'compile', compileId: id });
+    expect(await update(h)).toBe(id);
+  });
+});

@@ -29,6 +29,15 @@
  * line (the commands on the PATH, `$PLAYWRIGHT_BROWSERS_PATH`, never install browsers or another version, the one
  * `npm install --save-dev` an app may make) and `InstructionContext.playwrightVersion` a short clause to the hosted
  * compile step 9 — the same text in both dialects. Without a valid version every text stays byte for byte what it was.
+ *
+ * *(compile updates, spec §6.2, §6.4)* The agent keeps the artist posted in the Agent panel during a compile: plain
+ * `log` lines, which the server ties to the compile (every client has `log`, the MCP agent its `log` tool). The compile
+ * text adds one line to step 1 (the rule, with an example built from the event) and one to step 6 (the cadence: every
+ * 5 modules written, whenever about 10 tool calls passed without one, before a command that may take a minute or more,
+ * after each fix attempt); the hello text one line
+ * after the loop; the MCP server instructions one clause. Projects keep their process/compile.md and client (spec
+ * §2.1), so the event text carries the rule to older projects too. Without these lines every compile and hello text is
+ * byte for byte what it was (instructions.test.ts compares with the earlier pinned digests).
  */
 import type { CompileEvent, Diagnostic, MessageEvent, AnswerEvent, ProjectInfo, Severity } from '../shared/types';
 import { compilePaths } from './compiles';
@@ -108,6 +117,8 @@ interface Vocabulary {
   dialogCancel: string;
   /** "call `compile done`" in prose. */
   compileDoneName: string;
+  /** *(compile updates)* An update for the artist during a compile (a `log` line, spec §6.4). */
+  update: string;
 }
 
 const CLI_WORDS: Vocabulary = {
@@ -127,6 +138,7 @@ const CLI_WORDS: Vocabulary = {
   dialog: `${CLIENT} dialog --title "<title>" --markdown "<details>"`,
   dialogCancel: `${CLIENT} dialog-cancel <id>`,
   compileDoneName: 'compile done',
+  update: `${CLIENT} log "<what you did>; <what comes next>"`,
 };
 
 const MCP_WORDS: Vocabulary = {
@@ -146,10 +158,29 @@ const MCP_WORDS: Vocabulary = {
   dialog: mcpCall('show_dialog', { title: '<title>', markdown: '<details>' }),
   dialogCancel: mcpCall('dialog_cancel', { id: '<id>' }),
   compileDoneName: 'compile_done',
+  update: mcpCall('log', { text: '<what you did>; <what comes next>' }),
 };
 
 function words(dialect: Dialect | undefined): Vocabulary {
   return dialect === 'mcp' ? MCP_WORDS : CLI_WORDS;
+}
+
+/** *(compile updates)* Compile step 1: keep the artist posted — the example is built from the event (`graph`). */
+function updateRuleLine(w: Vocabulary, graph: string): string {
+  return `   Keep the artist posted (the Agent panel shows these updates under this compile): after each step below until ${w.compileDoneName}, post one update with ${w.update} — what you just did and what comes next, e.g. "Read ${graph}: <n> nodes; reviewing it next". One line under 200 characters, plain words: no code, paths or commands.`;
+}
+
+/**
+ * *(compile updates)* Compile step 6: the cadence in things an agent can count (it has no clock between its calls) —
+ * the tool-call count keeps a long step with few modules (a seeded compile, a big module, a lot to read) from
+ * passing silently.
+ */
+const UPDATE_CADENCE_LINE =
+  '   Also post an update every 5 modules you write, whenever about 10 tool calls have passed since your last one (a long module, a lot to read, a big plan), before a command that may take a minute or more (npm install, the first build) and after each fix attempt — never one per file.';
+
+/** *(compile updates)* The hello line after the loop. */
+function helloUpdateLine(w: Vocabulary): string {
+  return `During a compile, keep the artist posted: after each step, one short update with ${w.update} — they follow it in the Agent panel.`;
 }
 
 /**
@@ -269,6 +300,7 @@ export function compileInstructions(
     ...(ctx.dialect === 'mcp' ? [MCP_PROCESS_NOTE] : []),
     `1. Start now: ${w.compileStart(id)}`,
     `   then: ${w.status(`Compiling ${graph}`, 'busy')}`,
+    updateRuleLine(w, graph),
     `2. Read the snapshot (read-only, do not edit it): ${w.resolvedGraph(graph, id)}`,
     `   The raw files are in ${paths.input}/ (.hlg, graphs/, nodes/). Do not edit graphs/ or nodes/ during a compile.`,
     ...attachmentLines(ctx.attachments, paths, id, ctx.dialect),
@@ -301,6 +333,7 @@ export function compileInstructions(
       ? `6. Update the Vite app in ${paths.app}/ (already seeded — no template copy): one module per node, src/nodes/<graph>/<nodeId> (file names, language and checks exactly as process/compile.md describes).`
       : `6. Generate the Vite app in ${paths.app}/ from process/templates/vite-app: one module per node, src/nodes/<graph>/<nodeId> (file names, language and checks exactly as process/compile.md describes).`,
     `   Report progress as you go: ${w.compileProgress(id)}`,
+    UPDATE_CADENCE_LINE,
     `7. Type-check it first (Vite does not): node agents/compiles/node_modules/typescript/bin/tsc --noEmit -p ${paths.app} — fix every error until it prints nothing.`,
     `   Then build it with the shared toolchain in agents/compiles/ into ${paths.build}/ (vite build --base ./), writing the output to ${paths.log}. Fix type and build errors.`,
     `8. Check that ${paths.build}/index.html exists, then finish: ${w.compileDone(id)}`,
@@ -426,6 +459,7 @@ export function helloInstructions(p: { project: ProjectInfo; pendingEvents: numb
     `1. ${w.status('Ready', 'idle')}`,
     ...helloWaitLines(agentFamily(p.agentName), p.dialect),
     `3. Handle the event by following its "instructions" field, then go back to 2.`,
+    helloUpdateLine(w),
   ];
   if (p.pendingEvents > 0) {
     lines.push(`There ${p.pendingEvents === 1 ? 'is 1 event' : `are ${p.pendingEvents} events`} waiting for you — call ${mcp ? 'wait_for_event' : 'wait'} now to get the oldest.`);
@@ -449,7 +483,7 @@ export function mcpServerInstructions(p: { projectName: string }): string {
   return [
     `halugraph connects you to the artist's node-graph project "${p.projectName}": you are its compiler, the artist works in the halugraph UI.`,
     `Call hello first, then loop: wait_for_event → do what the event's "instructions" say → wait_for_event again. Never run two wait_for_event calls at once; a "timeout" event means: call it again right away; stop only on a "shutdown" event.`,
-    `Talk to the artist with notify, ask_user and show_dialog (they appear in the halugraph UI, not in the terminal).`,
+    `Talk to the artist with notify, ask_user and show_dialog (they appear in the halugraph UI, not in the terminal); during a compile, post a short log update after each step.`,
     MCP_PROCESS_NOTE,
   ].join('\n');
 }

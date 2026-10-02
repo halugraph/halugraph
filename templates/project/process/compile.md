@@ -20,8 +20,10 @@ PowerShell tool — provides `mkdir`, `cp`, `diff`, `tee`, `tail`, `grep` and `l
 
 **With halugraph's MCP tools** (AGENTS.md §13), a single `tools/cmd/halugraph-client <command>` step is
 its tool — `compile start <id>` → `compile_start {"id": "<id>"}`, `error … --compile <id>` →
-`report_error {…, "compile_id": "<id>"}`, `graph <graph> --resolved --compile <id>` → `get_graph`
-(table: `tools/doc/halugraph-mcp.md`). Commands that pipe the client into `node` stay as written.
+`report_error {…, "compile_id": "<id>"}`, `graph <graph> --resolved --compile <id>` → `get_graph`,
+`log "…"` → `log {"text": "…"}` (table: `tools/doc/halugraph-mcp.md`); a line that chains
+`compile progress … && … log …` is two calls, in either order.
+Commands that pipe the client into `node` stay as written.
 
 ---
 
@@ -62,7 +64,37 @@ and its subgraphs) — nothing from other graphs, nothing from the template's re
 
 ## 2. Step by step
 
-Report progress after each step with `compile progress` (the fractions are a guide).
+Report progress after each step with `compile progress` (the fractions are a guide), and tell the
+artist what happened with one update (below).
+
+### Updates for the artist
+
+The artist follows the compile in the Agent panel. Keep them posted with short **updates** — what you just
+did and what comes next, in plain words:
+
+```bash
+tools/cmd/halugraph-client log "<what you did>; <what comes next>"
+```
+
+Every `log` line you write from the moment `wait` hands you the compile until `compile done` (Step 12) is
+shown under this compile, with its time (the command prints it with `"compileId"`). The `compile progress`
+blocks that open Steps 3, 4, 8 and 9 chain one update after the progress call — write your own text, with
+this compile's facts.
+
+- **When**: as each step begins — what you finished, what you start now (the chained blocks at the top of
+  Steps 3, 4, 8 and 9, and the **Update** lines); in Step 7 one every **5 modules** you write; one
+  whenever about **10 tool calls** have passed since your last update (a long module, many attachments to
+  open, a big plan); one **before a command that may take a minute or more** (`npm install`, the first
+  build); one **after each fix attempt** (Step 10). Never one per file, never the same line twice, nothing
+  while you only wait.
+- **What**: one line, at most ~200 characters — what you did (numbers help: `5 of 9 modules`), then what
+  comes next. Plain words for the artist: their node names and what the nodes do. No code, file paths,
+  commands, error dumps or stack traces — problems go to `error --compile <id>`, details to `plan.md`.
+  No backticks or `$` either: inside the double quotes the shell would run them.
+- **Who**: only you post updates — not helper agents you start (every `log` line during the compile lands
+  under it).
+- A setback you are fixing gets `--level warning`. The result belongs in `compile done --summary`
+  (Step 12), not in an update.
 
 ### Step 1 — Start
 
@@ -129,26 +161,28 @@ Also read:
 
 ### Step 3 — Review
 
+```bash
+tools/cmd/halugraph-client compile progress <id> "Reviewing the graph" --progress 0.15 && tools/cmd/halugraph-client log "Read the synth: 9 nodes and a sketch of the page; reviewing it next"
+```
+
 Sanity-check the graph with `process/review.md`. Report every finding with
 `tools/cmd/halugraph-client error … --compile <id>` and the location flags. Fatal problems (the app
 cannot be built sensibly): `ask` the user if one answer unblocks you, otherwise fail (Step 12).
 
-```bash
-tools/cmd/halugraph-client compile progress <id> "Reviewing the graph" --progress 0.15
-```
-
 ### Step 4 — Plan
+
+```bash
+tools/cmd/halugraph-client compile progress <id> "Planning" --progress 0.25 && tools/cmd/halugraph-client log "Reviewed it: one warning, the filter has no cutoff; planning next"
+```
 
 Write `agents/compiles/<id>/plan.md` (template in §3): your reading of the app, one line per node
 (module path + interpretation), how you read every reference attachment and where each embedded one
 goes, assumptions, questions, reuse decisions. It is the artist-readable
 record of what you built and why — keep it honest and short.
 
-```bash
-tools/cmd/halugraph-client compile progress <id> "Planning" --progress 0.25
-```
-
 ### Step 5 — Toolchain (once per project)
+
+**Update** first when you install, e.g. *Installing Tone.js for the sound — this can take a minute*.
 
 The shared toolchain is `agents/compiles/package.json` (Vite + TypeScript). If
 `agents/compiles/node_modules/vite/bin/vite.js` or `agents/compiles/node_modules/typescript/bin/tsc`
@@ -207,6 +241,9 @@ place — the stale-file command still cleans up.
 Record the decision per node in `plan.md` (`reused` / `regenerated` / `new`), and write `plan.md` fresh
 for this compile (the previous compile's `plan.md` is not copied). Everything else is generated in
 Step 7. Reused modules still go through the type check (Step 8).
+
+**Update**, also when you skipped this step — the plan in numbers, e.g. *Planned 9 nodes: 7 reused, 2 new;
+writing the 2 new ones next*.
 
 ### Step 7 — Generate the app
 
@@ -298,8 +335,7 @@ over it** — that would throw away its title, styles and dependencies.
 5. Style: extend `src/style.css` for this app's look (the output node's action is the design brief,
    its reference attachments show it); prefer the CSS variables at the top of the file.
 
-Progress: `compile progress <id> "Generating node modules (4/9)" --progress 0.5` — update every few
-modules on large graphs.
+Progress: `compile progress <id> "Generating node modules (5/9)" --progress 0.5 && … log "Wrote 5 of 9 modules (the oscillators, the filter and the envelope); the mixer next"` — update every 5 modules you write, and after about 10 tool calls without one (a long module).
 
 Peek at the queue now and then (`tools/cmd/halugraph-client events`): a queued `cancel` for this
 compile means stop immediately (§5).
@@ -318,8 +354,8 @@ between commands, and every other command here is relative to the project root).
 project-relative file names in the errors:
 
 ```bash
+tools/cmd/halugraph-client compile progress <id> "Type-checking" --progress 0.7 && tools/cmd/halugraph-client log "Wrote all 9 modules and the page; checking the types now"
 node agents/compiles/node_modules/typescript/bin/tsc --noEmit -p agents/compiles/<id>/app
-tools/cmd/halugraph-client compile progress <id> "Type-checking" --progress 0.7
 ```
 
 No output and exit code `0` means the app type-checks. Otherwise every error is one line
@@ -338,8 +374,8 @@ Run it from the project root as well. This is the same build: the app folder is 
 root, `vite.config.ts` is loaded from it, and `--outDir` stays relative to it:
 
 ```bash
+tools/cmd/halugraph-client compile progress <id> "Building" --progress 0.8 && tools/cmd/halugraph-client log "The types check out; building the app now"
 node agents/compiles/node_modules/vite/bin/vite.js build agents/compiles/<id>/app --outDir ../../build/<id> --emptyOutDir --base ./ 2>&1 | tee agents/compiles/<id>/build.log
-tools/cmd/halugraph-client compile progress <id> "Building" --progress 0.8
 ```
 
 **The pipe hides Vite's exit status** (it is always 0), and after a failed rebuild the
@@ -360,9 +396,11 @@ grep -v '^    at ' agents/compiles/<id>/build.log
 
 ### Step 10 — Fix type and build errors
 
-Read the error (code, file, line, message), fix the module, and run Step 8 (and then Step 9) again.
-Fix the cause — never silence the checker with `any`, `as any`, `@ts-ignore` or `@ts-nocheck`
-(§4.4). Common type-check errors:
+Read the error (code, file, line, message), fix the module, and run the type check of Step 8 (and then
+the build of Step 9) again — the commands alone, without their progress and update line: this step's update
+covers the attempt. Fix the cause — never silence the checker with `any`, `as any`, `@ts-ignore` or
+`@ts-nocheck` (§4.4). **Update** after each attempt, with `--level warning`, e.g. *The build failed on a CSS
+error in the page style; fixing it (attempt 2 of 5)*. Common type-check errors:
 
 | tsc says | fix |
 |---|---|
@@ -398,7 +436,8 @@ and fail (Step 12).
 
 **App picture** (after a good build): when the App node's approach (`nodes/output.yaml`) asks for new
 pictures, run `node tools/cmd/halugraph-picture.mjs app <id>` (and `icon <id>`), look at the PNG and set the
-picture tags in `index.html` as it says, then run Step 9 again and judge `build.log` again. Then:
+picture tags in `index.html` as it says, then run the build of Step 9 again (the build command alone, no
+update) and judge `build.log` again. Then:
 
 ```bash
 ls agents/compiles/build/<id>/index.html

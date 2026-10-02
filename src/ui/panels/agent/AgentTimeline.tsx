@@ -2,6 +2,10 @@
  * The Agent panel conversation: user messages (right), agent log lines and notifications (left),
  * server events (centered system lines) and answered questions. Newest at the bottom; follows new
  * entries unless the user scrolled up (then a "N new" button jumps down).
+ *
+ * *(compile updates, spec §7.5)* A compile's lines are one compile card (`CompileCard`); a live card is the
+ * last item (above messages still sending), so its newest update is where the timeline follows new entries.
+ * "N new" counts the items and the lines of live cards (`timelineEntryIds`).
  */
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Box, Button, Typography } from '@mui/material';
@@ -11,7 +15,8 @@ import DnsOutlined from '@mui/icons-material/DnsOutlined';
 import HelpOutlined from '@mui/icons-material/HelpOutlined';
 import type { DialogEntry, LogEntry, NotificationEntry } from '../../../shared/types';
 import { LevelIcon } from '../../notifications/LevelIcon';
-import { countNewEntries, type TimelineItem } from './timeline';
+import { CompileCard, levelColor, Time } from './CompileCard';
+import { countNewEntries, timelineEntryIds, type TimelineItem } from './timeline';
 
 export interface PendingMessage {
   id: string;
@@ -21,21 +26,6 @@ export interface PendingMessage {
 
 /** Scrolled closer than this to the bottom counts as "at the bottom". */
 const STICK_PX = 24;
-
-function clock(at: number): string {
-  if (!Number.isFinite(at)) return '';
-  return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-}
-
-function Time({ at }: { at: number }) {
-  const text = clock(at);
-  if (!text) return null;
-  return (
-    <Box component="time" dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()} sx={{ fontSize: 10.5, color: 'text.disabled', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-      {text}
-    </Box>
-  );
-}
 
 function AgentAvatar() {
   return (
@@ -59,13 +49,6 @@ function AgentAvatar() {
       AI
     </Box>
   );
-}
-
-function levelColor(level: LogEntry['level']): string | undefined {
-  if (level === 'error') return 'error.main';
-  if (level === 'warning') return 'warning.main';
-  if (level === 'debug') return 'text.secondary';
-  return undefined;
 }
 
 function bubbleSx(t: Theme, mine: boolean) {
@@ -204,13 +187,19 @@ function PendingItem({ msg }: { msg: PendingMessage }) {
   );
 }
 
-export function AgentTimeline({ items, pending }: { items: TimelineItem[]; pending: PendingMessage[] }) {
+const NO_PROBLEMS: ReadonlyMap<string, number> = new Map();
+
+/**
+ * `problems`: the current diagnostics per `compileId` (a failed compile card says how many are still listed).
+ */
+export function AgentTimeline({ items, pending, problems = NO_PROBLEMS }: { items: TimelineItem[]; pending: PendingMessage[]; problems?: ReadonlyMap<string, number> }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
   const [unseen, setUnseen] = useState(0);
   const count = items.length + pending.length;
   // identity of the list's content: changes whenever an entry arrives, even when the length stays the same
-  const ids = useMemo(() => [...items.map((i) => i.id), ...pending.map((p) => p.id)], [items, pending]);
+  // (and when a live compile card gets a new line)
+  const ids = useMemo(() => [...timelineEntryIds(items), ...pending.map((p) => p.id)], [items, pending]);
   const lastIds = useRef<string[]>(ids);
 
   useLayoutEffect(() => {
@@ -280,6 +269,8 @@ export function AgentTimeline({ items, pending }: { items: TimelineItem[]; pendi
             <LogItem key={item.id} entry={item.entry} at={item.at} />
           ) : item.kind === 'notification' ? (
             <NotificationItem key={item.id} entry={item.entry} at={item.at} />
+          ) : item.kind === 'compile' ? (
+            <CompileCard key={item.id} item={item} problems={problems.get(item.compileId) ?? 0} />
           ) : (
             <DialogItem key={item.id} dialog={item.dialog} at={item.at} />
           ),

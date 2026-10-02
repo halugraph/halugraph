@@ -206,7 +206,7 @@ describe('process/compile.md: the App picture after a good build, and absolute s
     expect(step11).toMatch(/\*\*App picture\*\* \(after a good build\)/);
     expect(step11).toContain('node tools/cmd/halugraph-picture.mjs app <id>');
     expect(step11).toContain('nodes/output.yaml');
-    expect(step11).toMatch(/then run Step 9 again and judge `build\.log` again/);
+    expect(step11).toMatch(/then run the build of Step 9 again \(the build command alone, no update\) and judge `build\.log` again/);
     expect(step11.indexOf('**App picture**')).toBeLessThan(step11.indexOf('Every `src`/`href`'));
   });
 

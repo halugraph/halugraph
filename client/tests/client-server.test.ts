@@ -324,6 +324,24 @@ describe.skipIf(!enabled)('halugraph-client ↔ real server', () => {
     expect(list.compiles[0]).toMatchObject({ id, state: 'succeeded' });
   });
 
+  it('(compile updates, spec §6.4) log lines during a compile carry it: after the wait that hands it over, after compile start; not after the next wait', async () => {
+    const requested = await ui('POST', '/api/compile', {});
+    const id = requested.compile.id as string;
+    let event: any;
+    for (let i = 0; i < 20 && event?.compileId !== id; i++) event = await ok(root, ['wait', '--timeout', '5']); // a seeded app is copied first
+    expect(event).toMatchObject({ type: 'compile', compileId: id });
+    const before = await ok(root, ['log', 'Planned 3 nodes — 1 reused; next']);
+    expect(before.entry).toMatchObject({ source: 'agent', text: 'Planned 3 nodes — 1 reused; next', compileId: id });
+    await ok(root, ['compile', 'start', id]);
+    expect((await ok(root, ['log', 'Wrote 2 of 3 modules; the page next'])).entry.compileId).toBe(id);
+    const tagged = ((await ui('GET', '/api/state')).log as { text: string; source: string; compileId?: string }[]).filter((l) => l.compileId === id);
+    expect(tagged[0]).toMatchObject({ source: 'server', text: expect.stringMatching(new RegExp(`^Compile ${id} of main requested`)) });
+    expect(tagged.filter((l) => l.source === 'agent').map((l) => l.text)).toEqual(['Planned 3 nodes — 1 reused; next', 'Wrote 2 of 3 modules; the page next']);
+    expect((await ok(root, ['wait', '--timeout', '0'])).type).toBe('timeout');
+    expect((await ok(root, ['log', 'idle again'])).entry).not.toHaveProperty('compileId');
+    await ok(root, ['compile', 'done', id, '--failed', '--summary', 'test over']);
+  });
+
   it('a waiting client receives shutdown, then the client reports "not running" (exit 3)', async () => {
     const waiting = client(root, ['wait', '--timeout', '30']);
     let sawWaiter = false;

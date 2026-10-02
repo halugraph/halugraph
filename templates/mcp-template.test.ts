@@ -23,7 +23,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { materializeTemplate } from '../src/server/templates';
 import { MCP_ENV_HEADER } from '../src/shared/api';
-import { errorResult } from '../src/server/mcp/tools';
+import { errorResult, halugraphTools, type McpServices } from '../src/server/mcp/tools';
+import { checkArguments } from '../src/server/mcp/schema';
 import { MAX_CAP_S, parseRelayEnv, waitCapSeconds } from '../src/server/mcp/waitCaps';
 import { forceKill, removeTree } from '../src/server/testSpawn';
 import { FakeHalugraph, IS_WINDOWS, RelayProcess } from './mcpRelayHarness';
@@ -486,6 +487,27 @@ describe('tools/doc/halugraph-mcp.md (the full reference)', () => {
     expect(limits).toContain('{"status": "pending", "dialogId": …}');
     expect(limits).toMatch(/still `open`/);
     expect(limits).toMatch(/`answer` event/);
+  });
+
+  it('every example row is a tool call the tool accepts, next to a client command (compile updates: the log row too)', () => {
+    const tools = new Map(halugraphTools({} as McpServices, { waitCapSeconds: () => 50, greeted: () => undefined, clientInfo: () => undefined, isOpen: () => true }).map((t) => [t.name, t]));
+    const start = doc.indexOf('Examples (the client command → the tool call)');
+    expect(start).toBeGreaterThan(0);
+    const rows = doc
+      .slice(start, doc.indexOf('\n\n', doc.indexOf('|---|---|', start)))
+      .split('\n')
+      .filter((l) => l.startsWith('| `'));
+    expect(rows.length).toBeGreaterThanOrEqual(6);
+    for (const row of rows) {
+      const [, cli, mcp] = row.split(/\s*\|\s*/);
+      expect(cli, row).toMatch(/^`[a-z][a-z-]*( |`)/);
+      const m = /^`([a-z_]+) (\{.*\})`$/.exec(mcp);
+      expect(m, row).not.toBeNull();
+      const tool = tools.get(m![1]);
+      expect(tool, row).toBeDefined();
+      expect(checkArguments(tool!.inputSchema, JSON.parse(m![2]) as Record<string, unknown>), row).toBeNull();
+    }
+    expect(rows.some((r) => r.startsWith('| `log "'))).toBe(true);
   });
 
   it('says that get_attachment with compile_id reads the compile\'s snapshot', () => {

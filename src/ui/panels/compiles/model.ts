@@ -185,6 +185,11 @@ export function isPreparingCompile(c: CompileRecord): boolean {
   return c.state === 'queued' && typeof c.preparingFrom === 'string' && c.preparingFrom !== '';
 }
 
+/** What a compile being prepared says (the Compiles panel's row, the Agent panel's compile card). */
+export function preparingText(c: Pick<CompileRecord, 'preparingFrom'>): string {
+  return `Preparing — copying the app of ${c.preparingFrom}…`;
+}
+
 /**
  * Why a compile cannot be deleted right now (the server answers 409 for the same reasons), or null when
  * it can: active compiles (cancel them first), the build served as `latest`, a compile whose app is

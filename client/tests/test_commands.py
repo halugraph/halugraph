@@ -282,6 +282,23 @@ class NotifyStatusLogTest(CommandTestCase):
             self.assertEqual(req.json, {'text': 'x', 'level': level})
         self.usage_error('log', 'x', '--level', 'loud')
 
+    def test_log_is_exactly_text_and_level(self):
+        # (compile updates, spec §6.4) the server ties the line to the compile: the client never sends compileId,
+        # and the text goes out unchanged (an em dash, emoji)
+        text = 'Planned 9 nodes — 7 reused, 2 new; the drums 🥁 next'
+        _, req = self.call('log', text)
+        self.assertEqual(req.json, {'text': text})
+        _, req = self.call('log', text, '--level', 'warning')
+        self.assertEqual(req.json, {'text': text, 'level': 'warning'})
+        self.usage_error('log', 'x', '--compile', '20260928-180000')
+
+    def test_log_prints_the_entry_with_its_compile(self):
+        entry = {'id': 'log-1', 'level': 'info', 'text': 'Wrote 4 of 9 modules; the mixer next', 'source': 'agent',
+                 'createdAt': '2026-09-28T18:04:12.345Z', 'compileId': '20260928-180000'}
+        self.server.script('POST', '/api/agent/log', Reply(body={'entry': entry}))
+        out, _ = self.call('log', 'Wrote 4 of 9 modules; the mixer next')
+        self.assertEqual(out, {'entry': entry})
+
 
 class ErrorCommandTest(CommandTestCase):
     def test_error_minimal(self):

@@ -4,6 +4,21 @@
 
 ### Follow-ups after the first deployment
 
+- **Compile status updates in the Agent tab** (asked for: "instruct the agent to give periodic status updates as it
+  goes through the compilation process to the agent tab"). No new command: an update is a plain `log` line that
+  the server ties to the compile the agent works on (`LogEntry.compileId`, set by the server only — from the
+  `wait` that handed over the compile, or a successful `compile start` / `progress` / `done`, until `compile
+  done`, a cancel or the next `wait`), so every client version and the MCP `log` tool work unchanged; the server's
+  own lines about a compile carry it too. The Agent tab shows each compile as a **card** (graph, state, live
+  duration, progress, the latest 3 updates while running; the outcome, a failure's reason and "Show all N
+  updates" after; preparing shows "Preparing — copying the app of …"), and a quiet announcer reads at most one
+  update per 30 s. The instructions (compile.md "Updates for the artist", AGENTS.md, both dialects of the compile
+  and hello texts and the MCP server instructions — so existing projects get it): one plain line as each step
+  begins (what was finished, what starts now), and in long steps about every 5 modules or 10 tool calls, never
+  per file, never repeated in fix attempts. Spec §5.4, §5.6, §6.1, §6.2, §6.4, §6.5, §7.5. Designed and
+  critiqued, two builders, two reviewers (8 findings: 7 fixed — the preparing text, a stale update read after a
+  reload, steps announcing work after doing it, …; 1 kept as the spec says: a message sent mid-compile stays above
+  the card), a verifier with 16 mutation checks; real Windows: 1514 unit tests, the e2e and the python client.
 - **halugraph.com: a public landing page, search engines and link previews, with an editor screenshot that stays
   in sync** (asked for: "do the same for halugraph.com, with a screenshot of the editor which is refreshed as the
   project evolves"). Signed out, `/` is a server-rendered page without JavaScript (nothing can flicker): the

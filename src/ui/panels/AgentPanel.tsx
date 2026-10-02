@@ -9,18 +9,25 @@
  * *(M6)* It also says, subtly, how the agent is connected — "via MCP" or "via the command-line client"
  * (`AgentPresence.transport`, `agent/transport.tsx`), with a plain-words tooltip.
  *
+ * *(compile updates, spec §7.5)* A compile's log lines (the agent's updates and the server's lines about it)
+ * are one compile card in the timeline; while a card is live the status list leaves out the server's
+ * `compile` status (the card shows the same progress; the status bar keeps it). One hidden status region
+ * (`CompileUpdatesAnnouncer`) speaks new updates, throttled — never the ones already there when the server state
+ * first arrived.
+ *
  * Wide: conversation on the left, info column on the right. Narrow: info on top, conversation below.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Box } from '@mui/material';
 import type { AgentMessageRequest } from '../../shared/api';
-import type { DialogEntry, LogEntry, NotificationEntry, StatusEntry } from '../../shared/types';
+import type { CompileRecord, Diagnostic, DialogEntry, LogEntry, NotificationEntry, StatusEntry } from '../../shared/types';
 import { AgentLauncher } from '../launcher/AgentLauncher';
 import { useLauncher } from '../launcher/state';
 import { useStore } from '../state/store';
 import { notify, useUi } from '../state/ui';
 import { OpenQuestions, PresenceCard, StatusList } from './agent/AgentInfo';
 import { AgentTimeline, type PendingMessage } from './agent/AgentTimeline';
+import { CompileUpdatesAnnouncer } from './agent/CompileUpdatesAnnouncer';
 import { Composer } from './agent/Composer';
 import { ensureDialogTracking, useDialogHistory } from './agent/dialogHistory';
 import { buildTimeline } from './agent/timeline';
@@ -30,6 +37,10 @@ const NO_LOG: LogEntry[] = [];
 const NO_NOTES: NotificationEntry[] = [];
 const NO_STATUSES: StatusEntry[] = [];
 const NO_DIALOGS: DialogEntry[] = [];
+const NO_COMPILES: CompileRecord[] = [];
+const NO_DIAGNOSTICS: Diagnostic[] = [];
+/** The server's status for the compile in progress (`COMPILE_STATUS_KEY` of src/server/http.ts). */
+const COMPILE_STATUS = 'compile';
 /** A pending message still unmatched by a log entry after this long is dropped. */
 const PENDING_TTL_MS = 15_000;
 /** A user log entry this much older than the send still counts as its echo (clock skew). */
@@ -44,12 +55,15 @@ function errorText(e: unknown): string {
 }
 
 export function AgentPanel() {
+  const loaded = useStore((s) => s.server !== null);
   const agent = useStore((s) => s.server?.agent);
   const pendingEvents = useStore((s) => s.server?.pendingEvents ?? 0);
   const statuses = useStore((s) => s.server?.statuses ?? NO_STATUSES);
   const log = useStore((s) => s.server?.log ?? NO_LOG);
   const notifications = useStore((s) => s.server?.notifications ?? NO_NOTES);
   const dialogs = useStore((s) => s.server?.dialogs ?? NO_DIALOGS);
+  const compiles = useStore((s) => s.server?.compiles ?? NO_COMPILES);
+  const diagnostics = useStore((s) => s.server?.diagnostics ?? NO_DIAGNOSTICS);
   const hiddenIds = useUi((s) => s.hiddenDialogs);
   const closed = useDialogHistory((s) => s.closed);
   const [pending, setPending] = useState<PendingMessage[]>([]);
@@ -60,7 +74,16 @@ export function AgentPanel() {
 
   useEffect(() => ensureDialogTracking(), []);
 
-  const items = useMemo(() => buildTimeline(log, notifications, closed), [log, notifications, closed]);
+  const items = useMemo(() => buildTimeline(log, notifications, closed, compiles), [log, notifications, closed, compiles]);
+  // problems still listed per compile (a failed compile card says how many)
+  const problems = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const d of diagnostics) if (d.compileId) m.set(d.compileId, (m.get(d.compileId) ?? 0) + 1);
+    return m;
+  }, [diagnostics]);
+  // a live compile card shows the compile's progress: the status list leaves out the same status (D8)
+  const hasLiveCard = items.some((i) => i.kind === 'compile' && i.live);
+  const shownStatuses = useMemo(() => (hasLiveCard ? statuses.filter((s) => s.key !== COMPILE_STATUS) : statuses), [hasLiveCard, statuses]);
   // open questions the user postponed with "Later", oldest first
   const hidden = useMemo(() => {
     const ids = new Set(hiddenIds);
@@ -132,10 +155,11 @@ export function AgentPanel() {
           <PresenceCard agent={agent} pendingEvents={pendingEvents} now={now} onToggleHelp={() => setHelpOpen((v) => !v)} helpOpen={helpOpen} />
           {showCard && <AgentLauncher dense />}
           <OpenQuestions dialogs={hidden} now={now} />
-          <StatusList statuses={statuses} now={now} />
+          <StatusList statuses={shownStatuses} now={now} />
         </Box>
         <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-          <AgentTimeline items={items} pending={visiblePending} />
+          <AgentTimeline items={items} pending={visiblePending} problems={problems} />
+          <CompileUpdatesAnnouncer items={items} loaded={loaded} />
           <Composer onSend={send} agentConnected={connected} />
         </Box>
       </Box>

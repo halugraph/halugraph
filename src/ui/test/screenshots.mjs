@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Screenshot a UI build against the mock server in several scenarios (dark/light, menus, palette,
- * busy status bar, agent dialog). For eyeballing visual changes — see src/ui/PROCESS.md.
+ * busy status bar, agent dialog, the Agent panel's compile cards — `compile-updates-<theme>-<W>x<H>*.png`).
+ * For eyeballing visual changes — see src/ui/PROCESS.md.
  *
  *   npx vite build --outDir /tmp/hlg-ui-xyz
  *   node src/ui/test/screenshots.mjs /tmp/hlg-ui-xyz /tmp/hlg-shots
@@ -80,6 +81,48 @@ for (const scenario of ['busy', 'dialog', 'empty']) {
     await page.screenshot({ path: `${outDir}/${scenario}.png` });
     await page.close();
   });
+}
+
+// the Agent panel's compile cards (spec §7.5), dark and light, two columns and stacked
+for (const theme of ['dark', 'light']) {
+  for (const [width, height] of [
+    [1600, 1000],
+    [480, 800],
+  ]) {
+    await withServer('compile-updates', async (url) => {
+      const page = await browser.newPage({ viewport: { width, height } });
+      page.on('pageerror', (e) => console.log('pageerror:', e.message));
+      await page.addInitScript((t) => {
+        try {
+          localStorage.setItem('halugraph.theme', t);
+          localStorage.setItem('halugraph.tutorial.v1', 'dismissed');
+        } catch {}
+      }, theme);
+      await page.goto(url);
+      await page.waitForSelector('[data-tour="statusbar"]');
+      await page.evaluate(() => window.__halugraph.workbench.showPanel('agent'));
+      const panel = page.locator('[data-tour="agent"]');
+      await panel.getByTestId('timeline-compile').first().waitFor();
+      await page.waitForTimeout(400);
+      const tag = `compile-updates-${theme}-${width}x${height}`;
+      const group = panel.locator('xpath=ancestor::*[contains(concat(" ", @class, " "), " dv-groupview ")][1]');
+      await page.screenshot({ path: `${outDir}/${tag}.png`, animations: 'disabled' });
+      // the panel maximized (its tab's context menu), so every card is in the picture
+      await page.locator('.dv-tab', { hasText: /^\s*Agent\s*$/i }).first().click({ button: 'right' });
+      const maximize = page.getByRole('menuitem', { name: /maximi/i });
+      if (await maximize.count()) await maximize.first().click();
+      else await page.keyboard.press('Escape');
+      await page.waitForTimeout(300);
+      await group.screenshot({ path: `${outDir}/${tag}-panel.png`, animations: 'disabled' });
+      // the running card, expanded
+      const running = panel.locator('[data-testid="timeline-compile"][data-state="running"]');
+      await running.getByRole('button', { name: /^Show details/ }).click();
+      await page.waitForTimeout(200);
+      await running.scrollIntoViewIfNeeded();
+      await group.screenshot({ path: `${outDir}/${tag}-panel-expanded.png`, animations: 'disabled' });
+      await page.close();
+    });
+  }
 }
 
 await browser.close();

@@ -312,11 +312,15 @@ export interface StatusDeleteResponse {
   removed: boolean;
 }
 
-/** POST /api/agent/log (agent) */
+/**
+ * POST /api/agent/log (agent). Exactly `{text, level?}`: *(compile updates, spec §6.4)* a `compileId` in the
+ * body is ignored — the server ties the line to the compile the agent is working on itself.
+ */
 export interface LogRequest {
   text: string;
   level?: LogLevel;
 }
+/** *(compile updates, spec §6.4)* During a compile `entry.compileId` names it (the line is a compile update). */
 export interface LogResponse {
   entry: LogEntry;
 }

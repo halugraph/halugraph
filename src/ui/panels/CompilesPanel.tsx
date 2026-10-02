@@ -53,6 +53,7 @@ import {
   isPreparingCompile,
   latestBuildStamp,
   oldCompilesToDelete,
+  preparingText,
   progressPercent,
   type CompileFilter,
 } from './compiles/model';
@@ -88,7 +89,7 @@ async function cancelWithConfirm(rec: CompileRecord) {
 
 function ProgressCell({ rec }: { rec: CompileRecord }) {
   if (isPreparingCompile(rec)) {
-    const text = `Preparing — copying the app of ${rec.preparingFrom}…`;
+    const text = preparingText(rec);
     return (
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
         <LinearProgress aria-label={`Preparing ${rec.id}`} color="warning" sx={{ width: 64, flexShrink: 0, height: 4, borderRadius: 2 }} />

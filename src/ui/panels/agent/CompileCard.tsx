@@ -1,0 +1,296 @@
+/**
+ * A **compile card** of the Agent timeline (spec §7.5 "compile updates"): one compile's lines grouped under a
+ * header (graph, id, state chip, start time, duration, **Show in Compiles**). Live (queued / running): the
+ * progress text and bar and the latest three agent updates, the newest marked (`data-latest`,
+ * `aria-current="step"`); queued: *Waiting for the agent…*, or *Preparing — copying the app of <prev>…* with a bar
+ * while halugraph still prepares it. Ended: collapsed to its outcome (`compile-outcome`). **Show details (N)** lists every
+ * line of the compile. The card root is a named `role="group"` with `aria-live="off"`, so nothing inside it is
+ * read out by the polite timeline (`CompileUpdatesAnnouncer` speaks updates, throttled); the ticking duration is
+ * hidden from screen readers. The view model is `compileGroup.ts`.
+ *
+ * Also home of `Time`, the timeline's HH:MM `<time>` (shared with `AgentTimeline`).
+ */
+import { useId } from 'react';
+import { Box, Button, IconButton, LinearProgress, Tooltip, Typography } from '@mui/material';
+import { alpha, type Theme } from '@mui/material/styles';
+import BlockOutlined from '@mui/icons-material/BlockOutlined';
+import BuildOutlined from '@mui/icons-material/BuildOutlined';
+import CheckCircleOutlined from '@mui/icons-material/CheckCircleOutlined';
+import DeleteOutlined from '@mui/icons-material/DeleteOutlined';
+import DnsOutlined from '@mui/icons-material/DnsOutlined';
+import ErrorOutlined from '@mui/icons-material/ErrorOutlined';
+import ReadMoreOutlined from '@mui/icons-material/ReadMoreOutlined';
+import ReportProblemOutlined from '@mui/icons-material/ReportProblemOutlined';
+import type { LogLevel } from '../../../shared/types';
+import { workbench } from '../../state/workbench';
+import { monoFont } from '../../theme';
+import { CompileStateChip, useNow } from '../compiles/CompileStateChip';
+import { showCompile } from '../compiles/focus';
+import { COMPILE_STATE_META, formatDuration } from '../compiles/model';
+import { compileGroupView, problemsLabel, WAITING_TEXT, type CompileOutcome, type CompileRow } from './compileGroup';
+import { setCompileGroupExpanded, useCompileGroups } from './compileGroupState';
+import type { CompileItem } from './timeline';
+
+function clock(at: number): string {
+  if (!Number.isFinite(at)) return '';
+  return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+/** HH:MM as a `<time>` with the full date and time as its tooltip (nothing for an unknown time). */
+export function Time({ at, testId }: { at: number; testId?: string }) {
+  const text = clock(at);
+  if (!text) return null;
+  return (
+    <Box
+      component="time"
+      data-testid={testId}
+      dateTime={new Date(at).toISOString()}
+      title={new Date(at).toLocaleString()}
+      sx={{ fontSize: 10.5, color: 'text.disabled', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
+    >
+      {text}
+    </Box>
+  );
+}
+
+/** The timeline's text colour of a log level (undefined: the normal text colour). */
+export function levelColor(level: LogLevel): string | undefined {
+  if (level === 'error') return 'error.main';
+  if (level === 'warning') return 'warning.main';
+  if (level === 'debug') return 'text.secondary';
+  return undefined;
+}
+
+/** The accent of a card: its state's colour (Compiles panel), muted for cancelled / deleted. */
+function accentOf(t: Theme, state: string): string {
+  const color = state in COMPILE_STATE_META ? COMPILE_STATE_META[state as keyof typeof COMPILE_STATE_META].color : 'default';
+  return color === 'default' ? t.palette.text.disabled : t.palette[color].main;
+}
+
+/** One agent update: its time, then the text (clamped to four lines while the card is collapsed). */
+function UpdateRow({ r, latest, clamp }: { r: CompileRow; latest: boolean; clamp: boolean }) {
+  const warn = r.level === 'error' || r.level === 'warning';
+  return (
+    <Box
+      component="li"
+      data-testid="compile-update"
+      data-level={r.level}
+      data-latest={latest ? 'true' : undefined}
+      aria-current={latest ? 'step' : undefined}
+      sx={(t) => ({
+        listStyle: 'none',
+        position: 'relative',
+        display: 'flex',
+        alignItems: 'baseline',
+        gap: 0.75,
+        pl: 1.25,
+        py: 0.25,
+        borderLeft: `2px solid ${latest ? t.palette.primary.main : warn ? t.palette[r.level === 'error' ? 'error' : 'warning'].main : t.palette.hlg.border}`,
+        ...(latest ? { bgcolor: alpha(t.palette.primary.main, t.palette.mode === 'dark' ? 0.1 : 0.06), borderTopRightRadius: 4, borderBottomRightRadius: 4 } : {}),
+      })}
+    >
+      {latest && (
+        <Box
+          aria-hidden="true"
+          sx={{
+            position: 'absolute',
+            left: -5,
+            top: 9,
+            width: 8,
+            height: 8,
+            borderRadius: '50%',
+            bgcolor: 'primary.main',
+            boxShadow: (t) => `0 0 0 2px ${t.palette.hlg.sidebar}`,
+            animation: 'hlg-update-pulse 1.8s ease-in-out infinite',
+            '@keyframes hlg-update-pulse': { '0%, 100%': { opacity: 1 }, '50%': { opacity: 0.35 } },
+            '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
+          }}
+        />
+      )}
+      <Time at={r.at} />
+      <Box
+        data-clamped={clamp ? 'true' : 'false'}
+        title={clamp && r.text.length > 240 ? r.text : undefined}
+        sx={{
+          minWidth: 0,
+          flex: 1,
+          fontSize: r.level === 'debug' ? 11.5 : 12.5,
+          lineHeight: 1.45,
+          whiteSpace: 'pre-wrap',
+          overflowWrap: 'anywhere',
+          color: levelColor(r.level) ?? (latest ? 'text.primary' : 'text.secondary'),
+          fontWeight: latest ? 500 : 400,
+          ...(clamp ? { display: '-webkit-box', WebkitLineClamp: 4, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : {}),
+        }}
+      >
+        {r.text}
+      </Box>
+    </Box>
+  );
+}
+
+/** A server line of the compile (expanded only): muted, centred on the card's text column. */
+function SystemRow({ r }: { r: CompileRow }) {
+  return (
+    <Box
+      component="li"
+      data-testid="compile-system"
+      data-level={r.level}
+      sx={{ listStyle: 'none', display: 'flex', alignItems: 'baseline', gap: 0.75, pl: 1.25, py: 0.125, borderLeft: '2px solid transparent', color: r.level === 'error' ? 'error.main' : r.level === 'warning' ? 'warning.main' : 'text.secondary' }}
+    >
+      <Time at={r.at} />
+      <DnsOutlined sx={{ fontSize: 11, opacity: 0.7, alignSelf: 'center' }} />
+      <Typography variant="caption" sx={{ minWidth: 0, flex: 1, overflowWrap: 'anywhere', fontSize: 11.5 }}>
+        {r.text}
+      </Typography>
+    </Box>
+  );
+}
+
+const OUTCOME_ICON = { succeeded: CheckCircleOutlined, failed: ErrorOutlined, cancelled: BlockOutlined, deleted: DeleteOutlined } as const;
+const OUTCOME_COLOR = { succeeded: 'success.main', failed: 'error.main', cancelled: 'text.secondary', deleted: 'text.secondary' } as const;
+
+function Outcome({ outcome }: { outcome: CompileOutcome }) {
+  const Icon = OUTCOME_ICON[outcome.kind];
+  const summary = 'summary' in outcome ? outcome.summary : undefined;
+  return (
+    <Box data-testid="compile-outcome" data-kind={outcome.kind} sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.75, color: OUTCOME_COLOR[outcome.kind], fontSize: 12.5, lineHeight: 1.45 }}>
+      <Icon sx={{ fontSize: 15, mt: '1px', flexShrink: 0 }} />
+      <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+        <Box component="span" sx={{ fontWeight: 600 }}>
+          {outcome.head}
+        </Box>
+        {summary ? ` — ${summary}` : null}
+      </Box>
+    </Box>
+  );
+}
+
+export function CompileCard({ item, problems }: { item: CompileItem; problems: number }) {
+  const now = useNow(item.record?.state === 'running', 1000);
+  const v = compileGroupView(item, { now, problems });
+  const expanded = useCompileGroups((s) => s.expanded[item.compileId] === true);
+  const rowsId = `${useId()}-rows`;
+  const open = expanded && v.showToggle;
+  const problemsText = problemsLabel(v.problems);
+  const shown: CompileRow[] = open ? v.rows : v.live ? v.latest : v.lastUpdate ? [v.lastUpdate] : [];
+
+  return (
+    <Box
+      data-testid="timeline-compile"
+      data-compile-id={v.compileId}
+      data-state={v.state}
+      data-live={v.live ? 'true' : undefined}
+      role="group"
+      aria-label={v.ariaLabel}
+      aria-live="off"
+      sx={(t) => {
+        const accent = accentOf(t, v.state);
+        const dark = t.palette.mode === 'dark';
+        return {
+          flexShrink: 0,
+          borderRadius: 1.5,
+          border: `1px solid ${v.live ? alpha(accent, dark ? 0.45 : 0.4) : t.palette.hlg.border}`,
+          boxShadow: `inset 3px 0 0 ${v.live ? accent : alpha(accent, 0.7)}`,
+          bgcolor: v.live ? alpha(accent, dark ? 0.06 : 0.04) : dark ? alpha(t.palette.common.white, 0.025) : alpha(t.palette.common.black, 0.015),
+          pl: 1.5,
+          pr: 1,
+          py: 0.75,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 0.625,
+          minWidth: 0,
+        };
+      }}
+    >
+      <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 0.75, rowGap: 0.25, minWidth: 0 }}>
+        <BuildOutlined aria-hidden="true" sx={{ fontSize: 14, color: 'text.secondary' }} />
+        <Typography component="span" sx={{ fontSize: 12.5, fontWeight: 600, overflowWrap: 'anywhere' }}>
+          {v.title}
+        </Typography>
+        <Tooltip title={`Compile id — its folder is agents/compiles/${v.compileId}`}>
+          <Box component="code" data-testid="compile-id" sx={{ fontFamily: monoFont, fontSize: 10.5, color: 'text.disabled' }}>
+            {v.compileId}
+          </Box>
+        </Tooltip>
+        <Box sx={{ flex: 1 }} />
+        <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, flexWrap: 'nowrap' }}>
+          {v.state === 'deleted' ? (
+            <Box component="span" sx={(t) => ({ height: 20, px: 1, display: 'inline-flex', alignItems: 'center', borderRadius: 10, fontSize: 11.5, fontWeight: 600, color: 'text.secondary', border: `1px solid ${t.palette.hlg.border}` })}>
+              Deleted
+            </Box>
+          ) : (
+            <CompileStateChip state={v.state} />
+          )}
+          <Time at={v.startedAt} testId="compile-started" />
+          {v.durationMs !== null && (
+            <Box component="span" data-testid="compile-duration" aria-hidden="true" sx={{ fontSize: 10.5, color: 'text.disabled', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+              {formatDuration(v.durationMs)}
+            </Box>
+          )}
+          {v.state !== 'deleted' && (
+            <Tooltip title="Show in Compiles">
+              <IconButton size="small" aria-label="Show in Compiles" onClick={() => showCompile(v.compileId)} sx={{ p: 0.25, my: -0.25 }}>
+                <ReadMoreOutlined sx={{ fontSize: 15 }} />
+              </IconButton>
+            </Tooltip>
+          )}
+        </Box>
+      </Box>
+
+      {v.waiting && (
+        <Typography variant="body2" sx={{ fontSize: 12, color: 'text.secondary', fontStyle: 'italic' }}>
+          {WAITING_TEXT}
+        </Typography>
+      )}
+      {v.preparing && (
+        <Box data-testid="compile-preparing" sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+          <Typography variant="body2" noWrap title={v.preparing} sx={{ fontSize: 12, color: 'text.secondary', fontStyle: 'italic', minWidth: 0, flexShrink: 1 }}>
+            {v.preparing}
+          </Typography>
+          <LinearProgress aria-label={`Preparing ${v.compileId}`} color="warning" sx={{ flex: 1, minWidth: 48, height: 3, borderRadius: 2 }} />
+        </Box>
+      )}
+      {v.progress && (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+          <Typography variant="body2" noWrap title={v.progress.text} sx={{ fontSize: 12, color: 'text.secondary', minWidth: 0, flexShrink: 1 }}>
+            {v.progress.text}
+          </Typography>
+          <LinearProgress
+            variant={v.progress.value === null ? 'indeterminate' : 'determinate'}
+            {...(v.progress.value === null ? {} : { value: v.progress.value })}
+            aria-label={`Progress of ${v.compileId}`}
+            sx={{ flex: 1, minWidth: 48, height: 3, borderRadius: 2 }}
+          />
+          {v.progress.value !== null && (
+            <Typography variant="caption" sx={{ color: 'text.secondary', fontVariantNumeric: 'tabular-nums', fontSize: 10.5 }}>
+              {v.progress.value}%
+            </Typography>
+          )}
+        </Box>
+      )}
+      {v.outcome && <Outcome outcome={v.outcome} />}
+
+      <Box component="ul" id={rowsId} aria-label="Compile updates" sx={{ m: 0, p: 0, display: shown.length ? 'flex' : 'none', flexDirection: 'column', gap: 0.25 }}>
+        {shown.map((r) =>
+          r.kind === 'update' ? <UpdateRow key={r.id} r={r} latest={v.live && r.id === v.latestId} clamp={!open} /> : <SystemRow key={r.id} r={r} />,
+        )}
+      </Box>
+
+      {(problemsText || v.showToggle) && (
+        <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.5, ml: -0.75, '& .MuiButton-root': { minHeight: 22, py: 0, fontSize: 12 } }}>
+          {problemsText && (
+            <Button size="small" color="error" startIcon={<ReportProblemOutlined sx={{ fontSize: '14px !important' }} />} onClick={() => workbench.showPanel('problems')}>
+              {problemsText}
+            </Button>
+          )}
+          {v.showToggle && (
+            <Button size="small" aria-expanded={open} aria-controls={rowsId} onClick={() => setCompileGroupExpanded(item.compileId, !open)} sx={{ color: 'text.secondary' }}>
+              {open ? 'Show fewer' : `Show details (${v.detailsCount})`}
+            </Button>
+          )}
+        </Box>
+      )}
+    </Box>
+  );
+}

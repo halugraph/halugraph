@@ -509,22 +509,34 @@ tools/cmd/halugraph-client log TEXT [--level debug|info|warning|error]
 `POST /api/agent/log {"text", "level"?}`. Appends a line to the timeline in the Agent panel. Log what you
 are doing at a useful granularity: one line per step, not per file.
 
+**Compile updates.** During a compile — from the `wait` that hands you the compile event until
+`compile done` (or a cancel, or your next `wait`) — the line is shown under that compile in the Agent panel,
+with its time: an update for the artist, what you did and what comes next in plain words. One per step
+(process/compile.md §2).
+
 | flag | meaning |
 |---|---|
 | `--level L` | `debug`, `info` (default), `warning`, `error` |
 
 ```bash
 tools/cmd/halugraph-client log "Reviewed graph main: 7 nodes, 1 warning"
+tools/cmd/halugraph-client log "Wrote the sequencer and 4 drum voices; the mixer next"
 ```
 
 ```json
 {
-  "ok": true
+  "entry": {
+    "id": "log-mfxk2a3c-9f3a1b2c",
+    "level": "info",
+    "text": "Wrote the sequencer and 4 drum voices; the mixer next",
+    "source": "agent",
+    "createdAt": "2026-09-28T18:04:12.345Z",
+    "compileId": "20260928-180000"
+  }
 }
 ```
 
-(The exact acknowledgement object depends on the server version; an empty 2xx body prints
-`{"ok": true}`.)
+`compileId` is there only during a compile (it names the compile the line is shown under).
 
 ### `error` — report a problem
 
@@ -956,7 +968,8 @@ Follow the instructions; the notes below are the gist.
 
 The user pressed Compile. Run `compile start <compileId>`, follow `process/compile.md` using `paths`
 (read the snapshot with `graph <graph> --resolved --compile <compileId>`), report problems with
-`error … --compile <compileId>`, finish with `compile done`, then `wait` again. `previous` is the
+`error … --compile <compileId>`, post a short `log` update after every step (the artist sees them under
+this compile), finish with `compile done`, then `wait` again. `previous` is the
 successful compile this one builds on (the one of the same graph that finished last, else the one of
 any graph that finished last), which you can reuse for an incremental build. When `seededFrom` is set,
 halugraph already copied that compile's `app/` (sources, config, `node_modules`, caches — not `dist/` or
@@ -1086,7 +1099,8 @@ loop:
 Good habits:
 
 * **Keep the user informed without blocking them.** Use `status` / `compile progress` for long steps,
-  `notify` for results, and `ask` / `dialog` only when you really need a decision.
+  a `log` update after every compile step, `notify` for results, and `ask` / `dialog` only when you
+  really need a decision.
 * **Ask instead of guessing** when a graph is contradictory or an action is ambiguous. Report the
   specific spots with `error --graph --node --port` so the user can click to them.
 * **One event at a time.** Finish, or deliberately park, the current event before you call `wait`
