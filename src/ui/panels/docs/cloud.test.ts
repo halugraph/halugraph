@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PASSWORD_FAILURE_LOGIN_RULE, PASSWORD_FAILURE_RULE, PASSWORD_SUCCESS_RULE } from '../../../cloud/auth/rateLimit';
 import { PREVIEW_PAGE_TEXT } from '../../../cloud/gateway/pages';
+import { LANDING_TEXT } from '../../../cloud/gateway/site';
 import { WRONG_PASSWORD_TEXT } from '../../../dashboard/api';
 import { DASH_LABELS, ONLY_SELECT, TARGET_STEPS } from '../../../dashboard/labels';
 import { EMPTY_PROJECTS_TEXT } from '../../../dashboard/ProjectsCard';
@@ -57,6 +58,12 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
     expect(doc).toContain(SESSION_END_TEXT['access-removed'].title);
     expect(doc).toContain(SESSION_END_TEXT['workspace-stopped'].title);
     expect(doc).toContain('Sign in again');
+  });
+
+  // *(spec §13.14)* the landing page's one sign-in link, as each sign-in kind labels it
+  it("the landing page's sign-in link, in both sign-in kinds (spec §13.14)", () => {
+    expect(oneLine(section(read('cloud'), 'Signing in'))).toContain(`Choose **${LANDING_TEXT.github.signIn}**`);
+    expect(oneLine(section(read('cloud'), 'Password sign-in (demos)'))).toContain(`choose **${LANDING_TEXT.password.signIn}**`);
   });
 
   it('the update offer, the lost connection and the connect card', () => {
@@ -142,6 +149,13 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
       expect(sec).toContain('is not signed in to halugraph is asked to sign in');
       expect(sec).toContain(`Any other signed-in account — an administrator’s included — gets ${PREVIEW_PAGE_TEXT.notFound}`);
       expect(sec).not.toMatch(/someone you send the link to: they get/);
+    });
+
+    // *(spec §13.14 Preview hosts)* robots.txt keeps crawlers out; a link card shows at most the 401 page; rotate to retire
+    it('search engines and link cards: no build in a card, a posted link retired by rotating', () => {
+      expect(sec).toContain('Search engines are asked to stay away from previews');
+      expect(sec).toContain(`a card of the notice ${PREVIEW_PAGE_TEXT.signInTitle}`);
+      expect(sec).toContain(`${DASH_LABELS.rotateLink} retires it for good`);
     });
 
     it("previews on halugraph.com are the site's own subdomains, not a separate site", () => {
