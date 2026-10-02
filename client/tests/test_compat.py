@@ -87,9 +87,10 @@ class CompatTest(unittest.TestCase):
 
     def test_single_file_no_py_extension(self):
         # the client is one python file (its first lines are its own sh launcher) plus the cmd.exe launcher;
-        # (M6) next to them only the MCP relay, which is node, not python (templates/mcp-relay.test.ts)
+        # (M6) next to them only node tools, not python: the MCP relay (templates/mcp-relay.test.ts) and the App
+        # node's picture helper (templates/halugraph-picture.test.ts)
         self.assertFalse(SCRIPT.endswith('.py'))
-        self.assertEqual(sorted(os.listdir(os.path.join(TOOLS_DIR, 'cmd'))), ['halugraph-client', 'halugraph-client.cmd', 'halugraph-mcp.mjs'])
+        self.assertEqual(sorted(os.listdir(os.path.join(TOOLS_DIR, 'cmd'))), ['halugraph-client', 'halugraph-client.cmd', 'halugraph-mcp.mjs', 'halugraph-picture.mjs'])
 
 
 if __name__ == '__main__':
