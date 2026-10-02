@@ -1868,11 +1868,11 @@ show while any status is `busy` or a compile is queued/running. They never block
 * Per-browser preferences in localStorage: `halugraph.layout.v1`, `halugraph.theme`,
   `halugraph.tutorial.v1`, `halugraph.explorer.v1`, `halugraph.library.v1`, `halugraph.library.recent.v1`,
   `halugraph.inspector.sections`, `halugraph.problems.filters.v1`, `halugraph.preview.device`,
-  `halugraph.agent.draft`, `halugraph.graph.minimap`, `halugraph.graph.snap`; *(M4)*
+  `halugraph.preview.enabled` (`'0'` = the Preview is off, §7.5), `halugraph.agent.draft`, `halugraph.graph.minimap`, `halugraph.graph.snap`; *(M4)*
   `halugraph.terminalShell.v1`; *(M5)* `halugraph.launcher.v1` (the launcher's choice per project root) and
   `halugraph.terminal.screenReader.v1`. localStorage is per origin
   (host:port), so a project opened on another port starts fresh. *(M7)* Behind the cloud gateway one origin
-  holds many users and projects: the layout, Explorer, Library recent and Agent draft keys are per project,
+  holds many users and projects: the layout, Explorer, Library recent, Preview on / off and Agent draft keys are per project,
   the tutorial and launcher keys per user (`scopedKey`, `src/ui/state/storageScope.ts`; §13.6 item 2); every
   key in `src/ui` has a recorded decision (a test fails on a new key without one).
 
@@ -2383,12 +2383,29 @@ per-node upload rows with cancel.
   the UI never touches its DOM. Loading bar, auto-reload with an “Updated to build X” badge when a newer
   build succeeds, a building banner while a compile runs, a notice when viewing an older build, an empty
   state with F5, a Compile button and the compact connect card — *(M5)* without a connected agent the
-  empty state shows the agent launcher first and Compile becomes the secondary button. URLs always come from
+  empty state shows the agent launcher first and Compile becomes the secondary button. *(M7 addendum)* An
+  on / off toggle between reload and open in new tab (an eye icon; a toggle button named *Run the app in the
+  Preview* whose `aria-pressed` says it is on — the name never changes —, its tooltip *Turn the preview off (the
+  app stops running here)* / *Turn the preview on*; also the command *Turn preview off / on*,
+  `run.togglePreview`, in **Run**, which shows the panel): off unmounts the frame, so nothing of the app runs in
+  the panel (for an app open in another tab or window: no sound twice, no CPU for a second copy), and the stage
+  shows *Preview is off* (test id `preview-off`; its text, naming the build that turning on would show, is a
+  `role="status"` region, the buttons are not) with **Turn on** (the focus then moves to the toggle) and **Open
+  in a new tab**; a running compile's banner stays in view under it (a short panel leaves the picture out).
+  While off, reload is disabled, a new build loads nothing and shows no badge, the older-build notice waits, and
+  the Compiles panel marks the build only quietly (its tooltip says the Preview is off); the build selector,
+  device menu and URL bar keep working. Turning on mounts a fresh frame at the current target (latest = the
+  build served then). Remembered in localStorage `halugraph.preview.enabled` (`'0'` = off, anything else or no
+  storage = on; shared by every halugraph window of the project in that browser, read when a page loads; per
+  project in the cloud, §13.6 item 2); showing a build from Compiles or Welcome, or the tutorial's *Watch it
+  build* step, turns it on. Before there is a build to show, the toggle and the command are disabled (the empty
+  state is unchanged). URLs always come from
   `ProjectInfo.previewBaseUrl` (+ `CompileRecord.previewUrl`); when the page is opened from another machine
   (page host not loopback) and the announced preview host is loopback, the UI swaps in
   `window.location.hostname` (same port and path; a DNS name still needs `--host <name>`).
 * **Compiles**: state pill, id, graph, progress bar + text (or summary), start time, a live duration;
-  filters by state with counts; the row shown in Preview is highlighted. Row actions: Preview (selects the
+  filters by state with counts; the row shown in Preview is highlighted *(M7 addendum: only quietly while the
+  Preview is off, its id tooltip saying so)*. Row actions: Preview (selects the
   build, shows the Preview panel), open in new tab, Cancel (confirmed; refused for a compile that just
   finished), Copy folder path (absolute `<root>/agents/compiles/<id>`; *(M4)* with the server's separator —
   `C:\…\agents\compiles\<id>` on Windows, `joinNativePath`). `showCompile(id)` opens the panel
@@ -2481,7 +2498,7 @@ Ctrl+Shift+Y agent panel *(M5; was Ctrl+`)* · Ctrl+` toggle terminal · Ctrl+Sh
   editor that focuses itself keeps the focus.
 * Extra commands: File → Open main graph, File → New node type…, Run → Compile active graph, Run → Cancel
   compile (targets the running compile, else the newest queued one), Run → Open preview in new tab,
-  Run → Message the agent…, Run → Clear agent problems, View → one entry per panel, View → Toggle light /
+  Run → Turn preview off / on, Run → Message the agent…, Run → Clear agent problems, View → one entry per panel, View → Toggle light /
   dark theme (also a button in the menu bar), Help → About.
 
 *(M2)* As implemented:
@@ -4700,7 +4717,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
      `src/ui/state/storageScope.ts`: `scopedKey(key)` reads the `halugraph-storage-scope` meta synchronously
      (before the layout is restored); without the meta (local mode) every key stays as it is, so there is no
      migration. Project scope (`<key>@<userId>.<projectId>`): `halugraph.layout.v1`, `halugraph.explorer.v1`,
-     `halugraph.library.recent.v1`, `halugraph.agent.draft`. User scope (`<key>@<userId>`):
+     `halugraph.library.recent.v1`, `halugraph.preview.enabled`, `halugraph.agent.draft`. User scope (`<key>@<userId>`):
      `halugraph.tutorial.v1`, `halugraph.launcher.v1`. Every other key stays per browser. Project scopes are
      capped at 30 (least recently used out, index `halugraph.scopes.v1`; evicted when a page loads). `<userId>`
      contains no `.`: the user scope is the part before the first dot. A test lists every storage key in

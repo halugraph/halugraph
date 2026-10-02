@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Follow-ups after the first deployment
+
+- **Preview on / off** (asked for so an app opened in another window does not run twice): an eye button in the
+  Preview toolbar ("Run the app in the Preview", `aria-pressed`), **Run → Turn preview off / on** and the
+  placeholder's **Turn on**. Off unmounts the frame — nothing of the app runs there; new builds load nothing
+  until it is on again; **Open in a new tab** still works. Remembered in `halugraph.preview.enabled` (per
+  project in the cloud). Showing a build from Compiles or Welcome, and the tutorial's "Watch it build" step,
+  turn it on; a Compiles row no longer claims its build is shown while the Preview is off. Spec §7.1, §7.5,
+  §7.7, §13.6. One builder, two reviewers (15 findings: 12 fixed, 1 kept as designed — the choice is shared
+  by the windows of a browser, documented), a separate verifier with 11 mutation checks; e2e
+  `preview-toggle.spec.ts`.
+
 ### The first deployment on ornio, and Playwright in the workspace
 
 halugraph.com runs on ornio behind Cloudflare with password sign-in (`deploy/ornio/README.md`). What the

@@ -42,7 +42,7 @@ export const MENUS: MenuDef[] = [
   {
     id: 'run',
     label: 'Run',
-    items: ['run.compile', 'run.compileActive', 'run.cancelCompile', DIVIDER, 'run.openPreview', DIVIDER, 'agent.message', 'agent.clearProblems'],
+    items: ['run.compile', 'run.compileActive', 'run.cancelCompile', DIVIDER, 'run.openPreview', 'run.togglePreview', DIVIDER, 'agent.message', 'agent.clearProblems'],
   },
   { id: 'help', label: 'Help', items: ['help.tutorial', 'help.docs', 'help.shortcuts', DIVIDER, 'help.about'] },
 ];

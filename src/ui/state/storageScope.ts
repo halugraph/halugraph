@@ -6,7 +6,7 @@
  *
  * | scope | key in storage | keys |
  * |---|---|---|
- * | project | `<key>@<userId>.<projectId>` | layout, Explorer folders, Library recent, Agent draft |
+ * | project | `<key>@<userId>.<projectId>` | layout, Explorer folders, Library recent, Agent draft, Preview on / off |
  * | user | `<key>@<userId>` | tutorial progress, the launcher's remembered agent |
  * | browser | `<key>` | everything else (theme, panel preferences …) |
  *
@@ -30,6 +30,7 @@ export const STORAGE_KEY_SCOPES: Readonly<Record<string, StorageScopeKind>> = {
   'halugraph.explorer.v1': 'project',
   'halugraph.library.recent.v1': 'project',
   'halugraph.agent.draft': 'project',
+  'halugraph.preview.enabled': 'project',
   'halugraph.tutorial.v1': 'user',
   'halugraph.launcher.v1': 'user',
   'halugraph.theme': 'browser',

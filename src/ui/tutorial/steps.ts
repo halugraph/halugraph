@@ -13,6 +13,7 @@ import { openShortcuts } from '../help/ShortcutsDialog';
 import { editorId } from '../layout/panelIds';
 import { notify } from '../state/ui';
 import { getDockApi } from '../state/workbench';
+import { usePreviewUi } from '../panels/preview/previewState';
 import { OUTPUT_TYPE } from '../../shared/types';
 import {
   BUTTON_TYPE,
@@ -424,6 +425,8 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
     },
     onEnter: (env) => {
       env.workbench.showPanel('problems');
+      // the step asks you to click the running app: a Preview that was left off is turned on (like showBuildInPreview)
+      usePreviewUi.getState().setEnabled(true);
       env.workbench.showPanel('preview');
     },
     actions: [

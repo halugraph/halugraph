@@ -1,10 +1,20 @@
 /**
  * Preview panel (spec §7.5): the built app in an iframe. Toolbar with the build selector (latest or a
- * specific succeeded compile), device presets (scaled frame), reload / open in a new tab, and the full
- * testing URL with a copy button. Reloads by itself when a new build succeeds; explains how to compile
- * when there is nothing to show yet — *(M5)* without an agent, the agent launcher comes first there
+ * specific succeeded compile), device presets (scaled frame), reload, the on / off toggle, open in a new tab,
+ * and the full testing URL with a copy button. Reloads by itself when a new build succeeds; explains how to
+ * compile when there is nothing to show yet — *(M5)* without an agent, the agent launcher comes first there
  * (`src/ui/launcher/`: start Claude Code / Codex in a terminal tab, or the manual instructions) and
  * Compile becomes the secondary button.
+ *
+ * Off (`usePreviewUi.enabled`, remembered; the toolbar toggle — named *Run the app in the Preview*, `aria-pressed`
+ * = on, its tooltip says what a click does — and the command `run.togglePreview`): the frame is unmounted, so
+ * nothing of the app runs in the panel — for an app open in another tab or window (no sound twice, no CPU for a
+ * second copy). The stage then shows a calm placeholder (`preview-off`: which build *Turn on* would show — that
+ * text is the live region —, Turn on, Open in a new tab; the building banner pinned under it while a compile
+ * runs). *Turn on* there hands the focus to the toggle. Reload is disabled, a new build loads nothing and shows no
+ * "Updated" badge, the "Older build" notice waits; the build selector, device menu, URL bar and copy keep working.
+ * Turning on mounts a fresh frame at the current target (latest = what the server serves now). Showing a build
+ * from Compiles / Welcome (`showBuildInPreview`) or the tutorial's "Watch it build" turns it on.
  *
  * URLs always come from ProjectInfo.previewBaseUrl + CompileRecord.previewUrl (previews may be served
  * from their own origin).
@@ -36,6 +46,8 @@ import PhoneIphoneOutlined from '@mui/icons-material/PhoneIphoneOutlined';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import Refresh from '@mui/icons-material/Refresh';
 import TabletMacOutlined from '@mui/icons-material/TabletMacOutlined';
+import VisibilityOffOutlined from '@mui/icons-material/VisibilityOffOutlined';
+import VisibilityOutlined from '@mui/icons-material/VisibilityOutlined';
 import type { SvgIconComponent } from '@mui/icons-material';
 import type { CompileRecord } from '../../shared/types';
 import { runCommand } from '../commands/registry';
@@ -47,7 +59,7 @@ import { useHostedPage } from '../cloud/hosted';
 import { useStore } from '../state/store';
 import { monoFont } from '../theme';
 import { latestBuildStamp, latestServedCompile, progressPercent, succeededCompiles } from './compiles/model';
-import { DEVICE_IDS, DEVICES, fitScale, previewTarget, type DeviceId, type Size } from './preview/model';
+import { canShowPreview, DEVICE_IDS, DEVICES, fitScale, previewTarget, type DeviceId, type Size } from './preview/model';
 import { usePreviewUi } from './preview/previewState';
 
 /** Permissions the generated apps may ask for (spec §7.5). No sandbox locally: the app is the user's own. */
@@ -63,6 +75,15 @@ export const HOSTED_PREVIEW_SANDBOX =
 const EMPTY: CompileRecord[] = [];
 const FRAME_PADDING = 16;
 const UPDATED_BADGE_MS = 4000;
+/**
+ * The on / off toggle: a toggle button (`aria-pressed` = on) with a name that never changes — the WAI-ARIA toggle
+ * pattern: a name that flipped with the state would contradict "pressed". The tooltip says what a click does.
+ */
+export const PREVIEW_TOGGLE_NAME = 'Run the app in the Preview';
+const PREVIEW_TOGGLE_TIP = { on: 'Turn the preview off (the app stops running here)', off: 'Turn the preview on' } as const;
+/** The off placeholder's picture with its gap, and the room around the placeholder (padding 2 × 16, spacer ≥ 8). */
+const OFF_ART_HEIGHT = 76 + 12;
+const OFF_CHROME_HEIGHT = 16 * 2 + 8;
 
 const DEVICE_ICONS: Record<DeviceId, SvgIconComponent> = {
   responsive: FitScreenOutlined,
@@ -205,6 +226,94 @@ function buildLabel(c: CompileRecord): string {
   return `${c.id} · ${c.graph}`;
 }
 
+/** The build a frame would show, in words: "the latest build, `c2` · main" / "build `c1` · drums". */
+function BuildName({ build, rec }: { build: string; rec: CompileRecord | null }) {
+  const id = rec && (
+    <>
+      <Box component="code" sx={{ fontFamily: monoFont, fontSize: '0.95em' }}>
+        {rec.id}
+      </Box>
+      {' · '}
+      {rec.graph}
+    </>
+  );
+  if (build === 'latest') return id ? <>the latest build, {id}</> : <>the latest build</>;
+  return id ? <>build {id}</> : <>build {build}</>;
+}
+
+/**
+ * The stage while the Preview is off: no frame, nothing of the app runs here. The placeholder scrolls on its own
+ * above the building banner, so a running compile stays in view in a short panel; where the picture would push
+ * the text or buttons out of view it is left out. Only the text is a live region (a new build re-announces the
+ * sentence, never the buttons).
+ */
+function PreviewOff({
+  build,
+  rec,
+  building,
+  onTurnOn,
+  onOpen,
+}: {
+  build: string;
+  rec: CompileRecord | null;
+  building: CompileRecord | null;
+  onTurnOn: () => void;
+  onOpen: () => void;
+}) {
+  // compact = the picture would push the text or the buttons out of view (a short panel, or a narrow one where the
+  // sentence wraps): leave it out. The text + buttons block is measured on its own, so leaving the picture out
+  // never changes what decides it (no flip-flop).
+  const areaRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const area = useElementSize(areaRef);
+  const body = useElementSize(bodyRef);
+  const compact = area.height > 0 && area.height < OFF_CHROME_HEIGHT + OFF_ART_HEIGHT + body.height;
+  return (
+    <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+      <Box ref={areaRef} sx={{ flex: 1, minHeight: 0, overflow: 'auto', p: 2, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5 }}>
+        <Box sx={{ flex: 1, minHeight: compact ? 0 : 8, maxHeight: 48 }} />
+        <Box data-testid="preview-off" sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5, maxWidth: 360, width: '100%' }}>
+          {!compact && (
+            <Box aria-hidden="true" sx={(t) => ({ color: t.palette.text.disabled })}>
+              <svg width="112" height="76" viewBox="0 0 112 76" fill="none">
+                <rect x="1" y="1" width="110" height="74" rx="8" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M1 15h110" stroke="currentColor" strokeWidth="1.5" />
+                <circle cx="9" cy="8" r="2" fill="currentColor" />
+                <circle cx="16" cy="8" r="2" fill="currentColor" />
+                <circle cx="23" cy="8" r="2" fill="currentColor" />
+                <path d="M38 45 C 46 34, 66 34, 74 45 C 66 56, 46 56, 38 45 Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+                <circle cx="56" cy="45" r="5" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M42 31 L70 59" stroke="#8a7cf0" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </Box>
+          )}
+          <Box ref={bodyRef} sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1.5, width: '100%' }}>
+            <Box role="status" sx={{ textAlign: 'center' }}>
+              <Typography variant="subtitle1">Preview is off</Typography>
+              <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.5 }}>
+                The app is not running here — handy while it is open in another tab or window. Turn it on to show <BuildName build={build} rec={rec} />.
+              </Typography>
+            </Box>
+            <Box className="preview-off-actions" sx={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 1, '& .MuiButton-root': { whiteSpace: 'nowrap' } }}>
+              <Button variant="contained" startIcon={<VisibilityOutlined />} onClick={onTurnOn}>
+                Turn on
+              </Button>
+              <Button variant="outlined" startIcon={<OpenInNew />} onClick={onOpen}>
+                Open in a new tab
+              </Button>
+            </Box>
+          </Box>
+        </Box>
+      </Box>
+      {building && (
+        <Box sx={{ flexShrink: 0, display: 'flex', justifyContent: 'center', px: 2, pt: 0.5, pb: 1.5 }}>
+          <BuildingBanner rec={building} overlay={false} />
+        </Box>
+      )}
+    </Box>
+  );
+}
+
 export function PreviewPanel() {
   const server = useStore((s) => s.server);
   const compiles = server?.compiles ?? EMPTY;
@@ -214,6 +323,9 @@ export function PreviewPanel() {
   const setBuild = usePreviewUi((s) => s.setBuild);
   const setDevice = usePreviewUi((s) => s.setDevice);
   const reload = usePreviewUi((s) => s.reload);
+  const enabled = usePreviewUi((s) => s.enabled);
+  const setEnabled = usePreviewUi((s) => s.setEnabled);
+  const toggleEnabled = usePreviewUi((s) => s.toggleEnabled);
   // (M7, spec §13.6 item 4) from the gateway's page meta too: the workspace can leave `hosted` out
   const hosted = useHostedPage();
 
@@ -232,11 +344,12 @@ export function PreviewPanel() {
     if (lastStamp.current === stamp) return;
     const had = lastStamp.current !== '';
     lastStamp.current = stamp;
-    // the first build (or the first state after mounting) mounts a fresh frame anyway: no second load
-    if (!stamp || !had || shownBuild !== 'latest') return;
+    // the first build (or the first state after mounting) mounts a fresh frame anyway: no second load;
+    // off: no frame to reload (turning on mounts a fresh one at what the server serves then)
+    if (!stamp || !had || shownBuild !== 'latest' || !enabled) return;
     setAutoToken((n) => n + 1);
     setUpdated(stamp.split('@')[0]);
-  }, [stamp, shownBuild]);
+  }, [stamp, shownBuild, enabled]);
   useEffect(() => {
     if (!updated) return;
     const t = setTimeout(() => setUpdated(null), UPDATED_BADGE_MS);
@@ -246,6 +359,22 @@ export function PreviewPanel() {
   const frameKey = `${target?.url ?? ''}#${reloadToken}#${autoToken}`;
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const loading = loadedKey !== frameKey;
+  // off unmounts the frame: the next one (on again) loads from scratch, with its loading bar and no stale badge
+  useEffect(() => {
+    if (enabled) return;
+    setLoadedKey(null);
+    setUpdated(null);
+  }, [enabled]);
+  // the same rule as run.togglePreview: a succeeded build and a usable preview URL
+  const canShow = canShowPreview(server, build);
+  const off = canShow && !enabled;
+  const openInTab = () => target && window.open(target.url, '_blank', 'noopener');
+  // "Turn on" in the placeholder unmounts the button that has the focus: hand it to the toggle, which stays
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const turnOn = () => {
+    setEnabled(true);
+    toggleRef.current?.focus();
+  };
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const stage = useElementSize(stageRef);
@@ -254,6 +383,7 @@ export function PreviewPanel() {
 
   // the build /preview/latest/ really serves (finished last), not simply the newest id
   const latestRec = useMemo(() => latestServedCompile(compiles), [compiles]);
+  const shownRec = shownBuild === 'latest' ? latestRec : (succeeded.find((c) => c.id === shownBuild) ?? null);
 
   return (
     <Box
@@ -265,9 +395,11 @@ export function PreviewPanel() {
         minHeight: 0,
         containerType: 'inline-size',
         '@container (max-width: 380px)': { '& .device-label': { display: 'none' } },
+        // a very narrow panel: the placeholder's buttons drop their icons, so "Open in a new tab" stays on one line
+        '@container (max-width: 260px)': { '& .preview-off-actions .MuiButton-startIcon': { display: 'none' } },
       }}
     >
-      {/* toolbar: build · device · reload · open */}
+      {/* toolbar: build · device · reload · on / off · open */}
       <Box sx={(t) => ({ display: 'flex', alignItems: 'center', gap: 0.5, px: 0.75, pt: 0.75, pb: 0.5, flexShrink: 0, borderBottom: hasBuild ? 'none' : `1px solid ${t.palette.hlg.border}` })}>
         <Select
           size="small"
@@ -301,14 +433,22 @@ export function PreviewPanel() {
         <DeviceMenu device={device} onPick={setDevice} />
         <Tooltip title="Reload">
           <span>
-            <IconButton aria-label="Reload" onClick={reload} disabled={!target || !hasBuild}>
+            <IconButton aria-label="Reload" onClick={reload} disabled={!canShow || !enabled}>
               <Refresh sx={{ fontSize: 17 }} />
+            </IconButton>
+          </span>
+        </Tooltip>
+        {/* describeChild: the tooltip describes; it must not name the wrapper after the action (see PREVIEW_TOGGLE_NAME) */}
+        <Tooltip title={enabled ? PREVIEW_TOGGLE_TIP.on : PREVIEW_TOGGLE_TIP.off} describeChild>
+          <span>
+            <IconButton ref={toggleRef} aria-label={PREVIEW_TOGGLE_NAME} aria-pressed={enabled} disabled={!canShow} onClick={toggleEnabled}>
+              {enabled ? <VisibilityOutlined sx={{ fontSize: 17 }} /> : <VisibilityOffOutlined sx={{ fontSize: 17, color: canShow ? 'primary.main' : undefined }} />}
             </IconButton>
           </span>
         </Tooltip>
         <Tooltip title="Open in a new tab">
           <span>
-            <IconButton aria-label="Open in a new tab" disabled={!target || !hasBuild} onClick={() => target && window.open(target.url, '_blank', 'noopener')}>
+            <IconButton aria-label="Open in a new tab" disabled={!canShow} onClick={openInTab}>
               <OpenInNew sx={{ fontSize: 16 }} />
             </IconButton>
           </span>
@@ -353,13 +493,15 @@ export function PreviewPanel() {
           flex: 1,
           minHeight: 0,
           overflow: 'hidden',
-          bgcolor: size ? (t.palette.mode === 'dark' ? '#141414' : '#ececec') : t.palette.hlg.editor,
-          backgroundImage: size ? `radial-gradient(${alpha(t.palette.text.primary, 0.09)} 1px, transparent 1px)` : 'none',
+          bgcolor: size && !off ? (t.palette.mode === 'dark' ? '#141414' : '#ececec') : t.palette.hlg.editor,
+          backgroundImage: size && !off ? `radial-gradient(${alpha(t.palette.text.primary, 0.09)} 1px, transparent 1px)` : 'none',
           backgroundSize: '14px 14px',
         })}
       >
-        {!hasBuild || !target ? (
+        {!canShow || !target ? (
           <EmptyState building={building} agentConnected={!!server?.agent.connected} />
+        ) : off ? (
+          <PreviewOff build={shownBuild} rec={shownRec} building={building} onTurnOn={turnOn} onOpen={openInTab} />
         ) : (
           <>
             {shownBuild !== 'latest' && (

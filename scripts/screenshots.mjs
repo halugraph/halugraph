@@ -629,12 +629,54 @@ const SCENES = [
   {
     name: 'preview',
     async run(s) {
+      await s.ensureBuild();
       await s.open();
       await s.showPanel('preview');
       await s.page.frameLocator('[data-tour="preview"] iframe').locator('h1').waitFor({ timeout: 8000 }).catch(() => {});
       await s.settle(500);
       await s.shot();
       await s.panelShot('preview');
+    },
+  },
+  {
+    // the Preview turned off (no frame: the app does not run there), wide and narrow, and with a compile running
+    name: 'preview-off',
+    async run(s) {
+      await s.ensureBuild();
+      await s.open();
+      await s.showPanel('preview');
+      const preview = s.panel('preview');
+      // the toggle's name is stable (aria-pressed = on); its tooltip says what a click does
+      const toggle = preview.getByRole('button', { name: 'Run the app in the Preview', exact: true });
+      await toggle.click();
+      await preview.getByTestId('preview-off').waitFor();
+      await s.page.mouse.move(0, 0); // no hover / tooltip on the toggle in the first pictures
+      await s.settle(400);
+      await s.shot();
+      await s.panelShot('preview');
+      await toggle.hover();
+      await s.page.getByRole('tooltip').waitFor({ timeout: 3000 }).catch(() => {});
+      await s.settle(300);
+      await s.panelShot('preview', 'toggle-tooltip');
+      await s.page.mouse.move(0, 0);
+      const id = await s.startCompile();
+      await s.client(['compile', 'progress', id, 'Generating node modules (3/7)', '--progress', '0.42']);
+      await preview.getByTestId('preview-building').waitFor({ timeout: 8000 }).catch(() => {});
+      await s.settle(400);
+      await s.panelShot('preview', 'building');
+      await s.api.post('/api/compile/cancel', { id });
+      await s.client(['wait', '--timeout', '1']).catch(() => {});
+      // Compiles while the Preview is off: the build it would show is marked only quietly
+      await s.showPanel('compiles');
+      await s.settle(400);
+      await s.panelShot('compiles', 'preview-off');
+      // a narrow window: a narrow Preview panel (toolbar crowding, wrapping)
+      const vp = s.page.viewportSize();
+      await s.page.setViewportSize({ width: 860, height: vp.height });
+      await s.settle(600);
+      await s.shot('narrow');
+      await s.panelShot('preview', 'narrow');
+      await s.page.setViewportSize(vp);
     },
   },
   {
@@ -914,6 +956,17 @@ function makeScene({ page, hlgp, dir, index, name, errors, written }) {
       await s.client(['wait', '--timeout', '2']);
       await s.client(['compile', 'start', compile.id]);
       return compile.id;
+    },
+    /** Make sure a succeeded build exists (the 'compiles' scene makes one; `--only preview` skips that scene). */
+    async ensureBuild() {
+      const state = await hlgp.api.get('/api/state');
+      if ((state.compiles ?? []).some((c) => c.state === 'succeeded')) return;
+      await s.client(['hello', '--name', 'Claude Code']);
+      const id = await s.startCompile();
+      const build = join(hlgp.root, 'agents', 'compiles', 'build', id);
+      mkdirSync(build, { recursive: true });
+      writeFileSync(join(build, 'index.html'), BUILD_HTML);
+      await s.client(['compile', 'done', id, '--summary', 'neon synth: keyboard, filter, glow']);
     },
     /** The agent side of one compile the UI requests: wait, start, progress, write a build, done. */
     async fakeAgentCompile() {

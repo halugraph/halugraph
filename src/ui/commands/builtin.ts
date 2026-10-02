@@ -14,6 +14,8 @@ import { pushBlocker } from '../git/model';
 import { useGit } from '../git/state';
 import { openShortcuts } from '../help/ShortcutsDialog';
 import { PANEL_IDS, PANEL_META, type PanelId } from '../layout/panelIds';
+import { canShowPreview } from '../panels/preview/model';
+import { usePreviewUi } from '../panels/preview/previewState';
 import { newNameProblem } from '../state/newName';
 import { activeCompiles, currentCompile, latestPreviewUrl } from '../state/selectors';
 import { useStore } from '../state/store';
@@ -193,6 +195,12 @@ async function cancelCompile() {
 function openPreview() {
   const url = latestPreviewUrl(useStore.getState().server) ?? `${fallbackPreviewBase()}latest/`;
   window.open(url, '_blank', 'noopener');
+}
+
+/** Turn the Preview off (no frame: the app stops running there) or on again, and show its panel. */
+function togglePreview() {
+  usePreviewUi.getState().toggleEnabled();
+  workbench.showPanel('preview');
 }
 
 /** A value for a markdown table cell: one line, pipes escaped. */
@@ -386,6 +394,15 @@ export function builtinCommands(): Command[] {
     },
     { id: 'run.cancelCompile', title: 'Cancel compile', category: 'Run', when: () => activeCompiles(useStore.getState().server).length > 0, run: cancelCompile },
     { id: 'run.openPreview', title: 'Open preview in new tab', category: 'Run', run: openPreview },
+    {
+      id: 'run.togglePreview',
+      title: 'Turn preview off / on',
+      category: 'Run',
+      description: 'Stop the app running in the Preview panel (e.g. while it is open in another window), or start it again',
+      // like the toolbar toggle: nothing to turn off before the first build (a silent, invisible switch otherwise)
+      when: () => canShowPreview(useStore.getState().server, usePreviewUi.getState().build),
+      run: togglePreview,
+    },
     // Agent
     { id: 'agent.message', title: 'Message the agent…', category: 'Agent', run: messageAgent },
     {

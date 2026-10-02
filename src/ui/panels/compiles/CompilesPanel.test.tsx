@@ -238,6 +238,26 @@ describe('CompilesPanel', () => {
     expect(rowOf('c1')).toHaveAttribute('data-previewing', 'false');
   });
 
+  it('while the Preview is off, the row of the build it would show does not claim to be shown there', async () => {
+    setCompiles([makeCompile('c2', { state: 'succeeded', finishedAt: t(20) }), makeCompile('c1', { state: 'succeeded', finishedAt: t(10) })]);
+    const user = userEvent.setup();
+    renderPanel();
+    const id = within(rowOf('c2')).getByText('c2');
+    await user.hover(id);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Shown in the Preview panel');
+    act(() => usePreviewUi.getState().setEnabled(false));
+    // still the build the Preview follows (Turn on shows it) …
+    expect(rowOf('c2')).toHaveAttribute('data-previewing', 'true');
+    expect(rowOf('c1')).toHaveAttribute('data-previewing', 'false');
+    // … but nothing runs there: no "Shown in the Preview panel", and the row says the Preview is off
+    await vi.waitFor(() => expect(screen.getByRole('tooltip')).toHaveTextContent("The Preview's build (the Preview is off)"));
+    expect(screen.queryByText('Shown in the Preview panel')).toBeNull();
+    expect(rowOf('c2')).toHaveAttribute('data-preview-off', 'true');
+    act(() => usePreviewUi.getState().setEnabled(true));
+    await vi.waitFor(() => expect(screen.getByRole('tooltip')).toHaveTextContent('Shown in the Preview panel'));
+    expect(rowOf('c2')).not.toHaveAttribute('data-preview-off');
+  });
+
   it('marks the newest succeeded build while the preview shows "latest"', () => {
     setCompiles([makeCompile('c3', { state: 'failed' }), makeCompile('c2', { state: 'succeeded', finishedAt: t(20) }), makeCompile('c1', { state: 'succeeded', finishedAt: t(10) })]);
     renderPanel();

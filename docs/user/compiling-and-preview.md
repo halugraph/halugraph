@@ -186,6 +186,15 @@ The **Preview** panel shows your app in a frame, exactly as it would run in its 
   is remembered.
 * It **reloads by itself** when a compile succeeds, and keeps running when you switch to another tab
   of its panel group.
+* **Turn it off** with the eye button in its toolbar (or **Run → Turn preview off / on**) when the app
+  is open in another tab or window: the frame closes, so the app stops running in the panel — no sound
+  playing twice, no second copy using the CPU or the microphone. *Preview is off* says which build it
+  would show; **Turn on** loads that build fresh (the newest one, if new builds came in meanwhile — they
+  do not reload anything while it is off). A running compile still shows its progress there. The choice
+  is remembered in this browser for the project — every halugraph window of it starts that way when it
+  (re)loads — and **Preview** on a build in the Compiles panel, or the tutorial's *Watch it build* step,
+  turns it on again. Before the first build there is nothing to turn off: the button and the command
+  wait for one.
 * Before the first successful compile it explains how to get one.
 
 Previews are served on **their own port** — by default the next free one after halugraph's (4747 →

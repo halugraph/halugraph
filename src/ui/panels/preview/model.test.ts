@@ -1,5 +1,5 @@
 import { makeCompile, makeProject, makeServerState } from '../../test/fixtures';
-import { DEVICES, DEVICE_IDS, fitScale, previewTarget } from './model';
+import { DEVICES, DEVICE_IDS, canShowPreview, fitScale, previewTarget } from './model';
 import { DEVICE_STORAGE_KEY, readStoredDevice, resetPreviewUiForTests, showBuildInPreview, usePreviewUi } from './previewState';
 import { resetWorkbenchForTests, workbench } from '../../state/workbench';
 
@@ -35,6 +35,20 @@ describe('previewTarget', () => {
 
   it('null without a server state', () => {
     expect(previewTarget(null, 'latest')).toBeNull();
+  });
+});
+
+describe('canShowPreview (the on / off toggle and run.togglePreview are usable)', () => {
+  const base = makeProject({ previewBaseUrl: 'http://127.0.0.1:4747/preview/' });
+  const built = makeCompile('2', { state: 'succeeded', previewUrl: '/preview/2/' });
+  it('needs a succeeded build and a usable preview URL', () => {
+    expect(canShowPreview(null, 'latest')).toBe(false);
+    expect(canShowPreview(makeServerState({ project: base, compiles: [] }), 'latest')).toBe(false);
+    expect(canShowPreview(makeServerState({ project: base, compiles: [makeCompile('3', { state: 'running' }), makeCompile('1', { state: 'failed' })] }), 'latest')).toBe(false);
+    expect(canShowPreview(makeServerState({ project: base, compiles: [built] }), 'latest')).toBe(true);
+    expect(canShowPreview(makeServerState({ project: base, compiles: [built] }), '2')).toBe(true);
+    expect(canShowPreview(makeServerState({ project: base, compiles: [built] }), 'gone')).toBe(true); // falls back to latest
+    expect(canShowPreview(makeServerState({ project: makeProject({ previewBaseUrl: 'javascript:alert(1)//' }), compiles: [built] }), 'latest')).toBe(false);
   });
 });
 

@@ -3,6 +3,7 @@ import { makeCompile, makeGraph, makeNode, makeProject, makeServerState } from '
 import { resetTerminalShellForTests, useTerminalShellPref } from '../state/terminalShell';
 import { useStore } from '../state/store';
 import { workbench } from '../state/workbench';
+import { resetPreviewUiForTests, usePreviewUi } from '../panels/preview/previewState';
 import { NO_EVENTS, PROGRESS_DISMISSED, PROGRESS_DONE, isSatisfied, parseProgress, requiresAction, type StoreView } from './engine';
 import { shellQuote as sharedShellQuote } from '../components/CopyButton';
 import { AGENT_PROMPT, TUTORIAL_STEPS, agentCommand, shellQuote, stepIndex } from './steps';
@@ -200,6 +201,22 @@ describe('the tutorial steps (spec §7.8)', () => {
     // nothing compiled (step skipped)
     expect(text(view())).not.toBe('');
     expect(again!.visible!(view(), ctx)).toBe(true);
+  });
+
+  it('watching: entering the step (or "Show me") turns a Preview that was left off on — it asks you to click the running app', () => {
+    const show = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+    try {
+      usePreviewUi.getState().setEnabled(false);
+      step('watch').onEnter!({ ...ctx, store: useStore, workbench });
+      expect(usePreviewUi.getState().enabled).toBe(true);
+      expect(show).toHaveBeenCalledWith('preview');
+      // already on: stays on
+      step('watch').onEnter!({ ...ctx, store: useStore, workbench });
+      expect(usePreviewUi.getState().enabled).toBe(true);
+    } finally {
+      show.mockRestore();
+      resetPreviewUiForTests();
+    }
   });
 });
 

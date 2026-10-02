@@ -4,7 +4,7 @@
  */
 import type { CompileRecord, ServerState } from '../../../shared/types';
 import { latestPreviewUrl, previewBaseOf } from '../../state/selectors';
-import { compilePreviewUrl } from '../compiles/model';
+import { compilePreviewUrl, succeededCompiles } from '../compiles/model';
 
 export type DeviceId = 'responsive' | 'phone' | 'tablet' | 'desktop';
 
@@ -47,6 +47,14 @@ export function previewTarget(server: ServerState | null, build: string): Previe
   }
   const latest = latestPreviewUrl(server);
   return latest ? { build: 'latest', url: latest, compile: null } : null;
+}
+
+/**
+ * Whether the Preview has something to show for `build`: a succeeded build and a usable (http(s)) preview URL.
+ * The panel's frame, its on / off toggle and the command `run.togglePreview` all follow it.
+ */
+export function canShowPreview(server: ServerState | null, build: string): boolean {
+  return !!server && succeededCompiles(server.compiles).length > 0 && previewTarget(server, build) !== null;
 }
 
 /** Scale (≤ 1, ≥ 0.1) that fits `device` into `avail` minus `padding` on every side. */

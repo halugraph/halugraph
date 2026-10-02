@@ -5,6 +5,7 @@ import { makeCompile, makeGraph, makeServerState, makeHlg } from '../test/fixtur
 import { compileGraph, normalizeEntityInput, registerBuiltinCommands, suggestName } from './builtin';
 import { DIVIDER, MENUS } from './menus';
 import { resetTerminalsForTests, useTerminalUi } from '../terminal/terminals';
+import { ENABLED_STORAGE_KEY, resetPreviewUiForTests, usePreviewUi } from '../panels/preview/previewState';
 import { __resetCommandsForTests, getCommand, getCommands, isCommandEnabled, runCommand } from './registry';
 
 /** Answer the next local dialog. */
@@ -21,6 +22,7 @@ beforeEach(() => {
   __resetCommandsForTests();
   resetUiForTests();
   resetTerminalsForTests();
+  resetPreviewUiForTests();
   useStore.setState(initial, true);
   unregister = registerBuiltinCommands();
 });
@@ -431,6 +433,51 @@ describe('builtin commands', () => {
     expect(openDocs).toHaveBeenCalled();
     await runCommand('run.openPreview');
     expect(open).toHaveBeenCalledWith('http://127.0.0.1:4747/preview/latest/', '_blank', 'noopener');
+  });
+
+  it('run.togglePreview is disabled until there is a build to preview, like the toolbar toggle (no silent, invisible switch)', async () => {
+    const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+    const cmd = () => getCommand('run.togglePreview')!;
+    // no server state, no compiles, only a running / failed one: nothing the Preview could show
+    expect(isCommandEnabled(cmd())).toBe(false);
+    for (const compiles of [[], [makeCompile('c2', { state: 'running' }), makeCompile('c1', { state: 'failed' })]]) {
+      useStore.setState({ server: makeServerState({ compiles }) });
+      expect(isCommandEnabled(cmd())).toBe(false);
+      await expect(runCommand('run.togglePreview')).resolves.toBe(false);
+      expect(usePreviewUi.getState().enabled).toBe(true);
+      expect(localStorage.getItem(ENABLED_STORAGE_KEY)).toBeNull();
+    }
+    expect(showPanel).not.toHaveBeenCalled();
+    // a preview base that is not http(s): the panel shows no frame and no usable toggle either
+    useStore.setState({
+      server: makeServerState({ project: { ...makeServerState().project, previewBaseUrl: 'javascript:alert(1)//' }, compiles: [makeCompile('c1', { state: 'succeeded', previewUrl: '/preview/c1/' })] }),
+    });
+    expect(isCommandEnabled(cmd())).toBe(false);
+    // a succeeded build: enabled
+    useStore.setState({ server: makeServerState({ compiles: [makeCompile('c1', { state: 'succeeded', previewUrl: '/preview/c1/' })] }) });
+    expect(isCommandEnabled(cmd())).toBe(true);
+  });
+
+  it('run.togglePreview turns the Preview off / on and shows its panel', async () => {
+    const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+    useStore.setState({ server: makeServerState({ compiles: [makeCompile('c1', { state: 'succeeded', previewUrl: '/preview/c1/' })] }) });
+    expect(getCommand('run.togglePreview')).toMatchObject({ title: 'Turn preview off / on', category: 'Run' });
+    expect(getCommand('run.togglePreview')!.keys).toBeUndefined();
+    expect(isCommandEnabled(getCommand('run.togglePreview')!)).toBe(true);
+    expect(usePreviewUi.getState().enabled).toBe(true);
+    await runCommand('run.togglePreview');
+    expect(usePreviewUi.getState().enabled).toBe(false);
+    expect(localStorage.getItem(ENABLED_STORAGE_KEY)).toBe('0');
+    expect(showPanel.mock.calls).toEqual([['preview']]);
+    await runCommand('run.togglePreview');
+    expect(usePreviewUi.getState().enabled).toBe(true);
+    expect(localStorage.getItem(ENABLED_STORAGE_KEY)).toBe('1');
+    expect(showPanel.mock.calls).toEqual([['preview'], ['preview']]);
+  });
+
+  it('the Run menu lists Turn preview off / on right after Open preview in new tab', () => {
+    const run = MENUS.find((m) => m.id === 'run')!.items;
+    expect(run.indexOf('run.togglePreview')).toBe(run.indexOf('run.openPreview') + 1);
   });
 
   it('message the agent sends text with graph context', async () => {

@@ -2,7 +2,9 @@
  * Compiles panel (spec §7.5): every compile record (newest first) with its state, live progress and
  * duration, summary and actions — preview the build, open it in a new tab, cancel, copy its folder,
  * delete it — plus "Delete old compiles…" (keep the newest N successful builds). A compile whose app is
- * being copied from the previous compile shows "Preparing from <id>…" (spec §5.6).
+ * being copied from the previous compile shows "Preparing from <id>…" (spec §5.6). The build the Preview
+ * follows is marked (`data-previewing`); while the Preview is off only quietly (`data-preview-off`, its id
+ * tooltip says the Preview is off).
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -146,6 +148,7 @@ function CompileRow({
   platform,
   previewBase,
   previewing,
+  previewOff,
   focused,
   deleteBlocked,
 }: {
@@ -154,7 +157,10 @@ function CompileRow({
   root: string | undefined;
   platform: string | undefined;
   previewBase: string;
+  /** The build the Preview panel follows. */
   previewing: boolean;
+  /** The Preview is turned off: it follows this build, but nothing runs there. */
+  previewOff: boolean;
   focused: boolean;
   /** Why "Delete compile" is unavailable, or null. */
   deleteBlocked: string | null;
@@ -169,11 +175,14 @@ function CompileRow({
       data-testid={`compile-row-${rec.id}`}
       data-compile-id={rec.id}
       data-previewing={previewing ? 'true' : 'false'}
+      data-preview-off={previewing && previewOff ? 'true' : undefined}
       data-focused={focused ? 'true' : 'false'}
       onDoubleClick={() => url && showBuildInPreview(rec.id)}
       sx={(t) => ({
         transition: 'background-color 400ms',
-        ...(previewing ? { boxShadow: `inset 2px 0 0 ${t.palette.primary.main}`, bgcolor: alpha(t.palette.primary.main, 0.06) } : {}),
+        // the Preview is off: a quiet marker only (the build it would show — nothing is shown there)
+        ...(previewing && !previewOff ? { boxShadow: `inset 2px 0 0 ${t.palette.primary.main}`, bgcolor: alpha(t.palette.primary.main, 0.06) } : {}),
+        ...(previewing && previewOff ? { boxShadow: `inset 2px 0 0 ${t.palette.text.disabled}` } : {}),
         // asked for from another panel (a problem's compile chip, the Welcome page): flash it
         ...(focused ? { bgcolor: `${alpha(t.palette.warning.main, t.palette.mode === 'dark' ? 0.18 : 0.14)} !important` } : {}),
         '& .row-actions': { opacity: 0.55, transition: 'opacity 120ms' },
@@ -184,7 +193,7 @@ function CompileRow({
         <CompileStateChip state={rec.state} />
       </TableCell>
       <TableCell sx={{ fontFamily: monoFont, fontSize: 12, whiteSpace: 'nowrap' }}>
-        <Tooltip title={previewing ? 'Shown in the Preview panel' : ''}>
+        <Tooltip title={previewing ? (previewOff ? "The Preview's build (the Preview is off)" : 'Shown in the Preview panel') : ''}>
           <span>{rec.id}</span>
         </Tooltip>
       </TableCell>
@@ -278,6 +287,7 @@ export function CompilesPanel() {
   const platform = useStore((s) => s.server?.project.platform);
   const previewBase = useStore((s) => previewBaseOf(s.server) ?? fallbackPreviewBase());
   const previewBuild = usePreviewUi((s) => s.build);
+  const previewOff = usePreviewUi((s) => !s.enabled);
   const [filter, setFilter] = useState<CompileFilter>('all');
   const rootRef = useRef<HTMLDivElement | null>(null);
 
@@ -431,6 +441,7 @@ export function CompilesPanel() {
                     platform={platform}
                     previewBase={previewBase}
                     previewing={shownId !== '' && shownId === rec.id}
+                    previewOff={previewOff}
                     focused={flash?.id === rec.id}
                     deleteBlocked={deleteBlockReason(rec, compiles)}
                   />

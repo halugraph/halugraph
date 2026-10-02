@@ -33,7 +33,7 @@ remembered in the browser.
 * **View** — show any panel, the terminal or a new terminal, reset the layout, switch between the dark
   and the light theme.
 * **Run** — compile, compile the active graph, cancel the compile, open the preview in a new tab,
-  message the agent, clear the agent's problems.
+  turn the preview off / on, message the agent, clear the agent's problems.
 * **Help** — the tutorial, this documentation, keyboard shortcuts, about.
 
 On the right: **Save** (with a dot when something is unsaved), **Compile** (spins while a compile
@@ -242,11 +242,12 @@ Your app, live. The URL bar shows the full address of the build (copy it, open i
 reload). The build selector switches between **Latest build** (it follows every new build) and any
 earlier successful compile; the device button shows the app **Responsive** (filling the panel) or at
 **Phone**, **Tablet** or **Desktop** size, scaled to fit. The preview reloads by itself when a compile
-succeeds, and keeps running when you switch to another tab in its group. Previews are served on
-their own port, apart from halugraph itself. Apps may use sound, the microphone, the camera, MIDI and
-fullscreen — the browser asks you for permission the first time. Before the first build, with no agent
-connected, the Preview shows the **Start the compiler agent** card. See
-[Compiling and preview](compiling-and-preview.md#the-preview).
+succeeds, and keeps running when you switch to another tab in its group. The eye button turns it off — the
+app stops running in the panel, e.g. while it is open in another window — and on again (nothing reloads
+while it is off). Previews are served on their own port, apart from halugraph itself. Apps may use sound,
+the microphone, the camera, MIDI and fullscreen — the browser asks you for permission the first time.
+Before the first build, with no agent connected, the Preview shows the **Start the compiler agent** card.
+See [Compiling and preview](compiling-and-preview.md#the-preview).
 
 ## Compiles
 

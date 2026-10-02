@@ -51,6 +51,7 @@ describe('scopedKey (spec §13.6 item 2)', () => {
     expect(scopedKey('halugraph.explorer.v1', scope)).toBe('halugraph.explorer.v1@1234567.proj-1');
     expect(scopedKey('halugraph.library.recent.v1', scope)).toBe('halugraph.library.recent.v1@1234567.proj-1');
     expect(scopedKey('halugraph.agent.draft', scope)).toBe('halugraph.agent.draft@1234567.proj-1');
+    expect(scopedKey('halugraph.preview.enabled', scope)).toBe('halugraph.preview.enabled@1234567.proj-1');
     expect(scopedKey('halugraph.tutorial.v1', scope)).toBe('halugraph.tutorial.v1@1234567');
     expect(scopedKey('halugraph.launcher.v1', scope)).toBe('halugraph.launcher.v1@1234567');
     expect(scopedKey('halugraph.theme', scope)).toBe('halugraph.theme');
@@ -63,7 +64,7 @@ describe('scopedKey (spec §13.6 item 2)', () => {
   });
   it('the spec table: exactly these project and user keys', () => {
     const of = (kind: string) => Object.entries(STORAGE_KEY_SCOPES).filter(([, k]) => k === kind).map(([key]) => key).sort();
-    expect(of('project')).toEqual(['halugraph.agent.draft', 'halugraph.explorer.v1', 'halugraph.layout.v1', 'halugraph.library.recent.v1']);
+    expect(of('project')).toEqual(['halugraph.agent.draft', 'halugraph.explorer.v1', 'halugraph.layout.v1', 'halugraph.library.recent.v1', 'halugraph.preview.enabled']);
     expect(of('user')).toEqual(['halugraph.launcher.v1', 'halugraph.tutorial.v1']);
   });
   it('a scope without a project part keeps users apart anyway', () => {
