@@ -3,7 +3,8 @@ import { resetUiForTests, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
 import { makeCompile, makeGraph, makeServerState, makeHlg } from '../test/fixtures';
 import { compileGraph, normalizeEntityInput, registerBuiltinCommands, suggestName } from './builtin';
-import { DIVIDER, MENUS } from './menus';
+import { DIVIDER, MENUS, MENU_CHECKS } from './menus';
+import { AUTO_COLLAPSE_STORAGE_KEY, resetBottomPanelForTests, useBottomPanel } from '../layout/autoCollapse';
 import { resetTerminalsForTests, useTerminalUi } from '../terminal/terminals';
 import { ENABLED_STORAGE_KEY, resetPreviewUiForTests, usePreviewUi } from '../panels/preview/previewState';
 import { __resetCommandsForTests, getCommand, getCommands, isCommandEnabled, runCommand } from './registry';
@@ -23,6 +24,7 @@ beforeEach(() => {
   resetUiForTests();
   resetTerminalsForTests();
   resetPreviewUiForTests();
+  resetBottomPanelForTests();
   useStore.setState(initial, true);
   unregister = registerBuiltinCommands();
 });
@@ -79,6 +81,34 @@ describe('builtin commands', () => {
     expect(useTerminalUi.getState().screenReader).toBe(true);
     await runCommand('terminal.screenReader');
     expect(useTerminalUi.getState().screenReader).toBe(false);
+  });
+
+  it('View → Auto-collapse bottom panel: a checkable item after Reset layout that toggles the setting (no key)', async () => {
+    const view = MENUS.find((m) => m.id === 'view')!.items;
+    expect(view.indexOf('view.autoCollapseBottom')).toBe(view.indexOf('view.resetLayout') + 1);
+    const cmd = getCommand('view.autoCollapseBottom')!;
+    expect(cmd.title).toBe('Auto-collapse bottom panel');
+    expect(cmd.category).toBe('View');
+    expect(cmd.keys).toBeUndefined();
+    expect(MENU_CHECKS['view.autoCollapseBottom'].checked()).toBe(false);
+    // the palette says whether it is on (the menu shows a check)
+    expect(cmd.description).toMatch(/^Off/);
+    await runCommand('view.autoCollapseBottom');
+    expect(useBottomPanel.getState().autoCollapse).toBe(true);
+    expect(MENU_CHECKS['view.autoCollapseBottom'].checked()).toBe(true);
+    expect(getCommand('view.autoCollapseBottom')!.description).toMatch(/^On/);
+    expect(localStorage.getItem(AUTO_COLLAPSE_STORAGE_KEY)).toBe('1');
+    await runCommand('view.autoCollapseBottom');
+    expect(useBottomPanel.getState().autoCollapse).toBe(false);
+    expect(localStorage.getItem(AUTO_COLLAPSE_STORAGE_KEY)).toBe('0');
+  });
+
+  it('every checkable menu item is a registered command in a menu', () => {
+    const items = new Set(MENUS.flatMap((m) => m.items));
+    for (const id of Object.keys(MENU_CHECKS)) {
+      expect(getCommand(id), id).toBeDefined();
+      expect(items.has(id), id).toBe(true);
+    }
   });
 
   it('every menu item is a registered command', () => {

@@ -23,6 +23,13 @@ or float it. Close tool panels with a middle-click (or right-click the tab) and 
 the **View** menu. **View → Reset layout** restores the default arrangement; your layout is
 remembered in the browser.
 
+The bottom area (Problems, Agent, Compiles, History and your terminals) starts tall enough for about
+15 lines of terminal. Want more room for the canvas? Turn on **View → Auto-collapse bottom panel**: the
+bottom area then shrinks to its row of tabs while you work in the graph, an editor or the side panels.
+Click one of its tabs — or press `` Ctrl+` `` (terminal), `Ctrl+Shift+M` (Problems) or `Ctrl+Shift+Y`
+(Agent), or reach its tabs with `Tab` — and it opens again at the height it had. It stays open while you
+type in it. The setting is off at first and remembered in this browser.
+
 ## Menu bar
 
 * **File** — new graph, new *app* graph (one that starts with an App node), new node type, go to a
@@ -30,8 +37,8 @@ remembered in the browser.
   unused attachments…** (removes attached files no node uses any more — see
   [Attachments](attachments.md#cleaning-up-unused-files)).
 * **Edit** — undo, redo, the command palette.
-* **View** — show any panel, the terminal or a new terminal, reset the layout, switch between the dark
-  and the light theme.
+* **View** — show any panel, the terminal or a new terminal, reset the layout, auto-collapse the bottom
+  panel (a check mark shows when it is on), switch between the dark and the light theme.
 * **Run** — compile, compile the active graph, cancel the compile, open the preview in a new tab,
   turn the preview off / on, message the agent, clear the agent's problems.
 * **Help** — the tutorial, this documentation, keyboard shortcuts, about.

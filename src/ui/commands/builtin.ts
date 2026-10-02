@@ -13,6 +13,7 @@ import { pullFlow, pushFlow } from '../git/flows';
 import { pushBlocker } from '../git/model';
 import { useGit } from '../git/state';
 import { openShortcuts } from '../help/ShortcutsDialog';
+import { toggleAutoCollapse, useBottomPanel } from '../layout/autoCollapse';
 import { PANEL_IDS, PANEL_META, type PanelId } from '../layout/panelIds';
 import { canShowPreview } from '../panels/preview/model';
 import { usePreviewUi } from '../panels/preview/previewState';
@@ -382,6 +383,16 @@ export function builtinCommands(): Command[] {
       run: () => setTerminalScreenReader(!useTerminalUi.getState().screenReader),
     },
     { id: 'view.resetLayout', title: 'Reset layout', category: 'View', run: () => workbench.resetLayout() },
+    {
+      id: 'view.autoCollapseBottom',
+      title: 'Auto-collapse bottom panel',
+      category: 'View',
+      // a getter: the palette shows whether it is on (the View menu shows a check, commands/menus.ts MENU_CHECKS)
+      get description() {
+        return `${useBottomPanel.getState().autoCollapse ? 'On' : 'Off'}: the bottom panel shrinks to its tabs while you work elsewhere (remembered in this browser)`;
+      },
+      run: toggleAutoCollapse,
+    },
     { id: 'view.toggleTheme', title: 'Toggle light / dark theme', category: 'View', run: () => useUi.getState().toggleTheme() },
     // Run
     { id: 'run.compile', title: 'Compile', category: 'Run', keys: ['F5', 'Ctrl+Enter'], description: 'Save and compile the main graph', run: async () => void (await compile()) },

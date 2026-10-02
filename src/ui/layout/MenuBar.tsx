@@ -9,7 +9,7 @@
  * Menus are non-modal poppers so hovering another menu button switches menus (native menubar feel);
  * ←/→ move between menus, Esc closes.
  */
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import {
   Box,
   Button,
@@ -27,6 +27,7 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
+import Check from '@mui/icons-material/Check';
 import Circle from '@mui/icons-material/Circle';
 import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
 import DarkModeOutlined from '@mui/icons-material/DarkModeOutlined';
@@ -34,7 +35,7 @@ import LightModeOutlined from '@mui/icons-material/LightModeOutlined';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import SaveOutlined from '@mui/icons-material/SaveOutlined';
 import type { AgentPresence } from '../../shared/types';
-import { DIVIDER, MENUS, shownMenuItems } from '../commands/menus';
+import { DIVIDER, MENUS, MENU_CHECKS, shownMenuItems, type MenuCheck } from '../commands/menus';
 import { commandKeys, formatKeybinding, isCommandEnabled, runCommand, useCommands, type Command } from '../commands/registry';
 import { Logo } from '../components/Logo';
 import { NotificationBell } from '../notifications/NotificationBell';
@@ -47,14 +48,32 @@ import { workbench } from '../state/workbench';
 import { PANEL_ICONS } from './panelIcons';
 import { isPanelId } from './panelIds';
 
+const NO_CHECK: MenuCheck = { checked: () => false, subscribe: () => () => {} };
+
+/** Whether the checkable menu item `id` is on (undefined: not a checkable item); follows changes. */
+function useMenuCheck(id: string): boolean | undefined {
+  const check = MENU_CHECKS[id];
+  const on = useSyncExternalStore((check ?? NO_CHECK).subscribe, (check ?? NO_CHECK).checked);
+  return check ? on : undefined;
+}
+
 function MenuEntry({ cmd, onRun }: { cmd: Command; onRun: (id: string) => void }) {
   const enabled = isCommandEnabled(cmd);
   const keys = commandKeys(cmd);
   const panel = cmd.id.startsWith('view.') ? cmd.id.slice(5) : '';
   const Icon = isPanelId(panel) ? PANEL_ICONS[panel] : null;
+  const checked = useMenuCheck(cmd.id);
   return (
-    <MenuItem disabled={!enabled} onClick={() => onRun(cmd.id)} sx={{ minWidth: 260 }}>
-      <ListItemIcon sx={{ minWidth: 24 }}>{Icon && <Icon sx={{ fontSize: 16 }} />}</ListItemIcon>
+    <MenuItem
+      disabled={!enabled}
+      onClick={() => onRun(cmd.id)}
+      sx={{ minWidth: 260 }}
+      {...(checked === undefined ? {} : { role: 'menuitemcheckbox', 'aria-checked': checked })}
+    >
+      <ListItemIcon sx={{ minWidth: 24 }}>
+        {Icon && <Icon sx={{ fontSize: 16 }} />}
+        {checked && <Check data-testid="menu-check" sx={{ fontSize: 16 }} />}
+      </ListItemIcon>
       <ListItemText primary={cmd.title} slotProps={{ primary: { sx: { fontSize: 13 } } }} />
       {keys[0] && (
         <Typography variant="body2" sx={{ ml: 3, color: 'text.secondary', fontSize: 12 }}>

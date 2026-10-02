@@ -55,6 +55,7 @@ describe('scopedKey (spec §13.6 item 2)', () => {
     expect(scopedKey('halugraph.tutorial.v1', scope)).toBe('halugraph.tutorial.v1@1234567');
     expect(scopedKey('halugraph.launcher.v1', scope)).toBe('halugraph.launcher.v1@1234567');
     expect(scopedKey('halugraph.theme', scope)).toBe('halugraph.theme');
+    expect(scopedKey('halugraph.bottomPanel.autoCollapse.v1', scope)).toBe('halugraph.bottomPanel.autoCollapse.v1');
     expect(scopedKey(SCOPES_INDEX_KEY, scope)).toBe(SCOPES_INDEX_KEY);
   });
   it('reads the meta by default', () => {

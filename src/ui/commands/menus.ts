@@ -1,4 +1,5 @@
 /** Menu bar structure: command ids per menu ('-' = divider). Titles/keys come from the registry. */
+import { useBottomPanel } from '../layout/autoCollapse';
 import { PANEL_IDS } from '../layout/panelIds';
 import { isCommandVisible, type Command } from './registry';
 
@@ -37,7 +38,7 @@ export const MENUS: MenuDef[] = [
   {
     id: 'view',
     label: 'View',
-    items: [...PANEL_IDS.map((id) => `view.${id}`), 'view.terminal', 'terminal.new', DIVIDER, 'view.resetLayout', 'view.toggleTheme'],
+    items: [...PANEL_IDS.map((id) => `view.${id}`), 'view.terminal', 'terminal.new', DIVIDER, 'view.resetLayout', 'view.autoCollapseBottom', 'view.toggleTheme'],
   },
   {
     id: 'run',
@@ -46,6 +47,20 @@ export const MENUS: MenuDef[] = [
   },
   { id: 'help', label: 'Help', items: ['help.tutorial', 'help.docs', 'help.shortcuts', DIVIDER, 'help.about'] },
 ];
+
+/** A menu item with a check mark (`role="menuitemcheckbox"`): whether it is on, and how to hear when that changes. */
+export interface MenuCheck {
+  checked(): boolean;
+  subscribe(listener: () => void): () => void;
+}
+
+/** The checkable menu items, by command id (running the command toggles it). */
+export const MENU_CHECKS: Readonly<Record<string, MenuCheck>> = {
+  'view.autoCollapseBottom': {
+    checked: () => useBottomPanel.getState().autoCollapse,
+    subscribe: (listener) => useBottomPanel.subscribe(listener),
+  },
+};
 
 /**
  * *(M7)* The items of a menu as shown: unknown and invisible commands (`Command.visible`, e.g. cloud-only ones

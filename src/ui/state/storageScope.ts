@@ -8,7 +8,7 @@
  * |---|---|---|
  * | project | `<key>@<userId>.<projectId>` | layout, Explorer folders, Library recent, Agent draft, Preview on / off |
  * | user | `<key>@<userId>` | tutorial progress, the launcher's remembered agent |
- * | browser | `<key>` | everything else (theme, panel preferences …) |
+ * | browser | `<key>` | everything else (theme, panel preferences, auto-collapse of the bottom panel …) |
  *
  * Without the meta (local mode) every key stays as it is — no migration. Project scopes are capped at
  * {@link MAX_PROJECT_SCOPES}: {@link touchStorageScope} (at startup) keeps the most recently used ones in
@@ -43,6 +43,8 @@ export const STORAGE_KEY_SCOPES: Readonly<Record<string, StorageScopeKind>> = {
   'halugraph.problems.filters.v1': 'browser',
   'halugraph.terminalShell.v1': 'browser',
   'halugraph.terminal.screenReader.v1': 'browser',
+  // View → Auto-collapse bottom panel: a way of working, like the theme — the same in every project
+  'halugraph.bottomPanel.autoCollapse.v1': 'browser',
   [SCOPES_INDEX_KEY]: 'browser',
 };
 

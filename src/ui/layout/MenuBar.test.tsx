@@ -13,6 +13,7 @@ import { MenuBar, agentChipTip } from './MenuBar';
 import { resetGitForTests, useGit } from '../git/state';
 import { pushTooltip } from '../git/PushButton';
 import { makeGitOperation, makeGitRemoteInfo } from '../test/fixtures';
+import { resetBottomPanelForTests, setAutoCollapse, useBottomPanel } from './autoCollapse';
 
 const initial = useStore.getState();
 let unregister: () => void;
@@ -27,6 +28,7 @@ const renderBar = () =>
 beforeEach(() => {
   __resetCommandsForTests();
   resetUiForTests();
+  resetBottomPanelForTests();
   useStore.setState(initial, true);
   useStore.setState({ hlg: makeHlg({ name: 'Space Synth' }), server: makeServerState(), ready: true });
   unregister = registerBuiltinCommands();
@@ -82,6 +84,27 @@ describe('MenuBar', () => {
     }
     await user.click(within(menu).getByRole('menuitem', { name: /^Problems/ }));
     await waitFor(() => expect(showPanel).toHaveBeenCalledWith('problems'));
+  });
+
+  it('View → Auto-collapse bottom panel is a checkable item that shows whether it is on', async () => {
+    const user = userEvent.setup();
+    renderBar();
+    await user.click(screen.getByRole('button', { name: 'View' }));
+    let menu = await screen.findByRole('menu');
+    let item = within(menu).getByRole('menuitemcheckbox', { name: /^Auto-collapse bottom panel/ });
+    expect(item).toHaveAttribute('aria-checked', 'false');
+    expect(within(item).queryByTestId('menu-check')).toBeNull();
+    expect(within(menu).getByRole('menuitem', { name: /^Reset layout/ })).not.toHaveAttribute('aria-checked');
+    await user.click(item);
+    await waitFor(() => expect(useBottomPanel.getState().autoCollapse).toBe(true));
+    await user.click(screen.getByRole('button', { name: 'View' }));
+    menu = await screen.findByRole('menu');
+    item = within(menu).getByRole('menuitemcheckbox', { name: /^Auto-collapse bottom panel/ });
+    expect(item).toHaveAttribute('aria-checked', 'true');
+    expect(within(item).getByTestId('menu-check')).toBeInTheDocument();
+    // a change while the menu is open shows at once
+    act(() => setAutoCollapse(false));
+    expect(item).toHaveAttribute('aria-checked', 'false');
   });
 
   it('Escape closes the menu; hovering another menu button switches menus', async () => {

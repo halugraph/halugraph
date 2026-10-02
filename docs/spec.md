@@ -1908,7 +1908,8 @@ show while any status is `busy` or a compile is queued/running. They never block
   `halugraph.inspector.sections`, `halugraph.problems.filters.v1`, `halugraph.preview.device`,
   `halugraph.preview.enabled` (`'0'` = the Preview is off, §7.5), `halugraph.agent.draft`, `halugraph.graph.minimap`, `halugraph.graph.snap`; *(M4)*
   `halugraph.terminalShell.v1`; *(M5)* `halugraph.launcher.v1` (the launcher's choice per project root) and
-  `halugraph.terminal.screenReader.v1`. localStorage is per origin
+  `halugraph.terminal.screenReader.v1`; `halugraph.bottomPanel.autoCollapse.v1` (`'1'` = View → Auto-collapse
+  bottom panel is on; see below). localStorage is per origin
   (host:port), so a project opened on another port starts fresh. *(M7)* Behind the cloud gateway one origin
   holds many users and projects: the layout, Explorer, Library recent, Preview on / off and Agent draft keys are per project,
   the tutorial and launcher keys per user (`scopedKey`, `src/ui/state/storageScope.ts`; §13.6 item 2); every
@@ -1948,6 +1949,38 @@ wording (`src/ui/panels/agent/transport.tsx`: `shownTransport`, `transportSenten
 * Agent panel and Welcome: see §7.5.
 
 ### 7.2 UI store (zustand) — contract
+**The bottom panel** (a follow-up after M7: `src/ui/layout/placement.ts`, `bottomArea.ts`, `autoCollapse.ts`,
+`bottomPanel.ts`):
+
+* **Taller by default.** A fresh or reset layout gives the bottom group 35 % of the workbench height, clamped to
+  320–420 px, but never more than 45 % of it (a small window keeps its editor) nor less than 100 px
+  (`defaultBottomHeight`; it was a fixed 220 px): a terminal shows 15 rows at 1280×800 and 16 at 1600×1000 (9
+  before). A bottom group re-opened after all its panels were closed gets the same height. Saved layouts keep their
+  own sizes: `halugraph.layout.v1` and its format are unchanged.
+* **View → Auto-collapse bottom panel** (`view.autoCollapseBottom`, no key; a checkable menu item —
+  `role="menuitemcheckbox"`, `MENU_CHECKS` in `commands/menus.ts` — and in the palette, whose detail says *On* /
+  *Off*), off by default, remembered per browser (`halugraph.bottomPanel.autoCollapse.v1`). While it is on, the
+  **bottom area** — the group, or row of groups side by side, under the editor area that holds Problems, Agent,
+  Compiles, History or a terminal and no editor (`findBottomArea`) — collapses to its tab strip when the user works
+  elsewhere: a click in the editor area, the canvas or the side bars (decided when the press ended and its click
+  ran: never in the middle of a drag, a splitter resize or a box selection, and not when that click showed a bottom
+  panel), or the keyboard focus moving there. It never collapses while the focus is inside it (typing in a
+  terminal), nor for focus that a click inside it sent elsewhere (a Problems row revealing its node). It expands on
+  a click on its tab strip (when the press ends; dragging a tab out of the strip keeps it collapsed), on anything
+  that shows one of its panels (`workbench.showPanel`, `` Ctrl+` ``, Ctrl+Shift+M, Ctrl+Shift+Y, a panel of it
+  becoming active) and on focus moving into it (Tab) — always to its last expanded height, never the strip's. A
+  page starts collapsed while the setting is on; turning it off expands at once; Reset layout gives the default
+  height, expanded. Nothing collapses without a bottom area (all editors closed) or while a group is maximized.
+* **Collapsed** = the area's groups held at their tab strip's height (dockview collapses only edge groups); the
+  strip stays where it was, its tabs stay in the tab order, look unselected and carry `aria-expanded="false"`
+  (`"true"` when expanded; none while the setting is off); the workbench root (`data-testid="workbench"`) carries
+  `data-bottom-panel="collapsed"` / `"expanded"`. A collapsed area is saved at its expanded height, so a reload
+  (or an older version) never restores the strip.
+* Collapsing and expanding take ~140 ms, eased (none with `prefers-reduced-motion`); meanwhile, and as long as the
+  area stays collapsed (also when a page starts collapsed), the visible panels keep their expanded size (clipped), so a
+  terminal never sees an in-between size nor the strip's (it keeps its PTY size) and refits once, to the size it then
+  has, when the area expands.
+
 
 `src/ui/state/store.ts` exports `useStore` (zustand) with at least:
 
@@ -2570,8 +2603,8 @@ Ctrl+Shift+Y agent panel *(M5; was Ctrl+`)* · Ctrl+` toggle terminal · Ctrl+Sh
 * Menus: **File** New graph… (Ctrl+N) · New app graph… (`file.newAppGraph`, no key: asks a name, creates
   a graph with an App node `app` and opens it) · New node type… · Go to graph or node type… (Ctrl+P) ·
   Open main graph · Save (Ctrl+S) · Save with message… (Ctrl+Shift+S). **Edit** Undo · Redo · Command
-  palette… **View** one entry per panel (Problems Ctrl+Shift+M, Agent Ctrl+Shift+Y, Terminal Ctrl+` *(M5)*) · Reset layout · Toggle
-  theme. **Run** Compile (F5 / Ctrl+Enter) · Compile active graph · Cancel compile · Open preview in new
+  palette… **View** one entry per panel (Problems Ctrl+Shift+M, Agent Ctrl+Shift+Y, Terminal Ctrl+` *(M5)*) · Reset layout ·
+  Auto-collapse bottom panel (checkable; §7.1, a follow-up after M7) · Toggle theme. **Run** Compile (F5 / Ctrl+Enter) · Compile active graph · Cancel compile · Open preview in new
   tab · Message the agent… · Clear agent problems. **Help** Tutorial · Documentation · Keyboard shortcuts
   (Ctrl+/) · About halugraph.
 * **F5 / Ctrl+Enter (`run.compile`) always compile the MAIN graph** (flush pending edits, ask Overwrite /

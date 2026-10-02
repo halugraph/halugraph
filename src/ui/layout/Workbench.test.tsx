@@ -155,6 +155,60 @@ describe('Workbench layout persistence', () => {
   });
 });
 
+describe('the bottom group starts taller (defaultBottomHeight)', () => {
+  /** Give every element a size, so dockview lays out the first layout at 1280 × `height`. */
+  function sized(height: number) {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1280);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(height);
+  }
+  afterEach(() => vi.restoreAllMocks());
+  const bottomHeight = () => dock().getPanel('problems')!.group.api.height;
+
+  it.each([
+    [740, 320],
+    [940, 329],
+  ])('a fresh layout in a %i px workbench: %i px (was 220)', async (height, expected) => {
+    sized(height);
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    expect(dock().height).toBe(height);
+    expect(bottomHeight()).toBe(expected);
+  });
+
+  it('Reset layout gets the new default for the current size', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => dock().layout(1280, 940));
+    act(() => dock().getPanel('problems')!.group.api.setSize({ height: 150 }));
+    expect(bottomHeight()).toBe(150);
+    act(() => workbench.resetLayout());
+    expect(bottomHeight()).toBe(329);
+  });
+
+  it('re-opening a closed bottom group uses the default height too', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => dock().layout(1280, 740));
+    act(() => {
+      for (const id of ['problems', 'agent', 'compiles', 'history']) dock().getPanel(id)!.api.close();
+    });
+    act(() => workbench.showPanel('compiles'));
+    expect(dock().getPanel('compiles')!.group.api.height).toBe(320);
+  });
+
+  it('a saved layout keeps its own bottom height (no layout version bump)', async () => {
+    sized(940);
+    const r = renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    await act(async () => dock().getPanel('problems')!.group.api.setSize({ height: 200 }));
+    r.unmount();
+    expect(localStorage.getItem(LAYOUT_STORAGE_KEY)).not.toBeNull();
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    expect(bottomHeight()).toBe(200);
+  });
+});
+
 describe('workbench API', () => {
   it('queues calls made before the workbench is ready', async () => {
     workbench.openGraph('synth/voice');

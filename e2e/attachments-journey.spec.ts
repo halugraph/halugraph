@@ -112,29 +112,37 @@ async function attachmentsOf(page: Page, graph: string, node: string): Promise<A
  * it that is empty pane too (no node, wire, minimap or controls).
  */
 async function emptySpot(page: Page, canvas: Locator, where: { fx: number; fy: number }, w = 300, h = 220): Promise<Pt> {
-  const b = (await canvas.boundingBox())!;
-  const spot = await page.evaluate(
-    ({ b, where, w, h }) => {
-      const cands: Array<{ x: number; y: number; d: number }> = [];
-      for (let yi = 0; yi <= 20; yi++)
-        for (let xi = 0; xi <= 24; xi++) {
-          const x = b.x + 40 + ((b.width - 80) * xi) / 24;
-          const y = b.y + 40 + ((b.height - 80) * yi) / 20;
-          cands.push({ x, y, d: Math.hypot(x - (b.x + b.width * where.fx), y - (b.y + b.height * where.fy)) });
+  // The taller default bottom panel (spec §7 "The bottom panel") leaves less canvas: like an artist, zoom out a
+  // step when there is no room, and look again (the viewport transform changes; no fixed wait).
+  for (let zoomOuts = 0; ; zoomOuts++) {
+    const b = (await canvas.boundingBox())!;
+    const spot = await page.evaluate(
+      ({ b, where, w, h }) => {
+        const cands: Array<{ x: number; y: number; d: number }> = [];
+        for (let yi = 0; yi <= 20; yi++)
+          for (let xi = 0; xi <= 24; xi++) {
+            const x = b.x + 40 + ((b.width - 80) * xi) / 24;
+            const y = b.y + 40 + ((b.height - 80) * yi) / 20;
+            cands.push({ x, y, d: Math.hypot(x - (b.x + b.width * where.fx), y - (b.y + b.height * where.fy)) });
+          }
+        cands.sort((a, c) => a.d - c.d);
+        const pane = (x: number, y: number) => document.elementFromPoint(x, y)?.classList.contains('react-flow__pane') ?? false;
+        for (const { x, y } of cands) {
+          let clear = true;
+          for (let dy = -40; dy <= h && clear; dy += 20) for (let dx = -40; dx <= w && clear; dx += 20) clear = pane(x + dx, y + dy);
+          if (clear) return { x, y };
         }
-      cands.sort((a, c) => a.d - c.d);
-      const pane = (x: number, y: number) => document.elementFromPoint(x, y)?.classList.contains('react-flow__pane') ?? false;
-      for (const { x, y } of cands) {
-        let clear = true;
-        for (let dy = -40; dy <= h && clear; dy += 20) for (let dx = -40; dx <= w && clear; dx += 20) clear = pane(x + dx, y + dy);
-        if (clear) return { x, y };
-      }
-      return null;
-    },
-    { b, where, w, h },
-  );
-  if (!spot) throw new Error('no empty spot on the canvas');
-  return spot;
+        return null;
+      },
+      { b, where, w, h },
+    );
+    if (spot) return spot;
+    if (zoomOuts >= 3) throw new Error('no empty spot on the canvas (also after zooming out 3 steps)');
+    const viewport = canvas.locator('.react-flow__viewport');
+    const before = await viewport.evaluate((el) => (el as HTMLElement).style.transform);
+    await canvas.locator('.react-flow__controls-zoomout').click();
+    await expect.poll(() => viewport.evaluate((el) => (el as HTMLElement).style.transform)).not.toBe(before);
+  }
 }
 
 /** Put a PNG "screenshot" on the real system clipboard (a real Ctrl+V pastes it afterwards). */

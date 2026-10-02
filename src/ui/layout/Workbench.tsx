@@ -1,6 +1,8 @@
 /**
  * The docking workbench (spec §7.1): dockview with our panel registry, theme and persisted layout.
  * Registers its dockview api with state/workbench.ts so the rest of the app can open editors etc.
+ * Installs the bottom panel's auto-collapse (`bottomPanel.ts`): a collapsed bottom area is saved at its expanded
+ * height, and its tab strip looks unselected.
  */
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Box } from '@mui/material';
@@ -13,9 +15,29 @@ import { dockComponents, tabComponents, Watermark } from './panels';
 import { restoreLayout, writeLayout } from './persistence';
 import { parseTerminalPanelId } from './panelIds';
 import { ensurePanelRenderer } from './placement';
+import { COLLAPSED_CLASS, installBottomPanel } from './bottomPanel';
 
 /** Debounce for writing the layout to localStorage. */
 export const LAYOUT_SAVE_DELAY_MS = 300;
+
+/**
+ * The workbench root; a collapsed bottom strip (auto-collapse) shows its tabs unselected — its panel is not
+ * on screen — and has no line under them (it sits on the status bar).
+ */
+const ROOT_SX = {
+  height: '100%',
+  width: '100%',
+  bgcolor: 'hlg.editor',
+  // dockview colours the shown tab through these variables: give it the hidden tabs' colours
+  [`& .${COLLAPSED_CLASS}`]: {
+    '--dv-activegroup-visiblepanel-tab-background-color': 'var(--dv-activegroup-hiddenpanel-tab-background-color)',
+    '--dv-inactivegroup-visiblepanel-tab-background-color': 'var(--dv-inactivegroup-hiddenpanel-tab-background-color)',
+    '--dv-activegroup-visiblepanel-tab-color': 'var(--dv-activegroup-hiddenpanel-tab-color)',
+    '--dv-inactivegroup-visiblepanel-tab-color': 'var(--dv-inactivegroup-hiddenpanel-tab-color)',
+  },
+  [`& .${COLLAPSED_CLASS}.dv-groupview > .dv-tabs-and-actions-container`]: { borderBottomColor: 'transparent' },
+  [`& .${COLLAPSED_CLASS}.dv-groupview > .dv-tabs-and-actions-container .dv-tab.dv-active-tab`]: { boxShadow: 'none' },
+} as const;
 
 type TabMenuItem = 'close' | 'closeOthers' | 'closeAll' | 'separator' | 'maximize' | 'float' | { label: string; action: () => void };
 /**
@@ -37,15 +59,17 @@ export const Workbench = memo(function Workbench() {
   const mode = useUi((s) => s.themeMode);
   const theme = useMemo(() => dockviewTheme(mode), [mode]);
   const cleanup = useRef<Array<() => void>>([]);
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
   const onReady = useCallback((event: DockviewReadyEvent) => {
     const api: DockviewApi = event.api;
     restoreLayout(api);
     for (const p of api.panels) ensurePanelRenderer(p);
+    const bottom = installBottomPanel(api, rootRef.current ?? document.body);
 
     let timer: ReturnType<typeof setTimeout> | null = null;
     const write = () => {
-      if (api.panels.length > 0) writeLayout(api.toJSON());
+      if (api.panels.length > 0) writeLayout(bottom.layoutForSave(api.toJSON()));
     };
     const save = () => {
       if (timer) clearTimeout(timer);
@@ -73,6 +97,7 @@ export const Workbench = memo(function Workbench() {
     cleanup.current.push(() => {
       window.removeEventListener('pagehide', flush);
       flush();
+      bottom.dispose();
       for (const s of subs) s.dispose();
       offDocSync();
       offTerminals();
@@ -91,7 +116,7 @@ export const Workbench = memo(function Workbench() {
   );
 
   return (
-    <Box data-testid="workbench" sx={{ height: '100%', width: '100%', bgcolor: 'hlg.editor' }}>
+    <Box data-testid="workbench" ref={rootRef} sx={ROOT_SX}>
       <DockviewReact
         theme={theme}
         components={dockComponents}

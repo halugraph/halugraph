@@ -19,8 +19,25 @@ import {
   type Zone,
 } from './panelIds';
 
-/** Initial sizes (px) of the side columns / bottom row. */
-export const ZONE_SIZES = { left: 260, right: 330, bottom: 220 } as const;
+/** Initial widths (px) of the side columns (the bottom row's height: {@link defaultBottomHeight}). */
+export const ZONE_SIZES = { left: 260, right: 330 } as const;
+
+/**
+ * How tall the bottom group (Problems, Agent, Compiles, History, terminals) starts in a fresh or reset layout:
+ * `share` of the workbench height, clamped to `min`–`max` px, but never more than `maxShare` of it (a small
+ * window keeps its editor) nor less than a dockview group can be (`floor`). `fallback` when the workbench has
+ * no size yet. Was a fixed 220 px (a terminal showed 9 rows); now 320 px at 1280×800 (15 rows) and 329 px at
+ * 1600×1000 (16 rows; the template's main graph still opens at 1:1 there). Saved layouts keep their own size.
+ */
+export const BOTTOM_HEIGHT = { share: 0.35, min: 320, max: 420, maxShare: 0.45, floor: 100, fallback: 320 } as const;
+
+/** The bottom group's starting height (px) for a workbench `workbenchHeight` px tall (see {@link BOTTOM_HEIGHT}). */
+export function defaultBottomHeight(workbenchHeight: number): number {
+  const h = workbenchHeight;
+  if (!Number.isFinite(h) || h <= 0) return BOTTOM_HEIGHT.fallback;
+  const preferred = Math.min(BOTTOM_HEIGHT.max, Math.max(BOTTOM_HEIGHT.min, Math.round(h * BOTTOM_HEIGHT.share)));
+  return Math.max(BOTTOM_HEIGHT.floor, Math.min(preferred, Math.floor(h * BOTTOM_HEIGHT.maxShare)));
+}
 
 type Position = NonNullable<AddPanelOptions['position']>;
 
@@ -96,6 +113,26 @@ export function terminalPosition(api: DockviewApi): { position?: Position; size?
 
 /** Hooks run after the default layout was (re)built — terminals put their tabs back after Reset layout. */
 const defaultLayoutHooks = new Set<(api: DockviewApi) => void>();
+/** Hooks run before the default layout is (re)built — the bottom panel forgets its collapsed group. */
+const defaultLayoutStartHooks = new Set<(api: DockviewApi) => void>();
+
+/** Run `fn` before every `buildDefaultLayout` adds its panels (first start, Reset layout). Returns an unsubscribe function. */
+export function onDefaultLayoutStart(fn: (api: DockviewApi) => void): () => void {
+  defaultLayoutStartHooks.add(fn);
+  return () => {
+    defaultLayoutStartHooks.delete(fn);
+  };
+}
+
+function runHooks(hooks: Set<(api: DockviewApi) => void>, api: DockviewApi): void {
+  for (const fn of [...hooks]) {
+    try {
+      fn(api);
+    } catch (e) {
+      console.error('halugraph: default layout hook failed', e);
+    }
+  }
+}
 
 /** *(M5)* Run `fn` after every `buildDefaultLayout` (first start, Reset layout). Returns an unsubscribe function. */
 export function onDefaultLayoutBuilt(fn: (api: DockviewApi) => void): () => void {
@@ -182,7 +219,7 @@ export function zonePosition(api: DockviewApi, zone: Zone, preferredGroupId?: st
     case 'bottom':
       return {
         position: editors ? { referenceGroup: editors, direction: 'below' } : { direction: 'below' },
-        size: { initialHeight: ZONE_SIZES.bottom },
+        size: { initialHeight: defaultBottomHeight(api.height) },
       };
   }
 }
@@ -214,22 +251,17 @@ export function openEditorIn(api: DockviewApi, kind: EditorKind, name: string, p
  * center with Problems|Agent|Compiles|History below, Inspector over Preview on the right.
  */
 export function buildDefaultLayout(api: DockviewApi): void {
+  runHooks(defaultLayoutStartHooks, api);
   api.addPanel(panelOptions('welcome'));
   api.addPanel({ ...panelOptions('explorer'), position: { referencePanel: 'welcome', direction: 'left' }, initialWidth: ZONE_SIZES.left });
   api.addPanel({ ...panelOptions('library'), position: { referencePanel: 'explorer', direction: 'within' }, inactive: true });
   api.addPanel({ ...panelOptions('inspector'), position: { referencePanel: 'welcome', direction: 'right' }, initialWidth: ZONE_SIZES.right });
   api.addPanel({ ...panelOptions('preview'), position: { referencePanel: 'inspector', direction: 'below' } });
-  api.addPanel({ ...panelOptions('problems'), position: { referencePanel: 'welcome', direction: 'below' }, initialHeight: ZONE_SIZES.bottom });
+  api.addPanel({ ...panelOptions('problems'), position: { referencePanel: 'welcome', direction: 'below' }, initialHeight: defaultBottomHeight(api.height) });
   for (const id of ['agent', 'compiles', 'history'] as const) {
     api.addPanel({ ...panelOptions(id), position: { referencePanel: 'problems', direction: 'within' }, inactive: true });
   }
   api.getPanel('explorer')?.api.setActive();
   api.getPanel('welcome')?.api.setActive();
-  for (const fn of [...defaultLayoutHooks]) {
-    try {
-      fn(api);
-    } catch (e) {
-      console.error('halugraph: default layout hook failed', e);
-    }
-  }
+  runHooks(defaultLayoutHooks, api);
 }

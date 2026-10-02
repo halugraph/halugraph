@@ -7,6 +7,7 @@ import type { DockviewApi, IDockviewPanel } from 'dockview-react';
 import { editorId, isEditorAreaId, parseEditorId, type EditorKind, type PanelId } from '../layout/panelIds';
 import { clearLayout } from '../layout/persistence';
 import { buildDefaultLayout, openEditorIn, showPanelIn } from '../layout/placement';
+import { revealBottomPanel } from '../layout/bottomPanel';
 import { emitUiEvent, onUiEvent } from './events';
 import { useStore } from './store';
 
@@ -151,7 +152,7 @@ export const workbench: Workbench = {
     });
   },
   showPanel(id) {
-    run((api) => showPanelIn(api, id, lastEditorGroupId));
+    run((api) => revealBottomPanel(showPanelIn(api, id, lastEditorGroupId).id));
   },
   revealNode(graph, nodeId) {
     pendingReveal = { graph, nodeId, at: Date.now() };

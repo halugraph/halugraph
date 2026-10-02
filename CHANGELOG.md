@@ -4,6 +4,17 @@
 
 ### Follow-ups after the first deployment
 
+- **A taller bottom panel, and optional auto-collapse** (asked for: "by default make the bottom panel a bit taller so
+  the terminal view is better visible, and add an auto collapse feature that can be turned on"). A fresh or reset
+  layout gives the bottom group 35% of the workbench (320–420 px, at most 45%; was 220 px): a terminal shows 15–16
+  rows instead of 9 at 1280×800 / 1600×1000; saved layouts are untouched. **View → Auto-collapse bottom panel**
+  (off by default, per browser: `halugraph.bottomPanel.autoCollapse.v1`) folds the group to its tab strip when you
+  work elsewhere (a click or focus in the editor, canvas or side bars) and opens it again at its last height on a
+  tab or strip click, Ctrl+`, Ctrl+Shift+M / Y, any "show panel" command or focus moving in; never while focus is
+  inside it, during a drag or a resize. Contents keep their expanded size while folded, so a terminal is never
+  resized to the strip. 140 ms, none with reduced motion; `aria-expanded` on the tabs. The journey e2e helpers
+  zoom out a step when the shorter canvas has no room. Built test-first; a verifier fixed two real bugs (a
+  collapse mid-drag; a collapsed terminal fitted to one row) and ran 96 unit and 7 e2e mutations.
 - **Compile status updates in the Agent tab** (asked for: "instruct the agent to give periodic status updates as it
   goes through the compilation process to the agent tab"). No new command: an update is a plain `log` line that
   the server ties to the compile the agent works on (`LogEntry.compileId`, set by the server only — from the

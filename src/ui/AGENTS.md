@@ -19,6 +19,7 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
 | write a doc on Save although it equals disk | `store.markForRewrite(kind, name)` (a repaired broken file) |
 | a name for a new graph / node type | `newNameProblem(kind, name)` from `state/newName.ts` — case-insensitive, incl. folder prefixes and pending deletes; low level in `state/names.ts`. *(M4)* It also refuses names Windows cannot store (`portableNameProblem`: device names like `con` / `Aux.v2`, a segment ending in `.` — the shared `nonPortableNameProblem` of the server's save); the Explorer's `checkName` does both. The server answers 409 for the same collisions (macOS / Windows); check client-side in every create / rename |
 | open editors / panels | `workbench` from `state/workbench.ts` (`openGraph`, `openNodeType`, `openDocs`, `showPanel`, `revealNode`, `resetLayout`, `closeEditor`) — calls are queued until the workbench is ready |
+| the bottom panel (height, auto-collapse) | show a bottom panel only through `workbench.showPanel` (or by activating its dockview panel) — that also expands a collapsed bottom area; never resize the bottom group yourself. Its starting height is `defaultBottomHeight(workbenchHeight)` (`layout/placement.ts`); the setting and state are `useBottomPanel` / `setAutoCollapse` / `toggleAutoCollapse` (`layout/autoCollapse.ts`, with the pure rule `autoCollapseStep`); which groups form the bottom area: `findBottomArea(grid)` (`layout/bottomArea.ts`); the controller (`layout/bottomPanel.ts`) is installed by the Workbench, `workbench.showPanel` calls `revealBottomPanel`. A checkable menu item goes into `MENU_CHECKS` (`commands/menus.ts`) |
 | center a node on reveal | `takePendingReveal(graph)` on mount **and** inside your `onUiEvent('revealNode', …)` handler (consumes it; requests expire after `REVEAL_TTL_MS`) |
 | add a node of type T from anywhere | `addNodeToGraph(type, { graph?, position? })` from `panels/library/addNode.ts`: picks the active graph, else main, else the first; opens it; emits `requestAddNode`; applies the request itself if no editor takes it within 1.5 s (`takePendingAddNode` is atomic — never twice) |
 | the canvas takes add requests | `takePendingAddNode(name)` on mount and in the `addNode` handler; no position = the free spot nearest the view centre that is fully in view |
@@ -113,6 +114,9 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
   `data-tour="push-button"`), `status-git` (`data-state` = `ahead` / `running`), `history-pushed`,
   `status-session` (`data-ended`), `session-dialog` (`data-ended`), `cloud-usage-banner` (`data-level`),
   `cloud-outdated-banner`, `launcher-sign-in` (the launcher's sign-in hint for a ready CLI).
+* **Bottom panel** (auto-collapse, spec §7.1): the workbench root `[data-testid="workbench"]` carries
+  `data-bottom-panel="collapsed" | "expanded"`; the bottom area's tabs (`role="tab"`) carry `aria-expanded` while
+  View → Auto-collapse bottom panel is on; the View menu item is a `menuitemcheckbox` (`aria-checked`).
 * `window.__halugraph = { store, ui, workbench, runCommand, notify }` (set by `bootstrap()`; *(M7)* also `git`,
   `cloudSession`, `cloudMe`) — e2e tests and humans drive the UI from it; not a public API for projects.
 
