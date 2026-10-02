@@ -86,8 +86,11 @@ export interface DoctorDeps {
   /** *(round 6)* wsd's `ping` on its admin socket: the volume maintenance under way, `stopping` while wsd waits for it. */
   wsdPing(config: CloudConfig): Promise<{ version: string; maintenance?: MaintenanceRow[]; stopping?: true }>;
   allocatedBytes(config: CloudConfig): Promise<number>;
-  /** A TLS handshake to 127.0.0.1:443 for `servername` without a client certificate: does the server answer HTTP? */
-  tlsWithoutClientCert(servername: string): Promise<'answered' | 'refused' | 'unreachable'>;
+  /**
+   * A TLS handshake to 127.0.0.1:443 for `servername` without a client certificate: does the server answer HTTP?
+   * `forbidden`: Apache's own 403 (the Cloudflare-ranges vhost variant refuses an address outside Cloudflare's ranges).
+   */
+  tlsWithoutClientCert(servername: string): Promise<'answered' | 'forbidden' | 'refused' | 'unreachable'>;
   /** The host's default IPv4 gateway (the LAN router), or null. */
   lanGateway(): Promise<string | null>;
   now(): number;
@@ -485,10 +488,15 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
 
   // TLS
   const publicHost = new URL(config.publicUrl).hostname;
-  for (const [id, host, names] of [
-    ['tls-public', publicHost, [publicHost]],
-    ['tls-preview', config.previewDomain, [config.previewDomain, `*.${config.previewDomain}`]],
-  ] as const) {
+  // previews in the public host's own zone (preview_same_site) share its one certificate: one check with both names
+  const tlsChecks: (readonly [string, string, readonly string[]])[] =
+    config.previewDomain === publicHost
+      ? [['tls-public', publicHost, [publicHost, `*.${publicHost}`]]]
+      : [
+          ['tls-public', publicHost, [publicHost]],
+          ['tls-preview', config.previewDomain, [config.previewDomain, `*.${config.previewDomain}`]],
+        ];
+  for (const [id, host, names] of tlsChecks) {
     const file = path.join(TLS_DIR, `origin-${host}.pem`);
     await guard(id, `certificate ${file}`, async () => {
       const pem = await deps.readText(file);
@@ -505,7 +513,8 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   }
   await guard('aop', 'Authenticated Origin Pulls', async () => {
     const r = await deps.tlsWithoutClientCert(publicHost);
-    if (r === 'answered') fail('aop', 'Authenticated Origin Pulls', 'Apache answered a request without the origin-pull client certificate', 'SSLVerifyClient require + SSLCACertificateFile (your own origin-pull CA) in the vhost (spec §13.9)');
+    if (r === 'answered') fail('aop', 'Authenticated Origin Pulls', 'Apache answered a request without the origin-pull client certificate', 'SSLVerifyClient require + SSLCACertificateFile (your own origin-pull CA) in the vhost (spec §13.9), or the demo variant deploy/ornio/apache/halugraph-cf-ranges.conf');
+    else if (r === 'forbidden') pass('aop', "origin check: Cloudflare's address ranges", "only Cloudflare's address ranges reach the vhost: a request from elsewhere gets Apache's 403 (the demo variant deploy/ornio/apache/halugraph-cf-ranges.conf; Authenticated Origin Pulls are stricter)");
     else if (r === 'unreachable') warn('aop', 'Authenticated Origin Pulls', 'nothing listens on 127.0.0.1:443', 'start Apache with the halugraph vhosts');
     else pass('aop', 'a handshake without the client certificate fails');
   });
@@ -685,20 +694,32 @@ export function realDoctorDeps(): DoctorDeps {
     allocatedBytes: (config) => createVolumeManager({ store: config.store, uidBase: config.docker.uidBase, runner, clock: { now: () => Date.now() } }).allocatedBytes(),
     tlsWithoutClientCert: (servername) =>
       new Promise((resolve) => {
-        let answered = false;
         const s = tls.connect({ host: '127.0.0.1', port: 443, servername, rejectUnauthorized: false, timeout: 10_000 }, () => {
           s.write(`GET /_/health HTTP/1.1\r\nHost: ${servername}\r\nConnection: close\r\n\r\n`);
         });
+        let head = '';
         s.on('data', (d: Buffer) => {
-          if (/^HTTP\/1\.[01] [1-5]\d\d/.test(d.toString('latin1'))) answered = true;
+          if (head.length < 8192) head += d.toString('latin1');
         });
         s.on('timeout', () => s.destroy());
         s.on('error', (e: NodeJS.ErrnoException) => resolve(e.code === 'ECONNREFUSED' ? 'unreachable' : 'refused'));
-        s.on('close', () => resolve(answered ? 'answered' : 'refused'));
+        s.on('close', () => resolve(classifyDirectAnswer(head) ?? 'refused'));
       }),
     lanGateway: async () => defaultGatewayFromRoute((await fsp.readFile('/proc/net/route', 'utf8').catch(() => '')) ?? ''),
     now: () => Date.now(),
   };
+}
+
+/**
+ * What a direct request (no client certificate) got back: `forbidden` for Apache's own 403 (not the gateway's JSON:
+ * the Cloudflare-ranges vhost refused the address), `answered` for any other HTTP answer, null when it is not HTTP.
+ */
+export function classifyDirectAnswer(head: string): 'answered' | 'forbidden' | null {
+  const status = /^HTTP\/1\.[01] ([1-5]\d\d)/.exec(head);
+  if (!status) return null;
+  const headers = head.split('\r\n\r\n')[0];
+  if (status[1] === '403' && !/^content-type:\s*application\/json/im.test(headers)) return 'forbidden';
+  return 'answered';
 }
 
 const USAGE = 'usage: halugraph-cloud doctor [--json] [--slow] [--no-probe] [--config <cloud.yaml>]';

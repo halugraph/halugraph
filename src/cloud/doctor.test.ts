@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { CloudConfig } from './contracts';
 import {
+  classifyDirectAnswer,
   defaultGatewayFromRoute,
   doctor,
   exitCodeOf,
@@ -185,6 +186,27 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       ...over,
     };
   }
+
+  it('the Cloudflare-ranges vhost variant (Apache 403 to a direct request) passes the origin check, naming the variant', async () => {
+    const r = await doctor(deps({ tlsWithoutClientCert: async () => 'forbidden' }), { configPath: '/etc/halugraph/cloud.yaml', probe: false });
+    const aop = r.findings.find((f) => f.id === 'aop')!;
+    expect(aop.status).toBe('pass');
+    expect(aop.detail).toMatch(/Cloudflare's address ranges/);
+    expect(aop.detail).toMatch(/halugraph-cf-ranges\.conf/);
+  });
+
+  it('classifyDirectAnswer: Apache\'s own 403 is the ranges refusal; any other answer (the gateway\'s JSON 403 included) is an answer', () => {
+    expect(classifyDirectAnswer('HTTP/1.1 403 Forbidden\r\nContent-Type: text/html; charset=iso-8859-1\r\n\r\n<html>')).toBe('forbidden');
+    expect(classifyDirectAnswer('HTTP/1.1 403 Forbidden\r\ncontent-type: application/json; charset=utf-8\r\n\r\n{}')).toBe('answered');
+    expect(classifyDirectAnswer('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}')).toBe('answered');
+    expect(classifyDirectAnswer('HTTP/1.0 403 Forbidden\r\n\r\n')).toBe('forbidden');
+    expect(classifyDirectAnswer('garbage')).toBe(null);
+  });
+
+  it('a preview domain equal to the public host is one certificate check, with both names', async () => {
+    const r = await doctor(deps({ loadConfig: async () => ({ ...config, previewDomain: 'halugraph.example', previewSameSite: true }) }), { configPath: '/etc/halugraph/cloud.yaml', probe: false });
+    expect(r.findings.filter((f) => f.id.startsWith('tls-'))).toHaveLength(1);
+  });
 
   it('a healthy deployment passes everything (exit 0), with the facts of spec §13.12', async () => {
     const r = await doctor(deps(), { configPath: '/etc/halugraph/cloud.yaml', probe: true });

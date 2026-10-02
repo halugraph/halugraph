@@ -33,6 +33,9 @@ Wants=network-online.target
 Type=simple
 User=root
 ExecStart=/usr/bin/node /opt/halugraph/current/bin/halugraph-cloud.js wsd --config /etc/halugraph/cloud.yaml
+# started = listening: the gateway (After=halugraph-wsd.service) re-attaches to running workspaces through wsd.sock at
+# its start, and a Type=simple unit counts as started before node has opened its socket
+ExecStartPost=/bin/sh -c 'for i in $$(seq 100); do [ -S /run/halugraph-wsd/wsd.sock ] && exit 0; sleep 0.1; done; echo "wsd: no socket after 10 s" >&2; exit 1'
 LoadCredential=github-app-key:/etc/halugraph/credentials/github-app-key
 Restart=on-failure
 RestartSec=2

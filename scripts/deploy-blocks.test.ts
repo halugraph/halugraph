@@ -237,6 +237,17 @@ describe('systemd units (spec §13.4, §13.9)', () => {
     expect(Number(one(u, 'Service', 'TimeoutStopSec'))).toBeLessThanOrEqual(10);
   });
 
+  it("wsd counts as started only once its socket exists, so the gateway (After=halugraph-wsd.service) finds it", () => {
+    const u = unit('halugraph-wsd.service');
+    const post = u.Service.ExecStartPost;
+    expect(post, 'ExecStartPost').toBeDefined();
+    const line = Array.isArray(post) ? post.join('\n') : String(post);
+    expect(line).toContain('/run/halugraph-wsd/wsd.sock');
+    expect(line).toMatch(/\[ -S /);
+    expect(line).toMatch(/\$\$/); // systemd's escape for $: a bare $ would be expanded by systemd itself
+    expect(one(unit('halugraph-gateway.service'), 'Unit', 'After').split(/\s+/)).toContain('halugraph-wsd.service');
+  });
+
   it('halugraph-wsd.service: root after docker, the App key, and no option that would hide its mounts from dockerd', () => {
     const u = unit('halugraph-wsd.service');
     expect(one(u, 'Service', 'User')).toBe('root');
