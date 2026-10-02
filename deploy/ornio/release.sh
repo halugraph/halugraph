@@ -275,11 +275,12 @@ docker build --pull=false -f "$tmp/deploy/workspace/Dockerfile" -t "$candidate" 
 # 4. smoke container: no network, read-only, every capability dropped, nobody
 smoke=$(docker run --rm --runtime runc --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=64m \
   --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges=true --pids-limit 256 --memory 1g \
-  --env HOME=/tmp "$candidate" sh -c 'halugraph --version && node --version && git --version && claude --version && codex --version') \
+  --env HOME=/tmp "$candidate" sh -c 'halugraph --version && node --version && git --version && claude --version && codex --version && halugraph init /tmp/smoke-project >/dev/null && test -f /tmp/smoke-project/.hlg && echo "project: created"') \
   || die "the smoke container failed:
 $smoke"
 echo "$smoke" | sed 's/^/release: smoke: /'
 echo "$smoke" | grep -qx "halugraph $version" || die "the image reports another halugraph version (expected $version)"
+echo "$smoke" | grep -qx "project: created" || die "the image cannot create a project (halugraph init; is templates/project in the image?)"
 # only a smoked image gets the name new workspaces start (wsd starts halugraph-workspace:<config.version> = <name>)
 docker tag "$candidate" "$IMAGE:$name"
 mv -T "$tmp" "$dest"

@@ -919,7 +919,7 @@ const STUBS: Record<string, string> = {
     'echo "docker $*" >> "$STUB_LOG"',
     'case "$1" in',
     '  build) exit "${STUB_BUILD_EXIT:-0}" ;;',
-    '  run) printf "halugraph %s\\nv22.20.0\\ngit version 2.43.0\\n2.1.0 (Claude Code)\\ncodex-cli 0.50.0\\n" "${STUB_SMOKE_VERSION:-0.1.0}"; exit "${STUB_RUN_EXIT:-0}" ;;',
+    '  run) printf "halugraph %s\\nv22.20.0\\ngit version 2.43.0\\n2.1.0 (Claude Code)\\ncodex-cli 0.50.0\\n%s\\n" "${STUB_SMOKE_VERSION:-0.1.0}" "${STUB_SMOKE_PROJECT-project: created}"; exit "${STUB_RUN_EXIT:-0}" ;;',
     '  image) exit "${STUB_IMAGE_EXIT:-0}" ;;',
     'esac',
   ].join('\n'),
@@ -1085,6 +1085,10 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     const opt = path.join(s.root, 'host', 'opt');
     const build = await s.run([s.build], { STUB_BUILD_EXIT: '1' });
     expect(build.code).not.toBe(0);
+    // an image that cannot create a project (the first ornio image lacked templates/project) is never released
+    const noProject = await s.run([s.build], { STUB_SMOKE_PROJECT: '' });
+    expect(noProject.code).toBe(1);
+    expect(noProject.out).toMatch(/cannot create a project/);
     const smoke = await s.run([s.build], { STUB_SMOKE_VERSION: '0.0.9' });
     expect(smoke.code).toBe(1);
     expect(smoke.out).toMatch(/another halugraph version/);

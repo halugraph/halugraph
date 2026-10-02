@@ -71,10 +71,12 @@ ENV DISABLE_AUTOUPDATER=1 \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8
 
-# halugraph last: its bin/ and dist/ (a release-only rebuild touches only these layers)
+# halugraph last: its bin/, dist/ and the project template (a release-only rebuild touches only these layers);
+# `halugraph init` — the supervisor's "New project" — finds templates/project above dist/server
 COPY package.json /opt/halugraph/package.json
 COPY bin/ /opt/halugraph/bin/
 COPY dist/ /opt/halugraph/dist/
+COPY templates/project/ /opt/halugraph/templates/project/
 RUN chmod -R a+rX,go-w /opt/halugraph \
  && ln -sf /opt/halugraph/bin/halugraph.js /usr/local/bin/halugraph \
  && ln -sf /opt/halugraph/bin/halugraph-cloud.js /usr/local/bin/halugraph-cloud

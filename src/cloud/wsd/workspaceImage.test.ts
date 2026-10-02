@@ -121,9 +121,16 @@ describe('the workspace image (spec §13.4)', () => {
     expect(envLine).toContain('HOME=/home/artist');
   });
 
-  it('halugraph (bin/ and dist/ at /opt/halugraph) is the last layer; no USER, VOLUME or EXPOSE', () => {
+  it('halugraph (bin/, dist/ and the project template at /opt/halugraph) is the last layer; no USER, VOLUME or EXPOSE', () => {
     const copies = ins.filter((i) => i.startsWith('COPY ') && !i.includes('versions.env'));
-    expect(copies).toEqual(['COPY package.json /opt/halugraph/package.json', 'COPY bin/ /opt/halugraph/bin/', 'COPY dist/ /opt/halugraph/dist/']);
+    // templates/project: `halugraph init` in the workspace (the supervisor's project creation) finds it above dist/server
+    // (deployed without it on ornio, every "New project" failed: "cannot find templates/project")
+    expect(copies).toEqual([
+      'COPY package.json /opt/halugraph/package.json',
+      'COPY bin/ /opt/halugraph/bin/',
+      'COPY dist/ /opt/halugraph/dist/',
+      'COPY templates/project/ /opt/halugraph/templates/project/',
+    ]);
     const firstCopy = ins.indexOf(copies[0]);
     expect(ins.slice(firstCopy).every((i) => i.startsWith('COPY ') || i.includes('/opt/halugraph') || i.startsWith('WORKDIR'))).toBe(true);
     expect(ins.find((i) => i.includes('halugraph-cloud.js'))).toContain('ln -sf /opt/halugraph/bin/halugraph-cloud.js /usr/local/bin/halugraph-cloud');
