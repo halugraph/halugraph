@@ -376,7 +376,10 @@ over it** — that would throw away its title, styles and dependencies.
 4. Write one module per node that needs one (§4) — seeded: only the new and changed ones, the reused
    modules stay as they are — then one wiring file per graph (entry + every subgraph; seeded too, always
    rewritten: it carries every wire and each node's meta, e.g. the new URL of a replaced embed), then update
-   `src/main.ts` (the `entry` import and the app `name`) and `index.html`: `<title>`, the App node's sharing tags
+   `src/main.ts` (the `entry` import and the app `name`: `<project>/<graph>`, where `<project>` is the name of the
+   project folder — `basename "$PWD"` at the project root, the project's address name on halugraph.com; the name
+   keeps the app's saved data apart from other projects published side by side on one address) and
+   `index.html`: `<title>`, the App node's sharing tags
    and `public/icon.svg` (its approach in `nodes/output.yaml` says which, and which address), `lang`, the JSON-LD
    and the static `hlg-seo` header (the page's `<h1>` and description). Keep the template's first `hlg-js`
    script (no flicker); a seeded app without it gets it, and the `.hlg-js .hlg-seo` rule in `src/style.css`,

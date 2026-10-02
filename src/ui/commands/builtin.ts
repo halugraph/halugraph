@@ -7,6 +7,7 @@ import { HALUGRAPH_VERSION } from '../../shared/version';
 import { fallbackPreviewBase } from '../api/base';
 import { attachmentTarget, cleanupUnusedAttachments, runForSelected } from '../attachments/actions';
 import { currentHosted, dashboardHref } from '../cloud/hosted';
+import { openPublishDialog, publishEnabled, publishVisible } from '../cloud/publish';
 import { restartWorkspace } from '../cloud/restart';
 import { sessionEnded } from '../cloud/session';
 import { pullFlow, pushFlow } from '../git/flows';
@@ -317,7 +318,16 @@ export function builtinCommands(): Command[] {
       when: canUseGit,
       run: () => pullFlow(),
     },
-    // Cloud (M7, spec §13.6) — only behind the gateway
+    // Cloud (M7, spec §13.6) — only behind the gateway; Publish (spec §13.13) only where the gateway publishes
+    {
+      id: 'cloud.publish',
+      title: 'Publish…',
+      category: 'File',
+      description: 'Publish a build of this project at its public address',
+      visible: publishVisible,
+      when: publishEnabled,
+      run: () => openPublishDialog(),
+    },
     {
       id: 'cloud.dashboard',
       title: 'Dashboard',

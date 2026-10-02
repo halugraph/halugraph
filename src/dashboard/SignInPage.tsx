@@ -7,7 +7,8 @@
  *
  * Errors come from the API client in words a person can act on: 401 "Wrong login or password" (the login stays, the
  * password is cleared and focused), 429 / 503 with when to try again, 503 `cloud-acl-invalid` with the gateway's hint,
- * no connection. One attempt at a time. The password is never stored or logged.
+ * no connection. One attempt at a time. The password is never stored or logged. The page names its own host as the only
+ * one that asks for the password (spec §13.13: published sites, on another domain, can look like anything).
  */
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Alert, Box, Button, CircularProgress, Paper, Stack, TextField, Typography } from '@mui/material';
@@ -24,6 +25,11 @@ export const SIGN_IN_TEXT = {
   intro: 'Use the login and password you were given.',
   busy: 'Signing in…',
   footer: 'No account? Ask the person who runs this site.',
+  /**
+   * *(spec §13.13 Logins, phishing)* Published sites live on another domain; this names the only host that asks for the
+   * password — the page's own (lower case, as the address bar shows it).
+   */
+  onlyHere: (host: string) => `halugraph asks for your password only on ${host}.`,
 } as const;
 
 export function SignInPage() {
@@ -120,6 +126,9 @@ export function SignInPage() {
           </Box>
           <Typography color="text.secondary" sx={{ fontSize: 12, mt: 2.5, textAlign: 'center' }}>
             {SIGN_IN_TEXT.footer}
+          </Typography>
+          <Typography color="text.secondary" sx={{ fontSize: 12, mt: 1, textAlign: 'center' }}>
+            {SIGN_IN_TEXT.onlyHere(env.location.host.toLowerCase())}
           </Typography>
         </Paper>
       </Box>

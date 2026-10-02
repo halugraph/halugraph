@@ -37,6 +37,10 @@
 #      halugraph-wsd and halugraph-gateway (running workspaces keep their image until their next start; the UI offers
 #      "Restart workspace");
 #   6. checks /_/health on the gateway socket reports the new release name.
+# --rollback first runs the target release's own `halugraph-cloud doctor --no-probe --json --config
+# /etc/halugraph/cloud.yaml` and refuses to switch when its configuration check fails, naming the reason: an older
+# gateway refuses keys it does not know (publish_domain, publishing, project_templates …) and would not start (spec
+# §13.13 "Upgrades and rollbacks"); remove them first (README.md "Rollback").
 # Nothing is deleted: older releases stay for a rollback (each with its own og/). Every command has fixed arguments;
 # set -eu stops at the first failure, before `current` changes — except inside the screenshot step, which falls back.
 set -eu
@@ -177,6 +181,47 @@ check_health() {
     sleep 1
   done
   die "the gateway does not answer /_/health on $GATEWAY_SOCKET (journalctl -u halugraph-gateway)${ROLLBACK_HINT:-}"
+}
+
+# The target release's own doctor must accept $CONFIG and the ACL before a rollback switches to it (spec §13.13
+# "Upgrades and rollbacks"): its `config` and `acl` checks count — an ACL it refuses (an entry key it does not know,
+# such as publish:) denies every login while /_/health still passes. The other checks run too (a few network probes,
+# at most 5 min), and their findings are not this script's business. A detail is the parser's message (control
+# characters masked).
+check_target_config() {
+  _name=$1
+  _cli="$RELEASES/$_name/bin/halugraph-cloud.js"
+  [ -f "$_cli" ] || die "$RELEASES/$_name has no bin/halugraph-cloud.js — not a release to roll back to"
+  _report=$(timeout 300 "$NODE" "$_cli" doctor --no-probe --json --config "$CONFIG" 2>/dev/null) || true
+  _status=0
+  _verdict=$(printf '%s' "$_report" | "$NODE" -e '
+let s = "";
+process.stdin.on("data", (d) => (s += d)).on("end", () => {
+  let r = null;
+  try { r = JSON.parse(s); } catch {}
+  const find = (id) => (r && Array.isArray(r.findings) ? r.findings.find((x) => x && x.id === id) : null);
+  const text = (f) => String(f.detail || f.status).replace(/[\u0000-\u001f\u007f-\u009f]/g, "?").slice(0, 800);
+  const f = find("config");
+  if (!f) { console.log("no configuration check in its answer"); process.exit(4); }
+  if (f.status !== "pass") { console.log(text(f)); process.exit(3); }
+  // the ACL as that release reads it: one it refuses denies every login (an entry key it does not know: publish)
+  const a = find("acl");
+  if (!a) { console.log("no ACL check in its answer"); process.exit(4); }
+  if (a.status !== "pass") { console.log(text(a)); process.exit(5); }
+  process.exit(0);
+});
+') || _status=$?
+  case "$_status" in
+    0) echo "release: $_name's doctor accepts $CONFIG and the ACL" ;;
+    3) die "$_name cannot read $CONFIG: $_verdict
+release: remove the keys that release does not know first (e.g. publish_domain, publishing, project_templates;
+release: README.md \"Rollback\"), then run this again — nothing was switched" ;;
+    5) die "$_name cannot read the ACL: $_verdict
+release: its gateway would deny every login: remove publish: from every entry of /etc/halugraph/acl.yaml first
+release: (README.md \"Rollback\"), then run this again — nothing was switched" ;;
+    *) die "$_name's doctor did not check $CONFIG ($_verdict) — nothing was switched; see why with:
+release: sudo $NODE $_cli doctor --no-probe --config $CONFIG" ;;
+  esac
 }
 
 warn_changed_units() {
@@ -349,6 +394,7 @@ case "${1:-}" in
     [ -d "$RELEASES/$name" ] || die "no release $RELEASES/$name"
     # each release names its own image (halugraph-workspace:<name>): nothing to retag
     docker image inspect "$IMAGE:$name" >/dev/null 2>&1 || die "the image $IMAGE:$name is gone — run release.sh on $RELEASES/$name instead"
+    check_target_config "$name"
     check_maintenance
     switch_current "$RELEASES/$name"
     restart_services

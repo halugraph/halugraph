@@ -1,10 +1,13 @@
-/** The dashboard's side cards: workspace, storage, sessions, and what the operator can see (spec §13.3–§13.5). */
+/**
+ * The dashboard's side cards: workspace, storage, sessions, what the operator can see (spec §13.3–§13.5), and
+ * *(spec §13.13)* the **Published sites** card (while the site has a publish domain).
+ */
 import { useState } from 'react';
-import { Alert, Box, Button, Chip, Stack, Tooltip, Typography } from '@mui/material';
-import type { CloudSessionInfo, CloudWorkspace } from '../shared/cloudApi';
+import { Alert, Box, Button, Chip, Link, Stack, Tooltip, Typography } from '@mui/material';
+import type { CloudPublishInfo, CloudSessionInfo, CloudSite, CloudWorkspace } from '../shared/cloudApi';
 import type { CloudUsage } from '../shared/types';
 import { ConfirmDialog, Section, UsageBar } from './components';
-import { formatBytes, formatDateTime, formatRelative, workspaceStatusLabel } from './format';
+import { formatBytes, formatDateTime, formatRelative, safeSiteUrl, workspaceStatusLabel } from './format';
 import { DASH_LABELS } from './labels';
 
 const STATUS_COLOR: Record<CloudWorkspace['status'], 'success' | 'info' | 'default' | 'error'> = {
@@ -193,4 +196,73 @@ export function AboutCard({ host, github = true }: { host: string; github?: bool
 
 export function isNoBackupsNotice(text: string): boolean {
   return /no backups/i.test(text);
+}
+
+/** *(spec §13.13)* The Published sites card's sentences. */
+export const SITES_CARD_TEXT = {
+  summary: (n: number, max: number, bytes: number) => `${n} of ${max} sites · ${formatBytes(bytes)}`,
+  defaultIs: (slug: string) => `Default: ${slug}`,
+  noDefault: (host: string) => `No default: ${host} lists your published projects.`,
+  nothing: 'Nothing published yet. Choose Published site… in a project\'s ⋮ menu, or Publish on its page.',
+  orphan: (slug: string) => `${slug} — its project is gone (not served)`,
+  unpublishOrphan: 'Its published copy is deleted. It is not served, but it counts toward your sites until you unpublish it.',
+} as const;
+
+/**
+ * *(spec §13.13)* The user's published sites: their host (a new tab, no opener), "N of M sites · X MB" (orphans count),
+ * the default, the problem that keeps them from publishing, and the orphans — sites whose project is gone, not served —
+ * with **Unpublish…**. Each project's own site is on its Projects row.
+ */
+export function PublishedSitesCard({ publish, onUnpublish }: { publish: CloudPublishInfo; onUnpublish: (site: CloudSite) => Promise<void> }) {
+  const [pending, setPending] = useState<CloudSite | null>(null);
+  const host = safeSiteUrl(publish.siteUrl);
+  const def = publish.sites.find((x) => x.isDefault);
+  const orphans = publish.sites.filter((x) => x.notServed === 'project-gone');
+  return (
+    <Section title={DASH_LABELS.publishedSites} subtitle={SITES_CARD_TEXT.summary(publish.sites.length, publish.maxSites, publish.usedBytes)} testId="published-sites">
+      <Stack spacing={1}>
+        {publish.problem ? <Alert severity="warning">{publish.problem.text}</Alert> : null}
+        {host ? (
+          <Typography sx={{ fontSize: 13, overflowWrap: 'anywhere' }}>
+            <Link href={host} target="_blank" rel="noopener noreferrer" underline="hover" sx={{ fontFamily: 'monospace', fontSize: 12.5 }}>
+              {host}
+            </Link>
+          </Typography>
+        ) : null}
+        {publish.sites.length === 0 ? (
+          <Typography color="text.secondary" sx={{ fontSize: 12.5 }}>
+            {SITES_CARD_TEXT.nothing}
+          </Typography>
+        ) : def ? (
+          <Typography color="text.secondary" sx={{ fontSize: 12.5 }}>
+            {SITES_CARD_TEXT.defaultIs(def.slug)}
+          </Typography>
+        ) : host ? (
+          <Typography color="text.secondary" sx={{ fontSize: 12.5 }}>
+            {SITES_CARD_TEXT.noDefault(host)}
+          </Typography>
+        ) : null}
+        {orphans.map((o) => (
+          <Stack key={o.projectId} direction="row" spacing={1} sx={{ alignItems: 'center' }} data-testid="orphan-site">
+            <Typography sx={{ fontSize: 12.5, flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{SITES_CARD_TEXT.orphan(o.slug)}</Typography>
+            <Button size="small" color="error" aria-label={`Unpublish ${o.slug}`} onClick={() => setPending(o)} sx={{ whiteSpace: 'nowrap' }}>
+              {DASH_LABELS.unpublish}
+            </Button>
+          </Stack>
+        ))}
+      </Stack>
+      <ConfirmDialog
+        open={pending !== null}
+        title={`Unpublish ${pending?.slug ?? ''}?`}
+        confirmLabel="Unpublish"
+        danger
+        onClose={() => setPending(null)}
+        onConfirm={async () => {
+          if (pending) await onUnpublish(pending);
+        }}
+      >
+        <Typography sx={{ fontSize: 13 }}>{SITES_CARD_TEXT.unpublishOrphan}</Typography>
+      </ConfirmDialog>
+    </Section>
+  );
 }

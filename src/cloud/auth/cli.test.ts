@@ -17,6 +17,7 @@ import { fakeClock } from './testTimers';
 import { createUserStore } from './users';
 import { hashPasswordSync, parsePasswordHash, PASSWORD_ID_BASE, verifyPasswordSync } from './passwords';
 import type { SecretInput } from './passwordInput';
+import { openSiteStore } from '../gateway/sites';
 
 const LINUX_ONLY = process.platform === 'win32';
 /** Root reads and writes 0000 files and folders: the "root-only before / owner-only after the drop" checks need a normal user. */
@@ -50,6 +51,23 @@ afterEach(async () => {
 
 const text = () => out.join('');
 const errText = () => err.join('');
+
+/** Published sites of a user (spec §13.13), one 2-byte page each, slug `site-<project id>`. */
+async function publishSites(userId: number, projectIds: string[]): Promise<void> {
+  const sites = await openSiteStore({ dataDir, clock: fakeClock(), refreshMs: 0 });
+  try {
+    for (const id of projectIds) {
+      const st = await sites.stage(userId, id);
+      await st.add('index.html', 2, (async function* () {
+        yield Buffer.from('hi');
+      })());
+      await st.seal({ slug: `site-${id}`, compile: '20261001-120000', skipped: 0 });
+      await st.commit({ epoch: sites.ofUser(userId).epoch, makeDefault: false, stillValid: async () => true });
+    }
+  } finally {
+    await sites.close();
+  }
+}
 
 describe.skipIf(LINUX_ONLY)('halugraph-cloud acl check — cloud mode is Linux-only (spec §13)', () => {
   it('prints the parsed list of the installed ACL', async () => {
@@ -337,6 +355,31 @@ describe.skipIf(LINUX_ONLY)('halugraph-cloud users — cloud mode is Linux-only 
     expect(await runUsersCli(['rebind', 'artist'], io)).toBe(1);
   });
 
+  it('rebind of a login with published sites prints how many and refuses without --yes (spec §13.13: the host goes with the login)', async () => {
+    const users = await seed();
+    await publishSites(2, ['aaaaaaaaaaaa', 'bbbbbbbbbbbb']);
+    expect(await runUsersCli(['rebind', 'artist'], io)).toBe(1);
+    expect(errText()).toMatch(/artist has 2 published site\(s\).*--yes/s);
+    expect(await users.byLogin('artist')).not.toBeNull();
+    expect(await readRevocation(dataDir, 2, 'rebind')).toBeNull();
+    expect(await runUsersCli(['rebind', 'artist', '--yes'], io)).toBe(0);
+    expect(text()).toMatch(/2 published site\(s\)/);
+    expect(await users.byLogin('artist')).toBeNull();
+    // --yes belongs to rebind only
+    expect(await runUsersCli(['revoke', 'skmp', '--yes'], io)).toBe(2);
+  });
+
+  it('rebind of a login without sites needs no --yes; damaged site storage cannot tell, so it does', async () => {
+    const users = await seed();
+    await publishSites(1, ['aaaaaaaaaaaa']);
+    expect(await runUsersCli(['rebind', 'artist'], io)).toBe(0);
+    await users.upsertOnLogin({ id: 3, login: 'third' });
+    fs.writeFileSync(path.join(dataDir, 'sites', 'index.json'), '{');
+    expect(await runUsersCli(['rebind', 'third'], io)).toBe(1);
+    expect(errText()).toMatch(/cannot tell.*--yes/s);
+    expect(await runUsersCli(['rebind', 'third', '--yes'], io)).toBe(0);
+  });
+
   it('revoke --id <n> works when the profile cannot be read (a damaged profile names --id) (finding #14)', async () => {
     await seed();
     const file = path.join(dataDir, 'users', '2', 'profile.json');
@@ -505,6 +548,43 @@ describe.skipIf(LINUX_ONLY)('halugraph-cloud users retire — cloud mode is Linu
     expect(await auditedEntries()).toEqual([
       expect.objectContaining({ event: 'volume-retired', actor: null, target: 'artist (2)', result: 'ok', reason: expect.stringContaining(RETIRED) }),
     ]);
+  });
+
+  it('also unpublishes every site of the user (reason retired), each with a site-unpublished record (spec §13.13)', async () => {
+    await seed();
+    await publishSites(2, ['aaaaaaaaaaaa', 'bbbbbbbbbbbb']);
+    await publishSites(1, ['cccccccccccc']);
+    const wsd = fakeWsd();
+    expect(await runUsersCli(['retire', 'artist'], { ...io, wsd: wsd.factory })).toBe(0);
+    expect(text()).toMatch(/unpublished 2 published site\(s\) of artist/);
+    const sites = await openSiteStore({ dataDir, clock: io.clock!, create: false, refreshMs: 0 });
+    try {
+      expect(sites.ofUser(2).sites).toEqual([]);
+      expect(sites.ofUser(1).sites).toHaveLength(1);
+      expect(sites.totals().pendingBytes).toBe(4);
+    } finally {
+      await sites.close();
+    }
+    const entries = await auditedEntries();
+    expect(entries.filter((e) => e.event === 'site-unpublished').map((e) => [e.target, e.result, e.reason?.replace(/^.*: /, '')]).sort()).toEqual([
+      ['artist/site-aaaaaaaaaaaa', 'ok', 'retired'],
+      ['artist/site-bbbbbbbbbbbb', 'ok', 'retired'],
+    ]);
+  });
+
+  it('a retire that fails unpublishes nothing', async () => {
+    await seed();
+    await publishSites(2, ['aaaaaaaaaaaa']);
+    const wsd = fakeWsd(async () => {
+      throw new WsdError('busy', 'wsd is busy');
+    });
+    expect(await runUsersCli(['retire', 'artist'], { ...io, wsd: wsd.factory })).toBe(1);
+    const sites = await openSiteStore({ dataDir, clock: io.clock!, create: false, refreshMs: 0 });
+    try {
+      expect(sites.ofUser(2).sites).toHaveLength(1);
+    } finally {
+      await sites.close();
+    }
   });
 
   it('the process backend has no wsd: a clear error, nothing retired or recorded', async () => {

@@ -1,6 +1,6 @@
 import { makeRng } from '../shared/testHelpers';
 import { isValidSlug } from '../shared/cloudNames';
-import { formatBytes, formatRelative, slugFromRepo, uniqueSlug, usageSummary, workspaceStatusLabel } from './format';
+import { formatBytes, formatCount, formatRelative, safeSiteUrl, siteAddressOf, siteAddressText, siteFactsText, slugFromRepo, uniqueSlug, usageSummary, workspaceStatusLabel } from './format';
 
 describe('formatBytes (GB means GiB, spec §13.5)', () => {
   it('formats every unit with at most one decimal', () => {
@@ -89,5 +89,48 @@ describe('slugFromRepo / uniqueSlug (import: a slug from the repository name)', 
     const long = 'a'.repeat(40);
     expect(uniqueSlug(long, [long])).toBe(`${'a'.repeat(38)}-2`);
     expect(isValidSlug(uniqueSlug(long, [long]))).toBe(true);
+  });
+});
+
+/** *(spec §13.13)* Published sites: addresses as the dashboard shows them, the facts line, counts. */
+describe('published sites', () => {
+  const now = Date.parse('2026-10-02T12:00:00Z');
+  const publish = { domain: 'halugraph.cc', siteUrl: 'https://alice.halugraph.cc/', maxSites: 10, maxSiteBytes: 100 * 1024 ** 2, maxSiteFiles: 5000, usedBytes: 0, sites: [] };
+
+  it('safeSiteUrl lets only absolute http(s) URLs through (never javascript:, data:, relative or malformed)', () => {
+    expect(safeSiteUrl('https://alice.halugraph.cc/neon-synth/')).toBe('https://alice.halugraph.cc/neon-synth/');
+    expect(safeSiteUrl('http://alice.hlgpub.localhost:4321/')).toBe('http://alice.hlgpub.localhost:4321/');
+    for (const bad of ['javascript:alert(1)', 'JAVASCRIPT:alert(1)', 'data:text/html,x', '/alice/', '//evil.example/', 'not a url', '', undefined]) expect(safeSiteUrl(bad), String(bad)).toBeNull();
+  });
+
+  it('siteAddressText drops the scheme (the Projects card shows "alice.halugraph.cc/neon-synth/")', () => {
+    expect(siteAddressText('https://alice.halugraph.cc/neon-synth/')).toBe('alice.halugraph.cc/neon-synth/');
+    expect(siteAddressText('http://alice.hlgpub.localhost:4321/')).toBe('alice.hlgpub.localhost:4321/');
+  });
+
+  it('siteAddressOf: the address a project has (or would have) — the slug path under the user\'s host; none without a host', () => {
+    expect(siteAddressOf(publish, 'neon-synth')).toBe('https://alice.halugraph.cc/neon-synth/');
+    expect(siteAddressOf({ ...publish, siteUrl: 'https://alice.halugraph.cc' }, 'x')).toBe('https://alice.halugraph.cc/x/');
+    expect(siteAddressOf({ ...publish, siteUrl: undefined }, 'neon-synth')).toBeNull();
+    expect(siteAddressOf({ ...publish, siteUrl: 'javascript:alert(1)//' }, 'x')).toBeNull();
+  });
+
+  it('siteFactsText: build, when, files and size, and the hidden names left out', () => {
+    const site = { projectId: 'p', slug: 'neon-synth', compile: '20261002-101500', publishedAt: '2026-10-02T11:55:00Z', bytes: 12.4 * 1024 ** 2, files: 84, isDefault: false };
+    expect(siteFactsText(site, now)).toBe('Build 20261002-101500 · published 5 min ago · 84 files, 12.4 MB');
+    expect(siteFactsText({ ...site, files: 1, bytes: 300, skipped: 3 }, now)).toBe('Build 20261002-101500 · published 5 min ago · 1 file, 300 B · 3 hidden files left out');
+    expect(siteFactsText({ ...site, skipped: 1 }, now)).toMatch(/· 1 hidden file left out$/);
+    expect(siteFactsText({ ...site, skipped: 0 }, now)).not.toMatch(/hidden/);
+  });
+
+  it('formatCount shortens large counts (free inodes) and keeps small ones exact', () => {
+    expect(formatCount(0)).toBe('0');
+    expect(formatCount(9999)).toBe('9999');
+    expect(formatCount(12_345)).toBe('12.3 k');
+    expect(formatCount(482_113)).toBe('482 k');
+    expect(formatCount(3_482_113)).toBe('3.5 M');
+    expect(formatCount(1_250_000_000)).toBe('1.3 G');
+    expect(formatCount(-3)).toBe('0');
+    expect(formatCount(Number.NaN)).toBe('0');
   });
 });

@@ -61,6 +61,7 @@ describe('parseCloudConfig (spec §13.9)', () => {
       idle: { stopAfterMin: 30, unattendedMaxH: 8 },
       sessions: { idleHours: 72, absoluteDays: 14, perUser: 20 },
       projectTemplates: [],
+      publish: null,
       version: '0.1.0',
     });
   });
@@ -382,6 +383,160 @@ describe('project_templates (spec §13.8 New project from a template)', () => {
     expect(cloudConfigProblem({ ...dev, projectTemplates: Array.from({ length: 21 }, (_, i) => ({ ...ok, id: `t${i}` })) })).toBe('"project_templates" has more than 20 templates');
     expect(cloudConfigProblem({ ...dev, projectTemplates: 'x' as never })).toBe('"project_templates" must be a list of templates (id, title, description, repo, branch)');
     expect(cloudConfigProblem({ ...dev, projectTemplates: [null as never] })).toBe('"project_templates[0]" must be a mapping (id, title, description, repo, branch)');
+  });
+});
+
+describe('publish_domain and publishing: (spec §13.13 Configuration)', () => {
+  const MIB = 1024 * 1024;
+  const ON = (extra = '') => `${MIN}publish_domain: halugraph.cc\n${extra}`;
+  const DEFAULTS = { domain: 'halugraph.cc', access: 'acl', maxSites: 10, maxSiteBytes: 100 * MIB, maxSiteFiles: 5000 };
+
+  it('off unless publish_domain is set: publish is null; publishing: alone is checked and ignored', () => {
+    expect(parse(MIN).publish).toBeNull();
+    expect(parse(`${MIN}publish_domain:\n`).publish).toBeNull();
+    expect(parse(`${MIN}publishing: { access: everyone, max_sites: 3 }\n`).publish).toBeNull();
+    // ignored, but a typo is still a typo (it would bite the day publish_domain is set)
+    expect(refusal(`${MIN}publishing: { acces: everyone }\n`)).toBe('unknown key "publishing.acces"');
+    expect(refusal(`${MIN}publish_domainn: halugraph.cc\n`)).toBe('unknown key "publish_domainn"');
+  });
+
+  it('publish_domain alone: the defaults of the table (access acl, 10 sites of 100 MiB and 5000 files)', () => {
+    expect(parse(ON()).publish).toEqual(DEFAULTS);
+    expect(parse(ON('publishing:\n')).publish).toEqual(DEFAULTS);
+    expect(parse(ON('publishing: {}\n')).publish).toEqual(DEFAULTS);
+  });
+
+  it('normalizes the domain: lower case, a trailing dot dropped', () => {
+    expect(parse(`${MIN}publish_domain: HaluGraph.CC.\n`).publish?.domain).toBe('halugraph.cc');
+    expect(parse(`${MIN}publish_domain: xn--bcher-kva.example\n`).publish?.domain).toBe('xn--bcher-kva.example');
+  });
+
+  it('reads the whole mapping, edges included (max_site_mb in bytes)', () => {
+    expect(parse(ON('publishing: { access: everyone, max_sites: 100, max_site_mb: 1024, max_site_files: 20000 }\n')).publish).toEqual({
+      domain: 'halugraph.cc',
+      access: 'everyone',
+      maxSites: 100,
+      maxSiteBytes: 1024 * MIB,
+      maxSiteFiles: 20000,
+    });
+    expect(parse(ON('publishing: { access: acl, max_sites: 1, max_site_mb: 1, max_site_files: 1 }\n')).publish).toEqual({ domain: 'halugraph.cc', access: 'acl', maxSites: 1, maxSiteBytes: MIB, maxSiteFiles: 1 });
+    expect(parse(ON('publishing:\n  access: everyone\n  max_site_mb: 250\n')).publish).toMatchObject({ access: 'everyone', maxSites: 10, maxSiteBytes: 250 * MIB, maxSiteFiles: 5000 });
+  });
+
+  it.each([
+    ['publishing: 5\n', '"publishing" must be a mapping (key: value)'],
+    ['publishing: [access]\n', '"publishing" must be a mapping (key: value)'],
+    ['publishing: { max_site_gb: 1 }\n', 'unknown key "publishing.max_site_gb"'],
+    ['publishing: { access: all }\n', '"publishing.access" must be acl or everyone'],
+    ['publishing: { access: ACL }\n', '"publishing.access" must be acl or everyone'],
+    ['publishing: { access: true }\n', '"publishing.access" must be acl or everyone'],
+    ['publishing: { access: "" }\n', '"publishing.access" must be acl or everyone'],
+    ['publishing: { max_sites: 0 }\n', '"publishing.max_sites" must be at least 1'],
+    ['publishing: { max_sites: 101 }\n', '"publishing.max_sites" must be at most 100'],
+    ['publishing: { max_sites: 2.5 }\n', '"publishing.max_sites" must be a whole number'],
+    ['publishing: { max_sites: "10" }\n', '"publishing.max_sites" must be a number'],
+    ['publishing: { max_site_mb: 0 }\n', '"publishing.max_site_mb" must be at least 1'],
+    ['publishing: { max_site_mb: 1025 }\n', '"publishing.max_site_mb" must be at most 1024'],
+    ['publishing: { max_site_mb: 1.5 }\n', '"publishing.max_site_mb" must be a whole number'],
+    ['publishing: { max_site_files: 0 }\n', '"publishing.max_site_files" must be at least 1'],
+    ['publishing: { max_site_files: 20001 }\n', '"publishing.max_site_files" must be at most 20000'],
+    ['publishing: { max_site_files: .inf }\n', '"publishing.max_site_files" must be a number'],
+  ])('refuses %j', (line, message) => {
+    expect(refusal(ON(line))).toBe(message);
+  });
+
+  const TWO_LABELS = 'must be a registrable domain of exactly two labels, like halugraph.cc';
+  it.each([
+    ['halugraph.co.uk', `"publish_domain" halugraph.co.uk ${TWO_LABELS}`],
+    ['pub.halugraph.cc', `"publish_domain" pub.halugraph.cc ${TWO_LABELS}`],
+    ['cc', `"publish_domain" cc ${TWO_LABELS}`],
+    ['localhost', `"publish_domain" localhost ${TWO_LABELS}`],
+    ['127.0.0.1', '"publish_domain" 127.0.0.1 is an IP address; publishing needs a domain name'],
+    ['"10.2"', '"publish_domain" 10.2 is an IP address; publishing needs a domain name'],
+    ['example.0x7f', '"publish_domain" example.0x7f is an IP address; publishing needs a domain name'],
+    ['"[::1]"', '"publish_domain" must be a domain name (letters, digits, hyphens and dots; no scheme, no port)'],
+    ['halugraph.cc:443', '"publish_domain" must be a domain name (letters, digits, hyphens and dots; no scheme, no port)'],
+    ['https://halugraph.cc', '"publish_domain" must be a domain name (letters, digits, hyphens and dots; no scheme, no port)'],
+    ['bad_label.cc', '"publish_domain" must be a domain name (letters, digits, hyphens and dots; no scheme, no port)'],
+    ['-x.cc', '"publish_domain" must be a domain name (letters, digits, hyphens and dots; no scheme, no port)'],
+    ['halugraph..cc', '"publish_domain" must be a domain name (letters, digits, hyphens and dots; no scheme, no port)'],
+    ['"hälu.cc"', '"publish_domain" must be a domain name (letters, digits, hyphens and dots; no scheme, no port)'],
+    ['""', '"publish_domain" must be a non-empty text'],
+    ['[halugraph.cc]', '"publish_domain" must be a non-empty text'],
+  ])('refuses publish_domain: %s', (value, message) => {
+    expect(refusal(`${MIN}publish_domain: ${value}\n`)).toMatch(new RegExp(`^${message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  });
+
+  it('three labels: the refusal says why (cookies to the parent) and that two-part public suffixes are not supported', () => {
+    expect(refusal(`${MIN}publish_domain: example.co.uk\n`)).toBe(
+      `"publish_domain" example.co.uk ${TWO_LABELS}: a domain under one of your other domains would let published sites set cookies for it, and domains under a two-part public suffix (example.co.uk) are not supported in this version (spec §13.13)`,
+    );
+  });
+
+  it.each([
+    // the public host itself, or a domain that contains it (its own site)
+    ['the public host', MIN, 'halugraph.com', '"publish_domain" halugraph.com is the public host halugraph.com'],
+    ['a domain that contains the public host', MIN.replace('https://halugraph.com', 'https://app.example.org'), 'example.org', '"publish_domain" example.org contains the public host app.example.org'],
+    ['the preview domain', MIN, 'halugraph-preview.com', '"publish_domain" halugraph-preview.com is the preview domain halugraph-preview.com'],
+    ['a domain that contains the preview domain', MIN.replace('halugraph-preview.com', 'pv.example.org'), 'example.org', '"publish_domain" example.org contains the preview domain pv.example.org'],
+    // ornio's demo: previews on halugraph.com itself
+    ['the preview domain of the same-site demo', `${MIN.replace('halugraph-preview.com', 'halugraph.com')}preview_same_site: true\n`, 'halugraph.com', '"publish_domain" halugraph.com is the public host halugraph.com'],
+    ['a domain inside a one-label public host', DEV.replace('http://hlg.localhost:0', 'http://localhost:0'), 'hlgpub.localhost', '"publish_domain" hlgpub.localhost is inside the public host localhost'],
+    ['a domain inside a one-label preview domain', DEV.replace('preview_domain: hlgpv.localhost', 'preview_domain: localhost'), 'hlgpub.localhost', '"publish_domain" hlgpub.localhost is inside the preview domain localhost'],
+  ])('refuses %s (equals, contains or is contained in; no escape hatch)', (_name, base, domain, message) => {
+    expect(refusal(`${base}publish_domain: ${domain}\n`)).toBe(`${message}: published sites need a registrable domain of their own, apart from halugraph and its previews (spec §13.13)`);
+  });
+
+  it('accepts a separate domain next to every setup: production, the same-site demo, development (hlgpub.localhost)', () => {
+    expect(parse(ON()).publish?.domain).toBe('halugraph.cc');
+    expect(parse(`${MIN.replace('halugraph-preview.com', 'halugraph.com')}preview_same_site: true\npublish_domain: halugraph.cc\n`).publish?.domain).toBe('halugraph.cc');
+    const dev = parse(`${DEV}publish_domain: hlgpub.localhost\npublishing: { access: everyone }\n`);
+    expect(dev.publish).toEqual({ ...DEFAULTS, domain: 'hlgpub.localhost', access: 'everyone' });
+    expect(cloudConfigProblem(dev)).toBeNull();
+    // previews on the public host's own site (halugraph-cloud dev --preview-same-site)
+    expect(parse(`${DEV.replace('preview_domain: hlgpv.localhost', 'preview_domain: hlg.localhost')}preview_same_site: true\npublish_domain: hlgpub.localhost\n`).publish?.domain).toBe('hlgpub.localhost');
+    // an IP public host is never the same site as a name
+    expect(parse(`${DEV.replace('http://hlg.localhost:0', 'http://127.0.0.1:0')}publish_domain: hlgpub.localhost\n`).publish?.domain).toBe('hlgpub.localhost');
+  });
+
+  describe('cloudConfigProblem holds a publish configuration built in code to the same rules', () => {
+    const dev = () => parse(`${DEV}publish_domain: hlgpub.localhost\n`);
+    const withPublish = (over: Record<string, unknown>) => ({ ...dev(), publish: { ...dev().publish!, ...over } as CloudConfig['publish'] });
+
+    it('off (null or absent) and the parsed one pass; tests may use smaller limits, never larger ones', () => {
+      expect(cloudConfigProblem({ ...dev(), publish: null })).toBeNull();
+      expect(cloudConfigProblem({ ...dev(), publish: undefined })).toBeNull();
+      expect(cloudConfigProblem(dev())).toBeNull();
+      expect(cloudConfigProblem(withPublish({ maxSiteBytes: 1000, maxSiteFiles: 3, maxSites: 1 }))).toBeNull();
+    });
+
+    it.each([
+      ['upper case', { domain: 'HlgPub.localhost' }, '"publish_domain" must be lower case, without a trailing dot'],
+      ['a trailing dot', { domain: 'hlgpub.localhost.' }, '"publish_domain" must be lower case, without a trailing dot'],
+      ['three labels', { domain: 'a.hlgpub.localhost' }, `"publish_domain" a.hlgpub.localhost ${TWO_LABELS}`],
+      ['an IP address', { domain: '127.0.0.1' }, '"publish_domain" 127.0.0.1 is an IP address'],
+      ['no text', { domain: 7 }, '"publish_domain" must be a domain name'],
+      ['the public host', { domain: 'hlg.localhost' }, '"publish_domain" hlg.localhost is the public host hlg.localhost'],
+      ['the preview domain', { domain: 'hlgpv.localhost' }, '"publish_domain" hlgpv.localhost is the preview domain hlgpv.localhost'],
+      ['another access', { access: 'all' }, '"publishing.access" must be acl or everyone'],
+      ['no sites', { maxSites: 0 }, '"publishing.max_sites" must be a whole number from 1 to 100'],
+      ['too many sites', { maxSites: 101 }, '"publishing.max_sites" must be a whole number from 1 to 100'],
+      ['a fraction of a site', { maxSites: 1.5 }, '"publishing.max_sites" must be a whole number from 1 to 100'],
+      ['no bytes', { maxSiteBytes: 0 }, '"publishing.max_site_mb" must be from 1 to 1024 (MiB)'],
+      ['too many bytes', { maxSiteBytes: 1024 * MIB + 1 }, '"publishing.max_site_mb" must be from 1 to 1024 (MiB)'],
+      ['a fraction of a byte', { maxSiteBytes: 1.5 }, '"publishing.max_site_mb" must be from 1 to 1024 (MiB)'],
+      ['no files', { maxSiteFiles: 0 }, '"publishing.max_site_files" must be a whole number from 1 to 20000'],
+      ['too many files', { maxSiteFiles: 20001 }, '"publishing.max_site_files" must be a whole number from 1 to 20000'],
+      ['NaN files', { maxSiteFiles: Number.NaN }, '"publishing.max_site_files" must be a whole number from 1 to 20000'],
+    ])('%s', (_name, over, message) => {
+      expect(cloudConfigProblem(withPublish(over))).toMatch(new RegExp(`^${message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    });
+
+    it('the clash rules follow the configuration it is given (a public_url or preview domain changed in code)', () => {
+      expect(cloudConfigProblem({ ...dev(), publicUrl: 'http://hlgpub.localhost:4100' })).toMatch(/^"publish_domain" hlgpub\.localhost is the public host hlgpub\.localhost/);
+      expect(cloudConfigProblem({ ...dev(), previewDomain: 'pv.hlgpub.localhost' })).toMatch(/^"publish_domain" hlgpub\.localhost contains the preview domain pv\.hlgpub\.localhost/);
+      expect(cloudConfigProblem({ ...dev(), publish: 'hlgpub.localhost' as never })).toBe('"publish" must be a publishing configuration (domain, access, maxSites, maxSiteBytes, maxSiteFiles)');
+    });
   });
 });
 

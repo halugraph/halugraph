@@ -355,7 +355,7 @@ others are split on `-` / `_` and capitalized (`my-stuff` → `My Stuff`); a roo
 
 | type | behaviour |
 |---|---|
-| `output` | The application. Inputs `content` (UI elements/visuals, fan-in, in order), `title`, `style`, `url` (the public address for link previews; else one the action names, else the project's publish URL `HostedInfo.publishUrl` once Publish is available), `description` (for link previews and search). Its action describes the whole app; the compiled `index.html` carries the sharing metadata (description, canonical, Open Graph, Twitter card, `icon.svg`) with absolute URLs when an address is known; the pictures — an embedded picture of the App node as it is, else a 1200 × 630 `og-image.png` screenshot and a 180 × 180 `apple-touch-icon.png` — come from the shipped helper `tools/cmd/halugraph-picture.mjs` (Playwright on 127.0.0.1, port 0) after a good build, and are left out where it cannot run. Search-engine content cannot flicker: `lang`, JSON-LD (`WebApplication`), the page's one `<h1>` and description in a static `<header class="hlg-seo">` outside `#app`, visually hidden from the first paint by the `hlg-js` class that index.html's first script sets. Compiling a graph requires one. |
+| `output` | The application. Inputs `content` (UI elements/visuals, fan-in, in order), `title`, `style`, `url` (the public address for link previews; else one the action names, else the project's publish URL `HostedInfo.publishUrl` where the user may publish, §13.13), `description` (for link previews and search). Its action describes the whole app; the compiled `index.html` carries the sharing metadata (description, canonical, Open Graph, Twitter card, `icon.svg`) with absolute URLs when an address is known; the pictures — an embedded picture of the App node as it is, else a 1200 × 630 `og-image.png` screenshot and a 180 × 180 `apple-touch-icon.png` — come from the shipped helper `tools/cmd/halugraph-picture.mjs` (Playwright on 127.0.0.1, port 0) after a good build, and are left out where it cannot run. Search-engine content cannot flicker: `lang`, JSON-LD (`WebApplication`), the page's one `<h1>` and description in a static `<header class="hlg-seo">` outside `#app`, visually hidden from the first paint by the `hlg-js` class that index.html's first script sets. The compiled app is named `<project>/<graph>` in `src/main.ts` (its storage namespace, §13.13 App storage). Compiling a graph requires one. |
 | `freeform` | User writes `function/approach/deliverables/preconditions` inline on the node instance. No default ports (user adds). |
 | `graph-input` | One output port whose name becomes an input of the graph when used as a subgraph. Default port name `in`. |
 | `graph-output` | One input port whose name becomes an output of the graph. Default port name `out`. |
@@ -1949,40 +1949,6 @@ show while any status is `busy` or a compile is queued/running. They never block
   the tutorial and launcher keys per user (`scopedKey`, `src/ui/state/storageScope.ts`; §13.6 item 2); every
   key in `src/ui` has a recorded decision (a test fails on a new key without one).
 
-*(M7)* **Push and the cloud** (§13.6, §13.8), inert in local mode except Push:
-
-* menu bar: **Push** (`data-tour="push-button"`, test id `push-button`) between Save and Compile — the
-  `git.push` command; disabled with the reason as tooltip without git, a repository or a commit; a spinner
-  while a push / pull runs. **File** gains *Push* after *Save with message…* and, in the cloud only
-  (`Command.visible`), *Dashboard* and *Restart workspace…* at the end (dividers next to hidden items
-  collapse).
-* status bar: `↑N` after the git head (test id `status-git`, click = Push) while saved commits are not
-  pushed, *Pushing…* / *Pulling…* while one runs; in the cloud *Signed out* / *Access removed* /
-  *Workspace stopped* (test id `status-session`, click shows the dialog again) instead of *Reconnecting…*.
-* under the menu bar in the cloud: the usage banner from 80 % (`cloud-usage-banner`, `data-level`) and
-  *halugraph was updated — Restart workspace* (`cloud-outdated-banner`); the dialog *You were signed out* /
-  *Your access was removed* / *Your workspace stopped — reload to start it* (`session-dialog`,
-  `data-ended`).
-* toasts may be progress toasts (a spinner, no auto-hide) that `updateToast` turns into their result.
-* `window.__halugraph` also has `git` (`useGit`) and `cloudSession` (`useCloudSession`).
-* Every URL the server sends that becomes a link, a frame or a new tab (preview URLs, the GitHub
-  authorization, the dashboard, sign-in) must be http(s) — sign-in and dashboard links on the page's own
-  origin — because in the cloud it passes through the user's workspace (`safeHttpUrl`, `sameOriginHref`).
-
-*(M6)* **How the agent is connected** (`AgentPresence.transport`, §6.4) is shown only while an agent is
-connected; an absent value (an older server) or one outside `mcp` / `cli` shows nothing and keeps the M5
-wording (`src/ui/panels/agent/transport.tsx`: `shownTransport`, `transportSentence`, `transportExplanation`,
-`<TransportNote/>`):
-
-* menu bar **agent chip**: the label is unchanged; its tooltip becomes the transport sentence plus the
-  state — “Claude Code is connected via MCP. It is waiting for work.” or “… It is working; new requests
-  wait in its queue.” (“via the command-line client” for `cli`) — and the chip carries `data-transport`;
-* status bar **agent item**: a tiny “MCP” tag after the presence for an MCP agent (none for the client) and
-  the tooltip “<name> is connected via MCP. [N events queued for the agent.] Click for the Agent panel.”;
-  the item carries `data-transport`;
-* Agent panel and Welcome: see §7.5.
-
-### 7.2 UI store (zustand) — contract
 **The bottom panel** (a follow-up after M7: `src/ui/layout/placement.ts`, `bottomArea.ts`, `autoCollapse.ts`,
 `bottomPanel.ts`):
 
@@ -2025,6 +1991,40 @@ wording (`src/ui/panels/agent/transport.tsx`: `shownTransport`, `transportSenten
   terminal never sees an in-between size nor the strip's (it keeps its PTY size) and refits once, to the size it then
   has, when the area expands.
 
+*(M7)* **Push and the cloud** (§13.6, §13.8), inert in local mode except Push:
+
+* menu bar: **Push** (`data-tour="push-button"`, test id `push-button`) between Save and Compile — the
+  `git.push` command; disabled with the reason as tooltip without git, a repository or a commit; a spinner
+  while a push / pull runs. **File** gains *Push* after *Save with message…* and, in the cloud only
+  (`Command.visible`), *Dashboard* and *Restart workspace…* at the end (dividers next to hidden items
+  collapse).
+* status bar: `↑N` after the git head (test id `status-git`, click = Push) while saved commits are not
+  pushed, *Pushing…* / *Pulling…* while one runs; in the cloud *Signed out* / *Access removed* /
+  *Workspace stopped* (test id `status-session`, click shows the dialog again) instead of *Reconnecting…*.
+* under the menu bar in the cloud: the usage banner from 80 % (`cloud-usage-banner`, `data-level`) and
+  *halugraph was updated — Restart workspace* (`cloud-outdated-banner`); the dialog *You were signed out* /
+  *Your access was removed* / *Your workspace stopped — reload to start it* (`session-dialog`,
+  `data-ended`).
+* toasts may be progress toasts (a spinner, no auto-hide) that `updateToast` turns into their result.
+* `window.__halugraph` also has `git` (`useGit`) and `cloudSession` (`useCloudSession`).
+* Every URL the server sends that becomes a link, a frame or a new tab (preview URLs, the GitHub
+  authorization, the dashboard, sign-in) must be http(s) — sign-in and dashboard links on the page's own
+  origin — because in the cloud it passes through the user's workspace (`safeHttpUrl`, `sameOriginHref`).
+
+*(M6)* **How the agent is connected** (`AgentPresence.transport`, §6.4) is shown only while an agent is
+connected; an absent value (an older server) or one outside `mcp` / `cli` shows nothing and keeps the M5
+wording (`src/ui/panels/agent/transport.tsx`: `shownTransport`, `transportSentence`, `transportExplanation`,
+`<TransportNote/>`):
+
+* menu bar **agent chip**: the label is unchanged; its tooltip becomes the transport sentence plus the
+  state — “Claude Code is connected via MCP. It is waiting for work.” or “… It is working; new requests
+  wait in its queue.” (“via the command-line client” for `cli`) — and the chip carries `data-transport`;
+* status bar **agent item**: a tiny “MCP” tag after the presence for an MCP agent (none for the client) and
+  the tooltip “<name> is connected via MCP. [N events queued for the agent.] Click for the Agent panel.”;
+  the item carries `data-transport`;
+* Agent panel and Welcome: see §7.5.
+
+### 7.2 UI store (zustand) — contract
 
 `src/ui/state/store.ts` exports `useStore` (zustand) with at least:
 
@@ -2490,6 +2490,32 @@ per-node upload rows with cancel.
   connection built into Claude Code and Codex, used directly; the client: `tools/cmd/halugraph-client` in
   its terminal — “That works just the same”). Hidden in the panel's narrow-and-short layout; nothing without
   a connected agent (§7.1).
+  *(Compile updates)* Every compile with log lines (§6.4) is one **compile card** in the timeline (test id
+  `timeline-compile` with `data-compile-id` and `data-state`; `role="group"` named “Compile of <graph>
+  (<id>), <state>”). While the compile is queued or running its card is **live**: it stays below every
+  other item — queued cards first, the running one last, above messages still sending — so its newest
+  update is where the timeline follows new entries. A live card shows the record's progress text and bar
+  and the latest three agent updates with their times, the newest highlighted (`data-latest`,
+  `aria-current="step"`; an accent bar that pulses only without reduced motion) — a queued card without
+  updates says *Waiting for the agent…*, or, while halugraph still prepares it (§5.6), the Compiles panel's
+  *Preparing — copying the app of <prev>…* with a bar —, and the panel's status list leaves out the
+  `compile` status meanwhile (the status bar keeps it). When the compile ends the card
+  stays where it is — anchored at the record's `finishedAt`; a deleted compile's card at its newest line —
+  and collapses to its outcome (test id `compile-outcome`): *Built in …* with the summary; *Failed after
+  …* with the summary in the error colour, the last update before it and, while there are any, “N problems
+  in the Problems panel” (opens Problems); *Cancelled after …*; *Deleted*. Header: the graph, the id, the
+  Compiles panel's state chip, the start time, the duration (live while it runs, hidden from screen
+  readers) and **Show in Compiles**. **Show details (N)** (`aria-expanded`; only when it would show more)
+  lists every line of the compile — the server's too, except the done line the outcome shows — in both
+  states; until then a long update is cut after four lines. `warning` / `error` updates keep their colour.
+  The compile's done notification and its log line are folded into the card: here the notification item is
+  dropped, the reverse of the 5 s rule above (toast and bell unchanged). “N new” counts ordinary items and
+  the lines of live cards — not a line added to an ended card. Screen readers: every card is
+  `aria-live="off"` inside the polite timeline, and a visually hidden `role="status"` says “<graph>
+  compile: <update>” at most once per 30 s (the newest wins; outcomes are announced by their toasts) — never
+  an update that was there when the panel mounted or that the first server state brought (a reload), and an
+  update held for the end of the window is dropped when its card ends. The
+  status bar, the Compiles panel and the Preview's building banner are unchanged.
 * **Preview**: build selector (**Latest build** = the build `/preview/latest/` serves: the succeeded compile
   that FINISHED last; or a specific succeeded compile), device menu (Responsive / Phone 390×844 / Tablet
   820×1180 / Desktop 1440×900, a scaled frame; switching keeps the running app), reload, open in new tab,
@@ -2522,32 +2548,6 @@ per-node upload rows with cancel.
   filters by state with counts; the row shown in Preview is highlighted *(M7 addendum: only quietly while the
   Preview is off, its id tooltip saying so)*. Row actions: Preview (selects the
   build, shows the Preview panel), open in new tab, Cancel (confirmed; refused for a compile that just
-  *(Compile updates)* Every compile with log lines (§6.4) is one **compile card** in the timeline (test id
-  `timeline-compile` with `data-compile-id` and `data-state`; `role="group"` named “Compile of <graph>
-  (<id>), <state>”). While the compile is queued or running its card is **live**: it stays below every
-  other item — queued cards first, the running one last, above messages still sending — so its newest
-  update is where the timeline follows new entries. A live card shows the record's progress text and bar
-  and the latest three agent updates with their times, the newest highlighted (`data-latest`,
-  `aria-current="step"`; an accent bar that pulses only without reduced motion) — a queued card without
-  updates says *Waiting for the agent…*, or, while halugraph still prepares it (§5.6), the Compiles panel's
-  *Preparing — copying the app of <prev>…* with a bar —, and the panel's status list leaves out the
-  `compile` status meanwhile (the status bar keeps it). When the compile ends the card
-  stays where it is — anchored at the record's `finishedAt`; a deleted compile's card at its newest line —
-  and collapses to its outcome (test id `compile-outcome`): *Built in …* with the summary; *Failed after
-  …* with the summary in the error colour, the last update before it and, while there are any, “N problems
-  in the Problems panel” (opens Problems); *Cancelled after …*; *Deleted*. Header: the graph, the id, the
-  Compiles panel's state chip, the start time, the duration (live while it runs, hidden from screen
-  readers) and **Show in Compiles**. **Show details (N)** (`aria-expanded`; only when it would show more)
-  lists every line of the compile — the server's too, except the done line the outcome shows — in both
-  states; until then a long update is cut after four lines. `warning` / `error` updates keep their colour.
-  The compile's done notification and its log line are folded into the card: here the notification item is
-  dropped, the reverse of the 5 s rule above (toast and bell unchanged). “N new” counts ordinary items and
-  the lines of live cards — not a line added to an ended card. Screen readers: every card is
-  `aria-live="off"` inside the polite timeline, and a visually hidden `role="status"` says “<graph>
-  compile: <update>” at most once per 30 s (the newest wins; outcomes are announced by their toasts) — never
-  an update that was there when the panel mounted or that the first server state brought (a reload), and an
-  update held for the end of the window is dropped when its card ends. The
-  status bar, the Compiles panel and the Preview's building banner are unchanged.
   finished), Copy folder path (absolute `<root>/agents/compiles/<id>`; *(M4)* with the server's separator —
   `C:\…\agents\compiles\<id>` on Windows, `joinNativePath`). `showCompile(id)` opens the panel
   at one compile (clears a filter hiding it, scrolls, highlights 2 s). *(M2 addendum)* A compile being
@@ -2751,7 +2751,8 @@ agents/compiles/<id>/plan.md       agent: interpretation, node→module mapping,
 agents/compiles/<id>/app/          agent: the Vite + TypeScript project (from process/templates/vite-app,
                                    or — M2 addendum — pre-seeded by the server with the previous app, §5.6)
     index.html  vite.config.ts  tsconfig.json  package.json
-    src/main.ts                    bootstraps the entry graph, mounts the Output node
+    src/main.ts                    bootstraps the entry graph, mounts the Output node, names the app `<project>/<graph>`
+                                   (its storage namespace `hlgapp:<name>:`, §13.13 App storage)
     src/hlg-runtime.ts             tiny typed dataflow runtime (copied verbatim from the template)
     src/vite-env.d.ts  src/style.css
     src/graphs/<graph>.ts          wiring for each graph (subgraphs are factories)
@@ -4076,6 +4077,7 @@ workspace, and use the same web UI as locally. The first deployment is **ornio**
 24.04 aarch64, Jetson kernel 6.8-tegra, 12 cores, 29 GB RAM shared with the GPU, ext4 root without quotas,
 Docker, Apache with other vhosts on 80/443). It is reached as **`https://halugraph.com`** through Cloudflare.
 Previews are served from a **preview domain** (`preview_domain`, §13.7), which should be a second registrable
+domain. Published sites are served from a **publish domain** (`publish_domain`, §13.13), a third registrable
 domain. Local mode (§5) is unchanged; cloud mode is a second way to run the same product.
 
 Cloud mode runs on **Linux only**. The `process` backend (development and tests) also runs on macOS. On
@@ -4088,7 +4090,8 @@ npm, generated apps). Every workspace is treated as hostile, and four invariants
 
 1. **Nothing privileged touches what a workspace controls.** No process outside a workspace opens, walks,
    renames, deletes, executes or `connect()`s a path inside a user's volume, runs git on a user's repository,
-   or serves bytes from a workspace as active content on the main origin. Host-side operations on user data
+   or serves bytes from a workspace as active content on the main origin (published sites are served from the
+   gateway's own copy, on the publish domain only, §13.13). Host-side operations on user data
    are block-level (the image file) and `statfs` only. Everything a workspace sends (HTTP, WebSocket frames,
    bundles, exit codes) is attacker-controlled input.
 2. **No secret enters a workspace** that is not the user's own: no GitHub token, no session cookie, no
@@ -4104,14 +4107,14 @@ needs the `runsc` (gVisor) runtime (§13.4) and a new security review.
 ### 13.1 Architecture
 
 ```
-browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (strict); Authenticated Origin Pulls)
+browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<publish_domain>; Full (strict); Authenticated Origin Pulls)
                      │ https + the operator's origin-pull client certificate
                      ▼
-              Apache on ornio (vhosts halugraph.com and *.<preview_domain>; Cloudflare Origin CA certificates)
+              Apache on ornio (vhosts halugraph.com, *.<preview_domain> and <publish_domain>, *.<publish_domain>; Cloudflare Origin CA certificates)
                      │ HTTP + WebSocket over unix:/run/halugraph/gateway.sock (www-data may connect)
                      ▼
    gateway — halugraph-cloud gateway   (halugraph-gateway.service; user halugraph, NOT in the docker group)
-   login · ACL · sessions · dashboard · the UI's files · routing · response policy · previews · operations · audit
+   login · ACL · sessions · dashboard · the UI's files · routing · response policy · previews · published sites · operations · audit
         │ JSON over unix:/run/halugraph-wsd/wsd.sock               │ HTTP + WebSocket over TCP to the workspace's
         ▼ (fixed verbs)                                            │ IP:7070, header x-halugraph-workspace-key
    wsd — halugraph-cloud wsd   (halugraph-wsd.service; root; no network listener)
@@ -4215,6 +4218,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   * `ProjectInfo.previewBaseUrl` is the project's public preview URL (§13.7) and `hosted.localPreviewBaseUrl`
     the preview listener inside the workspace, which the API listener's `/preview*` redirect and the agent texts
     use (§13.7 Preview access); the preview 404 page links to `hosted.publicUrl`;
+  * `hosted.publishUrl` is the project's would-be published address while the user may publish (§13.13
+    `HostedInfo.publishUrl`; the App node's link previews use it); a running project server keeps the value it
+    started with;
   * `POST /api/git/pull` also accepts a bundle file as its source (§13.8), from a loopback peer only;
   * the Codex launch line adds `--sandbox danger-full-access` unless `codex_sandbox: native` (§13.4), and a
     found Codex gets the hint `codex login --device-auth` while its `auth.json` is missing (§11.6).
@@ -4287,9 +4293,15 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
 | `/_/dash/…` | the dashboard's static files (`dist/dashboard`); immutable |
 | `/_/admin/` | admins only (else 404) |
 | `GET /_/health` | `{ok, version}`, no login, `no-store` |
+| `GET /robots.txt`, `GET /sitemap.xml` | for crawlers (§13.14); no login |
+| `GET /favicon.svg`, `/favicon.ico`, `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png` | the halugraph mark (§13.14) |
+| `GET /_/og/editor-<16 hex>.png` | an editor screenshot of this release, for link previews and the landing page; named by its content, immutable (§13.14) |
 | `/<login>/` | the dashboard: projects, usage, push targets, sessions, preview links |
 | `/<login>/<slug>/` | the project's web UI (§13.6); its API at `/<login>/<slug>/api/…`, its WebSockets at `/<login>/<slug>/ws` and `/<login>/<slug>/ws/terminal/<id>` |
 | `https://<preview-id>.<preview_domain>/preview/<build>/` | the previews of **one project**, for its owner only (§13.7) |
+| `https://<login>.<publish_domain>/` | the user's default published site; with no default, an index of the user's published projects; with nothing served, 404 (§13.13) |
+| `https://<login>.<publish_domain>/<slug>/…` | the published project `<slug>` of that user (§13.13) |
+| `https://<publish_domain>/…`, `https://www.<publish_domain>/…` | 302 to `<public_url>/`, the path dropped (§13.13) |
 
 * **Reserved prefix.** Every gateway-owned path starts with `/_/`. A GitHub login is never `_`, so no user
   can shadow these paths.
@@ -4307,9 +4319,10 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   * Signed in as someone else, admins included: the same 404 page for every path (names do not leak).
   * Signed out: page requests → 302 `/_/auth/login?return=<path>`; API requests → 401
     `{error:'signed out', hint}`; WebSocket upgrades → 401.
-* **Hosts.** `halugraph.com` (the host of `public_url`) and `^[a-z2-7]{16}\.<preview_domain>$`; `www.` +
-  the public host → 301 to it; anything else → 421 with `Connection: close`. Every answer of the public host except
-  §13.14's public ones carries `X-Robots-Tag: noindex, nofollow`.
+* **Hosts.** `halugraph.com` (the host of `public_url`), `^[a-z2-7]{16}\.<preview_domain>$` and, while publishing
+  is on, `<login>.<publish_domain>` (one label, §13.13); `www.` + the public host → 301 to it; the publish domain
+  itself and its `www.` → 302 to `public_url`; anything else → 421 with `Connection: close`. Every answer of the
+  public host except §13.14's public ones carries `X-Robots-Tag: noindex, nofollow`.
 * On a preview host every `/_` path is the gateway's (`/_/preview-auth`, `/_/preview-denied`); nothing there is
   proxied. So is `/robots.txt`: the same file that disallows everything, for every visitor and every id (§13.14
   Preview hosts).
@@ -4343,7 +4356,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   login and holds the user's sequence number `n` (assigned once, never reused; it names the uid, the image
   and the network). A login whose profile is bound to another id is refused (`cloud-login-rebound`, audit)
   until `halugraph-cloud users rebind <login>`, which parks the old profile's login as `_unbound-<id>` (it
-  matches no URL and no login) and ends its sessions; that account gets its login back at its next sign-in,
+  matches no URL and no login) and ends its sessions (it prints how many published sites the old holder has, and
+  refuses without `--yes` when there are any or it cannot count them: the login is also their host, §13.13
+  Logins); that account gets its login back at its next sign-in,
   with its data and number. A GitHub rename (same id, new login) updates the profile and
   the user's URL; an ACL entry that names only the old login no longer matches (denied until the ACL is
   updated).
@@ -4372,7 +4387,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
 
   An entry with `id` matches only that id (a different login for that id is refused,
   `cloud-acl-id-mismatch`); an entry without `id` matches the login case-insensitively. Overridable limits:
-  `quota_gb`, `cpus`, `memory_gb`, `pids`, `max_projects`, `max_running_projects`.
+  `quota_gb`, `cpus`, `memory_gb`, `pids`, `max_projects`, `max_running_projects`. Entries of both kinds may also
+  say `publish: true` or `publish: false` (a boolean; anything else makes the file invalid): who may publish,
+  with `publishing.access` (§13.13 Who may publish).
 * **Password sign-in** (`auth: password`, meant for demos: no GitHub App, no GitHub account needed).
   * **The password file is the ACL.** Its entries name a `login` and an optional `password` hash instead of
     `github` / `id` (an entry of the other kind makes the file invalid, with line:column and what to write
@@ -4383,9 +4400,6 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
     quote nothing (others get fixed texts that keep line:column: a block scalar header with extra characters,
     a `%` directive, a bad escape, text the lexer cannot read), and a login or github value that is not one
     plain word is not shown.
-| `GET /robots.txt`, `GET /sitemap.xml` | for crawlers (§13.14); no login |
-| `GET /favicon.svg`, `/favicon.ico`, `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png` | the halugraph mark (§13.14) |
-| `GET /_/og/editor-<16 hex>.png` | an editor screenshot of this release, for link previews and the landing page; named by its content, immutable (§13.14) |
 
     ```yaml
     # /etc/halugraph/acl.yaml — root:halugraph 0640 (auth: password)
@@ -4416,7 +4430,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   * **Signing in.** With `auth: password`, `GET /_/auth/login?return=<path>` answers 302 to
     `/_/signin?return=<path>` (without the parameter when the path is `/`; no record, no cookie); `/_/signin`
     (GET / HEAD, no session needed, only with `auth: password`) serves the dashboard build under its CSP,
-    whose sign-in screen posts JSON `{login, password, return?}` to `POST /_/auth/password` — the JSON-only
+    whose sign-in screen (which names its own host as the only one that asks for the password: "halugraph asks
+    for your password only on <host>.", §13.13 phishing) posts JSON `{login, password, return?}` to `POST /_/auth/password` — the JSON-only
     rule, exact Origin and Fetch Metadata apply, so no other site can post it. With `auth: password`
     `GET /_/auth/callback` does not exist (404); with `auth: github` neither does `POST /_/auth/password`.
     The body: strings only, login ≤ 100 characters, password ≤ 1024 bytes (else 400). Success → a **new**
@@ -4481,8 +4496,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   workspace is stopped**, so no background process outlives the revocation. Their data stays.
   `users revoke <login>` writes a marker `data_dir/gateway/revocations/<id>.json`, which the gateway applies
   within 5 s (also while the ACL file is invalid). A marker is a **standing denial** until that user's own
-  ACL entry changes after it (its fingerprint of login, id, hash, role and limits; removed and added back
-  counts; another user's change never lifts it): every place the ACL is decided (login, every request, WebSocket rechecks, the
+  ACL entry changes after it (its fingerprint of login, id, hash, role and limits — and `publish`, only when the
+  entry sets it, so an entry without the key keeps its fingerprint across the upgrade that brought it; removed and
+  added back counts; another user's change never lifts it): every place the ACL is decided (login, every request, WebSocket rechecks, the
   5 s sweep, workspace starts) denies that id, and every sweep ends its sessions again and stops its
   workspace — a stop that failed or is still stopping is retried, and the audit says "stop failed,
   retrying" until wsd confirms. **Profiles**: the gateway refuses to start while any `profile.json` is
@@ -4550,7 +4566,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   50 requests/s per session (burst 200; also every proxied project API call); at most 32 open WebSockets per
   session (a count kept by the core) and at most 32 upgrades per minute per session (burst 32);
   unauthenticated 404s 120 per minute per IP; preview hand-offs and completions 30 a minute per session (burst
-  30). The client IP is
+  30); published-site requests and answer bytes per IP and also per network, like login (§13.13 Serving). The
+  client IP is
   `X-Halugraph-Client-IP` (set by Apache from `CF-Connecting-IP`, §13.9), used only for rate limits and the
   audit log, never for identity; a missing or unparsable value counts as the bucket `unknown`.
 * **Admins** (`role: admin`, pinned by id) see `/_/admin/`: users, usage, running workspaces, host memory and
@@ -4742,6 +4759,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
 
 ### 13.5 Disk
 
+* **Published sites** are on the gateway's disk (`data_dir/sites/`), not in a user's image, and count toward
+  neither `quota_gb` nor `store.budget_gb` (§13.13 Disk).
 * **One ext4 image per user**, `/var/lib/halugraph-store/images/<n>.img` (root 0600), `quota_gb` GiB
   (`GB` in the config files means GiB), mounted by `wsd` at `/srv/halugraph/mnt/<n>` and bind-mounted at
   `/home/artist`. A full image fails writes with ENOSPC like a full disk; inodes are per image, so one user
@@ -4830,6 +4849,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   `/_/ui/<version>/…` and `/_/dash/…` files: `Cache-Control: public, max-age=31536000, immutable` (a `-dev`
   release's `/_/ui/` files: `no-cache`; the only
   cacheable responses). The e2e suite runs the UI under this policy and fails on any violation report.
+  The dashboard's `index.html` has one inline script too, one line that paints a stored theme choice before the app
+  mounts (§13.14 The sign-in page, No theme flash); like the project UI's, it is allowed by its hash.
 * **Proxied to the supervisor's `/p/<slug>/…`:** `api/…`, `ws` and `ws/terminal/<id>`, except
   `api/shutdown` and `mcp` → 404, `api/git/…` → the gateway's own git routes (§13.8), and `preview…` → 302 to
   the project's preview host (same path and query).
@@ -4926,8 +4947,6 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   in which only code spans are formatted, never a link. The hosted connect card and tutorial step 10 also say
   "Using Codex? Run `codex --sandbox danger-full-access` instead of `claude`." The UI re-reads
   `GET <base>/api/git/remote` right before Push or Pull decides and when the tab regains focus, so a target
-  The dashboard's `index.html` has one inline script too, one line that paints a stored theme choice before the app
-  mounts (§13.14 The sign-in page, No theme flash); like the project UI's, it is allowed by its hash.
   bound or an authorization given in the dashboard tab counts without a reload; `github.targetUrl` is
   informational — the target picker link is built from the page (`/<login>/?target=<slug>`, the first two
   segments of `appBase`). A 401 from the project API, or a close 4401 / 4403 of a project socket, ends the
@@ -4961,7 +4980,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
     signed in, the owner is never asked again: the gateway hands the session over to the preview host by
     itself.
   * A preview link is not for sharing. To show an app to other people, publish it (Publish, when the site has
-    a publish domain).
+    a publish domain). A build that contains its own private preview address is refused by Publish
+    (`preview-link`, §13.13): rotate the link first.
   * The dashboard rotates a project's preview id:
     * the old address stops working at once, open tabs included: no project has the old id any more, so its
       cookies no longer pass and its hand-off answers 404;
@@ -5080,6 +5100,10 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
        installed: a failed update keeps the old worker.
      * Before this change nothing under `/_` was reserved, so an old build's worker may live at `/_/sw.js` (or
        `/%5F/sw.js`). That is why the reserved paths do not answer a worker-script request with the 404.
+     * **Then `/robots.txt`.** A request for exactly `/robots.txt` (any query) → 200 with the fixed `Disallow` file of
+       §13.14 (Preview hosts), the same for every visitor and every id, `Cache-Control: public, max-age=86400`. Like
+       the worker it comes before the foreign-subresource check and any cookie, so it reads no store, and a build's
+       own `robots.txt` is never served.
   6. **Foreign subresources.** A request whose `Sec-Fetch-Site` is present and not `same-origin`, and which is not
      a navigation (below), → the 401 page.
      * A build's own subresources are same-origin, and the UI never loads a preview's files (§13.6).
@@ -5175,10 +5199,6 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
      the gateway's own project record, never from a workspace.
 
   Every answer carries `Cache-Control: private, no-store`, `Referrer-Policy: no-referrer` and
-     * **Then `/robots.txt`.** A request for exactly `/robots.txt` (any query) → 200 with the fixed `Disallow` file of
-       §13.14 (Preview hosts), the same for every visitor and every id, `Cache-Control: public, max-age=86400`. Like
-       the worker it comes before the foreign-subresource check and any cookie, so it reads no store, and a build's
-       own `robots.txt` is never served.
   `X-Content-Type-Options: nosniff`. Its pages are those of the next bullet.
 
 * **Pages of the hand-off.** They are served by the main site, which is same-origin with the UI. The Preview
@@ -5515,6 +5535,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   | preview | 404 "There is no such preview." | a path problem, a reserved `/_` path |
   | preview | 503 "This preview is asleep" (`Retry-After: 60`) | the owner's workspace or project server is stopped |
   | preview | 200 the retiring worker | a service-worker script request, at any path but the callback's |
+  | preview | 200 `User-agent: *` / `Disallow: /` / `Disallow: /*` (§13.14) | `/robots.txt`, for every visitor |
   | preview | 301, 405, 429 | canonical host; method; rate limit |
   | main | 302 to sign-in | the hand-off signed out, top-level |
   | main | 302 to the callback | the hand-off for the owner |
@@ -5609,7 +5630,6 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
       the public address and gets that 401 too. Its project server publishes no `hosted.localPreviewBaseUrl`, so
       the page also says that a project without one needs its workspace restarted (**Restart workspace**).
 
-  | preview | 200 `User-agent: *` / `Disallow: /` / `Disallow: /*` (§13.14) | `/robots.txt`, for every visitor |
 * **Dashboard and documentation.**
   * The dashboard's **Preview link…** dialog keeps its link, Copy, Open and **Rotate link…**. Its text becomes:
 
@@ -5964,6 +5984,10 @@ preview_domain: halugraph-preview.com   # a separate registrable domain (§13.7)
 preview_same_site: false                # true when preview_domain shares public_url's site (ornio: halugraph.com + true). Checked
                                         # at start and by doctor; nothing at runtime depends on it: previews open only for their
                                         # owner, with the same cookies in both setups (§13.7 Preview access). No CDN may cache them.
+publish_domain: halugraph.cc            # optional; unset = no publishing (§13.13)
+publishing: { access: everyone }        # ornio: the host owner's decision (2026-10-02); the default is acl (only ACL entries
+                                        # with publish: true). Until halugraph.cc is on the Public Suffix List in stable
+                                        # browsers, every user's site is one site (§13.13): doctor warns about it
 listen: systemd                         # the socket from halugraph-gateway.socket; or unix:<path> or 127.0.0.1:<port>
 data_dir: /var/lib/halugraph
 acl: /etc/halugraph/acl.yaml
@@ -5992,7 +6016,10 @@ An invalid configuration, `max_attachment_mb` > 95 (MiB, as locally), `backend: 
 `insecure_dev: true`, or a missing credential is a startup error (exit 1 with the reason). The operator fills
 in `app_id`, `app_slug` and `client_id` (the placeholders are refused). The `project_templates` entry names
 halugraph's public showcase repository; an operator may delete it or list repositories of their own (a `repo`
-holding `<` or `>` is refused as a placeholder not filled in; §13.8 New project from a template). Two more keys exist for development
+holding `<` or `>` is refused as a placeholder not filled in; §13.8 New project from a template). `publish_domain`
+(unset = no publishing) and the optional `publishing:` mapping (`access`: `acl`, the default, or `everyone`;
+`max_sites` 10; `max_site_mb` 100; `max_site_files` 5000) are §13.13's; ornio's `access: everyone` is the host
+owner's decision (2026-10-02), and the default stays `acl`. Two more keys exist for development
 and special setups: `preview_port` (the port added to preview origins; `0` = the gateway's own port when
 `listen` is `<host>:0`) and `docker.wsd_socket` (default `/run/halugraph-wsd/wsd.sock`). A `public_url` with
 port 0 needs `insecure_dev` and `listen: <host>:0`.
@@ -6016,6 +6043,8 @@ they are a startup error).
 | `/opt/halugraph/releases/<version>-<sha7>/`, `/opt/halugraph/current` | root 0755 | releases (`bin/`, `dist/`, `deploy/`, `templates/`, `package.json`, and `og/`: the release's editor screenshot, §13.14); `current` is a symlink |
 | `/var/lib/halugraph/gateway/` | halugraph 0700 | `sessions/`, `login/`, `audit/`, `operations/`, `revocations/`, `password-seen.json` (auth: password) |
 | `/var/lib/halugraph/users/<id>/profile.json` | halugraph 0600 | id ↔ login, `n`, projects (id, slug, preview id, target) |
+| `/var/lib/halugraph/sites/` | halugraph 0700 | published snapshots, their index, blocks and staging (§13.13 Storage; made by the gateway) |
+| `/etc/halugraph/tls/` | root; keys 0600, certificates 0644 | the Cloudflare Origin CA certificates and keys of every vhost, `aop-ca.pem` |
 | `/var/lib/halugraph/ui/<version>/` | halugraph | the UI builds served by the gateway |
 | `/var/lib/halugraph-store/images/<n>.img`, `retired/` | root 0600 | home images |
 | `/srv/halugraph/mnt/<n>/` | parent root 0700 | the mounted images |
@@ -6041,7 +6070,7 @@ they are a startup error).
 
 **Apache** (`deploy/ornio/apache/halugraph.conf`; 2.4.58; modules ssl, proxy, proxy_http, headers). The
 preview vhost is the same with `ServerName preview.<preview_domain>`, `ServerAlias *.<preview_domain>` and
-its own certificate.
+its own certificate. The publish vhost (`halugraph-publish.conf`, and its ranges variant) is in §13.13.
 
 ```apache
 <VirtualHost *:443>
@@ -6078,7 +6107,8 @@ customers' traffic — and serves previews on `*.halugraph.com` from the same vh
 the log. Other vhosts' code running as `www-data` can reach the gateway socket; that is acceptable because the
 gateway takes identity from the session cookie alone.
 
-**Cloudflare** (both zones): SSL/TLS Full (strict), minimum TLS 1.2, Always Use HTTPS; zone-level
+**Cloudflare** (every zone: the public, preview and publish domains; the publish zone's own settings are in §13.13):
+SSL/TLS Full (strict), minimum TLS 1.2, Always Use HTTPS; zone-level
 Authenticated Origin Pulls with an **uploaded** client certificate (the operator's CA — never Cloudflare's
 shared one, which any Cloudflare customer can present); WebSockets on; Rocket Loader, Email Obfuscation,
 Server-Side Excludes, Early Hints, Speed Brain, Always Online and Bot Fight Mode off (they rewrite HTML or
@@ -6107,7 +6137,9 @@ editor screenshot (`og-file`: `shot`, else a warning naming the release the pict
 landing page's `og:image` is served as an immutable 1200 × 630 PNG and cached by Cloudflare); the public pages
 (`e2e-public`: the landing page is indexable, has no injected script and carries its canonical and `og:image`;
 robots.txt allows the landing page and the picture to every link-preview bot and keeps `/_/` closed; private
-answers carry `X-Robots-Tag`); a preview host's robots.txt disallows everything (§13.14 doctor). It then
+answers carry `X-Robots-Tag`); a preview host's robots.txt disallows everything (§13.14 doctor); with a publish
+domain, the publishing checks of §13.13 (the configuration, the publish vhost's own certificate, the apex redirect,
+the probe host answering uncached, `data_dir/sites/`). It then
 starts a **probe workspace** (numbers from 900000, label `org.halugraph.test=doctor-<hex>`; `--no-probe`
 skips it) that must fail to reach the host's addresses on 22 / 80 / 443, the LAN gateway,
 another probe workspace and port 25 on the internet, must reach `https://api.github.com` and resolve DNS, and
@@ -6144,10 +6176,12 @@ maintenance); a refusal at the switch leaves the release installed, and `release
 switches to it later. Running workspaces
 keep their image and get the new one at their next start (the UI offers "Restart workspace");
 `halugraph-cloud workspaces stop --outdated --grace 10m` restarts them after a banner. Rollback: point
-`current` at the previous release: `release.sh --rollback <version>-<sha7>` (each release names its own image and holds its own `og/`, so nothing is re-tagged or copied). `profile.json` has a `schema` number that only migrates
+`current` at the previous release: `release.sh --rollback <version>-<sha7>` (each release names its own image and holds its own `og/`, so nothing is re-tagged or copied). Before it switches, `--rollback` runs the target release's own `doctor --no-probe --json` on the installed configuration (under `timeout 300`) and refuses, naming the reason, when that release's `config` or `acl` finding fails or is missing: a key it does not know (`publish_domain`, `publishing`, `project_templates`, …) would stop its gateway, and an ACL entry key it does not know (`publish`) would make it deny every login (§13.13 Upgrades and rollbacks). `profile.json` has a `schema` number that only migrates
 forward; a gateway that finds a newer schema refuses to start.
 
 **Backups** are not in M7. The dashboard says "halugraph.com keeps no backups — Push is your backup".
+`data_dir/sites/` is not backed up either; how to copy it consistently, and why `users/` must come with it, is in
+§13.13 Disk.
 
 **Not in this version:** templates in local mode — `halugraph init` has no `--template <repo>` option (§5.1); a
 local project starts from halugraph's own files, or is cloned by hand. Templates are a cloud-mode choice of the
@@ -6157,7 +6191,8 @@ dashboard's New project (§13.8).
 (packages, the `halugraph` system user, directories, credentials, units, Apache, `live-restore`), each
 listed as exact commands. **Nothing is run on the host without its owner's approval of those exact
 commands.** The owner also creates the GitHub App, the DNS records, the Origin CA certificates and the
-Authenticated Origin Pulls certificate. A test checks that the blocks quoted in this section equal the files
+Authenticated Origin Pulls certificate — and, for publishing, the publish zone, its records and its certificate
+(§13.13 Deployment). A test checks that the blocks quoted in this section equal the files
 in `deploy/ornio/`.
 
 * **More configuration rules.** `insecure_dev: true` with `backend: docker` is a startup error. With
@@ -6186,10 +6221,13 @@ in `deploy/ornio/`.
   `acl-invalid`; `revoked`; `workspace-started` (duration) / `workspace-stopped` (reason: idle, unattended,
   admin, acl, shutdown, outdated, user, restart) / `workspace-refused` (capacity, firewall, store, maintenance) /
   `workspace-failed`; `volume-created` / `volume-grown` (reported by wsd in its `ensure_workspace` answer) /
-  `volume-check-failed` / `volume-retired`; host-CLI stops leave a host-audit record the gateway writes; `usage-threshold`; `project-created` (from a template the reason ends in ` (template <id>)`, §13.8) /
+  `volume-check-failed` / `volume-retired`; host-CLI stops and the host CLI's site takedowns (`sites unpublish`,
+  `block`, `unblock`, §13.13) leave a host-audit record the gateway writes; `usage-threshold`; `project-created` (from a template the reason ends in ` (template <id>)`, §13.8) /
   `project-renamed` / `project-trashed`; `trash-emptied`; `preview-rotated`; `terminal-opened` /
   `terminal-closed` (ids only); `target-bound` / `target-unbound`; `push` / `pull` / `import` (repo, branch,
-  old → new, result); `admin-stop-workspace` / `admin-end-sessions`; `request-refused` (Origin and Fetch
+  old → new, result); `publish` (target, compile, result) / `site-unpublished` / `site-default-set` /
+  `site-blocked` / `site-unblocked` / `site-orphaned` / `site-reattached` / `site-host-changed` (§13.13 Audit);
+  `admin-stop-workspace` / `admin-end-sessions`; `request-refused` (Origin and Fetch
   Metadata refusals, reason `origin-missing` / `origin-mismatch` / `fetch-site-<cross-site|same-site|none>`
   or `fetch-site-other`; a signed-in preview hand-off or completion for an id the user does not own, reason
   `preview-not-owner` — the path only, never the query, §13.7 Preview access; at most 1 per minute per session,
@@ -6267,6 +6305,86 @@ in `deploy/ornio/`.
 * **UI** (jsdom): `appBase`; client, WebSocket and terminal URLs under `/u/p/`; storage scopes (every key has
   a decision; the 30-project cap); hosted wording; 401 / 4401 / 4403 / 4503 handling; the push flows and
   operation polling.
+* **Public pages and the editor screenshot** (§13.14):
+  * **gateway in process:** the public files (robots.txt, sitemap.xml, the icons, and the og route with its
+    content-addressed name, its 302 and its headers); the default `X-Robots-Tag` on every private answer of the
+    public host, and its absence on the public ones and on other hosts; the landing page's tags in both auth modes,
+    with and without a 2× picture; the password-mode sign-in page's injected tags under an unchanged CSP; preview
+    robots.txt for an unknown and an asleep id, with no store read; `robotsVerdict` against RFC 9309's examples and
+    merged Cloudflare-style groups; the icons against the mark (`siteIcon.test.ts`); the dashboard's theme script in
+    jsdom (`src/dashboard/indexHtml.test.ts`: each stored value, none, and a storage that throws);
+  * **`release.sh` against stubs** (`scripts/deploy-blocks.test.ts`): the screenshot containers' flags, order, the
+    single read-only mount and the host timeout; acceptance; the fallback to the previous release, kept through a
+    chain; refusal of a wrong size, a non-PNG and an oversize or flooding stream; a failing `chown` or `cp` inside
+    the step, after which the release still installs; `--og`;
+  * **`doctor`:** `og-file`, `e2e-public` (also with Cloudflare's managed groups in front of robots.txt), `e2e-og`
+    and the preview robots.txt of `e2e-preview`, against canned answers.
+* **Published sites** (§13.13):
+  * **pure, on every OS:** `publishLoginProblem` (each row, the reserved names, the substring rules `halugraph` and
+    the `hlg` part, 63 / 64 characters given directly, `xn--`, `ab--c`); `publishHostOf` (case, port, trailing dot,
+    apex, `www`, two labels deep, IPv6 literals); `siteOriginOf`; `sitePathProblem`, `siteLooseKey` and the collision
+    set (NFC / NFD, case, file vs folder, duplicates, each refused code point, 255 / 256-byte segments, 32 / 33
+    levels, seeded property tests with `makeRng`); `siteManifestProblem`; `escapeSitePath` and `siteRefusalText` (a
+    hostile path never yields a control or bidi character; the 200-character cut); `newestSucceeded` against
+    `CompileManager.latestBuild()`'s fallback; the compile-id rule is `src/server/timestamp.ts`'s with the collision
+    suffix bounded to 6 digits (≤ 22 characters: a longer id is refused everywhere publishing reads one); `mayPublish`
+    and `publishProblem`;
+  * **gateway (Linux):** `siteRouting` (slug before default; shadowing both ways; the default's own slug; no default
+    → index; the folder redirect; `404.html`; dot, encoded-slash and raw non-ASCII paths; a seeded path fuzz); Range,
+    `If-Range`, `If-None-Match`, `If-Match`, 416, HEAD; content types equal to `express.static`'s over an extension
+    list; the headers table (`Clear-Site-Data` only on 200 HTML, CORP, no `X-Robots-Tag`); the site store (switch
+    atomicity, epoch cancel, a fault-injected staging — ENOSPC while receiving, at the rename and at the index write —
+    leaves no `v/` or staging, retired versions after 5 min and quarantined ones after 30 days with an injected clock,
+    the 1 h leftover sweep, a damaged index and a missing index with snapshots delete nothing, a link or FIFO in place
+    of `index.json` is never followed, a change by another process seen within 1 s, the background sweep does not
+    delay `/_/health`, orphan re-attach by slug, host-change events; the empty index at start, so a crash in the first
+    switch leaves a leftover and not damaged storage; a write the store's own check refuses fails alone and leaves
+    the file sound; a sweep on a full disk still deletes what expired; `retired.json` and `quarantine.json` written
+    with the takedown and removed when its index write fails); the manifest load and lookup budgets (`cpuMs`,
+    20 000 files); the login index (rebuilt at most once a second from the profiles; the gateway's own writes at
+    once); the receiver against every hostile case (declared ≠ actual, truncation → `interrupted`, trailing bytes,
+    the abort frame → `changed`, a slow drip → `timeout`, `pathLen` 0 / 1025 / 65534 / 65535, `pathBytes` over 2 MiB,
+    invalid UTF-8, `..`, an absolute path, NFC / NFD and case collisions, file / folder, a missing `index.html`, a
+    header over 4 KiB, the wrong content type, a 404 without a code → `outdated`, a refusal whose `error` says
+    "Sign in again at …" never reaching the UI or the audit, a preview address in a body, also split across chunks;
+    memory bounded for 100 MB; a seeded property test of round-trips and single-byte corruptions; a seeded test of the
+    preview scan against a search of the whole body under random cuts; the deadlines counted from the archive
+    request); the routes (every refusal, `busy`, the cooldown — also after a long hold that ends `interrupted`,
+    `changed` or with a stopped workspace, never after the user's own unpublish —, the `publish` bucket, `too-many-sites`, `sites-full` incl. inodes and
+    pending bytes, the audit lines: a failed start line → 503, a failed `ok` line → nothing switched, a failed
+    unpublish or block line still takes down; rename and trash during a publish → 409; owner-only lookups); the
+    structural rule (every `admin*` key served with `auth: 'admin'`, every `PUBLISH_ROUTE_KEYS` route with
+    `auth: 'user'` and scope `gateway`); hosts (`site` and `publish-apex`, 421 two labels deep and while publishing is
+    off, 301 for a trailing dot, no upgrade, no `Set-Cookie` even with cookies sent, HSTS, the doctor's probe path);
+    the answer cap → 503, 16 per client and 32 per network → 429, a body without progress cut off after the idle time
+    (a slow reader is not), the byte bucket → 429, the `site` and `site-bytes` aggregates (one /48 rotating its /64s
+    gets one /48's budget); `publishUrl` through `hostedInfoFor`, `asStartOptions` and the
+    project server's `ProjectInfo.hosted`;
+  * **supervisor (Linux):** links in the build (inside it, outside it, inside the project but outside the build); a
+    FIFO, a hard link, a dot folder (skipped, counted, never entered), a non-UTF-8 name (sent escaped); over each
+    limit → 413 before any byte; a file changed before its frame → the abort frame; a file shrinking mid-body → a
+    destroyed response; the client goes away → the walk stops; `latest` from records with no project server; an id
+    whose record is not `succeeded` → 404; refusals carry only the structured fields; nothing in the home changes;
+  * **host CLI and doctor:** `sites list|unpublish|block|unblock|rebuild-index` (dry run, `--apply` with a backup of
+    the replaced file, refusal on a valid index, quarantined snapshots skipped); a takedown goes on when the
+    host-audit write fails; `users retire` unpublishes, `users rebind` refuses without `--yes`; the doctor's
+    publishing checks against canned answers, its index check equal to the store's (what the store wrote passes, what
+    it refuses fails), a symbolic-link or FIFO `index.json` (and og picture) neither followed nor hung on, content
+    never printed; `release.sh --rollback` refuses a target that cannot parse the configuration or the ACL (an
+    entry's `publish` key); `sites rebuild-index` never brings back a snapshot that was unpublished, replaced, trashed
+    or quarantined (by its marks, or by a valid previous index's lists);
+  * **integration** (`src/cloud/integration/publish.test.ts`, the `process` backend; the harness publishes on
+    `<login>.hlgpub.localhost`, `siteHost(login)` / `siteOrigin(login)`, with `restartGateway()`, `wsdToEndpoint` for
+    a scripted workspace and `siteSweepIntervalMs`): publish (no project server started) → served; the workspace
+    stopped → still served; Republish latest → a new ETag for a changed file, 304 for an unchanged one; the default at
+    `/` and shadowing; a dashboard rename (old path 404 at once, new path 200, the default follows); a project the
+    supervisor no longer lists → orphaned, then re-attached by slug; `sites unpublish` from the CLI → 404 within about
+    a second; an admin unpublish (quarantined); a block (offline, 403, no `publishUrl`) and the unblock; an ACL
+    removal → 404; two published projects of one user keep separate app storage (the template's `<project>/<graph>`
+    names); a scripted, hostile workspace for every refusal, with the live site byte-identical and `.staging/` empty
+    and no workspace text in the operation or the audit; an unpublish during a slow publish → `cancelled`; a gateway
+    restart mid-publish → the sites served, the operation 404, its staging swept; `access: acl` with and without
+    `publish: true`, in password mode; `ps` shows nothing left running.
 * **Platform split.** Gateway, wsd and supervisor tests skip on Windows with "cloud mode is Linux-only (spec
   §13)" in the title; the counterpart, `cloudPlatformProblem('win32')`, runs everywhere.
 
@@ -6290,7 +6408,12 @@ tab; another user 404; a signed-out browser goes through sign-in and lands on th
 everywhere end access; rotation; a build's service worker retires itself; the agent tests the build at
 `hosted.localPreviewBaseUrl`), `cloud-preview-completion` (the cross-site Preview frame in a Chromium that withholds the
 `Lax` cookie on a frame's redirect chain: the panel's one `POST /_/api/preview-handoff`, every frame `src` on the preview
-origin), and `local-push` (local mode).
+origin), `cloud-publish` (*§13.13*: a compile by the fake MCP agent → Publish → the dialog sends the build it shows →
+the site opens on `cloud.siteOrigin(login)` with no console error, cannot read the API with the visitor's cookies and
+keeps no cookie; the default at `/`; Unpublish → 404; the dashboard's site link, Copy link, default switch and
+Unpublish; the admin page's Unpublish with a reason, Block publishing and Unblock), and `local-push` (local mode).
+`cloud-password` also publishes once in password mode, and its sign-in screen names the only host that asks for
+the password.
 
 **e2e, the editor screenshot:** `e2e/og-shot.spec.ts` runs `deploy/workspace/og-shot.mjs` against a real server with
 the repository's Playwright (§13.14): 1200 × 630 and 2400 × 1260; not blank; the canvas shows every node of the
@@ -6360,119 +6483,1005 @@ Filled in during the first deployment; `doctor --json` prints most of them.
 | `losetup --direct-io=on` effective on the tegra kernel | page-cache duplication | — |
 | Codex's `workspace-write` sandbox inside the container | `codex_sandbox` | — |
 | the idle WebSocket cut through Cloudflare + Apache, and that 30 s pings keep it open | §13.6 | — |
-
-## Appendix A — Diagnostic codes
-
-A `Diagnostic` (`src/shared/types.ts`) has `id`, `severity` (`error` | `warning` | `info`), `code`,
-`message`, `source` (`validator` | `yaml` | `server` | `agent`) and optional location fields (`graph`,
-`node`, `port {side, index, name?}`, `nodeType`, `file`, `line`, `column`, `compileId`). The UI's Problems
-list is the union of its own validation (validator + yaml, §7.2) and `ServerState.diagnostics`
-(agent-reported). The server's `GET /api/validate` and the compile event carry yaml + server + validator
-* **Public pages and the editor screenshot** (§13.14):
-  * **gateway in process:** the public files (robots.txt, sitemap.xml, the icons, and the og route with its
-    content-addressed name, its 302 and its headers); the default `X-Robots-Tag` on every private answer of the
-    public host, and its absence on the public ones and on other hosts; the landing page's tags in both auth modes,
-    with and without a 2× picture; the password-mode sign-in page's injected tags under an unchanged CSP; preview
-    robots.txt for an unknown and an asleep id, with no store read; `robotsVerdict` against RFC 9309's examples and
-    merged Cloudflare-style groups; the icons against the mark (`siteIcon.test.ts`); the dashboard's theme script in
-    jsdom (`src/dashboard/indexHtml.test.ts`: each stored value, none, and a storage that throws);
-  * **`release.sh` against stubs** (`scripts/deploy-blocks.test.ts`): the screenshot containers' flags, order, the
-    single read-only mount and the host timeout; acceptance; the fallback to the previous release, kept through a
-    chain; refusal of a wrong size, a non-PNG and an oversize or flooding stream; a failing `chown` or `cp` inside
-    the step, after which the release still installs; `--og`;
-  * **`doctor`:** `og-file`, `e2e-public` (also with Cloudflare's managed groups in front of robots.txt), `e2e-og`
-    and the preview robots.txt of `e2e-preview`, against canned answers.
-diagnostics.
-
-### A.1 Validator (`src/shared/validate.ts`, source `validator`)
-
-Ids: `validator:<code>:<graph|nodeType>:<node>:<side><index>` (missing parts empty; repeats get `:2`,
-`:3`, …). Sorted errors → warnings → info, then by graph / node type, then node.
-
-| code | severity | meaning |
-|---|---|---|
-| `duplicate-node-id` | error | a node id is used more than once (reported on each repeat) |
-| `invalid-node-id` | error | a node id does not match the node-id rule (§3.2) |
-| `missing-type` | error | a node has an empty `type` |
-| `unknown-type` | error | no `nodes/<type>.yaml` for a node's type |
-| `malformed-link` | error | a link is not `node.port` / `node.#index` |
-| `dangling-link` | error | a link names a missing node or port |
-| `wrong-direction` | error | a link connects two inputs or two outputs |
-| `asymmetric-link` | warning | a link is listed on one end only |
-| `duplicate-port-name` | error | two ports on the same side of a node share a non-empty name |
-| `subgraph-missing-graph` | error | a subgraph node does not say which graph it calls |
-| `subgraph-unknown-graph` | error | a subgraph node calls a graph that does not exist |
-| `subgraph-recursion` | error | a graph calls itself, directly or through other graphs |
-| `subgraph-port-mismatch` | warning | a subgraph node's ports differ from the target's interface (one per node) |
-| `graph-port-unnamed` | warning | a graph-input / graph-output node has no usable port name |
-| `graph-port-duplicate` | error | two graph inputs (or outputs) share a name |
-| `freeform-empty` | warning | a freeform node has no `function` |
-| `empty-action` | info | a (non-special, non-comment) node has an empty action |
-| `no-output` | warning | the **main** graph has no `output` node (skipped when no main is known) |
-| `multiple-outputs` | warning | more than one `output` node in a graph (reported on each extra one) |
-| `output-in-subgraph` | warning | an `output` node inside a graph that is used as a subgraph |
-| `unconnected-output-node` | warning | an `output` node without incoming wires |
-| `invalid-name` | error | a graph or node type name is not a valid name (§3.2) |
-| `node-type-no-function` | warning | a node type has no `function` |
-| `node-type-duplicate-port` | error | a node type declares two default ports with the same name on one side |
-| `missing-main` | error | the `.hlg` main graph does not exist (`file: .hlg`) |
-| `invalid-attachment-path` | error | *(M3)* an attachment's `file` is not a content-addressed file directly in `assets/` (`isAssetPath`: e.g. `../x`, a sub-folder, `%`, spaces, control characters) — the attachment is ignored: never opened, left out of resolved graphs and snapshots |
-| `duplicate-attachment-name` | error | *(M3)* two attachments of a node share a name by the name key (trimmed, NFC, ignoring case — how `ctx.attachment(name)` matches); reported on each repeat |
-| `missing-attachment` | error | *(M3)* the project's `assets/` is known (`ProjectContext.assets`) and lacks the attachment's file |
-| `attachment-role-mismatch` | warning | *(M3)* an **embed** on a `comment` / `graph-input` / `graph-output` / `subgraph` node (never compiled into the app), or an embed whose MIME type (the attachment's, else the asset's) the node type's non-empty `attachments.accepts` does not match. References never warn; neither do embeds on types without `accepts`, on freeform / unknown types, or with an unknown MIME type (none, `application/octet-stream`, not `type/subtype`) |
-| `unused-asset` | info | *(M3)* a file in `assets/` that no graph references (project level: `file` set, no `attachment`; only when `ProjectContext.assets` is given). The UI holds it back while it is pending an attach or the saved version of an edited graph still references it (§12) |
-
-*(M3)* Attachment diagnostics set `node`, `file` (the attachment's file) and `attachment` (its name), and
-their ids end in `attachment<index>` instead of a port (`validator:<code>:<graph>:<node>:attachment<index>`);
-`unused-asset` has the id `validator:unused-asset:<file>::` and sorts with the other project-level info.
-Names and files are JSON-quoted in messages (a line break in hand-edited YAML cannot forge a message line).
-Messages: `Attachment "<name>" of node "<id>" points to "<file>", which is not a file in assets/ — it is
-ignored (never opened); attach the file again through halugraph` · `Node "<id>" has two attachments named
-"<name>" (names are compared ignoring case) — ctx.attachment(name) must be unambiguous` · `Attachment
-"<name>" of node "<id>": the file <file> is missing from assets/` · `Attachment "<name>" (<mime>) is embedded
-in node "<id>", but <type> takes <accepts> — make it a reference, or use a node type that accepts it` /
-`… but <type> nodes are not compiled into the app, so it would never be shipped — make it a reference` ·
-`<file> is not attached to any node — "Clean up unused attachments" removes it`.
-
-`validateGraph(graph, name, ctx)` validates an unsaved in-memory version of one graph against the rest of
-the project. Budget: 50 graphs × 200 nodes in well under 300 ms.
-
-### A.2 YAML reader (`src/shared/yaml.ts`, source `yaml`)
-
-Ids: `yaml:<code>:<graph|nodeType|file>:<line>:<column>` (+ `:<n>` on collision).
-
-| code | severity | meaning |
-|---|---|---|
-| `yaml-syntax` | error | the YAML parser rejected the text (tabs, unclosed quotes, duplicate keys, several documents, …) |
-| `yaml-warning` | warning | the YAML parser warned (e.g. unknown tag) |
-| `yaml-not-a-mapping` | error | the file is a list or a scalar instead of `key: value` pairs |
-| `yaml-invalid-nodes` | error | `nodes` is not a list |
-| `yaml-invalid-node` | error | an entry of `nodes` is not a mapping (skipped) |
-| `yaml-invalid-ports` | error | `inputs` / `outputs` has the wrong shape |
-| `yaml-invalid-port` | error | one port entry has the wrong shape |
-| `yaml-invalid-connection` | error | `connection` is a mapping, or a list item is not a string |
-| `yaml-invalid-field` | error | a text field holds a list / mapping (read as empty) |
-| `yaml-invalid-position` | warning | `position` / `size` is not `{x, y}` / `{width, height}` numbers (ignored) |
-| `yaml-duplicate-key` | warning | a known key appears twice with different case (§3.2) |
-| `yaml-merge-key` | warning | a YAML 1.1 merge key `<<: *anchor` (not expanded; kept as the unknown key `<<`) |
-| `yaml-unresolved-alias` | error | an alias names no anchor |
-| `yaml-cyclic-alias` | error | an alias refers to itself |
-| `yaml-too-complex` | error | alias expansion is too large (alias bomb) |
-| `yaml-invalid-attachments` | error | *(M3)* a node's `attachments` is not a list (ignored) |
-| `yaml-invalid-attachment` | error | *(M3)* an attachment item is not a file path or a mapping with `file` (dropped) |
-| `yaml-invalid-attachment-role` | warning | *(M3)* an attachment's (or a node type hint's) `role` is not `reference` / `embed` (read as `reference`; omitted in a hint) |
-| `yaml-invalid-attachment-hint` | error | *(M3)* a node type's `attachments` is not a mapping, or `accepts` / one of its items has the wrong shape (that part is ignored) |
-
-### A.3 Server (`src/server/store.ts`, `src/server/http.ts`, source `server`)
-
-Ids: `server:<code>:<file>`. `duplicate-file` and `read-error` also carry `graph` / `nodeType`, so they are
-narrowed with the graph they belong to. *(M2 addendum)* `seed-copy-failed` is created by the compile
-pipeline instead (`http.ts` through the bridge: id `server:<12 hex>`, with `compileId` and `file` = the
 | the screenshot step's time on ornio (container start → picture, each scale) and the PNG sizes | §13.14; the 300 s / 180 s limits, the 300 KB warning | — |
 | the first release's picture: legible, the font in og/shot.json acceptable | §13.14; fonts-inter in the image if not | — |
 | what link previewers show for halugraph.com (X, Slack, Discord incl. the stripe colour, WhatsApp, LinkedIn's Post Inspector, Facebook's Sharing Debugger) | §13.14 | — |
+| the time, gateway CPU and memory to publish a `max_site_mb` build and a 20 000-file build | §13.13; the receiver's time rules, the 3 slots | — |
+| the manifest load time of a 20 000-file site on ornio | §13.13 Manifest cache; the `cpuMs` budgets | — |
+| `data_dir`'s file system, free space and inodes | §13.13 Disk: the disk gate | — |
+| a published page through Cloudflare: latency, `cf-cache-status` (`DYNAMIC` or `BYPASS`, never `HIT`), 304s on reload | §13.13 Headers, the Cache Rule | — |
+| site serving under load: requests per second at the answer cap, the thread pool's wait | §13.13 Serving: `MAX_SITE_RESPONSES`, `UV_THREADPOOL_SIZE` | — |
 
-### 13.13 Published sites *(specified separately; not in the spec yet)*
+### 13.13 Published sites *(M7, publishing — implemented; first deployment pending)*
+
+A user can **publish** a finished build of a project to a public web address. The gateway copies a snapshot of
+one succeeded build out of the workspace into its own storage and serves it from the **publish domain**
+(`publish_domain`, e.g. `halugraph.cc`):
+
+* A published project lives at `https://<login>.<publish_domain>/<slug>/`.
+* The project the user chose as their **default** is also served at `https://<login>.<publish_domain>/`.
+
+Published sites stay up while the workspace sleeps, is stopped or is restarted. They need nothing from the
+workspace once the copy is done.
+
+* **Off unless configured.** Without `publish_domain`:
+  * there is no Publish button and no site in the dashboard;
+  * `GET /_/api/me` has no `publish`, and `HostedInfo.publishUrl` is absent;
+  * every publishing route answers a plain 404 (the routes do not exist);
+  * any host under a former publish domain is 421 (`other`).
+* **Local mode** has no publishing.
+* **No GitHub involved.** Publishing works the same with `auth: password`.
+* **Security stance** (§13 invariant 1 holds):
+  * Nothing outside the workspace opens a path in the user's volume. The supervisor reads the build and
+    streams it; the gateway treats every byte of that stream as hostile.
+  * The gateway writes the snapshot under names it makes up itself. No received name ever reaches its file
+    system.
+  * Published bytes are active content, but never on the main origin: they are served only on the publish
+    domain, which must be its own registrable domain and a different site from the public host and the preview
+    domain.
+  * Text from the workspace never reaches a page, a toast or the audit log: the gateway writes every sentence
+    the user sees (see "Refusals").
+
+**Addresses**
+
+| URL | what |
+|---|---|
+| `https://<login>.<publish_domain>/` | the user's default site; with no default, an index of the user's published projects; with nothing served, 404 |
+| `https://<login>.<publish_domain>/<slug>/…` | the published project `<slug>` of that user |
+| `https://<publish_domain>/…`, `https://www.<publish_domain>/…` | 302 to `<public_url>/` (the path is dropped) |
+
+* **One origin per user, not per project.** All of a user's published projects share the origin
+  `https://<login>.<publish_domain>`, and with it their browser storage (localStorage, IndexedDB, caches). The
+  trust unit is therefore the user's *builds*: a script in one published project (an imported repository, a
+  build a prompt-injected agent made) can read and change what visitors' browsers keep for the user's other
+  published projects. The Publish dialog says so.
+* **Different users are different origins**, so one user's site cannot read another user's storage.
+* **Host names.**
+  * `<login>` is one DNS label: the user's current login, lower case (see "Logins").
+  * Hosts with more labels (`a.b.<publish_domain>`) are 421.
+  * Matching ignores letter case and a port (pure `publishHostOf(host, publishDomain)` in
+    `src/shared/cloudNames.ts`, modelled on `previewHostId`).
+  * **A trailing dot** (`alice.halugraph.cc.`) is another origin to a browser, so it is not served: 301 to the
+    same path and query on the canonical host.
+  * Site origins use the same port rule as preview origins (`preview_port`; pure `siteOriginOf` in
+    `src/shared/cloudNames.ts`). In development that gives `http://alice.hlgpub.localhost:<port>/`.
+  * URLs use the scheme of `public_url`.
+
+**One site until the Public Suffix List says otherwise.** Browsers group origins into *sites* by the Public
+Suffix List (PSL). Until `<publish_domain>` is on the PSL **and** that list has shipped in stable browsers
+(months after the request), every user's host is the same site, `<publish_domain>`. Then:
+
+* **Cookie tossing.** A script on one user's site can set a `Domain=<publish_domain>` cookie that every other
+  user's site receives, and fix values an app reads from `document.cookie`.
+* **Cookie bombing.** A site can set enough large `Domain=` cookies that a visitor's requests to *every* user's
+  site exceed Cloudflare's or Apache's header limits (16 KiB per field). The request never reaches the gateway,
+  which cannot clear it. The visitor clears the cookies of `<publish_domain>` in the browser.
+* **Reputation.** Safe Browsing and DNS block lists act on the registrable domain: one phishing or malware page
+  can get every user's site flagged.
+* **Process sharing.** Chrome puts same-site pages in one process (Spectre) and partitions some storage by site.
+
+What halugraph does about it:
+
+* halugraph.com is unaffected: it is another site, its cookies are `__Host-`, `SameSite=Lax` (§13.3).
+* **Sites keep no cookies.** halugraph never reads a cookie on a site host. Every `200` HTML answer carries
+  `Clear-Site-Data: "cookies"`, which clears the cookies of the registrable domain, so a tossed cookie does not
+  survive the next page and no site can rely on cookies. Apps keep state in localStorage / IndexedDB.
+* `Cross-Origin-Resource-Policy: same-origin` on site files: no other site, other users' sites included, can
+  embed them (links and link previews still work).
+* **Who may publish** is the owner's decision (`publishing.access`, default `acl`: only ACL entries with
+  `publish: true`), so that publishing can stay with trusted users until the PSL entry has shipped. ornio runs
+  `access: everyone` (the host owner's decision of 2026-10-02: every allowed user may publish unless their ACL entry
+  says `publish: false`); doctor's `publish-config` warning about it is expected there.
+* The PSL request is runbook step 0, and abuse handling (blocks, takedowns, the emergency takedown) is below.
+
+**Routing on a user's host** (pure `routeSitePath` in `src/cloud/gateway/siteRouting.ts`):
+
+1. The path is checked and decoded segment by segment (see "Serving").
+2. **First segment = a published slug.** If the first segment equals the current slug of one of this user's
+   **served** published projects (exact match; slugs are lower case), the request goes to that project, and the
+   rest of the path is looked up in its snapshot. `/<slug>` without the slash → 301 to `/<slug>/` (the query is
+   kept).
+3. **Otherwise, the default.** Any other path goes to the **default** project's snapshot, looked up as a whole:
+   `/about.html` is the default's `about.html`.
+4. **No default.** `/` is the index page (links `/<slug>/`, in slug order). Every other path is the gateway's
+   404 page.
+
+* **Shadowing.** The slug test comes first. So a top-level file or folder of the default project that has the
+  same name as one of the user's published slugs (the default's own slug included) cannot be reached at the
+  root. It stays reachable under `/<default-slug>/…`. The default never hides a published project.
+  * Example: the default has a folder `neon-synth/` and the user also publishes `neon-synth`. Then
+    `/neon-synth/…` is the published project, and the default's folder is at `/<default-slug>/neon-synth/…`.
+  * Both sides are told. The default's `CloudSite.shadowed` names its hidden top-level names. The Publish
+    dialog of any other project warns before publishing when its slug is a top-level name of the default
+    (`CloudPublishInfo.defaultTopNames`): "Publishing <slug> hides /<slug>/ of your default site at
+    https://<login>.<domain>/ (it stays at /<default>/<slug>/)."
+* **The default follows the project, not its name.** The default is stored by project id, so a rename keeps it.
+  Unpublishing the default clears it. A default whose site is not served counts as no default.
+* **Paths follow the project.** A site belongs to a project id, and its path is the project's *current* slug.
+  * A dashboard rename: `/<old>/` 404s at once and `/<new>/` serves the same snapshot.
+  * Links baked into the build (`og:url`, the canonical link, `og:image`; §3.4 App node) still name the old
+    address until the project is compiled and published again. The same holds after a login rename or a change
+    of `publish_domain`.
+* **Orphans.** When a project record disappears without the dashboard (a rename or a delete from a terminal; a
+  supervisor listing that misses it, `reconcileRecords`), its site becomes **orphaned**: it is not served, it
+  still counts toward `max_sites`, and it is audited (`site-orphaned`). The store's sweep (every 60 s)
+  re-attaches an orphan to a project of the same user with the **same slug** that has no site of its own
+  (audited `site-reattached`; those bytes were public at that address already), so a passing listing problem
+  heals by itself. The dashboard lists the other orphans with **Unpublish…**.
+
+**Builds are served at two paths.** The default is served at `/` and, like every published project, at
+`/<slug>/`.
+
+* A build must use **relative** URLs (`./assets/app.js`, `assets/app.js`). The preview already needs them at
+  `/preview/<id>/` (§13.7), so a build that works in the preview works published.
+* **Absolute paths.** A build with absolute paths (`/assets/app.js`, `<base href="/">`) works only as the
+  default at `/`. Under `/<slug>/` the browser asks for `/assets/app.js`, which the host resolves from its root:
+  to another published project when `assets` is one of the user's slugs, else to the default's file. It gets the
+  wrong file or a 404, never its own. A project that is not the default and uses absolute paths is broken at
+  every path.
+* **No SPA fallback.** A client-side route such as `/<slug>/about` is a 404 unless the file exists. Apps use hash
+  routes (`#/about`), or ship one `index.html` per route.
+* **`404.html`** at the root of the routed project is its 404 page. It is served at whatever path missed, so it
+  must be self-contained (inline styles and scripts, or absolute URLs): relative URLs break at deeper paths.
+* **Framing.** A site cannot refuse to be framed: `frame-ancestors` has no effect in a `<meta>` CSP, and the
+  gateway sends no `X-Frame-Options` for site files. A site that must not be framed checks `window.top` itself.
+
+**App storage of published projects.** The app template namespaces localStorage by app name (`hlgapp:<name>:`,
+`hlg-runtime.ts`). Two projects of one user now share one origin, so the name the compile writes into
+`src/main.ts` is `<project>/<graph>` (`<project>` = the project folder's name, the slug on halugraph.com; §5.6,
+`process/compile.md`). A project rename starts a fresh namespace. Projects seeded before this change keep
+`<graph>` until their `compile.md` is updated, so two of them that both compile `main` share saved data when
+published.
+
+**Logins** (pure `publishLoginProblem(login, domain)` in `src/shared/cloudNames.ts`; the same function serves
+the UI, the API, `HostedInfo.publishUrl` and serving). A user can publish only when their login, in lower case,
+is a DNS label that is not reserved. These logins cannot publish, checked in this order:
+
+| login | `<why>` in the UI sentence |
+|---|---|
+| holds `_` (GitHub managed accounts `name_short`, a password login with `_`, a parked `_unbound-<id>`) | it contains “_”, which a web address cannot hold |
+| ends with `-` | it ends with a hyphen |
+| `-` in both the 3rd and the 4th place (`ab--x`, `xn--…`) | it has hyphens in the third and fourth places, which web addresses reserve |
+| reserved (below) | “<login>” is reserved on <publish_domain> |
+
+* **Longer than 63 characters** is also refused (“it is longer than 63 characters”). It cannot happen with
+  today's `LOGIN_RE` (at most 39 characters without `_`); the check guards a future widening and is tested
+  with the function's own input. So are, as guards of the same kind, an empty login (“it is empty”), any other
+  character a host name cannot hold (“it contains characters a web address cannot hold”) and a leading hyphen (“it
+  starts with a hyphen”). The checks run in this order: `_`, other characters, a leading hyphen, a trailing hyphen,
+  the third and fourth places, the length, reserved. The sentence shows the login in lower case, cut to 64
+  characters, with anything but `[a-z0-9_-]` as `?`.
+* **Reserved** (`RESERVED_PUBLISH_LOGINS`; never served even if a site exists):
+  * these names: `account`, `accounts`, `admin`, `administrator`, `api`, `app`, `assets`, `auth`, `autoconfig`,
+    `autodiscover`, `billing`, `blog`, `cdn`, `dashboard`, `dev`, `dns`, `docs`, `doctor`, `email`, `ftp`,
+    `github`, `help`, `id`, `imap`, `isatap`, `localhost`, `login`, `mail`, `mta-sts`, `mx`, `ns`, `ns1`, `ns2`,
+    `ns3`, `ns4`, `oauth`, `origin`, `pop`, `pop3`, `portal`, `preview`, `publish`, `root`, `secure`, `security`,
+    `sftp`, `sign-in`, `signin`, `smtp`, `ssh`, `sso`, `static`, `status`, `support`, `test`, `verify`,
+    `webmail`, `wpad`, `www`;
+  * any login that **contains** `halugraph`;
+  * any login with `hlg` as one of its hyphen-separated parts (`hlg`, `hlg-team`, `my-hlg`).
+  * `doctor` is the doctor's probe host; `www` redirects.
+* **The UI sentence:** "You can't publish: your login “<login>” can't be a web address on <publish_domain> —
+  <why>." It is the Publish button's tooltip (the button is disabled), the dashboard's **Published sites** card
+  text, and the hint of 409 `login-not-publishable`.
+* **Renames.** Users are keyed by id, and the host follows the login in the user's profile. After a GitHub
+  rename, the profile changes at the user's next sign-in (§13.3). From then on
+  `https://<new>.<publish_domain>/` serves the user's sites and the old host is 404. The store's sweep audits
+  the change (`site-host-changed <old> → <new>`), and the admin page shows it. Whoever holds the old login here
+  later gets that host, and with it whatever visitors' browsers kept for that origin (storage is per origin).
+* **Parked and rebound logins.** A parked login (`_unbound-<id>`) is never served. `users rebind` (§13.3) moves
+  a login, and with it the host, to another user: it prints how many sites the old holder has and refuses
+  without `--yes` when there are any, or when it cannot count them (damaged storage). `users retire` unpublishes
+  every site of the retired user after the retire succeeded.
+
+**Who may publish.** A user may publish, and their sites are served, only while all of these hold:
+
+* the ACL allows them (§13.3; a `users revoke` stands → not served, kept);
+* their login can publish (above);
+* `publishing.access` is `everyone` and their ACL entry does not say `publish: false`, **or** it is `acl`
+  (the default) and their entry says `publish: true`. `publish` is a new optional key of both ACL entry kinds
+  (§13.3; a boolean; `parseAcl` refuses anything else; `AclDecision.publish` is the key as written);
+* no admin **block** stands (see "Access and takedown").
+
+Pure, in `src/cloud/publishAccess.ts`: `mayPublish(config, decision, blocked)` is the ACL, access and block
+conditions (serving checks the login on the host's label itself); `publishProblem(config, login, decision, blocked)`
+names the first condition that fails, in the order above, as `CloudPublishInfo.problem` (publishing off counts as
+`not-allowed`, but then there is no `me.publish` to show it in).
+
+The texts (`CloudPublishInfo.problem`, the disabled button's tooltip, the dashboard card; the two fixed ones are
+`PUBLISH_PROBLEM_TEXT` in `src/shared/cloudApi.ts`):
+
+* `login`: the login sentence above;
+* `not-allowed`: "Publishing isn't turned on for your account — ask the administrator.";
+* `blocked`: "The administrator turned publishing off for your account. Your published sites are offline."
+
+Sites of a user who may not publish are kept, not served (404), and come back when the condition clears.
+
+**Configuration** (`cloud.yaml`; `CloudConfig.publish?: PublishConfig | null`, null when off):
+
+| key | default | rule |
+|---|---|---|
+| `publish_domain` | unset (off) | a registrable domain: lower-cased, trailing dot dropped, **exactly two labels** each matching `LABEL_RE`, not an IP literal — a last label of digits or `0x…` counts as one (`hlgpub.localhost` in development) |
+| `publishing.access` | `acl` | `acl` (only ACL entries with `publish: true`) or `everyone` (every allowed user, except entries with `publish: false`) |
+| `publishing.max_sites` | 10 | published projects per user, 1…100 (orphans count) |
+| `publishing.max_site_mb` | 100 | MiB per snapshot, 1…1024 |
+| `publishing.max_site_files` | 5000 | files per snapshot, 1…20 000 |
+
+* `publishing:` is an optional top-level mapping, apart from `limits:` because nothing in it is a per-user
+  limit the ACL overrides. While `publish_domain` is unset it is still checked (a typo is refused) and otherwise
+  ignored. The shipped
+  `cloud.yaml` (§13.9) carries the `publish_domain` line and ornio's `publishing: { access: everyone }`, with a
+  comment naming the host owner's decision and the Public Suffix List caveat; the default stays `acl` for every
+  other installation.
+* **Startup errors** (exit 1 with the reason; `cloudConfigProblem` repeats them for configs built in code, which
+  may use limits below cloud.yaml's minimums — tests do — but never above its maximums):
+  * `publish_domain` equals, contains or is contained in the public host or the preview domain
+    (`x === y || x.endsWith('.' + y)` either way);
+  * `publish_domain` is on the same site as the public host or as the preview domain (`siteOf`, `config.ts`).
+    There is no escape hatch, unlike `preview_same_site`;
+  * `publish_domain` is not its own site (`siteOf(d) !== d`, i.e. not exactly two labels). A domain under one
+    of the operator's other domains would let sites toss cookies to that parent. Domains under a two-part public
+    suffix (`example.co.uk`) are not supported in this version.
+* **Upgrades and rollbacks.** A gateway older than this feature refuses `publish_domain` and `publishing` as
+  unknown keys, and its ACL parser refuses an entry's `publish` key (`acl.yaml`; its gateway then denies every
+  login). So a release comes before the config edit, and a rollback goes after removing every key the target
+  release does not know, in both files (see "Deployment").
+* **Turning it off.** Removing `publish_domain` stops serving (421) but keeps `data_dir/sites/`; setting it again
+  serves the same sites.
+
+**`HostedInfo.publishUrl`** (`src/shared/types.ts`, optional). The project's would-be public address,
+`https://<login>.<publish_domain>/<slug>/` (always the slug path, also for the default), set by
+`hostedInfoFor` when the user may publish (above; the site store's block included, `publishBlocked`) at the time
+the project server starts. The App node's link
+previews use it when neither its `url` input nor its action names an address (§3.4). `asStartOptions` keeps it when it is an `http(s)` URL
+of at most 2048 characters (else the start options are refused), and the project server passes it on in
+`ProjectInfo.hosted`. A running project server keeps the value it started with until it restarts. The UI never
+uses it to decide whether publishing exists (that comes from `GET /_/api/me`).
+
+**What is published.** One **succeeded** build of the project:
+
+* the compile id the user picked (the project page always sends the id it shows), or `latest` (the dashboard's
+  **Republish latest build**): the succeeded compile that finished last, as `/preview/latest/` means it (§5.6);
+* the build folder `agents/compiles/build/<id>/`, which must hold `index.html` at its root;
+* **whatever that folder holds when it is copied.** The agent can change a finished build at any moment, and a
+  build changed during the copy can give a mixed snapshot or end `changed`.
+* **Left out:** files and folders whose name starts with `.` (as the preview's `dotfiles: 'ignore'`). They are
+  counted as `skipped` and shown ("3 hidden files were left out"). No dot segment is ever served on a site host,
+  `/.well-known/` included: that is an invariant, so a user can never prove control of a host (ACME HTTP-01 and
+  other ownership checks).
+* **Refused:** symbolic links, hard links, FIFOs, sockets and devices, invalid names (see the walk).
+* **What the supervisor can read.** The supervisor runs as the workspace user, and Node has no `openat`: a
+  folder swapped for a link *during* the walk can make it read another file the workspace user can read. The
+  walk defeats links that are there before the publish (a link a repository or a build tool planted), not a
+  process racing it, which could send the file anywhere itself.
+
+**The snapshot copy**
+
+1. **Gateway checks** (synchronous): the request, who may publish, the rate bucket, the slots, the disk gate
+   (see "Concurrency", "Disk" and "API"). The gateway audits the start and answers 202 with an operation.
+2. **The workspace.** The gateway waits for the user's workspace (`workspaces.ready(user)`, at most 3 min;
+   progress "Starting your workspace…"). A publish is the user's own action, so it starts a stopped or sleeping
+   workspace. It needs **no project server**: it never starts one and never stops another project to make
+   room. A workspace start refusal ends the operation with its own code (`capacity`, `full`, `maintenance`, …).
+   The publish notes user activity (§13.4 idle).
+3. **The archive request.** `POST /control/projects/<slug>/site-archive {compile: "<id>" | "latest", maxFiles,
+   maxBytes}` to the supervisor (workspace key as always; `maxFiles` ≤ 20 000 and `maxBytes` ≤ 1 GiB, else 400).
+   The answer's headers must come within 60 s (the walk runs first).
+   * `200` with exactly `Content-Type: application/x-halugraph-site` (`SITE_ARCHIVE_CONTENT_TYPE`,
+     `src/cloud/workspace/protocol.ts`): the archive.
+   * A refusal is JSON (≤ 64 KiB) `{code, rule?, path?, count?, bytes?, limit?, error?}`. The gateway checks
+     each field's type and range, writes every sentence itself from `code`, `rule` and the numbers, and shows a
+     path only escaped (see "Refusals"). `error` (free text) goes to the journal only.
+   * A 404 or 405 **without** a `code` means a supervisor older than this route. The publish ends `outdated`.
+     The supervisor's 404 `not-found` (no such project folder) ends it `failed`: "the project <slug> was not
+     found in your workspace".
+4. **The supervisor resolves the build** (`src/cloud/workspace/siteArchive.ts`; it writes nothing into the
+   home) from the compile records on disk, read-only, so the project server need not run:
+   * an id: it must pass `isCompileId`, and `agents/compiles/<id>/compile.json` (≤ 1 MiB, the record shape of
+     `compiles.ts`) must say `succeeded`. Else 404 `no-such-build`.
+   * `latest`: of the records that say `succeeded` (at most 10 000 folders read, ≤ 1 MiB each), the one with the
+     newest `finishedAt`, ties by id: the rule `CompileManager.latestBuild()` falls back to (pure
+     `newestSucceeded`, `src/shared/compileIds.ts`). None → 409 `nothing-built`.
+   * Both: the build folder is reached from the project root without a link (`isLinkFreeFolder`) and
+     `index.html` is a regular file in it. Else 404 `no-such-build`.
+5. **Pass 1: the walk.** Iterative, with `opendir`. Names are read as bytes and sorted by byte value per folder.
+   * Names starting with `.` are skipped and not entered.
+   * Folders: entered (depth ≤ 32).
+   * Regular files with one link: included.
+   * Refused with 422 `refused-content` and a `rule`, naming the path: `symlink`, `hard-link`, `special` (FIFO,
+     socket, device), `not-utf8`, the rule `sitePathProblem` names for a name the path rule refuses (`control`,
+     `format`, `segment-too-long`, `too-long`, …), `depth` (a folder 32 levels deep), and the collisions the
+     receiver would refuse (`duplicate`, `case`, `file-folder`). The supervisor sends the path already escaped
+     (`escapeSitePath`, at most 200 characters): a name that is not UTF-8 travels as `\xNN`.
+   * More than `maxFiles` files, `maxBytes` bytes or 2 MiB of path bytes → 413 `too-large` with
+     `rule: files | bytes | path-bytes`, `count` / `bytes` and `limit`.
+   * More than `2 × maxFiles` entries visited in all (folders and skipped names count) → 413 `too-large`,
+     `rule: entries`.
+
+   All of this is decided before the first byte of the archive is sent.
+6. **Pass 2: the stream.** For each walked file the supervisor opens it `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`,
+   checks with `fstat` that it is a regular file with the walked device, inode and size, sends exactly that many
+   bytes, and checks `fstat` again.
+   * A file that differs before its frame or after its body → the abort frame `changed`, then the end of the
+     response.
+   * A file that shrinks while it is read → the response is destroyed (a truncated archive).
+   * It honours backpressure and stops when the gateway goes away (as `bundle`, `supervisor.ts`).
+
+**Wire format** (the gateway accepts nothing else):
+
+```
+header  one JSON line, at most 4096 bytes with its "\n":
+        {"v":1,"compile":"<compile id>","files":<N>,"bytes":<B>,"pathBytes":<P>,"skipped":<S>}
+file    u16 BE path length (1…1024) · the path (UTF-8) · u32 BE size · exactly size bytes     — N times
+end     u16 BE 0, then the end of the response
+abort   u16 BE 0xFFFF · u8 reason (1 = changed), then the end of the response          — instead of a file
+```
+
+The format can express no link, mode, owner, time or content type: a workspace cannot send any of those.
+
+**The gateway's receiver** (`src/cloud/gateway/siteReceive.ts`). It treats the stream as hostile. A violation of
+the format or of a rule ends the publish `refused-content` (audit `cloud-site-refused: <rule>`); an early end
+without a violation ends it `interrupted`; the abort frame ends it `changed`. The rules (`SITE_REFUSAL_RULES`,
+`src/shared/sitePaths.ts`): `header`, `declared` (counts or sizes other than declared), `path-length`, `trailing`
+(bytes after the end), `abort` (an unknown abort reason), `not-utf8`, the path rules, the collisions (`duplicate`,
+`case`, `file-folder`) and `no-index`.
+
+* **Header.** A JSON object with exactly the keys `v`, `compile`, `files`, `bytes`, `pathBytes` and `skipped`:
+  * `v` is 1;
+  * `compile` is a compile id, and equals the requested one when an id was given;
+  * `files` is an integer in 1…`max_site_files`;
+  * `bytes` is an integer in 0…`max_site_mb` MiB;
+  * `pathBytes` is an integer in 1…2 MiB (`MAX_SITE_PATH_TOTAL_BYTES`);
+  * `skipped` is an integer in 0…10⁶ (display only).
+* **Paths.** Each path is decoded with a fatal UTF-8 decoder and must pass `sitePathProblem`
+  (`src/shared/sitePaths.ts`, the rule the supervisor applies too):
+  * 1…1024 bytes; 1…32 segments of 1…255 bytes, `/`-separated; no empty segment (no leading, trailing or double
+    `/`);
+  * no segment that is `.` or `..` or starts with `.`; no `\`;
+  * no C0, DEL or C1 control character;
+  * no format character (Unicode category Cf: the bidi controls U+202A–U+202E, U+2066–U+2069 and U+061C, the
+    zero-width U+200B–U+200F, U+2060, U+FEFF, the soft hyphen U+00AD, …) and no line or paragraph separator
+    (U+2028, U+2029);
+  * no lone surrogate (`not-utf8`; a fatally decoded path never has one).
+* **Collisions** refuse the whole publish and name both paths:
+  * the same path twice;
+  * two paths with equal `siteLooseKey` (`normalize('NFC')` then `toLowerCase()`, the rule of
+    `looseAssetKey`): "a/B.png and a/b.png differ only in letter case (or Unicode form)";
+  * a file whose path (loosely) is a folder of another path: "docs is both a file and a folder".
+* **Counts.** `index.html` must be one of the files. The files, bytes and path bytes received must equal the
+  declared ones exactly.
+* **Bytes are counted on the stream**, never taken from the declarations: each `size` must fit in what the
+  header declared and is not used yet.
+* **The end.** After the end marker (or the abort frame) the response must end. Any further byte, a `u16` in
+  1025…65534, or a missing end marker is a violation; a stream that ends or is reset between frames or inside a
+  body is `interrupted` (a truncated archive never looks complete either way).
+* **The private preview address.** The receiver scans every file body for `.<preview_domain>` (ASCII, lower
+  case, with an overlap across chunks) and compares the 16 bytes before each hit with the user's current
+  preview ids. A hit ends the publish `preview-link`: "<path> contains your private preview address
+  <id>.<preview_domain> — publishing it would make that address public. Rotate the preview link, or remove the
+  address from the build." The preview itself still opens only for its owner (§13.7), but its id is a secret: a
+  page that knows it can test whether its visitor owns that preview (§13.7 Known limits). The dialog offers
+  **Rotate preview link** (§13.7, the existing route). This guards against accidents, not against a build that
+  hides the address (encoded, compressed, upper case).
+* **Memory.** Only the header (≤ 4 KiB), one path (≤ 1 KiB) and the collision set (≤ 2 MiB of path bytes plus
+  its keys) are buffered. File bodies stream to disk with backpressure.
+* **Time.** The answer's headers within 60 s (the walk runs first). The header line within 60 s and the whole
+  archive within `60 s + declared bytes ÷ 1 MiB/s` (at most 20 min), both counted from the archive request (time
+  spent before the header line buys no more time for the rest), and no 15 s without a byte while the receiver
+  waits for the workspace (time the store spends writing does not count). Either → `timeout`. The operation's abort signal
+  destroys the request, which stops the supervisor.
+* **The answer itself.** Another content type, or a 200 that is not the archive, is an invalid answer: the publish
+  ends `failed` (the detail goes to the journal).
+* **The disk.** A full disk while the files are written or at the switch ends the publish `sites-full`; a store that
+  became damaged meanwhile ends it `sites-unavailable`; a file the store itself refuses is shown as that refusal.
+* **Files on disk.** The receiver writes each file as `f/<n>` (`n` = 0…N−1 in arrival order) in a staging
+  folder the gateway created: opened `O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW`, mode 0600; SHA-256 computed while
+  writing; `fdatasync`ed. The content type is derived later from the extension; the workspace sends none.
+
+**Refusals.** Every sentence about a refused build is written by the gateway (`siteRefusalText(refusal)` over a
+structured `SiteRefusal {code, rule, path?, other?, count?, bytes?, limit?}`, `src/shared/sitePaths.ts`), for the
+dialog, the toast, the dashboard and the audit line; an unknown rule gets its code's general sentence. A refusal
+from a workspace is checked field by field first (`asSiteRefusal`: a known code and rule, texts ≤ 4096 characters,
+whole numbers). A path in a sentence is escaped (`escapeSitePath`): control, format, separator, surrogate,
+private-use and unassigned characters as `\u{…}`, invalid UTF-8 as `\xNN`, cut to 200 characters with `…`; a name
+that is not UTF-8 travels escaped, and escaping is idempotent. Examples: "assets/logo.svg is a symbolic link — publishing copies only
+regular files"; "the build has 6203 files (the most is 5000)"; "the build is 131 MB (the most is 100 MB)".
+
+**Storage** (`data_dir/sites/`, made by the gateway at start when publishing is on: halugraph, 0700; owned by
+`src/cloud/gateway/sites.ts`):
+
+| path | what |
+|---|---|
+| `index.json` (0600; written empty at start when it is missing and `v/` holds no snapshot, so that a missing one is always a lost one and a crash in the first publish's switch leaves an unnamed leftover, not damaged storage) | `{schema:1, users: {<id>: {login, default?, epoch, previousLogin?, previousLoginAt?, sites: {<project id>: {version, compile, slug, publishedAt, bytes, files, skipped, sha256, orphaned?}}}}, retired: [{version, since, bytes}], quarantined: [{version, userId, projectId, slug, by, at, reason, until, compile, publishedAt, bytes, files}]}`. `login` is the login last seen (for `site-host-changed`; the one before a change is `previousLogin`, shown on the admin page for 30 days); `slug` is the slug at the last publish (shown for orphans); `orphaned: true` once the sweep reported the site's project gone |
+| `blocks.json` (0600) | `{schema:1, users: {<id>: {by, at, reason}}}`: admin blocks (kept apart from `index.json`, so rebuilding the index never lifts one) |
+| `.lock` | `withFileLock`, shared with the host CLI; both files are written atomically under it |
+| `.staging/<random>/` | a publish in progress: `f/<n>`, then `manifest.json` (same file system, so the final `rename(2)` works; `/tmp` is private to the unit and another mount) |
+| `v/<version>/manifest.json`, `v/<version>/f/<n>` | one snapshot. `<version>` is 24 random hex. The manifest is `{schema:1, userId, projectId, slug, compile, publishedAt, skipped, files: [[path, size, sha256 first 32 hex], …]}` in code-point order of `path`; `n` is the position in the publish's arrival order, kept as a fourth element |
+| `v/<version>/quarantine.json` | `{by, at, reason, until}`: taken down by an admin or the CLI (`by` is the admin's login, or `halugraph-cloud (host)`), kept as evidence (never served, never re-indexed; the sweep never deletes a `v/*` that holds one, whatever the index says) |
+| `v/<version>/retired.json` | `{at}`: the store retired this version (replaced by a republish, unpublished by its owner, trashed, of a retired user); `sites rebuild-index` never makes it live again |
+
+* **Marks and checked writes.** `quarantine.json` and `retired.json` are written under the lock before the index
+  (best effort: a failed write is logged; the index still names the version), and removed again when the index
+  write fails (the version is still live then). Every new `index.json` and `blocks.json` must pass the store's own
+  read check before it is written, so a bug fails its one write instead of leaving a file every later read calls
+  damaged.
+
+* **The switch** makes a staged publish live. In order:
+  1. fsync the staging folder's `f/`; check the manifest with `siteManifestProblem`; write `manifest.json`;
+     fsync the staging folder.
+  2. Audit the result line `publish … ok` with the version and the manifest's SHA-256 (`auditOrRefuse`: a failed
+     write discards the staging folder and ends the publish `audit-failed`; nothing changed).
+  3. Under the in-process per-user mutex and `withFileLock(sites/.lock)`: re-read `index.json` and
+     `blocks.json`; check the user's `epoch` (unchanged since the start), `max_sites`, no block, and that the
+     project still exists with the slug that was archived (the profile, read fresh); `rename` the staging folder
+     to `v/<version>` and fsync `v/`; point the project at the new version (and set `default` with
+     `makeDefault`), add the old version to `retired`, write `index.json` atomically and fsync `sites/`.
+  4. Any failure in step 3 deletes `v/<version>` (no index names it) and writes a second line
+     `publish … failed, <code> after the ok line` (`auditLater`).
+
+  A visitor sees the old snapshot or the new one, never a mix: a request resolves its version once.
+* **Cleanup** (the store's sweep, every 60 s, and once in the background after the gateway listens; it never
+  delays `/_/health` or serving):
+  * a retired version is deleted 5 min after it was retired (a request that looked it up just before the switch
+    can still open its files; open descriptors keep working after the delete on Linux);
+  * a quarantined version is deleted at its `until` (30 days; `sites unpublish --purge` sets it to now);
+  * a `v/*` that no site, `retired` or `quarantined` names and no publish in progress owns, and that is older
+    than 1 h, is deleted (crash leftovers); so is a `.staging/*` older than 1 h that no publish in progress owns;
+  * re-attaching orphans, auditing orphans and host changes (see "Routing" and "Logins");
+  * a publish that fails or is cancelled deletes its own staging folder at once;
+  * when the sweep cannot write `index.json` (a full disk), it still deletes the expired versions and the
+    leftovers it chose — nothing serves them, and the space is needed then — and their index entries go at a later
+    sweep (it reports the failure; orphans and host changes wait for a sweep that can record them).
+* **Damaged storage** (`cloud-sites-damaged`; journal, doctor, the admin page):
+  * `index.json` or `blocks.json` exists but cannot be read or fails its schema; or
+  * `index.json` is missing while `v/` holds a snapshot (a lost index is not an empty one).
+
+  Then no site is served (503 with `Retry-After: 60`), publishing answers 503 `sites-unavailable`, and
+  **nothing under `sites/` is deleted** until it is repaired: restore `index.json`, or
+  `halugraph-cloud sites rebuild-index` (see "Access and takedown"). A missing `index.json` with no snapshot is
+  an empty index (the gateway writes it at start). A damage message names the file and the rule it breaks, never its content; a symbolic link or a
+  FIFO in place of either file is never followed or waited on.
+* **Freshness.** The gateway keeps both files in memory and re-reads one when its `(ino, size, mtime, ctime)`
+  changed, checked at most once a second, so a host-CLI change is seen within 1 s. The profiles behind the login
+  index follow the same rule (a change from outside within 1 s), and the gateway's own profile writes — a dashboard
+  rename, a trash, a reconcile — show in it at once. Epochs are
+  `max(previous + 1, clock ms)`, so they only grow, across a rebuilt index too.
+* **Manifest cache.** Loaded manifests are kept compact (a map path (NFC) → index; sizes in a `Float64Array`;
+  ETags as one string), in an LRU of 64 MiB counted as path bytes + 100 per file; one load at a time per
+  version. A manifest that fails its schema, or a file whose `fstat` size differs from it, answers 503 and is
+  logged as damaged storage.
+
+**Concurrency**
+
+* **Slots.** One publish per user at a time, and at most 3 in all (`MAX_CONCURRENT_PUBLISHES`). Otherwise 409
+  `busy`: "a publish of yours is running" or "halugraph is busy publishing other sites — try again in a minute".
+  Pushes and pulls use other slots.
+* **Rate.** The per-user bucket `publish` (3 at once, then one per 6 min) is taken when a publish starts. After
+  a publish that ended `timeout` or `refused-content`, or that held its slot 1 min or more past the archive
+  request and then failed any other way the workspace can cause (`interrupted`, `changed`, a stopped workspace, a
+  terminal rename …; `PUBLISH_LONG_HOLD_MS`), that user's next publish waits 5 min (409 `busy` "your last publish
+  failed — try again in N minutes"). A cancel by an unpublish, a trash or a block in the gateway never starts it.
+* **Unpublish always wins.** Every unpublish of a user raises that user's `epoch`: their own, an admin's, a
+  trash, a block, `users retire`, `sites unpublish`. A publish records the epoch when it starts. If the epoch
+  moved by its switch, the publish ends `cancelled` and leaves nothing. A publish already running never brings
+  back a site that was just taken down; an unrelated unpublish of the same user also cancels it (publish again).
+  The gateway also aborts the copy at once when the unpublish happens in the gateway.
+* **Renames and trash wait.** While a project is publishing, renaming it or moving it to the trash answers 409
+  `busy` ("a publish of this project is running — wait for it to finish"). The switch also checks the project
+  and its slug (step 3), which covers a rename from a terminal.
+* **Stops.** If the workspace stops during the copy (idle, user, admin, ACL, restart), the publish ends
+  `cancelled` ("your workspace was stopped") through `operationScopeOf`, as Push does. The live site is not
+  affected. A project renamed or removed meanwhile (from a terminal, so the switch's check sees it) ends it
+  `cancelled` too: "the publish was cancelled: the project was renamed or moved meanwhile — publish again".
+* **Restarts.** A gateway restart forgets the operation (operations are in memory, §13.8). The page then gets 404
+  for it and says "halugraph restarted during the publish — publish again". The staging folder goes in the next
+  sweep.
+
+**API** (`src/shared/cloudApi.ts`; under `/_/api/` on the public host). The routes inherit every request check of
+§13.3: a session, the exact `Origin` on mutating methods, JSON bodies, `Sec-Fetch-Site: same-origin` when
+present, the `api` rate bucket. **Owner-only by construction**: a slug is looked up in the caller's profile, and
+a project id only in `index.users[<caller id>].sites` (orphans included), never across users. The hosted project
+page calls these routes from the page's own origin.
+
+| route | does |
+|---|---|
+| `POST /_/api/projects/<slug>/publish {compile, makeDefault?}` | `compile`: a compile id or `"latest"` → 202 `CloudOperationResponse`, kind `publish`; when done, `operation.site` and `operation.project`. Republishing replaces the snapshot |
+| `POST /_/api/sites/<id>/unpublish {}` | `<id>` = a project id (12 hex) among the caller's sites → 200 `CloudSitesResponse`. Gone at once; the default is cleared if it was this one |
+| `POST /_/api/sites/default {projectId}` | `projectId`: one of the caller's served sites, or `null` → 200 `CloudSitesResponse` |
+| `GET /_/api/admin/sites` | admins (`auth: 'admin'`) → `AdminSitesResponse`: every site and every quarantined snapshot with owner, URL, size, state; the blocks; `totalBytes`; `diskFreeBytes` and `diskFreeInodes` of `data_dir`; the store's state |
+| `POST /_/api/admin/users/<id>/sites/<project>/unpublish {reason?}` | admins → 200 `AdminSitesResponse`; the snapshot is quarantined for 30 days |
+| `POST /_/api/admin/users/<id>/publishing {blocked, reason?}` | admins → 200 `AdminSitesResponse`; `blocked: true` blocks the user (their sites go offline, publishing refused), `false` lifts the block |
+
+`GET /_/api/me` carries `publish?: CloudPublishInfo` (absent when publishing is off):
+
+* `domain`; `siteUrl?` (the user's host; absent when the login cannot publish);
+* `problem?: {code: 'login' | 'not-allowed' | 'blocked', text}`;
+* `maxSites`, `maxSiteBytes`, `maxSiteFiles`, `usedBytes`;
+* `defaultProjectId?`, `defaultTopNames?` (≤ 200 names);
+* `sites` (every site, orphans included).
+
+Each `CloudProject` has `site?: CloudSite`: `projectId`, `slug`, `url?`, `compile`, `publishedAt`, `bytes`,
+`files`, `skipped?`, `isDefault`, `shadowed?`, `notServed?: 'project-gone' | 'login' | 'not-allowed' |
+'blocked'`.
+
+Synchronous refusals (`ApiError {error, hint?, code}`):
+
+| status, `code` | when |
+|---|---|
+| 404 | publishing is off; no such project (another user's slug included) |
+| 404 `not-published` | unpublish or default for a project id without a site of the caller; a default for a site that is not served |
+| 400 `bad-request` | unknown body key; `compile` neither a compile id nor `"latest"`; `makeDefault` not a boolean; `projectId` not 12 hex or `null`; `reason` not text ≤ 200 |
+| 403 `publish-not-allowed` | `problem.code` `not-allowed`; the hint is its text |
+| 403 `publish-blocked` | `problem.code` `blocked`; the hint is its text |
+| 409 `login-not-publishable` | the login rule; the hint is the login sentence |
+| 409 `too-many-sites` | a project not yet published, with `max_sites` reached: "you have published N projects (the most is M) — unpublish one first" |
+| 409 `busy` | see "Concurrency" (slots, cooldown, a rename or trash during a publish) |
+| 429 `cloud-rate-limited` | the `publish` bucket, with `Retry-After` |
+| 507 `sites-full` | the disk gate (see "Disk"): "halugraph's disk for published sites is full — try again later" |
+| 503 `sites-unavailable` | damaged storage (or publishing is on but the gateway has no site store) |
+| 503 `audit-failed` | the start line, the default line or a block line could not be written (§13.10) |
+
+The operation (`CloudOperation`, kind `publish`, polled at `GET /_/api/operations/<id>`, kept 1 h):
+
+* `progress`: "Starting your workspace…", "Finding the build…", "Copying files: 120 of 840 (12 of 45 MB)…"
+  (at most every 500 ms), "Switching to the new version…".
+* Failure codes (the message is the gateway's; `hint` in parentheses):
+
+| `code` | message (hint) |
+|---|---|
+| `nothing-built` | there is no successful build to publish (Compile first.) |
+| `no-such-build` | build <id> is not a successful build of this project (with `latest`: the latest build could not be found — compile again) |
+| `too-large` | the refusal text (Leave large media out of the build, or ask the administrator for a higher limit.) |
+| `refused-content` | the refusal text, naming the path |
+| `preview-link` | the preview-address sentence above |
+| `changed` | the build changed while it was copied — publish again |
+| `interrupted` | the copy was cut off — publish again |
+| `outdated` | your workspace runs an older halugraph (Restart the workspace to publish.) |
+| `cancelled` | the publish was cancelled: the site was unpublished, or your workspace was stopped (a project renamed or moved meanwhile: its own sentence, see "Concurrency") |
+| `timeout` | the copy was too slow and was stopped |
+| `audit-failed` | the publish could not be recorded, so nothing was published |
+| `sites-full`, `sites-unavailable` | the disk filled, or the store became damaged, during the copy or the switch |
+| the workspace start's own codes | as when opening the project (§13.4, §13.5) |
+| `failed` | anything else (an invalid answer of the workspace, its 404 `not-found`); the detail goes to the journal only |
+
+**Serving** (`src/cloud/gateway/siteHost.ts`; a host kind `site` beside `public`, `www` and `preview`; the apex and
+`www.` of the publish domain are kind `publish-apex`). Site hosts never read a cookie, never set one, have no
+API, no login and no WebSocket (an upgrade is refused with 404). Steps, in order:
+
+1. Rate: the bucket `site` (1200 requests a minute per IP, keyed like `preview`, an IPv6 client by its /64, and
+   also per network like `login`: ×4 per IPv6 /56, ×10 per /48 and per IPv4 /24, `SITE_PREFIX_RULES`; a refused
+   request takes from no level) → 429 with `Retry-After`. At most 16 site answers stream at once to one client (an
+   IPv4 address or an IPv6 /64; `MAX_SITE_RESPONSES_PER_CLIENT`) and 32 to one network (each IPv4 /24, IPv6 /56 and
+   /48; `MAX_SITE_RESPONSES_PER_NETWORK`), else 429 with `Retry-After: 5`; at most 128 in all
+   (`MAX_SITE_RESPONSES`), else 503 with `Retry-After: 5`. A streamed body that makes no progress for 30 s
+   (`SITE_SEND_IDLE_MS`: no chunk read from the file, no drain of the answer — the client stopped reading) is cut
+   off, so no client holds answer slots for long.
+2. `GET` and `HEAD` only; else 405 with `Allow: GET, HEAD` (`OPTIONS` too).
+3. A request with `Service-Worker: script` → 403. There are no service workers on site hosts, so an
+   unpublish or a takedown cannot be outlived by a worker in visitors' browsers.
+4. The path:
+   * The query is ignored for the lookup.
+   * The raw target must start with `/`, hold only bytes 0x21–0x7E (else 400, as `proxyPathProblem`), and have
+     ≤ 4096 characters and ≤ 64 segments.
+   * Each segment is percent-decoded with a fatal UTF-8 decoder and taken in NFC.
+   * A segment that holds `/`, `\`, NUL or another control character after decoding, a segment that is `.` or
+     `..` or starts with `.` (also `%2e…`), or an empty segment other than the last → 400 (browsers never send
+     these, and no dot segment is ever served).
+5. The owner, all in memory (the reserved label `doctor` is the doctor's probe host instead, see "Headers"):
+   * `publishHostOf` gives a label; the label must pass `publishLoginProblem`;
+   * the user from the **login index** (`users.loginIndex()`: login → profile, rebuilt from the profiles at
+     most once a second when their stat keys changed; this gateway's own profile writes show at once; never a
+     scan per request);
+   * `mayPublish` with the in-memory ACL decision, and no block.
+
+   Any failure → the gateway's 404 page, the same bytes for every case: it never tells whether a login exists
+   or has published. A login a damaged profile may hold (§13.3), an ACL that has never loaded valid, or damaged
+   site storage → 503 with `Retry-After: 60`.
+6. Route (above), then look up in the manifest:
+   * a path ending in `/` (or empty) → its `index.html`;
+   * a file → the file;
+   * a folder that holds `index.html`, without the slash → 301 to the request path + `/` (the query is kept;
+     `Location` is path-absolute);
+   * anything else (a folder without `index.html` included) → a **miss**.
+7. **Miss.** The routed project's own `/404.html` (root only) with status 404, its headers as below but without
+   `ETag` and `Accept-Ranges`. Without one, the gateway's 404 page. No routed project → the gateway's 404 page.
+8. **Bytes.** Before a body is sent, its length in MiB is taken from the per-IP bucket `site-bytes` (512 MiB,
+   refilled at 2 MiB/s, per network like `site`: `SITE_BYTES_PREFIX_RULES`; `take` with a `cost`) → 429 with `Retry-After` when the bucket holds less than the body (or,
+   for a body over 512 MiB, is not full). The bucket may then go below zero, a debt the refill pays back first.
+
+**Headers** (the gateway makes every header itself; nothing comes from the workspace):
+
+| header | value |
+|---|---|
+| `Content-Type` | `mime-types`' `contentType(extension)`, the lookup the preview's `express.static` uses (a test compares them over an extension list), so a build gets the same types published as in the preview. Text types carry `; charset=utf-8`. Unknown → `application/octet-stream` |
+| `ETag` | `"<first 32 hex of the SHA-256>"`, strong and content-addressed: an unchanged file keeps its ETag across republishes |
+| `Cache-Control` | `no-cache` for files and the user index: browsers revalidate every use (a 304 is cheap), and Cloudflare stores nothing (the zone's Cache Rule bypasses as well). A republish or a takedown shows at the next request. Gateway pages, redirects and errors: `no-store` |
+| `Accept-Ranges` | `bytes` (files) |
+| `X-Content-Type-Options` | `nosniff` (everything) |
+| `Cross-Origin-Resource-Policy` | `same-origin` (everything) |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` (a public page has no capability URL to protect) |
+| `Clear-Site-Data` | `"cookies"` on `200` answers whose type is `text/html` (files and the user index) |
+| `Strict-Transport-Security` | over https: `max-age=31536000` on site hosts; `max-age=31536000; includeSubDomains` on the apex and `www.` |
+| `Content-Security-Policy` | only on the gateway's own pages. The site's content decides its own (a `<meta>` CSP works, without `frame-ancestors`) |
+
+No `Set-Cookie`, CORS header, `X-Robots-Tag` (a published site is public and may be indexed; a `robots.txt` at the
+default's root is the host's), `X-Frame-Options` or `Service-Worker-Allowed` is ever sent on a site file.
+
+* **Conditional requests.** `If-None-Match` (a list or `*`, weak comparison) that matches → 304 with `ETag` and
+  `Cache-Control`. `If-Match` that does not strongly match (and is not `*`) → 412. `If-Modified-Since` is ignored:
+  there is no `Last-Modified`, because times would change on every republish.
+* **Range** (GET of a file, not of a 404 page; HEAD ignores it): one range `bytes=a-b`, `bytes=a-` or
+  `bytes=-n` → 206 with `Content-Range: bytes a-b/size`; several ranges or a malformed header → the whole file
+  (200); an unsatisfiable range (also any range of an empty file) → 416 with `Content-Range: bytes */size`;
+  `If-Range` with the strong ETag → the range, anything else → 200.
+* **Files are opened** `O_RDONLY|O_NOFOLLOW`. The `fstat` size must equal the manifest's. The body is the open
+  descriptor, so a switch or a delete during a download never mixes versions.
+* **The gateway's pages on site hosts** (`sitePageHeaders`, `csp.ts`): `PLAIN_PAGE_CSP`, nosniff, CORP
+  `same-origin`, `X-Frame-Options: DENY`, `Cache-Control: no-store` (the user index: `no-cache`),
+  `Referrer-Policy: strict-origin-when-cross-origin`, and the site host's HSTS — never built on `plainPageHeaders`,
+  whose HSTS, referrer policy and `X-Robots-Tag: noindex, nofollow` are the public host's (§13.14: a published-site
+  host never sends that header; the error pages keep the `noindex` meta of every plain page, the user index has
+  none). Plain, with no link into halugraph.com except a small
+  "Published with halugraph" footer link to `public_url`:
+  * the 404 page: "Not found — there is nothing at this address.";
+  * the user index: "<login>'s published projects" and the links;
+  * 400, 405, 429 and 503.
+* **The doctor's probe.** On the reserved host `doctor.<publish_domain>` the gateway serves exactly
+  `/hlg-cache-probe.js` (a fixed one-line comment, `text/javascript; charset=utf-8`, a fixed strong ETag,
+  `Cache-Control: no-cache`); every other path there is the 404 page.
+* **Apex and `www.`.** 302 `Location: <public_url>/`, `Cache-Control: no-store`, HSTS as above.
+
+**Disk.** Published sites live on the gateway's disk (`data_dir/sites/`), not in the user's image:
+
+* They do not count toward `quota_gb` or `store.budget_gb`. A user keeps at most `max_sites` live snapshots of
+  at most `max_site_mb` each (1000 MiB at the defaults); the `publish` bucket bounds the retired versions a user
+  can pile up to about three snapshots.
+* **The disk gate** (`statfs(data_dir)`, before the copy): the free space must stay at least
+  `store.host_min_free_gb` after a largest-allowed snapshot, the publishes in progress (their maximum), the
+  retired versions not yet deleted and the staging leftovers (`totals().pendingBytes`; the bytes of a publish in
+  progress may be counted twice, which errs on the safe side); and the free inodes at least
+  `2 × max_site_files + 10 000`. Else — or when `statfs` fails — 507 `sites-full`, audit reason `cloud-sites-full`.
+* **Shown:** the dashboard: "Published: N of M sites, X MB"; the admin page and `doctor --json`: the total, the
+  quarantined bytes, and `data_dir`'s free space and inodes.
+* **Backups.** `sites/` is not in a backup (§13.9 Backups). To copy it consistently, stop the gateway (or copy
+  `index.json` and `blocks.json` first and `v/` within 5 min). A restore also needs `users/` (sites are keyed by
+  user and project ids).
+
+**Access and takedown**
+
+* **ACL.** A user the ACL denies (not listed, or a `users revoke` stands): their sites answer 404 at once
+  (serving checks the decision in memory). `publish: false` on their entry (or no `publish: true` with
+  `access: acl`) takes their sites offline and refuses publishing. The sites are kept; lifting the condition
+  brings them back.
+* **Blocks** (abuse handling that lasts). An admin blocks a user from the admin page (**Block publishing**,
+  with a reason) or the host CLI (`sites block <login> --reason …`). While the block stands their sites are
+  offline (kept) and publishing answers 403 `publish-blocked`; the owner sees the `blocked` text. A block raises
+  the user's epoch (a running publish is cancelled). **Unblock** lifts it. Audited `site-blocked` /
+  `site-unblocked`.
+* **Admin unpublish.** Admins list and unpublish any site (admin page **Published sites**). The snapshot is
+  **quarantined** for 30 days as evidence (`v/<version>/quarantine.json`, never served), then deleted. Published
+  URLs are public, so the admin page shows them as links (new tab, `rel="noopener noreferrer"`); it still never
+  links into a user's dashboard or project. The owner sees the site gone; only the audit log says who took it
+  down.
+* **Retired users.** `users retire <login>` (§13.1, refused while the user may still sign in) also unpublishes
+  every site of that user (reason `retired`; deleted after 5 min).
+* **Trash.** Moving a project to the trash unpublishes its site (reason `trash`) and raises the epoch. The trash
+  dialog says so.
+* **Host CLI** (`halugraph-cloud sites …`; started as root, it reads the ACL, then drops to the data folder's
+  owner, like `users`; every change goes through `sites/.lock`, and the gateway sees it within 1 s):
+  * `sites list [--json]`;
+  * `sites unpublish <login> (<slug> | --project <id> | --all) [--purge] [--reason …]`: quarantined for
+    30 days, or deleted at the next sweep with `--purge` (content that must not be kept);
+  * `sites block <login> --reason …` and `sites unblock <login>`;
+  * `sites rebuild-index [--apply] [--force]`: rebuilds `index.json` from the manifests (the newest `publishedAt`
+    per user and project; defaults are not recoverable). **It never makes live again what was taken down or
+    replaced** ("Unpublish always wins"): a snapshot holding `quarantine.json` or `retired.json`, or named in the
+    `quarantined` or `retired` list of a valid previous index (`--force`), is skipped — quarantined ones stay
+    quarantined, retired ones are retired again (deleted 5 min later) — unless that valid index still serves it (a
+    mark left by a crash). Without `--apply` it prints what it would write, the taken-down snapshots included. It
+    refuses while `index.json` is valid unless `--force`, and keeps the file it replaces as
+    `index.json.bak-<time>`. `blocks.json` is never touched.
+
+  The CLI never deletes a snapshot itself: it marks it, and the gateway's sweep deletes. Its takedowns name `by` as
+  `halugraph-cloud (host)`. It leaves host-audit records (§13.10). For a **takedown** (`unpublish`, `block`) a
+  failed host-audit write does not stop it: the CLI prints a warning naming what was not recorded, writes it to the
+  system journal (`logger -t halugraph-cloud`), and goes on. `unblock` refuses without its record; `rebuild-index`
+  leaves none (no event exists for it: it changes no site's state, and its backup is the trace).
+* **Emergency takedown** (no disk write on the host; runbook): a Cloudflare WAF custom rule blocking the
+  hostname (`http.host eq "<login>.<publish_domain>"`), instant at the edge; or, for every site at once,
+  `a2dissite halugraph-publish && systemctl reload apache2`.
+
+**Audit** (§13.10):
+
+| event | target | result, reason |
+|---|---|---|
+| `publish` | `<login>/<slug> (compile <id>)` or `<login>/<slug> (latest)` | A long operation, like `push`: the start line `reason: started` is written first (a failed write → 503, nothing starts). The result line comes **before** the switch: `ok` (`<compile>, N files, X bytes, version <v>, manifest sha256 <h>`, and `, made the default` when `makeDefault` makes it the default), or `refused` (`cloud-site-refused: <rule> <escaped path>`, `cloud-site-too-large: <rule> <n> of <limit>`, `cloud-site-preview-link`; synchronous refusals `cloud-login-not-publishable`, `cloud-publish-not-allowed` — a block too — and `cloud-sites-full`), or `failed` (`<code>`, also `project-gone` / `project-missing`). A switch that fails after `ok` adds `failed, <code> after the ok line` |
+| `site-unpublished` | `<login>/<slug>` | reason `user`, `trash`, `retired`, `admin` or `admin: <reason>`, `cli` or `cli: <reason>` (host-audit). It goes ahead when its line cannot be written (the journal gets it): a takedown is never blocked by the audit log |
+| `site-default-set` | `<login>/<slug>` or `<login>: none` | `auditOrRefuse` (a failed write → 503). A publish whose `makeDefault` makes its site the default writes it after its switch too (reason `publish`, `auditLater`), so the log shows when `https://<login>.<d>/` began serving a project |
+| `site-blocked`, `site-unblocked` | `<login>` | the reason. A block goes ahead without its line (journal); an unblock is refused without it |
+| `site-orphaned`, `site-reattached` | `<login>/<slug>` | written by the sweep (`auditLater`) |
+| `site-host-changed` | `<old>.<d> → <new>.<d>` | written by the sweep (`auditLater`) |
+
+The host CLI's allowed host-audit events gain `site-unpublished`, `site-blocked` and `site-unblocked`.
+
+**UI: the hosted project page** (`src/ui/cloud/`; only when `useHostedPage()` and `me.publish`). Gateway facts come
+from `GET /_/api/me` (`useCloudMe`), never from `HostedInfo`. `refreshMe()` runs after every publish, unpublish or
+default change.
+
+* **Publish button** (toolbar, between Push and Compile; `PublishButton.tsx`, `data-testid="publish-button"`,
+  `data-tour="publish"`). Label **Publish**, a globe icon, a spinner while a publish runs. Tooltip: not
+  published: "Publish a build of this project at <url>"; published: "Published at <url> (build <id>) —
+  republish, change or unpublish". Disabled, with the reason as the tooltip: the session ended
+  (`SESSION_END_TEXT[ended].title`); `me.publish.problem` (its text); a publish of this project runs
+  ("Publishing…"). Palette command `cloud.publish` "Publish…" (File menu, before "Dashboard"), with the same
+  visibility and reasons. The dialog does not open while the button is off. A `me.publish` or a `projects[].site`
+  of the wrong shape refuses the whole `/_/api/me` answer (`isCloudMe`): the last good one stays.
+* **Publish dialog** (`PublishDialog.tsx`, `data-testid="publish-dialog"`). The title is "Publish <slug>", or
+  "Published: <slug>" once published.
+  * **Not published:**
+    * "Publishing copies a build of this project to a public address, where anyone can open it. It stays up
+      while your workspace sleeps, until you unpublish it."
+    * "All your published projects share https://<login>.<domain>: a script in one can read what the others
+      keep in visitors' browsers. They are listed at that address unless you choose a default. Published sites
+      keep no cookies."
+    * **Address**: read-only, monospace, `https://<login>.<domain>/<slug>/` (`publish-address`).
+    * **Build** (`publish-build`): the succeeded builds, newest first, labelled "<id> · <relative time>", the
+      newest preselected and marked "(latest)". The dialog sends the id it shows.
+    * The switch **Make this my default site** (`publish-default`). Helper text: "Also at
+      https://<login>.<domain>/", or "Replaces <other> at https://<login>.<domain>/".
+    * The shadowing warning when the slug is one of `defaultTopNames` (see "Routing").
+    * A note: "Up to <N> MB and <M> files. Files and folders whose names start with “.” are left out. Use
+      relative paths in the build, as the preview does."
+    * **Cancel** and **Publish** (`publish-submit`). Publish is disabled without a succeeded build: "Compile
+      first: there is no successful build to publish."
+  * **Publishing:** the operation's `progress` in the dialog; a progress toast "Publishing <slug>…" that keeps
+    polling when the dialog is closed (the pattern of `restart.ts`); on success the toast "Published <slug> at
+    <url>" with **Open** and **Copy link**; a failure shows `message` and `hint` in the dialog (an `Alert`, its
+    action button under the message) and the toast. `outdated` adds **Restart workspace** (the existing flow);
+    `preview-link` adds **Rotate preview link**, confirmed with the dashboard's rotate sentence (§13.7) and "Then
+    publish again: a build that names the old address can be published once it no longer works." (toast: "The
+    preview link was rotated — publish again."). A 404 on the poll: "halugraph restarted during the publish —
+    publish again." The poll gives up after 30 minutes in all or 30 failed polls in a row, saying so with "Reload
+    the page to see whether it was published."
+  * **Published:**
+    * the URL with **Copy link** (`publish-copy`, a text button; toast "Link copied") and **Open**
+      (`publish-open`; `window.open` of the `safeHttpUrl`, `noopener`); when the site is the default, the host URL
+      too;
+    * "Build <id> · published <relative time> · <files> files, <size>", plus "· <k> hidden files left out" ("1 file",
+      "1 hidden file" in the singular);
+    * the **Make this my default site** switch, applied at once (`POST /_/api/sites/default`); errors inline;
+    * when `shadowed` is set: "On https://<login>.<domain>/ these paths of this site are hidden by your other
+      published projects: /a/, /b/. They still work under /<slug>/.";
+    * the build select and **Republish** (labelled **Republish latest build** when a newer succeeded build
+      exists: "A newer build (<id>) exists."; it keeps the default as it is, `makeDefault: site.isDefault`);
+    * **Unpublish…** (`publish-unpublish`, danger), confirmed through `showDialog`: "Unpublish <slug>? <url>
+      stops working at once. Your project and its builds are not changed." — **Cancel** / **Unpublish** (toast
+      "Unpublished <slug>").
+* **Status bar.** When the project is published: "Published" with a globe (`status-site`), linking to the URL,
+  tooltip "Published at <url> (build <id>)".
+* After the session ended, the button and the command refuse like the other cloud actions
+  (`refuseAfterSessionEnd`).
+
+**UI: the dashboard and the admin page** (`src/dashboard/`; labels in `DASH_LABELS`, which the user guide quotes):
+
+* **Projects card.** A published project's row shows its site link, `<login>.<domain>/<slug>/`
+  (`project-site-link`, new tab), and a **default** chip. The ⋮ menu gets **Published site…**
+  (`publishedSite`) when publishing is on.
+* **Site dialog** (`data-testid="site-dialog"`; "Published site of <slug>", or "Publish <slug>"). It quotes the
+  project page's sentences (a test keeps `SITE_TEXT` equal to `PUBLISH_TEXT`) and adds "This publishes the newest
+  successful build of the project; your workspace starts if it is stopped.":
+  * **Published:** the URL with **Copy link** and **Open**, the **Make this my default site** switch
+    (`site-default`), **Republish latest build** (`republishLatest`; sends `latest`, starts the workspace like
+    other dashboard actions, shows the operation and the build it published), and **Unpublish…** (`unpublish`,
+    a danger `ConfirmDialog`; `site-unpublish`).
+  * **Not published:** the address it would have, the switch, and **Publish latest build** (`publishLatest`).
+  * With `me.publish.problem`: its text instead of the publish buttons and the switch; **Unpublish…** stays
+    (unpublishing is always allowed).
+  * A failure `outdated` offers **Restart workspace**, `preview-link` offers **Preview link…** (§13.7). A publish
+    the Projects card follows after **Hide** ends with the toast "Published <slug> at <url> (build <id>)".
+* **Published sites card** (`publishedSites`): the host `https://<login>.<domain>/` as a link; "N of M sites ·
+  X MB"; the default's slug, or "No default: <host> lists your published projects."; orphans: "<slug> — its
+  project is gone (not served)" with **Unpublish…**; the problem text; with nothing published, "Nothing published
+  yet. Choose Published site… in a project's ⋮ menu, or Publish on its page."
+* **Rename and trash dialogs.** For a published project the rename dialog warns "Its published site moves to
+  <new url>; the old address stops working, and links baked into the build keep the old one until you publish
+  again." The trash dialog says "Its published site <url> is taken down."
+* **Admin page: Published sites card** (`admin-sites`):
+  * a table: Site (link), Owner, Size, Files, Published, Default, State ("served", "access removed", "login
+    can't publish", "not allowed", "blocked", "project gone", "taken down until <date>"); host changes of the
+    last 30 days ("was <old>");
+  * the total, the quarantined bytes, the free disk and inodes, and the store's state (damaged → its fix);
+  * **Unpublish** (`admin-site-unpublish`) behind a danger confirmation with an optional reason: "Unpublish
+    <url>? It stops working at once and is kept for 30 days as evidence. The owner's project is not changed.";
+  * **Block publishing** on the rows of an owner who is not blocked (`admin-site-block`), with a reason: "Block
+    <login>? All their published sites go offline and they cannot publish until you unblock them."; **Unblock**
+    in a "Blocked from publishing" list under the table (`admin-site-block` too; no confirmation — it lifts a
+    takedown's block and is refused only when its audit line cannot be written);
+  * a 404 from the sites route (publishing off) hides the card.
+* **The sign-in page** (`auth: password`) says, under its form: "halugraph asks for your password only on
+  <host>." — the page's own host as the address bar shows it (`SIGN_IN_TEXT.onlyHere`). It says so whether or not
+  publishing is on (the sentence is true either way, and the page has no session to ask `/_/api/me`), so a published
+  page dressed up as a sign-in cannot borrow halugraph's words without naming its own address.
+
+**Deployment** (ornio; every root step needs the host owner's approval — runbook section "Publishing").
+
+* **The owner, at the registrar and in Cloudflare** (in this order):
+  1. Hold `<publish_domain>` (`halugraph.cc`) with more than two years left on its registration (a PSL
+     requirement); add the zone to the owner's Cloudflare account, set the registrar's nameservers to
+     Cloudflare's, and wait until the zone is **Active**.
+  2. SSL/TLS **Full (strict)**, minimum TLS 1.2, **Always Use HTTPS**. Universal SSL covers the apex and one
+     wildcard level, exactly the hosts above; its certificate for `*.halugraph.cc` can take up to 24 h after
+     activation (SSL/TLS → Edge Certificates shows it Active).
+  3. A **Cloudflare Origin CA certificate** for `halugraph.cc, *.halugraph.cc`, handed to the operator as
+     `origin-halugraph.cc.pem` and `.key`.
+  4. Settings: Browser Cache TTL **Respect Existing Headers**; a Cache Rule **bypass cache** for every request;
+     off: Rocket Loader, Email Obfuscation, Server-Side Excludes, Automatic HTTPS Rewrites, Early Hints, Speed
+     Brain, Polish, Mirage, Cloudflare Fonts, Zaraz, Web Analytics' automatic setup, **Always Online** (it would
+     keep serving an unpublished site from Cloudflare's archive), Bot Fight Mode, Browser Integrity Check;
+     Security Level **Essentially Off**. No challenge, rate-limiting or bot rule on the zone: they set
+     `__cf_bm` / `_cfuvid` / `cf_clearance` cookies, which doctor's probe fails on, and they stop link-preview
+     bots.
+  5. Email records (the domain sends no mail): null MX `MX 0 .`, SPF `TXT "v=spf1 -all"`, DMARC
+     `_dmarc TXT "v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s"`.
+  6. For the Authenticated Origin Pulls variant only: zone-level AOP with the same uploaded client certificate as
+     the other zones.
+  7. **After** the operator enabled the vhost: proxied DNS records, `A` (and `AAAA`) for the apex and for `*`,
+     pointing to ornio.
+  8. Optional: a CAA record (Cloudflare then adds the CAs Universal SSL uses; check Edge Certificates stays
+     Active).
+  9. Monitoring: add `halugraph.cc` to Google Search Console (Security issues) to hear of a Safe Browsing flag.
+* **Step 0, the PSL.** Ask for `halugraph.cc` on the Public Suffix List: a `_psl.halugraph.cc` TXT record naming
+  the pull request, and the pull request to the PSL's private section. Until the entry has shipped in stable
+  browsers, `publishing.access: acl` is the safe setting (see "One site until the Public Suffix List says
+  otherwise"). ornio runs `access: everyone` by the host owner's decision (2026-10-02), with doctor's warning.
+* **Files on the host:**
+  * `/etc/halugraph/tls/origin-<publish_domain>.pem` (root 0644) and `.key` (root 0600);
+  * `/etc/apache2/sites-available/halugraph-publish.conf`;
+  * `/var/lib/halugraph/sites/` (halugraph 0700; made by the gateway).
+* **systemd: no unit changes.** `ReadWritePaths=/var/lib/halugraph` already covers `sites/`; staging stays under
+  `data_dir/sites/.staging`, because `PrivateTmp=yes` puts `/tmp` on another mount (a rename from there fails
+  with `EXDEV`). `UV_THREADPOOL_SIZE=8` is already set; the site answer cap keeps file reads within it.
+* **The publish vhost**, Authenticated Origin Pulls (`deploy/ornio/apache/halugraph-publish.conf`, exactly this
+  block):
+
+```apache
+<VirtualHost *:443>
+  ServerName halugraph.cc
+  ServerAlias *.halugraph.cc
+  Protocols http/1.1
+  SSLEngine on
+  SSLCertificateFile    /etc/halugraph/tls/origin-halugraph.cc.pem
+  SSLCertificateKeyFile /etc/halugraph/tls/origin-halugraph.cc.key
+  SSLStrictSNIVHostCheck on
+  SSLVerifyClient require                                    # Authenticated Origin Pulls
+  SSLVerifyDepth 1
+  SSLCACertificateFile  /etc/halugraph/tls/aop-ca.pem        # the operator's own origin-pull CA
+  ProxyRequests Off
+  ProxyPreserveHost On
+  ProxyAddHeaders Off
+  RequestHeader unset X-Halugraph-Client-IP early
+  RequestHeader unset X-Forwarded-For early
+  RequestHeader unset Cookie early
+  RequestHeader unset Authorization early
+  RequestHeader set   X-Halugraph-Client-IP "expr=%{req:CF-Connecting-IP}"
+  Header unset Set-Cookie
+  Header always unset Set-Cookie
+  LimitRequestBody 65536
+  LimitRequestFieldSize 16384
+  ProxyPass / "unix:/run/halugraph/gateway.sock|http://halugraph.invalid/" timeout=600
+  LogFormat "%{CF-Connecting-IP}i %t %{Host}i \"%m %U\" %>s %O %D" halugraph
+  CustomLog ${APACHE_LOG_DIR}/halugraph-publish-access.log halugraph
+  ErrorLog  ${APACHE_LOG_DIR}/halugraph-publish-error.log
+</VirtualHost>
+```
+
+  It is `halugraph.conf` with these differences: the names (`www.` is covered by the wildcard); the
+  certificate; `Cookie` and `Authorization` dropped before the gateway and `Set-Cookie` never passed out (the
+  gateway sends none; defence in depth); `LimitRequestBody 65536` (sites take no bodies); no
+  `upgrade=websocket` (sites have no WebSockets); its own logs, so public site traffic is apart. Methods are
+  limited by the gateway (405), not by Apache. A separate vhost is needed because one vhost presents one
+  certificate.
+* **The demo variant ornio runs** (Cloudflare's address ranges instead of AOP;
+  `deploy/ornio/apache/halugraph-publish-cf-ranges.conf`, installed as
+  `/etc/apache2/sites-available/halugraph-publish.conf`). Apart from its leading comment lines, the file is this
+  block. Its `Require ip` lines equal `halugraph-cf-ranges.conf`'s, and a test keeps all the range lists equal.
+
+```apache
+<VirtualHost *:443>
+  ServerName halugraph.cc
+  ServerAlias *.halugraph.cc
+  Protocols http/1.1
+  SSLEngine on
+  SSLCertificateFile    /etc/halugraph/tls/origin-halugraph.cc.pem
+  SSLCertificateKeyFile /etc/halugraph/tls/origin-halugraph.cc.key
+  SSLStrictSNIVHostCheck on
+  <Location />
+    Require ip 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18
+    Require ip 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13
+    Require ip 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22
+    Require ip 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+  </Location>
+  ProxyRequests Off
+  ProxyPreserveHost On
+  ProxyAddHeaders Off
+  RequestHeader unset X-Halugraph-Client-IP early
+  RequestHeader unset X-Forwarded-For early
+  RequestHeader unset Cookie early
+  RequestHeader unset Authorization early
+  RequestHeader set   X-Halugraph-Client-IP "expr=%{req:CF-Connecting-IP}"
+  Header unset Set-Cookie
+  Header always unset Set-Cookie
+  LimitRequestBody 65536
+  LimitRequestFieldSize 16384
+  ProxyPass / "unix:/run/halugraph/gateway.sock|http://halugraph.invalid/" timeout=600
+  LogFormat "%{CF-Connecting-IP}i %t %{Host}i \"%m %U\" %>s %O %D" halugraph
+  CustomLog ${APACHE_LOG_DIR}/halugraph-publish-access.log halugraph
+  ErrorLog  ${APACHE_LOG_DIR}/halugraph-publish-error.log
+</VirtualHost>
+```
+
+* **Order** (runbook "Publishing on a running install"; each root block marked):
+  1. A release with publishing (`release.sh`). Workspaces get the new supervisor at their next start; until then
+     their publishes end `outdated`, and the UI offers Restart workspace.
+  2. *Approval:* `df -h /var/lib/halugraph` and `df -i`: free space above `store.host_min_free_gb` (100) plus
+     the sites you expect.
+  3. The owner's registrar and Cloudflare steps 1–6, and the certificate.
+  4. *Approval:* install the certificate and key, install the vhost, `a2ensite halugraph-publish`,
+     `apache2ctl configtest`, `systemctl reload apache2`.
+  5. The owner's step 7 (DNS records).
+  6. *Approval:* `sudoedit /etc/halugraph/cloud.yaml` (add `publish_domain: halugraph.cc` and ornio's
+     `publishing: { access: everyone }`, as in the shipped example); with `access: acl`, also
+     `sudoedit /etc/halugraph/acl.yaml` (`publish: true` on each entry that may publish). Then
+     `systemctl restart halugraph-gateway.service`. Workspaces keep running; open pages reconnect.
+  7. *Approval:* `halugraph-cloud doctor --no-probe`.
+  8. The checks: `curl -sI https://halugraph.cc/` → 302 to `https://halugraph.com/`;
+     `curl -sI https://doctor.halugraph.cc/hlg-cache-probe.js` twice → 200, `cache-control: no-cache`, never
+     `cf-cache-status: HIT`, no `set-cookie`; `curl -sI --resolve halugraph.cc:443:<ornio address>
+     https://halugraph.cc/` → 403 (ranges) or a failed handshake (AOP); the manual checklist: publish,
+     republish, default, rename (old path 404), unpublish, admin unpublish, block / unblock, a site that stays
+     up with the workspace stopped.
+* **Rollback** to a release without publishing: first remove `publish_domain` and `publishing` (and any other key
+  the target release does not know, e.g. `project_templates`; *approval*), else the old gateway exits 1; and remove
+  every `publish:` line from the entries of `acl.yaml` (*approval*), else the old ACL parser refuses the file and its
+  gateway denies every login while `/_/health` passes. `release.sh --rollback` itself runs the target release's
+  `doctor --no-probe --json --config /etc/halugraph/cloud.yaml` first (under `timeout 300`) and refuses to switch
+  when that release's `config` or `acl` finding fails or is missing, naming the reason; no other finding counts.
+  `sites/` is left as it is.
+* **Emergency takedown**: see "Access and takedown".
+* **Doctor** (`src/cloud/doctor.ts`; when `publish_domain` is unset these are skipped with "publish_domain
+  unset"):
+
+| id | passes when | fix |
+|---|---|---|
+| `publish-config` | publishing on `<d>`: access, N users may publish (the ACL entries the access setting allows whose login can be a host name), M sites, X MB. Warns with `access: everyone` ("until <d> is on the Public Suffix List in stable browsers, every user's site is one site — §13.13") and for GitHub ACL entries without `id` (a GitHub rename picks the host) | keep `access: acl` until the PSL entry ships; add `id` to the entries |
+| `tls-publish` | `/etc/halugraph/tls/origin-<d>.pem` names `<d>` and `*.<d>`; expiry as the other certificates | issue an Origin CA certificate for exactly these names |
+| `aop-publish` | `tlsWithoutClientCert(<d>)`: the handshake fails (AOP) or Apache answers 403 (ranges), **and** the certificate presented is `origin-<d>.pem` (the probe returns the peer certificate's fingerprint, so the `default-ssl` catch-all is caught; it is compared first, so a catch-all that answers is named as the cause rather than a missing origin check). Warns when the handshake ended before a certificate was seen, or nothing listened | enable `halugraph-publish` (deploy/ornio/README.md) |
+| `e2e-publish-apex` | `GET https://<d>/` (no redirects followed) → 302, `Location` = `<public_url>/`, `cf-ray` present | the proxied apex record; the publish vhost |
+| `e2e-publish-site` | `GET https://doctor.<d>/hlg-cache-probe.js` twice: 200 both times, `cache-control: no-cache` exactly, the same ETag, `cf-cache-status` never `HIT`, `cf-ray` present, no `set-cookie`, `nosniff` | the proxied `*` record; the Cache Rule "bypass cache"; Browser Cache TTL "Respect Existing Headers"; no challenge or bot rule |
+| `sites-dir` | `data_dir/sites` is a folder (`lstat`, not a link), owned like `data_dir`, mode 0700; `index.json` and `blocks.json` opened `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`, `fstat` a regular file ≤ 64 MiB, valid by the site store's own check (`siteIndexTextProblem` / `siteBlocksTextProblem` of `sites.ts`: the doctor fails exactly what the gateway would refuse to serve; content never printed); not "index missing with snapshots"; a missing `sites/` warns (the gateway makes it at start, with an empty `index.json`); a missing `index.json` with no snapshot, or a missing `blocks.json`, is normal and passes (`blocks.json` is written at the first block); free space ≥ `store.host_min_free_gb` and free inodes ≥ `2 × max_site_files + 10 000` (else warn) | restore `index.json`, or `halugraph-cloud sites rebuild-index`; free disk |
+
+`doctor --json` adds `facts.publish = {domain, access, users, sites, bytes, quarantinedBytes, dataDirFreeBytes,
+dataDirFreeInodes}`: `users` counts the users with at least one site; `quarantinedBytes` is the sum of the file
+sizes under `v/<version>/f` of the quarantined versions (24 hex only; `lstat`, links never followed; no manifest is
+opened).
+
+**Not in this version:**
+
+* custom domains; publish domains under a two-part public suffix (`example.co.uk`);
+* one origin per project;
+* private, password-protected or unlisted sites (the user index lists every published project);
+* an SPA fallback, `_redirects` / `_headers` files, directory listings, dot files (never: see "What is
+  published");
+* edge caching (a takedown must take effect at the next request; 304s and the answer cap keep the origin cheap);
+* precompressed files (Cloudflare compresses), multipart byte ranges;
+* service workers and cookies on site hosts;
+* publishing from the agent (no MCP tool, no client command), and an automatic republish after each compile;
+* rollback to the previous snapshot (republish an older build instead);
+* deduplication of unchanged files across versions;
+* per-user publishing limits in the ACL (only the `publish` switch);
+* telling the owner who took a site down;
+* analytics or access logs for users;
+* publishing in local mode.
 
 ### 13.14 Public pages, search engines and link previews
 
@@ -6571,7 +7580,7 @@ the texts, `robotsTxt`, `PREVIEW_ROBOTS_TXT`, `robotsVerdict`, `sitemapXml`, `js
 | how h2 | `How it works` | same |
 | how 1 | `<strong>Patch.</strong> Drop nodes from the Library — buttons, sliders, sound, canvases, shaders — and wire them together.` | same |
 | how 2 | `<strong>Describe.</strong> Say in plain words what each node does, and attach a sketch, a screenshot or a sound where a picture says more.` | same |
-| how 3 | `<strong>Compile.</strong> Your agent writes the code and builds the app; the Preview shows it at once.` (once Publish ships, it appends `, and Publish puts it online for everyone`) | same |
+| how 3 | `<strong>Compile.</strong> Your agent writes the code and builds the app; the Preview shows it at once.` (where the site has a publish domain, §13.13, it ends `…at once, and Publish puts it online for everyone.`: `landingHowText`) | same |
 | workspace h2 | `Your own workspace` | same |
 | workspace text | `Each invited account gets a private workspace in the cloud: your projects, terminals, Claude Code and Codex, and browsers to test with. Push sends a project to your own GitHub repository.` | `Each account gets a private workspace in the cloud: your projects, terminals, Claude Code and Codex, and browsers to test with. Push sends a project to a git repository of yours.` |
 | footer notice | `Your projects live in an isolated workspace; the host's operator (root) can technically read every workspace's data, including the agents' credentials. halugraph keeps no backups — Push is your backup.` | same |
@@ -6737,8 +7746,8 @@ og picture.
 * Preview hosts already send `X-Robots-Tag: noindex, nofollow` on every answer (§13.7 Preview access, Response policy
   of preview hosts).
 * **Published-site hosts (§13.13) must never get it:** a published site is public and may be indexed. Their pages
-  will use §13.13's `sitePageHeaders`, which are separate from `plainPageHeaders` and must stay so (`sitePageHeaders`
-  never spreads `plainPageHeaders`).
+  use §13.13's `sitePageHeaders` (and its files `siteFileHeaders`), which are separate from `plainPageHeaders` and
+  must stay so (neither spreads `plainPageHeaders`; a test checks no site answer carries the header).
 * `plainPageHeaders` itself carries the header, so every page without script has it, the auth routes' error pages
   and the gateway's pages on preview hosts included.
 * Plain pages keep `<meta name="robots" content="noindex">`.
@@ -6830,7 +7839,9 @@ Sitemap: <P>/sitemap.xml
   * Facebook, Discord, iMessage and WhatsApp do not. They get the 401 page "Open this preview from halugraph"
     (§13.7), like any visitor without a cookie.
   * A card that matters belongs to a published site (§13.13), not to a preview.
-* Published sites on `<login>.<publish_domain>` will have their own robots.txt and sitemap (§13.13).
+* A published site's robots.txt and sitemap are its own: the default project's files at the root of
+  `<login>.<publish_domain>` (§13.13 Headers: no `X-Robots-Tag` there, and the gateway writes no robots.txt or
+  sitemap of its own for a site host).
 
 #### Fetch Metadata and routing
 
@@ -7190,6 +8201,100 @@ docker rm -f "$_og_container" >/dev/null 2>&1 || true
 * **Theme colour for Discord:** Discord uses the first `theme-color` (`#1e1e1e`) as its embed stripe. Changing that
   would mean an extra tag that browsers might also apply. §13.12 records what Discord shows.
 * **Link previews of preview links:** a preview opens only for its owner (§13.7); a card for an app is Publish's.
+
+## Appendix A — Diagnostic codes
+
+A `Diagnostic` (`src/shared/types.ts`) has `id`, `severity` (`error` | `warning` | `info`), `code`,
+`message`, `source` (`validator` | `yaml` | `server` | `agent`) and optional location fields (`graph`,
+`node`, `port {side, index, name?}`, `nodeType`, `file`, `line`, `column`, `compileId`). The UI's Problems
+list is the union of its own validation (validator + yaml, §7.2) and `ServerState.diagnostics`
+(agent-reported). The server's `GET /api/validate` and the compile event carry yaml + server + validator
+diagnostics.
+
+### A.1 Validator (`src/shared/validate.ts`, source `validator`)
+
+Ids: `validator:<code>:<graph|nodeType>:<node>:<side><index>` (missing parts empty; repeats get `:2`,
+`:3`, …). Sorted errors → warnings → info, then by graph / node type, then node.
+
+| code | severity | meaning |
+|---|---|---|
+| `duplicate-node-id` | error | a node id is used more than once (reported on each repeat) |
+| `invalid-node-id` | error | a node id does not match the node-id rule (§3.2) |
+| `missing-type` | error | a node has an empty `type` |
+| `unknown-type` | error | no `nodes/<type>.yaml` for a node's type |
+| `malformed-link` | error | a link is not `node.port` / `node.#index` |
+| `dangling-link` | error | a link names a missing node or port |
+| `wrong-direction` | error | a link connects two inputs or two outputs |
+| `asymmetric-link` | warning | a link is listed on one end only |
+| `duplicate-port-name` | error | two ports on the same side of a node share a non-empty name |
+| `subgraph-missing-graph` | error | a subgraph node does not say which graph it calls |
+| `subgraph-unknown-graph` | error | a subgraph node calls a graph that does not exist |
+| `subgraph-recursion` | error | a graph calls itself, directly or through other graphs |
+| `subgraph-port-mismatch` | warning | a subgraph node's ports differ from the target's interface (one per node) |
+| `graph-port-unnamed` | warning | a graph-input / graph-output node has no usable port name |
+| `graph-port-duplicate` | error | two graph inputs (or outputs) share a name |
+| `freeform-empty` | warning | a freeform node has no `function` |
+| `empty-action` | info | a (non-special, non-comment) node has an empty action |
+| `no-output` | warning | the **main** graph has no `output` node (skipped when no main is known) |
+| `multiple-outputs` | warning | more than one `output` node in a graph (reported on each extra one) |
+| `output-in-subgraph` | warning | an `output` node inside a graph that is used as a subgraph |
+| `unconnected-output-node` | warning | an `output` node without incoming wires |
+| `invalid-name` | error | a graph or node type name is not a valid name (§3.2) |
+| `node-type-no-function` | warning | a node type has no `function` |
+| `node-type-duplicate-port` | error | a node type declares two default ports with the same name on one side |
+| `missing-main` | error | the `.hlg` main graph does not exist (`file: .hlg`) |
+| `invalid-attachment-path` | error | *(M3)* an attachment's `file` is not a content-addressed file directly in `assets/` (`isAssetPath`: e.g. `../x`, a sub-folder, `%`, spaces, control characters) — the attachment is ignored: never opened, left out of resolved graphs and snapshots |
+| `duplicate-attachment-name` | error | *(M3)* two attachments of a node share a name by the name key (trimmed, NFC, ignoring case — how `ctx.attachment(name)` matches); reported on each repeat |
+| `missing-attachment` | error | *(M3)* the project's `assets/` is known (`ProjectContext.assets`) and lacks the attachment's file |
+| `attachment-role-mismatch` | warning | *(M3)* an **embed** on a `comment` / `graph-input` / `graph-output` / `subgraph` node (never compiled into the app), or an embed whose MIME type (the attachment's, else the asset's) the node type's non-empty `attachments.accepts` does not match. References never warn; neither do embeds on types without `accepts`, on freeform / unknown types, or with an unknown MIME type (none, `application/octet-stream`, not `type/subtype`) |
+| `unused-asset` | info | *(M3)* a file in `assets/` that no graph references (project level: `file` set, no `attachment`; only when `ProjectContext.assets` is given). The UI holds it back while it is pending an attach or the saved version of an edited graph still references it (§12) |
+
+*(M3)* Attachment diagnostics set `node`, `file` (the attachment's file) and `attachment` (its name), and
+their ids end in `attachment<index>` instead of a port (`validator:<code>:<graph>:<node>:attachment<index>`);
+`unused-asset` has the id `validator:unused-asset:<file>::` and sorts with the other project-level info.
+Names and files are JSON-quoted in messages (a line break in hand-edited YAML cannot forge a message line).
+Messages: `Attachment "<name>" of node "<id>" points to "<file>", which is not a file in assets/ — it is
+ignored (never opened); attach the file again through halugraph` · `Node "<id>" has two attachments named
+"<name>" (names are compared ignoring case) — ctx.attachment(name) must be unambiguous` · `Attachment
+"<name>" of node "<id>": the file <file> is missing from assets/` · `Attachment "<name>" (<mime>) is embedded
+in node "<id>", but <type> takes <accepts> — make it a reference, or use a node type that accepts it` /
+`… but <type> nodes are not compiled into the app, so it would never be shipped — make it a reference` ·
+`<file> is not attached to any node — "Clean up unused attachments" removes it`.
+
+`validateGraph(graph, name, ctx)` validates an unsaved in-memory version of one graph against the rest of
+the project. Budget: 50 graphs × 200 nodes in well under 300 ms.
+
+### A.2 YAML reader (`src/shared/yaml.ts`, source `yaml`)
+
+Ids: `yaml:<code>:<graph|nodeType|file>:<line>:<column>` (+ `:<n>` on collision).
+
+| code | severity | meaning |
+|---|---|---|
+| `yaml-syntax` | error | the YAML parser rejected the text (tabs, unclosed quotes, duplicate keys, several documents, …) |
+| `yaml-warning` | warning | the YAML parser warned (e.g. unknown tag) |
+| `yaml-not-a-mapping` | error | the file is a list or a scalar instead of `key: value` pairs |
+| `yaml-invalid-nodes` | error | `nodes` is not a list |
+| `yaml-invalid-node` | error | an entry of `nodes` is not a mapping (skipped) |
+| `yaml-invalid-ports` | error | `inputs` / `outputs` has the wrong shape |
+| `yaml-invalid-port` | error | one port entry has the wrong shape |
+| `yaml-invalid-connection` | error | `connection` is a mapping, or a list item is not a string |
+| `yaml-invalid-field` | error | a text field holds a list / mapping (read as empty) |
+| `yaml-invalid-position` | warning | `position` / `size` is not `{x, y}` / `{width, height}` numbers (ignored) |
+| `yaml-duplicate-key` | warning | a known key appears twice with different case (§3.2) |
+| `yaml-merge-key` | warning | a YAML 1.1 merge key `<<: *anchor` (not expanded; kept as the unknown key `<<`) |
+| `yaml-unresolved-alias` | error | an alias names no anchor |
+| `yaml-cyclic-alias` | error | an alias refers to itself |
+| `yaml-too-complex` | error | alias expansion is too large (alias bomb) |
+| `yaml-invalid-attachments` | error | *(M3)* a node's `attachments` is not a list (ignored) |
+| `yaml-invalid-attachment` | error | *(M3)* an attachment item is not a file path or a mapping with `file` (dropped) |
+| `yaml-invalid-attachment-role` | warning | *(M3)* an attachment's (or a node type hint's) `role` is not `reference` / `embed` (read as `reference`; omitted in a hint) |
+| `yaml-invalid-attachment-hint` | error | *(M3)* a node type's `attachments` is not a mapping, or `accepts` / one of its items has the wrong shape (that part is ignored) |
+
+### A.3 Server (`src/server/store.ts`, `src/server/http.ts`, source `server`)
+
+Ids: `server:<code>:<file>`. `duplicate-file` and `read-error` also carry `graph` / `nodeType`, so they are
+narrowed with the graph they belong to. *(M2 addendum)* `seed-copy-failed` is created by the compile
+pipeline instead (`http.ts` through the bridge: id `server:<12 hex>`, with `compileId` and `file` = the
 compile's app path); it is listed in `ServerState.diagnostics` (the Problems panel), carried in that
 compile event's `diagnostics`, and cleared with the compile's other diagnostics (`errors clear --compile`,
 or when the compile is deleted).
@@ -7235,6 +8340,13 @@ decisive but has no description — the agent goes by the action).
 | `cloud-password-wrong` | *(auth: password)* an unknown login, a wrong password or an entry without a hash — the browser always sees the same 401 "Wrong login or password" (§13.3 Password sign-in) |
 | `cloud-profile-damaged` | a user profile cannot be used (damaged, unreadable, newer schema) and this sign-in may concern it — its own, one that may hold its login, or (for a first login or a rename) one whose login cannot be read; 503 "Sign-in is paused" until the profile is repaired |
 | `cloud-preview-token` | a preview host's callback refused a hand-off token: malformed, a bad MAC, expired, already used, minted before the gateway's last start, for another preview, a missing, unsigned or different state cookie, not a navigation, or its session ended or no longer owns the preview. The browser goes to the denied page; journal only, at most one line a minute per IPv6 /64 or IPv4 address |
+| `cloud-site-refused` | *(publishing)* a publish was refused for what the workspace holds or sent, naming the rule and the escaped path (§13.13 Refusals). Nothing published changes. The rules: a link, a special file, a hard link, a name `sitePathProblem` refuses; two names that differ only in letter case or Unicode form; a file and a folder of the same name; no `index.html`; counts or sizes other than declared; an overlong or malformed archive |
+| `cloud-site-too-large` | *(publishing)* the build has more files, bytes or path bytes than `max_site_files`, `max_site_mb` or 2 MiB |
+| `cloud-site-preview-link` | *(publishing)* the build contains the user's private preview address |
+| `cloud-sites-damaged` | *(publishing)* `index.json` or `blocks.json` cannot be read, or `index.json` is missing while snapshots exist: nothing is served (503), publishing answers 503, nothing under `sites/` is deleted until it is repaired |
+| `cloud-sites-full` | *(publishing)* the disk gate refused a publish (§13.13 Disk) |
+| `cloud-login-not-publishable` | *(publishing)* the user's login cannot be a host name under `publish_domain` (§13.13 Logins) |
+| `cloud-publish-not-allowed` | *(publishing)* `publishing.access` and the ACL's `publish` key do not let this user publish, or a block stands |
 
 The preview hand-off's 429 uses `cloud-rate-limited`. The other answers of preview access are plain 401, 403 and 404
 pages without a code, because a code would tell an outsider which check failed (§13.7 Preview access).
@@ -7244,3 +8356,9 @@ answer the dashboard and end the `project-created` reason, they are no refusals 
 `unknown-template` (400: not a configured id), `template-unavailable`, `template-too-large`, `template-invalid`,
 `not-a-project`, `timeout` and `outdated` (`TEMPLATE_ERROR_CODES` in `src/shared/cloudApi.ts`), and `busy` (409:
 one create from a template per user at a time).
+
+*(M7, publishing)* Publishing (§13.13 API) adds API codes, answers of the routes and the publish operation like the
+template codes above (`PUBLISH_ERROR_CODES` in `src/shared/cloudApi.ts`): `not-published`, `login-not-publishable`,
+`publish-not-allowed`, `publish-blocked`, `too-many-sites`, `busy`, `sites-full`, `sites-unavailable`,
+`audit-failed`, and the operation's `nothing-built`, `no-such-build`, `too-large`, `refused-content`,
+`preview-link`, `changed`, `interrupted`, `outdated`, `cancelled`, `timeout` and `failed`.

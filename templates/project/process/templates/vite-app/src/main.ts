@@ -3,7 +3,7 @@
  *
  * The compiler agent edits exactly two things here:
  *   1. the `entry` import → the compiled graph's wiring module (src/graphs/<graph>.ts)
- *   2. the app `name` → the compiled graph's name (it namespaces localStorage keys)
+ *   2. the app `name` → `<project>/<graph>`, the project folder + the compiled graph (it namespaces localStorage keys)
  * Everything else stays as is.
  */
 import './style.css';

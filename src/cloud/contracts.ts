@@ -8,13 +8,17 @@
  *   identity          src/cloud/auth/*, src/cloud/testing/fakeGithub.ts
  *   workspace         src/cloud/workspace/*, src/cloud/wsd/local.ts (the process backend)
  *   wsd               src/cloud/wsd/* (except local.ts), src/cloud/job/*, src/cloud/doctor.ts, src/cloud/testing/{fakeDocker,fakeGitHttp}.ts
+ *   publishing        (spec §13.13) src/cloud/publishAccess.ts, src/cloud/gateway/{sites,siteRouting,siteHost,siteReceive,publishRoutes}.ts,
+ *                     src/cloud/workspace/siteArchive.ts; the pure rules in src/shared/{sitePaths,compileIds}.ts and cloudNames.ts
  *
  * Library code takes a `Clock` (never `Date.now`) and never uses `localeCompare` (AGENTS.md).
  */
+import type { FileHandle } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
 import type { ActivityResponse, GitErrorCode, GitOperation, GitPullResult, GitRemoteInfo } from '../shared/api';
 import type { AdminAuditResponse, AuditEntry, CloudLimits, CloudOperation, CloudRole, CloudWorkspace, GithubReposResponse } from '../shared/cloudApi';
+import type { SiteRefusal } from '../shared/sitePaths';
 import type { CloudUsage, HostedInfo } from '../shared/types';
 
 /** Milliseconds since the epoch; injected everywhere. */
@@ -84,8 +88,30 @@ export interface CloudConfig {
    * same rules.
    */
   projectTemplates?: ProjectTemplateConfig[];
+  /**
+   * Publishing (spec §13.13): cloud.yaml `publish_domain` and the optional `publishing:` mapping. null or absent = off
+   * (no Publish button, no site in the dashboard, every publishing route a plain 404, `HostedInfo.publishUrl` absent).
+   */
+  publish?: PublishConfig | null;
   /** The halugraph version of this gateway (from the bundle). */
   version: string;
+}
+
+/** cloud.yaml `publish_domain` + `publishing:` (spec §13.13 Configuration). */
+export interface PublishConfig {
+  /** A registrable domain of exactly two labels, lower case, no trailing dot (e.g. "halugraph.cc", "hlgpub.localhost"). */
+  domain: string;
+  /**
+   * Who may publish: `acl` (the default: ACL entries with `publish: true`) or `everyone` (every allowed user, except
+   * entries with `publish: false`). See `mayPublish` (src/cloud/publishAccess.ts).
+   */
+  access: 'acl' | 'everyone';
+  /** Published projects per user, 1…100 (orphans count); default 10. */
+  maxSites: number;
+  /** Bytes per snapshot (`max_site_mb` 1…1024 MiB; default 100 MiB). */
+  maxSiteBytes: number;
+  /** Files per snapshot, 1…20 000; default 5000. */
+  maxSiteFiles: number;
 }
 
 /** One cloud.yaml `project_templates` entry (spec §13.8 New project from a template). */
@@ -136,6 +162,8 @@ export interface AclEntry {
   id?: number;
   role: CloudRole;
   overrides: LimitsOverride;
+  /** `publish: true | false` as written (both entry kinds; spec §13.13 Who may publish); absent when not written. */
+  publish?: boolean;
 }
 
 export interface Acl {
@@ -149,7 +177,8 @@ export type AclLoad =
 
 export type AclRefusal = 'cloud-acl-invalid' | 'cloud-acl-denied' | 'cloud-acl-id-mismatch';
 
-export type AclDecision = { allowed: true; role: CloudRole; limits: CloudLimits } | { allowed: false; code: AclRefusal; reason: string };
+/** `publish`: the matched entry's `publish` key as written (absent when the entry has none; spec §13.13). */
+export type AclDecision = { allowed: true; role: CloudRole; limits: CloudLimits; publish?: boolean } | { allowed: false; code: AclRefusal; reason: string };
 
 /** The ACL file: re-read at every login attempt and when its stat changes (spec §13.3). */
 export interface AclSource {
@@ -226,6 +255,12 @@ export interface UserStore {
   list(): Promise<UserProfile[]>;
   /** Profiles this halugraph cannot use (the gateway refuses to start while any exists, spec §13.3). */
   checkProfiles?(): Promise<{ id: number; file: string; kind: 'unreadable' | 'damaged' | 'newer-schema'; message: string }[]>;
+  /**
+   * Published sites (spec §13.13 Serving): login (lower case) → profile, rebuilt from the profiles at most once a
+   * second when their stat keys changed — never a scan per request. `maybeDamaged`: logins a profile that cannot be
+   * read may hold (serving answers those 503, never another user's site).
+   */
+  loginIndex?(): Promise<{ byLogin: ReadonlyMap<string, UserProfile>; maybeDamaged: ReadonlySet<string> }>;
 }
 
 export interface SessionRecord {
@@ -287,11 +322,20 @@ export interface AuditLog {
   verify(): Promise<{ ok: true; lines: number } | { ok: false; file: string; line: number }>;
 }
 
-/** `preview-handoff`: preview hand-offs and completions per session, 30 a minute, burst 30 (spec §13.3, §13.7). */
-export type RateBucket = 'login' | 'login-global' | 'login-refused' | 'api' | 'ws' | 'not-found' | 'preview' | 'preview-handoff';
+/**
+ * `preview-handoff`: preview hand-offs and completions per session, 30 a minute, burst 30 (spec §13.3, §13.7).
+ * Published sites (spec §13.13): `site` (requests per client IP, 1200 a minute), `site-bytes` (MiB of answer bodies per
+ * client IP: 512, refilled at 2 a second — taken with `cost`), `publish` (publishes per user: 3, then one per 6 min).
+ */
+export type RateBucket = 'login' | 'login-global' | 'login-refused' | 'api' | 'ws' | 'not-found' | 'preview' | 'preview-handoff' | 'site' | 'site-bytes' | 'publish';
 
 export interface RateLimiter {
-  take(bucket: RateBucket, key: string): { ok: true } | { ok: false; retryAfterSec: number };
+  /**
+   * Take `cost` tokens (default 1; any finite number ≥ 0, fractions too) of `key`'s bucket. It succeeds when the
+   * bucket holds at least `min(cost, capacity)`, and may then go below zero (a debt the refill pays back first), so a
+   * cost above the capacity passes once the bucket is full.
+   */
+  take(bucket: RateBucket, key: string, cost?: number): { ok: true } | { ok: false; retryAfterSec: number };
 }
 
 // ---------------------------------------------------------------------------
@@ -480,6 +524,186 @@ export interface SupervisorClient {
   emptyTrash(): Promise<void>;
   /** POST /control/shutdown */
   shutdown(): Promise<void>;
+  /**
+   * POST /control/projects/<slug>/site-archive {compile, maxFiles, maxBytes} (spec §13.13 The snapshot copy) → the
+   * archive body (exactly `SITE_ARCHIVE_CONTENT_TYPE`), to be parsed as hostile by the gateway's receiver. Throws a
+   * `SiteArchiveError` for a refusal (a 404 without a `code`: `outdated`). Needs no project server.
+   */
+  siteArchive?(slug: string, req: SiteArchiveRequest, signal: AbortSignal): Promise<Readable>;
+}
+
+// ---------------------------------------------------------------------------
+// Published sites (spec §13.13) — the archive (supervisor → gateway) and the site store (src/cloud/gateway/sites.ts)
+// ---------------------------------------------------------------------------
+
+export interface SiteArchiveRequest {
+  /** A compile id, or 'latest' (the succeeded compile that finished last; `newestSucceeded`). */
+  compile: string;
+  maxFiles: number;
+  maxBytes: number;
+}
+
+/** The archive's first line: one JSON object of exactly these keys, ≤ `MAX_SITE_HEADER_BYTES` with its "\n". */
+export interface SiteArchiveHeader {
+  v: 1;
+  /** The compile id archived (equal to the requested one when an id was given). */
+  compile: string;
+  /** 1…max_site_files. */
+  files: number;
+  /** 0…max_site_mb MiB. */
+  bytes: number;
+  /** 1…`MAX_SITE_PATH_TOTAL_BYTES`: the paths' UTF-8 bytes together. */
+  pathBytes: number;
+  /** Hidden names left out, 0…10⁶ (display only). */
+  skipped: number;
+}
+
+/**
+ * The supervisor's refusal body (JSON ≤ `MAX_SITE_REFUSAL_BYTES`; untrusted): `code` (`nothing-built`, `no-such-build`,
+ * `too-large`, `refused-content`) with the structured fields of a `SiteRefusal`. `error` is free text for the journal
+ * only: it never reaches a page, a toast or the audit log.
+ */
+export interface SiteArchiveRefusal {
+  code: string;
+  rule?: string;
+  path?: string;
+  count?: number;
+  bytes?: number;
+  limit?: number;
+  error?: string;
+}
+
+export type SiteArchiveErrorCode = 'nothing-built' | 'no-such-build' | 'too-large' | 'refused-content' | 'outdated';
+
+/** A refused archive request (`SupervisorClient.siteArchive`); `refusal` is checked (`asSiteRefusal`), never free text. */
+export class SiteArchiveError extends Error {
+  constructor(
+    readonly code: SiteArchiveErrorCode,
+    readonly refusal?: SiteRefusal,
+  ) {
+    super(code);
+    this.name = 'SiteArchiveError';
+  }
+}
+
+/** One live snapshot in `sites/index.json`. */
+export interface SiteRecord {
+  userId: number;
+  projectId: string;
+  /** The project's slug at the last publish (shown for an orphan). */
+  slug: string;
+  /** `v/<version>`: 24 random hex. */
+  version: string;
+  compile: string;
+  publishedAt: string;
+  bytes: number;
+  files: number;
+  skipped: number;
+  /** SHA-256 of the snapshot's manifest (hex). */
+  sha256: string;
+}
+
+/** A user's sites, block and epoch (in memory, fresh within 1 s of a change on disk). */
+export interface UserSites {
+  userId: number;
+  /** The login last seen (for `site-host-changed`). */
+  login: string;
+  defaultProjectId: string | null;
+  /** Raised by every unpublish and block; a publish whose epoch moved ends `cancelled`. Only grows. */
+  epoch: number;
+  sites: SiteRecord[];
+  block: { by: string; at: string; reason: string } | null;
+  /** The login before the last host change the sweep saw (the admin page's "was <old>" for 30 days); absent when none. */
+  previousLogin?: { login: string; at: string };
+}
+
+/** A quarantined snapshot (spec §13.13 Access and takedown): taken down by an admin or the CLI, kept 30 days as evidence. */
+export interface QuarantinedSnapshot {
+  version: string;
+  userId: number;
+  projectId: string;
+  slug: string;
+  by: string;
+  at: string;
+  reason: string;
+  /** When the sweep deletes it (30 days; now with `sites unpublish --purge`). */
+  until: string;
+  compile: string;
+  publishedAt: string;
+  bytes: number;
+  files: number;
+}
+
+/** A loaded snapshot manifest, kept compact (path (NFC) → index; sizes; ETags). */
+export interface SiteManifest {
+  version: string;
+  compile: string;
+  size(i: number): number;
+  /** The strong ETag, `"<first 32 hex of the SHA-256>"`. */
+  etag(i: number): string;
+  /** The file's index for an exact NFC path, else -1. */
+  lookup(path: string): number;
+  /** Whether `path` (NFC, no trailing slash) is a folder of the snapshot. */
+  isFolder(path: string): boolean;
+  /** The snapshot's top-level names (for shadowing). */
+  topNames: readonly string[];
+}
+
+/** A publish in progress: its staging folder under `sites/.staging/`. */
+export interface SiteStaging {
+  /** Write one received file as `f/<n>` (`O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW`, 0600, SHA-256 while writing); exactly `size` bytes or reject. */
+  add(path: string, size: number, body: AsyncIterable<Buffer>): Promise<void>;
+  /** Check the manifest (`siteManifestProblem`), write it, fsync → its SHA-256 and the version name. */
+  seal(o: { slug: string; compile: string; skipped: number }): Promise<{ sha256: string; version: string }>;
+  /**
+   * The switch's step 3 (under the per-user mutex and `sites/.lock`). Fails with a code: `cancelled` (the epoch moved),
+   * `too-many-sites`, `publish-blocked`, `project-gone`; any failure removes `v/<version>`.
+   */
+  commit(o: { epoch: number; makeDefault: boolean; stillValid: () => Promise<boolean> }): Promise<SiteRecord>;
+  /** Remove the staging folder (a failed or cancelled publish). */
+  discard(): Promise<void>;
+}
+
+export type SiteUnpublishReason = 'user' | 'admin' | 'trash' | 'retired' | 'cli';
+
+/** What one sweep of the site store found and did (the gateway audits the first three, `auditLater`). */
+export interface SiteSweepEvents {
+  /** Sites whose project record disappeared (each reported once). */
+  orphaned: { userId: number; login: string; projectId: string; slug: string }[];
+  /** Orphans re-attached to a project of the same user with the same slug and no site of its own. */
+  reattached: { userId: number; login: string; slug: string; fromProjectId: string; projectId: string }[];
+  /** Users whose login changed since the last sweep (their host moved). */
+  hostChanged: { userId: number; from: string; to: string }[];
+  /** Snapshots deleted: retired (after 5 min), quarantine ended, unowned leftovers (after 1 h). */
+  deleted: { version: string; why: 'retired' | 'quarantine' | 'leftover' }[];
+  /** Staging folders deleted (unowned, older than 1 h). */
+  stagingRemoved: number;
+}
+
+/** `data_dir/sites/` (spec §13.13 Storage), owned by src/cloud/gateway/sites.ts. */
+export interface SiteStore {
+  /** `damaged`: an index or blocks file that cannot be read, or a missing index while snapshots exist. */
+  state(): 'ok' | 'damaged';
+  /** In memory (fresh within 1 s). */
+  ofUser(userId: number): UserSites;
+  all(): UserSites[];
+  manifest(version: string): Promise<SiteManifest | null>;
+  /** The snapshot's file `index` (`O_RDONLY|O_NOFOLLOW`; its size checked against the manifest). */
+  open(version: string, index: number): Promise<FileHandle>;
+  stage(userId: number, projectId: string): Promise<SiteStaging>;
+  /** Raises the epoch; `quarantine` (admin, CLI) keeps the snapshot 30 days as evidence. null when there was no site. */
+  unpublish(userId: number, projectId: string, reason: SiteUnpublishReason, quarantine?: { by: string; reason: string }): Promise<SiteRecord | null>;
+  unpublishAll(userId: number, reason: SiteUnpublishReason): Promise<SiteRecord[]>;
+  setDefault(userId: number, projectId: string | null): Promise<UserSites>;
+  /** Raises the epoch (a running publish is cancelled). */
+  block(userId: number, by: string, reason: string): Promise<void>;
+  unblock(userId: number): Promise<void>;
+  /** Retired and quarantined snapshots, leftovers, orphans and host changes (every 60 s, in the background). */
+  sweep(profiles: readonly UserProfile[]): Promise<SiteSweepEvents>;
+  totals(): { users: number; sites: number; bytes: number; quarantinedBytes: number; pendingBytes: number };
+  /** Every quarantined snapshot (the admin page lists them); a store without it shows none. */
+  quarantined?(): QuarantinedSnapshot[];
+  close(): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -593,6 +817,8 @@ export interface GatewayDeps {
   workspaces: WorkspaceManager;
   operations: OperationStore;
   log: (line: string) => void;
+  /** The site store (spec §13.13), present while publishing is on (`config.publish`). */
+  sites?: SiteStore;
 }
 
 /** A route module: identity (login / callback / logout), services (dashboard API, git, admin). */

@@ -52,6 +52,15 @@ export const DASH_LABELS = {
   endSession: 'End',
   signOutEverywhere: 'Sign out everywhere',
   aboutData: 'About your data',
+  // (spec §13.13) publishing: the project's ⋮ item and its site dialog, the side card, the admin page's Published sites
+  publishedSite: 'Published site…',
+  publishLatest: 'Publish latest build',
+  republishLatest: 'Republish latest build',
+  unpublish: 'Unpublish…',
+  makeDefault: 'Make this my default site',
+  publishedSites: 'Published sites',
+  blockPublishing: 'Block publishing',
+  unblockPublishing: 'Unblock',
 } as const;
 
 /** The push target picker's steps (spec §13.8 "Target"), in order. */

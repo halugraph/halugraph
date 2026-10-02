@@ -3,6 +3,10 @@ preview_domain: halugraph-preview.com   # a separate registrable domain (§13.7)
 preview_same_site: false                # true when preview_domain shares public_url's site (ornio: halugraph.com + true). Checked
                                         # at start and by doctor; nothing at runtime depends on it: previews open only for their
                                         # owner, with the same cookies in both setups (§13.7 Preview access). No CDN may cache them.
+publish_domain: halugraph.cc            # optional; unset = no publishing (§13.13)
+publishing: { access: everyone }        # ornio: the host owner's decision (2026-10-02); the default is acl (only ACL entries
+                                        # with publish: true). Until halugraph.cc is on the Public Suffix List in stable
+                                        # browsers, every user's site is one site (§13.13): doctor warns about it
 listen: systemd                         # the socket from halugraph-gateway.socket; or unix:<path> or 127.0.0.1:<port>
 data_dir: /var/lib/halugraph
 acl: /etc/halugraph/acl.yaml

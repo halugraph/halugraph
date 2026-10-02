@@ -5,7 +5,7 @@
  * usage from 80 % on and the "Restart workspace" offer; a critical or full disk also gets a toast at every load.
  */
 import { create } from 'zustand';
-import type { CloudMeResponse } from '../../shared/cloudApi';
+import type { CloudMeResponse, CloudPublishInfo, CloudSite } from '../../shared/cloudApi';
 import { usageLevel } from '../../shared/cloudNames';
 import type { CloudUsage } from '../../shared/types';
 import { notify } from '../state/ui';
@@ -28,9 +28,62 @@ let warnedThisLoad = false;
 
 const obj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** The parts of a `me` answer the UI relies on. */
+const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const optional = (v: unknown, check: (x: unknown) => boolean): boolean => v === undefined || check(v);
+const texts = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+const NOT_SERVED = new Set(['project-gone', 'login', 'not-allowed', 'blocked']);
+const PROBLEM_CODES = new Set(['login', 'not-allowed', 'blocked']);
+
+/** *(Publishing, spec §13.13)* A well-formed `CloudSite` (the shape the Publish dialog and the status bar act on). */
+export function isCloudSite(v: unknown): v is CloudSite {
+  return (
+    obj(v) &&
+    typeof v.projectId === 'string' &&
+    typeof v.slug === 'string' &&
+    optional(v.url, (x) => typeof x === 'string') &&
+    typeof v.compile === 'string' &&
+    typeof v.publishedAt === 'string' &&
+    num(v.bytes) &&
+    num(v.files) &&
+    optional(v.skipped, num) &&
+    typeof v.isDefault === 'boolean' &&
+    optional(v.shadowed, texts) &&
+    optional(v.notServed, (x) => typeof x === 'string' && NOT_SERVED.has(x))
+  );
+}
+
+/** *(Publishing, spec §13.13)* A well-formed `CloudPublishInfo` (`me.publish`). */
+export function isCloudPublishInfo(v: unknown): v is CloudPublishInfo {
+  return (
+    obj(v) &&
+    typeof v.domain === 'string' &&
+    optional(v.siteUrl, (x) => typeof x === 'string') &&
+    optional(v.problem, (x) => obj(x) && typeof x.code === 'string' && PROBLEM_CODES.has(x.code) && typeof x.text === 'string') &&
+    num(v.maxSites) &&
+    num(v.maxSiteBytes) &&
+    num(v.maxSiteFiles) &&
+    num(v.usedBytes) &&
+    optional(v.defaultProjectId, (x) => typeof x === 'string') &&
+    optional(v.defaultTopNames, texts) &&
+    Array.isArray(v.sites) &&
+    v.sites.every(isCloudSite)
+  );
+}
+
+/**
+ * The parts of a `me` answer the UI relies on. *(Publishing)* `publish` and each project's `site`, when present, must
+ * be well-formed: the Publish button, dialog and status item act on them (a malformed answer keeps the last good one).
+ */
 export function isCloudMe(v: unknown): v is CloudMeResponse {
-  return obj(v) && obj(v.user) && obj(v.workspace) && typeof v.workspace.status === 'string' && (v.usage === null || obj(v.usage));
+  return (
+    obj(v) &&
+    obj(v.user) &&
+    obj(v.workspace) &&
+    typeof v.workspace.status === 'string' &&
+    (v.usage === null || obj(v.usage)) &&
+    optional(v.projects, (ps) => Array.isArray(ps) && ps.every((p) => obj(p) && optional(p.site, isCloudSite))) &&
+    optional(v.publish, isCloudPublishInfo)
+  );
 }
 
 /** Bytes as GB (GiB, like the configuration): "42", "4.3", "49.5". */

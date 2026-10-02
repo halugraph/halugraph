@@ -15,6 +15,8 @@ import {
   PASSWORD_SUCCESS_RULE,
   RATE_RULES,
   refundLevels,
+  SITE_BYTES_PREFIX_RULES,
+  SITE_PREFIX_RULES,
   takeLevels,
 } from './rateLimit';
 import { fakeClock } from './testTimers';
@@ -154,6 +156,126 @@ describe('rate limits (spec §13.3)', () => {
   });
 });
 
+describe('published sites (spec §13.13): the site, site-bytes and publish buckets, and take with a cost', () => {
+  it('has the numbers of the spec', () => {
+    expect(RATE_RULES.site).toEqual({ capacity: 1200, refillPerSec: 20 });
+    expect(RATE_RULES['site-bytes']).toEqual({ capacity: 512, refillPerSec: 2 });
+    expect(RATE_RULES.publish.capacity).toBe(3);
+    expect(1 / RATE_RULES.publish.refillPerSec).toBeCloseTo(360);
+  });
+
+  it('site and site-bytes are keyed by client IP (an IPv6 client by its /64); publish by the key as given', () => {
+    const rl = createRateLimiter(fakeClock());
+    for (let i = 0; i < 1200; i++) expect(rl.take('site', `2001:db8:5:5::${(i + 1).toString(16)}`).ok).toBe(true);
+    expect(rl.take('site', '2001:db8:5:5::ffff').ok).toBe(false);
+    expect(rl.take('site', '2001:db8:5:6::1').ok).toBe(true);
+    expect(rl.take('site-bytes', '2001:db8:6:6::1', 512).ok).toBe(true);
+    expect(rl.take('site-bytes', '2001:db8:6:6::2', 1).ok).toBe(false);
+    for (let i = 0; i < 3; i++) expect(rl.take('publish', `2001:db8::${i + 1}`).ok).toBe(true);
+    expect(rl.take('publish', '2001:db8::99').ok).toBe(true);
+  });
+
+  it('publish: 3 at once, then one per 6 minutes', () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter(clock);
+    for (let i = 0; i < 3; i++) expect(rl.take('publish', '42').ok).toBe(true);
+    const r = rl.take('publish', '42');
+    expect(r).toEqual({ ok: false, retryAfterSec: 360 });
+    clock.advance(359_000);
+    expect(rl.take('publish', '42').ok).toBe(false);
+    clock.advance(1_000);
+    expect(rl.take('publish', '42').ok).toBe(true);
+    expect(rl.take('publish', '42').ok).toBe(false);
+  });
+
+  it('a cost is taken whole; fractions work; cost 1 is the default', () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter(clock);
+    expect(rl.take('site-bytes', '198.51.100.1', 500.5).ok).toBe(true);
+    expect(rl.take('site-bytes', '198.51.100.1', 11.5).ok).toBe(true); // 0 left
+    expect(rl.take('site-bytes', '198.51.100.1', 0.001)).toEqual({ ok: false, retryAfterSec: 1 });
+    clock.advance(1_000); // +2
+    expect(rl.take('site-bytes', '198.51.100.1', 2.5).ok).toBe(false);
+    expect(rl.take('site-bytes', '198.51.100.1', 2).ok).toBe(true);
+    expect(rl.take('site-bytes', '198.51.100.1').ok).toBe(false);
+    clock.advance(500);
+    expect(rl.take('site-bytes', '198.51.100.1').ok).toBe(true);
+  });
+
+  it('a cost above the capacity passes once the bucket is full and leaves a debt the refill pays first', () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter(clock);
+    const ip = '203.0.113.9';
+    expect(rl.take('site-bytes', ip, 1024).ok).toBe(true); // a 1 GiB file from a full bucket: 512 − 1024 = −512
+    const r = rl.take('site-bytes', ip, 1);
+    expect(r).toEqual({ ok: false, retryAfterSec: 257 }); // (1 + 512) / 2 per second
+    clock.advance(256_000);
+    expect(rl.take('site-bytes', ip, 1).ok).toBe(false);
+    clock.advance(1_000);
+    expect(rl.take('site-bytes', ip, 1).ok).toBe(true);
+    // another big one waits until the bucket is full again
+    expect(rl.take('site-bytes', ip, 1024)).toEqual({ ok: false, retryAfterSec: 256 });
+  });
+
+  it('a refused take costs nothing; cost 0 passes unless the bucket is in debt', () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter(clock);
+    expect(rl.take('site-bytes', '198.51.100.2', 600).ok).toBe(true);
+    expect(rl.take('site-bytes', '198.51.100.2', 0).ok).toBe(false);
+    clock.advance(44_000); // −88 + 88 = 0
+    expect(rl.take('site-bytes', '198.51.100.2', 0).ok).toBe(true);
+    expect(rl.take('site-bytes', '198.51.100.2', 1).ok).toBe(false);
+    expect(rl.take('site-bytes', '198.51.100.3', 0).ok).toBe(true);
+  });
+
+  it('refuses a cost that is not a finite number ≥ 0 (a programming error)', () => {
+    const rl = createRateLimiter(fakeClock());
+    for (const cost of [-1, Number.NaN, Number.POSITIVE_INFINITY]) expect(() => rl.take('site-bytes', '198.51.100.4', cost)).toThrow(RangeError);
+  });
+});
+
+describe('published sites: site and site-bytes have network aggregates like login (an IPv6 /48 is not 65 536 budgets)', () => {
+  it('has the aggregate numbers: ×4 a client per IPv6 /56, ×10 per /48 and per IPv4 /24', () => {
+    expect(SITE_PREFIX_RULES).toEqual({ 'v6/56': { capacity: 4800, refillPerSec: 80 }, 'v6/48': { capacity: 12_000, refillPerSec: 200 }, 'v4/24': { capacity: 12_000, refillPerSec: 200 } });
+    expect(SITE_BYTES_PREFIX_RULES).toEqual({ 'v6/56': { capacity: 2048, refillPerSec: 8 }, 'v6/48': { capacity: 5120, refillPerSec: 20 }, 'v4/24': { capacity: 5120, refillPerSec: 20 } });
+  });
+
+  it('one /48 rotating 200 of its /64s (in many /56s) at one instant gets its /48 budget, not 200 budgets (requests and MiB)', () => {
+    const rl = createRateLimiter(fakeClock());
+    let mib = 0;
+    let req = 0;
+    for (let i = 0; i < 200; i++) {
+      const ip = `2001:db8:1234:${(i * 320).toString(16)}::1`;
+      for (let k = 0; k < 4; k++) if (rl.take('site-bytes', ip, 100).ok) mib += 100;
+      for (let k = 0; k < 1300; k++) if (rl.take('site', ip).ok) req++;
+    }
+    expect(mib).toBe(5100); // 51 takes of 100 MiB fit in the /48's 5120
+    expect(req).toBe(12_000);
+    // one /64 alone still gets its own budget, and a /48 next door is not touched
+    const one = createRateLimiter(fakeClock());
+    let single = 0;
+    for (let k = 0; k < 40; k++) if (one.take('site-bytes', '2001:db8:1234:1::1', 100).ok) single += 100;
+    expect(single).toBe(500); // 512 MiB: five takes of 100, as before the aggregates
+    expect(rl.take('site', '2001:db8:1235:1::1').ok).toBe(true);
+    expect(rl.take('site-bytes', '2001:db8:1235:1::1', 100).ok).toBe(true);
+  });
+
+  it('IPv4: the addresses of one /24 share its budget; another /24 is not touched; a refused take costs no level anything', () => {
+    const rl = createRateLimiter(fakeClock());
+    let ok = 0;
+    for (let a = 1; a <= 20; a++) for (let i = 0; i < 1200; i++) if (rl.take('site', `198.51.100.${a}`).ok) ok++;
+    expect(ok).toBe(12_000);
+    expect(rl.take('site', '198.51.101.1').ok).toBe(true);
+    // a spent address hammering on: its /24 stays as it was (here: empty), its neighbours in other /24s are whole
+    const r2 = createRateLimiter(fakeClock());
+    for (let i = 0; i < 1200; i++) r2.take('site', '203.0.113.1');
+    for (let i = 0; i < 5000; i++) expect(r2.take('site', '203.0.113.1').ok).toBe(false);
+    let left = 0;
+    for (let a = 2; a <= 20; a++) for (let i = 0; i < 1200; i++) if (r2.take('site', `203.0.113.${a}`).ok) left++;
+    expect(left).toBe(12_000 - 1200);
+  });
+});
+
 describe('per-IP buckets key IPv6 clients by their /64 (D10, finding #2)', () => {
   it('ipRateKey: IPv4 as is, IPv6 cut to its /64 in one spelling, IPv4-mapped as IPv4, anything else as is', () => {
     expect(ipRateKey('198.51.100.7')).toBe('198.51.100.7');
@@ -273,7 +395,7 @@ describe('login buckets are hierarchical: /64 → /56 → /48, IPv4 → /24, no 
     expect(rl.size()).toBeLessThanOrEqual(3 * 64);
   });
 
-  it('only login has aggregates: not-found and preview stay per /64 or address', () => {
+  it('not-found and preview have no aggregates: they stay per /64 or address', () => {
     const rl = createRateLimiter(fakeClock());
     let ok = 0;
     for (let a = 1; a <= 3; a++) for (let i = 0; i < 120; i++) if (rl.take('not-found', `192.0.2.${a}`).ok) ok++;

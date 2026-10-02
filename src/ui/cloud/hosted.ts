@@ -11,10 +11,12 @@
  *   `hosted` (the preview sandbox, spec §13.6 item 4, is on when either says so);
  * - *(auth: password)* whether Push runs in the workspace (no GitHub App) is {@link pushInWorkspace}: `hosted.push`
  *   OR the gateway's own `GET /_/api/me` `auth: password` — then a `github` part of `GitRemoteInfo` (which the
- *   workspace answers there) is never followed.
+ *   workspace answers there) is never followed;
+ * - *(Publishing, spec §13.13)* which project the publish routes name is {@link pageProject}: the page's own path.
  */
 import type { HostedInfo, ProjectInfo } from '../../shared/types';
 import { CLOUD_PREFIX } from '../../shared/cloudApi';
+import { parseCloudPath } from '../../shared/cloudNames';
 import { appBase } from '../api/base';
 import { isHostedPage } from '../api/client';
 import { useStore } from '../state/store';
@@ -115,4 +117,15 @@ export function dashboardHref(opts: { target?: boolean } = {}, page: PageLike = 
   if (!login) return `${page.origin}/`;
   const query = opts.target && slug ? `?target=${encodeURIComponent(slug)}` : '';
   return `${page.origin}/${encodeURIComponent(login)}/${query}`;
+}
+
+/**
+ * *(Publishing, spec §13.13)* The project this page shows, `{login, slug}` of `/<login>/<slug>/…`, read from the page's
+ * path with the gateway's own rule (`parseCloudPath`: lower case, a valid slug, the trailing slash) — never from
+ * `HostedInfo`, which the workspace answers. Null off a project page (local mode, the dashboard, a path the gateway
+ * would redirect).
+ */
+export function pageProject(page: PageLike = currentPage()): { login: string; slug: string } | null {
+  const parsed = parseCloudPath(page.pathname);
+  return parsed.kind === 'project' ? { login: parsed.login, slug: parsed.slug } : null;
 }

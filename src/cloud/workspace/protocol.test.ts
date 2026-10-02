@@ -17,6 +17,10 @@ import {
   parseListen,
   parseTrashEntryName,
   safeGitName,
+  MAX_SITE_HEADER_BYTES,
+  MAX_SITE_REFUSAL_BYTES,
+  SITE_ARCHIVE_CONTENT_TYPE,
+  SITE_ARCHIVE_VERSION,
   trashEntryName,
 } from './protocol';
 
@@ -54,6 +58,15 @@ describe('workspace key (spec §13.1)', () => {
     expect(isValidWorkspaceKey('a'.repeat(42) + '=')).toBe(false);
     expect(isValidWorkspaceKey('a'.repeat(42) + '\n')).toBe(false);
     for (const s of TRICKY_STRINGS) if (!/^[A-Za-z0-9_-]{32,256}$/.test(s)) expect(isValidWorkspaceKey(s)).toBe(false);
+  });
+});
+
+describe('the site archive (spec §13.13 Wire format)', () => {
+  it('has the constants of the spec', () => {
+    expect(SITE_ARCHIVE_CONTENT_TYPE).toBe('application/x-halugraph-site');
+    expect(SITE_ARCHIVE_VERSION).toBe(1);
+    expect(MAX_SITE_HEADER_BYTES).toBe(4096);
+    expect(MAX_SITE_REFUSAL_BYTES).toBe(65536);
   });
 });
 
@@ -200,6 +213,25 @@ describe('untrusted answers are shape-checked', () => {
       const r = asStartOptions(value, 'my-synth');
       expect(r.ok, JSON.stringify(value)).toBe(false);
       if (!r.ok) expect(r.error).toContain(field);
+    }
+  });
+  it('asStartOptions keeps hosted.publishUrl, an http(s) URL of at most 2048 characters (spec §13.13 HostedInfo.publishUrl)', () => {
+    const url = 'https://skmp.halugraph.cc/my-synth/';
+    const withUrl = { ...START, hosted: { ...HOSTED, publishUrl: url } };
+    expect(asStartOptions(withUrl, 'my-synth')).toEqual({ ok: true, value: withUrl });
+    // development: the http scheme and a port
+    const dev = { ...START, hosted: { ...HOSTED, publishUrl: 'http://alice.hlgpub.localhost:8080/my-synth/' } };
+    expect(asStartOptions(dev, 'my-synth')).toEqual({ ok: true, value: dev });
+    const long = `https://skmp.halugraph.cc/${'a'.repeat(2048 - 'https://skmp.halugraph.cc/'.length)}`;
+    expect(long).toHaveLength(2048);
+    expect(asStartOptions({ ...START, hosted: { ...HOSTED, publishUrl: long } }, 'my-synth').ok).toBe(true);
+    // absent stays absent
+    const plain = asStartOptions(START, 'my-synth');
+    expect(plain.ok && 'publishUrl' in plain.value.hosted).toBe(false);
+    for (const bad of [`${long}a`, 'javascript:alert(1)', 'ftp://skmp.halugraph.cc/x/', 'skmp.halugraph.cc/x/', '', 7, null, ['https://a.b/'], { href: url }]) {
+      const r = asStartOptions({ ...START, hosted: { ...HOSTED, publishUrl: bad } }, 'my-synth');
+      expect(r.ok, JSON.stringify(bad)).toBe(false);
+      if (!r.ok) expect(r.error).toContain('hosted.publishUrl');
     }
   });
   it('never throws on random JSON (seed 7)', () => {

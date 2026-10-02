@@ -8,6 +8,7 @@ import { cpuMs, makeRng } from '../../shared/testHelpers';
 import {
   jsonLd,
   LANDING_TEXT,
+  landingHowText,
   NOINDEX,
   OG_IMAGE_ALT,
   OG_MAX_BYTES,
@@ -155,12 +156,16 @@ describe('LANDING_TEXT (spec §13.14 Texts)', () => {
     expect(JSON.stringify(LANDING_TEXT.password)).not.toMatch(/github/i);
   });
 
-  it('"how 3" is the owner\'s shortened text: previews are owner-only, so no phone, and no Publish yet', () => {
+  it('"how 3" is the owner\'s shortened text: previews are owner-only, so no phone; Publish only where the site publishes', () => {
     for (const mode of ['github', 'password'] as const) {
       const how3 = LANDING_TEXT[mode].how[2];
       expect(`${how3.term} ${how3.text}`).toBe('Compile. Your agent writes the code and builds the app; the Preview shows it at once.');
       expect(JSON.stringify(LANDING_TEXT[mode])).not.toMatch(/phone|Publish/);
     }
+    // (spec §13.14 Texts: once Publish ships, "how 3" appends the clause — only where the site has a publish domain)
+    expect(landingHowText(LANDING_TEXT.github.how[2].text, true)).toBe('Your agent writes the code and builds the app; the Preview shows it at once, and Publish puts it online for everyone.');
+    expect(landingHowText(LANDING_TEXT.github.how[2].text, false)).toBe(LANDING_TEXT.github.how[2].text);
+    expect(landingHowText(LANDING_TEXT.github.how[0].text, true)).toBe(LANDING_TEXT.github.how[0].text);
   });
 
   it('no heading text but the h1 (SITE_TITLE) contains "halugraph" (the e2e tests find the page by it)', () => {

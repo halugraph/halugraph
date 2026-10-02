@@ -14,6 +14,10 @@ import {
   previewDeniedPage,
   previewNotFoundPage,
   previewSignInPage,
+  SITE_PAGE_TEXT,
+  siteErrorPage,
+  siteIndexPage,
+  siteNotFoundPage,
   startingPage,
   tooManyProjectsPage,
   workspaceUnavailablePage,
@@ -115,6 +119,13 @@ describe('the landing page (spec §13.14 The landing page)', () => {
   const lctx = (auth: 'github' | 'password' | undefined, og: LandingContext['og'] = OG): LandingContext => ({ publicUrl: P, ...(auth ? { auth } : {}), version: V, og });
   const headOf = (body: string) => body.slice(body.indexOf('<head>'), body.indexOf('</head>'));
   const bodyOf = (body: string) => body.slice(body.indexOf('<body>'));
+
+  it('where the site publishes (spec §13.13), "how 3" says so; elsewhere it does not', () => {
+    const how3 = (publish: boolean | undefined) => /<li><strong>Compile\.<\/strong> ([^<]*)<\/li>/.exec(landingPage({ ...lctx('github'), ...(publish === undefined ? {} : { publish }) }).body)![1];
+    expect(how3(true)).toBe('Your agent writes the code and builds the app; the Preview shows it at once, and Publish puts it online for everyone.');
+    expect(how3(false)).toBe('Your agent writes the code and builds the app; the Preview shows it at once.');
+    expect(how3(undefined)).toBe(how3(false));
+  });
 
   it.each(['github', 'password'] as const)('%s: every text of the spec\'s table, escaped, in document order', (auth) => {
     const p = landingPage(lctx(auth));
@@ -303,5 +314,58 @@ describe('preview access pages (spec §13.7 Preview access: Pages and answers)',
     // the plain pages themselves stay unframeable
     expect(previewNotFoundPage(ctx).headers['x-frame-options']).toBe('DENY');
     expect(previewNotFoundPage(ctx).headers['content-security-policy']).toBe(PLAIN_PAGE_CSP);
+  });
+});
+
+describe('the gateway\'s pages on a published site\'s host (spec §13.13 Headers)', () => {
+  /** A site host's own page: no script, the site host's headers (never X-Robots-Tag), the footer link to public_url. */
+  function onSiteHost(p: Page, cache: 'no-store' | 'no-cache' = 'no-store'): void {
+    expect(p.headers['content-security-policy']).toBe(PLAIN_PAGE_CSP);
+    expect(p.headers['content-type']).toBe('text/html; charset=utf-8');
+    expect(p.headers['cache-control']).toBe(cache);
+    expect(p.headers['x-frame-options']).toBe('DENY');
+    expect(p.headers['referrer-policy']).toBe('strict-origin-when-cross-origin');
+    expect(p.headers['cross-origin-resource-policy']).toBe('same-origin');
+    expect(p.headers['strict-transport-security']).toBe('max-age=31536000');
+    expect(p.headers['x-robots-tag']).toBeUndefined();
+    expect(p.headers['set-cookie']).toBeUndefined();
+    expect(p.body).not.toMatch(/<script|javascript:|\son[a-z]+\s*=/i);
+    expect(p.body).toMatch(/^<!doctype html>/);
+    // the only link into halugraph.com: the small footer
+    expect(p.body).toContain(`<footer><a href="https://halugraph.com/">${SITE_PAGE_TEXT.footer}</a></footer>`);
+    expect(p.body.match(/halugraph\.com/g)).toHaveLength(1);
+  }
+
+  it('the 404 page: the same bytes every time, "Not found — there is nothing at this address."', () => {
+    const p = siteNotFoundPage(ctx);
+    onSiteHost(p);
+    expect(p.status).toBe(404);
+    expect(p.body).toContain(`<h1>${SITE_PAGE_TEXT.notFound}</h1>`);
+    expect(siteNotFoundPage(ctx).body).toBe(p.body);
+    expect(siteNotFoundPage({ publicUrl: 'http://hlg.localhost:4321' }).headers['strict-transport-security']).toBeUndefined();
+  });
+
+  it('the user index: "<login>\'s published projects", links /<slug>/ in slug order, no-cache, clears cookies, indexable', () => {
+    const p = siteIndexPage(ctx, 'skmp', ['neon-synth', 'drums', 'a-b']);
+    onSiteHost(p, 'no-cache');
+    expect(p.status).toBe(200);
+    expect(p.headers['clear-site-data']).toBe('"cookies"');
+    expect(p.body).toContain('<title>skmp&#39;s published projects</title>');
+    expect([...p.body.matchAll(/<a href="(\/[^"]*)">/g)].map((m) => m[1])).toEqual(['/a-b/', '/drums/', '/neon-synth/']);
+    expect(p.body).not.toContain('noindex');
+    expect(siteIndexPage(ctx, 'x<y', ['a"b']).body).toContain('x&lt;y');
+    expect(siteIndexPage(ctx, 'x<y', ['a"b']).body).toContain('href="/a&quot;b/"');
+  });
+
+  it('400, 403, 405, 429 and 503: the error, extra headers kept, noindex in the page', () => {
+    for (const status of [400, 403, 405, 429, 503] as const) {
+      const p = siteErrorPage(ctx, status, 'A <title>', 'x & y', status === 503 ? { 'retry-after': '60' } : {});
+      onSiteHost(p);
+      expect(p.status).toBe(status);
+      expect(p.body).toContain('A &lt;title&gt;');
+      expect(p.body).toContain('x &amp; y');
+      expect(p.body).toContain('<meta name="robots" content="noindex">');
+    }
+    expect(siteErrorPage(ctx, 405, 'Not allowed', 'x', { allow: 'GET, HEAD' }).headers.allow).toBe('GET, HEAD');
   });
 });

@@ -2,12 +2,15 @@
 
 How halugraph's cloud mode (spec §13) is installed and run on **ornio** (`ornio.nilware.io`: Ubuntu 24.04 aarch64,
 Jetson kernel 6.8-tegra, Docker, Apache with other vhosts on 80/443), reached as `https://halugraph.com` through
-Cloudflare, previews on `https://<id>.halugraph-preview.com`.
+Cloudflare, previews on `https://<id>.halugraph-preview.com`, published sites on `https://<login>.halugraph.cc`
+(spec §13.13).
 
 **Nothing is run on the host without its owner's approval of those exact commands.** Every block below that
 needs root (or changes anything) is marked **Needs the host owner's approval.** Send the owner the block, run it
 only after a yes, and paste the output back. The preflight is read-only. The owner also creates the GitHub App,
-the DNS records, the Origin CA certificates and the Authenticated Origin Pulls certificate (steps 2 and 8).
+the DNS records, the Origin CA certificates and the Authenticated Origin Pulls certificate (steps 2 and 8), and for
+published sites the `halugraph.cc` zone, its records and certificate, and its Public Suffix List request (steps 0
+and 8).
 
 | file | installed as | what |
 |---|---|---|
@@ -19,17 +22,23 @@ the DNS records, the Origin CA certificates and the Authenticated Origin Pulls c
 | `apache/halugraph.conf` | `/etc/apache2/sites-available/halugraph.conf` | the vhost of `halugraph.com` — exactly the block of spec §13.9 |
 | `apache/halugraph-cf-ranges.conf` | `/etc/apache2/sites-available/halugraph.conf` instead of `halugraph.conf` (a demo) | the same vhost with Cloudflare's published address ranges as the origin check instead of Authenticated Origin Pulls, and previews on `*.halugraph.com` in the same vhost (`preview_same_site: true`): one Origin CA certificate for `halugraph.com, *.halugraph.com`; step 9 "A demo without Authenticated Origin Pulls" |
 | `apache/halugraph-preview.conf` | `/etc/apache2/sites-available/halugraph-preview.conf` | the preview vhost: the same with `preview.halugraph-preview.com`, `*.halugraph-preview.com` and its own certificate |
+| `apache/halugraph-publish.conf` | `/etc/apache2/sites-available/halugraph-publish.conf` | the published sites' vhost (spec §13.13): `halugraph.cc` and `*.halugraph.cc`, its own certificate, Authenticated Origin Pulls; no cookies either way, request bodies ≤ 64 KiB, no WebSocket, its own logs — exactly the first block of spec §13.13 |
+| `apache/halugraph-publish-cf-ranges.conf` | `/etc/apache2/sites-available/halugraph-publish.conf` instead of `halugraph-publish.conf` (the demo) | the same with Cloudflare's address ranges as the origin check (the ranges of `halugraph-cf-ranges.conf`) — exactly the second block of spec §13.13 after its comment header; what ornio runs next to `halugraph-cf-ranges.conf` |
 | `systemd/halugraph-gateway.socket` | `/etc/systemd/system/` | `/run/halugraph/gateway.sock` (halugraph:www-data 0660): Apache → gateway |
 | `systemd/halugraph-gateway.service` | `/etc/systemd/system/` | the gateway: user `halugraph` (not in the docker group), hardened, credentials `github-client-secret`, `session-key` (step 4) |
 | `systemd/halugraph-wsd.service` | `/etc/systemd/system/` | wsd: root, no network listener, credential `github-app-key` (step 4), no mount-namespace options; its sockets `/run/halugraph-wsd/wsd.sock` (the gateway's) and `/run/halugraph-wsd/admin.sock` (root 0600: `users retire`, `volume …`, `doctor`) |
 | `systemd/halugraph-workspaces.service` | `/etc/systemd/system/` | at shutdown stops every workspace before wsd and Docker |
 | `systemd/halugraph-ws.slice` | `/etc/systemd/system/` | the cgroup of every workspace and job: `MemoryMax=22G`, `MemoryHigh=20G`, `CPUQuota=1000%`, `TasksMax=16384`, `IOWeight=50` |
-| `release.sh` | run from the copied build | installs a release: checks the pins, asks wsd whether volume maintenance runs (refuses while it does; `--force`), copy, image build (every pin of `deploy/workspace/versions.env` as a `--build-arg`), smoke container, switch, restart, health check; `--rollback` |
+| `release.sh` | run from the copied build | installs a release: checks the pins, asks wsd whether volume maintenance runs (refuses while it does; `--force`), copy, image build (every pin of `deploy/workspace/versions.env` as a `--build-arg`), smoke container, switch, restart, health check; `--rollback` (first asks the target release's own doctor whether it can read `cloud.yaml` and `acl.yaml`) |
 
 `scripts/deploy-blocks.test.ts` (in the repository) checks that `cloud.yaml`, `acl.yaml`, `acl-password.yaml` and the
 Apache vhost equal the spec's blocks, the units carry the spec's values, the password-mode drop-ins leave no GitHub
 credential to load (opt-in `HALUGRAPH_TEST_SYSTEMD_USER=1`: also under a real systemd), every root block here is
-marked, and `release.sh` works against stubs.
+marked, and `release.sh` works against stubs. For published sites (spec §13.13) it also checks that both publish
+vhosts equal the blocks of §13.13 and serve the shipped `publish_domain` (`halugraph.cc`, `*.halugraph.cc`), that every
+ranges vhost lists the same Cloudflare ranges, that the shipped `cloud.yaml` parses with publishing on (and with the
+access it names), what this runbook says about publishing, and that `release.sh --rollback` refuses a release whose
+doctor cannot read the configuration or the ACL.
 
 **A demo without GitHub?** Sign-in with passwords (`auth: password`) needs no GitHub App, no GitHub account and no
 GitHub credential: follow the steps below with the changes of "Demo setup without GitHub (`auth: password`)" at the
@@ -82,6 +91,16 @@ sudo ip6tables -S FORWARD
 sudo apache2ctl -S
 sudo losetup -l
 ```
+
+**The Public Suffix List (published sites, the owner, before publishing; spec §13.13).** Browsers group hosts into
+sites by the Public Suffix List: until `halugraph.cc` is on it **and** that list has shipped in stable browsers
+(months after the request), every user's host `<login>.halugraph.cc` is the same site — one user's site can set
+cookies every other user's site receives, and one flagged page can get the whole domain flagged. So ask for the entry
+first: hold `halugraph.cc` with more than two years left on its registration, add a TXT record `_psl.halugraph.cc`
+naming the pull request, and open the pull request to the PSL's private section
+(<https://github.com/publicsuffix/list>). Until it has shipped, `publishing: { access: acl }` (only ACL entries with
+`publish: true`) is the safe setting; ornio runs `access: everyone` by the host owner's decision of 2026-10-02, and
+`doctor` warns about it ("Publishing on a running install").
 
 Expected (spec §13.4): Engine ≥ 25 (API ≥ 1.44); runc ≥ 1.2.8, 1.3.3 or 1.4; `CgroupVersion=2`, `CgroupDriver=systemd`,
 MemoryLimit / SwapLimit / PidsLimit / CPUCfsQuota all `true` (otherwise limits are silently ignored — stop here);
@@ -226,6 +245,14 @@ that still holds a placeholder (`<…>`) keeps the gateway from starting (`"proj
 a placeholder`; `halugraph-cloud doctor` says the same). List only repositories you trust: a project from a template is a copy of whatever the
 repository holds when a user clicks Create. The workspaces fetch a template themselves (https only, through their
 firewall), so the template's host must be reachable from them like GitHub is.
+
+`publish_domain: halugraph.cc` and `publishing: { access: everyone }` turn **published sites** on (spec §13.13): a user's
+Publish copies a build to `https://<login>.halugraph.cc/<slug>/`. `access: everyone` is ornio's, the host owner's
+decision (every allowed user may publish unless their ACL entry says `publish: false`); the code's default, `acl`, lets
+only ACL entries with `publish: true` publish. Sites need the `halugraph.cc` zone, its certificate and vhost (steps 8
+and 9) and the Public Suffix List request (step 0); to leave publishing off, delete the `publish_domain` and
+`publishing` lines (and the comment lines under them). On an install that already runs, add them in the order of
+"Publishing on a running install" below — release first, configuration last.
 
 ```sh
 sudo install -m 0640 -o root -g halugraph ~/halugraph-build/deploy/ornio/cloud.yaml /etc/halugraph/cloud.yaml
@@ -384,10 +411,20 @@ operator's call — an interrupted shrink leaves the volume for `volume check <l
 
 **Rollback** (the previous release and its image are still there). **Needs the host owner's approval.** Rolling
 back to a release from before preview access reopens previews to anyone who has a link (capability URLs again) until
-the next release.
+the next release. A gateway refuses keys it does not know, so before rolling back to a release from before
+publishing (spec §13.13) or templates, first remove every key it does not know from `/etc/halugraph/cloud.yaml` —
+`publish_domain` and `publishing`, `project_templates` — and every `publish:` line from the entries of
+`/etc/halugraph/acl.yaml` (an older release's ACL parser refuses the key, and its gateway then denies **every** login
+while `/_/health` still passes), with `sudoedit` (**Needs the host owner's approval.**). `release.sh --rollback`
+checks both before anything changes: it runs the target release's own
+`halugraph-cloud doctor --no-probe --json --config /etc/halugraph/cloud.yaml` and refuses to switch when that
+release's configuration check or its ACL check fails (or is missing), naming the key. `/var/lib/halugraph/sites/` is
+left as it is; setting `publish_domain` again later serves the same sites.
 
 ```sh
 ls /opt/halugraph/releases
+sudoedit /etc/halugraph/cloud.yaml            # only to a release from before a key: remove publish_domain, publishing, …
+sudoedit /etc/halugraph/acl.yaml              # only to a release from before publishing: remove every publish: line
 sudo sh /opt/halugraph/current/deploy/ornio/release.sh --rollback <version>-<sha7>
 ```
 
@@ -398,7 +435,8 @@ it was).
 
 ## 8. Cloudflare, DNS and certificates (the owner, in the Cloudflare dashboard)
 
-Both zones (`halugraph.com` and `halugraph-preview.com`, spec §13.7, §13.9):
+Both zones (`halugraph.com` and `halugraph-preview.com`, spec §13.7, §13.9; the third, `halugraph.cc` for published
+sites, is at the end of this step):
 
 * **DNS** (proxied, orange cloud): `halugraph.com` A (and AAAA if the host has IPv6) → ornio's public address;
   `www` CNAME → `halugraph.com`; in the preview zone a wildcard `*` A → the same address (Universal SSL covers one
@@ -447,6 +485,41 @@ Both zones (`halugraph.com` and `halugraph-preview.com`, spec §13.7, §13.9):
 * Limits that shape halugraph: the free plan's 100 MB request body (`max_attachment_mb` ≤ 95) and 100 s response
   time (the gateway answers within 95 s).
 
+**The publish zone `halugraph.cc`** (published sites, spec §13.13 Deployment; on a running install in the order of
+"Publishing on a running install"). Every user's sites are `https://<login>.halugraph.cc/` (the apex and `www.`
+redirect to `https://halugraph.com/`), so this zone serves the apex and one wildcard level, `*.halugraph.cc`, and
+nothing else:
+
+1. **The zone.** `halugraph.cc` registered with more than two years left (a Public Suffix List requirement, step 0);
+   add the zone to the owner's Cloudflare account, set the registrar's nameservers to Cloudflare's, and wait until it
+   is **Active**.
+2. **SSL/TLS**: **Full (strict)**, Minimum TLS **1.2**, **Always Use HTTPS**. Universal SSL covers the apex and one
+   wildcard level — exactly these hosts; its certificate for `*.halugraph.cc` can take up to 24 h after activation
+   (SSL/TLS → Edge Certificates shows it Active).
+3. **An Origin CA certificate** for `halugraph.cc, *.halugraph.cc`, saved as `origin-halugraph.cc.pem` and `.key` for
+   step 9.
+4. **Caching and features**: Browser Cache TTL **Respect Existing Headers**; a Cache Rule **bypass cache** for every
+   request of the zone (`true`): a takedown must act at the next request, and the gateway's `no-cache` and 304s keep
+   it cheap. **Off**: Rocket Loader, Email Obfuscation, Server-Side Excludes, Automatic HTTPS Rewrites, Early Hints,
+   Speed Brain, Polish, Mirage, Cloudflare Fonts, Zaraz, Web Analytics' automatic setup, **Always Online** (it would
+   keep serving an unpublished site from Cloudflare's archive), Bot Fight Mode and Browser Integrity Check; Security
+   Level **Essentially Off**. **No challenge, rate-limiting or bot rule on this zone**: they set cookies
+   (`__cf_bm`, `_cfuvid`, `cf_clearance`) on users' sites, which keep no cookies (every HTML page clears them with
+   `Clear-Site-Data`, and `doctor`'s `e2e-publish-site` fails on a `set-cookie`), and they stop link-preview bots.
+   Until the Public Suffix List entry has shipped, any cookie one site sets with `Domain=halugraph.cc` reaches every
+   other user's site; a visitor whose requests grow too large from such cookies clears the cookies of `halugraph.cc`
+   in the browser.
+5. **Mail records** (the domain sends no mail, so nobody can send mail as it): null MX `MX 0 .`, SPF
+   `TXT "v=spf1 -all"`, DMARC `_dmarc TXT "v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s"`.
+6. **Authenticated Origin Pulls** (only with `halugraph-publish.conf`): zone-level, with the same uploaded client
+   certificate as the other zones. ornio's demo vhost `halugraph-publish-cf-ranges.conf` admits Cloudflare's address
+   ranges instead.
+7. **DNS — only after the operator enabled the vhost** (step 9): proxied (orange cloud) `A` (and `AAAA`) for the apex
+   `halugraph.cc` and for `*`, to ornio's public address.
+8. Optional: a CAA record (Cloudflare then adds the authorities Universal SSL uses; check that Edge Certificates stays
+   Active).
+9. **Monitoring**: add `halugraph.cc` to Google Search Console (Security issues), to hear of a Safe Browsing flag.
+
 ---
 
 ## 9. Apache
@@ -488,6 +561,37 @@ sudo systemctl reload apache2
 `/run/halugraph/gateway.sock` (group www-data, 0660); other vhosts' code can too, which is acceptable because the
 gateway takes identity from the session cookie alone.
 
+**The publish vhost** (published sites, spec §13.13). A vhost of its own, because one vhost presents one certificate:
+`halugraph.cc` and `*.halugraph.cc` with the Origin CA certificate of step 8 (`origin-halugraph.cc.pem` / `.key`,
+key root 0600). It is `halugraph.conf` with these differences: `Cookie` and `Authorization` are dropped before the
+gateway and `Set-Cookie` never goes out (the gateway sends none on a site host; defence in depth), request bodies are at
+most 64 KiB (sites take none), no WebSocket, and its own logs (`halugraph-publish-access.log`,
+`halugraph-publish-error.log`), so public site traffic is kept apart. Methods are limited by the gateway (405), not by
+Apache. Enable it **before** the owner adds the zone's DNS records (step 8, item 7). With Authenticated Origin Pulls
+(`apache/halugraph-publish.conf`). **Needs the host owner's approval.**
+
+```sh
+sudo install -m 0644 -o root -g root /path/to/origin-halugraph.cc.pem /etc/halugraph/tls/
+sudo install -m 0600 -o root -g root /path/to/origin-halugraph.cc.key /etc/halugraph/tls/
+sudo install -m 0644 -o root -g root ~/halugraph-build/deploy/ornio/apache/halugraph-publish.conf /etc/apache2/sites-available/
+sudo a2ensite halugraph-publish
+sudo apache2ctl configtest
+sudo systemctl reload apache2
+```
+
+Or, next to the demo above (what ornio runs), the variant that admits Cloudflare's address ranges — the same
+`Require ip` lines as `halugraph-cf-ranges.conf` (update both when they change), installed under the same name.
+**Needs the host owner's approval.**
+
+```sh
+sudo install -m 0644 -o root -g root /path/to/origin-halugraph.cc.pem /etc/halugraph/tls/
+sudo install -m 0600 -o root -g root /path/to/origin-halugraph.cc.key /etc/halugraph/tls/
+sudo install -m 0644 -o root -g root ~/halugraph-build/deploy/ornio/apache/halugraph-publish-cf-ranges.conf /etc/apache2/sites-available/halugraph-publish.conf
+sudo a2ensite halugraph-publish
+sudo apache2ctl configtest
+sudo systemctl reload apache2
+```
+
 ---
 
 ## 10. Verify
@@ -517,6 +621,15 @@ curl -s https://abcdefghijklmnop.halugraph-preview.com/robots.txt               
 curl -s https://abcdefghijklmnop.halugraph.com/robots.txt                                 # the same with previews on the main domain (ornio's cf-ranges demo)
 ```
 
+Published sites (spec §13.13), read-only:
+
+```sh
+curl -sI https://halugraph.cc/ | grep -iE '^(HTTP|location|cache-control|cf-ray)'                     # 302 to https://halugraph.com/, no-store (www.halugraph.cc the same)
+curl -sI https://doctor.halugraph.cc/hlg-cache-probe.js | grep -iE '^(HTTP|cache-control|etag|cf-cache-status|set-cookie|x-content-type-options)'   # 200, no-cache, nosniff, no set-cookie; run it twice: the same etag, never HIT
+curl -sI https://nobody-here.halugraph.cc/ | grep -iE '^(HTTP|cache-control|set-cookie)'             # 404 (the same page for every login), no set-cookie
+curl -sv --connect-timeout 5 --resolve halugraph.cc:443:<the host's public address> https://halugraph.cc/ 2>&1 | grep -iE 'alert|certificate required|HTTP/'   # direct to the origin: 403 (the ranges vhost) or a failed handshake (Authenticated Origin Pulls)
+```
+
 Then, as root. **Needs the host owner's approval.**
 
 ```sh
@@ -535,7 +648,16 @@ wsd stopping, warns: no reboot or poweroff then). *(spec §13.14)* `og-file` che
 0644 in 0755 folders); `e2e-public` checks the landing page as Cloudflare delivers it (indexable, no injected script,
 its canonical and `og:image`), what robots.txt means for the link-preview bots, sitemap.xml and the `X-Robots-Tag` of a
 private answer; `e2e-og` fetches the `og:image` twice (an immutable 1200 × 630 PNG, then a Cloudflare `HIT`); and
-`e2e-preview` a random preview host's robots.txt (`Disallow: /`). Its probe workspace must fail to reach the host's addresses, the LAN gateway, another probe and port 25,
+`e2e-preview` a random preview host's robots.txt (`Disallow: /`). *(spec §13.13, skipped while `publish_domain` is
+unset)* `publish-config` names the access, how many users may publish, the sites and their size, and warns with
+`access: everyone` (until `halugraph.cc` is on the Public Suffix List in stable browsers every user's site is one site —
+expected on ornio, the host owner's decision) and for GitHub ACL entries without `id` (a GitHub rename picks the host);
+`tls-publish` checks `origin-halugraph.cc.pem`; `aop-publish` that the publish vhost refuses a direct request **with its
+own certificate** (a `default-ssl` catch-all answering for `halugraph.cc` fails); `e2e-publish-apex` the apex's 302;
+`e2e-publish-site` the probe host `doctor.halugraph.cc` twice (`no-cache`, the same ETag, never a `HIT`, no cookie);
+`sites-dir` `/var/lib/halugraph/sites/` (halugraph 0700; `index.json` and `blocks.json` read without following a link,
+never printed; a missing index while snapshots exist fails, with `sites rebuild-index` as the fix) and the free space and
+inodes of `/var/lib/halugraph`. Its probe workspace must fail to reach the host's addresses, the LAN gateway, another probe and port 25,
 must reach `https://api.github.com`, and must show no `/dev/nv*`, `CapEff: 0`, `NoNewPrivs: 1`, `Seccomp: 2`, its
 own uid and a read-only `/usr`.
 
@@ -576,6 +698,117 @@ afterwards.
       GitHub; Pull and merge after an edit on GitHub; "New project from GitHub" imports it.
 - [ ] Leave the project idle for `idle.stop_after_min`: the workspace stops; opening the project starts it again.
 - [ ] `sudo systemctl restart halugraph-gateway halugraph-wsd` keeps workspaces and terminals running.
+- [ ] Published sites (spec §13.13): a compiled project → **Publish** → its site opens at
+      `https://<login>.halugraph.cc/<slug>/`; Republish the latest build; make it the default (`https://<login>.halugraph.cc/`);
+      a dashboard rename (the old path 404s, the new one serves, the default follows); stop the workspace: the site stays
+      up; Unpublish (404 at once); an admin's Unpublish on `/_/admin/` (taken down, kept 30 days); Block publishing and
+      Unblock (offline and back).
+
+---
+
+## Publishing on a running install
+
+Published sites (spec §13.13) on an install that already runs, in this order — **release first, configuration last**:
+a gateway older than publishing refuses `publish_domain` and `publishing` as unknown keys and would not start, so the
+keys go in only once a release that knows them runs. Nothing is public before step 6.
+
+**1. The release** (as in step 7). **Needs the host owner's approval.** Workspaces get the new supervisor at their next
+start; until then their publishes end `outdated`, and the project page offers **Restart workspace**.
+
+```sh
+sudo sh ~/halugraph-build/deploy/ornio/release.sh ~/halugraph-build
+```
+
+**2. Room for the sites.** Published snapshots live on the gateway's disk, `/var/lib/halugraph/sites/` (not in the
+users' images: up to `max_sites` × `max_site_mb` per user, 1000 MiB at the defaults). The free space must stay above
+`store.host_min_free_gb` (100 GB) plus the sites you expect, and the free inodes above 2 × `max_site_files` + 10 000;
+below either every publish answers 507 `sites-full`. **Needs the host owner's approval.** (Read-only.)
+
+```sh
+df -h /var/lib/halugraph
+df -i /var/lib/halugraph
+```
+
+**3. The owner: the publish zone and its certificate** — step 8, "The publish zone `halugraph.cc`", items 1–6 (the zone,
+SSL/TLS, the Origin CA certificate for `halugraph.cc, *.halugraph.cc`, caching and the features off, the mail records,
+Authenticated Origin Pulls), and the Public Suffix List request (step 0). Not the DNS records yet.
+
+**4. The vhost** (step 9, "The publish vhost"; ornio runs the ranges variant next to `halugraph-cf-ranges.conf`, the
+other one is `apache/halugraph-publish.conf`). **Needs the host owner's approval.**
+
+```sh
+sudo install -m 0644 -o root -g root /path/to/origin-halugraph.cc.pem /etc/halugraph/tls/
+sudo install -m 0600 -o root -g root /path/to/origin-halugraph.cc.key /etc/halugraph/tls/
+sudo install -m 0644 -o root -g root ~/halugraph-build/deploy/ornio/apache/halugraph-publish-cf-ranges.conf /etc/apache2/sites-available/halugraph-publish.conf
+sudo a2ensite halugraph-publish
+sudo apache2ctl configtest
+sudo systemctl reload apache2
+```
+
+**5. The owner: the DNS records** — step 8, item 7: proxied `A` (and `AAAA`) records for `halugraph.cc` and `*`.
+
+**6. The configuration.** **Needs the host owner's approval.** Add the shipped `cloud.yaml`'s two lines after
+`preview_same_site`: `publish_domain: halugraph.cc` and ornio's `publishing: { access: everyone }` — the host owner's
+decision of 2026-10-02: every allowed user may publish unless their ACL entry says `publish: false` (with the comment
+lines under it). With `access: acl` instead (the code's default), also put `publish: true` on each ACL entry that may
+publish. Then restart the gateway: workspaces keep running, open pages reconnect.
+
+```sh
+sudoedit /etc/halugraph/cloud.yaml            # publish_domain: halugraph.cc and publishing: { access: everyone }
+sudoedit /etc/halugraph/acl.yaml              # only with access: acl — publish: true on each entry that may publish
+sudo halugraph-cloud acl check
+sudo systemctl restart halugraph-gateway.service
+```
+
+**7. doctor.** **Needs the host owner's approval.** Every publishing finding passes, except that `publish-config`
+warns with `access: everyone` ("until halugraph.cc is on the Public Suffix List in stable browsers, every user's site
+is one site"): on ornio that warning is expected — the owner's decision — so doctor exits 2.
+
+```sh
+sudo halugraph-cloud doctor --no-probe
+```
+
+**8. The checks** — step 10's "Published sites" lines (read-only), then the checklist item "Published sites":
+
+```sh
+curl -sI https://halugraph.cc/ | grep -iE '^(HTTP|location|cf-ray)'                                     # 302 to https://halugraph.com/
+curl -sI https://doctor.halugraph.cc/hlg-cache-probe.js | grep -iE '^(HTTP|cache-control|etag|cf-cache-status|set-cookie)'   # twice: 200, no-cache, the same etag, never HIT, no set-cookie
+curl -sv --connect-timeout 5 --resolve halugraph.cc:443:<the host's public address> https://halugraph.cc/ 2>&1 | grep -iE 'alert|certificate required|HTTP/'   # 403 or a failed handshake
+```
+
+**Turning it off**: remove `publish_domain` (and `publishing`) from `cloud.yaml` and restart the gateway
+(**Needs the host owner's approval.**): every host of `halugraph.cc` then answers 421, and `/var/lib/halugraph/sites/`
+is kept — setting it again serves the same sites. A rollback to a release from before publishing needs the same edit
+first, and every `publish:` line out of `acl.yaml` too ("Rollback", step 7).
+
+---
+
+## Emergency takedown
+
+When a published site must go **now** (phishing, malware, a legal demand), fastest first; the block is the one that
+lasts:
+
+* **At Cloudflare** (the owner; instant at the edge, nothing changes on the host): Security → WAF → Custom rules → a
+  rule with the expression `(http.host eq "<login>.halugraph.cc")` and the action **Block**. Remove it once the site
+  is blocked or unpublished in halugraph.
+* **Every site at once**: the publish vhost off (`halugraph.com` and the previews keep working; `a2ensite` brings it
+  back). **Needs the host owner's approval.**
+
+```sh
+sudo a2dissite halugraph-publish && sudo systemctl reload apache2
+```
+
+* **In halugraph, lasting** (what the admin page's **Block publishing** and **Unpublish** do; the gateway sees it
+  within 1 s, and the next request gets 404): a block takes all of that user's sites offline (kept) and refuses their
+  publishing until `sites unblock`; an unpublish takes one site down and keeps its copy 30 days as evidence (`--purge`:
+  deleted at the next sweep — content that must not be kept). A takedown goes on even when its host-audit line cannot
+  be written (it says so, and the system journal gets it). **Needs the host owner's approval.**
+
+```sh
+sudo halugraph-cloud sites block <login> --reason "phishing, report #123"
+sudo halugraph-cloud sites unpublish <login> <slug> --reason "phishing, report #123"
+sudo halugraph-cloud sites list
+```
 
 ---
 
@@ -728,6 +961,11 @@ sudo systemctl restart halugraph-wsd.service halugraph-gateway.service
 | audit chain | `sudo halugraph-cloud audit verify` |
 | logs | `journalctl -u halugraph-gateway -u halugraph-wsd` (the audit log also in `/var/lib/halugraph/gateway/audit/`) |
 | stop halugraph entirely | `sudo systemctl stop halugraph-gateway.socket halugraph-gateway.service` then `sudo systemctl stop halugraph-workspaces.service halugraph-wsd.service` (wsd's stop waits for a running repair / shrink, up to 6 h) |
+| published sites (spec §13.13) | `sudo halugraph-cloud sites list [--json]` — every site with its owner, size and state |
+| take a site down | `sudo halugraph-cloud sites unpublish <login> (<slug> \| --project <id> \| --all) --reason "…"` (kept 30 days as evidence; `--purge`: deleted at the next sweep) |
+| stop a user's publishing | `sudo halugraph-cloud sites block <login> --reason "…"` (their sites offline, kept); `sudo halugraph-cloud sites unblock <login>` |
+| a damaged or lost site index | `sudo halugraph-cloud sites rebuild-index` (a dry run: what it would write), then `--apply` (refused while `index.json` is valid, unless `--force`; quarantined copies, and copies that were unpublished or replaced, never come back — the dry run lists them —, defaults are not recoverable, `blocks.json` is never touched) |
+| disk and inodes of the sites | `df -h /var/lib/halugraph; df -i /var/lib/halugraph` (`doctor`'s `sites-dir`; the admin page shows both) |
 | reboot the host | first `sudo halugraph-cloud doctor --no-probe`: not while its "volume maintenance" finding warns — it lists wsd's maintenance as `#<seq> <verb> since <time>` and says "do not reboot or power off the host now" (a reboot or poweroff is forced after 30 min, `resize2fs` too — "A reboot or poweroff does not wait 6 hours", step 7); reboot when it passes |
 
 `users retire` and `volume …` are done by wsd itself, on its admin socket (`/run/halugraph-wsd/admin.sock`,
@@ -740,4 +978,8 @@ connects to wsd and reads `acl.yaml` as root, then drops to the data folder's ow
 profile that says another one is refused (the gateway can write the data folder, not the ACL); without one the CLI
 says the id came from the data folder.
 
-**Backups are not part of M7.** Push is every user's backup; the dashboard says so.
+**Backups are not part of M7.** Push is every user's backup; the dashboard says so. Published sites
+(`/var/lib/halugraph/sites/`) are not backed up either: they are copies of builds, which their owners can publish
+again. To copy them consistently, stop the gateway first, or copy `index.json` and `blocks.json` first and `v/` within
+5 minutes (an old version is deleted 5 minutes after a republish); a restore also needs `users/` (sites are keyed by
+user and project ids).

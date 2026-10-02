@@ -11,10 +11,12 @@
  *    "Push target…" are not there, `?target=<slug>` opens no picker; the GitHub routes answer 409 `not-available`;
  *  - Push runs in the workspace with the user's own git (`HostedInfo.push` = `workspace`, the gateway passes
  *    `/api/git/*` through): no remote → Push asks for one (and says how to set up a git sign-in in a terminal) → a bare
- *    repository on this machine → the push lands (the project's HEAD on the remote's main) → again: up to date.
+ *    repository on this machine → the push lands (the project's HEAD on the remote's main) → again: up to date;
+ *  - *(spec §13.13)* Publish works the same without GitHub: the project page publishes a build to alice's own host
+ *    (`cloud.siteOrigin('alice')`), and the sign-in screen names the only address that asks for the password.
  */
 import { test as base, expect, type Page, type Response } from '@playwright/test';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { BROWSER_ARGS } from '../project';
 import { CLOUD_BROWSER_ARGS, cloudFixtures, demoPassword, type CloudFixtures } from '../cloud';
@@ -221,4 +223,36 @@ test('Push runs in the workspace: no remote → Push asks for one → a bare rep
   const after = await alice.get('/alice/synth/api/git/remote');
   expect(after.json()).toMatchObject({ remote: 'origin', url: bare, upstream: 'origin/main', ahead: 0 });
   expect(after.json().github).toBeUndefined();
+});
+
+test('Publish without GitHub: the project page publishes a build to alice’s own host; the sign-in screen names the only address that asks for the password', async ({ page, cloud }) => {
+  test.setTimeout(240_000);
+  const alice = await cloud.api('alice');
+  const me = await alice.me();
+  expect(me.publish).toMatchObject({ domain: 'hlgpub.localhost', siteUrl: `${cloud.siteOrigin('alice')}/` });
+  await alice.createProject('synth');
+  // a succeeded build (setup, not under test), there before the project server starts and lists its compiles
+  const id = '20261002-100000';
+  const dir = cloud.projectDir(me.user.id, 'synth');
+  mkdirSync(join(dir, 'agents', 'compiles', id), { recursive: true });
+  writeFileSync(join(dir, 'agents', 'compiles', id, 'compile.json'), JSON.stringify({ id, graph: 'main', requestedAt: '2026-10-02T10:00:00.000Z', state: 'succeeded', finishedAt: '2026-10-02T10:00:01.000Z' }));
+  mkdirSync(join(dir, 'agents', 'compiles', 'build', id), { recursive: true });
+  writeFileSync(join(dir, 'agents', 'compiles', 'build', id, 'index.html'), '<!doctype html><meta charset="utf-8"><h1>Published in password mode ✨</h1>\n');
+  await alice.openProject('synth');
+
+  await page.goto(`${cloud.origin}/_/signin`);
+  await expect(page.getByText(`halugraph asks for your password only on ${cloud.host}.`)).toBeVisible();
+  await cloud.signIn(page, 'alice', { returnPath: '/alice/synth/' });
+  await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true, null, SLOW);
+  const button = page.getByTestId('publish-button');
+  await expect(button).toBeEnabled(SLOW);
+  await button.click();
+  const dialog = page.getByTestId('publish-dialog');
+  await expect(dialog.getByTestId('publish-build')).toHaveValue(id);
+  await dialog.getByTestId('publish-submit').click();
+  await expect(dialog).toHaveAttribute('data-state', 'published', SLOW);
+  const site = await cloud.request({ host: cloud.siteHost('alice'), path: '/synth/' });
+  expect(site.status).toBe(200);
+  expect(site.text).toContain('Published in password mode ✨');
+  expect(site.headers['set-cookie']).toBeUndefined();
 });

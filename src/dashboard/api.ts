@@ -10,15 +10,26 @@
  * *(auth: password)* `passwordSignIn` (`POST /_/auth/password`, the sign-in page's one call) is the exception: its
  * 401 is "Wrong login or password" (`cloud-password-wrong`), never "signed out"; a 429 / 503 says when to try again
  * (`Retry-After`), a 503 `cloud-acl-invalid` keeps the gateway's words and hint.
+ *
+ * *(spec §13.13)* Publishing: `publishSite` (202, the operation), `unpublishSite` / `setDefaultSite` (the user's new
+ * `CloudPublishInfo`), and the admin's `adminSites` / `adminUnpublishSite` / `adminPublishing` (the new
+ * `AdminSitesResponse`). Every route is a plain 404 while the site has no publish domain. Bodies carry only the
+ * contract's keys (the gateway refuses unknown ones) and no empty `reason`.
  */
 import type { ApiError } from '../shared/api';
 import type {
   AdminAuditResponse,
   AdminOverviewResponse,
+  AdminPublishingRequest,
+  AdminSitesResponse,
+  AdminUnpublishSiteRequest,
+  CloudDefaultSiteRequest,
   CloudMeResponse,
   CloudOperation,
   CloudProject,
   CloudProjectCreateRequest,
+  CloudPublishInfo,
+  CloudPublishRequest,
   CloudSessionsResponse,
   GithubReposResponse,
   PasswordSignInRequest,
@@ -81,6 +92,17 @@ export interface CloudApi {
   adminAudit(before?: string): Promise<AdminAuditResponse>;
   adminStopWorkspace(userId: number): Promise<void>;
   adminEndSessions(userId: number): Promise<void>;
+  /** *(spec §13.13)* 202: the publish operation (`compile`: a compile id or "latest"). */
+  publishSite(slug: string, r: CloudPublishRequest): Promise<CloudOperation>;
+  /** One of the caller's sites (orphans included), by project id → the user's publishing info afterwards. */
+  unpublishSite(projectId: string): Promise<CloudPublishInfo>;
+  /** One of the caller's served sites, or null for none → the user's publishing info afterwards. */
+  setDefaultSite(projectId: string | null): Promise<CloudPublishInfo>;
+  adminSites(): Promise<AdminSitesResponse>;
+  /** Takes a site down; its snapshot is quarantined for 30 days. */
+  adminUnpublishSite(userId: number, projectId: string, reason?: string): Promise<AdminSitesResponse>;
+  /** Blocks (`true`) or unblocks a user's publishing. */
+  adminPublishing(userId: number, blocked: boolean, reason?: string): Promise<AdminSitesResponse>;
 }
 
 export interface CloudApiOptions {
@@ -118,6 +140,25 @@ function operationOf(body: unknown): CloudOperation | null {
 function projectOf(body: unknown): CloudProject | null {
   const p = (body as { project?: unknown } | null)?.project;
   return p && typeof p === 'object' ? (p as CloudProject) : null;
+}
+
+/** `CloudSitesResponse.publish`, or an "unexpected answer" error. */
+function publishOf(body: unknown, status = 200): CloudPublishInfo {
+  const p = (body as { publish?: unknown } | null)?.publish;
+  if (!p || typeof p !== 'object' || !Array.isArray((p as { sites?: unknown }).sites)) throw new CloudApiError(status, 'halugraph sent an unexpected answer (no publishing info)');
+  return p as CloudPublishInfo;
+}
+
+function adminSitesOf(body: unknown): AdminSitesResponse {
+  const b = body as Partial<AdminSitesResponse> | null | undefined;
+  if (!b || !Array.isArray(b.sites) || !Array.isArray(b.blocks)) throw new CloudApiError(200, 'halugraph sent an unexpected answer (no sites)');
+  return b as AdminSitesResponse;
+}
+
+/** An admin's reason, trimmed; absent when empty. */
+function reasonOf(reason: string | undefined): { reason?: string } {
+  const r = reason?.trim() ?? '';
+  return r === '' ? {} : { reason: r };
 }
 
 export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
@@ -217,5 +258,16 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
     adminAudit: async (before) => (await call('adminAudit', {}, undefined, { before })) as AdminAuditResponse,
     adminStopWorkspace: (id) => done(call('adminStopWorkspace', { id })),
     adminEndSessions: (id) => done(call('adminEndSessions', { id })),
+    async publishSite(slug, r) {
+      const body: CloudPublishRequest = { compile: r.compile, ...(r.makeDefault !== undefined ? { makeDefault: r.makeDefault } : {}) };
+      const op = operationOf(await call('publishSite', { slug }, body));
+      if (!op) throw new CloudApiError(202, 'halugraph sent an unexpected answer (no operation)');
+      return op;
+    },
+    unpublishSite: async (projectId) => publishOf(await call('unpublishSite', { id: projectId })),
+    setDefaultSite: async (projectId) => publishOf(await call('setDefaultSite', {}, { projectId } satisfies CloudDefaultSiteRequest)),
+    adminSites: async () => adminSitesOf(await call('adminSites')),
+    adminUnpublishSite: async (id, project, reason) => adminSitesOf(await call('adminUnpublishSite', { id, project }, reasonOf(reason) satisfies AdminUnpublishSiteRequest)),
+    adminPublishing: async (id, blocked, reason) => adminSitesOf(await call('adminPublishing', { id }, { blocked, ...reasonOf(reason) } satisfies AdminPublishingRequest)),
   };
 }

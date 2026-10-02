@@ -1,6 +1,6 @@
 /**
- * The cloud gateway's own JSON API (M7, spec §13.2, §13.3, §13.8): used by the dashboard, the admin page and the
- * project UI in hosted mode. Everything lives under `/_/api/`. Identity comes from the session cookie only;
+ * The cloud gateway's own JSON API (M7, spec §13.2, §13.3, §13.8, §13.13): used by the dashboard, the admin page and
+ * the project UI in hosted mode. Everything lives under `/_/api/`. Identity comes from the session cookie only;
  * mutating requests follow the gateway's request checks (exact Origin, JSON, Fetch Metadata — spec §13.3).
  * Pure types and constants, no Node or DOM dependencies.
  */
@@ -93,7 +93,140 @@ export interface CloudProject {
   compilesBytes?: number;
   /** The bound GitHub repository (spec §13.8). */
   target?: { owner: string; repo: string; htmlUrl: string };
+  /** The project's published site (spec §13.13); absent when it has none or publishing is off. */
+  site?: CloudSite;
 }
+
+/** One published site (spec §13.13), as its owner sees it. */
+export interface CloudSite {
+  projectId: string;
+  /** The project's current slug = the site's path; for an orphan, its slug at the last publish. */
+  slug: string;
+  /** e.g. "https://skmp.halugraph.cc/neon-synth/"; absent while the site is not served. */
+  url?: string;
+  /** The compile id of the published build. */
+  compile: string;
+  publishedAt: string;
+  bytes: number;
+  files: number;
+  /** Hidden names (a leading ".") left out of the snapshot. */
+  skipped?: number;
+  /** The user's default site, also served at "https://<login>.<publish_domain>/". */
+  isDefault: boolean;
+  /** The default site's top-level names hidden at "/" by the user's published slugs (≤ 200). */
+  shadowed?: string[];
+  /** Why the site is not served: its project is gone (an orphan), the login cannot publish, publishing is not allowed, or a block. */
+  notServed?: 'project-gone' | 'login' | 'not-allowed' | 'blocked';
+}
+
+/** Why a user cannot publish (spec §13.13 Who may publish). */
+export type PublishProblemCode = 'login' | 'not-allowed' | 'blocked';
+
+/** The fixed texts of two problem codes (the `login` text is `publishLoginProblem`'s sentence, cloudNames.ts). */
+export const PUBLISH_PROBLEM_TEXT: Readonly<Record<Exclude<PublishProblemCode, 'login'>, string>> = {
+  'not-allowed': "Publishing isn't turned on for your account — ask the administrator.",
+  blocked: 'The administrator turned publishing off for your account. Your published sites are offline.',
+};
+
+/** `CloudMeResponse.publish` (spec §13.13 API); absent when publishing is off. */
+export interface CloudPublishInfo {
+  /** The publish domain, e.g. "halugraph.cc". */
+  domain: string;
+  /** The user's host, e.g. "https://skmp.halugraph.cc/"; absent when the login cannot publish. */
+  siteUrl?: string;
+  problem?: { code: PublishProblemCode; text: string };
+  maxSites: number;
+  maxSiteBytes: number;
+  maxSiteFiles: number;
+  /** Bytes of the user's live snapshots. */
+  usedBytes: number;
+  defaultProjectId?: string;
+  /** The default site's top-level names (≤ 200), for the shadowing warning before a publish. */
+  defaultTopNames?: string[];
+  /** Every site of the user, orphans included. */
+  sites: CloudSite[];
+}
+
+/** `POST /_/api/projects/<slug>/publish` → 202 `CloudOperationResponse` (kind `publish`). */
+export interface CloudPublishRequest {
+  /** A compile id, or "latest" (the dashboard's Republish latest build; the project page always sends an id). */
+  compile: string;
+  makeDefault?: boolean;
+}
+
+/** `POST /_/api/sites/default`: one of the caller's served sites, or null for none. */
+export interface CloudDefaultSiteRequest {
+  projectId: string | null;
+}
+
+/** `POST /_/api/sites/<id>/unpublish`, `POST /_/api/sites/default`. */
+export interface CloudSitesResponse {
+  publish: CloudPublishInfo;
+}
+
+/** One row of the admin page's Published sites card (spec §13.13 Access and takedown). */
+export interface AdminSiteRow {
+  userId: number;
+  login: string;
+  projectId: string;
+  slug: string;
+  url?: string;
+  compile: string;
+  publishedAt: string;
+  bytes: number;
+  files: number;
+  isDefault: boolean;
+  state: 'served' | 'access' | 'login' | 'not-allowed' | 'blocked' | 'project-gone' | 'quarantined';
+  /** For a quarantined snapshot: when it is deleted. */
+  quarantinedUntil?: string;
+  /** The login's previous host, when it changed in the last 30 days. */
+  previousLogin?: string;
+}
+
+export interface AdminSiteBlock {
+  userId: number;
+  login: string;
+  by: string;
+  at: string;
+  reason: string;
+}
+
+/** `GET /_/api/admin/sites` and the answer of the admin site actions. */
+export interface AdminSitesResponse {
+  sites: AdminSiteRow[];
+  blocks: AdminSiteBlock[];
+  totalBytes: number;
+  quarantinedBytes: number;
+  /** Of `data_dir`; null when unknown. */
+  diskFreeBytes: number | null;
+  diskFreeInodes: number | null;
+  storage: 'ok' | 'damaged';
+}
+
+/** `POST /_/api/admin/users/<id>/sites/<project>/unpublish`; `reason` ≤ 200 characters. */
+export interface AdminUnpublishSiteRequest {
+  reason?: string;
+}
+
+/** `POST /_/api/admin/users/<id>/publishing`: block (`true`) or unblock a user's publishing. */
+export interface AdminPublishingRequest {
+  blocked: boolean;
+  reason?: string;
+}
+
+/**
+ * The `error.code`s of publishing (spec §13.13 API): the synchronous refusals (`not-published`,
+ * `login-not-publishable`, `publish-not-allowed`, `publish-blocked`, `too-many-sites`, `busy`, `sites-full`,
+ * `sites-unavailable`, `audit-failed`) and the publish operation's failures (`nothing-built`, `no-such-build`,
+ * `too-large`, `refused-content`, `preview-link`, `changed`, `interrupted`, `outdated`, `cancelled`, `timeout`,
+ * `failed`; a workspace start refusal ends it with its own code).
+ */
+export const PUBLISH_ERROR_CODES = [
+  'not-published', 'login-not-publishable', 'publish-not-allowed', 'publish-blocked', 'too-many-sites', 'busy',
+  'sites-full', 'sites-unavailable', 'audit-failed', 'nothing-built', 'no-such-build', 'too-large',
+  'refused-content', 'preview-link', 'changed', 'interrupted', 'outdated', 'cancelled', 'timeout', 'failed',
+] as const;
+export type CloudPublishErrorCode = (typeof PUBLISH_ERROR_CODES)[number];
 
 /** `GET /_/api/me`. */
 export interface CloudMeResponse {
@@ -117,6 +250,8 @@ export interface CloudMeResponse {
    * default, chosen by sending no `template`. Present (possibly empty) from the gateway that has templates on.
    */
   projectTemplates?: CloudProjectTemplate[];
+  /** Publishing (spec §13.13); absent when the site has no publish domain. */
+  publish?: CloudPublishInfo;
 }
 
 /** One configured project template as the dashboard shows it (spec §13.8 New project from a template). */
@@ -195,12 +330,12 @@ export interface GithubReposResponse {
 }
 
 /**
- * A long gateway operation (workspace start, project creation, import; push and pull use `GitOperation` under
- * the project's `api/git/operations/<id>`). Polled at `GET /_/api/operations/<id>`; kept 1 h after it ends.
+ * A long gateway operation (workspace start, project creation, import, publish; push and pull use `GitOperation`
+ * under the project's `api/git/operations/<id>`). Polled at `GET /_/api/operations/<id>`; kept 1 h after it ends.
  */
 export interface CloudOperation {
   id: string;
-  kind: 'start' | 'create' | 'import' | 'restart';
+  kind: 'start' | 'create' | 'import' | 'restart' | 'publish';
   state: 'running' | 'done' | 'failed';
   startedAt: string;
   endedAt?: string;
@@ -209,6 +344,8 @@ export interface CloudOperation {
   project?: CloudProject;
   /** For a create from a template: the template's id (spec §13.8 New project from a template). */
   template?: string;
+  /** For a publish, once done: the site, naming the build it published (spec §13.13). */
+  site?: CloudSite;
   error?: { code: string; message: string; hint?: string };
 }
 
@@ -332,4 +469,14 @@ export const CLOUD_ROUTES = {
   adminAudit: 'GET /_/api/admin/audit',
   adminStopWorkspace: 'POST /_/api/admin/users/<id>/stop',
   adminEndSessions: 'POST /_/api/admin/users/<id>/end-sessions',
+  /** Publishing (spec §13.13): only while the site has a publish domain (else a plain 404). */
+  publishSite: 'POST /_/api/projects/<slug>/publish',
+  unpublishSite: 'POST /_/api/sites/<id>/unpublish',
+  setDefaultSite: 'POST /_/api/sites/default',
+  adminSites: 'GET /_/api/admin/sites',
+  adminUnpublishSite: 'POST /_/api/admin/users/<id>/sites/<project>/unpublish',
+  adminPublishing: 'POST /_/api/admin/users/<id>/publishing',
 } as const;
+
+/** The user routes of publishing (`publishRoutes.ts`: `auth: 'user'`, scope `gateway`); the admin ones are `admin*`. */
+export const PUBLISH_ROUTE_KEYS = ['publishSite', 'unpublishSite', 'setDefaultSite'] as const satisfies readonly (keyof typeof CLOUD_ROUTES)[];

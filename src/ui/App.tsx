@@ -1,6 +1,7 @@
 /**
  * App shell: theme, menu bar, docking workbench, status bar and the global overlays
- * (dialogs, toasts, command palette, quick open, shortcuts, tutorial).
+ * (dialogs, toasts, command palette, quick open, shortcuts, tutorial; *(M7)* the cloud session dialog and
+ * *(Publishing, spec §13.13)* the Publish dialog).
  */
 import { useEffect, useMemo } from 'react';
 import { Alert, Box, Button, CssBaseline, GlobalStyles, LinearProgress } from '@mui/material';
@@ -8,6 +9,7 @@ import { ThemeProvider } from '@mui/material/styles';
 import { AttachmentsHost } from './attachments/AttachmentsHost';
 import { CloudBanner } from './cloud/CloudBanner';
 import { useHosted } from './cloud/hosted';
+import { PublishDialog } from './cloud/PublishDialog';
 import { SessionDialog } from './cloud/SessionDialog';
 import { useCloudSession } from './cloud/session';
 import { CommandPalette } from './commands/CommandPalette';
@@ -97,6 +99,7 @@ export function App() {
       </Box>
       <DialogHost />
       <SessionDialog />
+      <PublishDialog />
       <AttachmentsHost />
       <Toasts />
       <CommandPalette />

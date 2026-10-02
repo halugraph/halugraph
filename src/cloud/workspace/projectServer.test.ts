@@ -1,7 +1,8 @@
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AlreadyRunningError, StartupError, type RunningServer, type StartOptions } from '../../server/server';
+import { AlreadyRunningError, StartupError, startServer, type RunningServer, type StartOptions } from '../../server/server';
 import { removeTree } from '../../server/testSpawn';
 import { hostedStartOptions, parseProjectServerSpec, runProjectServer } from './projectServer';
 import type { ProjectServerSpec } from './runner';
@@ -111,6 +112,54 @@ describe('the project-server spec (spec §13.1)', () => {
     expect(parseProjectServerSpec(spec({ hosted: { ...base.hosted, push: 'x' } }))).toMatch(/hosted\.push/);
     expect(parseProjectServerSpec(spec({ push: 'gateway', hosted: { ...base.hosted, push: 'workspace' } }))).toMatch(/push/);
   });
+});
+
+describe('HostedInfo.publishUrl (spec §13.13): the spec → startServer → ProjectInfo.hosted', () => {
+  const url = 'https://skmp.halugraph.cc/my-synth/';
+  it('is parsed and passed on in hosted.info; absent stays absent; a non-http(s) URL refuses the spec', () => {
+    const base = spec();
+    const parsed = parseProjectServerSpec(spec({ hosted: { ...base.hosted, publishUrl: url } }));
+    if (typeof parsed === 'string') throw new Error(parsed);
+    expect(parsed.hosted.publishUrl).toBe(url);
+    expect(hostedStartOptions(parsed, () => undefined).hosted!.info.publishUrl).toBe(url);
+    const plain = parseProjectServerSpec(base);
+    if (typeof plain === 'string') throw new Error(plain);
+    expect('publishUrl' in plain.hosted).toBe(false);
+    expect(parseProjectServerSpec(spec({ hosted: { ...base.hosted, publishUrl: 'javascript:alert(1)' } }))).toMatch(/hosted\.publishUrl/);
+  });
+
+  it('reaches ProjectInfo.hosted of a real project server (GET /api/project)', async () => {
+    // a real server in-process, hermetic: its own HALUGRAPH_HOME and an empty git configuration
+    const saved = process.env.HALUGRAPH_HOME;
+    process.env.HALUGRAPH_HOME = path.join(dir, 'hlghome');
+    const gitconfig = path.join(dir, 'gitconfig');
+    await fsp.writeFile(gitconfig, '');
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1', HOME: dir, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
+    for (const k of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_DIR', 'GIT_WORK_TREE']) delete env[k];
+    let server: RunningServer | undefined;
+    try {
+      const base = spec();
+      const out: string[] = [];
+      const run = runProjectServer([await specFile(spec({ hosted: { ...base.hosted, publishUrl: url } }))], {
+        start: async (o) => (server = await startServer({ ...o, git: { env } })),
+        out: (l) => out.push(l),
+        err: () => undefined,
+        forceExit: false,
+      });
+      await vi.waitFor(() => expect(out.length).toBeGreaterThan(0), { timeout: 20_000 });
+      const ready = JSON.parse(out[0]) as { ready?: { port: number } };
+      expect(ready.ready).toBeDefined();
+      const info = (await (await fetch(`http://127.0.0.1:${ready.ready!.port}/api/project`)).json()) as { hosted?: Record<string, unknown> };
+      expect(info.hosted?.publishUrl).toBe(url);
+      expect(info.hosted?.publicUrl).toBe(base.hosted.publicUrl);
+      await server!.close();
+      expect(await run).toBe(0);
+    } finally {
+      await server?.close().catch(() => undefined);
+      if (saved === undefined) delete process.env.HALUGRAPH_HOME;
+      else process.env.HALUGRAPH_HOME = saved;
+    }
+  }, 30_000);
 });
 
 describe('runProjectServer', () => {

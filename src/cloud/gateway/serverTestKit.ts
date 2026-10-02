@@ -2,7 +2,9 @@
  * Test-only kit for the gateway core's tests (server.test.ts, serverProxy.test.ts): fakes of `GatewayDeps` (a session
  * store keyed by cookie with `onEnded`, a workspace manager whose `ProjectTarget` points at a local fake supervisor), a
  * fake supervisor that checks the workspace key and can be made hostile, a UI build in a temp folder, and raw HTTP /
- * WebSocket helpers that set any Host header. Never imported by production code.
+ * WebSocket helpers that set any Host header. *(spec §13.13)* The fake supervisor also answers the site-archive route
+ * (`FakeSupervisor.siteArchive`: an archive — honest or built hostile with `siteArchiveBytes` —, dripped, cut, reset,
+ * under another content type, or a JSON refusal). Never imported by production code.
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -250,6 +252,81 @@ export function fakeWorkspaces(): FakeWorkspaces {
   return w;
 }
 
+// ---------------------------------------------------------------------------
+// site archives (spec §13.13 Wire format): honest and hostile ones, for the receiver's and the routes' tests
+// ---------------------------------------------------------------------------
+
+/** One file of a test archive: its path (text, or raw bytes for invalid UTF-8) and its body. */
+export type ArchiveFile = [path: string | Buffer, body: Buffer | string];
+
+export interface ArchiveSpec {
+  compile?: string;
+  files: ArchiveFile[];
+  skipped?: number;
+  /** Header fields to change (a lie), or the raw header line (without its "\n"). */
+  header?: Partial<Record<'v' | 'compile' | 'files' | 'bytes' | 'pathBytes' | 'skipped', unknown>> & Record<string, unknown>;
+  rawHeader?: Buffer | string;
+  /** How it ends: the end marker (default), the abort frame (reason 1 unless given), or nothing. */
+  end?: 'end' | 'abort' | 'none';
+  abortReason?: number;
+  /** Bytes after the end. */
+  trailing?: Buffer;
+  /** Cut the archive after this many bytes (a truncation). */
+  cutAt?: number;
+  /** A frame whose u16 path length is this (65534, 65535, 1025, 0 …) in place of the first file's. */
+  pathLength?: number;
+  /** The first file's declared size differs from its body by this much (+1: a byte too few follows). */
+  sizeDelta?: number;
+}
+
+/** The bytes of a test archive (see `ArchiveSpec`). */
+export function siteArchiveBytes(a: ArchiveSpec): Buffer {
+  const files = a.files.map(([p, b]) => [Buffer.isBuffer(p) ? p : Buffer.from(p), Buffer.isBuffer(b) ? b : Buffer.from(b)] as const);
+  const header = {
+    v: 1,
+    compile: a.compile ?? '20261001-100000',
+    files: files.length,
+    bytes: files.reduce((n, [, b]) => n + b.length, 0),
+    pathBytes: files.reduce((n, [p]) => n + p.length, 0),
+    skipped: a.skipped ?? 0,
+    ...a.header,
+  };
+  const parts: Buffer[] = [Buffer.from(a.rawHeader ?? JSON.stringify(header)), Buffer.from('\n')];
+  files.forEach(([p, b], i) => {
+    const len = Buffer.alloc(2);
+    len.writeUInt16BE(i === 0 && a.pathLength !== undefined ? a.pathLength : p.length);
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(b.length + (i === 0 ? (a.sizeDelta ?? 0) : 0));
+    parts.push(len, p, size, b);
+  });
+  if (a.end === 'abort') parts.push(Buffer.from([0xff, 0xff, a.abortReason ?? 1]));
+  else if (a.end !== 'none') parts.push(Buffer.from([0, 0]));
+  if (a.trailing) parts.push(a.trailing);
+  const all = Buffer.concat(parts);
+  return a.cutAt !== undefined ? all.subarray(0, a.cutAt) : all;
+}
+
+/**
+ * How the fake supervisor answers `POST /control/projects/<slug>/site-archive`:
+ * * `archive`: 200 `application/x-halugraph-site` with these bytes, written in `chunks` pieces (split points for the
+ *   preview scan) every `dripMs` (a slow drip), then ended — or destroyed with `destroyAfter` (a reset);
+ * * `json`: a refusal (status + body: a 404 without a code, a refusal whose `error` phishes …);
+ * * `type`: the archive under another content type.
+ */
+export interface FakeSiteArchive {
+  kind: 'archive' | 'json' | 'type';
+  bytes?: Buffer;
+  chunks?: number[];
+  dripMs?: number;
+  /** Destroy the response after writing everything (a reset instead of an end). */
+  destroyAfter?: boolean;
+  /** Never end the response after the bytes (a stall). */
+  hang?: boolean;
+  status?: number;
+  body?: unknown;
+  contentType?: string;
+}
+
 /** A fake supervisor: checks the key, answers /p/<slug>/… and /pv/<slug>/…, and can be told how to answer. */
 export interface FakeSupervisor {
   port: number;
@@ -260,11 +337,58 @@ export interface FakeSupervisor {
   wsCloses: number[];
   /** Override the answer for a path (after the key check); return true when handled. */
   handlers: Map<string, (req: IncomingMessage, res: ServerResponse) => void>;
+  /** *(spec §13.13)* The answer of `POST /control/projects/<slug>/site-archive` (default: a 404 without a code). */
+  siteArchive: FakeSiteArchive | null;
+  /** The JSON bodies of the site-archive requests seen. */
+  siteArchiveRequests: { slug: string; body: unknown }[];
   close(): Promise<void>;
 }
 
+function answerSiteArchive(sup: FakeSupervisor, slug: string, req: IncomingMessage, res: ServerResponse): void {
+  const chunks: Buffer[] = [];
+  req.on('data', (c: Buffer) => chunks.push(c));
+  req.on('end', () => {
+    let body: unknown = null;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      // recorded as null
+    }
+    sup.siteArchiveRequests.push({ slug, body });
+    const a = sup.siteArchive;
+    if (!a) {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end('{"error":"not found"}');
+      return;
+    }
+    if (a.kind === 'json') {
+      res.writeHead(a.status ?? 422, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(a.body ?? {}));
+      return;
+    }
+    res.writeHead(200, { 'content-type': a.kind === 'type' ? (a.contentType ?? 'application/octet-stream') : 'application/x-halugraph-site' });
+    const bytes = a.bytes ?? Buffer.alloc(0);
+    const cuts = [...(a.chunks ?? []), bytes.length].filter((n, i, all) => n > 0 && n <= bytes.length && (i === 0 || n > all[i - 1]));
+    let at = 0;
+    const next = (i: number): void => {
+      if (res.destroyed) return;
+      if (i >= cuts.length) {
+        // (a moment later, so the headers and the bytes go out first: a reset, not a refused connection)
+        if (a.destroyAfter) setTimeout(() => res.destroy(), 20);
+        else if (!a.hang) res.end();
+        return;
+      }
+      res.write(bytes.subarray(at, cuts[i]));
+      at = cuts[i];
+      if (a.dripMs) setTimeout(() => next(i + 1), a.dripMs);
+      else next(i + 1);
+    };
+    next(0);
+  });
+}
+
 export async function startFakeSupervisor(key = KEY): Promise<FakeSupervisor> {
-  const sup: FakeSupervisor = { port: 0, seen: [], closed: [], wsReceived: [], wsSockets: [], wsCloses: [], handlers: new Map(), close: async () => {} };
+  const sup: FakeSupervisor = { port: 0, seen: [], closed: [], wsReceived: [], wsSockets: [], wsCloses: [], handlers: new Map(), siteArchive: null, siteArchiveRequests: [], close: async () => {} };
   const server = http.createServer((req, res) => {
     sup.seen.push({ method: req.method!, url: req.url!, headers: req.headers });
     res.on('close', () => {
@@ -279,6 +403,8 @@ export async function startFakeSupervisor(key = KEY): Promise<FakeSupervisor> {
     const p = req.url!.split('?')[0];
     const h = sup.handlers.get(p);
     if (h) return h(req, res);
+    const site = /^\/control\/projects\/([^/]+)\/site-archive$/.exec(p);
+    if (site && req.method === 'POST') return answerSiteArchive(sup, site[1], req, res);
     if (p.startsWith('/pv/')) {
       res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'x=y', 'service-worker-allowed': '/', 'x-build': 'b1' });
       res.end(`<p>preview ${req.url}</p>`);

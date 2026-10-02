@@ -14,12 +14,17 @@
  * could not be opened"); `asHandoffPage` gives a page those of the main site's hand-off (`frame-ancestors 'self'`,
  * SAMEORIGIN), with `handoffFramePage` (401 "Opening the preview…"). Every one is the same for every preview id but for
  * a link that holds the id the request named.
+ *
+ * Published sites (spec §13.13 Headers): the gateway's own pages on a site host (`sitePageHeaders`: never the public
+ * host's `plainPageHeaders` and its noindex) — `siteNotFoundPage` (the same bytes for every miss, unknown login and
+ * refused owner), `siteIndexPage` (the user index: 200, `no-cache`, `Clear-Site-Data`, indexable) and `siteErrorPage`
+ * (400, 403, 405, 429, 503). Plain, with no link into halugraph.com but the small footer "Published with halugraph".
  */
 import type { ServerResponse } from 'node:http';
 import { escapeHtml } from '../../server/html';
 import type { WorkspaceUnavailable } from '../contracts';
-import { handoffPageHeaders, plainPageHeaders, previewPageHeaders, publicPageHeaders } from './csp';
-import { jsonLd, LANDING_TEXT, OG_IMAGE_ALT, OG_SIZES, shareTags, SITE_TITLE } from './site';
+import { CLEAR_SITE_DATA, handoffPageHeaders, plainPageHeaders, previewPageHeaders, publicPageHeaders, sitePageHeaders } from './csp';
+import { jsonLd, LANDING_TEXT, landingHowText, OG_IMAGE_ALT, OG_SIZES, shareTags, SITE_TITLE } from './site';
 
 export interface Page {
   status: number;
@@ -38,12 +43,11 @@ export interface PageContext {
   auth?: 'github' | 'password';
 }
 
-function template(title: string, body: string, refreshSec?: number): string {
+function template(title: string, body: string, refreshSec?: number, o: { indexable?: boolean } = {}): string {
   const refresh = refreshSec === undefined ? '' : `<meta http-equiv="refresh" content="${Math.max(1, Math.round(refreshSec))}">`;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${refresh}
-<meta name="robots" content="noindex">
-<title>${escapeHtml(title)}</title>
+${o.indexable ? '' : '<meta name="robots" content="noindex">\n'}<title>${escapeHtml(title)}</title>
 <style>
   :root { color-scheme: dark light; --bg: #1e1e1e; --fg: #ddd; --strong: #fff; --muted: #999; --link: #4daafc; --btn: #3794ff; --btnfg: #fff; }
   @media (prefers-color-scheme: light) { :root { --bg: #fafafa; --fg: #333; --strong: #111; --muted: #666; --link: #0066b8; --btn: #0066b8; } }
@@ -54,6 +58,8 @@ function template(title: string, body: string, refreshSec?: number): string {
   a.button { display: inline-block; margin: .75rem 0; padding: .5rem 1rem; border-radius: 6px; background: var(--btn); color: var(--btnfg); text-decoration: none; font-weight: 600; }
   .muted { color: var(--muted); font-size: .9rem; }
   ul { padding-left: 1.2rem; }
+  footer { position: fixed; bottom: .75rem; left: 0; right: 0; text-align: center; font-size: .8rem; }
+  footer a { color: var(--muted); }
 </style></head>
 <body><main><h1>${escapeHtml(title)}</h1>${body}</main></body></html>
 `;
@@ -83,6 +89,8 @@ export interface LandingContext extends PageContext {
   version: string;
   /** The editor screenshot: `url` the 1200 × 630 one (the share tags' picture), `url2x` the 2400 × 1260 one; null: none. */
   og: { url: string; url2x?: string } | null;
+  /** *(spec §13.13)* The site has a publish domain: "how 3" says so (`landingHowText`). */
+  publish?: boolean;
 }
 
 /** The halugraph mark (src/ui/index.html's favicon), inline: the CSP loads no image for it. */
@@ -164,7 +172,7 @@ ${shareTags({ publicUrl: ctx.publicUrl, ogImageUrl, page: 'landing' })}
 <p class="lede">${escapeHtml(t.lede)}</p>
 <p class="cta"><a class="button" href="/_/auth/login?return=%2F" rel="nofollow">${escapeHtml(t.signIn)}</a> <span class="muted">${escapeHtml(t.signInNote)}</span></p>
 ${img}<section class="how"><h2>${escapeHtml(t.howTitle)}</h2><ol>
-${t.how.map((h) => `<li><strong>${escapeHtml(h.term)}</strong> ${escapeHtml(h.text)}</li>`).join('\n')}
+${t.how.map((h) => `<li><strong>${escapeHtml(h.term)}</strong> ${escapeHtml(landingHowText(h.text, ctx.publish === true))}</li>`).join('\n')}
 </ol></section>
 <section class="workspace"><h2>${escapeHtml(t.workspaceTitle)}</h2><p>${escapeHtml(t.workspace)}</p></section>
 </main>
@@ -315,4 +323,44 @@ export function handoffFramePage(ctx: PageContext, plainUrl: string): Page {
     ctx,
     page(ctx, 401, 'Opening the preview…', `<p>If it does not open, <a href="${escapeHtml(plainUrl)}" target="_blank" rel="noopener">open it in a new tab</a>.</p>`),
   );
+}
+
+// ---------------------------------------------------------------------------- published sites (spec §13.13)
+
+/** The words of the gateway's pages on a site host (docs/user/cloud.md may quote them). */
+export const SITE_PAGE_TEXT = {
+  notFoundTitle: 'Not found',
+  notFound: 'Not found — there is nothing at this address.',
+  footer: 'Published with halugraph',
+  indexTitle: (login: string) => `${login}'s published projects`,
+} as const;
+
+/** A site host's page: the plain template, the site host's headers and the footer link to `public_url`. */
+function sitePage(ctx: PageContext, status: number, title: string, body: string, o: { headers?: Record<string, string>; heading?: string; cache?: 'no-store' | 'no-cache'; indexable?: boolean } = {}): Page {
+  const footer = `<footer><a href="${escapeHtml(`${ctx.publicUrl.replace(/\/+$/, '')}/`)}">${escapeHtml(SITE_PAGE_TEXT.footer)}</a></footer>`;
+  let html = template(title, body, undefined, { indexable: o.indexable }).replace('</main></body>', `</main>${footer}</body>`);
+  if (o.heading !== undefined) html = html.replace(`<h1>${escapeHtml(title)}</h1>`, `<h1>${escapeHtml(o.heading)}</h1>`);
+  return {
+    status,
+    headers: { ...sitePageHeaders(ctx.publicUrl, { cache: o.cache }), 'content-type': 'text/html; charset=utf-8', ...(o.headers ?? {}) },
+    body: html,
+  };
+}
+
+/** The site host's 404: the same bytes for a miss, an unknown or reserved login, and every owner that is not served. */
+export function siteNotFoundPage(ctx: PageContext): Page {
+  return sitePage(ctx, 404, SITE_PAGE_TEXT.notFoundTitle, '', { heading: SITE_PAGE_TEXT.notFound });
+}
+
+/** `/` of a user without a default: their published projects, linked as `/<slug>/` in slug order. */
+export function siteIndexPage(ctx: PageContext, login: string, slugs: readonly string[]): Page {
+  const sorted = [...slugs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const items = sorted.map((s) => `<li><a href="${escapeHtml(`/${s}/`)}">${escapeHtml(s)}</a></li>`).join('');
+  const p = sitePage(ctx, 200, SITE_PAGE_TEXT.indexTitle(login), `<ul>${items}</ul>`, { cache: 'no-cache', indexable: true });
+  return { ...p, headers: { ...p.headers, ...CLEAR_SITE_DATA } };
+}
+
+/** 400, 403, 405, 429 and 503 on a site host. */
+export function siteErrorPage(ctx: PageContext, status: 400 | 403 | 405 | 429 | 503, title: string, message: string, headers: Record<string, string> = {}): Page {
+  return sitePage(ctx, status, title, `<p>${escapeHtml(message)}</p>`, { headers });
 }

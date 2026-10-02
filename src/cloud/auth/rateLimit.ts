@@ -11,10 +11,20 @@
  * | `not-found` | client IP | unauthenticated 404s: 120 per minute |
  * | `preview` | client IP | 600 preview requests per minute |
  * | `preview-handoff` | session public id | preview hand-offs and completions together: 30 per minute, burst 30 (spec §13.7 Preview access) |
+ * | `site` | client IP | published-site requests (spec §13.13 Serving): 1200 per minute, burst 1200 per /64 or IPv4 address, and **also** per aggregate (`SITE_PREFIX_RULES`): ×4 per IPv6 /56, ×10 per /48 and per IPv4 /24 |
+ * | `site-bytes` | client IP | published-site answer bodies in MiB, taken with a `cost`: 512, refilled at 2 per second, per /64 or IPv4 address, and per aggregate like `site` (`SITE_BYTES_PREFIX_RULES`) |
+ * | `publish` | user id | publishes (spec §13.13 Concurrency): 3, then one per 6 minutes |
  *
- * The buckets keyed by client IP (`login`, `not-found`, `preview`) key an IPv6 client by its /64 (`ipRateKey`): one
- * host usually holds a whole /64, so a new interface id per request must not buy a fresh bucket. `login` is
- * **hierarchical** (`ipHierarchy`): a request needs a token at every level — the /64 (or IPv4 address) and its /56
+ * **Costs** (`take(bucket, key, cost)`, default 1; a finite number ≥ 0, fractions too): a take succeeds when every
+ * level holds at least `min(cost, capacity)` tokens and then takes the whole cost, so a bucket may go below zero — a
+ * debt the refill pays back before the next take passes. A cost above the capacity (a file larger than `site-bytes`'
+ * 512 MiB) passes once the bucket is full; the long-run rate stays the refill rate. With cost 1 this is the plain
+ * token bucket every other caller uses.
+ *
+ * The buckets keyed by client IP (`login`, `not-found`, `preview`, `site`, `site-bytes`) key an IPv6 client by its /64 (`ipRateKey`): one
+ * host usually holds a whole /64, so a new interface id per request must not buy a fresh bucket. `login`, `site` and
+ * `site-bytes` are **hierarchical** (`ipHierarchy`; a free tunnel broker hands out a /48, which would otherwise be
+ * 65 536 budgets of public, uncached site traffic): a request needs a token at every level — the /64 (or IPv4 address) and its /56
  * and /48 (or IPv4 /24) — and takes one from each only when all have one, so a refused request costs nothing and
  * one spent /64 hammering cannot drain its neighbours' aggregates. The aggregates are sized well above one household
  * (a /56 is one customer's, a /48 one site's), so a network can neither get around the per-/64 limit by using many
@@ -71,6 +81,9 @@ export const RATE_RULES: Readonly<Record<RateBucket, RateRule>> = {
   'not-found': { capacity: 120, refillPerSec: 2 },
   preview: { capacity: 600, refillPerSec: 10 },
   'preview-handoff': { capacity: 30, refillPerSec: 30 / 60 },
+  site: { capacity: 1200, refillPerSec: 20 },
+  'site-bytes': { capacity: 512, refillPerSec: 2 },
+  publish: { capacity: 3, refillPerSec: 1 / 360 },
 };
 
 /** Login starts and callbacks per network (on top of `login`'s per-/64 or per-address rule). */
@@ -80,8 +93,22 @@ export const LOGIN_PREFIX_RULES: Readonly<Partial<Record<IpLevel, RateRule>>> = 
   'v4/24': { capacity: 200, refillPerSec: 200 / 600 },
 };
 
+/** Published-site requests per network (spec §13.13 Serving): 4 clients' worth per IPv6 /56, 10 per /48 and IPv4 /24. */
+export const SITE_PREFIX_RULES: Readonly<Partial<Record<IpLevel, RateRule>>> = {
+  'v6/56': { capacity: 4 * 1200, refillPerSec: 4 * 20 },
+  'v6/48': { capacity: 10 * 1200, refillPerSec: 10 * 20 },
+  'v4/24': { capacity: 10 * 1200, refillPerSec: 10 * 20 },
+};
+
+/** Published-site answer MiB per network, sized like `SITE_PREFIX_RULES`. */
+export const SITE_BYTES_PREFIX_RULES: Readonly<Partial<Record<IpLevel, RateRule>>> = {
+  'v6/56': { capacity: 4 * 512, refillPerSec: 4 * 2 },
+  'v6/48': { capacity: 10 * 512, refillPerSec: 10 * 2 },
+  'v4/24': { capacity: 10 * 512, refillPerSec: 10 * 2 },
+};
+
 const MAX_KEY_LENGTH = 128;
-const IP_BUCKETS: ReadonlySet<RateBucket> = new Set<RateBucket>(['login', 'not-found', 'preview']);
+const IP_BUCKETS: ReadonlySet<RateBucket> = new Set<RateBucket>(['login', 'not-found', 'preview', 'site', 'site-bytes']);
 
 /** The 8 hextets of an IPv6 address (zone id dropped), or null. */
 function ipv6Hextets(ip: string): number[] | null {
@@ -182,13 +209,20 @@ export interface RateLimiterOptions {
   rules?: Partial<Record<RateBucket, RateRule>>;
   /** The aggregate levels of `login` (default `LOGIN_PREFIX_RULES`). */
   loginPrefixRules?: Partial<Record<IpLevel, RateRule>>;
+  /** The aggregate levels of other buckets (default: `site` → `SITE_PREFIX_RULES`, `site-bytes` → `SITE_BYTES_PREFIX_RULES`). */
+  prefixRules?: Partial<Record<RateBucket, Partial<Record<IpLevel, RateRule>>>>;
   /** Keys kept per bucket (default 50 000). */
   maxKeys?: number;
 }
 
 export function createRateLimiter(clock: Clock, o: RateLimiterOptions = {}): LevelledRateLimiter & { size(): number } {
   const rules: Record<RateBucket, RateRule> = { ...RATE_RULES, ...o.rules };
-  const prefixRules: Partial<Record<RateBucket, Partial<Record<IpLevel, RateRule>>>> = { login: o.loginPrefixRules ?? LOGIN_PREFIX_RULES };
+  const prefixRules: Partial<Record<RateBucket, Partial<Record<IpLevel, RateRule>>>> = {
+    site: SITE_PREFIX_RULES,
+    'site-bytes': SITE_BYTES_PREFIX_RULES,
+    ...o.prefixRules,
+    login: o.loginPrefixRules ?? o.prefixRules?.login ?? LOGIN_PREFIX_RULES,
+  };
   const maxKeys = o.maxKeys ?? 50_000;
   /** One map per bucket and level (`<bucket>` for the narrowest, `<bucket> <level>` for an aggregate). */
   const maps = new Map<string, Map<string, Bucket>>();
@@ -234,19 +268,21 @@ export function createRateLimiter(clock: Clock, o: RateLimiterOptions = {}): Lev
     return out;
   }
 
-  function takeAt(bucket: RateBucket, rawKey: string, which: RateLevels): RateResult {
+  function takeAt(bucket: RateBucket, rawKey: string, which: RateLevels, cost = 1): RateResult {
+    if (!(Number.isFinite(cost) && cost >= 0)) throw new RangeError(`rate limit cost must be a finite number ≥ 0, not ${cost}`);
     const now = clock.now();
     const levels = levelsOf(bucket, rawKey, which).map((l) => {
       const b = bucketOf(l.map, l.key, l.rule, now);
-      return { b, rule: l.rule, tokens: refill(b, l.rule, now) };
+      // what must be there (a cost above the capacity needs a full bucket) — see the module header, Costs
+      return { b, rule: l.rule, tokens: refill(b, l.rule, now), need: Math.min(cost, l.rule.capacity) };
     });
-    const ok = levels.every((l) => l.tokens >= 1);
+    const ok = levels.every((l) => l.tokens >= l.need);
     let wait = 0;
     for (const l of levels) {
       l.b.at = Math.max(l.b.at, now);
       // a refused request takes nothing from any level (its neighbours' aggregates stay whole)
-      l.b.tokens = ok ? l.tokens - 1 : l.tokens;
-      if (!ok && l.tokens < 1) wait = Math.max(wait, Math.ceil((1 - l.tokens) / l.rule.refillPerSec - 1e-9));
+      l.b.tokens = ok ? l.tokens - cost : l.tokens;
+      if (!ok && l.tokens < l.need) wait = Math.max(wait, Math.ceil((l.need - l.tokens) / l.rule.refillPerSec - 1e-9));
     }
     return ok ? { ok: true } : { ok: false, retryAfterSec: Math.max(1, wait) };
   }
@@ -263,7 +299,7 @@ export function createRateLimiter(clock: Clock, o: RateLimiterOptions = {}): Lev
   }
 
   return {
-    take: (bucket, rawKey) => takeAt(bucket, rawKey, 'all'),
+    take: (bucket, rawKey, cost) => takeAt(bucket, rawKey, 'all', cost),
     takeLevels: (bucket, rawKey, which) => takeAt(bucket, rawKey, which),
     refundLevels: (bucket, rawKey, which) => refundAt(bucket, rawKey, which),
     size() {

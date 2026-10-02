@@ -18,6 +18,10 @@
  *   anything else → 401). The `password` variants are a deployment with `auth: password` (no GitHub). The fixture
  *   offers two project templates (spec §13.8); a create from one steps through the gateway's progress texts and ends
  *   done, or with the variants `template-hold` stays running and `template-fail` fails as an unreachable repository.
+ *   *(spec §13.13)* Publishing is on (`me.publish`, publish domain halugraph.cc): neon-synth is published and the
+ *   default, an orphan `old-demo` counts too; the publish / unpublish / default routes and the admin's Published sites
+ *   (a host change, an orphan, a quarantined snapshot, a block) answer from the fixture; the variants `publish-problem`
+ *   (blocked), `publish-fail` (outdated workspace) and `sites-damaged` show the other states.
  *   Pages are opened as http://hlg.localhost:<port>/… (Chromium resolves *.localhost to loopback).
  * - Every scene gets a fresh browser context (theme preset in localStorage) and a fresh fixture variant. A CSP
  *   violation, a console error or a page error fails the run (exit 1) — the dashboard must work under the
@@ -183,12 +187,85 @@ function fixture(variant) {
       me.user.role = 'user';
     }
   }
+  // publishing (spec §13.13): neon-synth is published and the default; an orphan whose project is gone
+  const site = (slug, extra = {}) => ({
+    projectId: `p-${slug}`,
+    slug,
+    url: `https://alice.halugraph.cc/${slug}/`,
+    compile: '20261002-101500',
+    publishedAt: iso(3_600_000 * 2),
+    bytes: 14.2 * MB,
+    files: 96,
+    isDefault: false,
+    ...extra,
+  });
+  me.publish = {
+    domain: 'halugraph.cc',
+    siteUrl: 'https://alice.halugraph.cc/',
+    maxSites: 10,
+    maxSiteBytes: 100 * MB,
+    maxSiteFiles: 5000,
+    usedBytes: 0,
+    defaultProjectId: 'p-neon-synth',
+    defaultTopNames: ['assets', 'index.html', 'ideas-board'],
+    sites: [
+      site('neon-synth', { isDefault: true, skipped: 3, shadowed: ['ideas-board'] }),
+      site('old-demo', { projectId: 'p-gone', url: undefined, notServed: 'project-gone', compile: '20260920-080000', publishedAt: iso(86_400_000 * 12), bytes: 3.1 * MB, files: 14 }),
+    ],
+  };
+  const adminSites = {
+    sites: [
+      { userId: 1001, login: 'alice', projectId: 'p-neon-synth', slug: 'neon-synth', url: 'https://alice.halugraph.cc/neon-synth/', compile: '20261002-101500', publishedAt: iso(3_600_000 * 2), bytes: 14.2 * MB, files: 96, isDefault: true, state: 'served' },
+      { userId: 1002, login: 'bob', projectId: 'b0b000000001', slug: 'drum-kit', url: 'https://bob.halugraph.cc/drum-kit/', compile: '20260930-090000', publishedAt: iso(86_400_000 * 2), bytes: 48 * MB, files: 310, isDefault: false, state: 'served', previousLogin: 'bobby' },
+      { userId: 1002, login: 'bob', projectId: 'b0b000000002', slug: 'old-demo', compile: '20260901-090000', publishedAt: iso(86_400_000 * 31), bytes: 2 * MB, files: 9, isDefault: false, state: 'project-gone' },
+      { userId: 1003, login: 'carol-sound', projectId: 'ca7000000001', slug: 'free-prizes', compile: '20260929-120000', publishedAt: iso(86_400_000 * 3), bytes: 1 * MB, files: 3, isDefault: true, state: 'quarantined', quarantinedUntil: iso(-86_400_000 * 27) },
+      { userId: 1004, login: 'dave', projectId: 'da7e00000001', slug: 'landing', compile: '20260925-100000', publishedAt: iso(86_400_000 * 7), bytes: 5 * MB, files: 20, isDefault: false, state: 'blocked' },
+    ],
+    blocks: [{ userId: 1004, login: 'dave', by: 'alice', at: iso(86_400_000 * 2), reason: 'phishing reports from two visitors' }],
+    totalBytes: 70.2 * MB,
+    quarantinedBytes: 1 * MB,
+    diskFreeBytes: 812 * GB,
+    diskFreeInodes: 48_213_771,
+    storage: 'ok',
+  };
+  if (variant === 'publish-problem') {
+    me.publish.problem = { code: 'blocked', text: 'The administrator turned publishing off for your account. Your published sites are offline.' };
+    for (const x of me.publish.sites) {
+      if (!x.url) continue;
+      delete x.url;
+      x.notServed = 'blocked';
+    }
+  }
+  if (variant === 'sites-damaged') adminSites.storage = 'damaged';
+  if (variant === 'empty') {
+    me.publish.sites = [];
+    delete me.publish.defaultProjectId;
+    delete me.publish.defaultTopNames;
+  }
+  syncSites(me);
   if (variant === 'acl-invalid') {
     overview.acl = { ok: false, error: 'line 7:5: unknown key "quota" (did you mean quota_gb?)', path: '/etc/halugraph/acl.yaml', loadedAt: iso(30_000), sha256: 'c0ffee'.padEnd(64, '0'), users: 0 };
   }
   // a create from a template: `hold` stays at "Downloading the template …", `fail` ends as an unreachable repository
   const templateMode = variant === 'template-hold' ? 'hold' : variant === 'template-fail' ? 'fail' : null;
-  return { me, sessions, repos, overview, audit, ops: new Map(), opCounter: 0, templateMode };
+  return { me, sessions, repos, overview, audit, adminSites, ops: new Map(), opCounter: 0, templateMode, publishFail: variant === 'publish-fail' };
+}
+
+/** Each project's `site` from `me.publish.sites` (by project id; the address follows the slug), and the bytes used. */
+function syncSites(me) {
+  const pub = me.publish;
+  if (!pub) return;
+  pub.usedBytes = pub.sites.reduce((n, x) => n + x.bytes, 0);
+  for (const p of me.projects) {
+    const x = pub.sites.find((y) => y.projectId === p.id);
+    if (!x) {
+      delete p.site;
+      continue;
+    }
+    x.slug = p.slug;
+    if (x.url) x.url = `${pub.siteUrl}${p.slug}/`;
+    p.site = { ...x };
+  }
 }
 
 // ------------------------------------------------------------------------------------------- mock gateway
@@ -255,10 +332,85 @@ function startMock(dashDir) {
       s.ops.set(op.id, { op, slug: body.slug, polls: 0, template });
       return json(res, 202, { operation: op });
     }
+    // publishing (spec §13.13)
+    if (method === 'POST' && (m = /^\/_\/api\/projects\/([^/]+)\/publish$/.exec(path))) {
+      const p = s.me.projects.find((x) => x.slug === m[1]);
+      if (!p || !s.me.publish) return json(res, 404, { error: 'not found' });
+      const op = { id: `op${++s.opCounter}`, kind: 'publish', state: 'running', startedAt: new Date().toISOString(), progress: 'Starting your workspace…' };
+      s.ops.set(op.id, { op, slug: p.slug, polls: 0, publish: { projectId: p.id, compile: body.compile, makeDefault: body.makeDefault === true } });
+      return json(res, 202, { operation: op });
+    }
+    if (method === 'POST' && (m = /^\/_\/api\/sites\/([^/]+)\/unpublish$/.exec(path))) {
+      const pub = s.me.publish;
+      if (!pub || !pub.sites.some((x) => x.projectId === m[1])) return json(res, 404, { error: 'you have no site of that project', code: 'not-published' });
+      pub.sites = pub.sites.filter((x) => x.projectId !== m[1]);
+      if (pub.defaultProjectId === m[1]) {
+        delete pub.defaultProjectId;
+        delete pub.defaultTopNames;
+      }
+      syncSites(s.me);
+      return json(res, 200, { publish: pub });
+    }
+    if (method === 'POST' && path === '/_/api/sites/default') {
+      const pub = s.me.publish;
+      if (!pub) return json(res, 404, { error: 'not found' });
+      for (const x of pub.sites) x.isDefault = x.projectId === body.projectId;
+      if (body.projectId) pub.defaultProjectId = body.projectId;
+      else delete pub.defaultProjectId;
+      syncSites(s.me);
+      return json(res, 200, { publish: pub });
+    }
+    if (method === 'GET' && path === '/_/api/admin/sites') return json(res, 200, s.adminSites);
+    if (method === 'POST' && (m = /^\/_\/api\/admin\/users\/(\d+)\/sites\/([^/]+)\/unpublish$/.exec(path))) {
+      const row = s.adminSites.sites.find((x) => x.userId === Number(m[1]) && x.projectId === m[2] && x.state !== 'quarantined');
+      if (!row) return json(res, 404, { error: 'no such site', code: 'not-published' });
+      Object.assign(row, { state: 'quarantined', quarantinedUntil: iso(-86_400_000 * 30) });
+      delete row.url;
+      s.adminSites.quarantinedBytes += row.bytes;
+      return json(res, 200, s.adminSites);
+    }
+    if (method === 'POST' && (m = /^\/_\/api\/admin\/users\/(\d+)\/publishing$/.exec(path))) {
+      const userId = Number(m[1]);
+      const login = s.adminSites.sites.find((x) => x.userId === userId)?.login ?? String(userId);
+      s.adminSites.blocks = s.adminSites.blocks.filter((b) => b.userId !== userId);
+      if (body.blocked) s.adminSites.blocks.push({ userId, login, by: 'alice', at: new Date().toISOString(), reason: body.reason ?? '' });
+      for (const row of s.adminSites.sites) {
+        if (row.userId !== userId || row.state === 'quarantined') continue;
+        if (body.blocked && row.state === 'served') {
+          row.state = 'blocked';
+          delete row.url;
+        } else if (!body.blocked && row.state === 'blocked') {
+          row.state = 'served';
+          row.url = `https://${row.login}.halugraph.cc/${row.slug}/`;
+        }
+      }
+      return json(res, 200, s.adminSites);
+    }
     if (method === 'GET' && (m = /^\/_\/api\/operations\/([^/]+)$/.exec(path))) {
       const e = s.ops.get(m[1]);
       if (!e) return json(res, 404, { error: 'no such operation' });
       e.polls++;
+      if (e.publish) {
+        // the gateway's progress texts of a publish (spec §13.13 API)
+        const progress = e.polls < 2 ? 'Starting your workspace…' : e.polls < 3 ? 'Finding the build…' : 'Copying files: 40 of 96 (6 of 14 MB)…';
+        if (e.polls < 5) return json(res, 200, { operation: { ...e.op, progress } });
+        if (s.publishFail) {
+          const error = { code: 'outdated', message: 'your workspace runs an older halugraph', hint: 'Restart the workspace to publish.' };
+          return json(res, 200, { operation: { ...e.op, state: 'failed', endedAt: new Date().toISOString(), progress: undefined, error } });
+        }
+        const pub = s.me.publish;
+        const compile = e.publish.compile === 'latest' ? '20261002-112233' : e.publish.compile;
+        const before = pub.sites.find((x) => x.projectId === e.publish.projectId);
+        const x = { projectId: e.publish.projectId, slug: e.slug, url: `${pub.siteUrl}${e.slug}/`, compile, publishedAt: new Date().toISOString(), bytes: 9.6 * MB, files: 41, isDefault: before?.isDefault ?? false };
+        pub.sites = [...pub.sites.filter((y) => y !== before), x];
+        if (e.publish.makeDefault) {
+          for (const y of pub.sites) y.isDefault = y === x;
+          pub.defaultProjectId = x.projectId;
+        }
+        syncSites(s.me);
+        const project = s.me.projects.find((y) => y.id === e.publish.projectId);
+        return json(res, 200, { operation: { ...e.op, state: 'done', endedAt: new Date().toISOString(), progress: undefined, project, site: project?.site ?? x } });
+      }
       if (e.template) {
         // the gateway's texts of a create from a template (spec §13.8)
         const progress = e.polls < 2 ? 'Starting your workspace…' : `Downloading the template “${e.template.title}”…`;
@@ -282,7 +434,11 @@ function startMock(dashDir) {
       if (!p) return json(res, 404, { error: 'no such project' });
       if (m[2] === 'stop') p.running = false;
       if (m[2] === 'rename') p.slug = body.to;
-      if (m[2] === 'trash') s.me.projects = s.me.projects.filter((x) => x !== p);
+      if (m[2] === 'trash') {
+        s.me.projects = s.me.projects.filter((x) => x !== p);
+        if (s.me.publish) s.me.publish.sites = s.me.publish.sites.filter((x) => x.projectId !== p.id); // the trash unpublishes
+      }
+      syncSites(s.me);
       if (m[2] === 'preview/rotate') p.previewBaseUrl = 'https://r3w2n7m4q6p5x2ay.halugraph-preview.com/preview/';
       if (m[2] === 'target') {
         const r = s.repos.find((x) => x.id === body.repoId);
@@ -474,6 +630,79 @@ const SCENES = [
       await shot({ suffix: 'rotate' });
     },
   ],
+  // (spec §13.13) publishing: the site dialog in both states, the progress and the result, unpublish, a problem, the card
+  [
+    'site-dialog',
+    'default',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByRole('button', { name: 'More actions for neon-synth' }).click();
+      await p.getByRole('menuitem', { name: 'Published site…' }).click();
+      const dlg = p.getByRole('dialog', { name: 'Published site of neon-synth' });
+      await dlg.waitFor();
+      await shot();
+      await dlg.getByTestId('site-unpublish').click();
+      await p.getByRole('dialog', { name: 'Unpublish neon-synth?' }).waitFor();
+      await shot({ suffix: 'unpublish' });
+    },
+  ],
+  [
+    'site-dialog-publish',
+    'default',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByRole('button', { name: 'More actions for ideas-board' }).click();
+      await p.getByRole('menuitem', { name: 'Published site…' }).click();
+      const dlg = p.getByRole('dialog', { name: 'Publish ideas-board' });
+      await dlg.waitFor();
+      await shot();
+      await dlg.getByRole('button', { name: 'Publish latest build' }).click();
+      await dlg.getByTestId('site-progress').waitFor();
+      await shot({ suffix: 'progress' });
+      // done: the dialog names the build, and turns into the published one (its title changes with /me)
+      const after = p.getByRole('dialog', { name: 'Published site of ideas-board' });
+      await after.getByTestId('site-published').waitFor({ timeout: 15_000 });
+      await shot({ suffix: 'done' });
+    },
+  ],
+  [
+    'site-dialog-failed',
+    'publish-fail',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByRole('button', { name: 'More actions for neon-synth' }).click();
+      await p.getByRole('menuitem', { name: 'Published site…' }).click();
+      const dlg = p.getByRole('dialog', { name: 'Published site of neon-synth' });
+      await dlg.getByRole('button', { name: 'Republish latest build' }).click();
+      await dlg.getByRole('button', { name: 'Restart workspace' }).waitFor({ timeout: 15_000 });
+      await shot();
+    },
+  ],
+  [
+    'site-dialog-problem',
+    'publish-problem',
+    '/alice/',
+    async (p, shot) => {
+      await shot({ fullPage: true, suffix: 'dashboard' });
+      await p.getByRole('button', { name: 'More actions for ideas-board' }).click();
+      await p.getByRole('menuitem', { name: 'Published site…' }).click();
+      await p.getByRole('dialog', { name: 'Publish ideas-board' }).waitFor();
+      await shot();
+    },
+  ],
+  [
+    'published-sites-card',
+    'default',
+    '/alice/',
+    async (p, shot) => {
+      const card = p.getByTestId('published-sites');
+      await card.scrollIntoViewIfNeeded();
+      await shot();
+      await card.getByRole('button', { name: 'Unpublish old-demo' }).click();
+      await p.getByRole('dialog', { name: 'Unpublish old-demo?' }).waitFor();
+      await shot({ suffix: 'orphan' });
+    },
+  ],
   [
     'project-menu-and-trash',
     'default',
@@ -587,6 +816,38 @@ const SCENES = [
       await p.getByRole('button', { name: 'Load older' }).click();
       await p.waitForFunction(() => document.querySelectorAll('[data-testid="audit-row"]').length > 10);
       await shot({ fullPage: true, suffix: 'older' });
+    },
+  ],
+  [
+    'admin-sites',
+    'default',
+    '/_/admin/',
+    async (p, shot) => {
+      // (spec §13.13) the admin's Published sites: a host change, an orphan, a quarantined snapshot, a block
+      const card = p.getByTestId('admin-sites');
+      await card.getByTestId('admin-site').first().waitFor();
+      await card.scrollIntoViewIfNeeded();
+      await shot();
+      await card.getByRole('button', { name: 'Unpublish bob/drum-kit' }).click();
+      const confirm = p.getByRole('dialog', { name: 'Unpublish https://bob.halugraph.cc/drum-kit/?' });
+      await confirm.getByRole('textbox').fill('malware report from a visitor');
+      await shot({ suffix: 'unpublish' });
+      await confirm.getByRole('button', { name: 'Unpublish' }).click();
+      await confirm.waitFor({ state: 'detached' });
+      await card.getByRole('button', { name: 'Block publishing of bob' }).first().click();
+      await p.getByRole('dialog', { name: 'Block bob?' }).waitFor();
+      await shot({ suffix: 'block' });
+    },
+  ],
+  [
+    'admin-sites-damaged',
+    'sites-damaged',
+    '/_/admin/',
+    async (p, shot) => {
+      const card = p.getByTestId('admin-sites');
+      await card.getByRole('alert').waitFor();
+      await card.scrollIntoViewIfNeeded();
+      await shot();
     },
   ],
   [

@@ -1,18 +1,23 @@
 /**
  * *(M7, spec §13.2, §13.6)* The few calls the project UI makes to the cloud gateway's own API (`/_/api/…`, at the
  * origin root — not under the project's base path): `me` (usage, workspace version), `restartWorkspace` and
- * `operation` (polling it), and `previewHandoff` (the Preview frame's completion, spec §13.7 Preview access). Same
- * error semantics as the project API client (`ApiRequestError`); a 401 ends the cloud session. Only used when
- * `ProjectInfo.hosted` is present.
+ * `operation` (polling it), `previewHandoff` (the Preview frame's completion, spec §13.7 Preview access), and
+ * *(Publishing, spec §13.13)* `publish`, `unpublishSite`, `setDefaultSite` and `rotatePreview` (the Publish dialog's
+ * **Rotate preview link**). Same error semantics as the project API client (`ApiRequestError`); a 401 ends the cloud
+ * session. Only used on a hosted page.
  */
 import type { ApiError } from '../../shared/api';
 import {
   CLOUD_API_PREFIX,
+  CLOUD_ROUTES,
   type CloudMeResponse,
   type CloudOperation,
   type CloudOperationResponse,
   type CloudPreviewHandoffRequest,
   type CloudPreviewHandoffResponse,
+  type CloudProject,
+  type CloudPublishRequest,
+  type CloudSitesResponse,
 } from '../../shared/cloudApi';
 import { ApiRequestError, type FetchLike } from '../api/client';
 import { reportSessionEnd } from './session';
@@ -61,6 +66,20 @@ export class PreviewHandoffError extends ApiRequestError {
     this.name = 'PreviewHandoffError';
     this.reason = status === 401 ? 'signed-out' : status === 404 ? 'not-found' : status === 429 ? 'rate-limited' : 'failed';
   }
+}
+
+/**
+ * The path of the gateway route `key` (`CLOUD_ROUTES`) with its `<param>`s encoded as one segment each, without the
+ * `/_/api` prefix the request adds. A missing parameter is a programming error (it would make `//`).
+ */
+function routePath(key: keyof typeof CLOUD_ROUTES, params: Record<string, string> = {}): string {
+  const template = CLOUD_ROUTES[key].slice(CLOUD_ROUTES[key].indexOf(' ') + 1);
+  const path = template.replace(/<([a-z]+)>/g, (_m, name: string) => {
+    const v = params[name];
+    if (typeof v !== 'string' || v === '') throw new Error(`${key}: missing parameter ${name}`);
+    return encodeURIComponent(v);
+  });
+  return path.startsWith(`${CLOUD_API_PREFIX}/`) ? path.slice(CLOUD_API_PREFIX.length) : path;
 }
 
 /** A client for the gateway API (tests inject `fetch`). */
@@ -128,6 +147,21 @@ export function createCloudClient(options: CloudClientOptions = {}) {
       if (typeof url !== 'string') throw new PreviewHandoffError(200, { error: `malformed answer from ${CLOUD_API_PREFIX}/preview-handoff` });
       return { url };
     },
+    /**
+     * *(spec §13.13)* `POST /_/api/projects/<slug>/publish {compile, makeDefault?}` → 202 with the publish operation.
+     * The project page always sends the compile id it shows (never `latest`); only the two known keys are sent.
+     */
+    publish: (slug: string, req: CloudPublishRequest) =>
+      request<CloudOperationResponse>('POST', routePath('publishSite', { slug }), {
+        compile: req.compile,
+        ...(typeof req.makeDefault === 'boolean' ? { makeDefault: req.makeDefault } : {}),
+      }),
+    /** *(spec §13.13)* `POST /_/api/sites/<project id>/unpublish {}` → the caller's sites. */
+    unpublishSite: (projectId: string) => request<CloudSitesResponse>('POST', routePath('unpublishSite', { id: projectId })),
+    /** *(spec §13.13)* `POST /_/api/sites/default {projectId}` (null: no default) → the caller's sites. */
+    setDefaultSite: (projectId: string | null) => request<CloudSitesResponse>('POST', routePath('setDefaultSite'), { projectId }),
+    /** *(spec §13.7)* `POST /_/api/projects/<slug>/preview/rotate {}` → `{project}`; a running project server restarts. */
+    rotatePreview: (slug: string) => request<{ project: CloudProject }>('POST', routePath('rotatePreview', { slug })),
   };
 }
 

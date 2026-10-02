@@ -8,7 +8,7 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
 |---|---|
 | the cloud runbook (ornio: every step, the owner's approvals) | [deploy/ornio/README.md](deploy/ornio/README.md) |
 | the workspace image and its pins | [deploy/workspace/README.md](deploy/workspace/README.md), [deploy/workspace/versions.env](deploy/workspace/versions.env) |
-| the contracts (config keys, vhosts, units, release) | [docs/spec.md](docs/spec.md) §13.9 (configuration, deployment, releases), §13.12 (facts to measure), §13.4 (the image), §13.14 (the public pages and the release's editor screenshot) |
+| the contracts (config keys, vhosts, units, release) | [docs/spec.md](docs/spec.md) §13.9 (configuration, deployment, releases), §13.12 (facts to measure), §13.4 (the image), §13.13 (published sites: keys, vhosts, the owner's DNS, the order of the steps), §13.14 (the public pages and the release's editor screenshot) |
 | the release's editor screenshot (link previews, the landing page) | [deploy/workspace/README.md](deploy/workspace/README.md) (`og-shot.mjs`), [deploy/ornio/README.md](deploy/ornio/README.md) step 7 |
 | local use for people | [docs/user/getting-started.md](docs/user/getting-started.md) |
 
@@ -25,7 +25,8 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
 ## Dependencies
 
 * **Runtime npm packages** (`package.json` `dependencies`, bundled into `dist/` by `npm run build`): express 5,
-  ws, chokidar, yaml (server); React 19, MUI 9 (+ emotion), dockview-react, @xyflow/react, zustand, CodeMirror 6
+  ws, chokidar, yaml, mime-types 3 (server; the lookup express already uses, explicit so that published sites get
+  the preview's content types, spec §13.13 — no new package); React 19, MUI 9 (+ emotion), dockview-react, @xyflow/react, zustand, CodeMirror 6
   (+ @uiw/react-codemirror, lang-markdown, lang-yaml), xterm.js 6 + addons, react-markdown + remark-gfm (UI).
 * **Optional:** `@lydell/node-pty` (terminals; else `node-pty`, else the python helper — spec §11).
 * **Agent side, no dependencies:** `templates/project/tools/cmd/halugraph-client` (python stdlib) and the MCP relay
@@ -37,10 +38,10 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
 ## Cloud mode (halugraph.com on ornio)
 
 **Live:** `https://halugraph.com` (password sign-in), previews on `https://<preview-id>.halugraph.com`, through
-Cloudflare (proxied, SSL Full (strict)) to ornio.nilware.io. **In progress:** publishing finished builds to
-`https://<login>.halugraph.cc/<project>/`, with the user's chosen default project at `https://<login>.halugraph.cc/`
-(spec §13 "Publishing" once written; needs the owner's DNS — `halugraph.cc` and `*.halugraph.cc` — and an Origin CA
-certificate for both).
+Cloudflare (proxied, SSL Full (strict)) to ornio.nilware.io. **Built, not yet deployed:** publishing finished builds
+to `https://<login>.halugraph.cc/<project>/`, with the user's chosen default project at `https://<login>.halugraph.cc/`
+(spec §13.13). The code is in the release; on ornio it waits for the owner's steps (below) and stays off while
+`/etc/halugraph/cloud.yaml` has no `publish_domain`.
 
 * **Host (ornio):** Ubuntu 24.04 aarch64, Docker (runtime `runc`), Apache 2.4 (`ssl proxy proxy_http headers`),
   systemd, Node 22 from NodeSource, `e2fsprogs util-linux iptables git` (runbook step 1). halugraph's units:
@@ -73,6 +74,38 @@ certificate for both).
   5 minutes, 512 MiB downloaded, 200 000 objects, 50 000 files and folders, 1 GiB of files — 1.5 GiB as checked out,
   watched while git writes —, one create from a template per user at a time). `halugraph-cloud dev` serves a local
   haluworld sample instead.
+* **Published sites** (spec §13.13; runbook "Publishing on a running install", every root block needs the owner's
+  approval). Order: **release first**, then the configuration (a gateway older than publishing refuses the keys).
+  * **Step 0, the Public Suffix List:** a `_psl.halugraph.cc` TXT record naming the pull request, and the pull request
+    to the PSL's private section. Until it has shipped in stable browsers every user's site is one site (cookie
+    tossing, reputation); ornio still runs `publishing: { access: everyone }` by the owner's decision of 2026-10-02,
+    and `doctor`'s `publish-config` warns about it (expected there).
+  * **The owner, in Cloudflare:** the zone `halugraph.cc` (registrar nameservers, Active), SSL Full (strict), TLS ≥ 1.2,
+    Always Use HTTPS; a Cache Rule bypassing the cache for every request and Browser Cache TTL "Respect Existing
+    Headers"; off: Always Online, Rocket Loader, Email Obfuscation, Automatic HTTPS Rewrites, Bot Fight Mode, Browser
+    Integrity Check and every challenge or bot rule (`__cf_bm` cookies), Security Level "Essentially Off"; null MX,
+    SPF `v=spf1 -all`, DMARC reject; an Origin CA certificate for `halugraph.cc, *.halugraph.cc`; **after** the vhost
+    is enabled, proxied `A` / `AAAA` records for the apex and `*`.
+  * **On the host:** `/etc/halugraph/tls/origin-halugraph.cc.pem` (0644) and `.key` (0600); the vhost
+    `deploy/ornio/apache/halugraph-publish-cf-ranges.conf` (ornio; `halugraph-publish.conf` is the Authenticated
+    Origin Pulls variant) installed as `/etc/apache2/sites-available/halugraph-publish.conf`, `a2ensite
+    halugraph-publish`; `df -h` / `df -i` of `/var/lib/halugraph` first (published sites live on the gateway's disk,
+    `/var/lib/halugraph/sites/`, halugraph 0700, made by the gateway; not backed up — `users/` must come with a
+    copy). No unit changes.
+  * **Configuration:** cloud.yaml `publish_domain: halugraph.cc` and `publishing: { access: everyone }` (optional
+    `max_sites` 10, `max_site_mb` 100, `max_site_files` 5000); the ACL's per-entry `publish: true | false` (with
+    `access: acl` only `publish: true` entries may publish; with `everyone`, `publish: false` opts one out). Then
+    `systemctl restart halugraph-gateway.service` and `halugraph-cloud doctor --no-probe` (`publish-config`,
+    `tls-publish`, `aop-publish`, `e2e-publish-apex`, `e2e-publish-site`, `sites-dir`).
+  * **Rollback** to a release without publishing: remove `publish_domain` and `publishing` from `cloud.yaml`, and
+    every `publish:` line from `acl.yaml` (an older gateway denies every login over that key), first;
+    `release.sh --rollback` runs the target release's `doctor --no-probe --json` on the installed configuration and
+    refuses to switch when its `config` or `acl` check fails. `sites/` stays as it is.
+  * **Operating:** `halugraph-cloud sites list | unpublish <login> (<slug> | --project <id> | --all) [--purge] |
+    block <login> --reason … | unblock <login> | rebuild-index [--apply]`; the admin page's **Published sites** card
+    (unpublish with a reason: quarantined 30 days; block / unblock). **Emergency takedown** without touching the disk:
+    a Cloudflare WAF custom rule blocking `<login>.halugraph.cc`, or `a2dissite halugraph-publish && systemctl reload
+    apache2` for every site at once.
 * **The workspace image** `halugraph-workspace:<version>-<sha7>`, built on the host from `deploy/workspace/Dockerfile`
   with the pins of `versions.env`: Ubuntu 24.04 by digest, Node 22.23.3 (sha256-checked), Claude Code 2.1.287,
   Codex 0.160.0, Playwright 1.63.0 with Chromium, Firefox and WebKit (`chromium` and `firefox` on the PATH: wrappers

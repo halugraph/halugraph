@@ -259,9 +259,9 @@ the start but hidden while the app runs, so nothing flickers when the app loads.
   for it, and never asks. A new screenshot is taken only when the page changed. **Your own picture**: attach
   it to the App node and switch its role to **embed** — it becomes the card's picture, as it is.
 * **The address** the card points to: wire a text into the App node's `url` input, or name it in the App's
-  action (the input wins; when they differ, the Problems panel says so). Without one, once **Publish** is
-  available on halugraph.com the agent uses the address Publish puts the app at; until then the tags stay
-  relative and the Problems panel says so once (info).
+  action (the input wins; when they differ, the Problems panel says so). Without one, on halugraph.com the
+  agent uses the address **Publish** puts the app at ([Publishing](cloud.md#publishing)), published yet or
+  not; elsewhere the tags stay relative and the Problems panel says so once (info).
 * **The sentence**: the `description` input, else the agent writes one from the App's action.
 
 Projects made before this keep their files: copy `nodes/output.yaml`, `process/compile.md`, the

@@ -1,6 +1,6 @@
 /**
- * Cloud mode names and paths (M7, spec §13.2, §13.7, §13.8) — pure rules shared by the gateway, the supervisor,
- * the dashboard and the UI. No Node or DOM dependencies.
+ * Cloud mode names and paths (M7, spec §13.2, §13.7, §13.8, §13.13) — pure rules shared by the gateway, the
+ * supervisor, the dashboard and the UI. No Node or DOM dependencies.
  */
 import { WINDOWS_RESERVED_NAMES } from './names';
 
@@ -63,6 +63,90 @@ export function previewHostId(host: string, previewDomain: string): string | nul
   if (domain === '' || !h.endsWith(`.${domain}`)) return null;
   const label = h.slice(0, h.length - domain.length - 1);
   return isValidPreviewId(label) ? label : null;
+}
+
+/**
+ * Logins that never get a host on the publish domain (spec §13.13 Logins): infrastructure and brand-like names, `www`
+ * (it redirects) and `doctor` (the doctor's probe host). Sorted, unique. Besides these, any login that contains
+ * `halugraph`, or has `hlg` as one of its hyphen-separated parts, is reserved too (`publishLoginProblem`).
+ */
+export const RESERVED_PUBLISH_LOGINS: readonly string[] = Object.freeze([
+  'account', 'accounts', 'admin', 'administrator', 'api', 'app', 'assets', 'auth', 'autoconfig', 'autodiscover', 'billing', 'blog',
+  'cdn', 'dashboard', 'dev', 'dns', 'docs', 'doctor', 'email', 'ftp', 'github', 'help', 'id', 'imap', 'isatap', 'localhost', 'login',
+  'mail', 'mta-sts', 'mx', 'ns', 'ns1', 'ns2', 'ns3', 'ns4', 'oauth', 'origin', 'pop', 'pop3', 'portal', 'preview', 'publish', 'root',
+  'secure', 'security', 'sftp', 'sign-in', 'signin', 'smtp', 'ssh', 'sso', 'static', 'status', 'support', 'test', 'verify', 'webmail',
+  'wpad', 'www',
+]);
+
+const RESERVED_PUBLISH_SET: ReadonlySet<string> = new Set(RESERVED_PUBLISH_LOGINS);
+
+/** A domain as configured, in the form hosts are compared with: lower case, no surrounding space, no trailing dot. */
+function bareDomain(domain: string): string {
+  return domain.trim().toLowerCase().replace(/\.$/, '');
+}
+
+/**
+ * Why `login` cannot publish on `publishDomain` — the whole UI sentence of spec §13.13 ("You can't publish: your login
+ * “<login>” can't be a web address on <publish_domain> — <why>.") — or null when its lower-case form is a DNS label
+ * that is not reserved. The checks, in order: “_” (managed accounts `name_short`, a parked `_unbound-<id>`), any other
+ * character a host name cannot hold, a leading or trailing hyphen, hyphens in the third and fourth places (`xn--…`),
+ * more than 63 characters, a reserved name (`RESERVED_PUBLISH_LOGINS`, `halugraph` anywhere, `hlg` as a hyphen part).
+ * The same function serves the UI, the API, `HostedInfo.publishUrl` and serving. The login in the sentence is cut to 64
+ * characters, and anything but `[a-z0-9_-]` in it is shown as `?` (it never carries a control or bidi character).
+ */
+export function publishLoginProblem(login: string, publishDomain: string): string | null {
+  const l = String(login).toLowerCase();
+  const domain = bareDomain(String(publishDomain));
+  const shown = [...l.slice(0, 64)].map((c) => (/^[a-z0-9_-]$/.test(c) ? c : '?')).join('');
+  const why = (reason: string) => `You can't publish: your login “${shown}” can't be a web address on ${domain} — ${reason}.`;
+  if (l === '') return why('it is empty');
+  if (l.includes('_')) return why('it contains “_”, which a web address cannot hold');
+  if (!/^[a-z0-9-]+$/.test(l)) return why('it contains characters a web address cannot hold');
+  if (l.startsWith('-')) return why('it starts with a hyphen');
+  if (l.endsWith('-')) return why('it ends with a hyphen');
+  if (l.slice(2, 4) === '--') return why('it has hyphens in the third and fourth places, which web addresses reserve');
+  if (l.length > 63) return why('it is longer than 63 characters');
+  if (RESERVED_PUBLISH_SET.has(l) || l.includes('halugraph') || l.split('-').includes('hlg')) return why(`“${shown}” is reserved on ${domain}`);
+  return null;
+}
+
+/** What a request's Host header is on the publish domain (spec §13.13 Host names). */
+export type PublishHost = { kind: 'apex' } | { kind: 'www' } | { kind: 'user'; label: string; trailingDot: boolean };
+
+/**
+ * The publish-domain meaning of a Host header, or null when it is not on `publishDomain` (another host, two labels
+ * deep, an IP literal, a malformed port). Modelled on `previewHostId`: letter case and a port are ignored. A trailing
+ * dot is reported for user hosts (`trailingDot`: another origin to a browser, so serving answers 301 to the canonical
+ * host). `label` is one host-name label of `[a-z0-9_-]`, 1…63 characters; whether that login may publish is
+ * `publishLoginProblem`'s question, not this one's.
+ */
+export function publishHostOf(host: string, publishDomain: string): PublishHost | null {
+  let h = String(host).trim().toLowerCase();
+  if (h.startsWith('[')) return null;
+  const colon = h.lastIndexOf(':');
+  if (colon >= 0) {
+    if (!/^\d{1,5}$/.test(h.slice(colon + 1))) return null;
+    h = h.slice(0, colon);
+  }
+  const trailingDot = h.endsWith('.');
+  if (trailingDot) h = h.slice(0, -1);
+  const domain = bareDomain(String(publishDomain));
+  if (domain === '' || h === '') return null;
+  if (h === domain) return { kind: 'apex' };
+  if (h === `www.${domain}`) return { kind: 'www' };
+  if (!h.endsWith(`.${domain}`)) return null;
+  const label = h.slice(0, h.length - domain.length - 1);
+  if (!/^[a-z0-9_-]{1,63}$/.test(label)) return null;
+  return { kind: 'user', label, trailingDot };
+}
+
+/**
+ * The origin of `login`'s published sites, `<scheme>//<login>.<publishDomain>[:port]` (spec §13.13): the scheme of
+ * `publicUrl`, and the preview origins' port rule (`preview_port`; null or 0 = none).
+ */
+export function siteOriginOf(publicUrl: string, publishDomain: string, port: number | null, login: string): string {
+  const scheme = /^https:/i.test(publicUrl.trim()) ? 'https:' : 'http:';
+  return `${scheme}//${login.toLowerCase()}.${bareDomain(publishDomain)}${port ? `:${port}` : ''}`;
 }
 
 /**

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AuditLog } from '../contracts';
 import { createAuditLog } from './audit';
-import { beginHostAudit, drainHostAudit, HOST_AUDIT_PENDING_MAX_MS, hostAuditDir } from './hostAudit';
+import { beginHostAudit, drainHostAudit, HOST_AUDIT_EVENTS, HOST_AUDIT_PENDING_MAX_MS, hostAuditDir } from './hostAudit';
 import { fakeClock } from './testTimers';
 
 const LINUX_ONLY = process.platform === 'win32';
@@ -63,6 +63,29 @@ describe.skipIf(LINUX_ONLY)('host CLI audit records (spec §13.10) — cloud mod
     expect((await w.audit.read()).entries).toEqual([
       expect.objectContaining({ event: 'workspace-stopped', actor: null, target: 'bob (2)', result: 'ok', reason: expect.stringMatching(/: admin$/) }),
     ]);
+    expect(records()).toEqual([]);
+  });
+
+  it('the host CLI’s site takedowns (sites unpublish, block, unblock; users retire) are audited as site-unpublished / site-blocked / site-unblocked (spec §13.13)', async () => {
+    const w = world();
+    expect(HOST_AUDIT_EVENTS).toEqual(expect.arrayContaining(['site-unpublished', 'site-blocked', 'site-unblocked']));
+    for (const [event, target] of [
+      ['site-unpublished', 'skmp/neon-synth'],
+      ['site-blocked', 'skmp'],
+      ['site-unblocked', 'skmp'],
+    ] as const) {
+      const t = await beginHostAudit(dataDir, { event, target }, w.clock);
+      await t.finish({ result: 'ok', reason: 'cli: phishing' });
+      w.clock.advance(1);
+    }
+    expect(await drainHostAudit({ dataDir, ...w })).toBe(3);
+    expect((await w.audit.read()).entries.map((e) => [e.event, e.target, e.result])).toEqual(
+      expect.arrayContaining([
+        ['site-unpublished', 'skmp/neon-synth', 'ok'],
+        ['site-blocked', 'skmp', 'ok'],
+        ['site-unblocked', 'skmp', 'ok'],
+      ]),
+    );
     expect(records()).toEqual([]);
   });
 

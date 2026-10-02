@@ -524,3 +524,88 @@ describe.skipIf(WIN)('password users (spec §13.3 Password sign-in: ids 2^50 + n
     await expect(s.upsertOnLogin({ id: PASSWORD_ID_BASE, login: 'mallory' })).rejects.toThrow(/GitHub id/);
   });
 });
+
+describe.skipIf(WIN)('loginIndex (spec §13.13 Serving: the owner of a published site, all in memory) — cloud mode is Linux-only (spec §13)', () => {
+  it('maps logins to profiles; rebuilt at most once a second, and only when a profile changed', async () => {
+    const clock = fakeClock();
+    const s = store(clock);
+    ok(await s.upsertOnLogin({ id: 1, login: 'skmp' }));
+    ok(await s.upsertPasswordLogin('anna'));
+    const a = await s.loginIndex();
+    expect([...a.byLogin.keys()].sort()).toEqual(['anna', 'skmp']);
+    expect(a.byLogin.get('skmp')!.id).toBe(1);
+    expect(a.maybeDamaged.has('skmp')).toBe(false);
+    expect(a.maybeDamaged.size).toBe(0);
+    // a change made elsewhere (the host CLI writes the file): within the second, the same index
+    fs.writeFileSync(profileFile(1), JSON.stringify({ ...a.byLogin.get('skmp')!, login: 'skmp-elsewhere' }));
+    expect(await s.loginIndex()).toBe(a);
+    clock.advance(1000);
+    const b = await s.loginIndex();
+    expect([...b.byLogin.keys()].sort()).toEqual(['anna', 'skmp-elsewhere']);
+    // nothing changed: not rebuilt (the same object)
+    clock.advance(5000);
+    expect(await s.loginIndex()).toBe(b);
+  });
+
+  it("this store's own writes show at once (a dashboard rename: the old address 404s at once, spec §13.13), without a rescan", async () => {
+    const clock = fakeClock();
+    const s = store(clock);
+    ok(await s.upsertOnLogin({ id: 1, login: 'skmp' }));
+    const a = await s.loginIndex();
+    expect(a.byLogin.get('skmp')!.projects).toEqual({});
+    // a project added and a login renamed by this gateway, in the same second
+    await s.update(1, (p) => ({ ...p, projects: { aaaaaaaaaaaa: { id: 'aaaaaaaaaaaa', slug: 'synth', previewId: 'abcdefghijklmnop', createdAt: '2026-10-01T00:00:00.000Z' } } }));
+    const b = await s.loginIndex();
+    expect(b).not.toBe(a);
+    expect(b.byLogin.get('skmp')!.projects.aaaaaaaaaaaa.slug).toBe('synth');
+    expect(a.byLogin.get('skmp')!.projects).toEqual({}); // an index already handed out never changes
+    ok(await s.upsertOnLogin({ id: 1, login: 'skmp2' }));
+    const c = await s.loginIndex();
+    expect([...c.byLogin.keys()]).toEqual(['skmp2']);
+  });
+
+  it('a profile that cannot be read: the login its JSON or text names may be held by it (maybeDamaged), never another user\'s site', async () => {
+    const clock = fakeClock();
+    const s = store(clock);
+    const bob = ok(await s.upsertOnLogin({ id: 2, login: 'bob' })).profile;
+    ok(await s.upsertOnLogin({ id: 3, login: 'carol' }));
+    fs.writeFileSync(profileFile(2), JSON.stringify({ ...bob, schema: 9 }));
+    clock.advance(1000);
+    const i = await s.loginIndex();
+    expect([...i.byLogin.keys()]).toEqual(['carol']);
+    expect(i.maybeDamaged.has('bob')).toBe(true);
+    expect(i.maybeDamaged.has('carol')).toBe(false);
+    expect(i.maybeDamaged.has('dave')).toBe(false);
+    // garbage that still names a login as a JSON string
+    fs.writeFileSync(profileFile(2), '{"login": "bob", "id": ');
+    clock.advance(1000);
+    expect((await s.loginIndex()).maybeDamaged.has('bob')).toBe(true);
+    expect((await s.loginIndex()).maybeDamaged.has('dave')).toBe(false);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('an unreadable profile may hold any login that no good profile holds (not run as root: root reads 0000 files)', async () => {
+    const clock = fakeClock();
+    const s = store(clock);
+    ok(await s.upsertOnLogin({ id: 2, login: 'bob' }));
+    ok(await s.upsertOnLogin({ id: 3, login: 'carol' }));
+    fs.chmodSync(profileFile(2), 0o000);
+    try {
+      clock.advance(1000);
+      const i = await s.loginIndex();
+      expect(i.byLogin.has('carol')).toBe(true);
+      expect(i.maybeDamaged.has('bob')).toBe(true);
+      expect(i.maybeDamaged.has('anyone')).toBe(true);
+    } finally {
+      fs.chmodSync(profileFile(2), 0o600);
+    }
+  });
+
+  it('concurrent callers share one rebuild', async () => {
+    const clock = fakeClock();
+    const s = store(clock);
+    ok(await s.upsertOnLogin({ id: 1, login: 'skmp' }));
+    const [a, b, c] = await Promise.all([s.loginIndex(), s.loginIndex(), s.loginIndex()]);
+    expect(a).toBe(b);
+    expect(b).toBe(c);
+  });
+});

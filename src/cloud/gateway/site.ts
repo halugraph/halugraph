@@ -46,6 +46,19 @@ const LANDING_SHARED = {
     "Your projects live in an isolated workspace; the host's operator (root) can technically read every workspace's data, including the agents' credentials. halugraph keeps no backups — Push is your backup.",
 } as const;
 
+/** What "how 3" appends where the site publishes (spec §13.14 Texts, §13.13): the owner-approved clause. */
+export const LANDING_PUBLISH_CLAUSE = ', and Publish puts it online for everyone';
+
+/**
+ * A "How it works" item's text as the landing page shows it: "how 3" (the Preview's item) gains
+ * `LANDING_PUBLISH_CLAUSE` before its full stop where the site has a publish domain (`publish`); every other item and
+ * a site without publishing keep the text as it is.
+ */
+export function landingHowText(text: string, publish: boolean): string {
+  const preview = LANDING_SHARED.how[2].text;
+  return publish && text === preview ? `${preview.slice(0, -1)}${LANDING_PUBLISH_CLAUSE}.` : text;
+}
+
 /**
  * The landing page's texts per sign-in kind (spec §13.14 Texts); the h1 is `SITE_TITLE`. `signIn` is the page's only
  * sign-in link (`/_/auth/login?return=%2F`).

@@ -1,7 +1,27 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { assetCsp, HANDOFF_PAGE_CSP, handoffPageHeaders, hstsHeaders, inlineScriptHashes, pageCsp, PLAIN_PAGE_CSP, plainPageHeaders, previewFrameAncestors, previewPageCsp, previewPageHeaders, previewPolicyHeaders, PUBLIC_PAGE_CSP, publicPageHeaders, uiPageHeaders } from './csp';
+import {
+  assetCsp,
+  CLEAR_SITE_DATA,
+  HANDOFF_PAGE_CSP,
+  handoffPageHeaders,
+  hstsHeaders,
+  inlineScriptHashes,
+  pageCsp,
+  PLAIN_PAGE_CSP,
+  plainPageHeaders,
+  previewFrameAncestors,
+  previewPageCsp,
+  previewPageHeaders,
+  previewPolicyHeaders,
+  PUBLIC_PAGE_CSP,
+  publicPageHeaders,
+  publishApexHsts,
+  siteFileHeaders,
+  sitePageHeaders,
+  uiPageHeaders,
+} from './csp';
 
 const sha = (s: string) => `'sha256-${createHash('sha256').update(s, 'utf8').digest('base64')}'`;
 
@@ -171,5 +191,45 @@ describe('the public pages (spec §13.14 The landing page, Private answers)', ()
 describe('previewFrameAncestors', () => {
   it('only the public origin may frame a preview', () => {
     expect(previewFrameAncestors('https://halugraph.com')).toBe('frame-ancestors https://halugraph.com');
+  });
+});
+
+describe('published sites (spec §13.13 Headers)', () => {
+  it('sitePageHeaders: the plain policy, nosniff, CORP same-origin, DENY, no-store, strict-origin-when-cross-origin, the site host\'s HSTS — never X-Robots-Tag', () => {
+    const h = sitePageHeaders('https://halugraph.com');
+    expect(h).toEqual({
+      'content-security-policy': PLAIN_PAGE_CSP,
+      'x-content-type-options': 'nosniff',
+      'cross-origin-resource-policy': 'same-origin',
+      'x-frame-options': 'DENY',
+      'cache-control': 'no-store',
+      'referrer-policy': 'strict-origin-when-cross-origin',
+      'strict-transport-security': 'max-age=31536000',
+    });
+    // not plainPageHeaders: the public host's HSTS (includeSubDomains) and referrer policy, and its noindex
+    expect(h['strict-transport-security']).not.toBe(plainPageHeaders({ publicUrl: 'https://halugraph.com' })['strict-transport-security']);
+    expect(h['x-robots-tag']).toBeUndefined();
+    expect(sitePageHeaders('https://halugraph.com', { cache: 'no-cache' })['cache-control']).toBe('no-cache');
+    expect(sitePageHeaders('http://hlg.localhost:4321')['strict-transport-security']).toBeUndefined();
+  });
+
+  it('siteFileHeaders: nosniff, CORP same-origin, strict-origin-when-cross-origin, no-cache, HSTS over https; nothing else', () => {
+    expect(siteFileHeaders('https://halugraph.com')).toEqual({
+      'x-content-type-options': 'nosniff',
+      'cross-origin-resource-policy': 'same-origin',
+      'referrer-policy': 'strict-origin-when-cross-origin',
+      'cache-control': 'no-cache',
+      'strict-transport-security': 'max-age=31536000',
+    });
+    expect(Object.keys(siteFileHeaders('http://hlg.localhost:4321')).sort()).toEqual(['cache-control', 'cross-origin-resource-policy', 'referrer-policy', 'x-content-type-options']);
+  });
+
+  it('the apex and www. redirect: HSTS with includeSubDomains over https', () => {
+    expect(publishApexHsts('https://halugraph.com')).toEqual({ 'strict-transport-security': 'max-age=31536000; includeSubDomains' });
+    expect(publishApexHsts('http://hlg.localhost:4321')).toEqual({});
+  });
+
+  it('CLEAR_SITE_DATA clears the registrable domain\'s cookies (on 200 HTML answers)', () => {
+    expect(CLEAR_SITE_DATA).toEqual({ 'clear-site-data': '"cookies"' });
   });
 });

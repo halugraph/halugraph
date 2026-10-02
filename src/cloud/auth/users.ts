@@ -39,6 +39,12 @@
  *   (with the reason in `message`). `parseProfile` keeps source and range together (a password profile has an id
  *   above 2^50, a GitHub one — `source` absent or `github` — below it), so `update`, which keeps the id, cannot change
  *   the source; a GitHub identity in the password range is refused.
+ * * **`loginIndex()`** (spec §13.13 Serving: the owner of a published site, never a scan per request): login → profile,
+ *   rebuilt at most once a second (`LOGIN_INDEX_MS`, the injected clock), and only when the profiles' stat keys
+ *   changed; concurrent callers share one rebuild. This store's own writes show at once (a dashboard rename: the old
+ *   address 404s at once), without a rescan. `maybeDamaged.has(login)` is true for a login a bad profile may hold
+ *   (its JSON or text names it — `byLogin`'s rule) and, while a profile cannot be read at all, for every login no good
+ *   profile holds: serving answers those 503, never another user's site.
  */
 import type { Stats } from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -77,6 +83,27 @@ export interface ProfileProblem {
   login?: string;
 }
 
+/** `loginIndex()` is rebuilt at most this often. */
+export const LOGIN_INDEX_MS = 1000;
+
+/** `loginIndex().maybeDamaged`: the logins bad profiles name, and `has` asks every bad profile (see the module header). */
+class MaybeHeldLogins extends Set<string> {
+  private probe: (login: string) => boolean = () => false;
+  static of(known: Iterable<string>, probe: (login: string) => boolean): MaybeHeldLogins {
+    const s = new MaybeHeldLogins(known);
+    s.probe = probe;
+    return s;
+  }
+  override has(login: string): boolean {
+    return super.has(login) || this.probe(login);
+  }
+}
+
+export interface LoginIndex {
+  byLogin: ReadonlyMap<string, UserProfile>;
+  maybeDamaged: ReadonlySet<string>;
+}
+
 export function isUnboundLogin(login: string): boolean {
   return login.startsWith(UNBOUND_PREFIX);
 }
@@ -103,6 +130,8 @@ export interface LocalUserStore extends UserStore {
   checkProfiles(): Promise<ProfileProblem[]>;
   /** The good profiles (by number) and the bad ones, without throwing for a bad one. */
   scan(): Promise<{ profiles: UserProfile[]; problems: ProfileProblem[] }>;
+  /** Login → profile for serving published sites (see the module header). */
+  loginIndex(): Promise<LoginIndex>;
   readonly dir: string;
 }
 
@@ -300,9 +329,63 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
     return (await scanAll()).profiles;
   }
 
+  // the login index of published sites: rebuilt at most once a second, and only when a profile changed
+  let loginIdx: { checkedAt: number; key: string; value: LoginIndex } | null = null;
+  let loginIdxBuilding: Promise<LoginIndex> | null = null;
+  /** Writes by this store so far: an index built while one happened is not trusted for the next second. */
+  let writes = 0;
+
+  /** The stat keys of every profile (a change of any, a new or a removed one, changes it). */
+  async function profilesKey(): Promise<string> {
+    const parts: string[] = [];
+    for (const id of (await ids()).sort((a, b) => a - b)) {
+      try {
+        parts.push(`${id}:${cacheKey(await fsp.stat(fileOf(id)))}`);
+      } catch (e) {
+        parts.push(`${id}:${errCode(e) ?? 'error'}`);
+      }
+    }
+    return parts.join('|');
+  }
+
+  async function buildLoginIndex(): Promise<LoginIndex> {
+    const gen = writes;
+    const key = await profilesKey();
+    if (loginIdx && loginIdx.key === key) {
+      loginIdx.checkedAt = gen === writes ? o.clock.now() : -Infinity;
+      return loginIdx.value;
+    }
+    const { profiles, problems } = await scanAll();
+    const byLogin = new Map(profiles.map((p) => [p.login, p]));
+    const blind = problems.some((p) => p.text === undefined && p.login === undefined);
+    const known = problems.flatMap((p) => (p.login !== undefined && !byLogin.has(p.login) ? [p.login] : []));
+    const value: LoginIndex = {
+      byLogin,
+      maybeDamaged: MaybeHeldLogins.of(known, (login) => !byLogin.has(login) && (blind || problems.some((p) => mayHold(p, login)))),
+    };
+    // a write of this store during the build may be missing from it: built again at the next call
+    loginIdx = { checkedAt: gen === writes ? o.clock.now() : -Infinity, key, value };
+    return value;
+  }
+
+  /**
+   * This store's own write shows in the login index at once (a dashboard rename: the old address 404s at once, spec
+   * §13.13), without a rescan: a new index with the written profile under its login; the stat keys then rebuild it
+   * within the second as usual. (A login a damaged profile may hold stays as it was until then: fail closed.)
+   */
+  function noteWritten(p: UserProfile): void {
+    writes++;
+    if (!loginIdx) return;
+    const byLogin = new Map(loginIdx.value.byLogin);
+    for (const [login, q] of byLogin) if (q.id === p.id) byLogin.delete(login);
+    byLogin.set(p.login, p);
+    loginIdx = { ...loginIdx, value: { byLogin, maybeDamaged: loginIdx.value.maybeDamaged } };
+  }
+
   async function write(p: UserProfile): Promise<void> {
     await ensurePrivateDir(path.join(dir, String(p.id)), o.owner);
     await writeFileAtomic(fileOf(p.id), JSON.stringify(p, null, 2) + '\n', { owner: o.owner });
+    noteWritten(p);
   }
 
   const locked = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -340,6 +423,11 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
 
     async checkProfiles() {
       return (await scanAll()).problems.map(strip);
+    },
+
+    loginIndex() {
+      if (loginIdx && o.clock.now() - loginIdx.checkedAt < LOGIN_INDEX_MS) return Promise.resolve(loginIdx.value);
+      return (loginIdxBuilding ??= buildLoginIndex().finally(() => (loginIdxBuilding = null)));
     },
 
     async byLogin(login) {

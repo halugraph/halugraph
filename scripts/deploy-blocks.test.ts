@@ -73,6 +73,19 @@ function codeBlocks(text: string, lang: string): string[] {
   return out;
 }
 
+/** Cloudflare's published ranges (https://www.cloudflare.com/ips-v4, ips-v6): every ranges vhost lists exactly these. */
+const CF_RANGES = [
+  '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18', '108.162.192.0/18',
+  '190.93.240.0/20', '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13',
+  '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+  '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32', '2a06:98c0::/29', '2c0f:f248::/32',
+];
+/** The `Require ip` lines of a vhost, and the ranges they list. */
+const requireLines = (text: string) => text.split('\n').filter((l) => /^\s*Require ip /.test(l));
+const rangesOf = (text: string) => requireLines(text).flatMap((l) => l.trim().split(/\s+/).slice(2));
+/** A vhost file without its leading comment lines. */
+const withoutLeadingComments = (text: string) => text.replace(/^(?:#[^\n]*\n)+/, '');
+
 describe('deploy/ornio equals the blocks of the spec (§13.9, §13.3)', () => {
   it('cloud.yaml is the §13.9 block', () => {
     const blocks = codeBlocks(specSection('13.9'), 'yaml');
@@ -95,16 +108,72 @@ describe('deploy/ornio equals the blocks of the spec (§13.9, §13.3)', () => {
     expect(variant.join('\n')).not.toMatch(aop);
     expect(variant).toContain('  ServerAlias www.halugraph.com *.halugraph.com');
     // only Cloudflare's published ranges (https://www.cloudflare.com/ips-v4, ips-v6), inside one <Location />
-    const ranges = variant.filter((l) => /^\s*Require ip /.test(l)).flatMap((l) => l.trim().split(/\s+/).slice(2));
-    expect(ranges).toEqual([
-      '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18', '108.162.192.0/18',
-      '190.93.240.0/20', '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13',
-      '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
-      '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32', '2a06:98c0::/29', '2c0f:f248::/32',
-    ]);
+    expect(rangesOf(variant.join('\n'))).toEqual(CF_RANGES);
     const text = variant.join('\n');
     expect(text).toMatch(/<Location \/>\n(\s*Require ip [^\n]+\n)+\s*<\/Location>/);
     expect(text).not.toMatch(/Require (all granted|valid-user)/);
+  });
+
+  it('apache/halugraph-publish.conf is the first §13.13 block, halugraph-publish-cf-ranges.conf the second after its comment header', () => {
+    const blocks = codeBlocks(specSection('13.13'), 'apache');
+    expect(blocks).toHaveLength(2);
+    expect(read('apache', 'halugraph-publish.conf')).toBe(blocks[0]);
+    const ranges = read('apache', 'halugraph-publish-cf-ranges.conf');
+    // a comment header like halugraph-cf-ranges.conf's (what it is, where it is installed, the ranges' source)
+    expect(ranges).toMatch(/^# \/etc\/apache2\/sites-available\/halugraph-publish\.conf — /);
+    expect(ranges.split('\n').slice(0, 8).join('\n')).toMatch(/https:\/\/www\.cloudflare\.com\/ips-v4/);
+    expect(withoutLeadingComments(ranges)).toBe(blocks[1]);
+  });
+
+  it('every ranges vhost lists exactly Cloudflare\'s ranges, in the same lines (one list to update when they change)', () => {
+    const main = read('apache', 'halugraph-cf-ranges.conf');
+    const publish = read('apache', 'halugraph-publish-cf-ranges.conf');
+    expect(rangesOf(main)).toEqual(CF_RANGES);
+    expect(rangesOf(publish)).toEqual(CF_RANGES);
+    expect(requireLines(publish)).toEqual(requireLines(main));
+    expect(publish).toMatch(/<Location \/>\n(\s*Require ip [^\n]+\n)+\s*<\/Location>/);
+    expect(publish).not.toMatch(/Require (all granted|valid-user)/);
+  });
+
+  it('the publish vhosts serve the shipped publish_domain and its one wildcard level, with its own certificate', () => {
+    const text = read('cloud.yaml').replace('Iv23…', 'Iv23liAbCdEf0123456789');
+    const domain = parseCloudConfig(text, { version: '0.1.0' }).publish?.domain;
+    expect(domain).toBe('halugraph.cc');
+    for (const name of ['halugraph-publish.conf', 'halugraph-publish-cf-ranges.conf']) {
+      const conf = read('apache', name);
+      expect(conf, name).toContain(`  ServerName ${domain}\n`);
+      expect(conf, name).toContain(`  ServerAlias *.${domain}\n`); // www. too: one wildcard level
+      expect(conf, name).toContain(`  SSLCertificateFile    /etc/halugraph/tls/origin-${domain}.pem\n`);
+      expect(conf, name).toContain(`  SSLCertificateKeyFile /etc/halugraph/tls/origin-${domain}.key\n`);
+    }
+  });
+
+  it('the publish vhosts are halugraph.conf with the publish differences of §13.13: no cookies either way, small bodies, no WebSocket, their own logs', () => {
+    const main = read('apache', 'halugraph.conf').split('\n');
+    const pub = read('apache', 'halugraph-publish.conf');
+    const lines = pub.split('\n');
+    // every line of the main vhost is there, except its names, certificate, body limit, ProxyPass (no upgrade) and logs
+    const differs = /ServerName|ServerAlias|SSLCertificate(Key)?File|LimitRequestBody|ProxyPass|CustomLog|ErrorLog/;
+    for (const line of main.filter((l) => !differs.test(l))) expect(lines, line).toContain(line);
+    for (const line of [
+      '  RequestHeader unset Cookie early',
+      '  RequestHeader unset Authorization early',
+      '  Header unset Set-Cookie',
+      '  Header always unset Set-Cookie',
+      '  LimitRequestBody 65536',
+      '  ProxyPass / "unix:/run/halugraph/gateway.sock|http://halugraph.invalid/" timeout=600',
+      '  CustomLog ${APACHE_LOG_DIR}/halugraph-publish-access.log halugraph',
+      '  ErrorLog  ${APACHE_LOG_DIR}/halugraph-publish-error.log',
+      '  SSLVerifyClient require                                    # Authenticated Origin Pulls',
+    ]) {
+      expect(lines, line).toContain(line);
+    }
+    expect(pub).not.toMatch(/upgrade=websocket/);
+    // the ranges variant: the same lines without Authenticated Origin Pulls, with the <Location /> check
+    const ranges = withoutLeadingComments(read('apache', 'halugraph-publish-cf-ranges.conf'));
+    const aop = /SSLVerifyClient|SSLVerifyDepth|SSLCACertificateFile/;
+    for (const line of lines.filter((l) => !aop.test(l))) expect(ranges.split('\n'), line).toContain(line);
+    expect(ranges).not.toMatch(aop);
   });
 
   it('acl.yaml is the §13.3 example, acl-password.yaml the password sign-in one', () => {
@@ -171,6 +240,29 @@ describe('the shipped cloud.yaml against the gateway parser (src/cloud/config.ts
     expect(cfg.aclPath).toBe('/etc/halugraph/acl.yaml');
     expect(cfg.docker.slice).toBe('halugraph-ws.slice'); // the slice unit below
     expect(cfg.limits.maxAttachmentMb).toBeLessThanOrEqual(95);
+  });
+
+  it('publishes on halugraph.cc (spec §13.13) with the access the file says — ornio\'s is the host owner\'s decision, never pinned here', () => {
+    const text = read('cloud.yaml').replace('Iv23…', 'Iv23liAbCdEf0123456789');
+    const cfg = parseCloudConfig(text, { version: '0.1.0' });
+    const written = /^publishing:\s*\{\s*access:\s*(\w+)/m.exec(text)?.[1];
+    expect(written, 'the shipped file names its publishing access').toBeDefined();
+    expect(cfg.publish).toEqual({ domain: 'halugraph.cc', access: written, maxSites: 10, maxSiteBytes: 100 * 1024 * 1024, maxSiteFiles: 5000 });
+    // the comment beside it names the decision and the Public Suffix List caveat
+    expect(text).toMatch(/publishing:[^\n]*# ornio: the host owner's decision/);
+    expect(text).toMatch(/Public Suffix List/);
+    // without the publish_domain line publishing is off (the publishing: mapping alone is ignored)
+    expect(parseCloudConfig(text.replace(/^publish_domain:[^\n]*\n/m, ''), { version: '0.1.0' }).publish).toBeNull();
+  });
+
+  it('the ornio demo edit (previews on halugraph.com, preview_same_site: true, the ranges vhosts) parses with publishing on', () => {
+    const demo = read('cloud.yaml')
+      .replace('Iv23…', 'Iv23liAbCdEf0123456789')
+      .replace(/^preview_domain: halugraph-preview\.com/m, 'preview_domain: halugraph.com')
+      .replace(/^preview_same_site: false/m, 'preview_same_site: true');
+    expect(demo).not.toBe(read('cloud.yaml'));
+    const cfg = parseCloudConfig(demo, { version: '0.1.0' });
+    expect(cfg).toMatchObject({ previewDomain: 'halugraph.com', previewSameSite: true, publish: { domain: 'halugraph.cc' } });
   });
 
   it('the runbook names the shipped haluworld template, how to drop it, and the placeholder refusal', () => {
@@ -923,11 +1015,123 @@ describe('the operator runbook (deploy/ornio/README.md)', () => {
   });
 });
 
+/** The runbook's section `## <title>` (up to the next `## ` heading). */
+function runbookSection(title: string): string {
+  const text = read('README.md');
+  const start = text.indexOf(`\n## ${title}\n`);
+  if (start < 0) throw new Error(`runbook section "${title}" not found`);
+  const rest = text.slice(start + 1);
+  const end = rest.slice(3).search(/\n## /);
+  return end < 0 ? rest : rest.slice(0, end + 3);
+}
+
+describe('the runbook on published sites (deploy/ornio/README.md, spec §13.13)', () => {
+  const flat = (t: string) => t.replace(/\s+/g, ' ');
+
+  it('names the domain, its wildcard, the vhosts, the PSL record, the mail records and the order release first', () => {
+    const text = flat(read('README.md'));
+    for (const s of ['a2ensite halugraph-publish', 'halugraph.cc', '*.halugraph.cc', '_psl', 'v=spf1 -all', 'release first', 'Emergency takedown', 'apache/halugraph-publish.conf', 'apache/halugraph-publish-cf-ranges.conf']) {
+      expect(text, s).toContain(s);
+    }
+    // the mail records of §13.13 (the domain sends no mail) and its DMARC
+    expect(text).toContain('MX 0 .');
+    expect(text).toContain('_dmarc');
+    expect(text).toContain('v=DMARC1; p=reject');
+  });
+
+  it('step 0 asks for the Public Suffix List entry; step 8 adds the third zone; step 9 installs the vhost; step 10 checks it', () => {
+    expect(flat(runbookSection('0. Preflight (read-only)'))).toMatch(/Public Suffix List.*_psl\.halugraph\.cc/);
+    const eight = flat(runbookSection('8. Cloudflare, DNS and certificates (the owner, in the Cloudflare dashboard)'));
+    expect(eight).toMatch(/halugraph\.cc/);
+    expect(eight).toMatch(/Always Online/);
+    expect(eight).toMatch(/Browser Integrity Check/);
+    expect(eight).toMatch(/Essentially Off/);
+    expect(eight).toMatch(/Respect Existing Headers/);
+    expect(eight).toMatch(/cookie/i);
+    const nine = runbookSection('9. Apache');
+    expect(nine).toContain('a2ensite halugraph-publish');
+    expect(nine).toContain('origin-halugraph.cc.pem');
+    const ten = flat(runbookSection('10. Verify'));
+    expect(ten).toContain('curl -sI https://halugraph.cc/');
+    expect(ten).toContain('curl -sI https://doctor.halugraph.cc/hlg-cache-probe.js');
+    expect(ten).toMatch(/--resolve halugraph\.cc:443:/);
+  });
+
+  it('"Publishing on a running install" follows the order of §13.13, every root block marked, the access the host owner chose', () => {
+    const section = runbookSection('Publishing on a running install');
+    const text = flat(section);
+    const order = [
+      'release.sh',
+      'df -h /var/lib/halugraph',
+      'df -i /var/lib/halugraph',
+      'Origin CA',
+      'a2ensite halugraph-publish',
+      'apache2ctl configtest',
+      'proxied',
+      'publish_domain: halugraph.cc',
+      'systemctl restart halugraph-gateway.service',
+      'halugraph-cloud doctor --no-probe',
+      'curl -sI https://halugraph.cc/',
+    ];
+    let at = -1;
+    for (const marker of order) {
+      const i = text.indexOf(marker, at + 1);
+      expect(i, `${marker} after the previous step`).toBeGreaterThan(at);
+      at = i;
+    }
+    // every root step is the owner's call
+    const blocks = runbookBlocks().filter((b) => b.section === 'Publishing on a running install' && /\bsudo\b/.test(b.body));
+    expect(blocks.length).toBeGreaterThanOrEqual(4);
+    for (const b of blocks) expect(b.before).toMatch(APPROVAL);
+    // ornio's access (the host owner's decision of 2026-10-02) and, with access: acl, the ACL key
+    expect(text).toContain('publishing: { access: everyone }');
+    expect(text).toMatch(/publish: true/);
+    expect(text).toMatch(/doctor.*publish-config.*warn/);
+  });
+
+  it('the emergency takedown: a Cloudflare WAF rule on the host, a2dissite, sites block', () => {
+    const text = flat(runbookSection('Emergency takedown'));
+    expect(text).toContain('http.host eq "<login>.halugraph.cc"');
+    expect(text).toContain('a2dissite halugraph-publish');
+    expect(text).toContain('sudo halugraph-cloud sites block <login>');
+  });
+
+  it('a rollback removes every key the older release does not know first — cloud.yaml and acl.yaml — and release.sh --rollback checks it', () => {
+    const text = flat(read('README.md'));
+    expect(text).toMatch(/Rollback.*publish_domain.*publishing.*project_templates/);
+    expect(text).toMatch(/release\.sh --rollback.*doctor --no-probe --json --config \/etc\/halugraph\/cloud\.yaml/);
+    // an ACL entry's publish key (access: acl's publish: true, or a publish: false opt-out) stops an older gateway too
+    expect(text).toMatch(/Rollback.*acl\.yaml.*publish:/);
+    expect(read('README.md')).toMatch(/^sudoedit \/etc\/halugraph\/acl\.yaml .*# .*publish:/m);
+    const spec = flat(specSection('13.13'));
+    expect(spec).toMatch(/\*\*Rollback\*\* to a release without publishing:.*publish:.*acl\.yaml.*`acl` finding/);
+    expect(spec).toMatch(/\*\*Upgrades and rollbacks\.\*\*.*acl\.yaml.*publish/);
+    expect(flat(fs.readFileSync(path.join(REPO, 'DEPLOY.md'), 'utf8'))).toMatch(/\*\*Rollback\*\* to a release without publishing:.*publish:.*acl\.yaml/);
+  });
+
+  it('operating: the sites commands, disk and inodes; backups: sites/ is not backed up, how to copy it, users/ needed', () => {
+    const operating = flat(runbookSection('Operating'));
+    for (const c of ['sites list', 'sites unpublish', 'sites block', 'sites unblock', 'sites rebuild-index', 'df -i']) expect(operating, c).toContain(c);
+    expect(operating).toMatch(/sites\/.*not backed up/);
+    expect(operating).toMatch(/index\.json.*blocks\.json.*v\//);
+    expect(operating).toMatch(/users\//);
+  });
+});
+
 // ---------------------------------------------------------------------------------------------------------------
 // release.sh against stubs
 // ---------------------------------------------------------------------------------------------------------------
 
 describe('release.sh (static)', () => {
+  it('--rollback asks the target release\'s own doctor about the configuration before it switches (spec §13.13 Upgrades and rollbacks)', () => {
+    const text = read('release.sh');
+    const rollback = text.slice(text.indexOf('  --rollback)'), text.indexOf('  --og)'));
+    expect(rollback).toContain('check_target_config "$name"');
+    expect(rollback.indexOf('check_target_config "$name"')).toBeLessThan(rollback.indexOf('switch_current'));
+    expect(text).toContain('doctor --no-probe --json --config "$CONFIG"');
+    expect(text).toMatch(/"\$RELEASES\/\$_name\/bin\/halugraph-cloud\.js"/);
+  });
+
   it('is a POSIX sh script with set -eu before any command, and executable', () => {
     const text = read('release.sh');
     expect(text.startsWith('#!/bin/sh\n')).toBe(true);
@@ -1049,6 +1253,31 @@ function makePng(width: number, height: number, seed: number): Buffer {
   return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 
+/**
+ * A release's `bin/halugraph-cloud.js` as the stubs need it: `doctor` logs its call (with its own path, so a test sees
+ * whose doctor ran) and prints a `--json` report whose configuration check is `config` and, when that passes, whose ACL
+ * check is `acl` (`acl: null` leaves it out) — next to a failing Docker check, which `release.sh --rollback` must not
+ * care about (only the configuration and the ACL checks decide). `config: null` prints text that is no report.
+ */
+function stubLauncher(config: { status: 'pass' | 'fail'; detail?: string } | null, acl: { status: 'pass' | 'fail'; detail?: string } | null = { status: 'pass' }): string {
+  return [
+    '#!/usr/bin/env node',
+    "const fs = require('fs');",
+    "if (process.argv[2] === 'doctor') {",
+    "  fs.appendFileSync(process.env.STUB_LOG, 'doctor ' + __filename + ' ' + process.argv.slice(3).join(' ') + '\\n');",
+    config === null
+      ? "  console.log('halugraph-cloud: unknown command');"
+      : `  const config = Object.assign({ id: 'config', title: 'configuration ' + process.argv[process.argv.indexOf('--config') + 1] }, ${JSON.stringify(config)});`,
+    config === null ? '' : `  const acl = ${JSON.stringify(acl === null ? null : { id: 'acl', title: 'ACL /etc/halugraph/acl.yaml', ...acl })};`,
+    config === null
+      ? ''
+      : "  console.log(JSON.stringify({ findings: config.status === 'pass' ? [config, ...(acl ? [acl] : []), { id: 'docker', status: 'fail', title: 'Docker Engine', detail: 'Docker does not answer', fix: 'x' }] : [config], facts: {}, exitCode: 1 }, null, 2));",
+    '  process.exit(1);',
+    '}',
+    '',
+  ].join('\n');
+}
+
 const MIB = 1024 * 1024;
 /**
  * The screenshot stub's pictures: `shot-<scale>.png` (what a good shot prints), `other-<scale>.png` (another good shot),
@@ -1110,7 +1339,7 @@ async function stubbed(): Promise<Stubbed> {
   const build = path.join(root, 'halugraph build ✨');
   const files: Record<string, string> = {
     'bin/halugraph.js': '#!/usr/bin/env node\n',
-    'bin/halugraph-cloud.js': '#!/usr/bin/env node\n',
+    'bin/halugraph-cloud.js': stubLauncher({ status: 'pass' }),
     'dist/server/cli.mjs': '//\n',
     'dist/server/cloud.mjs': '//\n',
     'dist/ui/index.html': '<!doctype html>\n',
@@ -1241,6 +1470,72 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     expect(s.calls()).toContain('docker image inspect halugraph-workspace:0.1.0-abc1234');
     expect(s.calls().filter((c) => c.startsWith('docker tag')).length).toBe(2); // one per install, none for the rollback
     expect(back.out).toMatch(/"version":"0\.1\.0-abc1234"/);
+  });
+
+  it('--rollback refuses a target release that cannot read cloud.yaml (its own doctor says why) — nothing is switched or restarted', async () => {
+    const s = await stubbed();
+    expect((await s.run([s.build])).code).toBe(0);
+    await commit(s, 'def5678');
+    expect((await s.run([s.build])).code).toBe(0);
+    const releases = releasesOf(s);
+    // the older release does not know a key the configuration now has (spec §13.13: publish_domain, publishing)
+    const unknown = `${path.join(s.root, 'host', 'etc', 'cloud.yaml')}: unknown key "publish_domain"`;
+    await fsp.writeFile(path.join(releases, '0.1.0-abc1234', 'bin', 'halugraph-cloud.js'), stubLauncher({ status: 'fail', detail: unknown }));
+    const before = s.calls().length;
+    const r = await s.run(['--rollback', '0.1.0-abc1234']);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain(`0.1.0-abc1234 cannot read ${path.join(s.root, 'host', 'etc', 'cloud.yaml')}: ${unknown}`);
+    expect(r.out).toMatch(/remove the keys that release does not know first \(e\.g\. publish_domain, publishing, project_templates/);
+    expect(r.out).toMatch(/nothing was switched/);
+    expect(currentOf(s)).toBe('0.1.0-def5678');
+    const calls = s.calls().slice(before);
+    // the target's own doctor ran, with the configuration the gateway reads; nothing was restarted
+    expect(calls.filter((c) => c.startsWith('doctor '))).toEqual([`doctor ${path.join(releases, '0.1.0-abc1234', 'bin', 'halugraph-cloud.js')} --no-probe --json --config ${path.join(s.root, 'host', 'etc', 'cloud.yaml')}`]);
+    expect(calls.filter((c) => /^systemctl (daemon-reload|restart)/.test(c))).toEqual([]);
+    // a doctor that gives no configuration check (it crashed, or printed something else) is refused as well
+    await fsp.writeFile(path.join(releases, '0.1.0-abc1234', 'bin', 'halugraph-cloud.js'), stubLauncher(null));
+    const silent = await s.run(['--rollback', '0.1.0-abc1234']);
+    expect(silent.code, silent.out).toBe(1);
+    expect(silent.out).toMatch(/0\.1\.0-abc1234's doctor did not check .*cloud\.yaml.*nothing was switched/s);
+    expect(currentOf(s)).toBe('0.1.0-def5678');
+    // once its configuration check passes (other failures of its doctor do not count), the rollback goes on
+    await fsp.writeFile(path.join(releases, '0.1.0-abc1234', 'bin', 'halugraph-cloud.js'), stubLauncher({ status: 'pass' }));
+    const ok = await s.run(['--rollback', '0.1.0-abc1234']);
+    expect(ok.code, ok.out).toBe(0);
+    expect(ok.out).toMatch(/0\.1\.0-abc1234's doctor accepts .*cloud\.yaml/);
+    expect(currentOf(s)).toBe('0.1.0-abc1234');
+  });
+
+  it('--rollback refuses a target release that cannot read acl.yaml (a publish: key it does not know): its gateway would deny every login', async () => {
+    const s = await stubbed();
+    expect((await s.run([s.build])).code).toBe(0);
+    await commit(s, 'def5678');
+    expect((await s.run([s.build])).code).toBe(0);
+    const releases = releasesOf(s);
+    const launcher = path.join(releases, '0.1.0-abc1234', 'bin', 'halugraph-cloud.js');
+    // the release before publishing parses acl.yaml with its own rules: an entry's publish key is unknown there
+    const unknown = '6:5: unknown key "publish" (allowed: login, password, role, quota_gb)';
+    await fsp.writeFile(launcher, stubLauncher({ status: 'pass' }, { status: 'fail', detail: unknown }));
+    const before = s.calls().length;
+    const r = await s.run(['--rollback', '0.1.0-abc1234']);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain(`0.1.0-abc1234 cannot read the ACL: ${unknown}`);
+    expect(r.out).toMatch(/remove publish: from every entry of \/etc\/halugraph\/acl\.yaml/);
+    expect(r.out).toMatch(/nothing was switched/);
+    expect(currentOf(s)).toBe('0.1.0-def5678');
+    expect(s.calls().slice(before).filter((c) => /^systemctl (daemon-reload|restart)/.test(c))).toEqual([]);
+    // a doctor that checked the configuration but not the ACL is refused as well
+    await fsp.writeFile(launcher, stubLauncher({ status: 'pass' }, null));
+    const silent = await s.run(['--rollback', '0.1.0-abc1234']);
+    expect(silent.code, silent.out).toBe(1);
+    expect(silent.out).toMatch(/0\.1\.0-abc1234's doctor did not check .*nothing was switched/s);
+    expect(currentOf(s)).toBe('0.1.0-def5678');
+    // both pass: the rollback goes on
+    await fsp.writeFile(launcher, stubLauncher({ status: 'pass' }, { status: 'pass' }));
+    const ok = await s.run(['--rollback', '0.1.0-abc1234']);
+    expect(ok.code, ok.out).toBe(0);
+    expect(ok.out).toMatch(/0\.1\.0-abc1234's doctor accepts .*cloud\.yaml and the ACL/);
+    expect(currentOf(s)).toBe('0.1.0-abc1234');
   });
 
   it('refuses without root, without a complete build, and an existing release — current never changes', async () => {

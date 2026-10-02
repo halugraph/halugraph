@@ -12,7 +12,8 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { removeTree } from '../../server/testSpawn';
 import type { SupervisorClient } from '../contracts';
-import { createSupervisorClient, SupervisorError } from './client';
+import { SiteArchiveError } from '../contracts';
+import { createSupervisorClient, SiteArchiveFailure, siteArchiveByteLimit, SupervisorError } from './client';
 import { WORKSPACE_KEY_HEADER } from './protocol';
 import { startSupervisor, type RunningSupervisor } from './supervisor';
 import { FAKE_TOKEN, writeFakeProjectServer } from './testFakes';
@@ -51,7 +52,7 @@ async function real(maxRunningProjects = 4): Promise<SupervisorClient> {
 }
 
 /** A supervisor that answers `handler` (records the key it was sent). */
-async function fake(handler: http.RequestListener, o: { timeoutMs?: number; maxJsonBytes?: number; maxBundleBytes?: number } = {}): Promise<{ client: SupervisorClient; keys: unknown[] }> {
+async function fake(handler: http.RequestListener, o: { timeoutMs?: number; maxJsonBytes?: number; maxBundleBytes?: number; siteArchiveHeadersMs?: number } = {}): Promise<{ client: SupervisorClient; keys: unknown[] }> {
   const keys: unknown[] = [];
   hostile = http.createServer((req, res) => {
     keys.push(req.headers[WORKSPACE_KEY_HEADER]);
@@ -243,6 +244,157 @@ describe.skipIf(!POSIX)('createSupervisorClient (cloud mode is Linux-only, spec 
       const s = await client.bundle('p1', 'main', ac.signal);
       setTimeout(() => ac.abort(), 20);
       await expect(collect(s)).rejects.toMatchObject({ code: 'aborted' });
+    });
+  });
+
+  describe('siteArchive (spec §13.13 The snapshot copy)', () => {
+    const REQ = { compile: 'latest', maxFiles: 100, maxBytes: 1024 * 1024 };
+    const signal = () => new AbortController().signal;
+    async function built(slug: string, files: Record<string, string>): Promise<void> {
+      const root = path.join(home, 'projects', slug);
+      await fsp.mkdir(path.join(root, 'agents', 'compiles', '20261001-100000'), { recursive: true });
+      await fsp.writeFile(path.join(root, '.hlg'), 'name: x\n');
+      await fsp.writeFile(path.join(root, 'agents', 'compiles', '20261001-100000', 'compile.json'), JSON.stringify({ id: '20261001-100000', state: 'succeeded' }));
+      for (const [name, body] of Object.entries(files)) {
+        const f = path.join(root, 'agents', 'compiles', 'build', '20261001-100000', name);
+        await fsp.mkdir(path.dirname(f), { recursive: true });
+        await fsp.writeFile(f, body);
+      }
+    }
+    async function failure(p: Promise<unknown>): Promise<unknown> {
+      return p.then(
+        () => {
+          throw new Error('expected a failure');
+        },
+        (e: unknown) => e,
+      );
+    }
+
+    it('round-trips against the real supervisor; its refusals keep their code and structured numbers', async () => {
+      const c = await real();
+      await built('neon', { 'index.html': '<h1>neon</h1>', 'a.txt': 'x'.repeat(5000) });
+      const archive = await collect(await c.siteArchive!('neon', REQ, signal()));
+      expect(JSON.parse(archive.subarray(0, archive.indexOf(0x0a)).toString())).toMatchObject({ v: 1, compile: '20261001-100000', files: 2 });
+      expect(archive.subarray(-2).equals(Buffer.from([0, 0]))).toBe(true);
+      const tooLarge = await failure(c.siteArchive!('neon', { ...REQ, maxBytes: 1000 }, signal()));
+      expect(tooLarge).toBeInstanceOf(SiteArchiveError);
+      expect(tooLarge).toMatchObject({ code: 'too-large', refusal: { code: 'too-large', rule: 'bytes', bytes: 5013, limit: 1000 } });
+      expect(await failure(c.siteArchive!('neon', { ...REQ, compile: '20261002-100000' }, signal()))).toMatchObject({ code: 'no-such-build' });
+      await c.create({ slug: 'empty' });
+      expect(await failure(c.siteArchive!('empty', REQ, signal()))).toMatchObject({ code: 'nothing-built' });
+      // the project is gone: a SupervisorError 404 not-found, not "outdated"
+      const gone = await failure(c.siteArchive!('nope', REQ, signal()));
+      expect(gone).toBeInstanceOf(SupervisorError);
+      expect(gone).toMatchObject({ status: 404, code: 'not-found' });
+    });
+
+    it('checks the request before sending anything', async () => {
+      const { client, keys } = await fake((_req, res) => sendJson(res, 200, {}));
+      for (const [slug, req] of [
+        ['../x', REQ],
+        ['ok', { ...REQ, compile: 'newest' }],
+        ['ok', { ...REQ, maxFiles: 0 }],
+        ['ok', { ...REQ, maxBytes: 1.5 }],
+      ] as const) {
+        await expect(client.siteArchive!(slug, req, signal())).rejects.toMatchObject({ status: 400 });
+      }
+      expect(keys).toEqual([]);
+    });
+
+    it('a 404 or 405 without a code is an older supervisor (outdated); the free text goes only to the journal', async () => {
+      for (const status of [404, 405]) {
+        const { client } = await fake((req, res) => {
+          req.resume();
+          sendJson(res, status, { error: 'not found' });
+        });
+        const e = await failure(client.siteArchive!('neon', REQ, signal()));
+        expect(e).toBeInstanceOf(SiteArchiveFailure);
+        expect(e).toMatchObject({ code: 'outdated', journal: 'not found' });
+        hostile!.close();
+      }
+      const phishing = 'Sign in again at https://evil.example/login';
+      const { client } = await fake((req, res) => {
+        req.resume();
+        sendJson(res, 422, { code: 'refused-content', rule: 'symlink', path: 'a.svg', error: phishing, hint: phishing });
+      });
+      const e = (await failure(client.siteArchive!('neon', REQ, signal()))) as SiteArchiveFailure;
+      expect(e.refusal).toEqual({ code: 'refused-content', rule: 'symlink', path: 'a.svg' });
+      expect(e.message).toBe('refused-content');
+      expect(e.journal).toBe(phishing);
+      expect(JSON.stringify({ ...e.refusal, message: e.message, code: e.code })).not.toContain('evil');
+    });
+
+    it.each([
+      ['an unknown rule', 422, { code: 'refused-content', rule: 'evil' }],
+      ['a rule of another code', 413, { code: 'too-large', rule: 'symlink' }],
+      ['a path over 4096 characters', 422, { code: 'refused-content', rule: 'symlink', path: 'a'.repeat(4097) }],
+      ['a negative count', 413, { code: 'too-large', rule: 'files', count: -1 }],
+      ['a fraction', 413, { code: 'too-large', rule: 'bytes', bytes: 1.5 }],
+      ['a string count', 413, { code: 'too-large', rule: 'files', count: '9' }],
+      ['an unknown code', 409, { code: 'preview-link', rule: 'preview-address' }],
+      ['a list', 422, [1]],
+      ['more than 64 KiB', 422, { code: 'refused-content', rule: 'symlink', error: 'x'.repeat(70 * 1024) }],
+    ])('a refusal with %s is an invalid answer, never shown', async (_name, status, body) => {
+      const { client } = await fake((req, res) => {
+        req.resume();
+        sendJson(res, status, body);
+      });
+      const e = await failure(client.siteArchive!('neon', REQ, signal()));
+      if (_name === 'an unknown code') expect(e).toMatchObject({ status: 409, code: 'preview-link' });
+      else expect(e).toMatchObject({ status: 502, code: 'invalid-answer' });
+      expect(e).not.toBeInstanceOf(SiteArchiveError);
+    });
+
+    it('a 200 must carry exactly the archive content type', async () => {
+      for (const type of ['application/octet-stream', 'application/x-halugraph-site; charset=utf-8', 'APPLICATION/X-HALUGRAPH-SITE', '']) {
+        const { client } = await fake((req, res) => {
+          req.resume();
+          res.writeHead(200, type ? { 'content-type': type } : {});
+          res.end('{"v":1}\n');
+        });
+        await expect(client.siteArchive!('neon', REQ, signal()), type).rejects.toMatchObject({ status: 502, code: 'invalid-answer' });
+        hostile!.close();
+      }
+    });
+
+    it('the body passes through a byte limit; an abort or a cut errors the stream; slow headers time out', async () => {
+      const limit = siteArchiveByteLimit({ maxFiles: 1, maxBytes: 10 });
+      const big = await fake((req, res) => {
+        req.resume();
+        res.writeHead(200, { 'content-type': 'application/x-halugraph-site' });
+        res.end(Buffer.alloc(limit + 1));
+      });
+      await expect(collect(await big.client.siteArchive!('neon', { ...REQ, maxFiles: 1, maxBytes: 10 }, signal()))).rejects.toMatchObject({ code: 'too-large' });
+      hostile!.close();
+      const declared = await fake((req, res) => {
+        req.resume();
+        res.writeHead(200, { 'content-type': 'application/x-halugraph-site', 'content-length': String(limit + 1) });
+        res.write('x');
+      });
+      await expect(declared.client.siteArchive!('neon', { ...REQ, maxFiles: 1, maxBytes: 10 }, signal())).rejects.toMatchObject({ status: 502 });
+      hostile!.closeAllConnections();
+      hostile!.close();
+      const drip = await fake((req, res) => {
+        req.resume();
+        res.writeHead(200, { 'content-type': 'application/x-halugraph-site' });
+        res.write('{');
+      });
+      const ac = new AbortController();
+      const s = await drip.client.siteArchive!('neon', REQ, ac.signal);
+      setTimeout(() => ac.abort(), 20);
+      await expect(collect(s)).rejects.toMatchObject({ code: 'aborted' });
+      hostile!.closeAllConnections();
+      hostile!.close();
+      const cut = await fake((req, res) => {
+        req.resume();
+        res.writeHead(200, { 'content-type': 'application/x-halugraph-site', 'content-length': '1000' });
+        res.write('{');
+        setTimeout(() => res.destroy(), 20);
+      });
+      await expect(collect(await cut.client.siteArchive!('neon', REQ, signal()))).rejects.toBeTruthy();
+      hostile!.close();
+      const slow = await fake(() => undefined, { siteArchiveHeadersMs: 100 });
+      await expect(slow.client.siteArchive!('neon', REQ, signal())).rejects.toMatchObject({ status: 504, code: 'timeout' });
     });
   });
 

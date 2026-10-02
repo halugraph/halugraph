@@ -4,6 +4,28 @@
 
 ### Follow-ups after the first deployment
 
+- **Publish to halugraph.cc** (asked for: "a publish button for the cloud implementation. it publishes the final
+  build to halugraph.cc", "<login>.halugraph.cc/project and the user should be able to select a project as their
+  default (login.halugraph.cc)", and "make publish: true for all users for now"). The project page's **Publish**
+  button (and File → Publish…) copies a snapshot of the build it shows out of the workspace — a framed archive the
+  gateway receives as hostile input (sizes, names, links, aborts, time limits; a build holding the user's private
+  preview address is refused) — into `data_dir/sites/`, and switches it in atomically. Sites are served by the
+  gateway at `https://<login>.halugraph.cc/<project>/` and the chosen default at `https://<login>.halugraph.cc/`
+  (slug paths win; an index without a default): GET/HEAD static files, content-addressed ETags, Range, `nosniff`,
+  CORP, no cookies (`Clear-Site-Data` on HTML), no inherited `noindex`, at most 128 answers (16 per client, 32 per
+  network) and per-IP / per-network byte budgets. Logins must be DNS labels (a reserved list); renames follow ids.
+  The dashboard shows each site with copy / open / default / unpublish; admins list, unpublish (30-day quarantine),
+  block and unblock; `halugraph-cloud sites list|unpublish|block|unblock|rebuild-index`. Config: `publish_domain`
+  and `publishing` (`access: acl` by default — ornio: `everyone`, the owner's decision — `max_sites`,
+  `max_site_mb`, `max_site_files`); the ACL key `publish`. `HostedInfo.publishUrl` is now set (the App node's
+  link previews use it); a compiled app names its saved data `<project>/<graph>`, since a user's sites share one
+  origin. Deployment: two vhosts (`halugraph-publish.conf`, `halugraph-publish-cf-ranges.conf`), doctor checks,
+  runbook steps, a rollback that refuses until `publish:` keys are removed. New dependency `mime-types` (already in
+  the tree through express; the same content-type table as the preview). Spec §13.13. Contracts first, five
+  builders, an integrator, two reviewers (13 findings, all fixed: an overlong compile id poisoning the index, one
+  client holding every answer slot, IPv6 budgets per /64 only, rebuild-index resurrecting taken-down sites, …), a
+  verifier with 30 mutation checks; e2e `cloud-publish.spec.ts`. This commit also repairs spec text that the
+  earlier commits ea9cb84, 4a5c580 and 4511f3c placed wrongly when they were staged from shared files.
 - **Compile guidelines: subagent fan-out, and fast browser tests** (asked for: "ask the user for fan out to
   subagents if the graph is big", "also if the graph is dense but the work is complex enough and can be broken
   down", and "use lower resolution proxies and be mindful of rendering speed during tests"). After the plan, the

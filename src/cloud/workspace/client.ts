@@ -7,17 +7,32 @@
  * pull / import 20 min); a timeout is status 504, a
  * connection failure 502 with code `unreachable`. Refusals of the supervisor are `SupervisorError`s with its
  * status, message, hint and code (and `running` / `pid` for the 409s of a start).
+ *
+ * `siteArchive` (spec §13.13 The snapshot copy): `POST /control/projects/<slug>/site-archive`; the answer's headers
+ * within 60 s (the walk runs first). A 200 must carry exactly `SITE_ARCHIVE_CONTENT_TYPE`; its body is returned through
+ * a byte limit (what the largest allowed archive can take) for the gateway's hostile receiver (siteReceive.ts). A
+ * refusal is JSON of at most 64 KiB, checked field by field: `nothing-built` / `no-such-build` as they are,
+ * `too-large` / `refused-content` only with a valid structured refusal (`asSiteRefusal`) — else an invalid answer — and a
+ * 404 (or 405) without a `code` is a supervisor older than the route: `outdated`. They are thrown as
+ * `SiteArchiveFailure`s (a `SiteArchiveError`); the supervisor's free text (`error`) travels only as `journal`, for the
+ * gateway's journal, never into a page, a toast or the audit log. Any other refusal (the project is gone: 404
+ * `not-found`) is a `SupervisorError`.
  */
 import http from 'node:http';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { isValidBranchName, isValidSlug } from '../../shared/cloudNames';
+import { isCompileIdText } from '../../shared/compileIds';
+import { MAX_SITE_PATH_TOTAL_BYTES, asSiteRefusal, type SiteRefusal } from '../../shared/sitePaths';
 import type { GitPullResult, GitRemoteInfo } from '../../shared/api';
-import type { SupervisorActivity, SupervisorClient, SupervisorProject, SupervisorStartOptions } from '../contracts';
+import { SiteArchiveError, type SiteArchiveErrorCode, type SiteArchiveRequest, type SupervisorActivity, type SupervisorClient, type SupervisorProject, type SupervisorStartOptions } from '../contracts';
 import { templateRepoProblem } from '../templateRepo';
 import {
   BUNDLE_CONTENT_TYPE,
   MAX_BUNDLE_BYTES,
+  MAX_SITE_HEADER_BYTES,
+  MAX_SITE_REFUSAL_BYTES,
+  SITE_ARCHIVE_CONTENT_TYPE,
   WORKSPACE_KEY_HEADER,
   asGitPullResult,
   asGitRemoteInfo,
@@ -55,6 +70,46 @@ export interface SupervisorClientOptions {
   maxJsonBytes?: number;
   /** Largest bundle answer (2 GiB). */
   maxBundleBytes?: number;
+  /** How long a site archive's answer may take to begin (default 60 s: the supervisor walks the build first). */
+  siteArchiveHeadersMs?: number;
+}
+
+/** The answer of a site archive must begin within this long (spec §13.13 The gateway's receiver, Time). */
+export const SITE_ARCHIVE_HEADERS_MS = 60_000;
+
+/**
+ * A refused site archive (`SiteArchiveError`), with the supervisor's free text as `journal` — for the gateway's journal
+ * only, never shown (spec §13.13 Refusals).
+ */
+export class SiteArchiveFailure extends SiteArchiveError {
+  constructor(
+    code: SiteArchiveErrorCode,
+    refusal?: SiteRefusal,
+    readonly journal?: string,
+  ) {
+    super(code, refusal);
+  }
+}
+
+/** The most bytes an archive within these limits can take: the header, every frame, the paths, the bodies, the end. */
+export function siteArchiveByteLimit(req: Pick<SiteArchiveRequest, 'maxFiles' | 'maxBytes'>): number {
+  return MAX_SITE_HEADER_BYTES + req.maxFiles * 6 + MAX_SITE_PATH_TOTAL_BYTES + req.maxBytes + 3;
+}
+
+/** A site archive's refusal (status + its JSON, null when it was no JSON or too large) → the error to throw. */
+export function siteArchiveRefusal(status: number, body: unknown): SiteArchiveFailure | SupervisorError {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return invalid(`site archive status ${status}`);
+  const b = body as Record<string, unknown>;
+  const journal = typeof b.error === 'string' ? b.error.slice(0, 1000) : undefined;
+  // a supervisor older than the route: the path matched nothing (404), or another route's path (405)
+  if (b.code === undefined && (status === 404 || status === 405)) return new SiteArchiveFailure('outdated', undefined, journal);
+  if (b.code === 'nothing-built' || b.code === 'no-such-build') return new SiteArchiveFailure(b.code, undefined, journal);
+  if (b.code === 'too-large' || b.code === 'refused-content') {
+    const r = asSiteRefusal(b);
+    if (!r || r.code !== b.code) return invalid('site archive refusal');
+    return new SiteArchiveFailure(b.code, r, journal);
+  }
+  return errorFrom(status, body);
 }
 
 const MAX_HEADER_BYTES = 16 * 1024;
@@ -312,6 +367,68 @@ export function createSupervisorClient(o: SupervisorClientOptions): SupervisorCl
           if (!limited.destroyed) limited.destroy(err instanceof Error ? err : new Error(String(err)));
         })
         .finally(() => signal?.removeEventListener('abort', onAbort));
+      return limited;
+    },
+    async siteArchive(slug, req, signal) {
+      checkSlug(slug);
+      const whole = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1;
+      if ((req.compile !== 'latest' && !isCompileIdText(req.compile)) || !whole(req.maxFiles) || !whole(req.maxBytes)) {
+        throw new SupervisorError(400, 'invalid site archive request', 'bad-request');
+      }
+      const json = { compile: req.compile, maxFiles: req.maxFiles, maxBytes: req.maxBytes };
+      const { res, clear } = await send('POST', p(slug, '/site-archive'), { json, signal, timeoutMs: o.siteArchiveHeadersMs ?? SITE_ARCHIVE_HEADERS_MS });
+      clear();
+      const status = res.statusCode ?? 0;
+      const type = String(res.headers['content-type'] ?? '');
+      if (status !== 200 || type !== SITE_ARCHIVE_CONTENT_TYPE) {
+        if (status >= 400 && status < 600 && /^application\/json\b/i.test(type)) {
+          const body = await new Promise<unknown>((resolve) => {
+            const chunks: Buffer[] = [];
+            let size = 0;
+            res.on('data', (c: Buffer) => {
+              size += c.length;
+              if (size > MAX_SITE_REFUSAL_BYTES) {
+                res.destroy();
+                resolve(null);
+              } else chunks.push(c);
+            });
+            res.on('end', () => {
+              try {
+                resolve(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))));
+              } catch {
+                resolve(null);
+              }
+            });
+            res.on('close', () => resolve(null));
+            res.on('error', () => resolve(null));
+          });
+          throw siteArchiveRefusal(status, body);
+        }
+        res.destroy();
+        throw invalid(`site archive status ${status}${status === 200 ? `, ${type.slice(0, 60) || 'no content type'}` : ''}`);
+      }
+      const max = siteArchiveByteLimit(req);
+      const declared = Number(res.headers['content-length']);
+      if (Number.isFinite(declared) && declared > max) {
+        res.destroy();
+        throw invalid('site archive too large');
+      }
+      const limited = byteLimit(max);
+      const onAbort = (): void => {
+        limited.destroy(new SupervisorError(499, 'the request was cancelled', 'aborted'));
+        res.destroy();
+      };
+      if (signal.aborted) onAbort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      res.on('aborted', () => limited.destroy(new SupervisorError(502, 'the workspace aborted the site archive', 'unreachable')));
+      limited.on('close', () => {
+        if (!res.destroyed) res.destroy();
+      });
+      pipeline(res, limited)
+        .catch((err: unknown) => {
+          if (!limited.destroyed) limited.destroy(err instanceof Error ? err : new Error(String(err)));
+        })
+        .finally(() => signal.removeEventListener('abort', onAbort));
       return limited;
     },
     async pull(slug, branch, bundle, signal): Promise<GitPullResult> {

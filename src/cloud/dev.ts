@@ -17,6 +17,10 @@
  * sample project the harness makes and serves from this machine (`DEV_TEMPLATES`; anonymous smart HTTP on loopback) —
  * the real haluworld lives on GitHub and is configured in cloud.yaml.
  *
+ * Published sites *(spec §13.13)*: publishing is on for everyone (`publish_domain: hlgpub.localhost`,
+ * `publishing.access: everyone`), so Publish works out of the box; alice's sites are at
+ * `http://alice.hlgpub.localhost:<port>/` (the banner says so), bob's at `bob.…` — the preview port rule.
+ *
  * `--og-dir <dir>` *(spec §13.14)*: the release's link-preview pictures (`editor.png`, `editor@2x.png`, e.g. from
  * `node deploy/workspace/og-shot.mjs --out <dir>`) for the landing page, the share tags and `/_/og/…`; from the sources
  * the gateway has no default, so without it there is no picture.
@@ -33,10 +37,14 @@ import { existsSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { isPasswordUserId } from './auth/passwords';
+import { publishConfig } from './config';
 import type { CloudConfig } from './contracts';
 import type { HarnessTemplate } from './testing/harness';
 import { appRoot as defaultAppRoot } from './entry';
 import { cloudPlatformProblem } from '../shared/cloudNames';
+
+/** *(spec §13.13)* The dev setup's publish domain: a site of its own, apart from `hlg.localhost` and the previews. */
+export const DEV_PUBLISH_DOMAIN = 'hlgpub.localhost';
 
 /** The fake GitHub accounts of the dev setup. */
 export const DEV_USERS: readonly { id: number; login: string; name: string }[] = [
@@ -287,7 +295,8 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
   ] as const) {
     if (!exists(join(dir, 'index.html'))) err(`halugraph-cloud dev: warning: ${what} is missing — run "npm run build" in ${root} first, or those pages answer 404`);
   }
-  const config: Partial<CloudConfig> = {};
+  // published sites on for everyone (spec §13.13): halugraph-cloud dev is where Publish is tried out
+  const config: Partial<CloudConfig> = { publish: publishConfig(DEV_PUBLISH_DOMAIN, { access: 'everyone' }) };
   if (parsed.port !== null) {
     config.listen = { kind: 'tcp', host: '127.0.0.1', port: parsed.port };
     config.previewPort = parsed.port;
@@ -300,7 +309,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     admins: [...DEV_ADMINS],
     // password mode has no GitHub: no fake App installations either
     installations: passwordMode ? [] : DEV_INSTALLATIONS.map((i) => ({ ...i, repos: i.repos.map((r) => ({ ...r })), users: i.users.map((u) => ({ ...u })) })),
-    ...(Object.keys(config).length > 0 ? { config } : {}),
+    config,
     uiDir,
     dashboardDir,
     templates: structuredClone([...DEV_TEMPLATES]),
@@ -346,6 +355,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
       ? `  Previews: http://<preview id>.hlg.localhost:${port}/ — the site of halugraph itself (like halugraph.com); only for their owner`
       : `  Previews: http://<preview id>.hlgpv.localhost:${port}/ — a site of their own; only for their owner`,
   );
+  out(`  Sites:    http://alice.${DEV_PUBLISH_DOMAIN}:${port}/ — alice's published projects (bob's at http://bob.${DEV_PUBLISH_DOMAIN}:${port}/); everyone may publish`);
   out(`  Admin:    ${base}/_/admin/  (alice)`);
   if (parsed.ogDir !== null) out(`  Picture:  ${parsed.ogDir} (the landing page's editor screenshot)`);
   if (parsed.dataDir !== null) out(`  Data:     ${parsed.dataDir}`);

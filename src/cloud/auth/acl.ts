@@ -9,7 +9,9 @@
  *     `password` (a scrypt hash, `passwords.ts`: format and bounds checked here; absent: that user cannot sign in
  *     yet), `role`; admins need no id;
  *   and in both the overridable limits `quota_gb`, `cpus`, `memory_gb`, `pids`, `max_projects`,
- *   `max_running_projects`. `role` is `admin` | `user` (default `user`). Unknown keys, duplicate keys, the same user
+ *   `max_running_projects`, and *(spec §13.13)* `publish` (`true` | `false` only — YAML 1.2, so `yes` / `on` are not
+ *   booleans — kept as written in `AclEntry.publish`; `publishing.access` of cloud.yaml says what it means,
+ *   `mayPublish` in src/cloud/publishAccess.ts). `role` is `admin` | `user` (default `user`). Unknown keys, duplicate keys, the same user
  *   twice (by login ignoring case, or by id), a GitHub admin without `id`, a limit outside `limits_max` (never
  *   clamped) or below what wsd accepts (`ACL_LIMIT_MIN`), aliases, unknown tags, several documents and a `%YAML`
  *   directive other than 1.2 (YAML 1.1 reads `0123` as octal) are errors with `line:column`. An `id` is a plain
@@ -35,7 +37,7 @@
  *   `cloud-acl-denied`. A password entry matches a password user (an id of the password range, 2^50 + n) by login
  *   ignoring case, and a GitHub entry only a GitHub user — so after a switch of `auth:` no old session of the other
  *   kind keeps access under the same login. Limits are `config.limits` with the entry's overrides, in bytes
- *   (`CloudLimits`).
+ *   (`CloudLimits`); an allowed decision carries the entry's `publish` key as written (absent when it has none).
  * * `createAclSource`: the file must be a regular file (not a symbolic link) of at most 1 MiB, owned by root (with
  *   `insecure_dev` also the current user), not writable by group or others — with `auth: password` (a password file)
  *   not readable by others either — and UTF-8. It is re-read on every
@@ -97,8 +99,8 @@ export type AclKind = CloudConfig['auth'];
 
 const LIMIT_KEYS = LIMITS.map((l) => l.yaml);
 const USER_KEYS: Record<AclKind, string[]> = {
-  github: ['github', 'id', 'role', ...LIMIT_KEYS],
-  password: ['login', 'password', 'role', ...LIMIT_KEYS],
+  github: ['github', 'id', 'role', 'publish', ...LIMIT_KEYS],
+  password: ['login', 'password', 'role', 'publish', ...LIMIT_KEYS],
 };
 /** The keys of the other kind, and what to say about them. */
 const OTHER_KIND: Record<AclKind, Record<string, string>> = {
@@ -341,6 +343,7 @@ function readUser(item: YamlNode | null, limitsMax: LimitsMax, fallback: number 
   let password: string | undefined;
   let id: number | undefined;
   let role: AclEntry['role'] = 'user';
+  let publish: boolean | undefined;
   const overrides: LimitsOverride = {};
   for (const pair of map.items) {
     const key = pair.key as YamlNode | null;
@@ -371,6 +374,10 @@ function readUser(item: YamlNode | null, limitsMax: LimitsMax, fallback: number 
     } else if (k === 'role') {
       if (value !== 'admin' && value !== 'user') throw new SchemaError('role must be admin or user', at);
       role = value;
+    } else if (k === 'publish') {
+      // YAML 1.2: only true / false (yes, on, 1, "true" are not)
+      if (typeof value !== 'boolean') throw new SchemaError('publish must be true or false', at);
+      publish = value;
     } else {
       const spec = LIMITS.find((l) => l.yaml === k)!;
       const max = limitsMax[spec.key];
@@ -382,13 +389,20 @@ function readUser(item: YamlNode | null, limitsMax: LimitsMax, fallback: number 
       overrides[spec.key] = value;
     }
   }
+  const withPublish = (e: AclEntry): AclEntry => (publish === undefined ? e : { ...e, publish });
   if (kind === 'password') {
     if (login === undefined) throw new SchemaError('a user needs login: <name> (and password: <hash>, made by halugraph-cloud acl passwd)', offsetOf(item));
-    return password === undefined ? { login, role, overrides } : { login, password, role, overrides };
+    return withPublish(password === undefined ? { login, role, overrides } : { login, password, role, overrides });
   }
   if (github === undefined) throw new SchemaError('a user needs github: <login>', offsetOf(item));
   if (role === 'admin' && id === undefined) throw new SchemaError(`the admin ${JSON.stringify(github)} needs an id (admins are pinned by their numeric GitHub id)`, offsetOf(item));
-  return id === undefined ? { github, role, overrides } : { github, id, role, overrides };
+  return withPublish(id === undefined ? { github, role, overrides } : { github, id, role, overrides });
+}
+
+/** An allowed decision for `entry`: its role, its limits in bytes and (spec §13.13) its `publish` key as written. */
+function allowedBy(entry: AclEntry, config: Pick<CloudConfig, 'limits'>): AclDecision {
+  const d: AclDecision = { allowed: true, role: entry.role, limits: effectiveLimits(config, entry.overrides) };
+  return entry.publish === undefined ? d : { ...d, publish: entry.publish };
 }
 
 /** `config.limits` with the ACL's overrides, in bytes. */
@@ -410,16 +424,16 @@ export function decideAcl(acl: Acl, identity: GithubIdentity, config: Pick<Cloud
   if (isPasswordUserId(identity.id)) {
     // a password user: only a password entry, by login
     const entry = acl.users.find((e) => e.login !== undefined && e.github === undefined && e.login.toLowerCase() === lower);
-    if (entry) return { allowed: true, role: entry.role, limits: effectiveLimits(config, entry.overrides) };
+    if (entry) return allowedBy(entry, config);
     return { allowed: false, code: 'cloud-acl-denied', reason: `${identity.login} is not in the ACL` };
   }
   // a GitHub user: only GitHub entries (and never an id of the password range)
   const github = acl.users.filter((e): e is AclEntry & { github: string } => e.github !== undefined);
   if (identity.id >= PASSWORD_ID_BASE) return { allowed: false, code: 'cloud-acl-denied', reason: `${identity.login} is not in the ACL` };
   const byId = github.find((e) => e.id !== undefined && e.id === identity.id);
-  if (byId) return { allowed: true, role: byId.role, limits: effectiveLimits(config, byId.overrides) };
+  if (byId) return allowedBy(byId, config);
   const byLogin = github.find((e) => e.github.toLowerCase() === lower);
-  if (byLogin && byLogin.id === undefined) return { allowed: true, role: byLogin.role, limits: effectiveLimits(config, byLogin.overrides) };
+  if (byLogin && byLogin.id === undefined) return allowedBy(byLogin, config);
   if (byLogin)
     return {
       allowed: false,
@@ -503,8 +517,9 @@ export interface StandingRevocation {
 
 /**
  * The entry that decides `identity` (as `decideAcl` finds it: a password user's entry by login; a GitHub user's entry
- * by id, else by login), as a SHA-256 of what it says — login (lower case), id, password hash, role and limits; never
- * its comments, spacing or key order — or `'none'` when there is none. A `users revoke` stands until this changes, so
+ * by id, else by login), as a SHA-256 of what it says — login (lower case), id, password hash, role, limits and
+ * *(spec §13.13)* `publish` when written (an entry without it hashes as before the key existed); never its comments,
+ * spacing or key order — or `'none'` when there is none. A `users revoke` stands until this changes, so
  * an edit of anyone else's entry (another user's `acl passwd`) never lifts it (spec §13.3).
  */
 export function aclEntryFingerprint(acl: Acl, identity: GithubIdentity): string {
@@ -519,7 +534,10 @@ export function aclEntryFingerprint(acl: Acl, identity: GithubIdentity): string 
   const limits = Object.keys(entry.overrides)
     .sort()
     .map((k) => [k, entry.overrides[k as keyof LimitsOverride]]);
-  const canonical = [entry.github?.toLowerCase() ?? null, entry.login?.toLowerCase() ?? null, entry.id ?? null, entry.password ?? null, entry.role, limits];
+  const canonical: unknown[] = [entry.github?.toLowerCase() ?? null, entry.login?.toLowerCase() ?? null, entry.id ?? null, entry.password ?? null, entry.role, limits];
+  // (spec §13.13) appended only when written: an entry without it keeps the fingerprint of the releases before it, so
+  // an upgrade never lifts a standing revoke
+  if (entry.publish !== undefined) canonical.push(['publish', entry.publish]);
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 

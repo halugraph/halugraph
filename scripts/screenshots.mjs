@@ -875,6 +875,145 @@ const SCENES = [
       await s.shot('stopped-statusbar');
     },
   },
+  // ---- (Publishing, spec §13.13) the Publish button, dialog and status item, staged: the page sits at the hosted
+  // project path (its project API routed back to the local server) and the gateway's /_/api is answered here
+  {
+    name: 'cloud-publish',
+    async run(s) {
+      await s.ensureBuild();
+      const GB = 2 ** 30;
+      const MB = 2 ** 20;
+      const now = new Date().toISOString();
+      const SITE_URL = 'https://skmp.halugraph.cc/';
+      const NEON = 'a1b2c3d4e5f6';
+      const HOME = '0f1e2d3c4b5a';
+      const proj = (id, slug) => ({ id, slug, createdAt: now, url: `https://halugraph.com/skmp/${slug}/`, previewBaseUrl: 'https://abcdefghijklmnop.halugraph-preview.com/preview/', running: true });
+      const homeSite = { projectId: HOME, slug: 'home', url: `${SITE_URL}home/`, compile: '20260920-101500', publishedAt: now, bytes: 3.4 * MB, files: 21, isDefault: true };
+      const info = (patch = {}) => ({ domain: 'halugraph.cc', siteUrl: SITE_URL, maxSites: 10, maxSiteBytes: 100 * MB, maxSiteFiles: 5000, usedBytes: 3.4 * MB, sites: [homeSite], defaultProjectId: HOME, defaultTopNames: ['assets', 'index.html', 'neon-garden'], ...patch });
+      const me = (publish) => ({
+        user: { id: 1, login: 'skmp', role: 'user', limits: { quotaBytes: 50 * GB, cpus: 4, memoryBytes: 6 * GB, pids: 2048, maxProjects: 20, maxRunningProjects: 4, maxAttachmentBytes: 50 * MB } },
+        workspace: { status: 'running', since: now, version: '0.7.0' },
+        usage: { usedBytes: 5 * GB, quotaBytes: 50 * GB, ratio: 0.1, level: 'ok', measuredAt: now },
+        projects: [proj(NEON, 'neon-garden'), proj(HOME, 'home')],
+        githubAuthorized: true,
+        githubInstallUrl: 'https://github.com/apps/halugraph/installations/new',
+        notices: [],
+        publish,
+      });
+      const op = (patch = {}) => ({ id: 'op1', kind: 'publish', state: 'running', startedAt: now, ...patch });
+      // the gateway, answered by the page's routes
+      const gw = { me: me(info()), op: op({ progress: 'Copying files: 120 of 840 (12 of 45 MB)…' }) };
+      await s.page.route('**/_/api/**', async (route) => {
+        const { pathname } = new URL(route.request().url());
+        const json = (status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+        if (pathname === '/_/api/me') return json(200, gw.me);
+        if (pathname === '/_/api/projects/neon-garden/publish') return json(202, { operation: op() });
+        if (pathname === '/_/api/operations/op1') return json(200, { operation: gw.op });
+        return json(404, { error: 'not here' });
+      });
+      await s.page.route(/\/skmp\/neon-garden\/(api|preview)\//, (route) => route.continue({ url: route.request().url().replace('/skmp/neon-garden/', '/') }));
+      await s.open();
+      const setMe = async (m) => {
+        gw.me = m;
+        await s.hlg((h, mm) => h.cloudMe.setState({ me: mm, error: null }), m);
+      };
+      await s.hlg((h) => {
+        history.replaceState(null, '', '/skmp/neon-garden/');
+        const st = h.store.getState();
+        const o = location.origin;
+        const hosted = {
+          publicUrl: `${o}/skmp/neon-garden/`,
+          basePath: '/skmp/neon-garden',
+          storageScope: '1.p',
+          login: 'skmp',
+          project: 'neon-garden',
+          dashboardUrl: `${o}/skmp/`,
+          signInUrl: `${o}/_/auth/login?return=%2Fskmp%2Fneon-garden%2F`,
+          version: '0.7.0',
+        };
+        h.store.setState({ server: { ...st.server, project: { ...st.server.project, root: '/home/artist/projects/neon-garden', hosted } } });
+      });
+      await setMe(me(info()));
+      const dialog = s.page.getByTestId('publish-dialog');
+      const dismissToasts = () => s.hlg((h) => h.ui.getState().toasts.forEach((t) => h.ui.getState().dismissToast(t.id)));
+      // 1. the dialog, not published: another project is the default and has a folder named like this one
+      await s.hlg((h) => h.runCommand('cloud.publish'));
+      if (!(await dialog.count())) await s.hlg((h) => h.publish.setState({ open: true }));
+      await dialog.waitFor();
+      await s.settle(300);
+      await s.shot('dialog-new');
+      // 2. publishing: the operation's progress in the dialog and the toast
+      await dialog.getByTestId('publish-submit').click();
+      await dialog.getByTestId('publish-progress').getByText('Copying files').waitFor();
+      await s.settle(300);
+      await s.shot('dialog-publishing');
+      // 3. failures with their actions
+      gw.op = op({ state: 'failed', error: { code: 'outdated', message: 'your workspace runs an older halugraph', hint: 'Restart the workspace to publish.' } });
+      await dialog.getByTestId('publish-failure').waitFor({ timeout: 10_000 });
+      await dismissToasts();
+      await s.settle(300);
+      await s.shot('dialog-outdated');
+      gw.op = op({ state: 'failed', error: { code: 'preview-link', message: 'index.html contains your private preview address abcdefghijklmnop.halugraph-preview.com — publishing it would make that address public. Rotate the preview link, or remove the address from the build.' } });
+      await dialog.getByTestId('publish-submit').click();
+      await dialog.locator('[data-testid="publish-failure"][data-code="preview-link"]').waitFor({ timeout: 10_000 });
+      await dismissToasts();
+      await s.settle(300);
+      await s.shot('dialog-preview-link');
+      // 4. done: the toast, and the dialog turns to "published" (an older build is live, so "Republish latest build")
+      const neonSite = { projectId: NEON, slug: 'neon-garden', url: `${SITE_URL}neon-garden/`, compile: '20260101-090000', publishedAt: now, bytes: 12.6 * MB, files: 84, skipped: 3, isDefault: false };
+      gw.me = me(info({ sites: [homeSite, neonSite] }));
+      gw.op = op({ state: 'done', site: neonSite });
+      await dialog.getByTestId('publish-submit').click();
+      await s.page.getByText(/^Published neon-garden at /).first().waitFor({ timeout: 10_000 });
+      await s.page.locator('[data-testid="publish-dialog"][data-state="published"]').waitFor();
+      await s.settle(300);
+      await s.shot('published-toast');
+      await dismissToasts();
+      // 5. published as the default, with paths hidden by other published projects
+      await setMe(me(info({ defaultProjectId: NEON, defaultTopNames: ['assets', 'home', 'index.html'], sites: [{ ...homeSite, isDefault: false }, { ...neonSite, isDefault: true, shadowed: ['home'] }] })));
+      await s.settle(300);
+      await s.shot('dialog-published');
+      await dialog.getByTestId('publish-unpublish').click();
+      await s.page.getByRole('dialog', { name: 'Unpublish neon-garden?' }).waitFor();
+      await s.settle(300);
+      await s.shot('unpublish-confirm');
+      await s.page.getByRole('dialog', { name: 'Unpublish neon-garden?' }).getByRole('button', { name: 'Cancel' }).click();
+      await dialog.getByRole('button', { name: 'Close' }).click();
+      await dialog.waitFor({ state: 'detached' });
+      // 6. the menu bar's button (published: a green globe) and the status bar's "Published"
+      const button = s.page.getByTestId('publish-button');
+      await button.waitFor();
+      await s.page.getByTestId('status-site').waitFor();
+      await button.locator('xpath=..').hover();
+      await s.page.getByRole('tooltip').waitFor();
+      await s.settle(300);
+      await s.shot('button-published');
+      const noTooltip = async () => {
+        await s.page.mouse.move(5, 300);
+        await s.page.waitForFunction(() => !document.querySelector('[role="tooltip"]'));
+      };
+      await noTooltip();
+      await s.page.getByTestId('status-site').hover();
+      await s.page.getByRole('tooltip').filter({ hasText: 'Published at' }).waitFor();
+      await s.settle(300);
+      await s.shot('status-site');
+      // 7. the button off, with each reason as its tooltip
+      const problems = [
+        ['login', { code: 'login', text: "You can't publish: your login “sk_mp” can't be a web address on halugraph.cc — it contains “_”, which a web address cannot hold." }],
+        ['not-allowed', { code: 'not-allowed', text: "Publishing isn't turned on for your account — ask the administrator." }],
+        ['blocked', { code: 'blocked', text: 'The administrator turned publishing off for your account. Your published sites are offline.' }],
+      ];
+      for (const [label, problem] of problems) {
+        await noTooltip();
+        await setMe(me(info({ problem, ...(label === 'login' ? { siteUrl: undefined, sites: [] } : {}) })));
+        await s.settle(200);
+        await button.locator('xpath=..').hover();
+        await s.page.getByRole('tooltip').filter({ hasText: problem.text.slice(0, 20) }).waitFor();
+        await s.settle(300);
+        await s.shot(`button-${label}`);
+      }
+    },
+  },
 ];
 
 // -------------------------------------------------------------------------------------------- runner

@@ -6,7 +6,10 @@
  *
  * Also the state the dashboard API and the git routes share per gateway (`servicesState(deps)`): the job slots
  * (at most one push / pull / import per user and `capacity.max_concurrent_jobs` overall) and the projects with a
- * git operation running (one per project, else `busy`).
+ * git operation running (one per project, else `busy`); *(spec §13.13)* the publish slots (`publishing`: one publish
+ * per user, `MAX_CONCURRENT_PUBLISHES` in all — apart from the job slots —, which project each user publishes, so a
+ * rename or trash of it waits and an unpublish can abort it) and the 5-minute cooldown after a publish that ended
+ * `timeout` or `refused-content`.
  */
 import { randomBytes } from 'node:crypto';
 import type { GitOperation, GitPushResult } from '../../shared/api';
@@ -112,6 +115,72 @@ export function createJobSlots(maxConcurrent: number): JobSlots {
   };
 }
 
+/** At most this many publishes run at once (spec §13.13 Concurrency). */
+export const MAX_CONCURRENT_PUBLISHES = 3;
+/** After a publish that ended `timeout` or `refused-content`, that user's next one waits this long. */
+export const PUBLISH_COOLDOWN_MS = 5 * 60_000;
+
+/** A running publish: its project, operation and the abort of its copy. */
+export interface PublishRun {
+  projectId: string;
+  opId: string;
+  abort: AbortController;
+}
+
+export interface PublishSlots {
+  acquire(userId: number, run: PublishRun): { ok: true; release(): void } | { ok: false; reason: 'user' | 'capacity' };
+  /** Publishes running now. */
+  count(): number;
+  /** The user's running publish, if any. */
+  get(userId: number): PublishRun | undefined;
+  /** True while that project of the user publishes (rename and trash answer 409 busy). */
+  busyProject(userId: number, projectId: string): boolean;
+  /** Abort the user's running publish (an unpublish in the gateway wins); false when none runs. */
+  abort(userId: number): boolean;
+  /** Milliseconds left of the user's cooldown at `now` (0: none). */
+  cooldownLeft(userId: number, now: number): number;
+  startCooldown(userId: number, now: number): void;
+}
+
+export function createPublishSlots(max = MAX_CONCURRENT_PUBLISHES, cooldownMs = PUBLISH_COOLDOWN_MS): PublishSlots {
+  const runs = new Map<number, PublishRun>();
+  const cooldowns = new Map<number, number>();
+  return {
+    acquire(userId, run) {
+      if (runs.has(userId)) return { ok: false, reason: 'user' };
+      if (runs.size >= max) return { ok: false, reason: 'capacity' };
+      runs.set(userId, run);
+      return {
+        ok: true,
+        release() {
+          if (runs.get(userId) === run) runs.delete(userId);
+        },
+      };
+    },
+    count: () => runs.size,
+    get: (userId) => runs.get(userId),
+    busyProject: (userId, projectId) => runs.get(userId)?.projectId === projectId,
+    abort(userId) {
+      const r = runs.get(userId);
+      if (!r) return false;
+      r.abort.abort();
+      return true;
+    },
+    cooldownLeft(userId, now) {
+      const until = cooldowns.get(userId);
+      if (until === undefined) return 0;
+      if (until <= now) {
+        cooldowns.delete(userId);
+        return 0;
+      }
+      return until - now;
+    },
+    startCooldown(userId, now) {
+      cooldowns.set(userId, now + cooldownMs);
+    },
+  };
+}
+
 export interface ServicesState {
   jobs: JobSlots;
   /** Project ids with a git operation (push / pull) running. */
@@ -120,6 +189,8 @@ export interface ServicesState {
   lastPush: Map<string, GitPushResult & { at: string }>;
   /** Which project each git operation belongs to (operation id → project id). */
   gitOps: Map<string, string>;
+  /** *(spec §13.13)* Running publishes and the cooldowns. */
+  publishing: PublishSlots;
 }
 
 const states = new WeakMap<object, ServicesState>();
@@ -128,7 +199,7 @@ const states = new WeakMap<object, ServicesState>();
 export function servicesState(deps: Pick<GatewayDeps, 'config'>): ServicesState {
   let s = states.get(deps);
   if (!s) {
-    s = { jobs: createJobSlots(deps.config.capacity.maxConcurrentJobs), gitBusy: new Set(), lastPush: new Map(), gitOps: new Map() };
+    s = { jobs: createJobSlots(deps.config.capacity.maxConcurrentJobs), gitBusy: new Set(), lastPush: new Map(), gitOps: new Map(), publishing: createPublishSlots() };
     states.set(deps, s);
   }
   return s;

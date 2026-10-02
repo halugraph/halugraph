@@ -12,6 +12,9 @@ import type { AgentPresence } from '../../shared/types';
 import { MenuBar, agentChipTip } from './MenuBar';
 import { resetGitForTests, useGit } from '../git/state';
 import { pushTooltip } from '../git/PushButton';
+import { resetPublishForTests } from '../cloud/publish';
+import { resetCloudMeForTests, useCloudMe } from '../cloud/usage';
+import { makeCloudMe, makeHosted, makeProject } from '../test/fixtures';
 import { makeGitOperation, makeGitRemoteInfo } from '../test/fixtures';
 import { resetBottomPanelForTests, setAutoCollapse, useBottomPanel } from './autoCollapse';
 
@@ -284,5 +287,33 @@ describe('Push button (M7, spec §13.8)', () => {
     expect(pushTooltip(null, null, false, false)).toBe('Push your saved commits (to a git remote)');
     expect(pushTooltip('This project is not a git repository.', null, false, false)).toBe('This project is not a git repository.');
     expect(pushTooltip(null, 'x', false, true)).toBe('A push or pull is running');
+  });
+});
+
+describe('Publish button (Publishing, spec §13.13)', () => {
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+    resetPublishForTests();
+    resetCloudMeForTests();
+    resetGitForTests();
+  });
+
+  it('sits between Push and Compile on a hosted page whose gateway publishes, and nowhere else', () => {
+    useGit.setState({ info: makeGitRemoteInfo() });
+    renderBar();
+    expect(screen.queryByTestId('publish-button')).toBeNull(); // local mode
+    act(() => {
+      window.history.replaceState(null, '', '/skmp/my-synth/');
+      useStore.setState({ server: makeServerState({ project: makeProject({ hosted: makeHosted({ publishUrl: 'https://skmp.halugraph.cc/my-synth/' }) }) }) });
+      useCloudMe.setState({ me: makeCloudMe(), error: null });
+    });
+    expect(screen.queryByTestId('publish-button')).toBeNull(); // the gateway does not publish (HostedInfo never decides)
+    act(() => useCloudMe.setState({ me: makeCloudMe({ publish: { domain: 'halugraph.cc', siteUrl: 'https://skmp.halugraph.cc/', maxSites: 10, maxSiteBytes: 100 * 2 ** 20, maxSiteFiles: 5000, usedBytes: 0, sites: [] } }) }));
+    expect(screen.getByTestId('publish-button')).toBeEnabled();
+    expect(screen.getByTestId('publish-button')).toHaveAccessibleName('Publish');
+    const order = [...document.querySelectorAll('[data-testid="push-button"], [data-testid="publish-button"], [data-tour="compile-button"]')].map((el) =>
+      el.matches('[data-tour="compile-button"]') ? 'compile-button' : el.getAttribute('data-testid'),
+    );
+    expect(order).toEqual(['push-button', 'publish-button', 'compile-button']);
   });
 });

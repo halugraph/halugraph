@@ -25,6 +25,15 @@
  * cookie, the callback on the preview host with the state cookie — and returns the access cookie to send to
  * `previewHost(id)`. Both send the Fetch Metadata of a top-level navigation (or of the Preview frame's, `dest: 'iframe'`).
  *
+ * Published sites (spec §13.13, §13.11): publishing is on, on `PUBLISH_DOMAIN` (`hlgpub.localhost`, its own site) with
+ * `publishing.access: everyone` and the defaults of §13.13 (`config: { publish: null }` turns it off; a test's own
+ * `publish` replaces it, smaller limits included); site origins follow the preview port rule:
+ * `siteHost(login)` = `<login>.hlgpub.localhost:<port>`, `siteOrigin(login)` = `http://` + that (`siteOriginOf`).
+ * `restartGateway()` closes the gateway and starts a new one on the same data folder, port, secrets and wsd — a restart
+ * of halugraph-gateway.service: workspaces keep running, in-memory operations are gone, sessions and sites stay. A
+ * hostile workspace for the publish pipeline goes through `wrapWsd` (applied once, kept across restarts);
+ * `siteSweepIntervalMs` runs the site store's background sweep (orphans, re-attaches, host changes, leftovers) faster.
+ *
  * `templates` (spec §13.8 New project from a template, §13.11): each `HarnessTemplate` becomes a bare repository
  * `<templateGit.root>/templates/<id>.git` (`seedTemplateRepo`: a halugraph project made by `halugraph init` plus files,
  * plain files, or nothing at the URL) served by an anonymous, read-only smart HTTP server on 127.0.0.1
@@ -43,12 +52,13 @@ import os from 'node:os';
 import path from 'node:path';
 import v8 from 'node:v8';
 import vm from 'node:vm';
-import type { Clock, CloudConfig, GatewaySecrets, WsdApi } from '../contracts';
+import type { Clock, CloudConfig, GatewaySecrets, WorkspaceEndpoint, WsdApi } from '../contracts';
 import { hashPassword } from '../auth/passwords';
 import { startGateway } from '../gateway/server';
 import { createGithubApp } from '../wsd/githubApp';
 import { createLocalWsd } from '../wsd/local';
-import { devReleaseName, INERT_GITHUB } from '../config';
+import { devReleaseName, INERT_GITHUB, publishConfig } from '../config';
+import { siteOriginOf } from '../../shared/cloudNames';
 import { initProject } from '../../server/init';
 import { PREVIEW_CALLBACK_PATH, PREVIEW_COOKIE_DEV, PREVIEW_COOKIE_SECURE, PREVIEW_HANDOFF_PATH, PREVIEW_STATE_COOKIE_DEV, PREVIEW_STATE_COOKIE_SECURE } from '../../shared/cloudApi';
 import { createFakeGitHttp, startAnonymousGitServer, type AnonymousGitServer } from './fakeGitHttp';
@@ -162,6 +172,8 @@ export interface CloudHarnessOptions {
   idleIntervalMs?: number;
   /** The workspace manager's separate usage poll (default none). */
   usageIntervalMs?: number;
+  /** *(spec §13.13)* The site store's background sweep (default 60 s): orphans, re-attaches, host changes, leftovers. */
+  siteSweepIntervalMs?: number;
   /** Template repositories to serve and list in `project_templates` (spec §13.8), in this order. */
   templates?: HarnessTemplate[];
   /**
@@ -257,6 +269,19 @@ export interface CloudHarness<G extends FakeGithub | null = FakeGithub> {
   gitEnv: NodeJS.ProcessEnv;
   /** "<id>.hlgpv.localhost:<port>", or "<id>.hlg.localhost:<port>" with `previewSameSite`. */
   previewHost(previewId: string): string;
+  /**
+   * *(spec §13.13)* `login`'s published-site host, "<login>.hlgpub.localhost:<port>" (lower case; the preview port rule).
+   * Throws while publishing is off (`config.publish: null`).
+   */
+  siteHost(login: string): string;
+  /** *(spec §13.13)* "http://" + `siteHost(login)`: `siteOriginOf` of the configuration. Throws while publishing is off. */
+  siteOrigin(login: string): string;
+  /**
+   * *(spec §13.13 Restarts, §13.11)* Close the gateway and start a new one with the same configuration (data folder,
+   * port), secrets, clock, builds and wsd — a restart of halugraph-gateway.service: workspaces keep running, sessions,
+   * profiles and published sites stay, in-memory operations are gone. → the new gateway (also `gateway` from now on).
+   */
+  restartGateway(): Promise<Gateway>;
   /** "http://" + `previewHost(id)`. */
   previewOrigin(previewId: string): string;
   /**
@@ -285,6 +310,8 @@ export interface CloudHarness<G extends FakeGithub | null = FakeGithub> {
 }
 
 const PREVIEW_DOMAIN = 'hlgpv.localhost';
+/** *(spec §13.13)* The harness's publish domain: a site of its own, apart from `hlg.localhost` and its previews. */
+export const PUBLISH_DOMAIN = 'hlgpub.localhost';
 /** `previewSameSite`: previews under the public host itself (`<id>.hlg.localhost`), the same site, like ornio. */
 const SAME_SITE_PREVIEW_DOMAIN = 'hlg.localhost';
 /** Where a hand-off walk lands when the test names no path. */
@@ -300,6 +327,37 @@ export function freePort(): Promise<number> {
       s.close(() => resolve(port));
     });
   });
+}
+
+/**
+ * *(spec §13.11, §13.13)* A `wrapWsd` for a hostile or scripted workspace: every user's workspace is the test's own
+ * server at `endpoint` — one that speaks the supervisor's control API (`x-halugraph-workspace-key` = `endpoint.key`):
+ * a lying `site-archive`, a refusal whose `error` says "Sign in again at …", a drip — instead of a real one.
+ * `ensureWorkspace` answers it (with the version asked for) and marks the user running, `stopWorkspace` / `stopAll`
+ * mark them stopped, `status` lists the running users, `usage` is unknown; the real wsd does the rest (and `close`).
+ * The harness applies it once, so the running users stay across `restartGateway()`, as real workspaces do.
+ */
+export function wsdToEndpoint(endpoint: { host: string; port: number; key: string; startedAt?: string }): (wsd: WsdApi) => WsdApi {
+  return (wsd) => {
+    const running = new Map<number, { seq: number; version: string }>();
+    const at = (version: string): WorkspaceEndpoint => ({ host: endpoint.host, port: endpoint.port, key: endpoint.key, startedAt: endpoint.startedAt ?? '2026-10-01T10:00:00.000Z', version });
+    return {
+      ...wsd,
+      ensureWorkspace: async (r) => {
+        running.set(r.user, { seq: r.seq, version: r.version });
+        return at(r.version);
+      },
+      stopWorkspace: async (user) => {
+        running.delete(user);
+      },
+      stopAll: async () => {
+        running.clear();
+      },
+      status: async () => [...running].map(([user, w]) => ({ user, seq: w.seq, endpoint: at(w.version) })),
+      usage: async () => null,
+      close: () => wsd.close(),
+    };
+  };
 }
 
 /** The ACL of `auth: 'password'` (spec §13.3): `login`, the scrypt hash of each user's password, admins marked. */
@@ -364,10 +422,14 @@ export function harnessConfig(o: { port: number; dataDir: string; aclPath: strin
     capacity: { maxRunningWorkspaces: 6, maxCommittedMemoryGb: 36, minMemAvailableGb: 0, maxConcurrentJobs: 2 },
     idle: { stopAfterMin: 30, unattendedMaxH: 8 },
     sessions: { idleHours: 72, absoluteDays: 14, perUser: 20 },
+    // published sites (spec §13.13): on, for every allowed user (the gateway's disk minimum is 0 above)
+    publish: publishConfig(PUBLISH_DOMAIN, { access: 'everyone' }),
     // the release name from the sources (spec §13.9): what the gateway labels, starts and serves
     version: devReleaseName(),
   };
-  return merge(base, o.overrides);
+  // a `publish` override replaces the whole publishing configuration (its limits belong together); null turns it off
+  const merged = merge(base, o.overrides);
+  return { ...merged, publish: o.overrides?.publish === undefined ? base.publish : o.overrides.publish };
 }
 
 function parseSetCookies(h: http.IncomingHttpHeaders): Map<string, string> {
@@ -536,6 +598,8 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
   let gateway: Gateway | null = null;
   let config: CloudConfig | null = null;
   let localWsd: ReturnType<typeof createLocalWsd> | null = null;
+  /** What the gateway was started with (`restartGateway` starts the next one with the same). */
+  let startOptions: Parameters<typeof startGateway>[0] | null = null;
   let lastError: unknown = null;
   const fixedPort = o.config?.listen?.kind === 'tcp' && o.config.listen.port > 0 ? o.config.listen.port : null;
   for (let attempt = 0; attempt < 5 && !gateway; attempt++) {
@@ -551,7 +615,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
     const wsd = createLocalWsd({ config, clock, log, ...(githubApp ? { githubApp } : {}) });
     localWsd = wsd;
     try {
-      gateway = await startGateway({
+      startOptions = {
         config,
         secrets,
         clock,
@@ -561,23 +625,27 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
         ...(o.ogDir !== undefined ? { ogDir: o.ogDir } : {}),
         ...(o.idleIntervalMs !== undefined ? { idleIntervalMs: o.idleIntervalMs } : {}),
         ...(o.usageIntervalMs !== undefined ? { usageIntervalMs: o.usageIntervalMs } : {}),
+        ...(o.siteSweepIntervalMs !== undefined ? { siteSweepIntervalMs: o.siteSweepIntervalMs } : {}),
         log,
-      });
+      };
+      gateway = await startGateway(startOptions);
     } catch (e) {
       lastError = e;
       wsd.close();
       if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE' || fixedPort !== null) break;
     }
   }
-  if (!gateway || !config) {
+  if (!gateway || !config || !startOptions) {
     await gh?.close();
     await templateServer?.close();
     await removeTree(ownTemp);
     throw lastError instanceof Error ? lastError : new Error('the gateway did not start');
   }
-  const gw = gateway;
+  let gw = gateway;
   const cfg = config;
   const port = gw.port;
+  // the next gateway listens where this one did (a configuration with port 0 got its real port from the first start)
+  const restartOptions: Parameters<typeof startGateway>[0] = { ...startOptions, config: gw.config };
   const host = `hlg.localhost:${port}`;
   const url = `http://${host}`;
 
@@ -674,6 +742,25 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
     return sessionFor(login, cookie, String(done.headers.location ?? ''));
   }
 
+  // ---- published sites (spec §13.13): the preview port rule
+  const publishDomain = (): string => {
+    if (!cfg.publish) throw new Error('publishing is off in this harness (config.publish: null)');
+    return cfg.publish.domain;
+  };
+  const siteOrigin = (login: string) => siteOriginOf(cfg.publicUrl, publishDomain(), cfg.previewPort, login);
+  const siteHost = (login: string) => new URL(siteOrigin(login)).host;
+
+  /** A restart of halugraph-gateway.service: the same data folder, port, secrets and wsd (spec §13.13 Restarts). */
+  async function restartGateway(): Promise<Gateway> {
+    await gw.close();
+    gw = await startGateway(restartOptions);
+    if (gw.port !== port) {
+      await gw.close();
+      throw new Error(`the restarted gateway listens on ${gw.port}, not ${port}`);
+    }
+    return gw;
+  }
+
   // ---- preview access (spec §13.7): the hand-off as a browser walks it
   const previewHostOf = (id: string) => `${id}.${cfg.previewDomain}:${port}`;
   const previewOriginOf = (id: string) => `http://${previewHostOf(id)}`;
@@ -745,7 +832,9 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
     port,
     host,
     config: cfg,
-    gateway: gw,
+    get gateway() {
+      return gw;
+    },
     github: gh,
     dataDir,
     aclPath,
@@ -753,6 +842,9 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
     gitEnv,
     previewHost: previewHostOf,
     previewOrigin: previewOriginOf,
+    siteHost,
+    siteOrigin,
+    restartGateway,
     previewStart,
     previewAccess,
     request,

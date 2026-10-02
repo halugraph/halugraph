@@ -55,7 +55,9 @@ person who runs one gives you a login and a password instead.
 
 * Open the site — its front page says what halugraph is — and choose **Sign in**. The page *Sign in to
   halugraph* asks for your **Login** and **Password**; press **Sign in** and you land on your dashboard (or
-  back on the page you came from).
+  back on the page you came from). It names the only address that ever asks for your password — *halugraph
+  asks for your password only on <the site's address>.* — so a published site (which anyone can make look
+  like anything, [Publishing](#publishing)) cannot pass for it.
 * A typo says *Wrong login or password* — the same words whether the login or the password was wrong.
   After 10 failed attempts at your login from one network (a home, an office, a workshop room) within
   10 minutes, that network cannot try your login for a while (others still can); after 100 failed
@@ -81,11 +83,16 @@ takes you there; **Sign out** is at its top right. It has these cards:
 
 * **Projects** — every project with its size and its push target. **Open** opens one; **New project**
   and **New project from GitHub** start one ([Projects](#projects)). A project's **⋮** menu has
-  **Rename…**, **Stop** (while it runs), **Preview link…**, **Push target…** and **Move to trash…**.
+  **Rename…**, **Stop** (while it runs), **Preview link…**, **Published site…** (where your site offers
+  [publishing](#publishing)), **Push target…** and **Move to trash…**. A published project shows its public
+  address, and **default** marks your default site.
 * **Workspace** — whether your workspace is running, since when, and its halugraph version; **Stop
   workspace** and **Restart workspace**.
 * **Storage** — how much of your disk is used (project files, compiles), the trash, and **Empty
   trash**.
+* **Published sites** — where your site offers publishing: your public address, how many sites you have
+  published and how much they hold, your default, and sites whose project is gone
+  ([Publishing](#publishing)).
 * **Sessions** — where you are signed in, with **End** and **Sign out everywhere**.
 * **About your data** — what the person who runs halugraph.com can see, and that there are no backups.
 
@@ -260,6 +267,7 @@ and revoke it when the demo is over.
 | processor, memory | 4 cores, 6 GB of memory (no swap) |
 | projects | 20, of which 4 open at the same time |
 | one attachment | 50 MB |
+| published sites | 10, each up to 100 MB and 5000 files (where your site offers publishing) |
 
 The person who runs halugraph.com can give you more. Your disk use is on the dashboard, and the project
 page warns you:
@@ -291,7 +299,7 @@ browser where you are signed in to halugraph — while the project runs.
   to sign in, and gets no further without your account. Any other signed-in account — an
   administrator’s included — gets *There is no such preview.*, the same as for an address that does
   not exist. A preview link is not for sharing. To show an app to other people, publish it, where your
-  halugraph site offers publishing.
+  halugraph site offers publishing ([Publishing](#publishing)).
 * **Signing out ends it.** **Sign out**, **Sign out everywhere**, or a session that ended (it expired,
   or you were signed out by the person who runs the site) closes your previews in that browser too:
   their next page or request asks you to sign in again.
@@ -317,6 +325,84 @@ browser where you are signed in to halugraph — while the project runs.
   own (like `<id>.halugraph-preview.com`), Safari keeps no cookies for a frame from another site, so
   the Preview panel ends at *This preview could not be opened* — **Open in a new tab** there works.
   See [Troubleshooting](troubleshooting.md#a-preview-does-not-open-halugraphcom).
+
+## Publishing
+
+Where your halugraph site offers it, **Publish** puts a finished build of a project on the internet, at an
+address anyone can open — no sign-in, no halugraph account. halugraph copies the build out of your workspace,
+so a published site stays up while your workspace sleeps, is stopped or restarts, until you unpublish it. On
+halugraph.com the addresses are on `halugraph.cc`:
+
+```
+https://<your login>.halugraph.cc/<project>/    a published project
+https://<your login>.halugraph.cc/              your default project — or, without one, a list of your published projects
+```
+
+* **From the project.** **Publish** in the project's toolbar (also **File → Publish…**) asks which build to
+  publish — the newest successful one is preselected — and whether to **Make this my default site**. The
+  status bar then shows **Published**, linking to the site.
+* **From the dashboard.** **Published site…** in a project's **⋮** menu shows the address with **Copy link**
+  and **Open**, the **Make this my default site** switch and **Publish latest build** — or, once the project
+  is published, **Republish latest build** and **Unpublish…**. The latest build is the newest successful
+  compile; your workspace starts for it if it is stopped (the Projects card shows the progress when you close
+  the dialog). The dialog then says which build it published.
+* **Republishing** replaces the published copy with another build. Files that did not change keep their cache
+  tag, so returning visitors download only what changed.
+* Publishing is yours: the agent cannot publish, and nothing is published automatically after a compile.
+
+**Your default site.** **Make this my default site** also serves that project at the top of your address,
+`https://<your login>.halugraph.cc/`; without a default, that address lists your published projects. A path at
+the top that is the name of one of your published projects always opens that project: if your default has a
+top-level folder or file of the same name, it is hidden there, and still works under
+`/<default project>/<name>/`. The dialog warns before you publish a project that would hide part of your
+default, and a published default says which of its paths are hidden.
+
+**Builds that work published.**
+
+* Use **relative** paths in the build (`./assets/app.js`, `assets/app.js`) — the preview needs them too. A
+  build with absolute paths (`/assets/app.js`) works only as your default at `/`.
+* There is no fallback to `index.html`: `/<project>/about` is *Not found* unless that file exists. Use hash
+  routes (`#/about`), or one `index.html` per page.
+* A `404.html` at the top of the build is that project's page for addresses that do not exist. It is shown
+  at whatever address missed, so keep it self-contained (inline styles and scripts).
+* Files and folders whose names start with `.` are left out (the dialog says how many). A symbolic link, a
+  special file or a name a web address cannot hold stops the publish, naming the file.
+* At most 100 MB and 5000 files per site, and 10 published projects (the person who runs the site can change
+  these limits).
+* A build that contains your private preview address is refused: *<file> contains your private preview
+  address <id>.<preview domain> — publishing it would make that address public. Rotate the preview link, or
+  remove the address from the build.* The project's Publish dialog then offers **Rotate preview link**, which
+  gives the preview a new address (on the dashboard: **Rotate link…** under **Preview link…**); then publish
+  again.
+
+**One address for all your sites, and no cookies.** All your published projects share one origin,
+`https://<your login>.halugraph.cc`, and with it what visitors' browsers keep for them (localStorage,
+IndexedDB): a script in one of your published projects can read and change what the others keep. Publish only
+builds you trust. Published sites keep no cookies — every page clears them — so an app keeps its data in
+localStorage or IndexedDB. Other people's sites are other origins and cannot reach your sites' data.
+
+**Who may publish.** The person who runs your halugraph site decides: everyone invited, or only the accounts
+they turned it on for. When you cannot publish, **Publish** is off and says why, and so do the dashboard's
+**Published sites** card and dialog:
+
+* *Publishing isn't turned on for your account — ask the administrator.*
+* *The administrator turned publishing off for your account. Your published sites are offline.*
+* *You can't publish: your login “<login>” can't be a web address on halugraph.cc — <why>.* Your address is
+  your login, so a login that cannot be a web address cannot publish: one that contains “_” (which a web
+  address cannot hold), ends with a hyphen, has hyphens in the third and fourth places, or is reserved
+  (names like `admin`, `www` or `mail`, and any login that contains `halugraph`).
+
+**Renames.** Rename a project and its site moves with it: `/<old name>/` stops working at once and
+`/<new name>/` shows the same copy, still your default if it was. Links baked into the build — its link
+preview, its canonical address — keep naming the old address until you compile and publish again. When your
+GitHub login changes, your address changes with it at your next sign-in, and the old address stops working.
+
+**Unpublishing and takedowns.** **Unpublish…** takes a site down at once; your project and its builds are not
+changed. Moving a project to the trash unpublishes its site too. A site whose project disappeared outside the
+dashboard (renamed or deleted in a terminal) is not served but still counts toward your 10: the **Published
+sites** card lists it with **Unpublish…** (it comes back by itself when a project of that name returns). The
+person who runs the site can take a site down, and can **Block publishing** for an account — its sites go
+offline and it cannot publish until they **Unblock** it.
 
 ## Privacy and backups
 

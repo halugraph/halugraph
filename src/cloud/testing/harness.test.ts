@@ -2,6 +2,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,12 +12,19 @@ import { cloudConfigProblem, sameSite } from '../config';
 import { HALUGRAPH_VERSION } from '../../shared/version';
 import { verifyPassword } from '../auth/passwords';
 import { parseHlgYaml } from '../../shared/yaml';
+import { publishHostOf, siteOriginOf } from '../../shared/cloudNames';
+import type { WsdApi } from '../contracts';
+import { WORKSPACE_KEY_HEADER } from '../../shared/cloudApi';
 import {
   defaultAclYaml,
   descendantProcesses,
   freePort,
   HARNESS_PASSWORD_N,
   harnessConfig,
+  loopbackLookup,
+  PUBLISH_DOMAIN,
+  wsdToEndpoint,
+  eventually,
   passwordAclYaml,
   retainedArrayBuffers,
   seedTemplateRepo,
@@ -111,6 +119,23 @@ describe('harness configuration', () => {
     }
   });
 
+  it('(spec §13.13) publishing is on: hlgpub.localhost (its own site), access everyone, the defaults, no disk minimum; publish: null turns it off', () => {
+    expect(PUBLISH_DOMAIN).toBe('hlgpub.localhost');
+    for (const previewSameSite of [false, true]) {
+      const c = harnessConfig({ port: 4321, dataDir: '/tmp/d d', aclPath: '/tmp/acl.yaml', githubUrl: 'http://127.0.0.1:9', previewSameSite });
+      expect(c.publish).toEqual({ domain: 'hlgpub.localhost', access: 'everyone', maxSites: 10, maxSiteBytes: 100 * 1024 * 1024, maxSiteFiles: 5000 });
+      expect(c.store.hostMinFreeGb).toBe(0);
+      // the configuration's own rules accept it next to both preview setups (a separate site from hlg.localhost)
+      expect(cloudConfigProblem(c)).toBeNull();
+      expect(sameSite('hlg.localhost', 'hlgpub.localhost')).toBe(false);
+    }
+    expect(harnessConfig({ port: 1, dataDir: '/d', aclPath: '/a', githubUrl: 'http://x', overrides: { publish: null } }).publish).toBeNull();
+    // a test's own limits (smaller than cloud.yaml allows) replace the whole publishing configuration
+    const small = harnessConfig({ port: 1, dataDir: '/d', aclPath: '/a', githubUrl: 'http://127.0.0.1:9', overrides: { publish: { domain: 'hlgpub.localhost', access: 'acl', maxSites: 2, maxSiteBytes: 4096, maxSiteFiles: 3 } } });
+    expect(small.publish).toEqual({ domain: 'hlgpub.localhost', access: 'acl', maxSites: 2, maxSiteBytes: 4096, maxSiteFiles: 3 });
+    expect(cloudConfigProblem(small)).toBeNull();
+  });
+
   it('finds free ports', async () => {
     const p = await freePort();
     expect(p).toBeGreaterThan(0);
@@ -134,6 +159,136 @@ describe.skipIf(linuxOnly)('the harness — cloud mode is Linux-only (spec §13)
     }
     expect(descendantProcesses().filter((p) => /halugraph-cloud|git http-backend/.test(p.args))).toEqual([]);
   }, 60_000);
+});
+
+/** One GET through a real http client on `url`, every name resolved to 127.0.0.1 (`loopbackLookup`). */
+function getThroughLookup(url: string, headers: Record<string, string> = {}): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, { lookup: loopbackLookup, agent: false, headers }, (res) => {
+      let body = '';
+      res.setEncoding('utf8').on('data', (d: string) => (body += d));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+    });
+    req.on('error', reject);
+  });
+}
+
+describe.skipIf(linuxOnly)('published sites of the harness (spec §13.13, §13.11) — cloud mode is Linux-only (spec §13)', () => {
+  it('siteHost / siteOrigin follow the configuration (the preview port rule); a site host reaches the gateway\'s site host, never the public host', async () => {
+    const h = await startCloudHarness({ users: [{ id: 1001, login: 'alice' }] });
+    try {
+      expect(h.siteHost('alice')).toBe(`alice.hlgpub.localhost:${h.port}`);
+      expect(h.siteHost('Alice')).toBe(`alice.hlgpub.localhost:${h.port}`);
+      expect(h.siteOrigin('alice')).toBe(`http://alice.hlgpub.localhost:${h.port}`);
+      expect(h.siteOrigin('alice')).toBe(siteOriginOf(h.config.publicUrl, PUBLISH_DOMAIN, h.config.previewPort, 'alice'));
+      expect(publishHostOf(new URL(h.siteOrigin('alice')).host, h.config.publish!.domain)).toEqual({ kind: 'user', label: 'alice', trailingDot: false });
+      // the origin resolves (every name to 127.0.0.1, as the e2e browser maps *.localhost) and reaches the gateway as a
+      // site host: nothing is published, so its 404 page — not the 421 of an unknown host, and no cookie even when sent
+      const site = await getThroughLookup(`${h.siteOrigin('alice')}/`, { cookie: 'hlg_session=forged' });
+      expect(site.status, site.body.slice(0, 300)).toBe(404);
+      expect(site.headers['set-cookie']).toBeUndefined();
+      expect(site.headers['x-robots-tag']).toBeUndefined();
+      expect((await h.request({ path: '/', host: h.siteHost('nobody') })).status).toBe(404);
+      // the apex sends visitors to halugraph itself
+      const apex = await h.request({ path: '/any/path', host: `${PUBLISH_DOMAIN}:${h.port}` });
+      expect([apex.status, apex.headers.location]).toEqual([302, `${h.url}/`]);
+      // two labels deep is no host of halugraph
+      expect((await h.request({ path: '/', host: `a.alice.${PUBLISH_DOMAIN}:${h.port}` })).status).toBe(421);
+      // the public host is unchanged
+      expect((await h.request({ path: '/_/health' })).status).toBe(200);
+    } finally {
+      await h.close();
+    }
+  }, 60_000);
+
+  it('publishing off (config.publish: null): siteHost / siteOrigin throw, and the publish domain is no host of halugraph', async () => {
+    const h = await startCloudHarness({ users: [{ id: 1001, login: 'alice' }], config: { publish: null } });
+    try {
+      expect(h.config.publish).toBeNull();
+      expect(() => h.siteOrigin('alice')).toThrow(/publishing is off/);
+      expect(() => h.siteHost('alice')).toThrow(/publishing is off/);
+      expect((await h.request({ path: '/', host: `alice.${PUBLISH_DOMAIN}:${h.port}` })).status).toBe(421);
+    } finally {
+      await h.close();
+    }
+  }, 60_000);
+
+  it('restartGateway: the same data folder, port, secrets and wsd (wrapWsd once) — a session survives; close() closes the new one and leaves nothing running', async () => {
+    let wraps = 0;
+    const h = await startCloudHarness({
+      users: [{ id: 1001, login: 'alice' }],
+      admins: ['alice'],
+      wrapWsd: (w: WsdApi) => {
+        wraps++;
+        return w;
+      },
+    });
+    try {
+      const alice = await h.signIn('alice');
+      const before = h.gateway;
+      const wsd = before.deps.wsd;
+      const me = (await alice.get('/_/api/me')).json();
+      await h.gateway.deps.users.update(1001, (p) => ({ ...p, projects: { ...p.projects, abcdefabcdef: { id: 'abcdefabcdef', slug: 'kept', previewId: 'keptpreview23456', createdAt: '2026-10-02T00:00:00.000Z' } } }));
+      const after = await h.restartGateway();
+      expect(after).toBe(h.gateway);
+      expect(after).not.toBe(before);
+      expect(after.port).toBe(h.port);
+      expect(after.deps.wsd).toBe(wsd);
+      expect(wraps).toBe(1);
+      // the old gateway is closed: the port answers the new one, with what the data folder holds
+      const again = await alice.get('/_/api/me');
+      expect(again.status, again.text.slice(0, 200)).toBe(200);
+      expect(again.json().user).toEqual(me.user);
+      expect(again.json().projects.map((p: { slug: string }) => p.slug)).toContain('kept');
+      // the published-site store reopened on the same folder (spec §13.13 Restarts)
+      expect(fs.statSync(path.join(h.dataDir, 'sites')).isDirectory()).toBe(true);
+      expect(after.deps.sites).toBeDefined();
+      expect(after.deps.sites).not.toBe(before.deps.sites);
+    } finally {
+      await h.close();
+    }
+    expect(descendantProcesses().filter((p) => /halugraph-cloud|git http-backend/.test(p.args))).toEqual([]);
+  }, 90_000);
+});
+
+describe.skipIf(linuxOnly)('wsdToEndpoint: a hostile or scripted workspace for the gateway (spec §13.11, §13.13) — cloud mode is Linux-only (spec §13)', () => {
+  it('sends the gateway to the test\'s own supervisor with its key; the workspace stays running across restartGateway; stop forgets it', async () => {
+    const KEY = 'k'.repeat(43);
+    const seen: string[] = [];
+    const server = http.createServer((req, res) => {
+      seen.push(`${req.method} ${req.url} ${req.headers[WORKSPACE_KEY_HEADER] === KEY ? 'with the key' : 'WITHOUT the key'}`);
+      req.resume();
+      const answers: Record<string, unknown> = {
+        '/control/projects': { projects: [] },
+        '/control/activity': { lastActivityAt: null, projects: [] },
+        '/control/usage': { projects: [], trashBytes: 0, measuredAt: '2026-10-01T10:00:00.000Z' },
+      };
+      const body = answers[req.url ?? ''];
+      res.writeHead(body === undefined ? 404 : 200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body ?? { error: 'not found' }));
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const port = (server.address() as net.AddressInfo).port;
+    const h = await startCloudHarness({ users: [{ id: 1001, login: 'alice' }], wrapWsd: wsdToEndpoint({ host: '127.0.0.1', port, key: KEY }) });
+    try {
+      await h.signIn('alice');
+      const running = () => eventually(async () => (h.gateway.deps.workspaces.status(1001).status === 'running' ? true : undefined), 30_000);
+      h.gateway.deps.workspaces.start((await h.gateway.deps.users.get(1001))!);
+      await running();
+      await eventually(async () => (seen.length > 0 ? true : undefined), 30_000);
+      expect(seen.filter((l) => !l.endsWith('with the key'))).toEqual([]);
+      expect(await h.gateway.deps.wsd.status()).toEqual([{ user: 1001, seq: expect.any(Number), endpoint: { host: '127.0.0.1', port, key: KEY, startedAt: '2026-10-01T10:00:00.000Z', version: h.config.version } }]);
+      // a gateway restart re-attaches the workspace that kept running (the wrapper is the same one)
+      await h.restartGateway();
+      await running();
+      await h.gateway.deps.wsd.stopWorkspace(1001, 'test');
+      expect(await h.gateway.deps.wsd.status()).toEqual([]);
+      expect(await h.gateway.deps.wsd.usage(1001)).toBeNull();
+    } finally {
+      await h.close();
+      await new Promise((r) => server.close(r));
+    }
+  }, 90_000);
 });
 
 /** A project record for `s`'s user with this preview id, written straight into the profile (no workspace is started). */

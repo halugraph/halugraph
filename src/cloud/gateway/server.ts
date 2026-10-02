@@ -11,8 +11,10 @@
  * goes through one pipeline:
  *
  *   1. Host: the public host; `www.` + it → 301; `<16 × [a-z2-7]>.<preview_domain>` → previewHost.ts (preview access,
- *      spec §13.7: a request without the owner's preview cookie is answered before any lookup); else 421 with
- *      `Connection: close`.
+ *      spec §13.7: a request without the owner's preview cookie is answered before any lookup); *(spec §13.13, while
+ *      publishing is on)* `<login>.<publish_domain>` (kind `site`) and the publish domain itself and its `www.` (kind
+ *      `publish-apex`), with the preview port rule → siteHost.ts (no session is read there, no upgrade is accepted:
+ *      404); else 421 with `Connection: close`.
  *   2. `parseCloudPath` (400 / 404 / 301) and the request checks of §13.3 (`checkPublicRequest`: OPTIONS 405,
  *      Service-Worker 403, exact Origin and JSON for mutating methods except `PUT …/api/assets`, Fetch Metadata);
  *      Origin / Fetch Metadata refusals are audited at most once a minute per session (or IPv6 /64, IPv4 address),
@@ -60,6 +62,10 @@
  * workspace or its handshake) is registered too (`PendingUpgrade`): ended meanwhile, it is refused (401 / 403 / 503)
  * or, when its 101 is already out, closed at once with the code. A terminal socket is audited by its id
  * (`terminal-opened` before the workspace is contacted — a failed write refuses it with 503 — and `terminal-closed`).
+ * *(spec §13.13)* While publishing is on (`config.publish`), the site store (sites.ts, `GatewayDeps.sites`) is opened
+ * at start and its sweep runs in the background once the gateway listens and every 60 s (`siteSweepIntervalMs`), fed
+ * with `users.list()`; it never delays a request.
+ *
  * `close()` takes ≤ 3 s and never stops a workspace; in what is left of it the audit limiters (`request-refused`, and the
  * login lines of `loginStartAudit.ts`) first wait for their lines in flight (≤ 2 s), then write their last summaries.
  */
@@ -96,6 +102,8 @@ import { checkPublicRequest, classifyProjectPath, forwardRequestHeaders, isMutat
 import { bindPreviewService, createPreviewService, handlePreviewHandoff, handlePreviewRequest } from './previewHost';
 import { buildPublicFiles, defaultOgDir, publicFileFor, readOgImages, type OgImages, type PublicAnswer } from './publicFiles';
 import { bodyLimitProblem, proxyHttp, UpstreamPool, type ProxyLimits } from './proxy';
+import { createSiteHost, siteHostKind, type SiteHost, type SiteHostKind } from './siteHost';
+import { startSiteSweeps } from './sites';
 import { githubNotAvailable, HttpError, MAX_JSON_BODY_BYTES, readJsonBody, sendError, sendHttpError, sendJson } from './respond';
 import { createRefusalAudit, REFUSAL_CLOSE_WAIT_MS, type RefusalAuditStats } from './refusalAudit';
 import { RouteTable } from './router';
@@ -153,6 +161,8 @@ export interface StartGatewayOptions {
   idleIntervalMs?: number;
   /** The default workspace manager's separate usage and host poll (default none: the idle loop polls usage). */
   usageIntervalMs?: number;
+  /** *(spec §13.13)* The site store's background sweep (default 60 s). */
+  siteSweepIntervalMs?: number;
 }
 
 export interface GatewayHandle {
@@ -173,16 +183,18 @@ export interface GatewayHandle {
 
 /**
  * The default route modules: auth, the dashboard API, the gateway's git routes (`auth: github` only — with
- * `auth: password` a project's `api/git/…` goes to its project server, spec §13.8) and admin.
+ * `auth: password` a project's `api/git/…` goes to its project server, spec §13.8), admin and publishing (both auth
+ * kinds, spec §13.13; its routes exist only while publishing is on).
  */
 export async function routeModulesFor(auth: CloudConfig['auth']): Promise<GatewayModule[]> {
-  const [{ authRoutes }, { apiRoutes }, { gitRoutes }, { adminRoutes }] = await Promise.all([
+  const [{ authRoutes }, { apiRoutes }, { gitRoutes }, { adminRoutes }, { publishRoutes }] = await Promise.all([
     import('../auth/routes'),
     import('./apiRoutes'),
     import('./gitRoutes'),
     import('./adminRoutes'),
+    import('./publishRoutes'),
   ]);
-  return auth === 'password' ? [authRoutes, apiRoutes, adminRoutes] : [authRoutes, apiRoutes, gitRoutes, adminRoutes];
+  return auth === 'password' ? [authRoutes, apiRoutes, adminRoutes, publishRoutes] : [authRoutes, apiRoutes, gitRoutes, adminRoutes, publishRoutes];
 }
 
 /** `auth: password` has no GitHub App: every call of the GitHub user API answers 409 `not-available`. */
@@ -252,6 +264,16 @@ async function buildDeps(
       return w;
     })());
   const operations = given.operations ?? (await import('./operations')).createOperationStore(clock);
+  // published sites (spec §13.13): the store exists while publishing is on (data_dir/sites/, made here, 0700)
+  const sites =
+    given.sites ??
+    (config.publish
+      ? await (async () => {
+          const s = await (await import('./sites')).openSiteStore({ dataDir: config.dataDir, clock, log, publish: config.publish });
+          closers.push(() => s.close());
+          return s;
+        })()
+      : undefined);
   const workspaces =
     given.workspaces ??
     (await (async () => {
@@ -264,6 +286,8 @@ async function buildDeps(
         log,
         acl,
         operations,
+        // a blocked user's project servers start without HostedInfo.publishUrl (spec §13.13 HostedInfo.publishUrl)
+        ...(sites ? { publishBlocked: (id: number) => sites.ofUser(id).block !== null } : {}),
         ...(timers.idleIntervalMs !== undefined ? { pollIntervalMs: timers.idleIntervalMs } : {}),
         ...(timers.usageIntervalMs !== undefined ? { usageIntervalMs: timers.usageIntervalMs } : {}),
       });
@@ -271,7 +295,7 @@ async function buildDeps(
       return m;
     })());
   return {
-    deps: { config, secrets, clock, acl, users, sessions, tokens, github, audit, rate, wsd, workspaces, operations, log },
+    deps: { config, secrets, clock, acl, users, sessions, tokens, github, audit, rate, wsd, workspaces, operations, log, ...(sites ? { sites } : {}) },
     closers,
     aclInjected: given.acl !== undefined,
   };
@@ -469,7 +493,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   }
   const publicBase = publicUrl.replace(/\/+$/, '');
   const ogUrls = og ? { url: `${publicBase}${ogImagePath(og.x1.hash)}`, ...(og.x2 ? { url2x: `${publicBase}${ogImagePath(og.x2.hash)}` } : {}) } : null;
-  const pageCtx = { publicUrl, auth: config.auth, version: config.version, og: ogUrls };
+  const pageCtx = { publicUrl, auth: config.auth, version: config.version, og: ogUrls, publish: Boolean(config.publish) };
   const publicFiles = buildPublicFiles({ publicUrl, auth: config.auth, og });
   // auth: password — the sign-in page: the dashboard template with its own title and the share tags right after its
   // <meta charset> (nothing scripted: the inline-script hashes stay the dashboard's), rewritten once per template
@@ -776,8 +800,13 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     });
   };
 
+  // ------------------------------------------------------------------ published sites (spec §13.13)
+  const publishOn = config.publish ?? null;
+  const siteHost: SiteHost | null =
+    publishOn && deps.sites ? createSiteHost({ config: { ...config, publish: publishOn }, sites: deps.sites, users: deps.users, acl: deps.acl, rate: deps.rate, clock, log }) : null;
+
   // ------------------------------------------------------------------ the request pipeline
-  type HostKind = { kind: 'public' } | { kind: 'www' } | { kind: 'preview'; id: string } | { kind: 'other' };
+  type HostKind = { kind: 'public' } | { kind: 'www' } | { kind: 'preview'; id: string } | SiteHostKind | { kind: 'other' };
   const hostKind = (raw: string | undefined): HostKind => {
     const h = (raw ?? '').trim().toLowerCase();
     if (h === publicHost) return { kind: 'public' };
@@ -788,6 +817,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
       const port = colon >= 0 && !h.endsWith(']') ? h.slice(colon + 1) : '';
       if (port === (config.previewPort ? String(config.previewPort) : '')) return { kind: 'preview', id };
     }
+    // a site host or the publish apex, with the preview port rule; a former publish domain is `other` (421)
+    if (siteHost && publishOn) return siteHostKind(h, publishOn, config.previewPort) ?? { kind: 'other' };
     return { kind: 'other' };
   };
 
@@ -886,6 +917,9 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
       work = handlePublic(req, res, requestId, ip);
     } else if (host.kind === 'preview') {
       work = handlePreviewRequest(req, res, host.id, ip, { service: preview, workspaces: deps.workspaces, rate: deps.rate, pool, upstreamHost: publicHost, limits: limits.proxy, log });
+    } else if ((host.kind === 'site' || host.kind === 'publish-apex') && siteHost) {
+      // no session, no X-Robots-Tag: a published site is public (siteHost.ts makes every header)
+      work = siteHost.handle(req, res, host, ip);
     } else if (host.kind === 'www') {
       const raw = req.url ?? '/';
       redirect(res, 301, `${publicUrl}${raw.startsWith('/') ? raw : '/'}`);
@@ -1064,6 +1098,12 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
       rejectUpgrade(socket, 500, { error: 'internal error' });
     });
   };
+
+  // the site store's sweep: in the background, once now that the gateway listens, then every 60 s
+  if (publishOn && deps.sites) {
+    const sweeps = startSiteSweeps({ sites: deps.sites, listProfiles: () => deps.users.list(), audit: deps.audit, publishDomain: publishOn.domain, log, intervalMs: o.siteSweepIntervalMs });
+    unsubscribers.push(() => sweeps.stop());
+  }
 
   let closed: Promise<void> | null = null;
   const close = () => (closed ??= shutdown());

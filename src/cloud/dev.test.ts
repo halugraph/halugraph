@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { removeTree } from '../server/testSpawn';
-import { DEV_AUTH_FILE, DEV_PASSWORD_USERS, DEV_TEMPLATES, DEV_USERS, fileDataDirAuth, runDev, type DataDirAuth, type DevDeps, type DevHarnessOptions } from './dev';
+import { DEV_AUTH_FILE, DEV_PASSWORD_USERS, DEV_PUBLISH_DOMAIN, DEV_TEMPLATES, DEV_USERS, fileDataDirAuth, runDev, type DataDirAuth, type DevDeps, type DevHarnessOptions } from './dev';
 import { ogHash, ogPng } from './gateway/serverTestKit';
 import type { CloudHarnessOptions } from './testing/harness';
 
@@ -146,6 +146,19 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
           ? '  Previews: http://<preview id>.hlg.localhost:43123/ — the site of halugraph itself (like halugraph.com); only for their owner'
           : '  Previews: http://<preview id>.hlgpv.localhost:43123/ — a site of their own; only for their owner',
       );
+      f.stop();
+      expect(await run).toBe(0);
+    }
+  });
+
+  it('(spec §13.13) publishing is on for everyone, on hlgpub.localhost: the harness gets it, the banner names alice\'s site', async () => {
+    expect(DEV_PUBLISH_DOMAIN).toBe('hlgpub.localhost');
+    for (const argv of [[], ['--auth', 'password'], ['--port', '4791', '--preview-same-site']]) {
+      const f = fakeDeps();
+      const run = runDev(argv, f.deps);
+      await vi.waitFor(() => expect(f.out.join('\n')).toContain('Ctrl+C'));
+      expect(f.started[0].config?.publish, argv.join(' ')).toEqual({ domain: 'hlgpub.localhost', access: 'everyone', maxSites: 10, maxSiteBytes: 100 * 1024 * 1024, maxSiteFiles: 5000 });
+      expect(f.out, argv.join(' ')).toContain("  Sites:    http://alice.hlgpub.localhost:43123/ — alice's published projects (bob's at http://bob.hlgpub.localhost:43123/); everyone may publish");
       f.stop();
       expect(await run).toBe(0);
     }
@@ -445,6 +458,18 @@ describe.runIf(fs.existsSync(HARNESS) && fs.existsSync(GATEWAY) && process.platf
       expect(landing.body).not.toContain('og:image');
       // signed out, the dashboard sends the browser to the sign-in
       expect((await get('/alice/')).status).toBe(302);
+      // (spec §13.13) alice's site host is the gateway's site host: nothing published yet, its 404 (not the 421 of an
+      // unknown host); the publish domain itself sends visitors to halugraph
+      const site = await new Promise<{ status: number; location?: string }>((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port, path: '/', headers: { host: `alice.hlgpub.localhost:${port}` } }, (res) => {
+          res.resume();
+          res.on('end', () => resolve({ status: res.statusCode ?? 0 }));
+        });
+        req.on('error', reject);
+        req.end();
+      });
+      expect(site.status).toBe(404);
+      expect(out.join('\n')).toContain(`  Sites:    http://alice.hlgpub.localhost:${port}/`);
       stop();
       expect(await run).toBe(0);
       // the folder is now a GitHub one: --auth password on it is refused before anything starts

@@ -25,10 +25,18 @@ import { cleanText, ensurePrivateDir, errCode, readIfExists, writeFileAtomic, ty
 export const HOST_AUDIT_PENDING_MAX_MS = 30 * 60_000;
 
 /**
- * The events the host CLI may report (spec §13.10): `volume-retired` (`users retire`) and `workspace-stopped`
- * (`workspaces stop` / `stop --outdated` / `stop-all`, `gateway/workspacesCli.ts`).
+ * The events the host CLI may report (spec §13.10): `volume-retired` (`users retire`), `workspace-stopped`
+ * (`workspaces stop` / `stop --outdated` / `stop-all`, `gateway/workspacesCli.ts`) and *(spec §13.13)* the site
+ * takedowns `site-unpublished` (`sites unpublish`, `users retire`), `site-blocked` and `site-unblocked` (`sites block`
+ * / `unblock`, `gateway/sitesCli.ts`).
  */
-export const HOST_AUDIT_EVENTS = ['volume-retired', 'workspace-stopped'] as const satisfies readonly (IdentityAuditEvent | 'workspace-stopped')[];
+export const HOST_AUDIT_EVENTS = ['volume-retired', 'workspace-stopped', 'site-unpublished', 'site-blocked', 'site-unblocked'] as const satisfies readonly (
+  | IdentityAuditEvent
+  | 'workspace-stopped'
+  | 'site-unpublished'
+  | 'site-blocked'
+  | 'site-unblocked'
+)[];
 export type HostAuditEvent = (typeof HOST_AUDIT_EVENTS)[number];
 
 type Result = 'ok' | 'refused' | 'failed';

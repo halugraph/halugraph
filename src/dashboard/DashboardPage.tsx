@@ -4,20 +4,23 @@
  * `GET /_/api/sessions`, refreshed while the page is visible; long actions are operations the page polls.
  * *(auth: password, `me.auth`)* No GitHub App: **New project from GitHub**, push targets (the column, **Push
  * target…**, `?target=<slug>`) and the GitHub authorization are hidden, and GitHub is never asked.
+ * *(spec §13.13, `me.publish`)* Publishing: the Projects card's site links and **Published site…** (`SiteDialog`), the
+ * **Published sites** card; a publish handed over by the dialog is followed here and its toast names the build.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
 import AdminPanel from '@mui/icons-material/AdminPanelSettingsOutlined';
-import type { CloudMeResponse, CloudOperation, CloudProject, CloudProjectTemplate, CloudSessionInfo } from '../shared/cloudApi';
+import type { CloudMeResponse, CloudOperation, CloudProject, CloudProjectTemplate, CloudPublishInfo, CloudSessionInfo } from '../shared/cloudApi';
 import { CloudApiError } from './api';
-import { AboutCard, isNoBackupsNotice, SessionsCard, StorageCard, WorkspaceCard } from './AccountCards';
+import { AboutCard, isNoBackupsNotice, PublishedSitesCard, SessionsCard, StorageCard, WorkspaceCard } from './AccountCards';
 import { Header } from './components';
 import { useDashEnv } from './env';
 import { ImportDialog, TargetDialog } from './GithubDialogs';
 import { DASH_LABELS } from './labels';
 import { pollOperation } from './operations';
-import { NewProjectDialog, PreviewDialog, RenameDialog, TrashDialog } from './ProjectDialogs';
+import { NewProjectDialog, PreviewDialog, RenameDialog, SiteDialog, TrashDialog } from './ProjectDialogs';
 import { ProjectsCard, type ProjectActions, type RunningOp } from './ProjectsCard';
+import { safeSiteUrl } from './format';
 import { ADMIN_PATH, targetFromSearch } from './route';
 import { errorText, useToast } from './toast';
 
@@ -26,10 +29,24 @@ function hostName(host: string): string {
   return host.replace(/:\d+$/, '');
 }
 
-type DialogState = { kind: 'new' } | { kind: 'import' } | { kind: 'rename' | 'trash' | 'preview'; slug: string } | { kind: 'target'; slug: string; choose?: boolean } | null;
+type DialogState = { kind: 'new' } | { kind: 'import' } | { kind: 'rename' | 'trash' | 'preview' | 'site'; slug: string } | { kind: 'target'; slug: string; choose?: boolean } | null;
 
-const OP_VERB: Record<CloudOperation['kind'], string> = { create: 'Created', import: 'Imported', start: 'Started', restart: 'Restarted' };
+const OP_VERB: Record<CloudOperation['kind'], string> = { create: 'Created', import: 'Imported', start: 'Started', restart: 'Restarted', publish: 'Published' };
 const NO_TEMPLATES: readonly CloudProjectTemplate[] = [];
+
+/** `me` with new publishing info: each project's `site` follows it (by project id). */
+function withPublish(m: CloudMeResponse, publish: CloudPublishInfo): CloudMeResponse {
+  return {
+    ...m,
+    publish,
+    projects: m.projects.map((p) => {
+      const site = publish.sites.find((x) => x.projectId === p.id);
+      if (site) return { ...p, site };
+      const { site: _gone, ...rest } = p;
+      return rest;
+    }),
+  };
+}
 
 function useVisibleInterval(fn: () => void, ms: number) {
   const ref = useRef(fn);
@@ -117,8 +134,8 @@ export function DashboardPage({ login }: { login: string }) {
   }, [me, env.location.search, toast]);
 
   const trackOp = useCallback(
-    (op: CloudOperation, label: string) => {
-      setOps((list) => [...list, { id: op.id, label, progress: op.progress }]);
+    (op: CloudOperation, label: string, slug?: string) => {
+      setOps((list) => [...list, { id: op.id, label, progress: op.progress, kind: op.kind, slug }]);
       void (async () => {
         try {
           const end = await pollOperation((id) => api.operation(id), op, {
@@ -131,7 +148,11 @@ export function DashboardPage({ login }: { login: string }) {
             const name = project?.slug ?? '';
             const verb = OP_VERB[end.kind] ?? 'Done';
             if (end.kind === 'restart' || end.kind === 'start') toast(`${verb} your workspace`, 'success');
-            else toast(`${verb} ${name}`.trim(), 'success', project ? { action: { label: 'Open', href: project.url } } : undefined);
+            else if (end.kind === 'publish') {
+              // (spec §13.13) the build it published; the site opens from its link (a new tab), not from the toast
+              const where = safeSiteUrl(end.site?.url);
+              toast(`${verb} ${name || slug || ''}${where ? ` at ${where}` : ''}${end.site?.compile ? ` (build ${end.site.compile})` : ''}`, 'success');
+            } else toast(`${verb} ${name}`.trim(), 'success', project ? { action: { label: 'Open', href: project.url } } : undefined);
           } else {
             toast(end.error?.message ?? `${label} failed`, 'error', { hint: end.error?.hint });
           }
@@ -162,6 +183,7 @@ export function DashboardPage({ login }: { login: string }) {
     onTrash: (p) => setDialog({ kind: 'trash', slug: p.slug }),
     onPreview: (p) => setDialog({ kind: 'preview', slug: p.slug }),
     onTarget: (p) => setDialog({ kind: 'target', slug: p.slug }),
+    onSite: (p) => setDialog({ kind: 'site', slug: p.slug }),
     onStop: async (p) => {
       try {
         await api.stopProject(p.slug);
@@ -198,8 +220,18 @@ export function DashboardPage({ login }: { login: string }) {
     }
   };
 
+  const unpublished = useCallback(
+    (info: CloudPublishInfo, slug: string) => {
+      setMe((m) => (m ? withPublish(m, info) : m));
+      toast(`Unpublished ${slug}`, 'success');
+      void load();
+    },
+    [load, toast],
+  );
+
   const now = env.now();
   const notices = (me?.notices ?? []).filter((n) => !isNoBackupsNotice(n));
+  const publish = me?.publish;
 
   return (
     <Box sx={{ minHeight: '100vh', bgcolor: (t) => t.palette.hlg.editor }}>
@@ -263,7 +295,7 @@ export function DashboardPage({ login }: { login: string }) {
               ) : null}
             </Stack>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 2fr) minmax(320px, 1fr)' }, gap: 2, alignItems: 'start' }}>
-              <ProjectsCard projects={me.projects} maxProjects={me.user.limits.maxProjects} ops={ops} actions={actions} github={github} />
+              <ProjectsCard projects={me.projects} maxProjects={me.user.limits.maxProjects} ops={ops} actions={actions} github={github} publishing={publish !== undefined} />
               <Stack spacing={2}>
                 <WorkspaceCard
                   workspace={me.workspace}
@@ -293,6 +325,18 @@ export function DashboardPage({ login }: { login: string }) {
                     void load();
                   }}
                 />
+                {publish ? (
+                  <PublishedSitesCard
+                    publish={publish}
+                    onUnpublish={async (site) => {
+                      try {
+                        unpublished(await api.unpublishSite(site.projectId), site.slug);
+                      } catch (e) {
+                        fail(e, `Could not unpublish ${site.slug}`);
+                      }
+                    }}
+                  />
+                ) : null}
                 <SessionsCard
                   sessions={sessions}
                   now={now}
@@ -347,6 +391,7 @@ export function DashboardPage({ login }: { login: string }) {
           <RenameDialog
             project={dialog?.kind === 'rename' ? dialogProject : null}
             taken={slugs}
+            publish={publish}
             onClose={() => setDialog(null)}
             onRenamed={(p) => {
               if (dialogProject) replaceProject(p, dialogProject.slug);
@@ -355,6 +400,7 @@ export function DashboardPage({ login }: { login: string }) {
           />
           <TrashDialog
             project={dialog?.kind === 'trash' ? dialogProject : null}
+            publish={publish}
             onClose={() => setDialog(null)}
             onTrashed={(slug) => {
               setMe((m) => (m ? { ...m, projects: m.projects.filter((p) => p.slug !== slug) } : m));
@@ -364,12 +410,32 @@ export function DashboardPage({ login }: { login: string }) {
           />
           <PreviewDialog
             project={dialog?.kind === 'preview' ? dialogProject : null}
+            publishing={publish !== undefined}
             onClose={() => setDialog(null)}
             onRotated={(p) => {
               if (dialogProject) replaceProject(p, dialogProject.slug);
               void load();
             }}
           />
+          {publish ? (
+            <SiteDialog
+              project={dialog?.kind === 'site' ? dialogProject : null}
+              publish={publish}
+              running={dialog?.kind === 'site' && ops.some((o) => o.kind === 'publish' && o.slug === dialog.slug)}
+              onClose={() => setDialog(null)}
+              onChanged={(info) => {
+                if (info) setMe((m) => (m ? withPublish(m, info) : m));
+                void load();
+              }}
+              onUnpublished={(info, slug) => {
+                setDialog(null);
+                unpublished(info, slug);
+              }}
+              onHide={(op, slug) => trackOp(op, `Publishing ${slug}`, slug)}
+              onRestart={() => void restart()}
+              onPreview={(p) => setDialog({ kind: 'preview', slug: p.slug })}
+            />
+          ) : null}
           <TargetDialog
             project={github && dialog?.kind === 'target' ? dialogProject : null}
             choose={dialog?.kind === 'target' && dialog.choose === true}

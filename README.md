@@ -70,9 +70,11 @@ agent replaces the compiler.
 * **Work in the cloud** *(M7, not yet deployed)*: `halugraph-cloud` runs halugraph as one service for many
   artists — GitHub sign-in, an allow list, an isolated workspace per artist, the same UI at
   `/<login>/<project>/`, previews on their own domain — or, for demos, **password sign-in** instead of GitHub
-  (`auth: password`). Try it locally with `npm run dev:cloud` (fake GitHub users alice and bob; add
-  `-- --auth password` for passwords: alice / alice-demo, bob / bob-demo); the design and its security model
-  are in [spec §13](docs/spec.md).
+  (`auth: password`). **Publish** puts a finished build on the internet at `https://<login>.<publish domain>/<project>/`
+  (on halugraph.com: `halugraph.cc`), with the artist's chosen default project at `https://<login>.<publish domain>/`;
+  published sites stay up while the workspace sleeps. Try it locally with `npm run dev:cloud` (fake GitHub users alice
+  and bob, sites on `http://alice.hlgpub.localhost:<port>/`; add `-- --auth password` for passwords: alice /
+  alice-demo, bob / bob-demo); the design and its security model are in [spec §13](docs/spec.md).
 * **Learn** with the interactive tutorial (Help → Tutorial), the built-in user guide (Help →
   Documentation) and the shortcuts overview (Ctrl+/). Dark and light themes.
 

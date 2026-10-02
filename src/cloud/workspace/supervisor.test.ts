@@ -1136,6 +1136,104 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
     });
   });
 
+  describe('the site archive (spec §13.13 Publish)', () => {
+    /** A succeeded compile of `slug` with these build files. */
+    async function built(slug: string, id: string, files: Record<string, string | Buffer>, state = 'succeeded'): Promise<string> {
+      const root = await fakeProject(slug);
+      await fsp.mkdir(path.join(root, 'agents', 'compiles', id), { recursive: true });
+      await fsp.writeFile(path.join(root, 'agents', 'compiles', id, 'compile.json'), JSON.stringify({ id, graph: 'main', requestedAt: 'x', state, finishedAt: '2026-10-01T10:00:00.000Z' }));
+      const build = path.join(root, 'agents', 'compiles', 'build', id);
+      for (const [name, body] of Object.entries(files)) {
+        await fsp.mkdir(path.dirname(path.join(build, name)), { recursive: true });
+        await fsp.writeFile(path.join(build, name), body);
+      }
+      return build;
+    }
+    const REQ = { compile: 'latest', maxFiles: 100, maxBytes: 1024 * 1024 };
+    const snapshot = async (): Promise<string[]> => {
+      const out: string[] = [];
+      const walk = async (d: string): Promise<void> => {
+        for (const e of await fsp.readdir(d, { withFileTypes: true })) {
+          const p = path.join(d, e.name);
+          const st = await fsp.lstat(p);
+          out.push(`${path.relative(home, p)} ${st.size} ${st.mtimeMs}`);
+          if (e.isDirectory()) await walk(p);
+        }
+      };
+      await walk(home);
+      return out.sort();
+    };
+
+    it('streams the build with exactly its content type; starts no project server and writes nothing into the home', async () => {
+      await start();
+      await built('neon', '20261001-100000', { 'index.html': '<h1>neon</h1>', 'assets/app.js': 'go()', '.env': 'secret' });
+      const before = await snapshot();
+      const r = await call('POST', '/control/projects/neon/site-archive', { json: REQ });
+      expect(r.status).toBe(200);
+      expect(r.headers['content-type']).toBe('application/x-halugraph-site');
+      const nl = r.body.indexOf(0x0a);
+      expect(JSON.parse(r.body.subarray(0, nl).toString())).toEqual({ v: 1, compile: '20261001-100000', files: 2, bytes: 17, pathBytes: 23, skipped: 1 });
+      expect(r.body.subarray(-2).equals(Buffer.from([0, 0]))).toBe(true);
+      expect(r.body.includes(Buffer.from('secret'))).toBe(false);
+      expect((await call('GET', '/control/projects/neon')).json).toMatchObject({ running: false });
+      expect(fs.existsSync(path.join(home, 'projects', 'neon', 'fake-pid'))).toBe(false);
+      expect(await snapshot()).toEqual(before);
+      // by id too
+      expect((await call('POST', '/control/projects/neon/site-archive', { json: { ...REQ, compile: '20261001-100000' } })).status).toBe(200);
+    });
+
+    it('refusals are structured JSON; its 404s always carry a code', async () => {
+      await start();
+      await fakeProject('empty');
+      await built('neon', '20261001-100000', { 'index.html': 'i', 'a.txt': 'x'.repeat(2000) });
+      await built('failed', '20261001-100000', { 'index.html': 'i' }, 'failed');
+      const linked = await built('linked', '20261001-100000', { 'index.html': 'i' });
+      await fsp.symlink('/etc/passwd', path.join(linked, 'p.txt'));
+      const cases: [string, unknown, number, Record<string, unknown>][] = [
+        ['nope', REQ, 404, { code: 'not-found' }],
+        ['empty', REQ, 409, { code: 'nothing-built' }],
+        ['failed', { ...REQ, compile: '20261001-100000' }, 404, { code: 'no-such-build' }],
+        ['neon', { ...REQ, compile: '20261002-100000' }, 404, { code: 'no-such-build' }],
+        ['neon', { ...REQ, maxBytes: 1000 }, 413, { code: 'too-large', rule: 'bytes', bytes: 2001, limit: 1000 }],
+        ['neon', { ...REQ, maxFiles: 1 }, 413, { code: 'too-large', rule: 'files', count: 2, limit: 1 }],
+        ['linked', REQ, 422, { code: 'refused-content', rule: 'symlink', path: 'p.txt' }],
+      ];
+      for (const [slug, json, status, body] of cases) {
+        const r = await call('POST', `/control/projects/${slug}/site-archive`, { json });
+        expect([r.status, r.json], slug).toEqual([status, expect.objectContaining(body)]);
+        expect(r.headers['content-type']).toMatch(/^application\/json/);
+        for (const k of Object.keys(r.json)) expect(['error', 'code', 'rule', 'path', 'other', 'count', 'bytes', 'limit', 'hint']).toContain(k);
+      }
+    });
+
+    it('refuses a malformed request with 400 bad-request, and other methods with 405', async () => {
+      await start();
+      await built('neon', '20261001-100000', { 'index.html': 'i' });
+      for (const json of [{}, { ...REQ, extra: 1 }, { ...REQ, compile: 'newest' }, { ...REQ, compile: '../x' }, { ...REQ, maxFiles: 0 }, { ...REQ, maxFiles: 20_001 }, { ...REQ, maxFiles: 1.5 }, { ...REQ, maxFiles: '5' }, { ...REQ, maxBytes: 0 }, { ...REQ, maxBytes: 2 ** 30 + 1 }, [1]]) {
+        const r = await call('POST', '/control/projects/neon/site-archive', { json });
+        expect([r.status, r.json?.code], JSON.stringify(json)).toEqual([400, json instanceof Array ? undefined : 'bad-request']);
+      }
+      expect((await call('GET', '/control/projects/neon/site-archive')).status).toBe(405);
+    });
+
+    it('stops streaming when the gateway goes away, and keeps answering', async () => {
+      await start();
+      await built('neon', '20261001-100000', { 'index.html': 'i', 'big.bin': Buffer.alloc(20 * 1024 * 1024, 3) });
+      await new Promise<void>((resolve) => {
+        const req = http.request({ host: '127.0.0.1', port: sup!.port, method: 'POST', path: '/control/projects/neon/site-archive', headers: { [WORKSPACE_KEY_HEADER]: KEY, 'content-type': 'application/json' }, agent: false }, (res) => {
+          res.once('data', () => {
+            req.destroy();
+            resolve();
+          });
+        });
+        req.on('error', () => undefined);
+        req.end(JSON.stringify({ ...REQ, maxBytes: 64 * 1024 * 1024 }));
+      });
+      expect(await until(() => logs.some((l) => l.includes('site archive of neon') && l.includes('gone')))).toBe(true);
+      expect((await call('GET', '/control/projects')).status).toBe(200);
+    });
+  });
+
   describe('shutdown', () => {
     it('POST /control/shutdown answers, stops every project server and closes', async () => {
       let shut = false;

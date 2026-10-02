@@ -193,7 +193,7 @@ banner (`message (×120)`); the banner lists at most ten distinct messages.
 
 | member | purpose |
 |---|---|
-| `createApp({ name, root, errorOverlay })` | `AppOptions`; `root`: element or selector (default `#app`, falls back to `body`) |
+| `createApp({ name, root, errorOverlay })` | `AppOptions`; `name`: `<project>/<graph>` (the project folder, a slash, the compiled graph; it namespaces `app.storage`); `root`: element or selector (default `#app`, falls back to `body`) |
 | `app.root`, `app.mount(el, parent?)` → unmount | place elements; the output node mounts the page |
 | `app.container(name)` | a named `<div>` region created once (e.g. `'messages'`, `'overlay'`) |
 | `app.h(tag, props, …children)` (also exported as `h`) | tiny DOM builder: `class`, `style` (string/object; numbers get no unit), `dataset`, `on<event>` (lowercase, typed events), booleans; the result type follows the tag (`h('canvas')` → `HTMLCanvasElement`) |

@@ -35,6 +35,14 @@ export const MAX_RUNNING_PROJECTS_CAP = 64;
 export const BUNDLE_CONTENT_TYPE = 'application/x-git-bundle';
 /** Largest JSON body the supervisor reads (control requests are small). */
 export const MAX_CONTROL_BODY_BYTES = 1024 * 1024;
+/** Content type of a site archive (spec §13.13 Wire format); the gateway accepts exactly this. */
+export const SITE_ARCHIVE_CONTENT_TYPE = 'application/x-halugraph-site';
+/** The archive header's `v`. */
+export const SITE_ARCHIVE_VERSION = 1;
+/** The archive's header line, with its "\n", is at most this long. */
+export const MAX_SITE_HEADER_BYTES = 4096;
+/** A refusal of the site-archive route is JSON of at most this many bytes. */
+export const MAX_SITE_REFUSAL_BYTES = 65536;
 
 /**
  * Error codes of the supervisor's own refusals (besides `GitErrorCode`s). A new project from a template (spec §13.8)
@@ -336,6 +344,8 @@ export function asStartOptions(v: unknown, slug: string): { ok: true; value: Sta
   if (v.push !== undefined && !isPushMode(v.push)) return bad('push');
   if (h.push !== undefined && v.push !== undefined && h.push !== v.push) return bad('push (contradicts hosted.push)');
   const push = v.push ?? h.push;
+  // publishing (spec §13.13 `HostedInfo.publishUrl`): the would-be public address, an http(s) URL ≤ 2048 characters
+  if (h.publishUrl !== undefined && !isHttpUrl(h.publishUrl)) return bad('hosted.publishUrl');
   const hosted: HostedInfo = {
     publicUrl: h.publicUrl as string,
     basePath: h.basePath,
@@ -347,6 +357,7 @@ export function asStartOptions(v: unknown, slug: string): { ok: true; value: Sta
     version: h.version,
   };
   if (push !== undefined) hosted.push = push;
+  if (h.publishUrl !== undefined) hosted.publishUrl = h.publishUrl;
   const value: StartOptionsIn = { hosted, previewBaseUrl: v.previewBaseUrl, publicOrigin: v.publicOrigin, maxAttachmentMb: v.maxAttachmentMb, codexSandbox: v.codexSandbox };
   if (push !== undefined) value.push = push;
   if (v.maxRunningProjects !== undefined) {

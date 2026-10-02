@@ -1,7 +1,8 @@
 /**
  * Top menu bar (spec §7.1): logo · project name · File Edit View Run Help menus (from the command
- * registry) · Save / *(M7)* Push / Compile buttons · agent chip · theme toggle · notification bell. Menus leave
- * out commands of the other mode (`Command.visible`: File → Dashboard only in the cloud).
+ * registry) · Save / *(M7)* Push / *(Publishing, spec §13.13)* Publish / Compile buttons · agent chip · theme
+ * toggle · notification bell. Menus leave out commands of the other mode (`Command.visible`: File → Dashboard only in
+ * the cloud; File → Publish… only where the gateway publishes).
  * *(M6, spec §6.5)* The agent chip's tooltip says how the agent is connected — "Claude Code is connected via
  * MCP." (`agentChipTip`, the status bar's sentence from `panels/agent/transport.tsx`); its label stays the
  * presence.
@@ -40,6 +41,7 @@ import { commandKeys, formatKeybinding, isCommandEnabled, runCommand, useCommand
 import { Logo } from '../components/Logo';
 import { NotificationBell } from '../notifications/NotificationBell';
 import { PushButton } from '../git/PushButton';
+import { PublishButton } from '../cloud/PublishButton';
 import { shownTransport, transportSentence } from '../panels/agent/transport';
 import { currentCompile, presenceLabel, presenceOf } from '../state/selectors';
 import { useStore } from '../state/store';
@@ -309,6 +311,7 @@ export function MenuBar() {
       <Box sx={{ flex: 1 }} />
       <SaveButton />
       <PushButton />
+      <PublishButton />
       <CompileButton />
       <AgentChip />
       <ThemeToggle />

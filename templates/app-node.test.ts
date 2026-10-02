@@ -2,7 +2,7 @@
  * The App node (`nodes/output.yaml`, spec §3.4) tells the compiler how the app presents itself when shared:
  * page metadata, Open Graph / Twitter card tags, icons and a preview picture, with absolute URLs from the App's
  * `url` input, else an address the action names, else the project's publish URL (`hosted.publishUrl` of the
- * project info, once Publish exists), else relative URLs and one info problem per project. The pictures come
+ * project info, where the user may publish), else relative URLs and one info problem per project. The pictures come
  * from the shipped helper `tools/cmd/halugraph-picture.mjs` (halugraph-picture.test.ts), run with `node` after a
  * good build (process/compile.md Step 11) — never from a tool the agent would have to install or ask for.
  * The texts name contract fields, commands and files that must exist; every command they give is pre-approved.
@@ -101,13 +101,13 @@ describe('the App node: sharing metadata and social previews', () => {
     expect(sharing).toMatch(/the attachment's `width`, `height` and `mime`; no conversion/);
   });
 
-  it('the address: the url input, else the action, else the publish URL (once Publish exists), else relative — always ending with /', () => {
+  it('the address: the url input, else the action, else the publish URL (where the user may publish), else relative — always ending with /', () => {
     const a = between(def.approach!, '- The address', '- No address');
     const order = ['the `url` input', 'an address the action names', 'hosted.publishUrl', 'relative'].map((s) => flat(a).indexOf(s));
     for (const i of order) expect(i).toBeGreaterThanOrEqual(0);
     expect([...order].sort((x, y) => x - y)).toEqual(order);
     expect(flat(a)).toMatch(/ends with `\/` \(add it\)/);
-    expect(flat(a)).toMatch(/once Publish is available/);
+    expect(flat(a)).toMatch(/set on halugraph\.com where you may publish/);
     // the input beats the action, and a difference is reported
     expect(flat(a)).toMatch(/The input beats the action: when they differ, report a `contradiction`/);
   });
@@ -174,10 +174,10 @@ describe('the App node: sharing metadata and social previews', () => {
     expect(part).toContain('<meta charset');
   });
 
-  it('the publish URL it names is a field of HostedInfo (additive, optional, not set before Publish exists)', () => {
+  it('the publish URL it names is a field of HostedInfo (additive, optional, set when the user may publish)', () => {
     const hosted = /export interface HostedInfo \{([\s\S]*?)\n\}/.exec(TYPES)![1];
     expect(hosted).toMatch(/\n\s*publishUrl\?: string;/);
-    expect(flat(hosted)).toMatch(/once Publish is available/);
+    expect(flat(hosted)).toMatch(/Set when the user may publish there \(spec §13\.13/);
   });
 
   it("the client reference's info example shows a hosted project with hosted.publishUrl", () => {
@@ -192,7 +192,7 @@ describe('the App node: sharing metadata and social previews', () => {
     const row = SPEC.split('\n').find((l) => l.startsWith('| `output` | The application.'))!;
     for (const p of ['content', 'title', 'style', 'url', 'description']) expect(row, p).toContain(`\`${p}\``);
     expect(row).toContain('tools/cmd/halugraph-picture.mjs');
-    expect(row).toMatch(/once Publish is available/);
+    expect(row).toMatch(/`HostedInfo\.publishUrl` where the user may publish, §13\.13/);
     const step7 = between(COMPILE_MD, '### Step 7', '### Step 8');
     expect(flat(step7)).toMatch(/`index\.html`: `<title>`, the App node's sharing tags and `public\/icon\.svg`/);
     expect(step7).not.toContain('og-image.png'); // no picture before a build exists
@@ -307,8 +307,8 @@ describe('every command the App node and compile.md give is pre-approved (.claud
 describe('the user documentation (docs/user/compiling-and-preview.md)', () => {
   const part = flat(section(USER_DOC, '## Link previews, search engines and icons'));
 
-  it('says Publish is not there yet, and how pictures are made (or not)', () => {
-    expect(part).toMatch(/once \*\*Publish\*\* is available/);
+  it('says where the address comes from on halugraph.com (Publish), and how pictures are made (or not)', () => {
+    expect(part).toMatch(/on halugraph\.com the agent uses the address \*\*Publish\*\* puts the app at \(\[Publishing\]\(cloud\.md#publishing\)\)/);
     expect(part).toMatch(/Playwright/);
     expect(part).not.toMatch(/a card in the app's colours/);
   });
@@ -357,5 +357,33 @@ describe('AGENTS.md §8 Browsers: look before saying there is no browser (an age
   it('never installs browsers or another Playwright version', () => {
     expect(text()).toMatch(/Never install browsers or another Playwright version\.$/);
     expect(text()).not.toMatch(/playwright install|npx playwright|apt(-get)? install/);
+  });
+});
+
+// (spec §13.13 App storage of published projects) one user's published projects share one origin, so the app's storage
+// name carries the project too: `hlgapp:<project>/<graph>:` never meets another project's keys
+describe('the app name is <project>/<graph> (its storage namespace; spec §13.13 App storage)', () => {
+  const MAIN_TS = read(HERE, 'project', 'process', 'templates', 'vite-app', 'src', 'main.ts');
+  const step7 = flat(between(COMPILE_MD, '### Step 7', '### Step 8'));
+
+  it('compile.md Step 7 item 4 names the app `<project>/<graph>`, says what <project> is and why', () => {
+    expect(step7).toContain('the app `name`: `<project>/<graph>`');
+    expect(step7).toContain('`<project>` is the name of the project folder');
+    expect(step7).toContain('`basename "$PWD"`');
+    expect(step7).toMatch(/published side by side/);
+  });
+
+  it("the template's main.ts says the same where the agent edits it", () => {
+    const head = flat(MAIN_TS.slice(0, MAIN_TS.indexOf('*/')));
+    expect(head).toContain('the app `name` → `<project>/<graph>`');
+    expect(head).toMatch(/namespaces localStorage keys/);
+  });
+
+  it("the vite-app README's createApp row and the spec (§3.4, the app's file tree, §13.13) agree", () => {
+    expect(flat(VITE_README)).toContain('`name`: `<project>/<graph>`');
+    const row = SPEC.split('\n').find((l) => l.startsWith('| `output` | The application.'))!;
+    expect(row).toContain('`<project>/<graph>`');
+    expect(SPEC).toMatch(/src\/main\.ts {2,}bootstraps the entry graph, mounts the Output node, names the app `<project>\/<graph>`/);
+    expect(flat(between(SPEC, '**App storage of published projects.**', '\n\n'))).toContain('`<project>/<graph>`');
   });
 });

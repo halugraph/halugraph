@@ -11,7 +11,7 @@ import { cloudPlatformProblem } from '../shared/cloudNames';
 type Runner = (argv: string[]) => Promise<number>;
 type Loader = () => Promise<Runner>;
 
-export const CLOUD_SUBCOMMANDS = ['gateway', 'wsd', 'workspace', 'project-server', 'job', 'doctor', 'acl', 'users', 'audit', 'workspaces', 'volume', 'dev'] as const;
+export const CLOUD_SUBCOMMANDS = ['gateway', 'wsd', 'workspace', 'project-server', 'job', 'doctor', 'acl', 'users', 'audit', 'workspaces', 'sites', 'volume', 'dev'] as const;
 export type CloudSubcommand = (typeof CLOUD_SUBCOMMANDS)[number];
 
 /** Literal dynamic imports (the bundler follows them). */
@@ -26,6 +26,7 @@ export const DEFAULT_LOADERS: Record<CloudSubcommand, Loader> = {
   users: async () => (await import('./auth/cli')).runUsersCli,
   audit: async () => (await import('./auth/cli')).runAuditCli,
   workspaces: async () => (await import('./gateway/workspacesCli')).runWorkspacesCli,
+  sites: async () => (await import('./gateway/sitesCli')).runSitesCli,
   volume: async () => (await import('./wsd/volumeCli')).runVolumeCli,
   dev: async () => (await import('./dev')).runDev,
 };
@@ -41,6 +42,7 @@ const DESCRIPTIONS: Record<CloudSubcommand, string> = {
   users: 'users {list,revoke,rebind,retire}',
   audit: 'audit verify: check the audit chain',
   workspaces: 'workspaces {list,stop,stop-all}',
+  sites: 'sites {list,unpublish,block,unblock,rebuild-index}: published sites and their takedowns (spec §13.13)',
   volume: 'volume {check,shrink}',
   dev: 'a development gateway on hlg.localhost with two fake users: a fake GitHub, or passwords with --auth password',
 };

@@ -14,6 +14,12 @@
  *     X-Frame-Options, so the Preview panel shows them); `handoffPageHeaders` for the main site's hand-off pages
  *     (`PLAIN_PAGE_CSP` with `frame-ancestors 'self'` and SAMEORIGIN — no script at all: they can be shown in the
  *     Preview frame, whose sandbox allows same-origin scripts).
+ *   - published sites (spec §13.13 Headers): `siteFileHeaders` on every site file (nosniff, CORP same-origin,
+ *     `strict-origin-when-cross-origin`, `no-cache`, the site host's HSTS `max-age=31536000` without
+ *     `includeSubDomains`); `CLEAR_SITE_DATA` on 200 HTML answers; `sitePageHeaders` for the gateway's own pages on a
+ *     site host (`PLAIN_PAGE_CSP`, DENY, `no-store` — the user index `no-cache`). None of them builds on
+ *     `plainPageHeaders`, whose HSTS, referrer policy and `X-Robots-Tag` are the public host's: a published site is
+ *     public and may be indexed. `publishApexHsts`: the apex and `www.` of the publish domain (`includeSubDomains`).
  * HSTS only over https (development runs on plain http).
  */
 import { createHash } from 'node:crypto';
@@ -187,4 +193,51 @@ export function assetCsp(contentType: string | undefined): string {
 
 export function previewFrameAncestors(publicUrl: string): string {
   return `frame-ancestors ${publicUrl}`;
+}
+
+/** The site host's HSTS (spec §13.13 Headers): one year, without includeSubDomains (other users' hosts are siblings). */
+function siteHsts(publicUrl: string): Record<string, string> {
+  return publicUrl.startsWith('https:') ? { 'strict-transport-security': 'max-age=31536000' } : {};
+}
+
+/** HSTS of the publish domain's apex and `www.` (their 302 to the public URL): with includeSubDomains. */
+export function publishApexHsts(publicUrl: string): Record<string, string> {
+  return hstsHeaders(publicUrl);
+}
+
+/**
+ * Headers of every published site file (spec §13.13 Headers), Content-Type, ETag, Accept-Ranges and the length aside:
+ * browsers revalidate every use (a 304 is cheap) and Cloudflare stores nothing. No CSP (the site's content decides its
+ * own), no X-Frame-Options, no X-Robots-Tag, no CORS header.
+ */
+export function siteFileHeaders(publicUrl: string): Record<string, string> {
+  return {
+    'x-content-type-options': 'nosniff',
+    'cross-origin-resource-policy': 'same-origin',
+    'referrer-policy': 'strict-origin-when-cross-origin',
+    'cache-control': 'no-cache',
+    ...siteHsts(publicUrl),
+  };
+}
+
+/**
+ * On a site host's 200 HTML answers (files and the user index): clears the registrable domain's cookies, so a cookie
+ * tossed by another user's site does not survive the next page (spec §13.13: sites keep no cookies).
+ */
+export const CLEAR_SITE_DATA: Readonly<Record<string, string>> = Object.freeze({ 'clear-site-data': '"cookies"' });
+
+/**
+ * The gateway's own pages on a site host (404, the user index, 400, 403, 405, 429, 503): no script, never framed,
+ * `no-store` (the user index `no-cache`), the site host's HSTS and referrer policy — not `plainPageHeaders`.
+ */
+export function sitePageHeaders(publicUrl: string, o: { cache?: 'no-store' | 'no-cache' } = {}): Record<string, string> {
+  return {
+    'content-security-policy': PLAIN_PAGE_CSP,
+    'x-content-type-options': 'nosniff',
+    'cross-origin-resource-policy': 'same-origin',
+    'x-frame-options': 'DENY',
+    'cache-control': o.cache ?? 'no-store',
+    'referrer-policy': 'strict-origin-when-cross-origin',
+    ...siteHsts(publicUrl),
+  };
 }

@@ -128,6 +128,58 @@ describe('ids and URLs (spec §13.7)', () => {
   });
 });
 
+describe('HostedInfo.publishUrl (spec §13.13): set when the user may publish', () => {
+  const user = { id: 7, login: 'skmp' };
+  const project = { id: 'abcdef012345', slug: 'my-synth', previewId: 'abcdefghijklmnop' };
+  const publish = { domain: 'halugraph.cc', access: 'everyone' as const, maxSites: 10, maxSiteBytes: 100 * 1024 * 1024, maxSiteFiles: 5000 };
+  const limits = { ...fakeAcl(testConfig()).decide({ id: 7, login: 'skmp' }), maxAttachmentBytes: 95 * 1024 * 1024 } as never;
+
+  it('is the slug path on the user host, also in the start options; absent unless the caller says the user may publish', () => {
+    const config = testConfig({ publicUrl: 'https://halugraph.com', previewDomain: 'halugraph-preview.com', publish });
+    expect(hostedInfoFor(config, user, project, '0.7.1', true).publishUrl).toBe('https://skmp.halugraph.cc/my-synth/');
+    expect(startOptionsFor(config, user, project, '0.7.1', limits, true).hosted.publishUrl).toBe('https://skmp.halugraph.cc/my-synth/');
+    for (const info of [hostedInfoFor(config, user, project, '0.7.1'), hostedInfoFor(config, user, project, '0.7.1', false), startOptionsFor(config, user, project, '0.7.1', limits).hosted]) {
+      expect('publishUrl' in info).toBe(false);
+    }
+  });
+  it('follows the scheme of public_url and the preview port rule (development)', () => {
+    const dev = testConfig({ publicUrl: 'http://hlg.localhost:4321', previewDomain: 'hlgpv.localhost', previewPort: 4321, publish: { ...publish, domain: 'hlgpub.localhost' } });
+    expect(hostedInfoFor(dev, { id: 1, login: 'Alice' }, project, '0.7.1', true).publishUrl).toBe('http://alice.hlgpub.localhost:4321/my-synth/');
+  });
+  it('is absent when publishing is off or the login cannot be a host name', () => {
+    expect('publishUrl' in hostedInfoFor(testConfig(), user, project, '0.7.1', true)).toBe(false);
+    expect('publishUrl' in hostedInfoFor(testConfig({ publish: null }), user, project, '0.7.1', true)).toBe(false);
+    const config = testConfig({ publish });
+    for (const login of ['my_name', 'admin', 'halugraph-fan', 'hlg', 'ab--c', '_unbound-7']) {
+      expect('publishUrl' in hostedInfoFor(config, { id: 7, login }, project, '0.7.1', true), login).toBe(false);
+    }
+  });
+  it.skipIf(skipWin)('the manager decides with the ACL, publishing.access and the block — cloud mode is Linux-only (spec §13)', async () => {
+    const cases: [string, Parameters<typeof testConfig>[0], ((id: number) => boolean) | undefined, ((d: object) => object) | undefined, boolean][] = [
+      ['everyone', { publish }, undefined, undefined, true],
+      ['everyone, publish: false', { publish }, undefined, (d) => ({ ...d, publish: false }), false],
+      ['acl without publish: true', { publish: { ...publish, access: 'acl' } }, undefined, undefined, false],
+      ['acl with publish: true', { publish: { ...publish, access: 'acl' } }, undefined, (d) => ({ ...d, publish: true }), true],
+      ['blocked', { publish }, () => true, undefined, false],
+      ['off', {}, undefined, undefined, false],
+    ];
+    for (const [name, over, publishBlocked, decision, want] of cases) {
+      const config = testConfig(over);
+      const acl = fakeAcl(config);
+      const decide = acl.decide.bind(acl);
+      if (decision) acl.decide = (id) => decision(decide(id)) as ReturnType<typeof decide>;
+      const t = setup({ config, acl, ...(publishBlocked ? { publishBlocked } : {}), profiles: [profile(1, 'alice', 1, [{ id: 'aaaaaaaaaaaa', slug: 'synth', previewId: 'p'.repeat(16), createdAt: '2026-10-01T00:00:00.000Z' }])] });
+      const alice = (await t.users.get(1))!;
+      t.m.start(alice);
+      await untilRunning(t.m, 1);
+      await t.m.ensureProject(alice, alice.projects.aaaaaaaaaaaa);
+      const hosted = t.supervisors[1].starts[0].o.hosted;
+      expect(hosted.publishUrl, name).toBe(want ? 'https://alice.halugraph.cc/synth/' : undefined);
+      await t.m.close();
+    }
+  });
+});
+
 describe('project records ↔ the supervisor list', () => {
   const ids = (() => {
     let n = 0;

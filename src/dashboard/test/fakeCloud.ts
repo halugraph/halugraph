@@ -8,24 +8,38 @@
  * create with `template` answers like the gateway — an id that is not offered → 400 `unknown-template`, a second one
  * while one runs → 409 `busy` — and its operation steps through "Starting your workspace…" → "Downloading the template
  * “<title>”…" → done (the new project) or, when `state.templateOutcome` is set, failed with that error.
+ *
+ * Publishing (spec §13.13): `state.me.publish` (`makePublish()`, absent = publishing off: every publishing route 404s)
+ * is the source of truth for the sites; each project's `site` follows it (rename and trash too, as the gateway does).
+ * `publishSite` answers the synchronous refusals (`PUBLISH_PROBLEMS`' codes, `too-many-sites`, `busy`) and steps
+ * through "Starting your workspace…" → "Finding the build…" → "Copying files: …" → done (`operation.site` names the
+ * build: `latest` resolves to `state.latestBuild`) or, with `state.publishOutcome`, failed with that error.
+ * `state.adminSites` (`makeAdminSites()`; null = 404) backs the admin routes: an unpublish quarantines the row, a block
+ * takes the owner's rows offline and lists the block.
  */
 import type {
   AdminOverviewResponse,
+  AdminSitesResponse,
   AuditEntry,
   CloudMeResponse,
   CloudOperation,
   CloudProject,
   CloudProjectTemplate,
+  CloudPublishInfo,
   CloudSessionInfo,
+  CloudSite,
   GithubReposResponse,
+  PublishProblemCode,
 } from '../../shared/cloudApi';
+import { PUBLISH_PROBLEM_TEXT } from '../../shared/cloudApi';
 import type { Mock } from 'vitest';
 import type { CloudUsage } from '../../shared/types';
-import { usageLevel } from '../../shared/cloudNames';
+import { publishLoginProblem, usageLevel } from '../../shared/cloudNames';
 import { CloudApiError, type CloudApi } from '../api';
 import type { DashEnv } from '../env';
 
 const GB = 1024 ** 3;
+const MB = 1024 ** 2;
 
 export function makeUsage(ratio: number, quotaGb = 50): CloudUsage {
   return { usedBytes: Math.round(ratio * quotaGb * GB), quotaBytes: quotaGb * GB, ratio, level: usageLevel(ratio), measuredAt: '2026-10-01T11:59:00Z' };
@@ -123,6 +137,103 @@ export function makeAudit(n: number): AuditEntry[] {
   return out;
 }
 
+// ------------------------------------------------------------------------------------------- publishing (§13.13)
+
+export const PUBLISH_DOMAIN = 'halugraph.cc';
+
+/** A published site of alice's (served, not the default). */
+export function makeSite(slug: string, extra: Partial<CloudSite> = {}): CloudSite {
+  return {
+    projectId: `id-${slug}`,
+    slug,
+    url: `https://alice.${PUBLISH_DOMAIN}/${slug}/`,
+    compile: '20261001-101500',
+    publishedAt: '2026-10-01T11:00:00Z',
+    bytes: 12.4 * MB,
+    files: 84,
+    isDefault: false,
+    ...extra,
+  };
+}
+
+/** alice's publishing info with these sites (`usedBytes` and the default follow them). */
+export function makePublish(sites: CloudSite[] = [], extra: Partial<CloudPublishInfo> = {}): CloudPublishInfo {
+  const def = sites.find((x) => x.isDefault);
+  return {
+    domain: PUBLISH_DOMAIN,
+    siteUrl: `https://alice.${PUBLISH_DOMAIN}/`,
+    maxSites: 10,
+    maxSiteBytes: 100 * MB,
+    maxSiteFiles: 5000,
+    usedBytes: sites.reduce((n, x) => n + x.bytes, 0),
+    ...(def ? { defaultProjectId: def.projectId, defaultTopNames: ['assets', 'index.html', 'ideas'] } : {}),
+    sites,
+    ...extra,
+  };
+}
+
+/** The problem codes of spec §13.13 "Who may publish", with the texts the gateway sends (the login one for `al_ice`). */
+export const PUBLISH_PROBLEMS: Readonly<Record<PublishProblemCode, { code: PublishProblemCode; text: string }>> = {
+  login: { code: 'login', text: publishLoginProblem('al_ice', PUBLISH_DOMAIN)! },
+  'not-allowed': { code: 'not-allowed', text: PUBLISH_PROBLEM_TEXT['not-allowed'] },
+  blocked: { code: 'blocked', text: PUBLISH_PROBLEM_TEXT.blocked },
+};
+
+/**
+ * alice with publishing on: my-synth published and the default; `ideas` not published; an orphan `old-demo` (its
+ * project is gone, not served). `problem`: that code's text, and every site not served for it (no `siteUrl` for `login`).
+ */
+export function makePublishedMe(o: { problem?: PublishProblemCode; extra?: Partial<CloudMeResponse> } = {}): CloudMeResponse {
+  const sites = [
+    makeSite('my-synth', { isDefault: true, compile: '20261001-101500', skipped: 2, shadowed: ['ideas'] }),
+    makeSite('old-demo', { projectId: 'id-gone', url: undefined, notServed: 'project-gone', compile: '20260920-080000', publishedAt: '2026-09-20T08:05:00Z', bytes: 3 * MB, files: 12 }),
+  ];
+  for (const x of sites) {
+    if (!o.problem || x.notServed === 'project-gone') continue;
+    delete x.url;
+    x.notServed = o.problem;
+  }
+  const publish = makePublish(sites, o.problem ? { problem: PUBLISH_PROBLEMS[o.problem], ...(o.problem === 'login' ? { siteUrl: undefined } : {}) } : {});
+  const me = makeMe(o.extra);
+  me.publish = publish;
+  syncProjectSites(me);
+  return me;
+}
+
+/** Each project's `site` from `me.publish.sites` (by project id; the slug and address follow the project). */
+export function syncProjectSites(me: CloudMeResponse): void {
+  const pub = me.publish;
+  for (const p of me.projects) {
+    const site = pub?.sites.find((x) => x.projectId === p.id);
+    if (!site) {
+      delete p.site;
+      continue;
+    }
+    site.slug = p.slug;
+    if (site.url !== undefined && pub?.siteUrl) site.url = `${pub.siteUrl}${p.slug}/`;
+    p.site = JSON.parse(JSON.stringify(site)) as CloudSite;
+  }
+}
+
+/** The admin page's Published sites: served (one a host change), an orphan, a quarantined snapshot, a blocked owner. */
+export function makeAdminSites(): AdminSitesResponse {
+  return {
+    sites: [
+      { userId: 1001, login: 'alice', projectId: 'id-my-synth', slug: 'my-synth', url: `https://alice.${PUBLISH_DOMAIN}/my-synth/`, compile: '20261001-101500', publishedAt: '2026-10-01T11:00:00Z', bytes: 12.4 * MB, files: 84, isDefault: true, state: 'served' },
+      { userId: 1002, login: 'bob', projectId: 'b0b000000001', slug: 'drum-kit', url: `https://bob.${PUBLISH_DOMAIN}/drum-kit/`, compile: '20260930-090000', publishedAt: '2026-09-30T09:10:00Z', bytes: 48 * MB, files: 310, isDefault: false, state: 'served', previousLogin: 'bobby' },
+      { userId: 1002, login: 'bob', projectId: 'b0b000000002', slug: 'old-demo', compile: '20260901-090000', publishedAt: '2026-09-01T09:10:00Z', bytes: 2 * MB, files: 9, isDefault: false, state: 'project-gone' },
+      { userId: 1003, login: 'carol', projectId: 'ca7000000001', slug: 'free-prizes', compile: '20260929-120000', publishedAt: '2026-09-29T12:05:00Z', bytes: 1 * MB, files: 3, isDefault: true, state: 'quarantined', quarantinedUntil: '2026-10-31T12:00:00Z' },
+      { userId: 1004, login: 'dave', projectId: 'da7e00000001', slug: 'landing', compile: '20260925-100000', publishedAt: '2026-09-25T10:05:00Z', bytes: 5 * MB, files: 20, isDefault: false, state: 'blocked' },
+    ],
+    blocks: [{ userId: 1004, login: 'dave', by: 'alice', at: '2026-09-30T10:00:00Z', reason: 'phishing reports' }],
+    totalBytes: 67.4 * MB,
+    quarantinedBytes: 1 * MB,
+    diskFreeBytes: 812 * GB,
+    diskFreeInodes: 48_000_000,
+    storage: 'ok',
+  };
+}
+
 type Methods = keyof CloudApi;
 
 export interface FakeCloud {
@@ -138,6 +249,12 @@ export interface FakeCloud {
     passwords: Record<string, string>;
     /** Set: the next template creates fail with this error (the gateway's message / hint); null: they succeed. */
     templateOutcome: { code: string; message: string; hint?: string } | null;
+    /** *(§13.13)* Set: publishes fail with this error; null: they succeed. */
+    publishOutcome: { code: string; message: string; hint?: string } | null;
+    /** The build `latest` resolves to. */
+    latestBuild: string;
+    /** The admin page's Published sites; null: publishing is off (the routes 404). */
+    adminSites: AdminSitesResponse | null;
   };
   failNext(method: Methods, error: Error): void;
   /** Polls before an operation is done. */
@@ -156,12 +273,48 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
     auditPageSize: 3,
     passwords: { alice: 'alice-demo', bob: 'bob-demo' },
     templateOutcome: null,
+    publishOutcome: null,
+    latestBuild: '20261002-093000',
+    adminSites: makeAdminSites(),
   };
   const failures = new Map<Methods, Error>();
   const ops = new Map<string, { op: CloudOperation; polls: number; finish: () => CloudOperation; progress?: (polls: number) => string }>();
   let opCounter = 0;
   /** The running create from a template (the gateway allows one per user, spec §13.8). */
   let templateRunning: string | null = null;
+  /** The project id of the running publish (one per user, spec §13.13 Concurrency). */
+  let publishRunning: string | null = null;
+  const publishInfo = () => {
+    if (!state.me.publish) throw new CloudApiError(404, 'not found');
+    return state.me.publish;
+  };
+  const removeSite = (pub: CloudPublishInfo, projectId: string) => {
+    const site = pub.sites.find((x) => x.projectId === projectId);
+    if (!site) return null;
+    pub.sites = pub.sites.filter((x) => x !== site);
+    pub.usedBytes = pub.sites.reduce((n, x) => n + x.bytes, 0);
+    if (pub.defaultProjectId === projectId) {
+      delete pub.defaultProjectId;
+      delete pub.defaultTopNames;
+    }
+    syncProjectSites(state.me);
+    return site;
+  };
+  const setDefault = (pub: CloudPublishInfo, projectId: string | null) => {
+    for (const x of pub.sites) x.isDefault = x.projectId === projectId;
+    if (projectId === null) {
+      delete pub.defaultProjectId;
+      delete pub.defaultTopNames;
+    } else {
+      pub.defaultProjectId = projectId;
+      pub.defaultTopNames = ['assets', 'index.html'];
+    }
+    syncProjectSites(state.me);
+  };
+  const adminSites = () => {
+    if (!state.adminSites) throw new CloudApiError(404, 'not found');
+    return state.adminSites;
+  };
   const fake = { opPolls: 1 } as FakeCloud;
   const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
   const findProject = (slug: string) => {
@@ -226,14 +379,19 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
     },
     renameProject: async (slug, to) => {
       const p = findProject(slug);
+      if (publishRunning === p.id) throw new CloudApiError(409, 'a publish of this project is running — wait for it to finish', undefined, 'busy');
       p.slug = to;
       p.url = `https://halugraph.com/alice/${to}/`;
+      syncProjectSites(state.me);
       return clone(p);
     },
     trashProject: async (slug, confirm) => {
       if (confirm !== slug) throw new CloudApiError(400, 'type the project name to confirm');
-      findProject(slug);
-      state.me.projects = state.me.projects.filter((p) => p.slug !== slug);
+      const p = findProject(slug);
+      if (publishRunning === p.id) throw new CloudApiError(409, 'a publish of this project is running — wait for it to finish', undefined, 'busy');
+      state.me.projects = state.me.projects.filter((x) => x.slug !== slug);
+      // the trash unpublishes the project's site (spec §13.13 Access and takedown)
+      if (state.me.publish) removeSite(state.me.publish, p.id);
     },
     stopProject: async (slug) => {
       findProject(slug).running = false;
@@ -289,6 +447,75 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
       if (u) u.workspace = { status: 'stopped', since: '2026-10-01T12:00:00Z', reason: 'admin' };
     },
     adminEndSessions: async () => {},
+    publishSite: async (slug, r) => {
+      const pub = publishInfo();
+      const p = findProject(slug);
+      if (pub.problem) {
+        const [status, code] = pub.problem.code === 'login' ? [409, 'login-not-publishable'] : pub.problem.code === 'blocked' ? [403, 'publish-blocked'] : [403, 'publish-not-allowed'];
+        throw new CloudApiError(status, pub.problem.code === 'login' ? 'your login cannot be a web address' : 'you cannot publish', pub.problem.text, code);
+      }
+      if (publishRunning !== null) throw new CloudApiError(409, 'a publish of yours is running', undefined, 'busy');
+      if (!pub.sites.some((x) => x.projectId === p.id) && pub.sites.length >= pub.maxSites) {
+        throw new CloudApiError(409, `you have published ${pub.sites.length} projects (the most is ${pub.maxSites}) — unpublish one first`, undefined, 'too-many-sites');
+      }
+      publishRunning = p.id;
+      const progress = (polls: number) => (polls < 1 ? 'Starting your workspace…' : polls < 2 ? 'Finding the build…' : 'Copying files: 40 of 84 (6 of 12 MB)…');
+      return startOp(
+        'publish',
+        () => {
+          publishRunning = null;
+          if (state.publishOutcome) return { state: 'failed', error: { ...state.publishOutcome } };
+          const compile = r.compile === 'latest' ? state.latestBuild : r.compile;
+          const before = pub.sites.find((x) => x.projectId === p.id);
+          const site = makeSite(p.slug, { projectId: p.id, url: `${pub.siteUrl}${p.slug}/`, compile, publishedAt: '2026-10-01T12:00:05Z', isDefault: before?.isDefault ?? false });
+          pub.sites = [...pub.sites.filter((x) => x !== before), site];
+          pub.usedBytes = pub.sites.reduce((n, x) => n + x.bytes, 0);
+          if (r.makeDefault) setDefault(pub, p.id);
+          syncProjectSites(state.me);
+          return { project: clone(p), site: clone(p.site!) };
+        },
+        { progress },
+      );
+    },
+    unpublishSite: async (projectId) => {
+      const pub = publishInfo();
+      if (!removeSite(pub, projectId)) throw new CloudApiError(404, 'you have no site of that project', undefined, 'not-published');
+      return clone(pub);
+    },
+    setDefaultSite: async (projectId) => {
+      const pub = publishInfo();
+      if (projectId !== null && !pub.sites.some((x) => x.projectId === projectId && x.url !== undefined)) throw new CloudApiError(404, 'that site is not served', undefined, 'not-published');
+      setDefault(pub, projectId);
+      return clone(pub);
+    },
+    adminSites: async () => clone(adminSites()),
+    adminUnpublishSite: async (userId, projectId) => {
+      const all = adminSites();
+      const row = all.sites.find((x) => x.userId === userId && x.projectId === projectId && x.state !== 'quarantined');
+      if (!row) throw new CloudApiError(404, 'no such site', undefined, 'not-published');
+      row.state = 'quarantined';
+      row.quarantinedUntil = '2026-10-31T12:00:00Z';
+      delete row.url;
+      all.quarantinedBytes += row.bytes;
+      return clone(all);
+    },
+    adminPublishing: async (userId, blocked, reason) => {
+      const all = adminSites();
+      const login = all.sites.find((x) => x.userId === userId)?.login ?? state.overview.users.find((u) => u.id === userId)?.login ?? String(userId);
+      all.blocks = all.blocks.filter((b) => b.userId !== userId);
+      if (blocked) all.blocks.push({ userId, login, by: 'alice', at: '2026-10-01T12:00:00Z', reason: reason ?? '' });
+      for (const row of all.sites) {
+        if (row.userId !== userId || row.state === 'quarantined') continue;
+        if (blocked && row.state === 'served') {
+          row.state = 'blocked';
+          delete row.url;
+        } else if (!blocked && row.state === 'blocked') {
+          row.state = 'served';
+          row.url = `https://${row.login}.${PUBLISH_DOMAIN}/${row.slug}/`;
+        }
+      }
+      return clone(all);
+    },
   };
 
   const api: Record<string, unknown> = {};

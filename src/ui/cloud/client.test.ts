@@ -1,3 +1,4 @@
+import { CLOUD_ROUTES } from '../../shared/cloudApi';
 import { ApiRequestError, type FetchLike } from '../api/client';
 import { makeCloudMe } from '../test/fixtures';
 import { createCloudClient, operationOf, PreviewHandoffError, type PreviewHandoffRefusal } from './client';
@@ -134,6 +135,76 @@ describe('cloud client (the gateway API, spec §13.2)', () => {
         .previewHandoff(req)
         .catch((x: unknown) => x)) as PreviewHandoffError;
       expect(bad.reason).toBe('failed');
+    });
+  });
+
+  /** *(Publishing, spec §13.13)* the three user routes and the preview rotation, exactly as `CLOUD_ROUTES` names them. */
+  describe('publishing (spec §13.13)', () => {
+    const route = (key: keyof typeof CLOUD_ROUTES, params: Record<string, string> = {}) => {
+      const [method, template] = CLOUD_ROUTES[key].split(' ');
+      return { method, url: template.replace(/<([a-z]+)>/g, (_m, k: string) => encodeURIComponent(params[k])) };
+    };
+    const op = { id: 'p1', kind: 'publish', state: 'running', startedAt: 'x' };
+    const sites = { publish: { domain: 'halugraph.cc', maxSites: 10, maxSiteBytes: 100 * 2 ** 20, maxSiteFiles: 5000, usedBytes: 0, sites: [] } };
+
+    it('publish(slug, {compile, makeDefault}) POSTs the JSON body to publishSite and returns the operation', async () => {
+      const { calls, fetchImpl } = mockFetch([{ status: 202, body: { operation: op } }]);
+      const res = await createCloudClient({ fetch: fetchImpl }).publish('neon-synth', { compile: '20260928-120000', makeDefault: true });
+      expect(calls[0]).toMatchObject({ ...route('publishSite', { slug: 'neon-synth' }), body: { compile: '20260928-120000', makeDefault: true }, credentials: 'same-origin' });
+      expect(calls[0].headers['content-type']).toBe('application/json');
+      expect(operationOf(res)?.id).toBe('p1');
+    });
+
+    it('publish sends only compile and makeDefault (the gateway refuses unknown keys), makeDefault only when given', async () => {
+      const { calls, fetchImpl } = mockFetch([{ status: 202, body: { operation: op } }, { status: 202, body: { operation: op } }]);
+      const c = createCloudClient({ fetch: fetchImpl });
+      await c.publish('a', { compile: '20260928-120000', extra: 1 } as never);
+      await c.publish('a', { compile: '20260928-120000', makeDefault: false });
+      expect(calls[0].body).toEqual({ compile: '20260928-120000' });
+      expect(calls[1].body).toEqual({ compile: '20260928-120000', makeDefault: false });
+    });
+
+    it('unpublishSite(projectId) POSTs {} to unpublishSite; setDefaultSite(id | null) POSTs {projectId}', async () => {
+      const { calls, fetchImpl } = mockFetch([{ body: sites }, { body: sites }, { body: sites }]);
+      const c = createCloudClient({ fetch: fetchImpl });
+      await expect(c.unpublishSite('0123456789ab')).resolves.toEqual(sites);
+      await c.setDefaultSite('0123456789ab');
+      await c.setDefaultSite(null);
+      expect(calls[0]).toMatchObject({ ...route('unpublishSite', { id: '0123456789ab' }), body: {} });
+      expect(calls[1]).toMatchObject({ ...route('setDefaultSite'), body: { projectId: '0123456789ab' } });
+      expect(calls[2]).toMatchObject({ ...route('setDefaultSite'), body: { projectId: null } });
+    });
+
+    it('rotatePreview(slug) POSTs {} to rotatePreview', async () => {
+      const { calls, fetchImpl } = mockFetch([{ body: { project: {} } }]);
+      await createCloudClient({ fetch: fetchImpl }).rotatePreview('neon-synth');
+      expect(calls[0]).toMatchObject({ ...route('rotatePreview', { slug: 'neon-synth' }), body: {} });
+    });
+
+    it('path parameters are encoded (a hostile slug or id stays one segment)', async () => {
+      const { calls, fetchImpl } = mockFetch([{ status: 202, body: { operation: op } }, { body: sites }, { body: {} }]);
+      const c = createCloudClient({ fetch: fetchImpl });
+      await c.publish('../x', { compile: 'latest' });
+      await c.unpublishSite('a/b?c');
+      await c.rotatePreview('a b');
+      expect(calls.map((x) => x.url)).toEqual(['/_/api/projects/..%2Fx/publish', '/_/api/sites/a%2Fb%3Fc/unpublish', '/_/api/projects/a%20b/preview/rotate']);
+    });
+
+    it('a 401 from any of them ends the session (as every gateway route); refusals keep their code and hint', async () => {
+      const onUnauthorized = vi.fn();
+      const { fetchImpl } = mockFetch([
+        { status: 401, body: { error: 'signed out' } },
+        { status: 403, body: { error: 'Publishing is not allowed', hint: "Publishing isn't turned on for your account — ask the administrator.", code: 'publish-not-allowed' } },
+        { status: 401, body: { error: 'signed out' } },
+        { status: 401, body: { error: 'signed out' } },
+      ]);
+      const c = createCloudClient({ fetch: fetchImpl, onUnauthorized });
+      expect(((await c.publish('a', { compile: 'latest' }).catch((x: unknown) => x)) as ApiRequestError).status).toBe(401);
+      const refused = (await c.publish('a', { compile: 'latest' }).catch((x: unknown) => x)) as ApiRequestError;
+      expect(refused.body).toEqual({ error: 'Publishing is not allowed', hint: "Publishing isn't turned on for your account — ask the administrator.", code: 'publish-not-allowed' });
+      await c.unpublishSite('0123456789ab').catch(() => {});
+      await c.setDefaultSite(null).catch(() => {});
+      expect(onUnauthorized).toHaveBeenCalledTimes(3);
     });
   });
 

@@ -18,7 +18,7 @@ function io(over: Partial<RunOptions> = {}) {
 
 describe('halugraph-cloud (spec §13.1)', () => {
   it('lists every subcommand of the spec', () => {
-    expect([...CLOUD_SUBCOMMANDS].sort()).toEqual(['acl', 'audit', 'dev', 'doctor', 'gateway', 'job', 'project-server', 'users', 'volume', 'workspace', 'workspaces', 'wsd'].sort());
+    expect([...CLOUD_SUBCOMMANDS].sort()).toEqual(['acl', 'audit', 'dev', 'doctor', 'gateway', 'job', 'project-server', 'sites', 'users', 'volume', 'workspace', 'workspaces', 'wsd'].sort());
   });
 
   it.each(CLOUD_SUBCOMMANDS.map((s) => [s]))('dispatches %s with the rest of the arguments and returns its exit code', async (sub) => {
@@ -38,6 +38,8 @@ describe('halugraph-cloud (spec §13.1)', () => {
       expect(t.out.join('\n')).toMatch(/acl passwd <login>/);
       expect(t.out.join('\n')).toMatch(/acl hash/);
       expect(t.out.join('\n')).toMatch(/--auth password/);
+      // published sites (spec §13.13): the host CLI's takedowns
+      expect(t.out.join('\n')).toMatch(/^\s+sites\s+sites \{list,unpublish,block,unblock,rebuild-index\}/m);
       // dev: a fake GitHub, or passwords — never "a fake GitHub" for both
       const dev = t.out.join('\n').split('\n').find((l) => /^\s+dev\s/.test(l));
       expect(dev).toMatch(/fake GitHub, or .*--auth password/);
@@ -77,5 +79,18 @@ describe('halugraph-cloud (spec §13.1)', () => {
   it('the default loaders name modules that exist', async () => {
     const { DEFAULT_LOADERS } = await import('./cli');
     expect(Object.keys(DEFAULT_LOADERS).sort()).toEqual([...CLOUD_SUBCOMMANDS].sort());
+  });
+
+  it('sites loads the host CLI of published sites (spec §13.13), whose --help prints its usage', async () => {
+    const { DEFAULT_LOADERS } = await import('./cli');
+    const { SITES_USAGE } = await import('./gateway/sitesCli');
+    const runner = await DEFAULT_LOADERS.sites();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      expect(await runner(['--help'])).toBe(0);
+      expect(log).toHaveBeenCalledWith(SITES_USAGE);
+    } finally {
+      log.mockRestore();
+    }
   });
 });

@@ -31,6 +31,30 @@
  * host, the LAN, the other probe or port 25, must reach api.github.com and DNS, and must show no /dev/nv*, CapEff 0,
  * NoNewPrivs 1, Seccomp 2, its own uid, a read-only /usr, and a failing mount / unshare -U.
  *
+ * *(spec §13.13)* Published sites, each skipped with "publish_domain unset" while publishing is off:
+ * * `publish-config` — "publishing on <d>: access, N users may publish (ACL entries the access lets publish whose login
+ *   can be a host), M sites, X MB"; warns with `access: everyone` (until <d> is on the Public Suffix List in stable
+ *   browsers every user's site is one site — expected on ornio by the host owner's decision) and for GitHub ACL entries
+ *   without `id` (a GitHub rename picks the host);
+ * * `tls-publish` — `origin-<d>.pem` names `<d>` and `*.<d>`, expiry as the other certificates;
+ * * `aop-publish` — a handshake to `<d>` without the client certificate fails (AOP) or gets Apache's 403 (the ranges
+ *   variant), **and** the certificate presented is `origin-<d>.pem` (`tlsPeer` returns its fingerprint: the
+ *   `default-ssl` catch-all answering for `<d>` fails — checked first, so a catch-all that answers is named as the
+ *   cause, not a missing `SSLVerifyClient`); a handshake that ended before any certificate warns;
+ * * `e2e-publish-apex` — `GET https://<d>/` → 302 to `<public_url>/` with `cf-ray`;
+ * * `e2e-publish-site` — `GET https://doctor.<d>/hlg-cache-probe.js` twice: 200, `cache-control: no-cache` exactly, the
+ *   same ETag, never `cf-cache-status: HIT`, `cf-ray`, no `set-cookie`, `nosniff`;
+ * * `sites-dir` — `data_dir/sites` a folder (lstat: not a link), owned like `data_dir`, 0700 (missing: a warning, the
+ *   gateway makes it); `index.json` and `blocks.json` opened `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` (`readGatewayFile`: a
+ *   link is not followed, a FIFO not waited on), `fstat` a regular file ≤ 64 MiB, valid (`sitesIndexSummary`,
+ *   `sitesBlocksProblem`, which end with the site store's own check — `siteIndexTextProblem` / `siteBlocksTextProblem`
+ *   of gateway/sites.ts — so the doctor fails exactly what the gateway would refuse to serve; a problem never quotes the
+ *   file, and the content is never printed); a missing index while `v/`
+ *   holds snapshots fails (damaged storage, the fix `sites rebuild-index`); free space below `store.host_min_free_gb`
+ *   or free inodes below `2 × max_site_files + 10 000` warn. Manifests are never read; the quarantined snapshots' bytes
+ *   are lstat sizes (`treeBytes`, links never followed, versions only of 24 hex). `doctor --json` adds
+ *   `facts.publish = {domain, access, users, sites, bytes, quarantinedBytes, dataDirFreeBytes, dataDirFreeInodes}`.
+ *
  * With `auth: password` (spec §13.3 Password sign-in) there is no GitHub App: its checks and its credentials
  * (`github-client-secret`, `github-app-key`) are skipped, every ACL entry must hold a usable password hash (one without
  * warns — that user cannot sign in; a malformed one fails; a hash is never printed), and a warning says that password
@@ -46,9 +70,11 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import tls from 'node:tls';
 import { sniffAsset, SNIFF_HEAD_BYTES } from '../server/assetSniff';
+import { publishLoginProblem } from '../shared/cloudNames';
 import type { CloudConfig } from './contracts';
 import { appRoot } from './entry';
 import { NOINDEX, OG_MAX_BYTES, OG_PATH_RE, OG_SIZES, OG_WARN_BYTES, robotsSitemaps, robotsTxt, robotsVerdict } from './gateway/site';
+import { siteBlocksTextProblem, siteIndexTextProblem } from './gateway/sites';
 import { createWsdClient } from './wsd/client';
 import { createDockerClient, LABEL_TEST, type DockerClient, workspaceContainerSpec, workspaceNetworkSpec, allocateSubnet, demuxDockerStream, discard, workspaceContainerName, workspaceNetworkName } from './wsd/docker';
 import { everyHostIpv4 } from './wsd/firewall';
@@ -84,18 +110,40 @@ export interface FileInfo {
   isSymlink?: boolean;
 }
 
+/** *(spec §13.13)* One ACL entry as doctor needs it (never a password hash). */
+export interface AclEntrySummary {
+  login: string;
+  kind: 'github' | 'password';
+  /** A GitHub entry's pinned id (absent: matched by login). */
+  id?: number;
+  /** The entry's `publish` key as written. */
+  publish?: boolean;
+}
+
+/** *(spec §13.13 sites-dir)* What a safe read of a gateway-owned file found (its content only when it is a regular file). */
+export type GatewayFileRead = { ok: true; text: string } | { ok: false; problem: 'missing' | 'link' | 'not-regular' | 'too-large' | 'unreadable' };
+
+/** *(spec §13.13 aop-publish)* A handshake without a client certificate, and the certificate the server presented. */
+export interface TlsPeerAnswer {
+  answer: 'answered' | 'forbidden' | 'refused' | 'unreachable';
+  /** The presented certificate's SHA-256 fingerprint (`AA:BB:…`), null when the handshake ended before one was seen. */
+  fingerprint256: string | null;
+}
+
 export interface DoctorDeps {
   loadConfig(file: string): Promise<CloudConfig>;
   /**
    * ACL file check + schema; null error = valid. With `auth: password` also `passwords`: the logins without a hash
    * (they cannot sign in) and those whose hash does not parse (the error names the problem, never the hash).
+   * *(spec §13.13)* `entries`: every entry's login, kind, pinned id and `publish` key (publish-config).
    */
-  checkAcl(config: CloudConfig): Promise<{ error: string | null; users?: number; passwords?: { missing: string[]; invalid: { login: string; error: string }[] } }>;
+  checkAcl(config: CloudConfig): Promise<{ error: string | null; users?: number; passwords?: { missing: string[]; invalid: { login: string; error: string }[] }; entries?: AclEntrySummary[] }>;
   /** Throws when the gateway's secrets do not load from `credDir`. */
   loadGatewaySecrets(config: CloudConfig, credDir: string): Promise<void>;
   fileInfo(file: string): Promise<FileInfo | null>;
   readText(file: string): Promise<string | null>;
-  statfs(dir: string): Promise<{ bavail: number; bsize: number }>;
+  /** Free blocks for an unprivileged user, the block size, and *(spec §13.13)* the free inodes. */
+  statfs(dir: string): Promise<{ bavail: number; bsize: number; ffree?: number }>;
   docker(): DockerClient | null;
   runner: CommandRunner;
   fetch: typeof fetch;
@@ -120,11 +168,26 @@ export interface DoctorDeps {
   readBytes?(file: string, maxBytes: number): Promise<Uint8Array | null>;
   /** *(spec §13.14)* The release doctor runs from (its `og/` holds the editor screenshot). Default: this build's folder. */
   appRoot?: string;
+  /**
+   * *(spec §13.13 sites-dir)* A gateway-owned file (`sites/index.json`, `blocks.json`) opened
+   * `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` (a link is never followed, a FIFO never waited on) and read only when `fstat`
+   * says it is a regular file of at most `maxBytes`. Default: `readGatewayFileNoFollow`.
+   */
+  readGatewayFile?(file: string, maxBytes: number): Promise<GatewayFileRead>;
+  /** *(spec §13.13)* The names in a folder (not a link to one); null when it is missing or not a folder. */
+  listDir?(dir: string): Promise<string[] | null>;
+  /** *(spec §13.13)* The bytes of the regular files below `dir` (lstat; links never followed); null past `maxEntries`. */
+  treeBytes?(dir: string, maxEntries: number): Promise<number | null>;
+  /** *(spec §13.13 aop-publish)* `tlsWithoutClientCert` that also returns the presented certificate's fingerprint. */
+  tlsPeer?(servername: string): Promise<TlsPeerAnswer>;
 }
 
 export const CREDENTIALS_DIR = '/etc/halugraph/credentials';
 export const TLS_DIR = '/etc/halugraph/tls';
 const PROBE_SEQ_BASE = 900_000;
+const MIB = 1024 * 1024;
+/** *(spec §13.13)* At most this many entries are looked at below one quarantined snapshot (`f/<n>`, ≤ 20 000 files). */
+const MAX_SNAPSHOT_ENTRIES = 25_000;
 
 // ---------------------------------------------------------------------------
 // Pure rules
@@ -215,6 +278,71 @@ export function maintenanceSummary(rows: readonly MaintenanceRow[]): string {
   return rows.map((m) => `#${m.seq} ${m.verb} since ${m.since}${m.running ? '' : ' (waiting for its lock)'}`).join('; ');
 }
 
+/** *(spec §13.13)* `index.json` / `blocks.json` larger than this are not read (doctor reads them as root). */
+export const SITES_FILE_MAX_BYTES = 64 * 1024 * 1024;
+const SITE_VERSION_RE = /^[0-9a-f]{24}$/;
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** *(spec §13.13)* What `sites/index.json` holds, or why it is not a site index (a problem never quotes the file). */
+export type SitesIndexSummary = { ok: true; users: number; sites: number; bytes: number; quarantined: string[] } | { ok: false; problem: string };
+
+/**
+ * *(spec §13.13 sites-dir)* The site index as doctor checks it: `{schema: 1, users: {<id>: {sites: {<project>: {bytes,
+ * …}}}}, retired?: [], quarantined?: [{version, …}]}` — the users with a site, the sites and their bytes, and the
+ * quarantined versions (only 24 lower-case hex: never a path taken from the file). The gateway's store
+ * (src/cloud/gateway/sites.ts) is the authority on the rest; this check only finds a file it could not use.
+ */
+export function sitesIndexSummary(text: string): SitesIndexSummary {
+  const no = (problem: string): SitesIndexSummary => ({ ok: false, problem });
+  let j: unknown;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    // (JSON.parse's message quotes the text)
+    return no('not JSON');
+  }
+  if (!isRecord(j)) return no('not an object');
+  if (j.schema !== 1) return no('schema is not 1');
+  if (!isRecord(j.users)) return no('"users" is not an object');
+  let users = 0;
+  let sites = 0;
+  let bytes = 0;
+  for (const u of Object.values(j.users)) {
+    if (!isRecord(u)) return no('a user entry is not an object');
+    if (u.sites === undefined) continue;
+    if (!isRecord(u.sites)) return no('the sites of a user are not an object');
+    const list = Object.values(u.sites);
+    for (const site of list) {
+      if (!isRecord(site) || typeof site.bytes !== 'number' || !Number.isFinite(site.bytes) || site.bytes < 0) return no('a site has no byte count');
+      bytes += site.bytes;
+    }
+    sites += list.length;
+    if (list.length > 0) users++;
+  }
+  if (j.retired !== undefined && !Array.isArray(j.retired)) return no('"retired" is not a list');
+  if (j.quarantined !== undefined && (!Array.isArray(j.quarantined) || !j.quarantined.every(isRecord))) return no('"quarantined" is not a list of snapshots');
+  // and the gateway's own check: what its site store calls damaged (nothing served), the doctor fails too
+  const strict = siteIndexTextProblem(text);
+  if (strict !== null) return no(strict);
+  const quarantined = ((j.quarantined ?? []) as Record<string, unknown>[]).map((q) => q.version).filter((v): v is string => typeof v === 'string' && SITE_VERSION_RE.test(v));
+  return { ok: true, users, sites, bytes, quarantined };
+}
+
+/** *(spec §13.13 sites-dir)* Why `sites/blocks.json` is not a blocks file (`{schema: 1, users: {<id>: {by, at, reason}}}`), or null. */
+export function sitesBlocksProblem(text: string): string | null {
+  let j: unknown;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    return 'not JSON';
+  }
+  if (!isRecord(j)) return 'not an object';
+  if (j.schema !== 1) return 'schema is not 1';
+  if (!isRecord(j.users)) return '"users" is not an object';
+  if (!Object.values(j.users).every(isRecord)) return 'a block is not an object';
+  return siteBlocksTextProblem(text);
+}
+
 /** The crawlers whose robots.txt answers `e2e-public` checks: `*` and the link-preview bots (spec §13.14 doctor). */
 export const ROBOTS_AGENTS = ['*', 'Googlebot', 'Twitterbot', 'LinkedInBot', 'Slackbot-LinkExpanding', 'facebookexternalhit', 'Discordbot'] as const;
 
@@ -286,6 +414,51 @@ export function parseProbeOutput(text: string): Finding[] {
 // The checks
 // ---------------------------------------------------------------------------
 
+/** *(spec §13.13)* `data_dir/sites` as doctor found it (read once for publish-config and sites-dir). */
+interface SitesInspection {
+  /** lstat of the folder (null: missing). */
+  dir: FileInfo | null;
+  index: GatewayFileRead;
+  blocks: GatewayFileRead;
+  /** index.json's summary — an empty index when it is missing and v/ holds nothing; null when it was not read. */
+  summary: SitesIndexSummary | null;
+  /** The names in v/ (null: none or not a folder). */
+  snapshots: string[] | null;
+  /** The bytes of the quarantined snapshots (null: unknown). */
+  quarantinedBytes: number | null;
+}
+
+const EMPTY_SITES: SitesIndexSummary = { ok: true, users: 0, sites: 0, bytes: 0, quarantined: [] };
+
+async function inspectSitesDir(deps: DoctorDeps, dir: string): Promise<SitesInspection> {
+  const read = deps.readGatewayFile ?? readGatewayFileNoFollow;
+  const list = deps.listDir ?? listDirNoFollow;
+  const tree = deps.treeBytes ?? treeBytesNoFollow;
+  const missing: GatewayFileRead = { ok: false, problem: 'missing' };
+  const info = await deps.fileInfo(dir);
+  // only a real folder is looked into (a link to one is never followed)
+  if (info === null || info.isSymlink || info.isFile || info.isDir === false) {
+    return { dir: info, index: missing, blocks: missing, summary: info === null ? EMPTY_SITES : null, snapshots: null, quarantinedBytes: info === null ? 0 : null };
+  }
+  const index = await read(path.join(dir, 'index.json'), SITES_FILE_MAX_BYTES);
+  const blocks = await read(path.join(dir, 'blocks.json'), SITES_FILE_MAX_BYTES);
+  const snapshots = await list(path.join(dir, 'v'));
+  // a missing index with snapshots present is damaged storage, not an empty index (spec §13.13)
+  const summary = index.ok ? sitesIndexSummary(index.text) : index.problem === 'missing' && (snapshots?.length ?? 0) === 0 ? EMPTY_SITES : null;
+  let quarantinedBytes: number | null = summary?.ok ? 0 : null;
+  if (summary?.ok) {
+    for (const version of summary.quarantined) {
+      const bytes = await tree(path.join(dir, 'v', version, 'f'), MAX_SNAPSHOT_ENTRIES);
+      if (bytes === null) {
+        quarantinedBytes = null;
+        break;
+      }
+      quarantinedBytes = (quarantinedBytes ?? 0) + bytes;
+    }
+  }
+  return { dir: info, index, blocks, summary, snapshots, quarantinedBytes };
+}
+
 export interface DoctorOptions {
   configPath: string;
   slow?: boolean;
@@ -323,6 +496,14 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   if (config.previewSameSite) warn('preview-domain', 'preview domain', `${config.previewDomain} is same-site with ${config.publicUrl}`, 'use a separate registrable domain for previews (spec §13.7)');
   else pass('preview-domain', 'preview domain is a separate site');
 
+  // (spec §13.13) published sites: every check of them is skipped while publish_domain is unset
+  const pub = config.publish ?? null;
+  const PUBLISH_OFF = 'publish_domain unset';
+  const sitesDir = path.join(config.dataDir ?? '/var/lib/halugraph', 'sites');
+  let aclEntries: AclEntrySummary[] | null = null;
+  let sitesInspection: Promise<SitesInspection> | null = null;
+  const inspectSites = () => (sitesInspection ??= inspectSitesDir(deps, sitesDir));
+
   const passwordMode = config.auth === 'password';
   const noApp = 'auth: password — no GitHub App (spec §13.3 Password sign-in)';
   if (passwordMode) {
@@ -334,6 +515,7 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
     const r = await deps.checkAcl(config);
     if (r.error) fail('acl', `ACL ${config.aclPath}`, r.error, `fix the file (halugraph-cloud acl check ${config.aclPath}); it must be root:halugraph 0640`);
     else {
+      aclEntries = r.entries ?? null;
       pass('acl', `ACL ${config.aclPath}`, `${r.users ?? 0} users`);
       if (passwordMode) {
         const pw = r.passwords ?? { missing: [], invalid: [] };
@@ -347,6 +529,38 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
       }
     }
   });
+
+  // (spec §13.13) who may publish, and what the sites hold
+  if (!pub) skip('publish-config', 'publishing', PUBLISH_OFF);
+  else {
+    await guard('publish-config', `publishing on ${pub.domain}`, async () => {
+      const summary = (await inspectSites()).summary;
+      const may = aclEntries === null ? null : aclEntries.filter((e) => publishLoginProblem(e.login, pub.domain) === null && (pub.access === 'everyone' ? e.publish !== false : e.publish === true)).length;
+      const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+      const facts = [
+        `publishing on ${pub.domain}: access ${pub.access}`,
+        may === null ? '? users may publish' : `${plural(may, 'user')} may publish`,
+        summary?.ok ? `${plural(summary.sites, 'site')}, ${(summary.bytes / MIB).toFixed(1)} MB` : 'sites unknown (see sites-dir)',
+      ].join(', ');
+      const warnings: { detail: string; fix: string }[] = [];
+      if (pub.access === 'everyone') {
+        warnings.push({
+          detail: `until ${pub.domain} is on the Public Suffix List in stable browsers, every user's site is one site — §13.13`,
+          fix: 'keep publishing.access: acl until the PSL entry ships (expected on ornio, which runs everyone by the host owner\'s decision of 2026-10-02; deploy/ornio/README.md)',
+        });
+      }
+      const unpinned = (aclEntries ?? []).filter((e) => e.kind === 'github' && e.id === undefined).map((e) => e.login);
+      if (unpinned.length > 0) {
+        warnings.push({
+          detail: `GitHub ACL entries without id: ${unpinned.join(', ')} — a GitHub rename picks the host (the next holder of a login gets <login>.${pub.domain})`,
+          fix: `add each one's numeric GitHub id (id:) to the ACL (curl -fsS https://api.github.com/users/<login>: its "id")`,
+        });
+      }
+      const title = `publishing on ${pub.domain}`;
+      if (warnings.length > 0) warn('publish-config', title, [facts, ...warnings.map((w) => w.detail)].join('; '), warnings.map((w) => w.fix).join('; '));
+      else pass('publish-config', title, facts);
+    });
+  }
 
   // credentials (auth: password needs only the session key)
   for (const name of ['github-client-secret', 'session-key', 'github-app-key']) {
@@ -518,6 +732,76 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
     else pass('updatedb', 'updatedb', `PRUNEPATHS holds ${config.store.mounts}`);
   });
 
+  // (spec §13.13) data_dir/sites: the gateway's folder, its index and blocks (read safely, never printed), free space
+  if (!pub) skip('sites-dir', 'published sites folder', PUBLISH_OFF);
+  else {
+    await guard('sites-dir', `published sites ${sitesDir}`, async () => {
+      const s = await inspectSites();
+      const fails: string[] = [];
+      const warns: string[] = [];
+      const fixes = new Set<string>();
+      const FIX_FILES = 'restore index.json / blocks.json from a copy, or rebuild index.json from the snapshots: sudo halugraph-cloud sites rebuild-index (a dry run), then with --apply — it never touches blocks.json (spec §13.13 Damaged storage)';
+      const mode = (i: FileInfo) => (i.mode & 0o777).toString(8).padStart(4, '0');
+      const dataInfo = await deps.fileInfo(config.dataDir);
+      if (!s.dir) {
+        warns.push(`${sitesDir} is not made yet: the gateway makes it when it starts with publishing on`);
+        fixes.add('restart halugraph-gateway.service (journalctl -u halugraph-gateway says why it did not make it)');
+      } else if (s.dir.isSymlink) {
+        fails.push(`${sitesDir} is a symbolic link`);
+        fixes.add(`move it away and restart halugraph-gateway.service: the gateway makes ${sitesDir} itself (halugraph, 0700)`);
+      } else if (s.dir.isFile || s.dir.isDir === false) {
+        fails.push(`${sitesDir} is not a folder`);
+        fixes.add(`move it away and restart halugraph-gateway.service: the gateway makes ${sitesDir} itself (halugraph, 0700)`);
+      } else {
+        if (dataInfo && s.dir.uid !== dataInfo.uid) fails.push(`${sitesDir} is owned by uid ${s.dir.uid}, data_dir by uid ${dataInfo.uid}`);
+        if ((s.dir.mode & 0o777) !== 0o700) fails.push(`${sitesDir}: mode ${mode(s.dir)}`);
+        if (fails.length > 0) fixes.add(`chown halugraph:halugraph ${sitesDir} && chmod 0700 ${sitesDir}`);
+        const fileProblem = (name: string, r: GatewayFileRead & { ok: false }) =>
+          ({ missing: `${name} is missing`, link: `${name} is a symbolic link (not followed)`, 'not-regular': `${name} is not a regular file (not opened)`, 'too-large': `${name} is larger than 64 MiB (not read)`, unreadable: `${name} cannot be read` })[r.problem];
+        if (s.index.ok) {
+          if (s.summary && !s.summary.ok) fails.push(`${sitesDir}/index.json is not a valid site index (${s.summary.problem})`);
+        } else if (s.index.problem === 'missing') {
+          const n = s.snapshots?.length ?? 0;
+          if (n > 0) fails.push(`${sitesDir}/index.json is missing while v/ holds ${n} snapshot${n === 1 ? '' : 's'}: nothing is served until it is repaired, and nothing is deleted`);
+        } else fails.push(fileProblem(`${sitesDir}/index.json`, s.index));
+        if (s.blocks.ok) {
+          const problem = sitesBlocksProblem(s.blocks.text);
+          if (problem) fails.push(`${sitesDir}/blocks.json is not a valid blocks file (${problem})`);
+        } else if (s.blocks.problem !== 'missing') fails.push(fileProblem(`${sitesDir}/blocks.json`, s.blocks));
+        if (fails.some((f) => /index\.json|blocks\.json/.test(f))) fixes.add(FIX_FILES);
+      }
+      // free space and inodes where the snapshots go (the disk gate refuses a publish below them)
+      const fsInfo = await deps.statfs(config.dataDir);
+      const free = fsInfo.bavail * fsInfo.bsize;
+      const inodesNeeded = 2 * pub.maxSiteFiles + 10_000;
+      if (free < config.store.hostMinFreeGb * GIB) {
+        warns.push(`${(free / GIB).toFixed(1)} GB free on ${config.dataDir} (store.host_min_free_gb is ${config.store.hostMinFreeGb})`);
+        fixes.add(`free disk on ${config.dataDir}: below it every publish answers 507 sites-full`);
+      }
+      if (fsInfo.ffree !== undefined && fsInfo.ffree < inodesNeeded) {
+        warns.push(`${fsInfo.ffree} free inodes on ${config.dataDir} (a publish needs ${inodesNeeded})`);
+        fixes.add(`free inodes on ${config.dataDir} (df -i): below it every publish answers 507 sites-full`);
+      }
+      const summary = s.summary?.ok ? s.summary : null;
+      facts.publish = {
+        domain: pub.domain,
+        access: pub.access,
+        users: summary?.users ?? null,
+        sites: summary?.sites ?? null,
+        bytes: summary?.bytes ?? null,
+        quarantinedBytes: s.quarantinedBytes,
+        dataDirFreeBytes: free,
+        dataDirFreeInodes: fsInfo.ffree ?? null,
+      };
+      const title = `published sites ${sitesDir}`;
+      const fix = [...fixes].join('; ');
+      if (fails.length) return fail('sites-dir', title, [...fails, ...warns].join('; '), fix);
+      if (warns.length) return warn('sites-dir', title, warns.join('; '), fix);
+      const n = summary?.sites ?? 0;
+      pass('sites-dir', title, `${n} site${n === 1 ? '' : 's'}, ${((summary?.bytes ?? 0) / MIB).toFixed(1)} MB; ${(free / GIB).toFixed(0)} GB${fsInfo.ffree !== undefined ? ` and ${fsInfo.ffree} inodes` : ''} free`);
+    });
+  }
+
   // memory
   await guard('memory', 'memory', async () => {
     const m = parseMeminfo((await deps.readText('/proc/meminfo')) ?? '');
@@ -539,6 +823,9 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
           ['tls-public', publicHost, [publicHost]],
           ['tls-preview', config.previewDomain, [config.previewDomain, `*.${config.previewDomain}`]],
         ];
+  // (spec §13.13) the publish vhost's Origin CA certificate: the domain and its one wildcard level
+  if (pub) tlsChecks.push(['tls-publish', pub.domain, [pub.domain, `*.${pub.domain}`]]);
+  else skip('tls-publish', 'certificate for the publish domain', PUBLISH_OFF);
   for (const [id, host, names] of tlsChecks) {
     const file = path.join(TLS_DIR, `origin-${host}.pem`);
     await guard(id, `certificate ${file}`, async () => {
@@ -561,6 +848,33 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
     else if (r === 'unreachable') warn('aop', 'Authenticated Origin Pulls', 'nothing listens on 127.0.0.1:443', 'start Apache with the halugraph vhosts');
     else pass('aop', 'a handshake without the client certificate fails');
   });
+  // (spec §13.13) the publish vhost: the same origin check, and its own certificate (not the default-ssl catch-all's)
+  if (!pub) skip('aop-publish', 'origin check of the publish vhost', PUBLISH_OFF);
+  else {
+    const title = `origin check of ${pub.domain}`;
+    await guard('aop-publish', title, async () => {
+      const pemFile = path.join(TLS_DIR, `origin-${pub.domain}.pem`);
+      const FIX_ENABLE = `install and enable the publish vhost: a2ensite halugraph-publish (deploy/ornio/README.md "Publishing on a running install"); apache2ctl -S shows which vhost answers ${pub.domain}`;
+      const r = await (deps.tlsPeer ? deps.tlsPeer(pub.domain) : deps.tlsWithoutClientCert(pub.domain).then((answer): TlsPeerAnswer => ({ answer, fingerprint256: null })));
+      if (r.answer === 'unreachable') return warn('aop-publish', title, 'nothing listens on 127.0.0.1:443', 'start Apache with the halugraph vhosts');
+      const pem = await deps.readText(pemFile);
+      const expected = pem ? new X509Certificate(pem).fingerprint256 : null;
+      // which vhost answers comes first: a catch-all (default-ssl) that answers has no origin check either, but the fix
+      // is to enable the publish vhost, not to add SSLVerifyClient to it
+      if (expected !== null && r.fingerprint256 !== null && r.fingerprint256 !== expected) {
+        return fail('aop-publish', title, `the certificate presented for ${pub.domain} is not origin-${pub.domain}.pem: another vhost answers it (the default-ssl catch-all?)`, FIX_ENABLE);
+      }
+      if (r.answer === 'answered') {
+        return fail('aop-publish', title, `Apache answered a request to ${pub.domain} without the origin-pull client certificate`, 'SSLVerifyClient require + SSLCACertificateFile (your own origin-pull CA) in halugraph-publish.conf (spec §13.13), or the demo variant deploy/ornio/apache/halugraph-publish-cf-ranges.conf');
+      }
+      if (expected === null) return fail('aop-publish', title, `cannot tell which certificate answered: ${pemFile} is missing (see tls-publish)`, 'install the Cloudflare Origin CA certificate (deploy/ornio/README.md)');
+      if (r.fingerprint256 === null) return warn('aop-publish', title, 'the handshake ended before a certificate was presented: cannot tell whether the publish vhost answers', FIX_ENABLE);
+      if (r.answer === 'forbidden') {
+        return pass('aop-publish', title, "only Cloudflare's address ranges reach the publish vhost: a request from elsewhere gets Apache's 403 (deploy/ornio/apache/halugraph-publish-cf-ranges.conf), with the publish vhost's certificate");
+      }
+      pass('aop-publish', title, "a handshake without the client certificate fails, with the publish vhost's certificate");
+    });
+  }
 
   // (spec §13.14) the release's editor screenshot: <app>/og/ as release.sh step 4b left it
   const app = deps.appRoot ?? appRoot();
@@ -789,6 +1103,51 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
     if (warns.length) return warn('e2e-og', `end to end: ${url}`, warns.map((w) => w.detail).join('; '), warns.map((w) => w.fix).join('; '));
     pass('e2e-og', `end to end: ${url}`, `${bytes.length} bytes, immutable, cross-origin, cached by Cloudflare`);
   });
+  // (spec §13.13) the publish domain through Cloudflare: the apex redirects, the doctor's probe host is never cached
+  if (!pub) {
+    skip('e2e-publish-apex', 'end to end: the publish domain', PUBLISH_OFF);
+    skip('e2e-publish-site', 'end to end: a published-site host', PUBLISH_OFF);
+  } else {
+    const scheme = new URL(config.publicUrl).protocol;
+    await guard('e2e-publish-apex', `end to end: ${scheme}//${pub.domain}/`, async () => {
+      const res = await deps.fetch(`${scheme}//${pub.domain}/`, { redirect: 'manual', signal: AbortSignal.timeout(15_000) });
+      await res.body?.cancel().catch(() => undefined);
+      const problems: string[] = [];
+      const location = res.headers.get('location');
+      if (res.status !== 302) problems.push(`HTTP ${res.status}, not 302`);
+      if (location !== `${P}/`) problems.push(`Location ${location ?? 'missing'}, not ${P}/`);
+      if (!res.headers.get('cf-ray')) problems.push('no cf-ray header: the request did not pass Cloudflare');
+      const title = `end to end: ${scheme}//${pub.domain}/`;
+      if (problems.length) return fail('e2e-publish-apex', title, problems.join('; '), `the proxied apex record (A / AAAA of ${pub.domain} in Cloudflare) and the publish vhost (a2ensite halugraph-publish); spec §13.13 Deployment`);
+      pass('e2e-publish-apex', title, `302 to ${P}/ through Cloudflare`);
+    });
+    const probe = `${scheme}//doctor.${pub.domain}/hlg-cache-probe.js`;
+    await guard('e2e-publish-site', `end to end: ${probe}`, async () => {
+      const problems = new Set<string>();
+      const etags: (string | null)[] = [];
+      for (let i = 0; i < 2; i++) {
+        const res = await deps.fetch(probe, { redirect: 'manual', signal: AbortSignal.timeout(15_000) });
+        await res.body?.cancel().catch(() => undefined);
+        const h = (name: string) => res.headers.get(name);
+        if (res.status !== 200) problems.add(`HTTP ${res.status}`);
+        const cacheControl = (h('cache-control') ?? '').trim();
+        if (cacheControl.toLowerCase() !== 'no-cache') problems.add(`cache-control: ${cacheControl || 'missing'} (not no-cache)`);
+        if (/HIT/i.test(h('cf-cache-status') ?? '')) problems.add(`cf-cache-status: ${h('cf-cache-status')} (Cloudflare cached a no-cache answer)`);
+        if (!h('cf-ray')) problems.add('no cf-ray header: the request did not pass Cloudflare');
+        const cookie = h('set-cookie');
+        if (cookie) problems.add(`a set-cookie header (${cookie.split('=')[0].trim().slice(0, 40)}): published sites keep no cookies`);
+        if ((h('x-content-type-options') ?? '').toLowerCase() !== 'nosniff') problems.add(`x-content-type-options: ${h('x-content-type-options') || 'missing'} (not nosniff)`);
+        etags.push(h('etag'));
+      }
+      if (!etags[0]) problems.add('no ETag');
+      else if (etags[0] !== etags[1]) problems.add(`the ETag changed between the two fetches (${etags[0]} → ${etags[1] ?? 'none'})`);
+      const title = `end to end: ${probe}`;
+      if (problems.size) {
+        return fail('e2e-publish-site', title, [...problems].join('; '), `the proxied * record of ${pub.domain}; the Cache Rule "bypass cache" for the zone; Browser Cache TTL "Respect Existing Headers"; no challenge, rate-limiting or bot rule on the zone (they set cookies) — spec §13.13 Deployment`);
+      }
+      pass('e2e-publish-site', title, 'fetched twice: 200, no-cache, the same ETag, never cached by Cloudflare, no cookie');
+    });
+  }
   if (o.slow) skip('e2e-websocket', 'a WebSocket survives 150 s idle', 'needs a signed-in session: open a project page, leave a terminal idle for 3 minutes, type again');
 
   // the probe workspace
@@ -908,7 +1267,14 @@ export function realDoctorDeps(): DoctorDeps {
       if (!file.ok) return { error: file.error };
       const parsed = acl.parseAcl(file.bytes.toString('utf8'), config.limitsMax, config.auth);
       if (!parsed.ok) return { error: `${parsed.error}${parsed.line ? ` (line ${parsed.line}:${parsed.column ?? 0})` : ''}` };
-      if (config.auth !== 'password') return { error: null, users: parsed.acl.users.length };
+      // (spec §13.13) what publish-config needs of each entry — never a password hash
+      const entries: AclEntrySummary[] = parsed.acl.users.map((u) => ({
+        login: u.github ?? u.login ?? '',
+        kind: u.github !== undefined ? 'github' : 'password',
+        ...(u.id !== undefined ? { id: u.id } : {}),
+        ...(u.publish !== undefined ? { publish: u.publish } : {}),
+      }));
+      if (config.auth !== 'password') return { error: null, users: parsed.acl.users.length, entries };
       // auth: password — every entry needs a usable hash (the parser already refuses a malformed one; checked again
       // here so doctor never depends on it). Errors name the problem, never the hash.
       const { parsePasswordHash } = await import('./auth/passwords');
@@ -922,7 +1288,7 @@ export function realDoctorDeps(): DoctorDeps {
           if (!h.ok) invalid.push({ login, error: h.error });
         }
       }
-      return { error: null, users: parsed.acl.users.length, passwords: { missing, invalid } };
+      return { error: null, users: parsed.acl.users.length, passwords: { missing, invalid }, entries };
     },
     async loadGatewaySecrets(config, credDir) {
       await (await import('./config')).loadGatewaySecrets(config, { CREDENTIALS_DIRECTORY: credDir });
@@ -934,7 +1300,7 @@ export function realDoctorDeps(): DoctorDeps {
     readText: (file) => fsp.readFile(file, 'utf8').catch(() => null),
     async statfs(dir) {
       const s = await fsp.statfs(dir);
-      return { bavail: s.bavail, bsize: s.bsize };
+      return { bavail: s.bavail, bsize: s.bsize, ffree: s.ffree };
     },
     docker: () => createDockerClient(),
     runner,
@@ -960,12 +1326,119 @@ export function realDoctorDeps(): DoctorDeps {
     now: () => Date.now(),
     readBytes: readBytesNoFollow,
     appRoot: appRoot(),
+    readGatewayFile: readGatewayFileNoFollow,
+    listDir: listDirNoFollow,
+    treeBytes: treeBytesNoFollow,
+    tlsPeer: (servername) => tlsPeerProbe({ host: '127.0.0.1', port: 443, servername }),
   };
+}
+
+/**
+ * *(spec §13.13)* `DoctorDeps.readGatewayFile` on the real file system: opened `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` (a
+ * link is refused, not followed; a FIFO opens at once instead of waiting for a writer), `fstat` a regular file of at
+ * most `maxBytes`, then read (stopping past `maxBytes` should it grow). The content goes back to the caller only.
+ */
+export async function readGatewayFileNoFollow(file: string, maxBytes: number): Promise<GatewayFileRead> {
+  let fh: fsp.FileHandle;
+  try {
+    fh = await fsp.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return { ok: false, problem: 'missing' };
+    if (code === 'ELOOP') return { ok: false, problem: 'link' };
+    if (code === 'ENXIO' || code === 'EISDIR') return { ok: false, problem: 'not-regular' };
+    return { ok: false, problem: 'unreadable' };
+  }
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) return { ok: false, problem: 'not-regular' };
+    if (st.size > maxBytes) return { ok: false, problem: 'too-large' };
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const buf = Buffer.alloc(64 * 1024);
+      const { bytesRead } = await fh.read(buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) return { ok: false, problem: 'too-large' };
+      chunks.push(buf.subarray(0, bytesRead));
+    }
+    return { ok: true, text: Buffer.concat(chunks).toString('utf8') };
+  } catch {
+    return { ok: false, problem: 'unreadable' };
+  } finally {
+    await fh.close().catch(() => undefined);
+  }
+}
+
+/** *(spec §13.13)* The names in `dir` when it is a folder itself (lstat: a link to one is not listed); else null. */
+export async function listDirNoFollow(dir: string): Promise<string[] | null> {
+  try {
+    if (!(await fsp.lstat(dir)).isDirectory()) return null;
+    return await fsp.readdir(dir);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * *(spec §13.13)* The bytes of the regular files below the folder `dir` (lstat sizes; links are neither followed nor
+ * counted); null when `dir` is not a folder itself, when something cannot be read, or past `maxEntries` entries.
+ */
+export async function treeBytesNoFollow(dir: string, maxEntries: number): Promise<number | null> {
+  try {
+    if (!(await fsp.lstat(dir)).isDirectory()) return null;
+    const stack = [dir];
+    let entries = 0;
+    let bytes = 0;
+    while (stack.length > 0) {
+      const d = stack.pop()!;
+      for (const e of await fsp.readdir(d, { withFileTypes: true })) {
+        if (++entries > maxEntries) return null;
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) stack.push(p);
+        else if (e.isFile()) bytes += (await fsp.lstat(p)).size;
+      }
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * *(spec §13.13 aop-publish)* A TLS handshake to `host:port` for `servername` without a client certificate (as
+ * `tlsWithoutClientCert`), a `GET /` when it completes, and the SHA-256 fingerprint of the certificate the server
+ * presented — so a catch-all vhost that answers for the name is told apart from the publish vhost. With Authenticated
+ * Origin Pulls (TLS 1.3) the client sees the certificate before the server refuses the missing client certificate.
+ */
+export function tlsPeerProbe(o: { host: string; port: number; servername: string; timeoutMs?: number }): Promise<TlsPeerAnswer> {
+  return new Promise((resolve) => {
+    let fingerprint256: string | null = null;
+    let head = '';
+    let done = false;
+    const finish = (answer: TlsPeerAnswer['answer']) => {
+      if (done) return;
+      done = true;
+      resolve({ answer, fingerprint256 });
+    };
+    const s = tls.connect({ host: o.host, port: o.port, servername: o.servername, rejectUnauthorized: false, timeout: o.timeoutMs ?? 10_000 }, () => {
+      fingerprint256 = s.getPeerCertificate()?.fingerprint256 || null;
+      s.write(`GET / HTTP/1.1\r\nHost: ${o.servername}\r\nConnection: close\r\n\r\n`);
+    });
+    s.on('data', (d: Buffer) => {
+      if (head.length < 8192) head += d.toString('latin1');
+    });
+    s.on('timeout', () => s.destroy());
+    s.on('error', (e: NodeJS.ErrnoException) => finish(e.code === 'ECONNREFUSED' ? 'unreachable' : 'refused'));
+    s.on('close', () => finish(classifyDirectAnswer(head) ?? 'refused'));
+  });
 }
 
 /** `DoctorDeps.readBytes` on the real file system: O_RDONLY | O_NOFOLLOW, a regular file only, at most `maxBytes`. */
 export async function readBytesNoFollow(file: string, maxBytes: number): Promise<Uint8Array | null> {
-  const fh = await fsp.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)).catch(() => null);
+  // O_NONBLOCK: a FIFO planted in the folder is not waited on (then refused: not a regular file)
+  const fh = await fsp.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)).catch(() => null);
   if (!fh) return null;
   try {
     const st = await fh.stat();

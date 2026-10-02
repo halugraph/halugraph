@@ -3,7 +3,7 @@ import { STORAGE_SCOPE_META } from '../../shared/api';
 import type { HostedInfo } from '../../shared/types';
 import { useStore } from '../state/store';
 import { makeCloudMe, makeHosted, makeProject, makeServerState } from '../test/fixtures';
-import { dashboardHref, hostedOf, pushInWorkspace, sameOriginHref, signInHref, useHostedPage } from './hosted';
+import { dashboardHref, hostedOf, pageProject, pushInWorkspace, sameOriginHref, signInHref, useHostedPage } from './hosted';
 import { useCloudMe } from './usage';
 
 const PAGE = { origin: 'https://halugraph.com', pathname: '/skmp/my-synth/' };
@@ -107,5 +107,45 @@ describe('pushInWorkspace', () => {
     hosted({ push: 'gateway' });
     useCloudMe.setState({ me: makeCloudMe({ auth: 'password' }) });
     expect(pushInWorkspace()).toBe(true);
+  });
+});
+
+/**
+ * *(Publishing, spec §13.13)* The project of this page — `/<login>/<slug>/…` — from the page's own path (the gateway's
+ * `parseCloudPath` rule), never from `HostedInfo` (the workspace's answer). The publish routes use this slug.
+ */
+describe('pageProject', () => {
+  const at = (pathname: string) => pageProject({ origin: 'https://halugraph.com', pathname });
+
+  it('is the login and slug of a project page, also deeper inside it', () => {
+    expect(at('/skmp/my-synth/')).toEqual({ login: 'skmp', slug: 'my-synth' });
+    expect(at('/skmp/my-synth/index.html')).toEqual({ login: 'skmp', slug: 'my-synth' });
+    expect(at('/skmp/my-synth/graphs/main')).toEqual({ login: 'skmp', slug: 'my-synth' });
+    expect(at('/a-b_c1/x9/')).toEqual({ login: 'a-b_c1', slug: 'x9' });
+  });
+
+  it('is null off a project page: local mode, the dashboard, the gateway, a redirect, a bad path', () => {
+    for (const p of ['/', '/index.html', '/skmp/', '/skmp', '/skmp/my-synth', '/_/dash/', '/_/x/y/', '/SKMP/my-synth/', '/skmp/My-Synth/', '/skmp/-x/', '/skmp/a%2Fb/', '/skmp/../x/', '//x/', '/skmp/con/']) {
+      expect(at(p), p).toBeNull();
+    }
+  });
+
+  it('reads the real page by default', () => {
+    window.history.replaceState(null, '', '/skmp/neon-synth/');
+    try {
+      expect(pageProject()).toEqual({ login: 'skmp', slug: 'neon-synth' });
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+    expect(pageProject()).toBeNull();
+  });
+
+  it('never follows HostedInfo (the workspace may claim another project)', () => {
+    useStore.setState({ server: makeServerState({ project: makeProject({ hosted: makeHosted({ login: 'evil', project: 'other' }) }) }) });
+    try {
+      expect(at('/skmp/my-synth/')).toEqual({ login: 'skmp', slug: 'my-synth' });
+    } finally {
+      useStore.setState({ server: null });
+    }
   });
 });

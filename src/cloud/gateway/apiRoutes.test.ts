@@ -1,4 +1,4 @@
-import { CLOUD_ROUTES } from '../../shared/cloudApi';
+import { CLOUD_ROUTES, PUBLISH_ROUTE_KEYS } from '../../shared/cloudApi';
 import type { ProjectRecord, UserProfile } from '../contracts';
 import {
   FakeHttpFailure,
@@ -12,8 +12,9 @@ import {
 } from '../testing/serviceFakes';
 import { INERT_GITHUB } from '../config';
 import { apiRoutes, NO_BACKUPS_NOTICE, splitFullName } from './apiRoutes';
+import { fakeSites } from './fakeSites';
 import { previewServiceFor } from './previewHost';
-import { createOperationStore } from './operations';
+import { createOperationStore, servicesState } from './operations';
 import { createWorkspaceManager } from './workspaces';
 
 const GIB = 1024 ** 3;
@@ -43,7 +44,8 @@ function setup(o: { users?: UserProfile[]; supervisor?: FakeSupervisor; config?:
     readyTimeoutMs: 200,
     readyPollMs: 10,
   });
-  const deps = { ...base, workspaces, operations };
+  const sites = fakeSites(base.clock);
+  const deps = { ...base, workspaces, operations, sites };
   const routes = apiRoutes(deps);
   const user = async (id: number) => (await base.users.get(id))!;
   const call = async (method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown, as = 1) => invokeRoute(routes, { method, path, user: await user(as), body });
@@ -55,15 +57,26 @@ function setup(o: { users?: UserProfile[]; supervisor?: FakeSupervisor; config?:
     await vi.waitFor(() => expect(operations.get(id, as)?.state).not.toBe('running'), { timeout: 3000 });
     return operations.get(id, as)!;
   };
-  return { deps, routes, supervisor, workspaces, operations, call, user, running, opDone };
+  return { deps, routes, supervisor, workspaces, operations, call, user, running, opDone, sites };
 }
 
+/** A published site of user 1's project straight in the fake store. */
+async function publishedSite(sites: ReturnType<typeof fakeSites>, projectId: string, slug: string, files: string[] = ['index.html'], makeDefault = false) {
+  const st = await sites.stage(1, projectId);
+  for (const f of files) await st.add(f, 1, (async function* () { yield Buffer.from('x'); })());
+  await st.seal({ slug, compile: '20261001-100000', skipped: 2 });
+  await st.commit({ epoch: sites.ofUser(1).epoch, makeDefault, stillValid: async () => true });
+}
+
+const PUBLISHING = { domain: 'halugraph.cc', access: 'everyone' as const, maxSites: 10, maxSiteBytes: 100 * 1024 * 1024, maxSiteFiles: 5000 };
+
 describe('the gateway API routes (spec §13.2)', () => {
-  it('serves every CLOUD_ROUTES entry except identity (logout, sessions, password sign-in) and admin', () => {
+  it('serves every CLOUD_ROUTES entry except identity (logout, sessions, password sign-in), admin and publishing (publishRoutes.ts)', () => {
     const { routes } = setup();
     const have = new Set(routes.map((r) => `${r.method} /_${r.path.replace(/:(\w+)/g, '<$1>')}`));
+    const publishing: readonly string[] = PUBLISH_ROUTE_KEYS;
     const owned = Object.entries(CLOUD_ROUTES)
-      .filter(([k]) => !['logout', 'sessions', 'endSession', 'endAllSessions', 'passwordSignIn'].includes(k) && !k.startsWith('admin'))
+      .filter(([k]) => !['logout', 'sessions', 'endSession', 'endAllSessions', 'passwordSignIn'].includes(k) && !k.startsWith('admin') && !publishing.includes(k))
       .map(([, v]) => v);
     expect([...have].sort()).toEqual([...owned].sort());
     for (const r of routes) {
@@ -261,6 +274,82 @@ describe.skipIf(skipWin)('projects — cloud mode is Linux-only (spec §13)', ()
     expect(r.json.project.previewBaseUrl).toBe(`https://${id}.preview.test/preview/`);
     expect(t.supervisor.starts.map((s) => s.o.previewBaseUrl)).toEqual(['https://abcdefghijklmnop.preview.test/preview/', `https://${id}.preview.test/preview/`]);
     expect(t.deps.audit.entries.some((a) => a.event === 'preview-rotated')).toBe(true);
+  });
+});
+
+describe.skipIf(skipWin)('publishing in the dashboard API (spec §13.13) — cloud mode is Linux-only (spec §13)', () => {
+  const users = () => [profile(1, 'alice', 1, [rec('aaaaaaaaaaaa', 'synth'), rec('bbbbbbbbbbbb', 'drums')]), profile(2, 'bob')];
+
+  it('publishing off: no publish in /_/api/me and no site on any project', async () => {
+    const t = setup({ users: users() });
+    await publishedSite(t.sites, 'aaaaaaaaaaaa', 'synth');
+    const r = await t.call('GET', '/api/me');
+    expect('publish' in r.json).toBe(false);
+    expect(r.json.projects.every((p: Record<string, unknown>) => !('site' in p))).toBe(true);
+  });
+
+  it('/_/api/me carries publish, and each published project its site (the default with what it shadows)', async () => {
+    const t = setup({ users: users(), config: testConfig({ publish: PUBLISHING }) });
+    await publishedSite(t.sites, 'aaaaaaaaaaaa', 'synth', ['index.html', 'drums/x.html'], true);
+    await publishedSite(t.sites, 'bbbbbbbbbbbb', 'drums');
+    const r = await t.call('GET', '/api/me');
+    expect(r.json.publish).toMatchObject({ domain: 'halugraph.cc', siteUrl: 'https://alice.halugraph.cc/', maxSites: 10, usedBytes: 3, defaultProjectId: 'aaaaaaaaaaaa', defaultTopNames: ['drums', 'index.html'] });
+    expect(r.json.publish.problem).toBeUndefined();
+    const synth = r.json.projects.find((p: { slug: string }) => p.slug === 'synth');
+    expect(synth.site).toMatchObject({ projectId: 'aaaaaaaaaaaa', url: 'https://alice.halugraph.cc/synth/', isDefault: true, skipped: 2, shadowed: ['drums'] });
+    expect(r.json.projects.find((p: { slug: string }) => p.slug === 'drums').site).toMatchObject({ url: 'https://alice.halugraph.cc/drums/', isDefault: false });
+    // the problem for a user who may not publish (access: acl, no publish: true)
+    const acl = setup({ users: users(), config: testConfig({ publish: { ...PUBLISHING, access: 'acl' } }) });
+    expect((await acl.call('GET', '/api/me')).json.publish.problem).toEqual({ code: 'not-allowed', text: "Publishing isn't turned on for your account — ask the administrator." });
+  });
+
+  it('a rename keeps the site (its path follows the project); the answer shows the new address', async () => {
+    const t = setup({ users: users(), config: testConfig({ publish: PUBLISHING }) });
+    await publishedSite(t.sites, 'aaaaaaaaaaaa', 'synth');
+    t.supervisor.projectsBySlug.set('drums', { running: false, token: 'x'.repeat(43) });
+    const r = await t.call('POST', '/api/projects/synth/rename', { to: 'neon-synth' });
+    expect(r.status).toBe(200);
+    expect(r.json.project.site).toMatchObject({ slug: 'neon-synth', url: 'https://alice.halugraph.cc/neon-synth/' });
+    expect(t.sites.ofUser(1).sites).toHaveLength(1);
+  });
+
+  it('a trash takes the site down (reason trash, audited; a failed audit line still takes it down); a project without a site writes no such line', async () => {
+    const t = setup({ users: users(), config: testConfig({ publish: PUBLISHING }) });
+    t.supervisor.projectsBySlug.set('drums', { running: false, token: 'x'.repeat(43) });
+    await publishedSite(t.sites, 'aaaaaaaaaaaa', 'synth');
+    const epoch = t.sites.ofUser(1).epoch;
+    t.deps.clock.advance(1000);
+    const running = new AbortController();
+    servicesState(t.deps).publishing.acquire(1, { projectId: 'bbbbbbbbbbbb', opId: 'op_x', abort: running });
+    t.deps.audit.failIf = (e) => e.event === 'site-unpublished';
+    expect((await t.call('POST', '/api/projects/synth/trash', { confirm: 'synth' })).status).toBe(200);
+    expect(t.sites.ofUser(1).sites).toEqual([]);
+    expect(t.sites.ofUser(1).epoch).toBeGreaterThan(epoch);
+    expect(t.sites.calls).toContain('unpublish 1 aaaaaaaaaaaa trash');
+    expect(running.signal.aborted).toBe(true);
+    expect(t.deps.logs.some((l) => l.includes('site-unpublished'))).toBe(true);
+    t.deps.audit.failIf = null;
+    const t2 = setup({ users: users(), config: testConfig({ publish: PUBLISHING }) });
+    t2.supervisor.projectsBySlug.set('drums', { running: false, token: 'x'.repeat(43) });
+    await publishedSite(t2.sites, 'aaaaaaaaaaaa', 'synth');
+    expect((await t2.call('POST', '/api/projects/drums/trash', { confirm: 'drums' })).status).toBe(200);
+    expect((await t2.call('POST', '/api/projects/synth/trash', { confirm: 'synth' })).status).toBe(200);
+    expect(t2.deps.audit.entries.filter((e) => e.event === 'site-unpublished').map((e) => [e.target, e.reason])).toEqual([['alice/synth', 'trash']]);
+  });
+
+  it('rename and trash answer 409 busy while that project publishes', async () => {
+    const t = setup({ users: users(), config: testConfig({ publish: PUBLISHING }) });
+    t.supervisor.projectsBySlug.set('drums', { running: false, token: 'x'.repeat(43) });
+    servicesState(t.deps).publishing.acquire(1, { projectId: 'aaaaaaaaaaaa', opId: 'op_x', abort: new AbortController() });
+    for (const [path, body] of [
+      ['/api/projects/synth/rename', { to: 'other' }],
+      ['/api/projects/synth/trash', { confirm: 'synth' }],
+    ] as const) {
+      const r = await t.call('POST', path, body);
+      expect([r.status, r.json.code, r.json.error]).toEqual([409, 'busy', 'a publish of this project is running — wait for it to finish']);
+    }
+    expect((await t.call('POST', '/api/projects/drums/rename', { to: 'drums2' })).status).toBe(200);
+    expect(t.supervisor.calls.some((c) => c.method === 'trash')).toBe(false);
   });
 });
 

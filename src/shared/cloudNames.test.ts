@@ -8,9 +8,14 @@ import {
   normalizeLogin,
   parseCloudPath,
   previewHostId,
+  publishHostOf,
+  publishLoginProblem,
+  RESERVED_PUBLISH_LOGINS,
+  siteOriginOf,
   slugProblem,
   usageLevel,
 } from './cloudNames';
+import { makeRng } from './testHelpers';
 
 describe('slugs (spec §13.2)', () => {
   it.each(['a', 'my-synth', 'x1', 'a'.repeat(40), '0-0'])('accepts %s', (s) => {
@@ -130,5 +135,171 @@ describe('platform and usage', () => {
     expect(usageLevel(0.98)).toBe('full');
     expect(usageLevel(1.5)).toBe('full');
     expect(usageLevel(Number.NaN)).toBe('full');
+  });
+});
+
+describe('publish logins (spec §13.13 Logins)', () => {
+  const D = 'halugraph.cc';
+  const sentence = (login: string, why: string) => `You can't publish: your login “${login}” can't be a web address on ${D} — ${why}.`;
+
+  it('the reserved names are exactly those of §13.13, sorted and unique', () => {
+    expect(RESERVED_PUBLISH_LOGINS).toEqual([
+      'account', 'accounts', 'admin', 'administrator', 'api', 'app', 'assets', 'auth', 'autoconfig', 'autodiscover', 'billing', 'blog',
+      'cdn', 'dashboard', 'dev', 'dns', 'docs', 'doctor', 'email', 'ftp', 'github', 'help', 'id', 'imap', 'isatap', 'localhost', 'login',
+      'mail', 'mta-sts', 'mx', 'ns', 'ns1', 'ns2', 'ns3', 'ns4', 'oauth', 'origin', 'pop', 'pop3', 'portal', 'preview', 'publish', 'root',
+      'secure', 'security', 'sftp', 'sign-in', 'signin', 'smtp', 'ssh', 'sso', 'static', 'status', 'support', 'test', 'verify', 'webmail',
+      'wpad', 'www',
+    ]);
+    const sorted = [...RESERVED_PUBLISH_LOGINS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    expect(RESERVED_PUBLISH_LOGINS).toEqual(sorted);
+    expect(new Set(RESERVED_PUBLISH_LOGINS).size).toBe(RESERVED_PUBLISH_LOGINS.length);
+    expect(Object.isFrozen(RESERVED_PUBLISH_LOGINS)).toBe(true);
+  });
+
+  it.each(['skmp', 'some-artist', 'a', 'a-b-c', 'x1', 'abc-d', 'ab-c', 'a'.repeat(39), 'hlgx', 'xhlg', 'hlg2', 'my-hlgteam', 'hal-ugraph', 'docs2', 'wwww'])(
+    '%j can publish',
+    (login) => {
+      expect(publishLoginProblem(login, D)).toBeNull();
+    },
+  );
+
+  it('letter case does not matter: the login is taken in lower case', () => {
+    expect(publishLoginProblem('SKMP', D)).toBeNull();
+    expect(publishLoginProblem('Admin', D)).toBe(sentence('admin', '“admin” is reserved on halugraph.cc'));
+    expect(publishLoginProblem('My_Name', D)).toBe(sentence('my_name', 'it contains “_”, which a web address cannot hold'));
+  });
+
+  it('each rule of the table, with its sentence', () => {
+    expect(publishLoginProblem('octocat_acme', D)).toBe(sentence('octocat_acme', 'it contains “_”, which a web address cannot hold'));
+    expect(publishLoginProblem('_unbound-42', D)).toBe(sentence('_unbound-42', 'it contains “_”, which a web address cannot hold'));
+    expect(publishLoginProblem('old-', D)).toBe(sentence('old-', 'it ends with a hyphen'));
+    expect(publishLoginProblem('ab--x', D)).toBe(sentence('ab--x', 'it has hyphens in the third and fourth places, which web addresses reserve'));
+    expect(publishLoginProblem('xn--80ak6aa92e', D)).toBe(sentence('xn--80ak6aa92e', 'it has hyphens in the third and fourth places, which web addresses reserve'));
+    expect(publishLoginProblem('www', D)).toBe(sentence('www', '“www” is reserved on halugraph.cc'));
+  });
+
+  it('the order of the table: “_” before the hyphen rules before reserved names', () => {
+    expect(publishLoginProblem('ab--_x', D)).toMatch(/contains “_”/);
+    expect(publishLoginProblem('admin-', D)).toMatch(/ends with a hyphen/);
+    expect(publishLoginProblem('hl--g', D)).toMatch(/third and fourth/);
+    expect(publishLoginProblem('hlg--', D)).toMatch(/ends with a hyphen/);
+  });
+
+  it('only the third and fourth places: other double hyphens are fine (GitHub still has such logins)', () => {
+    expect(publishLoginProblem('a--b', D)).toBeNull();
+    expect(publishLoginProblem('abcd--e', D)).toBeNull();
+    expect(publishLoginProblem('abc--d', D)).toBeNull();
+    expect(publishLoginProblem('zz--d', D)).toMatch(/third and fourth/);
+  });
+
+  it('every reserved name is refused, and nothing else of the same shape', () => {
+    for (const name of RESERVED_PUBLISH_LOGINS) expect(publishLoginProblem(name, D), name).toBe(sentence(name, `“${name}” is reserved on halugraph.cc`));
+    for (const name of RESERVED_PUBLISH_LOGINS) expect(publishLoginProblem(`${name}x`, D), `${name}x`).toBeNull();
+  });
+
+  it('“halugraph” anywhere and “hlg” as a hyphen-separated part are reserved', () => {
+    for (const login of ['halugraph', 'halugraph-team', 'myhalugraph', 'xhalugraphx', 'the-halugraph-fan', 'hlg', 'hlg-team', 'my-hlg', 'a-hlg-b']) {
+      expect(publishLoginProblem(login, D), login).toBe(sentence(login, `“${login}” is reserved on halugraph.cc`));
+    }
+    for (const login of ['hlgteam', 'myhlg', 'hlg2', 'h-lg', 'halu-graph']) expect(publishLoginProblem(login, D), login).toBeNull();
+  });
+
+  it('longer than 63 characters (cannot happen with LOGIN_RE today; given directly)', () => {
+    expect(publishLoginProblem('a'.repeat(63), D)).toBeNull();
+    expect(publishLoginProblem('a'.repeat(64), D)).toBe(sentence('a'.repeat(64), 'it is longer than 63 characters'));
+  });
+
+  it('input no login can hold is refused too, and never echoed raw (a guard for the function’s own input)', () => {
+    expect(publishLoginProblem('', D)).toBe(sentence('', 'it is empty'));
+    expect(publishLoginProblem('-a', D)).toBe(sentence('-a', 'it starts with a hyphen'));
+    const odd = publishLoginProblem('a.b', D)!;
+    expect(odd).toBe(sentence('a?b', 'it contains characters a web address cannot hold'));
+    const hostile = publishLoginProblem('a\u202eb\u0000c', D)!;
+    expect(hostile).not.toMatch(/[\u0000-\u001f\u202e]/);
+    expect(publishLoginProblem('x'.repeat(500), D)!.length).toBeLessThan(250);
+  });
+
+  it('the publish domain is shown in lower case without a trailing dot', () => {
+    expect(publishLoginProblem('www', 'HALUGRAPH.cc.')).toBe(sentence('www', '“www” is reserved on halugraph.cc'));
+    expect(publishLoginProblem('skmp', 'hlgpub.localhost')).toBeNull();
+  });
+});
+
+describe('publish hosts (spec §13.13 Host names)', () => {
+  const D = 'halugraph.cc';
+  it('the apex and www.', () => {
+    expect(publishHostOf('halugraph.cc', D)).toEqual({ kind: 'apex' });
+    expect(publishHostOf('HALUGRAPH.CC:443', D)).toEqual({ kind: 'apex' });
+    expect(publishHostOf('halugraph.cc.', D)).toEqual({ kind: 'apex' });
+    expect(publishHostOf('www.halugraph.cc', D)).toEqual({ kind: 'www' });
+    expect(publishHostOf('WWW.Halugraph.cc.:8443', D)).toEqual({ kind: 'www' });
+  });
+  it('one label in front: a user host (case and a port ignored; a trailing dot reported)', () => {
+    expect(publishHostOf('skmp.halugraph.cc', D)).toEqual({ kind: 'user', label: 'skmp', trailingDot: false });
+    expect(publishHostOf(' SKMP.Halugraph.CC:443 ', D)).toEqual({ kind: 'user', label: 'skmp', trailingDot: false });
+    expect(publishHostOf('skmp.halugraph.cc.', D)).toEqual({ kind: 'user', label: 'skmp', trailingDot: true });
+    expect(publishHostOf('skmp.halugraph.cc.:443', D)).toEqual({ kind: 'user', label: 'skmp', trailingDot: true });
+    expect(publishHostOf('alice.hlgpub.localhost:31234', 'hlgpub.localhost')).toEqual({ kind: 'user', label: 'alice', trailingDot: false });
+    expect(publishHostOf('skmp.halugraph.cc', 'halugraph.cc.')).toEqual({ kind: 'user', label: 'skmp', trailingDot: false });
+  });
+  it('labels the login rules refuse are still user hosts (serving answers them with the 404 page)', () => {
+    expect(publishHostOf('_unbound-4.halugraph.cc', D)).toEqual({ kind: 'user', label: '_unbound-4', trailingDot: false });
+    expect(publishHostOf('doctor.halugraph.cc', D)).toEqual({ kind: 'user', label: 'doctor', trailingDot: false });
+    expect(publishHostOf('xn--80ak6aa92e.halugraph.cc', D)).toEqual({ kind: 'user', label: 'xn--80ak6aa92e', trailingDot: false });
+    expect(publishHostOf(`${'a'.repeat(63)}.halugraph.cc`, D)).toEqual({ kind: 'user', label: 'a'.repeat(63), trailingDot: false });
+  });
+  it.each([
+    'a.b.halugraph.cc', // two labels deep → 421
+    'a.www.halugraph.cc',
+    'halugraph.com',
+    'skmp.halugraph.com',
+    'skmp.evilhalugraph.cc',
+    'skmp.halugraph.cc.evil.com',
+    '.halugraph.cc',
+    'skmp..halugraph.cc',
+    'skmp.halugraph.cc..',
+    'sk mp.halugraph.cc',
+    'sk%41.halugraph.cc',
+    'ské.halugraph.cc',
+    `${'a'.repeat(64)}.halugraph.cc`,
+    'skmp.halugraph.cc:x',
+    'skmp.halugraph.cc:123456',
+    'skmp.halugraph.cc:',
+    '[::1]:443',
+    '[::1]',
+    '127.0.0.1',
+    '',
+  ])('%j is no publish host', (host) => {
+    expect(publishHostOf(host, D)).toBeNull();
+  });
+  it('an empty publish domain matches nothing', () => {
+    expect(publishHostOf('skmp.', '')).toBeNull();
+    expect(publishHostOf('', '')).toBeNull();
+  });
+  it('a host that is not the preview domain’s and not the public host’s — seeded fuzz never throws and never returns a dotted label', () => {
+    const seed = 0x5eed13;
+    const rng = makeRng(seed);
+    const alphabet = 'aZ0-_.:[]%. é\u0000\u202e';
+    for (let i = 0; i < 2000; i++) {
+      const n = rng.int(12);
+      let left = '';
+      for (let j = 0; j < n; j++) left += rng.pick([...alphabet]);
+      const host = rng.chance(0.5) ? `${left}.halugraph.cc` : left;
+      const r = publishHostOf(host, D);
+      if (r?.kind === 'user') {
+        expect(r.label, `seed ${seed}: ${JSON.stringify(host)}`).toMatch(/^[a-z0-9_-]{1,63}$/);
+      }
+    }
+  });
+});
+
+describe('site origins (spec §13.13: the preview port rule, the scheme of public_url)', () => {
+  it('https in production, no port', () => {
+    expect(siteOriginOf('https://halugraph.com', 'halugraph.cc', null, 'skmp')).toBe('https://skmp.halugraph.cc');
+    expect(siteOriginOf('https://halugraph.com/', 'HALUGRAPH.CC.', null, 'SKMP')).toBe('https://skmp.halugraph.cc');
+  });
+  it('development: http and the gateway port (preview_port)', () => {
+    expect(siteOriginOf('http://hlg.localhost:31234', 'hlgpub.localhost', 31234, 'alice')).toBe('http://alice.hlgpub.localhost:31234');
+    expect(siteOriginOf('HTTP://hlg.localhost:31234', 'hlgpub.localhost', 0, 'alice')).toBe('http://alice.hlgpub.localhost');
   });
 });

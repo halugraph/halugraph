@@ -12,6 +12,9 @@ import { resetLauncherForTests, setLauncherFetchForTests, startAgent } from '../
 import { resetTerminalsForTests, setTerminalDepsForTests } from '../terminal/terminals';
 import { createAppTheme } from '../theme';
 import { StatusBar, statusHoverColor } from './StatusBar';
+import type { CloudPublishInfo, CloudSite } from '../../shared/cloudApi';
+import { resetCloudMeForTests, useCloudMe } from '../cloud/usage';
+import { T0, makeCloudMe, makeHosted } from '../test/fixtures';
 
 /** The terminal feature's `POST /api/agents/launch`, faked: records the request, answers `terminal`. */
 function fakeLaunch(terminalId = 't-new') {
@@ -446,5 +449,55 @@ describe('StatusBar — push and the cloud (M7, spec §13.6, §13.8)', () => {
     useStore.setState({ ready: false, loadError: 'cannot reach the halugraph server: Failed to fetch', server: makeServerState({ project: makeProject({ hosted: fx.makeHosted() }) }) });
     renderBar();
     expect(within(bar()).getByText('Cannot reach your workspace')).toBeInTheDocument();
+  });
+});
+
+describe('the published site (Publishing, spec §13.13)', () => {
+  const URL_ = 'https://skmp.halugraph.cc/my-synth/';
+  const site = (patch: Partial<CloudSite> = {}): CloudSite => ({ projectId: '0123456789ab', slug: 'my-synth', url: URL_, compile: '20260928-120000', publishedAt: T0, bytes: 1, files: 1, isDefault: false, ...patch });
+  const info = (sites: CloudSite[]): CloudPublishInfo => ({ domain: 'halugraph.cc', siteUrl: 'https://skmp.halugraph.cc/', maxSites: 10, maxSiteBytes: 100 * 2 ** 20, maxSiteFiles: 5000, usedBytes: 0, sites });
+  function hostedPage(publish: CloudPublishInfo | undefined) {
+    window.history.replaceState(null, '', '/skmp/my-synth/');
+    useStore.setState({
+      server: makeServerState({
+        project: makeProject({ hosted: makeHosted() }),
+        compiles: [makeCompile('20260928-120000', { state: 'succeeded', finishedAt: T0, previewUrl: '/preview/20260928-120000/' })],
+      }),
+    });
+    useCloudMe.setState({ me: makeCloudMe({ publish, projects: [{ id: '0123456789ab', slug: 'my-synth', createdAt: T0, url: 'https://halugraph.com/skmp/my-synth/', previewBaseUrl: 'https://abcdefghijklmnop.halugraph-preview.com/preview/', running: true }] }), error: null });
+  }
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+    resetCloudMeForTests();
+  });
+
+  it('"Published" right after the preview link: a new-tab link to the site, its build in the tooltip', async () => {
+    hostedPage(info([site()]));
+    renderBar();
+    const item = screen.getByTestId('status-site');
+    expect(item).toHaveTextContent('Published');
+    expect(item).toHaveAttribute('href', URL_);
+    expect(item).toHaveAttribute('target', '_blank');
+    expect(item).toHaveAttribute('rel', 'noopener noreferrer');
+    const ids = [...bar().querySelectorAll('[data-testid^="status-"]')].map((e) => e.getAttribute('data-testid'));
+    expect(ids).toContain('status-preview');
+    expect(ids.indexOf('status-site')).toBe(ids.indexOf('status-preview') + 1);
+    await userEvent.hover(item);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(`Published at ${URL_} (build 20260928-120000)`);
+  });
+
+  it('absent when not published, not served, with an unsafe URL, without publishing, and in local mode', () => {
+    const cases: Array<CloudPublishInfo | undefined> = [info([]), info([site({ url: undefined, notServed: 'blocked' })]), info([site({ url: 'javascript:alert(1)' })]), undefined];
+    for (const publish of cases) {
+      hostedPage(publish);
+      const { unmount } = renderBar();
+      expect(screen.queryByTestId('status-site'), JSON.stringify(publish)).toBeNull();
+      unmount();
+    }
+    window.history.replaceState(null, '', '/');
+    useStore.setState({ server: makeServerState() });
+    useCloudMe.setState({ me: makeCloudMe({ publish: info([site()]) }) });
+    renderBar();
+    expect(screen.queryByTestId('status-site')).toBeNull();
   });
 });

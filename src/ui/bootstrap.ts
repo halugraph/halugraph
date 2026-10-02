@@ -3,9 +3,11 @@
  * register commands, install the global key listener, track closed agent dialogs (Agent timeline),
  * load the project + connect the WebSocket, warn before leaving with unsaved changes, and expose a
  * debug/e2e handle on `window.__halugraph`. *(M7)* Also: cloud mode (storage scope cap, usage polling once the
- * project is hosted — `cloud/install.ts`) and the push state (`git/state.ts` `installGitTracking`).
+ * project is hosted — `cloud/install.ts`) and the push state (`git/state.ts` `installGitTracking`). *(Publishing)* The
+ * handle carries the Publish store (`cloud/publish.ts`), so screenshots and e2e can stage the dialog.
  */
 import { installCloud } from './cloud/install';
+import { usePublish } from './cloud/publish';
 import { useCloudSession } from './cloud/session';
 import { useCloudMe } from './cloud/usage';
 import { registerBuiltinCommands } from './commands/builtin';
@@ -27,6 +29,8 @@ export interface HalugraphDebugHandle {
   git: typeof useGit;
   cloudSession: typeof useCloudSession;
   cloudMe: typeof useCloudMe;
+  /** *(Publishing, spec §13.13)* The Publish dialog's store (`cloud/publish.ts`). */
+  publish: typeof usePublish;
 }
 
 declare global {
@@ -52,7 +56,7 @@ export function bootstrap(opts: BootstrapOptions = {}): () => void {
     e.returnValue = '';
   };
   window.addEventListener('beforeunload', onBeforeUnload);
-  window.__halugraph = { store: useStore, ui: useUi, workbench, runCommand, notify, git: useGit, cloudSession: useCloudSession, cloudMe: useCloudMe };
+  window.__halugraph = { store: useStore, ui: useUi, workbench, runCommand, notify, git: useGit, cloudSession: useCloudSession, cloudMe: useCloudMe, publish: usePublish };
   // The Agent timeline's "You answered …" history must see every dialog that closes, also while
   // neither the Agent nor the Welcome panel is mounted.
   ensureDialogTracking();

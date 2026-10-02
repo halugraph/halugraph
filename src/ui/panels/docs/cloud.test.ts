@@ -16,9 +16,12 @@ import { WRONG_PASSWORD_TEXT } from '../../../dashboard/api';
 import { DASH_LABELS, ONLY_SELECT, TARGET_STEPS } from '../../../dashboard/labels';
 import { EMPTY_PROJECTS_TEXT } from '../../../dashboard/ProjectsCard';
 import { SIGN_IN_TEXT } from '../../../dashboard/SignInPage';
-import { newBranchName, usageLevel } from '../../../shared/cloudNames';
+import { PUBLISH_PROBLEM_TEXT } from '../../../shared/cloudApi';
+import { newBranchName, publishLoginProblem, usageLevel } from '../../../shared/cloudNames';
+import { siteRefusalText } from '../../../shared/sitePaths';
 import { HOSTED_NETWORK_HINT } from '../../api/client';
 import { OUTDATED_TEXT } from '../../cloud/CloudBanner';
+import { PUBLISH_TEXT } from '../../cloud/publish';
 import { HOSTED_CODEX_LINE } from '../../cloud/hosted';
 import { RESTART_TIMEOUT_TEXT } from '../../cloud/restart';
 import { SESSION_END_TEXT } from '../../cloud/session';
@@ -102,6 +105,7 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
   // *(M7, auth: password, spec §13.3, §13.8)* the demo sign-in and Push with your own git sign-in in the workspace
   it('password sign-in (demos): the sign-in page as it is', () => {
     expect(doc).toContain(SIGN_IN_TEXT.title);
+    expect(doc).toContain(SIGN_IN_TEXT.onlyHere("<the site's address>")); // spec §13.13: published sites are elsewhere
     expect(doc).toContain(WRONG_PASSWORD_TEXT);
     expect(doc).toContain('Too many sign-in attempts');
     // the empty project list's way to bring a project without GitHub: clone it into ~/projects/<name>
@@ -161,6 +165,33 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
     it("previews on halugraph.com are the site's own subdomains, not a separate site", () => {
       expect(sec).toContain('`https://k3x7p2q5m4w7z6t2.halugraph.com/preview/latest/`');
       expect(sec).not.toMatch(/never touch your halugraph\.com account/);
+    });
+  });
+
+  // *(spec §13.13)* the problem texts, the login sentence and the preview-address refusal, as the product writes them
+  describe('Publishing', () => {
+    const sec = flat(section(read('cloud'), 'Publishing'));
+
+    it('the three problem texts, the login sentence and its reasons', () => {
+      expect(sec).toContain(PUBLISH_PROBLEM_TEXT['not-allowed']);
+      expect(sec).toContain(PUBLISH_PROBLEM_TEXT.blocked);
+      // the login sentence with its placeholders, as publishLoginProblem writes it
+      const login = publishLoginProblem('a_b', 'halugraph.cc')!.replace('“a_b”', '“<login>”').replace(/ — .*$/, ' — <why>.');
+      expect(sec).toContain(login);
+      for (const why of ['contains “_” (which a web address cannot hold)', 'ends with a hyphen', 'has hyphens in the third and fourth places']) expect(sec).toContain(flat(why));
+      expect(publishLoginProblem('admin', 'halugraph.cc')).toContain('reserved');
+      expect(publishLoginProblem('my-halugraph-x', 'halugraph.cc')).toContain('reserved');
+    });
+
+    it("the preview-address refusal, and the project dialog's Rotate preview link", () => {
+      const text = siteRefusalText({ code: 'preview-link', rule: 'preview-address', path: 'PATH', other: 'ID.DOMAIN' });
+      expect(sec).toContain(text.replace('PATH', '<file>').replace('ID.DOMAIN', '<id>.<preview domain>'));
+      expect(sec).toContain(PUBLISH_TEXT.rotatePreview);
+      expect(sec).toContain(`${DASH_LABELS.rotateLink} under ${DASH_LABELS.previewLink}`);
+    });
+
+    it("the project page's labels", () => {
+      for (const q of [PUBLISH_TEXT.buttonLabel, PUBLISH_TEXT.makeDefault, PUBLISH_TEXT.statusLabel, PUBLISH_TEXT.unpublish, PUBLISH_TEXT.republishLatest]) expect(sec, q).toContain(q);
     });
   });
 

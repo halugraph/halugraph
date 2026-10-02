@@ -712,8 +712,9 @@ tools/cmd/halugraph-client project
 }
 ```
 
-On halugraph.com the project info also has `hosted` (shortened here); its `publishUrl` — once Publish is
-available — is the app's public address, which the App node's link preview uses (`nodes/output.yaml`):
+On halugraph.com the project info also has `hosted` (shortened here); its `publishUrl` — set where you may
+publish — is the app's public address (where **Publish** puts it), which the App node's link preview uses
+(`nodes/output.yaml`):
 
 ```json
 {

@@ -3,7 +3,8 @@ import { ApiRequestError } from '../api/client';
 import { makeCloudMe, T0 } from '../test/fixtures';
 import { resetUiForTests, useUi } from '../state/ui';
 import { reportSessionEnd, resetCloudSessionForTests } from './session';
-import { formatGb, isCloudMe, ME_POLL_MS, refreshMe, resetCloudMeForTests, startMePolling, usageNotice, useCloudMe } from './usage';
+import type { CloudProject, CloudPublishInfo, CloudSite } from '../../shared/cloudApi';
+import { formatGb, isCloudMe, isCloudPublishInfo, isCloudSite, ME_POLL_MS, refreshMe, resetCloudMeForTests, startMePolling, usageNotice, useCloudMe } from './usage';
 import type { CloudClient } from './client';
 
 const GB = 2 ** 30;
@@ -136,5 +137,112 @@ describe('startMePolling', () => {
     stop();
     await vi.advanceTimersByTimeAsync(ME_POLL_MS * 3);
     expect(client.me).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** *(Publishing, spec §13.13)* `me.publish` and `projects[].site` are what the Publish button and dialog act on. */
+describe('isCloudMe — publishing', () => {
+  const site = (patch: Partial<CloudSite> = {}): CloudSite => ({
+    projectId: '0123456789ab',
+    slug: 'neon-synth',
+    url: 'https://skmp.halugraph.cc/neon-synth/',
+    compile: '20260928-120000',
+    publishedAt: T0,
+    bytes: 1234,
+    files: 3,
+    isDefault: false,
+    ...patch,
+  });
+  const publish = (patch: Partial<CloudPublishInfo> = {}): CloudPublishInfo => ({
+    domain: 'halugraph.cc',
+    siteUrl: 'https://skmp.halugraph.cc/',
+    maxSites: 10,
+    maxSiteBytes: 100 * 2 ** 20,
+    maxSiteFiles: 5000,
+    usedBytes: 1234,
+    sites: [site()],
+    ...patch,
+  });
+  const project = (patch: Partial<CloudProject> = {}): CloudProject => ({
+    id: '0123456789ab',
+    slug: 'neon-synth',
+    createdAt: T0,
+    url: 'https://halugraph.com/skmp/neon-synth/',
+    previewBaseUrl: 'https://abcdefghijklmnop.halugraph-preview.com/preview/',
+    running: true,
+    ...patch,
+  });
+
+  it('accepts a me without publishing (off), and every well-formed publishing field', () => {
+    expect(isCloudMe(makeCloudMe())).toBe(true);
+    expect(isCloudMe(makeCloudMe({ publish: publish() }))).toBe(true);
+    const full = publish({
+      problem: { code: 'blocked', text: 'The administrator turned publishing off for your account. Your published sites are offline.' },
+      defaultProjectId: '0123456789ab',
+      defaultTopNames: ['assets', 'index.html'],
+      sites: [site({ isDefault: true, skipped: 2, shadowed: ['assets'] }), site({ projectId: 'ba9876543210', slug: 'old', url: undefined, notServed: 'project-gone' })],
+    });
+    expect(isCloudMe(makeCloudMe({ publish: full, projects: [project({ site: site() }), project({ id: 'x', slug: 'y' })] }))).toBe(true);
+    expect(isCloudMe(makeCloudMe({ publish: publish({ siteUrl: undefined, problem: { code: 'login', text: 'You can\'t publish: …' } }) }))).toBe(true);
+  });
+
+  it('refuses a malformed publish (the button and dialog would act on it)', () => {
+    const bad: unknown[] = [
+      null,
+      [],
+      'halugraph.cc',
+      { ...publish(), domain: 3 },
+      { ...publish(), siteUrl: 7 },
+      { ...publish(), maxSites: '10' },
+      { ...publish(), maxSiteBytes: Number.NaN },
+      { ...publish(), maxSiteFiles: undefined },
+      { ...publish(), usedBytes: -Infinity },
+      { ...publish(), sites: undefined },
+      { ...publish(), sites: [{}] },
+      { ...publish(), sites: 'x' },
+      { ...publish(), problem: { code: 'nope', text: 'x' } },
+      { ...publish(), problem: { code: 'blocked' } },
+      { ...publish(), problem: 'blocked' },
+      { ...publish(), defaultProjectId: 12 },
+      { ...publish(), defaultTopNames: [1] },
+      { ...publish(), defaultTopNames: 'assets' },
+    ];
+    for (const b of bad) {
+      expect(isCloudPublishInfo(b), JSON.stringify(b)).toBe(false);
+      expect(isCloudMe({ ...makeCloudMe(), publish: b }), JSON.stringify(b)).toBe(false);
+    }
+  });
+
+  it('refuses a malformed site, in me.publish.sites or in a project', () => {
+    const bad: unknown[] = [
+      null,
+      { ...site(), projectId: 1 },
+      { ...site(), slug: null },
+      { ...site(), url: 5 },
+      { ...site(), compile: undefined },
+      { ...site(), publishedAt: 0 },
+      { ...site(), bytes: '1' },
+      { ...site(), files: Number.POSITIVE_INFINITY },
+      { ...site(), skipped: 'two' },
+      { ...site(), isDefault: 'yes' },
+      { ...site(), shadowed: 'assets' },
+      { ...site(), shadowed: [null] },
+      { ...site(), notServed: 'gone' },
+    ];
+    for (const b of bad) {
+      expect(isCloudSite(b), JSON.stringify(b)).toBe(false);
+      expect(isCloudMe({ ...makeCloudMe(), projects: [{ ...project(), site: b }] }), JSON.stringify(b)).toBe(false);
+      expect(isCloudMe({ ...makeCloudMe(), publish: { ...publish(), sites: [b] } }), JSON.stringify(b)).toBe(false);
+    }
+    expect(isCloudMe({ ...makeCloudMe(), projects: 'x' })).toBe(false);
+    expect(isCloudMe({ ...makeCloudMe(), projects: [null] })).toBe(false);
+  });
+
+  it('a refused answer keeps the last good one (the Publish button does not flicker away)', async () => {
+    const good = makeCloudMe({ publish: publish() });
+    await refreshMe(fakeClient(async () => good));
+    await refreshMe(fakeClient(async () => ({ ...good, publish: { ...publish(), sites: 'x' } })));
+    expect(useCloudMe.getState().me).toBe(good);
+    expect(useCloudMe.getState().error).toBe('unexpected answer from the gateway');
   });
 });

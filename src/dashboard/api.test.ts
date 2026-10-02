@@ -39,7 +39,7 @@ describe('routeRequest (CLOUD_ROUTES → method + path)', () => {
 
   it('every route of the contract parses', () => {
     for (const key of Object.keys(CLOUD_ROUTES) as (keyof typeof CLOUD_ROUTES)[]) {
-      const params = { slug: 's', id: '1' };
+      const params = { slug: 's', id: '1', project: 'p' };
       const r = routeRequest(key, params);
       // (auth: password) the password sign-in is the one route outside /_/api/ (spec §13.2)
       if (key === 'passwordSignIn') expect(r).toEqual({ method: 'POST', path: '/_/auth/password' });
@@ -204,7 +204,7 @@ describe('createCloudApi', () => {
     const f = fakeFetch((r) => {
       seen.add(`${r.method} ${r.url.split('?')[0]}`);
       if (r.url.endsWith('/me')) return json(200, { user: { login: 'a' }, projects: [], workspace: { status: 'stopped' } });
-      return json(200, { operation: { id: 'o', state: 'done' }, project: {}, repos: [], sessions: [], entries: [], redirect: '/a/' });
+      return json(200, { operation: { id: 'o', state: 'done' }, project: {}, repos: [], sessions: [], entries: [], redirect: '/a/', publish: { sites: [] }, sites: [], blocks: [] });
     });
     const api = createCloudApi({ fetch: f.fn });
     await api.passwordSignIn({ login: 'a', password: 'p' });
@@ -228,13 +228,97 @@ describe('createCloudApi', () => {
     await api.adminAudit();
     await api.adminStopWorkspace(1);
     await api.adminEndSessions(1);
+    // publishing (spec §13.13)
+    await api.publishSite('s', { compile: 'latest' });
+    await api.unpublishSite('1');
+    await api.setDefaultSite(null);
+    await api.adminSites();
+    await api.adminUnpublishSite(1, 'p');
+    await api.adminPublishing(1, true);
     // previewHandoff (spec §13.7 Preview access): the project UI's Preview panel completes a hand-off for its own
     // frame (src/ui/cloud/client.ts); the dashboard never does
     const expected = Object.keys(CLOUD_ROUTES).filter((k) => k !== 'previewHandoff').map((k) => {
-      const r = routeRequest(k as keyof typeof CLOUD_ROUTES, { slug: 's', id: '1' });
+      const r = routeRequest(k as keyof typeof CLOUD_ROUTES, { slug: 's', id: '1', project: 'p' });
       return `${r.method} ${r.path}`;
     });
     expect([...seen].sort()).toEqual(expected.sort());
+  });
+});
+
+/** *(M7, spec §13.13)* Publishing: the user routes (the dashboard's site dialog and card) and the admin routes. */
+describe('publishing routes (spec §13.13 API)', () => {
+  const publish = { domain: 'halugraph.cc', siteUrl: 'https://alice.halugraph.cc/', maxSites: 10, maxSiteBytes: 100 * 1024 ** 2, maxSiteFiles: 5000, usedBytes: 0, sites: [] };
+  const adminSites = { sites: [], blocks: [], totalBytes: 0, quarantinedBytes: 0, diskFreeBytes: null, diskFreeInodes: null, storage: 'ok' };
+  const op = { id: 'op9', kind: 'publish', state: 'running', startedAt: '2026-10-02T00:00:00Z', progress: 'Starting your workspace…' };
+
+  function answering() {
+    return fakeFetch((r) => {
+      if (r.url.endsWith('/publish') && r.url.startsWith('/_/api/projects/')) return json(202, { operation: op });
+      if (r.url.startsWith('/_/api/admin/')) return json(200, adminSites);
+      return json(200, { publish });
+    });
+  }
+
+  it('sends each method and body as CLOUD_ROUTES says (ids URL-encoded; empty bodies are {})', async () => {
+    const f = answering();
+    const api = createCloudApi({ fetch: f.fn });
+    expect(await api.publishSite('neon-synth', { compile: 'latest' })).toEqual(op);
+    expect(await api.publishSite('neon-synth', { compile: '20261002-101500', makeDefault: true })).toEqual(op);
+    expect(await api.unpublishSite('0123456789ab')).toEqual(publish);
+    expect(await api.setDefaultSite('0123456789ab')).toEqual(publish);
+    expect(await api.setDefaultSite(null)).toEqual(publish);
+    expect(await api.adminSites()).toEqual(adminSites);
+    expect(await api.adminUnpublishSite(1002, '0123456789ab')).toEqual(adminSites);
+    expect(await api.adminUnpublishSite(1002, 'a/b', 'phishing page ✋')).toEqual(adminSites);
+    expect(await api.adminPublishing(1002, true, 'spam')).toEqual(adminSites);
+    expect(await api.adminPublishing(1002, false)).toEqual(adminSites);
+    expect(f.calls.map((c) => `${c.method} ${c.url} ${c.body ?? ''}`)).toEqual([
+      'POST /_/api/projects/neon-synth/publish {"compile":"latest"}',
+      'POST /_/api/projects/neon-synth/publish {"compile":"20261002-101500","makeDefault":true}',
+      'POST /_/api/sites/0123456789ab/unpublish {}',
+      'POST /_/api/sites/default {"projectId":"0123456789ab"}',
+      'POST /_/api/sites/default {"projectId":null}',
+      'GET /_/api/admin/sites ',
+      'POST /_/api/admin/users/1002/sites/0123456789ab/unpublish {}',
+      'POST /_/api/admin/users/1002/sites/a%2Fb/unpublish {"reason":"phishing page ✋"}',
+      'POST /_/api/admin/users/1002/publishing {"blocked":true,"reason":"spam"}',
+      'POST /_/api/admin/users/1002/publishing {"blocked":false}',
+    ]);
+    for (const c of f.calls.filter((x) => x.method === 'POST')) expect(c.headers['content-type']).toBe('application/json');
+  });
+
+  it('sends only the keys of the contract (the gateway refuses unknown ones) and no empty reason', async () => {
+    const f = answering();
+    const api = createCloudApi({ fetch: f.fn });
+    await api.publishSite('s', { compile: 'latest', makeDefault: false, extra: 1 } as never);
+    await api.adminUnpublishSite(1, 'p', '');
+    await api.adminPublishing(1, true, '   ');
+    expect(f.calls.map((c) => c.body)).toEqual(['{"compile":"latest","makeDefault":false}', '{}', '{"blocked":true}']);
+  });
+
+  it('refuses an answer of the wrong shape (no operation, no publish, no sites)', async () => {
+    const api = createCloudApi({ fetch: fakeFetch(() => json(200, { ok: true })).fn });
+    await expect(api.publishSite('s', { compile: 'latest' })).rejects.toThrow(/unexpected answer/);
+    await expect(api.unpublishSite('p')).rejects.toThrow(/unexpected answer/);
+    await expect(api.setDefaultSite(null)).rejects.toThrow(/unexpected answer/);
+    await expect(api.adminSites()).rejects.toThrow(/unexpected answer/);
+    await expect(api.adminUnpublishSite(1, 'p')).rejects.toThrow(/unexpected answer/);
+    await expect(api.adminPublishing(1, false)).rejects.toThrow(/unexpected answer/);
+  });
+
+  it("keeps the gateway's refusal: code, message, hint (403 publish-blocked, 409 too-many-sites, 404 publishing off)", async () => {
+    const blocked = 'The administrator turned publishing off for your account. Your published sites are offline.';
+    const f = fakeFetch((r) =>
+      r.url.includes('/publish')
+        ? json(403, { error: 'publishing is off for your account', hint: blocked, code: 'publish-blocked' })
+        : r.url.endsWith('/default')
+          ? json(409, { error: 'you have published 10 projects (the most is 10) — unpublish one first', code: 'too-many-sites' })
+          : json(404, { error: 'not found' }),
+    );
+    const api = createCloudApi({ fetch: f.fn });
+    await expect(api.publishSite('s', { compile: 'latest' })).rejects.toMatchObject({ status: 403, code: 'publish-blocked', hint: blocked });
+    await expect(api.setDefaultSite('p')).rejects.toMatchObject({ status: 409, code: 'too-many-sites' });
+    await expect(api.adminSites()).rejects.toMatchObject({ status: 404 });
   });
 });
 

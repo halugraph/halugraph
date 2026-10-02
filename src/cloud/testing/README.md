@@ -50,6 +50,21 @@ tests that start servers skip on Windows with "cloud mode is Linux-only (spec §
 * **`previewSameSite: true`** (spec §13.7, §13.11) — previews on `http://<id>.hlg.localhost:<port>`, the public host's
   own site (`preview_same_site: true`, like ornio); the default stays `<id>.hlgpv.localhost`, a separate site.
   **`h.previewHost(id)`** / **`h.previewOrigin(id)`** follow the setup.
+* **Published sites** *(spec §13.13)* — publishing is on: `harnessConfig` sets `publish` to `PUBLISH_DOMAIN`
+  (`hlgpub.localhost`, a site of its own) with `publishing.access: everyone` and the defaults of §13.13 (10 sites of
+  100 MiB and 5000 files; `store.host_min_free_gb` is 0, so the disk gate never decides a test that did not ask).
+  `config: { publish: null }` turns it off; a test's own `publish` replaces the whole configuration (smaller limits, or
+  `access: 'acl'` with `aclYaml` entries that say `publish: true`). **`h.siteHost(login)`** =
+  `<login>.hlgpub.localhost:<port>` and **`h.siteOrigin(login)`** = `http://` + that (`siteOriginOf`: the preview port
+  rule); both throw while publishing is off. Send requests to a site with `h.request({ host: h.siteHost(login), … })`
+  (or any http client with `loopbackLookup`). A hostile workspace for the publish pipeline is a `wrapWsd` whose
+  workspace endpoint is a fake supervisor (`../gateway/serverTestKit.ts`'s `site-archive` modes) — `wsdToEndpoint`
+  makes one; `wrapWsd` is applied once and kept across restarts. **`siteSweepIntervalMs`** runs the site store's
+  background sweep (orphans, re-attaches, host changes, leftovers) that often instead of every 60 s.
+* **`h.restartGateway()`** *(spec §13.13 Restarts)* — closes the gateway and starts a new one with the same
+  configuration (data folder, port), secrets, clock, builds and wsd: a restart of halugraph-gateway.service. Workspaces
+  keep running; sessions, profiles and published sites stay; in-memory operations are gone (a poll of one answers 404).
+  Resolves to the new gateway, which `h.gateway` is from then on; `close()` closes it.
 * **`ogDir`** *(spec §13.14)* — the gateway's link-preview pictures folder (`editor.png`, `editor@2x.png`), passed to
   `startGateway` as is (`halugraph-cloud dev --og-dir`); absent: the gateway's default, which is none from the sources.
 * **Preview access** (spec §13.7 Preview access) — **`h.previewStart(id, path?, { dest? })`**: the preview host's start

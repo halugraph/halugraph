@@ -19,7 +19,7 @@ the gateway treats every answer as attacker-controlled (`client.ts`).
 
 | file | what |
 |---|---|
-| `protocol.ts` | wire rules shared by supervisor, client and `local.ts`: `keyMatches` (constant-time, SHA-256 of both), `isValidWorkspaceKey`, `parseListen`, trash names (`trashEntryName` / `parseTrashEntryName`), limits (`MAX_BUNDLE_BYTES` 2 GiB, `USAGE_MAX_AGE_MS` 10 min, `TRASH_KEEP_MS` 7 days), and the shape checks of every untrusted answer (`asSupervisorProject`, `asActivityResponse`, `asSupervisorActivity`, `asSupervisorUsage`, `asGitRemoteInfo`, `asGitPullResult`, `asGitOperation`) and of the start options (`asStartOptions`: every field; *(auth: password)* the push mode — top-level `push` and `hosted.push`, each exactly `gateway` or `workspace`, either alone enough, both must agree — is kept in both places for the project server; absent stays absent) — they never throw |
+| `protocol.ts` | wire rules shared by supervisor, client and `local.ts`: `keyMatches` (constant-time, SHA-256 of both), `isValidWorkspaceKey`, `parseListen`, trash names (`trashEntryName` / `parseTrashEntryName`), limits (`MAX_BUNDLE_BYTES` 2 GiB, `USAGE_MAX_AGE_MS` 10 min, `TRASH_KEEP_MS` 7 days), and the shape checks of every untrusted answer (`asSupervisorProject`, `asActivityResponse`, `asSupervisorActivity`, `asSupervisorUsage`, `asGitRemoteInfo`, `asGitPullResult`, `asGitOperation`) and of the start options (`asStartOptions`: every field; *(auth: password)* the push mode — top-level `push` and `hosted.push`, each exactly `gateway` or `workspace`, either alone enough, both must agree — is kept in both places for the project server; absent stays absent; *(publishing, spec §13.13)* `hosted.publishUrl` is kept when it is an `http(s)` URL of at most 2048 characters, else the options are refused) — they never throw. *(spec §13.13)* The site archive's constants: `SITE_ARCHIVE_CONTENT_TYPE` (`application/x-halugraph-site`), `SITE_ARCHIVE_VERSION` 1, `MAX_SITE_HEADER_BYTES` 4096, `MAX_SITE_REFUSAL_BYTES` 64 KiB |
 | `supervisor.ts` | `startSupervisor(o)` → `{port, close(), closed}` and `runSupervisor(argv)` (the CLI: flags below; prints `{"ready":{"port":N}}` first; SIGTERM / SIGINT / `POST /control/shutdown` / the end of stdin with `--exit-with-stdin` → every running template clone stopped (git killed, its staging folder removed; waits ≤ 10 s) and every project server stopped in parallel, then exit). Start-up never blocks on the home's leftovers: the expired trash, staging folders of a crashed import / create / template and old bundles in `~/.halugraph-tmp` are listed before it listens and removed in the background afterwards. `templateLimits` (tests) lowers the bounds of a template clone. `controlTarget` / `proxyTarget` (raw request targets, below), `saveBody` (a request body to a 0600 file; every destination failure rejects, ENOSPC / EDQUOT → 507 `full`), `BUNDLE_TMP_DIR` |
 | `runner.ts` | `ProjectRunner`: project servers as children (`cloudCommand(['project-server', spec, '--exit-with-stdin'])`, own process group, cwd = the project), the ready line, the limit (409 `too-many-projects` with `running`), the terminal check (409 `running-elsewhere` with `pid`), stop = `POST /api/shutdown` ≤ 3 s, then the whole tree (collected before the shutdown) |
 | `projectServer.ts` | `runProjectServer(argv)`: reads the spec (`ProjectServerSpec`, checked), `startServer({root, host:'127.0.0.1', port:0, previewPort:0, open:false, uiDir:null, allowOrigins:[publicOrigin], maxAttachmentMb, hosted})` (`hosted.push` = the spec's `push` when given: `workspace` → the server serves remote / push / pull itself and publishes `ProjectInfo.hosted.push`, spec §13.8), prints `{"ready":{"port","previewPort","terminalToken"}}`; `{"alreadyRunning":{"pid","url"}}` + exit 3 when a server runs for the project; `{"error":{…}}` + exit 1 otherwise |
@@ -31,7 +31,8 @@ the gateway treats every answer as attacker-controlled (`client.ts`).
 | `usage.ts` | `walkUsage(root, seen)` (st_blocks × 512, each inode once, symlinks not followed, iterative) and `CachedMeasure` (at most every 10 min, one run shared) — also the plain-dir usage of `local.ts` |
 | `children.ts` | `readJsonLine` (the first JSON-object line of a child's stdout; non-JSON lines skipped; timeout / abort / byte limit), `waitForExit`, `treeOf`, `killTree` (session, group and descendants; `taskkill /T /F` on Windows) |
 | `proxy.ts` | `proxyHttp` (streaming both ways, abort propagation, 502 JSON when unreachable) and `proxyUpgrade` (the upstream's 101 passed on verbatim, then the two sockets piped; a refusal passed on and closed); hop-by-hop headers and the key are never forwarded; `Host: 127.0.0.1:<port>` |
-| `client.ts` | `createSupervisorClient({host, port, key})` → `SupervisorClient`; `SupervisorError(status, message, code?, hint?, running?, pid?)` |
+| `siteArchive.ts` | *(spec §13.13 Publish)* the supervisor's side of a site archive, below: `resolveSiteBuild` (the build from the compile records on disk: an id whose `compile.json` says `succeeded`, or `latest` = `newestSucceeded` over ≤ 10 000 records of ≤ 1 MiB each, opened without following a link; the build folder link-free with a regular `index.html`), `walkSiteBuild` (pass 1), `planSiteArchive` (both), `writeSiteArchive` (pass 2 into the response; `end` / `changed` / `truncated` / `gone`), `siteArchiveHeader`, `SiteArchiveRefused(status, body)` — structured refusals only, paths escaped (`escapeSitePath`), `error` a sentence for the gateway's journal |
+| `client.ts` | `createSupervisorClient({host, port, key})` → `SupervisorClient`; `SupervisorError(status, message, code?, hint?, running?, pid?)`; *(spec §13.13)* `siteArchive` (below), `SiteArchiveFailure` (a `SiteArchiveError` with the supervisor's free text as `journal`, for the gateway's journal only), `siteArchiveRefusal`, `siteArchiveByteLimit`, `SITE_ARCHIVE_HEADERS_MS` (60 s; option `siteArchiveHeadersMs`) |
 | `testFakes.ts` | test-only: `writeFakeProjectServer(dir)` (a plain-Node stand-in for `project-server`, markers in the project root change its behaviour; see its header) |
 
 ## The control API
@@ -62,12 +63,46 @@ crash; a full volume while saving → 507 `full`.
 | `POST /control/projects/<slug>/stop` | `{ok:true}`; idempotent |
 | `GET /control/projects/<slug>/git` | the project server's `GET /api/git/remote` (shape-checked); 409 `not-running` |
 | `POST /control/projects/<slug>/bundle {branch}` | `application/x-git-bundle` stream; 404 no such branch; cut off (connection destroyed) above the limit |
+| `POST /control/projects/<slug>/site-archive {compile, maxFiles, maxBytes}` | *(spec §13.13 Publish)* exactly these keys (400 `bad-request`: `compile` a compile id or `latest`, `maxFiles` 1…20 000, `maxBytes` 1…1 GiB) → 200 `application/x-halugraph-site`: the archive of a succeeded build (below). Needs no project server (none is started) and writes nothing into the home. Refusals are JSON `{error, code, rule?, path?, other?, count?, bytes?, limit?}`: 404 `not-found` (no such project), 404 `no-such-build`, 409 `nothing-built`, 413 `too-large`, 422 `refused-content` — its 404s always carry a `code`, so the gateway reads a 404 without one as a supervisor older than the route (`outdated`). It stops when the gateway goes away |
 | `POST /control/projects/<slug>/pull?branch=` | body = the bundle (saved to `~/.halugraph-tmp`) → the project server's `POST /api/git/pull {bundle, branch}` → polls its operation → `GitPullResult`, or 409 with the operation's `GitErrorCode`; the temp bundle is gone before the answer; 409 `not-running`; 507 `full` |
 | `POST /control/projects/<slug>/tracking {branch, sha}` | `git update-ref refs/remotes/github/<branch> <sha>` |
 | `GET /control/activity` | `SupervisorActivity`: each running server's `GET /api/activity` (5 s, ≤ 64 KiB, invalid answers left out) and `lastActivityAt` = max(own create / import / rename / trash / empty, `lastIoAt`, `lastAgentActivityAt`, now while a compile is active) |
 | `GET /control/usage` | per project `bytes` (the whole folder) and `compilesBytes` (`agents/compiles`, only when it resolves inside the project), `trashBytes`, `measuredAt`; at most every 10 min |
 | `POST /control/trash/empty`, `POST /control/shutdown` | `{ok:true}` |
 | `/p/<slug>/…`, `/pv/<slug>/…` | the proxy (the rest of the target verbatim); 503 `not-running`; 400 when the slug part is no slug; upgrades only under `/p/` |
+
+## The site archive (spec §13.13 Publish; `siteArchive.ts`)
+
+The supervisor streams one succeeded build to the gateway, which treats every byte as hostile (its receiver is
+`../gateway/siteReceive.ts`) and writes the snapshot under names it makes up itself.
+
+```
+header  one JSON line, at most 4096 bytes with its "\n":
+        {"v":1,"compile":"<compile id>","files":<N>,"bytes":<B>,"pathBytes":<P>,"skipped":<S>}
+file    u16 BE path length (1…1024) · the path (UTF-8) · u32 BE size · exactly size bytes     — N times
+end     u16 BE 0, then the end of the response
+abort   u16 BE 0xFFFF · u8 reason (1 = changed), then the end of the response          — instead of a file
+```
+
+* **The build**: `agents/compiles/<id>/compile.json` must say `succeeded` (an id: else 404 `no-such-build`); `latest` is
+  the succeeded record that finished last (ties → the newer id; none → 409 `nothing-built`). The folder
+  `agents/compiles/build/<id>/` must be reached from the project root without a link and hold `index.html` as a regular
+  file (else 404 `no-such-build`).
+* **Pass 1, the walk**, decided before the first byte: iterative with `opendir`, names as bytes sorted by byte value per
+  folder. A name starting with "." is skipped (counted in `skipped`, never entered). Refused with 422
+  `refused-content`, naming the path: a symbolic link (`symlink`, inside the build or out of it), a hard link
+  (`hard-link`), a FIFO, socket or device (`special`), a name that is not UTF-8 (`not-utf8`, sent as `\xNN`), any rule
+  of `sitePathProblem` (`control`, `format`, `backslash`, `too-long`, `segment-too-long`, …; a folder of 32 segments is
+  `depth`), two names that differ only in letter case or Unicode form (`case`), a file named like a folder
+  (`file-folder`). Over the limits → 413 `too-large` with whole numbers: `files` (`count`, `limit`), `bytes`,
+  `path-bytes` (2 MiB of paths in all), `entries` (more than 2 × `maxFiles` names visited, folders and hidden ones
+  included).
+* **Pass 2, the stream**: each file opened `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`, `fstat` checked against the walk (a regular
+  file with the same device, inode and size) before its frame and again after its body (also its times); a difference
+  → the abort frame `changed`; a file that shrinks while it is read → the response is destroyed (truncated). It honours
+  backpressure and stops when the gateway goes away.
+* Node has no `openat`: a folder swapped for a link *during* the walk can make it read another file the workspace user
+  can read. The walk defeats links planted before the publish, not a process racing it.
 
 ## `halugraph-cloud workspace` flags
 
@@ -116,16 +151,30 @@ npx vitest run src/cloud/workspace src/cloud/wsd/local.test.ts
   older route set's 405 without a code; *(auth:
   password)* `push` reaches the project server's spec (top level and in `hosted`; a bad or contradicting one → 400),
   a password user's `.gitconfig` (`<login>@<public host>`) at the first project start — concurrent starts, an
-  existing one kept, a home it cannot be written to (logged, the start still succeeds, tried again).
+  existing one kept, a home it cannot be written to (logged, the start still succeeds, tried again); *(spec §13.13)* the
+  site-archive route: the exact content type, no project server started and the home unchanged, every refusal
+  structured (its 404s with a code), each 400, 405, and a gateway that goes away mid-stream.
 * `supervisor.real.test.ts` — **real** project servers in temp homes (through a tsx launcher, so it does not need
   the gateway's `cli.ts`): hosted `ProjectInfo`, the UI WebSocket and the terminal token through the proxy, a
   terminal ended with its server (ps), activity, git, a bundle → bare repository → pull round trip, the 409 of a
   project started with the `halugraph` CLI, rename / trash of a running server, nothing left after close (ps);
   *(auth: password)* `push: workspace` → `ProjectInfo.hosted.push` and `POST /api/git/remote` adds the remote the
   user names (without it: 409 `no-target`).
+* `siteArchive.test.ts` — *(spec §13.13)* the build (an id, `latest` from the records with no project server, a failed
+  record, a record or a build folder reached through a link, a record over 1 MiB, no regular `index.html`), the walk
+  (byte order, dot names skipped and never entered, links inside the build, out of the project and inside the project
+  but outside the build, a hard link, a FIFO, a non-UTF-8 name sent escaped, control / bidi / backslash names, case and
+  Unicode-form collisions, 31 / 32 levels, each 413 with whole numbers incl. `entries` and 2 MiB of path bytes), the
+  stream (exact bytes, a file changed before its frame or while read → the abort frame, one that shrinks → destroyed,
+  backpressure, a reader that goes away) and that nothing in the home changes.
 * `client.test.ts` — every route against the real supervisor, and a hostile supervisor (invalid shapes, non-JSON,
   oversized answers and headers, timeouts, a refused connection, oversized / cut / cancelled bundles);
-  `createFromTemplate`: path and body, at least 7 minutes, local refusals never sent, codes kept, 405 without one.
+  `createFromTemplate`: path and body, at least 7 minutes, local refusals never sent, codes kept, 405 without one;
+  *(spec §13.13)* `siteArchive`: the real supervisor's archive and refusals (`SiteArchiveError` with the structured
+  refusal; a gone project stays a `SupervisorError`), local checks before sending, a 404 / 405 without a code →
+  `outdated`, the free text only as `journal` (the "Sign in again at …" case), every malformed refusal (unknown rule,
+  a rule of another code, a path over 4096 characters, negative or fractional numbers, over 64 KiB) an invalid
+  answer, the exact content type, the byte limit (streamed and declared), an abort, a cut, slow headers.
 * `templates.test.ts` — *(spec §13.8)* `cloneTemplate` against a real git over `startAnonymousGitServer`: history,
   default and configured branch, no tags, no remote; a hostile git configuration of the caller (`insteadOf`, a proxy,
   a credential helper, hooks, `core.fsmonitor`, a smudge filter the template's `.gitattributes` names,

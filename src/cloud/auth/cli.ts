@@ -14,9 +14,16 @@
  *                                                 until their own ACL entry changes — never by an edit of another
  *                                                 entry (works while the ACL is invalid)
  *   halugraph-cloud users revoke --id <n>        the same by GitHub id (a profile that cannot be read)
- *   halugraph-cloud users rebind <login>         release a login bound to another GitHub id (cloud-login-rebound)
+ *   halugraph-cloud users rebind <login> [--yes] release a login bound to another GitHub id (cloud-login-rebound);
+ *                                                 *(spec §13.13)* the host <login>.<publish_domain> goes with the
+ *                                                 login: it prints the old holder's published sites and refuses
+ *                                                 without --yes when there are any (or when it cannot tell)
  *   halugraph-cloud users retire <login>         wsd's `retire`: stop the workspace, move the image to retired/
- *                                                 (docker backend only; refused while the user may still sign in)
+ *                                                 (docker backend only; refused while the user may still sign in);
+ *                                                 *(spec §13.13)* then unpublishes every site of the user (reason
+ *                                                 retired, a `site-unpublished` host-audit record each; a failed
+ *                                                 record or a damaged site store is a warning: their sites are
+ *                                                 not served anyway, the ACL denies them)
  *   halugraph-cloud audit verify [--key-file f]  check the audit chain
  *
  * Every command takes `--config <cloud.yaml>` (default /etc/halugraph/cloud.yaml). `acl check <file>` checks a draft
@@ -50,7 +57,7 @@ import { createAuditLog } from './audit';
 import { dropToDataOwner, errCode, ownerOf, processPrivileges, type Owner, type PrivilegeOps } from './files';
 import { processSecretInput, readNewPassword, type SecretInput } from './passwordInput';
 import { formatPasswordHash, hashPassword } from './passwords';
-import { beginHostAudit, type HostAuditTicket } from './hostAudit';
+import { beginHostAudit, type HostAuditEvent, type HostAuditTicket } from './hostAudit';
 import { requestRevocation, readRevocation, standingOf } from './revoke';
 import { createUserStore, ProfileError } from './users';
 
@@ -87,6 +94,8 @@ interface Parsed {
   /** acl passwd */
   role?: string;
   file?: string;
+  /** users rebind: go on although the login's host has published sites (spec §13.13) */
+  yes?: boolean;
   bad?: string;
 }
 
@@ -105,6 +114,7 @@ function parseArgs(argv: readonly string[], command: string): Parsed {
     const a = args[i];
     const eq = a.indexOf('=');
     if (a === '--json') p.json = true;
+    else if (a === '--yes' && command === 'users') p.yes = true;
     else if (a === '-h' || a === '--help') p.help = true;
     else if (takes(a)) {
       const v = args[++i];
@@ -164,7 +174,7 @@ const ACL_HELP =
   'usage: halugraph-cloud acl check [file] [--json] [--config <cloud.yaml>]\n' +
   '       halugraph-cloud acl passwd <login> [--role admin|user] [--file <acl.yaml>] [--config <cloud.yaml>]\n' +
   '       halugraph-cloud acl hash\n';
-const USERS_HELP = 'usage: halugraph-cloud users {list [--json] | revoke <login> | revoke --id <github id> | rebind <login> | retire <login>} [--config <cloud.yaml>]\n';
+const USERS_HELP = 'usage: halugraph-cloud users {list [--json] | revoke <login> | revoke --id <github id> | rebind <login> [--yes] | retire <login>} [--config <cloud.yaml>]\n';
 const AUDIT_HELP = 'usage: halugraph-cloud audit verify [--key-file <file>] [--config <cloud.yaml>]\n';
 
 export async function runAclCli(argv: readonly string[], io: CliIo = defaultIo()): Promise<number> {
@@ -298,6 +308,10 @@ export async function runUsersCli(argv: readonly string[], io: CliIo = defaultIo
     io.stderr(`halugraph-cloud: ${p.bad ?? 'missing users command'}\n${USERS_HELP}`);
     return 2;
   }
+  if (p.yes && cmd !== 'rebind') {
+    io.stderr(`halugraph-cloud: only users rebind takes --yes\n${USERS_HELP}`);
+    return 2;
+  }
   let byId: number | null = null;
   if (p.id !== undefined) {
     if (cmd !== 'revoke' || login !== undefined || !/^[1-9][0-9]{0,15}$/.test(p.id) || !Number.isSafeInteger(Number(p.id))) {
@@ -387,6 +401,20 @@ export async function runUsersCli(argv: readonly string[], io: CliIo = defaultIo
             `New logins stay refused until ${config.aclPath} changes — remove ${profile.login} from it. Their data stays.\n`,
         );
         return 0;
+      }
+      // the host <login>.<publish_domain> goes with the login (spec §13.13): the old holder's sites are never served
+      // under a parked login, and the next holder gets that origin's visitor storage
+      const sites = await countSites(config, profile.id, clock, owner);
+      const where = config.publish ? ` at https://${profile.login}.${config.publish.domain}/` : '';
+      if (sites === null || sites > 0) {
+        const what = sites === null ? `the published sites of ${profile.login} cannot be counted (the site storage is damaged), so halugraph cannot tell whether the host goes to someone else` : `${profile.login} has ${sites} published site(s)${where}`;
+        if (!p.yes) {
+          io.stderr(
+            `halugraph-cloud: ${what}. Rebinding gives the login, and with it its web address on the publish domain, to whoever signs in as ${profile.login} next; they get what visitors' browsers keep for that address. Run again with --yes to go on.\n`,
+          );
+          return 1;
+        }
+        io.stdout(`${what}: they are kept, and not served while the login is parked; they are served again once their owner signs in under a new login.\n`);
       }
       const released = await users.releaseLogin(profile.login);
       if (!released) {
@@ -521,12 +549,78 @@ async function retire(io: CliIo, config: CloudConfig, profile: UserProfile, cloc
       `retired ${profile.login} (GitHub id ${profile.id}, number ${profile.seq}): the workspace is stopped and the image moved to ${retiredAs}.\n` +
         `The profile stays; if ${profile.login} is invited and signs in again, they start with a new, empty image.\n`,
     );
+    await unpublishRetired(io, config, profile, clock, owner);
     return 0;
   } catch (e) {
     const msg = (e as Error).message;
     await finish('failed', msg);
     io.stderr(`halugraph-cloud: users retire ${profile.login} failed: ${msg}\n`);
     return 1;
+  }
+}
+
+/** The host-audit event of a site takedown (spec §13.13): not one of the identity area, the host CLI may report it (hostAudit.ts). */
+const SITE_UNPUBLISHED: HostAuditEvent = 'site-unpublished';
+
+/** Whether this host ever published (`data_dir/sites/` exists). */
+async function hasSites(config: CloudConfig): Promise<boolean> {
+  return fsp.lstat(path.join(config.dataDir, 'sites')).then(
+    () => true,
+    () => false,
+  );
+}
+
+/** How many sites `userId` has (spec §13.13); 0 when nothing was ever published, null when the storage is damaged. */
+async function countSites(config: CloudConfig, userId: number, clock: Clock, owner: Owner | null): Promise<number | null> {
+  if (!(await hasSites(config))) return 0;
+  const { openSiteStore } = await import('../gateway/sites');
+  const store = await openSiteStore({ dataDir: config.dataDir, clock, owner, create: false, refreshMs: 0 });
+  try {
+    return store.state() === 'ok' ? store.ofUser(userId).sites.length : null;
+  } finally {
+    await store.close();
+  }
+}
+
+/**
+ * `users retire` (spec §13.13 Access and takedown): every site of the retired user is unpublished (reason `retired`;
+ * deleted by the gateway's sweep after 5 min), each with a `site-unpublished` host-audit record. A takedown: a record
+ * that cannot be written, or a damaged site store, is a warning (the user's sites are not served anyway).
+ */
+async function unpublishRetired(io: CliIo, config: CloudConfig, profile: UserProfile, clock: Clock, owner: Owner | null): Promise<void> {
+  if (!(await hasSites(config))) return;
+  const { openSiteStore } = await import('../gateway/sites');
+  const store = await openSiteStore({ dataDir: config.dataDir, clock, owner, create: false, refreshMs: 0 });
+  try {
+    const sites = store.ofUser(profile.id).sites;
+    if (sites.length === 0) return;
+    const slugOf = (projectId: string, fallback: string) => {
+      const p = Object.prototype.hasOwnProperty.call(profile.projects, projectId) ? profile.projects[projectId] : undefined;
+      return p?.id === projectId ? p.slug : fallback;
+    };
+    const tickets: (HostAuditTicket | null)[] = [];
+    for (const s of sites) {
+      const target = `${profile.login}/${slugOf(s.projectId, s.slug)}`;
+      tickets.push(
+        await beginHostAudit(config.dataDir, { event: SITE_UNPUBLISHED, target }, clock, owner).catch((e: Error) => {
+          io.stderr(`halugraph-cloud: warning: not recorded in the audit log: site-unpublished ${target} (${e.message}); the takedown goes on\n`);
+          return null;
+        }),
+      );
+    }
+    let result: 'ok' | 'failed' = 'ok';
+    let reason = 'retired';
+    try {
+      const gone = await store.unpublishAll(profile.id, 'retired');
+      io.stdout(`unpublished ${gone.length} published site(s) of ${profile.login} (deleted by the gateway within minutes).\n`);
+    } catch (e) {
+      result = 'failed';
+      reason = `retired: ${(e as Error).message}`;
+      io.stderr(`halugraph-cloud: warning: the published sites of ${profile.login} could not be unpublished (${(e as Error).message}); they are not served (the ACL denies ${profile.login}) — repair the site storage (halugraph-cloud sites rebuild-index), then: halugraph-cloud sites unpublish ${profile.login} --all\n`);
+    }
+    for (const t of tickets) await t?.finish({ result, reason }).catch(() => undefined);
+  } finally {
+    await store.close();
   }
 }
 

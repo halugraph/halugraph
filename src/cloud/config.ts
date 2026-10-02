@@ -26,7 +26,16 @@
  *     (unknown keys refused): `id` a slug, unique, never `empty`; `title` ≤ 80 and `description` ≤ 500 characters;
  *     `repo` by `templateRepoProblem` (https://; http:// only on a loopback host with `insecure_dev`), a `repo` holding
  *     `<` or `>` named as the example's placeholder not filled in; `branch` `isValidBranchName`. Absent → `[]`.
- *     `cloudConfigProblem` re-checks a list built in code (the harness, `halugraph-cloud dev`).
+ *     `cloudConfigProblem` re-checks a list built in code (the harness, `halugraph-cloud dev`);
+ *   - `publish_domain` and `publishing:` (spec §13.13 Configuration) → `CloudConfig.publish` (null: off, also when only
+ *     `publishing:` is there — it is checked all the same, so a typo never waits for the day the domain is set):
+ *     `publish_domain` lower-cased, a trailing dot dropped, `LABEL_RE` labels, not an IP literal, exactly two labels (its
+ *     own site: no published site can set cookies for a parent domain; two-part public suffixes are not supported); it
+ *     must not equal, contain or be inside the public host or the preview domain, nor share a site with either (no
+ *     escape hatch); `publishing.access` `acl` (default) | `everyone`, `max_sites` 1…100 (10), `max_site_mb` 1…1024 (100;
+ *     `maxSiteBytes` in bytes), `max_site_files` 1…20 000 (5000), whole numbers. `cloudConfigProblem` repeats the domain
+ *     and clash rules for a configuration built in code (the harness, `halugraph-cloud dev`), whose limits may be smaller
+ *     than cloud.yaml's minimums (tests), never larger than its maximums.
  *
  * `loadGatewaySecrets` reads the systemd credentials (`$CREDENTIALS_DIRECTORY/github-client-secret`, `session-key`;
  * with `auth: password` only `session-key` — the client secret is neither needed nor loaded); the `HALUGRAPH_DEV_*`
@@ -44,7 +53,7 @@ import { parseDocument } from 'yaml';
 import { RESERVED_TEMPLATE_ID } from '../shared/cloudApi';
 import { isValidBranchName, isValidSlug, previewHostId } from '../shared/cloudNames';
 import { HALUGRAPH_VERSION } from '../shared/version';
-import type { CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig } from './contracts';
+import type { CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig, PublishConfig } from './contracts';
 import { appRoot, runningFromSource } from './entry';
 import { isLoopbackHost, LABEL_RE } from './loopback';
 import { isTemplatePlaceholder, templateRepoProblem } from './templateRepo';
@@ -248,7 +257,106 @@ const TOP_KEYS = [
   'idle',
   'sessions',
   'project_templates',
+  'publish_domain',
+  'publishing',
 ] as const;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Published sites (spec §13.13 Configuration)
+
+const MIB = 1024 * 1024;
+/** `publishing:`'s defaults and bounds (spec §13.13 Configuration). */
+export const PUBLISHING_LIMITS = {
+  maxSites: { def: 10, min: 1, max: 100 },
+  maxSiteMb: { def: 100, min: 1, max: 1024 },
+  maxSiteFiles: { def: 5000, min: 1, max: 20_000 },
+} as const;
+export const PUBLISH_ACCESS = ['acl', 'everyone'] as const;
+const PUBLISHING_KEYS = ['access', 'max_sites', 'max_site_mb', 'max_site_files'] as const;
+
+/** A `PublishConfig` for `domain` with the defaults of §13.13 (`over` replaces them): the harness, `halugraph-cloud dev`. */
+export function publishConfig(domain: string, over: Partial<Omit<PublishConfig, 'domain'>> = {}): PublishConfig {
+  return {
+    domain,
+    access: 'acl',
+    maxSites: PUBLISHING_LIMITS.maxSites.def,
+    maxSiteBytes: PUBLISHING_LIMITS.maxSiteMb.def * MIB,
+    maxSiteFiles: PUBLISHING_LIMITS.maxSiteFiles.def,
+    ...over,
+  };
+}
+
+const PUBLISH_DOMAIN_SHAPE = '"publish_domain" must be a domain name (letters, digits, hyphens and dots; no scheme, no port)';
+
+/**
+ * Why `d` (lower case, no trailing dot) cannot be a publish domain by itself, or null: `LABEL_RE` labels, not an IP
+ * literal (a last label of digits or `0x…` is an IPv4 address to a browser's URL parser), exactly two labels — its own
+ * site (`siteOf(d) === d`), so no published site can set cookies for a parent domain.
+ */
+function publishDomainShapeProblem(d: string): string | null {
+  const labels = d.split('.');
+  if (d.length > 253 || !labels.every((l) => LABEL_RE.test(l))) return PUBLISH_DOMAIN_SHAPE;
+  if (net.isIP(d) || /^(?:\d+|0x[0-9a-f]*)$/.test(labels[labels.length - 1])) return `"publish_domain" ${d} is an IP address; publishing needs a domain name of its own (spec §13.13)`;
+  if (siteOf(d) !== d || labels.length !== 2) {
+    return `"publish_domain" ${d} must be a registrable domain of exactly two labels, like halugraph.cc: a domain under one of your other domains would let published sites set cookies for it, and domains under a two-part public suffix (example.co.uk) are not supported in this version (spec §13.13)`;
+  }
+  return null;
+}
+
+/**
+ * The publish domain against the public host and the preview domain (spec §13.13 startup errors): it must not equal,
+ * contain or be contained in either, nor share a site with the public host or the preview hosts. No escape hatch
+ * (unlike `preview_same_site`). With two labels the site rule follows from the first three; it stays as a guard.
+ */
+function publishDomainClash(d: string, publicHost: string, previewDomain: string): string | null {
+  const bare = (h: string) => h.toLowerCase().replace(/\.$/, '');
+  for (const [what, host, site] of [
+    ['the public host', bare(publicHost), siteOf(bare(publicHost))],
+    ['the preview domain', bare(previewDomain), siteOf(`${'a'.repeat(16)}.${bare(previewDomain)}`)],
+  ] as const) {
+    const relation = d === host ? 'is' : host.endsWith(`.${d}`) ? 'contains' : d.endsWith(`.${host}`) ? 'is inside' : siteOf(d) === site ? 'is on the same site as' : null;
+    if (relation) return `"publish_domain" ${d} ${relation} ${what} ${host}: published sites need a registrable domain of their own, apart from halugraph and its previews (spec §13.13)`;
+  }
+  return null;
+}
+
+/** `publish_domain` + `publishing:` of cloud.yaml → `CloudConfig.publish` (null: off). `publishing:` is checked either way. */
+function parsePublishing(root: Obj): PublishConfig | null {
+  const p = section(root, 'publishing', 'publishing', PUBLISHING_KEYS);
+  const accessRaw = p.access;
+  if (accessRaw !== undefined && accessRaw !== null && (typeof accessRaw !== 'string' || !(PUBLISH_ACCESS as readonly string[]).includes(accessRaw))) fail(`"publishing.access" must be ${PUBLISH_ACCESS.join(' or ')}`);
+  const L = PUBLISHING_LIMITS;
+  const maxSites = num(p, 'max_sites', 'publishing.max_sites', L.maxSites.def, { min: L.maxSites.min, max: L.maxSites.max, int: true });
+  const maxSiteMb = num(p, 'max_site_mb', 'publishing.max_site_mb', L.maxSiteMb.def, { min: L.maxSiteMb.min, max: L.maxSiteMb.max, int: true });
+  const maxSiteFiles = num(p, 'max_site_files', 'publishing.max_site_files', L.maxSiteFiles.def, { min: L.maxSiteFiles.min, max: L.maxSiteFiles.max, int: true });
+  if (root.publish_domain === undefined || root.publish_domain === null) return null;
+  const domain = str(root, 'publish_domain', 'publish_domain').toLowerCase().replace(/\.$/, '');
+  const shape = publishDomainShapeProblem(domain);
+  if (shape) fail(shape);
+  return { domain, access: accessRaw === 'everyone' ? 'everyone' : 'acl', maxSites, maxSiteBytes: maxSiteMb * MIB, maxSiteFiles };
+}
+
+/**
+ * `cloudConfigProblem`'s part for `publish` (spec §13.13): the domain's form and the clash rules as cloud.yaml's, the
+ * access, and the limits as whole numbers of at least 1 and at most cloud.yaml's maximum (a configuration built in code
+ * — a test's — may use smaller limits than cloud.yaml allows, never larger ones).
+ */
+function publishProblem(c: CloudConfig, publicHost: string): string | null {
+  const p: unknown = c.publish;
+  if (p === undefined || p === null) return null;
+  if (!isObj(p)) return '"publish" must be a publishing configuration (domain, access, maxSites, maxSiteBytes, maxSiteFiles)';
+  if (typeof p.domain !== 'string') return PUBLISH_DOMAIN_SHAPE;
+  if (p.domain !== p.domain.toLowerCase() || p.domain.endsWith('.')) return '"publish_domain" must be lower case, without a trailing dot';
+  const problem = publishDomainShapeProblem(p.domain) ?? publishDomainClash(p.domain, publicHost, c.previewDomain);
+  if (problem) return problem;
+  if (!(PUBLISH_ACCESS as readonly unknown[]).includes(p.access)) return `"publishing.access" must be ${PUBLISH_ACCESS.join(' or ')}`;
+  const whole = (v: unknown, max: number) => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= max;
+  const L = PUBLISHING_LIMITS;
+  if (!whole(p.maxSites, L.maxSites.max)) return `"publishing.max_sites" must be a whole number from 1 to ${L.maxSites.max}`;
+  if (!whole(p.maxSiteBytes, L.maxSiteMb.max * MIB)) return `"publishing.max_site_mb" must be from 1 to ${L.maxSiteMb.max} (MiB)`;
+  if (!whole(p.maxSiteFiles, L.maxSiteFiles.max)) return `"publishing.max_site_files" must be a whole number from 1 to ${L.maxSiteFiles.max}`;
+  return null;
+}
 
 /** At most this many `project_templates` (spec §13.8). */
 export const MAX_PROJECT_TEMPLATES = 20;
@@ -490,6 +598,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     perUser: num(se, 'per_user', 'sessions.per_user', 20, { min: 1, max: 10_000, int: true }),
   };
   const projectTemplates = parseProjectTemplates(root, insecureDev);
+  const publish = parsePublishing(root);
 
   const config: CloudConfig = {
     publicUrl,
@@ -512,6 +621,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     idle,
     sessions,
     projectTemplates,
+    publish,
     version: o.version ?? devReleaseName(),
   };
   const problem = cloudConfigProblem(config);
@@ -567,7 +677,7 @@ export function cloudConfigProblem(c: CloudConfig): string | null {
     if (gh) return gh;
   }
   if (pub.protocol !== 'https:' && !(pub.protocol === 'http:' && c.insecureDev)) return '"public_url" is plain http, which needs insecure_dev: true (development only)';
-  return passwordEmailHostProblem(c.auth, c.publicUrl) ?? projectTemplatesProblem(c.projectTemplates, c.insecureDev);
+  return passwordEmailHostProblem(c.auth, c.publicUrl) ?? projectTemplatesProblem(c.projectTemplates, c.insecureDev) ?? publishProblem(c, pub.hostname);
 }
 
 /** The release name when running from the sources: `<version>-dev`. */

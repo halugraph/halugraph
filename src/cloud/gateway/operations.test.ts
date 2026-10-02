@@ -1,6 +1,6 @@
 import type { GitOperation } from '../../shared/api';
 import type { CloudOperation } from '../../shared/cloudApi';
-import { createJobSlots, createOperationStore, OPERATION_RETENTION_MS, servicesState } from './operations';
+import { createJobSlots, createOperationStore, createPublishSlots, MAX_CONCURRENT_PUBLISHES, OPERATION_RETENTION_MS, PUBLISH_COOLDOWN_MS, servicesState } from './operations';
 
 function fakeClock(start = Date.parse('2026-10-01T10:00:00.000Z')) {
   let t = start;
@@ -94,5 +94,56 @@ describe('job slots (spec §13.8: one job per user, max_concurrent_jobs overall)
     const deps = { config: { capacity: { maxConcurrentJobs: 1 } } } as never;
     expect(servicesState(deps)).toBe(servicesState(deps));
     expect(servicesState(deps)).not.toBe(servicesState({ config: { capacity: { maxConcurrentJobs: 1 } } } as never));
+  });
+});
+
+describe('publish slots (spec §13.13 Concurrency: one per user, 3 in all, the cooldown)', () => {
+  const run = (projectId: string) => ({ projectId, opId: `op_${projectId}`, abort: new AbortController() });
+  it('allows one publish per user and MAX_CONCURRENT_PUBLISHES (3) overall, apart from the job slots', () => {
+    expect(MAX_CONCURRENT_PUBLISHES).toBe(3);
+    const slots = createPublishSlots();
+    const a = slots.acquire(1, run('aaaaaaaaaaaa'));
+    expect(a.ok).toBe(true);
+    expect(slots.acquire(1, run('bbbbbbbbbbbb'))).toEqual({ ok: false, reason: 'user' });
+    expect(slots.acquire(2, run('cccccccccccc')).ok).toBe(true);
+    expect(slots.acquire(3, run('dddddddddddd')).ok).toBe(true);
+    expect(slots.acquire(4, run('eeeeeeeeeeee'))).toEqual({ ok: false, reason: 'capacity' });
+    expect(slots.count()).toBe(3);
+    if (a.ok) {
+      a.release();
+      a.release(); // idempotent
+    }
+    expect(slots.count()).toBe(2);
+    expect(slots.acquire(4, run('eeeeeeeeeeee')).ok).toBe(true);
+    // pushes and pulls use other slots
+    const deps = { config: { capacity: { maxConcurrentJobs: 1 } } } as never;
+    const st = servicesState(deps);
+    st.publishing.acquire(9, run('ffffffffffff'));
+    expect(st.jobs.acquire(9).ok).toBe(true);
+  });
+  it('says which project of a user publishes (rename and trash wait) and aborts it (an unpublish wins)', () => {
+    const slots = createPublishSlots();
+    const r = run('aaaaaaaaaaaa');
+    const got = slots.acquire(1, r);
+    expect(slots.busyProject(1, 'aaaaaaaaaaaa')).toBe(true);
+    expect(slots.busyProject(1, 'bbbbbbbbbbbb')).toBe(false);
+    expect(slots.busyProject(2, 'aaaaaaaaaaaa')).toBe(false);
+    expect(slots.abort(2)).toBe(false);
+    expect(slots.abort(1)).toBe(true);
+    expect(r.abort.signal.aborted).toBe(true);
+    // a released slot is not aborted by a later abort; a slot released by another run is never freed by this one
+    if (got.ok) got.release();
+    expect(slots.busyProject(1, 'aaaaaaaaaaaa')).toBe(false);
+    expect(slots.abort(1)).toBe(false);
+  });
+  it('the cooldown after a timeout or a refused build: 5 minutes, per user', () => {
+    expect(PUBLISH_COOLDOWN_MS).toBe(5 * 60_000);
+    const slots = createPublishSlots();
+    const t = Date.parse('2026-10-01T10:00:00.000Z');
+    expect(slots.cooldownLeft(1, t)).toBe(0);
+    slots.startCooldown(1, t);
+    expect(slots.cooldownLeft(1, t + 1000)).toBe(PUBLISH_COOLDOWN_MS - 1000);
+    expect(slots.cooldownLeft(2, t + 1000)).toBe(0);
+    expect(slots.cooldownLeft(1, t + PUBLISH_COOLDOWN_MS)).toBe(0);
   });
 });

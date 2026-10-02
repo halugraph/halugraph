@@ -1,13 +1,21 @@
 /**
  * Project dialogs of the dashboard: new project (with the **Template** choice of spec §13.8 New project from a
  * template), rename, move to the trash, preview link (spec §13.1, §13.7 — a preview opens only for its owner, Preview
- * access).
+ * access), and *(spec §13.13)* the published site (`SiteDialog`).
  *
  * New project: **Empty project** (always first, the default) answers 202 and the dialog closes at once — the Projects
  * card follows the operation. A template is a clone in the workspace that takes seconds and can fail for reasons the
  * user should read where they chose it, so the dialog follows that operation itself: a status line with the gateway's
  * progress, **Hide** (or Escape) hands the operation to the Projects card, done closes it with "Created <slug>", and a
  * failure shows the gateway's message and hint with the fields kept, so **Create** tries again.
+ *
+ * Published site… (`SiteDialog`, spec §13.13 UI: the dashboard): published — the address with **Copy link** and
+ * **Open** (a new tab, no opener), the facts, the shadowed paths, **Make this my default site** applied at once,
+ * **Republish latest build** (sends `latest`) and **Unpublish…** (confirmed); not published — the address it would
+ * have, the switch (sent as `makeDefault`) and **Publish latest build**. A publish is followed in the dialog like a
+ * template create (progress, **Hide** hands it to the Projects card, the build it published, or the gateway's message
+ * and hint; `outdated` offers **Restart workspace**, `preview-link` the **Preview link…** dialog). With
+ * `me.publish.problem` its text replaces the publishing controls (**Unpublish…** stays: it is always allowed).
  */
 import { useEffect, useId, useRef, useState } from 'react';
 import {
@@ -27,13 +35,16 @@ import {
   Radio,
   RadioGroup,
   Stack,
+  Switch,
   TextField,
   Typography,
 } from '@mui/material';
-import type { CloudOperation, CloudProject, CloudProjectCreateRequest, CloudProjectTemplate } from '../shared/cloudApi';
+import type { CloudOperation, CloudProject, CloudProjectCreateRequest, CloudProjectTemplate, CloudPublishInfo, CloudSite } from '../shared/cloudApi';
 import { slugProblem } from '../shared/cloudNames';
+import { CloudApiError } from './api';
 import { ConfirmDialog, DialogError } from './components';
 import { useDashEnv } from './env';
+import { formatBytes, safeSiteUrl, siteAddressOf, siteFactsText } from './format';
 import { DASH_LABELS } from './labels';
 import { pollOperation } from './operations';
 import { errorText, useToast } from './toast';
@@ -288,17 +299,31 @@ export function NewProjectDialog({
   );
 }
 
-export function RenameDialog({ project, taken, onClose, onRenamed }: { project: CloudProject | null; taken: string[]; onClose: () => void; onRenamed: (p: CloudProject | null) => void }) {
-  return project ? <RenameDialogOpen key={project.slug} project={project} taken={taken} onClose={onClose} onRenamed={onRenamed} /> : null;
+/** *(spec §13.13)* What a rename does to a published site (the new address is the one typed, once it is a valid name). */
+export function renameSiteText(newUrl: string): string {
+  return `Its published site moves to ${newUrl}; the old address stops working, and links baked into the build keep the old one until you publish again.`;
 }
 
-function RenameDialogOpen({ project, taken, onClose, onRenamed }: { project: CloudProject; taken: string[]; onClose: () => void; onRenamed: (p: CloudProject | null) => void }) {
+/** *(spec §13.13)* What the trash does to a published site. */
+export function trashSiteText(url: string): string {
+  return `Its published site ${url} is taken down.`;
+}
+
+type RenameProps = { project: CloudProject | null; taken: string[]; publish?: CloudPublishInfo; onClose: () => void; onRenamed: (p: CloudProject | null) => void };
+
+export function RenameDialog({ project, ...rest }: RenameProps) {
+  return project ? <RenameDialogOpen key={project.slug} project={project} {...rest} /> : null;
+}
+
+function RenameDialogOpen({ project, taken, publish, onClose, onRenamed }: Omit<RenameProps, 'project'> & { project: CloudProject }) {
   const { api } = useDashEnv();
   const [to, setTo] = useState(project.slug);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ message: string; hint?: string } | null>(null);
   const problem = to === project.slug ? null : newSlugProblem(to, taken);
   const unchanged = to === project.slug;
+  // a published project's site follows its slug (spec §13.13 Paths follow the project)
+  const newSiteUrl = publish && project.site ? siteAddressOf(publish, !unchanged && to !== '' && !problem ? to : '<new name>') : null;
   const submit = async () => {
     if (problem || unchanged || to === '' || busy) return;
     setBusy(true);
@@ -318,6 +343,7 @@ function RenameDialogOpen({ project, taken, onClose, onRenamed }: { project: Clo
       <DialogContent>
         <DialogContentText sx={{ fontSize: 13, mb: 2 }}>
           The project moves to a new address; open pages of it stop working and links to it change. Its preview link and push target stay.
+          {newSiteUrl ? ` ${renameSiteText(newSiteUrl)}` : ''}
         </DialogContentText>
         <TextField
           label="New name"
@@ -346,12 +372,16 @@ function RenameDialogOpen({ project, taken, onClose, onRenamed }: { project: Clo
   );
 }
 
-export function TrashDialog({ project, onClose, onTrashed }: { project: CloudProject | null; onClose: () => void; onTrashed: (slug: string) => void }) {
-  return project ? <TrashDialogOpen key={project.slug} project={project} onClose={onClose} onTrashed={onTrashed} /> : null;
+type TrashProps = { project: CloudProject | null; publish?: CloudPublishInfo; onClose: () => void; onTrashed: (slug: string) => void };
+
+export function TrashDialog({ project, ...rest }: TrashProps) {
+  return project ? <TrashDialogOpen key={project.slug} project={project} {...rest} /> : null;
 }
 
-function TrashDialogOpen({ project, onClose, onTrashed }: { project: CloudProject; onClose: () => void; onTrashed: (slug: string) => void }) {
+function TrashDialogOpen({ project, publish, onClose, onTrashed }: Omit<TrashProps, 'project'> & { project: CloudProject }) {
   const { api } = useDashEnv();
+  // the trash unpublishes the project's site (spec §13.13 Access and takedown)
+  const siteUrl = publish && project.site ? (safeSiteUrl(project.site.url) ?? siteAddressOf(publish, project.slug)) : null;
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ message: string; hint?: string } | null>(null);
@@ -377,6 +407,7 @@ function TrashDialogOpen({ project, onClose, onTrashed }: { project: CloudProjec
       <DialogContent>
         <DialogContentText sx={{ fontSize: 13, mb: 2 }}>
           The project stops and its folder moves to the trash, which is emptied after 7 days (or with Empty trash). Push it first if you want to keep a copy.
+          {siteUrl ? ` ${trashSiteText(siteUrl)}` : ''}
         </DialogContentText>
         <TextField
           label={label}
@@ -405,14 +436,27 @@ function TrashDialogOpen({ project, onClose, onTrashed }: { project: CloudProjec
 
 /**
  * *(spec §13.7 Preview access)* The Preview link dialog's text: a preview opens only in its owner's signed-in browser.
- * The site has no publish domain yet, so there is no "publish it" sentence (Publish adds one where it exists).
+ * While the site has a publish domain (`me.publish`), `PUBLISH_INSTEAD_TEXT` follows it.
  */
 export const PREVIEW_LINK_TEXT =
   "Only you can open this link — in a browser where you are signed in to halugraph (on a phone, sign in there first). It shows the project's builds while the project is running.";
+/** *(spec §13.7 Dashboard and documentation)* Added to `PREVIEW_LINK_TEXT` only while the site has a publish domain. */
+export const PUBLISH_INSTEAD_TEXT = 'To show an app to other people, publish it.';
 /** What rotating does (spec §13.7): the old address stops at once, open tabs included; a running project restarts. */
 export const ROTATE_PREVIEW_TEXT = 'The current link stops working at once, also in tabs that have it open. If the project is running it restarts, so the Preview panel uses the new link.';
 
-export function PreviewDialog({ project, onClose, onRotated }: { project: CloudProject | null; onClose: () => void; onRotated: (p: CloudProject | null) => void }) {
+export function PreviewDialog({
+  project,
+  publishing = false,
+  onClose,
+  onRotated,
+}: {
+  project: CloudProject | null;
+  /** The site has a publish domain (`me.publish`). */
+  publishing?: boolean;
+  onClose: () => void;
+  onRotated: (p: CloudProject | null) => void;
+}) {
   const { api, copy } = useDashEnv();
   const { toast, toastError } = useToast();
   const [confirm, setConfirm] = useState(false);
@@ -422,7 +466,7 @@ export function PreviewDialog({ project, onClose, onRotated }: { project: CloudP
     <Dialog open onClose={onClose} aria-labelledby="preview-title" maxWidth="sm" fullWidth>
       <DialogTitle id="preview-title">Preview link of {project.slug}</DialogTitle>
       <DialogContent>
-        <DialogContentText sx={{ fontSize: 13, mb: 2 }}>{PREVIEW_LINK_TEXT}</DialogContentText>
+        <DialogContentText sx={{ fontSize: 13, mb: 2 }}>{publishing ? `${PREVIEW_LINK_TEXT} ${PUBLISH_INSTEAD_TEXT}` : PREVIEW_LINK_TEXT}</DialogContentText>
         <TextField label="Preview link" value={url} fullWidth slotProps={{ htmlInput: { 'aria-label': 'Preview link', readOnly: true, style: mono, onFocus: (e: React.FocusEvent<HTMLInputElement>) => e.target.select() } }} />
         {!project.running ? (
           <Alert severity="info" sx={{ mt: 1.5 }}>
@@ -466,6 +510,341 @@ export function PreviewDialog({ project, onClose, onRotated }: { project: CloudP
         }}
       >
         <Typography sx={{ fontSize: 13 }}>{ROTATE_PREVIEW_TEXT}</Typography>
+      </ConfirmDialog>
+    </Dialog>
+  );
+}
+
+/** *(spec §13.13 UI)* The site dialog's sentences; the project page's Publish dialog says the same (src/ui/cloud). */
+export const SITE_TEXT = {
+  intro: 'Publishing copies a build of this project to a public address, where anyone can open it. It stays up while your workspace sleeps, until you unpublish it.',
+  origin: (origin: string) =>
+    `All your published projects share ${origin}: a script in one can read what the others keep in visitors' browsers. They are listed at that address unless you choose a default. Published sites keep no cookies.`,
+  latest: 'This publishes the newest successful build of the project; your workspace starts if it is stopped.',
+  limits: (size: string, files: number) => `Up to ${size} and ${files} files. Files and folders whose names start with “.” are left out. Use relative paths in the build, as the preview does.`,
+  defaultAlso: (host: string) => `Also at ${host}`,
+  defaultReplaces: (other: string, host: string) => `Replaces ${other} at ${host}`,
+  shadowing: (slug: string, host: string, def: string) => `Publishing ${slug} hides /${slug}/ of your default site at ${host} (it stays at /${def}/${slug}/).`,
+  shadowed: (host: string, names: readonly string[], slug: string) =>
+    `On ${host} these paths of this site are hidden by your other published projects: ${names.map((n) => `/${n}/`).join(', ')}. They still work under /${slug}/.`,
+  tooMany: (n: number, max: number) => `You have published ${n} projects (the most is ${max}) — unpublish one first.`,
+  offline: 'This site is not served right now.',
+  running: 'A publish of this project is running — the Projects card shows its progress.',
+  restarted: 'halugraph restarted during the publish — publish again.',
+  published: (compile: string, url: string) => (compile ? `Published build ${compile} at ${url}.` : `Published at ${url}.`),
+  unpublish: (url: string) => `${url} stops working at once. Your project and its builds are not changed.`,
+  unpublishOffline: 'Its published copy is deleted. Your project and its builds are not changed.',
+} as const;
+
+/** The origin of a user's sites ("https://alice.halugraph.cc") from their host URL ("https://alice.halugraph.cc/"). */
+const originOf = (host: string) => host.replace(/\/+$/, '');
+
+type SiteError = { message: string; hint?: string; code?: string };
+
+function siteErrorOf(e: unknown): SiteError | null {
+  const t = errorText(e);
+  return t ? { ...t, ...(e instanceof CloudApiError && e.code ? { code: e.code } : {}) } : null;
+}
+
+export interface SiteDialogProps {
+  project: CloudProject | null;
+  publish: CloudPublishInfo;
+  /** A publish of this project the Projects card follows (after **Hide**). */
+  running?: boolean;
+  onClose(): void;
+  /** The user's publishing info changed (`info`, when the gateway sent it) or a publish ended: the page reloads `/me`. */
+  onChanged(info?: CloudPublishInfo): void;
+  /** Unpublished: the page updates, says so and closes the dialog. */
+  onUnpublished(info: CloudPublishInfo, slug: string): void;
+  /** **Hide** (or Escape) while a publish runs: the page follows the operation from here. */
+  onHide(op: CloudOperation, slug: string): void;
+  /** `outdated`: the workspace's restart (the page's own flow). */
+  onRestart?(): void;
+  /** `preview-link`: the project's Preview link dialog (to rotate it). */
+  onPreview?(p: CloudProject): void;
+}
+
+/** *(spec §13.13)* Published site… of a project: see the module header. */
+export function SiteDialog({ project, ...rest }: SiteDialogProps) {
+  return project ? <SiteDialogOpen key={project.id} project={project} {...rest} /> : null;
+}
+
+function SiteDialogOpen({ project, publish, running = false, onClose, onChanged, onUnpublished, onHide, onRestart, onPreview }: Omit<SiteDialogProps, 'project'> & { project: CloudProject }) {
+  const { api, copy, now, pollIntervalMs } = useDashEnv();
+  const { toast } = useToast();
+  const site: CloudSite | undefined = project.site;
+  const host = safeSiteUrl(publish.siteUrl);
+  const url = site ? safeSiteUrl(site.url) : null;
+  const address = url ?? siteAddressOf(publish, project.slug);
+  const problem = publish.problem ?? null;
+  const defaultSite = publish.defaultProjectId ? publish.sites.find((x) => x.projectId === publish.defaultProjectId) : undefined;
+  const otherDefault = defaultSite && defaultSite.projectId !== project.id ? defaultSite : undefined;
+  const full = !site && publish.sites.length >= publish.maxSites;
+
+  const [makeDefault, setMakeDefault] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<{ text?: string } | null>(null);
+  const [done, setDone] = useState<{ compile: string; url: string } | null>(null);
+  const [error, setError] = useState<SiteError | null>(null);
+  const [defaultBusy, setDefaultBusy] = useState(false);
+  const [defaultError, setDefaultError] = useState<SiteError | null>(null);
+  const [confirm, setConfirm] = useState(false);
+  const poll = useRef<{ ctl: AbortController; op: CloudOperation } | null>(null);
+  const hideButton = useRef<HTMLButtonElement>(null);
+  const progressId = useId();
+  const following = progress !== null;
+  const locked = busy || following || running;
+
+  useEffect(() => () => poll.current?.ctl.abort(), []);
+  useEffect(() => {
+    if (following) hideButton.current?.focus();
+  }, [following]);
+
+  const follow = async (first: CloudOperation) => {
+    const mine = { ctl: new AbortController(), op: first };
+    poll.current = mine;
+    setProgress({ text: first.progress });
+    try {
+      const end = await pollOperation((id) => api.operation(id), first, {
+        intervalMs: pollIntervalMs,
+        signal: mine.ctl.signal,
+        onUpdate: (o) => {
+          mine.op = o;
+          setProgress((p) => (p && p.text !== o.progress ? { text: o.progress } : p));
+        },
+      });
+      if (poll.current !== mine) return;
+      poll.current = null;
+      setProgress(null);
+      if (end.state === 'done') {
+        setDone({ compile: end.site?.compile ?? '', url: safeSiteUrl(end.site?.url) ?? address ?? '' });
+        onChanged();
+        return;
+      }
+      const err = end.error;
+      if (!err) setError({ message: 'The publish failed.' });
+      else if (err.code === 'gone') setError({ message: SITE_TEXT.restarted });
+      else setError({ message: err.message, hint: err.hint, code: err.code });
+    } catch (e) {
+      if (poll.current !== mine) return; // hidden, or the page went away
+      poll.current = null;
+      setProgress(null);
+      setError(siteErrorOf(e));
+    }
+  };
+
+  const publishLatest = async () => {
+    if (locked || problem) return;
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    try {
+      const op = await api.publishSite(project.slug, !site && makeDefault ? { compile: 'latest', makeDefault: true } : { compile: 'latest' });
+      void follow(op);
+    } catch (e) {
+      setError(siteErrorOf(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** **Hide** (or Escape) while a publish runs: the Projects card follows the operation from here. */
+  const hide = () => {
+    const cur = poll.current;
+    if (!cur) return;
+    poll.current = null;
+    cur.ctl.abort();
+    onClose();
+    onHide(cur.op, project.slug);
+  };
+
+  const changeDefault = async (on: boolean) => {
+    if (!site) return;
+    setDefaultBusy(true);
+    setDefaultError(null);
+    try {
+      onChanged(await api.setDefaultSite(on ? site.projectId : null));
+    } catch (e) {
+      setDefaultError(siteErrorOf(e));
+    } finally {
+      setDefaultBusy(false);
+    }
+  };
+
+  const defaultOn = site ? site.isDefault : makeDefault;
+  const defaultHelp = host ? (!defaultOn && otherDefault ? SITE_TEXT.defaultReplaces(otherDefault.slug, host) : SITE_TEXT.defaultAlso(host)) : '';
+  const shadowing = !site && !makeDefault && otherDefault && host && publish.defaultTopNames?.includes(project.slug) ? SITE_TEXT.shadowing(project.slug, host, otherDefault.slug) : null;
+  const title = site ? `Published site of ${project.slug}` : `Publish ${project.slug}`;
+  const titleId = `${progressId}-title`;
+
+  return (
+    <Dialog
+      open
+      onClose={busy ? undefined : following ? hide : onClose}
+      aria-labelledby={titleId}
+      maxWidth="sm"
+      fullWidth
+      slotProps={{ paper: { 'data-testid': 'site-dialog' } as React.HTMLAttributes<HTMLDivElement> }}
+    >
+      <DialogTitle id={titleId}>{title}</DialogTitle>
+      <DialogContent>
+        <Stack spacing={1.5} sx={{ pt: 1 }}>
+          {!site ? (
+            <DialogContentText sx={{ fontSize: 13 }}>
+              {SITE_TEXT.intro}
+              {host ? ` ${SITE_TEXT.origin(originOf(host))}` : ''}
+            </DialogContentText>
+          ) : null}
+          {problem ? (
+            <Alert severity="warning" data-testid="site-problem">
+              {problem.text}
+            </Alert>
+          ) : site && !url ? (
+            <Alert severity="info">{SITE_TEXT.offline}</Alert>
+          ) : null}
+          {address && (!site || url) && !problem ? (
+            <Box>
+              <TextField
+                label="Address"
+                value={address}
+                fullWidth
+                size="small"
+                slotProps={{ htmlInput: { 'aria-label': 'Address', readOnly: true, style: mono, onFocus: (e: React.FocusEvent<HTMLInputElement>) => e.target.select() } }}
+              />
+              {url ? (
+                <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    onClick={async () => {
+                      toast((await copy(url)) ? 'Link copied' : 'Could not copy — select the address and copy it yourself', 'info');
+                    }}
+                  >
+                    {DASH_LABELS.copyLink}
+                  </Button>
+                  <Button variant="outlined" size="small" href={url} target="_blank" rel="noopener noreferrer">
+                    {DASH_LABELS.open}
+                  </Button>
+                </Stack>
+              ) : null}
+            </Box>
+          ) : null}
+          {site ? (
+            <Typography color="text.secondary" sx={{ fontSize: 12.5 }} data-testid="site-facts">
+              {siteFactsText(site, now())}
+            </Typography>
+          ) : null}
+          {site?.shadowed?.length && host ? <Alert severity="warning">{SITE_TEXT.shadowed(host, site.shadowed, project.slug)}</Alert> : null}
+          {!problem && (!site || url) ? (
+            <Box data-testid="site-default">
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={defaultOn}
+                    disabled={site ? defaultBusy || locked : locked}
+                    onChange={(e) => (site ? void changeDefault(e.target.checked) : setMakeDefault(e.target.checked))}
+                    slotProps={{ input: { role: 'switch', 'aria-describedby': `${progressId}-default-help` } }}
+                  />
+                }
+                label={DASH_LABELS.makeDefault}
+                sx={{ mr: 0 }}
+              />
+              {defaultHelp ? (
+                <FormHelperText id={`${progressId}-default-help`} sx={{ mx: 0, mt: 0 }}>
+                  {defaultHelp}
+                </FormHelperText>
+              ) : null}
+              <DialogError error={defaultError} />
+            </Box>
+          ) : null}
+          {shadowing && !problem ? <Alert severity="warning">{shadowing}</Alert> : null}
+          {!problem ? (
+            <Typography color="text.secondary" sx={{ fontSize: 12 }}>
+              {SITE_TEXT.latest} {SITE_TEXT.limits(formatBytes(publish.maxSiteBytes), publish.maxSiteFiles)}
+            </Typography>
+          ) : null}
+          {full && !problem ? <Alert severity="info">{SITE_TEXT.tooMany(publish.sites.length, publish.maxSites)}</Alert> : null}
+          {running && !following ? <Alert severity="info">{SITE_TEXT.running}</Alert> : null}
+        </Stack>
+        {progress ? (
+          <Box role="status" data-testid="site-progress" sx={{ mt: 2 }}>
+            <Typography id={progressId} sx={{ fontSize: 13 }}>
+              {progress.text ?? 'Working…'}
+            </Typography>
+            <LinearProgress aria-label={`Publishing ${project.slug}`} sx={{ mt: 0.75 }} />
+          </Box>
+        ) : null}
+        {done ? (
+          <Alert severity="success" role="status" data-testid="site-published" sx={{ mt: 2 }}>
+            {SITE_TEXT.published(done.compile, done.url)}
+          </Alert>
+        ) : null}
+        {error ? (
+          <Alert
+            severity="error"
+            sx={{ mt: 1.5 }}
+            action={
+              error.code === 'outdated' && onRestart ? (
+                <Button
+                  color="inherit"
+                  size="small"
+                  onClick={() => {
+                    onClose();
+                    onRestart();
+                  }}
+                >
+                  {DASH_LABELS.restartWorkspace}
+                </Button>
+              ) : error.code === 'preview-link' && onPreview ? (
+                <Button color="inherit" size="small" onClick={() => onPreview(project)}>
+                  {DASH_LABELS.previewLink}
+                </Button>
+              ) : undefined
+            }
+          >
+            {error.message}
+            {error.hint ? <Box sx={{ mt: 0.5, opacity: 0.9 }}>{error.hint}</Box> : null}
+          </Alert>
+        ) : null}
+      </DialogContent>
+      <DialogActions>
+        {site ? (
+          <Button color="error" data-testid="site-unpublish" disabled={locked} onClick={() => setConfirm(true)}>
+            {DASH_LABELS.unpublish}
+          </Button>
+        ) : null}
+        <Box sx={{ flex: 1 }} />
+        {following ? (
+          <Button ref={hideButton} onClick={hide} aria-describedby={progressId}>
+            {DASH_LABELS.hide}
+          </Button>
+        ) : (
+          <Button onClick={onClose} disabled={busy}>
+            Close
+          </Button>
+        )}
+        {!problem ? (
+          <Button variant="contained" data-testid="site-publish" onClick={() => void publishLatest()} disabled={locked || full}>
+            {site ? DASH_LABELS.republishLatest : DASH_LABELS.publishLatest}
+          </Button>
+        ) : null}
+      </DialogActions>
+      <ConfirmDialog
+        open={confirm}
+        title={`Unpublish ${project.slug}?`}
+        confirmLabel="Unpublish"
+        danger
+        onClose={() => setConfirm(false)}
+        onConfirm={async () => {
+          if (!site) return;
+          try {
+            onUnpublished(await api.unpublishSite(site.projectId), project.slug);
+          } catch (e) {
+            setError(siteErrorOf(e));
+          }
+        }}
+      >
+        <Typography sx={{ fontSize: 13 }}>{url ? SITE_TEXT.unpublish(url) : SITE_TEXT.unpublishOffline}</Typography>
       </ConfirmDialog>
     </Dialog>
   );

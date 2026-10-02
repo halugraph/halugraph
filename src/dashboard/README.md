@@ -14,10 +14,10 @@ browser sends `Origin` itself, the identity is the session cookie. It never reac
 
 | page | contents |
 |---|---|
-| `/<login>/` | projects (open, create — **Empty project** or a **Template**, spec §13.8 — **New project from GitHub**, rename, stop, preview link with copy and rotate (*only you* can open it, signed in — spec §13.7 Preview access), push target, move to the trash with the typed confirmation); running operations with their progress; storage (usage bar with the levels of §13.5, trash, Empty trash); the workspace (status, version, stop, restart, the "halugraph was updated" banner); sessions (IP, country, browser; end one, **Sign out everywhere**); what the operator can see and "no backups — Push is your backup"; Sign out |
+| `/<login>/` | projects (open, create — **Empty project** or a **Template**, spec §13.8 — **New project from GitHub**, rename, stop, preview link with copy and rotate (*only you* can open it, signed in — spec §13.7 Preview access), push target, move to the trash with the typed confirmation); running operations with their progress; storage (usage bar with the levels of §13.5, trash, Empty trash); the workspace (status, version, stop, restart, the "halugraph was updated" banner); sessions (IP, country, browser; end one, **Sign out everywhere**); what the operator can see and "no backups — Push is your backup"; Sign out. *(spec §13.13, while `me.publish` exists)* each published project's site link and **default** chip, **Published site…** (the site dialog), the **Published sites** card |
 | `/<login>/?target=<slug>` | the same with the push target picker of `<slug>` open on its repository list — where Push sends a project without a target (`GitRemoteInfo.github.targetUrl`, the gateway's `targetPickerUrl`) and where the GitHub re-authorization comes back to (`route.test.ts` runs both links through the gateway's own functions); a slug that is not a project (renamed, in the trash) says so in a toast |
 | `/_/signin?return=<path>` | *(auth: password, spec §13.3 Password sign-in)* **Login**, **Password**, **Sign in** → `POST /_/auth/password` `{login, password, return?}` (`return` only when it is a same-site path, `returnFromSearch`), then the answer's `redirect` — through `safeRedirect` (a path on this site, never back to `/_/auth` or `/_/signin`; else `/`). 401 "Wrong login or password" (the login stays, the password is cleared and focused; never "signed out"), 429 / 503 say when to try again (`Retry-After`), 503 `cloud-acl-invalid` shows the gateway's words and hint; one attempt at a time. `GET /_/auth/login` sends the browser here in password mode |
-| `/_/admin/` | host (disk, memory, load, running workspaces, storage allocated vs budget), the ACL as loaded (valid / the error), users (role, in the ACL, workspace, usage, projects, last sign-in; **Stop** and **End sessions**), the audit log with paging. No link into anyone's dashboard or projects |
+| `/_/admin/` | host (disk, memory, load, running workspaces, storage allocated vs budget), the ACL as loaded (valid / the error), users (role, in the ACL, workspace, usage, projects, last sign-in; **Stop** and **End sessions**), *(spec §13.13, while `GET /_/api/admin/sites` answers)* **Published sites** (every site and quarantined snapshot: link, owner and host change, size, files, published, default, state; the totals, `data_dir`'s free disk and inodes, damaged storage with its fix; **Unpublish** with a reason, **Block publishing** / **Unblock**), the audit log with paging. No link into anyone's dashboard or projects — published URLs are public, so they are links (a new tab, `rel="noopener noreferrer"`) |
 
 Errors: a **401** sends the browser to `/_/auth/login?return=<this page>` (once, however many calls fail); a
 **429** says when to try again (`Retry-After`); every other refusal shows the gateway's `error` and `hint`.
@@ -49,10 +49,24 @@ what is sent. Leaving the page stops the polling.
 `DashboardPage.test.tsx`): a preview opens only for its owner, so the dialog says `PREVIEW_LINK_TEXT` — "Only you can
 open this link — in a browser where you are signed in to halugraph (on a phone, sign in there first) …" — and never
 "anyone with the link". Copy and **Open** use the project's `previewBaseUrl`; **Rotate link…** confirms with
-`ROTATE_PREVIEW_TEXT` (the old link stops at once, open tabs too; a running project restarts). There is no "publish
-it" sentence while the site has no publish domain (Publish adds it). A signed-out visitor of a preview comes back to
+`ROTATE_PREVIEW_TEXT` (the old link stops at once, open tabs too; a running project restarts). While the site has a
+publish domain the text goes on with `PUBLISH_INSTEAD_TEXT`, "To show an app to other people, publish it."; without
+one there is no "publish it" sentence. A signed-out visitor of a preview comes back to
 the hand-off after signing in: `safeRedirect` keeps the longest hand-off path (1887 characters) unchanged
 (`route.test.ts`).
+
+**Published sites** (spec §13.13 UI: the dashboard and the admin page; `me.publish` present = the site has a publish
+domain, else nothing of this shows and no publishing route is called; tested in `DashboardPage.test.tsx` and
+`AdminPage.test.tsx`):
+
+| where | what |
+|---|---|
+| Projects card | a published project's row: its site link `<login>.<domain>/<slug>/` (`project-site-link`, a new tab, no opener; only an absolute http(s) URL becomes a link — `safeSiteUrl`) and a **default** chip, or "published site offline" (`project-site-offline`) while it is not served; the ⋮ item **Published site…** |
+| site dialog (`SiteDialog`, `site-dialog`) | published: the address with **Copy link** / **Open**, the facts ("Build <id> · published … · N files, X MB · k hidden files left out"), the shadowed paths, **Make this my default site** (`site-default`, applied at once, errors inline), **Republish latest build** (sends `latest`), **Unpublish…** (`site-unpublish`, confirmed: "<url> stops working at once …"). Not published: the intro and one-origin sentences, the address it would have, the switch (sent as `makeDefault`), the shadowing warning, the limits, **Publish latest build**; at `maxSites` the "unpublish one first" sentence. With `me.publish.problem` its text replaces the publishing controls (Unpublish stays). A publish is followed in the dialog (`site-progress`; **Hide** hands it to the Projects card, whose toast names the build); the result names the build it published; a failure shows the gateway's message and hint — `outdated` adds **Restart workspace**, `preview-link` **Preview link…**, a forgotten operation says "halugraph restarted during the publish — publish again." |
+| rename / trash dialogs | "Its published site moves to <new url>; …" / "Its published site <url> is taken down." |
+| Preview link… | adds "To show an app to other people, publish it." (`PUBLISH_INSTEAD_TEXT`, spec §13.7) |
+| **Published sites** card (`published-sites`) | the host (a new tab), "N of M sites · X MB" (orphans count), the default, the problem text, orphans ("<slug> — its project is gone (not served)") with **Unpublish…** |
+| admin **Published sites** (`admin-sites`) | the table (`admin-site` rows), states "served", "access removed", "login can't publish", "not allowed", "blocked", "project gone", "taken down until <date>", "was <old login>"; **Unpublish** (`admin-site-unpublish`, a danger confirmation with an optional reason ≤ 200), **Block publishing** per owner and **Unblock** in the blocks list (`admin-site-block`); a 404 hides the card |
 
 *(auth: password)* With `me.auth === 'password'` there is no GitHub App: **New project from GitHub**, the push target
 column, **Push target…**, the `?target=<slug>` deep link and the GitHub authorization are hidden and GitHub is never
@@ -66,16 +80,16 @@ says Push goes to a remote each project asks for, with a git sign-in kept in the
 | `index.html`, `main.tsx` | the page (no inline script; a stylesheet paints the background) and the entry |
 | `App.tsx` | picks the page from the location (`route.ts`) inside the theme, environment and toasts |
 | `route.ts` | `routeOf(pathname)` (dashboard, admin, *(auth: password)* `signin`), `targetFromSearch`, `signInUrl` (only same-site return paths), `authorizeUrl`, `newRepoUrl`; *(auth: password)* `safeRedirect`, `returnFromSearch` — pure |
-| `SignInPage.tsx` | *(auth: password)* the sign-in page (`SIGN_IN_TEXT`) |
-| `labels.ts` | `DASH_LABELS` (buttons, menu items, card titles), `TARGET_STEPS` (the push target picker's steps), `ONLY_SELECT` — the words `docs/user/cloud.md` quotes; `src/ui/panels/docs/cloud.test.ts` checks the guide quotes each one in bold — pure |
-| `api.ts` | `createCloudApi({fetch, onSignedOut})`: one method per `CLOUD_ROUTES` entry, `CloudApiError` (status, hint, code, Retry-After, signedOut), `routeRequest`; *(auth: password)* `passwordSignIn` (its 401 is `WRONG_PASSWORD_TEXT`, never "signed out"), `waitText` |
+| `SignInPage.tsx` | *(auth: password)* the sign-in page (`SIGN_IN_TEXT`; `onlyHere`: it names its own host as the only one that asks for the password — spec §13.13, published sites live on another domain) |
+| `labels.ts` | `DASH_LABELS` (buttons, menu items, card titles; *(§13.13)* the publishing ones), `TARGET_STEPS` (the push target picker's steps), `ONLY_SELECT` — the words `docs/user/cloud.md` quotes; `src/ui/panels/docs/cloud.test.ts` checks the guide quotes each one in bold — pure |
+| `api.ts` | `createCloudApi({fetch, onSignedOut})`: one method per `CLOUD_ROUTES` entry but the Preview panel's hand-off, `CloudApiError` (status, hint, code, Retry-After, signedOut), `routeRequest`; *(auth: password)* `passwordSignIn` (its 401 is `WRONG_PASSWORD_TEXT`, never "signed out"), `waitText`; *(§13.13)* `publishSite`, `unpublishSite`, `setDefaultSite`, `adminSites`, `adminUnpublishSite`, `adminPublishing` (bodies with the contract's keys only, no empty reason; answers shape-checked) |
 | `operations.ts` | `pollOperation` (rides out transient failures, honours Retry-After, 404 → "no longer known", abortable) |
 | `env.tsx` | `DashEnv` (api, navigate, location, clock, clipboard, intervals): `createEnv` / `browserEnv`, injected so tests need no browser |
-| `format.ts` | bytes (GB = GiB), usage summary, relative times, workspace status words, `slugFromRepo` / `uniqueSlug` — pure |
+| `format.ts` | bytes (GB = GiB), usage summary, relative times, workspace status words, `slugFromRepo` / `uniqueSlug`; *(§13.13)* `formatCount`, `safeSiteUrl`, `siteAddressText`, `siteAddressOf`, `siteFactsText` — pure |
 | `themeMode.tsx`, `toast.tsx`, `components.tsx` | theme provider and toggle; one Snackbar; header, sections, usage bar, confirmation dialog |
-| `DashboardPage.tsx`, `ProjectsCard.tsx`, `ProjectDialogs.tsx`, `GithubDialogs.tsx`, `AccountCards.tsx` | the dashboard |
-| `AdminPage.tsx` | the admin page |
-| `test/fakeCloud.ts` | an in-memory gateway (every `CloudApi` method a `vi.fn`, `failNext`, operations that finish after N polls) and fixtures; templates (`makeTemplates`, `state.templateOutcome` for a failed clone, `unknown-template` / `busy` as the gateway answers them) |
+| `DashboardPage.tsx`, `ProjectsCard.tsx`, `ProjectDialogs.tsx`, `GithubDialogs.tsx`, `AccountCards.tsx` | the dashboard (*(§13.13)* `SiteDialog` / `SITE_TEXT` in `ProjectDialogs.tsx`, `PublishedSitesCard` in `AccountCards.tsx`) |
+| `AdminPage.tsx` | the admin page (*(§13.13)* the Published sites card, `ADMIN_SITES_TEXT`) |
+| `test/fakeCloud.ts` | an in-memory gateway (every `CloudApi` method a `vi.fn`, `failNext`, operations that finish after N polls) and fixtures; templates (`makeTemplates`, `state.templateOutcome` for a failed clone, `unknown-template` / `busy` as the gateway answers them); *(§13.13)* `makeSite`, `makePublish`, `makePublishedMe` (a default, an unpublished project, an orphan; each problem code), `PUBLISH_PROBLEMS`, `makeAdminSites` (served, a host change, an orphan, a quarantined snapshot, a block), `state.publishOutcome`, `state.latestBuild`, `state.adminSites` (null = publishing off) |
 
 ## Test
 
@@ -85,6 +99,7 @@ npx vitest run scripts/build.test.ts               # the real Vite build: one mo
 node scripts/screenshots-cloud.mjs <private dir>   # dark + light pictures under the gateway's real CSP (fails on a violation)
 node scripts/screenshots-cloud.mjs <dir> --only '^(signin|dashboard-password)'   # (auth: password) sign-in + no-GitHub dashboard
 node scripts/screenshots-cloud.mjs <dir> --only '^new-project'   # New project: Template choice, cloning, a failed clone
+node scripts/screenshots-cloud.mjs <dir> --only 'site|publish'   # (§13.13) site dialog, unpublish, Published sites card, admin sites
 npm run build:dashboard                            # dist/dashboard only
 npm run dev:cloud                                  # the real thing: halugraph-cloud dev (fake GitHub, alice = admin, bob)
 ```
@@ -95,4 +110,5 @@ there and update `docs/user/cloud.md` in the same change (`npx vitest run src/ui
 Rules: no inline scripts or event-handler attributes in `index.html`; no resource from another origin (fonts,
 avatars — the CSP's `img-src` is `'self' data: blob:`, so users get an initial, not their GitHub avatar); every
 API call goes through `api.ts`; external links get `rel="noopener noreferrer"`; the admin page never links into a
-user. UI changes get a visual check in dark and light (`scripts/screenshots-cloud.mjs`, then look at the images).
+user (published sites are public pages, not a user's: the admin page links them, in a new tab without opener or
+referrer); a site URL becomes an `href` only through `safeSiteUrl` (absolute http(s)). UI changes get a visual check in dark and light (`scripts/screenshots-cloud.mjs`, then look at the images).

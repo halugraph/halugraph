@@ -631,6 +631,45 @@ describe('push, pull and the cloud commands (M7, spec §13.6, §13.8)', () => {
     }
   });
 
+  it('(Publishing, spec §13.13) cloud.publish "Publish…": File menu before Dashboard, only where the gateway publishes; off with a problem, while a publish runs and after the session ended', async () => {
+    const { fixtures, menus } = await load();
+    const session = await import('../cloud/session');
+    const usage = await import('../cloud/usage');
+    const publish = await import('../cloud/publish');
+    const file = MENUS.find((m) => m.id === 'file')!;
+    expect(file.items.indexOf('cloud.publish')).toBe(file.items.indexOf('cloud.dashboard') - 1);
+    expect(getCommand('cloud.publish')).toMatchObject({ title: 'Publish…', category: 'File' });
+    expect(getCommand('cloud.publish')!.keys).toBeUndefined();
+    const byId = new Map(getCommands().map((c) => [c.id, c]));
+    const info = { domain: 'halugraph.cc', siteUrl: 'https://skmp.halugraph.cc/', maxSites: 10, maxSiteBytes: 100 * 2 ** 20, maxSiteFiles: 5000, usedBytes: 0, sites: [] };
+    try {
+      expect(menus.shownMenuItems(file.items, byId)).not.toContain('cloud.publish'); // local mode
+      window.history.replaceState(null, '', '/skmp/my-synth/');
+      useStore.setState({ server: fixtures.makeServerState({ project: fixtures.makeProject({ hosted: fixtures.makeHosted({ publishUrl: 'https://skmp.halugraph.cc/my-synth/' }) }) }) });
+      expect(menus.shownMenuItems(file.items, byId)).not.toContain('cloud.publish'); // HostedInfo alone never decides
+      usage.useCloudMe.setState({ me: fixtures.makeCloudMe({ publish: info }), error: null });
+      expect(menus.shownMenuItems(file.items, byId).slice(-4)).toEqual([DIVIDER, 'cloud.publish', 'cloud.dashboard', 'cloud.restartWorkspace']);
+      expect(isCommandEnabled(getCommand('cloud.publish')!)).toBe(true);
+      await runCommand('cloud.publish');
+      expect(publish.usePublish.getState().open).toBe(true);
+      publish.closePublishDialog();
+      usage.useCloudMe.setState({ me: fixtures.makeCloudMe({ publish: { ...info, problem: { code: 'not-allowed' as const, text: 'x' } } }) });
+      expect(isCommandEnabled(getCommand('cloud.publish')!)).toBe(false);
+      usage.useCloudMe.setState({ me: fixtures.makeCloudMe({ publish: info }) });
+      publish.usePublish.setState({ running: { slug: 'my-synth', opId: 'o', progress: null } });
+      expect(isCommandEnabled(getCommand('cloud.publish')!)).toBe(false);
+      publish.resetPublishForTests();
+      expect(isCommandEnabled(getCommand('cloud.publish')!)).toBe(true);
+      session.reportSessionEnd('signed-out');
+      expect(isCommandEnabled(getCommand('cloud.publish')!)).toBe(false);
+    } finally {
+      window.history.replaceState(null, '', '/');
+      session.resetCloudSessionForTests();
+      usage.resetCloudMeForTests();
+      publish.resetPublishForTests();
+    }
+  });
+
   it('shownMenuItems collapses dividers around hidden items', async () => {
     const { menus } = await load();
     const cmd = (id: string, visible = true) => [id, { id, title: id, category: 'x', run: () => {}, visible: () => visible }] as const;

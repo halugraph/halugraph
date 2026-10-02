@@ -2,6 +2,9 @@
  * The project list of the dashboard: open, rename, stop, preview link, push target, trash; create and import.
  * *(auth: password)* `github` false (no GitHub App): no import, no push target column, no **Push target…** — a project
  * pushes to the remote its page asks for, with the user's own git sign-in (spec §13.8).
+ * *(spec §13.13)* With publishing on (`publishing`): a published project's row shows its site link
+ * (`<login>.<domain>/<slug>/`, a new tab without opener) and a **default** chip — or "published site offline" while it
+ * is not served — and its ⋮ menu has **Published site…**.
  */
 import { useState } from 'react';
 import { Box, Button, Chip, IconButton, LinearProgress, Link, ListItemText, Menu, MenuItem, Stack, Tooltip, Typography } from '@mui/material';
@@ -9,16 +12,20 @@ import Add from '@mui/icons-material/Add';
 import CloudDownload from '@mui/icons-material/CloudDownloadOutlined';
 import GitHubIcon from '@mui/icons-material/GitHub';
 import MoreVert from '@mui/icons-material/MoreVert';
+import Public from '@mui/icons-material/Public';
 import Visibility from '@mui/icons-material/VisibilityOutlined';
-import type { CloudProject } from '../shared/cloudApi';
+import type { CloudOperation, CloudProject } from '../shared/cloudApi';
 import { Section } from './components';
-import { formatBytes } from './format';
+import { formatBytes, safeSiteUrl, siteAddressText } from './format';
 import { DASH_LABELS } from './labels';
 
 export interface RunningOp {
   id: string;
   label: string;
   progress?: string;
+  /** What runs, for whom (a publish of `slug`: its site dialog says so instead of starting a second one). */
+  kind?: CloudOperation['kind'];
+  slug?: string;
 }
 
 export interface ProjectActions {
@@ -29,6 +36,8 @@ export interface ProjectActions {
   onStop(p: CloudProject): void;
   onPreview(p: CloudProject): void;
   onTarget(p: CloudProject): void;
+  /** *(spec §13.13)* Published site… */
+  onSite(p: CloudProject): void;
 }
 
 function sizeText(p: CloudProject): string | null {
@@ -43,7 +52,29 @@ export const EMPTY_PROJECTS_TEXT = {
   password: 'Create one, or clone one in a terminal tab of your workspace into ~/projects/<name>.',
 } as const;
 
-function ProjectRow({ project: p, actions, github }: { project: CloudProject; actions: ProjectActions; github: boolean }) {
+/** A published project's site: its link and the default chip, or that it is offline (spec §13.13). */
+function SiteLine({ project: p }: { project: CloudProject }) {
+  const site = p.site;
+  if (!site) return null;
+  const url = safeSiteUrl(site.url);
+  return (
+    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0, mt: 0.25 }}>
+      <Public sx={{ fontSize: 14, opacity: 0.75, flexShrink: 0 }} aria-hidden="true" />
+      {url ? (
+        <Link href={url} target="_blank" rel="noopener noreferrer" underline="hover" data-testid="project-site-link" sx={{ fontSize: 12, fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {siteAddressText(url)}
+        </Link>
+      ) : (
+        <Typography color="text.secondary" data-testid="project-site-offline" sx={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+          published site offline
+        </Typography>
+      )}
+      {site.isDefault ? <Chip label="default" color="primary" variant="outlined" sx={{ height: 18, fontSize: 11, flexShrink: 0 }} /> : null}
+    </Stack>
+  );
+}
+
+function ProjectRow({ project: p, actions, github, publishing }: { project: CloudProject; actions: ProjectActions; github: boolean; publishing: boolean }) {
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const size = sizeText(p);
   const run = (fn: (p: CloudProject) => void) => () => {
@@ -83,6 +114,7 @@ function ProjectRow({ project: p, actions, github }: { project: CloudProject; ac
           </Box>
           {size ? ` · ${size}` : ''}
         </Typography>
+        {publishing ? <SiteLine project={p} /> : null}
       </Box>
       {github ? (
         <Box sx={{ minWidth: 0, display: { xs: 'none', md: 'block' } }}>
@@ -116,6 +148,7 @@ function ProjectRow({ project: p, actions, github }: { project: CloudProject; ac
           <MenuItem onClick={run(actions.onRename)}>{DASH_LABELS.rename}</MenuItem>
           {p.running ? <MenuItem onClick={run(actions.onStop)}>{DASH_LABELS.stopProject}</MenuItem> : null}
           <MenuItem onClick={run(actions.onPreview)}>{DASH_LABELS.previewLink}</MenuItem>
+          {publishing ? <MenuItem onClick={run(actions.onSite)}>{DASH_LABELS.publishedSite}</MenuItem> : null}
           {github ? <MenuItem onClick={run(actions.onTarget)}>{DASH_LABELS.pushTarget}</MenuItem> : null}
           <MenuItem onClick={run(actions.onTrash)} sx={{ color: 'error.main' }}>
             <ListItemText>{DASH_LABELS.moveToTrash}</ListItemText>
@@ -132,6 +165,7 @@ export function ProjectsCard({
   ops,
   actions,
   github = true,
+  publishing = false,
 }: {
   projects: CloudProject[];
   maxProjects: number;
@@ -139,6 +173,8 @@ export function ProjectsCard({
   actions: ProjectActions;
   /** GitHub is connected (`auth: github`): import and push targets. */
   github?: boolean;
+  /** *(spec §13.13)* The site has a publish domain (`me.publish`): site links and **Published site…**. */
+  publishing?: boolean;
 }) {
   const atLimit = projects.length >= maxProjects;
   return (
@@ -183,7 +219,7 @@ export function ProjectsCard({
       ) : (
         <Box>
           {projects.map((p) => (
-            <ProjectRow key={p.id} project={p} actions={actions} github={github} />
+            <ProjectRow key={p.id} project={p} actions={actions} github={github} publishing={publishing} />
           ))}
         </Box>
       )}

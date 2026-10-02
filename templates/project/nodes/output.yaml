@@ -55,7 +55,7 @@ approach: |
   - The address — `og:url`, `<link rel="canonical">` and the absolute picture URLs (`<address>og-image.png`:
     link previews need absolute ones) — ends with `/` (add it): the `url` input (its constant value); else an
     address the action names; else `hosted.publishUrl` of the project info (`tools/cmd/halugraph-client info`,
-    MCP: `project_info`), set once Publish is available on halugraph.com; else none: relative picture URLs, no
+    MCP: `project_info`), set on halugraph.com where you may publish (where Publish puts the app); else none: relative picture URLs, no
     `og:url`, no canonical link. The input beats the action: when they differ, report a `contradiction`
     (warning) and use the input.
   - No address: report it once per project — unless `agents/memory.md` notes it was reported; then note it

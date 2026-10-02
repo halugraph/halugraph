@@ -36,6 +36,14 @@ describe('SignInPage', () => {
     for (const m of Object.values(fake.api)) expect(m).not.toHaveBeenCalled();
   });
 
+  it('names the only host that asks for the password (spec §13.13: published sites live on another domain)', () => {
+    const fake = makeFakeCloud();
+    const env = makeTestEnv(fake, { location: { pathname: '/_/signin', search: '', host: 'HLG.localhost:4321' } });
+    render(<DashboardApp env={env} theme="dark" />);
+    expect(screen.getByText('halugraph asks for your password only on hlg.localhost:4321.')).toBeInTheDocument();
+    expect(SIGN_IN_TEXT.onlyHere('halugraph.com')).toBe('halugraph asks for your password only on halugraph.com.');
+  });
+
   it('signs in: the login (trimmed), the password as typed and the return; then goes where the gateway says', async () => {
     const fake = makeFakeCloud();
     const user = userEvent.setup();

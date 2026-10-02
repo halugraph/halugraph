@@ -16,6 +16,10 @@
  * pull running now. In the cloud: the connection items speak of "your workspace", and once the session ended
  * (signed out, access removed, workspace stopped) one item says so — click shows the dialog again — and Start agent
  * and `↑N` are gone (both would only fail).
+ *
+ * *(Publishing, spec §13.13)* After the preview link, `status-site`: "Published" with a globe while this project is
+ * published and served — a new-tab link to the site (`safeHttpUrl`), its build in the tooltip. From the gateway's
+ * `me.publish` (`cloud/publish.ts`), never from the workspace's `HostedInfo`.
  */
 import { useId, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import { Box, ButtonBase, CircularProgress, Divider, LinearProgress, ListItemIcon, ListItemText, ListSubheader, Menu, MenuItem, Tooltip } from '@mui/material';
@@ -27,6 +31,7 @@ import LockOutlined from '@mui/icons-material/LockOutlined';
 import CommitOutlined from '@mui/icons-material/CommitOutlined';
 import ErrorOutlined from '@mui/icons-material/ErrorOutlined';
 import OpenInNew from '@mui/icons-material/OpenInNew';
+import PublicOutlined from '@mui/icons-material/PublicOutlined';
 import AutoAwesomeOutlined from '@mui/icons-material/AutoAwesomeOutlined';
 import CodeOutlined from '@mui/icons-material/CodeOutlined';
 import MenuBookOutlined from '@mui/icons-material/MenuBookOutlined';
@@ -38,12 +43,14 @@ import { AGENT_LABEL, agentTerminals, cliStatus, launchPhase, terminalsOf } from
 import { chooseLauncherOption, openAgentTerminal, startAgent, useAgentsAvailable, useLauncher, useLauncherChoice } from '../launcher/state';
 import { useNow } from '../panels/compiles/CompileStateChip';
 import { useHosted } from '../cloud/hosted';
+import { PUBLISH_TEXT, usePublishView } from '../cloud/publish';
 import { SESSION_END_TEXT, setSessionDialogHidden, useCloudSession } from '../cloud/session';
 import { runCommand } from '../commands/registry';
 import { aheadItem } from '../git/model';
 import { useGit } from '../git/state';
 import { shownTransport, transportSentence } from '../panels/agent/transport';
 import { allProblems, isBusy, latestPreviewUrl, presenceLabel, presenceOf, problemCounts, splitDialogs, visibleStatuses } from '../state/selectors';
+import { safeHttpUrl } from '../state/safeUrl';
 import { useStore } from '../state/store';
 import { useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
@@ -349,6 +356,9 @@ export function StatusBar() {
   const launching = useLauncher((s) => s.pending !== null);
   const hosted = useHosted();
   const ended = useCloudSession((st) => st.ended);
+  // (Publishing) this project's site, from the gateway's me.publish (never HostedInfo)
+  const site = usePublishView()?.site ?? null;
+  const siteHref = site?.url ? safeHttpUrl(site.url) : null;
 
   return (
     <Box
@@ -468,6 +478,12 @@ export function StatusBar() {
         <Item href={preview} tooltip={`Open the latest build: ${preview}`} ariaLabel="Open preview in a new tab" testId="status-preview">
           <OpenInNew />
           preview/latest
+        </Item>
+      )}
+      {site?.url && siteHref && (
+        <Item href={siteHref} tooltip={PUBLISH_TEXT.statusTooltip(site.url, site.compile)} ariaLabel="Open the published site in a new tab" testId="status-site">
+          <PublicOutlined />
+          {PUBLISH_TEXT.statusLabel}
         </Item>
       )}
     </Box>

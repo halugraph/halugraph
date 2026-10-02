@@ -28,6 +28,12 @@
  * before anything is read, audited or asked of GitHub; `/_/api/me` says `auth: 'password'` and shows no install link,
  * no push targets and never `githubAuthorized`.
  *
+ * Publishing (spec §13.13, when the site has a publish domain): `GET /_/api/me` carries `publish` (`CloudPublishInfo`,
+ * siteViews.ts) and each project its `site`; while a project publishes, renaming it or moving it to the trash answers
+ * 409 `busy`; a trash unpublishes its site (reason `trash`, audited `site-unpublished`; a failed audit write goes to
+ * the journal, the takedown goes ahead) and aborts the user's running publish. The publishing routes themselves are
+ * publishRoutes.ts.
+ *
  * Identity comes from the session only (`c.user`, `c.session`). A dashboard action that needs the workspace starts
  * it and waits (bounded); long ones answer 202 with an operation. Everything the supervisor answers is untrusted.
  * A synchronous mutation is audited before it happens: a failed audit write refuses it (spec §13.10). A long one
@@ -45,7 +51,7 @@
  * message is untrusted and goes to the journal only. Audit: `project-created` with the reasons `started (template
  * <id>)`, `done (template <id>)`, `<code> (template <id>)`, `cancelled (template <id>)`.
  */
-import type { CloudMeResponse, CloudOperation, CloudPreviewHandoffResponse, CloudProject, CloudProjectCreateRequest, CloudUser, GithubReposResponse } from '../../shared/cloudApi';
+import type { CloudMeResponse, CloudOperation, CloudPreviewHandoffResponse, CloudProject, CloudProjectCreateRequest, CloudSite, CloudUser, GithubReposResponse } from '../../shared/cloudApi';
 import { isValidBranchName, slugProblem } from '../../shared/cloudNames';
 import {
   WorkspaceUnavailable,
@@ -60,6 +66,7 @@ import {
 } from '../contracts';
 import { servicesState } from './operations';
 import { safePreviewPath } from './previewAccess';
+import { cloudSiteOf, publishInfoOf, publishingOn, siteSlug, userSitesOf } from './siteViews';
 import { previewServiceFor } from './previewHost';
 import { githubNotAvailable, HttpError, sendJson } from './respond';
 import { fullError, hostLowError, toCloudUsage, usageGate } from './usage';
@@ -221,7 +228,12 @@ export function targetView(deps: GatewayDeps, r: ProjectRecord): CloudProject['t
   return { owner: parts.owner, repo: parts.repo, htmlUrl: `${deps.config.github.webUrl.replace(/\/+$/, '')}/${parts.owner}/${parts.repo}` };
 }
 
-export function cloudProjectOf(deps: GatewayDeps, user: UserProfile, r: ProjectRecord, listed?: ListedProject | null, size?: { bytes: number; compilesBytes: number }): CloudProject {
+/**
+ * The project as the dashboard and the UI see it. `site` (spec §13.13): the published site of the project — given (the
+ * `me` answer's, with `shadowed`), `null` for none, or by default the site store's record (without `shadowed`); absent
+ * while publishing is off or the project has no site.
+ */
+export function cloudProjectOf(deps: GatewayDeps, user: UserProfile, r: ProjectRecord, listed?: ListedProject | null, size?: { bytes: number; compilesBytes: number }, site?: CloudSite | null): CloudProject {
   const p: CloudProject = {
     id: r.id,
     slug: r.slug,
@@ -237,7 +249,19 @@ export function cloudProjectOf(deps: GatewayDeps, user: UserProfile, r: ProjectR
   }
   const t = targetView(deps, r);
   if (t) p.target = t;
+  const shown = site === undefined ? siteOfProject(deps, user, r) : site;
+  if (shown) p.site = shown;
   return p;
+}
+
+/** The project's published site from the store (no `shadowed`), or null (spec §13.13). */
+function siteOfProject(deps: GatewayDeps, user: UserProfile, r: ProjectRecord): CloudSite | null {
+  const config = deps.config;
+  if (!publishingOn(config) || !deps.sites) return null;
+  const us = userSitesOf(deps.sites, user.id);
+  const rec = us.sites.find((s) => s.projectId === r.id);
+  if (!rec) return null;
+  return cloudSiteOf(config, user, deps.acl.decide({ id: user.id, login: user.login, name: user.name, avatarUrl: user.avatarUrl }), us, rec);
 }
 
 /** The session's GitHub user token, or 409 auth-required with the one-click re-authorization. */
@@ -405,8 +429,11 @@ export const apiRoutes: GatewayModule = (deps) => {
       if (v) usage = toCloudUsage(v, d.limits.quotaBytes, deps.clock.now());
     }
     const listedBySlug = new Map((listed ?? []).map((p) => [p.slug, p]));
+    // spec §13.13: publishing's facts (only while the site has a publish domain), each project with its site
+    const publish = publishingOn(config) ? await publishInfoOf(config, deps.sites, user, d) : undefined;
+    const siteOf = (r: ProjectRecord): CloudSite | null => publish?.sites.find((s) => s.projectId === r.id) ?? null;
     const projects = Object.values(user.projects)
-      .map((r) => cloudProjectOf(deps, user, r, listedBySlug.get(r.slug), sizes.bySlug.get(r.slug)))
+      .map((r) => cloudProjectOf(deps, user, r, listedBySlug.get(r.slug), sizes.bySlug.get(r.slug), siteOf(r)))
       .sort(bySlugOrder);
     const cloudUser: CloudUser = { id: user.id, login: user.login, role: d.role, limits: d.limits };
     if (user.name !== undefined) cloudUser.name = user.name;
@@ -427,7 +454,30 @@ export const apiRoutes: GatewayModule = (deps) => {
       projectTemplates: (config.projectTemplates ?? []).map(({ id, title, description }) => ({ id, title, description })),
     };
     if (sizes.trashBytes !== undefined) body.trashBytes = sizes.trashBytes;
+    if (publish) body.publish = publish;
     sendJson(c.res, 200, body);
+  }
+
+  /** 409 while this project publishes (spec §13.13 Concurrency: renames and trash wait). */
+  function refusePublishing(user: UserProfile, r: ProjectRecord): void {
+    if (servicesState(deps).publishing.busyProject(user.id, r.id)) {
+      throw new HttpError(409, 'a publish of this project is running — wait for it to finish', undefined, 'busy');
+    }
+  }
+
+  /** A trash takes the project's site down (spec §13.13 Access and takedown: reason trash); never refused. */
+  async function unpublishTrashed(c: RouteContext, user: UserProfile, r: ProjectRecord): Promise<void> {
+    const store = deps.sites;
+    if (!publishingOn(config) || !store) return;
+    const rec = userSitesOf(store, user.id).sites.find((s) => s.projectId === r.id);
+    // an unpublish always wins: a running publish of the user stops (its epoch moves anyway)
+    if (rec) servicesState(deps).publishing.abort(user.id);
+    if (rec) await auditEndingAccess(deps, c, { event: 'site-unpublished', target: `${user.login}/${siteSlug(user, rec)}`, reason: 'trash' });
+    try {
+      await store.unpublish(user.id, r.id, 'trash');
+    } catch (e) {
+      deps.log(`gateway: the site of ${user.login}/${r.slug} could not be taken down after its trash: ${(e as Error).message}`);
+    }
   }
 
   async function createProject(c: RouteContext) {
@@ -626,6 +676,7 @@ export const apiRoutes: GatewayModule = (deps) => {
     if (to === r.slug) throw new HttpError(400, 'that is already its name');
     if (recordBySlug(user, to)) throw new HttpError(409, `a project named ${to} already exists`, undefined, 'exists');
     refuseMaking(user, to);
+    refusePublishing(user, r);
     const sup = await readySupervisor(user);
     await auditOrRefuse(deps, c, { event: 'project-renamed', target: `${r.slug} → ${to}` });
     const view = await ext()
@@ -652,6 +703,7 @@ export const apiRoutes: GatewayModule = (deps) => {
     const r = projectOr404(user, c.params.slug);
     const b = objectBody(c);
     if (b.confirm !== r.slug) throw new HttpError(400, 'type the project name to confirm', undefined, 'confirm');
+    refusePublishing(user, r);
     const sup = await readySupervisor(user);
     await auditOrRefuse(deps, c, { event: 'project-trashed', target: r.slug });
     await ext()
@@ -666,6 +718,7 @@ export const apiRoutes: GatewayModule = (deps) => {
       .catch((e: unknown) => {
         throw supervisorError(e, 'trash');
       });
+    await unpublishTrashed(c, user, r);
     sendJson(c.res, 200, { trashed: r.slug });
   }
 

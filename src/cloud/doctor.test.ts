@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import tls from 'node:tls';
 import zlib from 'node:zlib';
 import type { CloudConfig } from './contracts';
 import {
@@ -15,8 +16,15 @@ import {
   probeWorkspace,
   runcVersionOk,
   prunePathsCover,
+  readBytesNoFollow,
+  readGatewayFileNoFollow,
   realDoctorDeps,
   runDoctor,
+  sitesBlocksProblem,
+  sitesIndexSummary,
+  tlsPeerProbe,
+  treeBytesNoFollow,
+  listDirNoFollow,
   uidRangeProblems,
   versionAtLeast,
   type DoctorDeps,
@@ -306,7 +314,7 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
 
   it('a preview domain equal to the public host is one certificate check, with both names', async () => {
     const r = await doctor(deps({ loadConfig: async () => ({ ...config, previewDomain: 'halugraph.example', previewSameSite: true }) }), { configPath: '/etc/halugraph/cloud.yaml', probe: false });
-    expect(r.findings.filter((f) => f.id.startsWith('tls-'))).toHaveLength(1);
+    expect(r.findings.filter((f) => f.id.startsWith('tls-') && f.status !== 'skip').map((f) => f.id)).toEqual(['tls-public']);
   });
 
   it('a healthy deployment passes everything (exit 0), with the facts of spec §13.12', async () => {
@@ -522,7 +530,24 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       const hash = await hashPassword('alice-password', { n: 2 ** 14 });
       const real = { ...pwConfig, aclPath: file, insecureDev: true } as CloudConfig;
       await fsp.writeFile(file, `version: 1\nusers:\n  - login: alice\n    password: ${hash}\n    role: admin\n  - login: bob\n  - login: carol\n`, { mode: 0o600 });
-      expect(await realDoctorDeps().checkAcl(real)).toEqual({ error: null, users: 3, passwords: { missing: ['bob', 'carol'], invalid: [] } });
+      // (spec §13.13) each entry's login, kind and publish key for publish-config — never a hash
+      expect(await realDoctorDeps().checkAcl(real)).toEqual({
+        error: null,
+        users: 3,
+        passwords: { missing: ['bob', 'carol'], invalid: [] },
+        entries: [
+          { login: 'alice', kind: 'password' },
+          { login: 'bob', kind: 'password' },
+          { login: 'carol', kind: 'password' },
+        ],
+      });
+      await fsp.writeFile(file, `version: 1\nusers:\n  - login: alice\n    password: ${hash}\n    publish: true\n  - login: bob\n    publish: false\n`, { mode: 0o600 });
+      const withPublish = await realDoctorDeps().checkAcl(real);
+      expect(withPublish.entries).toEqual([
+        { login: 'alice', kind: 'password', publish: true },
+        { login: 'bob', kind: 'password', publish: false },
+      ]);
+      expect(JSON.stringify(withPublish)).not.toContain(hash.split('$')[4]);
       const broken = hash.replace('scrypt$16384$', 'scrypt$1000$');
       await fsp.writeFile(file, `version: 1\nusers:\n  - login: alice\n    password: ${broken}\n`, { mode: 0o600 });
       const r = await realDoctorDeps().checkAcl(real);
@@ -532,7 +557,12 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       await fsp.writeFile(file, 'version: 1\nusers:\n  - github: alice\n    id: 5\n', { mode: 0o600 });
       expect((await realDoctorDeps().checkAcl(real)).error).toMatch(/auth: password/);
       // and with auth: github the same file is read as GitHub entries (no password check)
-      expect(await realDoctorDeps().checkAcl({ ...real, auth: 'github' } as CloudConfig)).toEqual({ error: null, users: 1 });
+      expect(await realDoctorDeps().checkAcl({ ...real, auth: 'github' } as CloudConfig)).toEqual({ error: null, users: 1, entries: [{ login: 'alice', kind: 'github', id: 5 }] });
+      await fsp.writeFile(file, 'version: 1\nusers:\n  - github: alice\n    id: 5\n    publish: true\n  - github: bob\n', { mode: 0o600 });
+      expect((await realDoctorDeps().checkAcl({ ...real, auth: 'github' } as CloudConfig)).entries).toEqual([
+        { login: 'alice', kind: 'github', id: 5, publish: true },
+        { login: 'bob', kind: 'github' },
+      ]);
     });
 
     it('the real checkAcl reads the file with its kind: a password file readable by others fails as the gateway refuses it (a GitHub ACL may be 0644)', async () => {
@@ -555,7 +585,7 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       expect((await realDoctorDeps().checkAcl(real)).error).toBeNull();
       await fsp.writeFile(file, 'version: 1\nusers:\n  - github: alice\n    id: 5\n');
       await fsp.chmod(file, 0o644);
-      expect(await realDoctorDeps().checkAcl({ ...real, auth: 'github' } as CloudConfig)).toEqual({ error: null, users: 1 });
+      expect(await realDoctorDeps().checkAcl({ ...real, auth: 'github' } as CloudConfig)).toEqual({ error: null, users: 1, entries: [{ login: 'alice', kind: 'github', id: 5 }] });
     });
 
     it('auth: github never runs the password check and does not warn about demos', async () => {
@@ -797,6 +827,437 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       expect(await read(dir, 10)).toBeNull();
       expect(await read(path.join(dir, 'missing.png'), 10)).toBeNull();
       expect(realDoctorDeps().appRoot).toBe(path.resolve(__dirname, '..', '..'));
+    });
+  });
+
+  describe('published sites (spec §13.13 Doctor)', () => {
+    const MIB = 1024 * 1024;
+    const PUB = { domain: 'halugraph.cc', access: 'acl' as const, maxSites: 10, maxSiteBytes: 100 * MIB, maxSiteFiles: 5000 };
+    const pubConfig = { ...config, dataDir: '/var/lib/halugraph', publish: PUB } as CloudConfig;
+    const SITES = '/var/lib/halugraph/sites';
+    const [V1, V2, VQ] = ['a', 'b', 'c'].map((c) => c.repeat(24));
+    const site = (version: string, slug: string, bytes: number) => ({ version, compile: '20261001-120000', slug, publishedAt: '2026-10-01T12:00:00.000Z', bytes, files: 12, skipped: 0, sha256: 'f'.repeat(64) });
+    const INDEX = JSON.stringify({
+      schema: 1,
+      users: {
+        '1001': { login: 'alice', default: 'aaaaaaaaaaaa', epoch: 5, sites: { aaaaaaaaaaaa: site(V1, 'neon-synth', 3_000_000), bbbbbbbbbbbb: site(V2, 'drums', 1_000_000) } },
+        '1002': { login: 'bob', epoch: 1, sites: {} },
+      },
+      retired: [{ version: 'd'.repeat(24), since: '2026-10-01T12:00:00.000Z', bytes: 1000 }],
+      quarantined: [{ version: VQ, userId: 1002, projectId: 'cccccccccccc', slug: 'spam', by: 'alice', at: '2026-10-01T12:00:00.000Z', reason: 'phishing', until: '2026-10-31T12:00:00.000Z', compile: '20261001-110000', publishedAt: '2026-10-01T11:00:00.000Z', bytes: 500, files: 3 }],
+    });
+    const BLOCKS = JSON.stringify({ schema: 1, users: { '1002': { by: 'alice', at: '2026-10-01T12:00:00.000Z', reason: 'phishing' } } });
+    const PROBE = 'https://doctor.halugraph.cc/hlg-cache-probe.js';
+    let pubPem = '';
+    let otherPem = '';
+    const fingerprint = (pem: string) => new X509Certificate(pem).fingerprint256;
+    beforeAll(async () => {
+      pubPem = await cert(['halugraph.cc', '*.halugraph.cc'], 365);
+      otherPem = await cert(['ornio.nilware.io'], 365); // the default-ssl catch-all's certificate
+    });
+    /** The probe's answers, one per fetch (the second from Cloudflare's edge, not cached). */
+    const probeAnswers = (o: { first?: Record<string, string>; second?: Record<string, string>; status?: number } = {}) => {
+      let n = 0;
+      return () => {
+        const extra = n++ === 0 ? o.first : o.second;
+        return new Response('// halugraph doctor probe\n', {
+          status: o.status ?? 200,
+          headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', etag: '"hlg-cache-probe-1"', 'x-content-type-options': 'nosniff', 'cf-ray': '8abc-AMS', 'cf-cache-status': 'DYNAMIC', ...extra },
+        });
+      };
+    };
+    type GatewayFile = Awaited<ReturnType<NonNullable<DoctorDeps['readGatewayFile']>>>;
+    function pubDeps(o: Parameters<typeof deps>[0] & { gatewayFiles?: Record<string, GatewayFile>; vEntries?: string[] | null } = {}): DoctorDeps {
+      const { gatewayFiles, vEntries, ...over } = o;
+      const files: Record<string, GatewayFile> = { [`${SITES}/index.json`]: { ok: true, text: INDEX }, [`${SITES}/blocks.json`]: { ok: true, text: BLOCKS }, ...gatewayFiles };
+      return deps({
+        loadConfig: async () => pubConfig,
+        checkAcl: async () => ({ error: null, users: 2, entries: [{ login: 'alice', kind: 'github', id: 1001, publish: true }, { login: 'bob', kind: 'github', id: 1002 }] }),
+        statfs: async () => ({ bavail: (500 * GIB) / 4096, bsize: 4096, ffree: 1_000_000 }),
+        readGatewayFile: async (f) => files[f] ?? { ok: false, problem: 'missing' },
+        listDir: async (dir) => (dir === `${SITES}/v` ? (vEntries === undefined ? [V1, V2, VQ] : vEntries) : null),
+        treeBytes: async (dir) => (dir === `${SITES}/v/${VQ}/f` ? 777 : null),
+        tlsPeer: async () => ({ answer: 'refused', fingerprint256: fingerprint(pubPem) }),
+        ...over,
+        files: {
+          '/var/lib/halugraph': { uid: 999, mode: 0o40700, size: 4096, isFile: false, isDir: true },
+          [SITES]: { uid: 999, mode: 0o40700, size: 4096, isFile: false, isDir: true },
+          ...over.files,
+        },
+        texts: { '/etc/halugraph/tls/origin-halugraph.cc.pem': pubPem, ...over.texts },
+        responses: {
+          'https://halugraph.cc/': () => new Response(null, { status: 302, headers: { location: 'https://halugraph.example/', 'cache-control': 'no-store', 'cf-ray': '8abc-AMS' } }),
+          [PROBE]: probeAnswers(),
+          ...over.responses,
+        },
+      });
+    }
+    const run = (o: Parameters<typeof pubDeps>[0] = {}) => doctor(pubDeps(o), { configPath: '/etc/halugraph/cloud.yaml', probe: false });
+    const find = (r: Awaited<ReturnType<typeof doctor>>, id: string) => r.findings.find((f) => f.id === id)!;
+    const IDS = ['publish-config', 'tls-publish', 'aop-publish', 'e2e-publish-apex', 'e2e-publish-site', 'sites-dir'];
+
+    it('a healthy publishing setup passes every new check (exit 0), with facts.publish', async () => {
+      const r = await run();
+      const bad = r.findings.filter((f) => f.status === 'fail' || f.status === 'warn');
+      expect(bad, JSON.stringify(bad)).toEqual([]);
+      expect(r.exitCode).toBe(0);
+      for (const id of IDS) expect(find(r, id)?.status, id).toBe('pass');
+      expect(find(r, 'publish-config').detail).toBe('publishing on halugraph.cc: access acl, 1 user may publish, 2 sites, 3.8 MB');
+      expect(find(r, 'aop-publish').detail).toMatch(/the publish vhost's certificate/);
+      expect(r.facts.publish).toEqual({ domain: 'halugraph.cc', access: 'acl', users: 1, sites: 2, bytes: 4_000_000, quarantinedBytes: 777, dataDirFreeBytes: 500 * GIB, dataDirFreeInodes: 1_000_000 });
+      // its certificate is checked like the others, by name and expiry
+      expect(find(r, 'tls-publish').detail).toMatch(/^valid until /);
+    });
+
+    it('publish_domain unset: every publishing check is skipped with "publish_domain unset", and nothing on the publish domain is fetched', async () => {
+      const fetched: string[] = [];
+      const base = deps();
+      const r = await doctor(
+        deps({
+          fetch: (async (url: string | URL, init?: RequestInit) => {
+            fetched.push(String(url));
+            return base.fetch(url, init);
+          }) as typeof fetch,
+          tlsPeer: async () => {
+            throw new Error('no publish vhost to probe');
+          },
+        }),
+        { configPath: '/x', probe: false },
+      );
+      for (const id of IDS) expect(find(r, id), id).toMatchObject({ status: 'skip', detail: 'publish_domain unset' });
+      expect(fetched.filter((u) => u.includes('halugraph.cc'))).toEqual([]);
+      expect(r.facts.publish).toBeUndefined();
+      expect(r.exitCode).toBe(0);
+    });
+
+    it('publish-config warns with access: everyone (the Public Suffix List) and for GitHub entries without id (a rename picks the host)', async () => {
+      const everyone = await run({ loadConfig: async () => ({ ...pubConfig, publish: { ...PUB, access: 'everyone' } }) as CloudConfig });
+      const e = find(everyone, 'publish-config');
+      expect(e.status).toBe('warn');
+      expect(e.detail).toContain('publishing on halugraph.cc: access everyone, 2 users may publish, 2 sites, 3.8 MB');
+      expect(e.detail).toContain('until halugraph.cc is on the Public Suffix List in stable browsers, every user\'s site is one site — §13.13');
+      expect(e.fix).toMatch(/keep publishing\.access: acl until the PSL entry ships/);
+      expect(e.fix).toMatch(/expected on ornio/);
+      expect(everyone.exitCode).toBe(2);
+      const noId = await run({ checkAcl: async () => ({ error: null, users: 3, entries: [{ login: 'alice', kind: 'github', id: 1001, publish: true }, { login: 'bob', kind: 'github', publish: true }, { login: 'carol', kind: 'github' }] }) });
+      const n = find(noId, 'publish-config');
+      expect(n.status).toBe('warn');
+      expect(n.detail).toContain('2 users may publish');
+      expect(n.detail).toContain('GitHub ACL entries without id: bob, carol — a GitHub rename picks the host (the next holder of a login gets <login>.halugraph.cc)');
+      expect(n.fix).toMatch(/add each one's numeric GitHub id \(id:\) to the ACL/);
+      // both at once: one finding naming both
+      const both = await run({ loadConfig: async () => ({ ...pubConfig, publish: { ...PUB, access: 'everyone' } }) as CloudConfig, checkAcl: async () => ({ error: null, users: 1, entries: [{ login: 'bob', kind: 'github' }] }) });
+      expect(both.findings.filter((f) => f.id === 'publish-config')).toHaveLength(1);
+      expect(find(both, 'publish-config').detail).toMatch(/Public Suffix List.*GitHub ACL entries without id: bob/);
+      // password entries have no GitHub id to pin: no such warning; a login that cannot be a host does not count
+      const pw = await run({
+        loadConfig: async () => ({ ...pubConfig, auth: 'password' }) as CloudConfig,
+        checkAcl: async () => ({ error: null, users: 3, passwords: { missing: [], invalid: [] }, entries: [{ login: 'alice', kind: 'password', publish: true }, { login: 'bob-', kind: 'password', publish: true }, { login: 'admin', kind: 'password', publish: true }] }),
+      });
+      expect(find(pw, 'publish-config')).toMatchObject({ status: 'pass', detail: 'publishing on halugraph.cc: access acl, 1 user may publish, 2 sites, 3.8 MB' });
+      // an ACL that does not load: the count is unknown, the ACL check fails on its own
+      const broken = await run({ checkAcl: async () => ({ error: 'acl.yaml: 4:5: unknown key "x"' }) });
+      expect(find(broken, 'publish-config').detail).toBe('publishing on halugraph.cc: access acl, ? users may publish, 2 sites, 3.8 MB');
+    });
+
+    it('tls-publish: the Origin CA certificate must name the domain and its wildcard, and not expire', async () => {
+      const r = async (pem: string | null) => find(await run({ texts: { '/etc/halugraph/tls/origin-halugraph.cc.pem': pem } }), 'tls-publish');
+      expect(await r(null)).toMatchObject({ status: 'fail', detail: '/etc/halugraph/tls/origin-halugraph.cc.pem is missing', fix: expect.stringMatching(/Origin CA/) });
+      expect(await r(await cert(['halugraph.cc'], 365))).toMatchObject({ status: 'fail', detail: 'does not name *.halugraph.cc' });
+      expect(await r(await cert(['halugraph.cc', '*.halugraph.cc'], 10))).toMatchObject({ status: 'warn', detail: expect.stringMatching(/^expires /) });
+    });
+
+    it('aop-publish: the handshake fails (AOP) or Apache answers 403 (ranges) — with origin-<d>.pem, never another vhost\'s certificate', async () => {
+      const aop = async (answer: 'answered' | 'forbidden' | 'refused' | 'unreachable', fp: string | null, texts: Record<string, string | null> = {}) =>
+        find(await run({ tlsPeer: async () => ({ answer, fingerprint256: fp }), texts }), 'aop-publish');
+      expect(await aop('refused', fingerprint(pubPem))).toMatchObject({ status: 'pass' });
+      expect(await aop('forbidden', fingerprint(pubPem))).toMatchObject({ status: 'pass', detail: expect.stringMatching(/Cloudflare's address ranges.*halugraph-publish-cf-ranges\.conf/) });
+      const answered = await aop('answered', fingerprint(pubPem));
+      expect(answered).toMatchObject({ status: 'fail', detail: expect.stringMatching(/without the origin-pull client certificate/), fix: expect.stringMatching(/halugraph-publish/) });
+      // the default-ssl catch-all (or the main vhost) presents its own certificate: the publish vhost is not enabled —
+      // also when that vhost answers (no origin check there): the cause is the vhost, not a missing SSLVerifyClient
+      for (const answer of ['refused', 'forbidden', 'answered'] as const) {
+        const other = await aop(answer, fingerprint(otherPem));
+        expect(other, answer).toMatchObject({ status: 'fail', detail: expect.stringMatching(/not origin-halugraph\.cc\.pem/), fix: expect.stringMatching(/a2ensite halugraph-publish/) });
+      }
+      expect(await aop('refused', null)).toMatchObject({ status: 'warn', detail: expect.stringMatching(/before a certificate/) });
+      expect(await aop('unreachable', null)).toMatchObject({ status: 'warn', detail: expect.stringMatching(/nothing listens on 127\.0\.0\.1:443/) });
+      expect(await aop('refused', fingerprint(pubPem), { '/etc/halugraph/tls/origin-halugraph.cc.pem': null })).toMatchObject({ status: 'fail', detail: expect.stringMatching(/origin-halugraph\.cc\.pem is missing/) });
+    });
+
+    it('e2e-publish-apex: 302 to <public_url>/ through Cloudflare', async () => {
+      const apex = async (res: () => Response) => find(await run({ responses: { 'https://halugraph.cc/': res } }), 'e2e-publish-apex');
+      expect(await apex(() => new Response('hi', { status: 200, headers: { 'cf-ray': 'x' } }))).toMatchObject({ status: 'fail', detail: expect.stringMatching(/HTTP 200, not 302/), fix: expect.stringMatching(/apex record.*publish vhost/) });
+      expect(await apex(() => new Response(null, { status: 302, headers: { location: 'https://evil.example/', 'cf-ray': 'x' } }))).toMatchObject({ status: 'fail', detail: expect.stringMatching(/Location https:\/\/evil\.example\/, not https:\/\/halugraph\.example\//) });
+      expect(await apex(() => new Response(null, { status: 302, headers: { location: 'https://halugraph.example/' } }))).toMatchObject({ status: 'fail', detail: expect.stringMatching(/no cf-ray/) });
+    });
+
+    it('e2e-publish-site: the probe fetched twice — 200, cache-control no-cache exactly, the same ETag, never a HIT, cf-ray, no set-cookie, nosniff', async () => {
+      const probe = async (answers: () => Response) => find(await run({ responses: { [PROBE]: answers } }), 'e2e-publish-site');
+      for (const [label, answers, re] of [
+        ['a HIT on the second fetch', probeAnswers({ second: { 'cf-cache-status': 'HIT' } }), /cf-cache-status: HIT/],
+        ['Browser Cache TTL rewrote cache-control', probeAnswers({ first: { 'cache-control': 'public, max-age=14400' } }), /cache-control: public, max-age=14400 \(not no-cache\)/],
+        ['another ETag the second time', probeAnswers({ second: { etag: '"other"' } }), /the ETag changed/],
+        ['a challenge cookie', probeAnswers({ second: { 'set-cookie': '__cf_bm=abc; path=/; domain=.halugraph.cc' } }), /set-cookie/],
+        ['not through Cloudflare', probeAnswers({ first: { 'cf-ray': '' } }), /no cf-ray/],
+        ['no nosniff', probeAnswers({ first: { 'x-content-type-options': '' } }), /nosniff/],
+        ['a 404', probeAnswers({ status: 404 }), /HTTP 404/],
+      ] as const) {
+        const f = await probe(answers);
+        expect(f.status, label).toBe('fail');
+        expect(f.detail, label).toMatch(re);
+        expect(f.fix, label).toMatch(/\* record.*bypass cache.*Respect Existing Headers.*challenge/);
+      }
+    });
+
+    it('sites-dir fails on a wrong folder: a link, not a folder, 0755, another owner than data_dir; a missing one only warns (the gateway makes it)', async () => {
+      const dir = async (info: FileInfo | null) => find(await run({ files: { [SITES]: info } }), 'sites-dir');
+      expect(await dir({ uid: 999, mode: 0o120777, size: 1, isFile: false, isSymlink: true })).toMatchObject({ status: 'fail', detail: expect.stringMatching(/is a symbolic link/) });
+      expect(await dir({ uid: 999, mode: 0o100600, size: 1, isFile: true })).toMatchObject({ status: 'fail', detail: expect.stringMatching(/is not a folder/) });
+      expect(await dir({ uid: 999, mode: 0o40755, size: 4096, isFile: false, isDir: true })).toMatchObject({ status: 'fail', detail: expect.stringMatching(/mode 0755/), fix: expect.stringMatching(/chmod 0700/) });
+      expect(await dir({ uid: 0, mode: 0o40700, size: 4096, isFile: false, isDir: true })).toMatchObject({ status: 'fail', detail: expect.stringMatching(/owned by uid 0, data_dir by uid 999/) });
+      expect(await dir(null)).toMatchObject({ status: 'warn', detail: expect.stringMatching(/not made yet/), fix: expect.stringMatching(/restart halugraph-gateway\.service/) });
+    });
+
+    it('sites-dir fails on a damaged index or blocks file, never printing its content', async () => {
+      const SECRET = 'hunter2-SECRET-CONTENT';
+      for (const [label, file, read, re] of [
+        ['index not JSON', 'index.json', { ok: true, text: `{"schema":1,"users":{${SECRET}` }, /index\.json is not a valid site index \(not JSON\)/],
+        ['index of another schema', 'index.json', { ok: true, text: JSON.stringify({ schema: 2, users: {}, note: SECRET }) }, /index\.json is not a valid site index \(schema is not 1\)/],
+        ['a site without bytes', 'index.json', { ok: true, text: JSON.stringify({ schema: 1, users: { '1': { login: SECRET, sites: { x: { version: SECRET } } } } }) }, /a site has no byte count/],
+        ['index a symbolic link', 'index.json', { ok: false, problem: 'link' }, /index\.json is a symbolic link/],
+        ['index a FIFO', 'index.json', { ok: false, problem: 'not-regular' }, /index\.json is not a regular file/],
+        ['index too large', 'index.json', { ok: false, problem: 'too-large' }, /index\.json is larger than 64 MiB/],
+        ['blocks not JSON', 'blocks.json', { ok: true, text: SECRET }, /blocks\.json is not a valid blocks file \(not JSON\)/],
+        ['blocks without users', 'blocks.json', { ok: true, text: JSON.stringify({ schema: 1, users: [SECRET] }) }, /blocks\.json is not a valid blocks file/],
+      ] as const) {
+        const r = await run({ gatewayFiles: { [`${SITES}/${file}`]: read as GatewayFile } });
+        const f = find(r, 'sites-dir');
+        expect(f.status, label).toBe('fail');
+        expect(f.detail, label).toMatch(re);
+        expect(f.fix, label).toMatch(/halugraph-cloud sites rebuild-index/);
+        expect(JSON.stringify(r), label).not.toContain(SECRET);
+      }
+    });
+
+    it('sites-dir: a missing index with snapshots in v/ is damaged (nothing served, nothing deleted); without snapshots it is an empty index; blocks.json may be missing', async () => {
+      const lost = find(await run({ gatewayFiles: { [`${SITES}/index.json`]: { ok: false, problem: 'missing' } } }), 'sites-dir');
+      expect(lost).toMatchObject({ status: 'fail', detail: expect.stringMatching(/index\.json is missing while v\/ holds 3 snapshots/), fix: expect.stringMatching(/restore index\.json.*halugraph-cloud sites rebuild-index/) });
+      const empty = await run({ gatewayFiles: { [`${SITES}/index.json`]: { ok: false, problem: 'missing' } }, vEntries: null });
+      expect(find(empty, 'sites-dir').status).toBe('pass');
+      expect(empty.facts.publish).toMatchObject({ users: 0, sites: 0, bytes: 0, quarantinedBytes: 0 });
+      expect(find(empty, 'publish-config').detail).toMatch(/0 sites, 0\.0 MB$/);
+      expect(find(await run({ gatewayFiles: { [`${SITES}/index.json`]: { ok: false, problem: 'missing' } }, vEntries: [] }), 'sites-dir').status).toBe('pass');
+      expect(find(await run({ gatewayFiles: { [`${SITES}/blocks.json`]: { ok: false, problem: 'missing' } } }), 'sites-dir').status).toBe('pass');
+    });
+
+    it('sites-dir warns on little free space (store.host_min_free_gb) or inodes (2 × max_site_files + 10 000)', async () => {
+      const low = await run({ statfs: async () => ({ bavail: (50 * GIB) / 4096, bsize: 4096, ffree: 1_000_000 }) });
+      expect(find(low, 'sites-dir')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/50\.0 GB free on \/var\/lib\/halugraph \(store\.host_min_free_gb is 100\)/), fix: expect.stringMatching(/free disk/) });
+      const inodes = await run({ statfs: async () => ({ bavail: (500 * GIB) / 4096, bsize: 4096, ffree: 19_999 }) });
+      expect(find(inodes, 'sites-dir')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/19999 free inodes on \/var\/lib\/halugraph \(a publish needs 20000\)/) });
+      expect(find(await run({ statfs: async () => ({ bavail: (500 * GIB) / 4096, bsize: 4096, ffree: 20_000 }) }), 'sites-dir').status).toBe('pass');
+    });
+
+    it('sitesIndexSummary: users with sites, sites, bytes and the quarantined versions (24 hex only); problems never quote the file', () => {
+      expect(sitesIndexSummary(INDEX)).toEqual({ ok: true, users: 1, sites: 2, bytes: 4_000_000, quarantined: [VQ] });
+      expect(sitesIndexSummary(JSON.stringify({ schema: 1, users: {}, retired: [], quarantined: [] }))).toEqual({ ok: true, users: 0, sites: 0, bytes: 0, quarantined: [] });
+      // what the gateway's store refuses is damaged here too (a missing list; see the next test)
+      expect(sitesIndexSummary(JSON.stringify({ schema: 1, users: {} }))).toMatchObject({ ok: false });
+      // a version that is not 24 hex is never used as a path: the index is damaged
+      const q = JSON.parse(INDEX).quarantined[0];
+      for (const version of ['../../etc', VQ.toUpperCase()]) {
+        const r = sitesIndexSummary(JSON.stringify({ schema: 1, users: {}, retired: [], quarantined: [{ ...q, version }] }));
+        expect(r).toMatchObject({ ok: false });
+        expect(JSON.stringify(r)).not.toContain('etc');
+      }
+      for (const [text, problem] of [
+        ['nope', 'not JSON'],
+        ['[]', 'not an object'],
+        ['{"users":{}}', 'schema is not 1'],
+        ['{"schema":1}', '"users" is not an object'],
+        ['{"schema":1,"users":[]}', '"users" is not an object'],
+        ['{"schema":1,"users":{"1":7}}', 'a user entry is not an object'],
+        ['{"schema":1,"users":{"1":{"sites":[]}}}', 'the sites of a user are not an object'],
+        ['{"schema":1,"users":{"1":{"sites":{"p":{"bytes":-1}}}}}', 'a site has no byte count'],
+        ['{"schema":1,"users":{"1":{"sites":{"p":{"bytes":"9"}}}}}', 'a site has no byte count'],
+        ['{"schema":1,"users":{},"retired":{}}', '"retired" is not a list'],
+        ['{"schema":1,"users":{},"quarantined":[7]}', '"quarantined" is not a list of snapshots'],
+      ] as const) {
+        expect(sitesIndexSummary(text), text).toEqual({ ok: false, problem });
+      }
+      expect(sitesBlocksProblem(BLOCKS)).toBeNull();
+      expect(sitesBlocksProblem(JSON.stringify({ schema: 1, users: {} }))).toBeNull();
+      for (const [text, problem] of [
+        ['x', 'not JSON'],
+        ['{"schema":2,"users":{}}', 'schema is not 1'],
+        ['{"schema":1,"users":{"1":"x"}}', 'a block is not an object'],
+      ] as const) {
+        expect(sitesBlocksProblem(text), text).toBe(problem);
+      }
+    });
+
+    // the doctor must call damaged exactly what the gateway's site store calls damaged (src/cloud/gateway/sites.ts)
+    it('sitesIndexSummary / sitesBlocksProblem agree with the site store: what it wrote passes, what it refuses fails (never quoting the file)', async () => {
+      const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg doctor store ü-'));
+      try {
+        const { openSiteStore } = await import('./gateway/sites');
+        let now = Date.parse('2026-10-01T12:00:00.000Z');
+        const clock = { now: () => now };
+        const s = await openSiteStore({ dataDir, clock, refreshMs: 0, log: () => undefined, publish: { maxSites: 10, maxSiteBytes: 1 << 20, maxSiteFiles: 100 } });
+        const put = async (userId: number, projectId: string, slug: string, makeDefault: boolean) => {
+          const st = await s.stage(userId, projectId);
+          const body = Buffer.from(`<h1>${slug}</h1>`);
+          await st.add('index.html', body.length, (async function* () {
+            yield body;
+          })());
+          await st.seal({ slug, compile: '20261001-120000', skipped: 1 });
+          return st.commit({ epoch: s.ofUser(userId).epoch, makeDefault, stillValid: async () => true });
+        };
+        await put(1001, 'aaaaaaaaaaaa', 'neon-synth', true);
+        await put(1001, 'aaaaaaaaaaaa', 'neon-synth', true); // a republish: the old version retired
+        await put(1001, 'bbbbbbbbbbbb', 'drums', false);
+        await put(1002, 'cccccccccccc', 'spam', false);
+        await s.unpublish(1002, 'cccccccccccc', 'admin', { by: 'alice', reason: 'phishing' }); // quarantined
+        await s.block(1002, 'alice', 'phishing');
+        now += 60_000;
+        // a host change and an orphan, as the sweep records them (the first sweep learns the logins)
+        const profile = (id: number, login: string, projects: Record<string, unknown>) => ({ id, login, projects }) as never;
+        await s.sweep([profile(1001, 'alice', { aaaaaaaaaaaa: { id: 'aaaaaaaaaaaa', slug: 'neon-synth' }, bbbbbbbbbbbb: { id: 'bbbbbbbbbbbb', slug: 'drums' } }), profile(1002, 'bob', {})]);
+        await s.sweep([profile(1001, 'alice2', { aaaaaaaaaaaa: { id: 'aaaaaaaaaaaa', slug: 'neon-synth' } }), profile(1002, 'bob', {})]);
+        await s.close();
+        const index = await fsp.readFile(path.join(dataDir, 'sites', 'index.json'), 'utf8');
+        expect(index).toContain('previousLogin');
+        expect(index).toContain('orphaned');
+        expect(sitesIndexSummary(index)).toMatchObject({ ok: true, users: 1, sites: 2 });
+        expect(sitesBlocksProblem(await fsp.readFile(path.join(dataDir, 'sites', 'blocks.json'), 'utf8'))).toBeNull();
+      } finally {
+        await fsp.rm(dataDir, { recursive: true, force: true });
+      }
+      // what the store refuses (it would serve nothing, 503): the doctor fails it too, and never quotes the file
+      const secret = 'SECRET-CONTENT';
+      const good = JSON.parse(INDEX);
+      const variants: unknown[] = [
+        { ...good, retired: undefined },
+        { ...good, quarantined: undefined },
+        { ...good, retired: [{ version: 'd'.repeat(24), since: '2026-10-01T12:00:00.000Z' }] },
+        { ...good, users: { '1001': { ...good.users['1001'], login: undefined } } },
+        { ...good, users: { '1001': { ...good.users['1001'], sites: { aaaaaaaaaaaa: { ...good.users['1001'].sites.aaaaaaaaaaaa, sha256: secret } } } } },
+        { ...good, users: { [secret]: good.users['1001'] } },
+        { ...good, quarantined: [{ ...good.quarantined[0], reason: 7 }] },
+      ];
+      for (const v of variants) {
+        const r = sitesIndexSummary(JSON.stringify(v));
+        expect(r.ok, JSON.stringify(v).slice(0, 200)).toBe(false);
+        expect(JSON.stringify(r)).not.toContain(secret);
+      }
+      expect(sitesBlocksProblem(JSON.stringify({ schema: 1, users: { '1002': { by: 'alice', at: '2026-10-01T12:00:00.000Z' } } }))).not.toBeNull();
+      expect(sitesBlocksProblem(JSON.stringify({ schema: 1, users: { [secret]: { by: 'alice', at: '2026-10-01T12:00:00.000Z', reason: 'x' } } }))).not.toContain(secret);
+    });
+
+    it('the real readGatewayFile: O_NOFOLLOW | O_NONBLOCK — a link is not followed, a FIFO is not waited on, only a regular file of at most maxBytes is read', async () => {
+      const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg doctor sites ü-'));
+      try {
+        const file = path.join(root, 'index.json');
+        await fsp.writeFile(file, '{"schema":1}');
+        expect(await readGatewayFileNoFollow(file, 64)).toEqual({ ok: true, text: '{"schema":1}' });
+        expect(await readGatewayFileNoFollow(file, 5)).toEqual({ ok: false, problem: 'too-large' });
+        expect(await readGatewayFileNoFollow(path.join(root, 'missing.json'), 64)).toEqual({ ok: false, problem: 'missing' });
+        const link = path.join(root, 'link.json');
+        await fsp.symlink(file, link);
+        expect(await readGatewayFileNoFollow(link, 64)).toEqual({ ok: false, problem: 'link' });
+        const fifo = path.join(root, 'fifo.json');
+        execFileSync('mkfifo', [fifo]);
+        expect(await readGatewayFileNoFollow(fifo, 64)).toEqual({ ok: false, problem: 'not-regular' });
+        expect(await readGatewayFileNoFollow(root, 64)).toEqual({ ok: false, problem: 'not-regular' });
+      } finally {
+        await fsp.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    // (spec §13.14 og pictures; the same rule as readGatewayFile) a FIFO planted at og/editor.png never hangs the doctor
+    it('the real readBytes (the og pictures): a FIFO is not waited on, a link is not followed', async () => {
+      const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg doctor og ü-'));
+      try {
+        const fifo = path.join(root, 'editor.png');
+        execFileSync('mkfifo', [fifo]);
+        const hung = Symbol('hung');
+        const r = await Promise.race([readBytesNoFollow(fifo, 64), new Promise((resolve) => setTimeout(() => resolve(hung), 3000))]);
+        expect(r).toBeNull();
+        const file = path.join(root, 'real.png');
+        await fsp.writeFile(file, 'abc');
+        expect(Buffer.from((await readBytesNoFollow(file, 64))!).toString()).toBe('abc');
+        await fsp.symlink(file, path.join(root, 'link.png'));
+        expect(await readBytesNoFollow(path.join(root, 'link.png'), 64)).toBeNull();
+      } finally {
+        await fsp.rm(root, { recursive: true, force: true });
+      }
+    }, 10_000);
+
+    it('the real listDir and treeBytes never follow a link: names of a real folder only, sizes of regular files (lstat), bounded', async () => {
+      const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg doctor tree ü-'));
+      try {
+        const v = path.join(root, 'v');
+        await fsp.mkdir(path.join(v, VQ, 'f', 'sub'), { recursive: true });
+        await fsp.writeFile(path.join(v, VQ, 'f', '0'), Buffer.alloc(700));
+        await fsp.writeFile(path.join(v, VQ, 'f', 'sub', '1'), Buffer.alloc(77));
+        const outside = path.join(root, 'outside');
+        await fsp.mkdir(outside);
+        await fsp.writeFile(path.join(outside, 'big'), Buffer.alloc(10_000));
+        await fsp.symlink(outside, path.join(v, VQ, 'f', 'linked-dir'));
+        await fsp.symlink(path.join(outside, 'big'), path.join(v, VQ, 'f', 'linked-file'));
+        expect((await listDirNoFollow(v))?.sort()).toEqual([VQ]);
+        expect(await listDirNoFollow(path.join(root, 'missing'))).toBeNull();
+        await fsp.symlink(v, path.join(root, 'v-link'));
+        expect(await listDirNoFollow(path.join(root, 'v-link'))).toBeNull();
+        expect(await treeBytesNoFollow(path.join(v, VQ, 'f'), 100)).toBe(777);
+        expect(await treeBytesNoFollow(path.join(v, VQ, 'f'), 2)).toBeNull();
+        expect(await treeBytesNoFollow(path.join(root, 'v-link'), 100)).toBeNull();
+        expect(await treeBytesNoFollow(path.join(root, 'missing'), 100)).toBeNull();
+      } finally {
+        await fsp.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it('the real tlsPeer: what a handshake without a client certificate got, and the certificate the server presented', async () => {
+      const keyFile = path.join(dir, 'k-tlspeer.pem');
+      const crtFile = path.join(dir, 'c-tlspeer.pem');
+      execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', keyFile, '-out', crtFile, '-days', '30', '-subj', '/CN=halugraph.cc', '-addext', 'subjectAltName=DNS:halugraph.cc,DNS:*.halugraph.cc'], { stdio: 'ignore' });
+      const [key, crt] = await Promise.all([fsp.readFile(keyFile), fsp.readFile(crtFile, 'utf8')]);
+      const serve = async (o: { requestCert?: boolean; answer?: string }) => {
+        const server = tls.createServer({ key, cert: crt, requestCert: o.requestCert ?? false, rejectUnauthorized: o.requestCert ?? false, ca: o.requestCert ? [crt] : undefined }, (s) => {
+          s.on('error', () => undefined);
+          s.once('data', () => s.end(o.answer ?? 'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n'));
+        });
+        server.on('tlsClientError', () => undefined);
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+        return { server, port: (server.address() as { port: number }).port };
+      };
+      const fp = new X509Certificate(crt).fingerprint256;
+      const cases = [
+        [{ requestCert: true }, 'refused'],
+        [{ answer: 'HTTP/1.1 403 Forbidden\r\nContent-Type: text/html; charset=iso-8859-1\r\nContent-Length: 0\r\n\r\n' }, 'forbidden'],
+        [{}, 'answered'],
+      ] as const;
+      for (const [o, answer] of cases) {
+        const { server, port } = await serve(o);
+        try {
+          expect(await tlsPeerProbe({ host: '127.0.0.1', port, servername: 'halugraph.cc' }), answer).toEqual({ answer, fingerprint256: fp });
+        } finally {
+          await new Promise((r) => server.close(r));
+        }
+      }
+      // nothing listening
+      const { server, port } = await serve({});
+      await new Promise((r) => server.close(r));
+      expect(await tlsPeerProbe({ host: '127.0.0.1', port, servername: 'halugraph.cc' })).toEqual({ answer: 'unreachable', fingerprint256: null });
+      expect(typeof realDoctorDeps().tlsPeer).toBe('function');
+    });
+
+    it('doctor --json prints facts.publish', async () => {
+      let out = '';
+      await runDoctor(['--json', '--no-probe'], pubDeps(), (s) => (out += s));
+      expect(JSON.parse(out).facts.publish).toMatchObject({ domain: 'halugraph.cc', sites: 2 });
     });
   });
 

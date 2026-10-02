@@ -717,8 +717,9 @@ export interface HostedInfo {
   /**
    * *(Publishing, spec §13)* The project's public address on the publish domain, e.g.
    * "https://skmp.halugraph.cc/haluworld/" — where Publish puts the app, whether or not it is published yet; absent
-   * when the site has no `publish_domain`. Set once Publish is available: this version never sets it. The App
-   * node's link previews use it when neither its `url` input nor its action names an address.
+   * when the site has no `publish_domain`. Set when the user may publish there (spec §13.13 `HostedInfo.publishUrl`),
+   * as the project server starts. The App node's link previews use it when neither its `url` input nor its action
+   * names an address.
    */
   publishUrl?: string;
   /**

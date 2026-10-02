@@ -6,7 +6,9 @@ import { __resetCommandsForTests } from './commands/registry';
 import { useStore } from './state/store';
 import { resetUiForTests, useUi } from './state/ui';
 import { getDockApi, resetWorkbenchForTests } from './state/workbench';
-import { makeDialog, makeGraph, makeNode, makeServerState, makeHlg } from './test/fixtures';
+import { makeCloudMe, makeDialog, makeGraph, makeHosted, makeNode, makeProject, makeServerState, makeHlg } from './test/fixtures';
+import { resetPublishForTests, usePublish } from './cloud/publish';
+import { resetCloudMeForTests, useCloudMe } from './cloud/usage';
 import { emitUiEvent } from './state/events';
 import { api } from './api/client';
 import { resetDialogHistoryForTests, useDialogHistory } from './panels/agent/dialogHistory';
@@ -78,6 +80,25 @@ describe('App shell', () => {
     }
   });
 
+  it('(Publishing, spec §13.13) mounts the Publish dialog next to the session dialog', async () => {
+    window.history.replaceState(null, '', '/skmp/neon-synth/');
+    try {
+      useStore.setState({ ready: true, wsConnected: true, hlg: makeHlg(), server: makeServerState({ project: makeProject({ hosted: makeHosted({ login: 'skmp', project: 'neon-synth' }) }) }) });
+      useCloudMe.setState({
+        me: makeCloudMe({ publish: { domain: 'halugraph.cc', siteUrl: 'https://skmp.halugraph.cc/', maxSites: 10, maxSiteBytes: 100 * 2 ** 20, maxSiteFiles: 5000, usedBytes: 0, sites: [] } }),
+        error: null,
+      });
+      render(<App />);
+      expect(screen.queryByTestId('publish-dialog')).toBeNull();
+      act(() => usePublish.setState({ open: true }));
+      expect(await screen.findByTestId('publish-dialog')).toHaveTextContent('Publish neon-synth');
+    } finally {
+      window.history.replaceState(null, '', '/');
+      resetPublishForTests();
+      resetCloudMeForTests();
+    }
+  });
+
   it('documentTitle', () => {
     expect(documentTitle('', false)).toBe('halugraph');
     expect(documentTitle('  ', true)).toBe('● halugraph');
@@ -91,6 +112,7 @@ describe('bootstrap', () => {
     useStore.setState({ save });
     const dispose = bootstrap({ init: false });
     expect(window.__halugraph?.store).toBe(useStore);
+    expect(window.__halugraph?.publish).toBe(usePublish); // (Publishing) screenshots and e2e stage the dialog through it
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
     await waitFor(() => expect(save).toHaveBeenCalled());
     dispose();

@@ -5,7 +5,7 @@ import { DashboardPage } from './DashboardPage';
 import { DashEnvProvider, type DashEnv } from './env';
 import { ThemeModeProvider } from './themeMode';
 import { ToastProvider } from './toast';
-import { makeFakeCloud, makeMe, makeProject, makeTestEnv, makeUsage, type FakeCloud } from './test/fakeCloud';
+import { PUBLISH_PROBLEMS, makeFakeCloud, makeMe, makeProject, makePublish, makePublishedMe, makeSite, makeTestEnv, makeUsage, type FakeCloud } from './test/fakeCloud';
 
 function renderPage(fake: FakeCloud, extra: Partial<DashEnv> = {}, login = 'alice') {
   const env = makeTestEnv(fake, extra);
@@ -579,5 +579,349 @@ describe('DashboardPage — password sign-in (auth: password)', () => {
       expect(screen.getByTestId('about')).toHaveTextContent(/GitHub token/);
       unmount();
     }
+  });
+});
+
+/**
+ * *(spec §13.13 UI: the dashboard)* Published sites: the Projects card's link and default chip, the ⋮ item **Published
+ * site…** and its dialog (both states, the default switch, Publish / Republish latest build with the operation, Unpublish
+ * confirmed), the rename and trash sentences, the **Published sites** card (orphans, each problem).
+ */
+describe('DashboardPage — published sites (spec §13.13)', () => {
+  const HOLD = 1e9;
+  const published = () => makeFakeCloud({ me: makePublishedMe() });
+  const siteDialog = (name: string) => screen.findByRole('dialog', { name });
+
+  it('publishing off: no site link, no Published site… item, no Published sites card', async () => {
+    const fake = makeFakeCloud();
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    expect(screen.queryByTestId('project-site-link')).toBeNull();
+    expect(screen.queryByTestId('published-sites')).toBeNull();
+    await user.click(within(row('my-synth')).getByRole('button', { name: 'More actions for my-synth' }));
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).queryByRole('menuitem', { name: 'Published site…' })).toBeNull();
+    expect(fake.api.publishSite).not.toHaveBeenCalled();
+  });
+
+  it('a published project shows its site link (a new tab, no opener) and the default chip; others show neither', async () => {
+    renderPage(published());
+    await loaded();
+    const link = within(row('my-synth')).getByTestId('project-site-link');
+    expect(link).toHaveTextContent('alice.halugraph.cc/my-synth/');
+    expect(link).toHaveAttribute('href', 'https://alice.halugraph.cc/my-synth/');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(within(row('my-synth')).getByText('default')).toBeInTheDocument();
+    expect(within(row('ideas')).queryByTestId('project-site-link')).toBeNull();
+    expect(within(row('ideas')).queryByText('default')).toBeNull();
+  });
+
+  it('a site that is not served shows no link (never an unsafe one) but says it is offline', async () => {
+    const me = makePublishedMe({ problem: 'blocked' });
+    renderPage(makeFakeCloud({ me }));
+    await loaded();
+    expect(within(row('my-synth')).queryByTestId('project-site-link')).toBeNull();
+    expect(within(row('my-synth')).getByTestId('project-site-offline')).toHaveTextContent('published site offline');
+  });
+
+  it('a site address that is not http(s) is never a link', async () => {
+    const me = makePublishedMe();
+    me.projects[0].site!.url = 'javascript:alert(1)';
+    renderPage(makeFakeCloud({ me }));
+    await loaded();
+    expect(within(row('my-synth')).queryByTestId('project-site-link')).toBeNull();
+    for (const a of document.querySelectorAll('a')) expect(a.getAttribute('href') ?? '').not.toMatch(/^javascript:/i);
+  });
+
+  it('the site dialog of a published project: address, Copy link, Open (no opener), the facts, the shadowed paths, the default switch on', async () => {
+    const fake = published();
+    const user = userEvent.setup();
+    const { env } = renderPage(fake);
+    await loaded();
+    await openMenu(user, 'my-synth', 'Published site…');
+    const dlg = await siteDialog('Published site of my-synth');
+    expect(dlg).toHaveAttribute('data-testid', 'site-dialog');
+    expect(within(dlg).getByRole('textbox', { name: 'Address' })).toHaveValue('https://alice.halugraph.cc/my-synth/');
+    const open = within(dlg).getByRole('link', { name: 'Open' });
+    expect(open).toHaveAttribute('href', 'https://alice.halugraph.cc/my-synth/');
+    expect(open).toHaveAttribute('target', '_blank');
+    expect(open).toHaveAttribute('rel', 'noopener noreferrer');
+    await user.click(within(dlg).getByRole('button', { name: 'Copy link' }));
+    expect(env.copied).toEqual(['https://alice.halugraph.cc/my-synth/']);
+    expect(dlg).toHaveTextContent('Build 20261001-101500 · published 1 h ago · 84 files, 12.4 MB · 2 hidden files left out');
+    expect(dlg).toHaveTextContent('On https://alice.halugraph.cc/ these paths of this site are hidden by your other published projects: /ideas/. They still work under /my-synth/.');
+    const sw = within(dlg).getByRole('switch', { name: 'Make this my default site' });
+    expect(sw).toBeChecked();
+    expect(within(dlg).getByTestId('site-default')).toHaveTextContent('Also at https://alice.halugraph.cc/');
+    expect(within(dlg).getByRole('button', { name: 'Republish latest build' })).toBeEnabled();
+    expect(within(dlg).getByTestId('site-unpublish')).toHaveTextContent('Unpublish…');
+  });
+
+  it('the default switch is applied at once; its error shows inline and the switch stays as it was', async () => {
+    const fake = published();
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await openMenu(user, 'my-synth', 'Published site…');
+    const dlg = await siteDialog('Published site of my-synth');
+    fake.failNext('setDefaultSite', new CloudApiError(503, 'the change could not be recorded', 'Try again in a minute.', 'audit-failed'));
+    await user.click(within(dlg).getByRole('switch', { name: 'Make this my default site' }));
+    expect(fake.api.setDefaultSite).toHaveBeenLastCalledWith(null);
+    expect(await within(dlg).findByText('the change could not be recorded')).toBeInTheDocument();
+    expect(within(dlg).getByRole('switch', { name: 'Make this my default site' })).toBeChecked();
+    expect(within(row('my-synth')).getByText('default')).toBeInTheDocument();
+    await user.click(within(dlg).getByRole('switch', { name: 'Make this my default site' }));
+    await waitFor(() => expect(within(dlg).getByRole('switch', { name: 'Make this my default site' })).not.toBeChecked());
+    expect(within(dlg).queryByText('the change could not be recorded')).toBeNull();
+    await waitFor(() => expect(within(row('my-synth')).queryByText('default')).toBeNull());
+    expect(fake.state.me.publish!.defaultProjectId).toBeUndefined();
+  });
+
+  it('Republish latest build sends "latest", shows the progress, then the build it published', async () => {
+    const fake = published();
+    fake.opPolls = 3;
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await openMenu(user, 'my-synth', 'Published site…');
+    const dlg = await siteDialog('Published site of my-synth');
+    await user.click(within(dlg).getByRole('button', { name: 'Republish latest build' }));
+    expect(fake.api.publishSite).toHaveBeenCalledWith('my-synth', { compile: 'latest' });
+    expect(await within(dlg).findByTestId('site-progress')).toBeInTheDocument();
+    expect(await within(dlg).findByText('Published build 20261002-093000 at https://alice.halugraph.cc/my-synth/.')).toBeInTheDocument();
+    expect(fake.api.operation).toHaveBeenCalledTimes(3);
+    await waitFor(() => expect(dlg).toHaveTextContent('Build 20261002-093000 · published'));
+  });
+
+  it('the site dialog of a project not published: the address it would have, the shadowing warning, the default switch, Publish latest build', async () => {
+    const fake = published();
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await openMenu(user, 'ideas', 'Published site…');
+    const dlg = await siteDialog('Publish ideas');
+    expect(dlg).toHaveTextContent('Publishing copies a build of this project to a public address, where anyone can open it.');
+    expect(dlg).toHaveTextContent("All your published projects share https://alice.halugraph.cc: a script in one can read what the others keep in visitors' browsers.");
+    expect(within(dlg).getByRole('textbox', { name: 'Address' })).toHaveValue('https://alice.halugraph.cc/ideas/');
+    expect(dlg).toHaveTextContent('Publishing ideas hides /ideas/ of your default site at https://alice.halugraph.cc/ (it stays at /my-synth/ideas/).');
+    expect(dlg).toHaveTextContent('Up to 100 MB and 5000 files. Files and folders whose names start with “.” are left out. Use relative paths in the build, as the preview does.');
+    const sw = within(dlg).getByRole('switch', { name: 'Make this my default site' });
+    expect(sw).not.toBeChecked();
+    expect(within(dlg).getByTestId('site-default')).toHaveTextContent('Replaces my-synth at https://alice.halugraph.cc/');
+    expect(within(dlg).queryByTestId('site-unpublish')).toBeNull();
+    await user.click(sw);
+    await user.click(within(dlg).getByRole('button', { name: 'Publish latest build' }));
+    expect(fake.api.publishSite).toHaveBeenCalledWith('ideas', { compile: 'latest', makeDefault: true });
+    expect(await within(dlg).findByText('Published build 20261002-093000 at https://alice.halugraph.cc/ideas/.')).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: 'Published site of ideas' })).toBeInTheDocument();
+    await waitFor(() => expect(within(row('ideas')).getByTestId('project-site-link')).toHaveTextContent('alice.halugraph.cc/ideas/'));
+    expect(within(row('ideas')).getByText('default')).toBeInTheDocument();
+  });
+
+  it('at the site limit a project not yet published says so and cannot be published', async () => {
+    const me = makePublishedMe();
+    me.publish!.maxSites = 2;
+    const fake = makeFakeCloud({ me });
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await openMenu(user, 'ideas', 'Published site…');
+    const dlg = await siteDialog('Publish ideas');
+    expect(dlg).toHaveTextContent('You have published 2 projects (the most is 2) — unpublish one first.');
+    expect(within(dlg).getByRole('button', { name: 'Publish latest build' })).toBeDisabled();
+  });
+
+  it('a failed publish shows the message and hint; outdated offers Restart workspace', async () => {
+    const fake = published();
+    fake.state.publishOutcome = { code: 'outdated', message: 'your workspace runs an older halugraph', hint: 'Restart the workspace to publish.' };
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await openMenu(user, 'my-synth', 'Published site…');
+    const dlg = await siteDialog('Published site of my-synth');
+    await user.click(within(dlg).getByRole('button', { name: 'Republish latest build' }));
+    expect(await within(dlg).findByText('your workspace runs an older halugraph')).toBeInTheDocument();
+    expect(within(dlg).getByText('Restart the workspace to publish.')).toBeInTheDocument();
+    await user.click(within(dlg).getByRole('button', { name: 'Restart workspace' }));
+    expect(fake.api.restartWorkspace).toHaveBeenCalled();
+  });
+
+  it('a refused build that contains the preview address offers the Preview link dialog', async () => {
+    const fake = published();
+    fake.state.publishOutcome = { code: 'preview-link', message: 'index.html contains your private preview address abcdefghijklmnop.halugraph-preview.com — publishing it would make that address public. Rotate the preview link, or remove the address from the build.' };
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await openMenu(user, 'my-synth', 'Published site…');
+    const dlg = await siteDialog('Published site of my-synth');
+    await user.click(within(dlg).getByRole('button', { name: 'Republish latest build' }));
+    await user.click(await within(dlg).findByRole('button', { name: 'Preview link…' }));
+    expect(await screen.findByRole('dialog', { name: 'Preview link of my-synth' })).toBeInTheDocument();
+  });
+
+  it('a synchronous refusal (409 busy) is said in the dialog', async () => {
+    const fake = published();
+    fake.failNext('publishSite', new CloudApiError(409, 'halugraph is busy publishing other sites — try again in a minute', undefined, 'busy'));
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await openMenu(user, 'my-synth', 'Published site…');
+    const dlg = await siteDialog('Published site of my-synth');
+    await user.click(within(dlg).getByRole('button', { name: 'Republish latest build' }));
+    expect(await within(dlg).findByText('halugraph is busy publishing other sites — try again in a minute')).toBeInTheDocument();
+    expect(within(dlg).getByRole('button', { name: 'Republish latest build' })).toBeEnabled();
+  });
+
+  it('an operation the gateway forgot (it restarted) says to publish again', async () => {
+    const fake = published();
+    fake.opPolls = HOLD;
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await openMenu(user, 'my-synth', 'Published site…');
+    const dlg = await siteDialog('Published site of my-synth');
+    fake.api.operation.mockImplementationOnce(async () => {
+      throw new CloudApiError(404, 'no such operation');
+    });
+    await user.click(within(dlg).getByRole('button', { name: 'Republish latest build' }));
+    expect(await within(dlg).findByText('halugraph restarted during the publish — publish again.')).toBeInTheDocument();
+  });
+
+  it('Hide hands the publish to the Projects card, whose toast names the build; the dialog then says a publish runs', async () => {
+    const fake = published();
+    fake.opPolls = HOLD;
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await openMenu(user, 'my-synth', 'Published site…');
+    const dlg = await siteDialog('Published site of my-synth');
+    await user.click(within(dlg).getByRole('button', { name: 'Republish latest build' }));
+    await within(dlg).findByTestId('site-progress');
+    await user.click(within(dlg).getByRole('button', { name: 'Hide' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByTestId('running-op')).toHaveTextContent('Publishing my-synth');
+    await openMenu(user, 'my-synth', 'Published site…');
+    const again = await siteDialog('Published site of my-synth');
+    expect(within(again).getByRole('button', { name: 'Republish latest build' })).toBeDisabled();
+    expect(again).toHaveTextContent('A publish of this project is running');
+    await user.click(within(again).getByRole('button', { name: 'Close' }));
+    act(() => {
+      fake.opPolls = 1;
+    });
+    expect(await screen.findByTestId('toast', {}, { timeout: 3000 })).toHaveTextContent('Published my-synth at https://alice.halugraph.cc/my-synth/ (build 20261002-093000)');
+  });
+
+  it('Unpublish… confirms first; then the site is gone at once and the dialog closes', async () => {
+    const fake = published();
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await openMenu(user, 'my-synth', 'Published site…');
+    const dlg = await siteDialog('Published site of my-synth');
+    await user.click(within(dlg).getByTestId('site-unpublish'));
+    const confirm = await screen.findByRole('dialog', { name: 'Unpublish my-synth?' });
+    expect(confirm).toHaveTextContent('https://alice.halugraph.cc/my-synth/ stops working at once. Your project and its builds are not changed.');
+    await user.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+    expect(fake.api.unpublishSite).not.toHaveBeenCalled();
+    await user.click(within(dlg).getByTestId('site-unpublish'));
+    await user.click(within(await screen.findByRole('dialog', { name: 'Unpublish my-synth?' })).getByRole('button', { name: 'Unpublish' }));
+    expect(fake.api.unpublishSite).toHaveBeenCalledWith('id-my-synth');
+    expect(await screen.findByTestId('toast')).toHaveTextContent('Unpublished my-synth');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(within(row('my-synth')).queryByTestId('project-site-link')).toBeNull();
+  });
+
+  it.each(['login', 'not-allowed', 'blocked'] as const)('problem %s: its text instead of the buttons, in the dialog and the card', async (code) => {
+    const fake = makeFakeCloud({ me: makePublishedMe({ problem: code }) });
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    const text = PUBLISH_PROBLEMS[code].text;
+    expect(screen.getByTestId('published-sites')).toHaveTextContent(text);
+    await openMenu(user, 'ideas', 'Published site…');
+    const dlg = await siteDialog('Publish ideas');
+    expect(dlg).toHaveTextContent(text);
+    expect(within(dlg).queryByRole('button', { name: 'Publish latest build' })).toBeNull();
+    expect(within(dlg).queryByRole('switch')).toBeNull();
+    await user.click(within(dlg).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // a published site of a user with a problem: offline, its text, no Republish; Unpublish stays
+    await openMenu(user, 'my-synth', 'Published site…');
+    const pub = await siteDialog('Published site of my-synth');
+    expect(pub).toHaveTextContent(text);
+    expect(within(pub).queryByRole('textbox', { name: 'Address' })).toBeNull();
+    expect(within(pub).queryByRole('button', { name: 'Republish latest build' })).toBeNull();
+    expect(within(pub).queryByRole('switch')).toBeNull();
+    expect(within(pub).getByTestId('site-unpublish')).toBeEnabled();
+  });
+
+  it('the rename dialog says where the site moves; the trash dialog says it is taken down', async () => {
+    const fake = published();
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await openMenu(user, 'my-synth', 'Rename…');
+    const dlg = await screen.findByRole('dialog', { name: 'Rename my-synth' });
+    const field = within(dlg).getByRole('textbox', { name: 'New name' });
+    await user.clear(field);
+    await user.type(field, 'synth-2');
+    expect(dlg).toHaveTextContent('Its published site moves to https://alice.halugraph.cc/synth-2/; the old address stops working, and links baked into the build keep the old one until you publish again.');
+    await user.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    await openMenu(user, 'ideas', 'Rename…');
+    expect(await screen.findByRole('dialog', { name: 'Rename ideas' })).not.toHaveTextContent(/published site/);
+    await user.click(within(screen.getByRole('dialog', { name: 'Rename ideas' })).getByRole('button', { name: 'Cancel' }));
+    await openMenu(user, 'my-synth', 'Move to trash…');
+    expect(await screen.findByRole('dialog', { name: 'Move my-synth to the trash' })).toHaveTextContent('Its published site https://alice.halugraph.cc/my-synth/ is taken down.');
+  });
+
+  it('a rename moves the site link with the project', async () => {
+    const fake = published();
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await openMenu(user, 'my-synth', 'Rename…');
+    const dlg = await screen.findByRole('dialog', { name: 'Rename my-synth' });
+    const field = within(dlg).getByRole('textbox', { name: 'New name' });
+    await user.clear(field);
+    await user.type(field, 'synth-2');
+    await user.click(within(dlg).getByRole('button', { name: 'Rename' }));
+    await waitFor(() => expect(within(row('synth-2')).getByTestId('project-site-link')).toHaveTextContent('alice.halugraph.cc/synth-2/'));
+  });
+
+  it('the Published sites card: the host (a new tab), N of M sites and the size, the default, an orphan with Unpublish…', async () => {
+    const fake = published();
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    const card = screen.getByTestId('published-sites');
+    expect(card).toHaveAccessibleName('Published sites');
+    expect(card).toHaveTextContent('2 of 10 sites · 15.4 MB');
+    const host = within(card).getByRole('link', { name: 'https://alice.halugraph.cc/' });
+    expect(host).toHaveAttribute('href', 'https://alice.halugraph.cc/');
+    expect(host).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(host).toHaveAttribute('target', '_blank');
+    expect(card).toHaveTextContent('Default: my-synth');
+    expect(card).toHaveTextContent('old-demo — its project is gone (not served)');
+    await user.click(within(card).getByRole('button', { name: 'Unpublish old-demo' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Unpublish old-demo?' });
+    await user.click(within(confirm).getByRole('button', { name: 'Unpublish' }));
+    expect(fake.api.unpublishSite).toHaveBeenCalledWith('id-gone');
+    await waitFor(() => expect(screen.getByTestId('published-sites')).toHaveTextContent('1 of 10 sites · 12.4 MB'));
+    expect(screen.getByTestId('published-sites')).not.toHaveTextContent('old-demo');
+  });
+
+  it('the card with nothing published and no default says how to publish; without a default the host lists the projects', async () => {
+    const fake = makeFakeCloud({ me: makeMe({ publish: makePublish() }) });
+    renderPage(fake);
+    await loaded();
+    const card = screen.getByTestId('published-sites');
+    expect(card).toHaveTextContent('0 of 10 sites · 0 B');
+    expect(card).toHaveTextContent('Nothing published yet');
+    const one = makeFakeCloud({ me: makeMe({ publish: makePublish([makeSite('ideas', { projectId: 'id-ideas' })]) }) });
+    const { unmount } = renderPage(one);
+    await waitFor(() => expect(screen.getAllByTestId('published-sites')[1]).toHaveTextContent('No default: https://alice.halugraph.cc/ lists your published projects.'));
+    unmount();
   });
 });

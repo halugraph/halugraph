@@ -10,7 +10,7 @@ import type { CloudProjectTemplate } from '../shared/cloudApi';
 import { CloudApiError } from './api';
 import { DashboardPage } from './DashboardPage';
 import { DashEnvProvider, type DashEnv } from './env';
-import { EMPTY_PROJECT_TEXT, NewProjectDialog, PREVIEW_LINK_TEXT, PreviewDialog, ROTATE_PREVIEW_TEXT, TEMPLATE_COPY_TEXT, TEMPLATE_DESCRIPTION_HELP } from './ProjectDialogs';
+import { EMPTY_PROJECT_TEXT, NewProjectDialog, PREVIEW_LINK_TEXT, PUBLISH_INSTEAD_TEXT, PreviewDialog, ROTATE_PREVIEW_TEXT, TEMPLATE_COPY_TEXT, TEMPLATE_DESCRIPTION_HELP } from './ProjectDialogs';
 import { ThemeModeProvider } from './themeMode';
 import { ToastProvider } from './toast';
 import { makeFakeCloud, makeMe, makeProject, makeTemplates, makeTestEnv, TEMPLATE_UNAVAILABLE, type FakeCloud } from './test/fakeCloud';
@@ -407,7 +407,7 @@ describe('NewProjectDialog alone', () => {
 
 /** *(spec §13.7 Preview access, Dashboard and documentation)* Previews open only for their owner. */
 describe('PreviewDialog — only you', () => {
-  function renderDialog(project = makeProject('my-synth', { running: true })) {
+  function renderDialog(project = makeProject('my-synth', { running: true }), publishing = false) {
     const fake = makeFakeCloud();
     const env = makeTestEnv(fake);
     const onRotated = vi.fn();
@@ -415,7 +415,7 @@ describe('PreviewDialog — only you', () => {
       <ThemeModeProvider initial="light">
         <DashEnvProvider env={env}>
           <ToastProvider>
-            <PreviewDialog project={project} onClose={vi.fn()} onRotated={onRotated} />
+            <PreviewDialog project={project} publishing={publishing} onClose={vi.fn()} onRotated={onRotated} />
           </ToastProvider>
         </DashEnvProvider>
       </ThemeModeProvider>,
@@ -432,9 +432,15 @@ describe('PreviewDialog — only you', () => {
     expect(dlg.textContent).not.toMatch(/anyone|everyone|share/i);
   });
 
-  it('says nothing about publishing: the site has no publish domain (Publish is not built yet)', () => {
+  it('says nothing about publishing while the site has no publish domain', () => {
     const { dlg } = renderDialog();
     expect(dlg.textContent).not.toMatch(/publish/i);
+  });
+
+  it('with a publish domain it adds the way to show an app to other people (spec §13.7)', () => {
+    expect(PUBLISH_INSTEAD_TEXT).toBe('To show an app to other people, publish it.');
+    const { dlg } = renderDialog(makeProject('my-synth', { running: true }), true);
+    expect(dlg).toHaveTextContent(`${PREVIEW_LINK_TEXT} ${PUBLISH_INSTEAD_TEXT}`);
   });
 
   it('the asleep notice is unchanged for a project that is not running', () => {

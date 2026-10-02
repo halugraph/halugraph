@@ -1,5 +1,5 @@
 /** Display helpers of the dashboard and the admin page. Pure (the current time is passed in). */
-import type { CloudWorkspace } from '../shared/cloudApi';
+import type { CloudPublishInfo, CloudSite, CloudWorkspace } from '../shared/cloudApi';
 import type { CloudUsage } from '../shared/types';
 import { isValidSlug } from '../shared/cloudNames';
 
@@ -91,4 +91,45 @@ export function uniqueSlug(base: string, taken: readonly string[]): string {
     const candidate = `${base.slice(0, 40 - suffix.length).replace(/-+$/g, '')}${suffix}`;
     if (!used.has(candidate)) return candidate;
   }
+}
+
+/** A count with at most one decimal: exact below 10 000, then "12.3 k", "3.5 M", "1.3 G" (free inodes). */
+export function formatCount(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n < 10_000) return String(Math.round(n));
+  const [v, unit] = n < 1e6 ? [n / 1e3, 'k'] : n < 1e9 ? [n / 1e6, 'M'] : [n / 1e9, 'G'];
+  const text = v < 100 ? (Math.round(v * 10) / 10).toFixed(1).replace(/\.0$/, '') : String(Math.round(v));
+  return `${text} ${unit}`;
+}
+
+/**
+ * *(spec §13.13)* A published site's URL as the gateway sent it, when it is an absolute http(s) URL — the only kind
+ * the dashboard puts in an `href` or opens; anything else (a `javascript:` URL, a relative path) is null.
+ */
+export function safeSiteUrl(url: string | undefined): string | null {
+  if (typeof url !== 'string' || !/^https?:\/\/[^/]/i.test(url)) return null;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/** "alice.halugraph.cc/neon-synth/" from "https://alice.halugraph.cc/neon-synth/" (the Projects card's link text). */
+export function siteAddressText(url: string): string {
+  return url.replace(/^https?:\/\//i, '');
+}
+
+/** The address `slug` has, or would have, under the user's host (`https://<login>.<domain>/<slug>/`); null without a host. */
+export function siteAddressOf(publish: Pick<CloudPublishInfo, 'siteUrl'>, slug: string): string | null {
+  const host = safeSiteUrl(publish.siteUrl);
+  return host ? `${host.replace(/\/+$/, '')}/${slug}/` : null;
+}
+
+/** "Build <id> · published 5 min ago · 84 files, 12.4 MB" (+ " · 3 hidden files left out"). */
+export function siteFactsText(site: Pick<CloudSite, 'compile' | 'publishedAt' | 'files' | 'bytes' | 'skipped'>, now: number): string {
+  const files = `${site.files} ${site.files === 1 ? 'file' : 'files'}`;
+  const skipped = site.skipped ? ` · ${site.skipped} hidden ${site.skipped === 1 ? 'file' : 'files'} left out` : '';
+  return `Build ${site.compile} · published ${formatRelative(site.publishedAt, now)} · ${files}, ${formatBytes(site.bytes)}${skipped}`;
 }

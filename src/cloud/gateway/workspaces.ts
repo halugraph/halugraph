@@ -26,11 +26,16 @@
  * A project server started by this gateway remembers the login it was started for: after a GitHub rename the next
  * request restarts it, so its hosted info (`HostedInfo.basePath`, `publicUrl`) names the new login.
  *
+ * *(Publishing, spec §13.13)* `HostedInfo.publishUrl` (`publishUrlFor`: the slug path on the user's host) is set when
+ * the user may publish at the time the project server starts — `mayPublish` with the ACL decision, `publishing.access`
+ * and the block (`publishBlocked`, the site store's) — and the login can be a host name. A running project server
+ * keeps the value it started with.
+ *
  * Timers: the idle / reconcile loop (`pollIntervalMs`, 60 s) also polls usage; `usageIntervalMs` gives usage (and the
  * host's memory and disk) its own interval (development and e2e: a fast idle test).
  */
 import { randomBytes } from 'node:crypto';
-import { isValidSlug } from '../../shared/cloudNames';
+import { isValidSlug, publishLoginProblem, siteOriginOf } from '../../shared/cloudNames';
 import type { CloudLimits, CloudOperation, CloudWorkspace, WorkspaceStatus } from '../../shared/cloudApi';
 import type { CloudUsage, HostedInfo } from '../../shared/types';
 import {
@@ -51,6 +56,7 @@ import {
   type WsdApi,
   type WsdStatusRow,
 } from '../contracts';
+import { mayPublish } from '../publishAccess';
 import { createSupervisorClient } from '../workspace/client';
 import { BUSY_RETRY_SEC, decideAdmission } from './admission';
 import { chooseProjectToStop, idleDecision, projectActivityFromSupervisor, untrustedTime, workspaceActivityAt, type ProjectActivity } from './idle';
@@ -134,12 +140,26 @@ export function signInPath(returnPath: string): string {
 }
 
 /**
+ * The project's would-be public address on the publish domain, `<scheme>//<login>.<publish_domain>[:port]/<slug>/`
+ * (spec §13.13 `HostedInfo.publishUrl`; always the slug path, also for the default site), or null when publishing is off
+ * or the login cannot be a host name there (`publishLoginProblem`).
+ */
+export function publishUrlFor(config: CloudConfig, login: string, slug: string): string | null {
+  const publish = config.publish;
+  if (!publish || publishLoginProblem(login, publish.domain) !== null) return null;
+  return `${siteOriginOf(config.publicUrl, publish.domain, config.previewPort, login)}/${slug}/`;
+}
+
+/**
  * The project server's hosted info. With `auth: password` (spec §13.8) `push: 'workspace'`: Push runs inside the
  * workspace as in local mode (the gateway passes `api/git/*` through); absent (the GitHub App, the gateway's jobs) else.
+ * `canPublish` (the caller's `mayPublish` at the time the project server starts): `publishUrl` (spec §13.13) is set when
+ * it is true and the login can publish.
  */
-export function hostedInfoFor(config: CloudConfig, user: Pick<UserProfile, 'id' | 'login'>, project: Pick<ProjectRecord, 'id' | 'slug'>, version: string): HostedInfo {
+export function hostedInfoFor(config: CloudConfig, user: Pick<UserProfile, 'id' | 'login'>, project: Pick<ProjectRecord, 'id' | 'slug'>, version: string, canPublish = false): HostedInfo {
   const base = trimSlash(config.publicUrl);
   const basePath = `/${user.login}/${project.slug}`;
+  const publishUrl = canPublish ? publishUrlFor(config, user.login, project.slug) : null;
   return {
     ...(config.auth === 'password' ? { push: 'workspace' as const } : {}),
     publicUrl: `${base}${basePath}/`,
@@ -150,6 +170,7 @@ export function hostedInfoFor(config: CloudConfig, user: Pick<UserProfile, 'id' 
     dashboardUrl: `${base}/${user.login}/`,
     signInUrl: `${base}${signInPath(`${basePath}/`)}`,
     version,
+    ...(publishUrl !== null ? { publishUrl } : {}),
   };
 }
 
@@ -159,9 +180,10 @@ export function startOptionsFor(
   project: Pick<ProjectRecord, 'id' | 'slug' | 'previewId'>,
   version: string,
   limits: CloudLimits,
+  canPublish = false,
 ): SupervisorStartOptions & { maxRunningProjects: number } {
   return {
-    hosted: hostedInfoFor(config, user, project, version),
+    hosted: hostedInfoFor(config, user, project, version, canPublish),
     previewBaseUrl: previewBaseUrlFor(config, project.previewId),
     publicOrigin: new URL(config.publicUrl).origin,
     maxAttachmentMb: Math.min(95, Math.max(1, Math.floor(limits.maxAttachmentBytes / MIB))),
@@ -281,6 +303,11 @@ export interface WorkspaceManagerOptions {
   /** How long a start waits for the supervisor to answer (default 60 s) and how often it asks (250 ms). */
   readyTimeoutMs?: number;
   readyPollMs?: number;
+  /**
+   * Whether an admin block of publishing stands for the user (spec §13.13; the site store's `ofUser(id).block`): a
+   * blocked user's project servers start without `HostedInfo.publishUrl`. Default: no block.
+   */
+  publishBlocked?: (userId: number) => boolean;
 }
 
 /** What the services' routes use beyond the `WorkspaceManager` contract. */
@@ -838,6 +865,19 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     };
   }
 
+  /** `mayPublish` now (spec §13.13 HostedInfo.publishUrl): the ACL decision, publishing.access and the block. */
+  function canPublish(user: UserProfile): boolean {
+    if (!config.publish) return false;
+    const d = o.acl ? o.acl.decide({ id: user.id, login: user.login, name: user.name, avatarUrl: user.avatarUrl }) : { allowed: true as const, role: 'user' as const, limits: limitsFromConfig(config) };
+    let blocked = false;
+    try {
+      blocked = o.publishBlocked?.(user.id) ?? false;
+    } catch {
+      blocked = true; // the site store cannot tell: no address (fail closed)
+    }
+    return mayPublish(config, d, blocked);
+  }
+
   async function startProjectServer(s: WsState, client: SupervisorClient, user: UserProfile, project: ProjectRecord): Promise<ProjectRun> {
     const limits = limitsFor(user);
     if (s.running.size >= limits.maxRunningProjects && !s.running.has(project.slug)) {
@@ -868,7 +908,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     }
     let answer: unknown;
     try {
-      answer = await client.start(project.slug, startOptionsFor(config, user, project, s.endpoint?.version ?? config.version, limits));
+      answer = await client.start(project.slug, startOptionsFor(config, user, project, s.endpoint?.version ?? config.version, limits, canPublish(user)));
     } catch (e) {
       const f = failureOf(e);
       if (f.status === 409) {

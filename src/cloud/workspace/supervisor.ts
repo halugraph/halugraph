@@ -25,6 +25,12 @@
  * clone runs its name is taken: a create, an import, a rename to or from it and a second clone into it answer 409
  * `exists` at once instead of waiting minutes behind the clone's lock (and running after the gateway gave up on them).
  *
+ * `POST /control/projects/<slug>/site-archive {compile, maxFiles, maxBytes}` (spec §13.13 Publish) streams a succeeded
+ * build as a site archive (siteArchive.ts): the build is resolved from the compile records on disk, so it needs no
+ * project server (none is started), and nothing is written into the home. Every refusal is structured JSON (`code`,
+ * `rule`, the numbers, an escaped path); its 404s always carry a `code`, so a 404 without one means a supervisor older
+ * than the route (the gateway's `outdated`).
+ *
  * On SIGTERM (and `POST /control/shutdown`) every running template clone is stopped (git's process group killed, the
  * staging folder removed) and every project server is stopped in parallel, then it exits.
  */
@@ -38,6 +44,7 @@ import type { Duplex, Readable, Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { rmrf } from '../../server/fsutil';
 import { isValidSlug } from '../../shared/cloudNames';
+import { isCompileIdText } from '../../shared/compileIds';
 import { detectRunningInstance } from '../../server/instance';
 import type { Clock, SupervisorActivity, SupervisorProject, TemplateSource } from '../contracts';
 import { templateRepoProblem } from '../templateRepo';
@@ -52,6 +59,7 @@ import {
   MAX_BUNDLE_BYTES,
   MAX_CONTROL_BODY_BYTES,
   MAX_RUNNING_PROJECTS_CAP,
+  SITE_ARCHIVE_CONTENT_TYPE,
   USAGE_MAX_AGE_MS,
   WORKSPACE_KEY_HEADER,
   asActivityResponse,
@@ -69,6 +77,7 @@ import {
   type SupervisorUsage,
 } from './protocol';
 import { proxyHttp, proxyUpgrade, writeRawResponse } from './proxy';
+import { SiteArchiveRefused, planSiteArchive, writeSiteArchive } from './siteArchive';
 import type { TemplateLimits } from './templates';
 import { ProjectRunner, type CommandFor, type ProjectServerSpec, type RunningProject } from './runner';
 import { CachedMeasure, walkUsage } from './usage';
@@ -111,6 +120,21 @@ export interface SupervisorOptions {
 
 /** How long a shutdown waits for running template clones to stop and clean up. */
 const CLONE_STOP_WAIT_MS = 10_000;
+
+/** The largest `maxFiles` and `maxBytes` a site-archive request may ask for (`publishing.max_site_files`, `max_site_mb`). */
+export const SITE_ARCHIVE_MAX_FILES = 20_000;
+export const SITE_ARCHIVE_MAX_BYTES = 1024 * 1024 * 1024;
+
+/** The body of `POST /control/projects/<slug>/site-archive`, checked (a string is the problem). */
+export function siteArchiveRequest(b: Record<string, unknown>): { compile: string; maxFiles: number; maxBytes: number } | string {
+  for (const k of Object.keys(b)) if (k !== 'compile' && k !== 'maxFiles' && k !== 'maxBytes') return `unknown field ${JSON.stringify(k.slice(0, 40))}`;
+  const { compile, maxFiles, maxBytes } = b;
+  if (compile !== 'latest' && !isCompileIdText(compile)) return 'compile must be a compile id or "latest"';
+  const whole = (v: unknown, max: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 && v <= max;
+  if (!whole(maxFiles, SITE_ARCHIVE_MAX_FILES)) return `maxFiles must be a whole number 1…${SITE_ARCHIVE_MAX_FILES}`;
+  if (!whole(maxBytes, SITE_ARCHIVE_MAX_BYTES)) return `maxBytes must be a whole number 1…${SITE_ARCHIVE_MAX_BYTES}`;
+  return { compile: compile as string, maxFiles, maxBytes };
+}
 
 export interface RunningSupervisor {
   port: number;
@@ -615,6 +639,20 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     res.end();
   });
 
+  route('POST', /^\/control\/projects\/([^/]+)\/site-archive$/, async (req, res, [slug]) => {
+    // spec §13.13: a succeeded build as a site archive; no project server needed, nothing written into the home
+    const r = siteArchiveRequest(await json(req));
+    if (typeof r === 'string') throw new ProjectError(400, `invalid site-archive request: ${r}`, 'bad-request');
+    const root = await mustResolve(slug);
+    const stop = new AbortController();
+    res.on('close', () => stop.abort());
+    const plan = await planSiteArchive(root, r, stop.signal);
+    if (stop.signal.aborted) return;
+    res.writeHead(200, { 'content-type': SITE_ARCHIVE_CONTENT_TYPE, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    const outcome = await writeSiteArchive(plan, res, stop.signal);
+    if (outcome !== 'end') log(`supervisor: the site archive of ${slug} (build ${plan.compile}) ended ${outcome}`);
+  });
+
   route('POST', /^\/control\/projects\/([^/]+)\/pull$/, async (req, res, [slug], url) => {
     const branch = url.searchParams.get('branch') ?? '';
     if (!checkBranch(branch)) throw new ProjectError(400, 'invalid branch name', 'bad-request');
@@ -737,6 +775,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
         // rest of a bundle of up to 2 GiB to keep the connection
         const close: Record<string, string> = req.complete ? {} : { connection: 'close' };
         if (err instanceof ProjectError) return sendJson(res, err.status, { error: err.message, ...(err.hint ? { hint: err.hint } : {}), ...(err.code ? { code: err.code } : {}), ...errorExtras(err) }, close);
+        if (err instanceof SiteArchiveRefused) return sendJson(res, err.status, err.body, close);
         if (err instanceof HttpError) return sendError(res, err.status, err.message, err.hint, err.code, close);
         log(`supervisor: ${req.method} ${ct.path} failed: ${(err as Error)?.stack ?? String(err)}`);
         sendError(res, 500, 'the supervisor failed', (err as Error)?.message?.slice(0, 300), undefined, close);

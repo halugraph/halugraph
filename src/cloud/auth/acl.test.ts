@@ -428,6 +428,77 @@ describe('parseAcl with auth: password (spec §13.3 Password sign-in)', () => {
   });
 });
 
+describe('the publish key of both entry kinds (spec §13.13 Who may publish)', () => {
+  it('reads publish: true / false as written; absent stays absent (both kinds)', () => {
+    const gh = parseAcl('version: 1\nusers:\n  - github: alice\n    id: 7\n    publish: true\n  - github: bob\n    publish: false\n  - github: carol\n', MAX);
+    expect(gh).toEqual({
+      ok: true,
+      acl: {
+        version: 1,
+        users: [
+          { github: 'alice', id: 7, role: 'user', overrides: {}, publish: true },
+          { github: 'bob', role: 'user', overrides: {}, publish: false },
+          { github: 'carol', role: 'user', overrides: {} },
+        ],
+      },
+    });
+    const pw = parseAcl(`version: 1\nusers:\n  - login: alice\n    password: ${H1}\n    publish: true\n    role: admin\n  - login: bob\n    publish: false\n  - login: carol\n`, MAX, 'password');
+    expect(pw).toEqual({
+      ok: true,
+      acl: {
+        version: 1,
+        users: [
+          { login: 'alice', password: H1, role: 'admin', overrides: {}, publish: true },
+          { login: 'bob', role: 'user', overrides: {}, publish: false },
+          { login: 'carol', role: 'user', overrides: {} },
+        ],
+      },
+    });
+  });
+
+  it('refuses anything but a boolean, with line:column (YAML 1.2: yes / no / on / 1 are not booleans)', () => {
+    for (const v of ['yes', 'no', 'on', '1', '0', '"true"', "'false'", 'null', '[true]', '{a: 1}']) {
+      const r = bad(`version: 1\nusers:\n  - github: alice\n    publish: ${v}\n`);
+      expect(r.error, v).toMatch(/^4:\d+: publish must be true or false$/);
+    }
+    expect(badPw('version: 1\nusers:\n  - login: alice\n    publish: yes\n').error).toMatch(/^4:14: publish must be true or false$/);
+    // the allowed keys name it
+    expect(bad('version: 1\nusers:\n  - github: a\n    publsh: true\n').error).toMatch(/unknown key "publsh" \(allowed: github, id, role, publish, /);
+    expect(badPw('version: 1\nusers:\n  - login: a\n    publsh: true\n').error).toMatch(/unknown key "publsh" \(allowed: login, password, role, publish, /);
+  });
+
+  it('decideAcl carries the entry\'s publish key as written (absent when the entry has none); a refusal never does', () => {
+    const acl = (parseAcl('version: 1\nusers:\n  - github: alice\n    id: 7\n    publish: true\n  - github: bob\n    publish: false\n  - github: carol\n', MAX) as { ok: true; acl: import('../contracts').Acl }).acl;
+    expect(decideAcl(acl, { id: 7, login: 'alice' }, config)).toEqual({ allowed: true, role: 'user', limits: effectiveLimits(config, {}), publish: true });
+    expect(decideAcl(acl, { id: 8, login: 'Bob' }, config)).toEqual({ allowed: true, role: 'user', limits: effectiveLimits(config, {}), publish: false });
+    const carol = decideAcl(acl, { id: 9, login: 'carol' }, config);
+    expect(carol).toEqual({ allowed: true, role: 'user', limits: effectiveLimits(config, {}) });
+    expect('publish' in carol).toBe(false);
+    expect(decideAcl(acl, { id: 99, login: 'alice' }, config)).toEqual({ allowed: false, code: 'cloud-acl-id-mismatch', reason: expect.any(String) });
+    const pw = (parseAcl(`version: 1\nusers:\n  - login: alice\n    password: ${H1}\n    publish: true\n`, MAX, 'password') as { ok: true; acl: import('../contracts').Acl }).acl;
+    expect(decideAcl(pw, { id: PASSWORD_ID_BASE + 1, login: 'alice' }, config)).toMatchObject({ allowed: true, publish: true });
+  });
+
+  it('the ACL source decides with it (and a revoke still denies)', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-acl-publish-'));
+    try {
+      const file = path.join(dir, 'acl ü.yaml');
+      await fsp.writeFile(file, 'version: 1\nusers:\n  - github: alice\n    id: 7\n    publish: true\n', { mode: 0o600 });
+      const src = createAclSource({ path: file, config: { ...config, aclPath: file, insecureDev: true }, clock: { now: () => 1 }, log: () => undefined, timers: manualTimers() });
+      try {
+        await src.reload();
+        expect(src.decide({ id: 7, login: 'alice' })).toMatchObject({ allowed: true, publish: true });
+        src.setRevocations(new Map([[7, { handled: false, aclSha256: null }]]));
+        expect(src.decide({ id: 7, login: 'alice' })).toMatchObject({ allowed: false, code: 'cloud-acl-denied' });
+      } finally {
+        src.close();
+      }
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('aclEntryFingerprint: the entry that decides a user, for standing revocations (spec §13.3)', () => {
   const gh = (t: string) => {
     const r = parseAcl(t, MAX);
@@ -469,6 +540,25 @@ describe('aclEntryFingerprint: the entry that decides a user, for standing revoc
       expect(aclEntryFingerprint(pw(t), who), t).not.toBe(f);
     const ghBase = aclEntryFingerprint(gh('version: 1\nusers:\n  - github: skmp\n'), { id: 7, login: 'skmp' });
     expect(aclEntryFingerprint(gh('version: 1\nusers:\n  - github: skmp\n    id: 7\n'), { id: 7, login: 'skmp' })).not.toBe(ghBase);
+  });
+
+  it('(spec §13.13) the publish key is part of what the entry says: setting, changing or removing it is an entry change', () => {
+    const who = { id: PASSWORD_ID_BASE + 1, login: 'alice' };
+    const without = aclEntryFingerprint(pw(`version: 1\nusers:\n  - login: alice\n    password: ${H1}\n`), who);
+    const yes = aclEntryFingerprint(pw(`version: 1\nusers:\n  - login: alice\n    password: ${H1}\n    publish: true\n`), who);
+    const no = aclEntryFingerprint(pw(`version: 1\nusers:\n  - login: alice\n    password: ${H1}\n    publish: false\n`), who);
+    expect(new Set([without, yes, no]).size).toBe(3);
+    // where the key stands does not matter
+    expect(aclEntryFingerprint(pw(`version: 1\nusers:\n  - publish: true\n    login: alice\n    password: ${H1}\n`), who)).toBe(yes);
+    const ghWho = { id: 7, login: 'skmp' };
+    expect(aclEntryFingerprint(gh('version: 1\nusers:\n  - github: skmp\n    id: 7\n    publish: true\n'), ghWho)).not.toBe(aclEntryFingerprint(gh('version: 1\nusers:\n  - github: skmp\n    id: 7\n'), ghWho));
+  });
+
+  it('an entry without the publish key keeps the fingerprint it had before the key existed (a standing revoke is not lifted by an upgrade)', () => {
+    // the canonical form of releases before §13.13: [github, login, id, password, role, limits]
+    const before = (canonical: unknown[]) => createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+    expect(aclEntryFingerprint(gh('version: 1\nusers:\n  - github: Skmp\n    id: 7\n    role: admin\n    quota_gb: 5\n'), { id: 7, login: 'skmp' })).toBe(before(['skmp', null, 7, null, 'admin', [['quotaGb', 5]]]));
+    expect(aclEntryFingerprint(pw(`version: 1\nusers:\n  - login: Alice\n    password: ${H1}\n`), { id: PASSWORD_ID_BASE + 1, login: 'alice' })).toBe(before([null, 'alice', null, H1, 'user', []]));
   });
 });
 
@@ -633,7 +723,7 @@ describe.skipIf(!POSIX)('createAclSource: file checks and reloads — cloud mode
     write('version: 1\nusers:\n  - github: a\n    quota: 5\n');
     const s = source();
     const load = await s.reload();
-    expect(load).toMatchObject({ ok: false, error: `${file}:4:5: unknown key "quota" (allowed: github, id, role, quota_gb, cpus, memory_gb, pids, max_projects, max_running_projects)` });
+    expect(load).toMatchObject({ ok: false, error: `${file}:4:5: unknown key "quota" (allowed: github, id, role, publish, quota_gb, cpus, memory_gb, pids, max_projects, max_running_projects)` });
     expect(load.sha256).toMatch(/^[0-9a-f]{64}$/);
     s.close();
   });

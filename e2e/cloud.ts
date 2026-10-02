@@ -31,6 +31,12 @@
  * from Playwright's events — nothing is polled), so a spec can prove that no navigation reached the sign-in, and
  * `cloud.completeSignIn(page, login)` finishes a sign-in a navigation was sent to (a preview opened signed out).
  *
+ * Published sites (spec §13.13): the harness turns publishing on, on `PUBLISH_DOMAIN` (`hlgpub.localhost`, a site of its
+ * own) with `publishing.access: everyone`; `cloudOptions.config` changes it (`{ publish: null }`: off; a whole
+ * `PublishConfig` of the test's, e.g. `access: 'acl'` or small limits). `cloud.siteOrigin(login)` is
+ * `http://<login>.hlgpub.localhost:<port>` (the preview port rule; Chromium resolves `*.localhost` like the previews),
+ * `cloud.siteHost(login)` its host, `cloud.publishDomain` the gateway's own (null while off: then both throw).
+ *
  * `startCloud({ auth: 'password' })` (spec §13.3 Password sign-in, the demo setup): no fake GitHub at all; the ACL is a
  * password file (each invited user's `password`, default `<login>-demo` as `halugraph-cloud dev --auth password`,
  * hashed at the cheapest cost the ACL accepts); `cloud.signIn` goes through the dashboard's sign-in screen
@@ -78,6 +84,8 @@ const READY_PREFIX = 'halugraph-cloud e2e ready: ';
 export const PREVIEW_DOMAIN = 'hlgpv.localhost';
 /** Previews with `previewSameSite: true`: under the public host itself, the same site, like ornio. */
 export const SAME_SITE_PREVIEW_DOMAIN = 'hlg.localhost';
+/** *(spec §13.13)* Published sites: `<login>.hlgpub.localhost:<port>` (the harness's `PUBLISH_DOMAIN`), another site. */
+export const PUBLISH_DOMAIN = 'hlgpub.localhost';
 /** libuv's pool of the gateway process, as bin/halugraph-cloud.js sets it for `gateway` and `dev` (spec §13.3). */
 const GATEWAY_THREADPOOL_SIZE = '8';
 
@@ -248,6 +256,12 @@ export interface Cloud {
   previewHost(previewId: string): string;
   /** `http://<id>.<previewDomain>:<port>` */
   previewOrigin(previewId: string): string;
+  /** *(spec §13.13)* The gateway's `publish_domain` (`hlgpub.localhost`, or the test's), null while publishing is off. */
+  publishDomain: string | null;
+  /** *(spec §13.13)* `<login>.<publishDomain>:<port>` (lower case); throws while publishing is off. */
+  siteHost(login: string): string;
+  /** *(spec §13.13)* `http://` + `siteHost(login)`; throws while publishing is off. */
+  siteOrigin(login: string): string;
   /** A user's `plain-dir` home (the workspace's HOME): `<data>/homes/<id>`. */
   homeOf(userId: number): string;
   /** A project's folder inside a user's home. */
@@ -325,6 +339,8 @@ interface ServeInfo {
   templateGitRoot: string | null;
   /** The gateway's `preview_domain` (the harness's: `hlgpv.localhost`, or `hlg.localhost` with `previewSameSite`). */
   previewDomain: string;
+  /** *(spec §13.13)* The gateway's `publish_domain`, null while publishing is off. */
+  publishDomain: string | null;
 }
 
 /**
@@ -554,6 +570,19 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     removeTreeSync(world);
     throw new Error(`the cloud gateway runs previews on ${previewDomain}; previewSameSite: ${previewSameSite} needs ${previewSameSite ? SAME_SITE_PREVIEW_DOMAIN : PREVIEW_DOMAIN}`);
   }
+  // (spec §13.13) the gateway's own publish domain, checked against what the test asked for (the same reason)
+  const publishDomain = info.publishDomain ?? null;
+  const askedPublish = opts.config?.publish === undefined ? PUBLISH_DOMAIN : (opts.config.publish?.domain ?? null);
+  if (publishDomain !== askedPublish) {
+    requestStop(launched.child, launched.url);
+    await waitForExit(launched.child, STOP_TIMEOUT_MS);
+    removeTreeSync(world);
+    throw new Error(`the cloud gateway publishes on ${publishDomain ?? '(nothing: publishing is off)'}; the test asked for ${askedPublish ?? 'publishing off'}`);
+  }
+  const siteHostOf = (login: string): string => {
+    if (publishDomain === null) throw new Error('publishing is off in this cloud (cloudOptions.config.publish: null)');
+    return `${login.toLowerCase()}.${publishDomain}:${port}`;
+  };
 
   const gitEnv: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
@@ -708,6 +737,9 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     previewDomain,
     previewHost: (id) => `${id}.${previewDomain}:${port}`,
     previewOrigin: (id) => `http://${id}.${previewDomain}:${port}`,
+    publishDomain,
+    siteHost: siteHostOf,
+    siteOrigin: (login) => `http://${siteHostOf(login)}`,
     homeOf: (userId) => join(info.dataDir, 'homes', String(userId)),
     projectDir: (userId, slug) => join(info.dataDir, 'homes', String(userId), 'projects', slug),
     aclYaml: (u = users) => cloudAclYaml(u, auth),
@@ -1116,6 +1148,7 @@ async function serve(specFile: string): Promise<void> {
     templateGitUrl: h.templateGit?.url ?? null,
     templateGitRoot: h.templateGit?.root ?? null,
     previewDomain: h.config.previewDomain,
+    publishDomain: h.config.publish?.domain ?? null,
   };
   console.log(`${READY_PREFIX}${JSON.stringify(info)}`);
   console.log(`halugraph-cloud e2e: listening on ${h.url}/`);
