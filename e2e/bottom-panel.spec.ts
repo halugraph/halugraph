@@ -4,7 +4,9 @@
  * click in the graph collapses the bottom group to its tab strip, a tab click / Ctrl+` / Ctrl+Shift+M / Tab to
  * its tabs expand it to the height it had (Tab on out of it collapses it again), typing in the terminal keeps it
  * open, the terminal keeps its size (the shell sees no in-between size) and still renders; the setting survives
- * a reload (it starts collapsed); a native drag (a Library entry onto the canvas) never collapses it midway.
+ * a reload (it starts collapsed); a native drag (a Library entry onto the canvas) never collapses it midway. The
+ * pin at the far right of its tab strip (Visual Studio: pinned = it stays open) toggles the same setting — the View
+ * menu's check mark follows — leaves the keyboard in the terminal, and pins a collapsed strip open again.
  *
  * Runs on Linux (the user's $SHELL) and on real Windows (Git Bash) — the commands are written for a bash.
  */
@@ -260,4 +262,92 @@ test('keyboard users reach the collapsed panel: its tabs stay in the tab order, 
   await expect(page.getByRole('tab', { name: 'Inspector' })).toBeFocused();
   await expect(workbench(page)).toHaveAttribute('data-bottom-panel', 'collapsed');
   await expect(problemsTab).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('the pin at the far right of the bottom strip toggles auto-collapse (the View check mark follows), keeps the keyboard in the terminal, and pins a collapsed strip open again', async ({ page, hlg }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await ready(page, hlg.url);
+  const pin = page.getByRole('button', { name: 'Keep the bottom panel open' });
+  const viewItem = page.getByRole('menuitemcheckbox', { name: /Auto-collapse bottom panel/ });
+  /** How far the pin's icon is turned (degrees; a production build has no icon test ids). */
+  const pinAngle = () =>
+    pin.locator('svg').evaluate((svg) => {
+      const m = new DOMMatrix(getComputedStyle(svg).transform === 'none' ? undefined : getComputedStyle(svg).transform);
+      return Math.round((Math.atan2(m.b, m.a) * 180) / Math.PI);
+    });
+  const viewChecked = async () => {
+    await page.getByRole('button', { name: 'View', exact: true }).click();
+    const checked = await viewItem.getAttribute('aria-checked');
+    await page.keyboard.press('Escape');
+    await expect(viewItem).toBeHidden();
+    return checked;
+  };
+
+  // one pin, at the far right of the bottom group's tab strip, after its tabs; pinned (= auto-collapse off)
+  await expect(pin).toHaveCount(1);
+  await expect(pin).toHaveAttribute('aria-pressed', 'true');
+  const geo = await page.evaluate(() => {
+    const p = document.querySelector('[data-testid="bottom-panel-pin"]')!;
+    const strip = p.closest('.dv-tabs-and-actions-container')!;
+    const tabs = [...strip.querySelectorAll('[role="tab"]')];
+    const r = p.getBoundingClientRect();
+    const s = strip.getBoundingClientRect();
+    return {
+      names: tabs.map((t) => t.textContent ?? ''),
+      tabsRight: Math.max(...tabs.map((t) => t.getBoundingClientRect().right)),
+      pin: { left: r.left, right: r.right, top: r.top, bottom: r.bottom },
+      strip: { right: s.right, top: s.top, bottom: s.bottom },
+    };
+  });
+  expect(geo.names.join(' ')).toMatch(/Problems/i);
+  expect(geo.strip.right - geo.pin.right).toBeGreaterThanOrEqual(0);
+  expect(geo.strip.right - geo.pin.right).toBeLessThan(12);
+  expect(geo.pin.left).toBeGreaterThanOrEqual(geo.tabsRight);
+  expect(geo.pin.top).toBeGreaterThanOrEqual(geo.strip.top);
+  expect(geo.pin.bottom).toBeLessThanOrEqual(geo.strip.bottom);
+  await pin.hover();
+  await expect(page.getByRole('tooltip', { name: 'Pinned: the panel stays open — click to auto-hide it' })).toBeVisible();
+
+  // a terminal with the keyboard: a click on the pin turns auto-collapse on, and only that — the panel stays open
+  // and the terminal keeps the keyboard
+  const id = await openTerminal(page);
+  const terminalTab = page.getByRole('tab').filter({ has: page.locator('.hlg-terminal-tab') });
+  const expanded = await bottomHeight(page, terminalTab);
+  await pin.click();
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator(`[data-terminal-id="${id}"] textarea`)).toBeFocused();
+  await run(page, id, 'echo pinned-$((5+5))', 'pinned-10');
+  await expect(workbench(page)).toHaveAttribute('data-bottom-panel', 'expanded');
+  expect(await bottomHeight(page, terminalTab)).toBe(expanded);
+  expect(await viewChecked()).toBe('true');
+
+  // unpinned: a click in the graph collapses it; the collapsed strip still shows the pin, on its side
+  await page.evaluate(() => window.__halugraph!.workbench.openGraph('main'));
+  const canvas = page.locator('[data-tour="graph:main"] [data-testid="graph-canvas"]');
+  await expect(canvas).toBeVisible();
+  const box = (await canvas.boundingBox())!;
+  const clickCanvas = () => page.mouse.click(box.x + box.width - 40, box.y + 40);
+  await clickCanvas();
+  await expect(workbench(page)).toHaveAttribute('data-bottom-panel', 'collapsed');
+  await expect.poll(() => bottomHeight(page, terminalTab)).toBeLessThan(40);
+  await expect(pin).toBeVisible();
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
+  expect(await pinAngle()).toBe(90); // on its side
+
+  // the pin in the collapsed strip pins it open again: expanded to its height, auto-collapse off, View unchecked
+  await pin.click();
+  await expect(workbench(page)).toHaveAttribute('data-bottom-panel', 'expanded');
+  await expect(pin).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => bottomHeight(page, terminalTab)).toBe(expanded);
+  expect(await viewChecked()).toBe('false');
+  expect(await pinAngle()).toBe(0); // upright
+  await clickCanvas();
+  await page.waitForTimeout(300); // longer than a collapse (140 ms): nothing happens
+  await expect(workbench(page)).toHaveAttribute('data-bottom-panel', 'expanded');
+
+  // the View menu item moves the pin too
+  await page.getByRole('button', { name: 'View', exact: true }).click();
+  await viewItem.click();
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
+  await expect(workbench(page)).toHaveAttribute('data-bottom-panel', 'expanded'); // turning it on waits for work elsewhere
 });

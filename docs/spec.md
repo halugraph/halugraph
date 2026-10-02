@@ -2005,6 +2005,16 @@ wording (`src/ui/panels/agent/transport.tsx`: `shownTransport`, `transportSenten
   becoming active) and on focus moving into it (Tab) — always to its last expanded height, never the strip's. A
   page starts collapsed while the setting is on; turning it off expands at once; Reset layout gives the default
   height, expanded. Nothing collapses without a bottom area (all editors closed) or while a group is maximized.
+* **The pin** (`layout/BottomPanelPin.tsx`, dockview's right header-actions slot): a pushpin at the far right of
+  the bottom area's tab strip — on its rightmost group only (`pinGroupOf`; `useBottomPanel` `pinGroup`), never on
+  an editor group or a side bar, and also while the area is collapsed. Visual Studio's semantics: **pinned** (the
+  pin upright, `text.secondary`) = the panel stays open = the setting off; **unpinned** (the pin on its side, the
+  accent colour) = auto-collapse on. A click toggles that one setting (the View menu's check mark follows, and the
+  other way round) and does nothing else: it never collapses or expands the area by itself — turning the setting
+  off expands it (above). A toggle button with the stable name *Keep the bottom panel open* and `aria-pressed`
+  (pressed = pinned); its tooltip: *Pinned: the panel stays open — click to auto-hide it* / *Auto-hide: the panel
+  folds away while you work elsewhere — click to keep it open*. Reachable with Tab (focus moving onto it expands a
+  collapsed area, as for its tabs); a mouse press does not move the keyboard focus (a terminal keeps it).
 * **Collapsed** = the area's groups held at their tab strip's height (dockview collapses only edge groups); the
   strip stays where it was, its tabs stay in the tab order, look unselected and carry `aria-expanded="false"`
   (`"true"` when expanded; none while the setting is off); the workbench root (`data-testid="workbench"`) carries

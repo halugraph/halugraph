@@ -31,6 +31,11 @@
   resized to the strip. 140 ms, none with reduced motion; `aria-expanded` on the tabs. The journey e2e helpers
   zoom out a step when the shorter canvas has no room. Built test-first; a verifier fixed two real bugs (a
   collapse mid-drag; a collapsed terminal fitted to one row) and ran 96 unit and 7 e2e mutations.
+  **The pin** (asked for: "an icon on the far right of the panel like the pin icons on visual studio"): a pushpin at
+  the far right of the bottom tab strip toggles the same setting — pinned (upright) = stays open, unpinned (on its
+  side, accent) = auto-hide; `aria-pressed`, a stable name, the two tooltips, a focus ring; a click only toggles
+  (the View check mark follows), a mouse press keeps a terminal focused, and on a collapsed strip it pins the panel
+  open again.
 - **Compile status updates in the Agent tab** (asked for: "instruct the agent to give periodic status updates as it
   goes through the compilation process to the agent tab"). No new command: an update is a plain `log` line that
   the server ties to the compile the agent works on (`LogEntry.compileId`, set by the server only — from the

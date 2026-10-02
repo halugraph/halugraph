@@ -2,7 +2,8 @@
  * The docking workbench (spec §7.1): dockview with our panel registry, theme and persisted layout.
  * Registers its dockview api with state/workbench.ts so the rest of the app can open editors etc.
  * Installs the bottom panel's auto-collapse (`bottomPanel.ts`): a collapsed bottom area is saved at its expanded
- * height, and its tab strip looks unselected.
+ * height, and its tab strip looks unselected. The bottom area's strip shows the pin at its far right
+ * (`BottomPanelPin`, dockview's right header-actions slot; a module-level component, so the prop stays stable).
  */
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Box } from '@mui/material';
@@ -16,6 +17,7 @@ import { restoreLayout, writeLayout } from './persistence';
 import { parseTerminalPanelId } from './panelIds';
 import { ensurePanelRenderer } from './placement';
 import { COLLAPSED_CLASS, installBottomPanel } from './bottomPanel';
+import { BottomPanelPin } from './BottomPanelPin';
 
 /** Debounce for writing the layout to localStorage. */
 export const LAYOUT_SAVE_DELAY_MS = 300;
@@ -125,6 +127,7 @@ export const Workbench = memo(function Workbench() {
         onReady={onReady}
         noPanelsOverlay="watermark"
         getTabContextMenuItems={getTabContextMenuItems}
+        rightHeaderActionsComponent={BottomPanelPin}
       />
     </Box>
   );

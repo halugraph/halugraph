@@ -1,4 +1,4 @@
-import { bottomPanelKind, findBottomArea, withAreaHeight, type GridNode, type SerializedGrid } from './bottomArea';
+import { bottomPanelKind, findBottomArea, pinGroupOf, withAreaHeight, type GridNode, type SerializedGrid } from './bottomArea';
 
 const leaf = (id: string, views: string[], size: number, extra: Partial<GridNode> = {}): GridNode => ({ type: 'leaf', data: { views, activeView: views[0], id }, size, ...extra });
 const branch = (size: number, ...data: GridNode[]): GridNode => ({ type: 'branch', data, size });
@@ -126,5 +126,21 @@ describe('withAreaHeight (a collapsed bottom group is saved at its expanded heig
     expect(withAreaHeight(before, [], 300)).toBe(before);
     expect(withAreaHeight(before, [1, 0], 300)).toBe(before);
     expect(withAreaHeight(before, [1, 1], Number.NaN)).toBe(before);
+  });
+});
+
+describe('pinGroupOf (the group whose tab strip shows the pin: the far right of the bottom area)', () => {
+  it('is the only group of a single-group area', () => {
+    expect(pinGroupOf(findBottomArea(defaultGrid()))).toBe('10');
+  });
+
+  it('is the rightmost group of a row of groups side by side', () => {
+    const g = grid('HORIZONTAL', branch(740, leaf('l', ['explorer'], 260), branch(690, leaf('e', ['welcome'], 440), branch(300, leaf('p', ['problems'], 345), leaf('t', ['terminal:t1'], 345)))));
+    expect(pinGroupOf(findBottomArea(g))).toBe('t');
+  });
+
+  it('is null without a bottom area (or an area without groups)', () => {
+    expect(pinGroupOf(null)).toBeNull();
+    expect(pinGroupOf({ path: [1], groupIds: [], height: 0 })).toBeNull();
   });
 });

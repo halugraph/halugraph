@@ -16,10 +16,13 @@
  *   strip (its host's padding alone would fit it to 1 row and resize the PTY); expanded, it refits once to the
  *   new size (the window may have changed meanwhile).
  * - The area changing under a collapsed strip (a group added or removed, Reset layout) expands it.
+ * - It names the group whose strip shows the pin (`useBottomPanel` `pinGroup`, the area's rightmost group;
+ *   `BottomPanelPin.tsx`, dockview's right header-actions slot). A press on the pin is a press on the strip; its
+ *   click only changes the setting (pinned = off), whose rule turning it off expands the area.
  */
 import type { DockviewApi, DockviewGroupPanel, IDockviewPanel, SerializedDockview } from 'dockview-react';
 import { INITIAL_RULE_STATE, autoCollapseStep, useBottomPanel, type RuleEvent, type RuleState, type Where } from './autoCollapse';
-import { findBottomArea, withAreaHeight, type BottomArea } from './bottomArea';
+import { findBottomArea, pinGroupOf, withAreaHeight, type BottomArea } from './bottomArea';
 import { defaultBottomHeight, onDefaultLayoutStart } from './placement';
 
 /** The tab strip's height (px) when it cannot be measured (30 px + its 1 px border, `theme.ts`). */
@@ -133,8 +136,10 @@ export function installBottomPanel(api: DockviewApi, root: HTMLElement, opts: Bo
   // ---- the DOM side -------------------------------------------------------------------------------------
 
   function markState() {
-    const { autoCollapse, collapsed } = state();
+    const { autoCollapse, collapsed, pinGroup } = state();
     root.setAttribute(BOTTOM_STATE_ATTR, collapsed ? 'collapsed' : 'expanded');
+    const nextPin = pinGroupOf(area());
+    if (nextPin !== pinGroup) useBottomPanel.setState({ pinGroup: nextPin });
     const next = new Set<Element>();
     if (autoCollapse || collapsed) {
       for (const g of groupsOf(area())) for (const tab of g.element.querySelectorAll('[role="tab"]')) next.add(tab);
@@ -360,7 +365,7 @@ export function installBottomPanel(api: DockviewApi, root: HTMLElement, opts: Bo
       marked = new Set();
       root.removeAttribute(BOTTOM_STATE_ATTR);
       if (installed === controller) installed = null;
-      useBottomPanel.setState({ collapsed: false });
+      useBottomPanel.setState({ collapsed: false, pinGroup: null });
     },
   };
   installed?.dispose();

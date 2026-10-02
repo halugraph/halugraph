@@ -30,6 +30,12 @@ Click one of its tabs — or press `` Ctrl+` `` (terminal), `Ctrl+Shift+M` (Prob
 (Agent), or reach its tabs with `Tab` — and it opens again at the height it had. It stays open while you
 type in it. The setting is off at first and remembered in this browser.
 
+The pin at the far right of the bottom area's row of tabs is the same setting, like the pins in Visual
+Studio. Upright, the panel is **pinned**: it stays open. Click it and it lies on its side: the panel now
+folds away while you work elsewhere (the View menu's check mark follows, and the other way round). Click
+it again — also on the folded row of tabs — and the panel opens and stays open. A click on the pin never
+takes the keyboard from your terminal.
+
 ## Menu bar
 
 * **File** — new graph, new *app* graph (one that starts with an App node), new node type, go to a

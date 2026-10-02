@@ -45,6 +45,13 @@ describe('the auto-collapse setting (per browser, off by default)', () => {
     expect(localStorage.getItem(AUTO_COLLAPSE_STORAGE_KEY)).toBe('0');
   });
 
+  it('starts with no pin group (the controller names it); the test reset clears it', () => {
+    expect(useBottomPanel.getState().pinGroup).toBeNull();
+    useBottomPanel.setState({ pinGroup: '10', collapsed: true });
+    resetBottomPanelForTests();
+    expect(useBottomPanel.getState()).toEqual({ autoCollapse: false, collapsed: false, pinGroup: null });
+  });
+
   it('still works for this page when storage throws', () => {
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new Error('blocked');

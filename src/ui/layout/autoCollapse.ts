@@ -1,8 +1,9 @@
 /**
- * Auto-collapse of the bottom panel (View → Auto-collapse bottom panel; spec §7.1): the setting (per browser,
- * off by default), the panel's collapsed state, and the rule — a pure step function — that decides when the
- * bottom area collapses to its tab strip and when it expands again. `bottomPanel.ts` feeds it the page's
- * pointer, keyboard, focus and drag events and dockview's activations, and does what it answers.
+ * Auto-collapse of the bottom panel (View → Auto-collapse bottom panel, or the pin at the far right of its tab strip:
+ * `BottomPanelPin.tsx`; spec §7.1): the setting (per browser, off by default — pinned), the panel's collapsed state,
+ * the group that shows the pin, and the rule — a pure step function — that decides when the bottom area collapses
+ * to its tab strip and when it expands again. `bottomPanel.ts` feeds it the page's pointer, keyboard, focus and drag
+ * events and dockview's activations, and does what it answers. A click on the pin only changes the setting.
  *
  * The rule:
  * - collapse when the user works elsewhere: a click (decided when the press ended and its click ran — never in
@@ -19,10 +20,15 @@ import { create } from 'zustand';
 export const AUTO_COLLAPSE_STORAGE_KEY = 'halugraph.bottomPanel.autoCollapse.v1';
 
 export interface BottomPanelUi {
-  /** View → Auto-collapse bottom panel. */
+  /** View → Auto-collapse bottom panel (also the pin on the bottom strip: pinned = off). */
   autoCollapse: boolean;
   /** The bottom area is collapsed to its tab strip right now. */
   collapsed: boolean;
+  /**
+   * The dockview group whose tab strip shows the pin (`BottomPanelPin`): the bottom area's rightmost group, null
+   * without a bottom area. Kept by the controller (`bottomPanel.ts`).
+   */
+  pinGroup: string | null;
 }
 
 /** The stored setting (off when missing, unreadable or anything but `'1'`). */
@@ -34,7 +40,7 @@ export function readAutoCollapse(): boolean {
   }
 }
 
-export const useBottomPanel = create<BottomPanelUi>()(() => ({ autoCollapse: readAutoCollapse(), collapsed: false }));
+export const useBottomPanel = create<BottomPanelUi>()(() => ({ autoCollapse: readAutoCollapse(), collapsed: false, pinGroup: null }));
 
 /** Turn auto-collapse on or off (remembered in this browser; storage that throws: this page only). */
 export function setAutoCollapse(on: boolean): void {
@@ -46,14 +52,14 @@ export function setAutoCollapse(on: boolean): void {
   useBottomPanel.setState({ autoCollapse: on });
 }
 
-/** View → Auto-collapse bottom panel. */
+/** View → Auto-collapse bottom panel, and a click on the pin. */
 export function toggleAutoCollapse(): void {
   setAutoCollapse(!useBottomPanel.getState().autoCollapse);
 }
 
 /** Test helper: the stored setting again, expanded. */
 export function resetBottomPanelForTests(): void {
-  useBottomPanel.setState({ autoCollapse: readAutoCollapse(), collapsed: false }, true);
+  useBottomPanel.setState({ autoCollapse: readAutoCollapse(), collapsed: false, pinGroup: null }, true);
 }
 
 /** Where a press or a focus landed, as far as the rule cares. */

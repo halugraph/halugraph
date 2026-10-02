@@ -139,6 +139,14 @@ export function findBottomArea(grid: unknown): BottomArea | null {
 }
 
 /**
+ * The group whose tab strip shows the pin (keep the bottom panel open / auto-hide it): the far right of the area,
+ * its rightmost group. Null without an area.
+ */
+export function pinGroupOf(area: BottomArea | null): string | null {
+  return area && area.groupIds.length > 0 ? area.groupIds[area.groupIds.length - 1] : null;
+}
+
+/**
  * A copy of `layout` whose node at `path` (a child of a vertical split, below a sibling) is `height` px tall; the
  * sibling just above gives or takes the difference but keeps `minAbove` px, so the total stays the same. Returns
  * `layout` itself when the path does not lead to such a node or `height` is not a number.

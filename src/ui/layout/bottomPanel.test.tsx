@@ -1,4 +1,5 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
 import type { DockviewApi, DockviewGroupPanel } from 'dockview-react';
 import { createAppTheme } from '../theme';
@@ -7,6 +8,7 @@ import { getDockApi, resetWorkbenchForTests, workbench } from '../state/workbenc
 import { AUTO_COLLAPSE_STORAGE_KEY, resetBottomPanelForTests, setAutoCollapse, useBottomPanel } from './autoCollapse';
 import { findBottomArea, type GridNode } from './bottomArea';
 import { BOTTOM_STATE_ATTR, COLLAPSED_CLASS, GROUP_MIN_HEIGHT, STRIP_FALLBACK_PX, installBottomPanel } from './bottomPanel';
+import { PIN_LABEL } from './BottomPanelPin';
 import { readLayout } from './persistence';
 import { panelOptions } from './placement';
 import { Workbench } from './Workbench';
@@ -420,6 +422,138 @@ describe('with auto-collapse on', () => {
     act(() => workbench.showPanel('problems'));
     expect(height()).toBe(320);
     expect(content.style.height).toBe('100%');
+  });
+});
+
+describe('the pin at the far right of the bottom strip (Visual Studio: pinned = it stays open = auto-collapse off)', () => {
+  const pins = () => screen.queryAllByRole('button', { name: PIN_LABEL });
+  const pin = () => {
+    const all = pins();
+    expect(all).toHaveLength(1);
+    return all[0];
+  };
+  /** A real click on the pin (press, mousedown, release, click) and the moment after it. */
+  async function clickPin() {
+    await userEvent.setup().click(pin());
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  }
+
+  it('sits in the right header-actions slot of the bottom group only: not on the editor group or the side bars', async () => {
+    await ready();
+    const strip = bottom().element.querySelector(':scope > .dv-tabs-and-actions-container')!;
+    const right = strip.querySelector(':scope > .dv-right-actions-container')!;
+    expect(right).toContainElement(pin());
+    expect(strip.lastElementChild).toBe(right); // after the tabs and the empty part: the far right
+    for (const g of api().groups) {
+      if (g !== bottom()) expect(g.element.querySelector(':scope > .dv-tabs-and-actions-container > .dv-right-actions-container button')).toBeNull();
+    }
+    expect(useBottomPanel.getState().pinGroup).toBe(bottom().id);
+    expect(pin()).toHaveAttribute('aria-pressed', 'true'); // off by default = pinned
+  });
+
+  it('a bottom area of groups side by side has one pin, on the rightmost group; without a bottom area there is none', async () => {
+    await ready();
+    await act(async () => {
+      api().getPanel('history')!.api.moveTo({ group: bottom(), position: 'right' });
+    });
+    const history = () => api().getPanel('history')!.group;
+    expect(history()).not.toBe(bottom());
+    expect(history().element).toContainElement(pin());
+    await act(async () => {
+      api().getPanel('history')!.api.moveTo({ group: bottom(), position: 'left' });
+    });
+    expect(history()).not.toBe(bottom());
+    expect(bottom().element).toContainElement(pin());
+    await act(async () => api().getPanel('welcome')!.api.close());
+    expect(pins()).toHaveLength(0);
+    expect(useBottomPanel.getState().pinGroup).toBeNull();
+    act(() => workbench.resetLayout());
+    await act(async () => {});
+    expect(bottom().element).toContainElement(pin());
+  });
+
+  it('a click only changes the setting: it never collapses or expands the panel by itself', async () => {
+    await ready();
+    // pinned → auto-hide: it stays open until the user works elsewhere
+    await clickPin();
+    expect(useBottomPanel.getState().autoCollapse).toBe(true);
+    expect(localStorage.getItem(AUTO_COLLAPSE_STORAGE_KEY)).toBe('1');
+    expect(pin()).toHaveAttribute('aria-pressed', 'false');
+    expect(height()).toBe(320);
+    expect(root()).toHaveAttribute(BOTTOM_STATE_ATTR, 'expanded');
+    await click(welcome());
+    expect(height()).toBe(STRIP_FALLBACK_PX);
+    // open and auto-hide → pinned: stays open, and stays open after a click elsewhere
+    act(() => workbench.showPanel('problems'));
+    expect(height()).toBe(320);
+    await clickPin();
+    expect(useBottomPanel.getState().autoCollapse).toBe(false);
+    expect(height()).toBe(320);
+    await click(welcome());
+    expect(height()).toBe(320);
+  });
+
+  it('the collapsed strip still shows the pin: a click on it pins the panel open again (turning the setting off expands it)', async () => {
+    setAutoCollapse(true);
+    await ready();
+    await click(welcome());
+    expect(height()).toBe(STRIP_FALLBACK_PX);
+    expect(bottom().element).toContainElement(pin());
+    expect(pin()).toHaveAttribute('aria-pressed', 'false');
+    expect(pin()).not.toHaveAttribute('aria-expanded'); // a toggle button, not a tab
+    await clickPin();
+    expect(useBottomPanel.getState().autoCollapse).toBe(false);
+    expect(height()).toBe(320);
+    expect(root()).toHaveAttribute(BOTTOM_STATE_ATTR, 'expanded');
+    expect(pin()).toHaveAttribute('aria-pressed', 'true');
+    await click(welcome());
+    expect(height()).toBe(320);
+  });
+
+  it('follows View → Auto-collapse bottom panel (one setting)', async () => {
+    await ready();
+    act(() => setAutoCollapse(true));
+    expect(pin()).toHaveAttribute('aria-pressed', 'false');
+    act(() => setAutoCollapse(false));
+    expect(pin()).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('a click leaves the keyboard in the panel (a terminal keeps it); auto-hide then waits while the focus is there', async () => {
+    await ready();
+    const field = document.createElement('input');
+    document.querySelector('[data-tour="problems"]')!.appendChild(field);
+    act(() => field.focus());
+    await clickPin();
+    expect(useBottomPanel.getState().autoCollapse).toBe(true);
+    expect(field).toHaveFocus();
+    await click(welcome()); // jsdom moves no focus on a press: the field keeps it
+    expect(height()).toBe(320);
+    field.remove();
+  });
+
+  it('keyboard: Tab onto the pin of a collapsed strip expands it (like its tabs); Space pins it open', async () => {
+    setAutoCollapse(true);
+    await ready();
+    await click(welcome());
+    expect(height()).toBe(STRIP_FALLBACK_PX);
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      pin().focus();
+    });
+    expect(height()).toBe(320);
+    await userEvent.setup().keyboard(' ');
+    expect(useBottomPanel.getState().autoCollapse).toBe(false);
+    expect(pin()).toHaveFocus();
+    expect(height()).toBe(320);
+  });
+
+  it('unmounting the workbench forgets the pin group', async () => {
+    const r = await ready();
+    expect(useBottomPanel.getState().pinGroup).not.toBeNull();
+    r.unmount();
+    expect(useBottomPanel.getState().pinGroup).toBeNull();
   });
 });
 
