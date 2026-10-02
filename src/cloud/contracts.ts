@@ -40,10 +40,17 @@ export interface LimitsConfig {
   maxRunningProjects: number;
   /** ≤ 95 (Cloudflare refuses bodies over 100 MB). */
   maxAttachmentMb: number;
+  /**
+   * Bandwidth caps per workspace in Mbit/s (spec §13.4 Resources): to the workspace (`net_down_mbit`) and from it
+   * (`net_up_mbit`), whole numbers 1…10000; absent = no cap. In `limitsMax` (parseCloudConfig: 1000 / 500 by default)
+   * they bound cloud.yaml's caps and the ACL's overrides.
+   */
+  netDownMbit?: number;
+  netUpMbit?: number;
 }
 
 /** What the ACL may override per user (within `limitsMax`). */
-export type LimitsOverride = Partial<Pick<LimitsConfig, 'quotaGb' | 'cpus' | 'memoryGb' | 'pids' | 'maxProjects' | 'maxRunningProjects'>>;
+export type LimitsOverride = Partial<Pick<LimitsConfig, 'quotaGb' | 'cpus' | 'memoryGb' | 'pids' | 'maxProjects' | 'maxRunningProjects' | 'netDownMbit' | 'netUpMbit'>>;
 
 export type ListenConfig = { kind: 'systemd' } | { kind: 'unix'; path: string } | { kind: 'tcp'; host: string; port: number };
 
@@ -76,7 +83,11 @@ export interface CloudConfig {
     wsdSocket: string;
   };
   store: { images: string; mounts: string; preallocate: boolean; budgetGb: number; overcommit: number; hostMinFreeGb: number };
-  firewall: { extraBlocked: string[] };
+  /**
+   * `extraBlocked`: IPv4 addresses / CIDRs; `extraBlockedHosts` *(spec §13.4)*: DNS names (normalized, ≤ 50) whose
+   * current IPv4 addresses wsd drops — parseCloudConfig always sets it (possibly []).
+   */
+  firewall: { extraBlocked: string[]; extraBlockedHosts?: string[] };
   limits: LimitsConfig;
   limitsMax: Omit<LimitsConfig, 'tmpGb' | 'maxAttachmentMb'>;
   capacity: { maxRunningWorkspaces: number; maxCommittedMemoryGb: number; minMemAvailableGb: number; maxConcurrentJobs: number };
@@ -414,6 +425,37 @@ export interface JobOutcome {
 }
 
 /**
+ * One name of cloud.yaml `firewall.extra_blocked_hosts` as wsd blocks it (spec §13.4 Network; `firewall_check`'s
+ * `blockedHosts`, shown by doctor). Addresses are dotted IPv4 (`/32` each in the `HLG-HOSTS` chain).
+ */
+export interface BlockedHostRow {
+  name: string;
+  /** The addresses dropped now, sorted. */
+  addresses: string[];
+  /**
+   * The last lookup: `ok` (A records), `none` (NXDOMAIN / NODATA, or no address that may be blocked: blocks nothing once
+   * the last addresses are older than 24 h), `failed` (timeout, SERVFAIL … of every resolver: the last addresses stay
+   * blocked), `pending` (not asked yet).
+   */
+  status: 'ok' | 'none' | 'failed' | 'pending';
+  /** ISO time of the last answer with records (the addresses' age); null when there never was one. */
+  resolvedAt: string | null;
+  /** ISO time of the last lookup; null before the first. */
+  checkedAt: string | null;
+  /**
+   * `failed`: why; `none`: the resolver's code (ENOTFOUND, ENODATA) or "no address that may be blocked (…)"; `ok`: a
+   * resolver that failed while another answered (`via <server>: …`).
+   */
+  error?: string;
+  /** Addresses of the last answer that are never blocked (the ranges HLG-FWD drops anyway, the subnet pool, `docker.dns`). */
+  ignored?: string[];
+  /** Addresses of the last answer beyond the 8 a name may block: not blocked (doctor warns). */
+  capped?: string[];
+  /** Failed lookups for 24 h or more: the addresses stay blocked, doctor warns. */
+  stale?: true;
+}
+
+/**
  * The verbs of spec §13.1. Wire format (src/cloud/wsd/protocol.ts), one request per connection: one JSON line
  * `{verb, …args}` in; for `job` with kind push the bundle follows in frames (`[u32 big-endian length][bytes]`,
  * ≤ 1 MiB each, ended by a zero-length frame, ≤ 2 GiB in all); out: one JSON line `{ok:true, …}` /
@@ -432,7 +474,8 @@ export interface WsdApi {
   grow(user: number, gb: number): Promise<void>;
   /** push: `input` is the bundle; pull / import: the outcome comes with the bundle stream. */
   job(r: JobRequest, input: Readable | null, signal?: AbortSignal): Promise<{ outcome: JobOutcome; bundle?: Readable }>;
-  firewallCheck(): Promise<{ ok: boolean; missing: string[] }>;
+  /** `blockedHosts`: each name of `firewall.extra_blocked_hosts` (absent when none is configured, or from an older wsd). */
+  firewallCheck(): Promise<{ ok: boolean; missing: string[]; blockedHosts?: BlockedHostRow[] }>;
   /** *Admin* (admin.sock only; `users retire`): stop the workspace, move its image to retired/ → the retired file's name. */
   retire?(user: number): Promise<string>;
   close(): void;

@@ -1,6 +1,6 @@
 import { recordingRunner } from './runner';
 import { fakeNetfilter } from './testHost';
-import { canonicalIpv4, createFirewall, everyHostIpv4, firewallPlan, hostAddresses, isCoveredByBlockedRanges, planCommands, SKIPPED_INTERFACE_RE } from './firewall';
+import { canonicalIpv4, createFirewall, everyHostIpv4, firewallPlan, hostAddresses, hostsChainProblems, isCoveredByBlockedRanges, planCommands, SKIPPED_INTERFACE_RE } from './firewall';
 
 // a public address and a LAN one (the LAN one is covered by 192.168.0.0/16, so it needs no rule of its own)
 const HOST = ['203.0.113.7', '192.168.1.10'];
@@ -390,5 +390,159 @@ describe('firewall manager', () => {
     const denied = fakeNetfilter({ denied: true });
     const fw2 = createFirewall({ runner: denied.runner, extraBlocked: [], hostAddresses: () => HOST });
     expect((await fw2.install()).length).toBeGreaterThanOrEqual(6);
+  });
+});
+
+describe('firewall.extra_blocked_hosts: the HLG-HOSTS chain (spec §13.4)', () => {
+  const RANGES = '0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,224.0.0.0/3';
+
+  it('a chain of its own, one drop per address, jumped to FIRST in HLG-FWD — above the ESTABLISHED return, so a connection opened before its address was blocked is cut too; created before HLG-FWD needs it', () => {
+    const cmds = planCommands(firewallPlan({ hostAddresses: HOST, extraBlocked: ['2.86.135.216'], blockedHostAddresses: ['194.154.32.138', '2.86.135.216'] }));
+    expect(cmds.filter((l) => /HLG-HOSTS|HLG-FWD -d|HLG-FWD -p|HLG-FWD -m conntrack --ctstate ESTABLISHED/.test(l))).toEqual([
+      'iptables -N HLG-HOSTS',
+      'iptables -A HLG-HOSTS -d 2.86.135.216/32 -j DROP',
+      'iptables -A HLG-HOSTS -d 194.154.32.138/32 -j DROP',
+      'iptables -A HLG-HOSTS -j RETURN',
+      'iptables -A HLG-FWD -j HLG-HOSTS',
+      'iptables -A HLG-FWD -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN',
+      `iptables -A HLG-FWD -d ${RANGES} -j DROP`,
+      'iptables -A HLG-FWD -d 2.86.135.216/32,203.0.113.7/32 -j DROP',
+      'iptables -A HLG-FWD -p tcp -m multiport --dports 25,465,587 -j DROP',
+    ]);
+    expect(cmds.indexOf('iptables -N HLG-HOSTS')).toBeLessThan(cmds.indexOf('iptables -N HLG-FWD'));
+    // names configured but none resolved (yet): the chain and its jump are there, the chain only returns
+    expect(planCommands(firewallPlan({ hostAddresses: [], extraBlocked: [], blockedHostAddresses: [] })).filter((l) => /HLG-HOSTS/.test(l))).toEqual([
+      'iptables -N HLG-HOSTS',
+      'iptables -A HLG-HOSTS -j RETURN',
+      'iptables -A HLG-FWD -j HLG-HOSTS',
+    ]);
+    // no names: exactly the rules of before (no chain, no jump)
+    expect(planCommands(firewallPlan({ hostAddresses: HOST, extraBlocked: [] })).some((l) => /HLG-HOSTS/.test(l))).toBe(false);
+  });
+
+  it('a resolved address only ever adds a /32 drop: anything else is left out, never a throw that would take the other rules down', () => {
+    const plan = firewallPlan({ hostAddresses: [], extraBlocked: [], blockedHostAddresses: ['194.154.32.138', '194.154.32.138/32', '1.2.3.0/24', '-j ACCEPT', '::1', '', '256.0.0.1'] });
+    expect(plan.chains.find((c) => c.name === 'HLG-HOSTS')!.rules).toEqual([['-d', '194.154.32.138/32', '-j', 'DROP'], ['-j', 'RETURN']]);
+    expect(() => createFirewall({ runner: recordingRunner(), extraBlocked: [], hostAddresses: () => [], blockedHosts: { addresses: () => ['-j ACCEPT'] } }).plan()).not.toThrow();
+  });
+
+  it('hostsChainProblems: the listing against the addresses — missing, stale, twice, a rule that is not wsd\'s, the RETURN not last', () => {
+    const L = (...r: string[]) => r.map((x) => `-A HLG-HOSTS ${x}`);
+    expect(hostsChainProblems(L('-d 2.86.135.216/32 -j DROP', '-d 194.154.32.138/32 -j DROP', '-j RETURN'), ['194.154.32.138', '2.86.135.216'])).toEqual([]);
+    expect(hostsChainProblems(L('-j RETURN'), [])).toEqual([]);
+    expect(hostsChainProblems(L('-d 2.86.135.216/32 -j DROP', '-j RETURN'), ['194.154.32.138', '2.86.135.216'])).toEqual(['iptables -A HLG-HOSTS -d 194.154.32.138/32 -j DROP']);
+    expect(hostsChainProblems(L('-d 9.9.9.9/32 -j DROP', '-d 9.9.9.9/32 -j DROP', '-j RETURN'), ['9.9.9.9'])).toEqual(['iptables HLG-HOSTS: drops 9.9.9.9/32 twice']);
+    expect(hostsChainProblems(L('-d 9.9.9.9/32 -j DROP', '-j RETURN'), [])).toEqual(['iptables HLG-HOSTS: drops 9.9.9.9/32, not a current address']);
+    // a RETURN above a drop makes it unreachable; an ACCEPT would let everything through HLG-FWD
+    expect(hostsChainProblems(L('-j RETURN', '-d 9.9.9.9/32 -j DROP'), ['9.9.9.9'])).toEqual(['iptables HLG-HOSTS: -j RETURN must be its last rule, once']);
+    expect(hostsChainProblems(L('-d 9.9.9.9/32 -j DROP'), ['9.9.9.9'])).toEqual(['iptables HLG-HOSTS: -j RETURN must be its last rule, once']);
+    expect(hostsChainProblems(L('-j ACCEPT', '-d 9.9.9.9/32 -j DROP', '-j RETURN'), ['9.9.9.9'])).toEqual(["iptables HLG-HOSTS: a rule that is not wsd's: -A HLG-HOSTS -j ACCEPT"]);
+    expect(hostsChainProblems(L('-d 9.9.9.0/24 -j DROP', '-j RETURN'), [])).toEqual(["iptables HLG-HOSTS: a rule that is not wsd's: -A HLG-HOSTS -d 9.9.9.0/24 -j DROP"]);
+  });
+
+  it('a moved address is synced in HLG-HOSTS alone and without a guard: the new drop first, then the stale one goes — no moment without a current drop, no moment that drops everything; HLG-FWD never touched', async () => {
+    const nf = fakeNetfilter();
+    let current = ['194.154.32.138', '2.86.135.216'];
+    const fw = createFirewall({ runner: nf.runner, extraBlocked: ['2.86.135.216'], hostAddresses: () => HOST, blockedHosts: { addresses: () => current } });
+    expect(await fw.install()).toEqual([]);
+    expect(await fw.check()).toEqual([]);
+    expect(nf.tables.iptables.get('HLG-HOSTS')).toEqual(['-A HLG-HOSTS -d 2.86.135.216/32 -j DROP', '-A HLG-HOSTS -d 194.154.32.138/32 -j DROP', '-A HLG-HOSTS -j RETURN']);
+    const fwd = nf.tables.iptables.get('HLG-FWD')!;
+    expect(fwd[0]).toBe('-A HLG-FWD -j HLG-HOSTS');
+    expect(fwd[1]).toBe('-A HLG-FWD -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN');
+    const fwdBefore = [...fwd];
+    // the dynamic address moves: the check names both rules, the install syncs that chain alone
+    current = ['194.154.32.200', '2.86.135.216'];
+    expect(await fw.check()).toEqual(['iptables -A HLG-HOSTS -d 194.154.32.200/32 -j DROP', 'iptables HLG-HOSTS: drops 194.154.32.138/32, not a current address']);
+    const touched: string[] = [];
+    const states: string[][] = [];
+    const run = nf.runner.run.bind(nf.runner);
+    nf.runner.run = async (f, a, o) => {
+      const r = await run(f, a, o);
+      if (['-I', '-D', '-A', '-F', '-X', '-R'].includes(a[2])) {
+        touched.push(a[3]);
+        states.push([...(nf.tables.iptables.get('HLG-HOSTS') ?? [])]);
+      }
+      return r;
+    };
+    expect(await fw.install()).toEqual([]);
+    expect([...new Set(touched)]).toEqual(['HLG-HOSTS']);
+    for (const st of states) {
+      // 2.86.135.216 stays dropped at every step; no DROP-all guard ever (it would stall every established connection)
+      expect(st).toContain('-A HLG-HOSTS -d 2.86.135.216/32 -j DROP');
+      expect(st).not.toContain('-A HLG-HOSTS -j DROP');
+    }
+    // the new address is dropped before the old one goes
+    expect(states.findIndex((st) => st.includes('-A HLG-HOSTS -d 194.154.32.200/32 -j DROP'))).toBeLessThan(states.findIndex((st) => !st.includes('-A HLG-HOSTS -d 194.154.32.138/32 -j DROP')));
+    expect(nf.tables.iptables.get('HLG-FWD')).toEqual(fwdBefore);
+    expect(nf.tables.iptables.get('HLG-HOSTS')!.slice().sort()).toEqual(['-A HLG-HOSTS -d 194.154.32.200/32 -j DROP', '-A HLG-HOSTS -d 2.86.135.216/32 -j DROP', '-A HLG-HOSTS -j RETURN'].sort());
+    expect(nf.tables.iptables.get('HLG-HOSTS')!.at(-1)).toBe('-A HLG-HOSTS -j RETURN');
+    expect(await fw.check()).toEqual([]);
+    // a name that no longer resolves to anything leaves the RETURN alone
+    current = [];
+    expect(await fw.install()).toEqual([]);
+    expect(nf.tables.iptables.get('HLG-HOSTS')).toEqual(['-A HLG-HOSTS -j RETURN']);
+    expect(nf.tables.iptables.get('HLG-FWD')).toEqual(fwdBefore);
+  });
+
+  it('a rule in HLG-HOSTS that is not wsd\'s, a RETURN above a drop, a drop twice: found by check, removed by install (no guard)', async () => {
+    const nf = fakeNetfilter();
+    const fw = createFirewall({ runner: nf.runner, extraBlocked: [], hostAddresses: () => HOST, blockedHosts: { addresses: () => ['194.154.32.138'] } });
+    expect(await fw.install()).toEqual([]);
+    const hosts = nf.tables.iptables.get('HLG-HOSTS')!;
+    hosts.unshift('-A HLG-HOSTS -j RETURN', '-A HLG-HOSTS -j ACCEPT');
+    hosts.push('-A HLG-HOSTS -d 194.154.32.138/32 -j DROP');
+    expect(await fw.check()).toEqual([
+      'iptables HLG-HOSTS: drops 194.154.32.138/32 twice',
+      "iptables HLG-HOSTS: a rule that is not wsd's: -A HLG-HOSTS -j ACCEPT",
+      'iptables HLG-HOSTS: -j RETURN must be its last rule, once',
+    ]);
+    expect(await fw.install()).toEqual([]);
+    expect(nf.tables.iptables.get('HLG-HOSTS')).toEqual(['-A HLG-HOSTS -d 194.154.32.138/32 -j DROP', '-A HLG-HOSTS -j RETURN']);
+    expect(nf.runner.calls.some((c) => c.args.join(' ') === '-w 5 -I HLG-HOSTS 1 -j DROP')).toBe(false);
+  });
+
+  it('the jump to HLG-HOSTS moved below the ESTABLISHED return, or gone: drift in HLG-FWD, repaired; an insert into HLG-HOSTS that fails is reported and removes nothing (fail closed)', async () => {
+    const nf = fakeNetfilter();
+    let current = ['194.154.32.138'];
+    const fw = createFirewall({ runner: nf.runner, extraBlocked: [], hostAddresses: () => HOST, blockedHosts: { addresses: () => current } });
+    expect(await fw.install()).toEqual([]);
+    const fwd = nf.tables.iptables.get('HLG-FWD')!;
+    fwd.splice(0, 2, fwd[1], fwd[0]);
+    expect(await fw.check()).toEqual(['iptables HLG-FWD: -j HLG-HOSTS is not its first rule (rebuild the chain)']);
+    expect(await fw.install()).toEqual([]);
+    expect(nf.tables.iptables.get('HLG-FWD')![0]).toBe('-A HLG-FWD -j HLG-HOSTS');
+    nf.tables.iptables.get('HLG-FWD')!.shift();
+    expect(await fw.check()).toEqual(['iptables -A HLG-FWD -j HLG-HOSTS']);
+    expect(await fw.install()).toEqual([]);
+    expect(await fw.check()).toEqual([]);
+    // the insert of the new address fails: reported; the old drop stays (nothing is removed before the new one is in)
+    const failing = fakeNetfilter({ fail: (tool, argv) => (argv[2] === '-I' && argv[3] === 'HLG-HOSTS' && argv.includes('194.154.32.200/32') ? { code: 1, stdout: '', stderr: 'iptables: Resource temporarily unavailable.' } : undefined) });
+    const fw2 = createFirewall({ runner: failing.runner, extraBlocked: [], hostAddresses: () => HOST, blockedHosts: { addresses: () => current } });
+    expect(await fw2.install()).toEqual([]);
+    current = ['194.154.32.200'];
+    const still = await fw2.install();
+    expect(still.join('\n')).toMatch(/iptables -I HLG-HOSTS 1 -d 194\.154\.32\.200\/32 -j DROP: iptables: Resource temporarily unavailable\.; nothing was removed/);
+    expect(failing.tables.iptables.get('HLG-HOSTS')).toEqual(['-A HLG-HOSTS -d 194.154.32.138/32 -j DROP', '-A HLG-HOSTS -j RETURN']);
+  });
+});
+
+describe('the order of the chains (spec §13.4): the terminal rule last', () => {
+  it("a rule after HLG-FWD's final RETURN, or HLG-IN's DROP not last, is drift (rebuilt in order) — presence and count alone would pass it", async () => {
+    const nf = fakeNetfilter();
+    const fw = createFirewall({ runner: nf.runner, extraBlocked: [], hostAddresses: () => HOST });
+    expect(await fw.install()).toEqual([]);
+    const fwd = nf.tables.iptables.get('HLG-FWD')!;
+    // the SMTP drop moved below the final RETURN: never reached
+    const smtp = fwd.findIndex((r) => r.includes('--dports 25,465,587'));
+    fwd.push(...fwd.splice(smtp, 1));
+    expect(await fw.check()).toEqual(['iptables HLG-FWD: -j RETURN is not its last rule (rebuild the chain)']);
+    expect(await fw.install()).toEqual([]);
+    expect(nf.tables.iptables.get('HLG-FWD')!.at(-1)).toBe('-A HLG-FWD -j RETURN');
+    const hin = nf.tables.iptables.get('HLG-IN')!;
+    hin.reverse();
+    expect(await fw.check()).toEqual(['iptables HLG-IN: -j DROP is not its last rule (rebuild the chain)']);
+    expect(await fw.install()).toEqual([]);
+    expect(await fw.check()).toEqual([]);
   });
 });

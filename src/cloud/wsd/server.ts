@@ -3,8 +3,9 @@
  * `/run/halugraph-wsd/` (folder 0750 root:halugraph): `wsd.sock` (0660 root:halugraph) for the gateway, and
  * `admin.sock` (0600 root:root) for the CLI on the host — the host-only verbs (grow, retire, volume_check,
  * volume_shrink) are served there only. One request per connection with the verbs of `protocol.ts`. It checks the
- * firewall at its start and every 60 s, removes the job containers an earlier wsd left, and never stops workspaces
- * when it stops (a restart keeps them).
+ * firewall at its start and every 60 s (the names of `firewall.extra_blocked_hosts` read back and looked up first,
+ * spec §13.4), and every workspace bridge's bandwidth caps every 60 s after it; removes the job containers an earlier
+ * wsd left, and never stops workspaces when it stops (a restart keeps them).
  *
  * Stopping (SIGTERM — systemd sends it to wsd only, `KillMode=mixed` — SIGINT, or an uncaught exception): the
  * gateway socket stops listening; admin.sock stays and answers `ping` only (its maintenance rows and `stopping:
@@ -27,7 +28,9 @@ import type { Clock, CloudConfig } from '../contracts';
 import { MAX_BUNDLE_BYTES, readLine } from '../job/protocol';
 import { createWsdCore, type WsdCore } from './core';
 import { createDockerClient, DOCKER_SOCKET } from './docker';
+import { BLOCKED_HOSTS_FILE, createBlockedHosts, systemResolve4, type BlockedHosts } from './blockedHosts';
 import { createFirewall, type Firewall } from './firewall';
+import { createShaper } from './shaping';
 import { createGithubApp } from './githubApp';
 import { createJobRunner, dockerJobTransport, type JobRunner } from './jobs';
 import { adminSocketPath, framedInput, MAX_REQUEST_LINE_BYTES, parseWsdRequest, WSD_PROTOCOL_VERSION, WsdError, type WsdRequest, type WsdScope } from './protocol';
@@ -164,7 +167,7 @@ export async function startWsd(o: WsdServerOptions): Promise<RunningWsd> {
         return reply(sock, { ok: true });
       case 'firewall_check': {
         const f = await c.firewallCheck();
-        return reply(sock, { ok: true, complete: f.ok, missing: f.missing });
+        return reply(sock, { ok: true, complete: f.ok, missing: f.missing, ...(f.blockedHosts ? { blockedHosts: f.blockedHosts } : {}) });
       }
       case 'retire':
         return reply(sock, { ok: true, retiredAs: path.basename(await c.retire(req.user)) });
@@ -288,11 +291,22 @@ export function stopSignals(log: (line: string) => void, proc: { on(event: strin
   return { until, exitCode: () => code };
 }
 
+/** How long wsd's start waits for the first lookup of `firewall.extra_blocked_hosts` before it goes on. */
+export const STARTUP_LOOKUP_MS = 2_000;
+
 export interface ServeWsdOptions {
   core: WsdCore;
   /** The image and mount folders, put in order at the start (`VolumeManager.prepare`). */
   volumes?: Pick<VolumeManager, 'prepare'>;
   firewall: Pick<Firewall, 'install'>;
+  /**
+   * `firewall.extra_blocked_hosts`: the last-known set read back, then every name looked up — the first install waits
+   * for the answers at most `startupLookupMs`, else it goes on with the last-known set and the answers are installed by
+   * a firewall round when they come (a hanging resolver must not keep wsd.sock away: systemd gives it about 10 s).
+   */
+  blockedHosts?: Pick<BlockedHosts, 'load' | 'refresh'>;
+  /** How long the first lookup of the blocked names may hold the start up (default `STARTUP_LOOKUP_MS`). */
+  startupLookupMs?: number;
   jobs: Pick<JobRunner, 'stopAll'> | null;
   /** The command runner: what still runs when wsd goes gets SIGTERM (after its maintenance ended). */
   commands?: Pick<ExecRunner, 'terminateAll'>;
@@ -305,8 +319,8 @@ export interface ServeWsdOptions {
 }
 
 /**
- * The daemon's sequence: the firewall (missing, or an install that throws → one tick: stop every workspace, refuse
- * starts), the image and mount folders (root 0700), the job containers an earlier wsd left (killed and removed), the
+ * The daemon's sequence: the blocked names (read back; looked up, waited for at most `startupLookupMs`), the firewall
+ * (missing, or an install that throws → one tick: stop every workspace, refuse starts), the image and mount folders (root 0700), the job containers an earlier wsd left (killed and removed), the
  * gateway socket and the admin socket, the 60 s firewall loop; then, once `until` resolves: the gateway socket stops
  * listening and admin.sock answers ping only (`stopping: true`; any other line is refused), running maintenance is
  * waited for (`core.shutdown`, logged) while the loop keeps guarding, then the loop stops, running jobs are killed
@@ -314,7 +328,33 @@ export interface ServeWsdOptions {
  */
 export async function serveWsd(o: ServeWsdOptions): Promise<void> {
   const { core, log } = o;
+  let stopping = false;
+  // the blocked names first: the last-known addresses (a resolver that is down at start still blocks them), then a
+  // lookup — waited for a moment only: a hanging resolver must not keep the socket away (systemd's ExecStartPost gives
+  // wsd.sock about 10 s, then restarts wsd, which would hang the same way); the answer comes in with a firewall round
+  await o.blockedHosts?.load().catch((e: unknown) => log(`wsd: the blocked hosts could not be read back: ${(e as Error).message}`));
+  // the start's own install runs outside core's firewall lock: a late answer's round waits for it (two installs at once
+  // would rebuild the same chains, each deleting by rule number)
+  let startInstalled: () => void = () => undefined;
+  const installedAtStart = new Promise<void>((r) => (startInstalled = r));
+  const firstLookup = o.blockedHosts?.refresh();
+  if (firstLookup) {
+    const ms = o.startupLookupMs ?? STARTUP_LOOKUP_MS;
+    let timer: NodeJS.Timeout | undefined;
+    const inTime = await Promise.race([firstLookup.then(() => true), new Promise<false>((r) => (timer = setTimeout(() => r(false), ms)))]);
+    clearTimeout(timer);
+    if (!inTime) {
+      log(`wsd: the blocked names are still being looked up after ${ms} ms; wsd starts with the last-known addresses and installs the answer when it comes`);
+      void firstLookup
+        .then(async () => {
+          await installedAtStart;
+          if (!stopping) await core.firewallTick();
+        })
+        .catch((e: unknown) => log(`wsd: the firewall round after the first lookup failed: ${(e as Error).message}`));
+    }
+  }
   const missing = await o.firewall.install().catch((e: unknown) => [`the firewall could not be installed: ${(e as Error).message}`]);
+  startInstalled();
   if (missing.length > 0) {
     log(`wsd: cloud-firewall-missing at start: ${missing.join('; ')}`);
     await core.firewallTick();
@@ -336,6 +376,7 @@ export async function serveWsd(o: ServeWsdOptions): Promise<void> {
   }
   const stopLoop = core.startFirewallLoop(60_000);
   await o.until;
+  stopping = true;
   // admin.sock keeps answering ping (the maintenance rows, stopping: true): release.sh and doctor see what wsd waits for
   await Promise.all([gateway.stopListening(), admin.pingOnly()]);
   // resize2fs must never be cut short: the CLI's connection stays open for its answer, the firewall loop keeps guarding
@@ -417,9 +458,27 @@ export async function runWsd(argv: string[], env: NodeJS.ProcessEnv = process.en
       });
     }
     const volumes = createVolumeManager({ store: config.store, uidBase: config.docker.uidBase, runner, clock });
-    const firewall = createFirewall({ runner, extraBlocked: config.firewall.extraBlocked, log });
-    const core = createWsdCore({ config, clock, docker, volumes, firewall, jobs, runDir: path.dirname(config.docker.wsdSocket), log });
-    await serveWsd({ core, volumes, firewall, jobs, commands: runner, socketPath: config.docker.wsdSocket, group: gid, log, until: signals.until });
+    // firewall.extra_blocked_hosts (spec §13.4): looked up through the host's resolver and docker.dns, the last-known set next to wsd-state.json
+    const names = config.firewall.extraBlockedHosts ?? [];
+    const blockedHosts =
+      names.length > 0
+        ? createBlockedHosts({
+            names,
+            subnetPool: config.docker.subnetPool,
+            // the host's resolver, and each DNS server of the workspaces (what a workspace would get); never those servers
+            resolve4: systemResolve4(),
+            extraResolvers: config.docker.dns.map((ip) => ({ via: ip, resolve4: systemResolve4([ip]) })),
+            neverBlock: config.docker.dns,
+            stateFile: path.join(path.dirname(config.store.images), BLOCKED_HOSTS_FILE),
+            clock,
+            log,
+          })
+        : undefined;
+    const firewall = createFirewall({ runner, extraBlocked: config.firewall.extraBlocked, blockedHosts, log });
+    // the bandwidth caps (spec §13.4 Resources): tc on each workspace bridge
+    const shaper = createShaper({ runner, log });
+    const core = createWsdCore({ config, clock, docker, volumes, firewall, jobs, shaper, blockedHosts, runDir: path.dirname(config.docker.wsdSocket), log });
+    await serveWsd({ core, volumes, firewall, blockedHosts, jobs, commands: runner, socketPath: config.docker.wsdSocket, group: gid, log, until: signals.until });
     // whatever still holds the event loop (a Docker keep-alive, a request's cleanup) does not keep wsd: it is done
     setTimeout(() => process.exit(signals.exitCode()), 5_000).unref();
     return signals.exitCode();

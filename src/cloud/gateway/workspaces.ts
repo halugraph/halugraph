@@ -115,6 +115,9 @@ export function limitsFromConfig(config: CloudConfig): CloudLimits {
     maxProjects: config.limits.maxProjects,
     maxRunningProjects: config.limits.maxRunningProjects,
     maxAttachmentBytes: config.limits.maxAttachmentMb * MIB,
+    // the bandwidth caps (spec §13.4 Resources), only when cloud.yaml sets them: absent = no cap
+    ...(config.limits.netDownMbit !== undefined ? { netDownMbit: config.limits.netDownMbit } : {}),
+    ...(config.limits.netUpMbit !== undefined ? { netUpMbit: config.limits.netUpMbit } : {}),
   };
 }
 

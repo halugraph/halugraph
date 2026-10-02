@@ -4155,7 +4155,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   | verb | does |
   |---|---|
   | `ping` | `{ok, version, protocol: 3, maintenance: [{seq, verb, since, running}], stopping?}` — the host volume verbs under way (`running: false` while queued behind the user's lock); `release.sh` asks it |
-  | `ensure_workspace {user, seq, login, name?, limits, version}` | creates the image if needed, checks and mounts it, (re)creates the network and the container; → `{ip, port, key, startedAt, version, volume?: {created?, grownToGb?}}` (the gateway audits the volume events) |
+  | `ensure_workspace {user, seq, login, name?, limits, version}` | creates the image if needed, checks and mounts it, (re)creates the network (with the bandwidth caps of `limits.netDownMbit` / `netUpMbit` when given, §13.4 Resources) and the container; → `{ip, port, key, startedAt, version, volume?: {created?, grownToGb?}}` (the gateway audits the volume events) |
   | `stop_workspace {user, reason}` | stops the container (SIGTERM, 10 s, SIGKILL), removes it and its network, unmounts the image |
   | `stop_all {reason}` | every workspace, in parallel (used at host shutdown) |
   | `status` | running workspaces `{user, ip, port, startedAt, version, memoryBytes, cpuPercent}` |
@@ -4163,7 +4163,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   | `grow {user, gb}` | *admin*: grows the image online (§13.5) |
   | `volume_check {user, repair, stop?, hours?}` / `volume_shrink {user, gb, stop?, hours?}` | *admin*: `e2fsck -f -n` / `-f -y`, or the shrink of §13.5, on a stopped workspace's image; while one runs, `ensure_workspace` for that user answers `maintenance` (its own code; `busy` means try again soon: no free /28, a mount still busy, the connection cap, wsd stopping) — wsd's per-user lock covers both; `hours` (1–168, default 24) bounds each long command |
   | `job {user, kind, repo, branch, token…}` + stream | runs one push / pull / import job (§13.8) |
-  | `firewall_check` | `{ok:true, complete, missing[]}` |
+  | `firewall_check` | `{ok:true, complete, missing[], blockedHosts?}` — `blockedHosts`: each name of `firewall.extra_blocked_hosts` with the addresses dropped now (§13.4 Network) |
   | `retire {user}` | *admin*: stops the workspace and moves the image to `retired/<n>-<yyyymmddThhmmssZ>.img` → `{retiredAs}` (docker backend only; refused while the user may still sign in; audited as `volume-retired` through a host-audit record the gateway writes) |
 
   `wsd` talks to Docker through the Engine API on `/var/run/docker.sock` (plain HTTP over the socket, no
@@ -4387,7 +4387,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 
   An entry with `id` matches only that id (a different login for that id is refused,
   `cloud-acl-id-mismatch`); an entry without `id` matches the login case-insensitively. Overridable limits:
-  `quota_gb`, `cpus`, `memory_gb`, `pids`, `max_projects`, `max_running_projects`. Entries of both kinds may also
+  `quota_gb`, `cpus`, `memory_gb`, `pids`, `max_projects`, `max_running_projects`, `net_down_mbit`, `net_up_mbit`
+  (the bandwidth caps of §13.4, whole Mbit/s). Entries of both kinds may also
   say `publish: true` or `publish: false` (a boolean; anything else makes the file invalid): who may publish,
   with `publishing.access` (§13.13 Who may publish).
 * **Password sign-in** (`auth: password`, meant for demos: no GitHub App, no GitHub account needed).
@@ -4577,7 +4578,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 
 * **Identity details.** The ACL is YAML 1.2 only (a `%YAML` directive other than 1.2 is an error at 1:1);
   `id` is a plain decimal whole number; overrides also have minimums (quota_gb ≥ 1, cpus ≥ 0.1, memory_gb ≥
-  0.0625, pids ≥ 64, max_projects ≥ 1, max_running_projects ≥ 1). IPv4-mapped IPv6 addresses are keyed as
+  0.0625, pids ≥ 64, max_projects ≥ 1, max_running_projects ≥ 1, net_down_mbit / net_up_mbit ≥ 1). IPv4-mapped IPv6 addresses are keyed as
   IPv4. A sign-in at a browser that already holds a session ends it (another user's: `logout`; the same
   user's: `session-ended`, "replaced by a new sign-in at this browser"). Expired sessions are ended about once
   an hour. `users rebind` leaves `revocations/<id>.rebind.json`, a separate file, so a rebind never lifts a
@@ -4665,6 +4666,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   iptables -A HLG-IN -j DROP                                  # nothing on the host itself
   iptables -I FORWARD 1 -j DOCKER-USER                     # Docker's own jump: checked, reinstalled when missing
   iptables -N HLG-FWD; iptables -I DOCKER-USER 1 -i hlg+ -j HLG-FWD
+  iptables -A HLG-FWD -j HLG-HOSTS                            # only with firewall.extra_blocked_hosts (below); first
   iptables -A HLG-FWD -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
   iptables -A HLG-FWD -o hlg+ -j DROP                         # workspace to workspace
   iptables -A HLG-FWD -d 0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,224.0.0.0/3 -j DROP
@@ -4674,6 +4676,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   iptables -A HLG-FWD -j RETURN
   ip6tables -I INPUT 1 -i hlg+ -j DROP; ip6tables -I FORWARD 1 -i hlg+ -j DROP
   ip6tables -I DOCKER-USER 1 -i hlg+ -j DROP; ip6tables -I FORWARD 1 -j DOCKER-USER   # when ip6tables has DOCKER-USER
+  iptables -N HLG-HOSTS                                       # created before HLG-FWD's jump to it
+  iptables -A HLG-HOSTS -d <a>/32 -j DROP                     # one per current IPv4 address of the names
+  iptables -A HLG-HOSTS -j RETURN
   ```
 
   The host-address rule lists only addresses that the blocked ranges above do not cover (in practice the
@@ -4684,9 +4689,10 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   checked. Our jumps must be the first rule of INPUT and DOCKER-USER, Docker's `-j DOCKER-USER` the first of
   FORWARD (iptables, and ip6tables when it has DOCKER-USER), and the IPv6 drop the first of ip6tables INPUT,
   FORWARD and DOCKER-USER; at the top of ip6tables FORWARD the drop and Docker's jump may stand in either
-  order. Drift — a jump present but no longer first (Docker re-inserts its own jump at every network
-  creation; fail2ban or ufw insert into INPUT), a chain with a missing or extra rule — is repaired without
-  stopping workspaces: a chain is rebuilt behind a temporary `-I <chain> 1 -j DROP` guard (verified with
+  order. Order counts, not only presence and count: `HLG-IN`'s DROP and `HLG-FWD`'s RETURN must be their chain's last
+  rule (a drop below the RETURN is never reached), `HLG-FWD`'s jump to `HLG-HOSTS` its first. Drift — a jump present
+  but no longer first (Docker re-inserts its own jump at every network creation; fail2ban or ufw insert into INPUT), a
+  chain with a missing or extra rule or a terminal rule out of place — is repaired without stopping workspaces: a chain is rebuilt behind a temporary `-I <chain> 1 -j DROP` guard (verified with
   `-S` to be rule 1 before anything is deleted, so it is closed at every step), a jump is re-inserted at
   position 1 (wsd then accepts the placement `check()` accepts — first, or directly below a partner that may
   stand above it, since Docker re-inserts its FORWARD jump at any time — and removes older copies only below
@@ -4696,12 +4702,91 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   host, the LAN, link-local or CGNAT addresses, other Docker networks or each other. The explicit `--dns`
   servers keep DNS working although private resolvers are blocked. The gateway reaches a workspace from the
   host; replies come back as ESTABLISHED.
+
+  **Blocked names** (`firewall.extra_blocked_hosts`: at most 50 DNS names, each a host name of two or more labels —
+  an address goes into `extra_blocked` — none twice). wsd resolves each (IPv4 A records, CNAMEs followed, asked as an
+  absolute name so no search domain is appended) through the host's resolver **and** each server of `docker.dns` (what
+  a workspace asks: a home router may answer its own name with its LAN address), any answer counting (the union), at
+  its start and at the start of every 60 s round, and drops forwarded traffic to every current address, one `-d
+  <a>/32 -j DROP` each, in the chain `HLG-HOSTS`. `HLG-FWD` jumps to it **first, above the ESTABLISHED return**: a
+  connection a workspace opened before its address was blocked (the name moved there before wsd's next lookup — a
+  workspace resolving through 1.1.1.1 may see it first) is cut as well. When an address moves, wsd syncs `HLG-HOSTS`
+  alone and without a guard (a guard there would stall every forwarded packet): the new drops go in first, then stale
+  drops, second copies, rules that are not wsd's and a RETURN that is not last are removed — no step lets a current
+  address through or drops everything; `HLG-FWD` is never touched. With no names there is no chain and no jump.
+  A resolved address only ever adds a drop: plain addresses only, never one in a range `HLG-FWD` already drops
+  (0.0.0.0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, 224/3), in `docker.subnet_pool` or in
+  `docker.dns` (a name that comes to point at 1.1.1.1 must not cut every workspace's DNS) — reported as `ignored` —,
+  and at most 8 per name (the rest reported as `capped`, not blocked: a hijacked or CDN name cannot take every
+  destination down). An address of an earlier answer stays blocked 10 min after it was last seen (a round-robin name
+  answers with a part of its set). **Fail closed**: a failed lookup (every resolver: timeout, SERVFAIL, refused) keeps
+  the last addresses — also past 24 h, when the name is `stale` (logged once, `doctor` warns); a failing resolver never
+  unblocks anything (one that fails while another answers is reported as the row's `error`). Each lookup is bounded
+  (5 s) and then cancelled. The last-known set, with when each address was last seen, is
+  `<dirname(store.images)>/wsd-blocked-hosts.json` (root 0600, next to `wsd-state.json`): a restart while the resolver
+  is down still blocks it. At its start wsd waits for the first lookup at most 2 s, then installs the last-known set and
+  listens (a hanging resolver must not keep `wsd.sock` away: systemd would restart wsd into the same hang); the answer
+  is installed by a firewall round when it comes. A name without an address that may be blocked (NXDOMAIN, NODATA, or
+  an answer of 0.0.0.0, 127.0.0.1 or a private address only — a dynamic-DNS host parked offline) is reported and
+  blocks nothing once its last usable addresses are 24 h old, so a passing NXDOMAIN of a dynamic-DNS name opens
+  nothing. Every change of a name's addresses is one journal line `{"event":"blocked-host-changed",name,from,to}`.
+  `firewall_check` reports each name (`blockedHosts`: `addresses`, `status` `ok` | `none` | `failed` | `pending`,
+  `resolvedAt`, `checkedAt`, `error?`, `ignored?`, `capped?`, `stale?`); `doctor`'s `blocked-hosts` shows each with its
+  addresses and their age, and fails when one is not dropped, `HLG-HOSTS` is out of order or holds a rule that is not
+  wsd's (read with `iptables -S`, in order — `-C` alone passes a drop below a RETURN), `HLG-FWD` does not jump to it
+  first, or wsd does not know a configured name (restart wsd after changing them); it warns on a failed, stale or
+  missing lookup, a name that blocks nothing, more than 8 addresses, a resolver that failed, and an address its own
+  lookup (as wsd asks) gives that `HLG-HOSTS` does not drop yet. ornio: `fg.nilware.io` (a dynamic address, TTL 60 s)
+  and `tkd.nilware.io` (the home's public address, also in `extra_blocked`).
 * **Resources.** All workspaces and jobs live under `halugraph-ws.slice` (`MemoryMax=22G`, `MemoryHigh=20G`,
   `CPUQuota=1000%`, `TasksMax=16384`, `IOWeight=50` on ornio), so the host's other services keep about 7 GB
   and 2 cores whatever the workspaces do. Per workspace (cloud.yaml `limits`; ACL overrides within
   `limits_max`): 4 CPUs, 6 GiB memory (tmpfs and `/dev/shm` included; no swap), 2048 processes, 2 GiB `/tmp`,
-  20 projects, 4 running project servers. `oom-score-adj 500` makes a workspace the kernel's first choice in
-  a host-wide OOM.
+  20 projects, 4 running project servers; on ornio 100 Mbit/s to and 50 Mbit/s from the workspace (its line is
+  1000 / 500). `oom-score-adj 500` makes a workspace the kernel's first choice in a host-wide OOM.
+* **Network speed** (cloud.yaml `limits.net_down_mbit` — to the workspace — and `limits.net_up_mbit` — from it —, whole
+  Mbit/s 1–10000; unset = no cap; ACL overrides like `cpus`, within `limits_max`, whose defaults are 1000 / 500).
+  Enforced with `tc` on the workspace's own bridge `hlg<n>`, so everything its containers send or receive shares one
+  budget:
+
+  ```
+  tc qdisc add dev hlg<n> root handle 1: htb default 20                    # downlink: the bridge's egress
+  tc class add dev hlg<n> parent 1: classid 1:10 htb rate 10000mbit ceil 10000mbit …   # host ↔ workspace: unlimited
+  tc class add dev hlg<n> parent 1: classid 1:20 htb rate <down>mbit ceil <down>mbit … # everything else: the cap
+  tc qdisc add dev hlg<n> parent 1:10 handle 10: fq_codel; tc qdisc add dev hlg<n> parent 1:20 handle 20: fq_codel
+  tc filter add dev hlg<n> parent 1: protocol ip prio 1 u32 match ip src <bridge address>/32 flowid 1:10
+  ip link add name hlgup<n> type ifb; ip link set dev hlgup<n> up          # uplink: the bridge's ingress, redirected
+  … the same tree on hlgup<n> at <up>mbit, its filter matching ip dst <bridge address>/32 …
+  tc qdisc add dev hlg<n> handle ffff: ingress
+  tc filter add dev hlg<n> parent ffff: protocol all prio 1 u32 match u32 0 0 action mirred egress redirect dev hlgup<n>
+  ```
+
+  (`…`: `burst` / `cburst` 1 ms of the rate, at least 64 KiB; `quantum 60000`.) The bridge's own address (the /28's
+  gateway) is the host's side: the gateway's and the supervisor's proxying — editor, previews, downloads, publish
+  archives — is not internet traffic and goes into the unlimited class; the internet and DNS are capped, and anything
+  unclassified falls into the capped default. **The uplink goes through an IFB, not a policer**: a policer drops what
+  exceeds the rate at once, so TCP uploads back off hard and stay well below the cap; an IFB gives the uplink a real
+  queue that HTB paces and fq_codel keeps short and fair. It needs the `sch_ingress`, `ifb` and `act_mirred` modules;
+  without them a capped start fails — there is no silent fallback. When cloud.yaml sets a cap, wsd refuses a start
+  that does not carry it (`bad-request`; an older or misbehaving gateway never starts a workspace uncapped — the ACL's
+  overrides are numbers too). The caps are labels of the workspace's network (`org.halugraph.net-down-mbit` /
+  `net-up-mbit`): installed when wsd creates the bridge, before the container starts (a start whose caps cannot be
+  installed fails and is cleaned up); checked every 60 s after the firewall round — the root, both classes' rates, the
+  leaf qdiscs, exactly one filter into the unlimited class (wsd's u32 by the bridge's address, no action), exactly one
+  ingress filter (the match-all redirect, its only action), no filter of any other kind (a matchall or flower filter
+  to `1:10` would exempt everything) —, drift reinstalled without a stop (a failed reinstall is tried once more at
+  once: a passing tc timeout or EBUSY), and a workspace whose caps still cannot be reinstalled stopped
+  (`cloud-net-limits-missing`; it never runs uncapped); removed with the bridge (the IFB at the stop). A changed limit
+  applies at the workspace's next start. What the caps do not cover: push / pull / import jobs run on the shared
+  `hlgjobs` bridge, which is not capped (with `auth: password` there are none); previews and published sites reach the
+  internet through the gateway, i.e. through the unlimited host class, so `net_up_mbit` does not bound what a workspace
+  serves publicly; and there is no cap across all workspaces (ornio's 6 running workspaces at 100 / 50 Mbit/s take
+  at most 600 / 300 of its 1000 / 500, which the gateway shares). `doctor`: `net-modules` (`tc -V`; `modprobe -n` of `sch_htb`, `sch_fq_codel`,
+  `sch_ingress`, `cls_u32`, `act_mirred`, `ifb`), `net-limits` (every running workspace's bridge against its caps; a
+  running workspace without caps while cloud.yaml sets them warns: restart it) and, in the probe workspace,
+  `probe:net-limits` (wsd's install and check on the probe's own bridge: this host's real `tc` read by wsd's parser,
+  with cloud.yaml's caps or 100 / 50 — a failure warns while no cap is configured: the runbook's step before setting
+  one). The process backend has no caps.
 * **Admission** (gateway). A workspace start is refused with the "halugraph is busy" page (it retries every
   15 s) when `capacity.max_running_workspaces` (6) are running, when the running workspaces' memory limits
   plus the new one exceed `capacity.max_committed_memory_gb` (36), when the host's `MemAvailable` is below
@@ -5999,10 +6084,16 @@ docker: { runtime: runc, subnet_pool: 10.213.0.0/16, dns: [1.1.1.1, 9.9.9.9], sl
           uid_base: 2000000, codex_sandbox: none }      # none → --sandbox danger-full-access (§13.4)
 store: { images: /var/lib/halugraph-store/images, mounts: /srv/halugraph/mnt, preallocate: true,
          budget_gb: 600, overcommit: 2, host_min_free_gb: 100 }
-firewall: { extra_blocked: [] }         # e.g. the host's public address when it sits behind NAT
+firewall: { extra_blocked: [],          # e.g. the host's public address when it sits behind NAT
+            extra_blocked_hosts: [fg.nilware.io, tkd.nilware.io] }
+                                        # extra_blocked_hosts: DNS names (≤ 50) whose current IPv4 addresses no workspace may
+                                        # reach; wsd looks them up every 60 s and keeps the last ones when a lookup fails (§13.4)
 limits:     { quota_gb: 50, cpus: 4, memory_gb: 6, pids: 2048, tmp_gb: 2, max_projects: 20,
-              max_running_projects: 4, max_attachment_mb: 50 }        # max_attachment_mb ≤ 95
-limits_max: { quota_gb: 200, cpus: 8, memory_gb: 12, pids: 8192, max_projects: 100, max_running_projects: 8 }
+              max_running_projects: 4, max_attachment_mb: 50, net_down_mbit: 100, net_up_mbit: 50 }
+                                        # max_attachment_mb ≤ 95; net_*_mbit: Mbit/s per workspace, to / from it (unset = no
+                                        # cap; the host ↔ workspace traffic is not counted); ornio's line is 1000 / 500
+limits_max: { quota_gb: 200, cpus: 8, memory_gb: 12, pids: 8192, max_projects: 100, max_running_projects: 8,
+              net_down_mbit: 1000, net_up_mbit: 500 }
 capacity:   { max_running_workspaces: 6, max_committed_memory_gb: 36, min_mem_available_gb: 3,
               max_concurrent_jobs: 2 }
 idle:       { stop_after_min: 30, unattended_max_h: 8 }
@@ -6127,7 +6218,11 @@ WebSocket — are reported as skipped with manual steps): configuration, ACL and
 and modes); the GitHub App (a JWT call to `GET /app`; the client id and secret pair); Docker (versions, runc, cgroup
 controllers, AppArmor, the runtime, `live-restore`); the uid range; the slice; the firewall chains; the volume maintenance under way (wsd's `ping` on admin.sock: each
 row `#<seq> <verb> since <time>` is a warning whose fix reads "do not reboot or power off the host now (systemd
-forces a shutdown after 30 min)"; wsd stopping, or not reporting its maintenance, is a warning too); the store
+forces a shutdown after 30 min)"; wsd stopping, or not reporting its maintenance, is a warning too); the blocked names
+(`blocked-hosts`: each name of `firewall.extra_blocked_hosts` with its addresses and their age, dropped in `HLG-FWD`
+in order, against doctor's own lookup, §13.4) and the network limits (`net-modules`, `net-limits`, `probe:net-limits`:
+the kernel modules, every running workspace's bridge against its caps, the caps installed on the probe's bridge); the
+store
 (allocated vs budget, the host's free space); memory (MemTotal, MemAvailable, committed limits); TLS (the
 certificates' names and expiry, a handshake without a client certificate fails); end to end through
 Cloudflare (`/_/health` answers with this version and a `cf-ray` header; a random preview host reaches the
@@ -6195,7 +6290,12 @@ Authenticated Origin Pulls certificate — and, for publishing, the publish zone
 (§13.13 Deployment). A test checks that the blocks quoted in this section equal the files
 in `deploy/ornio/`.
 
-* **More configuration rules.** `insecure_dev: true` with `backend: docker` is a startup error. With
+* **More configuration rules.** `firewall.extra_blocked_hosts` holds at most 50 host names (letters, digits, hyphens
+  and dots, two labels or more, lower-cased, a trailing dot dropped; an IP address belongs in `extra_blocked`), none
+  twice. `limits.net_down_mbit` / `net_up_mbit` and their `limits_max` are whole Mbit/s from 1 to 10000; a cap above its
+  `limits_max` is a startup error (unset: no cap; `limits_max` defaults to 1000 / 500). A release from before these keys
+  refuses them: remove them (and the ACL's `net_*_mbit` overrides) before a rollback to one.
+  `insecure_dev: true` with `backend: docker` is a startup error. With
   `auth: password` the host of `public_url` must be usable as an e-mail domain (ASCII labels of letters, digits
   and hyphens, an IDN as punycode, or an IP literal), else a startup error. `doctor` reads the ACL with its kind,
   so a password file readable by others fails its ACL check. The process
@@ -6452,7 +6552,13 @@ workspace (environment, `/proc`, files) and from `docker inspect` of the job con
 a gateway and a wsd restart keep workspaces and terminals; revocation stops the container.
 `HALUGRAPH_TEST_LOOP=1`: a 64 MiB image fills with ENOSPC while the host's free space is unchanged; inode
 exhaustion is contained; grow; a power-loss style unclean unmount is repaired by `e2fsck -p`.
-`HALUGRAPH_TEST_NET=1`: GitHub and npm are reachable from a workspace. On a machine without Docker access
+`HALUGRAPH_TEST_NET=1`: GitHub and npm are reachable from a workspace; the resolvers answer for the blocked names
+(`HALUGRAPH_TEST_BLOCKED_HOSTS`, default `fg.nilware.io,tkd.nilware.io`) as wsd asks them (the host's and docker.dns);
+as root, after the deploy: every current address of those names is in `HLG-HOSTS` (in order, nothing else),
+`HLG-FWD` jumps there first, and a workspace cannot connect to any of them; and wsd's parser reads this host's `tc`
+(install, then a clean check; `HALUGRAPH_TEST_TC_CAPTURE=<file>` writes the raw output for the fixture of
+`shaping.test.ts`), a test workspace capped at 20 / 10 Mbit/s measures within its caps through the bridge from another
+host address, while the bridge's own address (the host ↔ workspace traffic) is not capped. On a machine without Docker access
 these suites skip with the named reason ("not in the docker group").
 **Manual checklist** (`deploy/ornio/README.md`): the real GitHub App, a push to a real private repository,
 Claude Code and Codex login inside a workspace, a new project from the real haluworld template (cloned from GitHub
@@ -6481,6 +6587,9 @@ Filled in during the first deployment; `doctor --json` prints most of them.
 | idle workspace memory; peak memory of a compile | capacity defaults | — |
 | `e2fsck -p` and `-f` times on a 50 GiB image | start time, repairs | — |
 | `losetup --direct-io=on` effective on the tegra kernel | page-cache duplication | — |
+| the tc modules on the tegra kernel (`for m in sch_htb sch_fq_codel sch_ingress cls_u32 act_mirred ifb; do modprobe -n -q $m && echo "$m ok" \|\| echo "$m MISSING"; done` — `modprobe -n` without `-a` checks only its first name) | §13.4 Network speed; a capped start fails without them | — |
+| the real `tc` / `ip` output of a capped bridge (`HALUGRAPH_TEST_TC_CAPTURE` of the net suite) into `shaping.test.ts`'s fixture, which is written from iproute2's print code, not captured; `doctor`'s `probe:net-limits` checks the parser against it meanwhile | §13.4 Network speed | — |
+| a capped workspace's measured download / upload (100 / 50 Mbit/s) and the proxy's (unlimited) | §13.4 Network speed | — |
 | Codex's `workspace-write` sandbox inside the container | `codex_sandbox` | — |
 | the idle WebSocket cut through Cloudflare + Apache, and that 30 s pings keep it open | §13.6 | — |
 | the screenshot step's time on ornio (container start → picture, each scale) and the PNG sizes | §13.14; the 300 s / 180 s limits, the 300 KB warning | — |
@@ -8337,6 +8446,7 @@ decisive but has no description — the agent goes by the action).
 | `cloud-store-full` | a new image would exceed `store.budget_gb`, or the host is below `host_min_free_gb` (§13.5) |
 | `cloud-volume-check-failed` | `e2fsck -p` could not repair a user's image; the workspace is not started |
 | `cloud-firewall-missing` | `wsd` could not install or find its firewall rules; every workspace is stopped (§13.4) |
+| `cloud-net-limits-missing` | *(journal)* `wsd` could not reinstall a workspace's bandwidth caps (§13.4 Network speed); that workspace is stopped |
 | `cloud-password-wrong` | *(auth: password)* an unknown login, a wrong password or an entry without a hash — the browser always sees the same 401 "Wrong login or password" (§13.3 Password sign-in) |
 | `cloud-profile-damaged` | a user profile cannot be used (damaged, unreadable, newer schema) and this sign-in may concern it — its own, one that may hold its login, or (for a first login or a rename) one whose login cannot be read; 503 "Sign-in is paused" until the profile is repaired |
 | `cloud-preview-token` | a preview host's callback refused a hand-off token: malformed, a bad MAC, expired, already used, minted before the gateway's last start, for another preview, a missing, unsigned or different state cookie, not a navigation, or its session ended or no longer owns the preview. The browser goes to the denied page; journal only, at most one line a minute per IPv6 /64 or IPv4 address |

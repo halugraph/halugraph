@@ -95,6 +95,18 @@ describe('wsd request lines (spec §13.1)', () => {
     expect(parseWsdRequest(JSON.stringify({ ...job, kind: 'pull', sourceBranch: 'main' })).ok).toBe(false);
   });
 
+  it('ensure_workspace: the bandwidth caps are optional limits (whole Mbit/s, 1–10000; spec §13.4 Resources)', () => {
+    const r = { verb: 'ensure_workspace', user: 1, seq: 7, login: 'skmp', limits: { ...LIMITS, netDownMbit: 100, netUpMbit: 50 }, version: '0.7.0' };
+    expect(parseWsdRequest(JSON.stringify(r))).toEqual({ ok: true, request: r });
+    const down = { ...r, limits: { ...LIMITS, netDownMbit: 10_000 } };
+    expect(parseWsdRequest(JSON.stringify(down))).toEqual({ ok: true, request: down });
+    for (const v of [0, 1.5, 10_001, '100', null, -1, true, [], {}]) {
+      expect(parseWsdRequest(JSON.stringify({ ...r, limits: { ...LIMITS, netDownMbit: v } })).ok, `netDownMbit ${JSON.stringify(v)}`).toBe(false);
+      expect(parseWsdRequest(JSON.stringify({ ...r, limits: { ...LIMITS, netUpMbit: v } })).ok, `netUpMbit ${JSON.stringify(v)}`).toBe(false);
+    }
+    expect(parseWsdRequest(JSON.stringify({ ...r, limits: { ...LIMITS, netSideMbit: 5 } })).ok).toBe(false);
+  });
+
   it('knows its error codes: "maintenance" (a host volume verb holds the workspace) is not "busy" (capacity, a stuck umount, the connection cap)', () => {
     expect(isWsdErrorCode('cloud-store-full')).toBe(true);
     expect(isWsdErrorCode('maintenance')).toBe(true);

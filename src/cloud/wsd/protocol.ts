@@ -17,13 +17,14 @@
  *                     (what release.sh asks; `stopping: true` while wsd stops and waits for that maintenance —
  *                     admin.sock then answers ping only, every other request is `busy`)
  *   ensure_workspace  {ok, ip, port, key, startedAt, version, volume: {created?, grownToGb?}}
+ *                     (its `limits` may carry `netDownMbit` / `netUpMbit`: whole Mbit/s 1–10000, absent = no cap)
  *   stop_workspace    {ok}
  *   stop_all          {ok}
  *   status            {ok, workspaces: WsdStatusRow[]}
  *   usage             {ok, usage: VolumeUsage | null}
  *   grow              {ok}                                          (admin)
  *   job               {ok, outcome: JobOutcome & {branch?}, bundleBytes?}
- *   firewall_check    {ok, complete, missing[]}
+ *   firewall_check    {ok, complete, missing[], blockedHosts?: BlockedHostRow[]}   (blockedHosts: firewall.extra_blocked_hosts)
  *   retire            {ok, retiredAs}                               (admin)
  *   volume_check      {ok, seq, outcome: clean|repaired|failed, output}   (admin; {user, repair, stop?, hours?})
  *   volume_shrink     {ok, seq}                                     (admin; {user, gb, stop?, hours?})
@@ -38,6 +39,7 @@ import { isValidLogin, LOGIN_RE } from '../../shared/cloudNames';
 import type { EnsureWorkspaceRequest, JobRequest, WorkspaceEndpoint } from '../contracts';
 import { VERSION_RE } from './docker';
 import { jobRequestProblem } from './jobs';
+import { MAX_NET_MBIT } from './shaping';
 import { isValidSeq, MAX_MAINTENANCE_HOURS } from './volumes';
 
 /**
@@ -160,6 +162,11 @@ const LIMIT_RANGES: Record<string, [number, number, boolean]> = {
   maxAttachmentBytes: [0, 100 * 1000 * 1000, true],
   tmpBytes: [MIB, 1024 * GIB, true],
 };
+/** Limits a request may leave out (spec §13.4 Resources: absent = no cap), in Mbit/s. */
+const OPTIONAL_LIMIT_RANGES: Record<string, [number, number, boolean]> = {
+  netDownMbit: [1, MAX_NET_MBIT, true],
+  netUpMbit: [1, MAX_NET_MBIT, true],
+};
 
 const isId = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
 /** The operator's bound of one maintenance command, in whole hours. */
@@ -250,9 +257,9 @@ export function parseWsdRequest(line: string, scope: WsdScope = 'gateway'): { ok
       const l = o.limits;
       if (!l || typeof l !== 'object' || Array.isArray(l)) return bad('limits must be an object');
       const lim = l as Record<string, unknown>;
-      const le = keysExactly(lim, Object.keys(LIMIT_RANGES));
+      const le = keysExactly(lim, Object.keys(LIMIT_RANGES), Object.keys(OPTIONAL_LIMIT_RANGES));
       if (le) return bad(`limits: ${le}`);
-      for (const [k, [min, max, int]] of Object.entries(LIMIT_RANGES)) {
+      for (const [k, [min, max, int]] of [...Object.entries(LIMIT_RANGES), ...Object.entries(OPTIONAL_LIMIT_RANGES).filter(([key]) => key in lim)]) {
         const n = lim[k];
         if (typeof n !== 'number' || !Number.isFinite(n) || n < min || n > max || (int && !Number.isSafeInteger(n))) return bad(`limits.${k} is out of range`);
       }

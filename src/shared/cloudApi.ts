@@ -50,6 +50,9 @@ export interface CloudLimits {
   maxProjects: number;
   maxRunningProjects: number;
   maxAttachmentBytes: number;
+  /** Bandwidth caps of the workspace in Mbit/s (spec §13.4 Resources); absent = no cap. */
+  netDownMbit?: number;
+  netUpMbit?: number;
 }
 
 export interface CloudUser {

@@ -261,6 +261,24 @@ describe.skipIf(skipWin)('workspace manager (spec §13.4) — cloud mode is Linu
     expect(t.m.status(1).outdated).toBeUndefined();
   });
 
+  it('the bandwidth caps reach wsd with the limits (spec §13.4 Resources): cloud.yaml\'s without an ACL, an ACL override wins', async () => {
+    const config = testConfig({ limits: { ...testConfig().limits, netDownMbit: 100, netUpMbit: 50 } });
+    const plain = setup({ config, acl: undefined });
+    plain.m.start((await plain.users.get(1))!);
+    await untilRunning(plain.m, 1);
+    expect(plain.wsd.ensures[0].limits).toMatchObject({ netDownMbit: 100, netUpMbit: 50 });
+    const acl = setup({ config, aclOptions: { overrides: { 1: { netDownMbit: 1000 } } } });
+    acl.m.start((await acl.users.get(1))!);
+    await untilRunning(acl.m, 1);
+    expect(acl.wsd.ensures[0].limits).toMatchObject({ netDownMbit: 1000, netUpMbit: 50 });
+    // no cap configured: no key at all (wsd shapes nothing)
+    const none = setup({ acl: undefined });
+    none.m.start((await none.users.get(1))!);
+    await untilRunning(none.m, 1);
+    expect(none.wsd.ensures[0].limits).not.toHaveProperty('netDownMbit');
+    expect(none.wsd.ensures[0].limits).not.toHaveProperty('netUpMbit');
+  });
+
   it('starts the project server with the hosted options and answers its target; never contacts it again within 5 s', async () => {
     const t = setup();
     const alice = (await t.users.get(1))!;

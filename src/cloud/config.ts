@@ -4,6 +4,11 @@
  * `parseCloudConfig(text, o)` is pure: strict YAML (unique keys, a bounded alias expansion), unknown keys refused with
  * the key's path (`limits.quota_gbb`), the defaults of §13.9, and the cross-field rules:
  *   - `limits.max_attachment_mb` ≤ 95 (Cloudflare refuses bodies over 100 MB) and every limit within `limits_max`;
+ *   - *(spec §13.4)* `limits.net_down_mbit` / `net_up_mbit`: optional bandwidth caps, whole Mbit/s 1…10000 (absent = no
+ *     cap), within `limits_max.net_*_mbit` (default `NET_MAX_DEFAULTS`, 1000 / 500); `firewall.extra_blocked_hosts`:
+ *     at most 50 host names (`normalizeBlockedHost` of wsd/blockedHosts.ts: lower-cased, a trailing dot dropped, two
+ *     labels or more, not an IP — addresses go into `extra_blocked`), none twice, → `firewall.extraBlockedHosts`
+ *     (always set; `cloudConfigProblem` holds a configuration built in code to the same rules);
  *   - `backend: process` needs `insecure_dev: true`, a loopback TCP listen and `github.api_url`, `web_url` and
  *     `git_url` on loopback hosts (`isLoopbackHost`: localhost, *.localhost, 127/8, ::1 — only the fake GitHub, §13.11;
  *     an allow list, never a deny list of real GitHub names);
@@ -58,6 +63,8 @@ import { appRoot, runningFromSource } from './entry';
 import { isLoopbackHost, LABEL_RE } from './loopback';
 import { isTemplatePlaceholder, templateRepoProblem } from './templateRepo';
 import { emailHostOf } from './workspace/home';
+import { MAX_BLOCKED_HOSTS, normalizeBlockedHost } from './wsd/blockedHosts';
+import { MAX_NET_MBIT } from './wsd/shaping';
 
 export class CloudConfigError extends Error {
   constructor(message: string) {
@@ -234,6 +241,34 @@ function siteOf(host: string): string {
  */
 export function sameSite(publicHost: string, previewDomain: string): boolean {
   return siteOf(publicHost.toLowerCase()) === siteOf(`${'a'.repeat(16)}.${previewDomain.toLowerCase()}`);
+}
+
+/** `limits_max`'s network caps when cloud.yaml names none (Mbit/s; spec §13.9): the ACL's overrides stay below them. */
+export const NET_MAX_DEFAULTS = { netDownMbit: 1000, netUpMbit: 500 } as const;
+
+/** An optional network cap of `limits:` → `{[key]: n}` or `{}` (absent = no cap). */
+function optMbit<K extends 'netDownMbit' | 'netUpMbit'>(o: Obj, key: string, where: string, out: K): Partial<Record<K, number>> {
+  if (o[key] === undefined || o[key] === null) return {};
+  return { [out]: num(o, key, where, undefined, { min: 1, max: MAX_NET_MBIT, int: true }) } as Partial<Record<K, number>>;
+}
+
+/**
+ * `firewall.extra_blocked_hosts` (spec §13.4): a list of at most `MAX_BLOCKED_HOSTS` DNS names, each lower-cased with a
+ * trailing dot dropped (`normalizeBlockedHost`: LDH labels, two or more, not an IP — addresses go into
+ * `extra_blocked`), none twice. Absent → [].
+ */
+function parseBlockedHosts(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) fail('"firewall.extra_blocked_hosts" must be a list of host names');
+  if (raw.length > MAX_BLOCKED_HOSTS) fail(`"firewall.extra_blocked_hosts" may list at most ${MAX_BLOCKED_HOSTS} names`);
+  const seen = new Set<string>();
+  return raw.map((x: unknown, i) => {
+    const h = typeof x === 'string' ? normalizeBlockedHost(x) : null;
+    if (h === null) fail(`"firewall.extra_blocked_hosts[${i}]" is not a host name (letters, digits, hyphens and dots, two labels or more; an IP address goes into firewall.extra_blocked)`);
+    if (seen.has(h)) fail(`"firewall.extra_blocked_hosts[${i}]" ${h} is listed twice`);
+    seen.add(h);
+    return h;
+  });
 }
 
 const TOP_KEYS = [
@@ -540,13 +575,14 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     hostMinFreeGb: num(s, 'host_min_free_gb', 'store.host_min_free_gb', 100, { min: 0, max: 1_000_000 }),
   };
 
-  const f = section(root, 'firewall', 'firewall', ['extra_blocked']);
+  const f = section(root, 'firewall', 'firewall', ['extra_blocked', 'extra_blocked_hosts']);
   const extra = f.extra_blocked ?? [];
   if (!Array.isArray(extra) || !extra.every((x) => typeof x === 'string' && (net.isIPv4(x) || ipv4Cidr(x) !== null))) {
     fail('"firewall.extra_blocked" must be a list of IPv4 addresses or CIDRs');
   }
+  const extraHosts = parseBlockedHosts(f.extra_blocked_hosts);
 
-  const LIMIT_KEYS = ['quota_gb', 'cpus', 'memory_gb', 'pids', 'tmp_gb', 'max_projects', 'max_running_projects', 'max_attachment_mb'] as const;
+  const LIMIT_KEYS = ['quota_gb', 'cpus', 'memory_gb', 'pids', 'tmp_gb', 'max_projects', 'max_running_projects', 'max_attachment_mb', 'net_down_mbit', 'net_up_mbit'] as const;
   const l = section(root, 'limits', 'limits', LIMIT_KEYS);
   const limits: LimitsConfig = {
     quotaGb: num(l, 'quota_gb', 'limits.quota_gb', 50, { min: 1, max: 100_000, int: true }),
@@ -557,8 +593,11 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     maxProjects: num(l, 'max_projects', 'limits.max_projects', 20, { min: 1, max: 100_000, int: true }),
     maxRunningProjects: num(l, 'max_running_projects', 'limits.max_running_projects', 4, { min: 1, max: 1000, int: true }),
     maxAttachmentMb: num(l, 'max_attachment_mb', 'limits.max_attachment_mb', 50, { min: 0, max: MAX_ATTACHMENT_MB, minExclusive: true }),
+    // absent = no cap (spec §13.4 Resources)
+    ...optMbit(l, 'net_down_mbit', 'limits.net_down_mbit', 'netDownMbit'),
+    ...optMbit(l, 'net_up_mbit', 'limits.net_up_mbit', 'netUpMbit'),
   };
-  const lm = section(root, 'limits_max', 'limits_max', ['quota_gb', 'cpus', 'memory_gb', 'pids', 'max_projects', 'max_running_projects']);
+  const lm = section(root, 'limits_max', 'limits_max', ['quota_gb', 'cpus', 'memory_gb', 'pids', 'max_projects', 'max_running_projects', 'net_down_mbit', 'net_up_mbit']);
   const limitsMax = {
     quotaGb: num(lm, 'quota_gb', 'limits_max.quota_gb', 200, { min: 1, max: 100_000, int: true }),
     cpus: num(lm, 'cpus', 'limits_max.cpus', 8, { min: 0, max: 1024, minExclusive: true }),
@@ -566,18 +605,11 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     pids: num(lm, 'pids', 'limits_max.pids', 8192, { min: 64, max: 4_194_304, int: true }),
     maxProjects: num(lm, 'max_projects', 'limits_max.max_projects', 100, { min: 1, max: 100_000, int: true }),
     maxRunningProjects: num(lm, 'max_running_projects', 'limits_max.max_running_projects', 8, { min: 1, max: 1000, int: true }),
+    netDownMbit: num(lm, 'net_down_mbit', 'limits_max.net_down_mbit', NET_MAX_DEFAULTS.netDownMbit, { min: 1, max: MAX_NET_MBIT, int: true }),
+    netUpMbit: num(lm, 'net_up_mbit', 'limits_max.net_up_mbit', NET_MAX_DEFAULTS.netUpMbit, { min: 1, max: MAX_NET_MBIT, int: true }),
   };
-  const snake: Record<keyof typeof limitsMax, string> = {
-    quotaGb: 'quota_gb',
-    cpus: 'cpus',
-    memoryGb: 'memory_gb',
-    pids: 'pids',
-    maxProjects: 'max_projects',
-    maxRunningProjects: 'max_running_projects',
-  };
-  for (const k of Object.keys(limitsMax) as (keyof typeof limitsMax)[]) {
-    if (limits[k] > limitsMax[k]) fail(`"limits.${snake[k]}" (${limits[k]}) is above limits_max.${snake[k]} (${limitsMax[k]})`);
-  }
+  const over = limitsOverMax(limits, limitsMax);
+  if (over) fail(over);
 
   const c = section(root, 'capacity', 'capacity', ['max_running_workspaces', 'max_committed_memory_gb', 'min_mem_available_gb', 'max_concurrent_jobs']);
   const capacity = {
@@ -614,7 +646,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     backend,
     docker,
     store,
-    firewall: { extraBlocked: extra as string[] },
+    firewall: { extraBlocked: extra as string[], extraBlockedHosts: extraHosts },
     limits,
     limitsMax,
     capacity,
@@ -636,7 +668,40 @@ const LIMIT_NAMES: Record<keyof CloudConfig['limitsMax'], string> = {
   pids: 'pids',
   maxProjects: 'max_projects',
   maxRunningProjects: 'max_running_projects',
+  netDownMbit: 'net_down_mbit',
+  netUpMbit: 'net_up_mbit',
 };
+
+/** The first limit above its `limits_max` (an unset network cap is no cap and never "above"), or null. */
+function limitsOverMax(limits: LimitsConfig, max: CloudConfig['limitsMax']): string | null {
+  for (const k of Object.keys(LIMIT_NAMES) as (keyof CloudConfig['limitsMax'])[]) {
+    const v = limits[k];
+    const m = max[k];
+    if (v !== undefined && m !== undefined && v > m) return `"limits.${LIMIT_NAMES[k]}" (${v}) is above limits_max.${LIMIT_NAMES[k]} (${m})`;
+  }
+  return null;
+}
+
+/** A network cap of a configuration built in code: absent, or a whole number of Mbit/s from 1 to `MAX_NET_MBIT`. */
+function netCapProblem(c: CloudConfig): string | null {
+  for (const [k, name] of [['netDownMbit', 'net_down_mbit'], ['netUpMbit', 'net_up_mbit']] as const) {
+    for (const [where, v] of [['limits', c.limits[k]], ['limits_max', c.limitsMax[k]]] as const) {
+      if (v !== undefined && !(Number.isInteger(v) && v >= 1 && v <= MAX_NET_MBIT)) return `"${where}.${name}" must be a whole number from 1 to ${MAX_NET_MBIT} (Mbit/s)`;
+    }
+  }
+  return null;
+}
+
+/** `cloudConfigProblem`'s part for `firewall.extraBlockedHosts` (a configuration built in code). */
+function blockedHostsProblem(list: unknown): string | null {
+  if (list === undefined) return null;
+  try {
+    const parsed = parseBlockedHosts(list);
+    return parsed.join() === (list as string[]).join() ? null : '"firewall.extra_blocked_hosts" must be normalized host names (lower case, no trailing dot)';
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
 
 /**
  * The cross-field rules of §13.1 / §13.9 on a `CloudConfig` however it was made (a parsed file passes them;
@@ -661,9 +726,8 @@ function passwordEmailHostProblem(auth: CloudConfig['auth'], publicUrl: string):
 export function cloudConfigProblem(c: CloudConfig): string | null {
   if (!(AUTH_KINDS as readonly string[]).includes(c.auth)) return `"auth" must be one of ${AUTH_KINDS.join(', ')}`;
   if (!(c.limits.maxAttachmentMb > 0) || c.limits.maxAttachmentMb > MAX_ATTACHMENT_MB) return `"limits.max_attachment_mb" must be at most ${MAX_ATTACHMENT_MB}`;
-  for (const k of Object.keys(LIMIT_NAMES) as (keyof CloudConfig['limitsMax'])[]) {
-    if (c.limits[k] > c.limitsMax[k]) return `"limits.${LIMIT_NAMES[k]}" (${c.limits[k]}) is above limits_max.${LIMIT_NAMES[k]} (${c.limitsMax[k]})`;
-  }
+  const caps = netCapProblem(c) ?? limitsOverMax(c.limits, c.limitsMax) ?? blockedHostsProblem(c.firewall?.extraBlockedHosts);
+  if (caps) return caps;
   let pub: URL;
   try {
     pub = new URL(c.publicUrl);

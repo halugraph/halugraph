@@ -9,7 +9,17 @@
  * /etc/subuid; the slice; the firewall (asked of wsd on its admin socket: wsd holds the snapshot of the rules it
  * installed); *(round 6)* volume maintenance under way (wsd's `ping` on the same socket: each row `#seq verb since`,
  * and `stopping` while wsd waits for it, warn — a reboot or poweroff is forced after 30 min and would cut a
- * `resize2fs` short); the store (allocated vs budget, free space); the mount folder (root 0700, also its parent: no host
+ * `resize2fs` short); *(spec §13.4)* `blocked-hosts` (each name of `firewall.extra_blocked_hosts` as wsd's
+ * `firewall_check` reports it, with its addresses and their age, against `iptables -S HLG-HOSTS` / `-S HLG-FWD` in
+ * order: an address not dropped, `HLG-HOSTS` out of order or holding a rule that is not wsd's (firewall.ts
+ * `hostsChainProblems`), `HLG-FWD` not jumping to it first, or a name wsd does not know fails; a failed, stale or
+ * missing lookup, a name that blocks nothing, more than 8 addresses, a resolver that failed, or an address doctor's own
+ * lookup — `lookupBlockedHost`, the host's resolver and `docker.dns` like wsd — gives that `HLG-HOSTS` does not drop
+ * warns), `net-modules` (`tc -V`, `modprobe -n` of `NET_MODULES`) and `net-limits` (every running workspace network's
+ * bridge against the caps it is labelled with, shaping.ts `check`; one without caps while cloud.yaml sets them warns) —
+ * each skipped while nothing is configured; the probe workspace also installs and checks the caps on its own bridge
+ * (`probe:net-limits`: this host's real `tc` against the parser — cloud.yaml's caps, else 100 / 50; a failure only warns
+ * while no cap is configured); the store (allocated vs budget, free space); the mount folder (root 0700, also its parent: no host
  * account traverses into a home) and updatedb's PRUNEPATHS (no root walker in a user's volume); memory; TLS (certificate names and
  * expiry, a handshake without the client certificate fails); *(spec §13.14)* the release's editor screenshot (`og-file`:
  * `<app>/og/` — `source` `shot`, else a warning naming the release the picture comes from with the `release.sh --og`
@@ -71,17 +81,19 @@ import path from 'node:path';
 import tls from 'node:tls';
 import { sniffAsset, SNIFF_HEAD_BYTES } from '../server/assetSniff';
 import { publishLoginProblem } from '../shared/cloudNames';
-import type { CloudConfig } from './contracts';
+import type { BlockedHostRow, CloudConfig } from './contracts';
 import { appRoot } from './entry';
 import { NOINDEX, OG_MAX_BYTES, OG_PATH_RE, OG_SIZES, OG_WARN_BYTES, robotsSitemaps, robotsTxt, robotsVerdict } from './gateway/site';
 import { siteBlocksTextProblem, siteIndexTextProblem } from './gateway/sites';
 import { createWsdClient } from './wsd/client';
-import { createDockerClient, LABEL_TEST, type DockerClient, workspaceContainerSpec, workspaceNetworkSpec, allocateSubnet, demuxDockerStream, discard, workspaceContainerName, workspaceNetworkName } from './wsd/docker';
-import { everyHostIpv4 } from './wsd/firewall';
+import { createDockerClient, formatIpv4, LABEL_TEST, LABEL_WORKSPACE, parseCidr, type DockerClient, workspaceBridgeName, workspaceContainerSpec, workspaceNetworkSpec, allocateSubnet, demuxDockerStream, discard, workspaceContainerName, workspaceNetworkName } from './wsd/docker';
 import { createGithubApp, type GithubApp } from './wsd/githubApp';
 import { groupFile, passwdFile } from './wsd/passwd';
 import { adminSocketPath, type MaintenanceRow } from './wsd/protocol';
 import { execRunner, type CommandRunner } from './wsd/runner';
+import { lookupName, MAX_ADDRESSES_PER_HOST, sanitizeResolved, systemResolve4, type LookupAnswer } from './wsd/blockedHosts';
+import { everyHostIpv4, hostsChainProblems, hostsJumpFirst, listedRules } from './wsd/firewall';
+import { createShaper, NET_MODULES, shapingTargetOf, workspaceIfbName, type ShapingTarget } from './wsd/shaping';
 import { createVolumeManager, GIB, MAX_SEQ } from './wsd/volumes';
 
 export type Status = 'pass' | 'warn' | 'fail' | 'skip';
@@ -148,8 +160,16 @@ export interface DoctorDeps {
   runner: CommandRunner;
   fetch: typeof fetch;
   githubApp(config: CloudConfig, privateKeyPem: string): GithubApp;
-  /** wsd's `firewall_check` on its admin socket: the rules against the snapshot wsd installed. */
-  firewallCheck(config: CloudConfig): Promise<{ ok: boolean; missing: string[] }>;
+  /**
+   * wsd's `firewall_check` on its admin socket: the rules against the snapshot wsd installed, and *(spec §13.4)* each
+   * name of `firewall.extra_blocked_hosts` with the addresses wsd drops now.
+   */
+  firewallCheck(config: CloudConfig): Promise<{ ok: boolean; missing: string[]; blockedHosts?: BlockedHostRow[] }>;
+  /**
+   * *(spec §13.4)* A name of `firewall.extra_blocked_hosts` looked up as wsd does (the host's resolver and each of
+   * `docker.dns`, `lookupName`); absent: doctor does not look the names up itself.
+   */
+  lookupBlockedHost?(config: CloudConfig, name: string): Promise<LookupAnswer>;
   /** *(round 6)* wsd's `ping` on its admin socket: the volume maintenance under way, `stopping` while wsd waits for it. */
   wsdPing(config: CloudConfig): Promise<{ version: string; maintenance?: MaintenanceRow[]; stopping?: true }>;
   allocatedBytes(config: CloudConfig): Promise<number>;
@@ -465,6 +485,101 @@ export interface DoctorOptions {
   probe?: boolean;
 }
 
+/** An age as doctor prints it: `42 s`, `3 min`, `5 h`, `2 days`. */
+export function ageText(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 90) return `${s} s`;
+  if (s < 90 * 60) return `${Math.round(s / 60)} min`;
+  if (s < 48 * 3600) return `${Math.round(s / 3600)} h`;
+  return `${Math.round(s / 86400)} days`;
+}
+
+/**
+ * *(spec §13.4)* The `blocked-hosts` finding (pure): each configured name with the addresses wsd drops and their age.
+ * Fails when wsd does not report a name, when an address is not dropped, when `HLG-HOSTS` is out of order or holds a
+ * rule that is not wsd's (`hostsChainProblems` of its `iptables -S` listing — the RETURN last, an ACCEPT nowhere), or when
+ * `HLG-FWD` does not jump to it first (above the ESTABLISHED return: a jump below it lets established connections
+ * through); warns on a failed lookup (the addresses are held), a stale one (24 h without an answer), no record (blocks
+ * nothing once the last addresses are 24 h old), none yet, a name that blocks nothing, more than 8 addresses, a resolver
+ * that failed while another answered, and an address doctor's own lookup gives that `HLG-HOSTS` does not drop (wsd
+ * looks the names up every 60 s: run doctor again in a minute). `hostsRules` / `fwdRules`: the chains' `-A` lines, null
+ * when they could not be listed.
+ */
+export function blockedHostsFinding(p: {
+  names: readonly string[];
+  rows: readonly BlockedHostRow[] | undefined;
+  hostsRules: readonly string[] | null;
+  fwdRules: readonly string[] | null;
+  /** Doctor's own lookup per name: the addresses wsd would block (sanitized, at most 8), when it answered. */
+  ownLookup?: ReadonlyMap<string, readonly string[]>;
+  now: number;
+}): { status: 'pass' | 'warn' | 'fail'; detail: string; fix?: string } {
+  const { names, rows, hostsRules, fwdRules, now } = p;
+  const lines: string[] = [];
+  const failures: string[] = [];
+  const warnings: string[] = [];
+  const age = (iso: string | null) => (iso === null ? 'never' : `${ageText(now - Date.parse(iso))} ago`);
+  const dropped = new Set((hostsRules ?? []).flatMap((l) => /^-A HLG-HOSTS -d ([0-9.]+)\/32 -j DROP$/.exec(l)?.[1] ?? []));
+  for (const name of names) {
+    const row = rows?.find((r) => r.name === name);
+    if (!row) {
+      failures.push(`${name}: wsd does not block it (not in its list)`);
+      continue;
+    }
+    const held = row.addresses.join(', ') || 'nothing';
+    const ignored = row.ignored?.length ? `; ignores ${row.ignored.join(', ')}` : '';
+    const capped = row.capped?.length ? `; not blocked (over 8): ${row.capped.join(', ')}` : '';
+    if (row.status === 'ok') {
+      lines.push(`${name} → ${held} (resolved ${age(row.resolvedAt)})${ignored}${capped}`);
+      if (row.error) warnings.push(`${name}: ${row.error} (another resolver answered)`);
+    } else if (row.status === 'failed') {
+      lines.push(`${name} → ${held} (the lookup failed: ${row.error ?? '?'}; last answer ${age(row.resolvedAt)})`);
+      if (row.addresses.length === 0) warnings.push(`${name}: the lookup failed and nothing is blocked yet`);
+      else warnings.push(row.stale ? `${name}: no answer for 24 h or more — still blocked` : `${name}: the lookup failed — the last addresses stay blocked`);
+    } else if (row.status === 'none') {
+      const why = /^E[A-Z]+$/.test(row.error ?? '') || row.error === undefined ? 'no address record' : row.error;
+      lines.push(`${name} → ${held} (${why === 'no address record' ? `no address record: ${row.error ?? '?'}` : why}; last answer ${age(row.resolvedAt)})${ignored}`);
+      warnings.push(row.addresses.length > 0 ? `${name}: ${why} — held until 24 h after the last answer, then it blocks nothing` : `${name}: ${why} — it blocks nothing`);
+    } else {
+      lines.push(`${name} → ${held} (not looked up yet)`);
+      warnings.push(`${name}: not looked up yet`);
+    }
+    if (row.capped?.length) warnings.push(`${name}: more than 8 addresses — ${row.capped.join(', ')} not blocked`);
+    if (hostsRules !== null) for (const a of row.addresses) if (!dropped.has(a)) failures.push(`${a} of ${name} is not dropped in HLG-FWD (no -d ${a}/32 -j DROP in HLG-HOSTS)`);
+    for (const a of p.ownLookup?.get(name) ?? []) {
+      if (!dropped.has(a)) warnings.unshift(`${name}: doctor's own lookup gives ${a}, which HLG-HOSTS does not drop (wsd looks the names up every 60 s: run doctor again in a minute)`);
+    }
+  }
+  if (rows !== undefined && rows.length > 0) {
+    if (hostsRules === null) failures.push('HLG-HOSTS does not exist (iptables -S HLG-HOSTS)');
+    else {
+      const all = rows.filter((r) => names.includes(r.name)).flatMap((r) => r.addresses);
+      // the missing drops are named per name above; the rest: stale or doubled drops, foreign rules, the RETURN's place
+      failures.push(...hostsChainProblems(hostsRules, all).filter((x) => !x.startsWith('iptables -A ')));
+    }
+    if (fwdRules === null || !hostsJumpFirst(fwdRules)) failures.push('HLG-FWD does not jump to HLG-HOSTS first (above its ESTABLISHED return)');
+  }
+  const detail = [...failures, ...warnings, ...lines].join('; ');
+  if (failures.length > 0) {
+    return {
+      status: 'fail',
+      detail,
+      fix: 'wsd drops each address within 60 s of a lookup and puts HLG-HOSTS back in order (its firewall round, journalctl -u halugraph-wsd); after a change of firewall.extra_blocked_hosts in cloud.yaml restart halugraph-wsd; iptables -S HLG-FWD and iptables -S HLG-HOSTS show what is there',
+    };
+  }
+  if (warnings.length > 0) {
+    return {
+      status: 'warn',
+      detail,
+      fix: "check the name's DNS (resolvectl query <name> on the host, dig @1.1.1.1 <name>): a failed lookup keeps the last addresses blocked (never unblocked), a name without an address that may be blocked blocks nothing — fix the record or remove the name from firewall.extra_blocked_hosts",
+    };
+  }
+  return { status: 'pass', detail };
+}
+
+const capsText = (t: ShapingTarget) => `${t.bridge}: down ${t.downMbit !== undefined ? `${t.downMbit} Mbit/s` : 'no cap'}, up ${t.upMbit !== undefined ? `${t.upMbit} Mbit/s` : 'no cap'}`;
+const isCapped = (t: ShapingTarget) => t.downMbit !== undefined || t.upMbit !== undefined;
+
 export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<DoctorReport> {
   const findings: Finding[] = [];
   const facts: Record<string, unknown> = {};
@@ -658,10 +773,11 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   });
 
   // firewall: wsd's own check (its snapshot of the host addresses), on admin.sock
+  let firewallAnswer: Awaited<ReturnType<DoctorDeps['firewallCheck']>> | null = null;
   await guard('firewall', 'workspace firewall', async () => {
     let r: { ok: boolean; missing: string[] };
     try {
-      r = await deps.firewallCheck(config);
+      r = firewallAnswer = await deps.firewallCheck(config);
     } catch (e) {
       return fail('firewall', 'workspace firewall', (e as Error).message, 'start halugraph-wsd.service (it installs the rules and answers on /run/halugraph-wsd/admin.sock), and run doctor as root');
     }
@@ -687,6 +803,101 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
     if (p.stopping) return warn('maintenance', 'volume maintenance', 'wsd is stopping (no volume maintenance to wait for)', 'wsd exits in a moment: start it again (systemctl start halugraph-wsd) unless it is being stopped on purpose; journalctl -u halugraph-wsd says why it stops');
     pass('maintenance', 'volume maintenance', 'none under way');
   });
+
+  // (spec §13.4) firewall.extra_blocked_hosts: what wsd resolved, checked against HLG-FWD's own rules
+  const blockedNames = config.firewall?.extraBlockedHosts ?? [];
+  const BLOCKED_TITLE = 'blocked host names (firewall.extra_blocked_hosts)';
+  if (blockedNames.length === 0) skip('blocked-hosts', BLOCKED_TITLE, 'firewall.extra_blocked_hosts unset');
+  else if (firewallAnswer === null) skip('blocked-hosts', BLOCKED_TITLE, 'wsd does not answer (see the firewall check)');
+  else {
+    const answer: Awaited<ReturnType<DoctorDeps['firewallCheck']>> = firewallAnswer;
+    await guard('blocked-hosts', BLOCKED_TITLE, async () => {
+      const rows = answer.blockedHosts;
+      // the listings, in order (iptables -C alone passes a drop below a RETURN, or a jump below the ESTABLISHED return)
+      const listing = async (chain: string) => {
+        const r = await deps.runner.run('iptables', ['-w', '5', '-S', chain], { timeoutMs: 30_000 });
+        return r.code === 0 ? listedRules(chain, r.stdout) : null;
+      };
+      const hostsRules = await listing('HLG-HOSTS');
+      const fwdRules = await listing('HLG-FWD');
+      // doctor's own lookup, as wsd asks (the host's resolver and docker.dns), sanitized as wsd does
+      const ownLookup = new Map<string, string[]>();
+      if (deps.lookupBlockedHost) {
+        const answers = await Promise.all(blockedNames.map((n) => deps.lookupBlockedHost!(config, n).catch((): LookupAnswer => ({ kind: 'failed', error: 'the lookup threw' }))));
+        blockedNames.forEach((n, i) => {
+          const a = answers[i];
+          if (a.kind === 'ok') ownLookup.set(n, sanitizeResolved(a.addresses, config.docker.subnetPool, config.docker.dns).kept.slice(0, MAX_ADDRESSES_PER_HOST));
+        });
+      }
+      facts.blockedHosts = rows ?? null;
+      if (ownLookup.size > 0) facts.blockedHostsLookup = Object.fromEntries(ownLookup);
+      const v = blockedHostsFinding({ names: blockedNames, rows, hostsRules, fwdRules, ownLookup, now: deps.now() });
+      if (v.status === 'fail') fail('blocked-hosts', BLOCKED_TITLE, v.detail, v.fix!);
+      else if (v.status === 'warn') warn('blocked-hosts', BLOCKED_TITLE, v.detail, v.fix!);
+      else pass('blocked-hosts', BLOCKED_TITLE, v.detail);
+    });
+  }
+
+  // (spec §13.4 Resources) the bandwidth caps: the kernel modules, then every running workspace's bridge against its caps
+  const configCaps = config.limits?.netDownMbit !== undefined || config.limits?.netUpMbit !== undefined;
+  const docker0 = deps.docker();
+  let workspaceNets: { user: number; target: ShapingTarget }[] | null = null;
+  if (docker0) {
+    try {
+      workspaceNets = (await docker0.listNetworks(LABEL_WORKSPACE)).map((n) => shapingTargetOf(n)).filter((x): x is { user: number; target: ShapingTarget } => x !== null);
+    } catch {
+      workspaceNets = null;
+    }
+  }
+  const MODULES_TITLE = 'kernel modules for the network limits';
+  const LIMITS_TITLE = 'network limits of the running workspaces';
+  if (!configCaps && !(workspaceNets ?? []).some((n) => isCapped(n.target))) {
+    skip('net-modules', MODULES_TITLE, 'no network limits configured (limits.net_down_mbit / net_up_mbit unset)');
+    skip('net-limits', LIMITS_TITLE, 'no network limits configured');
+  } else {
+    await guard('net-modules', MODULES_TITLE, async () => {
+      const tc = await deps.runner.run('tc', ['-V'], { timeoutMs: 10_000 });
+      const missing: string[] = [];
+      for (const m of NET_MODULES) if ((await deps.runner.run('modprobe', ['-n', '-q', m], { timeoutMs: 10_000 })).code !== 0) missing.push(m);
+      facts.netModules = { tc: tc.code === 0 ? tc.stdout.trim() || 'ok' : null, missing };
+      if (tc.code !== 0) fail('net-modules', MODULES_TITLE, `tc does not run (${(tc.stderr || tc.stdout).trim() || `exit ${tc.code}`})`, 'apt-get install iproute2 — wsd shapes every workspace bridge with tc');
+      else if (missing.length > 0) {
+        fail(
+          'net-modules',
+          MODULES_TITLE,
+          `missing: ${missing.join(', ')} (modprobe -n)`,
+          "install the kernel's modules (Ubuntu: linux-modules-extra-$(uname -r); a Jetson / tegra kernel needs CONFIG_NET_SCH_HTB, CONFIG_NET_SCH_FQ_CODEL, CONFIG_NET_SCH_INGRESS, CONFIG_NET_CLS_U32, CONFIG_NET_ACT_MIRRED and CONFIG_IFB) — without them every workspace start with a network limit fails",
+        );
+      } else pass('net-modules', MODULES_TITLE, NET_MODULES.join(', '));
+    });
+    await guard('net-limits', LIMITS_TITLE, async () => {
+      if (workspaceNets === null) return skip('net-limits', LIMITS_TITLE, 'Docker does not answer (see the Docker check)');
+      const shaper = createShaper({ runner: deps.runner });
+      const bad: string[] = [];
+      const good: string[] = [];
+      const uncapped: number[] = [];
+      for (const n of workspaceNets) {
+        if (!isCapped(n.target)) {
+          if (configCaps) uncapped.push(n.target.seq);
+          continue;
+        }
+        const problems = await shaper.check(n.target);
+        if (problems.length > 0) bad.push(...problems);
+        else good.push(capsText(n.target));
+      }
+      facts.netLimits = workspaceNets.map((n) => ({ seq: n.target.seq, downMbit: n.target.downMbit ?? null, upMbit: n.target.upMbit ?? null }));
+      if (bad.length > 0) {
+        fail(
+          'net-limits',
+          LIMITS_TITLE,
+          bad.join('; '),
+          'wsd reinstalls drifted limits within 60 s and stops a workspace whose limits it cannot install (journalctl -u halugraph-wsd: cloud-net-limits-missing); tc -s qdisc show dev hlg<n> and tc -s qdisc show dev hlgup<n> show what is there',
+        );
+      } else if (uncapped.length > 0) {
+        warn('net-limits', LIMITS_TITLE, `workspace ${uncapped.join(', ')} runs without network limits (started before they were configured)`, 'restart it (Restart workspace in the UI, or halugraph-cloud workspaces stop <login>): limits apply at the next start');
+      } else pass('net-limits', LIMITS_TITLE, good.length > 0 ? good.join('; ') : 'no workspace running');
+    });
+  }
 
   // store
   await guard('store', 'store', async () => {
@@ -1163,7 +1374,12 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
  * org.halugraph.test): the target listens on 7070; the prober runs `PROBE_SCRIPT` against the host's
  * addresses, the LAN gateway and the target. Everything is removed afterwards.
  */
-export async function probeWorkspace(docker: DockerClient, config: CloudConfig, deps: Pick<DoctorDeps, 'lanGateway'>, o: { runDir?: string; hostAddrs?: string[]; random?: (n: number) => Uint8Array } = {}): Promise<Finding[]> {
+export async function probeWorkspace(
+  docker: DockerClient,
+  config: CloudConfig,
+  deps: Pick<DoctorDeps, 'lanGateway'> & Partial<Pick<DoctorDeps, 'runner'>>,
+  o: { runDir?: string; hostAddrs?: string[]; random?: (n: number) => Uint8Array } = {},
+): Promise<Finding[]> {
   const rnd = Buffer.from((o.random ?? randomBytes)(4));
   const k = rnd.readUInt32BE(0) % 90_000;
   const runId = `doctor-${rnd.toString('hex')}`;
@@ -1171,6 +1387,7 @@ export async function probeWorkspace(docker: DockerClient, config: CloudConfig, 
   const runDir = o.runDir ?? path.join(path.dirname(config.docker.wsdSocket), 'probe');
   const labels = { [LABEL_TEST]: runId };
   const cleanup: (() => Promise<unknown>)[] = [];
+  let netLimits: Finding | null = null;
   try {
     const used = (await docker.listNetworks()).flatMap((n) => (n.IPAM?.Config ?? []).map((c) => c.Subnet ?? '')).filter(Boolean);
     const ips: string[] = [];
@@ -1182,6 +1399,8 @@ export async function probeWorkspace(docker: DockerClient, config: CloudConfig, 
       used.push(subnet);
       await docker.createNetwork(workspaceNetworkSpec({ seq, user: seq, subnet, extraLabels: labels }));
       cleanup.push(() => docker.removeNetwork(workspaceNetworkName(seq)));
+      // (spec §13.4) the caps on the target's real bridge: this host's tc, read back by wsd's own parser
+      if (i === 0 && deps.runner) netLimits = await probeNetLimits(deps.runner, config, seq, subnet, cleanup);
       const home = path.join(runDir, String(seq), 'home');
       const run = path.join(runDir, String(seq), 'run');
       await fsp.mkdir(home, { recursive: true, mode: 0o700 });
@@ -1246,10 +1465,44 @@ export async function probeWorkspace(docker: DockerClient, config: CloudConfig, 
         probeOut = Buffer.concat(chunks).toString('utf8');
       }
     }
-    return parseProbeOutput(probeOut);
+    return [...parseProbeOutput(probeOut), ...(netLimits ? [netLimits] : [])];
   } finally {
     for (const c of cleanup.reverse()) await c().catch(() => undefined);
   }
+}
+
+/**
+ * *(spec §13.4)* The probe's network limits: wsd's install and check (shaping.ts) on the probe target's bridge, with
+ * cloud.yaml's caps (else 100 / 50), the IFB removed with the probe. A failure fails once a cap is configured and warns
+ * before (the step of the runbook before `limits.net_*_mbit` is set).
+ */
+async function probeNetLimits(runner: CommandRunner, config: CloudConfig, seq: number, subnet: string, cleanup: (() => Promise<unknown>)[]): Promise<Finding> {
+  const configured = config.limits?.netDownMbit !== undefined || config.limits?.netUpMbit !== undefined;
+  const net = parseCidr(subnet);
+  const target: ShapingTarget = {
+    seq,
+    bridge: workspaceBridgeName(seq),
+    ifb: workspaceIfbName(seq),
+    hostAddress: net ? formatIpv4(net.base + 1) : '0.0.0.0',
+    downMbit: config.limits?.netDownMbit ?? (configured ? undefined : 100),
+    upMbit: config.limits?.netUpMbit ?? (configured ? undefined : 50),
+  };
+  if (target.downMbit === undefined) delete target.downMbit;
+  if (target.upMbit === undefined) delete target.upMbit;
+  const shaper = createShaper({ runner });
+  cleanup.push(() => shaper.remove(seq));
+  const problems = await shaper.install(target).catch((e: unknown) => [(e as Error).message]);
+  const title = 'probe workspace: network limits (tc on its bridge)';
+  if (problems.length === 0) return { id: 'probe:net-limits', status: 'pass', title, detail: `installed and checked on ${capsText(target)} (this host's tc, read by wsd's parser)` };
+  return {
+    id: 'probe:net-limits',
+    status: configured ? 'fail' : 'warn',
+    title,
+    detail: problems.join('; '),
+    fix: configured
+      ? 'every workspace start with a network limit fails the same way: fix tc / the kernel modules (net-modules), or remove limits.net_down_mbit / net_up_mbit'
+      : 'fix this before setting limits.net_down_mbit / net_up_mbit in cloud.yaml (net-modules names missing kernel modules); until then halugraph runs without network limits',
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1307,6 +1560,8 @@ export function realDoctorDeps(): DoctorDeps {
     fetch,
     githubApp: (config, pem) => createGithubApp({ appId: config.github.appId, privateKeyPem: pem, apiUrl: config.github.apiUrl, clock: { now: () => Date.now() } }),
     firewallCheck: (config) => createWsdClient(adminSocketPath(config.docker.wsdSocket)).firewallCheck(),
+    // as wsd asks: the host's resolver and each of docker.dns
+    lookupBlockedHost: (config, name) => lookupName(name, [{ via: "the host's resolver", resolve4: systemResolve4() }, ...config.docker.dns.map((ip) => ({ via: ip, resolve4: systemResolve4([ip]) }))]),
     wsdPing: (config) => createWsdClient(adminSocketPath(config.docker.wsdSocket)).ping(),
     allocatedBytes: (config) => createVolumeManager({ store: config.store, uidBase: config.docker.uidBase, runner, clock: { now: () => Date.now() } }).allocatedBytes(),
     tlsWithoutClientCert: (servername) =>

@@ -10,7 +10,8 @@ The gateway (user `halugraph`, not in the docker group) asks it for everything h
 ```
 gateway ──JSON line (+ frames)──▶ server.ts ──▶ core.ts ──┬─ docker.ts ──HTTP over /var/run/docker.sock──▶ dockerd
    client.ts ◀── JSON line (+ bytes) ──┘                  ├─ volumes.ts ── fallocate / mkfs.ext4 / e2fsck / losetup / mount (runner.ts)
-                                                          ├─ firewall.ts ── iptables / ip6tables (runner.ts)
+                                                          ├─ firewall.ts ── iptables / ip6tables (runner.ts) ◀── blockedHosts.ts (DNS)
+                                                          ├─ shaping.ts ── tc / ip: the bandwidth caps on hlg<n> + its IFB hlgup<n>
                                                           ├─ passwd.ts ── /run/halugraph-wsd/ws/<n>/{passwd,group,workspace.key}
                                                           └─ jobs.ts ── githubApp.ts (JWT, installation token) + a job container (docker attach)
 ```
@@ -58,7 +59,9 @@ Rules that hold everywhere here (spec §13 invariants):
 | `core.ts` | `createWsdCore(o)` → `WsdApi` + `ping` (with `maintenance`), `retire`, `volumeCheck`, `volumeShrink`, `shutdown`, `sweepJobs`, `firewallTick`, `startFirewallLoop`, `refusing`: the verbs composed (see below) |
 | `docker.ts` | the Engine API client (API `/v1.44`; networks, containers, inspect, list by label, stats, attach with stdout / stderr demultiplexing, wait, logs size) and the pure builders `workspaceContainerSpec` / `jobContainerSpec` / `workspaceNetworkSpec` / `jobsNetworkSpec` (exactly the `docker run` of §13.4 / §13.8), `neverUsedProblems` (the never-used list as a check), `allocateSubnet` (a free /28 of `subnet_pool`, preferring block `n`) |
 | `volumes.ts` | pure plans (exact argv) for create / check / attach / mount / unmount / grow / shrink, the allocation budget (`allocationProblem`), `shrinkProblem`, parsers (`losetup`, `dumpe2fs -h`), and `createVolumeManager` (the image opened with `O_NOFOLLOW` and required to be a root-owned 0600 regular file; a per-user lock; mount checks by `st_dev`; `statfs` usage; `checkOffline` / `shrink` bounded by `DEFAULT_MAINTENANCE_HOURS` (24 h) or the call's `timeoutMs`) |
-| `firewall.ts` | `firewallPlan` (the rules of §13.4: the host addresses the blocked ranges do not cover — `hostAddresses()` skips Docker's names exactly: `docker0`, `br-<12 hex>`, `hlg<n>` / `hlgjobs`, `veth<hex>` (`SKIPPED_INTERFACE_RE`; `br-wan` keeps its rule) — plus `firewall.extra_blocked`; Docker's `FORWARD → DOCKER-USER` jump for every tool with rules in `DOCKER-USER`; the IPv6 forward drop first in `FORWARD` always and in ip6tables `DOCKER-USER` when it exists — at the top of ip6tables FORWARD the drop and Docker's jump may stand in either order, `mayFollow`), `createFirewall` → `install()` (takes the host-address snapshot — a listing that throws keeps the previous one, a first install throws —; idempotent; a chain is rebuilt behind a DROP-all guard verified with `-S` to be rule 1 before anything is deleted; every exit code checked, a failure keeps the guard and is reported) and `check()` (read-only, against the snapshot: `-C` per rule, rule counts, the jumps first); `jumpPlace` (first, or right below a `mayFollow` partner: the one placement test of `check()` and of `install()` after its insert); `everyHostIpv4` (doctor's probe targets) |
+| `firewall.ts` | `firewallPlan` (the rules of §13.4: the host addresses the blocked ranges do not cover — `hostAddresses()` skips Docker's names exactly: `docker0`, `br-<12 hex>`, `hlg<n>` / `hlgjobs`, `veth<hex>` (`SKIPPED_INTERFACE_RE`; `br-wan` keeps its rule) — plus `firewall.extra_blocked`; Docker's `FORWARD → DOCKER-USER` jump for every tool with rules in `DOCKER-USER`; the IPv6 forward drop first in `FORWARD` always and in ip6tables `DOCKER-USER` when it exists — at the top of ip6tables FORWARD the drop and Docker's jump may stand in either order, `mayFollow`; *(spec §13.4)* with blocked names `HLG-HOSTS`, one `-d <a>/32 -j DROP` per address, jumped to **first** in `HLG-FWD`, above the ESTABLISHED return), `createFirewall` → `install()` (takes the host-address snapshot — a listing that throws keeps the previous one, a first install throws —; idempotent; a chain is rebuilt behind a DROP-all guard verified with `-S` to be rule 1 before anything is deleted; every exit code checked, a failure keeps the guard and is reported; `HLG-HOSTS` is synced without a guard: new drops first, then what must go, from the end) and `check()` (read-only, against the snapshot: `-C` per rule, rule counts, the terminal rule last, the jump to `HLG-HOSTS` first, the jumps first); `hostsChainProblems` (`HLG-HOSTS`'s listing in order against its addresses: wsd's check and doctor's), `hostsJumpFirst`; `jumpPlace` (first, or right below a `mayFollow` partner: the one placement test of `check()` and of `install()` after its insert); `everyHostIpv4` (doctor's probe targets) |
+| `blockedHosts.ts` | *(spec §13.4)* `firewall.extra_blocked_hosts`: `normalizeBlockedHost` (the config's rule, ≤ `MAX_BLOCKED_HOSTS` 50), `sanitizeResolved` (dotted IPv4 only, never a range `HLG-FWD` already drops, the subnet pool or `docker.dns`), `classifyLookupError` (NXDOMAIN / NODATA = no record, anything else failed), `combineAnswers` (the host's resolver and each of `docker.dns`: any answer counts, the union; a resolver that failed meanwhile is named), `nextHostState` (fail closed: a failed lookup keeps the last addresses, past 24 h `stale`; an answer without a usable address is no record; no record blocks nothing once the last usable answer is 24 h old; at most `MAX_ADDRESSES_PER_HOST` 8, the rest `capped`; an address seen in the last 10 min stays), `lookupName` (each resolver bounded by `LOOKUP_TIMEOUT_MS`, then aborted), `createBlockedHosts` → `load` (the last-known set with when each address was last seen, `wsd-blocked-hosts.json` next to wsd-state.json, root 0600, re-sanitized), `refresh` (every name in parallel, single flight, never throws; a `blocked-host-changed` journal line per change), `addresses`, `report` (`BlockedHostRow`); `blockedHostRowsOf` (the client's check of `firewall_check`'s rows); `systemResolve4` (the host's resolver or the given servers, asked for `name.`, cancelled on abort) |
+| `shaping.ts` | *(spec §13.4 Resources)* the bandwidth caps: `shapingInstallCommands` (exact argv: the bridge's htb root `1:` default `1:20`, `1:10` unlimited `EXEMPT_MBIT` for the bridge's own address, `fq_codel` leaves; the uplink through the IFB `hlgup<n>` — `UPLINK_METHOD = 'ifb'`, never a policer), the parsers of `tc … show` / `ip -o link show` (`parseQdiscs`, `parseHtbClasses`, `parseU32Filters`, `parseLinkFlags`), `shapingProblems` (exact rates, exactly one filter into the unlimited class and no action on it, exactly one ingress filter — the match-all redirect —, no filter of another kind (`filterKinds`), the IFB up, no htb root / ingress where no cap is asked for), `shapingTargetOf` (a workspace network's labels `org.halugraph.net-down-mbit` / `-up-mbit` and its /28's gateway), `createShaper` → `install` / `check` / `remove`; `NET_MODULES` (doctor's preflight) |
 | `passwd.ts` | the run folder's `passwd` / `group` (root, nobody, `artist:x:<uid>:<uid>:<login>:/home/artist:/bin/bash`), `newWorkspaceKey` (32 random bytes, base64url), `cleanDisplayName` |
 | `githubApp.ts` | `createGithubApp({appId, privateKeyPem, apiUrl, clock, fetch?})`: RS256 JWT (iat − 60 s, exp + 9 min), `appInfo` (`GET /app`), `verifyUserCanPush` (`GET /user` id = the user; the repository listed for the installation with `permissions.push`, all pages), `installationToken(installationId, repoId, access)` (one repository, `contents: write` for a push, `read` for a pull / import), `revoke` |
 | `jobs.ts` | `jobRequestProblem` (ids, kind, branch, `sourceBranch` — push only, a valid branch name —, the user token's shape), `createJobRunner` (validation, one job per user and `max_concurrent_jobs`, verify → mint (read / write by kind) → run → revoke as soon as the result is in, the outcome by `jobOutcomeOf`, 10 min timeout, `stopAll`, logs without the token), `dockerJobTransport` (create → attach → wait (handled at once: a failing wait never becomes an unhandled rejection) → start; killed and removed afterwards; creates `hlg-jobs` on demand) and `processJobTransport` (process backend: `halugraph-cloud job --work-dir <temp>` in its own process group, an environment of PATH only) |
@@ -71,7 +74,7 @@ Rules that hold everywhere here (spec §13 invariants):
 
 | verb | does |
 |---|---|
-| `ensure_workspace {user, seq, login, name?, limits, version}` | bind user ↔ seq; check limits against `limits_max`; install + check the firewall (missing, or an install that throws → stop every workspace, refuse with `cloud-firewall-missing`); under maintenance → `maintenance`; under the user's lock: reuse a running container of the same version, else remove leftovers, start the volume (create with the budget check → `cloud-store-full`; grow to a higher quota; `e2fsck -p`, ≥ 4 → `cloud-volume-check-failed`; `losetup`; `mount`), the network `hlg-net-<n>`, the run folder with a new key, the container `hlg-ws-<n>` → `{ip, port: 7070, key, startedAt, version, volume: {created?, grownToGb?}}` (what the gateway audits as `volume-created` / `volume-grown`); any failure cleans up container, network and mount |
+| `ensure_workspace {user, seq, login, name?, limits, version}` | bind user ↔ seq; check limits against `limits_max` (the optional caps `netDownMbit` / `netUpMbit` too); install + check the firewall (missing, or an install that throws → stop every workspace, refuse with `cloud-firewall-missing`); under maintenance → `maintenance`; under the user's lock: reuse a running container of the same version, else remove leftovers, start the volume (create with the budget check → `cloud-store-full`; grow to a higher quota; `e2fsck -p`, ≥ 4 → `cloud-volume-check-failed`; `losetup`; `mount`), the network `hlg-net-<n>` (labelled with the caps, which the shaper installs on `hlg<n>` next — a failure fails the start; without caps a leftover IFB goes), the run folder with a new key, the container `hlg-ws-<n>` → `{ip, port: 7070, key, startedAt, version, volume: {created?, grownToGb?}}` (what the gateway audits as `volume-created` / `volume-grown`); any failure cleans up container, network and mount |
 | `stop_workspace {user, reason}` | stop (10 s) and remove the container and network, measure usage, unmount (3 tries 1 s apart), detach, drop the key; a user without a binding: the containers labelled with that user (never a test one); under maintenance (nothing runs): answers at once |
 | `stop_all {reason}` | every container labelled `org.halugraph.workspace` and every bound volume still mounted, in parallel |
 | `status` | running workspaces wsd bound (labels alone are not trusted), with memory and CPU |
@@ -79,16 +82,27 @@ Rules that hold everywhere here (spec §13 invariants):
 | `ping` | `{version, protocol: 3, maintenance: [{seq, verb, since, running}], stopping?: true}` — `running: false` while it waits for the lock; `stopping: true` while wsd stops and waits for the maintenance listed (admin.sock then answers ping only) |
 | `grow {user, gb}` | admin, maintenance: the budget check, `fallocate` / `truncate`, online `losetup -c` + `resize2fs` when mounted |
 | `job {user, seq, kind, installationId, repoId, fullName, branch, sourceBranch?, userToken}` + frames | the firewall as for a start (incomplete → `cloud-firewall-missing`); see `jobs.ts` and "Push, pull and import" below |
-| `firewall_check` | `{complete, missing[]}` against the snapshot of the last install |
+| `firewall_check` | `{complete, missing[], blockedHosts?}` against the snapshot of the last install; `blockedHosts`: each name of `firewall.extra_blocked_hosts` (`BlockedHostRow`) |
 | `retire {user}` | admin, maintenance: stop, then the image to `retired/<n>-<yyyymmddThhmmssZ>.img` |
 | `volume_check {user, repair, stop?, hours?}` | admin, maintenance: refuse a running workspace (`busy`), or stop it first (`stop`); `e2fsck -f -n` / `-f -y`, bounded by `hours` (default 24) → `{seq, outcome, output}` |
 | `volume_shrink {user, gb, stop?, hours?}` | admin, maintenance: the same; `e2fsck -f -p`, `dumpe2fs -h` (10 % to spare), `resize2fs` (each long one bounded by `hours`), `truncate` → `{seq}` |
 | a second maintenance of the same number | `maintenance` ("under maintenance already"); after SIGTERM any new one → `busy` ("wsd is stopping") |
 
-**The 60 s firewall round** (`firewallTick`): check against the snapshot; anything off (a jump pushed down by Docker,
+**At start** (`serveWsd`): the blocked names read back, then looked up — waited for at most `STARTUP_LOOKUP_MS` (2 s;
+systemd gives `wsd.sock` about 10 s), else the first install takes the last-known set and a firewall round installs
+the answer when it comes.
+
+**The 60 s firewall round** (`firewallTick`): the blocked names looked up first (a moved address is then drift in
+`HLG-HOSTS`, synced without a guard); check against the snapshot; anything off (a jump pushed down by Docker,
 fail2ban or ufw; Docker's FORWARD jump gone; a chain with a missing or extra rule) → `install()` repairs it behind
 the guard and nothing stops; only when that fails — or the check or the install throws — → stop every workspace and
 refuse starts until a round succeeds (fail closed).
+
+**The 60 s caps round** (`shapingTick`, right after it): every workspace network wsd labelled with caps (not a test
+one) is checked on its bridge; drift is reinstalled under the user's lock without a stop (a failed reinstall is tried
+once more at once); a workspace whose caps still cannot be reinstalled is stopped (`cloud-net-limits-missing`, reason
+`net-limits`) — it never runs uncapped. With caps in cloud.yaml, `ensure_workspace` refuses a request without them. The stop removes
+the IFB; the bridge's qdiscs go with the bridge. Jobs run on `hlgjobs`, which is not capped.
 
 ## Push, pull and import (spec §13.8 steps 3–8)
 
@@ -169,13 +183,31 @@ refused, as the gateway refuses it) and notes a GitHub profile (id below 2^50) h
 at its start (`local.test.ts`); a gateway's `UV_THREADPOOL_SIZE` never reaches a workspace (`local.test.ts`, Linux
 `/proc/<pid>/environ`).
 
+Network caps and blocked names (spec §13.4; each mutation-checked): the blocked-hosts state machine (a failed lookup
+never unblocks, also past 24 h; NXDOMAIN, or an answer without a usable address, within the 24 h hold; the sanitizer —
+private ranges and `docker.dns` never blocked; at most 8 per name; an address seen in the last 10 min kept, also across
+a restart; the union of the host's resolver and `docker.dns`; the state file read back after a restart with the
+resolver down; single flight; a hanging lookup bounded and aborted) (`blockedHosts.test.ts`); `HLG-HOSTS` (its jump
+first in `HLG-FWD`, a moved address synced in that chain alone and without a guard — the new drop before the stale one
+goes, a current address dropped at every step —, foreign rules / a RETURN above a drop / a drop twice found and
+removed, a resolved non-address left out and never a throw, a failed insert removing nothing) and the order of every
+chain (the terminal rule last) (`firewall.test.ts`); the exact tc / ip argv, iproute2's text parsed, each drift named —
+a foreign filter kind, an action on the steering filter, a narrowed redirect —, install / check / remove against a fake
+tc host (`testHost.ts` `fakeTc`) (`shaping.test.ts`); caps installed after the network and before the container,
+refused above `limits_max`, a start without the caps cloud.yaml sets refused, a failed install failing and cleaning up
+the start, the 60 s round reinstalling (once more on a failure) or stopping only that workspace, the round looking the
+names up first (`core.test.ts`); `firewall_check`'s rows through the client, the names read back and looked up before
+the first install, a hanging first lookup not holding the socket up (`server.test.ts`); the optional caps of
+`ensure_workspace` (`protocol.test.ts`).
+
 **Opt-in real suites** (spec §13.11; ornio only, run by the operator with the owner's approval). Each skips with
 the reason in its title otherwise ("not in the docker group", "not root"):
 
 ```bash
 HALUGRAPH_TEST_DOCKER=1 [HALUGRAPH_TEST_IMAGE_VERSION=<v>] npx vitest run src/cloud/wsd/docker.real.test.ts
 sudo HALUGRAPH_TEST_LOOP=1 npx vitest run src/cloud/wsd/volumes.real.test.ts
-HALUGRAPH_TEST_NET=1 npx vitest run src/cloud/wsd/net.real.test.ts
+HALUGRAPH_TEST_NET=1 npx vitest run src/cloud/wsd/net.real.test.ts          # the caps and the blocked names: as root (sudo -E);
+                                                                            # HALUGRAPH_TEST_TC_CAPTURE=<file>: tc's raw output for shaping.test.ts
 ```
 
 They label everything `org.halugraph.test=<run id>`, use workspace numbers from 900000, and remove what they made.

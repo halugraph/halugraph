@@ -3,7 +3,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import type { EnsureWorkspaceRequest, JobRequest, WorkspaceEndpoint } from '../contracts';
+import type { BlockedHostRow, EnsureWorkspaceRequest, JobRequest, WorkspaceEndpoint } from '../contracts';
 import { makeRng } from '../../shared/testHelpers';
 import { startFakeDocker, type FakeDocker } from '../testing/fakeDocker';
 import { createWsdClient } from './client';
@@ -59,6 +59,7 @@ function stubCore() {
     sweepJobs: rec('sweepJobs', () => 0),
     shutdown: async () => undefined,
     firewallTick: async () => [],
+    shapingTick: async () => [],
     startFirewallLoop: () => () => undefined,
     refusing: () => false,
     close: () => undefined,
@@ -142,6 +143,27 @@ d('wsd socket server and client (cloud mode is Linux-only (spec §13))', () => {
     expect(await c.ensureWorkspace(REQ)).toEqual({ ...EP, volume: {} });
     stub.core.ensureWorkspace = async () => ({ ...EP, volume: { grownToGb: 60 } });
     expect(await c.ensureWorkspace(REQ)).toEqual({ ...EP, volume: { grownToGb: 60 } });
+  });
+
+  it('firewall_check carries the blocked hosts (spec §13.4 extra_blocked_hosts); the client keeps well-formed rows only', async () => {
+    const rows: BlockedHostRow[] = [
+      { name: 'fg.nilware.io', addresses: ['194.154.32.138'], status: 'ok', resolvedAt: '2026-10-02T12:00:00.000Z', checkedAt: '2026-10-02T12:01:00.000Z' },
+      { name: 'tkd.nilware.io', addresses: ['2.86.135.216'], status: 'failed', resolvedAt: '2026-10-01T11:00:00.000Z', checkedAt: '2026-10-02T12:01:00.000Z', error: 'queryA ETIMEOUT tkd.nilware.io', stale: true },
+      { name: 'gone.example', addresses: [], status: 'none', resolvedAt: null, checkedAt: '2026-10-02T12:01:00.000Z', error: 'ENOTFOUND', ignored: ['127.0.0.1'] },
+    ];
+    stub.core.firewallCheck = async () => ({ ok: true, missing: [], blockedHosts: rows });
+    expect(await createWsdClient(sockPath).firewallCheck()).toEqual({ ok: true, missing: [], blockedHosts: rows });
+    // what does not look like a row wsd writes is dropped (doctor then fails the name as not reported)
+    const junk = [
+      { ...rows[0], addresses: ['194.154.32.138/0'] },
+      { ...rows[0], name: 'not a host' },
+      { ...rows[0], status: 'great' },
+      { ...rows[0], resolvedAt: 5 },
+      'fg.nilware.io',
+      null,
+    ];
+    stub.core.firewallCheck = async () => ({ ok: true, missing: [], blockedHosts: [...junk, rows[1]] as never });
+    expect(await createWsdClient(sockPath).firewallCheck()).toEqual({ ok: true, missing: [], blockedHosts: [rows[1]] });
   });
 
   it('the gateway socket does not serve the host-only verbs (retire, grow, volume_check, volume_shrink)', async () => {
@@ -572,6 +594,120 @@ d('serveWsd: what runWsd does once it has its parts (cloud mode is Linux-only (s
       expect(order).toEqual(['firewall', 'dirs', 'sweep', 'loop', 'maintenance-done', 'loop-stopped', 'jobs-stopped', 'commands-ended']);
       await expect(createWsdClient(socketPath).ping()).rejects.toMatchObject({ code: 'failed' });
       await expect(createWsdClient(adminSocketPath(socketPath)).ping()).rejects.toMatchObject({ code: 'failed' });
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('the blocked host names are read back and looked up before the first firewall install (a restart keeps blocking them)', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-wsd-serve-'));
+    try {
+      const stub = stubCore();
+      const order: string[] = [];
+      stub.core.sweepJobs = async () => (order.push('sweep'), 0);
+      stub.core.startFirewallLoop = () => (order.push('loop'), () => undefined);
+      stub.core.firewallTick = async () => (order.push('tick'), []);
+      let stop!: () => void;
+      const until = new Promise<void>((r) => (stop = r));
+      const serving = serveWsd({
+        core: stub.core,
+        blockedHosts: { load: async () => void order.push('hosts-load'), refresh: async () => void order.push('hosts-refresh') },
+        firewall: { install: async () => (order.push('firewall'), []) },
+        jobs: null,
+        socketPath: path.join(dir, 'run', 'wsd.sock'),
+        log: () => undefined,
+        until,
+      });
+      for (let i = 0; i < 100 && !order.includes('loop'); i++) await new Promise((r) => setTimeout(r, 10));
+      // the lookup answered in time: the first install has it (no extra round)
+      expect(order).toEqual(['hosts-load', 'hosts-refresh', 'firewall', 'sweep', 'loop']);
+      stop();
+      await serving;
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a resolver that hangs at start does not hold wsd up (systemd waits for wsd.sock): the last-known set is installed, the socket listens, the answer is installed when it comes', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-wsd-serve-'));
+    try {
+      const stub = stubCore();
+      const order: string[] = [];
+      const logs: string[] = [];
+      stub.core.sweepJobs = async () => (order.push('sweep'), 0);
+      stub.core.startFirewallLoop = () => (order.push('loop'), () => undefined);
+      stub.core.firewallTick = async () => (order.push('tick'), []);
+      let answer!: () => void;
+      const lookup = new Promise<void>((r) => (answer = r));
+      let stop!: () => void;
+      const until = new Promise<void>((r) => (stop = r));
+      const socketPath = path.join(dir, 'run', 'wsd.sock');
+      const serving = serveWsd({
+        core: stub.core,
+        blockedHosts: { load: async () => void order.push('hosts-load'), refresh: () => (order.push('hosts-refresh'), lookup) },
+        firewall: { install: async () => (order.push('firewall'), []) },
+        jobs: null,
+        socketPath,
+        log: (l) => logs.push(l),
+        until,
+        startupLookupMs: 30,
+      });
+      for (let i = 0; i < 200 && !order.includes('loop'); i++) await new Promise((r) => setTimeout(r, 10));
+      expect(order).toEqual(['hosts-load', 'hosts-refresh', 'firewall', 'sweep', 'loop']);
+      expect((await fsp.lstat(socketPath)).isSocket()).toBe(true);
+      expect(logs.join('\n')).toMatch(/still being looked up after 30 ms; wsd starts with the last-known addresses/);
+      // the answer comes: one firewall round installs it
+      answer();
+      for (let i = 0; i < 100 && !order.includes('tick'); i++) await new Promise((r) => setTimeout(r, 10));
+      expect(order.at(-1)).toBe('tick');
+      stop();
+      await serving;
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an answer that comes while the start's own install still runs waits for it: never two installs of the same chains at once", async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-wsd-serve-'));
+    try {
+      const stub = stubCore();
+      const order: string[] = [];
+      stub.core.sweepJobs = async () => (order.push('sweep'), 0);
+      stub.core.startFirewallLoop = () => (order.push('loop'), () => undefined);
+      stub.core.firewallTick = async () => (order.push('tick'), []);
+      let answer!: () => void;
+      const lookup = new Promise<void>((r) => (answer = r));
+      let installed!: () => void;
+      const installing = new Promise<void>((r) => (installed = r));
+      let stop!: () => void;
+      const until = new Promise<void>((r) => (stop = r));
+      const serving = serveWsd({
+        core: stub.core,
+        blockedHosts: { load: async () => undefined, refresh: () => lookup },
+        // the start's install runs outside core's firewall lock (a slow one: a fresh boot rebuilds every chain)
+        firewall: {
+          install: async () => {
+            order.push('install-begin');
+            await installing;
+            order.push('install-end');
+            return [];
+          },
+        },
+        jobs: null,
+        socketPath: path.join(dir, 'wsd.sock'),
+        log: () => undefined,
+        until,
+        startupLookupMs: 30,
+      });
+      for (let i = 0; i < 200 && !order.includes('install-begin'); i++) await new Promise((r) => setTimeout(r, 10));
+      answer();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(order).toEqual(['install-begin']);
+      installed();
+      for (let i = 0; i < 200 && !(order.includes('tick') && order.includes('loop')); i++) await new Promise((r) => setTimeout(r, 10));
+      expect(order.indexOf('tick')).toBeGreaterThan(order.indexOf('install-end'));
+      stop();
+      await serving;
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
     }

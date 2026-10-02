@@ -18,10 +18,16 @@ docker: { runtime: runc, subnet_pool: 10.213.0.0/16, dns: [1.1.1.1, 9.9.9.9], sl
           uid_base: 2000000, codex_sandbox: none }      # none → --sandbox danger-full-access (§13.4)
 store: { images: /var/lib/halugraph-store/images, mounts: /srv/halugraph/mnt, preallocate: true,
          budget_gb: 600, overcommit: 2, host_min_free_gb: 100 }
-firewall: { extra_blocked: [] }         # e.g. the host's public address when it sits behind NAT
+firewall: { extra_blocked: [],          # e.g. the host's public address when it sits behind NAT
+            extra_blocked_hosts: [fg.nilware.io, tkd.nilware.io] }
+                                        # extra_blocked_hosts: DNS names (≤ 50) whose current IPv4 addresses no workspace may
+                                        # reach; wsd looks them up every 60 s and keeps the last ones when a lookup fails (§13.4)
 limits:     { quota_gb: 50, cpus: 4, memory_gb: 6, pids: 2048, tmp_gb: 2, max_projects: 20,
-              max_running_projects: 4, max_attachment_mb: 50 }        # max_attachment_mb ≤ 95
-limits_max: { quota_gb: 200, cpus: 8, memory_gb: 12, pids: 8192, max_projects: 100, max_running_projects: 8 }
+              max_running_projects: 4, max_attachment_mb: 50, net_down_mbit: 100, net_up_mbit: 50 }
+                                        # max_attachment_mb ≤ 95; net_*_mbit: Mbit/s per workspace, to / from it (unset = no
+                                        # cap; the host ↔ workspace traffic is not counted); ornio's line is 1000 / 500
+limits_max: { quota_gb: 200, cpus: 8, memory_gb: 12, pids: 8192, max_projects: 100, max_running_projects: 8,
+              net_down_mbit: 1000, net_up_mbit: 500 }
 capacity:   { max_running_workspaces: 6, max_committed_memory_gb: 36, min_mem_available_gb: 3,
               max_concurrent_jobs: 2 }
 idle:       { stop_after_min: 30, unattended_max_h: 8 }

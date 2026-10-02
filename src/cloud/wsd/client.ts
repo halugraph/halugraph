@@ -14,6 +14,7 @@ import net from 'node:net';
 import type { Readable } from 'node:stream';
 import type { JobOutcome, JobRequest, VolumeUsage, WorkspaceEndpoint, WsdApi, WsdStatusRow } from '../contracts';
 import { asJobResult, jobOutcomeOf, readLine, takeBytes } from '../job/protocol';
+import { blockedHostRowsOf } from './blockedHosts';
 import { END_FRAME, encodeFrame, isWsdErrorCode, maintenanceRowsOf, MAX_FRAME_BYTES, MAX_RESPONSE_LINE_BYTES, WsdError, type MaintenanceRow, type VolumeCheckOutcome, type VolumeEvents, type WsdEndpoint } from './protocol';
 import { DEFAULT_MAINTENANCE_HOURS } from './volumes';
 
@@ -248,7 +249,8 @@ export function createWsdClient(socketPath: string, o: WsdClientOptions = {}): W
 
     async firewallCheck() {
       const { line } = await call({ verb: 'firewall_check' }, { timeoutMs: 60_000 });
-      return { ok: line.complete === true, missing: Array.isArray(line.missing) ? line.missing.map(String) : [] };
+      const blockedHosts = blockedHostRowsOf(line.blockedHosts);
+      return { ok: line.complete === true, missing: Array.isArray(line.missing) ? line.missing.map(String) : [], ...(blockedHosts ? { blockedHosts } : {}) };
     },
 
     async retire(user) {

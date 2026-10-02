@@ -4,6 +4,21 @@
 
 ### Follow-ups after the first deployment
 
+- **Workspaces: blocked host names and bandwidth caps** (asked for: "block fg.nilware.io and tkd.nilware.io. limit
+  each workspace to 100 mbps downlink and 50 mbps uplink (the line is 1000 mbps / 500 mbps)"). `firewall.
+  extra_blocked_hosts`: wsd resolves each name at start and every 60 s (the host's resolver and each `docker.dns`
+  server, CNAMEs followed, at most 8 IPv4 addresses per name) and drops them in its own chain `HLG-HOSTS`, jumped to
+  first in `HLG-FWD` — so established connections to a newly blocked address are cut too. Fail closed: a failed
+  lookup keeps the last addresses (persisted across restarts), "no record" holds them 24 h, an address stays 10 min
+  after it was last seen; private ranges, the pool and the DNS servers are never blocked. `limits.net_down_mbit` /
+  `net_up_mbit` (ACL overrides up to `limits_max` 1000 / 500; unset = no cap) are enforced with `tc` on each
+  workspace's bridge `hlg<n>`: HTB + fq_codel at the cap downlink, the same on an IFB device `hlgup<n>` for the
+  uplink, traffic between the host and the workspace (the editor, previews, sites, downloads) in an unlimited
+  class; installed with the bridge, checked every 60 s (one retry, then the workspace is stopped — never uncapped),
+  removed with it. doctor: names and their addresses, the drops, the qdiscs per running workspace, a kernel-module
+  preflight, and a probe that installs the caps on its own bridge. ornio's example: fg.nilware.io, tkd.nilware.io,
+  100 / 50. One builder, a reviewer (13 findings), a fixer and a verifier (a startup race fixed; 74 mutation runs);
+  `net.real.test.ts` gains opt-in root tests (a real resolver, real blocks, a measured 20 / 10 cap).
 - **Publish to halugraph.cc** (asked for: "a publish button for the cloud implementation. it publishes the final
   build to halugraph.cc", "<login>.halugraph.cc/project and the user should be able to select a project as their
   default (login.halugraph.cc)", and "make publish: true for all users for now"). The project page's **Publish**

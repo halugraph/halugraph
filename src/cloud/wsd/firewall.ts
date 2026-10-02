@@ -19,6 +19,21 @@
  * workspace and refuse starts (`cloud-firewall-missing`). Every command is a fixed argv through the
  * `CommandRunner` (no shell) with `-w 5` (dockerd edits the tables too), and every exit code is checked.
  *
+ * *(spec §13.4)* With `firewall.extra_blocked_hosts` configured, the chain `HLG-HOSTS` drops each current address of
+ * those names (one `-d <a>/32 -j DROP` each, then `-j RETURN`; `blockedHosts.addresses()`, read live: blockedHosts.ts
+ * looks them up every 60 s) and `HLG-FWD` jumps to it **first**, above the ESTABLISHED return: a connection a workspace
+ * opened before its address was blocked (the name moved to it before wsd's next lookup) is cut too. A moved address is
+ * drift in `HLG-HOSTS` alone, synced without a guard (a guard there would stall every forwarded packet): the new drops
+ * go in first, then what must go — stale drops, second copies, a rule that is not wsd's, a RETURN that is not last —
+ * from the end; every step only ever adds a drop or removes something that is not a current drop, so the chain never
+ * lets a current address through and never drops everything. A resolved address only ever adds a `/32` drop: anything
+ * else is left out, never a throw that would take the other rules' install down with it. Without names there is no
+ * chain and no jump (the rules are exactly those of before).
+ *
+ * Order matters, not only presence and count: `check()` also wants each chain's terminal rule last (`HLG-IN`'s DROP,
+ * `HLG-FWD`'s RETURN — a drop below it is never reached) and the jump to `HLG-HOSTS` first in `HLG-FWD`; `HLG-HOSTS` is
+ * compared rule by rule (`hostsChainProblems`, which doctor uses too).
+ *
  * Rebuilding a chain starts with a DROP-all guard at rule 1, verified with `-S` before anything is deleted (else
  * the rebuild stops there); a delete or append that fails keeps the guard in place and is reported, so a rebuild
  * is closed at every step. A jump is inserted at position 1 before older copies are removed; after the insert it
@@ -32,7 +47,7 @@ export type FirewallTool = 'iptables' | 'ip6tables';
 
 export interface ChainPlan {
   tool: FirewallTool;
-  name: 'HLG-IN' | 'HLG-FWD';
+  name: 'HLG-IN' | 'HLG-FWD' | 'HLG-HOSTS';
   /** In order; each is the rule after `-A <name>`. */
   rules: string[][];
 }
@@ -147,11 +162,66 @@ function compareIpv4(a: string, b: string): number {
 /** Where the IPv6 forward drop goes: ip6tables `DOCKER-USER` when it exists (Docker keeps it first), else `FORWARD`. */
 export type Ip6ForwardChain = 'DOCKER-USER' | 'FORWARD';
 
+/** The chain of `firewall.extra_blocked_hosts` (spec §13.4): jumped to from `HLG-FWD`, rebuilt alone when a name's addresses move. */
+export const HOSTS_CHAIN = 'HLG-HOSTS' as const;
+
+/** The addresses `HLG-HOSTS` drops: plain `/32` ones only (anything else is left out, never a throw), sorted, plain. */
+function hostsChainAddresses(addresses: readonly string[]): string[] {
+  const set = new Set<string>();
+  for (const a of addresses) {
+    const c = typeof a === 'string' ? canonicalIpv4(a) : null;
+    if (c && c.endsWith('/32')) set.add(c);
+  }
+  return [...set].sort(compareIpv4).map((c) => c.slice(0, -3));
+}
+
+/** The rules of `HLG-HOSTS` for the resolved addresses: one `-d <a>/32 -j DROP` each, then RETURN. */
+function hostsChainRules(addresses: readonly string[]): string[][] {
+  return [...hostsChainAddresses(addresses).map((a) => ['-d', `${a}/32`, '-j', 'DROP']), ['-j', 'RETURN']];
+}
+
+const HOSTS_DROP_RE = new RegExp(`^-A ${HOSTS_CHAIN} -d ((?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(?:\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3})/32 -j DROP$`);
+const HOSTS_RETURN = `-A ${HOSTS_CHAIN} -j RETURN`;
+
+/**
+ * `HLG-HOSTS` as `iptables -S` lists it (its `-A` lines, `listedRules`) against the addresses it must drop (pure; empty =
+ * in order): every address dropped once, nothing else dropped, no rule that is not wsd's (an ACCEPT there would let
+ * everything through `HLG-FWD`), the RETURN once and last (a RETURN above a drop makes it unreachable). wsd's check and
+ * doctor's `blocked-hosts` use it.
+ */
+export function hostsChainProblems(rules: readonly string[], addresses: readonly string[]): string[] {
+  const want = hostsChainAddresses(addresses);
+  const drops = new Map<string, number>();
+  const foreign: string[] = [];
+  const returns: number[] = [];
+  rules.forEach((line, i) => {
+    const m = HOSTS_DROP_RE.exec(line);
+    if (m) drops.set(m[1], (drops.get(m[1]) ?? 0) + 1);
+    else if (line === HOSTS_RETURN) returns.push(i);
+    else foreign.push(line);
+  });
+  const out: string[] = [];
+  for (const a of want) if (!drops.has(a)) out.push(`iptables -A ${HOSTS_CHAIN} -d ${a}/32 -j DROP`);
+  for (const [a, n] of drops) {
+    if (!want.includes(a)) out.push(`iptables ${HOSTS_CHAIN}: drops ${a}/32, not a current address`);
+    else if (n > 1) out.push(`iptables ${HOSTS_CHAIN}: drops ${a}/32 twice`);
+  }
+  for (const f of foreign) out.push(`iptables ${HOSTS_CHAIN}: a rule that is not wsd's: ${f.slice(0, 200)}`);
+  if (returns.length !== 1 || returns[0] !== rules.length - 1) out.push(`iptables ${HOSTS_CHAIN}: -j RETURN must be its last rule, once`);
+  return out;
+}
+
+/** Whether `HLG-FWD`'s listing (`listedRules`) starts with the jump to `HLG-HOSTS` (doctor's `blocked-hosts`). */
+export const hostsJumpFirst = (fwdRules: readonly string[]) => fwdRules[0] === `-A HLG-FWD -j ${HOSTS_CHAIN}`;
+
 /**
  * The rules of spec §13.4 for these host addresses (those inside the blocked ranges are left out: the ranges
- * cover them) and `firewall.extra_blocked` (validated, kept as given).
+ * cover them) and `firewall.extra_blocked` (validated, kept as given). With `blockedHostAddresses` (the names of
+ * `firewall.extra_blocked_hosts` are configured; possibly none resolved yet) the chain `HLG-HOSTS` drops each address
+ * and `HLG-FWD` jumps to it first — above the ESTABLISHED return, so an established connection to an address that
+ * becomes blocked is cut too; syncing it when an address moves never touches `HLG-FWD`.
  */
-export function firewallPlan(p: { hostAddresses: readonly string[]; extraBlocked: readonly string[]; ip6ForwardChain?: Ip6ForwardChain }): FirewallPlan {
+export function firewallPlan(p: { hostAddresses: readonly string[]; extraBlocked: readonly string[]; ip6ForwardChain?: Ip6ForwardChain; blockedHostAddresses?: readonly string[] }): FirewallPlan {
   const own = new Set<string>();
   for (const a of p.extraBlocked) {
     const c = canonicalIpv4(a);
@@ -164,7 +234,10 @@ export function firewallPlan(p: { hostAddresses: readonly string[]; extraBlocked
     if (!isCoveredByBlockedRanges(c)) own.add(c);
   }
   const ownList = [...own].sort(compareIpv4);
+  const hosts = p.blockedHostAddresses === undefined ? null : hostsChainRules(p.blockedHostAddresses);
   const fwd: string[][] = [
+    // first, above the ESTABLISHED return: a connection opened before its address was blocked is cut too
+    ...(hosts ? [['-j', HOSTS_CHAIN]] : []),
     ['-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j', 'RETURN'],
     ['-o', 'hlg+', '-j', 'DROP'],
     ['-d', BLOCKED_RANGES.join(','), '-j', 'DROP'],
@@ -191,6 +264,8 @@ export function firewallPlan(p: { hostAddresses: readonly string[]; extraBlocked
   return {
     chains: [
       { tool: 'iptables', name: 'HLG-IN', rules: [['-m', 'conntrack', '--ctstate', 'ESTABLISHED,RELATED', '-j', 'ACCEPT'], ['-j', 'DROP']] },
+      // before HLG-FWD: its jump needs the chain to exist
+      ...(hosts ? [{ tool: 'iptables' as const, name: HOSTS_CHAIN, rules: hosts } satisfies ChainPlan] : []),
       { tool: 'iptables', name: 'HLG-FWD', rules: fwd },
     ],
     jumps: [
@@ -255,7 +330,14 @@ export interface Firewall {
   install(): Promise<string[]>;
 }
 
-export function createFirewall(o: { runner: CommandRunner; extraBlocked: readonly string[]; hostAddresses?: () => string[]; log?: (line: string) => void }): Firewall {
+export function createFirewall(o: {
+  runner: CommandRunner;
+  extraBlocked: readonly string[];
+  hostAddresses?: () => string[];
+  /** `firewall.extra_blocked_hosts` (blockedHosts.ts): its current addresses; absent when no name is configured. */
+  blockedHosts?: { addresses(): readonly string[] };
+  log?: (line: string) => void;
+}): Firewall {
   const { runner } = o;
   const addrs = o.hostAddresses ?? (() => hostAddresses());
   const log = o.log ?? (() => undefined);
@@ -263,7 +345,9 @@ export function createFirewall(o: { runner: CommandRunner; extraBlocked: readonl
   firewallPlan({ hostAddresses: [], extraBlocked: o.extraBlocked });
   /** The host addresses of the last install: check() compares against these, never against live interfaces. */
   let snapshot: string[] | null = null;
-  const planFor = (ip6: Ip6ForwardChain): FirewallPlan => firewallPlan({ hostAddresses: snapshot ?? addrs(), extraBlocked: o.extraBlocked, ip6ForwardChain: ip6 });
+  // the resolved names are read live (they change only on wsd's own lookups, every 60 s): a move is drift in HLG-HOSTS
+  const hostsNow = () => (o.blockedHosts ? [...o.blockedHosts.addresses()] : undefined);
+  const planFor = (ip6: Ip6ForwardChain): FirewallPlan => firewallPlan({ hostAddresses: snapshot ?? addrs(), extraBlocked: o.extraBlocked, ip6ForwardChain: ip6, blockedHostAddresses: hostsNow() });
 
   const run = (tool: FirewallTool, args: string[]) => runner.run(tool, [...W, ...args], { timeoutMs: 30_000 });
   const why = (r: CommandResult) => (r.stderr || r.stdout).replace(/\s+/g, ' ').trim().slice(0, 200) || `exit ${r.code}`;
@@ -272,16 +356,28 @@ export function createFirewall(o: { runner: CommandRunner; extraBlocked: readonl
     return (await run('ip6tables', ['-S', 'DOCKER-USER'])).code === 0 ? 'DOCKER-USER' : 'FORWARD';
   }
 
+  /** The addresses a plan's `HLG-HOSTS` drops. */
+  const hostsOf = (c: ChainPlan) => c.rules.filter((r) => r[0] === '-d').map((r) => r[1].replace(/\/32$/, ''));
+
+  /** `extra`: rules of a guard above the chain's own (a rebuild's DROP-all at rule 1), left out of the order checks. */
   async function chainProblems(c: ChainPlan, extra = 0): Promise<string[]> {
     const listing = await run(c.tool, ['-S', c.name]);
     if (listing.code !== 0) return [`${c.tool} -N ${c.name}`];
+    const listed = listedRules(c.name, listing.stdout);
+    if (c.name === HOSTS_CHAIN) return hostsChainProblems(listed, hostsOf(c));
     const missing: string[] = [];
     for (const r of c.rules) {
       if ((await run(c.tool, ['-C', c.name, ...r])).code !== 0) missing.push(`${c.tool} -A ${c.name} ${r.join(' ')}`);
     }
     const expected = c.rules.reduce((n, r) => n + expandedCount(r), 0) + extra;
-    const actual = listedRules(c.name, listing.stdout).length;
-    if (missing.length === 0 && actual !== expected) missing.push(`${c.tool} ${c.name}: ${actual} rules, expected ${expected - extra} (rebuild the chain)`);
+    if (missing.length === 0 && listed.length !== expected) missing.push(`${c.tool} ${c.name}: ${listed.length} rules, expected ${expected - extra} (rebuild the chain)`);
+    if (missing.length > 0) return missing;
+    // the order: the terminal rule last (a drop below HLG-FWD's RETURN is never reached), the jump to HLG-HOSTS first
+    // (iptables prints these simple rules exactly as given; the others are only checked for presence)
+    const own = listed.slice(extra);
+    const last = c.rules[c.rules.length - 1];
+    if (last && !last.includes('-d') && own[own.length - 1] !== `-A ${c.name} ${last.join(' ')}`) missing.push(`${c.tool} ${c.name}: ${last.join(' ')} is not its last rule (rebuild the chain)`);
+    if (c.rules[0]?.join(' ') === `-j ${HOSTS_CHAIN}` && own[0] !== `-A ${c.name} -j ${HOSTS_CHAIN}`) missing.push(`${c.tool} ${c.name}: -j ${HOSTS_CHAIN} is not its first rule (rebuild the chain)`);
     return missing;
   }
 
@@ -338,6 +434,52 @@ export function createFirewall(o: { runner: CommandRunner; extraBlocked: readonl
     return [];
   }
 
+  /**
+   * `HLG-HOSTS` synced to the plan without a guard (the jump to it is HLG-FWD's first rule: a guard would stall every
+   * forwarded packet): the missing drops go in first (at the top), then what must go is removed from the end — stale
+   * drops, second copies, rules that are not wsd's, a RETURN that is not last — then the RETURN is appended if missing.
+   * A failure stops there (nothing a current address needs was removed). → why it could not be synced (empty = done).
+   */
+  async function installHostsChain(c: ChainPlan): Promise<string[]> {
+    if ((await run(c.tool, ['-S', c.name])).code !== 0) {
+      const made = await run(c.tool, ['-N', c.name]);
+      if (made.code !== 0) return [`${c.tool} -N ${c.name}: ${why(made)}`];
+    }
+    const want = hostsOf(c);
+    const read = async (): Promise<string[] | CommandResult> => {
+      const l = await run(c.tool, ['-S', c.name]);
+      return l.code === 0 ? listedRules(c.name, l.stdout) : l;
+    };
+    let rules = await read();
+    if (!Array.isArray(rules)) return [`${c.tool} -S ${c.name}: ${why(rules)}`];
+    if (hostsChainProblems(rules, want).length === 0) return [];
+    // each at the top, the last first: a fresh chain lists them in order
+    for (const a of [...want].reverse()) {
+      if (rules.includes(`-A ${c.name} -d ${a}/32 -j DROP`)) continue;
+      const ins = await run(c.tool, ['-I', c.name, '1', '-d', `${a}/32`, '-j', 'DROP']);
+      if (ins.code !== 0) return [`${c.tool} -I ${c.name} 1 -d ${a}/32 -j DROP: ${why(ins)}; nothing was removed`];
+    }
+    rules = await read();
+    if (!Array.isArray(rules)) return [`${c.tool} -S ${c.name}: ${why(rules)}`];
+    const keptReturn = rules[rules.length - 1] === HOSTS_RETURN ? rules.length - 1 : -1;
+    const kept = new Set<string>();
+    const remove: number[] = [];
+    rules.forEach((line, i) => {
+      const m = HOSTS_DROP_RE.exec(line);
+      if (m && want.includes(m[1]) && !kept.has(m[1])) kept.add(m[1]);
+      else if (i !== keptReturn) remove.push(i + 1);
+    });
+    for (const n of remove.reverse()) {
+      const del = await run(c.tool, ['-D', c.name, String(n)]);
+      if (del.code !== 0) return [`${c.tool} ${c.name}: rule ${n} could not be removed (${why(del)})`];
+    }
+    if (keptReturn < 0) {
+      const add = await run(c.tool, ['-A', c.name, '-j', 'RETURN']);
+      if (add.code !== 0) return [`${c.tool} -A ${c.name} -j RETURN: ${why(add)}`];
+    }
+    return [];
+  }
+
   /** → why the jump could not be put first (empty = first). */
   async function installJump(j: JumpPlan): Promise<string[]> {
     if ((await jumpProblem(j)) === null) return [];
@@ -364,7 +506,7 @@ export function createFirewall(o: { runner: CommandRunner; extraBlocked: readonl
   }
 
   return {
-    plan: () => firewallPlan({ hostAddresses: snapshot ?? addrs(), extraBlocked: o.extraBlocked }),
+    plan: () => firewallPlan({ hostAddresses: snapshot ?? addrs(), extraBlocked: o.extraBlocked, blockedHostAddresses: hostsNow() }),
     check,
     async install() {
       try {
@@ -377,7 +519,7 @@ export function createFirewall(o: { runner: CommandRunner; extraBlocked: readonl
       }
       const p = planFor(await ip6ForwardChain());
       const failed: string[] = [];
-      for (const c of p.chains) failed.push(...(await installChain(c)));
+      for (const c of p.chains) failed.push(...(await (c.name === HOSTS_CHAIN ? installHostsChain(c) : installChain(c))));
       for (const j of p.jumps) failed.push(...(await installJump(j)));
       const still = await check();
       // a failure already names the rule check() reports: keep the one with the reason

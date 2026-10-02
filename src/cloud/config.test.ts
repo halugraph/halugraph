@@ -54,9 +54,10 @@ describe('parseCloudConfig (spec §13.9)', () => {
       backend: 'docker',
       docker: { runtime: 'runc', subnetPool: '10.213.0.0/16', dns: ['1.1.1.1', '9.9.9.9'], slice: 'halugraph-ws.slice', uidBase: 2000000, codexSandbox: 'none', wsdSocket: '/run/halugraph-wsd/wsd.sock' },
       store: { images: '/var/lib/halugraph-store/images', mounts: '/srv/halugraph/mnt', preallocate: true, budgetGb: 600, overcommit: 2, hostMinFreeGb: 100 },
-      firewall: { extraBlocked: [] },
+      firewall: { extraBlocked: [], extraBlockedHosts: [] },
+      // no network caps unless cloud.yaml sets them; limits_max bounds them (and the ACL's overrides)
       limits: { quotaGb: 50, cpus: 4, memoryGb: 6, pids: 2048, tmpGb: 2, maxProjects: 20, maxRunningProjects: 4, maxAttachmentMb: 50 },
-      limitsMax: { quotaGb: 200, cpus: 8, memoryGb: 12, pids: 8192, maxProjects: 100, maxRunningProjects: 8 },
+      limitsMax: { quotaGb: 200, cpus: 8, memoryGb: 12, pids: 8192, maxProjects: 100, maxRunningProjects: 8, netDownMbit: 1000, netUpMbit: 500 },
       capacity: { maxRunningWorkspaces: 6, maxCommittedMemoryGb: 36, minMemAvailableGb: 3, maxConcurrentJobs: 2 },
       idle: { stopAfterMin: 30, unattendedMaxH: 8 },
       sessions: { idleHours: 72, absoluteDays: 14, perUser: 20 },
@@ -760,5 +761,55 @@ describe('releaseName (spec §13.9 releases; the version the gateway labels, sta
     await fs.writeFile(path.join(dir, 'dist', 'build-info.json'), '{"version": "0.1.0", "commit": "abc1234", "dirty": false}\n');
     expect((await loadCloudConfig(file, { release: { root: dir, fromSource: false } })).version).toBe('0.1.0-abc1234');
     expect((await loadCloudConfig(file, { version: '1.2.3-abcdef0' })).version).toBe('1.2.3-abcdef0');
+  });
+});
+
+describe('firewall.extra_blocked_hosts and the network limits (spec §13.4, §13.9)', () => {
+  it('reads the names (lower-cased, a trailing dot dropped) and the caps of limits / limits_max', () => {
+    const c = parse(`${MIN}
+firewall: { extra_blocked: [2.86.135.216], extra_blocked_hosts: [fg.nilware.io, TKD.nilware.io.] }
+limits: { net_down_mbit: 100, net_up_mbit: 50 }
+limits_max: { net_down_mbit: 1000, net_up_mbit: 500 }
+`);
+    expect(c.firewall).toEqual({ extraBlocked: ['2.86.135.216'], extraBlockedHosts: ['fg.nilware.io', 'tkd.nilware.io'] });
+    expect(c.limits).toMatchObject({ netDownMbit: 100, netUpMbit: 50 });
+    expect(c.limitsMax).toMatchObject({ netDownMbit: 1000, netUpMbit: 500 });
+    // one direction only: the other has no cap
+    const down = parse(`${MIN}\nlimits: { net_down_mbit: 100 }`);
+    expect(down.limits.netDownMbit).toBe(100);
+    expect(down.limits).not.toHaveProperty('netUpMbit');
+  });
+
+  it.each([
+    [`${MIN}\nfirewall: { extra_blocked_hosts: fg.nilware.io }`, /"firewall\.extra_blocked_hosts" must be a list of host names/],
+    [`${MIN}\nfirewall: { extra_blocked_hosts: [1.2.3.4] }`, /extra_blocked_hosts\[0\].*not a host name.*extra_blocked/],
+    [`${MIN}\nfirewall: { extra_blocked_hosts: ["*.nilware.io"] }`, /extra_blocked_hosts\[0\]/],
+    [`${MIN}\nfirewall: { extra_blocked_hosts: [localhost] }`, /extra_blocked_hosts\[0\]/],
+    [`${MIN}\nfirewall: { extra_blocked_hosts: [fg.nilware.io, x.example, FG.nilware.io] }`, /extra_blocked_hosts\[2\].*fg\.nilware\.io.*twice/],
+    [`${MIN}\nfirewall: { extra_blocked_hosts: [${Array.from({ length: 51 }, (_, i) => `h${i}.example`).join(', ')}] }`, /at most 50/],
+    [`${MIN}\nfirewall: { extra_blocked_hosts: [42] }`, /extra_blocked_hosts\[0\]/],
+    [`${MIN}\nfirewall: { blocked_hosts: [] }`, /unknown key "firewall\.blocked_hosts"/],
+    [`${MIN}\nlimits: { net_down_mbit: 0 }`, /limits\.net_down_mbit.*at least 1/],
+    [`${MIN}\nlimits: { net_up_mbit: 1.5 }`, /limits\.net_up_mbit.*whole number/],
+    [`${MIN}\nlimits: { net_down_mbit: 1001 }`, /limits\.net_down_mbit.*\(1001\) is above limits_max\.net_down_mbit \(1000\)/],
+    [`${MIN}\nlimits: { net_up_mbit: 501 }`, /limits\.net_up_mbit.*limits_max\.net_up_mbit \(500\)/],
+    [`${MIN}\nlimits_max: { net_down_mbit: 10001 }`, /limits_max\.net_down_mbit.*at most 10000/],
+    [`${MIN}\nlimits: { net_down_mbit: "100" }`, /limits\.net_down_mbit.*number/],
+  ])('refuses %#', (text, re) => {
+    expect(refusal(text)).toMatch(re);
+  });
+
+  it('a limits_max above the default allows a larger cap; none set anywhere is no cap', () => {
+    expect(parse(`${MIN}\nlimits: { net_down_mbit: 2000 }\nlimits_max: { net_down_mbit: 10000 }`).limits.netDownMbit).toBe(2000);
+    expect(parse(MIN).limits).not.toHaveProperty('netDownMbit');
+  });
+
+  it('cloudConfigProblem holds a configuration built in code to the same rules', () => {
+    const c = parse(MIN);
+    expect(cloudConfigProblem({ ...c, limits: { ...c.limits, netDownMbit: 1001 } })).toMatch(/limits\.net_down_mbit/);
+    expect(cloudConfigProblem({ ...c, limits: { ...c.limits, netUpMbit: 0 } })).toMatch(/limits\.net_up_mbit/);
+    expect(cloudConfigProblem({ ...c, firewall: { extraBlocked: [], extraBlockedHosts: ['Not A Host'] } })).toMatch(/extra_blocked_hosts/);
+    expect(cloudConfigProblem({ ...c, firewall: { extraBlocked: [] } })).toBeNull();
+    expect(cloudConfigProblem({ ...c, limits: { ...c.limits, netDownMbit: 100, netUpMbit: 50 } })).toBeNull();
   });
 });

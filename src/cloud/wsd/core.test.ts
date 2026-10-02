@@ -8,6 +8,7 @@ import { createWsdCore, type WsdCore } from './core';
 import { createDockerClient, jobContainerSpec, jobsNetworkSpec, neverUsedProblems, workspaceNetworkSpec } from './docker';
 import { createFirewall } from './firewall';
 import { fakeHost, fakeNetfilter } from './testHost';
+import type { ShapingTarget } from './shaping';
 import { createVolumeManager, MIB, type StoreConfig } from './volumes';
 
 const LINUX = process.platform !== 'win32';
@@ -42,13 +43,16 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
   let logs: string[];
   let denied: { value: boolean };
 
+  const baseConfig = (): Pick<CloudConfig, 'docker' | 'store' | 'limits' | 'limitsMax' | 'version'> => ({
+    docker: { runtime: 'runc', subnetPool: '10.213.0.0/16', dns: ['1.1.1.1', '9.9.9.9'], slice: 'halugraph-ws.slice', uidBase: 2000000, codexSandbox: 'none', wsdSocket: '/unused' },
+    store,
+    limits: { quotaGb: 50, cpus: 4, memoryGb: 6, pids: 2048, tmpGb: 2, maxProjects: 20, maxRunningProjects: 4, maxAttachmentMb: 50 },
+    limitsMax: { quotaGb: 200, cpus: 8, memoryGb: 12, pids: 8192, maxProjects: 100, maxRunningProjects: 8 },
+    version: '0.7.0',
+  });
   const make = (over: Partial<Parameters<typeof createWsdCore>[0]> = {}, configOver: Partial<Pick<CloudConfig, 'auth' | 'publicUrl'>> = {}) => {
     const config: Pick<CloudConfig, 'docker' | 'store' | 'limits' | 'limitsMax' | 'version'> & Partial<Pick<CloudConfig, 'auth' | 'publicUrl'>> = {
-      docker: { runtime: 'runc', subnetPool: '10.213.0.0/16', dns: ['1.1.1.1', '9.9.9.9'], slice: 'halugraph-ws.slice', uidBase: 2000000, codexSandbox: 'none', wsdSocket: '/unused' },
-      store,
-      limits: { quotaGb: 50, cpus: 4, memoryGb: 6, pids: 2048, tmpGb: 2, maxProjects: 20, maxRunningProjects: 4, maxAttachmentMb: 50 },
-      limitsMax: { quotaGb: 200, cpus: 8, memoryGb: 12, pids: 8192, maxProjects: 100, maxRunningProjects: 8 },
-      version: '0.7.0',
+      ...baseConfig(),
       ...configOver,
     };
     const volumes = createVolumeManager({ store, uidBase: 2000000, runner: host.runner, probe: host.probe, expectedOwner: process.getuid!(), clock: { now: () => 0 }, sleep: async () => undefined });
@@ -613,5 +617,163 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
     expect(fake.find('POST', new RegExp(`/containers/${left}/kill`))).toHaveLength(1);
     expect(logs.some((l) => l.includes('"event":"job-interrupted"') && l.includes('"user":1001'))).toBe(true);
     await docker.removeContainer(testOne);
+  });
+
+  // ---------------------------------------------------------------------------- bandwidth caps (spec §13.4 Resources)
+  describe('network caps: tc on the workspace bridge', () => {
+    const CAPS = { ...LIMITS, netDownMbit: 100, netUpMbit: 50 };
+    /** A recording shaper; `installProblems` / `checkProblems` answer per call. */
+    const shaperFake = () => {
+      const calls: unknown[][] = [];
+      const s = {
+        calls,
+        installProblems: [] as string[],
+        /** Answers of the next installs, one each (then `installProblems`). */
+        installAnswers: [] as string[][],
+        checkProblems: [] as string[],
+        install: async (t: ShapingTarget) => (calls.push(['install', t, fake.requests.length]), [...(s.installAnswers.shift() ?? s.installProblems)]),
+        check: async (t: ShapingTarget) => (calls.push(['check', t]), [...s.checkProblems]),
+        remove: async (seq: number) => void calls.push(['remove', seq]),
+      };
+      return s;
+    };
+    const TARGET: ShapingTarget = { seq: 7, bridge: 'hlg7', ifb: 'hlgup7', hostAddress: '10.213.0.113', downMbit: 100, upMbit: 50 };
+
+    it('a start labels the network with the caps and installs them on hlg<n> after the network, before the container', async () => {
+      const sh = shaperFake();
+      core = make({ shaper: sh });
+      await core.ensureWorkspace({ ...REQ, limits: CAPS });
+      const created = fake.find('POST', /^\/networks\/create$/)[0];
+      expect(created.body).toEqual(workspaceNetworkSpec({ seq: 7, user: 1001, subnet: '10.213.0.112/28', netDownMbit: 100, netUpMbit: 50 }));
+      const installs = sh.calls.filter((c) => c[0] === 'install');
+      expect(installs.map((c) => c[1])).toEqual([TARGET]);
+      const at = installs[0][2] as number;
+      const netIndex = fake.requests.findIndex((r) => r.method === 'POST' && r.path === '/networks/create');
+      const ctrIndex = fake.requests.findIndex((r) => r.method === 'POST' && r.path === '/containers/create');
+      expect(netIndex).toBeLessThan(at);
+      expect(ctrIndex).toBeGreaterThanOrEqual(at);
+      // the stop removes the IFB (the bridge's qdiscs go with the bridge)
+      await core.stopWorkspace(REQ.user, 'test');
+      expect(sh.calls.at(-1)).toEqual(['remove', 7]);
+    });
+
+    it('caps above limits_max are refused; a start without caps installs nothing (and clears a leftover IFB)', async () => {
+      const sh = shaperFake();
+      core = make({ shaper: sh, config: { ...baseConfig(), limitsMax: { ...baseConfig().limitsMax, netDownMbit: 1000, netUpMbit: 500 } } });
+      await expect(core.ensureWorkspace({ ...REQ, limits: { ...CAPS, netUpMbit: 501 } })).rejects.toMatchObject({ code: 'bad-request', message: expect.stringMatching(/network up/) });
+      await expect(core.ensureWorkspace({ ...REQ, limits: { ...CAPS, netDownMbit: 1001 } })).rejects.toMatchObject({ code: 'bad-request', message: expect.stringMatching(/network down/) });
+      await core.ensureWorkspace(REQ);
+      expect(sh.calls.filter((c) => c[0] === 'install')).toEqual([]);
+      expect(sh.calls).toContainEqual(['remove', 7]);
+      expect(fake.find('POST', /^\/networks\/create$/)[0].body).toEqual(workspaceNetworkSpec({ seq: 7, user: 1001, subnet: '10.213.0.112/28' }));
+    });
+
+    it('when cloud.yaml sets the caps, a start without them is refused (an older or misbehaving gateway never starts a workspace uncapped)', async () => {
+      const sh = shaperFake();
+      const config = { ...baseConfig(), limits: { ...baseConfig().limits, netDownMbit: 100, netUpMbit: 50 }, limitsMax: { ...baseConfig().limitsMax, netDownMbit: 1000, netUpMbit: 500 } };
+      core = make({ shaper: sh, config });
+      await expect(core.ensureWorkspace(REQ)).rejects.toMatchObject({ code: 'bad-request', message: expect.stringMatching(/without the network limits cloud\.yaml sets: down, up/) });
+      await expect(core.ensureWorkspace({ ...REQ, limits: { ...LIMITS, netDownMbit: 100 } })).rejects.toMatchObject({ code: 'bad-request', message: expect.stringMatching(/sets: up\b/) });
+      expect(fake.find('POST', /^\/networks\/create$/)).toHaveLength(0);
+      // an ACL override is a number too: other caps (within limits_max) are fine
+      await core.ensureWorkspace({ ...REQ, limits: { ...LIMITS, netDownMbit: 300, netUpMbit: 20 } });
+      expect(sh.calls.filter((c) => c[0] === 'install').map((c) => c[1])).toEqual([{ ...TARGET, downMbit: 300, upMbit: 20 }]);
+    });
+
+    it('caps that cannot be installed fail the start: no container, the network, the mount and the IFB cleaned up', async () => {
+      const sh = shaperFake();
+      sh.installProblems = ['ip link set dev hlgup7 up: Cannot find device "hlgup7"'];
+      core = make({ shaper: sh });
+      await expect(core.ensureWorkspace({ ...REQ, limits: CAPS })).rejects.toMatchObject({ code: 'failed', message: expect.stringMatching(/network limits could not be installed.*hlgup7/) });
+      expect(fake.find('POST', /^\/containers\/create$/)).toHaveLength(0);
+      expect(fake.networks.size).toBe(0);
+      expect(host.mounted.size).toBe(0);
+      expect(sh.calls.at(-1)).toEqual(['remove', 7]);
+      // a wsd without a shaper never starts a capped workspace uncapped
+      core = make();
+      await expect(core.ensureWorkspace({ ...REQ, limits: CAPS })).rejects.toMatchObject({ code: 'failed', message: expect.stringMatching(/network limits/) });
+      expect(fake.find('POST', /^\/containers\/create$/)).toHaveLength(0);
+    });
+
+    it('the 60 s check: in order → nothing; drift → reinstalled, nothing stops; a reinstall that fails stops that workspace only', async () => {
+      const sh = shaperFake();
+      core = make({ shaper: sh });
+      await core.ensureWorkspace({ ...REQ, limits: CAPS });
+      await core.ensureWorkspace({ ...REQ, user: 1002, seq: 8, login: 'other' }); // no caps: not checked
+      sh.calls.length = 0;
+      expect(await core.shapingTick()).toEqual([]);
+      expect(sh.calls).toEqual([['check', TARGET]]);
+      // drift: repaired, logged, nothing stops
+      sh.checkProblems = ['hlg7 (uplink): no ingress qdisc'];
+      expect(await core.shapingTick()).toEqual(['hlg7 (uplink): no ingress qdisc']);
+      expect(sh.calls.filter((c) => c[0] === 'install').map((c) => c[1])).toEqual([TARGET]);
+      expect(logs.some((l) => /network limits of workspace 7 repaired: hlg7 \(uplink\): no ingress qdisc/.test(l))).toBe(true);
+      expect(fake.containers.size).toBe(2);
+      // a reinstall that fails once (a tc timeout under load, EBUSY) is tried again at once: nothing stops
+      sh.calls.length = 0;
+      sh.installAnswers = [['tc qdisc add dev hlg7 handle ffff: ingress: RTNETLINK answers: Device or resource busy']];
+      expect(await core.shapingTick()).toEqual(['hlg7 (uplink): no ingress qdisc']);
+      expect(sh.calls.filter((c) => c[0] === 'install')).toHaveLength(2);
+      expect(fake.containers.size).toBe(2);
+      expect(logs.some((l) => /network limits of workspace 7: the reinstall failed .*Device or resource busy.*trying once more/.test(l))).toBe(true);
+      // the reinstall fails twice: that workspace stops (never uncapped), the other keeps running
+      sh.calls.length = 0;
+      sh.installProblems = ['tc qdisc add dev hlg7 handle ffff: ingress: RTNETLINK answers: Operation not supported'];
+      expect(await core.shapingTick()).toEqual(['hlg7 (uplink): no ingress qdisc']);
+      expect(sh.calls.filter((c) => c[0] === 'install')).toHaveLength(2);
+      expect([...fake.containers.values()].map((c) => c.Name)).toEqual(['hlg-ws-8']);
+      expect(logs.some((l) => /cloud-net-limits-missing: workspace 7: tc qdisc add dev hlg7 handle ffff: ingress/.test(l))).toBe(true);
+      expect(logs.some((l) => l.includes('"event":"workspace-stopped"') && l.includes('"seq":7') && l.includes('"reason":"net-limits"'))).toBe(true);
+      // a check that throws is a problem too (the same path)
+      sh.installProblems = [];
+      await core.ensureWorkspace({ ...REQ, limits: CAPS });
+      sh.check = async () => {
+        throw new Error('spawn tc ENOENT');
+      };
+      sh.installProblems = ['tc: spawn tc ENOENT'];
+      expect((await core.shapingTick()).join()).toMatch(/spawn tc ENOENT/);
+      expect([...fake.containers.values()].map((c) => c.Name)).toEqual(['hlg-ws-8']);
+    });
+
+    it('the 60 s check skips networks that are not a capped workspace network wsd made (test runs, no caps, the jobs network)', async () => {
+      const sh = shaperFake();
+      core = make({ shaper: sh });
+      const docker = createDockerClient(fake.socketPath);
+      await docker.createNetwork(workspaceNetworkSpec({ seq: 900001, user: 5, subnet: '10.213.1.0/28', netDownMbit: 10, extraLabels: { 'org.halugraph.test': 'run-1' } }));
+      await docker.createNetwork(workspaceNetworkSpec({ seq: 9, user: 6, subnet: '10.213.1.16/28' }));
+      await docker.createNetwork(jobsNetworkSpec('10.213.1.32/28'));
+      expect(await core.shapingTick()).toEqual([]);
+      expect(sh.calls).toEqual([]);
+    });
+
+    it('the loop runs the shaping check after the firewall round', async () => {
+      const sh = shaperFake();
+      core = make({ shaper: sh });
+      await core.ensureWorkspace({ ...REQ, limits: CAPS });
+      sh.calls.length = 0;
+      const stop = core.startFirewallLoop(5);
+      for (let i = 0; i < 200 && !sh.calls.some((c) => c[0] === 'check'); i++) await new Promise((r) => setTimeout(r, 5));
+      stop();
+      expect(sh.calls.some((c) => c[0] === 'check')).toBe(true);
+    });
+  });
+
+  // ---------------------------------------------------------------------------- firewall.extra_blocked_hosts (spec §13.4)
+  it('blocked hosts: the 60 s round looks the names up first (a moved address is drift, repaired without a stop); firewall_check reports them', async () => {
+    let current = ['194.154.32.138'];
+    const order: string[] = [];
+    const rows = [{ name: 'fg.nilware.io', addresses: current, status: 'ok' as const, resolvedAt: '2026-10-02T12:00:00.000Z', checkedAt: '2026-10-02T12:00:00.000Z' }];
+    const blockedHosts = { refresh: async () => void order.push('refresh'), report: () => rows, addresses: () => current };
+    const firewall = createFirewall({ runner: nf.runner, extraBlocked: [], hostAddresses: () => ['203.0.113.7'], blockedHosts });
+    core = make({ firewall, blockedHosts });
+    await core.ensureWorkspace(REQ);
+    expect(nf.tables.iptables.get('HLG-HOSTS')).toContain('-A HLG-HOSTS -d 194.154.32.138/32 -j DROP');
+    current = ['194.154.32.200'];
+    expect(await core.firewallTick()).toEqual(['iptables -A HLG-HOSTS -d 194.154.32.200/32 -j DROP', 'iptables HLG-HOSTS: drops 194.154.32.138/32, not a current address']);
+    expect(order).toEqual(['refresh']);
+    expect(nf.tables.iptables.get('HLG-HOSTS')).toEqual(['-A HLG-HOSTS -d 194.154.32.200/32 -j DROP', '-A HLG-HOSTS -j RETURN']);
+    expect(fake.containers.size).toBe(1);
+    expect(core.refusing()).toBe(false);
+    expect(await core.firewallCheck()).toEqual({ ok: true, missing: [], blockedHosts: rows });
   });
 });

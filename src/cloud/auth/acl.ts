@@ -9,7 +9,9 @@
  *     `password` (a scrypt hash, `passwords.ts`: format and bounds checked here; absent: that user cannot sign in
  *     yet), `role`; admins need no id;
  *   and in both the overridable limits `quota_gb`, `cpus`, `memory_gb`, `pids`, `max_projects`,
- *   `max_running_projects`, and *(spec §13.13)* `publish` (`true` | `false` only — YAML 1.2, so `yes` / `on` are not
+ *   `max_running_projects`, *(spec §13.4 Resources)* the bandwidth caps `net_down_mbit` / `net_up_mbit` (whole Mbit/s,
+ *   1 up to `limits_max`; a configuration built in code without them in `limits_max` is bounded by wsd's 10000), and
+ *   *(spec §13.13)* `publish` (`true` | `false` only — YAML 1.2, so `yes` / `on` are not
  *   booleans — kept as written in `AclEntry.publish`; `publishing.access` of cloud.yaml says what it means,
  *   `mayPublish` in src/cloud/publishAccess.ts). `role` is `admin` | `user` (default `user`). Unknown keys, duplicate keys, the same user
  *   twice (by login ignoring case, or by id), a GitHub admin without `id`, a limit outside `limits_max` (never
@@ -80,7 +82,11 @@ const LIMITS: LimitSpec[] = [
   { yaml: 'pids', key: 'pids', integer: true },
   { yaml: 'max_projects', key: 'maxProjects', integer: true },
   { yaml: 'max_running_projects', key: 'maxRunningProjects', integer: true },
+  { yaml: 'net_down_mbit', key: 'netDownMbit', integer: true },
+  { yaml: 'net_up_mbit', key: 'netUpMbit', integer: true },
 ];
+/** The bound of a network cap when `limits_max` names none (wsd's own, `MAX_NET_MBIT` of wsd/shaping.ts). */
+const NET_MBIT_BOUND = 10_000;
 /**
  * The smallest overrides the ACL accepts: what wsd's `ensure_workspace` check accepts (wsd/protocol.ts — cpus ≥ 0.1,
  * memory ≥ 64 MiB, pids ≥ 64, projects ≥ 1; quota a whole GiB), so a valid ACL never names a workspace that cannot
@@ -93,6 +99,8 @@ export const ACL_LIMIT_MIN: Readonly<Record<keyof LimitsOverride, number>> = {
   pids: 64,
   maxProjects: 1,
   maxRunningProjects: 1,
+  netDownMbit: 1,
+  netUpMbit: 1,
 };
 /** Which entries an ACL holds (cloud.yaml `auth:`, spec §13.3). */
 export type AclKind = CloudConfig['auth'];
@@ -380,7 +388,7 @@ function readUser(item: YamlNode | null, limitsMax: LimitsMax, fallback: number 
       publish = value;
     } else {
       const spec = LIMITS.find((l) => l.yaml === k)!;
-      const max = limitsMax[spec.key];
+      const max = limitsMax[spec.key] ?? NET_MBIT_BOUND;
       const min = ACL_LIMIT_MIN[spec.key];
       if (typeof value !== 'number' || !Number.isFinite(value)) throw new SchemaError(`${k} must be a number between ${min} and ${max}`, at);
       if (spec.integer && !Number.isInteger(value)) throw new SchemaError(`${k} must be a whole number between ${min} and ${max}`, at);
@@ -416,6 +424,9 @@ export function effectiveLimits(config: Pick<CloudConfig, 'limits'>, o: LimitsOv
     maxProjects: l.maxProjects,
     maxRunningProjects: l.maxRunningProjects,
     maxAttachmentBytes: Math.round(config.limits.maxAttachmentMb * MIB),
+    // the bandwidth caps (Mbit/s): only when set, an absent one is no cap
+    ...(l.netDownMbit !== undefined ? { netDownMbit: l.netDownMbit } : {}),
+    ...(l.netUpMbit !== undefined ? { netUpMbit: l.netUpMbit } : {}),
   };
 }
 

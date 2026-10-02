@@ -25,6 +25,9 @@ export const LABEL_VERSION = 'org.halugraph.version';
 export const LABEL_SEQ = 'org.halugraph.seq';
 export const LABEL_JOB = 'org.halugraph.job';
 export const LABEL_NETWORK = 'org.halugraph.network';
+/** A workspace network's bandwidth caps (spec §13.4 Resources), in Mbit/s, when it has them: what wsd's 60 s check holds the bridge to. */
+export const LABEL_NET_DOWN = 'org.halugraph.net-down-mbit';
+export const LABEL_NET_UP = 'org.halugraph.net-up-mbit';
 /** Test runs label everything they create (spec §13.11). */
 export const LABEL_TEST = 'org.halugraph.test';
 
@@ -105,9 +108,17 @@ export interface ContainerSpec {
   NetworkingConfig: { EndpointsConfig: Record<string, Record<string, never>> };
 }
 
-/** Network of workspace `seq`: own bridge `hlg<n>`, the /28 `subnet`, no inter-container traffic, IPv4 only. */
-export function workspaceNetworkSpec(p: { seq: number; user: number; subnet: string; extraLabels?: Record<string, string> }): NetworkSpec {
-  return networkSpec(workspaceNetworkName(p.seq), workspaceBridgeName(p.seq), p.subnet, { [LABEL_NETWORK]: '1', [LABEL_WORKSPACE]: String(p.user), ...p.extraLabels });
+/**
+ * Network of workspace `seq`: own bridge `hlg<n>`, the /28 `subnet`, no inter-container traffic, IPv4 only. With
+ * bandwidth caps (spec §13.4 Resources) it is labelled with them (`LABEL_NET_DOWN` / `LABEL_NET_UP`): the network lives
+ * exactly as long as this start, so a changed limit applies at the next start, and wsd's 60 s check (also after a wsd
+ * restart) knows what to hold the bridge to.
+ */
+export function workspaceNetworkSpec(p: { seq: number; user: number; subnet: string; extraLabels?: Record<string, string>; netDownMbit?: number; netUpMbit?: number }): NetworkSpec {
+  const caps: Record<string, string> = {};
+  if (p.netDownMbit !== undefined) caps[LABEL_NET_DOWN] = String(p.netDownMbit);
+  if (p.netUpMbit !== undefined) caps[LABEL_NET_UP] = String(p.netUpMbit);
+  return networkSpec(workspaceNetworkName(p.seq), workspaceBridgeName(p.seq), p.subnet, { [LABEL_NETWORK]: '1', [LABEL_WORKSPACE]: String(p.user), ...caps, ...p.extraLabels });
 }
 
 /** The jobs network (spec §13.8): bridge `hlgjobs`, so the `hlg+` firewall applies. */
@@ -441,7 +452,7 @@ export interface NetworkSummary {
   Id: string;
   Name: string;
   Labels?: Record<string, string> | null;
-  IPAM?: { Config?: { Subnet?: string }[] | null };
+  IPAM?: { Config?: { Subnet?: string; Gateway?: string }[] | null };
   Containers?: Record<string, unknown> | null;
 }
 

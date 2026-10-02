@@ -242,6 +242,17 @@ describe('the shipped cloud.yaml against the gateway parser (src/cloud/config.ts
     expect(cfg.limits.maxAttachmentMb).toBeLessThanOrEqual(95);
   });
 
+  it("blocks the owner's other hosts by name and caps each workspace's network (spec §13.4: ornio's line is 1000 / 500 Mbit/s)", () => {
+    const text = read('cloud.yaml').replace('Iv23…', 'Iv23liAbCdEf0123456789');
+    const cfg = parseCloudConfig(text, { version: '0.1.0' });
+    expect(cfg.firewall.extraBlockedHosts).toEqual(['fg.nilware.io', 'tkd.nilware.io']);
+    expect(cfg.limits).toMatchObject({ netDownMbit: 100, netUpMbit: 50 });
+    expect(cfg.limitsMax).toMatchObject({ netDownMbit: 1000, netUpMbit: 500 });
+    // the comments say what the keys mean (Mbit/s, unset = no cap)
+    expect(text).toMatch(/extra_blocked_hosts[^\n]*\n[^\n]*#[^\n]*IPv4/);
+    expect(text).toMatch(/net_\*_mbit: Mbit\/s per workspace/);
+  });
+
   it('publishes on halugraph.cc (spec §13.13) with the access the file says — ornio\'s is the host owner\'s decision, never pinned here', () => {
     const text = read('cloud.yaml').replace('Iv23…', 'Iv23liAbCdEf0123456789');
     const cfg = parseCloudConfig(text, { version: '0.1.0' });

@@ -65,6 +65,9 @@ getent passwd | awk -F: '$3 >= 2000000 && $3 < 3000000 { print }'      # must pr
 getent passwd halugraph || echo 'no user halugraph yet'
 command -v node && node --version                                      # /usr/bin/node must be Node >= 22
 git --version; e2fsck -V 2>&1 | head -1; losetup --version; iptables --version
+tc -V                                                                  # iproute2: wsd caps each workspace's network with tc
+for m in sch_htb sch_fq_codel sch_ingress cls_u32 act_mirred ifb; do modprobe -n -q $m && echo "$m ok" || echo "$m MISSING"; done
+getent ahostsv4 fg.nilware.io tkd.nilware.io                           # the blocked names, through the host's resolver
 apache2 -v; apache2ctl -M 2>/dev/null | grep -E 'ssl|proxy|headers'
 ls /etc/apache2/sites-enabled/
 cat /sys/fs/cgroup/cgroup.controllers                                  # needs memory pids cpu io
@@ -106,8 +109,12 @@ Expected (spec §13.4): Engine ≥ 25 (API ≥ 1.44); runc ≥ 1.2.8, 1.3.3 or 1
 MemoryLimit / SwapLimit / PidsLimit / CPUCfsQuota all `true` (otherwise limits are silently ignored — stop here);
 AppArmor enabled; `runc` in the runtimes (on Jetson the default is often `nvidia` — halugraph always names `runc`);
 nothing in `/etc/passwd` or `/etc/subuid` between 2000000 and 2999999; Apache 2.4.58 with ssl, proxy, proxy_http,
-headers available. Write down the other containers (a `live-restore` change affects them) and whether the host is
-behind NAT (then its public address goes into `firewall.extra_blocked`).
+headers available; every module of the `for` line `ok` (the network caps of spec §13.4: HTB, fq_codel, the ingress
+qdisc, the u32 classifier, mirred and IFB — without them a workspace with a network limit does not start; a tegra
+kernel without `ifb` or `sch_ingress` needs a kernel or module package that has it) and the blocked names resolving
+(`getent` asks the host's resolver; wsd also asks `docker.dns`, 1.1.1.1 and 9.9.9.9, as the workspaces do). Write down the other containers
+(a `live-restore` change affects them) and whether the host is behind NAT (then its public address goes into
+`firewall.extra_blocked`).
 
 ---
 
@@ -267,7 +274,11 @@ sudo ln -sfn /opt/halugraph/current/bin/halugraph-cloud.js /usr/local/bin/halugr
 
 The admin's numeric GitHub id for `acl.yaml` (no login needed): `curl -fsS https://api.github.com/users/<login>`
 (the `"id"` field). When the host is behind NAT, put its public address into `firewall.extra_blocked` in
-`cloud.yaml`.
+`cloud.yaml`. `firewall.extra_blocked_hosts` names hosts the workspaces must not reach by DNS name — ornio's
+`fg.nilware.io` (a dynamic address) and `tkd.nilware.io` (the home's own public address): wsd looks them up every 60 s
+and drops their current addresses (spec §13.4). `limits.net_down_mbit` / `net_up_mbit` cap each workspace's network
+(Mbit/s to / from it; ornio: 100 / 50 on a 1000 / 500 line; the editor and previews are not counted); delete the two
+keys for no cap. On an install that already runs, see "Network limits and blocked names on a running install" below.
 
 **Docker `live-restore`** (recommended: a dockerd upgrade then does not stop every workspace; spec §13.4). It
 changes how dockerd treats **every** container on the host, so check the other containers from the preflight
@@ -636,8 +647,11 @@ Then, as root. **Needs the host owner's approval.**
 sudo halugraph-cloud acl check
 sudo halugraph-cloud doctor
 sudo halugraph-cloud doctor --slow
-sudo iptables -S HLG-IN; sudo iptables -S HLG-FWD
+sudo iptables -S HLG-IN; sudo iptables -S HLG-FWD; sudo iptables -S HLG-HOSTS
 sudo docker ps --filter label=org.halugraph.workspace --format '{{.Names}} {{.Status}} {{.Image}}'
+sudo docker network ls --filter label=org.halugraph.workspace --format '{{.Name}} {{.Labels}}'   # hlg-net-<n>: its caps as labels
+sudo tc -s qdisc show dev hlg<n>; sudo tc -s class show dev hlg<n>       # a running workspace's downlink: htb 1:, 1:20 at the cap
+sudo tc -s qdisc show dev hlgup<n>; sudo tc -s class show dev hlgup<n>   # its uplink (the IFB)
 ```
 
 `doctor` exits 0 (all pass) or 2 (warnings only); every finding names its fix. It runs as root: its firewall
@@ -659,7 +673,17 @@ own certificate** (a `default-ssl` catch-all answering for `halugraph.cc` fails)
 never printed; a missing index while snapshots exist fails, with `sites rebuild-index` as the fix) and the free space and
 inodes of `/var/lib/halugraph`. Its probe workspace must fail to reach the host's addresses, the LAN gateway, another probe and port 25,
 must reach `https://api.github.com`, and must show no `/dev/nv*`, `CapEff: 0`, `NoNewPrivs: 1`, `Seccomp: 2`, its
-own uid and a read-only `/usr`.
+own uid and a read-only `/usr`. *(spec §13.4)* `blocked-hosts` lists each name of `firewall.extra_blocked_hosts` with
+the addresses wsd drops and their age (fails when one is not in `HLG-HOSTS`, when `HLG-HOSTS` is out of order or holds
+a rule that is not wsd's, or when `HLG-FWD` does not jump to it first; warns when a lookup failed — the last addresses
+stay blocked —, a name blocks nothing, answers with more than 8 addresses, or doctor's own lookup gives an address
+`HLG-HOSTS` does not drop yet: run doctor again in a minute); `net-modules` checks `tc` and the kernel modules of the
+network caps; `net-limits` checks every running workspace's `hlg<n>` / `hlgup<n>` against its caps (a workspace that
+started before the caps warns: restart it); `probe:net-limits` installs and checks the caps on the probe workspace's
+own bridge — this host's real `tc`, read back by wsd's parser (it warns while no cap is configured). The `tc -s` lines above show the same by hand: `qdisc htb 1: root`,
+`fq_codel 10:` / `20:` and `ingress ffff:` on `hlg<n>`, the class `1:20` at the cap (`rate 100Mbit` / `50Mbit` on
+`hlgup<n>`) with its `Sent … bytes` and `dropped` / `overlimits` counters, `1:10` at `10Gbit` (the host ↔ workspace
+traffic).
 
 **Other firewall tools.** wsd keeps its jumps first in `INPUT` and `DOCKER-USER`, Docker's own `-j DOCKER-USER`
 first in `FORWARD` (without it nothing reaches `HLG-FWD`), and the IPv6 drop first in ip6tables `FORWARD` and in
@@ -811,6 +835,70 @@ sudo halugraph-cloud sites list
 ```
 
 ---
+
+## Network limits and blocked names on a running install
+
+What it does (spec §13.4): every workspace gets at most `net_down_mbit` from the internet and `net_up_mbit` to it
+(ornio: 100 / 50 Mbit/s on its 1000 / 500 line), shaped with `tc` on its bridge `hlg<n>` and, for the uplink, an IFB
+device `hlgup<n>`; the traffic between the host and a workspace — the editor, previews, downloads, publishing — is not
+counted. And no workspace reaches the current addresses of `firewall.extra_blocked_hosts` (`fg.nilware.io`,
+`tkd.nilware.io`): wsd looks them up every 60 s, follows a dynamic address that moves (one journal line
+`blocked-host-changed` each time), and keeps the last addresses blocked while the lookups fail. **Release first**: a
+release from before these keys refuses them.
+
+Read-only, your own user — every module must say `ok`:
+
+```sh
+tc -V
+for m in sch_htb sch_fq_codel sch_ingress cls_u32 act_mirred ifb; do modprobe -n -q $m && echo "$m ok" || echo "$m MISSING"; done
+getent ahostsv4 fg.nilware.io tkd.nilware.io
+```
+
+Before any cap is set, a real install and check: `doctor`'s probe workspace installs wsd's `tc` tree on its own bridge
+and reads it back with wsd's parser (the parser's fixture was written from iproute2's code, not captured on ornio — if
+ornio's `tc` prints differently, every capped start would fail and the 60 s check would stop capped workspaces).
+`probe:net-limits` must pass (with no cap configured yet a failure is a warning). **Needs the host owner's approval.**
+
+```sh
+sudo halugraph-cloud doctor
+```
+
+For spec §13.11's open items, the raw output can be captured into `shaping.test.ts`'s fixture with the net suite from a
+checkout of this release (`HALUGRAPH_TEST_NET=1 HALUGRAPH_TEST_TC_CAPTURE=<file>`, as root; it needs the workspace
+image) — the owner's call, not a step of this install.
+
+Then the configuration, and wsd and the gateway restarted (workspaces keep running).
+**Needs the host owner's approval.** In `/etc/halugraph/cloud.yaml` add `extra_blocked_hosts: [fg.nilware.io, tkd.nilware.io]` to `firewall:`
+(keep `extra_blocked`), `net_down_mbit: 100, net_up_mbit: 50` to `limits:` and `net_down_mbit: 1000, net_up_mbit: 500`
+to `limits_max:` (as in `deploy/ornio/cloud.yaml`); `doctor --no-probe` checks the file before the restart:
+
+```sh
+sudoedit /etc/halugraph/cloud.yaml
+sudo halugraph-cloud doctor --no-probe
+sudo systemctl restart halugraph-wsd.service halugraph-gateway.service
+sudo halugraph-cloud doctor --no-probe
+sudo iptables -S HLG-HOSTS
+sudo journalctl -u halugraph-wsd --since -5min | grep -E 'blocked-host-changed|blocked host|network limits|cloud-net-limits-missing'
+```
+
+`doctor`'s `blocked-hosts`, `net-modules` and `net-limits` must pass; `iptables -S HLG-HOSTS` lists `-A HLG-HOSTS -d
+<each address>/32 -j DROP` and last `-A HLG-HOSTS -j RETURN`, and `iptables -S HLG-FWD` starts with `-A HLG-FWD -j
+HLG-HOSTS` (above its ESTABLISHED return: a connection opened before an address was blocked is cut too). An address
+that moved stays blocked 10 min after it was last seen; `1.1.1.1` / `9.9.9.9` and private addresses are never blocked
+(`ignores …` in `blocked-hosts`). A running workspace gets its caps at its **next start** (`net-limits` warns until then): **Restart
+workspace** in the UI, its idle stop, or `sudo halugraph-cloud workspaces stop <login>`; then `sudo tc -s qdisc show dev
+hlg<n>` / `hlgup<n>` as in step 10. An ACL entry may give one user other caps (`net_down_mbit` / `net_up_mbit`, within
+`limits_max`), also at that user's next start.
+
+**Rollback** to a release without these keys: remove `extra_blocked_hosts` and the four `net_*_mbit` keys from
+`cloud.yaml` and every `net_*_mbit` line from `acl.yaml` first (the older gateway and wsd refuse them;
+`release.sh --rollback` checks it). The older wsd rebuilds `HLG-FWD` without the jump; `sudo iptables -F HLG-HOSTS &&
+sudo iptables -X HLG-HOSTS` removes the chain. A capped workspace that keeps running keeps its caps and its IFB
+`hlgup<n>` until it stops (the older wsd does not know them): remove the IFB only **after that workspace stopped**
+(`sudo ip link del hlgup<n>`) — deleted under a running workspace, the bridge's ingress redirect points nowhere and the
+kernel drops everything the workspace sends, the gateway's replies included; to lift the caps of a running workspace
+instead, `sudo tc qdisc del dev hlg<n> ingress` (the redirect) and `sudo tc qdisc del dev hlg<n> root` first, then the
+IFB.
 
 ## Demo setup without GitHub (`auth: password`)
 

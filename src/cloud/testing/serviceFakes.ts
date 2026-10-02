@@ -110,6 +110,8 @@ export function limitsOf(config: CloudConfig): CloudLimits {
     maxProjects: config.limits.maxProjects,
     maxRunningProjects: config.limits.maxRunningProjects,
     maxAttachmentBytes: config.limits.maxAttachmentMb * 1024 * 1024,
+    ...(config.limits.netDownMbit !== undefined ? { netDownMbit: config.limits.netDownMbit } : {}),
+    ...(config.limits.netUpMbit !== undefined ? { netUpMbit: config.limits.netUpMbit } : {}),
   };
 }
 

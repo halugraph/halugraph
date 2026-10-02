@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
 import zlib from 'node:zlib';
-import type { CloudConfig } from './contracts';
+import type { BlockedHostRow, CloudConfig } from './contracts';
 import {
+  ageText,
   classifyDirectAnswer,
   defaultGatewayFromRoute,
   doctor,
@@ -33,10 +34,12 @@ import {
 import { jsonLd, NOINDEX, OG_WARN_BYTES, PREVIEW_ROBOTS_TXT, robotsTxt, shareTags, SITE_TITLE, sitemapXml } from './gateway/site';
 import { startFakeDocker, type FakeDocker } from './testing/fakeDocker';
 import type { WsdCore } from './wsd/core';
-import { createDockerClient } from './wsd/docker';
+import { createDockerClient, workspaceNetworkSpec } from './wsd/docker';
 import { adminSocketPath } from './wsd/protocol';
 import { recordingRunner } from './wsd/runner';
+import { createShaper, type ShapingTarget } from './wsd/shaping';
 import { startWsd } from './wsd/server';
+import { fakeTc } from './wsd/testHost';
 
 const LINUX = process.platform === 'linux';
 const d = LINUX ? describe : describe.skip;
@@ -221,6 +224,7 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
   function deps(
     over: Partial<DoctorDeps> & { files?: Record<string, FileInfo | null>; texts?: Record<string, string | null>; bytes?: Record<string, Uint8Array | null>; responses?: Record<string, () => Response> } = {},
   ): DoctorDeps {
+    const tcHost = fakeTc({ bridges: /^hlg[0-9]+$/ });
     const okFile: FileInfo = { uid: 0, mode: 0o100400, size: 10, isFile: true };
     const rootDir: FileInfo = { uid: 0, mode: 0o40700, size: 4096, isFile: false, isDir: true };
     const shared = (size: number): FileInfo => ({ uid: 0, mode: 0o100644, size, isFile: true });
@@ -274,7 +278,8 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       readText: async (f) => (f in texts ? texts[f] : null),
       statfs: async () => ({ bavail: (500 * GIB) / 4096, bsize: 4096 }),
       docker: () => createDockerClient(fake.socketPath),
-      runner: recordingRunner((f) => (f === 'systemctl' ? { code: 0, stdout: 'LoadState=loaded\nMemoryMax=23622320128\nTasksMax=16384\n', stderr: '' } : undefined)),
+      // tc / ip: a host whose bridges Docker made (the probe's), so the probe's network limits install and check
+      runner: recordingRunner((f, a) => (f === 'systemctl' ? { code: 0, stdout: 'LoadState=loaded\nMemoryMax=23622320128\nTasksMax=16384\n', stderr: '' } : f === 'tc' || f === 'ip' ? tcHost.runner.run(f, a) : undefined)),
       fetch: (async (url: string | URL) => {
         const u = String(url);
         const r =
@@ -322,6 +327,7 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     const bad = r.findings.filter((f) => f.status === 'fail' || f.status === 'warn');
     expect(bad, JSON.stringify(bad)).toEqual([]);
     expect(r.exitCode).toBe(0);
+    expect(r.findings.find((f) => f.id === 'probe:net-limits')?.status).toBe('pass');
     expect(r.findings.map((f) => f.id)).toEqual(
       expect.arrayContaining(['config', 'acl', 'cred:github-app-key', 'secrets', 'github-app', 'github-oauth', 'docker-version', 'runc', 'cgroups', 'apparmor', 'runtime', 'live-restore', 'uids', 'slice', 'firewall', 'maintenance', 'store', 'mounts', 'updatedb', 'memory', 'tls-public', 'tls-preview', 'aop', 'og-file', 'e2e-health', 'e2e-cache', 'e2e-preview', 'e2e-public', 'e2e-og', 'probe:CapEff is 0']),
     );
@@ -379,6 +385,133 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     expect(wrong.findings.find((f) => f.id === 'github-app')?.status).toBe('fail');
     const creds = await doctor(deps({ responses: { 'https://github.example/login/oauth/access_token': () => Response.json({ error: 'incorrect_client_credentials' }) } }), { configPath: '/x', probe: false });
     expect(creds.findings.find((f) => f.id === 'github-oauth')?.status).toBe('fail');
+  });
+
+  describe('(spec §13.4) blocked host names and the network limits', () => {
+    const T0 = NOW - 120_000;
+    const ROWS: BlockedHostRow[] = [
+      { name: 'fg.nilware.io', addresses: ['194.154.32.138'], status: 'ok', resolvedAt: new Date(T0).toISOString(), checkedAt: new Date(T0).toISOString() },
+      { name: 'tkd.nilware.io', addresses: ['2.86.135.216'], status: 'ok', resolvedAt: new Date(NOW - 30_000).toISOString(), checkedAt: new Date(NOW - 30_000).toISOString() },
+    ];
+    const TARGET: ShapingTarget = { seq: 7, bridge: 'hlg7', ifb: 'hlgup7', hostAddress: '10.213.0.113', downMbit: 100, upMbit: 50 };
+    const withNet = (over: Partial<CloudConfig> = {}) =>
+      ({ ...config, firewall: { extraBlocked: [], extraBlockedHosts: ['fg.nilware.io', 'tkd.nilware.io'] }, limits: { quotaGb: 50, cpus: 4, memoryGb: 6, pids: 2048, tmpGb: 2, maxProjects: 20, maxRunningProjects: 4, maxAttachmentMb: 50, netDownMbit: 100, netUpMbit: 50 }, ...over }) as CloudConfig;
+    /**
+     * A host: systemctl, modprobe answered here; `iptables -S HLG-FWD` (the jump first unless `noJump` / `jumpLate`) and
+     * `-S HLG-HOSTS` (a drop for each of `listed` but `notDropped`, `hostsBefore` above them, then RETURN); tc / ip by a
+     * fake tc host with hlg7 installed.
+     */
+    const host = async (o: { missingModules?: string[]; notDropped?: string[]; noJump?: boolean; jumpLate?: boolean; listed?: string[]; hostsBefore?: string[]; drift?: (h: ReturnType<typeof fakeTc>) => void } = {}) => {
+      const h = fakeTc();
+      h.addBridge('hlg7');
+      expect(await createShaper({ runner: h.runner }).install(TARGET)).toEqual([]);
+      o.drift?.(h);
+      const listed = (o.listed ?? ['2.86.135.216', '194.154.32.138']).filter((x) => !(o.notDropped ?? []).includes(x));
+      const text = (lines: string[]) => ({ code: 0, stdout: lines.join('\n') + '\n', stderr: '' });
+      return recordingRunner((f, a) => {
+        if (f === 'systemctl') return { code: 0, stdout: 'LoadState=loaded\nMemoryMax=23622320128\nTasksMax=16384\n', stderr: '' };
+        if (f === 'modprobe') return { code: (o.missingModules ?? []).includes(a[2]) ? 1 : 0, stdout: '', stderr: '' };
+        const jump = '-A HLG-FWD -j HLG-HOSTS';
+        if (f === 'iptables' && a.join(' ') === '-w 5 -S HLG-FWD') return text(['-N HLG-FWD', ...(o.noJump || o.jumpLate ? [] : [jump]), '-A HLG-FWD -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN', ...(o.jumpLate ? [jump] : []), '-A HLG-FWD -j RETURN']);
+        if (f === 'iptables' && a.join(' ') === '-w 5 -S HLG-HOSTS') return text(['-N HLG-HOSTS', ...(o.hostsBefore ?? []), ...listed.map((x) => `-A HLG-HOSTS -d ${x}/32 -j DROP`), '-A HLG-HOSTS -j RETURN']);
+        if (f === 'tc' && a[0] === '-V') return { code: 0, stdout: 'tc utility, iproute2-6.1.0, libbpf 1.3.0\n', stderr: '' };
+        if (f === 'tc' || f === 'ip') return h.runner.run(f, a);
+        return undefined;
+      });
+    };
+    const capped = () => createDockerClient(fake.socketPath).createNetwork(workspaceNetworkSpec({ seq: 7, user: 1001, subnet: '10.213.0.112/28', netDownMbit: 100, netUpMbit: 50 }));
+    const run = async (d: Partial<DoctorDeps>) => {
+      const r = await doctor(deps({ loadConfig: async () => withNet(), firewallCheck: async () => ({ ok: true, missing: [], blockedHosts: ROWS }), ...d }), { configPath: '/x', probe: false });
+      return Object.fromEntries(r.findings.map((f) => [f.id, f]));
+    };
+
+    it('all in place: each name with its addresses and age; the modules; each running workspace bridge against its caps', async () => {
+      await capped();
+      const by = await run({ runner: await host() });
+      expect(by['blocked-hosts']).toMatchObject({ status: 'pass', detail: 'fg.nilware.io → 194.154.32.138 (resolved 2 min ago); tkd.nilware.io → 2.86.135.216 (resolved 30 s ago)' });
+      expect(by['net-modules']).toMatchObject({ status: 'pass', detail: 'sch_htb, sch_fq_codel, sch_ingress, cls_u32, act_mirred, ifb' });
+      expect(by['net-limits']).toMatchObject({ status: 'pass', detail: 'hlg7: down 100 Mbit/s, up 50 Mbit/s' });
+    });
+
+    it('fails when an address is not dropped in HLG-FWD, when HLG-FWD does not jump to HLG-HOSTS first, when HLG-HOSTS is out of order, or when wsd does not block a configured name', async () => {
+      const dropped = await run({ runner: await host({ notDropped: ['194.154.32.138'] }) });
+      expect(dropped['blocked-hosts']).toMatchObject({ status: 'fail', detail: expect.stringMatching(/^194\.154\.32\.138 of fg\.nilware\.io is not dropped in HLG-FWD/), fix: expect.stringMatching(/halugraph-wsd/) });
+      const noJump = await run({ runner: await host({ noJump: true }) });
+      expect(noJump['blocked-hosts']).toMatchObject({ status: 'fail', detail: expect.stringMatching(/HLG-FWD does not jump to HLG-HOSTS first/) });
+      // the jump is there (iptables -C would pass) but below the ESTABLISHED return: established connections pass
+      const late = await run({ runner: await host({ jumpLate: true }) });
+      expect(late['blocked-hosts']).toMatchObject({ status: 'fail', detail: expect.stringMatching(/HLG-FWD does not jump to HLG-HOSTS first/) });
+      // every drop is there (iptables -C would pass) but a RETURN above them, or an ACCEPT: nothing is dropped
+      const ret = await run({ runner: await host({ hostsBefore: ['-A HLG-HOSTS -j RETURN'] }) });
+      expect(ret['blocked-hosts']).toMatchObject({ status: 'fail', detail: expect.stringMatching(/HLG-HOSTS: -j RETURN must be its last rule, once/) });
+      const accept = await run({ runner: await host({ hostsBefore: ['-A HLG-HOSTS -j ACCEPT'] }) });
+      expect(accept['blocked-hosts']).toMatchObject({ status: 'fail', detail: expect.stringMatching(/HLG-HOSTS: a rule that is not wsd's: -A HLG-HOSTS -j ACCEPT/) });
+      const unknown = await run({ runner: await host(), firewallCheck: async () => ({ ok: true, missing: [], blockedHosts: [ROWS[1]] }) });
+      expect(unknown['blocked-hosts']).toMatchObject({ status: 'fail', detail: expect.stringMatching(/^fg\.nilware\.io: wsd does not block it/) });
+      // a wsd that reports no list at all (older than the key) fails every name
+      const older = await run({ runner: await host(), firewallCheck: async () => ({ ok: true, missing: [] }) });
+      expect(older['blocked-hosts'].status).toBe('fail');
+      // wsd does not answer: the firewall check fails, this one is skipped
+      const down = await run({ runner: await host(), firewallCheck: async () => Promise.reject(new Error('wsd is not reachable')) });
+      expect(down['blocked-hosts'].status).toBe('skip');
+    });
+
+    it('warns on a failed lookup (held), a stale one (24 h), no record, none yet, a name that blocks nothing, more than 8 addresses, a resolver that failed', async () => {
+      const failed = { ...ROWS[0], status: 'failed' as const, error: 'queryA ETIMEOUT fg.nilware.io', checkedAt: new Date(NOW).toISOString() };
+      const cases: [BlockedHostRow, RegExp][] = [
+        [failed, /fg\.nilware\.io: the lookup failed — the last addresses stay blocked/],
+        [{ ...failed, stale: true, resolvedAt: new Date(NOW - 30 * 3600_000).toISOString() }, /no answer for 24 h or more — still blocked.*last answer 30 h ago/],
+        [{ ...ROWS[0], status: 'none', addresses: [], resolvedAt: null, error: 'ENOTFOUND' }, /fg\.nilware\.io: no address record — it blocks nothing.*fg\.nilware\.io → nothing/],
+        [{ ...ROWS[0], status: 'pending', addresses: [], resolvedAt: null, checkedAt: null }, /not looked up yet/],
+        // a name that blocks nothing is never a pass: a name that blocks nothing is never a pass
+        [{ ...failed, addresses: [], resolvedAt: null }, /fg\.nilware\.io: the lookup failed and nothing is blocked yet/],
+        [{ ...ROWS[0], status: 'none', addresses: [], resolvedAt: null, error: 'no address that may be blocked (0.0.0.0)', ignored: ['0.0.0.0'] }, /fg\.nilware\.io: no address that may be blocked \(0\.0\.0\.0\) — it blocks nothing/],
+        // more than 8 addresses; a resolver that failed while another answered
+        [{ ...ROWS[0], capped: ['194.154.32.150'] }, /fg\.nilware\.io: more than 8 addresses — 194\.154\.32\.150 not blocked/],
+        [{ ...ROWS[0], error: 'via 9.9.9.9: queryA ETIMEOUT fg.nilware.io' }, /fg\.nilware\.io: via 9\.9\.9\.9: queryA ETIMEOUT fg\.nilware\.io \(another resolver answered\)/],
+      ];
+      for (const [row, re] of cases) {
+        const listed = [...row.addresses, ...ROWS[1].addresses];
+        const by = await run({ runner: await host({ listed }), firewallCheck: async () => ({ ok: true, missing: [], blockedHosts: [row, ROWS[1]] }) });
+        expect(by['blocked-hosts'], JSON.stringify(row)).toMatchObject({ status: 'warn', detail: expect.stringMatching(re), fix: expect.stringMatching(/resolvectl query/) });
+      }
+    });
+
+    it("doctor's own lookup (the host's resolver and docker.dns, as wsd asks): an address HLG-HOSTS does not drop warns (wsd's next round adds it)", async () => {
+      const asked: string[] = [];
+      const lookupBlockedHost: DoctorDeps['lookupBlockedHost'] = async (_c, name) => (asked.push(name), name === 'fg.nilware.io' ? { kind: 'ok', addresses: ['194.154.32.138', '194.154.32.250', '1.1.1.1', '127.0.0.1'] } : { kind: 'failed', error: 'ETIMEOUT' });
+      const by = await run({ runner: await host(), lookupBlockedHost });
+      expect(asked).toEqual(['fg.nilware.io', 'tkd.nilware.io']);
+      // docker.dns (1.1.1.1) and loopback are never blocked: not expected in HLG-HOSTS either
+      expect(by['blocked-hosts']).toMatchObject({ status: 'warn', detail: expect.stringMatching(/^fg\.nilware\.io: doctor's own lookup gives 194\.154\.32\.250, which HLG-HOSTS does not drop/) });
+      expect(by['blocked-hosts'].detail).not.toMatch(/1\.1\.1\.1|127\.0\.0\.1/);
+      const same = await run({ runner: await host(), lookupBlockedHost: async (_c, name) => ({ kind: 'ok', addresses: name === 'fg.nilware.io' ? ['194.154.32.138'] : ['2.86.135.216'] }) });
+      expect(same['blocked-hosts'].status).toBe('pass');
+    });
+
+    it('a module the caps need is missing: fail naming it; a bridge that drifted from its caps: fail naming the drift; one without caps although they are configured: warn', async () => {
+      await capped();
+      const mods = await run({ runner: await host({ missingModules: ['ifb', 'act_mirred'] }) });
+      expect(mods['net-modules']).toMatchObject({ status: 'fail', detail: 'missing: act_mirred, ifb (modprobe -n)', fix: expect.stringMatching(/linux-modules-extra.*CONFIG_NET_SCH_INGRESS/) });
+      const drift = await run({ runner: await host({ drift: (h) => h.devs.get('hlg7')!.classes.delete('1:20') }) });
+      expect(drift['net-limits']).toMatchObject({ status: 'fail', detail: 'hlg7 (downlink): class 1:20 (the limit) is missing', fix: expect.stringMatching(/tc -s qdisc show dev hlg<n>/) });
+      await createDockerClient(fake.socketPath).createNetwork(workspaceNetworkSpec({ seq: 8, user: 1002, subnet: '10.213.0.128/28' }));
+      const old = await run({ runner: await host() });
+      expect(old['net-limits']).toMatchObject({ status: 'warn', detail: expect.stringMatching(/workspace 8 runs without network limits/) });
+    });
+
+    it('nothing configured: the blocked hosts and the network limits are skipped (no tc, no modprobe, no iptables run)', async () => {
+      const runner = await host();
+      const by = await run({ runner, loadConfig: async () => ({ ...config, limits: { quotaGb: 50, cpus: 4, memoryGb: 6, pids: 2048, tmpGb: 2, maxProjects: 20, maxRunningProjects: 4, maxAttachmentMb: 50 } }) as CloudConfig });
+      expect(by['blocked-hosts'].status).toBe('skip');
+      expect(by['net-modules'].status).toBe('skip');
+      expect(by['net-limits'].status).toBe('skip');
+      expect(runner.calls.filter((c) => ['modprobe', 'iptables'].includes(c.file) || (c.file === 'tc' && c.args[0] === '-V'))).toEqual([]);
+    });
+  });
+
+  it('ageText: seconds, minutes, hours, days', () => {
+    expect([0, 89_000, 91_000, 89 * 60_000, 3 * 3600_000, 47 * 3600_000, 49 * 3600_000].map(ageText)).toEqual(['0 s', '89 s', '2 min', '89 min', '3 h', '47 h', '2 days']);
   });
 
   it('the firewall is asked of wsd on admin.sock (its own snapshot of the rules); wsd not answering fails with the fix', async () => {
@@ -1259,6 +1392,28 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       await runDoctor(['--json', '--no-probe'], pubDeps(), (s) => (out += s));
       expect(JSON.parse(out).facts.publish).toMatchObject({ domain: 'halugraph.cc', sites: 2 });
     });
+  });
+
+  it("the probe workspace installs and checks the network limits on its real bridge (this host's tc against the parser), and removes the IFB", async () => {
+    const runDir = path.join(dir, 'probe-run-tc');
+    const h = fakeTc();
+    h.addBridge('hlg900005');
+    const findings = await probeWorkspace(createDockerClient(fake.socketPath), config, { lanGateway: async () => '192.168.1.1', runner: h.runner }, { runDir, hostAddrs: ['203.0.113.7'], random: () => Buffer.from([0, 0, 0, 5]) });
+    const tc = findings.find((f) => f.id === 'probe:net-limits');
+    expect(tc).toMatchObject({ status: 'pass', detail: expect.stringMatching(/^installed and checked on hlg900005: down 100 Mbit\/s, up 50 Mbit\/s/) });
+    // the probe's own caps when cloud.yaml sets none; the IFB is gone afterwards
+    expect(h.runner.calls.some((c) => c.args.join(' ').includes('classid 1:20 htb rate 100mbit'))).toBe(true);
+    expect(h.devs.has('hlgup900005')).toBe(false);
+    // tc refuses (no ifb module): a warning while no limit is configured, a failure once one is
+    const n = fakeTc({ noIfb: true });
+    n.addBridge('hlg900005');
+    const warned = await probeWorkspace(createDockerClient(fake.socketPath), config, { lanGateway: async () => '192.168.1.1', runner: n.runner }, { runDir, hostAddrs: ['203.0.113.7'], random: () => Buffer.from([0, 0, 0, 5]) });
+    expect(warned.find((f) => f.id === 'probe:net-limits')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/Cannot find device "hlgup900005"/), fix: expect.stringMatching(/before setting limits\.net_down_mbit/) });
+    const capped = { ...config, limits: { ...config.limits, netDownMbit: 30, netUpMbit: 20 } } as CloudConfig;
+    const failed = await probeWorkspace(createDockerClient(fake.socketPath), capped, { lanGateway: async () => '192.168.1.1', runner: n.runner }, { runDir, hostAddrs: ['203.0.113.7'], random: () => Buffer.from([0, 0, 0, 5]) });
+    expect(failed.find((f) => f.id === 'probe:net-limits')).toMatchObject({ status: 'fail' });
+    expect(n.runner.calls.some((c) => c.args.join(' ').includes('classid 1:20 htb rate 30mbit'))).toBe(true);
+    expect(fake.networks.size).toBe(0);
   });
 
   it('the probe workspace: two containers with the workspace options, test labels and uids, removed afterwards', async () => {

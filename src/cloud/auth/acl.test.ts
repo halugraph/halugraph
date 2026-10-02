@@ -148,7 +148,8 @@ describe('parseAcl: the strict schema (spec §13.3)', () => {
     // the minimums themselves pass parseAcl and wsd's own check of ensure_workspace
     const text =
       `version: 1\nusers:\n  - github: a\n    quota_gb: ${ACL_LIMIT_MIN.quotaGb}\n    cpus: ${ACL_LIMIT_MIN.cpus}\n    memory_gb: ${ACL_LIMIT_MIN.memoryGb}\n` +
-      `    pids: ${ACL_LIMIT_MIN.pids}\n    max_projects: ${ACL_LIMIT_MIN.maxProjects}\n    max_running_projects: ${ACL_LIMIT_MIN.maxRunningProjects}\n`;
+      `    pids: ${ACL_LIMIT_MIN.pids}\n    max_projects: ${ACL_LIMIT_MIN.maxProjects}\n    max_running_projects: ${ACL_LIMIT_MIN.maxRunningProjects}\n` +
+      `    net_down_mbit: ${ACL_LIMIT_MIN.netDownMbit}\n    net_up_mbit: ${ACL_LIMIT_MIN.netUpMbit}\n`;
     const r = parseAcl(text, MAX);
     if (!r.ok) throw new Error(r.error);
     const limits = { ...effectiveLimits(config, r.acl.users[0].overrides), tmpBytes: 1024 * 1024 };
@@ -166,6 +167,45 @@ describe('parseAcl: the strict schema (spec §13.3)', () => {
       for (let j = 0; j < n; j++) s += rng.pick(alphabet);
       expect(() => parseAcl(s, MAX), `seed ${seed} input ${JSON.stringify(s)}`).not.toThrow();
     }
+  });
+});
+
+describe('network caps per user (spec §13.4 Resources): net_down_mbit / net_up_mbit like cpus / memory_gb', () => {
+  const NET_MAX = { ...MAX, netDownMbit: 1000, netUpMbit: 500 };
+
+  it('an override within limits_max reaches the decision; without one the cloud.yaml caps (or none) apply', () => {
+    const r = parseAcl('version: 1\nusers:\n  - github: fast\n    id: 7\n    net_down_mbit: 1000\n    net_up_mbit: 500\n  - github: plain\n    id: 8\n', NET_MAX);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.acl.users[0].overrides).toEqual({ netDownMbit: 1000, netUpMbit: 500 });
+    const capped = { ...config, limits: { ...config.limits, netDownMbit: 100, netUpMbit: 50 } };
+    expect(decideAcl(r.acl, { id: 7, login: 'fast' }, capped)).toMatchObject({ allowed: true, limits: { netDownMbit: 1000, netUpMbit: 500 } });
+    expect(decideAcl(r.acl, { id: 8, login: 'plain' }, capped)).toMatchObject({ allowed: true, limits: { netDownMbit: 100, netUpMbit: 50 } });
+    // no cap anywhere: no key (wsd shapes nothing)
+    const none = decideAcl(r.acl, { id: 8, login: 'plain' }, config);
+    expect(none.allowed && none.limits).not.toHaveProperty('netDownMbit');
+    expect(none.allowed && none.limits).not.toHaveProperty('netUpMbit');
+  });
+
+  it('refuses a cap above limits_max, below 1 Mbit or not whole (never clamped)', () => {
+    for (const [line, re] of [
+      ['net_down_mbit: 1001', /net_down_mbit must be between 1 and 1000/],
+      ['net_up_mbit: 501', /net_up_mbit must be between 1 and 500/],
+      ['net_up_mbit: 0', /net_up_mbit must be between 1 and 500/],
+      ['net_down_mbit: 99.5', /net_down_mbit must be a whole number/],
+      ['net_down_mbit: fast', /net_down_mbit must be a number/],
+    ] as const) {
+      const r = parseAcl(`version: 1\nusers:\n  - github: a\n    ${line}\n`, NET_MAX);
+      expect(r.ok, line).toBe(false);
+      expect((r as { error: string }).error, line).toMatch(re);
+    }
+    // a limits_max without network caps (a configuration built in code): wsd's own bound
+    expect(parseAcl('version: 1\nusers:\n  - github: a\n    net_down_mbit: 10000\n', MAX).ok).toBe(true);
+    expect(parseAcl('version: 1\nusers:\n  - github: a\n    net_down_mbit: 10001\n', MAX).ok).toBe(false);
+  });
+
+  it('a password ACL takes them too', () => {
+    const r = parseAcl('version: 1\nusers:\n  - login: alice\n    net_up_mbit: 20\n', NET_MAX, 'password');
+    expect(r).toMatchObject({ ok: true, acl: { users: [{ login: 'alice', overrides: { netUpMbit: 20 } }] } });
   });
 });
 
@@ -723,7 +763,7 @@ describe.skipIf(!POSIX)('createAclSource: file checks and reloads — cloud mode
     write('version: 1\nusers:\n  - github: a\n    quota: 5\n');
     const s = source();
     const load = await s.reload();
-    expect(load).toMatchObject({ ok: false, error: `${file}:4:5: unknown key "quota" (allowed: github, id, role, publish, quota_gb, cpus, memory_gb, pids, max_projects, max_running_projects)` });
+    expect(load).toMatchObject({ ok: false, error: `${file}:4:5: unknown key "quota" (allowed: github, id, role, publish, quota_gb, cpus, memory_gb, pids, max_projects, max_running_projects, net_down_mbit, net_up_mbit)` });
     expect(load.sha256).toMatch(/^[0-9a-f]{64}$/);
     s.close();
   });

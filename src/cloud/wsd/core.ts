@@ -8,6 +8,9 @@
  *                     grow, e2fsck -p, losetup, mount), the network (own /28), the run folder (passwd, group, a
  *                     new key), the container; → the supervisor's address and key, and what happened to the
  *                     volume (`volume: {created?, grownToGb?}`, for the gateway's audit)
+ *                     With bandwidth caps (`limits.netDownMbit` / `netUpMbit`, spec §13.4 Resources) the network is
+ *                     labelled with them and the shaper installs them on `hlg<n>` before the container is created (a
+ *                     start whose caps cannot be installed fails, cleaned up; one without caps removes a leftover IFB)
  *   stop_workspace    stop (SIGTERM, 10 s, SIGKILL) and remove the container and its network, measure, unmount
  *   host-only (admin.sock): grow, retire, volume_check, volume_shrink — "maintenance": they hold the user's lock,
  *                     and while one runs ensure_workspace for that number answers `maintenance` ("under
@@ -19,7 +22,12 @@
  * one number and a number belongs to one user, whatever a caller sends. The file fails closed: a damaged one
  * stops every new binding (stop and status still work, by the containers' labels); a missing one is rebuilt from
  * the workspace containers and networks, and an image whose owner is not on record is never handed to anyone.
- * Limits are capped by `limits_max`. wsd never connects to a workspace and never runs `docker exec`.
+ * Limits are capped by `limits_max`; when cloud.yaml sets `limits.net_*_mbit`, a start without that cap is refused
+ * (never started uncapped). wsd never connects to a workspace and never runs `docker exec`.
+ *
+ * The 60 s loop: `firewallTick` (the names of `firewall.extra_blocked_hosts` looked up first, so a moved address is
+ * repaired as drift in `HLG-HOSTS`), then `shapingTick` (every capped workspace network: check, reinstall what drifted
+ * under the user's lock, stop the workspace when that fails — `cloud-net-limits-missing`).
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -27,17 +35,21 @@ import type { Readable } from 'node:stream';
 import { LOGIN_RE } from '../../shared/cloudNames';
 import type { Clock, CloudConfig, EnsureWorkspaceRequest, JobOutcome, JobRequest, VolumeUsage, WorkspaceEndpoint, WsdApi, WsdStatusRow } from '../contracts';
 import { supervisorPublicHost } from '../workspace/home';
+import type { BlockedHosts } from './blockedHosts';
 import {
   allocateSubnet,
   DockerError,
+  formatIpv4,
   isHostInSubnet,
   LABEL_JOB,
   LABEL_SEQ,
   LABEL_TEST,
   LABEL_VERSION,
   LABEL_WORKSPACE,
+  parseCidr,
   SUPERVISOR_PORT,
   VERSION_RE,
+  workspaceBridgeName,
   workspaceContainerName,
   workspaceContainerSpec,
   workspaceNetworkName,
@@ -50,6 +62,7 @@ import { JobRequestError, type JobRunner } from './jobs';
 import { groupFile, newWorkspaceKey, passwdFile, WORKSPACE_KEY_RE } from './passwd';
 import { WsdError, type MaintenanceRow, type VolumeCheckOutcome, type WsdEndpoint } from './protocol';
 import { keyedMutex } from './runner';
+import { shapingTargetOf, workspaceIfbName, type Shaper, type ShapingTarget } from './shaping';
 import { GIB, isValidSeq, VolumeError, workspaceUid, type MaintenanceOptions, type VolumeManager } from './volumes';
 
 export interface WsdCore extends WsdApi {
@@ -78,7 +91,14 @@ export interface WsdCore extends WsdApi {
    * refuse starts. → what the check found.
    */
   firewallTick(): Promise<string[]>;
-  /** Run `firewallTick` every `intervalMs` (spec: 60 s); returns the stop function. */
+  /**
+   * One round of the bandwidth caps (spec §13.4 Resources): every running workspace network wsd labelled with caps is
+   * checked against them; drift is reinstalled (under the user's lock, nothing stops; a failed reinstall is tried once
+   * more at once); a workspace whose caps cannot be reinstalled is stopped (`cloud-net-limits-missing` in the journal; it
+   * never runs without them). → what the checks found.
+   */
+  shapingTick(): Promise<string[]>;
+  /** Run `firewallTick`, then `shapingTick`, every `intervalMs` (spec: 60 s); returns the stop function. */
   startFirewallLoop(intervalMs?: number): () => void;
   /** Whether starts are refused because the firewall is incomplete. */
   refusing(): boolean;
@@ -93,6 +113,10 @@ export interface WsdCoreOptions {
   firewall: Firewall;
   /** null when no GitHub App key is configured (jobs then answer not-configured). */
   jobs: Pick<JobRunner, 'run'> | null;
+  /** tc on the workspace bridges (shaping.ts). Without it a start that asks for caps is refused (never started uncapped). */
+  shaper?: Shaper;
+  /** `firewall.extra_blocked_hosts` (blockedHosts.ts): looked up at the start of every firewall round, reported by firewall_check. */
+  blockedHosts?: Pick<BlockedHosts, 'refresh' | 'report'>;
   /** `/run/halugraph-wsd`: run folders are `<runDir>/ws/<n>`. */
   runDir: string;
   /** Default `<dirname(store.images)>/wsd-state.json`. */
@@ -319,8 +343,16 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     if (l.memoryBytes > m.memoryGb * GIB) over.push('memory');
     if (l.pids > m.pids) over.push('pids');
     if (l.maxRunningProjects > m.maxRunningProjects) over.push('running projects');
+    // an unset cap is no cap; limits_max bounds a cap that is asked for
+    if (l.netDownMbit !== undefined && m.netDownMbit !== undefined && l.netDownMbit > m.netDownMbit) over.push('network down');
+    if (l.netUpMbit !== undefined && m.netUpMbit !== undefined && l.netUpMbit > m.netUpMbit) over.push('network up');
     if (l.tmpBytes > Math.max(config.limits.tmpGb * GIB, 0) || l.tmpBytes > l.memoryBytes) over.push('/tmp');
     if (over.length) throw new WsdError('bad-request', `limits above limits_max: ${over.join(', ')}`);
+    // cloud.yaml caps every workspace: a request without a cap is refused, never started uncapped (cpus and memory are
+    // bounded by limits_max whatever the gateway sends; for the network, a missing cap would be no cap — an older or a
+    // misbehaving gateway). The ACL's overrides are numbers, so no legitimate request lacks one.
+    const missing = [...(config.limits.netDownMbit !== undefined && l.netDownMbit === undefined ? ['down'] : []), ...(config.limits.netUpMbit !== undefined && l.netUpMbit === undefined ? ['up'] : [])];
+    if (missing.length) throw new WsdError('bad-request', `a start without the network limits cloud.yaml sets: ${missing.join(', ')} (restart halugraph-gateway after changing limits.net_*_mbit)`);
   }
 
   /** install() as a list of what is still missing: a throw (the host's addresses unlisted …) is "could not reinstall". */
@@ -345,6 +377,8 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     await docker.stopContainer(name, 10);
     await docker.removeContainer(name);
     await docker.removeNetwork(workspaceNetworkName(seq)).catch((e) => log(`wsd: removing ${workspaceNetworkName(seq)}: ${(e as Error).message}`));
+    // the bridge's qdiscs went with the bridge; the uplink's IFB is a device of its own
+    await o.shaper?.remove(seq).catch((e: unknown) => log(`wsd: removing ${workspaceIfbName(seq)}: ${(e as Error).message}`));
     if (user !== null) {
       const usage = await volumes.usage(seq).catch(() => null);
       if (usage) await rememberUsage(user, usage);
@@ -378,6 +412,35 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     throw e;
   };
 
+  /** The caps of a start: the network's labels and the shaper's target (bridge address = the /28's gateway). */
+  const capsOf = (l: EnsureWorkspaceRequest['limits']) => ({
+    ...(l.netDownMbit !== undefined ? { netDownMbit: l.netDownMbit } : {}),
+    ...(l.netUpMbit !== undefined ? { netUpMbit: l.netUpMbit } : {}),
+  });
+  /**
+   * Install the caps on the new bridge, before the container starts (it never runs uncapped); a start without caps
+   * clears an IFB an earlier start may have left. Throws `failed` when they cannot be installed.
+   */
+  async function applyCaps(seq: number, subnet: string, l: EnsureWorkspaceRequest['limits']): Promise<void> {
+    if (l.netDownMbit === undefined && l.netUpMbit === undefined) {
+      await o.shaper?.remove(seq).catch(() => undefined);
+      return;
+    }
+    if (!o.shaper) throw new WsdError('failed', 'this wsd cannot apply network limits (no shaper); the workspace was not started');
+    const net = parseCidr(subnet);
+    if (!net) throw new WsdError('failed', `workspace ${seq} has no usable subnet for its network limits`);
+    const target: ShapingTarget = {
+      seq,
+      bridge: workspaceBridgeName(seq),
+      ifb: workspaceIfbName(seq),
+      hostAddress: formatIpv4(net.base + 1),
+      ...(l.netDownMbit !== undefined ? { downMbit: l.netDownMbit } : {}),
+      ...(l.netUpMbit !== undefined ? { upMbit: l.netUpMbit } : {}),
+    };
+    const problems = await o.shaper.install(target).catch((e: unknown) => [(e as Error).message]);
+    if (problems.length > 0) throw new WsdError('failed', `the workspace's network limits could not be installed: ${problems.join('; ')}`);
+  }
+
   async function startSeq(r: EnsureWorkspaceRequest): Promise<WsdEndpoint> {
     const seq = r.seq;
     const name = workspaceContainerName(seq);
@@ -407,7 +470,8 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
       const used = (await docker.listNetworks()).flatMap((n) => (n.IPAM?.Config ?? []).map((c) => c.Subnet ?? '')).filter(Boolean);
       const subnet = allocateSubnet(config.docker.subnetPool, used, seq);
       if (!subnet) throw new WsdError('busy', 'docker.subnet_pool has no free /28');
-      await docker.createNetwork(workspaceNetworkSpec({ seq, user: r.user, subnet, extraLabels: o.extraLabels }));
+      await docker.createNetwork(workspaceNetworkSpec({ seq, user: r.user, subnet, extraLabels: o.extraLabels, ...capsOf(r.limits) }));
+      await applyCaps(seq, subnet, r.limits);
       const key = newWorkspaceKey(o.random);
       await writeRunFolder(seq, uid, r.login, key);
       const spec = workspaceContainerSpec({
@@ -442,6 +506,7 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
       await docker.stopContainer(name, 10).catch(() => undefined);
       await docker.removeContainer(name).catch(() => undefined);
       await docker.removeNetwork(net).catch(() => undefined);
+      await o.shaper?.remove(seq).catch(() => undefined);
       await volumes.stop(seq).catch((err) => log(`wsd: cleaning up workspace ${seq}: ${(err as Error).message}`));
       if (e instanceof DockerError) throw new WsdError('failed', e.message);
       throw e;
@@ -664,7 +729,7 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
 
     async firewallCheck() {
       const missing = await fwLock('fw', () => firewall.check());
-      return { ok: missing.length === 0, missing };
+      return { ok: missing.length === 0, missing, ...(o.blockedHosts ? { blockedHosts: o.blockedHosts.report() } : {}) };
     },
 
     async retire(user) {
@@ -678,6 +743,8 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
       // Drift (a jump pushed down by Docker, fail2ban or ufw; a chain with a missing or extra rule) is repaired
       // behind the guard without stopping anything; only a rule that cannot be (re)installed stops every workspace.
       // a check or an install that throws fails closed: counted as missing, never just a line in the loop's log
+      // the blocked names first (never throws): a moved address is then drift in HLG-HOSTS, repaired below
+      await o.blockedHosts?.refresh().catch((e: unknown) => log(`wsd: the blocked hosts could not be looked up: ${(e as Error).message}`));
       const missing = await fwLock('fw', () => firewall.check()).catch((e: unknown) => [`the firewall could not be checked: ${(e as Error).message}`]);
       if (missing.length === 0) return [];
       const still = await installFirewall();
@@ -693,6 +760,41 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
       return missing;
     },
 
+    async shapingTick() {
+      const shaper = o.shaper;
+      if (!shaper) return [];
+      const found: string[] = [];
+      const capped = (t: ShapingTarget) => t.downMbit !== undefined || t.upMbit !== undefined;
+      const problemsOf = (t: ShapingTarget) => shaper.check(t).catch((e: unknown) => [`${t.bridge}: the check failed: ${(e as Error).message}`]);
+      for (const n of await docker.listNetworks(LABEL_WORKSPACE)) {
+        const first = shapingTargetOf(n);
+        if (!first || !capped(first.target)) continue;
+        const problems = await problemsOf(first.target);
+        if (problems.length === 0) continue;
+        found.push(...problems);
+        const seq = first.target.seq;
+        await volumes
+          .locked(seq, async () => {
+            // under the user's lock (a start or stop may have changed the network meanwhile): what is there now
+            const now = await docker.inspectNetwork(workspaceNetworkName(seq));
+            const cur = now ? shapingTargetOf(now) : null;
+            if (!cur || !capped(cur.target) || (await problemsOf(cur.target)).length === 0) return;
+            const reinstall = () => shaper.install(cur.target).catch((e: unknown) => [(e as Error).message]);
+            let still = await reinstall();
+            // one failure may pass (tc's timeout under load, EBUSY): tried once more at once before the workspace stops
+            if (still.length > 0) {
+              log(`wsd: network limits of workspace ${seq}: the reinstall failed (${still.join('; ')}); trying once more`);
+              still = await reinstall();
+            }
+            if (still.length === 0) return log(`wsd: network limits of workspace ${seq} repaired: ${problems.join('; ')}`);
+            log(`wsd: cloud-net-limits-missing: workspace ${seq}: ${still.join('; ')} — stopping it (a workspace never runs without its network limits)`);
+            await stopSeq(seq, cur.user, 'net-limits');
+          })
+          .catch((e: unknown) => log(`wsd: the network limits of workspace ${seq}: ${(e as Error).message}`));
+      }
+      return found;
+    },
+
     startFirewallLoop(intervalMs = 60_000) {
       let busy = false;
       const t = setInterval(() => {
@@ -701,6 +803,8 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
         core
           .firewallTick()
           .catch((e) => log(`wsd: firewall check failed: ${(e as Error).message}`))
+          .then(() => core.shapingTick())
+          .catch((e) => log(`wsd: network limits check failed: ${(e as Error).message}`))
           .finally(() => {
             busy = false;
           });
