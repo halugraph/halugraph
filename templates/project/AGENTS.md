@@ -60,7 +60,7 @@ repeat forever:
 
 | event | produced when | what you do |
 |---|---|---|
-| `compile` | the user pressed **Compile** (F5) | Follow **`process/compile.md`** step by step with the event's `compileId`, `graph`, `paths`, `previous`, `seededFrom` and `diagnostics` — its Step 1 runs `compile start <id>`, its end is `tools/cmd/halugraph-client compile done <id>` (or `--failed`). With `seededFrom`, `app/` already holds the previous app: update it in place (Steps 6–7). Report problems with `error --compile <id>`. Then `wait`. |
+| `compile` | the user pressed **Compile** (F5) | Follow **`process/compile.md`** step by step with the event's `compileId`, `graph`, `paths`, `previous`, `seededFrom` and `diagnostics` — its Step 1 runs `compile start <id>`, its end is `tools/cmd/halugraph-client compile done <id>` (or `--failed`). With `seededFrom`, `app/` already holds the previous app: update it in place (Steps 6–7). Big or heavy work: offer subagents (its Step 4). Report problems with `error --compile <id>`. Then `wait`. |
 | `message` | the user wrote to you in the Agent panel | `text` is their instruction; `context` may name a `graph`, `nodes` or a `nodeType`. Do it (§5), answer with `notify` (short) or `dialog` (longer), then `wait`. |
 | `answer` | the user answered a dialog after your blocking `ask`/`dialog` had timed out | Look up what the question was for (you recorded it — §4), continue that task with the answer, then `wait`. |
 | `cancel` | the user cancelled a compile | Stop working on that compile immediately (it is already marked cancelled — do not call `compile done`). Set status idle, then `wait`. Already stopped because `events` showed it (or it is for a compile you are not working on)? Just `wait`. |
@@ -80,7 +80,7 @@ queued, stop right there; the `cancel` event itself will arrive at your next `wa
 | show what you are doing | `tools/cmd/halugraph-client status agent "Compiling synth…" --state busy` |
 | back to waiting | `tools/cmd/halugraph-client status agent "Ready" --state idle` |
 | compile progress (Compiles panel + status bar) | `tools/cmd/halugraph-client compile progress <id> "Generating node modules" --progress 0.5` |
-| short result / alert (toast) | `tools/cmd/halugraph-client notify "Added a reverb after the filter — save with Ctrl+S to keep it" --level success` |
+| short result / alert (toast) | `tools/cmd/halugraph-client notify "Added a reverb — Ctrl+S saves it" --level success` |
 | longer explanation (markdown dialog) | `tools/cmd/halugraph-client dialog --title "What I changed" --markdown "…"` or `--file agents/tmp/reply.md` |
 | a blocking question | `tools/cmd/halugraph-client ask "Should the synth be polyphonic?" --choice "Mono" --choice "Poly"` |
 | report a problem on the graph | `tools/cmd/halugraph-client error "…" --graph synth --node osc1 --compile <id>` (§6) |

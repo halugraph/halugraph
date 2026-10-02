@@ -267,6 +267,51 @@ light/dark switch keeps working.
 
 ---
 
+## The cheap test mode (`?hlg-quality=low`)
+
+Tests open the build with `?hlg-quality=low` (`process/compile.md` Step 11): halugraph.com workspaces render
+WebGL in software, without a GPU. A **heavy visual node** — a shader, a 3D scene, particles, video effects —
+reads the parameter once, with `new URLSearchParams(location.search).get('hlg-quality') === 'low'`, and then
+renders cheaply: about half the internal resolution, fewer particles and instances, simpler post-processing,
+a capped frame rate. Without the parameter it renders at full quality: the shipped app and the App picture
+never set it. Other nodes ignore it; several heavy nodes may share the check in one `src/lib/` helper
+(with subagents, you write it before you start them).
+
+```ts
+// src/nodes/main/stars.ts — a heavy visual node with the cheap test mode
+import { h, type NodeContext, type NodeInstance } from '../../hlg-runtime.ts';
+
+type Outputs = { element: HTMLCanvasElement };
+
+/** The cheap test mode (tests only): half resolution, a tenth of the stars, 30 frames a second. */
+const LOW = new URLSearchParams(location.search).get('hlg-quality') === 'low';
+
+export default function node_stars(ctx: NodeContext<Outputs>): NodeInstance {
+  const canvas = h('canvas', { class: 'hlg-canvas hlg-canvas--full' });
+  ctx.emit('element', canvas);
+  const c = canvas.getContext('2d');
+  if (!c) {
+    ctx.error('This browser cannot draw on a canvas');
+    return {};
+  }
+  const scale = Math.min(devicePixelRatio, 2) * (LOW ? 0.5 : 1);
+  const stars = Array.from({ length: LOW ? 300 : 3000 }, (_, i) => ({ x: (i * 0.618) % 1, y: (i * 0.382) % 1 }));
+  let last = -Infinity;
+  ctx.onFrame((time) => {
+    if (LOW && time - last < 1000 / 30) return; // the capped frame rate
+    last = time;
+    const width = Math.round(canvas.clientWidth * scale);
+    const height = Math.round(canvas.clientHeight * scale);
+    if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
+    c.clearRect(0, 0, width, height);
+    for (const s of stars) c.fillRect(s.x * width, ((s.y + time / 20000) % 1) * height, 2 * scale, 2 * scale);
+  });
+  return {};
+}
+```
+
+---
+
 ## Attachments (embedded files)
 
 A node in the graph can carry **attachments** (`attachments` in the resolved graph). Only the ones with

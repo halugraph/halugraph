@@ -1798,7 +1798,10 @@ describe('compile updates in the agent docs (spec §6.4)', () => {
       expect(e, e).not.toMatch(/[`$\n]/);
     }
     expect(new Set(all).size).toBe(all.length); // never the same line twice
-    expect(compile).not.toMatch(/drum machine/i);
+    // the examples are this procedure's own (the synth), never a fixed drum machine; Step 4's fan-out part names drum
+    // machines as a kind of heavy node (compile-guidelines.test.ts), so the rule is checked without that part
+    for (const e of all) expect(e, e).not.toMatch(/drum machine/i);
+    expect(compile.replace(section('#### Big or heavy work: offer subagents', '### Step 5'), '')).not.toMatch(/drum machine/i);
   });
 
   it('the MCP note maps log onto its tool and says a chained line is two calls', () => {

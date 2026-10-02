@@ -91,8 +91,8 @@ this compile's facts.
   comes next. Plain words for the artist: their node names and what the nodes do. No code, file paths,
   commands, error dumps or stack traces — problems go to `error --compile <id>`, details to `plan.md`.
   No backticks or `$` either: inside the double quotes the shell would run them.
-- **Who**: only you post updates — not helper agents you start (every `log` line during the compile lands
-  under it).
+- **Who**: only you post updates — not the subagents (Step 4) or other helper agents you start (every `log`
+  line during the compile lands under it). While they work, keep posting yours.
 - A setback you are fixing gets `--level warning`. The result belongs in `compile done --summary`
   (Step 12), not in an update.
 
@@ -179,6 +179,55 @@ Write `agents/compiles/<id>/plan.md` (template in §3): your reading of the app,
 (module path + interpretation), how you read every reference attachment and where each embedded one
 goes, assumptions, questions, reuse decisions. It is the artist-readable
 record of what you built and why — keep it honest and short.
+
+#### Big or heavy work: offer subagents
+
+With the plan written, judge the **work** (not the size of the drawing): does it split cleanly into pieces
+that subagents can write in parallel?
+
+- **When**: about **15 or more new or changed modules**, or a small or dense graph with **several heavy
+  nodes** — 3 or more new or changed shaders, 3D scenes, audio engines, drum machines or state-machine
+  directors. Count only new or changed ones, from your reuse decisions (Step 6's diff when `previous` is
+  set): a recompile that changes one label is small work, however heavy the graph.
+- **How to split**: by **subgraph** first (one subgraph per subagent), then by **groups of heavy nodes of a
+  similar kind**. Nodes coupled through shared state or a hand-made protocol (a director and what it
+  drives) stay together: with you, or in one subagent.
+- **Dense wiring is no obstacle**: modules meet only at their ports, and you write every wiring file,
+  `src/main.ts` and `app/package.json` yourself. Before you start them, write in `plan.md` what every port
+  that crosses between pieces carries (its §6 kind and `Outputs` type, §4.4).
+- **Not** when the pieces would need constant coordination, when the work is small, or when you cannot
+  start subagents (Codex): then write the modules one by one, without asking.
+
+**Ask the artist**, naming your split and why, unless `agents/memory.md` (User preferences) already holds
+their answer:
+
+```bash
+tools/cmd/halugraph-client ask "4 worlds as separate subgraphs plus 3 shaders: 4 subagents in parallel (faster, uses more of your plan's usage) or one by one?" --title "Split the work?" --choice "In parallel" --choice "One by one" --timeout 100
+```
+
+Write the answer into `agents/memory.md` under User preferences (e.g. *big compiles: subagents in
+parallel*), so you do not ask again every compile; the artist can change it any time (a message to you,
+or an edit of that file). The question waits 100 s (`--timeout 100`), not the default 9 minutes: the
+compile must not stall. No answer in time (`pending`): go one by one this time; when its `answer` event
+comes later, write that answer into `agents/memory.md` for next time.
+
+**Subagent rules** (Step 7):
+
+- Each subagent gets a **disjoint list of module files** (`app/src/nodes/<graph>/<nodeId>.ts`, plus
+  helpers in `app/src/lib/` that only it uses), `plan.md`, the **node specs** (their entries of the
+  resolved graph, their type files in `agents/compiles/<id>/input/nodes/`, their reference attachments),
+  the module conventions — this file's §4.1, §4.3–§4.4, §6 and §7 — and the runtime README
+  `process/templates/vite-app/README.md`.
+- It **writes only its listed files** and never runs `npm` or the build — never the wiring files
+  (`app/src/graphs/`), `src/main.ts`, `app/package.json`, `index.html`, `src/style.css`, `public/assets/`,
+  another subagent's files or halugraph's API (no client command, no halugraph tool). You install every
+  library first (Step 5) and write the helpers several pieces share (e.g. the one `hlg-quality` check, §7)
+  before you start them. It reports problems and assumptions back to you; you report them
+  (`error --compile <id>`) and note them in `plan.md`. Tell each one in its prompt that it is your subagent and
+  skips AGENTS.md's startup and wait loop (it reads CLAUDE.md too): a subagent that waited would take your events.
+- Start them **in the background**, so you keep posting the updates for the artist (§2) while they work —
+  one as each reports back — and peek at `events`; on a `cancel`, stop them before you go idle (§5).
+  When all have reported back, type-check (Step 8) and build (Step 9) as usual.
 
 ### Step 5 — Toolchain (once per project)
 
@@ -335,10 +384,17 @@ over it** — that would throw away its title, styles and dependencies.
 5. Style: extend `src/style.css` for this app's look (the output node's action is the design brief,
    its reference attachments show it); prefer the CSS variables at the top of the file.
 
+**With subagents** (the artist agreed, Step 4): after items 1–3, start them in the background with their
+lists of modules (Step 4's rules); meanwhile write the wiring files, `src/main.ts` and `index.html` yourself
+(item 4) and the style (item 5). When every subagent has reported back, check that every module of the
+plan is there (`ls agents/compiles/<id>/app/src/nodes/<graph>/`), then go on to Step 8. **Update** when you
+hand out the pieces and as each subagent reports back, e.g. *Four helpers are writing the 4 worlds and the 3 shaders;
+I am wiring the page meanwhile*.
+
 Progress: `compile progress <id> "Generating node modules (5/9)" --progress 0.5 && … log "Wrote 5 of 9 modules (the oscillators, the filter and the envelope); the mixer next"` — update every 5 modules you write, and after about 10 tool calls without one (a long module).
 
 Peek at the queue now and then (`tools/cmd/halugraph-client events`): a queued `cancel` for this
-compile means stop immediately (§5).
+compile means stop immediately (§5), your subagents too.
 
 ### Step 8 — Type-check
 
@@ -456,6 +512,45 @@ ls agents/compiles/build/<id>/assets/<nodeId>/
 - Every embedded attachment is in the build: the `ls … /assets/<nodeId>/` above lists its file name
   for each node with `embed` attachments (no reference attachment is there), and each is listed
   in its node's `g.add` meta.
+
+**Testing in a browser.** When you test the build with Playwright (AGENTS.md §8), keep every run light:
+halugraph.com workspaces have no GPU — WebGL renders in software on about 4 CPUs, so one full-size frame
+of a shader or a 3D scene can take seconds.
+
+- **A small viewport**: about **640 × 360** (or the smallest size the layout supports) at **device scale
+  1**. Only the App picture (`halugraph-picture.mjs`) is 1200 × 630.
+- **The cheap test mode**: open the build with **`?hlg-quality=low`** — heavy visual nodes then render
+  cheaply (§7). The App picture and the shipped app never use it.
+- **Mind the clock**: wait for a few frames or a specific state, never a whole animation; short timeouts
+  (seconds, not minutes); assert on the DOM or the app's state (`window.__hlg`) rather than on pixels; no
+  video or trace recording unless you are debugging a failure; Chromium by default — Firefox and WebKit
+  only to check compatibility; always close the browser, also when a check fails.
+
+Save a check like the one below as `agents/compiles/<id>/check.mjs` and run it with
+`node agents/compiles/<id>/check.mjs <the build address>` (where the event says the build is served). Under
+`agents/compiles/` it imports `@playwright/test` from the shared toolchain: install that there once, like a
+library (Step 5), at the version of the browsers you have — on halugraph.com
+`npm install --prefix agents/compiles --save-dev "@playwright/test@$HALUGRAPH_PLAYWRIGHT_VERSION"`. It brings
+no browsers; never install any.
+
+```js
+// agents/compiles/<id>/check.mjs — run: node agents/compiles/<id>/check.mjs <the build address>
+import { chromium } from '@playwright/test';
+
+const buildUrl = process.argv[2];
+const browser = await chromium.launch();                      // Firefox / WebKit only to check compatibility
+try {
+  const page = await browser.newPage({ viewport: { width: 640, height: 360 }, deviceScaleFactor: 1 });
+  page.setDefaultTimeout(5000);                                 // seconds, not minutes
+  await page.goto(`${buildUrl}?hlg-quality=low`);
+  await page.waitForFunction(() => window.__hlg !== undefined); // the graph runs
+  // two frames — not a whole animation
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  // drive it like the artist would, then assert on the DOM or window.__hlg — not on pixels
+} finally {
+  await browser.close();                                        // always, also after a failed check
+}
+```
 
 ### Step 12 — Done
 
@@ -753,7 +848,7 @@ hot-reload handling) as is.
 ## 5. Cancellation
 
 If a `cancel` for this compile shows up in `tools/cmd/halugraph-client events` (or arrives at `wait`):
-stop immediately, do **not** call `compile done` (the compile is already marked cancelled), leave the
+stop immediately (the subagents you started too, Step 4), do **not** call `compile done` (the compile is already marked cancelled), leave the
 folders as they are, `status agent "Ready" --state idle`, and `wait`. The `cancel` event you peeked
 at still arrives at that `wait`; you have already handled it, so just `wait` again. A `cancel` for a
 compile you are not working on needs nothing either.
@@ -814,6 +909,11 @@ report it (review) and implement the most sensible conversion the action allows.
   `localStorage.clear()`; do not reach into `window.parent`.
 - **Performance.** One animation loop (`ctx.onFrame`), no work when nothing changes, cap
   `devicePixelRatio` at 2 for canvases/WebGL, reuse typed arrays, dispose GPU/audio resources.
+- **A cheap test mode.** A heavy visual node (a shader, a 3D scene, particles, video effects) reads
+  `?hlg-quality=low` from the page's address — `new URLSearchParams(location.search).get('hlg-quality') === 'low'`
+  (`process/templates/vite-app/README.md`) — and then renders cheaply: about half the internal resolution,
+  fewer particles and instances, simpler post-processing, a capped frame rate. Without the parameter it
+  renders at full quality. Only tests use it (Step 11).
 - **Errors are visible.** Uncaught errors show in the page (main.ts + runtime banner). Don't swallow
   exceptions; report them with `ctx.error`.
 - **Accessibility.** Real `<button>`/`<input>` elements, labels, visible focus, keyboard operation.

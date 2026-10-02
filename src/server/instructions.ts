@@ -38,6 +38,17 @@
  * after the loop; the MCP server instructions one clause. Projects keep their process/compile.md and client (spec
  * §2.1), so the event text carries the rule to older projects too. Without these lines every compile and hello text is
  * byte for byte what it was (instructions.test.ts compares with the earlier pinned digests).
+ *
+ * *(fan-out and test speed, spec §6.2)* Two compile guidelines the user asked for, carried by the compile text because
+ * projects keep their process/compile.md (spec §2.1). Fan-out: three lines after step 4 in every compile text — big or
+ * heavy work that splits cleanly may go to subagents; the agent asks the artist once (the client's `ask`, MCP `ask_user`,
+ * the same question, answers and a 100 s wait) and remembers the answer in agents/memory.md; subagents get the module
+ * conventions and write their listed module files only, started in the background so the lead keeps posting updates and
+ * sees a cancel. Test speed: a hosted workspace renders WebGL in software, so the hosted step 9 (with
+ * `localPreviewBaseUrl`) gains one line after its sentence — build the cheap test mode `?hlg-quality=low` into heavy
+ * visual nodes, test at a small viewport at device scale 1 with it, short waits — the same in both dialects; the step 9 sentence itself stays as spec §13.7 quotes it, and local texts never get the
+ * line (they say nothing about testing). Without these lines every text is byte for byte what it was (the pinned
+ * digests of instructions.test.ts are compared without them).
  */
 import type { CompileEvent, Diagnostic, MessageEvent, AnswerEvent, ProjectInfo, Severity } from '../shared/types';
 import { compilePaths } from './compiles';
@@ -119,7 +130,21 @@ interface Vocabulary {
   compileDoneName: string;
   /** *(compile updates)* An update for the artist during a compile (a `log` line, spec §6.4). */
   update: string;
+  /** *(fan-out)* The question whether to split the work across subagents (compile step 4). */
+  askSplit: string;
+  /** *(fan-out)* What a subagent never uses of halugraph, in a parenthesis. */
+  noHalugraph: string;
 }
+
+/** *(fan-out)* The split question: the agent fills in its split (the example is the user's own) and the count. */
+const SPLIT_QUESTION = "<your split, e.g. 4 worlds as separate subgraphs plus 3 shaders>: <n> subagents in parallel (faster, uses more of your plan's usage) or one by one?";
+const SPLIT_TITLE = 'Split the work?';
+const SPLIT_CHOICES = ['In parallel', 'One by one'];
+/**
+ * *(fan-out)* How long the split question waits: not the default 540 s — an artist who walked away must not hold the
+ * compile for 9 minutes. 100 s fits Claude Code's 2-minute Bash default and its MCP background cap (mcp/waitCaps.ts).
+ */
+const SPLIT_TIMEOUT_S = 100;
 
 const CLI_WORDS: Vocabulary = {
   compileStart: (id) => `${CLIENT} compile start ${id}`,
@@ -139,6 +164,8 @@ const CLI_WORDS: Vocabulary = {
   dialogCancel: `${CLIENT} dialog-cancel <id>`,
   compileDoneName: 'compile done',
   update: `${CLIENT} log "<what you did>; <what comes next>"`,
+  askSplit: `${CLIENT} ask "${SPLIT_QUESTION}" --title "${SPLIT_TITLE}" ${SPLIT_CHOICES.map((c) => `--choice "${c}"`).join(' ')} --timeout ${SPLIT_TIMEOUT_S}`,
+  noHalugraph: `no ${CLIENT} commands`,
 };
 
 const MCP_WORDS: Vocabulary = {
@@ -159,6 +186,8 @@ const MCP_WORDS: Vocabulary = {
   dialogCancel: mcpCall('dialog_cancel', { id: '<id>' }),
   compileDoneName: 'compile_done',
   update: mcpCall('log', { text: '<what you did>; <what comes next>' }),
+  askSplit: mcpCall('ask_user', { question: SPLIT_QUESTION, title: SPLIT_TITLE, choices: SPLIT_CHOICES, timeout_s: SPLIT_TIMEOUT_S }),
+  noHalugraph: 'no halugraph tools',
 };
 
 function words(dialect: Dialect | undefined): Vocabulary {
@@ -182,6 +211,28 @@ const UPDATE_CADENCE_LINE =
 function helloUpdateLine(w: Vocabulary): string {
   return `During a compile, keep the artist posted: after each step, one short update with ${w.update} — they follow it in the Agent panel.`;
 }
+
+/**
+ * *(fan-out)* Compile step 4: big or heavy work (by the work, not the drawing: a small dense graph of heavy nodes counts;
+ * only new or changed nodes count) may be split across subagents — offered once, the answer remembered; the lead keeps
+ * the wiring, the shared files, npm and the build, and the updates. Self-contained: a project made before this has no
+ * process/compile.md Step 4, so the no-answer fallback and what a subagent gets travel here too.
+ */
+function fanOutLines(w: Vocabulary): string[] {
+  return [
+    `   Big or heavy work (about 15 or more new or changed modules, or a small or dense graph with 3 or more new or changed heavy nodes: shaders, 3D scenes, audio engines, drum machines, state-machine directors; count from your reuse decisions, with a previous compile from the diff of step 5) that splits cleanly? Offer subagents (process/compile.md Step 4) unless agents/memory.md (User preferences) already holds the artist's answer: ask with ${w.askSplit} and write the answer there; no answer in time (pending): one by one this time, and write a later answer there for next time. Not when the pieces need constant coordination or the work is small; if you cannot start subagents (Codex), write the modules one by one without asking.`,
+    '   Split by subgraph first (one per subagent), then by groups of heavy nodes of a similar kind; nodes coupled through shared state or a hand-made protocol (a director and what it drives) stay together, with you or in one subagent. Dense wiring is no obstacle: modules meet only at their ports, and you write every wiring file, main.ts and app/package.json; before you start them, write in the plan what every port that crosses between pieces carries (its kind and Outputs type, process/compile.md §6).',
+    `   Each subagent gets a disjoint list of module files, the plan, the node specs, process/compile.md §4.1, §4.3–§4.4, §6 and §7 and process/templates/vite-app/README.md; it writes only its listed files and never runs npm or the build — never the wiring files, main.ts, app/package.json, another subagent's files or halugraph (${w.noHalugraph}); tell each in its prompt that it is your subagent and skips AGENTS.md's startup and wait loop. Install every library and write the helpers several pieces share before you start them. Start them in the background, so you keep posting the updates while they work and peek at ${w.events} (on a cancel, stop them first); when all have reported back, type-check and build as usual.`,
+  ];
+}
+
+/**
+ * *(test speed)* The hosted step 9's second line — the same in both dialects: a workspace renders WebGL in software
+ * (no GPU, a few CPUs), so heavy visual nodes get a cheap test mode (an instruction: a project made before this has a
+ * compile.md and README that never ask for it) and tests use it at a small viewport.
+ */
+const TEST_LIGHT_LINE =
+  "   Test light: this workspace renders WebGL in software, without a GPU. Give heavy visual nodes (shaders, 3D, particles, video) a cheap test mode: when new URLSearchParams(location.search).get('hlg-quality') === 'low', render at about half resolution, with fewer particles and instances, simpler post-processing and a capped frame rate; without it, at full quality (the shipped app and the App picture never use it). Test at a viewport of about 640×360 at device scale 1 (only the App picture is 1200×630), with ?hlg-quality=low on the build's address. Wait for a few frames or a state, not whole animations; short timeouts; assert on the DOM or window.__hlg, not pixels; no video or trace unless debugging; Chromium unless checking compatibility; always close the browser.";
 
 /**
  * *(M7)* A Playwright version as the texts may quote it: exactly x.y.z, decimal numbers without leading zeros (at most
@@ -314,7 +365,7 @@ export function compileInstructions(
       `   Review the graph per process/review.md. Fatal problems: ask the user (${w.ask('…')}) or fail the compile.`,
     );
   }
-  lines.push(`   Report every problem you find with: ${w.reportError(id)}`, `4. Write your interpretation and plan to ${paths.plan}.`);
+  lines.push(`   Report every problem you find with: ${w.reportError(id)}`, `4. Write your interpretation and plan to ${paths.plan}.`, ...fanOutLines(w));
   if (e.seededFrom) {
     const prev = compilePaths(e.seededFrom);
     lines.push(
@@ -339,6 +390,8 @@ export function compileInstructions(
     `8. Check that ${paths.build}/index.html exists, then finish: ${w.compileDone(id)}`,
     `   If you cannot produce a working build: ${w.compileFailed(id)}`,
     step9,
+    // *(test speed)* hosted: tests run in this workspace, where WebGL renders in software
+    ...(ctx.localPreviewBaseUrl ? [TEST_LIGHT_LINE] : []),
     `10. Update agents/memory.md, run ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
     `If ${w.events} shows a cancel event for ${id}, stop immediately and do not call ${w.compileDoneName}.`,
   );

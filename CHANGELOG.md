@@ -4,6 +4,22 @@
 
 ### Follow-ups after the first deployment
 
+- **Compile guidelines: subagent fan-out, and fast browser tests** (asked for: "ask the user for fan out to
+  subagents if the graph is big", "also if the graph is dense but the work is complex enough and can be broken
+  down", and "use lower resolution proxies and be mindful of rendering speed during tests"). After the plan, the
+  agent judges the work (about 15+ new or changed modules, or 3+ new or changed heavy nodes — shaders, 3D, audio
+  engines, state machines; a one-label recompile is small), proposes a split (subgraphs first, then groups of heavy
+  nodes; coupled nodes stay together; the ports between pieces written into plan.md first) and asks the artist
+  with `ask` / `ask_user` (100 s; no answer = one by one; the answer remembered in agents/memory.md; Codex never
+  asks). Subagents get their module files, the plan, the node specs and the module conventions, write only their
+  files, never run npm or the build or touch halugraph, are told they skip AGENTS.md's startup and wait loop, and
+  run in the background so the lead keeps posting updates and sees a cancel. Tests: heavy visual nodes get a cheap
+  mode under `?hlg-quality=low` (about half resolution, fewer particles, simpler post-processing, capped frame
+  rate; never in the shipped app or the App picture); browser tests at 640×360, device scale 1, waiting for frames
+  or state, Chromium by default, always closing the browser. In compile.md (Steps 4, 7, 11, §7), the vite-app
+  README, a one-line AGENTS.md pointer (19,488 of 19,500 bytes) and the compile text in both dialects (hosted:
+  a "Test light" line), so existing projects get both. One builder, a reviewer (12 findings, 11 fixed), a
+  verifier with 27 mutation checks.
 - **A taller bottom panel, and optional auto-collapse** (asked for: "by default make the bottom panel a bit taller so
   the terminal view is better visible, and add an auto collapse feature that can be turned on"). A fresh or reset
   layout gives the bottom group 35% of the workbench (320–420 px, at most 45%; was 220 px): a terminal shows 15–16

@@ -9,6 +9,7 @@ import { AgentBridge } from './bridge';
 import { compilePaths } from './compiles';
 import { startServer } from './server';
 import { removeTree } from './testSpawn';
+import { CLAUDE_BACKGROUND_CAP_S } from './mcp/waitCaps';
 import {
   CLIENT,
   MCP_PROCESS_NOTE,
@@ -504,10 +505,24 @@ const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8
  * prefixes. Without them every text is byte for byte what it was: the pinned digests below were taken before.
  */
 const UPDATE_LINE_PREFIXES = ['   Keep the artist posted (', '   Also post an update every 5 modules', 'During a compile, keep the artist posted'];
+/**
+ * *(fan-out and test speed, spec §6.2)* The lines the two compile guidelines added — the fan-out lines after step 4
+ * (every compile text) and the test-light line after the hosted step 9 — matched by their prefixes. The pinned digests
+ * below were taken before them, so the pin tests remove these lines as well: proof that nothing else changed. A
+ * deliberate update of the pins' filter (not of the digests), as the compile updates did before.
+ */
+const GUIDELINE_LINE_PREFIXES = ['   Big or heavy work (', '   Split by subgraph first (', '   Each subagent gets ', '   Test light: '];
 function withoutUpdateLines(text: string): string {
   return text
     .split('\n')
     .filter((l) => !UPDATE_LINE_PREFIXES.some((p) => l.startsWith(p)))
+    .join('\n');
+}
+/** The text without the compile-update lines and without the guideline lines (what the pinned digests were taken of). */
+function withoutAddedLines(text: string): string {
+  return withoutUpdateLines(text)
+    .split('\n')
+    .filter((l) => !GUIDELINE_LINE_PREFIXES.some((p) => l.startsWith(p)))
     .join('\n');
 }
 
@@ -547,7 +562,7 @@ function textsWithoutLocalPreview(): Record<string, string> {
 }
 
 describe('(M7) Preview access: local texts are unchanged', () => {
-  it('every compile and hello text without hosted.localPreviewBaseUrl is byte-identical to before (pinned digests; re-checked for compile updates: without their lines)', () => {
+  it('every compile and hello text without hosted.localPreviewBaseUrl is byte-identical to before (pinned digests; re-checked for compile updates and for the fan-out lines: without their lines)', () => {
     const texts = textsWithoutLocalPreview();
     const PINNED: Record<string, string> = {
       'cli compile, no context': '0b803fb6cb823e1e4b13763d2bcd506b98d12b7648f2ca759d65a0f309f937d1',
@@ -576,7 +591,9 @@ describe('(M7) Preview access: local texts are unchanged', () => {
       'mcp hello, hosted without a local preview address': 'e09392370f6528bab35fa66548df015c9b2f5371d2f0561e3b76974ec683b4af',
     };
     for (const [k, t] of Object.entries(texts)) expect(withoutUpdateLines(t), `${k} lacks the compile-update lines`).not.toBe(t);
-    const digests = Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(withoutUpdateLines(t))]));
+    // *(fan-out and test speed)* every compile text has the guideline lines (the filter is not vacuous), no hello text has any
+    for (const [k, t] of Object.entries(texts)) expect(withoutAddedLines(t) !== withoutUpdateLines(t), k).toBe(k.includes(' compile'));
+    const digests = Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(withoutAddedLines(t))]));
     for (const [k, digest] of Object.entries(PINNED)) expect(digests[k], `${k} changed:\n${texts[k]}`).toBe(digest);
     expect(digests).toEqual(PINNED);
   });
@@ -608,7 +625,11 @@ describe('(M7) Preview access: hosted texts name the preview listener inside the
     for (const dialect of ['cli', 'mcp'] as const) {
       for (const extra of [{}, { previous: PREV }, { previous: PREV, seededFrom: PREV }]) {
         const text = hostedCompile(dialect, extra);
-        const lines = text.split('\n');
+        // *(test speed, spec §6.2)* the hosted step 9 is followed by one more line, the test-light line: the comparison
+        // with the public-only text below leaves it out (the step 9 sentence itself stays the spec §13.7 one)
+        const all = text.split('\n');
+        expect(all[all.indexOf(STEP_9) + 1], dialect).toMatch(/^ {3}Test light: /);
+        const lines = all.filter((l) => !l.startsWith('   Test light: '));
         expect(lines.filter((l) => l.startsWith('9. ')), dialect).toEqual([STEP_9]);
         expect(text).toContain('where your sandbox allows local connections');
         // the same text with the old (public-only) context differs only in step 9
@@ -714,7 +735,7 @@ describe('(M7) Playwright in the workspace: hosted hello and compile texts name 
     return out;
   }
 
-  it('hosted texts without a Playwright version are byte-identical to before (pinned digests; re-checked for compile updates: without their lines)', () => {
+  it('hosted texts without a Playwright version are byte-identical to before (pinned digests; re-checked for compile updates, the fan-out lines and the test-light line: without their lines)', () => {
     const texts = hostedTexts();
     const PINNED: Record<string, string> = {
       'cli compile': 'd3bec8d557aa3cbec9ef8ce72fd6350bb2a9aff8bed1b1a0571ef72bb9cca5e1',
@@ -737,7 +758,9 @@ describe('(M7) Playwright in the workspace: hosted hello and compile texts name 
       'mcp hello undefined, pending and dialogs': 'b8f2d3394fd91bb850b6103e9092a88fb4d6f6d58873ba871f436bb52e186dd1',
     };
     for (const [k, t] of Object.entries(texts)) expect(withoutUpdateLines(t), `${k} lacks the compile-update lines`).not.toBe(t);
-    const digests = Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(withoutUpdateLines(t))]));
+    // *(fan-out and test speed)* every compile text has the guideline lines (the filter is not vacuous), no hello text has any
+    for (const [k, t] of Object.entries(texts)) expect(withoutAddedLines(t) !== withoutUpdateLines(t), k).toBe(k.includes(' compile'));
+    const digests = Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(withoutAddedLines(t))]));
     for (const [k, digest] of Object.entries(PINNED)) expect(digests[k], `${k} changed:\n${texts[k]}`).toBe(digest);
     expect(digests).toEqual(PINNED);
   });
@@ -868,7 +891,9 @@ describe('compile updates: the compile, hello and MCP server texts tell the agen
     for (const text of [cli, mcp]) {
       expect(text).toContain('under 200 characters');
       expect(text).toContain('"Read examples/synth: <n> nodes; reviewing it next"');
-      expect(text).not.toMatch(/drum machine/i);
+      // never a fixed example (a drum machine); the fan-out lines (spec §6.2) name drum machines as a kind of heavy node,
+      // so the rule is checked without them
+      expect(text.split('\n').filter((l) => !GUIDELINE_LINE_PREFIXES.some((p) => l.startsWith(p))).join('\n')).not.toMatch(/drum machine/i);
       expect(text).not.toContain('"Read main:');
     }
     // the example itself is a valid update: short, plain words, no backtick or $
@@ -950,5 +975,193 @@ describe('compile updates: the compile, hello and MCP server texts tell the agen
       const added = text.split('\n').filter((l) => UPDATE_LINE_PREFIXES.some((p) => l.startsWith(p)));
       expect(added).toEqual([stepOne('main', dialect), CADENCE]);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// *(fan-out and test speed, spec §6.2)* two compile guidelines the user asked for. Projects keep their
+// process/compile.md (spec §2.1), so the compile text carries them: (1) big or heavy work may be split across
+// subagents — the agent asks the artist once; (2) hosted workspaces render WebGL in software — tests stay light.
+// ---------------------------------------------------------------------------
+
+describe('fan-out and test speed: the compile text carries both guidelines', () => {
+  it('the subagent rule says to tell each subagent it skips AGENTS.md’s startup and wait loop, in both dialects', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      const text = compileInstructions({ compileId: ID, graph: 'worlds', paths: compilePaths(ID), diagnostics: [], previewUrl: `/preview/${ID}/` }, { dialect });
+      expect(text, dialect).toMatch(/tell each in its prompt that it is your subagent and skips AGENTS\.md's startup and wait loop/);
+    }
+  });
+
+  const LOCAL = 'http://127.0.0.1:41234/preview/';
+  const PUBLIC = 'https://abcdefghijklmnop.hlgpv.example/preview/';
+  const event = (extra: Partial<Parameters<typeof compileInstructions>[0]> = {}) => ({ compileId: ID, graph: 'worlds', paths: compilePaths(ID), diagnostics: [], previewUrl: `/preview/${ID}/`, ...extra });
+  const QUESTION = "<your split, e.g. 4 worlds as separate subgraphs plus 3 shaders>: <n> subagents in parallel (faster, uses more of your plan's usage) or one by one?";
+  /**
+   * The question, as each dialect asks it: the client's ask / the ask_user tool, the same question, answers and wait —
+   * 100 s, not the default 540: an artist who walked away must not hold the compile for 9 minutes (review finding 4).
+   */
+  const ASK = {
+    cli: `${CLIENT} ask "${QUESTION}" --title "Split the work?" --choice "In parallel" --choice "One by one" --timeout 100`,
+    mcp: `ask_user {"question":"${QUESTION}","title":"Split the work?","choices":["In parallel","One by one"],"timeout_s":100}`,
+  };
+  const EVENTS = { cli: `${CLIENT} events`, mcp: 'list_events' };
+  const fanOutLines = (dialect: 'cli' | 'mcp') => [
+    `   Big or heavy work (about 15 or more new or changed modules, or a small or dense graph with 3 or more new or changed heavy nodes: shaders, 3D scenes, audio engines, drum machines, state-machine directors; count from your reuse decisions, with a previous compile from the diff of step 5) that splits cleanly? Offer subagents (process/compile.md Step 4) unless agents/memory.md (User preferences) already holds the artist's answer: ask with ${ASK[dialect]} and write the answer there; no answer in time (pending): one by one this time, and write a later answer there for next time. Not when the pieces need constant coordination or the work is small; if you cannot start subagents (Codex), write the modules one by one without asking.`,
+    "   Split by subgraph first (one per subagent), then by groups of heavy nodes of a similar kind; nodes coupled through shared state or a hand-made protocol (a director and what it drives) stay together, with you or in one subagent. Dense wiring is no obstacle: modules meet only at their ports, and you write every wiring file, main.ts and app/package.json; before you start them, write in the plan what every port that crosses between pieces carries (its kind and Outputs type, process/compile.md §6).",
+    `   Each subagent gets a disjoint list of module files, the plan, the node specs, process/compile.md §4.1, §4.3–§4.4, §6 and §7 and process/templates/vite-app/README.md; it writes only its listed files and never runs npm or the build — never the wiring files, main.ts, app/package.json, another subagent's files or halugraph (no ${dialect === 'cli' ? `${CLIENT} commands` : 'halugraph tools'}); tell each in its prompt that it is your subagent and skips AGENTS.md's startup and wait loop. Install every library and write the helpers several pieces share before you start them. Start them in the background, so you keep posting the updates while they work and peek at ${EVENTS[dialect]} (on a cancel, stop them first); when all have reported back, type-check and build as usual.`,
+  ];
+  /** The hosted step 9's second line — the same in both dialects. */
+  const TEST_LIGHT =
+    "   Test light: this workspace renders WebGL in software, without a GPU. Give heavy visual nodes (shaders, 3D, particles, video) a cheap test mode: when new URLSearchParams(location.search).get('hlg-quality') === 'low', render at about half resolution, with fewer particles and instances, simpler post-processing and a capped frame rate; without it, at full quality (the shipped app and the App picture never use it). Test at a viewport of about 640×360 at device scale 1 (only the App picture is 1200×630), with ?hlg-quality=low on the build's address. Wait for a few frames or a state, not whole animations; short timeouts; assert on the DOM or window.__hlg, not pixels; no video or trace unless debugging; Chromium unless checking compatibility; always close the browser.";
+  const contexts = (dialect: 'cli' | 'mcp') => [
+    { dialect },
+    { dialect, url: 'http://127.0.0.1:4747/', previewBaseUrl: 'http://127.0.0.1:4748/preview/', attachments: { reference: 1, embed: 1 } },
+    { dialect, url: 'http://127.0.0.1:41233/', previewBaseUrl: PUBLIC },
+    { dialect, url: 'http://127.0.0.1:41233/', previewBaseUrl: PUBLIC, localPreviewBaseUrl: LOCAL },
+    { dialect, url: 'http://127.0.0.1:41233/', previewBaseUrl: PUBLIC, localPreviewBaseUrl: LOCAL, playwrightVersion: '1.63.0' },
+  ];
+  const extras = [{}, { previous: PREV }, { previous: PREV, seededFrom: PREV, diagnostics: [diag(1), diag(2, 'warning')] }];
+
+  it('step 4: three lines right after "Write your interpretation and plan", before step 5 — every compile text, both dialects', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      for (const ctx of contexts(dialect)) {
+        for (const extra of extras) {
+          const lines = compileInstructions(event(extra), ctx).split('\n');
+          const at = lines.findIndex((l) => l.startsWith('4. Write your interpretation and plan to '));
+          expect(at, JSON.stringify(ctx)).toBeGreaterThan(0);
+          expect(lines.slice(at + 1, at + 4)).toEqual(fanOutLines(dialect));
+          expect(lines[at + 4]).toMatch(/^5\. /);
+          expect(lines.filter((l) => l.includes('subagent')).length).toBe(3);
+        }
+      }
+    }
+  });
+
+  it('the triggers, the split, the subagent rules and the exceptions are all there', () => {
+    const text = fanOutLines('cli').join('\n');
+    for (const needle of [
+      'about 15 or more new or changed modules',
+      // only NEW or CHANGED heavy nodes count (a one-label recompile of a graph with 5 shaders is small work), counted
+      // from the reuse decisions — the event's step 5 diff (review finding 7)
+      'a small or dense graph with 3 or more new or changed heavy nodes: shaders, 3D scenes, audio engines, drum machines, state-machine directors',
+      'count from your reuse decisions, with a previous compile from the diff of step 5',
+      'agents/memory.md (User preferences)',
+      // older projects have no compile.md Step 4: the no-answer fallback and the late answer travel in the text (finding 6)
+      'no answer in time (pending): one by one this time, and write a later answer there for next time',
+      'Split by subgraph first (one per subagent), then by groups of heavy nodes of a similar kind',
+      'nodes coupled through shared state or a hand-made protocol (a director and what it drives) stay together',
+      'Dense wiring is no obstacle: modules meet only at their ports',
+      'you write every wiring file, main.ts and app/package.json',
+      // the plan template has no port types: what crosses between pieces is written down first (finding 8)
+      'before you start them, write in the plan what every port that crosses between pieces carries (its kind and Outputs type, process/compile.md §6)',
+      // the module contract lives in compile.md, not in the runtime README (finding 1)
+      'a disjoint list of module files, the plan, the node specs, process/compile.md §4.1, §4.3–§4.4, §6 and §7 and process/templates/vite-app/README.md',
+      // an allowlist: no shared file, no npm into the shared node_modules, no build (finding 2)
+      "it writes only its listed files and never runs npm or the build — never the wiring files, main.ts, app/package.json, another subagent's files or halugraph",
+      'Install every library and write the helpers several pieces share before you start them',
+      // the lead can post and see a cancel only while they run in the background (finding 3)
+      `Start them in the background, so you keep posting the updates while they work and peek at ${CLIENT} events (on a cancel, stop them first)`,
+      'when all have reported back, type-check and build as usual',
+      'Not when the pieces need constant coordination or the work is small',
+      'if you cannot start subagents (Codex), write the modules one by one without asking',
+    ]) {
+      expect(text, needle).toContain(needle);
+    }
+    expect(text).not.toContain('whose types the plan fixes');
+  });
+
+  it('the question waits 100 s at most — below Claude Code’s 2-minute Bash default and its MCP background cap — never the default 540 s', () => {
+    expect(ASK.cli.endsWith(' --timeout 100')).toBe(true);
+    expect(JSON.parse(ASK.mcp.slice('ask_user '.length))).toMatchObject({ timeout_s: 100 });
+    expect(100).toBeLessThanOrEqual(CLAUDE_BACKGROUND_CAP_S); // an MCP ask_user is never cut short before it
+    expect(100).toBeLessThan(120); // Claude Code's Bash tool default: no 600000 ms timeout needed for this call
+    for (const dialect of ['cli', 'mcp'] as const) {
+      const text = compileInstructions(event(), { dialect });
+      expect(text.split(ASK[dialect])).toHaveLength(2);
+      expect(text).not.toMatch(/--timeout 540|"timeout_s":540/);
+    }
+  });
+
+  it('cli asks with the client’s ask (title, two choices, the question quoted for the shell); mcp with ask_user — never the client', () => {
+    const cli = compileInstructions(event(), { dialect: 'cli' });
+    expect(cli).toContain(ASK.cli);
+    expect(cli).not.toContain('ask_user');
+    // the shell sees one quoted question: no double quote, backtick or $ inside it
+    expect(QUESTION).not.toMatch(/["`$]/);
+    for (const dialect of ['mcp'] as const) {
+      for (const ctx of contexts(dialect)) {
+        const text = compileInstructions(event({ previous: PREV, seededFrom: PREV }), ctx);
+        expect(text).toContain(ASK.mcp);
+        const rest = text.split(MCP_PROCESS_NOTE).join('');
+        expect(rest).not.toContain(CLIENT);
+        expect(rest).not.toContain('halugraph-client');
+        expect(rest).not.toMatch(/--choice|--title|--timeout/);
+      }
+    }
+    const args = JSON.parse(ASK.mcp.slice('ask_user '.length)) as Record<string, unknown>;
+    expect(args).toEqual({ question: QUESTION, title: 'Split the work?', choices: ['In parallel', 'One by one'], timeout_s: 100 });
+  });
+
+  it('hosted step 9: one more line right after it, the same in both dialects, with or without Playwright', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      for (const ctx of contexts(dialect).filter((c) => 'localPreviewBaseUrl' in c)) {
+        for (const extra of extras) {
+          const lines = compileInstructions(event(extra), ctx).split('\n');
+          const at = lines.findIndex((l) => l.startsWith('9. '));
+          expect(lines[at + 1], JSON.stringify(ctx)).toBe(TEST_LIGHT);
+          expect(lines[at + 2]).toMatch(/^10\. /);
+          expect(lines.filter((l) => l === TEST_LIGHT)).toHaveLength(1);
+        }
+      }
+    }
+  });
+
+  it('the test-light line: small viewport at device scale 1, the cheap test mode, the clock, Chromium, the browser closed', () => {
+    for (const needle of [
+      'renders WebGL in software, without a GPU',
+      // an instruction to BUILD the mode — a project made before it (frozen compile.md and README) is told here only
+      // (review finding 5); the same expression as process/compile.md §7 and the vite-app README
+      "Give heavy visual nodes (shaders, 3D, particles, video) a cheap test mode: when new URLSearchParams(location.search).get('hlg-quality') === 'low', render at about half resolution, with fewer particles and instances, simpler post-processing and a capped frame rate",
+      'without it, at full quality (the shipped app and the App picture never use it)',
+      'Test at a viewport of about 640×360 at device scale 1',
+      'only the App picture is 1200×630',
+      "with ?hlg-quality=low on the build's address",
+      'Wait for a few frames or a state, not whole animations',
+      'short timeouts',
+      'assert on the DOM or window.__hlg, not pixels',
+      'no video or trace unless debugging',
+      'Chromium unless checking compatibility',
+      'always close the browser',
+    ]) {
+      expect(TEST_LIGHT, needle).toContain(needle);
+    }
+    expect(TEST_LIGHT).not.toMatch(/[`]|halugraph-client|_[a-z]+ \{/); // names neither the client nor a tool
+  });
+
+  it('local mode and an older hosted server (no local preview address) never get it: nothing about the quality parameter or the viewport', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      for (const ctx of contexts(dialect).filter((c) => !('localPreviewBaseUrl' in c))) {
+        for (const extra of extras) {
+          const text = compileInstructions(event(extra), { ...ctx, playwrightVersion: '1.63.0' });
+          expect(text).not.toMatch(/hlg-quality|640×360|Test light/);
+          const lines = text.split('\n');
+          expect(lines[lines.findIndex((l) => l.startsWith('9. ')) + 1]).toMatch(/^10\. /);
+        }
+      }
+    }
+  });
+
+  it('the added lines are exactly these (nothing else changed: the pinned digests above are taken without them)', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      const text = compileInstructions(event({ previous: PREV }), { dialect, url: 'http://127.0.0.1:41233/', previewBaseUrl: PUBLIC, localPreviewBaseUrl: LOCAL });
+      const added = text.split('\n').filter((l) => GUIDELINE_LINE_PREFIXES.some((p) => l.startsWith(p)));
+      expect(added).toEqual([...fanOutLines(dialect), TEST_LIGHT]);
+    }
+  });
+
+  it('hello and the MCP server instructions do not change', () => {
+    const project: ProjectInfo = { root: '/r', hlg: { halugraph: '0.1.0', name: 'P', description: '', main: 'main' }, version: '0.1.0', url: 'http://127.0.0.1:4747/', previewBaseUrl: 'http://127.0.0.1:4748/preview/', socket: null, pid: 1 };
+    for (const dialect of ['cli', 'mcp'] as const) expect(helloInstructions({ project, pendingEvents: 0, dialect })).not.toMatch(/subagent|hlg-quality/);
+    expect(mcpServerInstructions({ projectName: 'P' })).not.toMatch(/subagent|hlg-quality/);
   });
 });

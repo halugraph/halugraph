@@ -263,6 +263,16 @@ appears with its question, maybe some choices and a text field.
 The agent also uses dialogs to explain things at length (what it changed, a list of assumptions) —
 these have an **OK** button.
 
+**Splitting a big compile.** When a compile is big (about 15 or more nodes to write) or has several heavy
+nodes to write (three or more shaders, 3D scenes, audio engines, drum machines), an agent that can start
+**subagents** (Claude Code can, Codex cannot) may offer to split the work: *"4 worlds as separate subgraphs
+plus 3 shaders: 4 subagents in parallel (faster, uses more of your plan's usage) or one by one?"* Answer
+**In parallel** or **One by one**. It asks once and remembers your answer in `agents/memory.md` (under
+*User preferences*); to change it, tell the agent or edit that line. It waits 100 seconds for your answer: without
+one it goes one by one this time, and an answer you give later counts from the next compile. In parallel, each
+subagent writes its own nodes' code while the agent itself wires them together and keeps posting the compile's
+updates — you see one compile, as always.
+
 ## Problems
 
 During a compile the agent reviews your graph like a compiler reviews code (the checklist is in

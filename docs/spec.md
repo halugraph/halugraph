@@ -1324,6 +1324,40 @@ the rule as one line after the loop, and the MCP server `instructions` in one cl
 lines every compile and `hello` text is byte for byte what it was (`instructions.test.ts` removes them and
 compares with the earlier pinned digests).
 
+*(Fan-out and test speed)* Two compile guidelines (process/compile.md Step 4, Step 11 and §7; the vite-app README),
+carried by the compile text for projects that keep an older `process/compile.md` (§2.1):
+
+* **Fan-out to subagents.** Both dialects add three lines after step 4. Big or heavy work that splits cleanly — about
+  15 or more new or changed modules, or a small or dense graph with 3 or more new or changed heavy nodes (shaders, 3D
+  scenes, audio engines, drum machines, state-machine directors), counted from the reuse decisions — may go to
+  subagents. Unless `agents/memory.md` (User preferences) already holds the artist's answer, the agent asks once,
+  naming its split, and writes the answer there: `tools/cmd/halugraph-client ask "<split>: <n> subagents in parallel
+  (faster, uses more of your plan's usage) or one by one?" --title "Split the work?" --choice "In parallel" --choice
+  "One by one" --timeout 100` (MCP: `ask_user` with the same question and title, `"choices": ["In parallel", "One by
+  one"], "timeout_s": 100` — 100 s, not the default 540, so an absent artist does not hold the compile); no answer in
+  time: one by one this time, and a later answer is written there for next time. It splits by subgraph first, then by
+  groups of heavy nodes of a similar kind; nodes coupled through shared state or a hand-made protocol stay together,
+  and the plan says what every port between pieces carries. Each subagent gets a disjoint list of module files, the
+  plan, the node specs, process/compile.md §4.1, §4.3–§4.4, §6 and §7 and the runtime README; it writes only its
+  listed files and never runs npm or the build — never the wiring files, `main.ts`, `app/package.json`, another
+  subagent's files or halugraph (the `cli` text says no client commands, the `mcp` text no halugraph tools). The lead
+  installs the libraries, writes the shared helpers and the wiring, starts the subagents in the background and keeps
+  posting the updates (and peeking at the queue: a cancel stops them too). Not for small or tightly coupled work, nor
+  where the agent cannot start subagents (Codex: one by one, no question).
+* **Test speed.** A hosted workspace renders WebGL in software (no GPU, about 4 CPUs). With
+  `hosted.localPreviewBaseUrl`, step 9 gains one line after its sentence (which stays as §13.7 quotes it), the same
+  in both dialects: test light — the agent gives heavy visual nodes a cheap test mode (when
+  `new URLSearchParams(location.search).get('hlg-quality') === 'low'`: about half resolution, fewer particles and
+  instances, simpler post-processing, a capped frame rate — full quality without it; the shipped app and the App
+  picture never use it; an instruction, since older projects' compile.md never asks for the mode), tests at a
+  viewport of about 640×360 at device scale 1 (only the App picture is 1200×630) with `?hlg-quality=low` on the
+  build's address — waits for a few frames or a state, short timeouts, assertions on the
+  DOM or `window.__hlg` rather than pixels, no video or trace unless debugging, Chromium unless checking
+  compatibility, the browser always closed. Local texts say nothing about testing and do not get it.
+
+Without these lines every compile text is byte for byte what it was (`instructions.test.ts` removes them, with the
+compile-update lines, and compares with the pinned digests); `hello` and the MCP server `instructions` are unchanged.
+
 ### 6.3 Dialogs
 
 `POST /api/dialogs {title, markdown?, actions?, input?, wait?}` creates an open dialog (source agent) and

@@ -49,7 +49,8 @@ does the actual work; the **Preview** shows the result.
    * writes `plan.md` — its reading of your app, one line per node, its assumptions;
    * keeps the code of unchanged nodes from the previous compile and removes the code of nodes you
      deleted;
-   * writes the app — **one TypeScript module per node**;
+   * writes the app — **one TypeScript module per node**; on a big or heavy compile it may first ask
+     whether to split the work across **subagents** ([Splitting a big compile](agent.md#questions-and-dialogs));
    * type-checks and builds it with Vite, fixes errors, and checks the result;
    * finishes with a summary ("Built synth: 9 nodes (7 reused), 2 assumptions — see plan.md").
 
@@ -202,6 +203,11 @@ The **Preview** panel shows your app in a frame, exactly as it would run in its 
   turns it on again. Before the first build there is nothing to turn off: the button and the command
   wait for one.
 * Before the first successful compile it explains how to get one.
+* **The cheap test mode.** When the agent tests a build in a browser, it uses a small window (about
+  640 × 360) and adds `?hlg-quality=low` to the address: shaders, 3D scenes, particles and video effects then
+  render at about half resolution with fewer particles and a capped frame rate, so tests stay quick (on
+  halugraph.com there is no graphics card). Add it to the address yourself to see that mode; without it — in
+  the Preview, the shipped app and its link-preview picture — everything renders at full quality.
 
 Previews are served on **their own port** — by default the next free one after halugraph's (4747 →
 4748). That keeps generated apps apart from halugraph itself: an app (or a library it uses) can never
