@@ -98,8 +98,8 @@ not mapped). Text files (`.md .yml .yaml .json _hlg _gitignore`, extension compa
 placeholder substitution: `{{PROJECT_NAME}}`, `{{PROJECT_DESCRIPTION}}`, `{{HALUGRAPH_VERSION}}`,
 `{{CREATED}}` (ISO date); values are inserted literally and unknown placeholders are left alone. Other files
 (`.js .mjs .css .html …`, `_gitattributes`) are copied verbatim. `tools/cmd/*` files (`halugraph-client`,
-*(M4)* `halugraph-client.cmd`, which keeps its CRLF line endings, and *(M6)* the MCP relay
-`halugraph-mcp.mjs`) are copied verbatim and chmod 755 (skipped on Windows, which has no permission bits);
+*(M4)* `halugraph-client.cmd`, which keeps its CRLF line endings, *(M6)* the MCP relay
+`halugraph-mcp.mjs`, and the App node's picture helper `halugraph-picture.mjs`) are copied verbatim and chmod 755 (skipped on Windows, which has no permission bits);
 other files keep their mode. *(M4)* init commits `tools/cmd/*` as mode 100755 even where git does not trust
 the file system's executable bit (`core.fileMode=false`, the Windows default; `git update-index --chmod=+x`),
 so a project created on Windows has an executable client when cloned on Linux / macOS.
@@ -114,7 +114,9 @@ so a project created on Windows has an executable client when cloned on Linux / 
 * git is required: when git is missing, init fails **before creating anything**. A `root` that is a file → error.
 * The seeded `.claude/settings.json` pre-approves what the procedures need (the client, npm / node / vite,
   read-only git, a few shell utilities, edits under `agents/`, `graphs/`, `nodes/`) and denies edits to
-  compile snapshots (`agents/compiles/*/input/**`) and records (`agents/compiles/*/compile.json`).
+  compile snapshots (`agents/compiles/*/input/**`) and records (`agents/compiles/*/compile.json`). Nothing
+  else: the App node's picture helper runs as `node tools/cmd/halugraph-picture.mjs` (`Bash(node *)`), and
+  where it cannot take a picture (no Playwright) the agent leaves the picture out — it never asks.
   *(M4)* The client is allowed as `Bash(tools/cmd/halugraph-client *)`, `./tools/…`, `python3 tools/…` and
   `python tools/…` (Windows, where `python3` may be the Microsoft Store stub), and — for Claude Code's
   PowerShell tool on Windows, which resolves `tools/cmd/halugraph-client` to the `.cmd` — as
@@ -353,7 +355,7 @@ others are split on `-` / `_` and capitalized (`my-stuff` → `My Stuff`); a roo
 
 | type | behaviour |
 |---|---|
-| `output` | The application. Inputs `content` (UI elements/visuals, fan-in, in order), `title`, `style`. Its action describes the whole app. Compiling a graph requires one. |
+| `output` | The application. Inputs `content` (UI elements/visuals, fan-in, in order), `title`, `style`, `url` (the public address for link previews; else one the action names, else the project's publish URL `HostedInfo.publishUrl` once Publish is available), `description` (for link previews and search). Its action describes the whole app; the compiled `index.html` carries the sharing metadata (description, canonical, Open Graph, Twitter card, `icon.svg`) with absolute URLs when an address is known; the pictures — an embedded picture of the App node as it is, else a 1200 × 630 `og-image.png` screenshot and a 180 × 180 `apple-touch-icon.png` — come from the shipped helper `tools/cmd/halugraph-picture.mjs` (Playwright on 127.0.0.1, port 0) after a good build, and are left out where it cannot run. Search-engine content cannot flicker: `lang`, JSON-LD (`WebApplication`), the page's one `<h1>` and description in a static `<header class="hlg-seo">` outside `#app`, visually hidden from the first paint by the `hlg-js` class that index.html's first script sets. Compiling a graph requires one. |
 | `freeform` | User writes `function/approach/deliverables/preconditions` inline on the node instance. No default ports (user adds). |
 | `graph-input` | One output port whose name becomes an input of the graph when used as a subgraph. Default port name `in`. |
 | `graph-output` | One input port whose name becomes an output of the graph. Default port name `out`. |

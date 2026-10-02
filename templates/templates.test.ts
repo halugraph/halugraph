@@ -102,7 +102,7 @@ const SPEC_TYPES: Record<string, Ports> = {
 
 /** The six special types (§3.4) and their default ports. */
 const SPECIAL_TYPES: Record<string, Ports> = {
-  output: [['content', 'title', 'style'], []],
+  output: [['content', 'title', 'style', 'url', 'description'], []],
   freeform: [[], []],
   'graph-input': [[], ['in']],
   'graph-output': [['out'], []],
@@ -387,6 +387,8 @@ describe('template file tree (spec §2)', () => {
     '_mcp.json',
     'tools/cmd/halugraph-mcp.mjs',
     'tools/doc/halugraph-mcp.md',
+    'tools/cmd/halugraph-picture.mjs',
+    'tools/doc/halugraph-picture.md',
     'graphs/main.yml',
     'graphs/examples/hello-button.yml',
     'graphs/examples/synth.yml',
@@ -1112,7 +1114,7 @@ describe('graphs (spec §3.2, §4.3)', () => {
     const main = graphs.main;
     const app = main.nodes!.find((n) => n.id === 'app');
     expect(app?.type).toBe('output');
-    expect(portNames(app!.inputs)).toEqual(['content', 'title', 'style']);
+    expect(portNames(app!.inputs)).toEqual(['content', 'title', 'style', 'url', 'description']);
     const comment = main.nodes!.find((n) => n.type === 'comment');
     expect(String(comment?.action)).toMatch(/Start here/);
     expect(main.nodes!.filter((n) => n.type === 'output')).toHaveLength(1);
@@ -1575,6 +1577,10 @@ describe('vite app template', () => {
       expect(source, 'compile.md §4.4: runtime imports keep the .ts extension, types use `type`').toMatch(/from '(\.\.\/)+hlg-runtime\.ts';/);
       expect(source).toMatch(/type NodeContext/);
       expect(source).not.toMatch(/\bany\b/);
+      // every input port of the graph node has a handler type — build-time ones (the App's url, description) too
+      const inputs = /type Inputs = \{([^}]*)\}/.exec(source);
+      expect(inputs, `${n.id}: type Inputs`).not.toBeNull();
+      expect([...inputs![1].matchAll(/(\w+)\??:/g)].map((m) => m[1]), String(n.id)).toEqual(portNames(n.inputs));
       expect(wiring).toContain(`g.add('${n.id}', ${ident}`);
       expect(wiring).toContain(`import ${ident} from '../../nodes/examples/hello-button/${n.id}.ts';`);
     }

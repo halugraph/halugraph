@@ -24,7 +24,7 @@ const APP_ACTION =
 
 /** Standard ports of the seeded node types, used when the project lacks (or changed) a definition. */
 const FALLBACK_DEFS: Record<string, NodeTypeDef> = {
-  [OUTPUT_TYPE]: fallbackDef(['content', 'title', 'style'], []),
+  [OUTPUT_TYPE]: fallbackDef(['content', 'title', 'style', 'url', 'description'], []),
   [BUTTON_TYPE]: fallbackDef(['label', 'enabled'], ['element', 'clicked', 'pressed']),
   [LABEL_TYPE]: fallbackDef(['text'], ['element']),
 };

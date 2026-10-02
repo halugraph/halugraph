@@ -77,6 +77,9 @@ agents/compiles/
       src/graphs/<graph>.ts         the wiring of each graph (subgraphs too)
       src/nodes/<graph>/<id>.ts     ONE MODULE PER NODE — the "source code" of that node
       public/assets/<id>/…          the files embedded in node <id> (attachments), shipped as they are
+      public/icon.svg               the app's icon
+      public/og-image.png           the link-preview picture (where it can be taken; see below)
+      public/apple-touch-icon.png   the icon for phones' home screens (with the picture)
     build.log                 what the build printed
   build/
     <id>/                     the built app of that compile (index.html + assets)
@@ -232,3 +235,28 @@ node agents/compiles/node_modules/vite/bin/vite.js agents/compiles/<id>/app
 Changes you make by hand in `app/` are not safe: the next compile starts from a copy of the latest
 successful app, and the agent rewrites the code of every node you changed in the graph. Put what you
 want to keep into the actions or node types.
+
+## Link previews, search engines and icons
+
+When someone shares your app's link in a chat or on a social network, the preview card (title, a sentence,
+a picture) comes from the build's `index.html`; so does what search engines read. The **App node** has the
+agent write both on every compile: a description, Open Graph and Twitter card tags, structured data, an
+icon (`icon.svg`), and the page's heading and description as plain HTML. That text is part of the page from
+the start but hidden while the app runs, so nothing flickers when the app loads.
+
+* **The picture**: where [Playwright](https://playwright.dev) is installed (on halugraph.com it is), the agent
+  takes a 1200 × 630 screenshot of the built app (`og-image.png`) and a touch icon for phones, and looks at the
+  screenshot before it ships. Without Playwright the card has no picture — the agent never installs anything
+  for it, and never asks. A new screenshot is taken only when the page changed. **Your own picture**: attach
+  it to the App node and switch its role to **embed** — it becomes the card's picture, as it is.
+* **The address** the card points to: wire a text into the App node's `url` input, or name it in the App's
+  action (the input wins; when they differ, the Problems panel says so). Without one, once **Publish** is
+  available on halugraph.com the agent uses the address Publish puts the app at; until then the tags stay
+  relative and the Problems panel says so once (info).
+* **The sentence**: the `description` input, else the agent writes one from the App's action.
+
+Projects made before this keep their files: copy `nodes/output.yaml`, `process/compile.md`, the
+`process/templates/vite-app/` folder and `tools/cmd/halugraph-picture.mjs` (with
+`tools/doc/halugraph-picture.md`) from a new project to get it (the agent then adds the no-flicker parts to
+your app). Your existing App nodes keep their three inputs: add `url` and `description` with the
+**+** on the node (or name the address in the App's action).

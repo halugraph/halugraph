@@ -1,4 +1,9 @@
+// node:fs reads the seeded node type in this test only; UI code never imports node:*
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { addNode, connect, createNode, getEdges, isValidEntityName, nonPortableNameProblem, updateNode } from '../../shared';
+import { parseNodeTypeYaml } from '../../shared/yaml';
 import type { GraphDoc, NodeTypeDef } from '../../shared/types';
 import { makeGraph, makeNode, makeNodeType } from '../test/fixtures';
 import {
@@ -85,9 +90,15 @@ describe('tutorialGraphDoc', () => {
     expect(g.description).toMatch(/tutorial/i);
   });
 
-  it('falls back to the standard output ports when the project has no output type', () => {
+  it('falls back to the standard output ports when the project has no output type (the seeded App node: spec §3.4)', () => {
     const g = tutorialGraphDoc(undefined);
-    expect(g.nodes[0].inputs.map((p) => p.name)).toEqual(['content', 'title', 'style']);
+    expect(g.nodes[0].inputs.map((p) => p.name)).toEqual(['content', 'title', 'style', 'url', 'description']);
+  });
+
+  it('the fallback ports are the seeded App node’s (templates/project/nodes/output.yaml)', () => {
+    const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../templates/project/nodes/output.yaml');
+    const seeded = parseNodeTypeYaml(fs.readFileSync(file, 'utf8'), 'output').value!;
+    expect(tutorialGraphDoc(undefined).nodes[0].inputs.map((p) => p.name)).toEqual(seeded.inputs!.map((p) => p.name));
   });
 
   it('keeps the standard ports when the output definition has none', () => {

@@ -4,6 +4,22 @@
 
 ### Follow-ups after the first deployment
 
+- **The App node writes link previews and search-engine content** (asked for: "social media previews … using
+  the to-publish url", then "optimize it for SEO … without a flicker on first load"). New inputs `url` and
+  `description`; the compiled `index.html` gets the description, canonical link, Open Graph (`property=`) and
+  Twitter card (`name=`) tags, JSON-LD (`WebApplication`), `icon.svg`, and — where a browser is available —
+  `og-image.png` (1200 × 630) and `apple-touch-icon.png`, taken by the new project tool
+  `tools/cmd/halugraph-picture.mjs` (`app` / `icon` / `remove`: serves the build on 127.0.0.1 port 0, runs
+  `playwright screenshot`, refuses blank pictures, always stops; `node …`, so Claude Code never asks — no
+  browser: no picture, `twitter:card` = `summary`). The address: the `url` input, else the action, else
+  `hosted.publishUrl` (new optional `HostedInfo` field, set once Publish is available), else relative URLs and a
+  one-time info problem. No flicker: the vite-app template's first script sets `hlg-js` on `<html>` before the
+  first paint, and the static `<header class="hlg-seo">` (the page's one `<h1>` and description) sits outside
+  `#app`, visually hidden by the stylesheet from the first frame — nothing is shown and then removed. Seeded
+  apps add the script and rule when missing. New projects only (the upgrade is described in
+  compiling-and-preview.md). Spec §2, §3.4. A review (14 findings: a permission-prompt stall, a fixed port,
+  step order, …) was fixed by one agent and verified by another with 57 mutation checks; real Windows ran the
+  helper and App node tests (64 passed, including the screenshot through `playwright.cmd`).
 - **Preview on / off** (asked for so an app opened in another window does not run twice): an eye button in the
   Preview toolbar ("Run the app in the Preview", `aria-pressed`), **Run → Turn preview off / on** and the
   placeholder's **Turn on**. Off unmounts the frame — nothing of the app runs there; new builds load nothing

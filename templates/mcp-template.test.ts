@@ -522,7 +522,7 @@ describe('tools/doc/halugraph-mcp.md (the full reference)', () => {
     const readme = read('tools/README.md');
     expect(readme).toContain('| `tools/cmd/halugraph-mcp.mjs` | `tools/doc/halugraph-mcp.md`');
     expect(readme).toContain('[`halugraph-mcp`](doc/halugraph-mcp.md)');
-    expect(readme).toMatch(/Do not modify `tools\/cmd\/halugraph-client` or `tools\/cmd\/halugraph-mcp\.mjs`/);
+    expect(readme).toMatch(/Do not modify `tools\/cmd\/halugraph-client`, `tools\/cmd\/halugraph-mcp\.mjs`/);
   });
 });
 

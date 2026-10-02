@@ -696,6 +696,13 @@ export interface HostedInfo {
    * mode, with the user's own git credentials inside the workspace; spec §13.8).
    */
   push?: 'gateway' | 'workspace';
+  /**
+   * *(Publishing, spec §13)* The project's public address on the publish domain, e.g.
+   * "https://skmp.halugraph.cc/haluworld/" — where Publish puts the app, whether or not it is published yet; absent
+   * when the site has no `publish_domain`. Set once Publish is available: this version never sets it. The App
+   * node's link previews use it when neither its `url` input nor its action names an address.
+   */
+  publishUrl?: string;
 }
 
 /** *(M7)* Disk usage of one user's volume, from statfs on the host (spec §13.5). */
